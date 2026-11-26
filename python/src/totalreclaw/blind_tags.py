@@ -66,7 +66,14 @@ def query_trapdoors(
     lsh_hasher: Any = None,
     entity_names: Sequence[str] = (),
 ) -> List[str]:
-    """Final trapdoor list for a query (sorted, deduplicated, keyed)."""
+    """Final trapdoor list for a query (sorted, deduplicated, keyed).
+
+    English stop words are dropped from the query's stem tags (#875) on a core
+    that carries the filter: with an embedding core applies it in
+    ``generate_search_trapdoors_keyed``; without one it is
+    ``BlindIndexer.query_stem_tags``. On a core without it neither keyed query
+    path filters.
+    """
     ix = indexer(keys)
     if query_embedding and lsh_hasher is not None:
         return list(
@@ -74,7 +81,9 @@ def query_trapdoors(
                 query, list(entity_names), list(query_embedding), ix, lsh_hasher.core
             )
         )
-    tags = list(ix.stem_tags(query or "")) + [ix.entity_tag(n) for n in entity_names]
+    # ``stem_tags`` stands in only until the core pin carries ``query_stem_tags``.
+    stem_tags = getattr(ix, "query_stem_tags", None) or ix.stem_tags
+    tags = list(stem_tags(query or "")) + [ix.entity_tag(n) for n in entity_names]
     return totalreclaw_core.sort_dedup_tags(tags)
 
 

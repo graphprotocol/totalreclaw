@@ -104,6 +104,8 @@ class FakeDataEdge:
             "decayScore": str(f[6][0]),
             "isActive": f[6][0] >= 0.3,
             "contentFp": f[10][0].decode() if 10 in f else "",
+            # Field 14 of the payload (internal#573): 1 = keyed tags, absent = the unkeyed scheme.
+            "indexScheme": f[14][0] if 14 in f else 0,
             "timestamp": str(self.clock),
             "createdAt": str(self.clock),
             "blockNumber": str(self.clock),

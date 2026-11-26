@@ -77,58 +77,6 @@ def decrypt(encrypted_base64: str, encryption_key: bytes) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Blind Indices + Stemming
-# ---------------------------------------------------------------------------
-
-
-def generate_blind_indices(text: str) -> list[str]:
-    """Generate blind indices (SHA-256 hashes of tokens).
-
-    Tokenization rules (matches canonical TypeScript/Rust implementation):
-      1. Lowercase
-      2. Remove punctuation (keep Unicode letters, numbers, whitespace)
-      3. Split on whitespace
-      4. Filter tokens shorter than 2 characters
-
-    Each surviving token is SHA-256 hashed and returned as a hex string.
-    Stemmed variants are prefixed with "stem:" before hashing.
-    The returned array is deduplicated.
-    """
-    return totalreclaw_core.generate_blind_indices(text)
-
-
-def generate_query_blind_indices(query: str) -> list[str]:
-    """Generate word trapdoors for a SEARCH QUERY (not for a fact being written).
-
-    Same as :func:`generate_blind_indices` but tokens that are English stop
-    words (``the``, ``what``, ``my`` ...) are dropped first, so a query does
-    not fill the candidate page with rows every fact shares. A query made only
-    of stop words keeps the unfiltered result. Write paths must keep using
-    :func:`generate_blind_indices`: stop words stay indexed.
-
-    Needs ``totalreclaw-core>=2.8.0rc3``; there is no fallback to the
-    unfiltered function.
-    """
-    fn = getattr(totalreclaw_core, "generate_query_blind_indices", None)
-    if fn is None:
-        raise RuntimeError(
-            "totalreclaw-core>=2.8.0rc3 is required "
-            "(generate_query_blind_indices missing); upgrade totalreclaw-core"
-        )
-    return fn(query)
-
-
-# ---------------------------------------------------------------------------
-# Content Fingerprint (Dedup)
-# ---------------------------------------------------------------------------
-
-
-def generate_content_fingerprint(plaintext: str, dedup_key: bytes) -> str:
-    """HMAC-SHA256 content fingerprint. Returns 64-char hex string."""
-    return totalreclaw_core.generate_content_fingerprint(plaintext, dedup_key)
-
-
-# ---------------------------------------------------------------------------
 # Embedding Encryption
 # ---------------------------------------------------------------------------
 

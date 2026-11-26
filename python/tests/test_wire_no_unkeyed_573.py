@@ -134,16 +134,19 @@ class World:
         self.subgraph.append({"headers": dict(request.headers), "body": body})
         j = json.loads(body)
         q, v = j["query"], j.get("variables", {})
-        if "FactIndexScheme" in q:
-            return httpx.Response(200, json={"data": {"fact": {"id": v["id"], "owner": SA, "indexScheme": 1}}})
-        if "blockNumber" in q and "isActive" in q and "fact(id" in q:
-            return httpx.Response(200, json={"data": {"fact": {
-                "id": v["id"], "isActive": v["id"] not in self.inactive, "blockNumber": "1"}}})
-        if "fact(id" in q:
-            return httpx.Response(200, json={"data": {"fact": {
-                "id": v["id"], "owner": SA, "encryptedBlob": self._blob(v["id"] in self.pinned_blobs),
+        if "query ConfirmLookupMany(" in q:  # read-after-write poll (#874)
+            return httpx.Response(200, json={"data": {"facts": [
+                {"id": i, "owner": SA, "isActive": i.split(":")[-1] not in self.inactive,
+                 "blockNumber": "1"} for i in v["ids"]]}})
+        if "query FactById(" in q:  # the fact lookup (#874); a change selects indexScheme
+            row = {
+                "id": v["ids"][0], "owner": SA,
+                "encryptedBlob": self._blob(v["ids"][0] in self.pinned_blobs),
                 "encryptedEmbedding": None, "decayScore": "1", "timestamp": "1", "createdAt": "1",
-                "isActive": True, "contentFp": "c"}}})
+                "isActive": True, "contentFp": "c"}
+            if "indexScheme" in q:
+                row["indexScheme"] = 1
+            return httpx.Response(200, json={"data": {"facts": [row]}})
         return httpx.Response(200, json={"data": {"blindIndexes": [], "facts": []}})
 
     def bundler_handler(self, request: httpx.Request) -> httpx.Response:
@@ -355,6 +358,7 @@ async def _drive(c: TotalReclaw, world: World, log: dict, *, full: bool):
 
     s0, b0 = len(world.subgraph), len(world.bundler)
     world.inactive.add("to-forget")
+    await c.get_fact_pin_status("to-forget")  # the read a forget's pin check makes
     assert await c.forget("to-forget")
     log["forget"] = ((s0, len(world.subgraph)), (b0, len(world.bundler)))
     return fid
@@ -390,7 +394,7 @@ async def test_no_unkeyed_hash_on_the_wire(env):
     for op in ("recall_emb", "recall_noemb", "find_dup"):
         sub, bun = counts(op); assert sub >= 1 and bun == 0, op
     for op in ("pin_seeded", "retype_seeded", "scope_seeded", "unpin_seeded"):
-        sub, bun = counts(op); assert sub >= 2 and bun >= 1, op  # fetch + guard query
+        sub, bun = counts(op); assert sub >= 1 and bun >= 1, op  # one fact lookup, then the write
     sub, bun = counts("pin_written"); assert sub >= 1 and bun >= 1
     sub, bun = counts("forget"); assert sub >= 1 and bun >= 1
     # no banned hash in any single op's captures either
@@ -412,15 +416,21 @@ async def test_no_unkeyed_hash_on_the_wire(env):
         check_payload(p)
     assert any(dict(parse_fields(p))[7] == 0 for p in payloads)  # at least one tombstone (pin/forget)
 
-    # 4. only the guard query mentions indexScheme
+    # 4. indexScheme is selected by the fact lookup of #874 when a change makes
+    #    it (pin / unpin / retype / set_scope: one lookup, the scheme comes off
+    #    that row) and by nothing else. There is no second, bare-id guard query.
     for cap in world.subgraph:
-        has = "indexScheme" in cap["body"]
-        assert has == ("FactIndexScheme" in cap["body"])
-    # the written-here pin sent no guard query; the seeded ones did
-    (s0, s1), _ = log["pin_written"]
-    assert not any("FactIndexScheme" in x["body"] for x in world.subgraph[s0:s1])
-    (s0, s1), _ = log["pin_seeded"]
-    assert any("FactIndexScheme" in x["body"] for x in world.subgraph[s0:s1])
+        if "indexScheme" in cap["body"]:
+            assert "query FactById(" in cap["body"]
+        assert "fact(id" not in cap["body"] and "FactIndexScheme" not in cap["body"]
+    for op in ("pin_written", "pin_seeded", "retype_seeded", "scope_seeded", "unpin_seeded"):
+        (s0, s1), _ = log[op]
+        lookups = [x for x in world.subgraph[s0:s1] if "query FactById(" in x["body"]]
+        assert len(lookups) == 1 and "indexScheme" in lookups[0]["body"], op
+    # a read that changes nothing (the pin check a forget makes) carries no scheme
+    (s0, s1), _ = log["forget"]
+    plain = [x for x in world.subgraph[s0:s1] if "query FactById(" in x["body"]]
+    assert plain and all("indexScheme" not in x["body"] for x in plain)
 
     # 5. phrase path and bundle path produce the same tag set for the same remember
     def tags_of(client_log, start_b, label):
