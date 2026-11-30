@@ -7,6 +7,7 @@ mnemonics are the public BIP-39 test vectors.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import stat
 
@@ -174,6 +175,33 @@ def test_reload_failure_keeps_previous_client(creds_path):
     c = state.get_client()
     creds_path.write_text('{"version": 99}')  # unknown version -> loud error
     assert state.get_client() is c
+
+
+def test_reload_failure_logs_exception_class_only(creds_path, caplog):
+    from totalreclaw.agent.state import AgentState
+
+    state = AgentState()
+    state.configure(M1)
+    c = state.get_client()
+    secret_hex = "ab" * 32
+    creds_path.write_text(json.dumps({"version": 99, "signing": {"private_key": secret_hex}}))
+    with caplog.at_level(logging.WARNING):
+        assert state.get_client() is c
+    assert "keeping the previous account" in caplog.text
+    assert secret_hex not in caplog.text
+    assert all(r.exc_info is None for r in caplog.records)
+
+
+def test_unloadable_replacement_is_logged(creds_path, caplog):
+    from totalreclaw.agent.state import AgentState
+
+    state = AgentState()
+    state.configure(M1)
+    c = state.get_client()
+    creds_path.write_text("{}")  # no account in the new file
+    with caplog.at_level(logging.WARNING):
+        assert state.get_client() is c
+    assert "could not be loaded; keeping the previous account" in caplog.text
 
 
 # --- #608: doctor on bundle credentials ----------------------------------

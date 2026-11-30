@@ -661,11 +661,21 @@ class AgentState:
                     "TotalReclaw: credentials.json changed on disk; reloaded "
                     "the in-process client."
                 )
-        except Exception:  # noqa: BLE001 — keep serving the previous client
+            else:
+                # The new file did not load (missing, unparseable or partial):
+                # say so instead of silently serving the previous account.
+                logger.warning(
+                    "TotalReclaw: credentials.json changed on disk but could "
+                    "not be loaded; keeping the previous account until restart."
+                )
+        except Exception as err:  # noqa: BLE001 — keep serving the previous client
+            # Exception class only, never exc_info/%r: a bundle parse error can
+            # echo hex/JSON fragments of the credentials file (same rule as
+            # pair/completion_sidecar.py).
             logger.warning(
                 "TotalReclaw: credentials.json changed on disk but reloading "
-                "it failed; keeping the previous account until restart.",
-                exc_info=True,
+                "it failed (err_type=%s); keeping the previous account until restart.",
+                type(err).__name__,
             )
 
     # Session id (memq-3)
