@@ -273,7 +273,8 @@ export function hasExistingAccount(credentialsPath: string): boolean {
   if (!raw.trim()) return false;
   try {
     const parsed = JSON.parse(raw) as Record<string, unknown> | null;
-    if (!parsed || typeof parsed !== 'object') return true;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return true;
+    const obj = (v: unknown): boolean => typeof v === 'object' && v !== null;
     const str = (v: unknown): boolean => typeof v === 'string' && v.trim() !== '';
     return (
       str(parsed.mnemonic) ||
@@ -281,7 +282,9 @@ export function hasExistingAccount(credentialsPath: string): boolean {
       str(parsed.userId) ||
       str(parsed.salt) ||
       str(parsed.scope_address) ||
-      (typeof parsed.account === 'object' && parsed.account !== null)
+      obj(parsed.account) ||
+      obj(parsed.vault) ||
+      obj(parsed.signing)
     );
   } catch {
     return true;

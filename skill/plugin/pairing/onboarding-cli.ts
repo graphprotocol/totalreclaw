@@ -587,20 +587,15 @@ export async function runNonInteractiveOnboard(
   const generateFn = inputs.generateMnemonic ?? (() => generateMnemonic(wordlist, 128));
   const validateFn = inputs.validateMnemonic ?? ((p: string) => validateMnemonic(p, wordlist));
 
-  // Refuse to overwrite an existing active onboarding — matches the
-  // interactive wizard's shortcut. Agents can still delete the file
-  // themselves if they truly want to re-onboard.
-  const existing = loadCredentialsJson(inputs.credentialsPath);
-  if (
-    existing?.mnemonic &&
-    typeof existing.mnemonic === 'string' &&
-    existing.mnemonic.trim().length > 0
-  ) {
+  // Refuse to overwrite an existing account — the same check as the
+  // interactive wizard (#610). A bundle file has no mnemonic but holds the
+  // only copy of its keys, so this must not test `mnemonic` alone.
+  if (hasExistingAccount(inputs.credentialsPath)) {
     return {
       ok: false,
       action,
       error: 'already-active',
-      error_detail: `A recovery phrase already exists at ${inputs.credentialsPath}. Delete it first to re-onboard.`,
+      error_detail: `A TotalReclaw account already exists at ${inputs.credentialsPath}. Onboarding does not overwrite it.`,
     };
   }
 

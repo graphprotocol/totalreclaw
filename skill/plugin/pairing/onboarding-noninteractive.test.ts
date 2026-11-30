@@ -185,6 +185,26 @@ const INVALID_PHRASE_BAD_CHECKSUM =
   assertEq(result.error, 'already-active', 'already-active: error === already-active');
 }
 
+// A bundle-shaped file (no mnemonic, holds the only copy of its keys) and the
+// other account shapes are never overwritten either (#610).
+for (const [label, body] of [
+  ['bundle', { version: 2, account: { smart_account: '0x1' }, vault: { k: 'v' }, signing: { address: '0x2' } }],
+  ['userId only', { userId: 'u-1' }],
+  ['scope_address only', { scope_address: '0x0000000000000000000000000000000000000001' }],
+] as const) {
+  const t = mkTmp();
+  const before = JSON.stringify(body);
+  fs.writeFileSync(t.credentialsPath, before, { mode: 0o600 });
+  const result = await runNonInteractiveOnboard({
+    credentialsPath: t.credentialsPath,
+    statePath: t.statePath,
+    mode: 'restore',
+    phrase: VALID_PHRASE,
+  });
+  assert(result.ok === false && result.error === 'already-active', `already-active (${label}): refused`);
+  assert(fs.readFileSync(t.credentialsPath, 'utf-8') === before, `already-active (${label}): file unchanged`);
+}
+
 // ---------------------------------------------------------------------------
 // deriveScopeAddress is plumbed through
 // ---------------------------------------------------------------------------

@@ -59,6 +59,10 @@ const OLD = { mnemonic: 'dummy old phrase', userId: 'old-user', salt: 'old-salt'
   ok('salt only is an account', hasExistingAccount(p));
   fs.writeFileSync(p, JSON.stringify({ salt: '  ', scope_address: '', serverUrl: 'x' }));
   ok('blank salt/scope_address and unrelated settings are no account', !hasExistingAccount(p));
+  fs.writeFileSync(p, JSON.stringify({ version: 2, vault: { k: 'x' }, signing: { address: '0x1' } }));
+  ok('bundle keys without account count as an account', hasExistingAccount(p));
+  fs.writeFileSync(p, '[]');
+  ok('a JSON array counts as an account (fail closed)', hasExistingAccount(p));
   fs.writeFileSync(p, '{not json');
   ok('unparseable non-empty file counts as an account', hasExistingAccount(p));
   ok('guard refuses without replace', existingAccountGuard(p, { replace: false }) === 'existing_account');
@@ -259,6 +263,17 @@ async function runCli(p: string, relayUrl: string, replace: boolean) {
     finally { (process.stderr as any).write = realErr; (process as any).exit = realExit; }
     ok('pair without relay runner over an account: refused at start (exit 1)', exitCode === 1 && /already has a TotalReclaw account/.test(err.text()));
     ok('and no local session was started', !started);
+
+    // --replace with no relay runner (local page has no confirmation): refused
+    started = false;
+    exitCode = undefined;
+    const err2 = sink();
+    (process.stderr as any).write = (c: any) => { err2.stream.write(c); return true; };
+    (process as any).exit = (code?: number) => { exitCode ??= code; throw new Error('__exit__'); };
+    try { await pairCmd._action('generate', { replace: true }, pairCmd); } catch (e) { if ((e as Error).message !== '__exit__') throw e; }
+    finally { (process.stderr as any).write = realErr; (process as any).exit = realExit; }
+    ok('--replace without relay mode: refused (exit 1)', exitCode === 1 && /--replace needs relay mode/.test(err2.text()));
+    ok('and no local session was started for --replace', !started);
   }
   fs.rmSync(tmp, { recursive: true, force: true });
   console.log(`# ${n - failed} passed, ${failed} failed`);
