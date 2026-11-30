@@ -1,22 +1,27 @@
 # DEFAULT — mirrors PROD (Gnosis mainnet). A bare `graph deploy`/`graph build`
 # (no manifest arg) targets production. Per-target manifests:
 # subgraph-gnosis-mainnet.yaml (prod) / subgraph-gnosis-staging.yaml (staging).
+#
+# Audit 1.1: indexes EventfulDataEdgeV2 (`Log(address indexed sender, bytes)`)
+# ONLY — a clean break, no legacy data source. Kept in sync with
+# subgraph-gnosis-mainnet.yaml. deploy-contracts.sh updates address + startBlock
+# for localhost deploys.
 specVersion: 0.0.5
-description: TotalReclaw — End-to-end encrypted memory vault subgraph
+description: TotalReclaw — End-to-end encrypted memory vault subgraph (DataEdge V2, sender-authenticated)
 repository: https://github.com/graphprotocol/totalreclaw
 schema:
   file: ./schema.graphql
 dataSources:
   - kind: ethereum
-    name: EventfulDataEdge
-    # PROD config (Gnosis mainnet, chain 100). Kept in sync with
-    # subgraph-gnosis-mainnet.yaml so a manifest-less deploy hits prod.
-    # deploy-contracts.sh updates address + startBlock for localhost deploys.
+    name: EventfulDataEdgeV2
     network: gnosis
     source:
-      address: "0xC445af1D4EB9fce4e1E61fE96ea7B8feBF03c5ca"
-      abi: EventfulDataEdge
-      startBlock: 45217698
+      # TODO(deploy): set to the prod V2 address from
+      # `TR_DATAEDGE_V2_TARGET=prod forge script script/DeployDataEdgeV2.s.sol`
+      # and its deploy block. Placeholder until the V2 contract is deployed.
+      address: "0x0000000000000000000000000000000000000000"
+      abi: EventfulDataEdgeV2
+      startBlock: 0
     mapping:
       kind: ethereum/events
       apiVersion: 0.0.7
@@ -26,9 +31,9 @@ dataSources:
         - BlindIndex
         - GlobalState
       abis:
-        - name: EventfulDataEdge
-          file: ./abis/EventfulDataEdge.json
+        - name: EventfulDataEdgeV2
+          file: ./abis/EventfulDataEdgeV2.json
       eventHandlers:
-        - event: Log(bytes)
+        - event: Log(indexed address,bytes)
           handler: handleLog
       file: ./src/mapping.ts
