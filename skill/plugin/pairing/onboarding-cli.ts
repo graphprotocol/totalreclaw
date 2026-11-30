@@ -48,6 +48,7 @@ import { wordlist } from '@scure/bip39/wordlists/english.js';
 import {
   writeCredentialsJson,
   loadCredentialsJson,
+  hasExistingAccount,
   type CredentialsFile,
   writeOnboardingState,
   loadOnboardingState,
@@ -386,8 +387,7 @@ export async function runOnboardingWizard(deps: WizardDeps): Promise<WizardResul
 
   // If onboarding is already complete on disk, short-circuit instead of
   // letting the user overwrite an existing phrase by accident.
-  const existingCreds = loadCredentialsJson(credentialsPath);
-  if (existingCreds?.mnemonic && typeof existingCreds.mnemonic === 'string' && existingCreds.mnemonic.trim()) {
+  if (hasExistingAccount(credentialsPath)) {
     io.stdout.write(COPY.alreadyActive);
     const persisted = loadOnboardingState(statePath);
     return {
@@ -587,20 +587,15 @@ export async function runNonInteractiveOnboard(
   const generateFn = inputs.generateMnemonic ?? (() => generateMnemonic(wordlist, 128));
   const validateFn = inputs.validateMnemonic ?? ((p: string) => validateMnemonic(p, wordlist));
 
-  // Refuse to overwrite an existing active onboarding — matches the
-  // interactive wizard's shortcut. Agents can still delete the file
-  // themselves if they truly want to re-onboard.
-  const existing = loadCredentialsJson(inputs.credentialsPath);
-  if (
-    existing?.mnemonic &&
-    typeof existing.mnemonic === 'string' &&
-    existing.mnemonic.trim().length > 0
-  ) {
+  // Refuse to overwrite an existing account — the same check as the
+  // interactive wizard (#610). A bundle file has no mnemonic but holds the
+  // only copy of its keys, so this must not test `mnemonic` alone.
+  if (hasExistingAccount(inputs.credentialsPath)) {
     return {
       ok: false,
       action,
       error: 'already-active',
-      error_detail: `A recovery phrase already exists at ${inputs.credentialsPath}. Delete it first to re-onboard.`,
+      error_detail: `A TotalReclaw account already exists at ${inputs.credentialsPath}. Onboarding does not overwrite it.`,
     };
   }
 
