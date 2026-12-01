@@ -73,7 +73,8 @@ unicode-normalization = "0.1"
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# raw_value: `confirm::select_fact_row` returns the chosen row byte for byte.
+serde_json = { version = "1", features = ["raw_value"] }
 
 # Import HTML parsing (Gemini Takeout legacy export)
 regex = "1"

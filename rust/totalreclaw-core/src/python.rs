@@ -266,6 +266,14 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_confirm_indexed_default_poll_ms, m)?)?;
     m.add_function(wrap_pyfunction!(py_confirm_indexed_default_timeout_ms, m)?)?;
 
+    // Fact ids on DataEdge V1 + V2
+    m.add_function(wrap_pyfunction!(py_to_subgraph_id, m)?)?;
+    m.add_function(wrap_pyfunction!(py_to_payload_id, m)?)?;
+    m.add_function(wrap_pyfunction!(py_lookup_ids, m)?)?;
+    m.add_function(wrap_pyfunction!(py_confirm_lookup_query, m)?)?;
+    m.add_function(wrap_pyfunction!(py_confirm_lookup_parse, m)?)?;
+    m.add_function(wrap_pyfunction!(py_select_fact_row, m)?)?;
+
     // Recall context formatter
     m.add_function(wrap_pyfunction!(py_format_memory_date, m)?)?;
     m.add_function(wrap_pyfunction!(py_recall_context_header, m)?)?;
