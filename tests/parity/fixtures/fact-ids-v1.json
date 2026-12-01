@@ -411,14 +411,16 @@
           "facts": []
         }
       },
-      "state": "missing"
+      "state": "missing",
+      "row_index": null
     },
     {
       "name": "no rows, unwrapped",
       "response": {
         "facts": []
       },
-      "state": "missing"
+      "state": "missing",
+      "row_index": null
     },
     {
       "name": "V1 active",
@@ -434,7 +436,8 @@
           ]
         }
       },
-      "state": "active"
+      "state": "active",
+      "row_index": 0
     },
     {
       "name": "V1 inactive",
@@ -449,7 +452,8 @@
           ]
         }
       },
-      "state": "inactive"
+      "state": "inactive",
+      "row_index": 0
     },
     {
       "name": "V2 active",
@@ -464,7 +468,8 @@
           ]
         }
       },
-      "state": "active"
+      "state": "active",
+      "row_index": 0
     },
     {
       "name": "V2 inactive, unwrapped",
@@ -477,7 +482,8 @@
           }
         ]
       },
-      "state": "inactive"
+      "state": "inactive",
+      "row_index": 0
     },
     {
       "name": "both rows (V1 only): the payload id row decides, active",
@@ -497,7 +503,8 @@
           ]
         }
       },
-      "state": "active"
+      "state": "active",
+      "row_index": 1
     },
     {
       "name": "both rows (V1 only): the payload id row decides, inactive",
@@ -517,7 +524,8 @@
           ]
         }
       },
-      "state": "inactive"
+      "state": "inactive",
+      "row_index": 1
     },
     {
       "name": "both rows, payload id row first",
@@ -537,7 +545,101 @@
           ]
         }
       },
-      "state": "active"
+      "state": "active",
+      "row_index": 0
+    },
+    {
+      "name": "identical duplicate rows",
+      "response": {
+        "data": {
+          "facts": [
+            {
+              "id": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed:f1",
+              "owner": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+              "isActive": true
+            },
+            {
+              "id": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed:f1",
+              "owner": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+              "isActive": true
+            }
+          ]
+        }
+      },
+      "state": "active",
+      "row_index": 0
+    },
+    {
+      "name": "duplicate id, only one row is ours",
+      "response": {
+        "data": {
+          "facts": [
+            {
+              "id": "f1",
+              "owner": "0x00000000000000000000000000000000000000cd",
+              "isActive": false
+            },
+            {
+              "id": "f1",
+              "owner": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+              "isActive": true
+            }
+          ]
+        }
+      },
+      "state": "active",
+      "row_index": 1
+    },
+    {
+      "name": "row with extra fields",
+      "response": {
+        "data": {
+          "facts": [
+            {
+              "id": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed:f1",
+              "owner": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+              "isActive": true,
+              "encryptedBlob": "0xab",
+              "encryptedEmbedding": null,
+              "decayScore": "1.0",
+              "blindIndexEntries": [
+                {
+                  "hash": "h1"
+                },
+                {
+                  "hash": "h2"
+                }
+              ],
+              "zeta": 1,
+              "alpha": {
+                "b": 1,
+                "a": ""
+              }
+            }
+          ]
+        }
+      },
+      "state": "active",
+      "row_index": 0
+    },
+    {
+      "name": "empty field values are a row, not missing",
+      "response": {
+        "data": {
+          "facts": [
+            {
+              "id": "f1",
+              "owner": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+              "isActive": false,
+              "encryptedBlob": "",
+              "encryptedEmbedding": null,
+              "blindIndexEntries": []
+            }
+          ]
+        }
+      },
+      "state": "inactive",
+      "row_index": 0
     },
     {
       "name": "owner compares case-insensitively",
@@ -552,7 +654,8 @@
           ]
         }
       },
-      "state": "active"
+      "state": "active",
+      "row_index": 0
     },
     {
       "name": "another owner's row",
@@ -567,7 +670,8 @@
           ]
         }
       },
-      "state": "missing"
+      "state": "missing",
+      "row_index": null
     },
     {
       "name": "another owner's row next to ours",
@@ -587,7 +691,8 @@
           ]
         }
       },
-      "state": "active"
+      "state": "active",
+      "row_index": 1
     },
     {
       "name": "another fact's row",
@@ -602,7 +707,8 @@
           ]
         }
       },
-      "state": "missing"
+      "state": "missing",
+      "row_index": null
     },
     {
       "name": "empty errors array is not an error",
@@ -612,7 +718,8 @@
           "facts": []
         }
       },
-      "state": "missing"
+      "state": "missing",
+      "row_index": null
     },
     {
       "name": "null errors is not an error",
@@ -622,7 +729,8 @@
           "facts": []
         }
       },
-      "state": "missing"
+      "state": "missing",
+      "row_index": null
     },
     {
       "name": "GraphQL errors",
@@ -649,6 +757,14 @@
         }
       },
       "error": "GraphQL errors"
+    },
+    {
+      "name": "null data next to a top-level facts array",
+      "response": {
+        "data": null,
+        "facts": []
+      },
+      "error": "no `facts` array"
     },
     {
       "name": "null data",
@@ -722,6 +838,124 @@
         }
       },
       "error": "malformed row"
+    },
+    {
+      "name": "empty row",
+      "response": {
+        "data": {
+          "facts": [
+            {}
+          ]
+        }
+      },
+      "error": "malformed row"
+    },
+    {
+      "name": "null row",
+      "response": {
+        "data": {
+          "facts": [
+            null
+          ]
+        }
+      },
+      "error": "malformed row"
+    },
+    {
+      "name": "foreign row without isActive",
+      "response": {
+        "data": {
+          "facts": [
+            {
+              "id": "f2",
+              "owner": "0x00000000000000000000000000000000000000cd"
+            }
+          ]
+        }
+      },
+      "error": "malformed row"
+    },
+    {
+      "name": "row with a null owner",
+      "response": {
+        "data": {
+          "facts": [
+            {
+              "id": "f1",
+              "owner": null,
+              "isActive": true
+            }
+          ]
+        }
+      },
+      "error": "malformed row"
+    },
+    {
+      "name": "same id, different state",
+      "response": {
+        "data": {
+          "facts": [
+            {
+              "id": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed:f1",
+              "owner": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+              "isActive": true
+            },
+            {
+              "id": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed:f1",
+              "owner": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+              "isActive": false
+            }
+          ]
+        }
+      },
+      "error": "conflicting rows"
+    },
+    {
+      "name": "same id, different content",
+      "response": {
+        "data": {
+          "facts": [
+            {
+              "id": "f1",
+              "owner": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+              "isActive": true,
+              "encryptedBlob": "0xab"
+            },
+            {
+              "id": "f1",
+              "owner": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+              "isActive": true,
+              "encryptedBlob": "0xcd"
+            }
+          ]
+        }
+      },
+      "error": "conflicting rows"
+    },
+    {
+      "name": "conflict on the row that would not be chosen",
+      "response": {
+        "data": {
+          "facts": [
+            {
+              "id": "f1",
+              "owner": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+              "isActive": true
+            },
+            {
+              "id": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed:f1",
+              "owner": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+              "isActive": true
+            },
+            {
+              "id": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed:f1",
+              "owner": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+              "isActive": false
+            }
+          ]
+        }
+      },
+      "error": "conflicting rows"
     },
     {
       "name": "row with a null id",

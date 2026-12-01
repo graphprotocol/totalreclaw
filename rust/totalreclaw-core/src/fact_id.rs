@@ -10,7 +10,9 @@
 //!   `superseded_by`, caches, decision logs, checkpoints. The bare id works on
 //!   V1 and V2, the composite one only on V2.
 //! - **Read by id** with [`lookup_ids`], in an owner-scoped `id_in` query.
-//! - `owner` is the address that sends the UserOp (the Smart Account).
+//! - `owner` must be the sender of the UserOp (the Smart Account), never the
+//!   EOA that signs it: the V2 mapping keys by the caller. Where a client has
+//!   both, pass what it sends from (`sender or owner` in Python `forget_fact`).
 //!
 //! For every id that [`to_subgraph_id`] accepts, writing
 //! `to_payload_id(owner, id)` on V2 lands on `to_subgraph_id(owner, id)`.
@@ -71,8 +73,8 @@ pub fn to_subgraph_id(owner: &str, id: &str) -> Result<String> {
 /// The payload id of a fact of `owner`: `id` without the owner's own prefix.
 ///
 /// Total over ids a subgraph can return, so one odd row cannot fail a recall:
-/// a foreign prefix is returned unchanged, as is an own prefix with nothing
-/// after it. Validate an id that comes from a user or a model with
+/// a foreign prefix is returned unchanged, and an own prefix with nothing
+/// after it is kept (its address lowercased). Validate an id that comes from a user or a model with
 /// [`lookup_ids`] before writing it.
 ///
 /// If another address prefix follows the own one, the own one stays: without
@@ -101,7 +103,11 @@ pub fn to_payload_id(owner: &str, id: &str) -> Result<String> {
 ///
 /// The order is the precedence when both rows come back. That happens only on
 /// V1, when a client wrote a composite id there; the payload id row is the
-/// fact. Scope the query by owner: bare V1 ids are a global namespace.
+/// fact. Pick the row with [`crate::confirm::select_fact_row`].
+///
+/// Scope the query by owner. On V1 both owner and id are chosen by the writer,
+/// so the owner filter selects but does not authenticate; the payload id
+/// precedence limits the effect. On V2 the owner is the on-chain caller.
 ///
 /// Errors as [`to_subgraph_id`].
 pub fn lookup_ids(owner: &str, id: &str) -> Result<Vec<String>> {

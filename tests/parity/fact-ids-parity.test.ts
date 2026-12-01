@@ -41,7 +41,7 @@ const fx = JSON.parse(readFileSync(join(HERE, 'fixtures', 'fact-ids-v1.json'), '
   invalid_owners: string[];
   lookup_owner: string;
   lookup_id: string;
-  lookup_responses: Array<{ name: string; response: unknown; state?: string; error?: string }>;
+  lookup_responses: Array<{ name: string; response: unknown; state?: string; row_index?: number | null; error?: string }>;
 };
 
 const core = require(join(ROOT, 'rust', 'totalreclaw-core', 'pkg', 'totalreclaw_core.js')) as {
@@ -49,6 +49,7 @@ const core = require(join(ROOT, 'rust', 'totalreclaw-core', 'pkg', 'totalreclaw_
   toPayloadId(owner: string, id: string): string;
   lookupIds(owner: string, id: string): string[];
   confirmLookupQuery(): string;
+  selectFactRow(owner: string, id: string, responseJson: string): string | undefined;
   confirmLookupParse(owner: string, id: string, responseJson: string): string;
 };
 
@@ -56,10 +57,10 @@ const isError = (v: unknown): v is { error: string } =>
   typeof v === 'object' && v !== null && !Array.isArray(v) && 'error' in v;
 
 let checks = 0;
-function check<T>(name: string, fn: () => T, want: Expected<T>): void {
+function check<T>(name: string, fn: () => T, want: Expected<T>, errorName = 'InvalidInputError'): void {
   checks++;
   if (isError(want)) {
-    assert.throws(fn, (e: unknown) => e instanceof Error && e.message.includes(want.error), name);
+    assert.throws(fn, (e: unknown) => e instanceof Error && e.name === errorName && e.message.includes(want.error), name);
   } else {
     assert.deepEqual(fn(), want, name);
   }
@@ -87,6 +88,20 @@ for (const c of fx.cases) {
   }
 }
 
+// The code that feeds it, without comments and whitespace (same guard as the
+// Rust leg): the sender, the empty-id fallback, the call and the entity key.
+const squash = (s: string) => s.replace(/("[^"\n]*")|\s+/g, '$1'); // keeps string literals
+const squashed = squash(mapping.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, ''));
+for (const text of [
+  'function compositeId(senderHex: string, payloadId: string): string { let prefix = senderHex + ":"; if (payloadId.startsWith(prefix)) { return payloadId; } return prefix + payloadId; }',
+  'let sender: Address = event.params.sender; let senderHex = sender.toHexString(); let decoded = decodeFact(data); let payloadId = decoded.id; if (payloadId == "") { payloadId = event.transaction.hash.toHexString() + "-" + event.logIndex.toString(); } let factId = compositeId(senderHex, payloadId); let fact = Fact.load(factId);',
+  'fact = new Fact(factId);',
+  'fact!.owner = sender;',
+]) {
+  checks++;
+  assert.ok(squashed.includes(squash(text)), `subgraph/src/mapping.ts key rule changed, update fact_id.rs: ${text}`);
+}
+
 // --- core -------------------------------------------------------------------
 for (const c of fx.cases) {
   check(`toSubgraphId: ${c.name}`, () => core.toSubgraphId(c.owner, c.id), c.subgraph_id);
@@ -99,6 +114,7 @@ for (const o of fx.invalid_owners) {
   check(`toPayloadId owner ${o}`, () => core.toPayloadId(o, 'f1'), want);
   check(`lookupIds owner ${o}`, () => core.lookupIds(o, 'f1'), want);
   check(`confirmLookupParse owner ${o}`, () => core.confirmLookupParse(o, 'f1', '{"facts":[]}'), want);
+  check(`selectFactRow owner ${o}`, () => core.selectFactRow(o, 'f1', '{"facts":[]}'), want);
 }
 for (const r of fx.lookup_responses) {
   for (const id of [fx.lookup_id, core.toSubgraphId(fx.lookup_owner, fx.lookup_id)]) {
@@ -106,6 +122,21 @@ for (const r of fx.lookup_responses) {
       `confirmLookupParse: ${r.name}`,
       () => core.confirmLookupParse(fx.lookup_owner, id, JSON.stringify(r.response)),
       r.state ?? { error: r.error! },
+      'ParseError',
+    );
+    const body = r.response as { data?: { facts?: unknown[] }; facts?: unknown[] };
+    const rows = (body.data ?? body).facts;
+    const want =
+      r.row_index === undefined
+        ? { error: r.error! }
+        : r.row_index === null
+          ? undefined
+          : JSON.stringify(rows![r.row_index]);
+    check(
+      `selectFactRow: ${r.name}`,
+      () => core.selectFactRow(fx.lookup_owner, id, JSON.stringify(r.response)),
+      want as Expected<string | undefined>,
+      'ParseError',
     );
   }
 }

@@ -272,6 +272,7 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_lookup_ids, m)?)?;
     m.add_function(wrap_pyfunction!(py_confirm_lookup_query, m)?)?;
     m.add_function(wrap_pyfunction!(py_confirm_lookup_parse, m)?)?;
+    m.add_function(wrap_pyfunction!(py_select_fact_row, m)?)?;
 
     // Recall context formatter
     m.add_function(wrap_pyfunction!(py_format_memory_date, m)?)?;

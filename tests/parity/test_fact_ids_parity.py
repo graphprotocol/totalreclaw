@@ -43,6 +43,7 @@ def test_invalid_owner(owner):
     want = {"error": "owner is not an address"}
     for fn in (core.to_subgraph_id, core.to_payload_id, core.lookup_ids):
         check(fn, (owner, "f1"), want)
+    check(core.select_fact_row, (owner, "f1", '{"facts":[]}'), want)
     check(core.confirm_lookup_parse, (owner, "f1", '{"facts":[]}'), want)
 
 
@@ -51,6 +52,14 @@ def test_lookup_responses(r):
     want = r["state"] if "state" in r else {"error": r["error"]}
     for fact_id in (FACT_ID, core.to_subgraph_id(OWNER, FACT_ID)):
         check(core.confirm_lookup_parse, (OWNER, fact_id, json.dumps(r["response"])), want)
+        args = (OWNER, fact_id, json.dumps(r["response"]))
+        if "error" in r:
+            check(core.select_fact_row, args, want)
+        elif r["row_index"] is None:
+            assert core.select_fact_row(*args) is None
+        else:
+            rows = r["response"].get("data", r["response"])["facts"]
+            assert core.select_fact_row(*args) == json.dumps(rows[r["row_index"]])
 
 
 def test_lookup_query():

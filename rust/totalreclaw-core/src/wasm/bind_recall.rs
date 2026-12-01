@@ -41,25 +41,36 @@ pub fn wasm_confirm_indexed_default_timeout_ms() -> u32 {
 // Fact ids on DataEdge V1 + V2 (see `crate::fact_id`)
 // ---------------------------------------------------------------------------
 
+/// The two error kinds carry different `name`s, so a caller can tell a bad
+/// argument (`InvalidInputError`) from an unreadable answer (`ParseError`).
+fn fact_error(e: crate::Error) -> JsValue {
+    let err = js_sys::Error::new(&e.to_string());
+    err.set_name(match e {
+        crate::Error::InvalidInput(_) => "InvalidInputError",
+        _ => "ParseError",
+    });
+    err.into()
+}
+
 /// V2 subgraph id `<owner>:<payload id>` from either form of a fact id.
 /// Throws on a non-address owner, an empty id or another account's prefix.
 #[wasm_bindgen(js_name = "toSubgraphId")]
-pub fn wasm_to_subgraph_id(owner: &str, id: &str) -> Result<String, JsError> {
-    crate::fact_id::to_subgraph_id(owner, id).map_err(|e| JsError::new(&e.to_string()))
+pub fn wasm_to_subgraph_id(owner: &str, id: &str) -> Result<String, JsValue> {
+    crate::fact_id::to_subgraph_id(owner, id).map_err(fact_error)
 }
 
 /// Payload id: `id` without the owner's own prefix. Use it for every write and
 /// every stored id. Throws on a non-address owner or an empty id.
 #[wasm_bindgen(js_name = "toPayloadId")]
-pub fn wasm_to_payload_id(owner: &str, id: &str) -> Result<String, JsError> {
-    crate::fact_id::to_payload_id(owner, id).map_err(|e| JsError::new(&e.to_string()))
+pub fn wasm_to_payload_id(owner: &str, id: &str) -> Result<String, JsValue> {
+    crate::fact_id::to_payload_id(owner, id).map_err(fact_error)
 }
 
 /// Ids to request for one fact on V1 or V2 (`id_in`), in precedence order.
 /// Throws like `toSubgraphId`.
 #[wasm_bindgen(js_name = "lookupIds")]
-pub fn wasm_lookup_ids(owner: &str, id: &str) -> Result<Vec<String>, JsError> {
-    crate::fact_id::lookup_ids(owner, id).map_err(|e| JsError::new(&e.to_string()))
+pub fn wasm_lookup_ids(owner: &str, id: &str) -> Result<Vec<String>, JsValue> {
+    crate::fact_id::lookup_ids(owner, id).map_err(fact_error)
 }
 
 /// GraphQL query (`$ids` = `lookupIds`, `$owner`) for `confirmLookupParse`.
@@ -71,10 +82,18 @@ pub fn wasm_confirm_lookup_query() -> String {
 /// State of one fact: `"active"`, `"inactive"` or `"missing"`. `"missing"` is
 /// not a confirmed delete. Throws on an unreadable response or a bad id/owner.
 #[wasm_bindgen(js_name = "confirmLookupParse")]
-pub fn wasm_confirm_lookup_parse(owner: &str, id: &str, response_json: &str) -> Result<String, JsError> {
+pub fn wasm_confirm_lookup_parse(owner: &str, id: &str, response_json: &str) -> Result<String, JsValue> {
     confirm::parse_lookup_response(owner, id, response_json)
         .map(|s| s.as_str().to_string())
-        .map_err(|e| JsError::new(&e.to_string()))
+        .map_err(fact_error)
+}
+
+/// JSON text of the fact's row, byte for byte, or `undefined` when the subgraph
+/// answered without one. For any `facts(where: {id_in, owner})` query that
+/// selects `id`, `owner` and `isActive`. Throws like `confirmLookupParse`.
+#[wasm_bindgen(js_name = "selectFactRow")]
+pub fn wasm_select_fact_row(owner: &str, id: &str, response_json: &str) -> Result<Option<String>, JsValue> {
+    confirm::select_fact_row(owner, id, response_json).map_err(fact_error)
 }
 
 // ---------------------------------------------------------------------------

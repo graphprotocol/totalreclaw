@@ -5,7 +5,7 @@
 //! `compositeId` from subgraph/src/mapping.ts) and
 //! tests/parity/test_fact_ids_parity.py (PyO3).
 use serde_json::Value;
-use totalreclaw_core::confirm::{confirm_lookup_query, parse_lookup_response};
+use totalreclaw_core::confirm::{confirm_lookup_query, parse_lookup_response, select_fact_row};
 use totalreclaw_core::fact_id::{lookup_ids, to_payload_id, to_subgraph_id};
 use totalreclaw_core::{Error, Result};
 
@@ -60,6 +60,7 @@ fn invalid_owners_are_rejected() {
         check(o, to_payload_id(o, "f1"), &want);
         check(o, lookup_ids(o, "f1"), &want);
         check(o, parse_lookup_response(o, "f1", r#"{"facts":[]}"#).map(|s| s.as_str()), &want);
+        check(o, select_fact_row(o, "f1", r#"{"facts":[]}"#), &want);
     }
 }
 
@@ -74,6 +75,19 @@ fn lookup_responses_match_fixture() {
         // The caller may hold either form of the id.
         for form in [id.to_string(), to_subgraph_id(owner, id).unwrap()] {
             let got = parse_lookup_response(owner, &form, &body);
+            let row = select_fact_row(owner, &form, &body);
+            match c.get("row_index") {
+                Some(Value::Null) => assert_eq!(row.expect(name), None, "{name}"),
+                Some(n) => {
+                    let rows = &c["response"].get("data").unwrap_or(&c["response"])["facts"];
+                    let want = serde_json::to_string(&rows[n.as_u64().unwrap() as usize]).unwrap();
+                    assert_eq!(row.expect(name), Some(want), "{name}");
+                }
+                None => match row {
+                    Err(Error::Parse(m)) => assert!(m.contains(c["error"].as_str().unwrap()), "{name}: {m}"),
+                    other => panic!("{name}: expected Parse error, got {other:?}"),
+                },
+            }
             match c.get("state") {
                 Some(s) => assert_eq!(got.expect(name).as_str(), s.as_str().unwrap(), "{name}"),
                 None => match got {
@@ -89,25 +103,43 @@ fn lookup_responses_match_fixture() {
     assert!(matches!(parse_lookup_response(owner, foreign, r#"{"facts":[]}"#), Err(Error::InvalidInput(_))));
 }
 
+/// The row text comes back byte for byte: key order, number spelling, spacing.
+#[test]
+fn selected_row_is_verbatim() {
+    let owner = "0x00000000000000000000000000000000000000ab";
+    let row = r#"{ "z":1.10, "id":"f1","n":123456789012345678901234567890, "owner":"0x00000000000000000000000000000000000000AB","isActive":true,"s":"\u00e9"}"#;
+    let body = format!(r#"{{"data":{{"facts":[{row}]}}}}"#);
+    assert_eq!(select_fact_row(owner, "f1", &body).unwrap().as_deref(), Some(row));
+    assert!(matches!(select_fact_row(owner, "f1", "{not json"), Err(Error::Parse(_))));
+    assert!(matches!(select_fact_row(owner, "", &body), Err(Error::InvalidInput(_))));
+}
+
 #[test]
 fn lookup_query_is_owner_scoped() {
     let q = confirm_lookup_query();
     assert!(q.contains("$ids: [ID!]!, $owner: Bytes!"));
-    assert!(q.contains("id_in: $ids, owner: $owner }"));
+    assert!(q.contains("id_in: $ids, owner: $owner }, first: 2)"));
     for field in [" id\n", " owner\n", " isActive\n", " blockNumber\n"] {
         assert!(q.contains(field), "{field}");
     }
 }
 
-/// Drift guard: the exact key rule of the V2 mapping. The TS leg executes it.
+/// Drift guard: the key rule of the V2 mapping and the code that feeds it,
+/// without comments and whitespace. The TS leg has the same guard and also
+/// executes `compositeId`.
 #[test]
 fn mapping_key_rule_is_unchanged() {
+    let comments = regex::Regex::new(r"(?s)/\*.*?\*/|//[^\n]*").unwrap();
+    // Whitespace inside string literals is kept.
+    let tokens = regex::Regex::new(r#"("[^"\n]*")|\s+"#).unwrap();
+    let squash = |s: &str| tokens.replace_all(s, "$1").into_owned();
+    let mapping = squash(&comments.replace_all(MAPPING_TS, ""));
     for text in [
-        "  let prefix = senderHex + \":\";\n  if (payloadId.startsWith(prefix)) {\n    return payloadId;\n  }\n  return prefix + payloadId;\n}",
-        "let sender: Address = event.params.sender;\n  let senderHex = sender.toHexString();",
-        "let factId = compositeId(senderHex, payloadId);",
-        "fact!.owner = sender;",
+        r#"function compositeId(senderHex: string, payloadId: string): string { let prefix = senderHex + ":"; if (payloadId.startsWith(prefix)) { return payloadId; } return prefix + payloadId; }"#,
+        r#"let sender: Address = event.params.sender; let senderHex = sender.toHexString(); let decoded = decodeFact(data); let payloadId = decoded.id; if (payloadId == "") { payloadId = event.transaction.hash.toHexString() + "-" + event.logIndex.toString(); } let factId = compositeId(senderHex, payloadId); let fact = Fact.load(factId);"#,
+        r#"fact = new Fact(factId);"#,
+        r#"fact!.owner = sender;"#,
     ] {
-        assert!(MAPPING_TS.contains(text), "subgraph/src/mapping.ts key rule changed, update fact_id.rs: {text}");
+        assert!(mapping.contains(&squash(text)), "subgraph/src/mapping.ts key rule changed, update fact_id.rs: {text}");
     }
 }

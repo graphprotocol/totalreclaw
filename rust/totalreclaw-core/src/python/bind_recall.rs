@@ -164,3 +164,13 @@ pub(crate) fn py_confirm_lookup_parse(owner: &str, id: &str, response_json: &str
         .map(|s| s.as_str())
         .map_err(to_pyerr)
 }
+
+/// JSON text of the fact's row, byte for byte, or ``None`` when the subgraph
+/// answered without one. For any ``facts(where: {id_in, owner})`` query that
+/// selects ``id``, ``owner`` and ``isActive``. Raises like
+/// ``confirm_lookup_parse``.
+#[pyfunction]
+#[pyo3(name = "select_fact_row")]
+pub(crate) fn py_select_fact_row(owner: &str, id: &str, response_json: &str) -> PyResult<Option<String>> {
+    confirm::select_fact_row(owner, id, response_json).map_err(to_pyerr)
+}
