@@ -64,6 +64,9 @@ _FACT_KEYS = (
     "extra_metadata",
     "agent_name",
     "extracted_at",
+    # An extracted UPDATE keeps the fact it replaces; the drain tombstones it
+    # after the replacement lands (internal#804). Older entries lack it.
+    "existingFactId",
 )
 
 #: ``extracted_at`` format, the same as the write path's own timestamps.

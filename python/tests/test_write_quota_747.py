@@ -629,6 +629,115 @@ class TestDrain:
         assert client.pending_store.count() == 25
 
 
+class UpdateClient(QuotaClient):
+    """QuotaClient that records tombstones and knows which facts are pinned."""
+
+    def __init__(self, *a, pinned=(), pin_error=False, **kw):
+        super().__init__(*a, **kw)
+        self.tombstoned: list[str] = []
+        self.pinned = set(pinned)
+        self.pin_error = pin_error
+
+    async def get_fact_pin_status(self, fact_id):
+        if self.pin_error:
+            raise RuntimeError("relay read failed")
+        return fact_id in self.pinned
+
+    async def forget(self, fact_id, **kw):
+        self.tombstoned.append(fact_id)
+        return {"success": True}
+
+
+class TestQueuedUpdateTombstone:
+    """internal#804: a queued UPDATE tombstones the fact it replaces once the
+    replacement is stored, with the live path's pin and forget checks."""
+
+    def test_refused_update_keeps_existing_fact_id_in_the_queue(self, state_dir):
+        client = UpdateClient(remaining=0)
+        state = _state(client)
+        facts = _facts("User lives in Porto", action="UPDATE")
+        facts[0].existing_fact_id = "old-lisbon"
+        with patch("totalreclaw.agent.lifecycle.apply_pin_guard", new=AsyncMock(side_effect=lambda f, *a, **k: f)):
+            _run_extract(state, facts)
+        (entry,) = client.pending_store.take(10)
+        assert entry["fact"]["existingFactId"] == "old-lisbon"
+
+    def test_drain_tombstones_the_old_fact_after_the_replacement_lands(self, state_dir):
+        from totalreclaw.agent.lifecycle import drain_pending_stores
+
+        client = UpdateClient(
+            remaining=100,
+            recent=[{"id": "old-lisbon", "text": "User lives in Lisbon", "embedding": [1.0, 0.0], "pinned": False}],
+        )
+        client.pending_store.add(
+            [{"text": "User lives in Porto", "existingFactId": "old-lisbon"}], reason="write_quota",
+        )
+        with patch("totalreclaw.embedding.get_embedding", return_value=[1.0, 0.0]):
+            n = drain_pending_stores(_state(client))
+        # The near duplicate of the replaced fact is not dropped by the gate.
+        assert n == 1 and client.stored == ["User lives in Porto"]
+        assert client.tombstoned == ["old-lisbon"]
+        assert "existingFactId" not in client.sent[0]
+
+    def test_pinned_target_is_never_tombstoned(self, state_dir):
+        from totalreclaw.agent.lifecycle import drain_pending_stores
+
+        client = UpdateClient(remaining=100, pinned={"old-lisbon"})
+        client.pending_store.add(
+            [{"text": "User lives in Porto", "existingFactId": "old-lisbon"}], reason="write_quota",
+        )
+        with patch("totalreclaw.embedding.get_embedding", return_value=None):
+            assert drain_pending_stores(_state(client)) == 1
+        assert client.stored == ["User lives in Porto"] and client.tombstoned == []
+
+    def test_unknown_pin_state_does_not_tombstone(self, state_dir):
+        from totalreclaw.agent.lifecycle import drain_pending_stores
+
+        client = UpdateClient(remaining=100, pin_error=True)
+        client.pending_store.add(
+            [{"text": "User lives in Porto", "existingFactId": "old-lisbon"}], reason="write_quota",
+        )
+        with patch("totalreclaw.embedding.get_embedding", return_value=None):
+            assert drain_pending_stores(_state(client)) == 1
+        assert client.tombstoned == []
+
+    def test_target_the_user_forgot_is_not_tombstoned_again(self, state_dir):
+        from totalreclaw.agent.lifecycle import drain_pending_stores
+        from totalreclaw.forget_guard import ForgetLedger
+
+        client = UpdateClient(remaining=100)
+        client.forget_ledger = ForgetLedger.for_owner(client.eoa_address, secrets.token_bytes(32))
+        client.forget_ledger.record("old-lisbon", "User lives in Lisbon", None)
+        client.pending_store.add(
+            [{"text": "User lives in Porto", "existingFactId": "old-lisbon"}], reason="write_quota",
+        )
+        with patch("totalreclaw.embedding.get_embedding", return_value=None):
+            assert drain_pending_stores(_state(client)) == 1
+        assert client.tombstoned == []
+
+    def test_refused_again_does_not_tombstone_and_keeps_the_field(self, state_dir):
+        from totalreclaw.agent.lifecycle import drain_pending_stores
+
+        client = UpdateClient(remaining=0)
+        client.pending_store.add(
+            [{"text": "User lives in Porto", "existingFactId": "old-lisbon"}], reason="write_quota",
+        )
+        with patch("totalreclaw.embedding.get_embedding", return_value=None):
+            assert drain_pending_stores(_state(client)) == 0
+        assert client.tombstoned == []
+        (entry,) = client.pending_store.take(10)
+        assert entry["fact"]["existingFactId"] == "old-lisbon"
+
+    def test_old_queue_entries_without_the_field_drain_as_before(self, state_dir):
+        from totalreclaw.agent.lifecycle import drain_pending_stores
+
+        client = UpdateClient(remaining=100)
+        client.pending_store.add([{"text": "User likes tea"}], reason="write_quota")
+        with patch("totalreclaw.embedding.get_embedding", return_value=None):
+            assert drain_pending_stores(_state(client)) == 1
+        assert client.stored == ["User likes tea"] and client.tombstoned == []
+
+
 # ---------------------------------------------------------------------------
 # 5. totalreclaw_remember returns a structured error
 # ---------------------------------------------------------------------------

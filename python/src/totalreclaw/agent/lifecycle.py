@@ -1258,6 +1258,9 @@ def _auto_extract_inner(
             }
             if active_session_id:
                 fact_dict["extra_metadata"] = {"session_id": active_session_id}
+            if fact.action == "UPDATE" and fact.existing_fact_id:
+                # Only read by the retry queue (internal#804); the writer ignores it.
+                fact_dict["existingFactId"] = fact.existing_fact_id
             pending_store.append((fact, embedding, fact_dict))
 
         except InterpreterShutdownError:
@@ -1511,9 +1514,10 @@ def _process_batch_results(
 # A refusal used to drop the facts with a log line and tell nobody. Now the
 # refused facts go to an encrypted per-account queue (``agent.pending_store``),
 # the user is told once per session through the quota-warning slot, and the
-# queue is stored once a write succeeds again. Drained facts are stored as
-# plain ADDs: a queued UPDATE does not tombstone its old fact weeks later,
-# when that fact may have been pinned or changed.
+# queue is stored once a write succeeds again. Drained facts are stored
+# like any fact; a queued UPDATE also keeps ``existingFactId`` and, once its
+# replacement is stored, tombstones the old fact unless that fact is pinned,
+# its pin state is unknown or the user already forgot it (internal#804).
 # ---------------------------------------------------------------------------
 
 #: Facts stored per drain call: one batch, so a drain never stalls a turn or
@@ -1842,6 +1846,47 @@ def _resolve_maybe_entries(client, queue: PendingStoreQueue, entries: list[dict]
     return out, stored
 
 
+def _tombstone_replaced_fact(client, old_id: str, new_id: str) -> bool:
+    """Tombstone the fact a drained, queued UPDATE replaces (internal#804),
+    after the replacement landed. Same rules as the live UPDATE path, applied
+    now because the queue may have held the entry for a long time: a pinned
+    fact (or one whose pin state cannot be read) is never tombstoned, and a
+    fact the user already forgot is left alone. Never raises except for
+    interpreter shutdown. Returns True when a tombstone was written."""
+    if not isinstance(old_id, str) or not old_id or old_id == new_id:
+        return False
+    ledger = _forget_ledger(client)
+    if ledger is not None:
+        try:
+            if any(e.get("id") == old_id for e in ledger.entries()):
+                logger.info("pending store: queued UPDATE target already forgotten; not tombstoned again")
+                return False
+        except Exception as e:
+            logger.debug("forget ledger read failed: %s", type(e).__name__)
+    try:
+        pinned = bool(run_sync(client.get_fact_pin_status(old_id)))
+    except InterpreterShutdownError:
+        raise
+    except Exception as e:
+        if is_interpreter_shutdown_error(e):
+            raise InterpreterShutdownError(str(e)) from e
+        logger.info("pending store: queued UPDATE target not tombstoned (pin state unknown)")
+        return False
+    if pinned:
+        logger.info("pending store: queued UPDATE target is pinned; not tombstoned")
+        return False
+    try:
+        run_sync(client.forget(old_id))
+    except InterpreterShutdownError:
+        raise
+    except Exception as e:
+        if is_interpreter_shutdown_error(e):
+            raise InterpreterShutdownError(str(e)) from e
+        logger.warning("Failed to tombstone old fact %s after a queued UPDATE: %s", old_id, e)
+        return False
+    return True
+
+
 def _drain_entries(state: "AgentState", client, queue: PendingStoreQueue, entries: list[dict]) -> int:
     # #646/#650: settle the account's earlier writes first, so a ledger entry
     # for a dead op cannot hide a fact that was never stored, and resolve any
@@ -1874,8 +1919,12 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
 
     to_store: list[dict] = []
     to_store_entries: list[dict] = []
+    to_store_old: list[Optional[str]] = []  # fact each queued UPDATE replaces (internal#804)
     for entry in entries:
         fact = dict(entry["fact"])
+        old_id = fact.pop("existingFactId", None)
+        if not isinstance(old_id, str) or not old_id:
+            old_id = None
         _decode_legacy_queued_importance(fact)
         if _is_session_crystal(fact):
             # Stored the way session_debrief stores it: forget scrub per
@@ -1886,6 +1935,7 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
                 continue
             to_store.append(fact)
             to_store_entries.append(entry)
+            to_store_old.append(None)
             continue
         text = fact.get("text") or ""
         embedding = None
@@ -1902,7 +1952,13 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
             {"id": f"pending-{i}", "text": f["text"], "embedding": f.get("embedding")}
             for i, f in enumerate(to_store)
         ]
-        decision = decide_write(text, embedding, merge_candidates(client, recent, in_batch), mode="auto")
+        # An UPDATE is a near duplicate of the fact it replaces: leave that
+        # fact out of the gate, as the live path stores UPDATEs ungated.
+        decision = decide_write(
+            text, embedding,
+            merge_candidates(client, recent, in_batch, exclude_ids=[old_id] if old_id else ()),
+            mode="auto",
+        )
         if not decision.store:
             logger.info(
                 "pending store: dropping queued %s duplicate of %s",
@@ -1913,6 +1969,7 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
             fact["embedding"] = embedding
         to_store.append(fact)
         to_store_entries.append(entry)
+        to_store_old.append(old_id)
 
     if not to_store:
         return 0
@@ -1926,10 +1983,12 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
         results = per_fact_results(e, len(to_store))
         stored = 0
         back = []
-        for fact, entry, fact_id in zip(to_store, to_store_entries, results):
+        for fact, entry, old_id, fact_id in zip(to_store, to_store_entries, to_store_old, results):
             if fact_id:
                 record_write(client, fact_id, fact["text"], fact.get("embedding"))
                 stored += 1
+                if old_id:
+                    _tombstone_replaced_fact(client, old_id, fact_id)
             else:
                 back.append(entry)
         queue.put_back(back)
@@ -1949,10 +2008,12 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
 
     stored = 0
     not_stored = []
-    for fact, entry, fact_id in zip(to_store, to_store_entries, results):
+    for fact, entry, old_id, fact_id in zip(to_store, to_store_entries, to_store_old, results):
         if fact_id:
             record_write(client, fact_id, fact["text"], fact.get("embedding"))
             stored += 1
+            if old_id:
+                _tombstone_replaced_fact(client, old_id, fact_id)
         else:
             not_stored.append(entry)
     # #646/#650: a group that never reached the bundler goes back as it was; a
