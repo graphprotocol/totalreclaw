@@ -1204,16 +1204,20 @@ export function supportsJsonObjectResponseFormat(baseUrl: string | undefined): b
   return JSON_OBJECT_PROVIDER_HINTS.some((h) => lower.includes(h));
 }
 
-async function chatCompletionOpenAI(
+/**
+ * Request body for an OpenAI-format chat completion. Exported for tests.
+ *
+ * OpenAI reasoning models (`o*`, `gpt-5*` on api.openai.com) reject a
+ * non-default `temperature` with a 400, so `temperature` is left out when
+ * `reasoning_effort` is sent to one. No retry ladder steps down on that 400.
+ */
+export function buildOpenAIRequestBody(
   config: LLMClientConfig,
   messages: ChatMessage[],
   maxTokens: number,
   temperature: number,
-  timeoutMs: number,
   extra?: Pick<ChatCompletionOptions, 'structuredOutput' | 'reasoningEffort'>,
-): Promise<string | null> {
-  const url = `${config.baseUrl}/chat/completions`;
-
+): Record<string, unknown> {
   const body: Record<string, unknown> = {
     model: config.model,
     messages,
@@ -1233,9 +1237,26 @@ async function chatCompletionOpenAI(
     body.response_format = { type: 'json_object' };
   }
   if (extra?.reasoningEffort && supportsReasoningEffort(config.baseUrl, config.model)) {
-    if (config.baseUrl.toLowerCase().includes('openrouter.ai')) body.reasoning = { effort: extra.reasoningEffort };
-    else body.reasoning_effort = extra.reasoningEffort;
+    if (config.baseUrl.toLowerCase().includes('openrouter.ai')) {
+      body.reasoning = { effort: extra.reasoningEffort };
+    } else {
+      body.reasoning_effort = extra.reasoningEffort;
+      delete body.temperature; // reasoning models reject a non-default temperature
+    }
   }
+  return body;
+}
+
+async function chatCompletionOpenAI(
+  config: LLMClientConfig,
+  messages: ChatMessage[],
+  maxTokens: number,
+  temperature: number,
+  timeoutMs: number,
+  extra?: Pick<ChatCompletionOptions, 'structuredOutput' | 'reasoningEffort'>,
+): Promise<string | null> {
+  const url = `${config.baseUrl}/chat/completions`;
+  const body = buildOpenAIRequestBody(config, messages, maxTokens, temperature, extra);
 
   try {
     const res = await fetch(url, {
