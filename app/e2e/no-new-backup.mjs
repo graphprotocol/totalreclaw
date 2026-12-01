@@ -1,7 +1,7 @@
 /**
  * E2E: the app creates no phrase backup. Bootstrap with a passkey that lacks
  * PRF -> "Try a different passkey" retries with the SAME phrase -> vault works,
- * no /v1/escrow* write was issued, Settings offers no way to make a backup.
+ * no /v1/escrow* write was issued, and the written phrase reopens it.
  * Against STAGING. Run: dev server on :5173 (VITE_SERVER_URL=staging), then
  * `node e2e/no-new-backup.mjs`.
  *
@@ -93,13 +93,30 @@ try {
   await page.waitForURL("**/memory", { timeout: 30000 });
   check("retry with the kept phrase lands on a working vault", page.url().endsWith("/memory"));
 
-  check("no POST /v1/escrow was issued", !requestedPaths.includes("POST /v1/escrow"));
+  check("no /v1/escrow request of any kind", !requestedPaths.some((p) => p.includes("/v1/escrow")));
 
   await page.goto(`${BASE}/settings`, { waitUntil: "domcontentloaded" });
-  await page.getByText("No relay backups.").waitFor({ timeout: 10000 });
-  check("Settings lists no backups", true);
+  await page.getByText("We can’t recover your vault.", { exact: false }).waitFor({ timeout: 10000 });
   check("Settings offers no way to make one", (await page.getByRole("button", { name: /back ?up/i }).count()) === 0);
   check("Settings says we can't recover the vault", (await page.getByText("We can’t recover your vault.", { exact: false }).count()) > 0);
+
+  // Phrase recovery on a wiped device opens the SAME vault.
+  const account = await page.evaluate(() => JSON.parse(sessionStorage.getItem("totalreclaw-spa:session:v1")).walletAddress);
+  await page.evaluate(() => new Promise((res) => {
+    localStorage.clear();
+    sessionStorage.clear();
+    const del = indexedDB.deleteDatabase("keyval-store");
+    del.onsuccess = del.onerror = del.onblocked = () => res();
+  }));
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForURL("**/unlock", { timeout: 15000 });
+  await page.getByText("I already have one", { exact: true }).click();
+  await page.getByPlaceholder("twelve words separated by spaces").fill(words.join(" "));
+  await page.getByRole("button", { name: "Restore & enrol passkey" }).click();
+  await page.waitForURL("**/memory", { timeout: 30000 });
+  const again = await page.evaluate(() => JSON.parse(sessionStorage.getItem("totalreclaw-spa:session:v1")).walletAddress);
+  check("the written phrase reopens the same Smart Account", again === account);
+  check("still no /v1/escrow request", !requestedPaths.some((p) => p.includes("/v1/escrow")));
 } catch (e) {
   out(`EXCEPTION: ${e.message}`);
   failed = true;

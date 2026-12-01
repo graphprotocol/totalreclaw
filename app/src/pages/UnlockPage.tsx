@@ -1,8 +1,8 @@
-import { useState, useCallback, useRef } from "react";
+import { useState, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import { useCrypto } from "../contexts/CryptoContext";
 import { isMnemonicValid } from "../lib/crypto";
-import { mapUnlockError, type UnlockErrorContext } from "../lib/errorTaxonomy";
+import { mapUnlockError } from "../lib/errorTaxonomy";
 import type { BootstrapIntent } from "./BootstrapPage";
 
 /**
@@ -12,7 +12,7 @@ import type { BootstrapIntent } from "./BootstrapPage";
  * front door has no confirm (passkey review §4.4).
  */
 export const CREATE_AFTER_FAILED_RECOVERY_CONFIRM =
-  "Start a new, empty vault instead? Your existing vault isn’t deleted. You can still recover it later with its recovery phrase or a backup you already have.";
+  "Start a new, empty vault instead? Your existing vault isn’t deleted. You can still recover it later with its recovery phrase.";
 
 export function createVaultConfirmMessage(recoveryFailed: boolean): string | null {
   return recoveryFailed ? CREATE_AFTER_FAILED_RECOVERY_CONFIRM : null;
@@ -56,30 +56,27 @@ function ErrorBanner({ message }: { message: string | null }) {
 }
 
 export function UnlockPage() {
-  const { status, unlock, unlockWithPhrase, restoreFromEscrow, restoreFromFile } = useCrypto();
+  const { status, unlock, unlockWithPhrase } = useCrypto();
   const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   const [showPhrase, setShowPhrase] = useState(false);
   const [phrase, setPhrase] = useState("");
-  // No-vault branch only: front door first, recovery choices behind "I already have one".
+  // No-vault branch only: front door first, phrase entry behind "I already have one".
   const [noVaultView, setNoVaultView] = useState<"front" | "recover">("front");
   const [recoveryFailed, setRecoveryFailed] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const goVault = useCallback(() => navigate("/memory", { replace: true }), [navigate]);
 
   const runGuarded = useCallback(
-    async (context: UnlockErrorContext, fn: () => Promise<void>) => {
+    async (fn: () => Promise<void>) => {
       setBusy(true);
       setError(null);
-      setNotice(null);
       try {
         await fn();
       } catch (e) {
         setRecoveryFailed(true); // only read on the no-vault branch
-        setError(mapUnlockError(e, context).message);
+        setError(mapUnlockError(e).message);
       } finally {
         setBusy(false);
       }
@@ -87,64 +84,18 @@ export function UnlockPage() {
     [],
   );
 
-  /** A recovery attempt finished without unlocking: show why, and remember it. */
-  const recoveryNotice = useCallback((message: string) => {
-    setRecoveryFailed(true);
-    setNotice(message);
-  }, []);
-
   const handlePasskey = useCallback(
     () =>
-      runGuarded("local", async () => {
+      runGuarded(async () => {
         await unlock();
         goVault();
       }),
     [runGuarded, unlock, goVault],
   );
 
-  const handleRecoverWithPasskey = useCallback(
-    () =>
-      runGuarded("escrow", async () => {
-        const result = await restoreFromEscrow();
-        if (result === "no-escrow") {
-          recoveryNotice(
-            "We couldn’t find a backup for this passkey. Try a different passkey, or use your recovery phrase.",
-          );
-          return;
-        }
-        goVault();
-      }),
-    [runGuarded, restoreFromEscrow, goVault, recoveryNotice],
-  );
-
-  const handleFileChange = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
-      e.target.value = ""; // allow re-selecting the same file later
-      if (!file) return;
-      void runGuarded("file", async () => {
-        const result = await restoreFromFile(file);
-        if (result === "bad-file") {
-          recoveryNotice("This doesn’t look like a TotalReclaw backup file.");
-          return;
-        }
-        if (result === "unsupported-version") {
-          recoveryNotice("This backup was made by a newer version of TotalReclaw.");
-          return;
-        }
-        if (result === "wrong-passkey") {
-          recoveryNotice("This backup was made with a different passkey.");
-          return;
-        }
-        goVault();
-      });
-    },
-    [runGuarded, restoreFromFile, goVault, recoveryNotice],
-  );
-
   const handlePhrase = useCallback(
     () =>
-      runGuarded("local", async () => {
+      runGuarded(async () => {
         await unlockWithPhrase(phrase.trim().toLowerCase(), { reEnrol: true });
         goVault();
       }),
@@ -181,8 +132,8 @@ export function UnlockPage() {
         disabled={busy}
         onClick={() => {
           setError(null);
-          setNotice(null);
           setShowPhrase(false);
+          setNoVaultView("front"); // only read on the no-vault branch
         }}
         className="mt-2 w-full rounded-control px-5 py-2 text-sm font-semibold text-ink-muted hover:text-ink"
       >
@@ -191,7 +142,7 @@ export function UnlockPage() {
     </div>
   );
 
-  // ---- no local VaultRecord: front door, then the recovery choices (§6.3) ----
+  // ---- no local VaultRecord: front door, then phrase entry ----
   if (status === "no-vault" && noVaultView === "front") {
     return (
       <Shell>
@@ -204,68 +155,21 @@ export function UnlockPage() {
     return (
       <Shell>
         <h1 className="font-display text-3xl font-semibold text-ink">Welcome back.</h1>
-        <p className="mt-3 text-ink-muted">Recover your vault on this device.</p>
+        <p className="mt-3 text-ink-muted">
+          Enter your recovery phrase to open your vault on this device. This device will enrol its own
+          passkey.
+        </p>
         <ErrorBanner message={error} />
-        {notice && <p className="mt-4 rounded-control bg-surface px-3 py-2 text-sm text-ink-muted ring-1 ring-hairline">{notice}</p>}
-
-        {!showPhrase ? (
-          <div className="mt-8 space-y-3">
-            <button
-              disabled={busy}
-              onClick={handleRecoverWithPasskey}
-              className="w-full rounded-control bg-clay px-5 py-3 font-semibold text-warm-white transition duration-200 ease-keeper hover:bg-clay-deep disabled:opacity-50"
-            >
-              {busy ? "Recovering…" : "Recover with passkey"}
-            </button>
-            <button
-              disabled={busy}
-              onClick={() => fileInputRef.current?.click()}
-              className="w-full rounded-control bg-surface px-5 py-3 font-semibold text-ink ring-1 ring-hairline transition duration-200 ease-keeper hover:ring-clay disabled:opacity-50"
-            >
-              Open a backup file
-            </button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="application/json"
-              onChange={handleFileChange}
-              className="hidden"
-            />
-            <button
-              disabled={busy}
-              onClick={() => {
-                setError(null);
-                setNotice(null);
-                setShowPhrase(true);
-              }}
-              className="w-full rounded-control px-5 py-2 text-sm font-semibold text-ink-muted hover:text-ink"
-            >
-              Use recovery phrase instead
-            </button>
-            <div className="flex justify-center gap-4 pt-2">
-              <button
-                disabled={busy}
-                onClick={() => {
-                  setError(null);
-                  setNotice(null);
-                  setNoVaultView("front");
-                }}
-                className="text-xs font-semibold text-ink-muted hover:text-ink"
-              >
-                Back
-              </button>
-              <button
-                disabled={busy}
-                onClick={handleCreateNew}
-                className="text-xs font-semibold text-ink-muted underline decoration-dotted hover:text-ink"
-              >
-                Create a new vault instead
-              </button>
-            </div>
-          </div>
-        ) : (
-          phraseEntry
-        )}
+        {phraseEntry}
+        <div className="flex justify-center pt-2">
+          <button
+            disabled={busy}
+            onClick={handleCreateNew}
+            className="text-xs font-semibold text-ink-muted underline decoration-dotted hover:text-ink"
+          >
+            Create a new vault instead
+          </button>
+        </div>
       </Shell>
     );
   }

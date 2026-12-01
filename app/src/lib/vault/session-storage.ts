@@ -76,7 +76,7 @@ function b64ToBytes(s: string): Uint8Array {
 /**
  * Persist the unlocked session so a refresh in this tab can skip the
  * passkey. Called ONLY from `enterUnlocked()` — i.e. once per real passkey
- * assertion (bootstrap, unlock, restoreFromEscrow/File, phrase recovery) —
+ * assertion (bootstrap, unlock, phrase recovery) —
  * so `unlocked_at` anchors the 8h absolute-max-age window to that assertion,
  * not to any later same-tab restore.
  */

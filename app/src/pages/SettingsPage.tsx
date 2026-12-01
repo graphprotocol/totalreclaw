@@ -1,19 +1,18 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useCrypto } from "../contexts/CryptoContext";
 import { useVault } from "../hooks/useVault";
-import { getAccount, listEscrow, deleteEscrow, type EscrowRecordMeta } from "../lib/api";
+import { getAccount } from "../lib/api";
 import { AppHeader } from "../components/AppHeader";
 import { toExportJson, toExportMarkdown, exportFilename } from "../lib/export";
 import { download } from "../lib/download";
-import { getLastFileBackupAt } from "../lib/vault/fileBackupRecord";
 import type { VaultItem } from "../lib/types";
 import {
-  recoveryPhraseStatus,
   FORGET_DEVICE_CONFIRM,
-  SETTINGS_NO_RECOVERY_COPY,
+  NO_RECOVERY_COPY,
   PASSKEY_NOT_BACKUP_COPY,
+  PHRASE_NOT_STORED_COPY,
 } from "../lib/recoveryStatusCopy";
 
 /** Sensitive-action gate (#323): the file is unencrypted plaintext. */
@@ -41,102 +40,6 @@ function Section({ title, children }: { title: string; children: React.ReactNode
   );
 }
 
-function formatDate(iso: string | null): string {
-  if (!iso) return "never";
-  try {
-    return new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
-  } catch {
-    return iso;
-  }
-}
-
-/** Relay backups for the unlocked vault. Shared (same query key) by both Settings sections. */
-function useEscrowRecords() {
-  const { keys, smartAccount } = useCrypto();
-  return useQuery({
-    queryKey: ["escrow-records", smartAccount],
-    queryFn: () => listEscrow(keys!),
-    enabled: !!keys,
-    retry: false,
-  });
-}
-
-function PasskeysAndBackupSection() {
-  const { keys, smartAccount } = useCrypto();
-  const queryClient = useQueryClient();
-  const [busyId, setBusyId] = useState<string | null>(null);
-
-  const { data: records, isError: recordsErrored, isLoading: recordsLoading } = useEscrowRecords();
-
-  const invalidate = () => queryClient.invalidateQueries({ queryKey: ["escrow-records", smartAccount] });
-
-  const onRemove = async (record: EscrowRecordMeta) => {
-    if (
-      !confirm(
-        "Remove this backup?\n\nYou won’t be able to recover your vault with that passkey any more. Make sure you have your written recovery phrase first.",
-      )
-    ) {
-      return;
-    }
-    setBusyId(record.escrowId);
-    try {
-      await deleteEscrow(keys!, record.escrowId);
-      await invalidate();
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const lastFileBackup = smartAccount ? getLastFileBackupAt(smartAccount) : null;
-
-  return (
-    <Section title="Existing backups">
-      <p>
-        TotalReclaw no longer makes backups of recovery phrases. Any backup you already have still
-        works for now. Check that you have your written recovery phrase before you remove one.
-      </p>
-      <p className="mt-2 text-xs">
-        We can’t show which row belongs to which device — the relay only knows labels, and a row’s
-        handle is only derivable by its own passkey. Dates usually identify them well enough. If it’s
-        genuinely ambiguous, remove one only if you have your written recovery phrase.
-      </p>
-
-      <ul className="mt-3 space-y-2">
-        {(records ?? []).map((r) => (
-          <li key={r.escrowId} className="flex items-center justify-between gap-3 text-xs">
-            <span>
-              {r.label ?? "Passkey backup"} · added {formatDate(r.createdAt)} · last used{" "}
-              {formatDate(r.lastFetchedAt)}
-            </span>
-            <button
-              disabled={busyId === r.escrowId}
-              onClick={() => onRemove(r)}
-              className="shrink-0 rounded-control px-2 py-1 font-semibold text-clay-deep hover:bg-clay-tint disabled:opacity-50"
-            >
-              Remove
-            </button>
-          </li>
-        ))}
-        {recordsLoading && <li className="text-xs text-ink-muted">Loading…</li>}
-        {recordsErrored && (
-          <li className="text-xs text-ink-muted">Couldn’t reach TotalReclaw to check your backups.</li>
-        )}
-        {!recordsLoading && !recordsErrored && records?.length === 0 && (
-          <li className="text-xs text-ink-muted">No relay backups.</li>
-        )}
-      </ul>
-
-      {lastFileBackup && (
-        <p className="mt-4 text-xs">
-          Encrypted file downloaded:{" "}
-          <span className="font-semibold text-ink">{formatDate(lastFileBackup)}</span>
-          <span className="text-ink-muted"> — it still works for now, with the passkey that made it.</span>
-        </p>
-      )}
-    </Section>
-  );
-}
-
 export function SettingsPage() {
   const { keys, smartAccount, chainId, forgetDevice } = useCrypto();
   const navigate = useNavigate();
@@ -148,11 +51,6 @@ export function SettingsPage() {
     enabled: !!keys,
   });
   const [busy, setBusy] = useState(false);
-  const { data: escrowRecords } = useEscrowRecords();
-  const phraseStatus = recoveryPhraseStatus({
-    relayBackups: escrowRecords ? escrowRecords.length : null,
-    fileBackupAt: smartAccount ? getLastFileBackupAt(smartAccount) : null,
-  });
 
   const onForget = async () => {
     if (!confirm(FORGET_DEVICE_CONFIRM)) {
@@ -195,11 +93,9 @@ export function SettingsPage() {
 
         <Section title="Security & recovery">
           <p>This device is unlocked with a passkey. {PASSKEY_NOT_BACKUP_COPY}</p>
-          <p className="mt-2">{phraseStatus}</p>
-          <p className="mt-2 font-semibold text-ink">{SETTINGS_NO_RECOVERY_COPY}</p>
+          <p className="mt-2">{PHRASE_NOT_STORED_COPY}</p>
+          <p className="mt-2 font-semibold text-ink">{NO_RECOVERY_COPY}</p>
         </Section>
-
-        <PasskeysAndBackupSection />
 
         <Section title="Export">
           <p>

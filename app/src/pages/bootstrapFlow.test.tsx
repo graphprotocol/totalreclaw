@@ -11,7 +11,8 @@ const A = "abandon abandon abandon abandon abandon abandon abandon abandon aband
 const B = "legal winner thank year wave sausage worth useful legal winner thank yellow";
 const bootstrap = vi.fn();
 const generatePhrase = vi.fn();
-vi.mock("../contexts/CryptoContext", () => ({ useCrypto: () => ({ bootstrap, generatePhrase }) }));
+const unlockWithPhrase = vi.fn();
+vi.mock("../contexts/CryptoContext", () => ({ useCrypto: () => ({ bootstrap, generatePhrase, status: "no-vault", unlock: vi.fn(), unlockWithPhrase }) }));
 vi.mock("../lib/auth/prf-support", async (orig) => ({
   ...(await orig<typeof import("../lib/auth/prf-support")>()),
   assessPasskeySupport: async () => "ok",
@@ -163,5 +164,27 @@ describe("a failed setup keeps the phrase", () => {
     await click("Start over");
     await click("I have a recovery phrase");
     expect(host.querySelector("textarea")!.value).toBe("");
+  });
+});
+
+describe("phrase recovery on a device with no vault", () => {
+  it("a failed attempt keeps the typed phrase, and retry sends the identical one", async () => {
+    const { UnlockPage } = await import("./UnlockPage");
+    unlockWithPhrase.mockReset().mockRejectedValueOnce(new Error("Passkey enrolment was cancelled."));
+    await act(async () => root.render(<MemoryRouter key="unlock"><UnlockPage /></MemoryRouter>));
+    await click("I already have one");
+    await type(host.querySelector("textarea")!, A);
+    await click("Restore & enrol passkey");
+    expect(host.querySelector("textarea")!.value).toBe(A);
+    await click("Restore & enrol passkey");
+    expect(unlockWithPhrase.mock.calls).toEqual([[A, { reEnrol: true }], [A, { reEnrol: true }]]);
+  });
+
+  it("offers the phrase as the only way in", async () => {
+    const { UnlockPage } = await import("./UnlockPage");
+    await act(async () => root.render(<MemoryRouter key="unlock"><UnlockPage /></MemoryRouter>));
+    await click("I already have one");
+    expect(text()).not.toMatch(/Recover with passkey|backup/i);
+    expect(host.querySelectorAll("input")).toHaveLength(0);
   });
 });

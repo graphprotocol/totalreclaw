@@ -28,7 +28,7 @@ export function App() {
   // A device with NO local VaultRecord routes to /unlock, not /bootstrap.
   // /unlock shows the front door there: "Create a vault" (primary, goes to
   // /bootstrap with intent "create") and "I already have one" (the recovery
-  // choices from spa-passkey-unlock.md §6.3: passkey, backup file, phrase).
+  // path: recovery phrase entry).
   // `/bootstrap` is otherwise only reached by a deep link.
   const home = status === "unlocked" ? "/memory" : "/unlock";
 

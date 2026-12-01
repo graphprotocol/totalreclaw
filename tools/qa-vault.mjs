@@ -304,8 +304,13 @@ async function driveUnlock(page, phrase) {
   if (await frontDoor.isVisible().catch(() => false)) {
     await frontDoor.click();
   }
-  await ladder.waitFor({ timeout: 15000 });
-  await ladder.click();
+  // Since the phrase backups were removed, "I already have one" opens phrase
+  // entry directly; a locked vault (and older builds) show the ladder first.
+  const entry = page.locator('textarea[placeholder="twelve words separated by spaces"]');
+  await Promise.race([entry.waitFor({ timeout: 15000 }), ladder.waitFor({ timeout: 15000 })]).catch(() =>
+    ladder.waitFor({ timeout: 15000 }),
+  );
+  if (!(await entry.isVisible().catch(() => false))) await ladder.click();
 
   await page.waitForSelector(
     'textarea[placeholder="twelve words separated by spaces"]',

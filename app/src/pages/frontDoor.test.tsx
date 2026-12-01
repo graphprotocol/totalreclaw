@@ -9,8 +9,6 @@ vi.mock("../contexts/CryptoContext", () => ({
     status: cryptoState.status,
     unlock: vi.fn(),
     unlockWithPhrase: vi.fn(),
-    restoreFromEscrow: vi.fn(),
-    restoreFromFile: vi.fn(),
     generatePhrase: vi.fn(),
     bootstrap: vi.fn(),
   }),

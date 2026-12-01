@@ -31,7 +31,6 @@ import { passkeyUserName } from "../lib/auth/passkeyName";
 import { enrolPasskey, getPrfSecret, PrfUnsupportedError } from "../lib/auth/passkey";
 import { wrapKey, unwrapKey, deriveMasterWrapSecret } from "../lib/auth/wrap";
 import { runWithMasterKey } from "../lib/auth/master";
-import { restoreFromEscrowCore, restoreFromFileCore } from "../lib/vault/recovery";
 import {
   saveVaultRecord,
   loadVaultRecord,
@@ -81,18 +80,6 @@ interface CryptoContextValue {
     mnemonic: string,
     opts?: { reEnrol?: boolean; chainId?: number; userName?: string },
   ) => Promise<void>;
-  /**
-   * Recover a vault on a device with no local VaultRecord, using only a
-   * (typically synced) passkey. "no-escrow" is an expected outcome — this
-   * passkey has no backup (spa-passkey-unlock.md §6.1).
-   */
-  restoreFromEscrow: () => Promise<"unlocked" | "no-escrow">;
-  /**
-   * Recover from a downloaded encrypted backup file (D-1 amendment). See
-   * spa-passkey-unlock.md §6.4 for why "wrong-passkey" is a distinct AEAD
-   * signal from the relay path's 404.
-   */
-  restoreFromFile: (file: File) => Promise<"unlocked" | "bad-file" | "unsupported-version" | "wrong-passkey">;
   /** A.2: transiently unwrap the master key to sign a UserOp. Throws until A.2. */
   withMasterKey: <T>(fn: (masterPriv: Uint8Array) => Promise<T>) => Promise<T>;
   /** Zero in-RAM keys; return to the locked screen. */
@@ -282,26 +269,6 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
     [enterUnlocked],
   );
 
-  const restoreFromEscrow = useCallback<CryptoContextValue["restoreFromEscrow"]>(async () => {
-    const result = await restoreFromEscrowCore(SERVER_URL, DEFAULT_CHAIN_ID);
-    if (result.status === "no-escrow") return "no-escrow";
-    credIdRef.current = result.credentialId;
-    enterUnlocked(result.sk, result.smartAccount, result.chainId);
-    return "unlocked";
-  }, [enterUnlocked]);
-
-  const restoreFromFile = useCallback<CryptoContextValue["restoreFromFile"]>(
-    async (file: File) => {
-      const text = await file.text();
-      const result = await restoreFromFileCore(text, SERVER_URL, DEFAULT_CHAIN_ID);
-      if (result.status !== "unlocked") return result.status;
-      credIdRef.current = result.credentialId;
-      enterUnlocked(result.sk, result.smartAccount, result.chainId);
-      return "unlocked";
-    },
-    [enterUnlocked],
-  );
-
   const withMasterKey = useCallback<CryptoContextValue["withMasterKey"]>(async (fn) => {
     // A.2: transiently unwrap the master wallet key to sign one UserOp, then
     // zero. Reuses the exact primitives unlock() uses — a fresh PRF assertion
@@ -391,8 +358,6 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
         bootstrap,
         unlock,
         unlockWithPhrase,
-        restoreFromEscrow,
-        restoreFromFile,
         withMasterKey,
         lock,
         forgetDevice,

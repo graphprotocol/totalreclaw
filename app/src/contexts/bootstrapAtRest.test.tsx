@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "fake-indexeddb/auto";
-import { it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -24,6 +24,11 @@ type Ctx = ReturnType<typeof useCrypto>;
 let ctx: Ctx;
 const Grab = () => ((ctx = useCrypto()), null);
 
+// The two ways a phrase enters the app; both must leave nothing behind.
+describe.each([
+  ["bootstrap", () => ctx.bootstrap({ mnemonic: MNEMONIC })],
+  ["phrase recovery", () => ctx.unlockWithPhrase(MNEMONIC, { reEnrol: true })],
+] as const)("%s", (_name, enter) => {
 let root: Root;
 const requests: string[] = [];
 const bodies: string[] = [];
@@ -37,13 +42,13 @@ beforeEach(async () => {
     requests.push(`${init?.method ?? "GET"} ${new URL(String(url)).pathname}`);
     if (init?.body) bodies.push(String(init.body));
     return new Response(
-      JSON.stringify({ success: true, smart_account: "0x" + "12".repeat(20), address: "0x" + "12".repeat(20), user_id: "u", escrow_id: "e" }),
+      JSON.stringify({ success: true, smart_account: "0x" + "12".repeat(20), address: "0x" + "12".repeat(20), user_id: "u" }),
       { status: 200, headers: { "Content-Type": "application/json" } },
     );
   });
   root = createRoot(document.createElement("div"));
   await act(async () => root.render(<QueryClientProvider client={new QueryClient()}><CryptoProvider><Grab /></CryptoProvider></QueryClientProvider>));
-  await act(async () => ctx.bootstrap({ mnemonic: MNEMONIC }));
+  await act(async () => enter());
 });
 afterEach(async () => {
   await act(async () => root.unmount());
@@ -86,8 +91,23 @@ it("no mnemonic in localStorage, sessionStorage or the IndexedDB record", async 
   expect(localStorage.length).toBe(0);
 });
 
-it("no /v1/escrow request and no phrase in any request during bootstrap", () => {
+it("no /v1/escrow request and no phrase in any request", () => {
   expect(requests.length).toBeGreaterThan(0);
   expect(requests.filter((r) => r.includes("/v1/escrow"))).toEqual([]);
   expect(bodies.join("\n")).not.toContain(MNEMONIC);
+});
+
+it("later use (lock, passkey unlock, forget) makes no /v1/escrow request", async () => {
+  await act(async () => ctx.lock());
+  await act(async () => ctx.unlock());
+  await act(async () => ctx.forgetDevice());
+  expect(requests.filter((r) => r.includes("/v1/escrow"))).toEqual([]);
+});
+});
+
+it("no source file mentions an escrow route", () => {
+  const files = import.meta.glob("../**/*.{ts,tsx}", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+  const hits = Object.entries(files).filter(([f, src]) => !/\.test\.tsx?$/.test(f) && /\/v1\/escrow/.test(src));
+  expect(Object.keys(files).length).toBeGreaterThan(50);
+  expect(hits.map(([f]) => f)).toEqual([]);
 });
