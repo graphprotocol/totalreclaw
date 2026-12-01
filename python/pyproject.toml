@@ -24,7 +24,7 @@ name = "totalreclaw"
 # now `2.4.5`, so RCs cut as `2.4.5rcN` outrank `2.4.4` and the
 # version-agnostic install path lands them. NEVER leave the base equal to
 # an already-published stable.
-version = "2.6.0"
+version = "2.7.0"
 description = "End-to-end encrypted memory for AI agents — Python client (Memory Taxonomy v1)"
 readme = "README.md"
 license = "MIT"
@@ -72,7 +72,10 @@ dependencies = [
     # (Hermes QA of 2.6.0rc1, H13) and the pinned-candidate name match in the
     # contradiction resolver (H14) first ship in core 2.7.0rc2. The client
     # prefers the core binding, so an older core keeps the old behaviour.
-    "totalreclaw-core>=2.7.0,<3.0.0",
+    # >=2.8.0rc1: the client now calls the same-fact judge functions and
+    # needs the behaviour of core PR #814, first shipped in core 2.8.0. The
+    # floor moves to `>=2.8.0` in the stable PR.
+    "totalreclaw-core>=2.8.0rc1,<3.0.0",
     # <1: httpx 1.0 (pre-releases on PyPI since 2026-08-31, e.g. 1.0.dev6) is a
     # rewrite with no `httpx.HTTPStatusError`, which `relay.py` subclasses at
     # import time (`RelayReadError`, #662). Any `pip install --pre totalreclaw`
