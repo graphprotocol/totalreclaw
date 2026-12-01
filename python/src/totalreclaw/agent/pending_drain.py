@@ -341,3 +341,23 @@ def has_pending(owner: OwnerSpec, path: Optional[Path] = None) -> bool:
     # against the lowered raw text avoids parsing every line.
     raw_lc = raw.lower()
     return any(f'"owner": "{addr}"' in raw_lc for addr in accept)
+
+
+def count_pending(owner: OwnerSpec, path: Optional[Path] = None) -> int:
+    """How many queued batches match ``owner`` (0 on a missing or unreadable
+    file). Same matching as :func:`has_pending`; for log lines only."""
+    pending = path or _pending_path()
+    if not pending.exists():
+        return 0
+    try:
+        raw = pending.read_text(encoding="utf-8")
+    except Exception:
+        return 0
+    accept = _normalize_owners(owner)
+    if not accept:
+        return 0
+    n = 0
+    for line in raw.lower().splitlines():
+        if any(f'"owner": "{addr}"' in line for addr in accept):
+            n += 1
+    return n

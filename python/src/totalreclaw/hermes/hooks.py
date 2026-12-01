@@ -34,11 +34,13 @@ from totalreclaw.agent.lifecycle import (
     _outage_streak,
     STORE_DEDUP_THRESHOLD,
 )
+from totalreclaw import read_backoff
 from totalreclaw.agent.loop_runner import run_sync
 from totalreclaw.agent.pending_drain import (
     discard_record as _discard_pending_record,
     drain_pending,
     enqueue_messages as _enqueue_messages,
+    count_pending,
     has_pending,
 )
 from totalreclaw.agent.recall import auto_recall
@@ -609,7 +611,12 @@ def on_session_start(state: "PluginState", **kwargs) -> None:
     # on the OTHER side of that split, silently missing queued batches.
     try:
         owners = _owner_addresses(state)
-        if owners and has_pending(owners):
+        outage = read_backoff.current() if owners else None
+        if outage is not None and has_pending(owners):
+            # Relay reads are failing (5xx / network): leave the batches queued
+            # for a later session instead of spending the budget on reads.
+            logger.info(read_backoff.describe(outage, "session-start drain", count_pending(owners)))
+        elif owners and has_pending(owners):
             batches = drain_pending(owners, with_meta=True)
             recovered_count = _drain_into_state(state, batches)
             if recovered_count > 0:
@@ -1583,18 +1590,22 @@ def _finalize_one_conversation(state: "PluginState", deadline: Optional[float] =
     all_messages = list(state.get_all_messages())
     if state.has_unprocessed_messages():
         unprocessed = list(state.get_unprocessed_messages())
-        if deadline - _clock() < _stage_estimate("extract"):
-            # Does not fit: hand the work to the next session's drain. When the
-            # segment qualifies for a Crystal the whole conversation goes, so
-            # the drain can write it too.
+        outage = read_backoff.current()
+        if outage is not None or deadline - _clock() < _stage_estimate("extract"):
+            # Does not fit, or relay reads are failing (backoff): hand the work
+            # to the next session's drain. When the segment qualifies for a
+            # Crystal the whole conversation goes, so the drain can write it too.
             eligible = crystal_gate_passes(len(all_messages), 0)
             queued = all_messages if eligible else unprocessed
             if _defer_conversation(state, queued, eligible):
-                logger.info(
-                    "TotalReclaw finalize: %d message(s) queued for the next session "
-                    "(not enough of the %.0fs budget left to extract).",
-                    len(queued), _finalize_budget_s(),
-                )
+                if outage is not None:
+                    logger.info(read_backoff.describe(outage, "extraction", len(queued), "message(s)"))
+                else:
+                    logger.info(
+                        "TotalReclaw finalize: %d message(s) queued for the next session "
+                        "(not enough of the %.0fs budget left to extract).",
+                        len(queued), _finalize_budget_s(),
+                    )
                 return eligible
             # Queue write failed: fall through and try inline rather than drop.
         token = _journal_messages(state, unprocessed)

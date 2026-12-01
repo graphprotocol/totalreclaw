@@ -40,6 +40,8 @@ from typing import Any, ClassVar, Optional
 
 import httpx
 
+from . import read_backoff
+
 logger = logging.getLogger(__name__)
 
 # 2.3.12-rc.1 (F flip) — environment-binding rule: BOTH stable and RC
@@ -1015,18 +1017,27 @@ class RelayClient:
         headers = self._base_headers()
         if self._wallet_address:
             headers["X-Wallet-Address"] = self._wallet_address
-        resp = await http.post(
-            f"{self._relay_url}/v1/subgraph",
-            headers=headers,
-            json={"query": query, "variables": variables},
-            params=params,
-        )
+        try:
+            resp = await http.post(
+                f"{self._relay_url}/v1/subgraph",
+                headers=headers,
+                json={"query": query, "variables": variables},
+                params=params,
+            )
+        except httpx.TransportError as exc:
+            # Network error or timeout: the relay is unreachable. Background
+            # steps back off (``read_backoff``); this call still fails as before.
+            read_backoff.record_failure(type(exc).__name__)
+            raise
         if resp.is_success:
             self._clear_read_block()
+            read_backoff.reset()
             return resp.json()
         err = _classify_subgraph_error(resp)
         if isinstance(err, RelayReadBlocked):
-            self._set_read_block(err)
+            self._set_read_block(err)  # quota / 429: the read pause, not the backoff
+        elif resp.status_code >= 500:
+            read_backoff.record_failure(f"HTTP {resp.status_code}")
         raise err
 
     async def submit_userop(self, json_rpc_body: dict[str, Any]) -> dict[str, Any]:
