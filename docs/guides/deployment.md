@@ -188,9 +188,10 @@ relay refuses key-in-URL endpoints at startup and redacts them in logs.
 
 **After ANY subgraph deploy:** (1) `graph deploy` to Studio as above; (2) **publish the new
 version to the network**. The team multisig owns both network subgraphs, so a publish is a Safe
-transaction and needs 2 signatures; (3) wait until the Gateway serves the new deployment ID
+transaction that needs its signers; (3) wait until the Gateway serves the new deployment ID
 at the chain head (`{ _meta { deployment block { number } hasIndexingErrors } }` with the env's
-key); (4) repoint all three vars on the matching service in one command (one redeploy):
+key); (4) repoint all three vars on the matching service in one command (one redeploy).
+**Exception: for the V1 to V2 deploy, skip step (4) and follow §6.1**, which also moves the contract:
 ```bash
 # staging:
 railway variables --set "SUBGRAPH_ENDPOINT=https://gateway.thegraph.com/api/deployments/id/<newQm>" \
@@ -225,6 +226,10 @@ encrypted on both versions.
   the relay switches. This is intentional (pre-launch test data).
 - The relay sends the DataEdge address to clients in `/v1/billing/status`. The contract and the
   subgraph must switch **together**: otherwise new writes land where the relay does not read.
+- **Clients cache billing for up to 2 hours.** Until its cache expires, a client keeps writing to
+  the old contract, and the new subgraph does not index those writes. The same happens after a
+  rollback. On staging, test with a fresh client. Before production, the maintainer decides how to
+  handle that window.
 
 | Env | Relay service | V1 DataEdge (retired by the switch) | V2 DataEdge | V2 start block |
 |---|---|---|---|---|
@@ -238,6 +243,8 @@ encrypted on both versions.
 - The V2 version is published, and the Gateway serves its deployment ID at the chain head with
   `hasIndexingErrors: false`.
 - `/health/deep` reports the subgraph `ok` before you start.
+- The V1 endpoints that you will save for rollback answer `_meta` today. If a fallback URL does
+  not, the rollback has no fallback. Keep the V1 version available until the switch is signed off.
 
 **Additionally, before production:** clients that handle the new IDs are released, the staging
 checks below pass, and the maintainer approves. Setting a production variable redeploys
@@ -245,12 +252,21 @@ checks below pass, and the maintainer approves. Setting a production variable re
 
 **Staging switch:**
 
-1. Save the current values for rollback. Print only these five; the full list holds secrets.
+1. Save the current values for rollback. Run this **before** step 3 and one time only. The command
+   does not overwrite an existing file, and `jq` keeps the secrets out of it.
    ```bash
-   railway variables -s totalreclaw --json | jq '{DATA_EDGE_ADDRESS, PRO_DATA_EDGE_ADDRESS,
-     SUBGRAPH_ENDPOINT, PRO_SUBGRAPH_ENDPOINT, SUBGRAPH_FALLBACK_ENDPOINT}' > ~/staging-v1-vars.json
+   SVC=totalreclaw; F="$HOME/$SVC-v1-vars.json"
+   [ -e "$F" ] && echo "STOP: $F exists" || railway variables -s "$SVC" --json | jq '{DATA_EDGE_ADDRESS,
+     PRO_DATA_EDGE_ADDRESS, SUBGRAPH_ENDPOINT, PRO_SUBGRAPH_ENDPOINT, SUBGRAPH_FALLBACK_ENDPOINT}' > "$F"
+   cat "$F"
    ```
-2. Set all five variables in one command (one redeploy). Copy the Studio URL from Studio.
+   Both addresses must match the V1 column above. If any value is `null`, or the file is empty,
+   stop and ask the maintainer.
+2. Confirm that the new Gateway endpoint and the new Studio URL both serve the V2 deployment:
+   query `{ _meta { deployment block { number } hasIndexingErrors } }` on each. `deployment` must be
+   the new `Qm…`. Send the Gateway key only as an `Authorization: Bearer` header. `/health/deep`
+   does not compare deployment IDs, so this is the check that catches a wrong ID.
+3. Set all five variables in one command (one redeploy).
    ```bash
    V2=0xd3Dce61eDBCFc76c781a617BEd722bBDC23a57C6
    GW=https://gateway.thegraph.com/api/deployments/id/<newQm>
@@ -259,23 +275,39 @@ checks below pass, and the maintainer approves. Setting a production variable re
      --set "SUBGRAPH_ENDPOINT=$GW" --set "PRO_SUBGRAPH_ENDPOINT=$GW" \
      --set "SUBGRAPH_FALLBACK_ENDPOINT=<new staging Studio query URL>"
    ```
-   If the command times out, run step 1's `railway variables … | jq` without the redirect to see
-   whether it applied before you retry.
-3. Check `https://api-staging.totalreclaw.xyz/health/deep`: `checks.subgraph` is `ok` and
+   The command can time out and still apply. Before you retry, read the five values again with the
+   `railway variables … | jq` part of step 1, **without** the `> "$F"`.
+4. Check `https://api-staging.totalreclaw.xyz/health/deep`: `checks.subgraph` is `ok` and
    `upstream` is `gateway`.
-4. Check that `/v1/billing/status` returns the V2 `data_edge_address` for a test account.
-5. Run the §5 Step 3 E2E suites, including `--test B`. Confirm that the writes land on the V2
-   address. Some scripts and test hosts pin the V1 address (`TOTALRECLAW_DATA_EDGE_ADDRESS`, which
-   overrides billing). Update them first.
-6. Replay the cross-account attack. It must fail. Forget and pin by ID must work from a client
-   with the new IDs.
+5. Check that `/v1/billing/status` returns the V2 `data_edge_address` for a fresh test account.
+6. Run the §5 Step 3 E2E suites, including `--test B`. Its `DataEdge:` line must show `0xd3Dc…`,
+   without `(default fallback)`. These still pin V1, so update them first if you use them:
+   `tests/e2e-batch/e2e-dep6-mcp-outer-fields.ts`, `tests/e2e-relay/docker-compose.yml`, the QA
+   export in `docs/guides/openclaw-setup.md`, and any host that sets
+   `TOTALRECLAW_DATA_EDGE_ADDRESS` (it overrides billing).
+7. Run the write-authorization check: a write from one account that targets another account's fact
+   must not change it. There is no script in this repo for the live check. Also confirm that forget
+   and pin by ID work from a client with the new IDs, and that an old V1 fact is no longer recalled.
 
-**Production switch:** the same steps with `-s totalreclaw-production`, the production V2 address
-and the production deployment ID. Maintainer only. Do not run test suites against production.
+**Production switch:** maintainer only. The same steps with `SVC=totalreclaw-production` in step 1
+(a separate file), `-s totalreclaw-production` in step 3, and the production V2 address, deployment
+ID, Studio URL and `/health/deep` host. Skip steps 6 and 7: test suites never run against production.
 
-**Rollback:** restore all five saved values in one command, never only some of them. Facts written
-to V2 stay on chain, but are not visible until you switch forward again. Check that the saved
-fallback URL still answers before you rely on it.
+**Rollback:** restore all five saved values in one command, never only some of them. First read the
+file and confirm that both addresses are the V1 address **of the same environment**.
+```bash
+SVC=totalreclaw; F="$HOME/$SVC-v1-vars.json"; cat "$F"
+v() { jq -r --arg k "$1" '.[$k]' "$F"; }
+jq -e '(length == 5) and all(.[]; type == "string" and . != "")' "$F" > /dev/null &&
+railway variables -s "$SVC" \
+  --set "DATA_EDGE_ADDRESS=$(v DATA_EDGE_ADDRESS)" \
+  --set "PRO_DATA_EDGE_ADDRESS=$(v PRO_DATA_EDGE_ADDRESS)" \
+  --set "SUBGRAPH_ENDPOINT=$(v SUBGRAPH_ENDPOINT)" \
+  --set "PRO_SUBGRAPH_ENDPOINT=$(v PRO_SUBGRAPH_ENDPOINT)" \
+  --set "SUBGRAPH_FALLBACK_ENDPOINT=$(v SUBGRAPH_FALLBACK_ENDPOINT)"
+```
+Nothing is set if a value is missing. `railway redeploy` (§7) does **not** restore variables. Facts
+written to V2 stay on chain, but are not visible until you switch forward again.
 
 ### Dead-shard failure mode (Graph Studio, seen 2026-07-02)
 A Studio deployment can die **server-side**: queries return
@@ -329,6 +361,7 @@ cd <totalreclaw-relay checkout>
 railway deployment list -s totalreclaw-production | head
 railway redeploy -s totalreclaw-production    # redeploys current; for an older one, redeploy by id
 ```
+This rolls back code. It does not restore variables. For a DataEdge V2 switch, use the §6.1 rollback.
 
 ---
 
@@ -348,4 +381,4 @@ publish manually.** CI must be green first. Order: Core → MCP → Plugin (npm)
 - E2E gates prod promotion.
 - Ad-hoc SQL against the shared Postgres follows the internal procedure (internal `docs/specs/ops/shared-database-decision.md`): schema-qualified, dry run first, guarded transaction, credential injected by `railway run`, never printed. Never hand-edit production `tiers` (Stripe-synced).
 - No `railway` binary? `npx --yes @railway/cli <cmd>` works, run from a directory linked to the TotalReclaw project.
-- After a subgraph deploy, publish the new version to the network, then repoint `SUBGRAPH_ENDPOINT` + `PRO_SUBGRAPH_ENDPOINT` (Gateway, pinned deployment ID) and `SUBGRAPH_FALLBACK_ENDPOINT` (Studio) on the matching relay service.
+- After a subgraph deploy, publish the new version to the network, then repoint `SUBGRAPH_ENDPOINT` + `PRO_SUBGRAPH_ENDPOINT` (Gateway, pinned deployment ID) and `SUBGRAPH_FALLBACK_ENDPOINT` (Studio) on the matching relay service. For the DataEdge V2 switch, follow §6.1 instead.
