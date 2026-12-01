@@ -37,6 +37,7 @@ export interface ReplaceTargetDeps {
 export async function checkReplaceTarget(
   deps: ReplaceTargetDeps,
   replacesId: string,
+  newText: string,
   confirmToken: unknown,
 ): Promise<Record<string, unknown> | undefined> {
   let fact: LookedUpFact = null;
@@ -58,7 +59,7 @@ export async function checkReplaceTarget(
   }
   if (lookup !== 'exists') return replacesNotFoundResult(replacesId, lookup);
   return (
-    pinnedReplaceResult(() => blobHexIsPinned(fact, deps.decryptBlob), replacesId, { token: confirmToken }) ?? undefined
+    pinnedReplaceResult(() => blobHexIsPinned(fact, deps.decryptBlob), replacesId, newText, { token: confirmToken }) ?? undefined
   );
 }
 
@@ -89,7 +90,7 @@ export async function gateExplicitItem(
 ): Promise<ExplicitItemOutcome> {
   let replaceId: string | undefined;
   if (item.replaces) {
-    const stop = await checkReplaceTarget(deps, item.replaces, confirmToken);
+    const stop = await checkReplaceTarget(deps, item.replaces, item.text, confirmToken);
     if (stop) return { kind: 'stop', result: stop };
     replaceId = item.replaces;
   }

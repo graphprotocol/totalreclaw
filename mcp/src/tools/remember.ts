@@ -372,9 +372,18 @@ async function storeSingleFact(
       // facts this user's own recall returns for the new text.
       const target = recalled.find((r) => r.fact.id === replaces);
       if (!target) {
-        return { ...(replacesNotFoundResult(replaces, 'missing') as unknown as RememberOutput), was_duplicate: false };
+        return {
+          success: false,
+          fact_id: '',
+          was_duplicate: false,
+          action: 'skipped',
+          replaces,
+          error:
+            'The memory named by replaces was not among the memories closest to this text, so nothing was written. ' +
+            'Retry without replaces, then call totalreclaw_forget with that id if the old memory is now wrong.',
+        };
       }
-      const ask = pinnedReplaceResult(() => httpFactIsPinned(target), replaces, { token: opts.confirmToken });
+      const ask = pinnedReplaceResult(() => httpFactIsPinned(target), replaces, text, { token: opts.confirmToken });
       if (ask) return { ...(ask as unknown as RememberOutput), was_duplicate: false };
     }
 

@@ -146,13 +146,15 @@ export function normalizeForce(raw: unknown): boolean {
 
 /**
  * internal#778 flow for `replaces`: replacing a pinned memory needs the user's
- * yes. `null` when the replace may proceed (not pinned, or a valid
+ * yes; the confirm_token is bound to the old id and the new text (like retype),
+ * so a token issued for one text is refused for another. `null` when the replace may proceed (not pinned, or a valid
  * confirm_token), else the result fields (nothing is written). Fails closed
  * when the pin state can not be read, like the forget tool.
  */
 export function pinnedReplaceResult(
   isPinned: () => boolean,
   replacesId: string,
+  newText: string,
   confirm: PinConfirmInput,
 ): Record<string, unknown> | null {
   let pinned: boolean;
@@ -168,7 +170,7 @@ export function pinnedReplaceResult(
     };
   }
   if (!pinned) return null;
-  const ask = pinConfirmation('replace', replacesId, confirm);
+  const ask = pinConfirmation('replace', `${replacesId}|${newText}`, confirm);
   if (!ask) return null;
   return { success: false, fact_id: '', action: 'confirmation_required', replaces: replacesId, ...ask };
 }

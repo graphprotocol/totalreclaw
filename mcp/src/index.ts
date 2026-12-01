@@ -1062,7 +1062,7 @@ async function handleRememberSubgraph(
   const pendingRecords: FactPayload[] = [];
   const pendingFactMeta: Array<{ factId: string; action: string; replacedFactId?: string }> = [];
   let possibleDuplicates = 0;
-  let replacedCount = 0;
+  const replacedIds = new Set<string>();
   // Ids with a tombstone already queued in this call, so contradiction
   // resolution, dedup and `replaces` never queue the same id twice.
   const queuedTombstones = new Set<string>();
@@ -1325,7 +1325,7 @@ async function handleRememberSubgraph(
       // fact is queued. Not a user forget, so nothing else is recorded.
       if (replaceId) {
         queueTombstone(replaceId, 'mcp_replace');
-        replacedCount++;
+        replacedIds.add(replaceId);
       }
       pendingFactMeta.push({
         factId,
@@ -1380,7 +1380,7 @@ async function handleRememberSubgraph(
         dedup_skipped: dedupSkipped,
         dedup_superseded: dedupSuperseded,
         possible_duplicates: possibleDuplicates,
-        replaced: replacedCount,
+        replaced: replacedIds.size,
         mode: 'subgraph',
         ...(batchError ? { error: batchError } : {}),
       }),

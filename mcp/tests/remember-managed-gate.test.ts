@@ -235,6 +235,16 @@ describe('managed explicit remember: replaces', () => {
     expect(later).toEqual({ kind: 'proceed', replaceId: 'pin-1' });
   });
 
+  test('the confirm_token is bound to the new text: a token for text A is refused for text B', async () => {
+    const d = deps({ facts: { 'pin-1': { isActive: true, encryptedBlob: blobHex(true) } } });
+    const first = await gateExplicitItem(d, item({ text: 'User lives in Porto', replaces: 'pin-1' }), undefined, THRESHOLD);
+    const token = (first as { result: Record<string, unknown> }).result.confirm_token;
+    now += CONFIRM_TOKEN_MIN_AGE_MS;
+    const other = await gateExplicitItem(d, item({ text: 'User lives in Madrid', replaces: 'pin-1' }), token, THRESHOLD);
+    expect(other.kind).toBe('stop');
+    expect((other as { result: Record<string, unknown> }).result.action).toBe('confirmation_required');
+  });
+
   test('unreadable pin state fails closed', async () => {
     const d = deps({
       facts: { 'x-1': { isActive: true, encryptedBlob: 'zz' } },
@@ -278,6 +288,7 @@ describe('index.ts wiring (source-checked)', () => {
   });
 
   test('force and replaces are read for the single fact and per item in facts[]', () => {
+    expect(body).toContain('replacedIds.add(replaceId)');
     expect(body).toContain('force: normalizeForce(f.force)');
     expect(body).toContain('replaces: normalizeReplaces(f.replaces)');
     expect(body).toContain('force: normalizeForce(input?.force)');

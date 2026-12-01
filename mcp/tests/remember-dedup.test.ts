@@ -241,7 +241,7 @@ describe('HTTP mode: replaces', () => {
       (await handleRemember({ client }, { fact: 'User lives in Porto', replaces: 'nope' })).content[0].text,
     );
     expect(parsed.success).toBe(false);
-    expect(parsed.error).toContain('not found');
+    expect(parsed.error).toContain('not among the memories closest to this text');
     expect(mockRemember).not.toHaveBeenCalled();
     expect(mockForget).not.toHaveBeenCalled();
   });
@@ -264,6 +264,15 @@ describe('HTTP mode: replaces', () => {
       expect(first.next_step).toContain('totalreclaw_remember');
       expect(mockRemember).not.toHaveBeenCalled();
 
+      // A token issued for text A is refused for text B.
+      jest.advanceTimersByTime(6000);
+      const wrongText = JSON.parse(
+        (await handleRemember({ client }, {
+          fact: 'User lives in Madrid', replaces: 'pin-1', confirm_token: first.confirm_token,
+        })).content[0].text,
+      );
+      expect(wrongText.action).toBe('confirmation_required');
+      expect(mockForget).not.toHaveBeenCalled();
       jest.advanceTimersByTime(6000);
       const second = JSON.parse(
         (await handleRemember({ client }, {
