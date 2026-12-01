@@ -282,6 +282,26 @@ def plan_judged_write(
     return _py_plan_judged_write(text or "", emb, cands)
 
 
+def _check_plan(what: str, plan: Any, write: bool) -> None:
+    """Raise ``ValueError`` (like core) when ``plan`` lacks the shape resolve needs."""
+    if not isinstance(plan, dict) or plan.get("kind") not in ("decided", "ask"):
+        raise ValueError(f"{what}: invalid plan (kind must be 'decided' or 'ask')")
+    if plan["kind"] == "decided":
+        # Core reads a missing forget `match` as null.
+        ok = isinstance(plan.get("decision"), dict) if write else True
+    else:
+        keys = ("fact_id", "text", "pending", "similarity") if write else ("id", "text", "cosine")
+        extra = ("fallback",) if write else ()  # forget: missing fallback / unjudged read as null
+        pairs = plan.get("pairs")
+        ok = (
+            isinstance(pairs, list)
+            and all(isinstance(p, dict) and all(k in p for k in keys) for p in pairs)
+            and all(k in plan for k in extra)
+        )
+    if not ok:
+        raise ValueError(f"{what}: invalid plan shape")
+
+
 def _check_verdicts(what: str, verdicts: Sequence[Optional[str]], n: int) -> list[Optional[str]]:
     vs = list(verdicts or [])
     if len(vs) != n:
@@ -293,6 +313,7 @@ def _check_verdicts(what: str, verdicts: Sequence[Optional[str]], n: int) -> lis
 
 
 def _py_resolve_judged_write(text: str, plan: dict, verdicts: list) -> dict:
+    _check_plan("resolve_judged_write", plan, True)
     if plan["kind"] == "decided":
         _check_verdicts("resolve_judged_write", verdicts, 0)
         return plan["decision"]
@@ -421,17 +442,18 @@ def plan_forget_judge(
 
 
 def _py_resolve_forget_judge(plan: dict, verdicts: list) -> Optional[dict]:
+    _check_plan("resolve_forget_judge", plan, False)
     if plan["kind"] == "decided":
         _check_verdicts("resolve_forget_judge", verdicts, 0)
-        return plan["match"]
+        return plan.get("match")
     pairs = plan["pairs"]
     vs = _check_verdicts("resolve_forget_judge", verdicts, len(pairs))
     for p, v in zip(pairs, vs):
         if v in ("SAME", "SUBSET", "SUPERSET", "NEGATION"):
             return {"id": p["id"], "reason": FORGET_REASON_JUDGE, "cosine": p["cosine"]}
     if any(v is None for v in vs):
-        return plan["fallback"]
-    return plan["unjudged"]
+        return plan.get("fallback")
+    return plan.get("unjudged")
 
 
 def resolve_forget_judge(plan: dict, verdicts: Sequence[Optional[str]]) -> Optional[dict]:

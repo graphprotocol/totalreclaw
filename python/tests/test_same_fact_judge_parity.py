@@ -218,3 +218,29 @@ def test_core_rejects_bad_input():
         totalreclaw_core.plan_forget_judge("t", "[]", "{}")
     with pytest.raises(ValueError):
         totalreclaw_core.resolve_forget_judge("{}", "[]")
+
+
+@pytest.mark.parametrize("plan", [{}, {"kind": "nope"}, {"kind": "ask"}, [], None])
+def test_malformed_plan_raises_value_error_fallback(plan):
+    with pytest.raises(ValueError):
+        sfj._py_resolve_judged_write("t", plan, [])
+    with pytest.raises(ValueError):
+        sfj._py_resolve_forget_judge(plan, [])
+
+
+def test_decided_write_plan_without_decision_raises_value_error():
+    with pytest.raises(ValueError):
+        sfj._py_resolve_judged_write("t", {"kind": "decided"}, [])
+
+
+@needs_core
+@pytest.mark.parametrize("plan", [{}, {"kind": "nope"}, {"kind": "ask"}])
+def test_malformed_plan_raises_value_error_core_and_wrapper(plan):
+    with pytest.raises(ValueError):
+        totalreclaw_core.resolve_judged_write("t", json.dumps(plan), "[]")
+    with pytest.raises(ValueError):
+        totalreclaw_core.resolve_forget_judge(json.dumps(plan), "[]")
+    with pytest.raises(ValueError):
+        sfj.resolve_judged_write("t", plan, [])
+    with pytest.raises(ValueError):
+        sfj.resolve_forget_judge(plan, [])
