@@ -240,3 +240,12 @@ def _no_real_smart_account_rpc(monkeypatch):
         return None
 
     monkeypatch.setattr(_client, "derive_smart_account_address_strict", _unknown)
+
+
+@pytest.fixture(autouse=True)
+def _same_fact_judge_off_by_default(monkeypatch):
+    """The same-fact judge calls the user's LLM. Tests that do not exercise it
+    run with the kill switch on, so a developer's real LLM env is never called
+    and the rules decide, as before the judge. Judge tests set the variable to
+    ``on`` themselves."""
+    monkeypatch.setenv("TOTALRECLAW_SAME_FACT_JUDGE", "off")
