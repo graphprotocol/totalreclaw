@@ -218,8 +218,9 @@ async def test_pin_guard_leaves_the_input_facts_alone(edge, client):
     fid = await store(client, "Likes tea")
     fact = action("UPDATE", f"{SA}:{fid}")
     before = dataclasses.replace(fact)
-    await apply_pin_guard([fact], client)
-    assert fact == before
+    facts = [fact]
+    await apply_pin_guard(facts, client)
+    assert facts[0] is fact and fact == before
 
 
 # -- forget ------------------------------------------------------------------
@@ -298,6 +299,31 @@ async def test_v1_precedence_the_bare_row_is_the_fact(tmp_path, monkeypatch):
     assert [f["id"] for f in await c.export_all()] == [fid]
     assert [r.id for r in await c.recall("Lives in Porto")] == [fid]
     assert [f["id"] for f in await c.fetch_recent_facts()] == [fid]
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_by_payload_id_prefers_the_bare_row(order):
+    from totalreclaw.fact_ids import by_payload_id
+
+    rows = [{"id": "x", "n": 1}, {"id": f"{SA}:x", "n": 2}][::order]
+    assert by_payload_id(SA, rows) == {"x": {"id": "x", "n": 1}}
+
+
+async def test_a_failed_confirm_is_not_a_confirmation(edge, client, monkeypatch):
+    fid = await store(client, "Likes tea")
+
+    async def boom(*_a, **_k):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(ci, "confirm_indexed", boom)
+    result = await client.forget(fid)
+    assert result["success"] is True and result["partial"] is True
+
+
+async def test_surrounding_whitespace_is_ignored(edge, client, form):
+    fid = await store(client, "Likes tea")
+    assert (await client.forget(f" {form(fid)}\n"))["fact_id"] == fid
+    assert edge.tombstoned == [fid]
 
 
 # -- pin, unpin, retype, set_scope -------------------------------------------
@@ -391,11 +417,13 @@ async def test_the_owner_is_the_sender_not_the_eoa(edge, client):
             eoa_private_key=client._signing_priv_key, eoa_address=client.eoa_address, sender=SA,
         )
     assert edge.tombstoned == []
-    assert await operations.forget_fact(
+    result = await operations.forget_fact(
         f"{SA}:{fid}", client.eoa_address, client.relay,
         eoa_private_key=client._signing_priv_key, eoa_address=client.eoa_address, sender=SA,
     )
-    assert edge.tombstoned == [fid]
+    assert result and edge.tombstoned == [fid]
+    if edge.read == "v2":  # V1 takes the owner from the payload (here the EOA)
+        assert "partial" not in result
 
 
 @pytest.mark.parametrize("op", ["pin", "retype"])
@@ -511,6 +539,14 @@ async def test_tool_forget_of_a_just_stored_fact(edge, client, form):
     assert edge.tombstoned == [fid]
 
 
+@pytest.mark.parametrize("act", ["unpin", "retype", "set_scope"])
+async def test_only_forget_trusts_the_write_ledger(edge, client, act):
+    ledger_for(client).record("x", "Likes tea", None)
+    with pytest.raises(LookupError):
+        await pin_confirm.pinned_change_notice(client, act, "x", {}, {})
+    assert await pin_confirm.pinned_change_notice(client, "forget", "x", {}, {}) is None
+
+
 async def test_tool_forget_of_a_just_pinned_fact_asks(edge, client, form):
     state = hermes_state(client)
     fid = json.loads(await tools.remember({"text": "Likes tea", "force": True}, state))["fact_id"]
@@ -581,6 +617,15 @@ async def test_forget_ledger_reads_composite_entries(edge, client, form):
     assert [e["id"] for e in client.forget_ledger.entries()] == [fid]
     await client.forget(fid, suppress_reextraction=True)
     assert [e["id"] for e in client.forget_ledger.entries()] == [fid]
+
+
+async def test_forget_ledger_read_before_the_account_is_known(edge, client):
+    old = forget_guard.ForgetLedger.for_owner(client.eoa_address, client.keys.encryption_key)
+    old.record(f"{SA}:x", "User is vegetarian")
+    account, client._wallet_address = client._wallet_address, None
+    assert [e["id"] for e in client.forget_ledger.entries()] == [f"{SA}:x"]
+    client._wallet_address = account
+    assert [e["id"] for e in client.forget_ledger.entries()] == ["x"]
 
 
 async def test_forget_ledger_keeps_foreign_and_odd_ids(edge, client):
@@ -833,6 +878,39 @@ async def test_recrystallize_resume_after_the_switch_destroys_nothing(
         await rec_run(c, plan, cp)
     assert edge.active_ids("v1") == before
     assert len(edge.tombstoned) == n
+
+
+async def test_recrystallize_plan_holds_payload_ids(edge, client, rec_dir):
+    old = await seed_vault(client)
+    plan = await rec_plan(client)
+    assert sorted(f.fact_id for s in plan.corrected_sessions for f in s.facts) == sorted(old[:2])
+    assert [f.fact_id for f in plan.old_crystals] == old[2:]
+
+
+async def test_recrystallize_resume_of_the_old_crystals(edge, client, rec_dir, form):
+    old = await seed_vault(client)
+    plan = await rec_plan(client)
+    cp = await rec_run(client, plan)
+    cp.sessions[rec_dir._OLD_CRYSTALS_KEY] = rec_dir.SessionCheckpoint(
+        phase="written", old_fact_ids=[old[2]], old_crystal_ids_tombstoned=[form(old[2])],
+    )
+    n = len(edge.tombstoned)
+    await rec_run(client, plan, cp)
+    assert len(edge.tombstoned) == n
+
+
+async def test_recrystallize_resume_of_a_half_written_session(edge, client, rec_dir, form):
+    old = await seed_vault(client)
+    plan = await rec_plan(client)
+    new = await store(client, "Project Alpha detail 0")
+    cp = rec_dir.RecrystallizeCheckpoint(owner=SA, started_at="t", last_updated="t")
+    cp.sessions[plan.corrected_sessions[0].fresh_session_id] = rec_dir.SessionCheckpoint(
+        old_fact_ids=old[:2], new_fact_ids_by_old_id={form(old[0]): form(new)},
+    )
+    n = len(edge.payload_ids)
+    cp = await rec_run(client, plan, cp)
+    assert len(edge.payload_ids) == n + 1 + 1 + 3  # missing fact, Crystal, tombstones
+    assert new in cp.sessions[plan.corrected_sessions[0].fresh_session_id].new_fact_ids
 
 
 async def test_recrystallize_leaves_pinned_facts(edge, client, rec_dir):
