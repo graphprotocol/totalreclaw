@@ -7,6 +7,19 @@
     "status": "LIVE \u2014 production DataEdge, both tiers (single-chain Gnosis since ops-1, 2026-06-05). Indexed by the total-reclaw-gnosis subgraph (subgraph/subgraph-gnosis-mainnet.yaml).",
     "note": "CREATE2-deployed; address is byte-equal across chains. Hand-edit discipline: no automated writer \u2014 see docs/plans/2026-08-02-phase3-contract-deployment-plan.md \u00a72.6."
   },
+  "gnosisV2": {
+    "network": "gnosis",
+    "chainId": 100,
+    "eventfulDataEdge": "0x774D337E68D327545190e0B0f16FE6F495C314fa",
+    "status": "DEPLOYED",
+    "create2Factory": "0x4e59b44847b379578588920cA78FbF26c0B4956C",
+    "create2Salt": "keccak256(\"totalreclaw.EventfulDataEdgeV2.v1\")",
+    "purpose": "Audit 1.1 — sender-recording EventfulDataEdgeV2, production. Becomes the live prod DataEdge once the total-reclaw-gnosis subgraph + relay cut over to V2; the V1 `gnosis` entry above is retired at that point.",
+    "deployedAt": "2026-12-01",
+    "deployer": "0x7c2aaaddf134723e955f1fa76f63800960c44cdb",
+    "deployTx": "0x43b29777b560db25cc98569a97f19b034fd01d55a1376f6260cc493ec8cf7868",
+    "blockNumber": 49564052
+  },
   "stagingGnosis": {
     "network": "gnosis",
     "chainId": 100,
@@ -18,6 +31,19 @@
     "deployedAt": "2026-06-01",
     "deployTx": "0x94f08afe7f26ed9d660d4181ca562d991cc14f408900a9c45a727226b8f87be6",
     "blockNumber": 46464196
+  },
+  "stagingGnosisV2": {
+    "network": "gnosis",
+    "chainId": 100,
+    "eventfulDataEdge": "0xd3Dce61eDBCFc76c781a617BEd722bBDC23a57C6",
+    "status": "DEPLOYED",
+    "create2Factory": "0x4e59b44847b379578588920cA78FbF26c0B4956C",
+    "create2Salt": "keccak256(\"totalreclaw.EventfulDataEdgeV2.staging.v1\")",
+    "purpose": "Audit 1.1 — sender-recording EventfulDataEdgeV2, isolated staging instance. Indexed by the total-reclaw-gnosis-staging subgraph (subgraph/subgraph-gnosis-staging.yaml).",
+    "deployedAt": "2026-11-30",
+    "deployer": "0x7c2aaaddf134723e955f1fa76f63800960c44cdb",
+    "deployTx": "0x6d4e8fcf9552fdd1865c4587d34a7a7a9d01a97f4711738a4a5cdbabc0696fad",
+    "blockNumber": 49548491
   },
   "historical": {
     "baseSepolia": {

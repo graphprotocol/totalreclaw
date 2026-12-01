@@ -133,6 +133,11 @@ mcp/package-lock.json
 contracts/lib/forge-std/
 contracts/out/
 
+# Foundry broadcast logs — raw deploy output (tx data, deployer, RPC).
+# The curated deploy record is contracts/deployed-addresses.json.
+contracts/broadcast/
+contracts/account/broadcast/
+
 # contracts/account/ is its OWN Foundry project (Option E Phase 3 --
 # TotalReclawAccount), deliberately isolated from contracts/foundry.toml.
 # See contracts/account/foundry.toml's header comment. Libs pinned in

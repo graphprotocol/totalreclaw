@@ -15,12 +15,12 @@ dataSources:
     name: EventfulDataEdgeV2
     network: gnosis
     source:
-      # TODO(deploy): set to the prod V2 address from
-      # `TR_DATAEDGE_V2_TARGET=prod forge script script/DeployDataEdgeV2.s.sol`
-      # and its deploy block. Placeholder until the V2 contract is deployed.
-      address: "0x0000000000000000000000000000000000000000"
+      # Prod DataEdge V2 (audit 1.1). CREATE2, salt
+      # keccak256("totalreclaw.EventfulDataEdgeV2.v1"); deploy tx
+      # 0x43b29777…c8cf7868. Matches deployed-addresses.json → gnosisV2.
+      address: "0x774D337E68D327545190e0B0f16FE6F495C314fa"
       abi: EventfulDataEdgeV2
-      startBlock: 0
+      startBlock: 49564052
     mapping:
       kind: ethereum/events
       apiVersion: 0.0.7
