@@ -856,7 +856,7 @@ export async function detectAndResolveContradictions(
         JSON.stringify(newClaim),
         JSON.stringify(existingClaimsMap),
         mode === 'shadow' ? 'shadow' : mode,
-        Math.floor(nowUnixSeconds),
+        BigInt(Math.floor(nowUnixSeconds)),
       );
       const entries: DecisionLogEntry[] = JSON.parse(entriesJson);
       for (const entry of entries) {
@@ -1149,7 +1149,7 @@ export function buildFeedbackFromDecision(
     const feedbackJson = getWasm().buildFeedbackFromDecision(
       JSON.stringify(decision),
       action,
-      Math.floor(nowUnixSeconds),
+      BigInt(Math.floor(nowUnixSeconds)),
     );
     if (feedbackJson === 'null') return null;
     return JSON.parse(feedbackJson) as FeedbackEntry;

@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Dependencies
+
+- **`@totalreclaw/core` 2.6.0-rc.1 → 2.7.0.** Outputs verified byte-identical; `liveDecayScore` stays local until the next core minor.
+
 ### Changed
 
 - **Auto-extraction uses the core write gate; importance no longer decides a replace.** The sink (`storeExtractedFacts`) now asks core `decideWrite` (auto mode) instead of `findBestNearDuplicate` plus `shouldSupersede`. A close match is a skip. Pinned facts are read from the blob and are never superseded by the sink. The judge call (core 2.8.0) is not in yet; the store-time decision sits in one function with a marked seam for it.
@@ -9,6 +13,7 @@
 
 - **An UPDATE with an id no longer loses the old fact.** Its tombstone used to be queued before the replacement was checked; a near-duplicate skip or an entity-contradiction `skip_new` then dropped the replacement and the old fact was gone with nothing stored. The tombstone is now queued only after the replacement passed every check, an UPDATE with an id skips the near-duplicate gate, and a contradiction `skip_new` drops every tombstone of that fact (earlier ones used to stay queued).
 - **A DELETE without an id is dropped.** It used to fall through to the store path and store the text of the fact the extractor meant to delete.
+- **The contradiction decision log and feedback no longer silently fall back.** `buildDecisionLogEntries` and `buildFeedbackFromDecision` take `now_unix` as a BigInt; two call sites passed a number, so every call threw and fell back.
 - **The subgraph `stored` count is the number of facts stored.** It used the batch size, which includes tombstones.
 
 ### Fixed
