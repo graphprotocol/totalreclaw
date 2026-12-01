@@ -7,7 +7,7 @@ are never matched at recall time.
 
 This test isolates the entity signal as the SOLE differentiator:
 
-* ``generate_blind_indices`` is patched to ``[]`` (no word trapdoors).
+* ``generate_query_blind_indices`` is patched to ``[]`` (no word trapdoors).
 * No ``query_embedding`` / ``lsh_hasher`` is passed (no LSH trapdoors).
 * ``relay.query_subgraph`` is faked to record the ``trapdoors`` value of every
   call into a list and return empty results, so decryption/rerank are trivially
@@ -36,7 +36,7 @@ async def test_search_facts_includes_query_entity_trapdoor() -> None:
 
     # Silence word trapdoors so the entity trapdoor is the ONLY differentiator.
     with mock.patch.object(
-        operations, "generate_blind_indices", return_value=[]
+        operations, "generate_query_blind_indices", return_value=[]
     ):
         # Fake relay: capture every trapdoors chunk, return empty results so
         # there are no candidates to decrypt/rerank (trivially empty output).

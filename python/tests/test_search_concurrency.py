@@ -13,7 +13,7 @@ import base64
 
 import pytest
 
-from totalreclaw.crypto import derive_keys_from_mnemonic, encrypt, generate_blind_indices
+from totalreclaw.crypto import derive_keys_from_mnemonic, encrypt, generate_query_blind_indices
 from totalreclaw.operations import (
     BROADENED_SEARCH_QUERY,
     DEFAULT_TRAPDOOR_BATCH_SIZE,
@@ -28,7 +28,8 @@ TEST_MNEMONIC = "abandon abandon abandon abandon abandon abandon abandon abandon
 LONG_QUERY = (
     "Can you check whether the restaurant we talked about yesterday near the "
     "hotel takes reservations for Saturday lunch, and remind me what I said "
-    "about the distance limit?"
+    "about the distance limit? Also compare parking options, vegetarian menus, "
+    "wheelchair access, noise levels and cancellation policies."
 )
 
 
@@ -81,7 +82,7 @@ def keys():
 
 
 def _chunk_count(query: str) -> int:
-    return -(-len(generate_blind_indices(query)) // DEFAULT_TRAPDOOR_BATCH_SIZE)
+    return -(-len(generate_query_blind_indices(query)) // DEFAULT_TRAPDOOR_BATCH_SIZE)
 
 
 @pytest.mark.asyncio

@@ -97,6 +97,21 @@ def generate_blind_indices(text: str) -> list[str]:
     return totalreclaw_core.generate_blind_indices(text)
 
 
+def generate_query_blind_indices(query: str) -> list[str]:
+    """Generate word trapdoors for a SEARCH QUERY (not for a fact being written).
+
+    Same as :func:`generate_blind_indices` but tokens that are English stop
+    words (``the``, ``what``, ``my`` ...) are dropped first, so a query does
+    not fill the candidate page with rows every fact shares. A query made only
+    of stop words keeps the unfiltered result. Write paths must keep using
+    :func:`generate_blind_indices`: stop words stay indexed.
+
+    Needs ``totalreclaw-core>=2.8.0rc2``; there is no fallback to the
+    unfiltered function.
+    """
+    return totalreclaw_core.generate_query_blind_indices(query)
+
+
 # ---------------------------------------------------------------------------
 # Content Fingerprint (Dedup)
 # ---------------------------------------------------------------------------
