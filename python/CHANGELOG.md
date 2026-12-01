@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Pure-Python same-fact judge contract (`totalreclaw.same_fact_judge`).** Python port of core's new same-fact judge functions (`judge_prompt`, `parse_judge_answer`, `plan_judged_write`, `resolve_judged_write`, `plan_forget_judge`, `resolve_forget_judge`), used when the installed `totalreclaw_core` lacks them; same answers, checked against the shared fixture `tests/parity/fixtures/same-fact-judge-v1.json` (`tests/test_same_fact_judge_parity.py`, core and fallback). Not wired into any write path yet.
+
 - **The pair page now shows the paired account's plan (totalreclaw-relay#79).** After a relay pairing completes, the ack to the relay carries the paired Smart Account address (`wallet_address`), so the relay can show the tier, monthly usage and an upgrade button on the "You're all set" screen. The address is resolved in parallel with writing credentials and waited for at most 3 s (`WALLET_RESOLVE_TIMEOUT_S`); a bundle pairing uses the bundle's `account.smart_account`. It is sent only when pairing completed (`state == "active"`). If the lookup fails or is slow, the ack is unchanged and the page looks as before. The lookup never falls back to the EOA (new `client.derive_smart_account_address_strict`). Wired in the Hermes pair tool and the pair sidecar. Tests: `tests/test_pair_remote_client.py`, `tests/test_pair_completion_bundle.py`; `tests/conftest.py` stubs the RPC for every test.
 
 ### Changed
