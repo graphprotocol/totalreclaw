@@ -53,6 +53,7 @@ from totalreclaw.client import per_fact_results
 # Single source of truth for the relay URL (repo forbids duplicate URL literals).
 from totalreclaw.relay import _HARDCODED_DEFAULT_URL as _CANONICAL_PROD_URL
 from totalreclaw.relay import parse_subgraph_data
+from totalreclaw.subgraph_time import parse_subgraph_timestamp
 
 logger = logging.getLogger(__name__)
 
@@ -400,12 +401,7 @@ def _subgraph_ts_to_unix(raw: Any) -> float:
     failure (a fact with no usable timestamp still segments, just with a
     degenerate ordering key — the segmenter tolerates ties).
     """
-    if raw in (None, ""):
-        return 0.0
-    try:
-        return float(int(str(raw)))
-    except (ValueError, TypeError):
-        return 0.0
+    return parse_subgraph_timestamp(raw)
 
 
 async def fetch_and_decrypt_vault(client: Any) -> list[DecryptedFact]:
