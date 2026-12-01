@@ -19,6 +19,7 @@ categories = ["cryptography", "api-bindings"]
 include = [
     "src/**/*.rs",
     "src/prompts/*.md",
+    "prompts/*.md",
     "Cargo.toml",
     "pyproject.toml",
     "README.md",

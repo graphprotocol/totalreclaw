@@ -116,7 +116,7 @@ pub const LINE_BREAKS: [char; 10] = [
 ];
 
 /// Collapse `s` to a single line (rule 2).
-fn single_line(s: &str) -> String {
+pub(crate) fn single_line(s: &str) -> String {
     s.split(|c: char| LINE_BREAKS.contains(&c))
         .map(str::trim)
         .filter(|piece| !piece.is_empty())
