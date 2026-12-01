@@ -78,13 +78,6 @@ try {
 
   await page.getByRole("button", { name: "Continue" }).click();
 
-  // Escrow consent (Option E Phase 1, #582): decline here so this run
-  // doesn't depend on the relay's /v1/escrow endpoints being live yet —
-  // that path is covered by escrow-roundtrip.mjs once the relay PR merges.
-  await page.getByText("Back up your recovery phrase?").waitFor({ timeout: 10000 });
-  check("escrow consent step shown", true);
-  await page.getByRole("button", { name: "Not now" }).click();
-
   // Bootstrap derives keys, hits staging (/v1/smart-account, /v1/register),
   // enrols the passkey, wraps, persists — then lands on /memory.
   await page.waitForURL("**/memory", { timeout: 30000 });

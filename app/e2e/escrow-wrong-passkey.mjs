@@ -19,6 +19,7 @@
  * `node e2e/escrow-wrong-passkey.mjs`.
  */
 import { chromium } from "@playwright/test";
+import { sealBackup, STAGING_RELAY } from "./seal-backup.mjs";
 
 // E2E_BASE_URL: point at a Pages preview (staging relay) instead of the dev server.
 const BASE = (process.env.E2E_BASE_URL ?? "http://localhost:5173").replace(/\/$/, "");
@@ -88,9 +89,8 @@ async function bootstrapVault({ escrow }) {
     await input?.fill(words[n - 1]);
   }
   await page.getByRole("button", { name: "Continue" }).click();
-  await page.getByText("Back up your recovery phrase?").waitFor({ timeout: 10000 });
-  await page.getByRole("button", { name: escrow ? "Back up my phrase" : "Not now" }).click();
   await page.waitForURL("**/memory", { timeout: 30000 });
+  if (escrow) await sealBackup(page, words, { relay: STAGING_RELAY });
 }
 
 try {

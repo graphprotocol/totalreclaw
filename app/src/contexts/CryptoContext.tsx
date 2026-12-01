@@ -31,7 +31,6 @@ import { passkeyUserName } from "../lib/auth/passkeyName";
 import { enrolPasskey, getPrfSecret, PrfUnsupportedError } from "../lib/auth/passkey";
 import { wrapKey, unwrapKey, deriveMasterWrapSecret } from "../lib/auth/wrap";
 import { runWithMasterKey } from "../lib/auth/master";
-import { sealEscrow, sealedEscrowToFile, type EscrowFile } from "../lib/auth/escrow";
 import { restoreFromEscrowCore, restoreFromFileCore } from "../lib/vault/recovery";
 import {
   saveVaultRecord,
@@ -41,7 +40,7 @@ import {
   refreshVaultRecordTtl,
 } from "../lib/vault/idb";
 import { saveSessionKeys, loadSessionKeys, clearSessionKeys } from "../lib/vault/session-storage";
-import { registerSession, putEscrow } from "../lib/api";
+import { registerSession } from "../lib/api";
 import { b64urlEncode, b64urlDecode } from "../lib/base64url";
 
 const SERVER_URL =
@@ -50,18 +49,6 @@ const SERVER_URL =
 const DEFAULT_CHAIN_ID = 100;
 
 export type VaultStatus = "loading" | "no-vault" | "locked" | "unlocked";
-
-/** What to do with the phrase at bootstrap time (spa-passkey-unlock.md §5.3). */
-export type EscrowChoice = "relay" | "file" | "none";
-
-export interface BootstrapResult {
-  /** The vault this call created/restored — useful to callers reading it before a re-render lands. */
-  smartAccount: string;
-  /** Present when `escrow: "file"` was chosen — the caller triggers the download. */
-  escrowFile?: EscrowFile;
-  /** True when `escrow: "relay"` was chosen but `putEscrow` failed (non-fatal — spec §5.2). */
-  escrowSaveFailed?: boolean;
-}
 
 /**
  * Idle auto-lock (§7): reset on user activity, fires `lock()` after this
@@ -79,16 +66,14 @@ interface CryptoContextValue {
   generatePhrase: () => string;
   /**
    * Create a vault from a generated/imported phrase: derive → enrol passkey
-   * → wrap → persist → unlock. `escrow` is the bootstrap consent choice
-   * (§5.3); reuses the SAME prfSecret already in hand from enrolment — no
-   * second biometric prompt (§5.2).
+   * → wrap → persist → unlock. Never stores the phrase anywhere: the written
+   * phrase is the only way back on another device.
    */
   bootstrap: (opts: {
     mnemonic: string;
     chainId?: number;
     userName?: string;
-    escrow?: EscrowChoice;
-  }) => Promise<BootstrapResult>;
+  }) => Promise<void>;
   /** Passkey-first unlock: prf assert → unwrap vault + auth. */
   unlock: () => Promise<void>;
   /** Recovery fallback: re-enter phrase → re-derive (→ optionally re-enrol a passkey here). */
@@ -108,18 +93,6 @@ interface CryptoContextValue {
    * signal from the relay path's 404.
    */
   restoreFromFile: (file: File) => Promise<"unlocked" | "bad-file" | "unsupported-version" | "wrong-passkey">;
-  /**
-   * Settings-triggered escrow enrolment for a user who declined at
-   * bootstrap (§5.3 "You can change this any time in Settings") — or who
-   * wants to back up a SECOND device's passkey. The mnemonic is not held
-   * anywhere after bootstrap, so the caller must have the user re-enter it;
-   * this performs exactly one fresh passkey assertion against THIS
-   * device's EXISTING credential (no re-enrolment) to seal it. Throws if
-   * the entered phrase doesn't derive this vault's Smart Account.
-   */
-  enableEscrowBackup: (mnemonic: string, opts?: { label?: string }) => Promise<void>;
-  /** Same re-entry + single-assertion flow as `enableEscrowBackup`, but returns the file to download instead of calling the relay (§5.4, §8). */
-  sealPhraseToFile: (mnemonic: string) => Promise<EscrowFile>;
   /** A.2: transiently unwrap the master key to sign a UserOp. Throws until A.2. */
   withMasterKey: <T>(fn: (masterPriv: Uint8Array) => Promise<T>) => Promise<T>;
   /** Zero in-RAM keys; return to the locked screen. */
@@ -194,7 +167,7 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
   const generatePhrase = useCallback(() => generateRecoveryPhrase(), []);
 
   const bootstrap = useCallback<CryptoContextValue["bootstrap"]>(
-    async ({ mnemonic, chainId: cid = DEFAULT_CHAIN_ID, userName, escrow = "none" }) => {
+    async ({ mnemonic, chainId: cid = DEFAULT_CHAIN_ID, userName }) => {
       // Same pre-gate as BootstrapPage (support matrix §5.2): refuse only on a
       // definitive "no PRF"; an advisory is the user's call. PRF is confirmed
       // authoritatively in enrolPasskey.
@@ -204,7 +177,6 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
       const masterPriv = await deriveEoaPrivateKey(mnemonic); // validated 32 bytes
       let prfSecret: Uint8Array | null = null;
       let masterWrapSecret: Uint8Array | null = null;
-      const result: BootstrapResult = { smartAccount: sk.walletAddress };
       try {
         // Register BEFORE any local persistence so a relay failure leaves no
         // half-built vault (idempotent on retry).
@@ -230,26 +202,8 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
         });
         credIdRef.current = credentialId;
 
-        // Escrow consent (§5.2): reuses the SAME prfSecret already in hand
-        // from enrolment above — deliberately no second biometric prompt.
-        // Escrow failure is non-fatal: the vault is already fully
-        // bootstrapped and usable either way.
-        if (escrow === "relay" || escrow === "file") {
-          const sealed = sealEscrow(mnemonic, prfSecret);
-          if (escrow === "relay") {
-            try {
-              await putEscrow(sk, sealed, "Passkey backup");
-            } catch {
-              result.escrowSaveFailed = true;
-            }
-          } else {
-            result.escrowFile = sealedEscrowToFile(sealed);
-          }
-        }
-
         // `sk` carries no mnemonic (see SessionKeys) — safe to hold unlocked.
         enterUnlocked(sk, sk.walletAddress, cid);
-        return result;
       } finally {
         // Best-effort zero of every transient secret, even on error.
         masterPriv.fill(0);
@@ -348,52 +302,6 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
     [enterUnlocked],
   );
 
-  /**
-   * Shared by `enableEscrowBackup` / `sealPhraseToFile`: re-derive from a
-   * freshly re-entered phrase, confirm it's THIS vault's phrase (not a typo
-   * / a different vault's phrase — sealing the wrong one under this
-   * passkey would be a silent, hard-to-detect mistake), assert this
-   * device's EXISTING passkey (no re-enrolment), and seal. Zeroes the PRF
-   * secret before returning either way.
-   */
-  const sealTypedPhrase = useCallback(
-    async (mnemonic: string) => {
-      if (!smartAccount) throw new Error("No unlocked vault.");
-      const sk = await deriveSessionKeys(mnemonic, SERVER_URL, chainId ?? DEFAULT_CHAIN_ID);
-      if (sk.walletAddress.toLowerCase() !== smartAccount.toLowerCase()) {
-        throw new Error("That recovery phrase doesn’t match this vault.");
-      }
-      const rec = await loadVaultRecord(smartAccount);
-      if (!rec) throw new Error("No vault on this device.");
-      const credId = credIdRef.current ?? b64urlDecode(rec.credential_id);
-      const { prfSecret } = await getPrfSecret({ credentialId: credId });
-      try {
-        credIdRef.current = credId;
-        return sealEscrow(mnemonic, prfSecret);
-      } finally {
-        prfSecret.fill(0);
-      }
-    },
-    [smartAccount, chainId],
-  );
-
-  const enableEscrowBackup = useCallback<CryptoContextValue["enableEscrowBackup"]>(
-    async (mnemonic, opts) => {
-      if (!keys) throw new Error("Not authenticated");
-      const sealed = await sealTypedPhrase(mnemonic);
-      await putEscrow(keys, sealed, opts?.label ?? "Passkey backup");
-    },
-    [keys, sealTypedPhrase],
-  );
-
-  const sealPhraseToFile = useCallback<CryptoContextValue["sealPhraseToFile"]>(
-    async (mnemonic) => {
-      const sealed = await sealTypedPhrase(mnemonic);
-      return sealedEscrowToFile(sealed);
-    },
-    [sealTypedPhrase],
-  );
-
   const withMasterKey = useCallback<CryptoContextValue["withMasterKey"]>(async (fn) => {
     // A.2: transiently unwrap the master wallet key to sign one UserOp, then
     // zero. Reuses the exact primitives unlock() uses — a fresh PRF assertion
@@ -485,8 +393,6 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
         unlockWithPhrase,
         restoreFromEscrow,
         restoreFromFile,
-        enableEscrowBackup,
-        sealPhraseToFile,
         withMasterKey,
         lock,
         forgetDevice,

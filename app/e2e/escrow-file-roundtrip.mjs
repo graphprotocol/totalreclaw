@@ -1,19 +1,16 @@
 /**
- * E2E (Option E Phase 1, #582, D-1 file-export amendment): bootstrap with
- * the "download an encrypted file instead" choice, wipe the device, restore
- * from that file with the SAME passkey — no relay involved at any point, so
- * this runs fully against STAGING right now (unlike escrow-roundtrip.mjs /
- * escrow-wrong-passkey.mjs, which need totalreclaw-relay PR #46 live).
+ * E2E: an EXISTING backup file still restores. Bootstrap, seal a file with the
+ * test helper, wipe the device, restore from the file with the SAME passkey.
+ * No relay backup is involved. Against STAGING.
  *
- * L3 — phrase-safety: reads the phrase from the DOM only for the
- * backup-confirm gate. Never logs it. The downloaded file's bytes are read
- * back via Playwright's download API, not the OS filesystem UI.
+ * L3 — phrase-safety: reads the phrase from the DOM only to pass the 3-word
+ * check and to seal the fixture. Never logs it.
  *
  * Run: dev server up on :5173 (VITE_SERVER_URL=staging), then
- * `node e2e/escrow-file-roundtrip.mjs`.
+ * `node e2e/escrow-file-roundtrip.mjs`. The helper needs the dev server.
  */
 import { chromium } from "@playwright/test";
-import fs from "node:fs/promises";
+import { sealBackup } from "./seal-backup.mjs";
 
 // E2E_BASE_URL: point at a Pages preview (staging relay) instead of the dev server.
 const BASE = (process.env.E2E_BASE_URL ?? "http://localhost:5173").replace(/\/$/, "");
@@ -26,7 +23,7 @@ function check(name, cond) {
 }
 
 const browser = await chromium.launch();
-const context = await browser.newContext({ acceptDownloads: true });
+const context = await browser.newContext();
 const page = await context.newPage();
 page.on("pageerror", (e) => out(`PAGEERROR: ${e.message}`));
 
@@ -74,10 +71,8 @@ async function wipeLocalStorage() {
   );
 }
 
-let downloadedFilePath;
-
 try {
-  // --- 1. Bootstrap, choosing the file-export path ---
+  // --- 1. Bootstrap, then seal a backup file ---
   await page.goto(`${BASE}/bootstrap`, { waitUntil: "domcontentloaded" });
   await page.getByText("Create a new vault", { exact: true }).waitFor({ timeout: 15000 });
   await page.getByText("Create a new vault", { exact: true }).click();
@@ -99,30 +94,9 @@ try {
     await input?.fill(words[n - 1]);
   }
   await page.getByRole("button", { name: "Continue" }).click();
-  await page.getByText("Back up your recovery phrase?").waitFor({ timeout: 10000 });
-  await page.getByRole("button", { name: "Download an encrypted file instead" }).click();
-
-  await page.getByText("Where you put this matters.").waitFor({ timeout: 10000 });
-  check("mandatory file-export caveat shown at the moment of download", true);
-
-  const [download] = await Promise.all([
-    page.waitForEvent("download"),
-    page.getByRole("button", { name: "Download backup" }).click(),
-  ]);
   await page.waitForURL("**/memory", { timeout: 30000 });
-  check("choosing file export still lands on a working vault", page.url().endsWith("/memory"));
-
-  downloadedFilePath = await download.path();
-  check("a file was actually downloaded", !!downloadedFilePath);
-
-  const fileText = await fs.readFile(downloadedFilePath, "utf8");
-  const fileJson = JSON.parse(fileText);
-  check("file has format: totalreclaw-escrow, v: 1", fileJson.format === "totalreclaw-escrow" && fileJson.v === 1);
-  check(
-    "file carries no vault identifier (no smart_account/address/lookup_hash key)",
-    !("smart_account" in fileJson) && !("address" in fileJson) && !("lookup_hash" in fileJson),
-  );
-  check("file has a non-empty note", typeof fileJson.note === "string" && fileJson.note.length > 20);
+  check("bootstrap lands on a working vault", page.url().endsWith("/memory"));
+  const fileJson = await sealBackup(page, words, {}); // stands in for an existing backup file
 
   const originalRecord = await readVaultRecord();
   const originalSmartAccount = originalRecord?.smart_account;
@@ -147,7 +121,11 @@ try {
   const fileChooserPromise = page.waitForEvent("filechooser");
   await page.getByText("Open a backup file", { exact: true }).click();
   const fileChooser = await fileChooserPromise;
-  await fileChooser.setFiles(downloadedFilePath);
+  await fileChooser.setFiles({
+    name: "totalreclaw-backup.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(fileJson)),
+  });
 
   await page.waitForURL("**/memory", { timeout: 20000 });
   check("restoreFromFile recovers to /memory with no relay backup and no phrase typed", page.url().endsWith("/memory"));

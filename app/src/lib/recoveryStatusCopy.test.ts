@@ -1,5 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { recoveryPhraseStatus, RECOVERY_COPY } from "./recoveryStatusCopy";
+import {
+  recoveryPhraseStatus,
+  RECOVERY_COPY,
+  NO_RECOVERY_COPY,
+  PASSKEY_NOT_BACKUP_COPY,
+  FORGET_DEVICE_CONFIRM,
+} from "./recoveryStatusCopy";
 
 describe("recoveryPhraseStatus (Settings copy matches backup state)", () => {
   it("never claims the phrase is stored nowhere when a relay backup exists", () => {
@@ -41,5 +47,32 @@ describe("recoveryPhraseStatus (Settings copy matches backup state)", () => {
     expect(RECOVERY_COPY.relay).toMatch(/only your passkey can open/);
     expect(RECOVERY_COPY.relay).toMatch(/account that syncs your passkey/);
     expect(RECOVERY_COPY.relay).not.toMatch(/our servers/);
+  });
+});
+
+describe("no new backups", () => {
+  it("says plainly that we can't recover the vault and that a passkey is no backup", () => {
+    expect(NO_RECOVERY_COPY).toBe(
+      "We can’t recover your vault. Your recovery phrase is the only way back if you lose your devices.",
+    );
+    expect(PASSKEY_NOT_BACKUP_COPY).toMatch(/not a backup/);
+  });
+
+  it("no state offers to make a new backup", () => {
+    for (const copy of Object.values(RECOVERY_COPY)) {
+      expect(copy).not.toMatch(/add a backup|back up|turn it on/i);
+    }
+  });
+
+  it("existing backups are said to work for now, with no date promised", () => {
+    for (const copy of [RECOVERY_COPY.relay, RECOVERY_COPY.file]) {
+      expect(copy).toMatch(/still works for now/);
+      expect(copy).not.toMatch(/\d/);
+    }
+  });
+
+  it("forgetting a device asks for the phrase and does not promise the passkey", () => {
+    expect(FORGET_DEVICE_CONFIRM).toMatch(/recovery phrase/);
+    expect(FORGET_DEVICE_CONFIRM).not.toMatch(/passkey or recovery phrase/);
   });
 });

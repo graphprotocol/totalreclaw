@@ -67,7 +67,11 @@ function buildAad(handle: Uint8Array): Uint8Array {
   return new TextEncoder().encode("tr-escrow-v1|" + bytesToHex(handle));
 }
 
-/** Encrypt the mnemonic under this passkey's escrow KEK. */
+/**
+ * Encrypt the mnemonic under this passkey's escrow KEK. The app no longer
+ * creates backups, so this has no production caller: it stays to make the
+ * fixtures that test opening EXISTING backups.
+ */
 export function sealEscrow(mnemonic: string, prfSecret: Uint8Array): SealedEscrow {
   const kek = deriveEscrowWrapSecret(prfSecret);
   const handle = deriveEscrowHandle(prfSecret);
@@ -137,7 +141,7 @@ const FILE_NOTE =
   "Encrypted TotalReclaw vault backup. Open it at app.totalreclaw.xyz with the passkey from the device that created it. Without that passkey this file cannot be decrypted by anyone, including TotalReclaw.";
 
 /**
- * Serialise a SealedEscrow into the downloadable file shape (§7.3).
+ * Test fixtures only, like `sealEscrow`. Serialise a SealedEscrow into the downloadable file shape (§7.3).
  * Deliberately carries NO smart_account, address, or lookup_hash — see the
  * spec's metadata-leak rationale. `lookupHashHex` on `sealed` is simply not
  * read here.
@@ -152,12 +156,6 @@ export function sealedEscrowToFile(sealed: SealedEscrow, createdAt: Date = new D
     created_at: createdAt.toISOString(),
     note: FILE_NOTE,
   };
-}
-
-/** Suggested filename per phrase-escrow-relay.md §7.3: `totalreclaw-backup-YYYY-MM-DD.json`. */
-export function escrowFilename(date: Date = new Date()): string {
-  const iso = date.toISOString().slice(0, 10); // YYYY-MM-DD
-  return `totalreclaw-backup-${iso}.json`;
 }
 
 export type EscrowFileParseError = "bad-file" | "unsupported-version";

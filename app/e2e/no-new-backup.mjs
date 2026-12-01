@@ -1,0 +1,106 @@
+/**
+ * E2E: the app creates no phrase backup. Bootstrap with a passkey that lacks
+ * PRF -> "Try a different passkey" retries with the SAME phrase -> vault works,
+ * no /v1/escrow* write was issued, Settings offers no way to make a backup.
+ * Against STAGING. Run: dev server on :5173 (VITE_SERVER_URL=staging), then
+ * `node e2e/no-new-backup.mjs`.
+ *
+ * L3 phrase-safety: reads the phrase from the DOM only to pass the 3-word
+ * check. Never logged.
+ */
+import { chromium } from "@playwright/test";
+
+// E2E_BASE_URL: point at a Pages preview (staging relay) instead of the dev server.
+const BASE = (process.env.E2E_BASE_URL ?? "http://localhost:5173").replace(/\/$/, "");
+if (/(^|\/\/)(app|api)\.totalreclaw\.xyz/.test(BASE)) throw new Error("e2e: refusing to run against production");
+const out = (m) => console.log(`[e2e] ${m}`);
+let failed = false;
+function check(name, cond) {
+  out(`${cond ? "PASS" : "FAIL"} — ${name}`);
+  if (!cond) failed = true;
+}
+
+const browser = await chromium.launch();
+const context = await browser.newContext();
+const page = await context.newPage();
+
+page.on("pageerror", (e) => out(`PAGEERROR: ${e.message}`));
+
+// Track every request path hit during the run — the core assertion of this
+// script is what's ABSENT from this list.
+const requestedPaths = [];
+page.on("request", (req) => {
+  try {
+    requestedPaths.push(`${req.method()} ${new URL(req.url()).pathname}`);
+  } catch {
+    /* ignore */
+  }
+});
+
+const cdp = await context.newCDPSession(page);
+await cdp.send("WebAuthn.enable");
+const addAuthenticator = (hasPrf) =>
+  cdp.send("WebAuthn.addVirtualAuthenticator", {
+    options: {
+      protocol: "ctap2",
+      transport: "internal",
+      hasResidentKey: true,
+      hasUserVerification: true,
+      hasPrf,
+      automaticPresenceSimulation: true,
+      isUserVerified: true,
+    },
+  });
+const { authenticatorId: noPrf } = await addAuthenticator(false);
+
+try {
+  await page.goto(`${BASE}/bootstrap`, { waitUntil: "domcontentloaded" });
+  await page.getByText("Create a new vault", { exact: true }).waitFor({ timeout: 15000 });
+  await page.getByText("Create a new vault", { exact: true }).click();
+  await page.getByText("Write this down").waitFor({ timeout: 10000 });
+
+  const words = await page.$$eval("ol li", (lis) =>
+    lis.map((li) => li.querySelectorAll("span")[1]?.textContent?.trim() ?? ""),
+  );
+  await page.getByText("I’ve written it down").click();
+  await page.getByText("Confirm your backup").waitFor({ timeout: 10000 });
+  const labels = await page.$$("label");
+  for (const label of labels) {
+    const span = await label.$("span");
+    const txt = (await span?.textContent()) ?? "";
+    const m = txt.match(/#(\d+)/);
+    if (!m) continue;
+    const n = parseInt(m[1], 10);
+    const input = await label.$("input");
+    await input?.fill(words[n - 1]);
+  }
+  await page.getByRole("button", { name: "Continue" }).click();
+
+  // PRF missing at enrolment: recoverable, with the phrase kept.
+  await page.getByRole("button", { name: "Try a different passkey" }).waitFor({ timeout: 30000 });
+  check("a passkey without PRF reaches the retry screen", true);
+  await cdp.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId: noPrf });
+  await addAuthenticator(true);
+  await page.getByRole("button", { name: "Try a different passkey" }).click();
+  await page.waitForURL("**/memory", { timeout: 30000 });
+  check("retry with the kept phrase lands on a working vault", page.url().endsWith("/memory"));
+
+  check("no POST /v1/escrow was issued", !requestedPaths.includes("POST /v1/escrow"));
+
+  await page.goto(`${BASE}/settings`, { waitUntil: "domcontentloaded" });
+  await page.getByText("No relay backups.").waitFor({ timeout: 10000 });
+  check("Settings lists no backups", true);
+  check("Settings offers no way to make one", (await page.getByRole("button", { name: /back ?up/i }).count()) === 0);
+  check("Settings says we can't recover the vault", (await page.getByText("We can’t recover your vault.", { exact: false }).count()) > 0);
+} catch (e) {
+  out(`EXCEPTION: ${e.message}`);
+  failed = true;
+  try {
+    // Never capture /bootstrap: its screens show or ask for the recovery phrase.
+    if (!new URL(page.url()).pathname.startsWith("/bootstrap")) await page.screenshot({ path: "e2e/shot-no-new-backup-failure.png" });
+  } catch {}
+}
+
+await browser.close();
+out(failed ? "RESULT: FAIL" : "RESULT: PASS");
+process.exit(failed ? 1 : 0);

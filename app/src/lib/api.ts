@@ -14,7 +14,6 @@ import {
 import { decryptBlob, encryptBlob, bytesToHex } from "./crypto";
 import type { PinStatus } from "./types";
 import { SessionKeys } from "./types";
-import type { SealedEscrow } from "./auth/escrow";
 // Type-only: erased at compile time, so it does NOT pull the userop/wasm write
 // chunk into the read bundle. The runtime import is dynamic (see deleteFact).
 import type { SignUserOpHash } from "./userop";
@@ -117,37 +116,6 @@ export interface EscrowRecordMeta {
 interface EscrowErrorBody {
   success: false;
   error_code?: string;
-}
-
-/** Create or replace this passkey's escrow record. Bearer-authenticated. */
-export async function putEscrow(
-  keys: SessionKeys,
-  sealed: SealedEscrow,
-  label?: string,
-): Promise<{ escrowId: string; created: boolean }> {
-  const response = await fetch(`${SERVER_URL}/v1/escrow`, {
-    method: "POST",
-    headers: authHeaders(keys),
-    body: JSON.stringify({
-      lookup_hash: sealed.lookupHashHex,
-      ciphertext: sealed.ciphertextHex,
-      nonce: sealed.nonceHex,
-      aad_version: sealed.aadVersion,
-      label: label ?? null,
-    }),
-  });
-  const body = (await response.json().catch(() => ({}))) as {
-    success?: boolean;
-    escrow_id?: string;
-    created?: boolean;
-    error_code?: string;
-  };
-  if (!response.ok || !body.success || !body.escrow_id) {
-    throw new Error(
-      `putEscrow → ${response.status}${body.error_code ? ` (${body.error_code})` : ""}`,
-    );
-  }
-  return { escrowId: body.escrow_id, created: !!body.created };
 }
 
 /**

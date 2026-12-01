@@ -1,12 +1,10 @@
 import { useState, useEffect, useCallback } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { useCrypto, type EscrowChoice } from "../contexts/CryptoContext";
+import { useCrypto } from "../contexts/CryptoContext";
 import { isMnemonicValid } from "../lib/crypto";
 import { assessPasskeySupport, currentPasskeyPlatform, type PasskeySupport } from "../lib/auth/prf-support";
 import { PrfUnsupportedError } from "../lib/auth/passkey";
-import { download } from "../lib/download";
-import { escrowFilename } from "../lib/auth/escrow";
-import { recordFileBackup } from "../lib/vault/fileBackupRecord";
+import { NO_RECOVERY_COPY, PASSKEY_NOT_BACKUP_COPY } from "../lib/recoveryStatusCopy";
 import {
   PasskeyAdvisoryNotice,
   PasskeyEnrolFailedNotice,
@@ -21,11 +19,8 @@ type Step =
   | "choose"
   | "show-phrase"
   | "confirm-backup"
-  | "escrow-consent"
-  | "file-caveat"
   | "import"
-  | "working"
-  | "escrow-notice";
+  | "working";
 
 /** Pick `n` distinct 0-based positions from `len` words (backup challenge). */
 function pickPositions(len: number, n: number): number[] {
@@ -95,19 +90,11 @@ export function BootstrapPage() {
   const goVault = useCallback(() => navigate("/memory", { replace: true }), [navigate]);
 
   const doBootstrap = useCallback(
-    async (mnemonic: string, escrow: EscrowChoice) => {
+    async (mnemonic: string) => {
       setStep("working");
       setError(null);
       try {
-        const result = await bootstrap({ mnemonic, escrow });
-        if (result.escrowFile) {
-          download(escrowFilename(), JSON.stringify(result.escrowFile, null, 2), "application/json");
-          recordFileBackup(result.smartAccount);
-        }
-        if (result.escrowSaveFailed) {
-          setStep("escrow-notice");
-          return;
-        }
+        await bootstrap({ mnemonic });
         goVault();
       } catch (e) {
         const next = stepAfterBootstrapError(e);
@@ -182,7 +169,7 @@ export function BootstrapPage() {
   if (step === "enrol-failed") {
     return (
       <Shell>
-        <PasskeyEnrolFailedNotice platform={platform} onRetry={() => setStep("escrow-consent")} />
+        <PasskeyEnrolFailedNotice platform={platform} onRetry={() => void doBootstrap(phrase)} />
       </Shell>
     );
   }
@@ -201,26 +188,6 @@ export function BootstrapPage() {
         <p className="text-center text-ink-muted">
           Setting up your vault… confirm with your device when prompted.
         </p>
-      </Shell>
-    );
-  }
-
-  if (step === "escrow-notice") {
-    return (
-      <Shell>
-        <h1 className="font-display text-2xl font-semibold text-ink">Your vault is ready</h1>
-        <p className="mt-3 rounded-control bg-clay-tint px-3 py-2 text-sm text-clay-deep">
-          We couldn’t save your backup. You can turn it on later in Settings.
-        </p>
-        <p className="mt-3 text-ink-muted">
-          Your written recovery phrase still works — nothing about your vault is affected.
-        </p>
-        <button
-          onClick={goVault}
-          className="mt-6 w-full rounded-control bg-clay px-5 py-3 font-semibold text-warm-white transition duration-200 ease-keeper hover:bg-clay-deep"
-        >
-          Continue to your vault
-        </button>
       </Shell>
     );
   }
@@ -260,9 +227,9 @@ export function BootstrapPage() {
       <Shell>
         <h1 className="font-display text-2xl font-semibold text-ink">Write this down</h1>
         <p className="mt-2 text-ink-muted">
-          This recovery phrase is the only way to restore your vault if you lose this device. Keep it
-          somewhere safe and private. We never see it.
+          {NO_RECOVERY_COPY} Keep it somewhere safe and private.
         </p>
+        <p className="mt-2 text-ink-muted">{PASSKEY_NOT_BACKUP_COPY}</p>
         <ol className="mt-6 grid grid-cols-2 gap-2 rounded-card bg-surface p-4 shadow-soft">
           {words.map((w, i) => (
             <li key={i} className="flex items-baseline gap-2 font-mono text-sm text-ink">
@@ -303,7 +270,7 @@ export function BootstrapPage() {
         </div>
         <button
           disabled={!backupOk}
-          onClick={() => setStep("escrow-consent")}
+          onClick={() => void doBootstrap(phrase)}
           className="mt-6 w-full rounded-control bg-clay px-5 py-3 font-semibold text-warm-white transition duration-200 ease-keeper hover:bg-clay-deep disabled:cursor-not-allowed disabled:opacity-40"
         >
           Continue
@@ -318,82 +285,14 @@ export function BootstrapPage() {
     );
   }
 
-  if (step === "escrow-consent") {
-    return (
-      <Shell>
-        <h1 className="font-display text-2xl font-semibold text-ink">Back up your recovery phrase?</h1>
-        <p className="mt-3 text-ink-muted">
-          We can store an encrypted copy of your phrase that only this passkey can open. If you lose
-          this device, the passkey opens it on any other device where you have it, such as a phone
-          or laptop signed in to the same Apple, Google or password manager account. A passkey that
-          stays on one device, like Windows Hello or a security key, can’t do that.
-        </p>
-        <p className="mt-3 text-ink-muted">
-          We can’t read the copy. But anyone who gets into the account that syncs this passkey,
-          along with its PIN or device passcode, could open it and reach your memories. Without a
-          backup, losing this device and your written phrase means losing your vault permanently.
-        </p>
-        <div className="mt-6 space-y-3">
-          <button
-            onClick={() => doBootstrap(phrase, "relay")}
-            className="w-full rounded-control bg-clay px-5 py-3 font-semibold text-warm-white transition duration-200 ease-keeper hover:bg-clay-deep"
-          >
-            Back up my phrase
-          </button>
-          <button
-            onClick={() => setStep("file-caveat")}
-            className="w-full rounded-control bg-surface px-5 py-3 font-semibold text-ink ring-1 ring-hairline transition duration-200 ease-keeper hover:ring-clay"
-          >
-            Download an encrypted file instead
-          </button>
-          <button
-            onClick={() => doBootstrap(phrase, "none")}
-            className="w-full rounded-control px-5 py-2 text-sm font-semibold text-ink-muted hover:text-ink"
-          >
-            Not now
-          </button>
-        </div>
-        <p className="mt-4 text-center text-xs text-ink-muted">You can change this any time in Settings.</p>
-      </Shell>
-    );
-  }
-
-  if (step === "file-caveat") {
-    return (
-      <Shell>
-        <h1 className="font-display text-2xl font-semibold text-ink">Where you put this matters.</h1>
-        <p className="mt-3 text-ink-muted">
-          If you save it to the same account that stores your passkey — iCloud with iCloud Keychain,
-          or Google Drive with Google Password Manager — then anyone who gets into that account has
-          both halves, and the file protects you less than it appears to. Somewhere separate is safer:
-          a different provider, or a USB drive.
-        </p>
-        <div className="mt-6 space-y-3">
-          <button
-            onClick={() => doBootstrap(phrase, "file")}
-            className="w-full rounded-control bg-clay px-5 py-3 font-semibold text-warm-white transition duration-200 ease-keeper hover:bg-clay-deep"
-          >
-            Download backup
-          </button>
-          <button
-            onClick={() => setStep("escrow-consent")}
-            className="w-full rounded-control px-5 py-2 text-sm font-semibold text-ink-muted hover:text-ink"
-          >
-            Back
-          </button>
-        </div>
-      </Shell>
-    );
-  }
-
   // step === "import"
   const importValid = isMnemonicValid(importValue);
   return (
     <Shell>
       <h1 className="font-display text-2xl font-semibold text-ink">Restore your vault</h1>
       <p className="mt-2 text-ink-muted">
-        Enter your recovery phrase. This device will enrol its own passkey so you won’t need to type
-        it again.
+        Enter your recovery phrase. This device will enrol its own passkey, so you won’t need to type
+        the phrase each time you unlock. {PASSKEY_NOT_BACKUP_COPY}
       </p>
       {error && <p className="mt-4 rounded-control bg-clay-tint px-3 py-2 text-sm text-clay-deep">{error}</p>}
       <textarea
@@ -409,8 +308,10 @@ export function BootstrapPage() {
       <button
         disabled={!importValid}
         onClick={() => {
-          setPhrase(importValue.trim().toLowerCase());
-          setStep("escrow-consent");
+          // Kept so "Try a different passkey" (enrol-failed) can retry with it.
+          const mnemonic = importValue.trim().toLowerCase();
+          setPhrase(mnemonic);
+          void doBootstrap(mnemonic);
         }}
         className="mt-4 w-full rounded-control bg-clay px-5 py-3 font-semibold text-warm-white transition duration-200 ease-keeper hover:bg-clay-deep disabled:cursor-not-allowed disabled:opacity-40"
       >

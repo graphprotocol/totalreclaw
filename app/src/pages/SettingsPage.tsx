@@ -7,11 +7,14 @@ import { getAccount, listEscrow, deleteEscrow, type EscrowRecordMeta } from "../
 import { AppHeader } from "../components/AppHeader";
 import { toExportJson, toExportMarkdown, exportFilename } from "../lib/export";
 import { download } from "../lib/download";
-import { escrowFilename } from "../lib/auth/escrow";
-import { recordFileBackup, getLastFileBackupAt } from "../lib/vault/fileBackupRecord";
-import { isMnemonicValid } from "../lib/crypto";
+import { getLastFileBackupAt } from "../lib/vault/fileBackupRecord";
 import type { VaultItem } from "../lib/types";
-import { recoveryPhraseStatus } from "../lib/recoveryStatusCopy";
+import {
+  recoveryPhraseStatus,
+  FORGET_DEVICE_CONFIRM,
+  NO_RECOVERY_COPY,
+  PASSKEY_NOT_BACKUP_COPY,
+} from "../lib/recoveryStatusCopy";
 
 /** Sensitive-action gate (#323): the file is unencrypted plaintext. */
 function confirmThenExport(items: VaultItem[], format: "json" | "md") {
@@ -47,92 +50,6 @@ function formatDate(iso: string | null): string {
   }
 }
 
-/**
- * Inline "re-enter your phrase" form shared by "Back up this device's
- * passkey" and "Download a new backup" — the mnemonic isn't held anywhere
- * after bootstrap, so both actions need it re-typed once, then one fresh
- * passkey assertion (no re-enrolment) seals it. See CryptoContext's
- * enableEscrowBackup / sealPhraseToFile docstrings.
- */
-function PhraseEntryForm({
-  title,
-  submitLabel,
-  onSubmit,
-  onCancel,
-}: {
-  title: string;
-  submitLabel: string;
-  onSubmit: (mnemonic: string) => Promise<void>;
-  onCancel: () => void;
-}) {
-  const [value, setValue] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const submit = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      await onSubmit(value.trim().toLowerCase());
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="mt-3 rounded-control bg-warm-white p-4 ring-1 ring-hairline">
-      <p className="text-sm font-semibold text-ink">{title}</p>
-      <p className="mt-1 text-xs text-ink-muted">
-        This browser doesn’t keep your recovery phrase. Enter it once more to make a new backup that
-        this device’s passkey can open.
-      </p>
-      {error && <p className="mt-2 rounded-control bg-clay-tint px-3 py-2 text-xs text-clay-deep">{error}</p>}
-      <textarea
-        value={value}
-        onChange={(e) => setValue(e.target.value)}
-        rows={2}
-        placeholder="twelve words separated by spaces"
-        autoCapitalize="off"
-        autoCorrect="off"
-        spellCheck={false}
-        className="mt-2 w-full rounded-control bg-surface px-3 py-2 font-mono text-xs text-ink ring-1 ring-hairline focus:outline-none focus:ring-2 focus:ring-clay"
-      />
-      <div className="mt-2 flex gap-2">
-        <button
-          disabled={busy || !isMnemonicValid(value)}
-          onClick={submit}
-          className="rounded-control bg-clay px-3 py-1.5 text-xs font-semibold text-warm-white hover:bg-clay-deep disabled:cursor-not-allowed disabled:opacity-40"
-        >
-          {busy ? "Working…" : submitLabel}
-        </button>
-        <button
-          disabled={busy}
-          onClick={onCancel}
-          className="rounded-control px-3 py-1.5 text-xs font-semibold text-ink-muted hover:text-ink"
-        >
-          Cancel
-        </button>
-      </div>
-    </div>
-  );
-}
-
-/** The mandatory §5.4 caveat, shown at the moment of download — not behind a tooltip. */
-function FileCaveatNotice() {
-  return (
-    <div className="mt-3 rounded-control bg-clay-tint px-3 py-2 text-xs text-clay-deep">
-      <p className="font-semibold">Where you put this matters.</p>
-      <p className="mt-1">
-        If you save it to the same account that stores your passkey — iCloud with iCloud Keychain, or
-        Google Drive with Google Password Manager — anyone who gets into that account has both
-        halves. Somewhere separate is safer: a different provider, or a USB drive.
-      </p>
-    </div>
-  );
-}
-
 /** Relay backups for the unlocked vault. Shared (same query key) by both Settings sections. */
 function useEscrowRecords() {
   const { keys, smartAccount } = useCrypto();
@@ -145,11 +62,9 @@ function useEscrowRecords() {
 }
 
 function PasskeysAndBackupSection() {
-  const { keys, smartAccount, enableEscrowBackup, sealPhraseToFile } = useCrypto();
+  const { keys, smartAccount } = useCrypto();
   const queryClient = useQueryClient();
-  const [activeForm, setActiveForm] = useState<"relay" | "file" | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
 
   const { data: records, isError: recordsErrored, isLoading: recordsLoading } = useEscrowRecords();
 
@@ -158,7 +73,7 @@ function PasskeysAndBackupSection() {
   const onRemove = async (record: EscrowRecordMeta) => {
     if (
       !confirm(
-        "Remove this backup?\n\nYou won’t be able to recover your vault with that passkey any more. Your written recovery phrase still works.",
+        "Remove this backup?\n\nYou won’t be able to recover your vault with that passkey any more. Make sure you have your written recovery phrase first.",
       )
     ) {
       return;
@@ -172,40 +87,19 @@ function PasskeysAndBackupSection() {
     }
   };
 
-  const onEnableRelay = async (mnemonic: string) => {
-    await enableEscrowBackup(mnemonic, { label: "Passkey backup" });
-    setActiveForm(null);
-    setMessage("Backed up to TotalReclaw.");
-    await invalidate();
-  };
-
-  const onDownloadFile = async (mnemonic: string) => {
-    const file = await sealPhraseToFile(mnemonic);
-    download(escrowFilename(), JSON.stringify(file, null, 2), "application/json");
-    if (smartAccount) recordFileBackup(smartAccount);
-    setActiveForm(null);
-    setMessage("Encrypted backup downloaded.");
-  };
-
   const lastFileBackup = smartAccount ? getLastFileBackupAt(smartAccount) : null;
 
   return (
-    <Section title="Passkeys & backup">
+    <Section title="Existing backups">
       <p>
-        Back up your recovery phrase to a passkey — losing this device no longer means losing your
-        vault, as long as you still have the passkey.
+        TotalReclaw no longer makes backups of recovery phrases. Any backup you already have still
+        works for now. Check that you have your written recovery phrase before you remove one.
       </p>
       <p className="mt-2 text-xs">
         We can’t show which row belongs to which device — the relay only knows labels, and a row’s
         handle is only derivable by its own passkey. Dates usually identify them well enough. If it’s
-        genuinely ambiguous, the safe move is to remove all of them and back up again.
+        genuinely ambiguous, remove one only if you have your written recovery phrase.
       </p>
-
-      {message && (
-        <p className="mt-3 rounded-control bg-surface px-3 py-2 text-xs text-ink ring-1 ring-hairline">
-          {message}
-        </p>
-      )}
 
       <ul className="mt-3 space-y-2">
         {(records ?? []).map((r) => (
@@ -228,58 +122,16 @@ function PasskeysAndBackupSection() {
           <li className="text-xs text-ink-muted">Couldn’t reach TotalReclaw to check your backups.</li>
         )}
         {!recordsLoading && !recordsErrored && records?.length === 0 && (
-          <li className="text-xs text-ink-muted">No relay backups yet.</li>
+          <li className="text-xs text-ink-muted">No relay backups.</li>
         )}
       </ul>
 
-      <p className="mt-4 text-xs">
-        Encrypted file downloaded: <span className="font-semibold text-ink">{formatDate(lastFileBackup)}</span>
-        {lastFileBackup && (
-          <span className="text-ink-muted"> — downloading a new one doesn’t affect the old one; both keep working.</span>
-        )}
-      </p>
-
-      {activeForm === "relay" && (
-        <PhraseEntryForm
-          title="Back up this device's passkey"
-          submitLabel="Back up"
-          onSubmit={onEnableRelay}
-          onCancel={() => setActiveForm(null)}
-        />
-      )}
-      {activeForm === "file" && (
-        <div className="mt-3">
-          <FileCaveatNotice />
-          <PhraseEntryForm
-            title="Download an encrypted backup file"
-            submitLabel="Download backup"
-            onSubmit={onDownloadFile}
-            onCancel={() => setActiveForm(null)}
-          />
-        </div>
-      )}
-
-      {!activeForm && (
-        <div className="mt-3 flex flex-wrap gap-2">
-          <button
-            onClick={() => {
-              setMessage(null);
-              setActiveForm("relay");
-            }}
-            className="rounded-control bg-clay px-3 py-1.5 text-xs font-semibold text-warm-white hover:bg-clay-deep"
-          >
-            Back up this device’s passkey
-          </button>
-          <button
-            onClick={() => {
-              setMessage(null);
-              setActiveForm("file");
-            }}
-            className="rounded-control bg-surface px-3 py-1.5 text-xs font-semibold text-ink ring-1 ring-hairline hover:ring-clay"
-          >
-            Download a new backup
-          </button>
-        </div>
+      {lastFileBackup && (
+        <p className="mt-4 text-xs">
+          Encrypted file downloaded:{" "}
+          <span className="font-semibold text-ink">{formatDate(lastFileBackup)}</span>
+          <span className="text-ink-muted"> — it still works for now, with the passkey that made it.</span>
+        </p>
       )}
     </Section>
   );
@@ -303,7 +155,7 @@ export function SettingsPage() {
   });
 
   const onForget = async () => {
-    if (!confirm("Forget this device? Your vault stays safe on-chain — this only removes the keys from this browser. You’ll need your passkey or recovery phrase to return.")) {
+    if (!confirm(FORGET_DEVICE_CONFIRM)) {
       return;
     }
     setBusy(true);
@@ -342,8 +194,9 @@ export function SettingsPage() {
         </Section>
 
         <Section title="Security & recovery">
-          <p>This device is unlocked with a passkey.</p>
+          <p>This device is unlocked with a passkey. {PASSKEY_NOT_BACKUP_COPY}</p>
           <p className="mt-2">{phraseStatus}</p>
+          <p className="mt-2 font-semibold text-ink">{NO_RECOVERY_COPY}</p>
         </Section>
 
         <PasskeysAndBackupSection />

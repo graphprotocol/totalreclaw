@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { putEscrow, fetchEscrow, listEscrow, deleteEscrow } from "./api";
-import type { SealedEscrow } from "./auth/escrow";
+import * as api from "./api";
+import { fetchEscrow, listEscrow, deleteEscrow } from "./api";
 import type { SessionKeys } from "./types";
 
 const KEYS: SessionKeys = {
@@ -10,13 +10,6 @@ const KEYS: SessionKeys = {
   eoaAddress: "0x0",
   walletAddress: "0xabc0000000000000000000000000000000dead",
   chainId: 100,
-};
-
-const SEALED: SealedEscrow = {
-  lookupHashHex: "11".repeat(32),
-  ciphertextHex: "22".repeat(48),
-  nonceHex: "33".repeat(24),
-  aadVersion: 1,
 };
 
 function jsonResponse(status: number, body: unknown): Response {
@@ -34,42 +27,9 @@ function stubFetch(impl: (url: string, init?: RequestInit) => Response | Promise
 
 afterEach(() => vi.unstubAllGlobals());
 
-describe("putEscrow", () => {
-  it("sends Authorization + X-Wallet-Address and the sealed envelope fields", async () => {
-    const fetchMock = stubFetch((_url, init) =>
-      jsonResponse(200, { success: true, escrow_id: "esc-1", created: true }),
-    );
-    const result = await putEscrow(KEYS, SEALED, "Passkey backup");
-    expect(result).toEqual({ escrowId: "esc-1", created: true });
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(String(url)).toContain("/v1/escrow");
-    expect(String(url)).not.toContain("/v1/escrow/fetch");
-    const headers = init!.headers as Record<string, string>;
-    expect(headers.Authorization).toBe(`Bearer ${KEYS.authKeyHex}`);
-    expect(headers["X-Wallet-Address"]).toBe(KEYS.walletAddress);
-
-    const body = JSON.parse(init!.body as string);
-    expect(body).toEqual({
-      lookup_hash: SEALED.lookupHashHex,
-      ciphertext: SEALED.ciphertextHex,
-      nonce: SEALED.nonceHex,
-      aad_version: 1,
-      label: "Passkey backup",
-    });
-  });
-
-  it("sends label: null when omitted", async () => {
-    const fetchMock = stubFetch(() => jsonResponse(200, { success: true, escrow_id: "e", created: true }));
-    await putEscrow(KEYS, SEALED);
-    const body = JSON.parse(fetchMock.mock.calls[0][1]!.body as string);
-    expect(body.label).toBeNull();
-  });
-
-  it("throws on a non-2xx response, including the error_code", async () => {
-    stubFetch(() => jsonResponse(409, { success: false, error_code: "ESCROW_HANDLE_CONFLICT" }));
-    await expect(putEscrow(KEYS, SEALED)).rejects.toThrow(/ESCROW_HANDLE_CONFLICT/);
+describe("no new backups", () => {
+  it("the API client has no way to create a relay backup", () => {
+    expect(Object.keys(api)).not.toContain("putEscrow");
   });
 });
 

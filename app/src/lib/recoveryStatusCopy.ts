@@ -21,15 +21,26 @@ export interface BackupState {
   fileBackupAt: string | null;
 }
 
+/** The promise the product makes. Shown before a vault exists and in Settings. */
+export const NO_RECOVERY_COPY =
+  "We can’t recover your vault. Your recovery phrase is the only way back if you lose your devices.";
+
+export const PASSKEY_NOT_BACKUP_COPY =
+  "A passkey unlocks your vault on this device. It is not a backup.";
+
+/** Settings → Danger zone. True whether or not an older backup exists. */
+export const FORGET_DEVICE_CONFIRM =
+  "Forget this device? Your vault stays safe on-chain — this only removes the keys from this browser. Make sure you have your recovery phrase: your passkey alone won’t bring you back.";
+
 export const RECOVERY_COPY = {
   relay:
-    "This browser doesn’t keep your recovery phrase. We keep an encrypted copy that only your passkey can open. We can’t read it, but anyone who gets into the account that syncs your passkey, along with its PIN or device passcode, could. Keep your written copy safe too: it’s the only backup that works without a passkey.",
+    "This browser doesn’t keep your recovery phrase. We keep an encrypted copy that only your passkey can open. We can’t read it, but anyone who gets into the account that syncs your passkey, along with its PIN or device passcode, could. This backup still works for now, but don’t rely on it: we no longer make new ones. Keep your written recovery phrase safe.",
   file:
-    "This browser doesn’t keep your recovery phrase. You downloaded an encrypted backup file that only your passkey can open. Keep your written copy safe too: it’s the only backup that works without a passkey.",
+    "This browser doesn’t keep your recovery phrase. You downloaded an encrypted backup file that only your passkey can open. It still works for now, but don’t rely on it: we no longer make new ones. Keep your written recovery phrase safe.",
   none:
-    "This browser doesn’t keep your recovery phrase, and neither do we. Your written copy is your only backup, so keep it safe. You’ll need it to restore on a new device unless you add a backup below.",
+    "This browser doesn’t keep your recovery phrase, and neither do we. Your written copy is the only way back if you lose your devices, so keep it safe.",
   unknown:
-    "This browser doesn’t keep your recovery phrase. Keep your written copy safe: it’s the only backup that works without a passkey.",
+    "This browser doesn’t keep your recovery phrase. Keep your written copy safe: it’s the only way back that works without a passkey.",
 } as const;
 
 export function recoveryPhraseStatus({ relayBackups, fileBackupAt }: BackupState): string {

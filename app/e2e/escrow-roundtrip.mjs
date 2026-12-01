@@ -20,6 +20,7 @@
  * `node e2e/escrow-roundtrip.mjs`.
  */
 import { chromium } from "@playwright/test";
+import { sealBackup, STAGING_RELAY } from "./seal-backup.mjs";
 
 // E2E_BASE_URL: point at a Pages preview (staging relay) instead of the dev server.
 const BASE = (process.env.E2E_BASE_URL ?? "http://localhost:5173").replace(/\/$/, "");
@@ -81,7 +82,7 @@ async function wipeLocalStorage() {
 }
 
 try {
-  // --- 1. Bootstrap with escrow consent (relay path) ---
+  // --- 1. Bootstrap, then seed a relay backup ---
   await page.goto(`${BASE}/bootstrap`, { waitUntil: "domcontentloaded" });
   await page.getByText("Create a new vault", { exact: true }).waitFor({ timeout: 15000 });
   await page.getByText("Create a new vault", { exact: true }).click();
@@ -103,10 +104,9 @@ try {
     await input?.fill(words[n - 1]);
   }
   await page.getByRole("button", { name: "Continue" }).click();
-  await page.getByText("Back up your recovery phrase?").waitFor({ timeout: 10000 });
-  await page.getByRole("button", { name: "Back up my phrase" }).click();
   await page.waitForURL("**/memory", { timeout: 30000 });
-  check("bootstrap with escrow consent lands on /memory", page.url().endsWith("/memory"));
+  check("bootstrap lands on /memory", page.url().endsWith("/memory"));
+  await sealBackup(page, words, { relay: STAGING_RELAY }); // stands in for an existing backup
 
   const originalRecord = await readVaultRecord();
   check("original VaultRecord captured", !!originalRecord?.smart_account);
@@ -138,7 +138,7 @@ try {
   await page.getByText("Passkey backup", { exact: false }).first().waitFor({ timeout: 10000 });
   page.once("dialog", (d) => d.accept());
   await page.getByRole("button", { name: "Remove" }).first().click();
-  await page.getByText("No relay backups yet.").waitFor({ timeout: 10000 });
+  await page.getByText("No relay backups.").waitFor({ timeout: 10000 });
   check("escrow record removed from Settings", true);
 
   await wipeLocalStorage();
