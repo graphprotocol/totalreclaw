@@ -105,6 +105,17 @@ pub fn wasm_generate_blind_indices(text: &str) -> Result<JsValue, JsError> {
     serde_wasm_bindgen::to_value(&indices).map_err(|e| JsError::new(&e.to_string()))
 }
 
+/// Generate blind indices for a search QUERY: like `generateBlindIndices`, but
+/// English stop words produce no trapdoors (a stop-word-only query keeps them).
+/// Use for queries only; facts being written keep `generateBlindIndices`.
+///
+/// Returns a JSON array of hex strings.
+#[wasm_bindgen(js_name = "generateQueryBlindIndices")]
+pub fn wasm_generate_query_blind_indices(query: &str) -> Result<JsValue, JsError> {
+    let indices = blind::generate_query_blind_indices(query);
+    serde_wasm_bindgen::to_value(&indices).map_err(|e| JsError::new(&e.to_string()))
+}
+
 /// Keyed blind-tag generator (index scheme 1). Construct from the vault's
 /// `encryptionKey`; `indexKey` is derived inside core and never exposed (no
 /// key getter, no string conversion).

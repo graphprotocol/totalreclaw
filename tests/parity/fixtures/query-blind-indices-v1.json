@@ -1,0 +1,373 @@
+{
+  "meta": {
+    "fixture": "query-blind-indices-v1",
+    "stop_words": [
+      "i",
+      "me",
+      "my",
+      "myself",
+      "we",
+      "our",
+      "ours",
+      "ourselves",
+      "you",
+      "your",
+      "yours",
+      "yourself",
+      "yourselves",
+      "he",
+      "him",
+      "his",
+      "himself",
+      "she",
+      "her",
+      "hers",
+      "herself",
+      "it",
+      "its",
+      "itself",
+      "they",
+      "them",
+      "their",
+      "theirs",
+      "themselves",
+      "what",
+      "which",
+      "who",
+      "whom",
+      "this",
+      "that",
+      "these",
+      "those",
+      "am",
+      "is",
+      "are",
+      "was",
+      "were",
+      "be",
+      "been",
+      "being",
+      "have",
+      "has",
+      "had",
+      "having",
+      "do",
+      "does",
+      "did",
+      "doing",
+      "a",
+      "an",
+      "the",
+      "and",
+      "but",
+      "if",
+      "or",
+      "because",
+      "as",
+      "until",
+      "while",
+      "of",
+      "at",
+      "by",
+      "for",
+      "with",
+      "about",
+      "against",
+      "between",
+      "into",
+      "through",
+      "during",
+      "before",
+      "after",
+      "above",
+      "below",
+      "to",
+      "from",
+      "up",
+      "down",
+      "in",
+      "out",
+      "on",
+      "off",
+      "over",
+      "under",
+      "again",
+      "further",
+      "then",
+      "once",
+      "here",
+      "there",
+      "when",
+      "where",
+      "why",
+      "how",
+      "all",
+      "any",
+      "both",
+      "each",
+      "few",
+      "more",
+      "most",
+      "other",
+      "some",
+      "such",
+      "no",
+      "nor",
+      "not",
+      "only",
+      "own",
+      "same",
+      "so",
+      "than",
+      "too",
+      "very",
+      "s",
+      "t",
+      "can",
+      "will",
+      "just",
+      "don",
+      "should",
+      "now",
+      "d",
+      "ll",
+      "m",
+      "o",
+      "re",
+      "ve",
+      "y",
+      "ain",
+      "aren",
+      "couldn",
+      "didn",
+      "doesn",
+      "hadn",
+      "hasn",
+      "haven",
+      "isn",
+      "ma",
+      "mightn",
+      "mustn",
+      "needn",
+      "shan",
+      "shouldn",
+      "wasn",
+      "weren",
+      "won",
+      "wouldn"
+    ],
+    "stop_word_count": 153
+  },
+  "vectors": [
+    {
+      "name": "question words dropped",
+      "query": "what is my dog's name",
+      "stem_inputs": [
+        [
+          "dog",
+          "dog"
+        ],
+        [
+          "name",
+          "name"
+        ]
+      ],
+      "fallback_to_unfiltered": false,
+      "expected": [
+        "cd6357efdd966de8c0cb2f876cc89ec74ce35f0968e11743987084bd42fb8944",
+        "5f5c13c198170ded14cbf0f4effe1850112056783959e3cd248500e3b278aab8",
+        "82a3537ff0dbce7eec35d69edc3a189ee6f17d82f353a553f9aa96cb0be3ce89",
+        "6c0c14a202c3c59eb53eb7605f52f0ea57dfca311090167035c384b2831bd821"
+      ]
+    },
+    {
+      "name": "contraction",
+      "query": "what's my dog's name",
+      "stem_inputs": [
+        [
+          "dog",
+          "dog"
+        ],
+        [
+          "name",
+          "name"
+        ]
+      ],
+      "fallback_to_unfiltered": false,
+      "expected": [
+        "cd6357efdd966de8c0cb2f876cc89ec74ce35f0968e11743987084bd42fb8944",
+        "5f5c13c198170ded14cbf0f4effe1850112056783959e3cd248500e3b278aab8",
+        "82a3537ff0dbce7eec35d69edc3a189ee6f17d82f353a553f9aa96cb0be3ce89",
+        "6c0c14a202c3c59eb53eb7605f52f0ea57dfca311090167035c384b2831bd821"
+      ]
+    },
+    {
+      "name": "mixed case and one-char token",
+      "query": "Where did I put the BIKE keys",
+      "stem_inputs": [
+        [
+          "put",
+          "put"
+        ],
+        [
+          "bike",
+          "bike"
+        ],
+        [
+          "keys",
+          "kei"
+        ]
+      ],
+      "fallback_to_unfiltered": false,
+      "expected": [
+        "373cb2c6d4fe2778441d4f0266505b699fa518d002e5793b87f9b48836de3f62",
+        "cc9558238d35f0c5027e3ba7892c64a465d407e655007210a9d9eb87152ffbdd",
+        "163c18e0068f0a59fdca66b6a22253a252a413966e33b35a0e45dda3c5add351",
+        "6fc95bfdea975e51273f441f2a080169ebafb095a7cfb27eaf5a8e9aa7214cdc",
+        "48a53f0774c8ceff574a1fdcb0d470dbd382b3db273cff4344b6d39d5379c923",
+        "2554973225291cab473374600fd44e782719f374c1242a58b5a3881329bddc9b"
+      ]
+    },
+    {
+      "name": "only stop words falls back",
+      "query": "who am I",
+      "stem_inputs": [
+        [
+          "who",
+          "who"
+        ],
+        [
+          "am",
+          "am"
+        ]
+      ],
+      "fallback_to_unfiltered": true,
+      "expected": [
+        "6ed0337140bd32b4adc5000f76333bd8ca6b2b2c9e0bc354335cf341456290e8",
+        "a93d35c0f40364a31c0a369d7b48c8ab7a69cfe4595214a6732cae27e8c1bf39",
+        "ab6db599234d2636659cba1aa191bd014c3867d5cfade98ff694785c20c28fc6",
+        "a5b60b38f6ff7d4a905d5bf81fe61f0137dde898abd19577e2dd8fafda1637f7"
+      ]
+    },
+    {
+      "name": "portuguese collision no",
+      "query": "no trabalho",
+      "stem_inputs": [
+        [
+          "trabalho",
+          "trabalho"
+        ]
+      ],
+      "fallback_to_unfiltered": false,
+      "expected": [
+        "e13bf746f67fbbee5df6926e86cad5ec6a2cc305643d3d849b1bda1ba4f85062",
+        "6093e910c9132df30dce0238f7c1471316af250c28a0725fbf01952ec63d7322"
+      ]
+    },
+    {
+      "name": "portuguese collision do",
+      "query": "do Pedro",
+      "stem_inputs": [
+        [
+          "pedro",
+          "pedro"
+        ]
+      ],
+      "fallback_to_unfiltered": false,
+      "expected": [
+        "ee5cd7d5d96c8874117891b2c92a036f96918e66c102bc698ae77542c186f981",
+        "7e678ba1083b1dd44b2aa03ffad1174db4563f8c5d8cf34d98ffe39e04ff2f7f"
+      ]
+    },
+    {
+      "name": "dedup of shared stem",
+      "query": "running runs run",
+      "stem_inputs": [
+        [
+          "running",
+          "run"
+        ],
+        [
+          "runs",
+          "run"
+        ],
+        [
+          "run",
+          "run"
+        ]
+      ],
+      "fallback_to_unfiltered": false,
+      "expected": [
+        "c071cf5f5ed6f884cc70155b6f05f755fd46a302d05e4261b7e92ce878bbfed8",
+        "e375d54dfd012c689f041cd077b5998224380fee62be015afab5801908438946",
+        "1f64fff08d787e732e04559f4d241876b399d9d4251af79833bd22adbb2d331a",
+        "acba25512100f80b56fc3ccd14c65be55d94800cda77585c5f41a887e398f9be"
+      ]
+    },
+    {
+      "name": "plural stems",
+      "query": "cats and dogs",
+      "stem_inputs": [
+        [
+          "cats",
+          "cat"
+        ],
+        [
+          "dogs",
+          "dog"
+        ]
+      ],
+      "fallback_to_unfiltered": false,
+      "expected": [
+        "d936608baaacc6b762c14b0c356026fba3b84e77d5b22e86f2fc29d3da09c675",
+        "77cdabc64fbb1084ec93422587c4735606f4eed55b8046c360ab3abfbd31d5a5",
+        "23bcd2d83d4c0f270640ec65cbeb61a1784856255c3c98dd25ec340453458348",
+        "5f5c13c198170ded14cbf0f4effe1850112056783959e3cd248500e3b278aab8"
+      ]
+    },
+    {
+      "name": "negation word dropped",
+      "query": "not happy",
+      "stem_inputs": [
+        [
+          "happy",
+          "happi"
+        ]
+      ],
+      "fallback_to_unfiltered": false,
+      "expected": [
+        "489f719cadf919094ddb38e7654de153ac33c02febb5de91e5345cbe372cf4a0",
+        "df5962dc813c540a224ad9e7b608d80371038d09d5641add7d32eeabf75d7c6c"
+      ]
+    },
+    {
+      "name": "empty",
+      "query": "",
+      "stem_inputs": [],
+      "fallback_to_unfiltered": false,
+      "expected": []
+    },
+    {
+      "name": "star",
+      "query": "*",
+      "stem_inputs": [],
+      "fallback_to_unfiltered": false,
+      "expected": []
+    }
+  ],
+  "unfiltered_contrast": {
+    "query": "what is my dog's name",
+    "unfiltered": [
+      "749ab2c0d06c42ae3b841b79e79875f02b3a042e43c92378cd28bd444c04d284",
+      "af530381a6bb7ff8294cacf7d604cd58ca120c00f3e02b98677ac0ebfc3e040e",
+      "fa51fd49abf67705d6a35d18218c115ff5633aec1f9ebfdc9d5d4956416f57f6",
+      "c1e42285ecd2d7721068ac4c969a3633418991b42f65957c3be8fa697935d664",
+      "038468518ad8122e13112743f890c7ba96ac5665b71de548eceb23e9ef237805",
+      "8a620856070cc9b258f1ab742a6cf73cf4a671fe5d0c427c7f2279a8f586ca87",
+      "cd6357efdd966de8c0cb2f876cc89ec74ce35f0968e11743987084bd42fb8944",
+      "5f5c13c198170ded14cbf0f4effe1850112056783959e3cd248500e3b278aab8",
+      "82a3537ff0dbce7eec35d69edc3a189ee6f17d82f353a553f9aa96cb0be3ce89",
+      "6c0c14a202c3c59eb53eb7605f52f0ea57dfca311090167035c384b2831bd821"
+    ]
+  }
+}

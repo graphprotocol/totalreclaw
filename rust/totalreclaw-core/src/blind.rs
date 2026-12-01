@@ -29,11 +29,15 @@ use crate::{stemmer, Result};
 /// Returns deduplicated hex-encoded SHA-256 hashes of tokens and their stems.
 pub fn generate_blind_indices(text: &str) -> Vec<String> {
     let tokens = tokenize(text);
+    indices_for_tokens(tokens.iter())
+}
 
+/// Word hash then `stem:` hash for each token, deduplicated in token order.
+fn indices_for_tokens<'a>(tokens: impl Iterator<Item = &'a String>) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut indices = Vec::new();
 
-    for token in &tokens {
+    for token in tokens {
         // Exact word hash
         let hash = sha256_hex(token.as_bytes());
         if seen.insert(hash.clone()) {
@@ -54,6 +58,52 @@ pub fn generate_blind_indices(text: &str) -> Vec<String> {
     }
 
     indices
+}
+
+/// English stop words dropped from QUERY trapdoors (not from index writes).
+///
+/// 153 entries, verbatim from the accuracy replay that measured the filter.
+/// Entries are in tokenizer form (lower case, apostrophes already removed, so
+/// "don't" is the token "don" and "t" is dropped by the length rule). The
+/// one-character entries are inert (tokens shorter than 2 never exist) and
+/// stay for traceability. The list is English only: "no", "do" and "me" are
+/// also Portuguese words, so Portuguese queries lose those trapdoors too.
+pub const QUERY_STOP_WORDS: [&str; 153] = [
+    "i", "me", "my", "myself", "we", "our", "ours", "ourselves", "you", "your", "yours",
+    "yourself", "yourselves", "he", "him", "his", "himself", "she", "her", "hers", "herself",
+    "it", "its", "itself", "they", "them", "their", "theirs", "themselves", "what", "which",
+    "who", "whom", "this", "that", "these", "those", "am", "is", "are", "was", "were", "be",
+    "been", "being", "have", "has", "had", "having", "do", "does", "did", "doing", "a", "an",
+    "the", "and", "but", "if", "or", "because", "as", "until", "while", "of", "at", "by", "for",
+    "with", "about", "against", "between", "into", "through", "during", "before", "after",
+    "above", "below", "to", "from", "up", "down", "in", "out", "on", "off", "over", "under",
+    "again", "further", "then", "once", "here", "there", "when", "where", "why", "how", "all",
+    "any", "both", "each", "few", "more", "most", "other", "some", "such", "no", "nor", "not",
+    "only", "own", "same", "so", "than", "too", "very", "s", "t", "can", "will", "just", "don",
+    "should", "now", "d", "ll", "m", "o", "re", "ve", "y", "ain", "aren", "couldn", "didn",
+    "doesn", "hadn", "hasn", "haven", "isn", "ma", "mightn", "mustn", "needn", "shan",
+    "shouldn", "wasn", "weren", "won", "wouldn",
+];
+
+fn is_query_stop_word(token: &str) -> bool {
+    QUERY_STOP_WORDS.contains(&token)
+}
+
+/// Generate blind indices for a search QUERY.
+///
+/// Same tokenizer, word hash and `stem:` hash as [`generate_blind_indices`],
+/// but tokens in [`QUERY_STOP_WORDS`] produce no trapdoors (the filter tests
+/// the token, not its stem). A query that is only stop words (for example
+/// "who am I") returns [`generate_blind_indices`] unchanged. Result is
+/// deduplicated, in token order. Index writes must keep using
+/// [`generate_blind_indices`].
+pub fn generate_query_blind_indices(query: &str) -> Vec<String> {
+    let tokens = tokenize(query);
+    let kept: Vec<&String> = tokens.iter().filter(|t| !is_query_stop_word(t)).collect();
+    if kept.is_empty() {
+        return generate_blind_indices(query);
+    }
+    indices_for_tokens(kept.into_iter())
 }
 
 /// Tokenize text for blind indexing.
@@ -180,6 +230,160 @@ pub fn sort_dedup_tags(tags: Vec<String>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn word(t: &str) -> String {
+        sha256_hex(t.as_bytes())
+    }
+    fn stem_hash(t: &str) -> String {
+        sha256_hex(format!("stem:{}", t).as_bytes())
+    }
+
+    #[test]
+    fn query_list_has_153_entries_and_is_in_tokenizer_form() {
+        assert_eq!(QUERY_STOP_WORDS.len(), 153);
+        let unique: HashSet<_> = QUERY_STOP_WORDS.iter().collect();
+        assert_eq!(unique.len(), 153);
+        for w in QUERY_STOP_WORDS {
+            assert_eq!(w, w.to_lowercase());
+            assert!(w.chars().all(|c| c.is_alphanumeric()), "{w}");
+        }
+    }
+
+    #[test]
+    fn query_drops_stop_words() {
+        // "what", "is", "my" are dropped; "dog" and "name" stay (the "s" of
+        // "dog's" is under 2 chars and never a token).
+        let got = generate_query_blind_indices("what is my dog's name");
+        assert_eq!(
+            got,
+            vec![word("dog"), stem_hash("dog"), word("name"), stem_hash("name")]
+        );
+        let unfiltered = generate_blind_indices("what is my dog's name");
+        assert!(unfiltered.len() > got.len());
+        assert!(unfiltered.contains(&word("what")));
+        assert!(!got.contains(&word("what")));
+    }
+
+    #[test]
+    fn query_contractions() {
+        assert_eq!(
+            generate_query_blind_indices("what's my dog's name"),
+            generate_query_blind_indices("what is my dog's name")
+        );
+        // "don't" tokenizes to "don" (stop word) and "t" (dropped).
+        assert_eq!(
+            generate_query_blind_indices("don't forget guitar"),
+            generate_blind_indices("forget guitar")
+        );
+    }
+
+    #[test]
+    fn query_kept_token_hashes_match_the_write_path() {
+        // The stem hash of a kept token is byte-identical to the write path.
+        let q = generate_query_blind_indices("what keys");
+        let w = generate_blind_indices("keys");
+        assert_eq!(q, w);
+        assert!(q.contains(&stem_hash("kei")));
+    }
+
+    #[test]
+    fn query_filter_tests_the_token_not_the_stem() {
+        // "having" is a stop word (token); "ha" is not. A token whose STEM is a
+        // stop word is kept: "doing" is a stop word, "dos" stems to "do" but
+        // is not listed.
+        assert!(is_query_stop_word("having"));
+        assert!(!is_query_stop_word("dos"));
+        let got = generate_query_blind_indices("dos");
+        assert_eq!(got, generate_blind_indices("dos"));
+        assert!(got.contains(&word("dos")));
+    }
+
+    #[test]
+    fn query_all_stop_words_falls_back_to_unfiltered() {
+        for q in ["who am I", "what is the", "to be or not to be"] {
+            assert_eq!(generate_query_blind_indices(q), generate_blind_indices(q), "{q}");
+            assert!(!generate_query_blind_indices(q).is_empty(), "{q}");
+        }
+    }
+
+    #[test]
+    fn query_empty_and_punctuation_only_give_nothing() {
+        for q in ["", "*", "   ", "?!"] {
+            assert!(generate_query_blind_indices(q).is_empty(), "{q:?}");
+            assert_eq!(generate_query_blind_indices(q), generate_blind_indices(q));
+        }
+    }
+
+    #[test]
+    fn query_dedups_in_token_order() {
+        let got = generate_query_blind_indices("running runs run");
+        assert_eq!(
+            got,
+            vec![word("running"), stem_hash("run"), word("runs"), word("run")]
+        );
+    }
+
+    #[test]
+    fn query_no_stop_words_equals_write_path() {
+        let q = "favorite programming language";
+        assert_eq!(generate_query_blind_indices(q), generate_blind_indices(q));
+    }
+
+    #[test]
+    fn query_portuguese_collision_is_accepted_behaviour() {
+        // The list is English. "no", "do" and "me" are Portuguese words too,
+        // so their trapdoors vanish from Portuguese queries. Deliberate.
+        assert_eq!(
+            generate_query_blind_indices("no trabalho"),
+            generate_blind_indices("trabalho")
+        );
+        assert_eq!(
+            generate_query_blind_indices("do Pedro"),
+            generate_blind_indices("Pedro")
+        );
+        assert_eq!(
+            generate_query_blind_indices("me chama de Pedro"),
+            generate_blind_indices("chama de Pedro")
+        );
+        assert!(!generate_query_blind_indices("no trabalho").contains(&word("no")));
+    }
+
+    #[test]
+    fn query_parity_fixture() {
+        let fx: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/parity/fixtures/query-blind-indices-v1.json"
+        ))
+        .unwrap();
+        let listed: Vec<&str> = fx["meta"]["stop_words"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(listed, QUERY_STOP_WORDS.to_vec(), "stop list drifted from the fixture");
+        for v in fx["vectors"].as_array().unwrap() {
+            let query = v["query"].as_str().unwrap();
+            let expected: Vec<String> = v["expected"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x.as_str().unwrap().to_string())
+                .collect();
+            assert_eq!(generate_query_blind_indices(query), expected, "{}", v["name"]);
+            if v["fallback_to_unfiltered"].as_bool().unwrap() {
+                assert_eq!(generate_blind_indices(query), expected, "{}", v["name"]);
+            }
+        }
+        let c = &fx["unfiltered_contrast"];
+        let unf: Vec<String> = c["unfiltered"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(generate_blind_indices(c["query"].as_str().unwrap()), unf);
+    }
+
 
     #[test]
     fn test_blind_indices_parity() {

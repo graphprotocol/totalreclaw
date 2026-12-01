@@ -97,6 +97,15 @@ pub(crate) fn py_generate_blind_indices(text: &str) -> Vec<String> {
     blind::generate_blind_indices(text)
 }
 
+/// Generate blind indices for a search QUERY: like `generate_blind_indices`,
+/// but English stop words produce no trapdoors (a stop-word-only query keeps
+/// them). Use for queries only; facts being written keep `generate_blind_indices`.
+#[pyfunction]
+#[pyo3(name = "generate_query_blind_indices")]
+pub(crate) fn py_generate_query_blind_indices(query: &str) -> Vec<String> {
+    blind::generate_query_blind_indices(query)
+}
+
 /// Keyed blind-tag generator (index scheme 1).
 ///
 /// Construct from the vault's ``encryption_key``; ``indexKey`` is derived
