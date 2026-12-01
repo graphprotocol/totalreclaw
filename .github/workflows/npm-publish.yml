@@ -608,6 +608,13 @@ jobs:
       - name: Build plugin (.ts -> dist/.js)
         run: cd skill/plugin && npm run build
 
+      # Chromium for pairing/pair-page-csp-browser.test.ts (strict-CSP walk of
+      # the local pair page, #835). Same step as the Plugin Build Check job in
+      # ci.yml: with CI set, the test fails instead of skipping when no browser
+      # is installed.
+      - name: Install Chromium for the pair-page CSP browser test
+        run: cd skill/plugin && npx playwright-core install --with-deps chromium
+
       - name: Run plugin tests (asserts manifest, phrase-safety registry, import-time budget)
         run: cd skill/plugin && npm test
 
