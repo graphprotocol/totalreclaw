@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [3.5.0] - unreleased
+
 ### Dependencies
 
 - **`@totalreclaw/core` → 2.8.0-rc.1 (exact pin)**, for the same-fact judge functions.
