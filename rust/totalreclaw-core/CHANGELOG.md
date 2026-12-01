@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Query stop-word filter (plan 2026-12-01, phase P1).** Search queries no longer produce word trapdoors for English stop words ("the", "what", "my"). Those trapdoors match a large share of a vault and fill the page and candidate cap with noise, so rare-word rows that hold the answer fall off the end. Index writes are unchanged (they keep `generate_blind_indices`); only the query side filters, so there is no migration, schema or relay change.
+- **Query stop-word filter, core API (plan 2026-12-01, phase P1; clients switch in phase P2).** Search queries no longer produce word trapdoors for English stop words ("the", "what", "my"). Those trapdoors match a large share of a vault and fill the page and candidate cap with noise, so rare-word rows that hold the answer fall off the end. Index writes are unchanged (they keep `generate_blind_indices`); only the query side filters, so there is no migration, schema or relay change.
   - `blind::QUERY_STOP_WORDS` (153 entries, tokenizer form) and `blind::generate_query_blind_indices(query)`: same tokenizer, word hash and `stem:` hash as `generate_blind_indices`, but tokens in the list are dropped (the token is tested, not its stem); a query made only of stop words returns `generate_blind_indices` unchanged; result is deduplicated in token order.
   - `search::generate_search_trapdoors` uses it for the word part; LSH buckets are unchanged. The keyed scheme (`generate_search_trapdoors_keyed`, `BlindIndexer`) is untouched.
   - Bindings: WASM `generateQueryBlindIndices`, PyO3 `generate_query_blind_indices`. `generateBlindIndices` / `generate_blind_indices` are unchanged and must stay on every write path.
