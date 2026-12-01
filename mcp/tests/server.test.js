@@ -470,7 +470,7 @@ describe('End-to-End Flows', () => {
             createdAt: new Date(),
           },
           score: 0.9,
-          vectorScore: 0.9,
+          vectorScore: 0.3, // below the near-duplicate threshold: the second remember is a new fact
           textScore: 0.9,
           decayAdjustedScore: f.metadata.importance || 0.5,
         })));

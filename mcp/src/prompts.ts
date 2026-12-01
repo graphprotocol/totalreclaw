@@ -120,7 +120,7 @@ export const REMEMBER_TOOL_DESCRIPTION = `Store user info PROACTIVELY — don't 
 INVOKE WHEN USER SAYS "I prefer X", "I'm X", "I chose X because Y"; reveals identity/location/job/family.
 NOT FOR: chitchat, passwords, generic knowledge.
 Extract ATOMIC. Good: "User is vegan". Bad: "User said they became vegan, prefer organic".
-PARAMS facts[]: text; importance 1-10 def 5; type claim|preference|directive|commitment|episode|summary; scope work|personal|health|family|creative|finance|misc|unspecified. Dedup auto.`;
+PARAMS facts[]: text; importance 1-10 def 5; type; scope (enums in schema). Close matches return possible_duplicate: replaces=<id> updates, force=true keeps both.`;
 
 export const RECALL_TOOL_DESCRIPTION = `Search encrypted vault. Top 16 reranked by provenance+semantic+recency.
 INVOKE WHEN USER SAYS:
@@ -139,10 +139,10 @@ INVOKE WHEN USER SAYS:
 - "that's wrong/outdated — remove it"
 - "I don't want you remembering X"
 WHEN NOT TO USE:
-- CORRECTING → totalreclaw_remember (dedup auto)
+- CORRECTING → totalreclaw_remember with replaces=<old id>
 - never forget proactively; pinned → ask user first
 DOES: memory_id → tombstone. query → recall ≤50, tombstone all (self-hosted only; managed service needs an id).
-PARAMS: memory_id = the fact_id from a recall result (fact_id also accepted), query, scope.`;
+PARAMS: memory_id = the fact_id from a recall result, query, scope.`;
 
 export const EXPORT_TOOL_DESCRIPTION = `Export decrypted vault — one-click backup. Self-hosted only (refused on the managed service).
 INVOKE WHEN USER SAYS:

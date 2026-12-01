@@ -135,6 +135,13 @@ import {
 } from './claims-helper.js';
 import { parseAllowSensitive, screenExplicit, logLabel } from './pii.js';
 import { mergeBlockedResults } from './blocked-results.js';
+import {
+  isGateStopAction,
+  normalizeForce,
+  normalizeReplaces,
+  replacesNotFoundResult,
+} from './remember-gate.js';
+import { gateExplicitItem, type ExplicitItemDeps, type ExplicitItemOutcome } from './subgraph/explicit-remember.js';
 import { isValidMemoryType, type MemoryType } from './memory-types.js';
 import {
   normalizeTypeToV1,
@@ -836,13 +843,76 @@ function decryptEmbedding(encryptedEmbedding: string, encryptionKey: Buffer): nu
 }
 
 /**
+ * Decrypt the subgraph hits for a new fact into dedup candidates (text,
+ * embedding, pin state). Undecryptable and digest blobs are skipped.
+ */
+async function loadDedupCandidates(
+  state: SubgraphState,
+  allIndices: string[],
+): Promise<DecryptedCandidate[]> {
+  const candidates = await searchSubgraph(
+    state.smartAccountAddress,
+    allIndices,
+    STORE_DEDUP_MAX_CANDIDATES,
+    state.serverUrl,
+    Buffer.from(state.authKey).toString('hex'),
+  );
+  const decryptedCandidates: DecryptedCandidate[] = [];
+  for (const c of candidates) {
+    try {
+      const blobHex = c.encryptedBlob.startsWith('0x') ? c.encryptedBlob.slice(2) : c.encryptedBlob;
+      const blobBase64 = Buffer.from(blobHex, 'hex').toString('base64');
+      const decryptedBlob = decrypt(blobBase64, state.encryptionKey);
+      if (isDigestBlob(decryptedBlob)) continue;
+      const doc = readClaimFromBlob(decryptedBlob);
+      const text = doc.text;
+      const candPinned = blobIsPinned(decryptedBlob);
+
+      let candEmbedding: number[] | null = null;
+      if (c.encryptedEmbedding) {
+        try {
+          const embHex = c.encryptedEmbedding.startsWith('0x') ? c.encryptedEmbedding.slice(2) : c.encryptedEmbedding;
+          candEmbedding = decryptEmbedding(embHex, state.encryptionKey);
+        } catch { /* skip */ }
+      }
+
+      if (candEmbedding && candEmbedding.length !== getEmbeddingDims()) {
+        try {
+          candEmbedding = await generateEmbedding(text);
+        } catch { candEmbedding = null; }
+      }
+
+      decryptedCandidates.push({
+        id: c.id,
+        text,
+        embedding: candEmbedding,
+        importance: doc.importance,
+        decayScore: liveDecayScore(), // liveness flag only; importance is doc.importance (#789)
+        createdAt: parseInt(c.timestamp) || 0,
+        version: 1,
+        pinned: candPinned,
+      });
+    } catch { /* skip undecryptable */ }
+  }
+  return decryptedCandidates;
+}
+
+/**
  * Handle remember in subgraph mode: encrypt, generate indices, submit on-chain.
  */
 async function handleRememberSubgraph(
   state: SubgraphState,
   args: unknown,
+  opts: { internalAuto?: boolean } = {},
 ): Promise<{ content: Array<{ type: string; text: string }> }> {
   const input = args as Record<string, unknown>;
+  // The trajectory poller (OpenClaw trajectory files, not the host) calls this
+  // handler with an extraction batch. It keeps the legacy importance-based
+  // skip/supersede until it moves to core auto mode + the judge.
+  // TODO(same-fact judge plan section 6 step 4): replace with an internal
+  // auto-mode store (core plan -> judge with the server LLM -> resolve), then
+  // delete this flag and the legacy branch below.
+  const internalAuto = opts.internalAuto === true;
 
   // Support both single fact and batch mode (single only for subgraph for now)
   const factText = (input?.fact as string) || '';
@@ -852,6 +922,8 @@ async function handleRememberSubgraph(
     type?: string;
     scope?: string;
     reasoning?: string;
+    force?: unknown;
+    replaces?: unknown;
   }> | undefined;
 
   // Phase 2.2.6 + v1: accept both legacy 8-type and v1 6-type inputs. The
@@ -865,6 +937,10 @@ async function handleRememberSubgraph(
     typeV1: MemoryTypeV1;     // v1 canonical type
     scope: MemoryScope;
     reasoning?: string;
+    /** Keep both facts on a near duplicate (explicit path only). */
+    force: boolean;
+    /** Id of the stored fact this one replaces (explicit path only). */
+    replaces?: string;
   }> = [];
 
   const resolveType = (raw: unknown): MemoryType =>
@@ -882,6 +958,8 @@ async function handleRememberSubgraph(
           reasoning: typeof f.reasoning === 'string' && f.reasoning.trim().length > 0
             ? f.reasoning.trim()
             : undefined,
+          force: normalizeForce(f.force),
+          replaces: normalizeReplaces(f.replaces),
         });
       }
     }
@@ -909,6 +987,8 @@ async function handleRememberSubgraph(
       reasoning: resolvedReasoning && resolvedReasoning.trim().length > 0
         ? resolvedReasoning.trim()
         : undefined,
+      force: normalizeForce(input?.force),
+      replaces: normalizeReplaces(input?.replaces),
     });
   }
 
@@ -959,6 +1039,8 @@ async function handleRememberSubgraph(
           skipped: textsToStore.length,
           dedup_skipped: 0,
           dedup_superseded: 0,
+          possible_duplicates: 0,
+          replaced: 0,
           mode: 'subgraph',
         }),
       }],
@@ -978,7 +1060,45 @@ async function handleRememberSubgraph(
   // Collect protobuf payloads for batch submission (tombstones + facts)
   const pendingPayloads: Buffer[] = [];
   const pendingRecords: FactPayload[] = [];
-  const pendingFactMeta: Array<{ factId: string; action: string }> = [];
+  const pendingFactMeta: Array<{ factId: string; action: string; replacedFactId?: string }> = [];
+  let possibleDuplicates = 0;
+  const replacedIds = new Set<string>();
+  // Ids with a tombstone already queued in this call, so contradiction
+  // resolution, dedup and `replaces` never queue the same id twice.
+  const queuedTombstones = new Set<string>();
+  const queueTombstone = (id: string, source: string): void => {
+    if (queuedTombstones.has(id)) return;
+    queuedTombstones.add(id);
+    const tombstonePayload: FactPayload = {
+      id,
+      timestamp: new Date().toISOString(),
+      owner: state.smartAccountAddress,
+      encryptedBlob: TOMBSTONE_BLOB_HEX,
+      blindIndices: [],
+      decayScore: 0,
+      source,
+      contentFp: '',
+      agentId: 'mcp-server',
+    };
+    pendingPayloads.push(encodeFactProtobuf(tombstonePayload));
+    pendingRecords.push(tombstonePayload);
+  };
+  const explicitDepsFor = (allIndices: string[]): ExplicitItemDeps => ({
+    loadCandidates: () => loadDedupCandidates(state, allIndices),
+    lookupFact: createForgetLookup({
+      owner: state.smartAccountAddress,
+      cache: recentWrites,
+      fetchForForget: (id) => fetchFactForForget(
+        state.smartAccountAddress,
+        id,
+        state.serverUrl,
+        Buffer.from(state.authKey).toString('hex'),
+      ),
+    }),
+    decryptBlob: (hex) => decrypt(Buffer.from(hex, 'hex').toString('base64'), state.encryptionKey),
+    logError: logWriteError,
+    log: (line) => console.error(line),
+  });
 
   for (const item of screenedItems) {
     let itemSuperseded = false; // Per-fact flag for action tracking
@@ -993,94 +1113,66 @@ async function handleRememberSubgraph(
       // 3. Combine word + LSH indices
       const allIndices = [...wordIndices, ...lshIndices];
 
+      // Explicit remember (single fact or host batch): validate `replaces`,
+      // then core decideWrite. A close match writes nothing and returns the
+      // existing fact; the host decides (replaces / force / nothing). Never a
+      // silent replace.
+      let replaceId: string | undefined;
+      if (!internalAuto) {
+        if (!STORE_DEDUP_ENABLED && item.replaces) {
+          results.push(replacesNotFoundResult(item.replaces, 'missing') as unknown as typeof results[number]);
+          continue;
+        }
+        const outcome: ExplicitItemOutcome = STORE_DEDUP_ENABLED
+          ? await gateExplicitItem(
+              explicitDepsFor(allIndices),
+              {
+                text: item.text,
+                embedding,
+                force: item.force,
+                replaces: item.replaces,
+                logLabel: itemLogText.get(item),
+              },
+              input?.confirm_token,
+              getStoreDedupThreshold(),
+            )
+          : { kind: 'proceed' };
+        if (outcome.kind === 'stop') {
+          results.push(outcome.result as unknown as typeof results[number]);
+          if (outcome.result.action === 'already_stored') dedupSkipped++;
+          else if (outcome.result.action === 'possible_duplicate') possibleDuplicates++;
+          continue;
+        }
+        replaceId = outcome.replaceId;
+      }
+
       // Store-time dedup: search for near-duplicates before storing
       let effectiveImportance = item.importance;
-      if (STORE_DEDUP_ENABLED) {
+      if (internalAuto && STORE_DEDUP_ENABLED) {
         try {
-          const maxCandidates = STORE_DEDUP_MAX_CANDIDATES;
-          const candidates = await searchSubgraph(
-            state.smartAccountAddress,
-            allIndices,
-            maxCandidates,
-            state.serverUrl,
-            Buffer.from(state.authKey).toString('hex'),
-          );
-
-          if (candidates.length > 0) {
-            // Decrypt candidates and extract embeddings
-            const decryptedCandidates: DecryptedCandidate[] = [];
-            for (const c of candidates) {
-              try {
-                const blobHex = c.encryptedBlob.startsWith('0x') ? c.encryptedBlob.slice(2) : c.encryptedBlob;
-                const blobBase64 = Buffer.from(blobHex, 'hex').toString('base64');
-                const decryptedBlob = decrypt(blobBase64, state.encryptionKey);
-                if (isDigestBlob(decryptedBlob)) continue;
-                const doc = readClaimFromBlob(decryptedBlob);
-                const text = doc.text;
-                const candPinned = blobIsPinned(decryptedBlob);
-
-                let candEmbedding: number[] | null = null;
-                if (c.encryptedEmbedding) {
-                  try {
-                    const embHex = c.encryptedEmbedding.startsWith('0x') ? c.encryptedEmbedding.slice(2) : c.encryptedEmbedding;
-                    candEmbedding = decryptEmbedding(embHex, state.encryptionKey);
-                  } catch { /* skip */ }
-                }
-
-                if (candEmbedding && candEmbedding.length !== getEmbeddingDims()) {
-                  try {
-                    candEmbedding = await generateEmbedding(text);
-                  } catch { candEmbedding = null; }
-                }
-
-                decryptedCandidates.push({
-                  id: c.id,
-                  text,
-                  embedding: candEmbedding,
-                  importance: doc.importance,
-                  decayScore: liveDecayScore(), // liveness flag only; importance is doc.importance (#789)
-                  createdAt: parseInt(c.timestamp) || 0,
-                  version: 1,
-                  pinned: candPinned,
-                });
-              } catch { /* skip undecryptable */ }
+          const decryptedCandidates = await loadDedupCandidates(state, allIndices);
+          const dupMatch = findNearDuplicate(embedding, decryptedCandidates, getStoreDedupThreshold());
+          if (dupMatch) {
+            // PRD-04 DEP-5: a pinned near-duplicate is never tombstoned.
+            const action = dedupAction(dupMatch.existingFact, item.importance, false);
+            if (action === 'skip_pinned') {
+              console.error(`Store-time dedup: skipping "${itemLogText.get(item)}" — existing ${dupMatch.existingFact.id} is pinned (sim=${dupMatch.similarity.toFixed(3)})`);
+              results.push({ success: true, fact_id: '', action: 'skipped_dedup', pinned: true } as typeof results[number]);
+              dedupSkipped++;
+              continue;
             }
-
-            const dupMatch = findNearDuplicate(embedding, decryptedCandidates, getStoreDedupThreshold());
-            if (dupMatch) {
-              // PRD-04 DEP-5: a pinned near-duplicate is never tombstoned.
-              const action = dedupAction(dupMatch.existingFact, item.importance, isExplicitRemember);
-              if (action === 'skip_pinned') {
-                console.error(`Store-time dedup: skipping "${itemLogText.get(item)}" — existing ${dupMatch.existingFact.id} is pinned (sim=${dupMatch.similarity.toFixed(3)})`);
-                results.push({ success: true, fact_id: '', action: 'skipped_dedup', pinned: true } as typeof results[number]);
-                dedupSkipped++;
-                continue;
-              }
-              if (action === 'skip') {
-                console.error(`Store-time dedup: skipping "${itemLogText.get(item)}" (sim=${dupMatch.similarity.toFixed(3)})`);
-                results.push({ success: true, fact_id: '', action: 'skipped_dedup' });
-                dedupSkipped++;
-                continue;
-              }
-              // action === 'supersede': queue a tombstone for the old fact.
-              effectiveImportance = Math.max(item.importance, dupMatch.existingFact.importance);
-              const tombstonePayload: FactPayload = {
-                id: dupMatch.existingFact.id,
-                timestamp: new Date().toISOString(),
-                owner: state.smartAccountAddress,
-                encryptedBlob: TOMBSTONE_BLOB_HEX,
-                blindIndices: [],
-                decayScore: 0,
-                source: 'mcp_dedup',
-                contentFp: '',
-                agentId: 'mcp-server',
-              };
-              pendingPayloads.push(encodeFactProtobuf(tombstonePayload));
-              pendingRecords.push(tombstonePayload);
-              console.error(`Store-time dedup: queued supersede for ${dupMatch.existingFact.id} (sim=${dupMatch.similarity.toFixed(3)})`);
-              dedupSuperseded++;
-              itemSuperseded = true;
+            if (action === 'skip') {
+              console.error(`Store-time dedup: skipping "${itemLogText.get(item)}" (sim=${dupMatch.similarity.toFixed(3)})`);
+              results.push({ success: true, fact_id: '', action: 'skipped_dedup' });
+              dedupSkipped++;
+              continue;
             }
+            // action === 'supersede': queue a tombstone for the old fact.
+            effectiveImportance = Math.max(item.importance, dupMatch.existingFact.importance);
+            queueTombstone(dupMatch.existingFact.id, 'mcp_dedup');
+            console.error(`Store-time dedup: queued supersede for ${dupMatch.existingFact.id} (sim=${dupMatch.similarity.toFixed(3)})`);
+            dedupSuperseded++;
+            itemSuperseded = true;
           }
         } catch (dedupErr) {
           // Fail-open: dedup failure should not prevent storing the fact
@@ -1171,19 +1263,7 @@ async function handleRememberSubgraph(
 
         for (const decision of decisions) {
           if (decision.action === 'supersede_existing') {
-            const tombstonePayload: FactPayload = {
-              id: decision.existingFactId,
-              timestamp: new Date().toISOString(),
-              owner: state.smartAccountAddress,
-              encryptedBlob: TOMBSTONE_BLOB_HEX,
-              blindIndices: [],
-              decayScore: 0,
-              source: 'mcp_contradiction',
-              contentFp: '',
-              agentId: 'mcp-server',
-            };
-            pendingPayloads.push(encodeFactProtobuf(tombstonePayload));
-            pendingRecords.push(tombstonePayload);
+            queueTombstone(decision.existingFactId, 'mcp_contradiction');
             console.error(
               `Auto-resolve: queued supersede for ${decision.existingFactId.slice(0, 10)}… ` +
                 `(sim=${decision.similarity.toFixed(3)}, entity=${decision.entityId})`,
@@ -1241,7 +1321,17 @@ async function handleRememberSubgraph(
       const protobuf = encodeFactProtobuf(factPayload);
       pendingPayloads.push(protobuf);
       pendingRecords.push(factPayload);
-      pendingFactMeta.push({ factId, action: itemSuperseded ? 'superseded' : 'created' });
+      // `replaces`: tombstone the old fact in the same UserOp, after the new
+      // fact is queued. Not a user forget, so nothing else is recorded.
+      if (replaceId) {
+        queueTombstone(replaceId, 'mcp_replace');
+        replacedIds.add(replaceId);
+      }
+      pendingFactMeta.push({
+        factId,
+        action: replaceId ? 'replaced' : itemSuperseded ? 'superseded' : 'created',
+        ...(replaceId ? { replacedFactId: replaceId } : {}),
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       results.push({ success: false, fact_id: '', tx_hash: undefined });
@@ -1261,6 +1351,7 @@ async function handleRememberSubgraph(
           fact_id: meta.factId,
           tx_hash: batchResult.txHash,
           action: meta.action,
+          ...(meta.replacedFactId ? { replaced_fact_id: meta.replacedFactId } : {}),
         });
       }
       console.error(`Batch submitted ${batchResult.batchSize} payloads in 1 UserOp (tx=${batchResult.txHash.slice(0, 10)}...)`);
@@ -1275,7 +1366,7 @@ async function handleRememberSubgraph(
     }
   }
 
-  const created = results.filter(r => r.success && r.action !== 'skipped_dedup').length;
+  const created = results.filter(r => r.success && r.action !== 'skipped_dedup' && !isGateStopAction(r.action)).length;
 
   return {
     content: [{
@@ -1288,6 +1379,8 @@ async function handleRememberSubgraph(
         skipped: textsToStore.length - created,
         dedup_skipped: dedupSkipped,
         dedup_superseded: dedupSuperseded,
+        possible_duplicates: possibleDuplicates,
+        replaced: replacedIds.size,
         mode: 'subgraph',
         ...(batchError ? { error: batchError } : {}),
       }),
@@ -2488,7 +2581,7 @@ function startPollerSafely(): void {
           };
         });
         try {
-          const res = await handleRememberSubgraph(subgraphState, { facts: factsArray });
+          const res = await handleRememberSubgraph(subgraphState, { facts: factsArray }, { internalAuto: true });
           // handleRememberSubgraph returns MCP tool-response shape; parse
           // the inner JSON to recover `created`.
           const inner = res.content?.[0]?.text;
