@@ -570,6 +570,14 @@ export interface ChatCompletionOptions {
   };
   /** Timeout per attempt in ms (default 30_000). */
   timeoutMs?: number;
+  /** OpenAI-format only: `response_format` body field (JSON mode or a strict JSON schema). Ignored for Anthropic. */
+  responseFormat?: Record<string, unknown>;
+  /** OpenAI-format only: `reasoning_effort` body field, for models that have it. Ignored for Anthropic. */
+  reasoningEffort?: 'low' | 'medium' | 'high';
+  /** OpenAI format only: leave `temperature` out of the body (reasoning models reject a non-default one). */
+  omitTemperature?: boolean;
+  /** Abort the in-flight HTTP request (both formats). */
+  signal?: AbortSignal;
 }
 
 /**
@@ -669,8 +677,13 @@ export async function chatCompletion(
 
   const callOnce = (): Promise<string | null> =>
     activeConfig.apiFormat === 'anthropic'
-      ? chatCompletionAnthropic(activeConfig, messages, maxTokens, temperature, timeoutMs)
-      : chatCompletionOpenAI(activeConfig, messages, maxTokens, temperature, timeoutMs);
+      ? chatCompletionAnthropic(activeConfig, messages, maxTokens, temperature, timeoutMs, options?.signal)
+      : chatCompletionOpenAI(activeConfig, messages, maxTokens, temperature, timeoutMs, {
+          responseFormat: options?.responseFormat,
+          reasoningEffort: options?.reasoningEffort,
+          omitTemperature: options?.omitTemperature,
+          signal: options?.signal,
+        });
 
   let lastErr: unknown;
   let cumulativeDelayMs = 0;
@@ -808,21 +821,36 @@ export function isRetryable(errorMessage: string): boolean {
 // OpenAI-compatible chat completion
 // ---------------------------------------------------------------------------
 
+/** The per-attempt timeout, plus the caller's abort signal when there is one. */
+function withAbort(timeoutMs: number, signal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  if (!signal) return timeout;
+  const ctl = new AbortController();
+  const abort = (): void => ctl.abort();
+  if (signal.aborted || timeout.aborted) ctl.abort();
+  signal.addEventListener('abort', abort, { once: true });
+  timeout.addEventListener('abort', abort, { once: true });
+  return ctl.signal;
+}
+
 async function chatCompletionOpenAI(
   config: LLMClientConfig,
   messages: ChatMessage[],
   maxTokens: number,
   temperature: number,
   timeoutMs: number,
+  extra: { responseFormat?: Record<string, unknown>; reasoningEffort?: string; omitTemperature?: boolean; signal?: AbortSignal } = {},
 ): Promise<string | null> {
   const url = `${config.baseUrl}/chat/completions`;
 
   const body: Record<string, unknown> = {
     model: config.model,
     messages,
-    temperature,
+    ...(extra.omitTemperature ? {} : { temperature }),
     max_completion_tokens: maxTokens,
   };
+  if (extra.responseFormat) body.response_format = extra.responseFormat;
+  if (extra.reasoningEffort) body.reasoning_effort = extra.reasoningEffort;
 
   try {
     const res = await fetch(url, {
@@ -832,7 +860,7 @@ async function chatCompletionOpenAI(
         Authorization: `Bearer ${config.apiKey}`,
       },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: withAbort(timeoutMs, extra.signal),
     });
 
     if (!res.ok) {
@@ -858,6 +886,7 @@ async function chatCompletionAnthropic(
   maxTokens: number,
   temperature: number,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<string | null> {
   const url = `${config.baseUrl}/messages`;
 
@@ -893,7 +922,7 @@ async function chatCompletionAnthropic(
         'anthropic-version': '2023-06-01',
       },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: withAbort(timeoutMs, signal),
     });
 
     if (!res.ok) {

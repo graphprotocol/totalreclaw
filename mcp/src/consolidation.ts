@@ -39,13 +39,15 @@ function getWasm(): typeof import('@totalreclaw/core') {
  * Get the cosine similarity threshold for store-time dedup.
  *
  * Configurable via TOTALRECLAW_STORE_DEDUP_THRESHOLD env var.
- * Must be a number in [0, 1]. Falls back to 0.85 if invalid or unset.
+ * Must be a number in (0, 1] (core `decideWrite` rejects 0). Falls back to 0.85 if invalid or unset.
+ * Affects the rules path (explicit gate, no-LLM / kill-switch / no-answer fallback) and the poller's
+ * pinned pre-check; the judged plan/resolve uses core's fixed floors, not this value.
  */
 export function getStoreDedupThreshold(): number {
   const envVal = process.env.TOTALRECLAW_STORE_DEDUP_THRESHOLD;
   if (envVal !== undefined) {
     const parsed = parseFloat(envVal);
-    if (!isNaN(parsed) && parsed >= 0 && parsed <= 1) return parsed;
+    if (!isNaN(parsed) && parsed > 0 && parsed <= 1) return parsed;
   }
   return 0.85;
 }
