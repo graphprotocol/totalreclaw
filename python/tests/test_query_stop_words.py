@@ -2,7 +2,7 @@
 
 Search queries drop English stop words before hashing word trapdoors; index
 writes keep every word. These tests run against the real ``totalreclaw_core``
-(>= 2.8.0rc2) and need no network.
+(>= 2.8.0rc3) and need no network.
 """
 
 from __future__ import annotations

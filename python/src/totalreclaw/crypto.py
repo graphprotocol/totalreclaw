@@ -106,7 +106,7 @@ def generate_query_blind_indices(query: str) -> list[str]:
     of stop words keeps the unfiltered result. Write paths must keep using
     :func:`generate_blind_indices`: stop words stay indexed.
 
-    Needs ``totalreclaw-core>=2.8.0rc2``; there is no fallback to the
+    Needs ``totalreclaw-core>=2.8.0rc3``; there is no fallback to the
     unfiltered function.
     """
     return totalreclaw_core.generate_query_blind_indices(query)

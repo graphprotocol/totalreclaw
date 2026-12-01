@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Search queries no longer build word trapdoors for English stop words (internal plan 2026-12-01, phase P2).** `search_facts` (and so `client.recall`, the write gate and the same-fact judge, which all search through it) now calls the new `crypto.generate_query_blind_indices`, which drops stop words such as "the", "what" and "my" before hashing. Stop-word trapdoors matched a large share of the vault and filled the candidate page, so rare-word rows fell off the end. A query made only of stop words keeps today's trapdoors. Writes are unchanged: `generate_blind_indices` still indexes every word, so no migration is needed. The floor moves to `totalreclaw-core>=2.8.0rc2,<3.0.0`; there is no fallback to the unfiltered function. Tests: `tests/test_query_stop_words.py`.
+- **Search queries no longer build word trapdoors for English stop words (internal plan 2026-12-01, phase P2).** `search_facts` (and so `client.recall`, the write gate and the same-fact judge, which all search through it) now calls the new `crypto.generate_query_blind_indices`, which drops stop words such as "the", "what" and "my" before hashing. Stop-word trapdoors matched a large share of the vault and filled the candidate page, so rare-word rows fell off the end. A query made only of stop words keeps today's trapdoors. Writes are unchanged: `generate_blind_indices` still indexes every word, so no migration is needed. The floor moves to `totalreclaw-core>=2.8.0rc3,<3.0.0`; there is no fallback to the unfiltered function. Tests: `tests/test_query_stop_words.py`.
 
 ## [2.7.0] - unreleased
 
