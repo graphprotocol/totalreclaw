@@ -262,8 +262,8 @@ for (const pattern of FORBIDDEN_TOOLBIND_WAIT) {
 // ---------------------------------------------------------------------------
 
 assert(
-  /^version: 3\.4\.\d+(-rc\.\d+)?$/m.test(pluginSkillMd),
-  'skill/plugin/SKILL.md: frontmatter version is 3.4.x with optional -rc.N (clean stable versions valid in-repo since the #509 publish consolidation)',
+  /^version: 3\.\d+\.\d+(-rc\.\d+)?$/m.test(pluginSkillMd),
+  'skill/plugin/SKILL.md: frontmatter version is 3.x.y with optional -rc.N (clean stable versions valid in-repo since the #509 publish consolidation)',
 );
 
 // ---------------------------------------------------------------------------
