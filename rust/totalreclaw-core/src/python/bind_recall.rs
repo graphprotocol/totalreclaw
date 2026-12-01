@@ -116,3 +116,51 @@ pub(crate) fn py_confirm_indexed_default_timeout_ms() -> u64 {
     confirm::DEFAULT_TIMEOUT_MS
 }
 
+// ---------------------------------------------------------------------------
+// Fact ids on DataEdge V1 + V2 (see `crate::fact_id`)
+// ---------------------------------------------------------------------------
+
+/// V2 subgraph id ``<owner>:<payload id>`` from either form of a fact id.
+/// Raises ``ValueError`` on a non-address owner, an empty id or another
+/// account's prefix.
+#[pyfunction]
+#[pyo3(name = "to_subgraph_id")]
+pub(crate) fn py_to_subgraph_id(owner: &str, id: &str) -> PyResult<String> {
+    crate::fact_id::to_subgraph_id(owner, id).map_err(to_pyerr)
+}
+
+/// Payload id: ``id`` without the owner's own prefix. Use it for every write
+/// and every stored id. Raises ``ValueError`` on a non-address owner or an
+/// empty id.
+#[pyfunction]
+#[pyo3(name = "to_payload_id")]
+pub(crate) fn py_to_payload_id(owner: &str, id: &str) -> PyResult<String> {
+    crate::fact_id::to_payload_id(owner, id).map_err(to_pyerr)
+}
+
+/// Ids to request for one fact on V1 or V2 (``id_in``), in precedence order.
+/// Raises like ``to_subgraph_id``.
+#[pyfunction]
+#[pyo3(name = "lookup_ids")]
+pub(crate) fn py_lookup_ids(owner: &str, id: &str) -> PyResult<Vec<String>> {
+    crate::fact_id::lookup_ids(owner, id).map_err(to_pyerr)
+}
+
+/// GraphQL query (``$ids`` = ``lookup_ids``, ``$owner``) for
+/// ``confirm_lookup_parse``.
+#[pyfunction]
+#[pyo3(name = "confirm_lookup_query")]
+pub(crate) fn py_confirm_lookup_query() -> &'static str {
+    confirm::confirm_lookup_query()
+}
+
+/// State of one fact: ``"active"``, ``"inactive"`` or ``"missing"``.
+/// ``"missing"`` is not a confirmed delete. Raises ``ValueError`` on an
+/// unreadable response or a bad id / owner.
+#[pyfunction]
+#[pyo3(name = "confirm_lookup_parse")]
+pub(crate) fn py_confirm_lookup_parse(owner: &str, id: &str, response_json: &str) -> PyResult<&'static str> {
+    confirm::parse_lookup_response(owner, id, response_json)
+        .map(|s| s.as_str())
+        .map_err(to_pyerr)
+}

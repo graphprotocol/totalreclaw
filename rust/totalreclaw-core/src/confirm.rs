@@ -114,6 +114,102 @@ fn parse_fact_value(fact: &serde_json::Value) -> bool {
         .unwrap_or(false)
 }
 
+// ---------------------------------------------------------------------------
+// V1 + V2 lookup (see `crate::fact_id`)
+// ---------------------------------------------------------------------------
+
+/// GraphQL query for the state of one fact on DataEdge V1 or V2. Variables:
+/// `ids` = [`crate::fact_id::lookup_ids`], `owner` = the Smart Account.
+/// `isActive` is not filtered: a forgotten fact must come back as a row.
+pub const FACT_LOOKUP_QUERY: &str = r#"
+  query ConfirmLookup($ids: [ID!]!, $owner: Bytes!) {
+    facts(where: { id_in: $ids, owner: $owner }, first: 2) {
+      id
+      owner
+      isActive
+      blockNumber
+    }
+  }
+"#;
+
+/// [`FACT_LOOKUP_QUERY`], as a function for the host bindings.
+pub fn confirm_lookup_query() -> &'static str {
+    FACT_LOOKUP_QUERY
+}
+
+/// What the subgraph knows about one fact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FactState {
+    Active,
+    /// Indexed with `isActive == false`: forgotten or replaced.
+    Inactive,
+    /// No row. NOT a confirmed delete: not indexed yet, or not on the
+    /// endpoint that answered.
+    Missing,
+}
+
+impl FactState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FactState::Active => "active",
+            FactState::Inactive => "inactive",
+            FactState::Missing => "missing",
+        }
+    }
+}
+
+/// Parse the response to [`FACT_LOOKUP_QUERY`] (with or without the `data`
+/// envelope) for the fact `id` of `owner`; `id` may be in either form.
+///
+/// A write confirmation waits for `Active`, a forget confirmation for
+/// `Inactive`. Neither may stop on `Missing`.
+///
+/// Errors: `InvalidInput` as [`crate::fact_id::lookup_ids`]; `Parse` when the
+/// body is not JSON, carries GraphQL errors, has no `facts` array, or has a row
+/// without `id` / `owner` / `isActive`. An unreadable answer never becomes a state.
+pub fn parse_lookup_response(owner: &str, id: &str, response_json: &str) -> crate::Result<FactState> {
+    let ids = crate::fact_id::lookup_ids(owner, id)?;
+    // Categorical messages only: the body may carry indexer diagnostics.
+    let parse_err = |m: &str| crate::Error::Parse(format!("confirm_lookup: {m}"));
+
+    let value: serde_json::Value =
+        serde_json::from_str(response_json).map_err(|_| parse_err("response is not valid JSON"))?;
+    match value.get("errors") {
+        None | Some(serde_json::Value::Null) => {}
+        Some(serde_json::Value::Array(a)) if a.is_empty() => {}
+        Some(_) => return Err(parse_err("response carries GraphQL errors")),
+    }
+    let rows = value
+        .get("data")
+        .unwrap_or(&value)
+        .get("facts")
+        .and_then(|f| f.as_array())
+        .ok_or_else(|| parse_err("response has no `facts` array"))?;
+
+    let mut best: Option<(usize, bool)> = None;
+    for row in rows {
+        let text = |key: &str| row.get(key).and_then(|v| v.as_str());
+        let (Some(row_id), Some(row_owner), Some(active)) =
+            (text("id"), text("owner"), row.get("isActive").and_then(|v| v.as_bool()))
+        else {
+            return Err(parse_err("malformed row"));
+        };
+        if !row_owner.eq_ignore_ascii_case(owner) {
+            continue;
+        }
+        if let Some(rank) = ids.iter().position(|i| i == row_id) {
+            if best.map_or(true, |(b, _)| rank < b) {
+                best = Some((rank, active));
+            }
+        }
+    }
+    Ok(match best {
+        Some((_, true)) => FactState::Active,
+        Some((_, false)) => FactState::Inactive,
+        None => FactState::Missing,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

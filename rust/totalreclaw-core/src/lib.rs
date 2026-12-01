@@ -11,6 +11,7 @@
 //! - [`lsh`] — Locality-sensitive hashing (random hyperplane LSH)
 //! - [`blind`] — Blind index generation (SHA-256 token hashing + Porter stemming)
 //! - [`stemmer`] — Porter 1 stemmer (hand-rolled, NOT Snowball/Porter 2)
+//! - [`fact_id`] — Fact ids on DataEdge V1 (bare) and V2 (`<sender>:<id>`)
 //! - [`fingerprint`] — Content fingerprint (HMAC-SHA256 with NFC normalization)
 //! - [`forget_guard`] — Write-time check that keeps auto-extraction from re-creating a fact the user forgot (internal#605)
 //! - [`protobuf`] — Minimal protobuf encoder for fact payloads
@@ -44,6 +45,7 @@ pub mod contradiction;
 pub mod decision_log;
 pub mod dedup_context;
 pub mod embedding_codec;
+pub mod fact_id;
 pub mod feedback_log;
 pub mod digest;
 pub mod crypto;

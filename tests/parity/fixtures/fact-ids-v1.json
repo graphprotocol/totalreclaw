@@ -1,0 +1,742 @@
+{
+  "version": 1,
+  "description": "Fact id forms on DataEdge V1 (bare payload id) and V2 (<sender>:<payload id>). mapping_key is what compositeId in subgraph/src/mapping.ts returns for (lowercase owner, raw id); subgraph_id, payload_id and lookup_ids are the core results, or {error: message substring}. diverges says why subgraph_id is not mapping_key.",
+  "cases": [
+    {
+      "name": "bare uuid",
+      "owner": "0x00000000000000000000000000000000000000ab",
+      "id": "018f4e2a-1111-7abc-8def-0123456789ab",
+      "mapping_key": "0x00000000000000000000000000000000000000ab:018f4e2a-1111-7abc-8def-0123456789ab",
+      "subgraph_id": "0x00000000000000000000000000000000000000ab:018f4e2a-1111-7abc-8def-0123456789ab",
+      "payload_id": "018f4e2a-1111-7abc-8def-0123456789ab",
+      "lookup_ids": [
+        "018f4e2a-1111-7abc-8def-0123456789ab",
+        "0x00000000000000000000000000000000000000ab:018f4e2a-1111-7abc-8def-0123456789ab"
+      ]
+    },
+    {
+      "name": "uppercase uuid keeps its case",
+      "owner": "0x00000000000000000000000000000000000000ab",
+      "id": "018F4E2A-AAAA",
+      "mapping_key": "0x00000000000000000000000000000000000000ab:018F4E2A-AAAA",
+      "subgraph_id": "0x00000000000000000000000000000000000000ab:018F4E2A-AAAA",
+      "payload_id": "018F4E2A-AAAA",
+      "lookup_ids": [
+        "018F4E2A-AAAA",
+        "0x00000000000000000000000000000000000000ab:018F4E2A-AAAA"
+      ]
+    },
+    {
+      "name": "id with a colon",
+      "owner": "0x00000000000000000000000000000000000000ab",
+      "id": "note:1",
+      "mapping_key": "0x00000000000000000000000000000000000000ab:note:1",
+      "subgraph_id": "0x00000000000000000000000000000000000000ab:note:1",
+      "payload_id": "note:1",
+      "lookup_ids": [
+        "note:1",
+        "0x00000000000000000000000000000000000000ab:note:1"
+      ]
+    },
+    {
+      "name": "leading colon",
+      "owner": "0x00000000000000000000000000000000000000ab",
+      "id": ":x",
+      "mapping_key": "0x00000000000000000000000000000000000000ab::x",
+      "subgraph_id": "0x00000000000000000000000000000000000000ab::x",
+      "payload_id": ":x",
+      "lookup_ids": [
+        ":x",
+        "0x00000000000000000000000000000000000000ab::x"
+      ]
+    },
+    {
+      "name": "owner address without a colon is a plain id",
+      "owner": "0x00000000000000000000000000000000000000ab",
+      "id": "0x00000000000000000000000000000000000000ab",
+      "mapping_key": "0x00000000000000000000000000000000000000ab:0x00000000000000000000000000000000000000ab",
+      "subgraph_id": "0x00000000000000000000000000000000000000ab:0x00000000000000000000000000000000000000ab",
+      "payload_id": "0x00000000000000000000000000000000000000ab",
+      "lookup_ids": [
+        "0x00000000000000000000000000000000000000ab",
+        "0x00000000000000000000000000000000000000ab:0x00000000000000000000000000000000000000ab"
+      ]
+    },
+    {
+      "name": "owner followed by a hyphen is a plain id",
+      "owner": "0x00000000000000000000000000000000000000ab",
+      "id": "0x00000000000000000000000000000000000000ab-f1",
+      "mapping_key": "0x00000000000000000000000000000000000000ab:0x00000000000000000000000000000000000000ab-f1",
+      "subgraph_id": "0x00000000000000000000000000000000000000ab:0x00000000000000000000000000000000000000ab-f1",
+      "payload_id": "0x00000000000000000000000000000000000000ab-f1",
+      "lookup_ids": [
+        "0x00000000000000000000000000000000000000ab-f1",
+        "0x00000000000000000000000000000000000000ab:0x00000000000000000000000000000000000000ab-f1"
+      ]
+    },
+    {
+      "name": "39-digit prefix is not an address",
+      "owner": "0x00000000000000000000000000000000000000ab",
+      "id": "0x0000000000000000000000000000000000000cd:f1",
+      "mapping_key": "0x00000000000000000000000000000000000000ab:0x0000000000000000000000000000000000000cd:f1",
+      "subgraph_id": "0x00000000000000000000000000000000000000ab:0x0000000000000000000000000000000000000cd:f1",
+      "payload_id": "0x0000000000000000000000000000000000000cd:f1",
+      "lookup_ids": [
+        "0x0000000000000000000000000000000000000cd:f1",
+        "0x00000000000000000000000000000000000000ab:0x0000000000000000000000000000000000000cd:f1"
+      ]
+    },
+    {
+      "name": "41-digit prefix is not an address",
+      "owner": "0x00000000000000000000000000000000000000ab",
+      "id": "0x000000000000000000000000000000000000000cd:f1",
+      "mapping_key": "0x00000000000000000000000000000000000000ab:0x000000000000000000000000000000000000000cd:f1",
+      "subgraph_id": "0x00000000000000000000000000000000000000ab:0x000000000000000000000000000000000000000cd:f1",
+      "payload_id": "0x000000000000000000000000000000000000000cd:f1",
+      "lookup_ids": [
+        "0x000000000000000000000000000000000000000cd:f1",
+        "0x00000000000000000000000000000000000000ab:0x000000000000000000000000000000000000000cd:f1"
+      ]
+    },
+    {
+      "name": "42 hex digits without 0x are not an address prefix",
+      "owner": "0x00000000000000000000000000000000000000ab",
+      "id": "0000000000000000000000000000000000000000cd:f1",
+      "mapping_key": "0x00000000000000000000000000000000000000ab:0000000000000000000000000000000000000000cd:f1",
+      "subgraph_id": "0x00000000000000000000000000000000000000ab:0000000000000000000000000000000000000000cd:f1",
+      "payload_id": "0000000000000000000000000000000000000000cd:f1",
+      "lookup_ids": [
+        "0000000000000000000000000000000000000000cd:f1",
+        "0x00000000000000000000000000000000000000ab:0000000000000000000000000000000000000000cd:f1"
+      ]
+    },
+    {
+      "name": "non-hex digit in the prefix is not an address",
+      "owner": "0x00000000000000000000000000000000000000ab",
+      "id": "0x00000000000000000000000000000000000000zz:f1",
+      "mapping_key": "0x00000000000000000000000000000000000000ab:0x00000000000000000000000000000000000000zz:f1",
+      "subgraph_id": "0x00000000000000000000000000000000000000ab:0x00000000000000000000000000000000000000zz:f1",
+      "payload_id": "0x00000000000000000000000000000000000000zz:f1",
+      "lookup_ids": [
+        "0x00000000000000000000000000000000000000zz:f1",
+        "0x00000000000000000000000000000000000000ab:0x00000000000000000000000000000000000000zz:f1"
+      ]
+    },
+    {
+      "name": "unicode id",
+      "owner": "0x00000000000000000000000000000000000000ab",
+      "id": "memória-日本-🧠",
+      "mapping_key": "0x00000000000000000000000000000000000000ab:memória-日本-🧠",
+      "subgraph_id": "0x00000000000000000000000000000000000000ab:memória-日本-🧠",
+      "payload_id": "memória-日本-🧠",
+      "lookup_ids": [
+        "memória-日本-🧠",
+        "0x00000000000000000000000000000000000000ab:memória-日本-🧠"
+      ]
+    },
+    {
+      "name": "multi-byte character across the prefix boundary",
+      "owner": "0x00000000000000000000000000000000000000ab",
+      "id": "0x000000000000000000000000000000000000000🧠:f1",
+      "mapping_key": "0x00000000000000000000000000000000000000ab:0x000000000000000000000000000000000000000🧠:f1",
+      "subgraph_id": "0x00000000000000000000000000000000000000ab:0x000000000000000000000000000000000000000🧠:f1",
+      "payload_id": "0x000000000000000000000000000000000000000🧠:f1",
+      "lookup_ids": [
+        "0x000000000000000000000000000000000000000🧠:f1",
+        "0x00000000000000000000000000000000000000ab:0x000000000000000000000000000000000000000🧠:f1"
+      ]
+    },
+    {
+      "name": "decomposed unicode is not normalised",
+      "owner": "0x00000000000000000000000000000000000000ab",
+      "id": "é",
+      "mapping_key": "0x00000000000000000000000000000000000000ab:é",
+      "subgraph_id": "0x00000000000000000000000000000000000000ab:é",
+      "payload_id": "é",
+      "lookup_ids": [
+        "é",
+        "0x00000000000000000000000000000000000000ab:é"
+      ]
+    },
+    {
+      "name": "whitespace is not trimmed",
+      "owner": "0x00000000000000000000000000000000000000ab",
+      "id": " f1 ",
+      "mapping_key": "0x00000000000000000000000000000000000000ab: f1 ",
+      "subgraph_id": "0x00000000000000000000000000000000000000ab: f1 ",
+      "payload_id": " f1 ",
+      "lookup_ids": [
+        " f1 ",
+        "0x00000000000000000000000000000000000000ab: f1 "
+      ]
+    },
+    {
+      "name": "checksummed owner is lowercased",
+      "owner": "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed",
+      "id": "f1",
+      "mapping_key": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed:f1",
+      "subgraph_id": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed:f1",
+      "payload_id": "f1",
+      "lookup_ids": [
+        "f1",
+        "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed:f1"
+      ]
+    },
+    {
+      "name": "0X owner is lowercased",
+      "owner": "0X00000000000000000000000000000000000000AB",
+      "id": "f1",
+      "mapping_key": "0x00000000000000000000000000000000000000ab:f1",
+      "subgraph_id": "0x00000000000000000000000000000000000000ab:f1",
+      "payload_id": "f1",
+      "lookup_ids": [
+        "f1",
+        "0x00000000000000000000000000000000000000ab:f1"
+      ]
+    },
+    {
+      "name": "composite id is idempotent",
+      "owner": "0x00000000000000000000000000000000000000ab",
+      "id": "0x00000000000000000000000000000000000000ab:f1",
+      "mapping_key": "0x00000000000000000000000000000000000000ab:f1",
+      "subgraph_id": "0x00000000000000000000000000000000000000ab:f1",
+      "payload_id": "f1",
+      "lookup_ids": [
+        "f1",
+        "0x00000000000000000000000000000000000000ab:f1"
+      ]
+    },
+    {
+      "name": "composite id with a checksummed owner argument",
+      "owner": "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed",
+      "id": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed:f1",
+      "mapping_key": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed:f1",
+      "subgraph_id": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed:f1",
+      "payload_id": "f1",
+      "lookup_ids": [
+        "f1",
+        "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed:f1"
+      ]
+    },
+    {
+      "name": "composite of an id with a colon",
+      "owner": "0x00000000000000000000000000000000000000ab",
+      "id": "0x00000000000000000000000000000000000000ab:note:1",
+      "mapping_key": "0x00000000000000000000000000000000000000ab:note:1",
+      "subgraph_id": "0x00000000000000000000000000000000000000ab:note:1",
+      "payload_id": "note:1",
+      "lookup_ids": [
+        "note:1",
+        "0x00000000000000000000000000000000000000ab:note:1"
+      ]
+    },
+    {
+      "name": "composite unicode id",
+      "owner": "0x00000000000000000000000000000000000000ab",
+      "id": "0x00000000000000000000000000000000000000ab:🧠",
+      "mapping_key": "0x00000000000000000000000000000000000000ab:🧠",
+      "subgraph_id": "0x00000000000000000000000000000000000000ab:🧠",
+      "payload_id": "🧠",
+      "lookup_ids": [
+        "🧠",
+        "0x00000000000000000000000000000000000000ab:🧠"
+      ]
+    },
+    {
+      "name": "fallback id of an event without a payload id",
+      "owner": "0x00000000000000000000000000000000000000ab",
+      "id": "0x00000000000000000000000000000000000000ab:0x1111111111111111111111111111111111111111111111111111111111111111-3",
+      "mapping_key": "0x00000000000000000000000000000000000000ab:0x1111111111111111111111111111111111111111111111111111111111111111-3",
+      "subgraph_id": "0x00000000000000000000000000000000000000ab:0x1111111111111111111111111111111111111111111111111111111111111111-3",
+      "payload_id": "0x1111111111111111111111111111111111111111111111111111111111111111-3",
+      "lookup_ids": [
+        "0x1111111111111111111111111111111111111111111111111111111111111111-3",
+        "0x00000000000000000000000000000000000000ab:0x1111111111111111111111111111111111111111111111111111111111111111-3"
+      ]
+    },
+    {
+      "name": "own prefix in mixed case",
+      "owner": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+      "id": "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed:f1",
+      "mapping_key": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed:0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed:f1",
+      "subgraph_id": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed:f1",
+      "payload_id": "f1",
+      "lookup_ids": [
+        "f1",
+        "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed:f1"
+      ],
+      "diverges": "own prefix is recognised in any case; the mapping compares case-sensitively"
+    },
+    {
+      "name": "double own prefix is its own entity and is not stripped",
+      "owner": "0x00000000000000000000000000000000000000ab",
+      "id": "0x00000000000000000000000000000000000000ab:0x00000000000000000000000000000000000000ab:f1",
+      "mapping_key": "0x00000000000000000000000000000000000000ab:0x00000000000000000000000000000000000000ab:f1",
+      "subgraph_id": "0x00000000000000000000000000000000000000ab:0x00000000000000000000000000000000000000ab:f1",
+      "payload_id": "0x00000000000000000000000000000000000000ab:0x00000000000000000000000000000000000000ab:f1",
+      "lookup_ids": [
+        "0x00000000000000000000000000000000000000ab:0x00000000000000000000000000000000000000ab:f1"
+      ]
+    },
+    {
+      "name": "own prefix then mixed-case own prefix",
+      "owner": "0x00000000000000000000000000000000000000ab",
+      "id": "0x00000000000000000000000000000000000000ab:0x00000000000000000000000000000000000000AB:f1",
+      "mapping_key": "0x00000000000000000000000000000000000000ab:0x00000000000000000000000000000000000000AB:f1",
+      "subgraph_id": "0x00000000000000000000000000000000000000ab:0x00000000000000000000000000000000000000AB:f1",
+      "payload_id": "0x00000000000000000000000000000000000000ab:0x00000000000000000000000000000000000000AB:f1",
+      "lookup_ids": [
+        "0x00000000000000000000000000000000000000ab:0x00000000000000000000000000000000000000AB:f1"
+      ]
+    },
+    {
+      "name": "own prefix then foreign prefix",
+      "owner": "0x00000000000000000000000000000000000000ab",
+      "id": "0x00000000000000000000000000000000000000ab:0x00000000000000000000000000000000000000cd:f1",
+      "mapping_key": "0x00000000000000000000000000000000000000ab:0x00000000000000000000000000000000000000cd:f1",
+      "subgraph_id": "0x00000000000000000000000000000000000000ab:0x00000000000000000000000000000000000000cd:f1",
+      "payload_id": "0x00000000000000000000000000000000000000ab:0x00000000000000000000000000000000000000cd:f1",
+      "lookup_ids": [
+        "0x00000000000000000000000000000000000000ab:0x00000000000000000000000000000000000000cd:f1"
+      ]
+    },
+    {
+      "name": "mixed-case own prefix then foreign prefix",
+      "owner": "0x00000000000000000000000000000000000000ab",
+      "id": "0x00000000000000000000000000000000000000AB:0x00000000000000000000000000000000000000cd:f1",
+      "mapping_key": "0x00000000000000000000000000000000000000ab:0x00000000000000000000000000000000000000AB:0x00000000000000000000000000000000000000cd:f1",
+      "subgraph_id": "0x00000000000000000000000000000000000000ab:0x00000000000000000000000000000000000000cd:f1",
+      "payload_id": "0x00000000000000000000000000000000000000ab:0x00000000000000000000000000000000000000cd:f1",
+      "lookup_ids": [
+        "0x00000000000000000000000000000000000000ab:0x00000000000000000000000000000000000000cd:f1"
+      ],
+      "diverges": "own prefix is recognised in any case; the mapping compares case-sensitively"
+    },
+    {
+      "name": "foreign prefix",
+      "owner": "0x00000000000000000000000000000000000000ab",
+      "id": "0x00000000000000000000000000000000000000cd:f1",
+      "mapping_key": "0x00000000000000000000000000000000000000ab:0x00000000000000000000000000000000000000cd:f1",
+      "subgraph_id": {
+        "error": "another account"
+      },
+      "payload_id": "0x00000000000000000000000000000000000000cd:f1",
+      "lookup_ids": {
+        "error": "another account"
+      },
+      "diverges": "refused; the mapping files it under the sender"
+    },
+    {
+      "name": "foreign prefix, 0X and mixed case",
+      "owner": "0x00000000000000000000000000000000000000ab",
+      "id": "0X00000000000000000000000000000000000000Cd:f1",
+      "mapping_key": "0x00000000000000000000000000000000000000ab:0X00000000000000000000000000000000000000Cd:f1",
+      "subgraph_id": {
+        "error": "another account"
+      },
+      "payload_id": "0X00000000000000000000000000000000000000Cd:f1",
+      "lookup_ids": {
+        "error": "another account"
+      },
+      "diverges": "refused; the mapping files it under the sender"
+    },
+    {
+      "name": "foreign prefix with nothing after it",
+      "owner": "0x00000000000000000000000000000000000000ab",
+      "id": "0x00000000000000000000000000000000000000cd:",
+      "mapping_key": "0x00000000000000000000000000000000000000ab:0x00000000000000000000000000000000000000cd:",
+      "subgraph_id": {
+        "error": "another account"
+      },
+      "payload_id": "0x00000000000000000000000000000000000000cd:",
+      "lookup_ids": {
+        "error": "another account"
+      },
+      "diverges": "refused; the mapping files it under the sender"
+    },
+    {
+      "name": "empty id",
+      "owner": "0x00000000000000000000000000000000000000ab",
+      "id": "",
+      "mapping_key": "0x00000000000000000000000000000000000000ab:",
+      "subgraph_id": {
+        "error": "fact id is empty"
+      },
+      "payload_id": {
+        "error": "fact id is empty"
+      },
+      "lookup_ids": {
+        "error": "fact id is empty"
+      },
+      "diverges": "refused; the mapping substitutes <tx hash>-<log index> before compositeId"
+    },
+    {
+      "name": "own prefix with nothing after it",
+      "owner": "0x00000000000000000000000000000000000000ab",
+      "id": "0x00000000000000000000000000000000000000ab:",
+      "mapping_key": "0x00000000000000000000000000000000000000ab:",
+      "subgraph_id": {
+        "error": "fact id is empty"
+      },
+      "payload_id": "0x00000000000000000000000000000000000000ab:",
+      "lookup_ids": {
+        "error": "fact id is empty"
+      },
+      "diverges": "refused; stripping it would leave an empty id"
+    }
+  ],
+  "invalid_owners": [
+    "",
+    "0x",
+    "alice",
+    "0x00000000000000000000000000000000000000a",
+    "0x00000000000000000000000000000000000000abc",
+    "00000000000000000000000000000000000000ab",
+    "0x00000000000000000000000000000000000000ag",
+    " 0x00000000000000000000000000000000000000ab",
+    "0x00000000000000000000000000000000000000ab ",
+    "0x00000000000000000000000000000000000000ab:",
+    "0x00000000000000000000000000000000000000a日",
+    "0x００００００００００００００００００００００００００００００００００００００００",
+    "0x0000000000000000000000000000000000000日",
+    "0000000000000000000000000000000000000000ab"
+  ],
+  "lookup_owner": "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed",
+  "lookup_id": "f1",
+  "lookup_responses": [
+    {
+      "name": "no rows",
+      "response": {
+        "data": {
+          "facts": []
+        }
+      },
+      "state": "missing"
+    },
+    {
+      "name": "no rows, unwrapped",
+      "response": {
+        "facts": []
+      },
+      "state": "missing"
+    },
+    {
+      "name": "V1 active",
+      "response": {
+        "data": {
+          "facts": [
+            {
+              "id": "f1",
+              "owner": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+              "isActive": true,
+              "blockNumber": "1"
+            }
+          ]
+        }
+      },
+      "state": "active"
+    },
+    {
+      "name": "V1 inactive",
+      "response": {
+        "data": {
+          "facts": [
+            {
+              "id": "f1",
+              "owner": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+              "isActive": false
+            }
+          ]
+        }
+      },
+      "state": "inactive"
+    },
+    {
+      "name": "V2 active",
+      "response": {
+        "data": {
+          "facts": [
+            {
+              "id": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed:f1",
+              "owner": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+              "isActive": true
+            }
+          ]
+        }
+      },
+      "state": "active"
+    },
+    {
+      "name": "V2 inactive, unwrapped",
+      "response": {
+        "facts": [
+          {
+            "id": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed:f1",
+            "owner": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+            "isActive": false
+          }
+        ]
+      },
+      "state": "inactive"
+    },
+    {
+      "name": "both rows (V1 only): the payload id row decides, active",
+      "response": {
+        "data": {
+          "facts": [
+            {
+              "id": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed:f1",
+              "owner": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+              "isActive": false
+            },
+            {
+              "id": "f1",
+              "owner": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+              "isActive": true
+            }
+          ]
+        }
+      },
+      "state": "active"
+    },
+    {
+      "name": "both rows (V1 only): the payload id row decides, inactive",
+      "response": {
+        "data": {
+          "facts": [
+            {
+              "id": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed:f1",
+              "owner": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+              "isActive": true
+            },
+            {
+              "id": "f1",
+              "owner": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+              "isActive": false
+            }
+          ]
+        }
+      },
+      "state": "inactive"
+    },
+    {
+      "name": "both rows, payload id row first",
+      "response": {
+        "data": {
+          "facts": [
+            {
+              "id": "f1",
+              "owner": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+              "isActive": true
+            },
+            {
+              "id": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed:f1",
+              "owner": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+              "isActive": false
+            }
+          ]
+        }
+      },
+      "state": "active"
+    },
+    {
+      "name": "owner compares case-insensitively",
+      "response": {
+        "data": {
+          "facts": [
+            {
+              "id": "f1",
+              "owner": "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed",
+              "isActive": true
+            }
+          ]
+        }
+      },
+      "state": "active"
+    },
+    {
+      "name": "another owner's row",
+      "response": {
+        "data": {
+          "facts": [
+            {
+              "id": "f1",
+              "owner": "0x00000000000000000000000000000000000000cd",
+              "isActive": false
+            }
+          ]
+        }
+      },
+      "state": "missing"
+    },
+    {
+      "name": "another owner's row next to ours",
+      "response": {
+        "data": {
+          "facts": [
+            {
+              "id": "f1",
+              "owner": "0x00000000000000000000000000000000000000cd",
+              "isActive": false
+            },
+            {
+              "id": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed:f1",
+              "owner": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+              "isActive": true
+            }
+          ]
+        }
+      },
+      "state": "active"
+    },
+    {
+      "name": "another fact's row",
+      "response": {
+        "data": {
+          "facts": [
+            {
+              "id": "f2",
+              "owner": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+              "isActive": false
+            }
+          ]
+        }
+      },
+      "state": "missing"
+    },
+    {
+      "name": "empty errors array is not an error",
+      "response": {
+        "errors": [],
+        "data": {
+          "facts": []
+        }
+      },
+      "state": "missing"
+    },
+    {
+      "name": "null errors is not an error",
+      "response": {
+        "errors": null,
+        "data": {
+          "facts": []
+        }
+      },
+      "state": "missing"
+    },
+    {
+      "name": "GraphQL errors",
+      "response": {
+        "errors": [
+          {
+            "message": "x"
+          }
+        ],
+        "data": {
+          "facts": []
+        }
+      },
+      "error": "GraphQL errors"
+    },
+    {
+      "name": "errors object",
+      "response": {
+        "errors": {
+          "message": "x"
+        },
+        "data": {
+          "facts": []
+        }
+      },
+      "error": "GraphQL errors"
+    },
+    {
+      "name": "null data",
+      "response": {
+        "data": null
+      },
+      "error": "no `facts` array"
+    },
+    {
+      "name": "null facts",
+      "response": {
+        "data": {
+          "facts": null
+        }
+      },
+      "error": "no `facts` array"
+    },
+    {
+      "name": "singular fact shape",
+      "response": {
+        "data": {
+          "fact": null
+        }
+      },
+      "error": "no `facts` array"
+    },
+    {
+      "name": "not an object",
+      "response": [],
+      "error": "no `facts` array"
+    },
+    {
+      "name": "row without isActive",
+      "response": {
+        "data": {
+          "facts": [
+            {
+              "id": "f1",
+              "owner": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed"
+            }
+          ]
+        }
+      },
+      "error": "malformed row"
+    },
+    {
+      "name": "row with a string isActive",
+      "response": {
+        "data": {
+          "facts": [
+            {
+              "id": "f1",
+              "owner": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+              "isActive": "false"
+            }
+          ]
+        }
+      },
+      "error": "malformed row"
+    },
+    {
+      "name": "row without owner",
+      "response": {
+        "data": {
+          "facts": [
+            {
+              "id": "f1",
+              "isActive": false
+            }
+          ]
+        }
+      },
+      "error": "malformed row"
+    },
+    {
+      "name": "row with a null id",
+      "response": {
+        "data": {
+          "facts": [
+            {
+              "id": null,
+              "owner": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+              "isActive": false
+            }
+          ]
+        }
+      },
+      "error": "malformed row"
+    }
+  ]
+}

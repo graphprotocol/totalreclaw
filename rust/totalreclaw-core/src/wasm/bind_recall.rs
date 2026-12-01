@@ -38,6 +38,46 @@ pub fn wasm_confirm_indexed_default_timeout_ms() -> u32 {
 }
 
 // ---------------------------------------------------------------------------
+// Fact ids on DataEdge V1 + V2 (see `crate::fact_id`)
+// ---------------------------------------------------------------------------
+
+/// V2 subgraph id `<owner>:<payload id>` from either form of a fact id.
+/// Throws on a non-address owner, an empty id or another account's prefix.
+#[wasm_bindgen(js_name = "toSubgraphId")]
+pub fn wasm_to_subgraph_id(owner: &str, id: &str) -> Result<String, JsError> {
+    crate::fact_id::to_subgraph_id(owner, id).map_err(|e| JsError::new(&e.to_string()))
+}
+
+/// Payload id: `id` without the owner's own prefix. Use it for every write and
+/// every stored id. Throws on a non-address owner or an empty id.
+#[wasm_bindgen(js_name = "toPayloadId")]
+pub fn wasm_to_payload_id(owner: &str, id: &str) -> Result<String, JsError> {
+    crate::fact_id::to_payload_id(owner, id).map_err(|e| JsError::new(&e.to_string()))
+}
+
+/// Ids to request for one fact on V1 or V2 (`id_in`), in precedence order.
+/// Throws like `toSubgraphId`.
+#[wasm_bindgen(js_name = "lookupIds")]
+pub fn wasm_lookup_ids(owner: &str, id: &str) -> Result<Vec<String>, JsError> {
+    crate::fact_id::lookup_ids(owner, id).map_err(|e| JsError::new(&e.to_string()))
+}
+
+/// GraphQL query (`$ids` = `lookupIds`, `$owner`) for `confirmLookupParse`.
+#[wasm_bindgen(js_name = "confirmLookupQuery")]
+pub fn wasm_confirm_lookup_query() -> String {
+    confirm::confirm_lookup_query().to_string()
+}
+
+/// State of one fact: `"active"`, `"inactive"` or `"missing"`. `"missing"` is
+/// not a confirmed delete. Throws on an unreadable response or a bad id/owner.
+#[wasm_bindgen(js_name = "confirmLookupParse")]
+pub fn wasm_confirm_lookup_parse(owner: &str, id: &str, response_json: &str) -> Result<String, JsError> {
+    confirm::parse_lookup_response(owner, id, response_json)
+        .map(|s| s.as_str().to_string())
+        .map_err(|e| JsError::new(&e.to_string()))
+}
+
+// ---------------------------------------------------------------------------
 // Recall context formatter
 // ---------------------------------------------------------------------------
 
