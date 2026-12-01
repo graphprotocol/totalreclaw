@@ -15,6 +15,7 @@ type Step =
   | "checking"
   | "unsupported"
   | "enrol-failed"
+  | "setup-failed"
   | "advisory"
   | "choose"
   | "show-phrase"
@@ -66,11 +67,19 @@ export function stepAfterSupportCheck(
 /**
  * Where a failed bootstrap sends the user. PRF missing at enrolment comes
  * AFTER they wrote down a phrase, so it gets a recoverable screen (retry with
- * another passkey, keep the phrase) rather than the bare pre-gate block.
+ * another passkey, keep the phrase) rather than the bare pre-gate block. Any
+ * other failure (cancelled prompt, relay down, storage error) also keeps the
+ * phrase: the user wrote it down, so nothing may silently replace it.
  */
-export function stepAfterBootstrapError(e: unknown): "enrol-failed" | "choose" {
-  return e instanceof PrfUnsupportedError ? "enrol-failed" : "choose";
+export function stepAfterBootstrapError(e: unknown): "enrol-failed" | "setup-failed" {
+  return e instanceof PrfUnsupportedError ? "enrol-failed" : "setup-failed";
 }
+
+/** Starting over is the ONLY way to discard a phrase after a failed setup. */
+export const START_OVER_NEW_PHRASE_CONFIRM =
+  "Start over?\n\nThe phrase you wrote down was not used: it will not open the vault you create next. Throw that copy away, and write down the new phrase if you create a vault.";
+export const START_OVER_IMPORTED_CONFIRM =
+  "Start over?\n\nThe phrase you entered was not used on this device. The vault it belongs to is not affected, so keep your written copy.";
 
 export function BootstrapPage() {
   const { generatePhrase, bootstrap } = useCrypto();
@@ -82,6 +91,7 @@ export function BootstrapPage() {
   const [phrase, setPhrase] = useState("");
   const [positions, setPositions] = useState<number[]>([]);
   const [answers, setAnswers] = useState<Record<number, string>>({});
+  const [imported, setImported] = useState(false);
   const [importValue, setImportValue] = useState("");
   const [error, setError] = useState<string | null>(null);
 
@@ -98,7 +108,7 @@ export function BootstrapPage() {
         goVault();
       } catch (e) {
         const next = stepAfterBootstrapError(e);
-        if (next === "choose") setError(e instanceof Error ? e.message : String(e));
+        if (next === "setup-failed") setError(e instanceof Error ? e.message : String(e));
         setStep(next);
       }
     },
@@ -108,6 +118,7 @@ export function BootstrapPage() {
   const startCreate = useCallback(() => {
     const p = generatePhrase();
     setPhrase(p);
+    setImported(false);
     setPositions([]);
     setAnswers({});
     setError(null);
@@ -170,6 +181,37 @@ export function BootstrapPage() {
     return (
       <Shell>
         <PasskeyEnrolFailedNotice platform={platform} onRetry={() => void doBootstrap(phrase)} />
+      </Shell>
+    );
+  }
+
+  if (step === "setup-failed") {
+    return (
+      <Shell>
+        <h1 className="font-display text-2xl font-semibold text-ink">Your vault isn’t set up yet</h1>
+        {error && <p className="mt-4 rounded-control bg-clay-tint px-3 py-2 text-sm text-clay-deep">{error}</p>}
+        <p className="mt-3 text-ink-muted">
+          Keep the recovery phrase you {imported ? "entered" : "wrote down"}. Trying again uses the same phrase.
+          Don’t close or reload this page.
+        </p>
+        <button
+          onClick={() => void doBootstrap(phrase)}
+          className="mt-6 w-full rounded-control bg-clay px-5 py-3 font-semibold text-warm-white transition duration-200 ease-keeper hover:bg-clay-deep"
+        >
+          Try again
+        </button>
+        <button
+          onClick={() => {
+            if (!confirm(imported ? START_OVER_IMPORTED_CONFIRM : START_OVER_NEW_PHRASE_CONFIRM)) return;
+            setPhrase("");
+            setImportValue("");
+            setError(null);
+            setStep("choose");
+          }}
+          className="mt-2 w-full rounded-control px-5 py-2 text-sm font-semibold text-ink-muted hover:text-ink"
+        >
+          Start over
+        </button>
       </Shell>
     );
   }
@@ -308,9 +350,10 @@ export function BootstrapPage() {
       <button
         disabled={!importValid}
         onClick={() => {
-          // Kept so "Try a different passkey" (enrol-failed) can retry with it.
+          // Kept so a failed setup can be retried with the same phrase.
           const mnemonic = importValue.trim().toLowerCase();
           setPhrase(mnemonic);
+          setImported(true);
           void doBootstrap(mnemonic);
         }}
         className="mt-4 w-full rounded-control bg-clay px-5 py-3 font-semibold text-warm-white transition duration-200 ease-keeper hover:bg-clay-deep disabled:cursor-not-allowed disabled:opacity-40"

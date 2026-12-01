@@ -5,6 +5,7 @@ import {
   NO_RECOVERY_COPY,
   PASSKEY_NOT_BACKUP_COPY,
   FORGET_DEVICE_CONFIRM,
+  SETTINGS_NO_RECOVERY_COPY,
 } from "./recoveryStatusCopy";
 
 describe("recoveryPhraseStatus (Settings copy matches backup state)", () => {
@@ -74,5 +75,13 @@ describe("no new backups", () => {
   it("forgetting a device asks for the phrase and does not promise the passkey", () => {
     expect(FORGET_DEVICE_CONFIRM).toMatch(/recovery phrase/);
     expect(FORGET_DEVICE_CONFIRM).not.toMatch(/passkey or recovery phrase/);
+  });
+
+  it("lines shown to every user stay true for someone with an existing backup", () => {
+    for (const copy of [SETTINGS_NO_RECOVERY_COPY, FORGET_DEVICE_CONFIRM]) {
+      expect(copy).toMatch(/a backup you already made/);
+    }
+    expect(FORGET_DEVICE_CONFIRM).not.toMatch(/passkey alone won/);
+    expect(RECOVERY_COPY.none).toMatch(/Unless you saved a backup file earlier/);
   });
 });

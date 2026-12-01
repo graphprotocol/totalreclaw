@@ -12,7 +12,7 @@ import type { VaultItem } from "../lib/types";
 import {
   recoveryPhraseStatus,
   FORGET_DEVICE_CONFIRM,
-  NO_RECOVERY_COPY,
+  SETTINGS_NO_RECOVERY_COPY,
   PASSKEY_NOT_BACKUP_COPY,
 } from "../lib/recoveryStatusCopy";
 
@@ -196,7 +196,7 @@ export function SettingsPage() {
         <Section title="Security & recovery">
           <p>This device is unlocked with a passkey. {PASSKEY_NOT_BACKUP_COPY}</p>
           <p className="mt-2">{phraseStatus}</p>
-          <p className="mt-2 font-semibold text-ink">{NO_RECOVERY_COPY}</p>
+          <p className="mt-2 font-semibold text-ink">{SETTINGS_NO_RECOVERY_COPY}</p>
         </Section>
 
         <PasskeysAndBackupSection />

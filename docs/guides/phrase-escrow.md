@@ -1,6 +1,6 @@
 # Phrase backups (retired)
 
-**We can't recover your vault. Your recovery phrase is the only way back if you lose your devices.** Write it down and keep it somewhere safe and private before you use your vault.
+**We can't recover your vault. Your recovery phrase is the only way back if you lose your devices** (unless you already have one of the retired backups below). Write it down and keep it somewhere safe and private before you use your vault.
 
 The vault app (`app.totalreclaw.xyz`) used to offer two encrypted backups of the recovery phrase: one stored with TotalReclaw, and one downloaded as a file. **The app no longer makes either one.** Backups that already exist still work for now, but don't rely on them.
 
@@ -8,7 +8,7 @@ This affects only the vault app. Agent clients (Hermes, the MCP server, the Open
 
 ## A passkey is not a backup
 
-A passkey unlocks your vault in one browser. It opens the keys stored in that browser and nothing else. A passkey that syncs to your other devices does not bring your vault to them.
+A passkey unlocks your vault in one browser. Unless you made a backup with it earlier, it opens the keys stored in that browser and nothing else. A passkey that syncs to your other devices does not bring your vault to them.
 
 ## If you already have a backup
 

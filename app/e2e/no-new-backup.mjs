@@ -80,8 +80,16 @@ try {
   await page.getByRole("button", { name: "Try a different passkey" }).waitFor({ timeout: 30000 });
   check("a passkey without PRF reaches the retry screen", true);
   await cdp.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId: noPrf });
-  await addAuthenticator(true);
+  // Then a refused prompt: also recoverable, still the same phrase.
+  const { authenticatorId: refusing } = await addAuthenticator(true);
+  await cdp.send("WebAuthn.setUserVerified", { authenticatorId: refusing, isUserVerified: false });
   await page.getByRole("button", { name: "Try a different passkey" }).click();
+  await page.getByRole("button", { name: "Try again" }).waitFor({ timeout: 90000 });
+  check("a refused passkey prompt reaches the retry screen", true);
+  // Swap it: the virtual authenticator keeps refusing after a failed verification.
+  await cdp.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId: refusing });
+  await addAuthenticator(true);
+  await page.getByRole("button", { name: "Try again" }).click();
   await page.waitForURL("**/memory", { timeout: 30000 });
   check("retry with the kept phrase lands on a working vault", page.url().endsWith("/memory"));
 

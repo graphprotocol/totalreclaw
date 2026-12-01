@@ -21,16 +21,23 @@ export interface BackupState {
   fileBackupAt: string | null;
 }
 
-/** The promise the product makes. Shown before a vault exists and in Settings. */
+/** The promise the product makes. Shown when a vault is created (no backup can exist yet). */
 export const NO_RECOVERY_COPY =
   "We can’t recover your vault. Your recovery phrase is the only way back if you lose your devices.";
 
 export const PASSKEY_NOT_BACKUP_COPY =
   "A passkey unlocks your vault on this device. It is not a backup.";
 
+/**
+ * Settings: true for every user, including one with an existing relay backup or
+ * a file saved from another browser (which the app cannot see).
+ */
+export const SETTINGS_NO_RECOVERY_COPY =
+  "We can’t recover your vault. If you lose your devices, your recovery phrase is the only way back that doesn’t need a backup you already made.";
+
 /** Settings → Danger zone. True whether or not an older backup exists. */
 export const FORGET_DEVICE_CONFIRM =
-  "Forget this device? Your vault stays safe on-chain — this only removes the keys from this browser. Make sure you have your recovery phrase: your passkey alone won’t bring you back.";
+  "Forget this device? Your vault stays safe on-chain — this only removes the keys from this browser. Make sure you have your recovery phrase. Without it, only a backup you already made, with its passkey, can bring you back.";
 
 export const RECOVERY_COPY = {
   relay:
@@ -38,7 +45,7 @@ export const RECOVERY_COPY = {
   file:
     "This browser doesn’t keep your recovery phrase. You downloaded an encrypted backup file that only your passkey can open. It still works for now, but don’t rely on it: we no longer make new ones. Keep your written recovery phrase safe.",
   none:
-    "This browser doesn’t keep your recovery phrase, and neither do we. Your written copy is the only way back if you lose your devices, so keep it safe.",
+    "This browser doesn’t keep your recovery phrase, and neither do we. Unless you saved a backup file earlier, your written copy is the only way back if you lose your devices. Keep it safe.",
   unknown:
     "This browser doesn’t keep your recovery phrase. Keep your written copy safe: it’s the only way back that works without a passkey.",
 } as const;
