@@ -2,14 +2,14 @@
 by the subgraph after an on-chain mutation.
 
 Wraps the pure-compute halves exported by ``totalreclaw_core``
-(``confirm_indexed_query``, ``confirm_indexed_parse``) in an async polling
-loop. The subgraph indexer typically lags 5-30s behind L1 inclusion on
+(``confirm_lookup_query``, ``confirm_lookup_parse``: they find a fact on
+DataEdge V1 and V2) in an async polling loop. The subgraph indexer typically lags 5-30s behind L1 inclusion on
 Gnosis production; without this wait, mutation helpers (``pin_fact``,
 ``unpin_fact``, ``forget_fact``) can return before a follow-up
 ``client.export()`` / ``client.recall()`` sees the new state.
 
 Mnemonic isolation: this helper never touches the mnemonic, encryption
-key, or any decrypted blob. It only reads the public ``{id, isActive,
+key, or any decrypted blob. It only reads the public ``{id, owner, isActive,
 blockNumber}`` of a fact.
 """
 
@@ -21,25 +21,12 @@ from typing import Optional, Literal
 
 import totalreclaw_core as _core
 
-from .relay import RelayClient, RelayReadBlocked, parse_subgraph_data
+from . import fact_ids
+from .relay import RelayClient, RelayReadBlocked
 
 logger = logging.getLogger(__name__)
 
 ExpectDirection = Literal["active", "inactive"]
-
-
-# Inline mirror of rust/totalreclaw-core/src/confirm.rs::FACT_BY_ID_INDEXED_QUERY.
-# Used when the installed core wheel pre-dates the confirm_indexed PyO3 binding
-# (totalreclaw-core <= 2.2.0). Keep this string in sync with the Rust constant.
-_FALLBACK_QUERY = """
-  query ConfirmIndexed($id: ID!) {
-    fact(id: $id) {
-      id
-      isActive
-      blockNumber
-    }
-  }
-"""
 
 
 def _default_poll_ms() -> int:
@@ -52,30 +39,11 @@ def _default_timeout_ms() -> int:
     return int(fn()) if callable(fn) else 30_000
 
 
-def _query_string() -> str:
-    fn = getattr(_core, "confirm_indexed_query", None)
-    return fn() if callable(fn) else _FALLBACK_QUERY
-
-
-def _parse_response(payload_json: str) -> bool:
-    fn = getattr(_core, "confirm_indexed_parse", None)
-    if callable(fn):
-        return bool(fn(payload_json))
-    import json as _json
-    value = _json.loads(payload_json)
-    # Core-missing shim only. Keeps its bare-``fact`` shape; an error body
-    # raises (as the core parser does) instead of reading as not-indexed.
-    if isinstance(value, dict) and "fact" not in value:
-        fact = parse_subgraph_data(value).get("fact")
-    else:
-        fact = value.get("fact")
-    return bool(fact and fact.get("isActive"))
-
-
 async def confirm_indexed(
     fact_id: str,
     relay: RelayClient,
     *,
+    owner: str,
     expect: ExpectDirection = "active",
     poll_interval_ms: Optional[int] = None,
     timeout_ms: Optional[int] = None,
@@ -92,10 +60,14 @@ async def confirm_indexed(
     relay
         Configured RelayClient — already knows the subgraph endpoint via
         ``relay.query_subgraph``.
+    owner
+        The Smart Account that sent the write (the UserOp sender), never the
+        EOA. Raises ``ValueError`` when ``fact_id`` belongs to another account.
     expect
-        ``"active"`` (default) — resolve when ``fact.isActive == True``.
-        ``"inactive"`` — resolve when fact is missing OR
-        ``fact.isActive == False``. Use ``"inactive"`` for forget.
+        ``"active"`` (default) — resolve when the fact's row is active.
+        ``"inactive"`` — resolve when the fact's row is inactive. Use it for
+        forget. A missing row resolves neither: it can mean "not indexed yet"
+        or "not on the deployment that answered".
     poll_interval_ms / timeout_ms
         Override the defaults from the Rust core (1s / 30s).
 
@@ -111,7 +83,11 @@ async def confirm_indexed(
     """
     poll_ms = poll_interval_ms if poll_interval_ms is not None else _default_poll_ms()
     total_ms = timeout_ms if timeout_ms is not None else _default_timeout_ms()
-    query = _query_string()
+    query = fact_ids.confirm_lookup_query()
+    # ``fact_id`` in either form; errors surface here, not inside the poll.
+    ids = fact_ids.lookup_ids(owner, fact_id)
+    fact_id = fact_ids.to_payload_id(owner, fact_id)
+    variables = {"ids": ids, "owner": owner.lower()}
 
     start = asyncio.get_event_loop().time()
     deadline = start + (total_ms / 1000.0)
@@ -120,15 +96,8 @@ async def confirm_indexed(
     while asyncio.get_event_loop().time() < deadline:
         attempts += 1
         try:
-            data = await relay.query_subgraph(query, {"id": fact_id})
-            # `relay.query_subgraph` returns the parsed JSON envelope.
-            # `confirm_indexed_parse` accepts either {data:{fact}} or {fact}.
-            import json as _json
-
-            payload = _json.dumps(data)
-            is_active = _parse_response(payload)
-            resolved = is_active if expect == "active" else not is_active
-            if resolved:
+            data = await relay.query_subgraph(query, variables)
+            if fact_ids.confirm_lookup_parse(owner, fact_id, data) == expect:
                 logger.debug(
                     "confirm_indexed: fact_id=%s expect=%s resolved after %d attempts",
                     fact_id,

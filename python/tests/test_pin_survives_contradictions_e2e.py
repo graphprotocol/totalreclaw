@@ -102,8 +102,7 @@ class FakeChain:
             if self.fail_fact_by_id:
                 # Indexer error on HTTP 2xx: no ``data`` key.
                 return {"errors": [{"message": "indexer unavailable"}]}
-            fact = self.facts.get(variables["id"])
-            return {"data": {"fact": dict(fact) if fact else None}}
+            return {"data": {"facts": [dict(f) for i, f in self.facts.items() if i in variables["ids"]]}}
         raise AssertionError(f"unexpected subgraph query: {gql.split('(')[0].strip()}")
 
 

@@ -27,6 +27,9 @@ import json as _json
 
 import totalreclaw_core as _core
 
+from . import fact_ids as _fact_ids
+from .fact_ids import FactNotFoundError
+
 from .crypto import (
     DerivedKeys,
     encrypt,
@@ -161,8 +164,8 @@ FACTS_BY_IDS_QUERY_NO_EMBEDDING = FACTS_BY_IDS_QUERY.replace(
 )
 
 FACT_BY_ID_QUERY = """
-  query FactById($id: ID!) {
-    fact(id: $id) {
+  query FactById($ids: [ID!]!, $owner: Bytes!) {
+    facts(where: { id_in: $ids, owner: $owner }, first: 2) {
       id
       owner
       encryptedBlob
@@ -1138,10 +1141,10 @@ async def search_facts(
             if fact and fact.get("isActive", True):
                 payloads.setdefault(fact["id"], fact)
 
-    all_facts: dict[str, dict] = {}
-    for fid in list(hit_ids) + broadened_ids:
-        if fid in payloads and fid not in all_facts:
-            all_facts[fid] = payloads[fid]
+    # Raw subgraph ids end here: candidates carry the payload id (V1 + V2).
+    all_facts = _fact_ids.by_payload_id(
+        owner, (payloads[fid] for fid in [*hit_ids, *broadened_ids] if fid in payloads)
+    )
 
     if not all_facts:
         # A total outage (every query failed generically — 5xx, transport,
@@ -1287,8 +1290,13 @@ async def forget_fact(
     data_edge_address: Optional[str] = None,
     profile: str = "background",
     deadline_s: Optional[float] = None,
-) -> bool:
+) -> ForgetResult:
     """Write a tombstone on-chain to soft-delete a fact.
+
+    ``fact_id`` may be the payload id or the V2 subgraph id; another account's
+    id raises ``ValueError`` before anything is sent. The result (truthy on a
+    landed write) carries ``partial: True`` when the subgraph did not show the
+    fact as inactive within the timeout. A missing row is not a confirmation.
 
     Parameters
     ----------
@@ -1307,8 +1315,10 @@ async def forget_fact(
         )
 
     smart_account = sender or owner
+    fact_id = _fact_ids.own_payload_id(smart_account, fact_id)
     tombstone_bytes = encode_tombstone_protobuf(fact_id, owner)
 
+    result = ForgetResult(success=True, fact_id=fact_id)
     try:
         await build_and_send_userop(
             sender=smart_account,
@@ -1326,16 +1336,16 @@ async def forget_fact(
             deadline_s=deadline_s,
         )
         # Read-after-write: wait until the subgraph has flipped the fact's
-        # isActive bit. Forget keeps its bool return contract — a False here
-        # would mean the chain write itself failed, which is NOT what a
-        # confirm-indexed timeout signals. We log the timeout for
-        # observability but still return True (chain write succeeded).
+        # isActive bit. A timeout is not a failure (the chain write
+        # succeeded): it is reported as ``partial``.
         from .confirm_indexed import confirm_indexed as _confirm_indexed
+        indexed = False
         try:
-            indexed = await _confirm_indexed(fact_id, relay, expect="inactive")
+            indexed = await _confirm_indexed(
+                fact_id, relay, owner=smart_account, expect="inactive"
+            )
             if not indexed:
-                import logging as _logging
-                _logging.getLogger(__name__).info(
+                logger.info(
                     "forget_fact: chain write succeeded for %s but subgraph "
                     "indexer did not confirm tombstone within timeout; "
                     "follow-up recall/export may briefly show stale state",
@@ -1344,9 +1354,11 @@ async def forget_fact(
         except Exception:
             # Confirm helper failures must NEVER mask a successful chain write.
             pass
-        return True
+        if not indexed:
+            result["partial"] = True
+        return result
     except Exception:
-        return False
+        return ForgetResult(success=False, fact_id=fact_id)
 
 
 # ---------------------------------------------------------------------------
@@ -1379,33 +1391,27 @@ async def _fetch_fact_by_id(
     fact_id: str,
     owner: str,
     relay: RelayClient,
-    *,
-    strict: bool = False,
 ) -> Optional[dict]:
-    """Fetch a single fact's on-chain record via the subgraph.
+    """Fetch a single fact's on-chain record via the subgraph, on V1 and V2.
 
-    Returns the raw ``fact`` subgraph object or ``None`` if not found.
-    The caller is responsible for checking ``owner`` matches the expected
-    smart-account address.
-
-    With ``strict=True`` (PRD-04 F1 / DEP-5, review fix-up) a 2xx body that
-    does not carry a ``data`` dict with a ``fact`` key raises ``RuntimeError``
-    instead of collapsing to ``None``: ``relay.query_subgraph`` returns the
-    parsed body for any HTTP 2xx, so an indexer error body (``{"errors":
-    [...]}``) has no ``data`` key and the lenient ``.get`` chain would make
-    "pin state unreadable" look like "fact absent". The pin guard must fail
-    closed on that difference, so ``get_fact_pin_status`` is the strict
-    caller; other callers keep the lenient shape.
+    ``fact_id`` may be the payload id or the V2 subgraph id. Returns the row
+    (its ``id`` is the raw subgraph id: do not let it leave the caller) or
+    ``None`` when the subgraph answered without one. Raises ``ValueError``
+    before any read for an empty id or another account's id, and
+    ``SubgraphQueryError`` for any body that is not a readable answer: "pin
+    state unreadable" must never look like "fact absent" (PRD-04 DEP-5).
     """
-    data = await relay.query_subgraph(FACT_BY_ID_QUERY, {"id": fact_id})
+    ids = _fact_ids.lookup_ids(owner, fact_id)
+    data = await relay.query_subgraph(
+        FACT_BY_ID_QUERY, {"ids": ids, "owner": owner.lower()}
+    )
     # Categorical message only; never echo the body, which may carry indexer
     # diagnostics (pin-guard log hygiene, PRD-04 DEP-5; internal#559).
-    inner = parse_subgraph_data(data)
-    if strict and "fact" not in inner:
-        raise RuntimeError(
-            "fact-by-id subgraph response has no data.fact"
-        )
-    return inner.get("fact")
+    parse_subgraph_data(data)
+    try:
+        return _fact_ids.select_fact_row(owner, fact_id, data)
+    except ValueError as e:
+        raise SubgraphQueryError(str(e)) from None
 
 
 def _has_raw_pin_sentinel(decrypted: str) -> bool:
@@ -1432,29 +1438,24 @@ async def get_fact_pin_status(
 ) -> bool:
     """Is on-chain fact ``fact_id`` pinned right now? (PRD-04 F1 / DEP-5)
 
-    ``True`` iff the fact exists, is active, and its decrypted blob is pinned
+    ``True`` iff the fact is active and its decrypted blob is pinned
     per ``totalreclaw_core.is_pinned_claim`` (v1.1 ``pin_status == "pinned"``
     or v0 ``st == "p"``) or, for a blob core cannot parse, carries one of
-    those sentinels. Raises ``RuntimeError`` when the fact's ``owner`` differs
-    from ``owner`` (case-insensitive). A missing fact, an inactive fact and a tombstone stub
-    are all ``False`` -- tombstoning them again cannot hurt a pin.
+    those sentinels. An inactive fact and a tombstone stub are ``False`` --
+    tombstoning them again cannot hurt a pin.
 
-    Raises on any relay error (including :class:`RelayReadBlocked`), on a 2xx
-    subgraph body that does not carry ``data.fact`` (a GraphQL error body —
-    never mistake an unreadable state for an absent fact), and on decrypt
+    Raises :class:`FactNotFoundError` when the subgraph has no row: the fact may
+    be pinned on a deployment that did not answer, or not indexed yet. Raises
+    also for another account's id, on any relay error (including
+    :class:`RelayReadBlocked`), on an unreadable subgraph body and on decrypt
     failure. Callers MUST treat a raise as "pin state unknown" and fail closed
     (see ``agent/pin_guard.py``).
     """
     if not isinstance(fact_id, str) or not fact_id.strip():
         raise ValueError("fact_id must be a non-empty string")
-    fact = await _fetch_fact_by_id(fact_id.strip(), owner, relay, strict=True)
+    fact = await _fetch_fact_by_id(fact_id.strip(), owner, relay)
     if not fact:
-        return False
-    # Defence in depth: the id-only query is not owner-scoped, so refuse a
-    # fact that belongs to another account. Categorical message, no ids.
-    fact_owner = str(fact.get("owner") or "").lower()
-    if fact_owner and fact_owner != str(owner or "").lower():
-        raise RuntimeError("fact owner does not match the caller")
+        raise FactNotFoundError()
     if fact.get("isActive") is False:
         return False
     blob_hex = fact.get("encryptedBlob", "") or ""
@@ -1481,16 +1482,14 @@ async def get_fact_state(
     missing fact, a fact of another owner, an inactive fact and a tombstone
     stub, so the caller cannot tell those apart (it must not reveal whether
     another account's id exists). ``pinned`` is read like
-    :func:`get_fact_pin_status`. Raises on a relay error or a malformed
-    subgraph body; callers treat a raise as "unknown" and change nothing.
+    :func:`get_fact_pin_status`. Raises for an id with another account's
+    prefix, on a relay error or a malformed subgraph body; callers treat a
+    raise as "unknown" and change nothing.
     """
     if not isinstance(fact_id, str) or not fact_id.strip():
         raise ValueError("fact_id must be a non-empty string")
-    fact = await _fetch_fact_by_id(fact_id.strip(), owner, relay, strict=True)
+    fact = await _fetch_fact_by_id(fact_id.strip(), owner, relay)
     if not fact:
-        return {"active": False, "pinned": False}
-    fact_owner = str(fact.get("owner") or "").lower()
-    if fact_owner and fact_owner != str(owner or "").lower():
         return {"active": False, "pinned": False}
     if fact.get("isActive") is False:
         return {"active": False, "pinned": False}
@@ -1524,9 +1523,6 @@ async def fetch_fact_plaintext(
         fact = await _fetch_fact_by_id(fact_id, owner, relay)
         if not fact:
             return None
-        fact_owner = str(fact.get("owner") or "").lower()
-        if fact_owner and owner and fact_owner != str(owner).lower():
-            return None
         blob_hex = fact.get("encryptedBlob", "") or ""
         if blob_hex.startswith("0x"):
             blob_hex = blob_hex[2:]
@@ -1556,7 +1552,10 @@ async def fetch_fact_plaintext(
             )
         except Exception:
             pinned = False
-        return {"id": fact_id, "text": text, "embedding": embedding, "pinned": pinned}
+        return {
+            "id": _fact_ids.own_payload_id(owner, fact_id),
+            "text": text, "embedding": embedding, "pinned": pinned,
+        }
     except Exception as e:
         logger.debug("fetch_fact_plaintext(%s) failed: %s", fact_id, type(e).__name__)
         return None
@@ -1828,12 +1827,12 @@ async def _change_claim_status(
     if target_status not in ("a", "p"):
         raise ValueError(f"unsupported target_status {target_status!r}")
 
-    fact_id = fact_id.strip()
     smart_account = sender or owner
+    fact_id = _fact_ids.own_payload_id(smart_account, fact_id)
     target_long = _status_long_name(target_status)
 
     # 1. Fetch
-    fact = await _fetch_fact_by_id(fact_id, owner, relay)
+    fact = await _fetch_fact_by_id(fact_id, smart_account, relay)
     if not fact:
         raise ValueError(f"fact {fact_id} not found")
 
@@ -2001,6 +2000,7 @@ async def _change_claim_status(
             fact_id,
             "pinned" if target_status == "p" else "active",
             int(datetime.now(timezone.utc).timestamp()),
+            owner=smart_account,
         )
     except Exception:
         # Feedback wiring is best-effort — never block the pin operation.
@@ -2066,7 +2066,9 @@ async def _change_claim_status(
     # the caller with stale state.
     from .confirm_indexed import confirm_indexed as _confirm_indexed
 
-    indexed = await _confirm_indexed(new_fact_id, relay, expect="active")
+    indexed = await _confirm_indexed(
+        new_fact_id, relay, owner=smart_account, expect="active"
+    )
 
     result = {
         "success": True,
@@ -2200,6 +2202,7 @@ async def export_facts(
     owner = owner.lower() if owner else owner
 
     results: list[dict] = []
+    rows: list[dict] = []
     skip = 0
 
     while True:
@@ -2216,67 +2219,65 @@ async def export_facts(
         # An error body mid-pagination must fail the export, not end it
         # early as a silently truncated "complete" result (internal#559).
         facts = parse_subgraph_data(data).get("facts", [])
-        if not facts:
-            break
-
-        for fact in facts:
-            try:
-                encrypted_hex = fact.get("encryptedBlob", "")
-                if encrypted_hex.startswith("0x"):
-                    encrypted_hex = encrypted_hex[2:]
-                encrypted_b64 = base64.b64encode(
-                    bytes.fromhex(encrypted_hex)
-                ).decode("ascii")
-                decrypted_blob = decrypt(encrypted_b64, keys.encryption_key)
-                if is_digest_blob(decrypted_blob):
-                    continue
-                doc = read_claim_from_blob(decrypted_blob)
-                text = doc["text"]
-
-                # Prefer createdAt (per-fact client timestamp) over
-                # timestamp (block time). Both are BigInt strings from
-                # the subgraph representing Unix seconds.
-                ts_secs = parse_subgraph_timestamp(
-                    fact.get("createdAt")
-                ) or parse_subgraph_timestamp(fact.get("timestamp"))
-                formatted_ts = ""
-                if ts_secs:
-                    formatted_ts = datetime.fromtimestamp(
-                        ts_secs, tz=timezone.utc
-                    ).strftime("%Y-%m-%d %H:%M:%S UTC")
-
-                entry = {
-                    "id": fact["id"],
-                    "text": text,
-                    "timestamp": formatted_ts,
-                    "importance": doc.get("importance", 5),  # blob int 1-10, not decayScore (#789)
-                    "type": doc.get("category", "fact"),
-                }
-                # #425 — export carries provenance: source +
-                # import_source + session_id (tagged on write since
-                # #356/#363 but previously dropped here).
-                # #317 — agent_name rides the same provenance passthrough.
-                doc_meta = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
-                for key in ("source", "import_source", "session_id", "agent_name"):
-                    val = doc_meta.get(key)
-                    if isinstance(val, str) and val:
-                        entry[key] = val
-                # H14 — mark pinned facts (same test as get_fact_pin_status),
-                # from the blob already decrypted here. Key absent otherwise.
-                try:
-                    if _core.is_pinned_claim(decrypted_blob) or _has_raw_pin_sentinel(
-                        decrypted_blob
-                    ):
-                        entry["pinned"] = True
-                except Exception:
-                    pass
-                results.append(entry)
-            except Exception:
-                continue
-
+        rows.extend(facts)
         if len(facts) < page_size:
             break
         skip += page_size
+
+    for fact_id, fact in _fact_ids.by_payload_id(owner, rows).items():
+        try:
+            encrypted_hex = fact.get("encryptedBlob", "")
+            if encrypted_hex.startswith("0x"):
+                encrypted_hex = encrypted_hex[2:]
+            encrypted_b64 = base64.b64encode(
+                bytes.fromhex(encrypted_hex)
+            ).decode("ascii")
+            decrypted_blob = decrypt(encrypted_b64, keys.encryption_key)
+            if is_digest_blob(decrypted_blob):
+                continue
+            doc = read_claim_from_blob(decrypted_blob)
+            text = doc["text"]
+
+            # Prefer createdAt (per-fact client timestamp) over
+            # timestamp (block time). Both are BigInt strings from
+            # the subgraph representing Unix seconds.
+            ts_secs = parse_subgraph_timestamp(
+                fact.get("createdAt")
+            ) or parse_subgraph_timestamp(fact.get("timestamp"))
+            formatted_ts = ""
+            if ts_secs:
+                formatted_ts = datetime.fromtimestamp(
+                    ts_secs, tz=timezone.utc
+                ).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+            entry = {
+                "id": fact_id,
+                "text": text,
+                "timestamp": formatted_ts,
+                "importance": doc.get("importance", 5),  # blob int 1-10, not decayScore (#789)
+                "type": doc.get("category", "fact"),
+            }
+            # #425 — export carries provenance: source +
+            # import_source + session_id (tagged on write since
+            # #356/#363 but previously dropped here).
+            # #317 — agent_name rides the same provenance passthrough.
+            doc_meta = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
+            for key in ("source", "import_source", "session_id", "agent_name"):
+                val = doc_meta.get(key)
+                if isinstance(val, str) and val:
+                    entry[key] = val
+            # H14 — mark pinned facts (same test as get_fact_pin_status),
+            # from the blob already decrypted here. Key absent otherwise.
+            try:
+                if _core.is_pinned_claim(decrypted_blob) or _has_raw_pin_sentinel(
+                    decrypted_blob
+                ):
+                    entry["pinned"] = True
+            except Exception:
+                pass
+            results.append(entry)
+        except Exception:
+            continue
 
     return results
 
@@ -2335,17 +2336,16 @@ async def find_existing_content_fps(
 RECENT_FETCH_HEADROOM = 10
 
 
-def _decode_fact_row(fact: dict, keys: DerivedKeys) -> Optional[dict]:
-    """Decrypt one subgraph ``fact`` row for the dedup context.
+def _decode_fact_row(fact_id: str, fact: dict, keys: DerivedKeys) -> Optional[dict]:
+    """Decrypt one subgraph row (payload id ``fact_id``) for the dedup context.
 
     Returns ``{"id", "text", "embedding", "pinned"}``, or ``None`` for stub /
     tombstone blobs, digest blobs, empty texts and rows that fail to decrypt.
     ``embedding`` is ``None`` when absent, undecryptable, or not
     ``get_embedding_dims()`` long (no re-embed here: that needs the model).
     """
-    fact_id = fact.get("id")
     blob_hex = fact.get("encryptedBlob", "") or ""
-    if not fact_id or is_stub_blob_hex(blob_hex):
+    if is_stub_blob_hex(blob_hex):
         return None
     try:
         if blob_hex.startswith("0x"):
@@ -2402,10 +2402,10 @@ async def fetch_recent_facts(
     )
     rows = parse_subgraph_data(data).get("facts") or []
     results: list[dict] = []
-    for fact in rows:
-        if not fact or not fact.get("isActive", True):
+    for fact_id, fact in _fact_ids.by_payload_id(owner, rows).items():
+        if not fact.get("isActive", True):
             continue
-        decoded = _decode_fact_row(fact, keys)
+        decoded = _decode_fact_row(fact_id, fact, keys)
         if decoded is None:
             continue
         results.append(decoded)

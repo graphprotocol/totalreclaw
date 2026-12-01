@@ -266,14 +266,14 @@ async def test_fetch_recent_facts_decodes_skips_and_flags_pins():
         _row("f3", "Oldest fact"),
     ]
     relay = _Relay(rows)
-    out = await operations.fetch_recent_facts(_keys(), "0xABC", relay, limit=2)
+    out = await operations.fetch_recent_facts(_keys(), "0x" + "AB" * 20, relay, limit=2)
     assert [(r["id"], r["text"], r["pinned"]) for r in out] == [
         ("f1", "Newest fact", True), ("f2", "Older fact", False),
     ]
-    assert relay.calls == [{"owner": "0xabc", "first": 2 + operations.RECENT_FETCH_HEADROOM}]
+    assert relay.calls == [{"owner": "0x" + "ab" * 20, "first": 2 + operations.RECENT_FETCH_HEADROOM}]
 
 
 async def test_fetch_recent_facts_zero_limit_makes_no_read():
     relay = _Relay([])
-    assert await operations.fetch_recent_facts(_keys(), "0xabc", relay, limit=0) == []
+    assert await operations.fetch_recent_facts(_keys(), "0x" + "ab" * 20, relay, limit=0) == []
     assert relay.calls == []

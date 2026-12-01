@@ -107,12 +107,12 @@ async def test_pin_preserves_entities_of_v1_claim(mock_send):
     )
     relay = tpu._build_relay_mock(keys, fact_id="old", text="x")
     relay.query_subgraph.side_effect = None
-    relay.query_subgraph = AsyncMock(return_value={"data": {"fact": {
-        "id": "old", "owner": tpu.OWNER.lower(),
+    relay.query_subgraph = AsyncMock(side_effect=lambda q, v: {"data": {"facts": [{
+        "id": v["ids"][0], "owner": tpu.OWNER.lower(),
         "encryptedBlob": tpu._encrypted_hex(source_blob, keys.encryption_key),
         "encryptedEmbedding": None, "decayScore": "0.7", "timestamp": "1760000000",
         "createdAt": "1760000000", "isActive": True, "contentFp": "abc",
-    }}})
+    }]}})
     captured = {}
     real = operations.build_canonical_claim_v1
 

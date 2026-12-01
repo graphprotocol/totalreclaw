@@ -80,11 +80,11 @@ def _build_relay_mock(keys, *, fact_id: str, text: str, status: str | None = Non
 
     async def query(query_str, variables, chain=None):
         # fact-by-id query returns a single fact; everything else returns empty
-        if "fact(id" in query_str or "Fact(id" in query_str.lower() or "id: $id" in query_str:
+        if "id_in: $ids" in query_str:
             return {
                 "data": {
-                    "fact": {
-                        "id": fact_id,
+                    "facts": [{
+                        "id": variables["ids"][0],
                         "owner": OWNER.lower(),
                         "encryptedBlob": _encrypted_hex(claim_blob, keys.encryption_key),
                         "encryptedEmbedding": None,
@@ -93,7 +93,7 @@ def _build_relay_mock(keys, *, fact_id: str, text: str, status: str | None = Non
                         "createdAt": "1760000000",
                         "isActive": True,
                         "contentFp": "abc123",
-                    }
+                    }]
                 }
             }
         return {"data": {}}
@@ -316,11 +316,11 @@ class TestPinFact:
         relay._client_id = "test"
 
         async def query(query_str, variables, chain=None):
-            if "fact(id" in query_str or "id: $id" in query_str:
+            if "id_in: $ids" in query_str:
                 return {
                     "data": {
-                        "fact": {
-                            "id": "stamped-fact",
+                        "facts": [{
+                            "id": variables["ids"][0],
                             "owner": OWNER.lower(),
                             "encryptedBlob": _encrypted_hex(v1_blob, keys.encryption_key),
                             "encryptedEmbedding": None,
@@ -329,7 +329,7 @@ class TestPinFact:
                             "createdAt": "1760000000",
                             "isActive": True,
                             "contentFp": "abc123",
-                        }
+                        }]
                     }
                 }
             return {"data": {}}

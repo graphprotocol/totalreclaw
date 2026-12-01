@@ -75,7 +75,7 @@ class TestSearchFactsShortCircuit:
             await search_facts(
                 query=_MANY_CHUNKS_QUERY,
                 keys=keys,
-                owner="0x1234",
+                owner="0x" + "ab" * 20,
                 relay=relay,
             )
         assert relay.query_subgraph.await_count == 1
@@ -102,7 +102,7 @@ class TestSearchFactsShortCircuit:
             await search_facts(
                 query=_MANY_CHUNKS_QUERY,
                 keys=keys,
-                owner="0x1234",
+                owner="0x" + "ab" * 20,
                 relay=rc,
             )
         assert count["n"] == 1
@@ -111,7 +111,7 @@ class TestSearchFactsShortCircuit:
             await search_facts(
                 query="Pedro prefers dark mode and likes strong coffee in the morning meetings",
                 keys=keys,
-                owner="0x1234",
+                owner="0x" + "ab" * 20,
                 relay=rc,
             )
         assert count["n"] == 1  # still one — the pause short-circuited it
@@ -129,7 +129,7 @@ class TestSearchFactsShortCircuit:
             await search_facts(
                 query="Pedro prefers dark mode and likes strong coffee in the morning meetings",
                 keys=keys,
-                owner="0x1234",
+                owner="0x" + "ab" * 20,
                 relay=relay,
             )
 
@@ -168,7 +168,7 @@ class TestSearchFactsShortCircuit:
         results = await search_facts(
             query="Pedro prefers dark mode and likes strong coffee in the morning meetings",
             keys=keys,
-            owner="0x1234",
+            owner="0x" + "ab" * 20,
             relay=relay,
         )
         assert len(results) >= 1
@@ -185,7 +185,7 @@ class TestExportFactsPropagates:
         relay = AsyncMock(spec=RelayClient)
         relay.query_subgraph = AsyncMock(side_effect=_quota_error())
         with pytest.raises(RelayReadQuotaExceeded):
-            await export_facts(keys, "0x1234", relay)
+            await export_facts(keys, "0x" + "ab" * 20, relay)
 
 
 class TestFindExistingContentFpsDegrades:
@@ -199,7 +199,7 @@ class TestFindExistingContentFpsDegrades:
         relay.query_subgraph = AsyncMock(side_effect=_quota_error())
         with caplog.at_level(logging.DEBUG, logger="totalreclaw.operations"):
             result = await find_existing_content_fps(
-                keys, "0x1234", relay, ["fp1", "fp2"]
+                keys, "0x" + "ab" * 20, relay, ["fp1", "fp2"]
             )
         assert result == set()
         warn_records = [r for r in caplog.records if r.levelno >= logging.WARNING]
@@ -213,7 +213,7 @@ class TestConfirmIndexedDegradesFast:
         relay.query_subgraph = AsyncMock(side_effect=_quota_error())
         start = time.monotonic()
         result = await confirm_indexed(
-            "fact-id", relay, expect="active", timeout_ms=10_000, poll_interval_ms=100
+            "fact-id", relay, owner="0x" + "ab" * 20, expect="active", timeout_ms=10_000, poll_interval_ms=100
         )
         elapsed = time.monotonic() - start
         assert result is False

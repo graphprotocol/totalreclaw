@@ -12,6 +12,7 @@ import pytest
 from totalreclaw import operations
 from totalreclaw.crypto import encrypt
 
+OWNER = "0x" + "ab" * 20
 KEY = bytes(range(32))
 OTHER_KEY = bytes(range(1, 33))
 FACT_ID = "44444444-4444-4444-8444-444444444444"
@@ -39,7 +40,7 @@ def _hex(plaintext: str, key: bytes = KEY) -> str:
 
 
 def _fact(blob_hex: str, active: bool = True) -> dict:
-    return {"id": FACT_ID, "owner": "0xabc", "encryptedBlob": blob_hex, "isActive": active}
+    return {"id": FACT_ID, "owner": OWNER, "encryptedBlob": blob_hex, "isActive": active}
 
 
 class _Relay:
@@ -55,7 +56,7 @@ class _Relay:
             raise self.exc
         if self.body is not None:
             return self.body
-        return {"data": {"fact": self.fact}}
+        return {"data": {"facts": [self.fact] if self.fact else []}}
 
 
 @pytest.mark.parametrize(
@@ -64,8 +65,8 @@ class _Relay:
 )
 async def test_pin_state_from_decrypted_blob(plaintext: str, expected: bool) -> None:
     relay = _Relay(_fact(_hex(plaintext)))
-    assert await operations.get_fact_pin_status(FACT_ID, _keys(), "0xabc", relay) is expected
-    assert relay.calls == [{"id": FACT_ID}]
+    assert await operations.get_fact_pin_status(FACT_ID, _keys(), OWNER, relay) is expected
+    assert relay.calls == [{"ids": [FACT_ID, f"{OWNER}:{FACT_ID}"], "owner": OWNER}]
 
 
 async def test_unparseable_blob_with_pin_sentinel_counts_as_pinned() -> None:
@@ -73,26 +74,28 @@ async def test_unparseable_blob_with_pin_sentinel_counts_as_pinned() -> None:
 
     assert totalreclaw_core.is_pinned_claim(V1_UNPARSEABLE_PINNED) is False
     relay = _Relay(_fact(_hex(V1_UNPARSEABLE_PINNED)))
-    assert await operations.get_fact_pin_status(FACT_ID, _keys(), "0xabc", relay) is True
+    assert await operations.get_fact_pin_status(FACT_ID, _keys(), OWNER, relay) is True
 
 
-async def test_missing_fact_is_not_pinned() -> None:
-    assert await operations.get_fact_pin_status(FACT_ID, _keys(), "0xabc", _Relay(None)) is False
+async def test_missing_fact_is_unknown() -> None:
+    """Fails closed: the fact can be pinned on a deployment that did not answer."""
+    with pytest.raises(LookupError):
+        await operations.get_fact_pin_status(FACT_ID, _keys(), OWNER, _Relay(None))
 
 
 async def test_inactive_fact_is_not_pinned() -> None:
     relay = _Relay(_fact(_hex(V1_PINNED), active=False))
-    assert await operations.get_fact_pin_status(FACT_ID, _keys(), "0xabc", relay) is False
+    assert await operations.get_fact_pin_status(FACT_ID, _keys(), OWNER, relay) is False
 
 
 async def test_tombstone_stub_is_not_pinned() -> None:
     relay = _Relay(_fact("0x00"))
-    assert await operations.get_fact_pin_status(FACT_ID, _keys(), "0xabc", relay) is False
+    assert await operations.get_fact_pin_status(FACT_ID, _keys(), OWNER, relay) is False
 
 
 async def test_relay_error_propagates() -> None:
     with pytest.raises(RuntimeError):
-        await operations.get_fact_pin_status(FACT_ID, _keys(), "0xabc", _Relay(exc=RuntimeError("503")))
+        await operations.get_fact_pin_status(FACT_ID, _keys(), OWNER, _Relay(exc=RuntimeError("503")))
 
 
 async def test_subgraph_error_body_raises() -> None:
@@ -105,37 +108,29 @@ async def test_subgraph_error_body_raises() -> None:
     """
     with pytest.raises(RuntimeError):
         await operations.get_fact_pin_status(
-            FACT_ID, _keys(), "0xabc",
+            FACT_ID, _keys(), OWNER,
             _Relay(body={"errors": [{"message": "indexer error"}]}),
         )
 
 
-@pytest.mark.parametrize("body", [{}, {"data": {}}, {"data": None}])
-async def test_body_without_data_fact_raises(body: dict) -> None:
-    """Any 2xx body that does not carry ``data.fact`` must raise, not return
+@pytest.mark.parametrize("body", [{}, {"data": {}}, {"data": None}, {"data": {"facts": None}}, {"data": {"facts": [{"id": "x"}]}}])
+async def test_body_without_readable_facts_raises(body: dict) -> None:
+    """Any 2xx body that does not carry readable ``data.facts`` must raise, not return
     ``False`` -- the pin guard cannot distinguish a malformed response from a
     missing fact, so it must fail closed."""
     with pytest.raises(RuntimeError):
-        await operations.get_fact_pin_status(FACT_ID, _keys(), "0xabc", _Relay(body=body))
-
-
-async def test_explicitly_absent_fact_is_still_false() -> None:
-    """Only ``data.fact is None`` (the subgraph answering "no such fact")
-    counts as a genuinely absent, unpinned fact."""
-    assert await operations.get_fact_pin_status(
-        FACT_ID, _keys(), "0xabc", _Relay(body={"data": {"fact": None}})
-    ) is False
+        await operations.get_fact_pin_status(FACT_ID, _keys(), OWNER, _Relay(body=body))
 
 
 async def test_wrong_key_propagates() -> None:
     relay = _Relay(_fact(_hex(V1_PINNED)))
     with pytest.raises(Exception):
-        await operations.get_fact_pin_status(FACT_ID, _keys(OTHER_KEY), "0xabc", relay)
+        await operations.get_fact_pin_status(FACT_ID, _keys(OTHER_KEY), OWNER, relay)
 
 
 async def test_empty_fact_id_rejected() -> None:
     with pytest.raises(ValueError):
-        await operations.get_fact_pin_status("   ", _keys(), "0xabc", _Relay(None))
+        await operations.get_fact_pin_status("   ", _keys(), OWNER, _Relay(None))
 
 
 async def test_client_get_fact_pin_status_delegates(monkeypatch) -> None:
@@ -146,20 +141,20 @@ async def test_client_get_fact_pin_status_delegates(monkeypatch) -> None:
     c._ensure_address = AsyncMock()
     c._ensure_registered = AsyncMock()
     c._keys = object()
-    c._wallet_address = "0xabc"
+    c._wallet_address = OWNER
     c._relay = object()
     spy = AsyncMock(return_value=True)
     monkeypatch.setattr(client_mod, "get_fact_pin_status", spy)
     assert await c.get_fact_pin_status("f1") is True
-    spy.assert_awaited_once_with(fact_id="f1", keys=c._keys, owner="0xabc", relay=c._relay)
+    spy.assert_awaited_once_with(fact_id="f1", keys=c._keys, owner=OWNER, relay=c._relay)
 
 
 async def test_foreign_owner_raises() -> None:
-    relay = _Relay(_fact(_hex(V1_PINNED)))  # fact owner is 0xabc
-    with pytest.raises(RuntimeError):
-        await operations.get_fact_pin_status(FACT_ID, _keys(), "0xDEF", relay)
+    relay = _Relay(_fact(_hex(V1_PINNED)))  # fact owner is OWNER
+    with pytest.raises(LookupError):
+        await operations.get_fact_pin_status(FACT_ID, _keys(), "0x" + "cd" * 20, relay)
 
 
 async def test_owner_compare_is_case_insensitive() -> None:
     relay = _Relay(_fact(_hex(V1_PINNED)))
-    assert await operations.get_fact_pin_status(FACT_ID, _keys(), "0xABC", relay) is True
+    assert await operations.get_fact_pin_status(FACT_ID, _keys(), OWNER.upper().replace("0X", "0x"), relay) is True

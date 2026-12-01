@@ -278,7 +278,7 @@ async def _phase_a(say, phrase: str) -> int:
             say(f"[phase A] stored fact_id={fid}")
 
         for fid in fact_ids:
-            indexed = await confirm_indexed(fid, client._relay, expect="active", timeout_ms=INDEX_POLL_SECONDS * 1000)
+            indexed = await confirm_indexed(fid, client._relay, owner=client.wallet_address, expect="active", timeout_ms=INDEX_POLL_SECONDS * 1000)
             say(f"[phase A] confirm_indexed({fid}) -> {indexed}")
 
         # Recall ranking/tokenization of a coined marker word is unrelated

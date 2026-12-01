@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable, Optional
 
+from ..fact_ids import payload_id_for
 from ..relay import ReadBlockState, RelayReadBlocked, RelayWriteQuotaExceeded
 from ..agent.read_block import read_block_tool_payload
 from ..agent.write_quota import (
@@ -278,6 +279,7 @@ async def remember(
             return json.dumps({"error": "replaces must be a fact id string"})
         replaces_id = raw_replaces.strip()
         try:
+            replaces_id = await payload_id_for(client, replaces_id)
             replaced_state = await client.get_fact_state(replaces_id)
         except Exception as e:
             logger.warning("totalreclaw_remember: replaces lookup failed (%s)", type(e).__name__)
@@ -754,6 +756,7 @@ async def forget(args: dict, state: "PluginState", **kwargs) -> str:
         return json.dumps({"error": "No fact_id provided"})
 
     try:
+        fact_id = await payload_id_for(client, fact_id)
         # internal#778: forgetting a pinned memory needs the user's confirmation.
         if not kwargs.get("_from_mirror"):
             from totalreclaw.pin_confirm import pinned_change_notice
@@ -771,6 +774,8 @@ async def forget(args: dict, state: "PluginState", **kwargs) -> str:
             profile="interactive",
         )
         out = {"deleted": result["success"], "fact_id": fact_id}
+        if hasattr(result, "get") and result.get("partial") is True:
+            out["partial"] = True  # tombstone landed, not visible in reads yet
         pin_state = result.get("pinned") if hasattr(result, "get") else None
         if result["success"] and pin_state is True:
             out["was_pinned"] = True
@@ -848,6 +853,7 @@ async def unpin(args: dict, state: "PluginState", **kwargs) -> str:
     try:
         from totalreclaw.pin_confirm import pinned_change_notice
 
+        fact_id = await payload_id_for(client, fact_id)
         notice = await pinned_change_notice(client, "unpin", fact_id, args, kwargs)
         if notice is not None:
             return json.dumps(notice)
@@ -894,6 +900,7 @@ async def retype(args: dict, state: "PluginState", **kwargs) -> str:
     try:
         from totalreclaw.pin_confirm import pinned_change_notice
 
+        parsed["fact_id"] = await payload_id_for(client, parsed["fact_id"])
         notice = await pinned_change_notice(
             client, "retype", parsed["fact_id"], args, kwargs,
             subject=f"{parsed['fact_id']}|{parsed['new_type']}",
@@ -945,6 +952,7 @@ async def set_scope(args: dict, state: "PluginState", **kwargs) -> str:
     try:
         from totalreclaw.pin_confirm import pinned_change_notice
 
+        parsed["fact_id"] = await payload_id_for(client, parsed["fact_id"])
         notice = await pinned_change_notice(
             client, "set_scope", parsed["fact_id"], args, kwargs,
             subject=f"{parsed['fact_id']}|{parsed['new_scope']}",

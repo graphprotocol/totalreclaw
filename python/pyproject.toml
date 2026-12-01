@@ -75,7 +75,11 @@ dependencies = [
     # >=2.8.0rc1: the client now calls the same-fact judge functions and
     # needs the behaviour of core PR #814, first shipped in core 2.8.0. The
     # floor moves to `>=2.8.0` in the stable PR.
-    "totalreclaw-core>=2.8.0rc1,<3.0.0",
+    # >=2.8.0rc2: HARD floor. `totalreclaw.fact_ids` (fact ids on DataEdge V1
+    # and V2) calls `lookup_ids`, `to_payload_id`, `select_fact_row` and
+    # `confirm_lookup_*` with no local fallback. They merged after 2.8.0rc1
+    # was published, so rc1 does not have them.
+    "totalreclaw-core>=2.8.0rc2,<3.0.0",
     # <1: httpx 1.0 (pre-releases on PyPI since 2026-08-31, e.g. 1.0.dev6) is a
     # rewrite with no `httpx.HTTPStatusError`, which `relay.py` subclasses at
     # import time (`RelayReadError`, #662). Any `pip install --pre totalreclaw`

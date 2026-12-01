@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 
 import httpx as _httpx
 
+from . import fact_ids as _fact_ids
 from .bundle import DerivedBundle
 from .crypto import (
     derive_keys_from_mnemonic,
@@ -201,6 +202,8 @@ def _ledger_rename(client, fact_id: str, result, pinned) -> None:
     id with the same text)."""
     try:
         if isinstance(result, dict) and result.get("success") and result.get("new_fact_id"):
+            # The rewrite reports the payload id of the fact it tombstoned.
+            fact_id = str(result.get("fact_id") or fact_id)
             ledger_for(client).rename(fact_id, str(result["new_fact_id"]), pinned=pinned)
             view_cache_for(client).rename(fact_id, str(result["new_fact_id"]), pinned=pinned)
     except Exception:  # never fail a mutation over the ledger
@@ -1595,6 +1598,8 @@ class TotalReclaw:
         if ledger is None:
             ledger = ForgetLedger.for_owner(self._eoa_address, self._keys.encryption_key)
             self._forget_ledger = ledger
+        # Entries an older version wrote can hold V2 subgraph ids.
+        ledger.set_account(getattr(self, "_wallet_address", None))
         return ledger
 
     @property
@@ -1609,6 +1614,13 @@ class TotalReclaw:
             queue = PendingStoreQueue.for_owner(self._eoa_address, self._keys.encryption_key)
             self._pending_store = queue
         return queue
+
+    async def payload_fact_id(self, fact_id: str) -> str:
+        """The payload id of this account's fact, from the payload id or the
+        V2 subgraph id. Raises ``ValueError`` for an empty id or another
+        account's id. Compare, keep and write this form only."""
+        await self._ensure_address()
+        return _fact_ids.own_payload_id(self._wallet_address, fact_id)
 
     async def forget(
         self,
@@ -1633,8 +1645,14 @@ class TotalReclaw:
         auto-extraction won't store the same fact again (internal#605).
         Internal tombstones (an UPDATE replacing a fact, re-crystallization)
         leave it ``False``.
+
+        ``fact_id`` may be the payload id or the V2 subgraph id; the result
+        carries the payload id. Another account's id raises ``ValueError``
+        before any write. ``partial: True`` in the result: the write landed,
+        but the subgraph did not show the fact as inactive in time.
         """
         await self._ensure_address()
+        fact_id = _fact_ids.own_payload_id(self._wallet_address, fact_id)
         await self._ensure_registered()
         chain_id = await self._ensure_chain_id()
         snapshot = None
@@ -1642,7 +1660,7 @@ class TotalReclaw:
             snapshot = await fetch_fact_plaintext(
                 fact_id, self._wallet_address, self._relay, self._keys
             )
-        success = await forget_fact(
+        outcome = await forget_fact(
             fact_id,
             self._wallet_address,
             self._relay,
@@ -1654,6 +1672,7 @@ class TotalReclaw:
             profile=profile,
             deadline_s=deadline_s,
         )
+        success = bool(outcome)
         if success:
             # Store-time write gate: the subgraph keeps listing this fact until
             # it indexes the tombstone; the ledger knows it is gone.
@@ -1667,6 +1686,8 @@ class TotalReclaw:
             except Exception as e:  # never fail a forget over the ledger
                 logger.warning("forget ledger: record failed: %s", type(e).__name__)
         result = ForgetResult(success=success, fact_id=fact_id)
+        if success and isinstance(outcome, dict) and outcome.get("partial"):
+            result["partial"] = True
         # Pin state comes from the blob already decrypted for the ledger
         # snapshot (no extra network call). Absent when no snapshot was taken.
         if snapshot and "pinned" in snapshot:
