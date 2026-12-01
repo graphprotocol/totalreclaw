@@ -574,6 +574,8 @@ export interface ChatCompletionOptions {
   responseFormat?: Record<string, unknown>;
   /** OpenAI-format only: `reasoning_effort` body field, for models that have it. Ignored for Anthropic. */
   reasoningEffort?: 'low' | 'medium' | 'high';
+  /** OpenAI format only: `reasoning` body field (OpenRouter's form, `{ effort }`). Ignored for Anthropic. */
+  reasoning?: Record<string, unknown>;
   /** OpenAI format only: leave `temperature` out of the body (reasoning models reject a non-default one). */
   omitTemperature?: boolean;
   /** Abort the in-flight HTTP request (both formats). */
@@ -681,6 +683,7 @@ export async function chatCompletion(
       : chatCompletionOpenAI(activeConfig, messages, maxTokens, temperature, timeoutMs, {
           responseFormat: options?.responseFormat,
           reasoningEffort: options?.reasoningEffort,
+          reasoning: options?.reasoning,
           omitTemperature: options?.omitTemperature,
           signal: options?.signal,
         });
@@ -839,7 +842,7 @@ async function chatCompletionOpenAI(
   maxTokens: number,
   temperature: number,
   timeoutMs: number,
-  extra: { responseFormat?: Record<string, unknown>; reasoningEffort?: string; omitTemperature?: boolean; signal?: AbortSignal } = {},
+  extra: { responseFormat?: Record<string, unknown>; reasoningEffort?: string; reasoning?: Record<string, unknown>; omitTemperature?: boolean; signal?: AbortSignal } = {},
 ): Promise<string | null> {
   const url = `${config.baseUrl}/chat/completions`;
 
@@ -851,6 +854,7 @@ async function chatCompletionOpenAI(
   };
   if (extra.responseFormat) body.response_format = extra.responseFormat;
   if (extra.reasoningEffort) body.reasoning_effort = extra.reasoningEffort;
+  if (extra.reasoning) body.reasoning = extra.reasoning;
 
   try {
     const res = await fetch(url, {

@@ -9,6 +9,7 @@ import {
   judgeEnabled,
   judgePairs,
   makeLLMComplete,
+  isOpenAIReasoningModel,
   newBudget,
   resetFormatMode,
   currentFormatMode,
@@ -421,5 +422,45 @@ describe('judge completion: reasoning models, format ladder, abort', () => {
     } finally {
       global.fetch = realFetch;
     }
+  });
+
+  const orr = { apiKey: 'k', baseUrl: 'https://openrouter.ai/api/v1', model: 'openai/gpt-5-mini', apiFormat: 'openai' as const };
+  test('OpenRouter openai/gpt-5-mini: no temperature, reasoning { effort: low }, no reasoning_effort', async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const chat = (async (_c: unknown, _m: unknown, o: Record<string, unknown>) => { seen.push(o); return 'x'; }) as never;
+    await makeLLMComplete(orr, chat)(req);
+    expect(seen[0].omitTemperature).toBe(true);
+    expect(seen[0].reasoning).toEqual({ effort: 'low' });
+    expect(seen[0].reasoningEffort).toBeUndefined();
+  });
+
+  test('OpenRouter non-OpenAI model (and a non-reasoning OpenAI one): temperature 0, no effort setting', async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const chat = (async (_c: unknown, _m: unknown, o: Record<string, unknown>) => { seen.push(o); return 'x'; }) as never;
+    await makeLLMComplete({ ...orr, model: 'anthropic/claude-haiku-4-5' }, chat)(req);
+    await makeLLMComplete({ ...orr, model: 'openai/gpt-4.1-mini' }, chat)(req);
+    for (const o of seen) {
+      expect(o.omitTemperature).toBeUndefined();
+      expect(o.temperature).toBe(0);
+      expect(o.reasoning).toBeUndefined();
+      expect(o.reasoningEffort).toBeUndefined();
+    }
+  });
+
+  test('reasoning-model check: vendor prefix handling', () => {
+    for (const m of ['gpt-5-mini', 'o3-mini', 'openai/gpt-5', 'openai/o4-mini']) expect(isOpenAIReasoningModel(m)).toBe(true);
+    for (const m of ['anthropic/gpt-5', 'meta/o3', 'gpt-4.1', 'openai/gpt-4o', 'google/gemini-2.5-flash', 'glm-4.5-flash']) expect(isOpenAIReasoningModel(m)).toBe(false);
+  });
+
+  test('chatCompletion body carries reasoning for OpenRouter', async () => {
+    const { chatCompletion } = require('../src/extraction/llm-client') as typeof import('../src/extraction/llm-client');
+    const realFetch = global.fetch;
+    let body: Record<string, unknown> = {};
+    global.fetch = (async (_u: unknown, init: { body: string }) => { body = JSON.parse(init.body); return { ok: true, json: async () => ({ choices: [{ message: { content: 'ok' } }] }) }; }) as never;
+    try {
+      await chatCompletion(orr, [{ role: 'user', content: 'u' }], { omitTemperature: true, reasoning: { effort: 'low' }, retry: { attempts: 1 } });
+      expect(body.reasoning).toEqual({ effort: 'low' });
+      expect('temperature' in body).toBe(false);
+    } finally { global.fetch = realFetch; }
   });
 });
