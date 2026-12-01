@@ -1,0 +1,189 @@
+/**
+ * Same-fact judge runner (plan section 4, OpenClaw plugin).
+ *
+ * Core owns the prompt, the answer parser, the pair selection and the mapping
+ * from relation to action (`judgePrompt`, `parseJudgeAnswer`,
+ * `planJudgedWrite`, `resolveJudgedWrite`). This module only makes the LLM
+ * calls between plan and resolve, with the plugin's own LLM:
+ *
+ *   - 8 s per call, 20 s per cycle, at most 8 calls per cycle, at most 4 in
+ *     parallel. A pair that does not fit gets no answer (`null`), so the
+ *     rules decide it.
+ *   - temperature 0; strict JSON schema where the provider takes it, else JSON
+ *     mode, else nothing; reasoning effort low where supported; 2000 max tokens.
+ *   - kill switch: TOTALRECLAW_SAME_FACT_JUDGE = off | 0 | false | no.
+ *   - logs carry the relation, the cosine (2 dp), the action and fact ids.
+ *     Never fact text.
+ *
+ * One `JudgeCycle` = one `storeExtractedFacts` call.
+ */
+
+import { createRequire } from 'node:module';
+import { envStringLower } from '../entry.js';
+import { chatCompletion, resolveLLMConfig } from '../llm/llm-client.js';
+
+const requireWasm = createRequire(import.meta.url);
+let _wasm: any = null;
+function getWasm(): any {
+  if (!_wasm) _wasm = requireWasm('@totalreclaw/core');
+  return _wasm;
+}
+
+export const RELATIONS = ['SAME', 'SUBSET', 'SUPERSET', 'UPDATE', 'NEGATION', 'RELATED', 'UNRELATED'] as const;
+export type Relation = (typeof RELATIONS)[number];
+
+/** Strict JSON schema for the answer: `{"relation": "<one of the seven>"}`. */
+export const JUDGE_SCHEMA = {
+  type: 'object',
+  properties: { relation: { type: 'string', enum: [...RELATIONS] } },
+  required: ['relation'],
+  additionalProperties: false,
+} as const;
+
+export interface JudgeLimits {
+  callTimeoutMs: number;
+  cycleBudgetMs: number;
+  maxCalls: number;
+  maxParallel: number;
+}
+export const DEFAULT_JUDGE_LIMITS: JudgeLimits = {
+  callTimeoutMs: 8_000,
+  cycleBudgetMs: 20_000,
+  maxCalls: 8,
+  maxParallel: 4,
+};
+export const JUDGE_MAX_TOKENS = 2000;
+
+export interface JudgePairInput {
+  fact_id: string;
+  text: string;
+  pending?: boolean;
+  similarity: number;
+}
+
+export type JudgeMessages = Array<{ role: 'system' | 'user'; content: string }>;
+/** One LLM call. Resolves to the raw answer, or null; may throw. */
+export type JudgeComplete = (messages: JudgeMessages, opts: { timeoutMs: number }) => Promise<string | null>;
+
+/** The kill switch: off | 0 | false | no turn the judge off. */
+export function judgeEnabledFromEnv(): boolean {
+  const v = envStringLower('TOTALRECLAW_SAME_FACT_JUDGE').trim();
+  return !(v === 'off' || v === '0' || v === 'false' || v === 'no');
+}
+
+/** The plugin LLM as a `JudgeComplete`; null when no LLM is configured. */
+export function pluginJudgeComplete(): JudgeComplete | null {
+  const config = resolveLLMConfig();
+  if (!config) return null;
+  return (messages, { timeoutMs }) =>
+    chatCompletion(config, messages, {
+      maxTokens: JUDGE_MAX_TOKENS,
+      temperature: 0,
+      timeoutMs,
+      retry: { attempts: 1 },
+      structuredOutput: { name: 'same_fact_relation', schema: JUDGE_SCHEMA as unknown as Record<string, unknown> },
+      reasoningEffort: 'low',
+    });
+}
+
+export interface JudgeStats {
+  /** Facts the verdicts decided. */
+  judged: number;
+  /** Of those, facts that replace a stored fact. */
+  superseded: number;
+  /** Facts where at least one pair had no answer and the rules decided. */
+  fallback: number;
+  /** LLM calls started. */
+  calls: number;
+}
+
+export interface JudgeCycleOptions {
+  /** `null` = no LLM configured: every pair gets no answer. */
+  complete: JudgeComplete | null;
+  enabled?: () => boolean;
+  limits?: Partial<JudgeLimits>;
+  now?: () => number;
+  logger?: { info?: (m: string) => void };
+}
+
+/** The per-cycle budget plus the call runner. */
+export class JudgeCycle {
+  readonly stats: JudgeStats = { judged: 0, superseded: 0, fallback: 0, calls: 0 };
+  private readonly limits: JudgeLimits;
+  private readonly now: () => number;
+  private startedAt: number | null = null;
+  private running = 0;
+  private waiters: Array<() => void> = [];
+
+  constructor(private readonly opts: JudgeCycleOptions) {
+    this.limits = { ...DEFAULT_JUDGE_LIMITS, ...opts.limits };
+    this.now = opts.now ?? Date.now;
+  }
+
+  enabled(): boolean {
+    return (this.opts.enabled ?? judgeEnabledFromEnv)();
+  }
+
+  log(msg: string): void {
+    this.opts.logger?.info?.(msg);
+  }
+
+  private async acquire(): Promise<void> {
+    if (this.running < this.limits.maxParallel) {
+      this.running++;
+      return;
+    }
+    await new Promise<void>((resolve) => this.waiters.push(resolve));
+  }
+  private release(): void {
+    const next = this.waiters.shift();
+    if (next) next(); // the slot passes to the waiter
+    else this.running--;
+  }
+
+  /**
+   * One answer per pair, in pair order. `null` = no answer (timeout, junk,
+   * no budget, error, no LLM). `newText` is the candidate fact.
+   */
+  async judgePairs(newText: string, pairs: JudgePairInput[]): Promise<Array<Relation | null>> {
+    return Promise.all(pairs.map((p) => this.judgeOne(newText, p)));
+  }
+
+  private async judgeOne(newText: string, pair: JudgePairInput): Promise<Relation | null> {
+    const complete = this.opts.complete;
+    if (!complete) return null;
+    await this.acquire();
+    try {
+      // The budget is checked when the call would start, not when it was queued.
+      const t = this.now();
+      if (this.startedAt === null) this.startedAt = t;
+      const remaining = this.limits.cycleBudgetMs - (t - this.startedAt);
+      if (this.stats.calls >= this.limits.maxCalls || remaining <= 0) return null;
+      this.stats.calls++;
+      const timeoutMs = Math.min(this.limits.callTimeoutMs, remaining);
+
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const core = getWasm();
+        const prompt = JSON.parse(core.judgePrompt(pair.text, newText)) as { system: string; user: string };
+        const messages: JudgeMessages = [
+          { role: 'system', content: prompt.system },
+          { role: 'user', content: prompt.user },
+        ];
+        const timeout = new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), timeoutMs);
+        });
+        const raw = await Promise.race([complete(messages, { timeoutMs }), timeout]);
+        if (raw === null || raw === undefined) return null;
+        const parsed = JSON.parse(core.parseJudgeAnswer(raw)) as string | null;
+        return parsed && (RELATIONS as readonly string[]).includes(parsed) ? (parsed as Relation) : null;
+      } catch {
+        return null; // LLM error or bad answer: the rules decide
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    } finally {
+      this.release();
+    }
+  }
+}

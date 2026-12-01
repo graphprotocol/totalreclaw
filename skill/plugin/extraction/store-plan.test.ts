@@ -54,27 +54,27 @@ const FAR = [0, 1, 0];
 console.log('TAP version 14');
 
 // ── decideStoreTime / auto mode ─────────────────────────────────────────────
-await check('auto: close non-pinned candidate → skip, even when the new importance is higher', () => {
-  const d = decideStoreTime({ text: 'user lives in porto', embedding: EMB, threshold: 0.85, candidates: [cand('old', 'user lives in lisbon', CLOSE, { importance: 2 })] });
+await check('auto: close non-pinned candidate → skip, even when the new importance is higher', async () => {
+  const d = await decideStoreTime({ text: 'user lives in porto', embedding: EMB, threshold: 0.85, candidates: [cand('old', 'user lives in lisbon', CLOSE, { importance: 2 })] });
   assert.equal(d.action, 'skip');
   assert.equal(d.match?.id, 'old');
 });
-await check('auto: never returns supersede (importance no longer decides a replace)', () => {
+await check('auto: never returns supersede (importance no longer decides a replace)', async () => {
   for (const imp of [1, 5, 10]) {
-    const d = decideStoreTime({ text: 'new text here', embedding: EMB, threshold: 0.85, candidates: [cand('old', 'old text there', CLOSE, { importance: imp })] });
+    const d = await decideStoreTime({ text: 'new text here', embedding: EMB, threshold: 0.85, candidates: [cand('old', 'old text there', CLOSE, { importance: imp })] });
     assert.notEqual(d.action, 'supersede');
   }
 });
-await check('auto: far candidate → store', () => {
-  const d = decideStoreTime({ text: 'x y z', embedding: EMB, threshold: 0.85, candidates: [cand('old', 'a b c', FAR)] });
+await check('auto: far candidate → store', async () => {
+  const d = await decideStoreTime({ text: 'x y z', embedding: EMB, threshold: 0.85, candidates: [cand('old', 'a b c', FAR)] });
   assert.equal(d.action, 'store');
 });
-await check('auto: exact normalized text match → skip without an embedding', () => {
-  const d = decideStoreTime({ text: 'User Lives in Porto', embedding: null, threshold: 0.85, candidates: [cand('old', 'user lives in porto', null)] });
+await check('auto: exact normalized text match → skip without an embedding', async () => {
+  const d = await decideStoreTime({ text: 'User Lives in Porto', embedding: null, threshold: 0.85, candidates: [cand('old', 'user lives in porto', null)] });
   assert.equal(d.action, 'skip');
 });
-await check('auto: a pinned candidate is ignored by the cosine rule → store, never supersede', () => {
-  const d = decideStoreTime({ text: 'user lives in porto', embedding: EMB, threshold: 0.85, candidates: [cand('pin', 'user lives in lisbon', CLOSE, { pinned: true })] });
+await check('auto: a pinned candidate is ignored by the cosine rule → store, never supersede', async () => {
+  const d = await decideStoreTime({ text: 'user lives in porto', embedding: EMB, threshold: 0.85, candidates: [cand('pin', 'user lives in lisbon', CLOSE, { pinned: true })] });
   assert.equal(d.action, 'store');
 });
 

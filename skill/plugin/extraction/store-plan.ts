@@ -15,7 +15,7 @@
 
 import type { ExtractedFact } from './extractor.js';
 import type { DecryptedCandidate } from './consolidation.js';
-import { decideStoreTime } from './write-gate.js';
+import { decideStoreTime, type StoreTimeJudge } from './write-gate.js';
 
 export type SkipReason = 'noop' | 'delete_without_id' | 'near_duplicate' | 'pinned_target';
 
@@ -43,6 +43,8 @@ export interface PlanDeps {
    * store-time gate and the pinned-target check.
    */
   skipGate?: boolean;
+  /** The same-fact judge for this cycle (omit: the rules decide). */
+  judge?: StoreTimeJudge;
   log?: (msg: string) => void;
 }
 
@@ -110,7 +112,10 @@ export async function planFactWrite(
 
   let decision;
   try {
-    decision = decideStoreTime({ text: fact.text, embedding, candidates: list, threshold: deps.threshold });
+    decision = await decideStoreTime(
+      { text: fact.text, embedding, candidates: list, threshold: deps.threshold },
+      deps.judge,
+    );
   } catch (err) {
     log(`Store-time gate failed (proceeding with store): ${err instanceof Error ? err.message : String(err)}`);
     return { kind: 'store' };

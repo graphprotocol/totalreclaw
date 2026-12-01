@@ -151,32 +151,105 @@ export function planStoreTimeWrite(input: StoreTimeInput): StoreTimeDecision {
   };
 }
 
+/** What `decideStoreTime` needs from the judge runner (`JudgeCycle` in same-fact-judge.ts). */
+export interface StoreTimeJudge {
+  enabled(): boolean;
+  judgePairs(
+    newText: string,
+    pairs: Array<{ fact_id: string; text: string; pending?: boolean; similarity: number }>,
+  ): Promise<Array<string | null>>;
+  stats: { judged: number; superseded: number; fallback: number };
+  log(msg: string): void;
+}
+
 /**
  * The one store-time decision: candidates in, store / skip / supersede out.
  *
- * SEAM (plan section 7, P3b judge): when core 2.8.0 is published, the judge
- * goes between the plan and the resolve below:
+ * Plan (core `planJudgedWrite`: exact match and no-embedding fall to the
+ * rules; unpinned candidates at cosine >= 0.64, at most 2, are judged) →
+ * judge (plugin LLM, `StoreTimeJudge`) → resolve (core `resolveJudgedWrite`:
+ * SAME/SUBSET → skip, UPDATE/NEGATION → supersede, RELATED/UNRELATED → store,
+ * a missing answer → today's rules). With no judge, or the kill switch off,
+ * or any failure, the rules decide (`planStoreTimeWrite`, core auto mode).
  *
- *   plan = core.planJudgedWrite(text, embedding, candidates)   // pure
- *   verdicts = await judge(plan.pairs)                          // plugin LLM
- *   decision = core.resolveJudgedWrite(text, plan, verdicts)    // pure
- *
- * `resolveJudgedWrite` maps SAME/SUBSET → skip, UPDATE/NEGATION → supersede,
- * RELATED/UNRELATED → store, and falls back to today's rules (this function's
- * `auto` result) when a verdict is missing. A supersede match is never a
- * pinned candidate: the plan only judges unpinned candidates.
- *
- * TODO(plan section 7 / P3b judge): insert the judge call; until then the
- * rules decide and this function never returns `supersede`.
+ * A pinned candidate is never judged and never superseded. The plugin has no
+ * pending candidates (in-batch dedup is `deduplicateBatch`).
  */
-export function decideStoreTime(input: StoreTimeInput): StoreTimeDecision {
+export async function decideStoreTime(input: StoreTimeInput, judge?: StoreTimeJudge): Promise<StoreTimeDecision> {
   const rules = planStoreTimeWrite(input);
-  // (judge goes here)
-  // Defence in depth: whatever decides, a pinned fact is never superseded.
-  if (rules.action === 'supersede' && rules.match?.pinned) {
-    return { action: 'skip', match: rules.match };
+  let decision = rules;
+  if (judge && judge.enabled() && input.embedding && input.embedding.length > 0) {
+    try {
+      decision = await judgedDecision(input, rules, judge);
+    } catch (err) {
+      judge.log(`Same-fact judge failed (rules decide): ${err instanceof Error ? err.message : String(err)}`);
+      decision = rules;
+    }
   }
-  return rules;
+  // Defence in depth: whatever decides, a pinned fact is never superseded.
+  if (decision.action === 'supersede' && decision.match?.pinned) {
+    return { action: 'skip', match: decision.match };
+  }
+  return decision;
+}
+
+async function judgedDecision(
+  input: StoreTimeInput,
+  rules: StoreTimeDecision,
+  judge: StoreTimeJudge,
+): Promise<StoreTimeDecision> {
+  const core = getWasm() as any;
+  const candidates = input.candidates.map((c) => ({
+    id: c.id,
+    text: c.text,
+    ...(c.embedding && c.embedding.length > 0 ? { embedding: c.embedding } : {}),
+    pinned: !!c.pinned,
+  }));
+  const planJson: string = core.planJudgedWrite(input.text, JSON.stringify(input.embedding), JSON.stringify(candidates));
+  const plan = JSON.parse(planJson) as {
+    kind: 'decided' | 'ask';
+    pairs?: Array<{ fact_id: string; text: string; pending: boolean; similarity: number }>;
+  };
+  // A decided plan needs no LLM call: it is the rules result (exact match, no pair).
+  if (plan.kind !== 'ask') return rules;
+
+  const pairs = plan.pairs ?? [];
+  const verdicts = await judge.judgePairs(input.text, pairs);
+  const resolved = JSON.parse(core.resolveJudgedWrite(input.text, planJson, JSON.stringify(verdicts))) as {
+    action: 'store' | 'skip' | 'supersede' | 'replace_pending';
+    match: { fact_id: string; text: string; similarity: number; pinned: boolean } | null;
+    relation: string | null;
+    judged: boolean;
+  };
+
+  if (resolved.judged) judge.stats.judged++;
+  else if (verdicts.some((v) => v === null)) judge.stats.fallback++;
+  if (resolved.action === 'supersede' && resolved.judged) judge.stats.superseded++;
+
+  const idsOf = pairs.map((p) => p.fact_id).join(',');
+  judge.log(
+    `Same-fact judge: action=${resolved.action} judged=${resolved.judged} ` +
+      `relation=${resolved.relation ?? 'none'} ids=${resolved.match?.fact_id ?? idsOf} ` +
+      `cos=${(resolved.match?.similarity ?? pairs[0]?.similarity ?? 0).toFixed(2)}`,
+  );
+
+  // The rules decided (a pair had no answer): same result as without the judge.
+  if (!resolved.judged) return rules;
+
+  if (resolved.action === 'store') return { action: 'store' };
+  if (!resolved.match) return { action: 'store' };
+  const existing = input.candidates.find((c) => c.id === resolved.match!.fact_id);
+  const match = {
+    id: resolved.match.fact_id,
+    text: resolved.match.text,
+    similarity: resolved.match.similarity,
+    kind: 'near_duplicate' as GateMatchKind,
+    pinned: !!existing?.pinned,
+    importance: existing?.importance ?? 0,
+  };
+  // replace_pending cannot happen (the plugin has no pending candidates); never tombstone on it.
+  if (resolved.action === 'supersede') return { action: 'supersede', match };
+  return { action: 'skip', match };
 }
 
 // ---------------------------------------------------------------------------

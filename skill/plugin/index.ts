@@ -116,6 +116,7 @@ import {
 import { rerank, cosineSimilarity, detectQueryIntent, INTENT_WEIGHTS, type RerankerCandidate } from './embedding/reranker.js';
 import { deduplicateBatch } from './extraction/semantic-dedup.js';
 import { blobIsPinned, countStoredFacts } from './extraction/write-gate.js';
+import { JudgeCycle, pluginJudgeComplete } from './extraction/same-fact-judge.js';
 import { planFactWrite, resolveReplacements, type FactPlan } from './extraction/store-plan.js';
 import { gateExplicitSave, type ReplaceLookup } from './memory/explicit-gate.js';
 import { startTrajectoryPoller, type ExtractedFactLike } from './subgraph/trajectory-poller.js';
@@ -1602,6 +1603,12 @@ async function storeExtractedFacts(
   // so the stored FACT count needs to know which payloads are facts.
   const payloadKinds: Array<'fact' | 'tombstone'> = [];
   const tombstonedIds = new Set<string>(); // old fact ids already tombstoned in this batch
+  // One same-fact judge budget per call (= one extraction cycle). No LLM
+  // configured → no judge answers, so the rules decide.
+  const judgeCycle = new JudgeCycle({
+    complete: pluginJudgeComplete(),
+    logger: { info: (m) => logger.info(m) },
+  });
   let preparedForSubgraph = 0;
 
   // Tombstone (forget) a stored fact: queued into the batch in subgraph mode,
@@ -1659,6 +1666,7 @@ async function storeExtractedFacts(
         threshold: getStoreDedupThreshold(),
         gateEnabled: STORE_DEDUP_ENABLED,
         skipGate: opts?.skipStoreGate,
+        judge: judgeCycle,
         log: (m) => logger.info(m),
       });
 
@@ -1924,6 +1932,11 @@ async function storeExtractedFacts(
 
   if (stored > 0 || superseded > 0 || skipped > 0 || failedFacts > 0) {
     logger.info(`Auto-extraction results: stored=${stored}, superseded=${superseded}, skipped=${skipped}, failed=${failedFacts}`);
+  }
+  if (judgeCycle.stats.calls > 0 || judgeCycle.stats.judged > 0 || judgeCycle.stats.fallback > 0) {
+    logger.info(
+      `Same-fact judge: judged=${judgeCycle.stats.judged} superseded=${judgeCycle.stats.superseded} fallback=${judgeCycle.stats.fallback}`,
+    );
   }
 
   // If ANY batch failed, throw — even if some facts were stored earlier.

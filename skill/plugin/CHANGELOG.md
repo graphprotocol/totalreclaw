@@ -2,12 +2,15 @@
 
 ### Dependencies
 
+- **`@totalreclaw/core` → 2.8.0-rc.1 (exact pin)**, for the same-fact judge functions.
 - **`@totalreclaw/core` 2.6.0-rc.1 → 2.7.0.** Outputs verified byte-identical; `liveDecayScore` stays local until the next core minor.
 
 ### Changed
 
 - **Auto-extraction uses the core write gate; importance no longer decides a replace.** The sink (`storeExtractedFacts`) now asks core `decideWrite` (auto mode) instead of `findBestNearDuplicate` plus `shouldSupersede`. A close match is a skip. Pinned facts are read from the blob and are never superseded by the sink. The judge call (core 2.8.0) is not in yet; the store-time decision sits in one function with a marked seam for it.
 - **`memory_save` never replaces silently.** On a close match it writes nothing and returns `possible_duplicate` with the existing fact (`existing_fact_id`, `existing_text`, `similarity`, `pinned`). An exact restatement returns `already_stored`. New parameters: `replaces` (id of the fact the new text corrects; the old fact is tombstoned after the new one is stored), `force` (keep both) and `confirm_token` (replacing a pinned fact asks the user first: "This memory is pinned. Replace it anyway?"). The tool description and `SKILL.md` describe the new `stored: 0` results.
+
+- **The plugin LLM judges close matches in auto-extraction.** A new fact that is 0.64 or more similar to an unpinned stored fact is compared by the extraction LLM (core owns the prompt, the answer parser and the mapping): the same fact is skipped, an update or a negation replaces the old fact (tombstoned only after the new fact passed every check), a related or unrelated fact is stored. If there is no answer, the rules decide as before. Limits per cycle: 8 s per call, 20 s per cycle, 8 calls, 4 in parallel. `TOTALRECLAW_SAME_FACT_JUDGE=off|0|false|no` turns it off (QA and incidents). Logs carry relation, cosine, action and ids, never text. `chatCompletion` gains `structuredOutput` (strict JSON schema where the provider takes it) and `reasoningEffort`.
 
 ### Fixed
 
