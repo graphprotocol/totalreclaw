@@ -1106,7 +1106,37 @@ def _auto_extract_inner(
         if f.action in ("UPDATE", "DELETE") and f.existing_fact_id
     }
 
-    for fact in facts:
+    # Forget guard first for the whole batch (plan section 4): with the judge on,
+    # every fact's forget-guard pairs are judged before any write-gate pair, so
+    # early write-gate calls cannot use up the shared budget that later facts'
+    # forget guards need. A block wins. The embedding is computed once here.
+    pre_embeddings: dict[int, Optional[list[float]]] = {}
+    pre_forget_why: dict[int, str] = {}
+    if judge_on:
+        for idx, pre_fact in enumerate(facts):
+            try:
+                if pre_fact.action not in ("ADD", "UPDATE"):
+                    continue
+                pre_emb = None
+                try:
+                    from totalreclaw.embedding import get_embedding
+                    pre_emb = get_embedding(pre_fact.text)
+                except Exception as e:
+                    logger.debug("embed failed for a fact: %s", type(e).__name__)
+                pre_embeddings[idx] = pre_emb
+                pre_why = _judged_restates_forgotten(
+                    pre_fact.text, pre_emb, forget_ledger, pin_llm_config, judge_budget,
+                )
+                if pre_why:
+                    pre_forget_why[idx] = pre_why
+            except InterpreterShutdownError:
+                raise
+            except Exception as e:
+                if is_interpreter_shutdown_error(e):
+                    raise InterpreterShutdownError(str(e)) from e
+                logger.warning("Forget guard failed for a fact (%s); continuing", type(e).__name__)
+
+    for fact_idx, fact in enumerate(facts):
         try:
             if fact.action == "NOOP":
                 n_noop += 1
@@ -1125,12 +1155,15 @@ def _auto_extract_inner(
 
             # For ADD and UPDATE: resolve embedding + run dedup, then enqueue.
             embedding = None
-            try:
-                from totalreclaw.embedding import get_embedding
-                embedding = get_embedding(fact.text)
-            except Exception as e:
-                logger.debug("embed failed for fact %r: %s", fact.text[:40], e)
-                # degrade: store without embedding, skip near-dup detection below
+            if judge_on and fact_idx in pre_embeddings:
+                embedding = pre_embeddings[fact_idx]
+            else:
+                try:
+                    from totalreclaw.embedding import get_embedding
+                    embedding = get_embedding(fact.text)
+                except Exception as e:
+                    logger.debug("embed failed for fact %r: %s", fact.text[:40], e)
+                    # degrade: store without embedding, skip near-dup detection below
 
             # Never re-create what the user asked to forget (#605 / #640).
             # The extractor still reads text that restates it: the original
@@ -1138,9 +1171,7 @@ def _auto_extract_inner(
             # session search. An UPDATE is dropped whole, so its target is
             # not tombstoned either.
             if judge_on:
-                why = _judged_restates_forgotten(
-                    fact.text, embedding, forget_ledger, pin_llm_config, judge_budget,
-                )
+                why = pre_forget_why.get(fact_idx)  # decided in the pre-pass above
             else:
                 why = _restates_forgotten(fact.text, embedding, forget_ledger)
             if why:
@@ -1372,6 +1403,7 @@ def _apply_judged_write(
         fact.action = "UPDATE"
         fact.existing_fact_id = match_id
         claimed_old_ids.add(match_id)
+        budget.superseded += 1
         logger.info(
             "Judge: supersede %s (relation=%s, cosine=%s, action=UPDATE)", match_id, relation, sim,
         )
@@ -1391,6 +1423,7 @@ def _apply_judged_write(
             fact.action = "UPDATE"
             fact.existing_fact_id = removed.existing_fact_id
         del pending_store[idx]
+        budget.superseded += 1
         logger.info(
             "Judge: replace earlier batch fact %s (relation=%s, cosine=%s, action=%s)",
             match_id, relation, sim, fact.action,

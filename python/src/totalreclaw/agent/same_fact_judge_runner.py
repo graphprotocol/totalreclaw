@@ -84,7 +84,8 @@ class JudgeBudget:
         self.calls = 0
         #: Pairs that got a usable verdict.
         self.judged = 0
-        #: Decisions that replaced an earlier fact (supersede or replace-pending).
+        #: Replacements that were applied (the caller counts them, after its own
+        #: checks, e.g. a pin re-check that demotes a supersede to a plain store).
         self.superseded = 0
         #: Decisions that fell back to the rules because a pair got no answer.
         self.fallback = 0
@@ -200,8 +201,6 @@ async def judge_write_decision(
         decision = sfj.resolve_judged_write(text, plan, verdicts)
         if not decision.get("judged"):
             budget.fallback += 1
-    if decision["action"] in ("supersede", "replace_pending"):
-        budget.superseded += 1
     return decision
 
 

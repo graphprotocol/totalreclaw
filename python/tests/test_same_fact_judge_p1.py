@@ -455,11 +455,12 @@ class ReplClient(PinClient):
     def __init__(self):
         super().__init__()
         self.foreign: set[str] = set()
+        self.inactive: set[str] = set()
         self.forget_kwargs: list[dict] = []
         self.forget_fails = False
 
     async def get_fact_state(self, fact_id):
-        if fact_id in self.foreign or fact_id not in self.facts:
+        if fact_id in self.foreign or fact_id in self.inactive or fact_id not in self.facts:
             return {"active": False, "pinned": False}
         return {"active": True, "pinned": self.facts[fact_id]["pinned"]}
 
@@ -500,8 +501,10 @@ def test_replaces_unknown_foreign_and_inactive_ids_write_nothing():
     client = ReplClient()
     foreign = client.seed("User drinks green tea")
     client.foreign.add(foreign)
+    gone = client.seed("User drinks black tea")
+    client.inactive.add(gone)
     state = _plugin_state(client)
-    for bad in ("no-such-id", foreign):
+    for bad in ("no-such-id", foreign, gone):
         out = _remember(state, "The user follows a vegetarian diet", replaces=bad)
         assert out["stored"] is False and "no active memory" in out["error"]
     assert client.writes == [] and client.forgotten == []
@@ -536,3 +539,42 @@ def test_replaces_still_gates_against_other_facts():
     out = _remember(_plugin_state(client), "The user follows a vegetarian diet", replaces=fid)
     assert out["stored"] is False and out["possible_duplicate"] is True
     assert client.forgotten == []
+
+
+# ---------------------------------------------------------------------------
+# Review round: order, counts, default
+# ---------------------------------------------------------------------------
+
+
+def test_forget_guard_of_later_fact_is_judged_before_earlier_write_gate(judge, tmp_path):
+    client = PinClient()
+    client.seed("User lives in Lisbon")
+    _ledger(tmp_path, client, "My dog Rex is a beagle")
+    state = _plugin_state(client)
+    judge.script = {("My dog Rex is a beagle", "I have a dog"): "SAME"}
+    with patch.object(lifecycle, "JudgeBudget", lambda: runner.JudgeBudget(max_calls=1)):
+        stored = _extract(state, [_fact("User moved to Porto"), _fact("I have a dog")])
+    # The one call went to fact 2's forget-guard pair, not fact 1's write-gate pair.
+    assert judge.calls == [("My dog Rex is a beagle", "I have a dog")]
+    assert stored == ["User moved to Porto"]  # fact 1 fell back to the rules (store)
+
+
+def test_superseded_count_excludes_a_pin_demoted_supersede(judge, caplog):
+    client = PinClient()
+    old = client.seed("User lives in Lisbon")
+    client.stale_pinned.add(old)
+    state = _plugin_state(client)
+    judge.script = {("User lives in Lisbon", "User moved to Porto"): "UPDATE"}
+    with caplog.at_level(logging.INFO):
+        _extract(state, [_fact("User moved to Porto")])
+    assert "judged=1 superseded=0 fallback=0" in _summary(caplog)
+
+
+def test_judge_runs_with_the_variable_unset(judge, monkeypatch):
+    monkeypatch.delenv("TOTALRECLAW_SAME_FACT_JUDGE", raising=False)
+    client = PinClient()
+    old = client.seed("User lives in Lisbon")
+    state = _plugin_state(client)
+    judge.script = {("User lives in Lisbon", "User moved to Porto"): "UPDATE"}
+    assert _extract(state, [_fact("User moved to Porto")]) == ["User moved to Porto"]
+    assert judge.calls and client.forgotten == [old]
