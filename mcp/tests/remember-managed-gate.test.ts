@@ -263,14 +263,15 @@ describe('index.ts wiring (source-checked)', () => {
     src.indexOf('async function handleDebriefSubgraph('),
   );
 
-  test('the trajectory poller keeps the legacy path through an explicit internal flag', () => {
+  test('the trajectory poller goes through auto mode (core plan -> judge -> resolve), not the explicit gate', () => {
     expect(src).toMatch(/handleRememberSubgraph\(subgraphState, \{ facts: factsArray \}, \{ internalAuto: true \}\)/);
     expect(body).toContain('const internalAuto = opts.internalAuto === true;');
-    expect(body).toContain('TODO(same-fact judge plan section 6 step 4)');
-    // Legacy importance-based logic survives, only for the internal caller.
     expect(body).toContain('if (internalAuto && STORE_DEDUP_ENABLED)');
-    expect(body).toContain("dedupAction(dupMatch.existingFact, item.importance, false)");
-    expect(body).toContain("queueTombstone(dupMatch.existingFact.id, 'mcp_dedup')");
+    expect(body).toContain('decideAutoItem(');
+    expect(body).not.toContain('TODO(same-fact judge plan');
+    expect(body).not.toContain('dedupAction');
+    expect(body).not.toContain('findNearDuplicate');
+    expect(body).toContain("queueTombstone(supersedeId, 'mcp_judge')");
   });
 
   test('the host path (single fact and facts[]) goes through the explicit gate, not dedupAction', () => {

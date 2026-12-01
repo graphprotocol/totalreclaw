@@ -29,8 +29,6 @@ import { quotaExceededMessage } from './quota-copy.js';
 import { pickMemoryId } from './tools/helpers.js';
 import { classifyForgetTarget, factWasPinned, forgetNotFoundResponse, forgetLookupFailedResponse, pinnedForgetResponse } from './tools/forget.js';
 import {
-  findNearDuplicate,
-  dedupAction,
   clusterFacts,
   getStoreDedupThreshold,
   getConsolidationThreshold,
@@ -141,6 +139,8 @@ import {
   normalizeReplaces,
   replacesNotFoundResult,
 } from './remember-gate.js';
+import { decideAutoItem, type AutoCore } from './subgraph/auto-remember.js';
+import { resolveJudgeComplete, newBudget as newJudgeBudget } from './extraction/same-fact-judge.js';
 import { gateExplicitItem, type ExplicitItemDeps, type ExplicitItemOutcome } from './subgraph/explicit-remember.js';
 import { isValidMemoryType, type MemoryType } from './memory-types.js';
 import {
@@ -907,12 +907,11 @@ async function handleRememberSubgraph(
 ): Promise<{ content: Array<{ type: string; text: string }> }> {
   const input = args as Record<string, unknown>;
   // The trajectory poller (OpenClaw trajectory files, not the host) calls this
-  // handler with an extraction batch. It keeps the legacy importance-based
-  // skip/supersede until it moves to core auto mode + the judge.
-  // TODO(same-fact judge plan section 6 step 4): replace with an internal
-  // auto-mode store (core plan -> judge with the server LLM -> resolve), then
-  // delete this flag and the legacy branch below.
+  // handler with an extraction batch: auto mode (core plan -> judge with the
+  // server's own LLM -> resolve), never the explicit host contract.
   const internalAuto = opts.internalAuto === true;
+  const judgeComplete = internalAuto ? resolveJudgeComplete() : null;
+  const judgeBudget = newJudgeBudget();
 
   // Support both single fact and batch mode (single only for subgraph for now)
   const factText = (input?.fact as string) || '';
@@ -1101,7 +1100,6 @@ async function handleRememberSubgraph(
   });
 
   for (const item of screenedItems) {
-    let itemSuperseded = false; // Per-fact flag for action tracking
     try {
       // 1. Generate blind indices (word-based)
       const wordIndices = generateBlindIndices(item.text);
@@ -1146,38 +1144,35 @@ async function handleRememberSubgraph(
         replaceId = outcome.replaceId;
       }
 
-      // Store-time dedup: search for near-duplicates before storing
-      let effectiveImportance = item.importance;
+      // Poller path (auto mode): core plan -> judge with the server's own LLM
+      // -> resolve. The rules decide with no LLM, the kill switch off, or no
+      // answer. A supersede tombstones the matched unpinned fact after the new
+      // fact is queued (below).
+      const effectiveImportance = item.importance;
+      let supersedeId: string | undefined;
       if (internalAuto && STORE_DEDUP_ENABLED) {
-        try {
-          const decryptedCandidates = await loadDedupCandidates(state, allIndices);
-          const dupMatch = findNearDuplicate(embedding, decryptedCandidates, getStoreDedupThreshold());
-          if (dupMatch) {
-            // PRD-04 DEP-5: a pinned near-duplicate is never tombstoned.
-            const action = dedupAction(dupMatch.existingFact, item.importance, false);
-            if (action === 'skip_pinned') {
-              console.error(`Store-time dedup: skipping "${itemLogText.get(item)}" — existing ${dupMatch.existingFact.id} is pinned (sim=${dupMatch.similarity.toFixed(3)})`);
-              results.push({ success: true, fact_id: '', action: 'skipped_dedup', pinned: true } as typeof results[number]);
-              dedupSkipped++;
-              continue;
-            }
-            if (action === 'skip') {
-              console.error(`Store-time dedup: skipping "${itemLogText.get(item)}" (sim=${dupMatch.similarity.toFixed(3)})`);
-              results.push({ success: true, fact_id: '', action: 'skipped_dedup' });
-              dedupSkipped++;
-              continue;
-            }
-            // action === 'supersede': queue a tombstone for the old fact.
-            effectiveImportance = Math.max(item.importance, dupMatch.existingFact.importance);
-            queueTombstone(dupMatch.existingFact.id, 'mcp_dedup');
-            console.error(`Store-time dedup: queued supersede for ${dupMatch.existingFact.id} (sim=${dupMatch.similarity.toFixed(3)})`);
-            dedupSuperseded++;
-            itemSuperseded = true;
-          }
-        } catch (dedupErr) {
-          // Fail-open: dedup failure should not prevent storing the fact
-          console.error(`Store-time dedup search failed: ${dedupErr instanceof Error ? dedupErr.message : String(dedupErr)}`);
+        const outcome = await decideAutoItem(
+          {
+            core: require('@totalreclaw/core') as unknown as AutoCore,
+            loadCandidates: () => loadDedupCandidates(state, allIndices),
+            complete: judgeComplete,
+            budget: judgeBudget,
+            log: (line) => console.error(line),
+          },
+          { text: item.text, embedding },
+          getStoreDedupThreshold(),
+        );
+        if (outcome.kind === 'skip') {
+          results.push({
+            success: true,
+            fact_id: '',
+            action: 'skipped_dedup',
+            ...(outcome.pinned ? { pinned: true } : {}),
+          } as typeof results[number]);
+          dedupSkipped++;
+          continue;
         }
+        supersedeId = outcome.supersedeId;
       }
 
       // 4. Build the blob.
@@ -1327,9 +1322,14 @@ async function handleRememberSubgraph(
         queueTombstone(replaceId, 'mcp_replace');
         replacedIds.add(replaceId);
       }
+      // Judge supersede (poller path): same UserOp, after the new fact.
+      if (supersedeId) {
+        queueTombstone(supersedeId, 'mcp_judge');
+        dedupSuperseded++;
+      }
       pendingFactMeta.push({
         factId,
-        action: replaceId ? 'replaced' : itemSuperseded ? 'superseded' : 'created',
+        action: replaceId ? 'replaced' : supersedeId ? 'superseded' : 'created',
         ...(replaceId ? { replacedFactId: replaceId } : {}),
       });
     } catch (error) {
@@ -1337,6 +1337,12 @@ async function handleRememberSubgraph(
       results.push({ success: false, fact_id: '', tx_hash: undefined });
       console.error(`Failed to prepare fact for on-chain storage: ${message}`);
     }
+  }
+
+  if (internalAuto && (judgeBudget.judged > 0 || judgeBudget.fallback > 0)) {
+    console.error(
+      `same-fact judge: judged=${judgeBudget.judged} superseded=${judgeBudget.superseded} fallback=${judgeBudget.fallback}`,
+    );
   }
 
   // Batch-submit all payloads (tombstones + facts) in a single UserOp

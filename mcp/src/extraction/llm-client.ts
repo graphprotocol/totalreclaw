@@ -570,6 +570,10 @@ export interface ChatCompletionOptions {
   };
   /** Timeout per attempt in ms (default 30_000). */
   timeoutMs?: number;
+  /** OpenAI-format only: `response_format` body field (JSON mode or a strict JSON schema). Ignored for Anthropic. */
+  responseFormat?: Record<string, unknown>;
+  /** OpenAI-format only: `reasoning_effort` body field, for models that have it. Ignored for Anthropic. */
+  reasoningEffort?: 'low' | 'medium' | 'high';
 }
 
 /**
@@ -670,7 +674,10 @@ export async function chatCompletion(
   const callOnce = (): Promise<string | null> =>
     activeConfig.apiFormat === 'anthropic'
       ? chatCompletionAnthropic(activeConfig, messages, maxTokens, temperature, timeoutMs)
-      : chatCompletionOpenAI(activeConfig, messages, maxTokens, temperature, timeoutMs);
+      : chatCompletionOpenAI(activeConfig, messages, maxTokens, temperature, timeoutMs, {
+          responseFormat: options?.responseFormat,
+          reasoningEffort: options?.reasoningEffort,
+        });
 
   let lastErr: unknown;
   let cumulativeDelayMs = 0;
@@ -814,6 +821,7 @@ async function chatCompletionOpenAI(
   maxTokens: number,
   temperature: number,
   timeoutMs: number,
+  extra: { responseFormat?: Record<string, unknown>; reasoningEffort?: string } = {},
 ): Promise<string | null> {
   const url = `${config.baseUrl}/chat/completions`;
 
@@ -823,6 +831,8 @@ async function chatCompletionOpenAI(
     temperature,
     max_completion_tokens: maxTokens,
   };
+  if (extra.responseFormat) body.response_format = extra.responseFormat;
+  if (extra.reasoningEffort) body.reasoning_effort = extra.reasoningEffort;
 
   try {
     const res = await fetch(url, {
