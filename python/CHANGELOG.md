@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.7.0] - unreleased
+
 ### Added
 
 - **The same-fact judge now decides close matches on auto-extraction and the forget guard (internal plan 2026-12-01, phase P1).** The extraction LLM the client already uses answers one question per close pair: same, subset, superset, update, negation, related or unrelated. Core's contract maps the answer to an action. On auto-extraction (turn, compaction, session end, idle) the judge replaces the two silent cosine skips: a restatement is skipped, an update of a stored fact is stored and the old fact is tombstoned through the existing UPDATE path, added detail replaces the shorter earlier fact of the same batch, and a different fact is stored. The judge sees facts at cosine 0.64 and above, at most 2 pairs per fact; pinned facts are never judged or replaced. The forget guard judges forgotten entries at cosine 0.63 and above; an UPDATE of a forgotten slot is stored. When the judge gets no answer (no LLM, timeout, bad reply, budget used up) today's rules decide. Limits per cycle: 8 s per call, 20 s in total, 8 calls, 4 in parallel; temperature 0, 2000 output tokens. The cycle summary line gains `judged=N superseded=M fallback=K`. Logs carry relations, cosines, actions and ids, never fact or forgotten text. `TOTALRECLAW_SAME_FACT_JUDGE=off` (QA and incidents) turns it off. `deduplicate_facts_by_embedding` compares nothing while the judge is on (`judge_active`). The mirror, reconcile, retry-queue drain, debrief and import are unchanged. Tests: `tests/test_same_fact_judge_p1.py`.
