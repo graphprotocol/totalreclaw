@@ -6,7 +6,6 @@
   "scripts": {
     "codegen": "graph codegen",
     "build": "graph build",
-    "gauth": "graph auth 73296932acfedd2adea0decb1c7206cf",
     "deploy:local": "graph deploy --node http://localhost:8020/ --ipfs http://localhost:5001 totalreclaw/subgraph",
     "create:local": "graph create --node http://localhost:8020/ totalreclaw/subgraph",
     "build:staging": "graph build subgraph-gnosis-staging.yaml",
