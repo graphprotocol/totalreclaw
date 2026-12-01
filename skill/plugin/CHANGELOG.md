@@ -1,5 +1,16 @@
 ## [Unreleased]
 
+### Changed
+
+- **Auto-extraction uses the core write gate; importance no longer decides a replace.** The sink (`storeExtractedFacts`) now asks core `decideWrite` (auto mode) instead of `findBestNearDuplicate` plus `shouldSupersede`. A close match is a skip. Pinned facts are read from the blob and are never superseded by the sink. The judge call (core 2.8.0) is not in yet; the store-time decision sits in one function with a marked seam for it.
+- **`memory_save` never replaces silently.** On a close match it writes nothing and returns `possible_duplicate` with the existing fact (`existing_fact_id`, `existing_text`, `similarity`, `pinned`). An exact restatement returns `already_stored`. New parameters: `replaces` (id of the fact the new text corrects; the old fact is tombstoned after the new one is stored), `force` (keep both) and `confirm_token` (replacing a pinned fact asks the user first: "This memory is pinned. Replace it anyway?"). The tool description and `SKILL.md` describe the new `stored: 0` results.
+
+### Fixed
+
+- **An UPDATE with an id no longer loses the old fact.** Its tombstone used to be queued before the replacement was checked; a near-duplicate skip or an entity-contradiction `skip_new` then dropped the replacement and the old fact was gone with nothing stored. The tombstone is now queued only after the replacement passed every check, an UPDATE with an id skips the near-duplicate gate, and a contradiction `skip_new` drops every tombstone of that fact (earlier ones used to stay queued).
+- **A DELETE without an id is dropped.** It used to fall through to the store path and store the text of the fact the extractor meant to delete.
+- **The subgraph `stored` count is the number of facts stored.** It used the batch size, which includes tombstones.
+
 ### Fixed
 
 - **The on-chain decayScore is now 1.0 for every live fact (#789).** Before, the plugin wrote the raw importance (e.g. 8, with 10 for the digest), while MCP and Hermes wrote 0-1 values, so the same field held two scales. `0` = tombstone, `1.0` = live; it carries no importance. Auto-extraction, explicit remember, `tr remember`, the digest, pin/unpin and retype/set_scope all call `liveDecayScore()` (`subgraph/decay-score.ts`, a local copy of core's `live_decay_score`; the plugin is pinned to an older core). Store-time dedup now keeps the superseded fact's real (blob) importance instead of reading decayScore (it was hard-coded to 5). Self-hosted REST writes are unchanged. Test: `subgraph/decay-score.test.ts`.

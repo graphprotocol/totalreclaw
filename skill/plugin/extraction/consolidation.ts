@@ -76,6 +76,8 @@ export interface DecryptedCandidate {
   decayScore: number;
   createdAt: number;
   version: number;
+  /** User-pinned (blob `pin_status` / `st`). A pinned fact is never superseded by the sink. */
+  pinned?: boolean;
 }
 
 /** A match result from near-duplicate detection. */

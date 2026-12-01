@@ -40,7 +40,7 @@ assert(!/decayScore:\s*effectiveImportance/.test(index), 'index.ts: on-chain wri
 assert(!/decayScore:\s*10\b/.test(index), 'index.ts: digest write no longer a raw 10');
 assert(!/match\.decayScore/.test(index), 'index.ts: dedup supersede does not read decayScore');
 assert(
-  /effectiveImportance = Math\.max\(fact\.importance, dupResult\.match\.importance\)/.test(index),
+  /Math\.max\(fact\.importance, plan\.inheritedImportance\)/.test(index),
   'index.ts: supersede inherits the old fact blob importance',
 );
 assert((index.match(/decayScore: liveDecayScore\(\)/g) ?? []).length >= 3, 'index.ts: live writes use liveDecayScore()');

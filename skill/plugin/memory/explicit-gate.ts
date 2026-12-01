@@ -1,0 +1,132 @@
+/**
+ * Explicit `memory_save` gate, with its I/O injected so it is unit-testable
+ * (index.ts boots the plugin on import).
+ *
+ * Order for one fact (same as MCP `gateExplicitItem`): validate `replaces`
+ * (an active fact of this owner; a pinned one goes through the confirmation
+ * flow), load the dedup candidates, run core `decideWrite` without the
+ * replaced fact among the candidates, and either stop (`already_stored` /
+ * `possible_duplicate`) or proceed. The caller stores the new fact and, when
+ * `replaceId` is set, tombstones the old one after the new fact has passed
+ * every check.
+ */
+
+import type { DecryptedCandidate } from '../extraction/consolidation.js';
+import { decideExplicitWrite, gateStop } from '../extraction/write-gate.js';
+import { pinReplaceConfirmation, type ConfirmationStore } from './pin-confirm.js';
+import type { TrMemorySaveResult } from './memory-runtime.js';
+
+export type ReplaceLookup =
+  | { status: 'exists'; pinned: boolean }
+  | { status: 'missing' }
+  | { status: 'inactive' };
+
+export interface ExplicitGateDeps {
+  /** Look up the fact `replaces` names. Throws when the lookup itself fails. */
+  lookupReplaceTarget: (id: string) => Promise<ReplaceLookup>;
+  /** Embedding + LSH buckets of the new text, or null when unavailable. */
+  embed: (text: string) => Promise<{ embedding: number[]; lshBuckets: string[] } | null>;
+  /** Decrypted vault hits for the new fact. May throw: the gate then fails open (stores). */
+  loadCandidates: (
+    text: string,
+    entities: ReadonlyArray<{ name: string }> | undefined,
+    lshBuckets: string[],
+  ) => Promise<DecryptedCandidate[]>;
+  threshold: number;
+  confirmStore?: ConfirmationStore;
+  log?: (msg: string) => void;
+}
+
+export interface ExplicitGateInput {
+  text: string;
+  entities?: ReadonlyArray<{ name: string }>;
+  force?: boolean;
+  replaces?: string;
+  confirmToken?: string;
+}
+
+export type ExplicitGateOutcome =
+  | { kind: 'stop'; result: TrMemorySaveResult }
+  | { kind: 'proceed'; replaceId?: string };
+
+export async function gateExplicitSave(
+  deps: ExplicitGateDeps,
+  input: ExplicitGateInput,
+): Promise<ExplicitGateOutcome> {
+  let replaceId: string | undefined;
+
+  if (input.replaces) {
+    const id = input.replaces;
+    let lookup: ReplaceLookup;
+    try {
+      lookup = await deps.lookupReplaceTarget(id);
+    } catch (err) {
+      deps.log?.(`Replace existence check failed: ${err instanceof Error ? err.message : String(err)}`);
+      return {
+        kind: 'stop',
+        result: {
+          ok: false,
+          stored: 0,
+          error: "Couldn't check whether the memory named by replaces exists or is pinned right now; nothing was written. Try again.",
+        },
+      };
+    }
+    if (lookup.status !== 'exists') {
+      return {
+        kind: 'stop',
+        result: {
+          ok: false,
+          stored: 0,
+          error:
+            lookup.status === 'inactive'
+              ? `Memory ${id} was already forgotten or replaced; nothing was written. Use an id from a memory_search result.`
+              : `Memory ${id} not found; nothing was written. Use an id from a memory_search result, or call again without replaces to store it as a new memory.`,
+        },
+      };
+    }
+    if (lookup.pinned) {
+      const ask = pinReplaceConfirmation(id, input.confirmToken, deps.confirmStore);
+      if (ask) {
+        return {
+          kind: 'stop',
+          result: {
+            ok: true,
+            stored: 0,
+            action: 'confirmation_required',
+            message: ask.message,
+            details: { replaces: id, ...ask },
+          },
+        };
+      }
+    }
+    replaceId = id;
+  }
+
+  try {
+    const emb = await deps.embed(input.text);
+    const candidates = await deps.loadCandidates(input.text, input.entities, emb?.lshBuckets ?? []);
+    const decision = decideExplicitWrite({
+      text: input.text,
+      embedding: emb?.embedding ?? null,
+      candidates,
+      force: input.force,
+      excludeId: replaceId,
+      threshold: deps.threshold,
+    });
+    const stop = gateStop(decision);
+    if (stop) {
+      deps.log?.(
+        `Explicit write gate: ${stop.action} (existing=${String(stop.fields.existing_fact_id)}, ` +
+          `match=${String(stop.fields.match)}, sim=${String(stop.fields.similarity)})`,
+      );
+      return {
+        kind: 'stop',
+        result: { ok: true, stored: 0, action: stop.action, message: stop.reason, details: stop.fields },
+      };
+    }
+  } catch (err) {
+    // Fail open: a gate failure must not prevent storing the fact.
+    deps.log?.(`Explicit write gate failed (proceeding with store): ${err instanceof Error ? err.message : String(err)}`);
+  }
+  return { kind: 'proceed', replaceId };
+}

@@ -16,6 +16,7 @@
  */
 import type { ExtractedFact } from '../extraction/extractor.js';
 import type { TrMemorySaveFn, TrMemorySaveInput, TrMemorySaveResult } from './memory-runtime.js';
+import type { ExplicitGateInput, ExplicitGateOutcome } from './explicit-gate.js';
 
 /**
  * The three dependencies the store closure needs, each closing over index.ts's
@@ -27,12 +28,19 @@ import type { TrMemorySaveFn, TrMemorySaveInput, TrMemorySaveResult } from './me
  *                   counts;
  * - `storeFacts`  — the real storeExtractedFacts pipeline; returns the count
  *                   of NEWLY persisted facts (0 on dedup/skip), throws on an
- *                   on-chain/store failure.
+ *                   on-chain/store failure. `skipStoreGate` tells it the
+ *                   explicit gate already ran, so the auto gate is skipped.
+ * - `gate`        — the explicit write gate (same-fact judge plan, P3c): runs
+ *                   before storing, and stops with `already_stored` /
+ *                   `possible_duplicate` / `confirmation_required` or an
+ *                   error. Optional so a store with no gate keeps the old
+ *                   behaviour (tests).
  */
 export interface NativeStoreCtx {
   ensureInit: () => Promise<void>;
   isPaired: () => boolean;
-  storeFacts: (facts: ExtractedFact[]) => Promise<number>;
+  storeFacts: (facts: ExtractedFact[], opts?: { skipStoreGate?: boolean }) => Promise<number>;
+  gate?: (input: ExplicitGateInput) => Promise<ExplicitGateOutcome>;
 }
 
 /**
@@ -41,8 +49,12 @@ export interface NativeStoreCtx {
  * - init throws            → `{ ok:false, stored:0, error:'setup incomplete: …' }`
  * - not paired             → `{ ok:false, stored:0, error:'not paired — …' }`
  * - storeFacts throws      → `{ ok:false, stored:0, error:<msg> }`
- * - storeFacts returns 0   → `{ ok:true,  stored:0 }` (dedup/skip — agent says
- *                            "duplicate, not stored", never "Saved")
+ * - gate stops             → `{ ok:true,  stored:0, action, message, details }`
+ *                            (already_stored / possible_duplicate /
+ *                            confirmation_required) or `{ ok:false, … }`
+ *                            for a bad `replaces`
+ * - storeFacts returns 0   → `{ ok:true,  stored:0 }` (a later check dropped
+ *                            the write — agent never says "Saved")
  * - storeFacts returns >=1 → `{ ok:true,  stored:n }`
  */
 export function buildNativeStore(ctx: NativeStoreCtx): TrMemorySaveFn {
@@ -58,11 +70,36 @@ export function buildNativeStore(ctx: NativeStoreCtx): TrMemorySaveFn {
       return { ok: false, stored: 0, error: 'not paired — complete TotalReclaw setup first' };
     }
 
+    let replaceId: string | undefined;
+    if (ctx.gate) {
+      try {
+        const outcome = await ctx.gate({
+          text: input.text,
+          entities: input.entities,
+          force: input.force,
+          replaces: input.replaces,
+          confirmToken: input.confirmToken,
+        });
+        if (outcome.kind === 'stop') return outcome.result;
+        replaceId = outcome.replaceId;
+      } catch (e) {
+        // A bad `replaces` must never fall through to a plain store.
+        const msg = e instanceof Error ? e.message : String(e);
+        return { ok: false, stored: 0, error: msg };
+      }
+    } else if (input.replaces) {
+      return { ok: false, stored: 0, error: 'replaces is not supported by this store' };
+    }
+
+    // `replaces` goes through the sink's UPDATE-with-id path: it skips the
+    // near-duplicate gate (the explicit gate already ran) and tombstones the
+    // old fact only after the new one has passed every check.
     const fact: ExtractedFact = {
       text: input.text,
       type: input.type ?? 'claim',
       importance: input.importance ?? 8,
-      action: 'ADD',
+      action: replaceId ? 'UPDATE' : 'ADD',
+      ...(replaceId ? { existingFactId: replaceId } : {}),
       confidence: 1.0,
       source: 'user',
       ...(input.entities ? { entities: input.entities } : {}),
@@ -71,8 +108,14 @@ export function buildNativeStore(ctx: NativeStoreCtx): TrMemorySaveFn {
     };
 
     try {
-      const stored = await ctx.storeFacts([fact]);
-      return { ok: true, stored };
+      const stored = await ctx.storeFacts([fact], ctx.gate ? { skipStoreGate: true } : undefined);
+      if (!ctx.gate) return { ok: true, stored };
+      if (stored > 0) {
+        return replaceId
+          ? { ok: true, stored, action: 'replaced', details: { replaced_fact_id: replaceId } }
+          : { ok: true, stored, action: 'stored' };
+      }
+      return { ok: true, stored: 0, action: 'skipped' };
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       return { ok: false, stored: 0, error: msg };
