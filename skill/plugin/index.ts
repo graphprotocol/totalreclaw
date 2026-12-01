@@ -1575,6 +1575,8 @@ async function storeExtractedFacts(
      * tombstones its target, after the replacement passed every check.
      */
     skipStoreGate?: boolean;
+    /** `false` = no same-fact judge calls (imports stay on the rules). Default: judged. */
+    judge?: boolean;
   },
 ): Promise<number> {
   if (!encryptionKey || !dedupKey || !authKeyHex || !userId || !apiClient) return 0;
@@ -1682,7 +1684,7 @@ async function storeExtractedFacts(
         threshold: getStoreDedupThreshold(),
         gateEnabled: STORE_DEDUP_ENABLED,
         skipGate: opts?.skipStoreGate,
-        judge: judgeCycle,
+        judge: opts?.judge === false ? undefined : judgeCycle,
         log: (m) => logger.info(m),
       });
 

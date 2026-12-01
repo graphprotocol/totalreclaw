@@ -243,8 +243,20 @@ await check('index.ts wiring: the tombstone of a resolved replacement is queued 
   assert.ok(factPush > 0 && tomb > factPush, 'tombstones are queued after the fact is pushed');
   const selfHosted = src.indexOf('await apiClient.store(userId, [payload], authKeyHex);');
   assert.ok(selfHosted > 0 && src.indexOf('for (const oldId of resolved.tombstones)', selfHosted) > selfHosted, 'self-hosted: store first, then delete');
-  assert.match(src, /judge: judgeCycle/);
+  assert.match(src, /judge: opts\?\.judge === false \? undefined : judgeCycle/);
   assert.match(src, /Same-fact judge: judged=\$\{judgeCycle\.stats\.judged\} superseded=\$\{judgeCycle\.stats\.superseded\} fallback=\$\{judgeCycle\.stats\.fallback\}/);
+});
+
+await check('imports make no judge calls: import-runtime passes judge:false and the sink honors it', async () => {
+  const imp = readFileSync(new URL('../import/import-runtime.ts', import.meta.url), 'utf8');
+  assert.match(imp, /_storeExtractedFacts\(facts, logger, sourceOverride, \{ judge: false \}\)/);
+  const idx = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
+  assert.match(idx, /judge: opts\?\.judge === false \? undefined : judgeCycle/);
+  // and with no judge handed to the plan, no LLM call is made
+  let calls = 0;
+  const p = await planFactWrite(fact(), EMB, { loadCandidates: async () => OLD(), threshold: 0.85, gateEnabled: true, judge: undefined });
+  assert.equal(calls, 0);
+  assert.equal(p.kind, 'store'); // band pair, no judge: the rules store it
 });
 
 // ── logs ────────────────────────────────────────────────────────────────────

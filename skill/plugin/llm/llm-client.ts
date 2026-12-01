@@ -1195,7 +1195,18 @@ export function supportsReasoningEffort(baseUrl: string | undefined, model: stri
   if (!baseUrl) return false;
   const lower = baseUrl.toLowerCase();
   if (lower.includes('openrouter.ai')) return true;
-  return lower.includes('api.openai.com') && /^(o\d|gpt-5)/i.test(model);
+  return lower.includes('api.openai.com') && isOpenAIReasoningModel(model);
+}
+
+/**
+ * OpenAI reasoning model id (`o*`, `gpt-5*`). OpenRouter ids are vendor
+ * prefixed (`openai/gpt-5-mini`): match on the part after the last `/`, and
+ * only for an `openai/` or unprefixed id.
+ */
+export function isOpenAIReasoningModel(model: string): boolean {
+  const slash = model.lastIndexOf('/');
+  if (slash >= 0 && model.slice(0, slash).toLowerCase() !== 'openai') return false;
+  return /^(o\d|gpt-5)/i.test(slash >= 0 ? model.slice(slash + 1) : model);
 }
 
 export function supportsJsonObjectResponseFormat(baseUrl: string | undefined): boolean {
@@ -1239,6 +1250,8 @@ export function buildOpenAIRequestBody(
   if (extra?.reasoningEffort && supportsReasoningEffort(config.baseUrl, config.model)) {
     if (config.baseUrl.toLowerCase().includes('openrouter.ai')) {
       body.reasoning = { effort: extra.reasoningEffort };
+      // OpenAI reasoning models routed through OpenRouter reject temperature too.
+      if (isOpenAIReasoningModel(config.model)) delete body.temperature;
     } else {
       body.reasoning_effort = extra.reasoningEffort;
       delete body.temperature; // reasoning models reject a non-default temperature

@@ -40,6 +40,7 @@ type StoreExtractedFacts = (
   facts: ExtractedFact[],
   logger: OpenClawPluginApi['logger'],
   sourceOverride?: string,
+  opts?: { skipStoreGate?: boolean; judge?: boolean },
 ) => Promise<number>;
 let _storeExtractedFacts: StoreExtractedFacts | null = null;
 export function configureImportRuntime(deps: { storeExtractedFacts: StoreExtractedFacts }): void {
@@ -51,7 +52,9 @@ function storeExtractedFacts(
   sourceOverride?: string,
 ): Promise<number> {
   if (!_storeExtractedFacts) throw new Error('import-runtime: configureImportRuntime() not called');
-  return _storeExtractedFacts(facts, logger, sourceOverride);
+  // Imports stay on the rules: no same-fact judge calls (plan section 7: one
+  // LLM call per close pair would multiply across a whole import).
+  return _storeExtractedFacts(facts, logger, sourceOverride, { judge: false });
 }
 
 // BUG-2 fix: Skip agent_end extraction during import operations. Import
