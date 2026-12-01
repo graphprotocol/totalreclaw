@@ -167,6 +167,118 @@ describe("a failed setup keeps the phrase", () => {
   });
 });
 
+describe("import gate", () => {
+  for (const [name, value] of [
+    ["empty", ""],
+    ["eleven words", A.split(" ").slice(1).join(" ")],
+    ["a word that is not in the list", A.replace("about", "aboot")],
+    ["a wrong checksum", A.replace("about", "abandon")],
+  ] as const) {
+    it(`${name}: Restore vault is disabled and does nothing`, async () => {
+      await click("I have a recovery phrase");
+      await type(host.querySelector("textarea")!, value);
+      expect(button("Restore vault").disabled).toBe(true);
+      await click("Restore vault");
+      expect(bootstrap).not.toHaveBeenCalled();
+    });
+    it(`${name}: Restore & enrol passkey is disabled and does nothing`, async () => {
+      const { UnlockPage } = await import("./UnlockPage");
+      unlockWithPhrase.mockReset();
+      await act(async () => root.render(<MemoryRouter key="unlock"><UnlockPage /></MemoryRouter>));
+      await click("I already have one");
+      await type(host.querySelector("textarea")!, value);
+      expect(button("Restore & enrol passkey").disabled).toBe(true);
+      await click("Restore & enrol passkey");
+      expect(unlockWithPhrase).not.toHaveBeenCalled();
+    });
+  }
+
+  it("a valid phrase enables it", async () => {
+    await click("I have a recovery phrase");
+    await type(host.querySelector("textarea")!, A);
+    expect(button("Restore vault").disabled).toBe(false);
+  });
+});
+
+/** Every string (and string in an object) held by a mounted component's hooks. */
+function heldState(): string {
+  type Hook = { memoizedState: unknown; queue?: unknown; next: Hook | null };
+  type Fiber = { tag: number; memoizedState: Hook | null; child: Fiber | null; sibling: Fiber | null };
+  const key = Object.keys(host).find((k) => k.startsWith("__reactContainer$"))!;
+  const out: string[] = [];
+  const walk = (f: Fiber | null) => {
+    for (; f; f = f.sibling) {
+      // useState/useReducer hooks only: they are the ones with an update queue.
+      if (f.tag === 0) for (let h = f.memoizedState; h; h = h.next) if (h.queue) out.push(JSON.stringify(h.memoizedState) ?? "");
+      walk(f.child);
+    }
+  };
+  const container = (host as unknown as Record<string, Fiber & { stateNode: { current: Fiber } }>)[key];
+  walk(container.stateNode.current.child);
+  return out.join("\n");
+}
+
+describe("the phrase does not outlive its use in page state", () => {
+  it("the probe sees a held phrase (so the checks below can fail)", async () => {
+    await click("Create a new vault");
+    expect(heldState()).toContain(B);
+    await click("I’ve written it down");
+    await fillCheck();
+    expect(heldState()).toMatch(/"(legal|winner|thank|year|wave|sausage|worth|useful|yellow)"/);
+  });
+
+  const clean = () => {
+    const s = heldState();
+    expect(s.toLowerCase()).not.toContain(B);
+    expect(s.toLowerCase()).not.toContain(A);
+    expect(s).not.toMatch(/"(legal|winner|thank|year|wave|sausage|worth|useful|yellow)"/);
+  };
+
+  it("cleared after a successful create", async () => {
+    await toCheck();
+    await fillCheck();
+    await click("Continue");
+    clean();
+  });
+
+  it("cleared after a successful import", async () => {
+    await importPhrase();
+    clean();
+  });
+
+  it("an import holds one copy while a retry is possible", async () => {
+    bootstrap.mockRejectedValueOnce(new Error("x"));
+    await importPhrase();
+    expect(heldState().toLowerCase().split(A).length - 1).toBe(1);
+  });
+
+  for (const [name, go] of [
+    ["created", async () => { await toCheck(); await fillCheck(); await click("Continue"); }],
+    ["imported", importPhrase],
+  ] as const) {
+    it(`cleared on Start over (${name})`, async () => {
+      bootstrap.mockRejectedValueOnce(new Error("x"));
+      vi.stubGlobal("confirm", () => true);
+      await go();
+      await click("Start over");
+      clean();
+    });
+  }
+
+  for (const how of ["success", "Back"] as const) {
+    it(`unlock page: cleared on ${how}`, async () => {
+      const { UnlockPage } = await import("./UnlockPage");
+      unlockWithPhrase.mockReset().mockResolvedValue(undefined);
+      await act(async () => root.render(<MemoryRouter key="unlock"><UnlockPage /></MemoryRouter>));
+      await click("I already have one");
+      await type(host.querySelector("textarea")!, A);
+      expect(heldState()).toContain(A);
+      await click(how === "success" ? "Restore & enrol passkey" : "Back");
+      clean();
+    });
+  }
+});
+
 describe("phrase recovery on a device with no vault", () => {
   it("a failed attempt keeps the typed phrase, and retry sends the identical one", async () => {
     const { UnlockPage } = await import("./UnlockPage");

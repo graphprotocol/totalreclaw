@@ -117,6 +117,23 @@ try {
   const again = await page.evaluate(() => JSON.parse(sessionStorage.getItem("totalreclaw-spa:session:v1")).walletAddress);
   check("the written phrase reopens the same Smart Account", again === account);
   check("still no /v1/escrow request", !requestedPaths.some((p) => p.includes("/v1/escrow")));
+
+  // One vault per device: a locked device can't reach /bootstrap, refuses another
+  // vault's phrase, and can be freed from the unlock page.
+  await page.evaluate(() => sessionStorage.clear());
+  await page.goto(`${BASE}/bootstrap`, { waitUntil: "domcontentloaded" });
+  await page.getByText("Unlock with passkey", { exact: true }).waitFor({ timeout: 15000 });
+  check("/bootstrap on a locked device shows unlock", new URL(page.url()).pathname === "/unlock");
+  await page.getByText("Use recovery phrase instead", { exact: true }).click();
+  // Public BIP-39 test vector, not anyone's vault.
+  await page.getByPlaceholder("twelve words separated by spaces").fill("legal winner thank year wave sausage worth useful legal winner thank yellow");
+  await page.getByRole("button", { name: "Restore & enrol passkey" }).click();
+  await page.getByText("This device already has a different vault.", { exact: false }).waitFor({ timeout: 20000 });
+  check("another vault's phrase is refused", true);
+  page.once("dialog", (d) => d.accept());
+  await page.getByRole("button", { name: "Forget this device" }).click();
+  await page.getByText("Create a vault", { exact: true }).waitFor({ timeout: 10000 });
+  check("Forget this device frees a locked device", true);
 } catch (e) {
   out(`EXCEPTION: ${e.message}`);
   failed = true;

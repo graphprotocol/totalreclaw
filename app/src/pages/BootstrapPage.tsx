@@ -99,12 +99,21 @@ export function BootstrapPage() {
 
   const goVault = useCallback(() => navigate("/memory", { replace: true }), [navigate]);
 
+  /** Drop every copy of the phrase this page holds. */
+  const clearPhrase = useCallback(() => {
+    setPhrase("");
+    setImportValue("");
+    setPositions([]);
+    setAnswers({});
+  }, []);
+
   const doBootstrap = useCallback(
     async (mnemonic: string) => {
       setStep("working");
       setError(null);
       try {
         await bootstrap({ mnemonic });
+        clearPhrase();
         goVault();
       } catch (e) {
         const next = stepAfterBootstrapError(e);
@@ -112,7 +121,7 @@ export function BootstrapPage() {
         setStep(next);
       }
     },
-    [bootstrap, goVault],
+    [bootstrap, clearPhrase, goVault],
   );
 
   const startCreate = useCallback(() => {
@@ -203,8 +212,7 @@ export function BootstrapPage() {
         <button
           onClick={() => {
             if (!confirm(imported ? START_OVER_IMPORTED_CONFIRM : START_OVER_NEW_PHRASE_CONFIRM)) return;
-            setPhrase("");
-            setImportValue("");
+            clearPhrase();
             setError(null);
             setStep("choose");
           }}
@@ -353,6 +361,7 @@ export function BootstrapPage() {
           // Kept so a failed setup can be retried with the same phrase.
           const mnemonic = importValue.trim().toLowerCase();
           setPhrase(mnemonic);
+          setImportValue(""); // `phrase` is the one copy kept for a retry
           setImported(true);
           void doBootstrap(mnemonic);
         }}

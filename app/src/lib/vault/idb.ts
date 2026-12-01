@@ -101,6 +101,27 @@ export async function hasAnyVault(): Promise<boolean> {
   return anyLive;
 }
 
+/** Thrown instead of storing a second vault beside a live one. */
+export class OtherVaultOnDeviceError extends Error {
+  constructor() {
+    super(
+      "This device already has a different vault. Unlock that one, or use “Forget this device” on the unlock page first. You need its recovery phrase to open it again.",
+    );
+    this.name = "OtherVaultOnDeviceError";
+  }
+}
+
+/**
+ * One vault per device: refuse `smartAccount` when a live record for another
+ * vault exists and none for this one. With two records, "the first vault on this
+ * device" is whichever key sorts first, so a passkey unlock could open the wrong
+ * one. A device that already has both (older builds) can still open either.
+ */
+export async function assertNoOtherVault(smartAccount: string): Promise<void> {
+  if (await loadVaultRecord(smartAccount)) return;
+  if (await hasAnyVault()) throw new OtherVaultOnDeviceError();
+}
+
 /** Remove a vault's wrapped keys from THIS device. On-chain data is untouched. */
 export async function clearVault(smartAccount: string): Promise<void> {
   await del(recordKey(smartAccount));

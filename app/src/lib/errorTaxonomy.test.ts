@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { mapUnlockError } from "./errorTaxonomy";
 import { PrfUnsupportedError } from "./auth/passkey";
+import { OtherVaultOnDeviceError } from "./vault/idb";
 
 describe("mapUnlockError", () => {
   it("maps PrfUnsupportedError to prf-unsupported, keeping its own message", () => {
@@ -8,6 +9,11 @@ describe("mapUnlockError", () => {
     const mapped = mapUnlockError(e);
     expect(mapped.kind).toBe("prf-unsupported");
     expect(mapped.message).toBe(e.message);
+  });
+
+  it("maps OtherVaultOnDeviceError to other-vault, keeping its own message", () => {
+    const e = new OtherVaultOnDeviceError();
+    expect(mapUnlockError(e)).toEqual({ kind: "other-vault", message: e.message });
   });
 
   it("maps a NotAllowedError DOMException to cancelled", () => {

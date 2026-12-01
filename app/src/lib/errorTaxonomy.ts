@@ -7,11 +7,13 @@
  * wiring around this.
  */
 import { PrfUnsupportedError } from "./auth/passkey";
+import { OtherVaultOnDeviceError } from "./vault/idb";
 
 export type UnlockErrorKind =
   | "cancelled"
   | "prf-unsupported"
   | "unwrap-failed"
+  | "other-vault"
   | "offline"
   | "unknown";
 
@@ -30,6 +32,9 @@ export function mapUnlockError(e: unknown): MappedUnlockError {
     // variant of this message; out of Phase 1's explicit step list (design
     // memo §9) — this surfaces the existing PrfUnsupportedError sentence.
     return { kind: "prf-unsupported", message: e.message };
+  }
+  if (e instanceof OtherVaultOnDeviceError) {
+    return { kind: "other-vault", message: e.message };
   }
   // Cancellation / timeout: the DOMException the WebAuthn API throws, or the
   // existing null-credential path in passkey.ts, which raises a plain Error

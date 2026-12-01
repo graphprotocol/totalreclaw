@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { useCrypto } from "../contexts/CryptoContext";
 import { isMnemonicValid } from "../lib/crypto";
 import { mapUnlockError } from "../lib/errorTaxonomy";
+import { FORGET_DEVICE_CONFIRM } from "../lib/recoveryStatusCopy";
 import type { BootstrapIntent } from "./BootstrapPage";
 
 /**
@@ -56,7 +57,7 @@ function ErrorBanner({ message }: { message: string | null }) {
 }
 
 export function UnlockPage() {
-  const { status, unlock, unlockWithPhrase } = useCrypto();
+  const { status, unlock, unlockWithPhrase, forgetDevice } = useCrypto();
   const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -97,6 +98,7 @@ export function UnlockPage() {
     () =>
       runGuarded(async () => {
         await unlockWithPhrase(phrase.trim().toLowerCase(), { reEnrol: true });
+        setPhrase("");
         goVault();
       }),
     [runGuarded, phrase, unlockWithPhrase, goVault],
@@ -108,6 +110,11 @@ export function UnlockPage() {
     const state: BootstrapIntent = { intent: "create" };
     navigate("/bootstrap", { state });
   }, [navigate, recoveryFailed]);
+
+  const handleForget = useCallback(async () => {
+    if (!confirm(FORGET_DEVICE_CONFIRM)) return;
+    await runGuarded(forgetDevice);
+  }, [runGuarded, forgetDevice]);
 
   const phraseEntry = (
     <div className="mt-4">
@@ -132,6 +139,7 @@ export function UnlockPage() {
         disabled={busy}
         onClick={() => {
           setError(null);
+          setPhrase("");
           setShowPhrase(false);
           setNoVaultView("front"); // only read on the no-vault branch
         }}
@@ -211,6 +219,15 @@ export function UnlockPage() {
           {phraseEntry}
         </div>
       )}
+      <div className="flex justify-center pt-6">
+        <button
+          disabled={busy}
+          onClick={() => void handleForget()}
+          className="text-xs font-semibold text-ink-muted underline decoration-dotted hover:text-ink"
+        >
+          Forget this device
+        </button>
+      </div>
     </Shell>
   );
 }

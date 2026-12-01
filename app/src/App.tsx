@@ -36,7 +36,11 @@ export function App() {
     <Routes>
       <Route
         path="/bootstrap"
-        element={status === "unlocked" ? <Navigate to="/memory" replace /> : <BootstrapPage />}
+        element={
+          // Only a device with no vault creates or imports one here. A locked
+          // device would end up with two; its own phrase entry is on /unlock.
+          status === "no-vault" ? <BootstrapPage /> : <Navigate to={home} replace />
+        }
       />
       <Route
         path="/unlock"

@@ -36,6 +36,7 @@ import {
   loadVaultRecord,
   hasAnyVault,
   clearVault,
+  assertNoOtherVault,
   refreshVaultRecordTtl,
 } from "../lib/vault/idb";
 import { saveSessionKeys, loadSessionKeys, clearSessionKeys } from "../lib/vault/session-storage";
@@ -161,6 +162,7 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
       if ((await assessPasskeySupport()) === "blocked") throw new PrfUnsupportedError();
 
       const sk = await deriveSessionKeys(mnemonic, SERVER_URL, cid);
+      await assertNoOtherVault(sk.walletAddress);
       const masterPriv = await deriveEoaPrivateKey(mnemonic); // validated 32 bytes
       let prfSecret: Uint8Array | null = null;
       let masterWrapSecret: Uint8Array | null = null;
@@ -177,6 +179,7 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
         prfSecret = (await getPrfSecret({ credentialId })).prfSecret;
         masterWrapSecret = deriveMasterWrapSecret(prfSecret);
 
+        await assertNoOtherVault(sk.walletAddress); // again: another tab may have stored one
         await saveVaultRecord({
           v: 1,
           smart_account: sk.walletAddress,
@@ -231,6 +234,7 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
     async (mnemonic, opts) => {
       const cid = opts?.chainId ?? DEFAULT_CHAIN_ID;
       const sk = await deriveSessionKeys(mnemonic, SERVER_URL, cid);
+      await assertNoOtherVault(sk.walletAddress);
       await registerSession(sk);
 
       if (opts?.reEnrol) {
@@ -246,6 +250,7 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
           });
           prfSecret = (await getPrfSecret({ credentialId })).prfSecret;
           masterWrapSecret = deriveMasterWrapSecret(prfSecret);
+          await assertNoOtherVault(sk.walletAddress); // again: another tab may have stored one
           await saveVaultRecord({
             v: 1,
             smart_account: sk.walletAddress,
@@ -275,7 +280,8 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
     // (biometric/PIN) per call, unwrap `wrapped_master_key`, run the signer,
     // zero the key + PRF secret. The mnemonic is never involved (A.1 preserved);
     // the master key is NEVER derived from the seed here.
-    const rec = await loadVaultRecord();
+    // The OPEN vault's record, never just the first one on the device.
+    const rec = await loadVaultRecord(smartAccount ?? undefined);
     if (!rec) {
       throw new Error("No vault on this device. Restore with your recovery phrase.");
     }
@@ -294,7 +300,7 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
     } finally {
       prfSecret.fill(0);
     }
-  }, []);
+  }, [smartAccount]);
 
   const lock = useCallback(() => {
     if (keys) {
@@ -311,12 +317,13 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
   }, [keys, queryClient]);
 
   const forgetDevice = useCallback<CryptoContextValue["forgetDevice"]>(async () => {
-    const sa = smartAccount;
+    // Null when the page was loaded locked: forget the vault unlock() would open.
+    const sa = smartAccount ?? (await loadVaultRecord())?.smart_account;
     lock();
     if (sa) await clearVault(sa);
     setSmartAccount(null);
     setChainId(null);
-    setStatus("no-vault");
+    setStatus((await hasAnyVault()) ? "locked" : "no-vault");
   }, [smartAccount, lock]);
 
   // Idle auto-lock (§7): a 30-minute inactivity timer, reset on
