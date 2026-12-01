@@ -16,7 +16,7 @@ local-embeddings = ["dep:ort", "dep:tokenizers"]
 
 [dependencies]
 # Core crypto primitives (shared with WASM/PyO3 builds)
-totalreclaw-core = { path = "../totalreclaw-core", version = "^2.7.0" }
+totalreclaw-core = { path = "../totalreclaw-core", version = "^2.8.0" }
 
 # BIP-39 + CSPRNG (used by setup.rs for mnemonic generation)
 bip39 = "2"
