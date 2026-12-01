@@ -24,5 +24,6 @@ export {
   encrypt,
   decrypt,
   generateBlindIndices,
+  generateQueryBlindIndices,
   generateContentFingerprint,
 } from './vault-crypto.js';

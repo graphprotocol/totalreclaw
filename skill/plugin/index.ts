@@ -73,6 +73,7 @@ import {
   encrypt,
   decrypt,
   generateBlindIndices,
+  generateQueryBlindIndices,
   generateContentFingerprint,
 } from './crypto/crypto.js';
 import { createApiClient, type StoreFactPayload } from './billing/api-client.js';
@@ -1487,7 +1488,7 @@ async function fetchExistingMemoriesForExtraction(
     const queryText = textChunks.join(' ').slice(0, 500); // cap to avoid giant trapdoor sets
     if (!queryText.trim()) return [];
 
-    const trapdoors = generateBlindIndices(queryText);
+    const trapdoors = generateQueryBlindIndices(queryText);
     if (trapdoors.length === 0) return [];
 
     const results: Array<{ id: string; text: string }> = [];
@@ -2072,7 +2073,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
     const k = Math.min(opts?.maxResults ?? getRecallTopK(), 20);
 
     // 1. Generate word trapdoors (blind indices for the query).
-    const wordTrapdoors = generateBlindIndices(query);
+    const wordTrapdoors = generateQueryBlindIndices(query);
 
     // 2. Generate query embedding + LSH trapdoors (may fail gracefully).
     let queryEmbedding: number[] | null = null;
@@ -2355,7 +2356,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
           loadCandidates: (text, entities, lshBuckets) =>
             loadWriteCandidates(
               [
-                ...generateBlindIndices(text),
+                ...generateQueryBlindIndices(text),
                 ...lshBuckets,
                 ...computeEntityTrapdoors(entities as ExtractedFact['entities']),
               ],
@@ -3848,7 +3849,7 @@ const plugin = {
 
             // Query subgraph in parallel for fresh results.
             // 1. Generate word trapdoors from the user prompt.
-            const wordTrapdoors = generateBlindIndices(evt.prompt);
+            const wordTrapdoors = generateQueryBlindIndices(evt.prompt);
 
             // 2. Generate query embedding + LSH trapdoors (may fail gracefully).
             let queryEmbedding: number[] | null = null;
@@ -4030,7 +4031,7 @@ const plugin = {
           // --- Server mode (existing behavior) ---
 
           // 1. Generate word trapdoors from the user prompt.
-          const wordTrapdoors = generateBlindIndices(evt.prompt);
+          const wordTrapdoors = generateQueryBlindIndices(evt.prompt);
 
           // 2. Generate query embedding + LSH trapdoors (may fail gracefully).
           let queryEmbedding: number[] | null = null;
