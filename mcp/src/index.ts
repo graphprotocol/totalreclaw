@@ -56,6 +56,7 @@ import {
   encrypt,
   decrypt,
   generateBlindIndices,
+  generateQueryBlindIndices,
   generateContentFingerprint,
 } from './subgraph/crypto.js';
 import { LSHHasher } from './subgraph/lsh.js';
@@ -1084,8 +1085,8 @@ async function handleRememberSubgraph(
     pendingRecords.push(tombstonePayload);
     return true;
   };
-  const explicitDepsFor = (allIndices: string[]): ExplicitItemDeps => ({
-    loadCandidates: () => loadDedupCandidates(state, allIndices),
+  const explicitDepsFor = (queryIndices: string[]): ExplicitItemDeps => ({
+    loadCandidates: () => loadDedupCandidates(state, queryIndices),
     lookupFact: createForgetLookup({
       owner: state.smartAccountAddress,
       cache: recentWrites,
@@ -1113,6 +1114,10 @@ async function handleRememberSubgraph(
       // 3. Combine word + LSH indices
       const allIndices = [...wordIndices, ...lshIndices];
 
+      // Write-gate candidate query: a QUERY, so stop-word trapdoors are
+      // dropped. `allIndices` above is stored with the fact and stays as is.
+      const gateQueryIndices = [...generateQueryBlindIndices(item.text), ...lshIndices];
+
       // Explicit remember (single fact or host batch): validate `replaces`,
       // then core decideWrite. A close match writes nothing and returns the
       // existing fact; the host decides (replaces / force / nothing). Never a
@@ -1125,7 +1130,7 @@ async function handleRememberSubgraph(
         }
         const outcome: ExplicitItemOutcome = STORE_DEDUP_ENABLED
           ? await gateExplicitItem(
-              explicitDepsFor(allIndices),
+              explicitDepsFor(gateQueryIndices),
               {
                 text: item.text,
                 embedding,
@@ -1155,7 +1160,7 @@ async function handleRememberSubgraph(
         const outcome = await decideAutoItem(
           {
             core: require('@totalreclaw/core') as unknown as AutoCore,
-            loadCandidates: () => loadDedupCandidates(state, allIndices),
+            loadCandidates: () => loadDedupCandidates(state, gateQueryIndices),
             complete: judgeComplete,
             budget: judgeBudget,
             log: (line) => console.error(line),
@@ -1604,7 +1609,7 @@ async function handleRecallSubgraph(
 
   try {
     // 1. Generate blind indices for the query (word + LSH trapdoors)
-    const wordTrapdoors = generateBlindIndices(query.trim());
+    const wordTrapdoors = generateQueryBlindIndices(query.trim());
     timer.mark('trapdoors');
 
     // 2. Generate query embedding for LSH trapdoors and cosine reranking
