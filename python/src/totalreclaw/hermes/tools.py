@@ -695,7 +695,7 @@ async def recall(args: dict, state: "PluginState", **kwargs) -> str:
             from totalreclaw.embedding import get_embedding
             query_embedding = get_embedding(query)
         except Exception as e:
-            logger.debug("embed failed for recall query %r: %s", query[:40], e)
+            logger.debug("embed failed for recall query: %s", type(e).__name__)
             # degrade: query on blind indices only (no cosine signal)
 
         results = await client.recall(

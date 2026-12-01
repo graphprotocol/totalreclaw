@@ -39,6 +39,7 @@ from .crypto import (
 from .embedding import get_embedding, get_embedding_dims
 from .lsh import LSHHasher
 from .protobuf import FactPayload, encode_fact_protobuf, encode_tombstone_protobuf
+from .subgraph_time import parse_subgraph_timestamp
 from .relay import RelayClient, RelayReadBlocked, SubgraphQueryError, log_rate_limited, parse_subgraph_data
 from .reranker import RerankerCandidate, RerankerResult, default_pin_boost, rerank
 from .tuning_loop import maybe_write_feedback_for_pin
@@ -1198,22 +1199,19 @@ async def search_facts(
                 try:
                     emb = get_embedding(text)
                 except Exception as e:
-                    logger.debug("re-embed failed for candidate text %r: %s", text[:40], e)
+                    logger.debug("re-embed failed for a recall candidate: %s", type(e).__name__)
                     emb = None  # degrade: candidate ranks on BM25 only
 
             # Importance comes from the decrypted blob (int 1-10), never from
             # the on-chain decayScore, which is a liveness flag only (#789).
             blob_importance = doc.get("importance", 5)
 
-            ts = fact.get("timestamp", "")
-            created_at = 0.0
-            if ts:
-                try:
-                    created_at = datetime.fromisoformat(
-                        ts.replace("Z", "+00:00")
-                    ).timestamp()
-                except Exception:
-                    pass
+            # Prefer createdAt (per-fact client time, backdated for imports)
+            # over timestamp (block time); a missing, "0" or unparseable
+            # createdAt falls back to timestamp.
+            created_at = parse_subgraph_timestamp(
+                fact.get("createdAt")
+            ) or parse_subgraph_timestamp(fact.get("timestamp"))
 
             # Surface the v1 source from decrypted blob metadata so Tier 1
             # source-weighted reranking can multiply the fused score.
@@ -2238,16 +2236,14 @@ async def export_facts(
                 # Prefer createdAt (per-fact client timestamp) over
                 # timestamp (block time). Both are BigInt strings from
                 # the subgraph representing Unix seconds.
-                raw_ts = fact.get("createdAt") or fact.get("timestamp") or ""
+                ts_secs = parse_subgraph_timestamp(
+                    fact.get("createdAt")
+                ) or parse_subgraph_timestamp(fact.get("timestamp"))
                 formatted_ts = ""
-                if raw_ts:
-                    try:
-                        ts_int = int(str(raw_ts))
-                        formatted_ts = datetime.fromtimestamp(
-                            ts_int, tz=timezone.utc
-                        ).strftime("%Y-%m-%d %H:%M:%S UTC")
-                    except (ValueError, OSError):
-                        formatted_ts = str(raw_ts)
+                if ts_secs:
+                    formatted_ts = datetime.fromtimestamp(
+                        ts_secs, tz=timezone.utc
+                    ).strftime("%Y-%m-%d %H:%M:%S UTC")
 
                 entry = {
                     "id": fact["id"],
