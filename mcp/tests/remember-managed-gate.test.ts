@@ -272,6 +272,10 @@ describe('index.ts wiring (source-checked)', () => {
     expect(body).not.toContain('dedupAction');
     expect(body).not.toContain('findNearDuplicate');
     expect(body).toContain("queueTombstone(supersedeId, 'mcp_judge')");
+    // Counted (and reported as superseded) only when this call did not already queue a tombstone for that id.
+    expect(body).toContain('supersedeId && queueTombstone(supersedeId');
+    expect(body).toContain("supersededNow ? 'superseded' : 'created'");
+    expect(body).not.toContain('effectiveImportance');
   });
 
   test('the host path (single fact and facts[]) goes through the explicit gate, not dedupAction', () => {

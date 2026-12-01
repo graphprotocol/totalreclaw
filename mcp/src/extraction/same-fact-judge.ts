@@ -32,8 +32,11 @@ export type FormatMode = 'json_schema' | 'json_object' | 'none';
 export interface JudgeRequest {
   system: string;
   user: string;
+  /** Starting format mode; a step-down the process already made (a 400/422) wins when it is lower. */
   format: FormatMode;
   timeoutMs: number;
+  /** Aborted when the runner's timer wins, so a timed-out pair cannot keep (or retry) its HTTP request. */
+  signal?: AbortSignal;
 }
 
 /** One LLM call: the raw reply, or null. May throw (timeout, HTTP error). */
@@ -90,11 +93,15 @@ export async function judgePairs(
     try {
       const prompt = JSON.parse(core.judgePrompt(pairs[i].text, candidateText)) as { system: string; user: string };
       let timer: ReturnType<typeof setTimeout> | undefined;
+      const ctl = new AbortController();
       try {
         const raw = await Promise.race([
-          complete({ ...prompt, format: opts.format?.() ?? 'json_schema', timeoutMs }),
+          complete({ ...prompt, format: opts.format?.() ?? 'json_schema', timeoutMs, signal: ctl.signal }),
           new Promise<null>((resolve) => {
-            timer = setTimeout(() => resolve(null), timeoutMs + 50);
+            timer = setTimeout(() => {
+              ctl.abort();
+              resolve(null);
+            }, timeoutMs + 50);
           }),
         ]);
         verdicts[i] = parseRelation(core, raw);
@@ -138,13 +145,17 @@ export function currentFormatMode(): FormatMode {
   return _formatMode;
 }
 
-const FORMAT_REJECTED = /\b(400|422)\b/;
+// Anchored on the status prefix chatCompletion's OpenAI path throws; a 400 body that names `temperature` is not a format problem.
+const FORMAT_REJECTED = /^LLM call failed: LLM API (400|422):/;
+const NAMES_TEMPERATURE = /temperature/i;
+const LADDER: readonly FormatMode[] = ['json_schema', 'json_object', 'none'];
 
 /**
  * Real completion over the server's LLM config: temperature 0, 2000 max
  * tokens, one attempt (no retry loop), strict schema -> JSON mode -> nothing
  * (a 400/422 steps down and sticks for the process), effort low where the API
- * has it. Anthropic-format configs get no format setting.
+ * has it. Anthropic-format configs get no format setting. OpenAI reasoning models (the effort case) get no
+ * `temperature` at all, because they reject a non-default one.
  */
 export function makeLLMComplete(
   config: LLMClientConfig,
@@ -163,21 +174,28 @@ export function makeLLMComplete(
         temperature: 0,
         timeoutMs: req.timeoutMs,
         retry: { attempts: 1 },
+        ...(req.signal ? { signal: req.signal } : {}),
       };
       if (config.apiFormat === 'openai') {
         if (mode === 'json_schema') options.responseFormat = RELATION_SCHEMA_FORMAT as unknown as Record<string, unknown>;
         else if (mode === 'json_object') options.responseFormat = { type: 'json_object' };
-        if (supportsEffort) options.reasoningEffort = 'low';
+        if (supportsEffort) {
+          options.reasoningEffort = 'low';
+          options.omitTemperature = true;
+        }
       }
       return chat(config, messages, options);
     };
-    let mode: FormatMode = config.apiFormat === 'openai' ? _formatMode : 'none';
+    let mode: FormatMode =
+      config.apiFormat === 'openai'
+        ? LADDER[Math.max(LADDER.indexOf(req.format), LADDER.indexOf(_formatMode))]
+        : 'none';
     for (;;) {
       try {
         return await call(mode);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        if (mode === 'none' || !FORMAT_REJECTED.test(msg)) throw err;
+        if (mode === 'none' || !FORMAT_REJECTED.test(msg) || NAMES_TEMPERATURE.test(msg)) throw err;
         mode = mode === 'json_schema' ? 'json_object' : 'none';
         _formatMode = mode;
       }

@@ -11,10 +11,12 @@ import {
   makeLLMComplete,
   newBudget,
   resetFormatMode,
+  currentFormatMode,
   type JudgeComplete,
 } from '../src/extraction/same-fact-judge';
 import { decideAutoItem, type AutoCore } from '../src/subgraph/auto-remember';
 import type { GateCandidate } from '../src/remember-gate';
+import { getStoreDedupThreshold } from '../src/consolidation';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const core = require('@totalreclaw/core') as unknown as AutoCore;
@@ -291,5 +293,133 @@ describe('judge completion settings', () => {
     const chat = (async () => { n++; throw new Error('LLM call failed: LLM API 500'); }) as never;
     await expect(makeLLMComplete(cfg, chat)(req)).rejects.toThrow('500');
     expect(n).toBe(1);
+  });
+});
+
+describe('poller auto mode: fail-open', () => {
+  const throwing = (fn: keyof AutoCore): AutoCore => ({
+    ...core,
+    [fn]: () => { throw new Error('wasm boom'); },
+  } as unknown as AutoCore);
+
+  test.each(['decideWrite', 'planJudgedWrite', 'resolveJudgedWrite'] as const)('a core throw in %s stores the fact', async (fn) => {
+    const logs: string[] = [];
+    // decideWrite is only reached without an LLM; the other two with one.
+    const complete = fn === 'decideWrite' ? null : llm(rel('SAME'));
+    const outcome = await decideAutoItem(
+      { core: throwing(fn), loadCandidates: async () => [OLD()], complete, budget: newBudget(), log: (l) => logs.push(l) },
+      { text: NEW_TEXT, embedding: NEW_EMB },
+      THRESHOLD,
+    );
+    expect(outcome).toEqual({ kind: 'store' });
+    expect(logs.join('\n')).toContain('Store-time dedup failed (storing): Error');
+    expect(logs.join('\n')).not.toContain('boom');
+    expect(logs.join('\n')).not.toContain('Lisbon');
+  });
+
+  test('the store dedup threshold rejects 0 (core needs (0, 1])', () => {
+    const before = process.env.TOTALRECLAW_STORE_DEDUP_THRESHOLD;
+    try {
+      for (const [v, want] of [['0', 0.85], ['0.9', 0.9], ['1', 1], ['1.2', 0.85], ['-1', 0.85], ['x', 0.85]] as const) {
+        process.env.TOTALRECLAW_STORE_DEDUP_THRESHOLD = v;
+        expect(getStoreDedupThreshold()).toBe(want);
+      }
+    } finally {
+      if (before === undefined) delete process.env.TOTALRECLAW_STORE_DEDUP_THRESHOLD;
+      else process.env.TOTALRECLAW_STORE_DEDUP_THRESHOLD = before;
+    }
+  });
+});
+
+describe('poller auto mode: pinned pre-check follows the best near duplicate', () => {
+  test('a pinned fact at or above the threshold does not skip when an unpinned fact scores higher', async () => {
+    const c = llm(rel('UPDATE'));
+    const { outcome } = await run(c, [
+      OLD({ id: 'pin', pinned: true, embedding: [0.7, 0.7, 0] }),   // cos 0.89 with NEW_EMB: above 0.85, but not the best
+      OLD({ id: 'free', embedding: [1, 0, 0] }),                    // cos 0.949: best
+    ]);
+    expect(c.calls).toBe(1);
+    expect(outcome).toEqual({ kind: 'store', supersedeId: 'free' });
+  });
+  test('skips when the best near duplicate is the pinned one', async () => {
+    const c = llm(rel('UPDATE'));
+    const { outcome } = await run(c, [
+      OLD({ id: 'free', embedding: [0.7, 0.7, 0] }),
+      OLD({ id: 'pin', pinned: true, embedding: [1, 0, 0] }),
+    ]);
+    expect(outcome).toEqual({ kind: 'skip', pinned: true });
+    expect(c.calls).toBe(0);
+  });
+});
+
+describe('judge completion: reasoning models, format ladder, abort', () => {
+  const oai = { apiKey: 'k', baseUrl: 'https://api.openai.com/v1', model: 'gpt-5-mini', apiFormat: 'openai' as const };
+  const req = { system: 's', user: 'u', format: 'json_schema' as const, timeoutMs: 8000 };
+
+  test('temperature is omitted for an OpenAI reasoning model, sent (0) otherwise', async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const chat = (async (_c: unknown, _m: unknown, o: Record<string, unknown>) => { seen.push(o); return 'x'; }) as never;
+    await makeLLMComplete(oai, chat)(req);
+    await makeLLMComplete({ ...oai, model: 'gpt-4.1-mini' }, chat)(req);
+    expect(seen[0].omitTemperature).toBe(true);
+    expect(seen[1].omitTemperature).toBeUndefined();
+    expect(seen[1].temperature).toBe(0);
+  });
+
+  test('a 400 that names temperature does not step down the format ladder', async () => {
+    let n = 0;
+    const chat = (async () => { n++; throw new Error("LLM call failed: LLM API 400: Unsupported value: 'temperature' does not support 0"); }) as never;
+    await expect(makeLLMComplete(oai, chat)(req)).rejects.toThrow('temperature');
+    expect(n).toBe(1);
+    expect(currentFormatMode()).toBe('json_schema');
+  });
+
+  test('only the status prefix steps down: a body that merely contains 400 does not', async () => {
+    let n = 0;
+    const chat = (async () => { n++; throw new Error('LLM call failed: LLM API 500: upstream said 400 somewhere'); }) as never;
+    await expect(makeLLMComplete(oai, chat)(req)).rejects.toThrow('500');
+    expect(n).toBe(1);
+  });
+
+  test('JudgeRequest.format is the starting mode (a sticky step-down still wins when lower)', async () => {
+    const formats: Array<string | undefined> = [];
+    const chat = (async (_c: unknown, _m: unknown, o: { responseFormat?: { type: string } }) => { formats.push(o.responseFormat?.type); return 'x'; }) as never;
+    await makeLLMComplete(oai, chat)({ ...req, format: 'json_object' });
+    await makeLLMComplete(oai, chat)({ ...req, format: 'none' });
+    expect(formats).toEqual(['json_object', undefined]);
+  });
+
+  test('the HTTP request is aborted when the runner timer wins', async () => {
+    jest.useFakeTimers();
+    let sig: AbortSignal | undefined;
+    const c: JudgeComplete = (r) => { sig = r.signal; return new Promise(() => {}); };
+    const p = judgePairs(core as unknown as Parameters<typeof judgePairs>[0], c, 'new', [{ text: 'old' }], newBudget());
+    await jest.advanceTimersByTimeAsync(JUDGE_LIMITS.callTimeoutMs + 100);
+    expect(await p).toEqual([null]);
+    expect(sig?.aborted).toBe(true);
+  });
+
+  test('chatCompletion body: no temperature with omitTemperature, response_format and the abort signal pass through', async () => {
+    const { chatCompletion } = require('../src/extraction/llm-client') as typeof import('../src/extraction/llm-client');
+    const bodies: Array<Record<string, unknown>> = [];
+    const realFetch = global.fetch;
+    let signal: AbortSignal | undefined;
+    global.fetch = (async (_u: unknown, init: { body: string; signal: AbortSignal }) => {
+      bodies.push(JSON.parse(init.body));
+      signal = init.signal;
+      return { ok: true, json: async () => ({ choices: [{ message: { content: 'ok' } }] }) };
+    }) as never;
+    try {
+      const ctl = new AbortController();
+      await chatCompletion(oai, [{ role: 'user', content: 'u' }], { omitTemperature: true, reasoningEffort: 'low', signal: ctl.signal, retry: { attempts: 1 } });
+      await chatCompletion(oai, [{ role: 'user', content: 'u' }], { retry: { attempts: 1 } });
+      expect('temperature' in bodies[0]).toBe(false);
+      expect(bodies[0].reasoning_effort).toBe('low');
+      expect(bodies[1].temperature).toBe(0);
+      ctl.abort();
+      expect(signal).toBeDefined();
+    } finally {
+      global.fetch = realFetch;
+    }
   });
 });

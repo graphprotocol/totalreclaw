@@ -1065,8 +1065,9 @@ async function handleRememberSubgraph(
   // Ids with a tombstone already queued in this call, so contradiction
   // resolution, dedup and `replaces` never queue the same id twice.
   const queuedTombstones = new Set<string>();
-  const queueTombstone = (id: string, source: string): void => {
-    if (queuedTombstones.has(id)) return;
+  /** True when a tombstone was queued; false when this call already queued one for `id`. */
+  const queueTombstone = (id: string, source: string): boolean => {
+    if (queuedTombstones.has(id)) return false;
     queuedTombstones.add(id);
     const tombstonePayload: FactPayload = {
       id,
@@ -1081,6 +1082,7 @@ async function handleRememberSubgraph(
     };
     pendingPayloads.push(encodeFactProtobuf(tombstonePayload));
     pendingRecords.push(tombstonePayload);
+    return true;
   };
   const explicitDepsFor = (allIndices: string[]): ExplicitItemDeps => ({
     loadCandidates: () => loadDedupCandidates(state, allIndices),
@@ -1148,7 +1150,6 @@ async function handleRememberSubgraph(
       // -> resolve. The rules decide with no LLM, the kill switch off, or no
       // answer. A supersede tombstones the matched unpinned fact after the new
       // fact is queued (below).
-      const effectiveImportance = item.importance;
       let supersedeId: string | undefined;
       if (internalAuto && STORE_DEDUP_ENABLED) {
         const outcome = await decideAutoItem(
@@ -1196,7 +1197,7 @@ async function handleRememberSubgraph(
         source,
         scope: item.scope,
         reasoning: item.reasoning,
-        importance: effectiveImportance,
+        importance: item.importance,
       });
 
       // Build the fact id up-front so contradiction detection can reference it.
@@ -1323,13 +1324,15 @@ async function handleRememberSubgraph(
         replacedIds.add(replaceId);
       }
       // Judge supersede (poller path): same UserOp, after the new fact.
-      if (supersedeId) {
-        queueTombstone(supersedeId, 'mcp_judge');
+      let supersededNow = false;
+      if (supersedeId && queueTombstone(supersedeId, 'mcp_judge')) {
+        // Not counted when contradiction resolution already tombstoned the same id in this call.
+        supersededNow = true;
         dedupSuperseded++;
       }
       pendingFactMeta.push({
         factId,
-        action: replaceId ? 'replaced' : supersedeId ? 'superseded' : 'created',
+        action: replaceId ? 'replaced' : supersededNow ? 'superseded' : 'created',
         ...(replaceId ? { replacedFactId: replaceId } : {}),
       });
     } catch (error) {

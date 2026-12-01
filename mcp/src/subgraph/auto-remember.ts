@@ -63,14 +63,32 @@ export async function decideAutoItem(
     return { kind: 'store' };
   }
 
-  // PRD-04 DEP-5: a near duplicate of a pinned fact is skipped, never judged or replaced.
-  for (const c of candidates) {
-    if (c.pinned && c.embedding && cosine(item.embedding, c.embedding) >= threshold) {
-      deps.log?.(`Store-time dedup: skip, existing ${c.id} is pinned`);
+  try {
+    // PRD-04 DEP-5: the best-scoring near duplicate is pinned: skip, never judge or replace it.
+    let best: { c: GateCandidate; sim: number } | null = null;
+    for (const c of candidates) {
+      if (!c.embedding) continue;
+      const sim = cosine(item.embedding, c.embedding);
+      if (!best || sim > best.sim) best = { c, sim };
+    }
+    if (best && best.c.pinned && best.sim >= threshold) {
+      deps.log?.(`Store-time dedup: skip, existing ${best.c.id} is pinned`);
       return { kind: 'skip', pinned: true };
     }
+    return await decide(deps, item, candidates, threshold);
+  } catch (err) {
+    // Fail-open, like the explicit gate: a core or judge failure must not drop the fact.
+    deps.log?.(`Store-time dedup failed (storing): ${err instanceof Error ? err.name : typeof err}`);
+    return { kind: 'store' };
   }
+}
 
+async function decide(
+  deps: AutoItemDeps,
+  item: { text: string; embedding: number[] },
+  candidates: GateCandidate[],
+  threshold: number,
+): Promise<AutoOutcome> {
   const candidatesJson = JSON.stringify(
     candidates.map((c) => ({
       id: c.id,
