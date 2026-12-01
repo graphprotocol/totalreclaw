@@ -728,6 +728,63 @@ class TestQueuedUpdateTombstone:
         (entry,) = client.pending_store.take(10)
         assert entry["fact"]["existingFactId"] == "old-lisbon"
 
+    def _maybe_entry(self, client, **extra):
+        client.pending_store.add(
+            [{"text": "User lives in Porto", "existingFactId": "old-lisbon", **extra}],
+            reason="maybe_stored",
+            maybe_ops=[{"hashes": ["0xabc"], "nonce": 1, "sent_block": 5, "fact_id": "new-porto"}],
+        )
+
+    def test_maybe_stored_update_that_resolves_stored_tombstones_the_old_fact(self, state_dir):
+        from totalreclaw.agent.lifecycle import drain_pending_stores
+
+        client = UpdateClient(remaining=100)
+        client.resolve_maybe_op = AsyncMock(return_value="stored")
+        self._maybe_entry(client)
+        with patch("totalreclaw.embedding.get_embedding", return_value=None):
+            drain_pending_stores(_state(client))
+        assert client.stored == []  # not written twice
+        assert client.tombstoned == ["old-lisbon"]
+        assert client.pending_store.count() == 0
+
+    def test_maybe_stored_update_respects_pin_and_unknown_pin_state(self, state_dir):
+        from totalreclaw.agent.lifecycle import drain_pending_stores
+
+        for kw in ({"pinned": {"old-lisbon"}}, {"pin_error": True}):
+            client = UpdateClient(remaining=100, **kw)
+            client.resolve_maybe_op = AsyncMock(return_value="stored")
+            self._maybe_entry(client)
+            with patch("totalreclaw.embedding.get_embedding", return_value=None):
+                drain_pending_stores(_state(client))
+            assert client.tombstoned == []
+
+    def test_maybe_stored_update_that_was_reverted_is_stored_then_tombstones(self, state_dir):
+        from totalreclaw.agent.lifecycle import drain_pending_stores
+
+        client = UpdateClient(remaining=100)
+        client.resolve_maybe_op = AsyncMock(return_value="reverted")
+        self._maybe_entry(client)
+        with patch("totalreclaw.embedding.get_embedding", return_value=None):
+            drain_pending_stores(_state(client))
+        assert client.stored == ["User lives in Porto"] and client.tombstoned == ["old-lisbon"]
+
+    def test_failed_tombstone_is_terminal_and_does_not_raise(self, state_dir):
+        """Known gap: replacement stored, old fact active, no retry."""
+        from totalreclaw.agent.lifecycle import drain_pending_stores
+
+        client = UpdateClient(remaining=100)
+
+        async def refuse(fact_id, **kw):
+            raise _quota_error()
+
+        client.forget = refuse
+        client.pending_store.add(
+            [{"text": "User lives in Porto", "existingFactId": "old-lisbon"}], reason="write_quota",
+        )
+        with patch("totalreclaw.embedding.get_embedding", return_value=None):
+            assert drain_pending_stores(_state(client)) == 1
+        assert client.stored == ["User lives in Porto"] and client.pending_store.count() == 0
+
     def test_old_queue_entries_without_the_field_drain_as_before(self, state_dir):
         from totalreclaw.agent.lifecycle import drain_pending_stores
 

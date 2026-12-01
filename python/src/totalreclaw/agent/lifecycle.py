@@ -1825,6 +1825,10 @@ def _resolve_maybe_entries(client, queue: PendingStoreQueue, entries: list[dict]
             record_write(client, fact_id, fact.get("text") or "", None)
             stored += 1
             logger.info("pending store: a maybe-stored fact was confirmed on-chain; dropping its entry")
+            # A queued UPDATE: its replacement is stored, so tombstone the old fact
+            # (pin / forget-ledger guards inside; no-op for an entry without the field).
+            if fact_id:
+                _tombstone_replaced_fact(client, fact.get("existingFactId") or "", fact_id)
         elif verdict in ("reverted", "dead", "gone"):
             if fact_id:
                 ledger_for(client).forget(fact_id)
@@ -1882,6 +1886,9 @@ def _tombstone_replaced_fact(client, old_id: str, new_id: str) -> bool:
     except Exception as e:
         if is_interpreter_shutdown_error(e):
             raise InterpreterShutdownError(str(e)) from e
+        # Known gap: the replacement is stored but the old fact stays active, and
+        # nothing retries the tombstone (the entry is already consumed). In a
+        # quota drain the forget is usually refused too. No retry queue yet.
         logger.warning("Failed to tombstone old fact %s after a queued UPDATE: %s", old_id, e)
         return False
     return True
