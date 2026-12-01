@@ -1,0 +1,16 @@
+{
+  "description": "Golden vectors for owner-signed relay login (#66). Locks the canonical message, keccak256 digest, and deterministic (RFC-6979) EIP-191 signature across Rust / WASM / PyO3 and the relay's verifier. owner_private_key is the m/44'/60'/0'/0/0 EOA of the standard BIP-39 test mnemonic; signing this challenge with it MUST reproduce `signature` byte-for-byte, and `signature` MUST recover to `owner_address`.",
+  "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+  "owner_private_key": "0x1ab42cc412b618bdea3a599e3c9bae199ebf030895b039e9db1e30dafb12b727",
+  "owner_address": "0x9858effd232b4033e47d90003d41ec34ecaeda94",
+  "challenge": {
+    "domain": "api-staging.totalreclaw.xyz",
+    "chainId": 100,
+    "smartAccount": "0x1111111111111111111111111111111111111111",
+    "nonce": "0xabc123",
+    "expiry": 1700000000
+  },
+  "message": "totalreclaw-login-v1\ndomain: api-staging.totalreclaw.xyz\nchainId: 100\naccount: 0x1111111111111111111111111111111111111111\nnonce: 0xabc123\nexpiry: 1700000000",
+  "digest": "0x481d77a1c125cb1fd16ecafccd69dfeb1514b7b6f1dc1f34b5ccf25687082c08",
+  "signature": "0xef7eb944faa2e889b1e02e8cf5843635ab1680d7e7ca0d4761617989798ab7c52d8935ac6f8da26eac50a44da4e4811544d0e70f3fe8f27bfd28510e161ccaf31b"
+}

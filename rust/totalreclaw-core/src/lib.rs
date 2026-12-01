@@ -83,6 +83,7 @@ pub mod wallet;
 #[cfg(feature = "managed")]
 pub mod search;
 #[cfg(feature = "managed")]
+pub mod login;
 pub mod userop;
 pub mod same_fact_judge;
 pub mod write_gate;
