@@ -381,6 +381,28 @@ def test_mirror_skips_what_a_pass_already_applied(env, caplog):
     assert caplog.text.count("already reconciled; skipped") == 1
 
 
+def test_mirror_replace_keeps_old_fact_when_f7_suppresses_the_new_one(env, caplog):
+    """internal#803: a suppressed (not stored) copy must not forget the old fact."""
+    caplog.set_level(logging.INFO, logger="totalreclaw.hermes.memory_provider")
+    state = _state()
+    provider = TotalReclawMemoryProvider(state)
+    _files(env, user=["User prefers tea."])
+    vault = Vault(state)
+    vault.run(state)
+    old_ids = list(vault.facts)
+
+    async def suppressed(args, st, **kw):
+        return json.dumps({"stored": False, "suppressed": "duplicate_of_pending_auto_extract"})
+
+    vault.remember = suppressed  # F7 stops the new text
+    _files(env, user=["User prefers coffee."])
+    _mirror(provider, vault, "replace", "user", "User prefers coffee.",
+            metadata={"previous_content": "User prefers tea."})
+    assert vault.forgotten == []
+    assert list(vault.facts) == old_ids
+    assert "stored=0 forgotten=0" in caplog.text
+
+
 def test_mirror_without_snapshot_still_works(env):
     state = _state()
     provider = TotalReclawMemoryProvider(state)

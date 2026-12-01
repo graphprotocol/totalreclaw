@@ -295,6 +295,11 @@ def _mirror_remember(
     duplicates are written: with no agent to judge them, a changed value
     ("lives in Porto" vs "lives in Lisbon") must not be dropped.
     ``exclude_ids`` are facts this entry replaces (they are forgotten next).
+
+    A result the F7 pending-duplicate check suppressed (``suppressed`` set,
+    nothing written) counts as NOT stored: the copy only exists in the
+    auto-extract buffer, so the caller must keep the old fact and retry later
+    (internal#803).
     """
     from .tools import remember as _remember
     from totalreclaw.agent.loop_runner import run_sync
@@ -305,6 +310,9 @@ def _mirror_remember(
     )))
     if result.get("error"):
         logger.warning("memory mirror: remember failed: %s", result["error"])
+        return False
+    if result.get("suppressed"):
+        logger.info("memory mirror: remember suppressed (%s); not stored", result["suppressed"])
         return False
     return True
 

@@ -409,6 +409,29 @@ def test_mirror_replace_is_not_blocked_by_the_fact_it_replaces():
     assert client.writes == ["User is vegetarian!"]
 
 
+def test_mirror_remember_suppressed_by_f7_is_not_stored():
+    """internal#803: F7 suppression writes nothing, so it is not a success."""
+    from totalreclaw.hermes.memory_provider import _mirror_remember
+
+    client = LaggyClient()
+    state = _plugin_state(client)
+    with patch.object(state, "manual_remember_is_dup_of_pending", return_value=True):
+        assert _mirror_remember(state, {"text": "User lives in Porto"}) is False
+    assert client.writes == []
+
+
+def test_mirror_replace_keeps_old_fact_when_new_one_is_suppressed():
+    """internal#803: the old fact must survive a suppressed replacement."""
+    from totalreclaw.hermes.memory_provider import _mirror_remember, _mirror_forget
+
+    client = LaggyClient()
+    old = client.seed("User is vegetarian")
+    state = _plugin_state(client)
+    with patch.object(state, "manual_remember_is_dup_of_pending", return_value=True):
+        assert _mirror_remember(state, {"text": "User is vegan"}, exclude_ids=[old]) is False
+    assert client.forgotten == [] and old in client.facts
+
+
 # -- ledger ------------------------------------------------------------------------
 
 
