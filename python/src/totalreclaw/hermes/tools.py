@@ -292,7 +292,7 @@ async def remember(
             from totalreclaw.pin_confirm import confirm_or_notice
 
             pin_notice = confirm_or_notice(
-                "remember",
+                "replace",
                 replaces_id,
                 f"{replaces_id}|{text}",
                 _confirm_token if isinstance(_confirm_token, str) else None,

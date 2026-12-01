@@ -513,7 +513,8 @@ def test_replaces_pinned_needs_confirmation():
     state = _plugin_state(client)
     args = {"replaces": fid}
     first = _remember(state, "The user follows a vegetarian diet", **args)
-    assert first["confirmation_required"] == "pinned_remember"
+    assert first["confirmation_required"] == "pinned_replace"
+    assert first["message"] == "This memory is pinned. Replace it anyway?"
     assert client.writes == [] and client.forgotten == []
     note_turn_completed()
     out = _remember(state, "The user follows a vegetarian diet", confirm_token=first["confirm_token"], **args)

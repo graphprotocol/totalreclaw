@@ -34,6 +34,12 @@ _ACTIONS: dict[str, tuple[str, str, str]] = {
         "stored",
         "A pinned memory already says something similar. Store this anyway?",
     ),
+    # ``totalreclaw_remember`` with ``replaces`` naming a pinned fact.
+    "replace": (
+        "totalreclaw_remember",
+        "stored",
+        "This memory is pinned. Replace it anyway?",
+    ),
 }
 
 _NEXT_STEP = (
