@@ -768,6 +768,14 @@ export interface ChatCompletionOptions {
   };
   /** Timeout per attempt in ms (default 30_000). */
   timeoutMs?: number;
+  /**
+   * Ask for structured output. OpenAI-format providers that take it get a
+   * strict `json_schema` response format; the others keep the plain JSON
+   * mode they already got, or nothing. Anthropic format: ignored.
+   */
+  structuredOutput?: { name: string; schema: Record<string, unknown> };
+  /** `reasoning_effort` where the provider takes it (OpenAI reasoning models, OpenRouter). Ignored elsewhere. */
+  reasoningEffort?: 'low';
 }
 
 /**
@@ -972,7 +980,7 @@ export async function chatCompletion(
   const callOnce = (): Promise<string | null> =>
     activeConfig.apiFormat === 'anthropic'
       ? chatCompletionAnthropic(activeConfig, messages, maxTokens, temperature, timeoutMs)
-      : chatCompletionOpenAI(activeConfig, messages, maxTokens, temperature, timeoutMs);
+      : chatCompletionOpenAI(activeConfig, messages, maxTokens, temperature, timeoutMs, options);
 
   let lastErr: unknown;
   let cumulativeDelayMs = 0;
@@ -1173,21 +1181,54 @@ const JSON_OBJECT_PROVIDER_HINTS = [
   'together.xyz',
 ] as const;
 
+const JSON_SCHEMA_PROVIDER_HINTS = ['api.openai.com', 'openrouter.ai'] as const;
+
+/** Providers that take a strict `json_schema` response format. */
+export function supportsJsonSchemaResponseFormat(baseUrl: string | undefined): boolean {
+  if (!baseUrl) return false;
+  const lower = baseUrl.toLowerCase();
+  return JSON_SCHEMA_PROVIDER_HINTS.some((h) => lower.includes(h));
+}
+
+/** Where a `reasoning_effort` setting is accepted: OpenAI reasoning models, and OpenRouter. */
+export function supportsReasoningEffort(baseUrl: string | undefined, model: string): boolean {
+  if (!baseUrl) return false;
+  const lower = baseUrl.toLowerCase();
+  if (lower.includes('openrouter.ai')) return true;
+  return lower.includes('api.openai.com') && isOpenAIReasoningModel(model);
+}
+
+/**
+ * OpenAI reasoning model id (`o*`, `gpt-5*`). OpenRouter ids are vendor
+ * prefixed (`openai/gpt-5-mini`): match on the part after the last `/`, and
+ * only for an `openai/` or unprefixed id.
+ */
+export function isOpenAIReasoningModel(model: string): boolean {
+  const slash = model.lastIndexOf('/');
+  if (slash >= 0 && model.slice(0, slash).toLowerCase() !== 'openai') return false;
+  return /^(o\d|gpt-5)/i.test(slash >= 0 ? model.slice(slash + 1) : model);
+}
+
 export function supportsJsonObjectResponseFormat(baseUrl: string | undefined): boolean {
   if (!baseUrl) return false;
   const lower = baseUrl.toLowerCase();
   return JSON_OBJECT_PROVIDER_HINTS.some((h) => lower.includes(h));
 }
 
-async function chatCompletionOpenAI(
+/**
+ * Request body for an OpenAI-format chat completion. Exported for tests.
+ *
+ * OpenAI reasoning models (`o*`, `gpt-5*` on api.openai.com) reject a
+ * non-default `temperature` with a 400, so `temperature` is left out when
+ * `reasoning_effort` is sent to one. No retry ladder steps down on that 400.
+ */
+export function buildOpenAIRequestBody(
   config: LLMClientConfig,
   messages: ChatMessage[],
   maxTokens: number,
   temperature: number,
-  timeoutMs: number,
-): Promise<string | null> {
-  const url = `${config.baseUrl}/chat/completions`;
-
+  extra?: Pick<ChatCompletionOptions, 'structuredOutput' | 'reasoningEffort'>,
+): Record<string, unknown> {
   const body: Record<string, unknown> = {
     model: config.model,
     messages,
@@ -1198,9 +1239,37 @@ async function chatCompletionOpenAI(
   // 3.3.12-rc.6: hint the provider to return strict JSON. Critical for
   // z.ai/GLM (silent-empty without it). See JSON_OBJECT_PROVIDER_HINTS
   // doc above.
-  if (supportsJsonObjectResponseFormat(config.baseUrl)) {
+  if (extra?.structuredOutput && supportsJsonSchemaResponseFormat(config.baseUrl)) {
+    body.response_format = {
+      type: 'json_schema',
+      json_schema: { name: extra.structuredOutput.name, strict: true, schema: extra.structuredOutput.schema },
+    };
+  } else if (supportsJsonObjectResponseFormat(config.baseUrl)) {
     body.response_format = { type: 'json_object' };
   }
+  if (extra?.reasoningEffort && supportsReasoningEffort(config.baseUrl, config.model)) {
+    if (config.baseUrl.toLowerCase().includes('openrouter.ai')) {
+      body.reasoning = { effort: extra.reasoningEffort };
+      // OpenAI reasoning models routed through OpenRouter reject temperature too.
+      if (isOpenAIReasoningModel(config.model)) delete body.temperature;
+    } else {
+      body.reasoning_effort = extra.reasoningEffort;
+      delete body.temperature; // reasoning models reject a non-default temperature
+    }
+  }
+  return body;
+}
+
+async function chatCompletionOpenAI(
+  config: LLMClientConfig,
+  messages: ChatMessage[],
+  maxTokens: number,
+  temperature: number,
+  timeoutMs: number,
+  extra?: Pick<ChatCompletionOptions, 'structuredOutput' | 'reasoningEffort'>,
+): Promise<string | null> {
+  const url = `${config.baseUrl}/chat/completions`;
+  const body = buildOpenAIRequestBody(config, messages, maxTokens, temperature, extra);
 
   try {
     const res = await fetch(url, {

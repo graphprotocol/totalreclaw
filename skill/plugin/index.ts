@@ -115,10 +115,13 @@ import {
 } from './embedding/embedding-codec.js';
 import { rerank, cosineSimilarity, detectQueryIntent, INTENT_WEIGHTS, type RerankerCandidate } from './embedding/reranker.js';
 import { deduplicateBatch } from './extraction/semantic-dedup.js';
+import { blobIsPinned, countStoredFacts } from './extraction/write-gate.js';
+import { JudgeCycle, pluginJudgeComplete } from './extraction/same-fact-judge.js';
+import { planFactWrite, resolveReplacements, type FactPlan } from './extraction/store-plan.js';
+import { gateExplicitSave, type ReplaceLookup } from './memory/explicit-gate.js';
+import { buildReplaceLookup } from './memory/replace-lookup.js';
 import { startTrajectoryPoller, type ExtractedFactLike } from './subgraph/trajectory-poller.js';
 import {
-  findNearDuplicate,
-  shouldSupersede,
   clusterFacts,
   getStoreDedupThreshold,
   getConsolidationThreshold,
@@ -152,7 +155,7 @@ import {
   runWeightTuningLoop,
   type ResolutionDecision as ContradictionDecision,
 } from './contradiction/contradiction-sync.js';
-import { searchSubgraph, searchSubgraphBroadened, getSubgraphFactCount, fetchFactById, type SubgraphSearchFact } from './subgraph/subgraph-search.js';
+import { searchSubgraph, searchSubgraphBroadened, getSubgraphFactCount, fetchFactById, fetchFactByIdAnyState, type SubgraphSearchFact } from './subgraph/subgraph-search.js';
 import {
   executePinOperation,
   validatePinArgs,
@@ -1024,12 +1027,27 @@ function getLSHHasher(logger: OpenClawPluginApi['logger']): LSHHasher | null {
  * network error, etc.). In that case, the caller should fall back to
  * word-only blind indices.
  */
+// Tiny cache of the last few embeddings by exact text, so one explicit
+// `memory_save` embeds once (write gate, then the sink) and not twice.
+const EMBEDDING_CACHE_MAX = 8;
+const embeddingCache = new Map<string, number[]>();
+async function generateEmbeddingCached(text: string): Promise<number[]> {
+  const hit = embeddingCache.get(text);
+  if (hit) return hit;
+  const embedding = await generateEmbedding(text);
+  embeddingCache.set(text, embedding);
+  if (embeddingCache.size > EMBEDDING_CACHE_MAX) {
+    embeddingCache.delete(embeddingCache.keys().next().value as string);
+  }
+  return embedding;
+}
+
 async function generateEmbeddingAndLSH(
   text: string,
   logger: OpenClawPluginApi['logger'],
 ): Promise<{ embedding: number[]; lshBuckets: string[]; encryptedEmbedding: string } | null> {
   try {
-    const embedding = await generateEmbedding(text);
+    const embedding = await generateEmbeddingCached(text);
 
     const hasher = getLSHHasher(logger);
     const lshBuckets = hasher ? hasher.hash(embedding) : [];
@@ -1048,108 +1066,88 @@ async function generateEmbeddingAndLSH(
 }
 
 // ---------------------------------------------------------------------------
-// Store-time near-duplicate search helper
+// Store-time candidate loader
 // ---------------------------------------------------------------------------
 
 /**
- * Search the vault for near-duplicates of a fact about to be stored.
+ * Load the vault facts a new fact is compared against at store time.
  *
  * Uses the fact's blind indices as trapdoors to fetch candidates, decrypts
- * them, extracts embeddings, and calls `findNearDuplicate()` from the
- * consolidation module.
+ * them, and reads each embedding and pin state. The decision itself (store /
+ * skip / supersede) is `decideStoreTime` in extraction/write-gate.ts; the
+ * explicit `memory_save` gate uses the same candidates.
  *
- * Returns null on any failure (fail-open: we'd rather store a duplicate than
- * lose a fact).
+ * Per-candidate failures are skipped. A failure of the read itself throws;
+ * the callers fail open (we'd rather store a duplicate than lose a fact).
  */
-async function searchForNearDuplicates(
-  factText: string,
-  factEmbedding: number[],
+async function loadWriteCandidates(
   allIndices: string[],
   logger: OpenClawPluginApi['logger'],
-): Promise<{ match: DecryptedCandidate; similarity: number } | null> {
-  try {
-    if (!encryptionKey || !authKeyHex || !userId) return null;
+): Promise<DecryptedCandidate[]> {
+  if (!encryptionKey || !authKeyHex || !userId) return [];
+  const decryptedCandidates: DecryptedCandidate[] = [];
 
-    // Fetch candidates from the vault using the fact's blind indices as trapdoors.
-    let decryptedCandidates: DecryptedCandidate[] = [];
-
-    if (isSubgraphMode()) {
-      const results = await searchSubgraph(
-        subgraphOwner || userId,
-        allIndices,
-        STORE_DEDUP_MAX_CANDIDATES,
-        authKeyHex,
-      );
-      for (const result of results) {
-        try {
-          const docJson = decryptFromHex(result.encryptedBlob, encryptionKey);
-          if (isDigestBlob(docJson)) continue;
-          const doc = readClaimFromBlob(docJson);
-
-          let embedding: number[] | null = null;
-          if (result.encryptedEmbedding) {
-            try {
-              embedding = decodeEmbeddingFromHex(result.encryptedEmbedding, encryptionKey);
-            } catch { /* skip */ }
-          }
-
-          decryptedCandidates.push({
-            id: result.id,
-            text: doc.text,
-            embedding,
-            importance: doc.importance,
-            decayScore: liveDecayScore(), // liveness flag only; real importance is doc.importance (#789)
-            createdAt: result.timestamp ? parseInt(result.timestamp, 10) * 1000 : Date.now(),
-            version: 1,
-          });
-        } catch { /* skip undecryptable */ }
-      }
-    } else if (apiClient) {
-      const candidates = await apiClient.search(
-        userId,
-        allIndices,
-        STORE_DEDUP_MAX_CANDIDATES,
-        authKeyHex,
-      );
-      for (const candidate of candidates) {
-        try {
-          const docJson = decryptFromHex(candidate.encrypted_blob, encryptionKey);
-          if (isDigestBlob(docJson)) continue;
-          const doc = readClaimFromBlob(docJson);
-
-          let embedding: number[] | null = null;
-          if (candidate.encrypted_embedding) {
-            try {
-              embedding = decodeEmbeddingFromHex(candidate.encrypted_embedding, encryptionKey);
-            } catch { /* skip */ }
-          }
-
-          decryptedCandidates.push({
-            id: candidate.fact_id,
-            text: doc.text,
-            embedding,
-            importance: doc.importance,
-            decayScore: candidate.decay_score,
-            createdAt: typeof candidate.timestamp === 'number'
-              ? candidate.timestamp
-              : new Date(candidate.timestamp).getTime(),
-            version: candidate.version,
-          });
-        } catch { /* skip undecryptable */ }
-      }
+  const readEmbedding = (hex: string | null | undefined): number[] | null => {
+    if (!hex) return null;
+    try {
+      return decodeEmbeddingFromHex(hex, encryptionKey!);
+    } catch {
+      return null; /* skip */
     }
+  };
 
-    if (decryptedCandidates.length === 0) return null;
-
-    const nearDup = findNearDuplicate(factEmbedding, decryptedCandidates, getStoreDedupThreshold());
-    if (!nearDup) return null;
-
-    return { match: nearDup.existingFact, similarity: nearDup.similarity };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    logger.warn(`Store-time dedup search failed (proceeding with store): ${msg}`);
-    return null;
+  if (isSubgraphMode()) {
+    const results = await searchSubgraph(
+      subgraphOwner || userId,
+      allIndices,
+      STORE_DEDUP_MAX_CANDIDATES,
+      authKeyHex,
+    );
+    for (const result of results) {
+      try {
+        const docJson = decryptFromHex(result.encryptedBlob, encryptionKey);
+        if (isDigestBlob(docJson)) continue;
+        const doc = readClaimFromBlob(docJson);
+        decryptedCandidates.push({
+          id: result.id,
+          text: doc.text,
+          embedding: readEmbedding(result.encryptedEmbedding),
+          importance: doc.importance,
+          decayScore: liveDecayScore(), // liveness flag only; real importance is doc.importance (#789)
+          createdAt: result.timestamp ? parseInt(result.timestamp, 10) * 1000 : Date.now(),
+          version: 1,
+          pinned: blobIsPinned(docJson),
+        });
+      } catch { /* skip undecryptable */ }
+    }
+  } else if (apiClient) {
+    const candidates = await apiClient.search(
+      userId,
+      allIndices,
+      STORE_DEDUP_MAX_CANDIDATES,
+      authKeyHex,
+    );
+    for (const candidate of candidates) {
+      try {
+        const docJson = decryptFromHex(candidate.encrypted_blob, encryptionKey);
+        if (isDigestBlob(docJson)) continue;
+        const doc = readClaimFromBlob(docJson);
+        decryptedCandidates.push({
+          id: candidate.fact_id,
+          text: doc.text,
+          embedding: readEmbedding(candidate.encrypted_embedding),
+          importance: doc.importance,
+          decayScore: candidate.decay_score,
+          createdAt: typeof candidate.timestamp === 'number'
+            ? candidate.timestamp
+            : new Date(candidate.timestamp).getTime(),
+          version: candidate.version,
+          pinned: blobIsPinned(docJson),
+        });
+      } catch { /* skip undecryptable */ }
+    }
   }
+  return decryptedCandidates;
 }
 
 // ---------------------------------------------------------------------------
@@ -1570,6 +1568,16 @@ async function storeExtractedFacts(
   facts: ExtractedFact[],
   logger: OpenClawPluginApi['logger'],
   sourceOverride?: string,
+  opts?: {
+    /**
+     * The caller already ran its own write gate and pin check (explicit
+     * `memory_save`): skip the store-time gate. An UPDATE with an id still
+     * tombstones its target, after the replacement passed every check.
+     */
+    skipStoreGate?: boolean;
+    /** `false` = no same-fact judge calls (imports stay on the rules). Default: judged. */
+    judge?: boolean;
+  },
 ): Promise<number> {
   if (!encryptionKey || !dedupKey || !authKeyHex || !userId || !apiClient) return 0;
 
@@ -1609,7 +1617,48 @@ async function storeExtractedFacts(
   let skipped = 0;
   let failedFacts = 0;
   const pendingPayloads: Buffer[] = []; // Batched subgraph payloads
+  // Parallel to pendingPayloads: `batchSize` of a batch result counts tombstones too,
+  // so the stored FACT count needs to know which payloads are facts.
+  const payloadKinds: Array<'fact' | 'tombstone'> = [];
+  const tombstonedIds = new Set<string>(); // old fact ids already tombstoned in this batch
+  // One same-fact judge budget per call (= one extraction cycle). No LLM
+  // configured → no judge answers, so the rules decide.
+  const judgeCycle = new JudgeCycle({
+    complete: pluginJudgeComplete(),
+    logger: { info: (m) => logger.info(m) },
+  });
   let preparedForSubgraph = 0;
+
+  // Tombstone (forget) a stored fact: queued into the batch in subgraph mode,
+  // a REST delete in self-hosted mode. Each id at most once per batch.
+  const tombstoneFact = async (id: string, why: string): Promise<void> => {
+    if (tombstonedIds.has(id)) return;
+    tombstonedIds.add(id);
+    if (isSubgraphMode()) {
+      const tombstone: FactPayload = {
+        id,
+        timestamp: new Date().toISOString(),
+        owner: subgraphOwner || userId!,
+        encryptedBlob: '00',
+        blindIndices: [],
+        decayScore: 0,
+        source: 'tombstone',
+        contentFp: '',
+        agentId: 'openclaw-plugin-auto',
+        version: PROTOBUF_VERSION_V4,
+      };
+      pendingPayloads.push(encodeFactProtobuf(tombstone));
+      payloadKinds.push('tombstone');
+      logger.info(`${why}: queued tombstone for ${id}`);
+    } else if (apiClient && authKeyHex) {
+      try {
+        await apiClient.deleteFact(id, authKeyHex);
+        logger.info(`${why}: removed ${id}`);
+      } catch (delErr) {
+        logger.warn(`${why}: delete failed for ${id}: ${delErr instanceof Error ? delErr.message : String(delErr)}`);
+      }
+    }
+  };
 
   // Plugin v3.0.0: always emit Memory Taxonomy v1 JSON blobs. The
   // TOTALRECLAW_TAXONOMY_VERSION opt-in and the TOTALRECLAW_CLAIM_FORMAT
@@ -1626,129 +1675,48 @@ async function storeExtractedFacts(
         ? [...blindIndices, ...embeddingResult.lshBuckets, ...entityTrapdoors]
         : [...blindIndices, ...entityTrapdoors];
 
-      // LLM-guided dedup: handle UPDATE/DELETE/NOOP actions.
-      if (fact.action === 'NOOP') {
-        logger.info(`LLM dedup: NOOP — skipping "${fact.text.slice(0, 60)}…"`);
+      // Decide what to do with this fact (extraction/store-plan.ts): NOOP / DELETE /
+      // UPDATE-with-id / the store-time write gate (core decideWrite, auto mode).
+      // Nothing is tombstoned yet: a tombstone is queued only after the
+      // replacement that justifies it has passed every check below.
+      const plan: FactPlan = await planFactWrite(fact, embeddingResult?.embedding ?? null, {
+        loadCandidates: () => loadWriteCandidates(allIndices, logger),
+        threshold: getStoreDedupThreshold(),
+        gateEnabled: STORE_DEDUP_ENABLED,
+        skipGate: opts?.skipStoreGate,
+        judge: opts?.judge === false ? undefined : judgeCycle,
+        log: (m) => logger.info(m),
+      });
+
+      if (plan.kind === 'skip') {
+        if (plan.reason === 'noop') {
+          logger.info('LLM dedup: NOOP — skipping a fact');
+        } else if (plan.reason === 'delete_without_id') {
+          logger.info('LLM dedup: DELETE without an id — dropped (nothing to delete, nothing stored)');
+        } else if (plan.reason === 'pinned_target') {
+          logger.info(`LLM dedup: DELETE target ${plan.matchId} is pinned — not deleted`);
+        } else {
+          logger.info(
+            `Store-time dedup: skipping a fact (sim=${(plan.similarity ?? 0).toFixed(3)}, existing ID=${plan.matchId})`,
+          );
+        }
         skipped++;
         continue;
       }
 
-      if (fact.action === 'DELETE' && fact.existingFactId) {
+      if (plan.kind === 'delete') {
         // Tombstone the old fact, don't store anything new.
-        if (isSubgraphMode()) {
-          const tombstone: FactPayload = {
-            id: fact.existingFactId,
-            timestamp: new Date().toISOString(),
-            owner: subgraphOwner || userId!,
-            encryptedBlob: '00',
-            blindIndices: [],
-            decayScore: 0,
-            source: 'tombstone',
-            contentFp: '',
-            agentId: 'openclaw-plugin-auto',
-            version: PROTOBUF_VERSION_V4,
-          };
-          pendingPayloads.push(encodeFactProtobuf(tombstone));
-          logger.info(`LLM dedup: DELETE — queued tombstone for ${fact.existingFactId}`);
-        } else if (apiClient && authKeyHex) {
-          try {
-            await apiClient.deleteFact(fact.existingFactId, authKeyHex);
-            logger.info(`LLM dedup: DELETE — removed ${fact.existingFactId}`);
-          } catch (delErr) {
-            logger.warn(`LLM dedup: DELETE failed for ${fact.existingFactId}: ${delErr instanceof Error ? delErr.message : String(delErr)}`);
-          }
-        }
+        await tombstoneFact(plan.targetId, 'LLM dedup: DELETE');
         superseded++;
         continue;
       }
 
-      if (fact.action === 'UPDATE' && fact.existingFactId) {
-        // Tombstone the old fact, then fall through to store the new version.
-        if (isSubgraphMode()) {
-          const tombstone: FactPayload = {
-            id: fact.existingFactId,
-            timestamp: new Date().toISOString(),
-            owner: subgraphOwner || userId!,
-            encryptedBlob: '00',
-            blindIndices: [],
-            decayScore: 0,
-            source: 'tombstone',
-            contentFp: '',
-            agentId: 'openclaw-plugin-auto',
-            version: PROTOBUF_VERSION_V4,
-          };
-          pendingPayloads.push(encodeFactProtobuf(tombstone));
-          logger.info(`LLM dedup: UPDATE — queued tombstone for ${fact.existingFactId}, storing replacement`);
-        } else if (apiClient && authKeyHex) {
-          try {
-            await apiClient.deleteFact(fact.existingFactId, authKeyHex);
-            logger.info(`LLM dedup: UPDATE — deleted ${fact.existingFactId}, storing replacement`);
-          } catch (delErr) {
-            logger.warn(`LLM dedup: UPDATE delete failed for ${fact.existingFactId}: ${delErr instanceof Error ? delErr.message : String(delErr)}`);
-          }
-        }
-        superseded++;
-        // Fall through to store the new replacement fact below.
-      }
-
-      // ADD (default) or UPDATE (after tombstoning old) — proceed to store.
-      // The cosine-based store-time dedup below provides an additional safety net.
-
-      // Store-time near-duplicate check: search vault before writing.
-      let effectiveImportance = fact.importance;
-
-      if (STORE_DEDUP_ENABLED && embeddingResult) {
-        const dupResult = await searchForNearDuplicates(
-          fact.text,
-          embeddingResult.embedding,
-          allIndices,
-          logger,
-        );
-
-        if (dupResult) {
-          const action = shouldSupersede(fact.importance, dupResult.match);
-          if (action === 'skip') {
-            logger.info(
-              `Store-time dedup: skipping "${fact.text.slice(0, 60)}…" (sim=${dupResult.similarity.toFixed(3)}, existing ID=${dupResult.match.id})`,
-            );
-            skipped++;
-            continue;
-          }
-          // action === 'supersede': delete old fact, inherit higher importance
-          if (isSubgraphMode()) {
-            const tombstone: FactPayload = {
-              id: dupResult.match.id,
-              timestamp: new Date().toISOString(),
-              owner: subgraphOwner || userId!,
-              encryptedBlob: '00',
-              blindIndices: [],
-              decayScore: 0,
-              source: 'tombstone',
-              contentFp: '',
-              agentId: 'openclaw-plugin-auto',
-              version: PROTOBUF_VERSION_V4,
-            };
-            pendingPayloads.push(encodeFactProtobuf(tombstone));
-            logger.info(
-              `Store-time dedup: queued supersede for ${dupResult.match.id} (sim=${dupResult.similarity.toFixed(3)})`,
-            );
-          } else if (apiClient && authKeyHex) {
-            try {
-              await apiClient.deleteFact(dupResult.match.id, authKeyHex);
-              logger.info(
-                `Store-time dedup: superseding ${dupResult.match.id} (sim=${dupResult.similarity.toFixed(3)})`,
-              );
-            } catch (delErr) {
-              logger.warn(
-                `Store-time dedup: failed to delete superseded fact ${dupResult.match.id}: ${delErr instanceof Error ? delErr.message : String(delErr)}`,
-              );
-            }
-          }
-          // Inherit the old fact's real (blob) importance; decayScore carries none (#789).
-          effectiveImportance = Math.max(fact.importance, dupResult.match.importance);
-          superseded++;
-        }
-      }
+      // plan.kind === 'store'. A supersede decision inherits the old fact's real
+      // (blob) importance; decayScore carries none (#789).
+      const effectiveImportance =
+        plan.inheritedImportance !== undefined
+          ? Math.max(fact.importance, plan.inheritedImportance)
+          : fact.importance;
 
       const factSource = sourceOverride || 'auto-extraction';
 
@@ -1795,7 +1763,7 @@ async function storeExtractedFacts(
       //
       // On any error (subgraph, decrypt, WASM), the helper returns [] and we
       // fall back to Phase 1 behaviour.
-      let contradictionSkipNew = false;
+      let decisions: ContradictionDecision[] = [];
       if (
         isSubgraphMode() &&
         fact.entities &&
@@ -1803,7 +1771,6 @@ async function storeExtractedFacts(
         embeddingResult
       ) {
         const newClaimObj = JSON.parse(blobPlaintext) as Record<string, unknown>;
-        let decisions: ContradictionDecision[] = [];
         try {
           decisions = await detectAndResolveContradictions({
             newClaim: newClaimObj,
@@ -1840,22 +1807,8 @@ async function storeExtractedFacts(
 
         for (const decision of decisions) {
           if (decision.action === 'supersede_existing') {
-            const tombstone: FactPayload = {
-              id: decision.existingFactId,
-              timestamp: new Date().toISOString(),
-              owner: subgraphOwner || userId!,
-              encryptedBlob: '00',
-              blindIndices: [],
-              decayScore: 0,
-              source: 'tombstone',
-              contentFp: '',
-              agentId: 'openclaw-plugin-auto',
-              version: PROTOBUF_VERSION_V4,
-            };
-            pendingPayloads.push(encodeFactProtobuf(tombstone));
-            superseded++;
             logger.info(
-              `Auto-resolve: queued supersede for ${decision.existingFactId.slice(0, 10)}… ` +
+              `Auto-resolve: supersede for ${decision.existingFactId.slice(0, 10)}… ` +
                 `(sim=${decision.similarity.toFixed(3)}, entity=${decision.entityId})`,
             );
           } else if (decision.action === 'skip_new') {
@@ -1870,12 +1823,20 @@ async function storeExtractedFacts(
                   `(sim=${decision.similarity.toFixed(3)}, entity=${decision.entityId})`,
               );
             }
-            contradictionSkipNew = true;
           }
         }
       }
 
-      if (contradictionSkipNew) {
+      // Combine the plan's replacement with the resolver's decisions. A resolver
+      // skip_new drops the replacement AND every tombstone (the old fact stays
+      // active); otherwise each old id is tombstoned once.
+      // An explicit `replaces` (skipStoreGate) was decided by the host and, for a
+      // pinned target, confirmed by the user: the resolver cannot veto it.
+      const resolved = resolveReplacements(plan, decisions, tombstonedIds, { explicitReplace: !!opts?.skipStoreGate });
+      if (resolved.dropped) {
+        if (plan.replaceId) {
+          logger.info(`Replacement dropped — keeping ${plan.replaceId} active (no tombstone queued)`);
+        }
         skipped++;
         continue;
       }
@@ -1898,7 +1859,13 @@ async function storeExtractedFacts(
           encryptedEmbedding: embeddingResult?.encryptedEmbedding,
         });
         pendingPayloads.push(protobuf);
+        payloadKinds.push('fact');
         preparedForSubgraph++;
+        // The replacement passed every check: now queue the tombstone(s).
+        for (const oldId of resolved.tombstones) {
+          await tombstoneFact(oldId, plan.replaceId === oldId ? `Replace (${plan.replaceSource})` : 'Auto-resolve');
+        }
+        superseded += resolved.tombstones.length;
       } else {
         const payload: StoreFactPayload = {
           id: factId,
@@ -1913,6 +1880,11 @@ async function storeExtractedFacts(
         };
         await apiClient.store(userId, [payload], authKeyHex);
         stored++;
+        // Store first, then delete the old fact: a failed store leaves it active.
+        for (const oldId of resolved.tombstones) {
+          await tombstoneFact(oldId, plan.replaceId === oldId ? `Replace (${plan.replaceSource})` : 'Auto-resolve');
+        }
+        superseded += resolved.tombstones.length;
       }
     } catch (err: unknown) {
       // Check for 403 / quota exceeded — invalidate billing cache so next
@@ -1924,7 +1896,7 @@ async function storeExtractedFacts(
         break; // Stop trying to store remaining facts — they'll all fail too
       }
       // Otherwise log and continue — individual fact failures shouldn't block remaining facts
-      logger.warn(`Failed to store fact "${fact.text.slice(0, 60)}…": ${factErrMsg}`);
+      logger.warn(`Failed to store a fact (${err instanceof Error ? err.name : typeof err}): ${factErrMsg}`);
       failedFacts++;
     }
   }
@@ -1944,7 +1916,13 @@ async function storeExtractedFacts(
     const batchConfig = { ...getSubgraphConfig(), authKeyHex: authKeyHex!, walletAddress: subgraphOwner ?? undefined };
     try {
       const submitResult = await submitFactBatchOnChain(pendingPayloads, batchConfig);
-      stored += submitResult.batchSize;
+      // `batchSize` counts tombstones too; report the number of FACTS stored.
+      stored += countStoredFacts({
+        success: submitResult.success,
+        batchSize: submitResult.batchSize,
+        factPayloads: payloadKinds.filter((k) => k === 'fact').length,
+        tombstonePayloads: payloadKinds.filter((k) => k === 'tombstone').length,
+      });
       for (const g of submitResult.groupResults) {
         logger.info(`Batch group of ${g.batchSize}: submitted on-chain (tx=${g.txHash.slice(0, 10)}…)`);
       }
@@ -1974,6 +1952,11 @@ async function storeExtractedFacts(
 
   if (stored > 0 || superseded > 0 || skipped > 0 || failedFacts > 0) {
     logger.info(`Auto-extraction results: stored=${stored}, superseded=${superseded}, skipped=${skipped}, failed=${failedFacts}`);
+  }
+  if (judgeCycle.stats.calls > 0 || judgeCycle.stats.judged > 0 || judgeCycle.stats.fallback > 0) {
+    logger.info(
+      `Same-fact judge: judged=${judgeCycle.stats.judged} superseded=${judgeCycle.stats.superseded} fallback=${judgeCycle.stats.fallback}`,
+    );
   }
 
   // If ANY batch failed, throw — even if some facts were stored earlier.
@@ -2356,7 +2339,58 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
     ensureInit: () => ensureInitialized(logger),
     isPaired: () =>
       !(needsSetup || !encryptionKey || !dedupKey || !authKeyHex || !userId || !apiClient),
-    storeFacts: (facts) => storeExtractedFacts(facts, logger, 'explicit'),
+    storeFacts: (facts, storeOpts) => storeExtractedFacts(facts, logger, 'explicit', storeOpts),
+    // Explicit write gate (same-fact judge plan, P3c): core decideWrite in
+    // explicit mode (exact_only with force). Never replaces silently: a close
+    // match is returned to the host, which decides (replaces / force / nothing).
+    gate: (input) =>
+      gateExplicitSave(
+        {
+          threshold: getStoreDedupThreshold(),
+          log: (m) => logger.info(m),
+          embed: async (text) => {
+            const r = await generateEmbeddingAndLSH(text, logger);
+            return r ? { embedding: r.embedding, lshBuckets: r.lshBuckets } : null;
+          },
+          loadCandidates: (text, entities, lshBuckets) =>
+            loadWriteCandidates(
+              [
+                ...generateBlindIndices(text),
+                ...lshBuckets,
+                ...computeEntityTrapdoors(entities as ExtractedFact['entities']),
+              ],
+              logger,
+            ),
+          // Look up the fact `replaces` names (memory/replace-lookup.ts).
+          // Owner-scoped; a forgotten fact reads as inactive, a digest as
+          // missing. Self-hosted mode has no get-by-id: same trapdoor lookup
+          // as memory_get.
+          lookupReplaceTarget: (id) => {
+            if (!encryptionKey || !authKeyHex) return Promise.resolve({ status: 'missing' } as ReplaceLookup);
+            const key = encryptionKey;
+            const auth = authKeyHex;
+            return buildReplaceLookup({
+              fetchSubgraphFact: isSubgraphMode()
+                ? async (factId) => {
+                    if (!subgraphOwner) throw new Error('no smart account address');
+                    return fetchFactByIdAnyState(subgraphOwner, factId, auth);
+                  }
+                : undefined,
+              searchSelfHosted:
+                !isSubgraphMode() && apiClient && userId
+                  ? async (factId) => {
+                      const hits = await apiClient!.search(userId!, [factId], 10, auth);
+                      return hits.find((c) => c.fact_id === factId)?.encrypted_blob ?? null;
+                    }
+                  : undefined,
+              decrypt: (hex) => decryptFromHex(hex, key),
+              isDigest: (plain) => isDigestBlob(plain),
+              isPinned: (plain) => blobIsPinned(plain),
+            })(id);
+          },
+        },
+        input,
+      ),
   });
 
   // -------------------------------------------------------------------

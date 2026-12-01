@@ -110,6 +110,7 @@ import type {
 import type { TrMemorySaveFn, TrMemorySaveInput } from './memory-runtime.js';
 import type { TrCurationFn, TrCurationInput } from './curation-runtime.js';
 import type { CurationOp } from './curation-op.js';
+import { normalizeForce, normalizeReplaces } from './save-params.js';
 
 // ---------------------------------------------------------------------------
 // Types — loose on purpose. The plugin does not import OpenClaw's type
@@ -567,8 +568,9 @@ export function createMemoryGetTool(runtime: TrMemoryPluginRuntimeLike): AgentTo
  * TRUTHFULNESS CONTRACT (the bug fix):
  *   - missing/empty text → ok:false, store NOT called (no silent no-op).
  *   - store ok:true + stored>=1 → "Saved" (true).
- *   - store ok:true + stored===0 → "near-duplicate, not stored" (the agent
- *     must NOT say "Saved" here).
+ *   - store ok:true + stored===0 → nothing written; the result says why
+ *     (already_stored / possible_duplicate / confirmation_required), and the
+ *     agent must NOT say "Saved" here.
  *   - store ok:false → the error is surfaced; the agent relays the failure
  *     instead of fabricating success.
  *
@@ -587,8 +589,10 @@ export function createMemorySaveTool(store: TrMemorySaveFn): AgentToolLike {
       'memory vault. Use this when the user explicitly asks to remember / save / ' +
       'note / not-forget something ("remember X", "save X", "note X", "don’t ' +
       'forget X"). Returns a truthful ok + stored count: relay that verbatim — ' +
-      'say "Saved" only when stored >= 1; if stored is 0 the fact was a ' +
-      'near-duplicate; if ok is false, tell the user the store failed. ' +
+      'say "Saved" only when stored >= 1; if stored is 0, read the result: ' +
+      'already_stored means nothing new to save; possible_duplicate names the ' +
+      'similar memory, so call again with replaces or force as the result says; ' +
+      'if ok is false, tell the user the store failed. ' +
       'This tool ONLY stores a NEW fact — it does not pin, unpin, retype, or ' +
       're-scope an existing one. Curate an EXISTING memory with the dedicated ' +
       'tools: `memory_pin` / `memory_unpin` / `memory_retype` / ' +
@@ -642,6 +646,21 @@ export function createMemorySaveTool(store: TrMemorySaveFn): AgentToolLike {
           },
           description: 'Optional structured entities to aid search trapdoors.',
         },
+        force: {
+          type: 'boolean',
+          description:
+            'Set true only after a possible_duplicate result, when the new text is a separate fact: keeps both memories.',
+        },
+        replaces: {
+          type: 'string',
+          description:
+            'Id of a stored memory (from a possible_duplicate result or a memory_search result) that the new text corrects or updates. The new memory is stored and the old one is replaced.',
+        },
+        confirm_token: {
+          type: 'string',
+          description:
+            'Only for a pinned memory named by replaces. The first call returns confirmation_required with a message and a confirm_token and changes nothing. Ask the user; only after they said yes, call again with the same arguments and this token.',
+        },
       },
       required: ['text'],
       additionalProperties: false,
@@ -693,6 +712,12 @@ export function createMemorySaveTool(store: TrMemorySaveFn): AgentToolLike {
       }
       if (entities.length > 0) input.entities = entities;
 
+      if (normalizeForce(raw.force)) input.force = true;
+      const replaces = normalizeReplaces(raw.replaces);
+      if (replaces) input.replaces = replaces;
+      const confirmToken = readStringParam(raw, 'confirm_token');
+      if (confirmToken) input.confirmToken = confirmToken;
+
       try {
         const result = await store(input);
         // Truthful message the agent can relay verbatim. The branching here is
@@ -701,10 +726,12 @@ export function createMemorySaveTool(store: TrMemorySaveFn): AgentToolLike {
           ? `Could not store that memory: ${result.error ?? 'unknown error'}.`
           : result.stored > 0
             ? `Saved ${result.stored} memor${result.stored === 1 ? 'y' : 'ies'} to the encrypted vault.`
-            : 'No new memory stored — it is a near-duplicate of one already in the vault.';
+            : result.message ?? 'Nothing was written.';
         return jsonResult({
           ok: result.ok,
           stored: result.stored,
+          ...(result.action ? { action: result.action } : {}),
+          ...(result.details ?? {}),
           ...(result.error ? { error: result.error } : {}),
           message,
         });

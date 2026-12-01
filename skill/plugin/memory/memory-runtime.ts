@@ -143,6 +143,12 @@ export interface TrMemorySaveInput {
   scope?: MemoryScope;
   /** Decision-with-reasoning "because Y" clause (type='commitment'/'claim'). */
   reasoning?: string;
+  /** `force=true`: keep both facts when a similar one exists; only an exact duplicate is stopped. */
+  force?: boolean;
+  /** Id of a stored fact this one replaces (the old fact is tombstoned after the new one is stored). */
+  replaces?: string;
+  /** `confirm_token` from a `confirmation_required` result (replacing a pinned fact). */
+  confirmToken?: string;
 }
 
 /**
@@ -157,6 +163,17 @@ export interface TrMemorySaveResult {
   stored: number;
   /** Present iff ok:false — the reason the store path did not persist. */
   error?: string;
+  /**
+   * Outcome of the explicit write gate (same names as MCP / Hermes):
+   * `stored`, `replaced`, `already_stored`, `possible_duplicate`,
+   * `confirmation_required` (pinned `replaces`), `skipped` (a later check
+   * dropped the write). Absent on a failure.
+   */
+  action?: 'stored' | 'replaced' | 'already_stored' | 'possible_duplicate' | 'confirmation_required' | 'skipped';
+  /** Text for the agent to read; the tool uses it instead of its default message. */
+  message?: string;
+  /** Extra result fields (`existing_fact_id`, `existing_text`, `confirm_token`, ...). */
+  details?: Record<string, unknown>;
 }
 
 /**
