@@ -85,9 +85,19 @@ REMEMBER = {
                     "you believe the extractor would paraphrase. For ordinary "
                     "'remember X' intents, omit this param + trust the "
                     "auto-extract path. Also use force=true after a "
-                    "possible_duplicate result when the new text adds or "
-                    "changes information. An exact copy of a stored memory "
+                    "possible_duplicate result when the new text is a "
+                    "separate fact (to correct or update the stored memory, "
+                    "use replaces instead). An exact copy of a stored memory "
                     "is never written again, even with force=true."
+                ),
+            },
+            "replaces": {
+                "type": "string",
+                "description": (
+                    "Fact id of one stored memory that this text corrects or "
+                    "updates. Use it after a possible_duplicate result (it "
+                    "names the id). The new text is stored and the old memory "
+                    "is removed in one call. Leave it out for a new fact."
                 ),
             },
             "allow_sensitive": {

@@ -53,6 +53,7 @@ from .operations import (
     pin_fact,
     unpin_fact,
     get_fact_pin_status,
+    get_fact_state,
     find_existing_content_fps,
     fetch_recent_facts as _fetch_recent_facts,
     # internal#448 — byte-capped batching + halve-on-simfail hoisted into the
@@ -1743,6 +1744,20 @@ class TotalReclaw:
         await self._ensure_address()
         await self._ensure_registered()
         return await get_fact_pin_status(
+            fact_id=fact_id,
+            keys=self._keys,
+            owner=self._wallet_address,
+            relay=self._relay,
+        )
+
+    async def get_fact_state(self, fact_id: str) -> dict:
+        """``{"active", "pinned"}`` of ``fact_id`` (see
+        :func:`totalreclaw.operations.get_fact_state`). ``active`` is False for
+        an unknown id, another account's id, an inactive fact and a tombstone.
+        Raises when the state cannot be read -- callers change nothing."""
+        await self._ensure_address()
+        await self._ensure_registered()
+        return await get_fact_state(
             fact_id=fact_id,
             keys=self._keys,
             owner=self._wallet_address,

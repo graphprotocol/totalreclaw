@@ -177,10 +177,10 @@ def _gate_response(decision) -> Optional[str]:
         **base,
         "possible_duplicate": True,
         "reason": (
-            "A very similar memory is already stored (existing_text). Nothing "
-            "was written. If the new text says the same thing, do nothing. If "
-            "it adds or changes information, call totalreclaw_remember again "
-            "with force=true." + pinned_note
+            f'A similar memory is already stored: "{m.text}". If the new text '
+            "corrects or updates it, call totalreclaw_remember again with "
+            f'replaces="{m.fact_id}". If it is a separate fact, call again with '
+            "force=true. If it says the same thing, do nothing." + pinned_note
         ),
     })
 
@@ -207,7 +207,9 @@ async def remember(
     (cosine >= 0.85) asks the agent to confirm with ``force=true``.
     ``gate_mode="exact_only"`` (the USER.md mirror and reconcile, which have
     no agent to confirm) only skips exact duplicates. ``gate_exclude_ids``
-    leaves out facts the caller is about to replace.
+    leaves out facts the caller is about to replace. The optional ``replaces``
+    argument names one stored memory to update: the new text is stored, then the
+    old memory is tombstoned (a pinned one needs the user's confirmation first).
     """
     from totalreclaw.agent.extraction import (
         VALID_MEMORY_TYPES,
@@ -266,6 +268,42 @@ async def remember(
     # rest. Counter surfaces in `totalreclaw_status` for observability.
     force_write = bool(args.get("force", False))
 
+    # ``replaces`` (same-fact judge plan, P1): the host updates one stored
+    # memory in a single call. Validate before anything is embedded or written.
+    gate_exclude_ids = list(gate_exclude_ids or ())
+    replaces_id: Optional[str] = None
+    raw_replaces = args.get("replaces")
+    if raw_replaces is not None and raw_replaces != "":
+        if not isinstance(raw_replaces, str) or not raw_replaces.strip():
+            return json.dumps({"error": "replaces must be a fact id string"})
+        replaces_id = raw_replaces.strip()
+        try:
+            replaced_state = await client.get_fact_state(replaces_id)
+        except Exception as e:
+            logger.warning("totalreclaw_remember: replaces lookup failed (%s)", type(e).__name__)
+            return json.dumps({"stored": False, "error": "Could not check the memory named in replaces. Nothing was written."})
+        if not replaced_state.get("active"):
+            # Unknown id, another account's id and an inactive fact answer the same.
+            return json.dumps({
+                "stored": False,
+                "error": "replaces: no active memory with that id. Nothing was written.",
+            })
+        if replaced_state.get("pinned") and not kwargs.get("_skip_confirm"):
+            from totalreclaw.pin_confirm import confirm_or_notice
+
+            pin_notice = confirm_or_notice(
+                "remember",
+                replaces_id,
+                f"{replaces_id}|{text}",
+                _confirm_token if isinstance(_confirm_token, str) else None,
+                kwargs.get("session_id") if isinstance(kwargs.get("session_id"), str) else None,
+            )
+            if pin_notice is not None:
+                return json.dumps(pin_notice)
+        # An update is usually a near duplicate of the fact it replaces: leave
+        # that fact out of the gate, or the host would loop on possible_duplicate.
+        gate_exclude_ids.append(replaces_id)
+
     # An explicit remember brings a forgotten fact back (#605, H13). Release
     # the forget-ledger entry BEFORE the F7 suppression and the write gate:
     # the user's intent to un-forget does not depend on whether a write
@@ -297,7 +335,7 @@ async def remember(
                 return json.dumps(forgotten)
         _release_forgotten(client, text, embedding)
 
-    if not force_write and state.manual_remember_is_dup_of_pending(text):
+    if not force_write and replaces_id is None and state.manual_remember_is_dup_of_pending(text):
         state.increment_suppressed_writes()
         logger.info(
             "totalreclaw_remember suppressed (duplicate of pending auto-extract): %r",
@@ -451,13 +489,33 @@ async def remember(
             **write_kw,
         )
         record_write(client, fact_id, text, embedding)
-        return json.dumps({
+        result = {
             "stored": True,
             "fact_id": fact_id,
             "type": fact_type,
             "scope": scope,
             "importance": importance_val,
-        })
+        }
+        if replaces_id is not None:
+            # Store first, then tombstone the old fact. An update is not a user
+            # forget: the forget ledger does not get the old text.
+            try:
+                forgotten = await client.forget(
+                    replaces_id, suppress_reextraction=False, profile="interactive",
+                )
+                done = bool(forgotten["success"]) if forgotten is not None else False
+            except Exception as fe:
+                logger.warning("totalreclaw_remember: replaced memory not forgotten (%s)", type(fe).__name__)
+                done = False
+            if done:
+                result["replaced_fact_id"] = replaces_id
+            else:
+                result["replaced"] = False
+                result["replace_error"] = (
+                    "The new memory is stored, but the old one could not be removed. "
+                    "Call totalreclaw_forget with its fact_id if it should go."
+                )
+        return json.dumps(result)
     except RelayWriteQuotaExceeded as e:
         # #747: a structured refusal, not the raw httpx string.
         logger.warning("totalreclaw_remember refused: monthly write quota used up")
