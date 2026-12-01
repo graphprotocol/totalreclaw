@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { NO_RECOVERY_COPY, PASSKEY_NOT_BACKUP_COPY, FORGET_DEVICE_CONFIRM, DEVICE_FORGETS_COPY } from "./recoveryStatusCopy";
+import { NO_RECOVERY_COPY, PASSKEY_NOT_BACKUP_COPY, FORGET_DEVICE_CONFIRM, FORGET_DEVICE_SUMMARY, DEVICE_FORGETS_COPY } from "./recoveryStatusCopy";
 
 describe("recovery copy", () => {
   it("says when this device forgets the vault, and that the phrase is then needed", () => {
@@ -17,5 +17,15 @@ describe("recovery copy", () => {
   it("forgetting a device asks for the phrase and does not promise the passkey", () => {
     expect(FORGET_DEVICE_CONFIRM).toMatch(/recovery phrase/);
     expect(FORGET_DEVICE_CONFIRM).toMatch(/passkey alone won/);
+  });
+
+  it("forgetting a device says what it removes and what it leaves", () => {
+    for (const copy of [FORGET_DEVICE_CONFIRM, FORGET_DEVICE_SUMMARY]) {
+      expect(copy).toMatch(/every vault’s keys/);
+      expect(copy).toMatch(/app’s other data in this browser/);
+      expect(copy).toMatch(/does not delete your memories/);
+      expect(copy).toMatch(/passkeys in your passkey manager/);
+      expect(copy).toMatch(/other open tab/);
+    }
   });
 });

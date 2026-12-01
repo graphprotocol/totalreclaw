@@ -63,7 +63,7 @@ try {
     lis.map((li) => li.querySelectorAll("span")[1]?.textContent?.trim() ?? ""),
   );
   await page.getByText("I’ve written it down").click();
-  await page.getByText("Confirm your backup").waitFor({ timeout: 10000 });
+  await page.getByText("Confirm your recovery phrase").waitFor({ timeout: 10000 });
   const labels = await page.$$("label");
   for (const label of labels) {
     const span = await label.$("span");
@@ -132,6 +132,7 @@ try {
   check("another vault's phrase is refused", true);
   page.once("dialog", (d) => d.accept());
   await page.getByRole("button", { name: "Forget this device" }).click();
+  await page.getByText("Everything this app stored in this browser is gone.").waitFor({ timeout: 10000 });
   await page.getByText("Create a vault", { exact: true }).waitFor({ timeout: 10000 });
   check("Forget this device frees a locked device", true);
 } catch (e) {

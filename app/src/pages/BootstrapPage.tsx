@@ -23,14 +23,11 @@ type Step =
   | "import"
   | "working";
 
-/** Pick `n` distinct 0-based positions from `len` words (backup challenge). */
-function pickPositions(len: number, n: number): number[] {
-  const pool = Array.from({ length: len }, (_, i) => i);
-  for (let i = pool.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [pool[i], pool[j]] = [pool[j], pool[i]];
-  }
-  return pool.slice(0, n).sort((a, b) => a - b);
+export const PHRASE_WORDS = 12;
+
+/** The words in typed or pasted text: case, line breaks and "1." numbering don't matter. */
+function splitWords(text: string): string[] {
+  return text.toLowerCase().match(/[a-z]+/g) ?? [];
 }
 
 function Shell({ children }: { children: React.ReactNode }) {
@@ -89,8 +86,8 @@ export function BootstrapPage() {
   const platform = currentPasskeyPlatform();
   const [step, setStep] = useState<Step>("checking");
   const [phrase, setPhrase] = useState("");
-  const [positions, setPositions] = useState<number[]>([]);
-  const [answers, setAnswers] = useState<Record<number, string>>({});
+  const [answers, setAnswers] = useState<string[]>([]);
+  const [left, setLeft] = useState<boolean[]>([]); // boxes the user has left once
   const [imported, setImported] = useState(false);
   const [importValue, setImportValue] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -103,8 +100,8 @@ export function BootstrapPage() {
   const clearPhrase = useCallback(() => {
     setPhrase("");
     setImportValue("");
-    setPositions([]);
-    setAnswers({});
+    setAnswers([]);
+    setLeft([]);
   }, []);
 
   const doBootstrap = useCallback(
@@ -128,8 +125,8 @@ export function BootstrapPage() {
     const p = generatePhrase();
     setPhrase(p);
     setImported(false);
-    setPositions([]);
-    setAnswers({});
+    setAnswers([]);
+    setLeft([]);
     setError(null);
     setStep("show-phrase");
   }, [generatePhrase]);
@@ -159,14 +156,24 @@ export function BootstrapPage() {
   }, []);
 
   const beginBackupCheck = useCallback(() => {
-    setPositions(pickPositions(words.length, 3));
-    setAnswers({});
+    setAnswers([]);
+    setLeft([]);
     setStep("confirm-backup");
-  }, [words.length]);
+  }, []);
 
-  const backupOk =
-    positions.length > 0 &&
-    positions.every((p) => (answers[p] ?? "").trim().toLowerCase() === words[p]);
+  const wordOk = (i: number) => splitWords(answers[i] ?? "").join(" ") === words[i];
+  const backupOk = words.length === PHRASE_WORDS && words.every((_, i) => wordOk(i));
+
+  /**
+   * Put several words into the boxes: the whole phrase fills from the first
+   * box, part of it from box `i`. False when they don't fit, so nothing is cut.
+   */
+  const spread = (i: number, given: string[]): boolean => {
+    const from = given.length === words.length ? 0 : i;
+    if (from + given.length > words.length) return false;
+    setAnswers((a) => words.map((_, n) => given[n - from] ?? a[n] ?? ""));
+    return true;
+  };
 
   // ---- render ----
 
@@ -277,7 +284,7 @@ export function BootstrapPage() {
       <Shell>
         <h1 className="font-display text-2xl font-semibold text-ink">Write this down</h1>
         <p className="mt-2 text-ink-muted">
-          {NO_RECOVERY_COPY} Keep it somewhere safe and private.
+          {NO_RECOVERY_COPY} Keep it somewhere safe and private. Next, you’ll type all 12 words.
         </p>
         <p className="mt-2 text-ink-muted">{PASSKEY_NOT_BACKUP_COPY}</p>
         <ol className="mt-6 grid grid-cols-2 gap-2 rounded-card bg-surface p-4 shadow-soft">
@@ -301,22 +308,44 @@ export function BootstrapPage() {
   if (step === "confirm-backup") {
     return (
       <Shell>
-        <h1 className="font-display text-2xl font-semibold text-ink">Confirm your backup</h1>
-        <p className="mt-2 text-ink-muted">Type these words from your phrase to confirm you saved it.</p>
-        <div className="mt-6 space-y-4">
-          {positions.map((p) => (
-            <label key={p} className="block">
-              <span className="text-sm font-semibold text-ink-muted">Word #{p + 1}</span>
-              <input
-                value={answers[p] ?? ""}
-                onChange={(e) => setAnswers((a) => ({ ...a, [p]: e.target.value }))}
-                autoCapitalize="off"
-                autoCorrect="off"
-                spellCheck={false}
-                className="mt-1 w-full rounded-control bg-surface px-4 py-3 font-mono text-ink ring-1 ring-hairline focus:outline-none focus:ring-2 focus:ring-clay"
-              />
-            </label>
-          ))}
+        <h1 className="font-display text-2xl font-semibold text-ink">Confirm your recovery phrase</h1>
+        <p className="mt-2 text-ink-muted">
+          Type all 12 words from your own copy, or paste them into any box. This device doesn’t keep your
+          phrase, so this is the last chance to find a mistake in your copy.
+        </p>
+        <div className="mt-6 grid grid-cols-2 gap-4">
+          {words.map((_, i) => {
+            const wrong = left[i] && !!answers[i] && !wordOk(i);
+            return (
+              <label key={i} className="block">
+                <span className="text-sm font-semibold text-ink-muted">Word #{i + 1}</span>
+                <input
+                  value={answers[i] ?? ""}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    const given = splitWords(value);
+                    if (given.length > 1 && spread(i, given)) return;
+                    setAnswers((a) => words.map((_, n) => (n === i ? value : (a[n] ?? ""))));
+                  }}
+                  onPaste={(e) => {
+                    // Read here: an <input> would join pasted lines into one word.
+                    const given = splitWords(e.clipboardData.getData("text"));
+                    if (given.length < 2) return;
+                    e.preventDefault();
+                    spread(i, given);
+                  }}
+                  onBlur={() => setLeft((l) => words.map((_, n) => n === i || !!l[n]))}
+                  aria-invalid={wrong}
+                  autoCapitalize="off"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  className="mt-1 w-full rounded-control bg-surface px-4 py-3 font-mono text-ink ring-1 ring-hairline focus:outline-none focus:ring-2 focus:ring-clay"
+                />
+                {wrong && <span className="mt-1 block text-xs text-clay-deep">Check this word</span>}
+              </label>
+            );
+          })}
         </div>
         <button
           disabled={!backupOk}

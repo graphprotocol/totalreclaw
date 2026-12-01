@@ -14,8 +14,15 @@ export const PASSKEY_NOT_BACKUP_COPY =
 export const PHRASE_NOT_STORED_COPY =
   "This browser doesn’t keep your recovery phrase, so it can’t show it to you again.";
 
-export const FORGET_DEVICE_CONFIRM =
-  "Forget this device? Your vault stays safe on-chain — this only removes the keys from this browser. Make sure you have your recovery phrase: your passkey alone won’t bring you back.";
+export const FORGET_DEVICE_SUMMARY =
+  "This removes every vault’s keys and this app’s other data in this browser. It does not delete your memories, or the passkeys in your passkey manager. Any other open tab that is already unlocked stays unlocked until you lock or close it.";
+
+export const FORGET_DEVICE_CONFIRM = `Forget this device?\n\n${FORGET_DEVICE_SUMMARY}\n\nMake sure you have your recovery phrase: your passkey alone won’t bring you back.`;
+
+export const FORGET_DEVICE_DONE = "Everything this app stored in this browser is gone.";
+
+export const FORGET_DEVICE_FAILED =
+  "Couldn’t forget this device. Some data may still be in this browser. Try again, or clear this site’s data in your browser settings.";
 
 /**
  * The sliding TTL in idb.ts: `created_at` moves on a passkey unlock and on every

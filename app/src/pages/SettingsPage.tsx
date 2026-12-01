@@ -11,6 +11,8 @@ import type { VaultItem } from "../lib/types";
 import {
   DEVICE_FORGETS_COPY,
   FORGET_DEVICE_CONFIRM,
+  FORGET_DEVICE_FAILED,
+  FORGET_DEVICE_SUMMARY,
   NO_RECOVERY_COPY,
   PASSKEY_NOT_BACKUP_COPY,
   PHRASE_NOT_STORED_COPY,
@@ -52,14 +54,21 @@ export function SettingsPage() {
     enabled: !!keys,
   });
   const [busy, setBusy] = useState(false);
+  const [forgetError, setForgetError] = useState<string | null>(null);
 
   const onForget = async () => {
     if (!confirm(FORGET_DEVICE_CONFIRM)) {
       return;
     }
     setBusy(true);
-    await forgetDevice();
-    navigate("/unlock", { replace: true });
+    setForgetError(null);
+    try {
+      await forgetDevice();
+      navigate("/unlock", { replace: true });
+    } catch {
+      setForgetError(FORGET_DEVICE_FAILED);
+      setBusy(false);
+    }
   };
 
   return (
@@ -130,9 +139,9 @@ export function SettingsPage() {
         <section className="mt-6 rounded-card border border-clay/30 bg-surface p-5 shadow-soft">
           <h2 className="font-display text-lg font-semibold text-clay-deep">Danger zone</h2>
           <p className="mt-2 text-sm text-ink-muted">
-            Forget this device — removes the encrypted keys from this browser only. Your on-chain
-            vault is untouched.
+            {FORGET_DEVICE_SUMMARY}
           </p>
+          {forgetError && <p className="mt-2 text-sm text-clay-deep">{forgetError}</p>}
           <button
             onClick={onForget}
             disabled={busy}

@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { useCrypto } from "../contexts/CryptoContext";
 import { isMnemonicValid } from "../lib/crypto";
 import { mapUnlockError } from "../lib/errorTaxonomy";
-import { FORGET_DEVICE_CONFIRM } from "../lib/recoveryStatusCopy";
+import { FORGET_DEVICE_CONFIRM, FORGET_DEVICE_DONE, FORGET_DEVICE_FAILED } from "../lib/recoveryStatusCopy";
 import type { BootstrapIntent } from "./BootstrapPage";
 
 /**
@@ -65,6 +65,7 @@ export function UnlockPage() {
   const [phrase, setPhrase] = useState("");
   // No-vault branch only: front door first, phrase entry behind "I already have one".
   const [noVaultView, setNoVaultView] = useState<"front" | "recover">("front");
+  const [forgotten, setForgotten] = useState(false);
   const [recoveryFailed, setRecoveryFailed] = useState(false);
 
   const goVault = useCallback(() => navigate("/memory", { replace: true }), [navigate]);
@@ -113,8 +114,36 @@ export function UnlockPage() {
 
   const handleForget = useCallback(async () => {
     if (!confirm(FORGET_DEVICE_CONFIRM)) return;
-    await runGuarded(forgetDevice);
-  }, [runGuarded, forgetDevice]);
+    setBusy(true);
+    setError(null);
+    setForgotten(false);
+    setPhrase("");
+    try {
+      await forgetDevice();
+      setForgotten(true);
+    } catch {
+      setError(FORGET_DEVICE_FAILED);
+    } finally {
+      setBusy(false);
+    }
+  }, [forgetDevice]);
+
+  // On every view: leftovers (an expired or unreadable record) can exist even
+  // when this device has no vault to unlock.
+  const forget = (
+    <>
+      {forgotten && <p className="mt-6 text-center text-sm text-ink-muted">{FORGET_DEVICE_DONE}</p>}
+      <div className="flex justify-center pt-6">
+        <button
+          disabled={busy}
+          onClick={() => void handleForget()}
+          className="text-xs font-semibold text-ink-muted underline decoration-dotted hover:text-ink"
+        >
+          Forget this device
+        </button>
+      </div>
+    </>
+  );
 
   const phraseEntry = (
     <div className="mt-4">
@@ -155,6 +184,8 @@ export function UnlockPage() {
     return (
       <Shell>
         <NoVaultFrontDoor onCreate={handleCreateNew} onHaveOne={() => setNoVaultView("recover")} />
+        <ErrorBanner message={error} />
+        {forget}
       </Shell>
     );
   }
@@ -178,6 +209,7 @@ export function UnlockPage() {
             Create a new vault instead
           </button>
         </div>
+        {forget}
       </Shell>
     );
   }
@@ -219,15 +251,7 @@ export function UnlockPage() {
           {phraseEntry}
         </div>
       )}
-      <div className="flex justify-center pt-6">
-        <button
-          disabled={busy}
-          onClick={() => void handleForget()}
-          className="text-xs font-semibold text-ink-muted underline decoration-dotted hover:text-ink"
-        >
-          Forget this device
-        </button>
-      </div>
+      {forget}
     </Shell>
   );
 }

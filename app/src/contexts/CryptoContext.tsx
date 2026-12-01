@@ -35,7 +35,7 @@ import {
   saveVaultRecord,
   loadVaultRecord,
   hasAnyVault,
-  clearVault,
+  clearLocalRecords,
   assertNoOtherVault,
   refreshVaultRecordTtl,
 } from "../lib/vault/idb";
@@ -85,7 +85,7 @@ interface CryptoContextValue {
   withMasterKey: <T>(fn: (masterPriv: Uint8Array) => Promise<T>) => Promise<T>;
   /** Zero in-RAM keys; return to the locked screen. */
   lock: () => void;
-  /** Remove this device's wrapped keys (on-chain data untouched). */
+  /** Remove every local record of this app in this browser (on-chain data untouched). */
   forgetDevice: () => Promise<void>;
 }
 
@@ -280,8 +280,10 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
     // (biometric/PIN) per call, unwrap `wrapped_master_key`, run the signer,
     // zero the key + PRF secret. The mnemonic is never involved (A.1 preserved);
     // the master key is NEVER derived from the seed here.
-    // The OPEN vault's record, never just the first one on the device.
-    const rec = await loadVaultRecord(smartAccount ?? undefined);
+    // Fail closed: without a known open vault there is no record to pick, and
+    // "the first one on the device" could be another vault's key.
+    if (!keys || !smartAccount) throw new Error("Unlock your vault first.");
+    const rec = await loadVaultRecord(smartAccount);
     if (!rec) {
       throw new Error("No vault on this device. Restore with your recovery phrase.");
     }
@@ -300,7 +302,7 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
     } finally {
       prfSecret.fill(0);
     }
-  }, [smartAccount]);
+  }, [keys, smartAccount]);
 
   const lock = useCallback(() => {
     if (keys) {
@@ -317,14 +319,13 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
   }, [keys, queryClient]);
 
   const forgetDevice = useCallback<CryptoContextValue["forgetDevice"]>(async () => {
-    // Null when the page was loaded locked: forget the vault unlock() would open.
-    const sa = smartAccount ?? (await loadVaultRecord())?.smart_account;
+    // First, so a failure leaves the state as it was instead of claiming success.
+    await clearLocalRecords();
     lock();
-    if (sa) await clearVault(sa);
     setSmartAccount(null);
     setChainId(null);
-    setStatus((await hasAnyVault()) ? "locked" : "no-vault");
-  }, [smartAccount, lock]);
+    setStatus("no-vault");
+  }, [lock]);
 
   // Idle auto-lock (§7): a 30-minute inactivity timer, reset on
   // pointerdown/keydown/visibilitychange-to-visible, firing the existing

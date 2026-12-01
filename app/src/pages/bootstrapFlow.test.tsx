@@ -12,7 +12,8 @@ const B = "legal winner thank year wave sausage worth useful legal winner thank 
 const bootstrap = vi.fn();
 const generatePhrase = vi.fn();
 const unlockWithPhrase = vi.fn();
-vi.mock("../contexts/CryptoContext", () => ({ useCrypto: () => ({ bootstrap, generatePhrase, status: "no-vault", unlock: vi.fn(), unlockWithPhrase }) }));
+const forgetDevice = vi.fn();
+vi.mock("../contexts/CryptoContext", () => ({ useCrypto: () => ({ bootstrap, generatePhrase, status: "no-vault", unlock: vi.fn(), unlockWithPhrase, forgetDevice }) }));
 vi.mock("../lib/auth/prf-support", async (orig) => ({
   ...(await orig<typeof import("../lib/auth/prf-support")>()),
   assessPasskeySupport: async () => "ok",
@@ -65,19 +66,108 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-describe("three-word gate", () => {
-  it("Continue is disabled, and does nothing, until every word is right", async () => {
+const paste = (el: HTMLInputElement, data: string) =>
+  act(async () => {
+    const e = new Event("paste", { bubbles: true, cancelable: true });
+    Object.assign(e, { clipboardData: { getData: () => data } });
+    el.dispatchEvent(e);
+  });
+const inputs = () => [...host.querySelectorAll("input")];
+
+describe("all 12 words are confirmed", () => {
+  it("asks for every word, in order", async () => {
     await toCheck();
-    expect(host.querySelectorAll("label")).toHaveLength(3);
+    expect([...host.querySelectorAll("label span")].map((x) => x.textContent)).toEqual(
+      Array.from({ length: 12 }, (_, i) => `Word #${i + 1}`),
+    );
     expect(button("Continue").disabled).toBe(true);
-    await fillCheck(true);
+  });
+
+  for (let n = 0; n < 12; n++) {
+    it(`a wrong or missing word ${n + 1} keeps Continue disabled, and it does nothing`, async () => {
+      await toCheck();
+      await fillCheck();
+      expect(button("Continue").disabled).toBe(false);
+      for (const bad of ["zoo", ""]) {
+        await type(inputs()[n], bad);
+        expect(button("Continue").disabled).toBe(true);
+        await click("Continue");
+      }
+      expect(bootstrap).not.toHaveBeenCalled();
+    });
+  }
+
+  it("a phrase that is not 12 words can never pass", async () => {
+    generatePhrase.mockReset().mockReturnValue("legal winner");
+    await toCheck();
+    const w = ["legal", "winner"];
+    for (let i = 0; i < inputs().length; i++) await type(inputs()[i], w[i] ?? "");
     expect(button("Continue").disabled).toBe(true);
+  });
+
+  it("case and stray spaces do not matter", async () => {
+    await toCheck();
     await fillCheck();
-    const inputs = host.querySelectorAll("input");
-    await type(inputs[2], "zoo"); // two of three is not enough
-    expect(button("Continue").disabled).toBe(true);
-    await click("Continue");
-    expect(bootstrap).not.toHaveBeenCalled();
+    await type(inputs()[0], "  LEGAL ");
+    expect(button("Continue").disabled).toBe(false);
+  });
+
+  for (const [name, data] of [
+    ["one line", B],
+    ["one word per line", B.split(" ").join("\r\n")],
+    ["a numbered list", B.split(" ").map((w, i) => `${i + 1}. ${w}`).join("\n")],
+    ["upper case, extra spaces", `  ${B.toUpperCase().split(" ").join("   ")}  `],
+  ] as const) {
+    it(`pasting the whole phrase (${name}) into any box fills all 12`, async () => {
+      await toCheck();
+      await paste(inputs()[4], data);
+      expect(inputs().map((x) => x.value)).toEqual(B.split(" "));
+      expect(button("Continue").disabled).toBe(false);
+    });
+  }
+
+  it("pasting part of the phrase fills from that box on", async () => {
+    await toCheck();
+    await paste(inputs()[2], "thank year");
+    expect(inputs().map((x) => x.value).slice(0, 5)).toEqual(["", "", "thank", "year", ""]);
+  });
+
+  it("pasting part of the phrase keeps what the other boxes hold", async () => {
+    await toCheck();
+    await fillCheck();
+    await paste(inputs()[2], "thank year");
+    expect(inputs().map((x) => x.value)).toEqual(B.split(" "));
+  });
+
+  it("a paste that does not fit changes nothing", async () => {
+    await toCheck();
+    await paste(inputs()[10], "thank yellow zoo");
+    await paste(inputs()[0], `${B} zoo`);
+    expect(inputs().every((x) => x.value === "")).toBe(true);
+  });
+
+  it("typing or dictating several words into one box spreads them", async () => {
+    await toCheck();
+    await type(inputs()[0], "legal winner");
+    expect(inputs().map((x) => x.value).slice(0, 3)).toEqual(["legal", "winner", ""]);
+  });
+
+  it("names a wrong word after the box is left, not while typing, and never shows the right one", async () => {
+    await toCheck();
+    await type(inputs()[1], "winne");
+    expect(text()).not.toContain("Check this word");
+    await act(async () => inputs()[1].dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+    expect(host.querySelectorAll("label")[1].textContent).toContain("Check this word");
+    expect(inputs()[1].getAttribute("aria-invalid")).toBe("true");
+    expect(text()).not.toContain("winner");
+    await type(inputs()[1], "winner");
+    expect(text()).not.toContain("Check this word");
+  });
+
+  it("says plainly what to do", async () => {
+    await toCheck();
+    expect(text()).toContain("Type all 12 words");
+    expect(text()).toContain("This device doesn’t keep your phrase");
   });
 
   it("Continue passes exactly the confirmed phrase, and nothing else", async () => {
@@ -291,6 +381,36 @@ describe("phrase recovery on a device with no vault", () => {
     await click("Restore & enrol passkey");
     expect(unlockWithPhrase.mock.calls).toEqual([[A, { reEnrol: true }], [A, { reEnrol: true }]]);
   });
+
+  for (const view of ["front", "recover"] as const) {
+    for (const ok of [true, false]) {
+      it(`Forget this device works on the ${view} view (${ok ? "confirmed" : "declined"})`, async () => {
+        const { UnlockPage } = await import("./UnlockPage");
+        forgetDevice.mockReset().mockResolvedValue(undefined);
+        vi.stubGlobal("confirm", () => ok);
+        await act(async () => root.render(<MemoryRouter key="unlock"><UnlockPage /></MemoryRouter>));
+        if (view === "recover") {
+          await click("I already have one");
+          await type(host.querySelector("textarea")!, A);
+        }
+        await click("Forget this device");
+        expect(forgetDevice).toHaveBeenCalledTimes(ok ? 1 : 0);
+        expect(text().includes("Everything this app stored in this browser is gone")).toBe(ok);
+        if (ok) expect(heldState()).not.toContain(A);
+      });
+    }
+
+    it(`a failed Forget is reported on the ${view} view`, async () => {
+      const { UnlockPage } = await import("./UnlockPage");
+      forgetDevice.mockReset().mockRejectedValue(new Error("idb"));
+      vi.stubGlobal("confirm", () => true);
+      await act(async () => root.render(<MemoryRouter key="unlock"><UnlockPage /></MemoryRouter>));
+      if (view === "recover") await click("I already have one");
+      await click("Forget this device");
+      expect(text()).toContain("Couldn’t forget this device");
+      expect(text()).not.toContain("is gone");
+    });
+  }
 
   it("offers the phrase as the only way in", async () => {
     const { UnlockPage } = await import("./UnlockPage");

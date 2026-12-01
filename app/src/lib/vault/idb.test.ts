@@ -1,6 +1,6 @@
 import "fake-indexeddb/auto";
 import { describe, it, expect, beforeEach } from "vitest";
-import { clear, keys, set } from "idb-keyval";
+import { clear, get, keys, set } from "idb-keyval";
 import {
   saveVaultRecord,
   loadVaultRecord,
@@ -179,5 +179,65 @@ describe("vault record TTL (#440)", () => {
     expect(loaded!.wrapped_vault_key).toEqual(stale.wrapped_vault_key);
     expect(loaded!.wrapped_auth_key).toEqual(stale.wrapped_auth_key);
     expect(loaded!.wrapped_master_key).toEqual(stale.wrapped_master_key);
+  });
+});
+
+describe("the recovery phrase is never stored", () => {
+  const SA = "0x0000000000000000000000000000000000000020";
+  const key = PREFIX + SA;
+  const FIELDS = ["wrapped_phrase", "phrase", "mnemonic", "recovery_phrase"];
+  const withPhrase = () => ({ ...record(SA), ...Object.fromEntries(FIELDS.map((f) => [f, "secret words"])) });
+  const raw = async () => JSON.stringify(await get(key));
+
+  it.each(FIELDS)("a write drops %s", async (f) => {
+    await saveVaultRecord({ ...record(SA), [f]: "secret words" } as VaultRecord);
+    expect(await raw()).not.toContain("secret words");
+  });
+
+  it.each(FIELDS)("a legacy record's %s is not exposed by either load", async (f) => {
+    await set(key, { ...record(SA), [f]: "secret words" });
+    expect(Object.keys((await loadVaultRecord(SA))!)).not.toContain(f);
+    expect(Object.keys((await loadVaultRecord())!)).not.toContain(f);
+  });
+
+  it("a legacy record loses them on the next write (TTL refresh), and keeps everything else", async () => {
+    const legacy = { ...withPhrase(), wrapped_lsh_seed: "keep" };
+    await set(key, legacy);
+    const loaded = (await loadVaultRecord(SA))!;
+    await refreshVaultRecordTtl(loaded);
+    const after = (await get<Record<string, unknown>>(key))!;
+    expect(JSON.stringify(after)).not.toContain("secret words");
+    expect(after.wrapped_lsh_seed).toBe("keep");
+    expect(after.wrapped_master_key).toEqual(legacy.wrapped_master_key);
+  });
+});
+
+describe("refreshVaultRecordTtl re-reads before it saves", () => {
+  const SA = "0x0000000000000000000000000000000000000021";
+
+  it("does nothing when the record is gone", async () => {
+    await refreshVaultRecordTtl(record(SA));
+    expect(await keys()).toEqual([]);
+  });
+
+  it("leaves a record that another tab re-enrolled with a new passkey alone", async () => {
+    const newer = { ...record(SA, 1_800_000_000), credential_id: "bmV3" };
+    await saveVaultRecord(newer);
+    await refreshVaultRecordTtl(record(SA));
+    expect(await get(PREFIX + SA)).toEqual(newer);
+  });
+
+  it("saves what is stored now, not the caller's older copy", async () => {
+    await saveVaultRecord({ ...record(SA, 1_800_000_000), wrapped_lsh_seed: "newer" } as unknown as VaultRecord);
+    await refreshVaultRecordTtl({ ...record(SA), chain_id: 1 });
+    const now = (await get<Record<string, unknown>>(PREFIX + SA))!;
+    expect([now.wrapped_lsh_seed, now.chain_id]).toEqual(["newer", 100]);
+  });
+
+  it("read and save are one transaction: a forget issued meanwhile wins", async () => {
+    const rec = record(SA, 1_800_000_000);
+    await saveVaultRecord(rec);
+    await Promise.all([refreshVaultRecordTtl(rec), clearVault(SA)]);
+    expect(await keys()).toEqual([]);
   });
 });
