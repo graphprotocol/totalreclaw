@@ -1,8 +1,8 @@
 /**
  * Confirmation step before the agent changes a user-pinned fact (internal#778).
  *
- * `totalreclaw_forget`, `totalreclaw_unpin`, `totalreclaw_retype` and
- * `totalreclaw_set_scope` stop on a pinned fact: nothing changes, and the
+ * `totalreclaw_forget`, `totalreclaw_unpin`, `totalreclaw_retype`,
+ * `totalreclaw_set_scope` and `totalreclaw_remember` with `replaces` stop on a pinned fact: nothing changes, and the
  * result is `confirmation_required` with a `confirm_token`. The change happens
  * only when the agent calls again with the same arguments and the token, after
  * asking the user.
@@ -22,13 +22,14 @@ import { ConfirmationStore } from './pii.js';
  */
 export const pinConfirmations = new ConfirmationStore();
 
-export type PinAction = 'forget' | 'unpin' | 'retype' | 'set_scope';
+export type PinAction = 'forget' | 'unpin' | 'retype' | 'set_scope' | 'replace';
 
 const ACTIONS: Record<PinAction, { tool: string; message: string }> = {
   forget: { tool: 'totalreclaw_forget', message: 'This memory is pinned. Forget it anyway?' },
   unpin: { tool: 'totalreclaw_unpin', message: 'This memory is pinned. Unpin it anyway?' },
   retype: { tool: 'totalreclaw_retype', message: 'This memory is pinned. Change its type anyway?' },
   set_scope: { tool: 'totalreclaw_set_scope', message: 'This memory is pinned. Change its scope anyway?' },
+  replace: { tool: 'totalreclaw_remember', message: 'This memory is pinned. Replace it anyway?' },
 };
 
 /** Optional caller context for a gated operation. */

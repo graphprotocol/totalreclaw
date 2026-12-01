@@ -7,12 +7,20 @@ import {
   REMEMBER_TOOL_DESCRIPTION,
 } from '../prompts.js';
 import {
-  findNearDuplicate,
-  shouldSupersede,
   getStoreDedupThreshold,
   STORE_DEDUP_MAX_CANDIDATES,
-  type DecryptedCandidate,
 } from '../consolidation.js';
+import {
+  decideExplicitWrite,
+  gateStopResult,
+  isGateStopAction,
+  normalizeForce,
+  normalizeReplaces,
+  pinnedReplaceResult,
+  replacesNotFoundResult,
+  type GateCandidate,
+  type GateDecision,
+} from '../remember-gate.js';
 import { VALID_MEMORY_TYPES, type MemoryType } from '../memory-types.js';
 import {
   VALID_MEMORY_TYPES_V1,
@@ -30,6 +38,10 @@ import {
 export interface RememberInputSingle {
   fact: string;
   importance?: number;
+  /** Keep both facts on a possible_duplicate. */
+  force?: boolean;
+  /** Id of the stored fact this one updates. */
+  replaces?: string;
   metadata?: {
     type?: string;
     expires_at?: string;
@@ -46,6 +58,10 @@ export interface BatchFact {
   scope?: MemoryScope;
   /** v1 reasoning field for decision-style claims. */
   reasoning?: string;
+  /** Keep both facts on a possible_duplicate. */
+  force?: boolean;
+  /** Id of the stored fact this one updates. */
+  replaces?: string;
 }
 
 export interface RememberInputBatch {
@@ -60,8 +76,19 @@ export interface RememberOutput {
   success: boolean;
   fact_id: string;
   was_duplicate: boolean;
-  action: 'created' | 'updated' | 'skipped';
+  action:
+    | 'created'
+    | 'updated'
+    | 'skipped'
+    | 'replaced'
+    | 'already_stored'
+    | 'possible_duplicate'
+    | 'confirmation_required';
   superseded_id?: string;
+  /** `replaces` result: the id of the memory that was replaced. */
+  replaced_fact_id?: string;
+  /** Gate stops (already_stored / possible_duplicate) and replaces errors add more fields. */
+  [extra: string]: unknown;
 }
 
 export interface BatchRememberOutput {
@@ -72,6 +99,8 @@ export interface BatchRememberOutput {
   skipped: number;
   dedup_skipped?: number;
   dedup_superseded?: number;
+  possible_duplicates?: number;
+  replaced?: number;
 }
 
 // Union of legacy v0 types + v1 types. The tool accepts both so host agents
@@ -131,6 +160,14 @@ export const rememberToolDefinition = {
               description:
                 'Optional "why" clause for decision-style claims. Populate when the user expresses a decision with rationale: text="Chose PostgreSQL for the analytics store", reasoning="data is relational and needs ACID guarantees".',
             },
+            force: {
+              type: 'boolean',
+              description: 'Keep both facts. Set true only after a possible_duplicate result, when the new text is a separate fact from the similar memory it named.',
+            },
+            replaces: {
+              type: 'string',
+              description: 'Id of a stored memory this one updates (from a possible_duplicate result or a totalreclaw_recall result). The new text is stored and the old memory is replaced. If the old memory is pinned, the result is confirmation_required with a confirm_token: ask the user, then call again with the same arguments and that confirm_token.',
+            },
           },
           required: ['text'],
         },
@@ -153,6 +190,14 @@ export const rememberToolDefinition = {
         type: 'string',
         description:
           'Optional "why" clause for decision-style claims (single-fact mode). See facts[].reasoning.',
+      },
+      force: {
+        type: 'boolean',
+        description: 'Keep both facts. Set true only after a possible_duplicate result, when the new text is a separate fact from the similar memory it named.',
+      },
+      replaces: {
+        type: 'string',
+        description: 'Id of a stored memory this one updates (from a possible_duplicate result or a totalreclaw_recall result). The new text is stored and the old memory is replaced. If the old memory is pinned, the result is confirmation_required with a confirm_token: ask the user, then call again with the same arguments and that confirm_token.',
       },
       ...SENSITIVE_PARAM_SCHEMA,
       metadata: {
@@ -217,94 +262,88 @@ export function setOnRememberCallback(cb: OnRememberCallback): void {
 // TOTALRECLAW_STORE_DEDUP user-facing toggle was removed.
 const STORE_DEDUP_ENABLED = true;
 
-// ── Internal: search for near-duplicates in HTTP mode ─────────────────────────
+// ── Internal: store-time gate in HTTP mode ────────────────────────────────────
+
+/** Pin marker on a self-hosted fact. The self-hosted client has no pin tool yet; this keeps the check ready for one. */
+function httpFactIsPinned(r: RerankedResult): boolean {
+  const tags = r.fact.metadata?.tags ?? [];
+  return tags.includes('pinned') || tags.includes('status:pinned');
+}
 
 /**
- * Search for near-duplicates of a fact using the client's recall method.
- *
- * Uses the fact text as a search query to find similar existing facts,
- * then applies cosine similarity on their embeddings to find near-duplicates.
- *
- * Returns null on any failure (fail-open: store duplicate rather than lose fact).
+ * Recall the stored facts closest to the new text. Fail-open: an empty list
+ * means "no known duplicates" (store rather than lose the fact).
  */
-async function searchForNearDuplicatesHTTP(
-  client: TotalReclaw,
-  factText: string,
-): Promise<{ match: DecryptedCandidate; similarity: number } | null> {
+async function recallCandidatesHTTP(client: TotalReclaw, factText: string): Promise<RerankedResult[]> {
   try {
-    // Use the fact text as a query to find similar facts
-    const candidates = await client.recall(factText, STORE_DEDUP_MAX_CANDIDATES);
-
-    if (candidates.length === 0) return null;
-
-    // Convert RerankedResult[] to DecryptedCandidate[]
-    const decryptedCandidates: DecryptedCandidate[] = candidates.map((r: RerankedResult) => ({
-      id: r.fact.id,
-      text: r.fact.text,
-      embedding: r.fact.embedding && r.fact.embedding.length > 0 ? r.fact.embedding : null,
-      importance: Math.round((r.fact.metadata.importance ?? 0.5) * 10),
-      decayScore: r.decayAdjustedScore,
-      createdAt: r.fact.createdAt.getTime(),
-      version: 1,
-    }));
-
-    // Find the query embedding from the first candidate's cosine match
-    // We need the query embedding for findNearDuplicate, but the client
-    // doesn't expose it directly. Instead, we look for exact text matches
-    // or very high cosine scores among the candidates.
-    //
-    // Since the client already does recall with embedding-based search,
-    // the candidates are pre-filtered by relevance. We can compare
-    // candidate embeddings against each other to find near-duplicates.
-    //
-    // However, findNearDuplicate needs the NEW fact's embedding. Since
-    // we don't have direct access to the embedding generation in HTTP mode
-    // (the client handles it internally), we use a different approach:
-    // compare the candidates' embeddings against each other to check if
-    // any returned candidate is a near-duplicate based on cosine similarity
-    // with the query vector score from the reranker.
-    //
-    // Actually, the simplest approach: if vectorScore is very high (>= threshold),
-    // it IS a near-duplicate of the query (which IS the fact text).
-    const threshold = getStoreDedupThreshold();
-
-    let bestMatch: { match: DecryptedCandidate; similarity: number } | null = null;
-
-    for (let i = 0; i < candidates.length; i++) {
-      const r = candidates[i];
-      // vectorScore is the cosine similarity between query embedding and candidate embedding
-      const similarity = r.vectorScore;
-      if (similarity >= threshold) {
-        if (!bestMatch || similarity > bestMatch.similarity) {
-          bestMatch = { match: decryptedCandidates[i], similarity };
-        }
-      }
-    }
-
-    return bestMatch;
+    return await client.recall(factText, STORE_DEDUP_MAX_CANDIDATES);
   } catch {
-    // Fail-open: dedup failure should not prevent storing
-    return null;
+    return [];
   }
 }
 
-// ── Internal: store a single fact with dedup ──────────────────────────────────
-
 /**
- * Options for {@link storeSingleFact}. Replaces the prior boolean/positional
- * argument list — `isExplicitRemember` in particular read ambiguously at the
- * call site as a bare `true`/`false`.
+ * Explicit-remember decision in HTTP mode.
+ *
+ * The self-hosted client embeds the new text internally and does not expose
+ * the vector, so core `decideWrite` runs without an embedding (exact match
+ * only) and the near-duplicate test is the reranker's own query-vs-fact
+ * cosine (`vectorScore >= threshold`). There is no contained rule here.
+ * `force` keeps both facts, so only an exact duplicate stops the write.
  */
+function decideHttpWrite(
+  text: string,
+  results: RerankedResult[],
+  force: boolean,
+  excludeId: string | undefined,
+): GateDecision {
+  const candidates: GateCandidate[] = results.map((r) => ({
+    id: r.fact.id,
+    text: r.fact.text,
+    embedding: null,
+    pinned: httpFactIsPinned(r),
+  }));
+  const decision = decideExplicitWrite({ text, embedding: null, candidates, force, excludeId });
+  if (decision.action !== 'store' || force) return decision;
+
+  const threshold = getStoreDedupThreshold();
+  let best: { r: RerankedResult; similarity: number } | null = null;
+  for (const r of results) {
+    if (r.fact.id === excludeId) continue;
+    if (r.vectorScore >= threshold && (!best || r.vectorScore > best.similarity)) {
+      best = { r, similarity: r.vectorScore };
+    }
+  }
+  if (!best) return decision;
+  return {
+    action: 'confirm',
+    match: {
+      fact_id: best.r.fact.id,
+      text: best.r.fact.text,
+      kind: 'near_duplicate',
+      similarity: best.similarity,
+      pinned: httpFactIsPinned(best.r),
+    },
+  };
+}
+
+// ── Internal: store a single fact with the gate ───────────────────────────────
+
+/** Options for {@link storeSingleFact}. */
 interface StoreSingleFactOptions {
   text: string;
   importance: number;
   /** Memory type token (v1 or legacy v0); normalized downstream. */
   type?: string;
-  /** True for single-fact explicit remember (always supersede on dedup). */
-  isExplicitRemember: boolean;
   expiresAt?: string;
   scope?: string;
   reasoning?: string;
+  /** Keep both facts on a near duplicate. */
+  force?: boolean;
+  /** Id of the stored fact this one updates. */
+  replaces?: string;
+  /** `confirm_token` for a pinned `replaces` target. */
+  confirmToken?: unknown;
   /** Log-safe stand-in for `text` (redacted when the PII filter did not allow it). */
   logText?: string;
 }
@@ -317,55 +356,39 @@ async function storeSingleFact(
     text,
     importance,
     type: factType,
-    isExplicitRemember,
     expiresAt,
     scope,
     reasoning,
     logText,
+    force = false,
+    replaces,
   } = opts;
-  // Store-time dedup check (HTTP mode)
-  let supersededId: string | undefined;
-  let effectiveImportance = importance;
 
   if (STORE_DEDUP_ENABLED) {
-    const dupResult = await searchForNearDuplicatesHTTP(client, text);
+    const recalled = await recallCandidatesHTTP(client, text);
 
-    if (dupResult) {
-      if (isExplicitRemember) {
-        // Explicit remember: always supersede (user explicitly wants this stored)
-        effectiveImportance = Math.max(importance, dupResult.match.importance);
-        supersededId = dupResult.match.id;
-        try {
-          await client.forget(dupResult.match.id);
-          console.error(`Store-time dedup: superseded ${dupResult.match.id} (sim=${dupResult.similarity.toFixed(3)})`);
-        } catch {
-          console.error(`Store-time dedup: failed to delete superseded fact ${dupResult.match.id}`);
-          supersededId = undefined;
-        }
-      } else {
-        // Batch mode: apply shouldSupersede logic
-        const action = shouldSupersede(importance, dupResult.match);
-        if (action === 'skip') {
-          console.error(`Store-time dedup: skipping "${logText ?? text.slice(0, 60)}..." (sim=${dupResult.similarity.toFixed(3)})`);
-          return {
-            success: true,
-            fact_id: '',
-            was_duplicate: true,
-            action: 'skipped',
-          };
-        }
-        // action === 'supersede'
-        effectiveImportance = Math.max(importance, dupResult.match.importance);
-        supersededId = dupResult.match.id;
-        try {
-          await client.forget(dupResult.match.id);
-          console.error(`Store-time dedup: superseded ${dupResult.match.id} (sim=${dupResult.similarity.toFixed(3)})`);
-        } catch {
-          console.error(`Store-time dedup: failed to delete superseded fact ${dupResult.match.id}`);
-          supersededId = undefined;
-        }
+    if (replaces) {
+      // The self-hosted client has no by-id lookup, so the id must be among the
+      // facts this user's own recall returns for the new text.
+      const target = recalled.find((r) => r.fact.id === replaces);
+      if (!target) {
+        return { ...(replacesNotFoundResult(replaces, 'missing') as unknown as RememberOutput), was_duplicate: false };
       }
+      const ask = pinnedReplaceResult(() => httpFactIsPinned(target), replaces, { token: opts.confirmToken });
+      if (ask) return { ...(ask as unknown as RememberOutput), was_duplicate: false };
     }
+
+    const decision = decideHttpWrite(text, recalled, force, replaces);
+    const stop = gateStopResult(decision);
+    if (stop) {
+      console.error(
+        `Store-time gate: ${String(stop.action)} for "${logText ?? text.slice(0, 60)}..." ` +
+          `(existing=${String(stop.existing_fact_id)}, match=${String(stop.match)}, sim=${String(stop.similarity)})`,
+      );
+      return { ...(stop as unknown as RememberOutput), was_duplicate: true };
+    }
+  } else if (replaces) {
+    return { ...(replacesNotFoundResult(replaces, 'missing') as unknown as RememberOutput), was_duplicate: false };
   }
 
   // v1 tool fields are forwarded via metadata.tags so the self-hosted path
@@ -377,7 +400,7 @@ async function storeSingleFact(
   if (reasoning && reasoning.trim().length > 0) tags.push(`reasoning:${reasoning.trim().slice(0, 128)}`);
 
   const metadata: FactMetadata = {
-    importance: effectiveImportance / 10,
+    importance: importance / 10,
     source: 'mcp_remember',
     tags,
   };
@@ -388,12 +411,29 @@ async function storeSingleFact(
 
   const factId = await client.remember(text.trim(), metadata);
 
+  // `replaces`: store first, then forget the old fact. A failed forget leaves
+  // both facts (nothing is lost) and says so.
+  if (replaces) {
+    try {
+      await client.forget(replaces);
+      return { success: true, fact_id: factId, was_duplicate: true, action: 'replaced', replaced_fact_id: replaces };
+    } catch {
+      console.error(`Replace: stored the new fact but failed to forget ${replaces}`);
+      return {
+        success: true,
+        fact_id: factId,
+        was_duplicate: false,
+        action: 'created',
+        error: `The new memory was stored, but the old memory ${replaces} could not be removed. Call totalreclaw_forget with memory_id="${replaces}" to remove it.`,
+      };
+    }
+  }
+
   return {
     success: true,
     fact_id: factId,
-    was_duplicate: !!supersededId,
-    action: supersededId ? 'updated' : 'created',
-    superseded_id: supersededId,
+    was_duplicate: false,
+    action: 'created',
   };
 }
 
@@ -424,7 +464,8 @@ export async function handleRemember(
     let created = 0;
     let skipped = 0;
     let dedupSkipped = 0;
-    let dedupSuperseded = 0;
+    let possibleDuplicates = 0;
+    let replaced = 0;
 
     for (const f of factsArray) {
       if (!f.text || typeof f.text !== 'string' || f.text.trim().length === 0) {
@@ -470,17 +511,24 @@ export async function handleRemember(
           text: f.text,
           importance: imp,
           type: f.type,
-          isExplicitRemember: false, // batch mode: not explicit remember
           scope: f.scope,
           reasoning: f.reasoning,
+          force: normalizeForce(f.force),
+          replaces: normalizeReplaces(f.replaces),
+          confirmToken,
           logText: logLabel(f.text, batchPii.decision),
         });
 
-        if (storeResult.action === 'skipped' && storeResult.was_duplicate) {
+        if (storeResult.action === 'already_stored') {
           dedupSkipped++;
           skipped++;
-        } else if (storeResult.action === 'updated') {
-          dedupSuperseded++;
+        } else if (storeResult.action === 'possible_duplicate') {
+          possibleDuplicates++;
+          skipped++;
+        } else if (!storeResult.success || storeResult.action === 'confirmation_required') {
+          skipped++;
+        } else if (storeResult.action === 'replaced') {
+          replaced++;
           created++;
         } else {
           created++;
@@ -505,7 +553,9 @@ export async function handleRemember(
       created,
       skipped,
       dedup_skipped: dedupSkipped,
-      dedup_superseded: dedupSuperseded,
+      dedup_superseded: 0,
+      possible_duplicates: possibleDuplicates,
+      replaced,
     };
 
     if (_onRememberCallback && created > 0) {
@@ -561,14 +611,16 @@ export async function handleRemember(
       text: singleInput.fact,
       importance: singleInput.importance ?? 5,
       type: singleInput.metadata?.type,
-      isExplicitRemember: true, // single-fact mode: explicit remember, always supersede
       expiresAt: singleInput.metadata?.expires_at,
       scope: topLevelScope ?? metaScope,
       reasoning: topLevelReasoning ?? metaReasoning,
+      force: normalizeForce(singleInput.force),
+      replaces: normalizeReplaces(singleInput.replaces),
+      confirmToken,
       logText: logLabel(singleInput.fact, singlePii.decision),
     });
 
-    if (_onRememberCallback) {
+    if (_onRememberCallback && storeResult.success && !isGateStopAction(storeResult.action)) {
       _onRememberCallback();
     }
 

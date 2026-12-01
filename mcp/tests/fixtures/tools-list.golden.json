@@ -1,7 +1,7 @@
 [
   {
     "name": "totalreclaw_remember",
-    "description": "Store user info PROACTIVELY — don't wait for \"remember this\".\nINVOKE WHEN USER SAYS \"I prefer X\", \"I'm X\", \"I chose X because Y\"; reveals identity/location/job/family.\nNOT FOR: chitchat, passwords, generic knowledge.\nExtract ATOMIC. Good: \"User is vegan\". Bad: \"User said they became vegan, prefer organic\".\nPARAMS facts[]: text; importance 1-10 def 5; type claim|preference|directive|commitment|episode|summary; scope work|personal|health|family|creative|finance|misc|unspecified. Dedup auto.",
+    "description": "Store user info PROACTIVELY — don't wait for \"remember this\".\nINVOKE WHEN USER SAYS \"I prefer X\", \"I'm X\", \"I chose X because Y\"; reveals identity/location/job/family.\nNOT FOR: chitchat, passwords, generic knowledge.\nExtract ATOMIC. Good: \"User is vegan\". Bad: \"User said they became vegan, prefer organic\".\nPARAMS facts[]: text; importance 1-10 def 5; type; scope (enums in schema). Close matches return possible_duplicate: replaces=<id> updates, force=true keeps both.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -59,6 +59,14 @@
               "reasoning": {
                 "type": "string",
                 "description": "Optional \"why\" clause for decision-style claims. Populate when the user expresses a decision with rationale: text=\"Chose PostgreSQL for the analytics store\", reasoning=\"data is relational and needs ACID guarantees\"."
+              },
+              "force": {
+                "type": "boolean",
+                "description": "Keep both facts. Set true only after a possible_duplicate result, when the new text is a separate fact from the similar memory it named."
+              },
+              "replaces": {
+                "type": "string",
+                "description": "Id of a stored memory this one updates (from a possible_duplicate result or a totalreclaw_recall result). The new text is stored and the old memory is replaced. If the old memory is pinned, the result is confirmation_required with a confirm_token: ask the user, then call again with the same arguments and that confirm_token."
               }
             },
             "required": [
@@ -91,6 +99,14 @@
         "reasoning": {
           "type": "string",
           "description": "Optional \"why\" clause for decision-style claims (single-fact mode). See facts[].reasoning."
+        },
+        "force": {
+          "type": "boolean",
+          "description": "Keep both facts. Set true only after a possible_duplicate result, when the new text is a separate fact from the similar memory it named."
+        },
+        "replaces": {
+          "type": "string",
+          "description": "Id of a stored memory this one updates (from a possible_duplicate result or a totalreclaw_recall result). The new text is stored and the old memory is replaced. If the old memory is pinned, the result is confirmation_required with a confirm_token: ask the user, then call again with the same arguments and that confirm_token."
         },
         "allow_sensitive": {
           "type": "boolean",
@@ -190,7 +206,7 @@
   },
   {
     "name": "totalreclaw_forget",
-    "description": "Permanently remove memory.\nINVOKE WHEN USER SAYS:\n- \"forget what I said about X\" / \"delete that fact\"\n- \"that's wrong/outdated — remove it\"\n- \"I don't want you remembering X\"\nWHEN NOT TO USE:\n- CORRECTING → totalreclaw_remember (dedup auto)\n- never forget proactively; pinned → ask user first\nDOES: memory_id → tombstone. query → recall ≤50, tombstone all (self-hosted only; managed service needs an id).\nPARAMS: memory_id = the fact_id from a recall result (fact_id also accepted), query, scope.",
+    "description": "Permanently remove memory.\nINVOKE WHEN USER SAYS:\n- \"forget what I said about X\" / \"delete that fact\"\n- \"that's wrong/outdated — remove it\"\n- \"I don't want you remembering X\"\nWHEN NOT TO USE:\n- CORRECTING → totalreclaw_remember with replaces=<old id>\n- never forget proactively; pinned → ask user first\nDOES: memory_id → tombstone. query → recall ≤50, tombstone all (self-hosted only; managed service needs an id).\nPARAMS: memory_id = the fact_id from a recall result, query, scope.",
     "inputSchema": {
       "type": "object",
       "properties": {
