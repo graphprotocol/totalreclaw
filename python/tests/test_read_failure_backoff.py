@@ -158,7 +158,7 @@ def test_auto_extract_defers_at_once_and_logs_one_line(caplog):
     env.client.remember_batch.assert_not_called()
     assert env.state.has_unprocessed_messages()  # kept for the next cycle
     lines = [r.getMessage() for r in caplog.records if "relay reads failing" in r.getMessage()]
-    assert lines == ["relay reads failing (HTTP 502); deferring extraction, backoff 60s, 2 message(s) queued"]
+    assert lines == ["relay reads failing (HTTP 502); deferring extraction, backoff 60s, 2 message(s) kept in the session buffer"]
     from tests.test_defer_extraction_reads_paused import USER4
 
     assert USER4 not in caplog.text
@@ -316,3 +316,99 @@ def test_no_cap_line_when_everything_fits(judge_stub, caplog):
     with caplog.at_level(logging.INFO, logger="totalreclaw"):
         asyncio.run(judge_pairs(object(), PAIRS[:3], JudgeBudget()))
     assert "cycle cap reached" not in caplog.text
+
+
+# -- review round: probe, 2xx without data, recovery notice, edge cases -------------
+
+
+def test_200_with_errors_and_no_data_neither_clears_nor_sets_it():
+    read_backoff.record_failure("HTTP 502")
+    rc = _relay(lambda req: httpx.Response(200, json={"errors": [{"message": "x"}]}))
+    assert _query(rc) == {"errors": [{"message": "x"}]}
+    assert read_backoff.current() is not None  # not cleared
+    read_backoff.reset()
+    _query(rc)
+    assert read_backoff.current() is None  # and not set
+
+
+def test_200_with_data_clears_it():
+    read_backoff.record_failure("HTTP 502")
+    _query(_relay(lambda req: httpx.Response(200, json={"data": {"facts": []}})))
+    assert read_backoff.current() is None
+
+
+def test_probe_that_fails_defers_instead_of_extracting_blind(clock, caplog):
+    """The window expired, the cycle's own read fails and re-arms it: no extraction."""
+    from tests.test_defer_extraction_reads_paused import _Env
+
+    env = _Env()
+    env.turn()
+    read_backoff.record_failure("HTTP 502")
+    clock.t += 61  # expired: this cycle probes
+
+    async def failing(*a, **k):
+        read_backoff.record_failure("HTTP 502")
+        raise RelayReadError(httpx.Response(502, request=httpx.Request("POST", "https://r.invalid")))
+
+    env.client.recall = AsyncMock(side_effect=failing)
+    env.client.fetch_recent_facts = AsyncMock(side_effect=failing)
+    with caplog.at_level(logging.INFO, logger="totalreclaw"):
+        assert env.run() == []
+    assert env.llm_calls == []  # no extraction on an empty vault view
+    assert env.state.has_unprocessed_messages()
+    assert "deferring extraction, backoff 120s, 2 message(s) kept in the session buffer" in caplog.text
+
+
+def test_queued_drain_keeps_entries_when_its_fetch_fails(tmp_path, monkeypatch):
+    monkeypatch.setenv("TOTALRECLAW_STATE_DIR", str(tmp_path))
+    client = _Q()
+
+    async def failing(limit=50):
+        read_backoff.record_failure("HTTP 502")
+        return []
+
+    client.fetch_recent_facts = failing
+    with patch("totalreclaw.embedding.get_embedding", return_value=None):
+        assert lifecycle.drain_pending_stores(MagicMock(), client) == 0
+    client.remember_batch.assert_not_called()
+    assert client.queue.count() == 1
+    (entry,) = client.queue.take(5)
+    assert entry["attempts"] == 0
+
+
+def test_deferred_drain_does_not_announce_recovery_or_reset_the_latch():
+    client = _Q()
+    state = MagicMock()
+    state.write_quota_announced = True
+    read_backoff.record_failure("HTTP 502")
+    lifecycle._after_successful_write(state, client)
+    state.push_quota_notice.assert_not_called()
+    state.reset_write_quota_announcement.assert_not_called()
+
+
+def test_recovery_notice_still_sent_when_the_queue_is_empty():
+    client = _Q()
+    client.queue.take(10)  # nothing queued
+    state = MagicMock()
+    state.write_quota_announced = True
+    read_backoff.record_failure("HTTP 502")
+    lifecycle._after_successful_write(state, client)
+    state.push_quota_notice.assert_called_once()
+    state.reset_write_quota_announcement.assert_called_once()
+
+
+def test_empty_queue_drain_logs_nothing_while_backing_off(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("TOTALRECLAW_STATE_DIR", str(tmp_path))
+    client = _Q()
+    client.queue.take(10)
+    read_backoff.record_failure("HTTP 502")
+    with caplog.at_level(logging.INFO, logger="totalreclaw"):
+        assert lifecycle.drain_pending_stores(MagicMock(), client) == 0
+    assert "relay reads failing" not in caplog.text
+
+
+def test_exponent_is_clamped(clock):
+    for _ in range(80):
+        d = read_backoff.record_failure("HTTP 502")
+        clock.t += 1000
+    assert d == 900

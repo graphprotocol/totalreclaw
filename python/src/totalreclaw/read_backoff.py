@@ -60,7 +60,7 @@ def record_failure(label: str) -> Optional[float]:
         if _failures and now < _until:
             return None
         _failures += 1
-        _delay = min(MAX_S, BASE_S * (2 ** (_failures - 1)))
+        _delay = min(MAX_S, BASE_S * (2 ** min(_failures - 1, 30)))
         _until = now + _delay
         _label = label
         return _delay
@@ -69,9 +69,9 @@ def record_failure(label: str) -> Optional[float]:
 def reset() -> None:
     """A read succeeded: the next failure starts again at :data:`BASE_S`."""
     global _failures, _until, _delay, _label
-    if not _failures:  # cheap common case, no lock
-        return
     with _lock:
+        if not _failures:
+            return
         _failures = 0
         _until = 0.0
         _delay = 0.0
@@ -90,9 +90,12 @@ def current() -> Optional[Backoff]:
         return Backoff(label=_label, delay_s=_delay, remaining_s=remaining)
 
 
-def describe(backoff: Backoff, what: str, queued: int, unit: str = "batch(es)") -> str:
-    """The one log line a step writes when it defers because of *backoff*."""
+def describe(
+    backoff: Backoff, what: str, queued: int, unit: str = "batch(es)", *, queued_word: bool = True,
+) -> str:
+    """The one log line a step writes when it defers because of *backoff*.
+    ``queued_word=False`` is for messages that stay in the session buffer."""
     return (
         f"relay reads failing ({backoff.label}); deferring {what}, "
-        f"backoff {backoff.delay_s:.0f}s, {queued} {unit} queued"
+        f"backoff {backoff.delay_s:.0f}s, {queued} {unit}{' queued' if queued_word else ''}"
     )

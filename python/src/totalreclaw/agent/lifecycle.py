@@ -757,7 +757,7 @@ def _defer_for_paused_reads(
         pass
     if on_paused == ON_PAUSED_DEFER and n <= DEFER_MAX_MESSAGES:
         if backoff is not None:
-            logger.info(read_backoff.describe(backoff, "extraction", n, "message(s)"))
+            logger.info(read_backoff.describe(backoff, "extraction", n, "message(s) kept in the session buffer", queued_word=False))
         else:
             logger.info(
                 "auto-extraction deferred: reads paused until %s UTC (%d messages kept)",
@@ -970,6 +970,13 @@ def _auto_extract_inner(
     existing_memories = _fetch_recent_memories(state, messages, mode, blocked=blocked)
     if blocked and not already_blind and _defer_for_paused_reads(state, client, messages, on_paused, blocked):
         return []
+    # A read in this cycle just failed with a 5xx / network error (the probe
+    # after an expired window, or the first failure): the vault view above is
+    # empty, so do not extract blind. Same deferral as at the top of the cycle.
+    outage = read_backoff.current()
+    if outage is not None and not already_blind and not blocked:
+        if _defer_for_paused_reads(state, client, messages, on_paused, backoff=outage):
+            return []
     try:
         state._extraction_deferred = False
     except Exception:
@@ -1664,6 +1671,15 @@ def _handle_write_quota(
 
 def _after_successful_write(state: "AgentState", client) -> None:
     saved = drain_pending_stores(state, client)
+    if read_backoff.current() is not None:
+        # The drain deferred (relay reads failing): facts are still queued, so
+        # neither the recovery notice nor the latch reset is due yet.
+        queue = _pending_store(client)
+        try:
+            if queue is not None and queue.count() > 0:
+                return
+        except Exception:
+            pass
     if getattr(state, "write_quota_announced", False) is True:
         try:
             state.push_quota_notice(format_write_recovered_notice(saved))
@@ -1696,7 +1712,8 @@ def drain_pending_stores(
             queued = queue.count()
         except Exception:
             queued = 0
-        logger.info(read_backoff.describe(outage, "queued-store drain", queued, "fact(s)"))
+        if queued:
+            logger.info(read_backoff.describe(outage, "queued-store drain", queued, "fact(s)"))
         return 0
     try:
         entries = queue.take(max_facts)
@@ -1846,6 +1863,13 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
             _best_effort("recent fetch", lambda: run_sync(fetch(limit=DRAIN_RECENT_LIMIT))),
             "recent",
         )
+        outage = read_backoff.current()
+        if outage is not None:
+            # The fetch just failed (5xx / network): without the vault view the
+            # duplicate check is blind. Keep every entry, no attempt counted.
+            queue.put_back(entries)
+            logger.info(read_backoff.describe(outage, "queued-store drain", len(entries), "fact(s)"))
+            return 0
     ledger = _forget_ledger(client)
 
     to_store: list[dict] = []

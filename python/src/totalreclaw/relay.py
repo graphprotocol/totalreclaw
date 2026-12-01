@@ -1031,8 +1031,13 @@ class RelayClient:
             raise
         if resp.is_success:
             self._clear_read_block()
-            read_backoff.reset()
-            return resp.json()
+            body = resp.json()
+            # Only a body with data is proof the subgraph answered: a 200 with
+            # ``errors`` and no data must not clear a backoff (nor set one: the
+            # client cannot tell a query error from an upstream failure here).
+            if isinstance(body, dict) and body.get("data") is not None:
+                read_backoff.reset()
+            return body
         err = _classify_subgraph_error(resp)
         if isinstance(err, RelayReadBlocked):
             self._set_read_block(err)  # quota / 429: the read pause, not the backoff
