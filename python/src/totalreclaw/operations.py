@@ -1206,7 +1206,12 @@ async def search_facts(
             # the on-chain decayScore, which is a liveness flag only (#789).
             blob_importance = doc.get("importance", 5)
 
-            created_at = parse_subgraph_timestamp(fact.get("timestamp"))
+            # Prefer createdAt (per-fact client time, backdated for imports)
+            # over timestamp (block time); a missing, "0" or unparseable
+            # createdAt falls back to timestamp.
+            created_at = parse_subgraph_timestamp(
+                fact.get("createdAt")
+            ) or parse_subgraph_timestamp(fact.get("timestamp"))
 
             # Surface the v1 source from decrypted blob metadata so Tier 1
             # source-weighted reranking can multiply the fused score.
@@ -2195,17 +2200,14 @@ async def export_facts(
                 # Prefer createdAt (per-fact client timestamp) over
                 # timestamp (block time). Both are BigInt strings from
                 # the subgraph representing Unix seconds.
-                raw_ts = fact.get("createdAt") or fact.get("timestamp") or ""
-                ts_secs = parse_subgraph_timestamp(raw_ts)
+                ts_secs = parse_subgraph_timestamp(
+                    fact.get("createdAt")
+                ) or parse_subgraph_timestamp(fact.get("timestamp"))
+                formatted_ts = ""
                 if ts_secs:
-                    try:
-                        formatted_ts = datetime.fromtimestamp(
-                            ts_secs, tz=timezone.utc
-                        ).strftime("%Y-%m-%d %H:%M:%S UTC")
-                    except (ValueError, OverflowError, OSError):
-                        formatted_ts = str(raw_ts)
-                else:
-                    formatted_ts = str(raw_ts) if raw_ts else ""
+                    formatted_ts = datetime.fromtimestamp(
+                        ts_secs, tz=timezone.utc
+                    ).strftime("%Y-%m-%d %H:%M:%S UTC")
 
                 entry = {
                     "id": fact["id"],

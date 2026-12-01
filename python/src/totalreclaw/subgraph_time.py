@@ -12,6 +12,15 @@ from typing import Any
 
 #: Values above this are milliseconds, not seconds (1e11 s is year 5138).
 _MS_THRESHOLD = 1e11
+#: Anything after the year 3000 is garbage, not a fact date.
+_MAX_SECONDS = 32503680000.0
+
+
+def _clamp(value: float) -> float:
+    """0.0 for NaN, inf, <= 0 or after year 3000; else the value."""
+    if value != value or value <= 0 or value > _MAX_SECONDS:
+        return 0.0
+    return value
 
 
 def parse_subgraph_timestamp(raw: Any) -> float:
@@ -35,11 +44,9 @@ def parse_subgraph_timestamp(raw: Any) -> float:
                 dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
                 if dt.tzinfo is None:
                     dt = dt.replace(tzinfo=timezone.utc)
-                return dt.timestamp()
-        if value != value or value in (float("inf"), float("-inf")) or value < 0:
-            return 0.0
+                return _clamp(dt.timestamp())
         if value > _MS_THRESHOLD:
             value /= 1000.0
-        return value
+        return _clamp(value)
     except (ValueError, TypeError, OverflowError, OSError):
         return 0.0

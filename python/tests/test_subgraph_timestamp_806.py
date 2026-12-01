@@ -45,6 +45,17 @@ class TestParseSubgraphTimestamp:
     def test_iso_naive_is_utc(self):
         assert parse_subgraph_timestamp("2026-03-29T10:00:00") == SECS
 
+    def test_clamps_both_branches(self):
+        assert parse_subgraph_timestamp("1969-12-31T23:59:59Z") == 0.0
+        assert parse_subgraph_timestamp("1960-01-01T00:00:00Z") == 0.0
+        assert parse_subgraph_timestamp("0") == 0.0
+        assert parse_subgraph_timestamp(0) == 0.0
+        assert parse_subgraph_timestamp(-1) == 0.0
+        assert parse_subgraph_timestamp("9999-12-31T00:00:00Z") == 0.0
+        assert parse_subgraph_timestamp(32503680001) == 0.0
+        assert parse_subgraph_timestamp(32503680000) == 32503680000.0
+        assert parse_subgraph_timestamp("99999999999999999999") == 0.0
+
     @pytest.mark.parametrize(
         "raw", ["garbage", "", "   ", None, True, "nan", "-5", float("inf"), [], {}]
     )
@@ -52,7 +63,7 @@ class TestParseSubgraphTimestamp:
         assert parse_subgraph_timestamp(raw) == 0.0
 
 
-def _relay_with(timestamp):
+def _relay_with(timestamp, created_at=None):
     keys = derive_keys_from_mnemonic(MNEMONIC)
     blob = encrypt("Pedro prefers dark mode", keys.encryption_key)
     blob_hex = "0x" + base64.b64decode(blob).hex()
@@ -69,6 +80,7 @@ def _relay_with(timestamp):
                             "encryptedEmbedding": None,
                             "decayScore": "0.5",
                             "timestamp": timestamp,
+                            **({} if created_at is None else {"createdAt": created_at}),
                             "isActive": True,
                             "contentFp": "abc",
                         },
@@ -84,8 +96,24 @@ def _relay_with(timestamp):
 @pytest.mark.parametrize("ts", [str(SECS), "2026-03-29T10:00:00.000Z"])
 async def test_search_facts_sets_created_at(ts):
     keys, relay = _relay_with(ts)
-    results = await search_facts(query="Pedro dark mode preferences", keys=keys, owner="0x1234", relay=relay)
+    with patch("totalreclaw.operations.get_embedding", side_effect=Exception("no model")):
+        results = await search_facts(query="Pedro dark mode preferences", keys=keys, owner="0x1234", relay=relay)
     assert results and results[0].created_at == SECS
+
+
+BACKDATED = 1700000000  # 2023-11-14 22:13:20 UTC
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "created_at,expected",
+    [(str(BACKDATED), BACKDATED), (None, SECS), ("0", SECS), ("garbage", SECS)],
+)
+async def test_created_at_preferred_over_block_timestamp(created_at, expected):
+    keys, relay = _relay_with(str(SECS), created_at)
+    with patch("totalreclaw.operations.get_embedding", side_effect=Exception("no model")):
+        results = await search_facts(query="Pedro dark mode preferences", keys=keys, owner="0x1234", relay=relay)
+    assert results and results[0].created_at == expected
 
 
 @pytest.mark.asyncio
@@ -93,7 +121,8 @@ async def test_real_subgraph_shape_reaches_hermes_recall_date():
     from totalreclaw.hermes.tools import recall
 
     keys, relay = _relay_with(str(SECS))
-    results = await search_facts(query="Pedro dark mode preferences", keys=keys, owner="0x1234", relay=relay)
+    with patch("totalreclaw.operations.get_embedding", side_effect=Exception("no model")):
+        results = await search_facts(query="Pedro dark mode preferences", keys=keys, owner="0x1234", relay=relay)
     assert results
 
     async def _recall(query, query_embedding=None, top_k=8, max_candidates=250, include_embeddings=True):
