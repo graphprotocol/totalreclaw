@@ -1,5 +1,9 @@
 # Staging subgraph deploy runbook (ops-6)
 
+> **Historical (DataEdge V1). Do not follow these steps or use these addresses.** For current
+> deploys and the V2 switch, use [`docs/guides/deployment.md`](../docs/guides/deployment.md) §6
+> and §6.1.
+
 Deploys `total-reclaw-gnosis-staging` — the isolated staging index for the
 staging-only EventfulDataEdge on Gnosis. Part of the staging-chain-isolation
 epic (`totalreclaw-internal#363`).
