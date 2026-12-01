@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.8.0] - unreleased
+
 ### Changed
 
 - **One on-chain `decayScore` for every live fact: `1.0` (#789).** `decayScore` is a liveness flag: `0` = tombstone, `1.0` = live; it carries no importance (importance lives in the encrypted blob). New `store::live_decay_score()` / `LIVE_DECAY_SCORE` is the single definition, exported to WASM as `liveDecayScore()` and to Python as `live_decay_score()`. `prepare_fact` and `prepare_fact_v1` now write it instead of `importance / 10` (the `importance` argument is kept for API stability; the legacy `prepare_fact` envelope never stored it, so ZeroClaw's legacy write path no longer records importance anywhere; the v1 path is unaffected). `prepare_fact_with_decay_score` is unchanged. Tests: `tests/decay_score_parity.rs` plus the shared fixture `tests/parity/fixtures/decay-score-v1.json`, with a drift guard against the subgraph's 0.3 threshold and `ge` comparison. No version bump here; the release owner picks it.
@@ -46,7 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   Known limits: partial-overlap paraphrases ("has black coffee each morning", 0.940) are not caught, since they sit in the value-swap zone; padded agent text with a diluted cosine (below 0.65) is not caught; "User moved back to Lisbon." confirms against the H15 fact although it is a change (the agent can force); a padded value change in the same slot is dropped by `paraphrase` because extra words defeat the same-size exclusion ("User is vegan and gluten-free." 0.869 and "User is a heavy drinker." 0.831 after "User is vegetarian." / "User is teetotal." were forgotten; no threshold separates them, pinned as known misses in the fixture); the relation-word list is finite; a sentence-initial capital counts as an anchor. Fixtures: `paraphrase-labels-v1.json` (new), `forget-guard-v1.json` (`paraphrase_min_cosine`, new cases; `paraphrase_without_shared_tokens` now expects a `paraphrase` match) and `write-gate-v1.json` (`contained_min_cosine`, 11 new decide cases; the 18 existing cases are unchanged).
 
-## [2.7.0] - unreleased
+## [2.7.0] - 2026-11-24
 
 ### Changed
 
