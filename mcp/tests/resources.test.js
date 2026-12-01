@@ -189,8 +189,10 @@ describe('Cache behavior', () => {
       cacheInvalidated = true;
     });
 
+    // vectorScore well below the near-duplicate threshold: the new fact is not
+    // a possible_duplicate of the existing one, so it is stored and the callback fires.
     const recallMock = jest.fn().mockResolvedValue([
-      makeFact({ id: 'f1', text: 'Initial fact' }),
+      makeFact({ id: 'f1', text: 'Initial fact', vectorScore: 0.3 }),
     ]);
     const mockClient = createMockClient({ recall: recallMock });
 
