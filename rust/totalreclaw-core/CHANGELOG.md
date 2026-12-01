@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.8.0] - unreleased
 
+### Added
+
+- **Query stop-word filter, core API (plan 2026-12-01, phase P1; clients switch in phase P2).** Search queries no longer produce word trapdoors for English stop words ("the", "what", "my"). Those trapdoors match a large share of a vault and fill the page and candidate cap with noise, so rare-word rows that hold the answer fall off the end. Index writes are unchanged (they keep `generate_blind_indices`); only the query side filters, so there is no migration, schema or relay change.
+  - `blind::QUERY_STOP_WORDS` (153 entries, tokenizer form) and `blind::generate_query_blind_indices(query)`: same tokenizer, word hash and `stem:` hash as `generate_blind_indices`, but tokens in the list are dropped (the token is tested, not its stem); a query made only of stop words returns `generate_blind_indices` unchanged; result is deduplicated in token order.
+  - `search::generate_search_trapdoors` uses it for the word part; LSH buckets are unchanged. The keyed scheme (`generate_search_trapdoors_keyed`, `BlindIndexer`) is untouched.
+  - Bindings: WASM `generateQueryBlindIndices`, PyO3 `generate_query_blind_indices`. `generateBlindIndices` / `generate_blind_indices` are unchanged and must stay on every write path.
+  - The list is English only. `no`, `do` and `me` are also Portuguese words, so Portuguese queries lose those trapdoors too (accepted, asserted in a test).
+  - Tests: unit tests (drop, stem hash parity with the write path, token-not-stem, all-stop-word fallback, empty and `*`, contractions, dedup, Portuguese collision), a search test, and the parity fixture `tests/parity/fixtures/query-blind-indices-v1.json` from the independent generator `generate-query-blind-indices-v1.py`, checked by Rust, `tests/parity/query-blind-indices-parity.test.ts` (WASM) and `tests/parity/test_query_blind_indices_parity.py` (PyO3). No version bump here; publishes as 2.8.0-rc.2.
+
 ### Changed
 
 - **One on-chain `decayScore` for every live fact: `1.0` (#789).** `decayScore` is a liveness flag: `0` = tombstone, `1.0` = live; it carries no importance (importance lives in the encrypted blob). New `store::live_decay_score()` / `LIVE_DECAY_SCORE` is the single definition, exported to WASM as `liveDecayScore()` and to Python as `live_decay_score()`. `prepare_fact` and `prepare_fact_v1` now write it instead of `importance / 10` (the `importance` argument is kept for API stability; the legacy `prepare_fact` envelope never stored it, so ZeroClaw's legacy write path no longer records importance anywhere; the v1 path is unaffected). `prepare_fact_with_decay_score` is unchanged. Tests: `tests/decay_score_parity.rs` plus the shared fixture `tests/parity/fixtures/decay-score-v1.json`, with a drift guard against the subgraph's 0.3 threshold and `ge` comparison. No version bump here; the release owner picks it.

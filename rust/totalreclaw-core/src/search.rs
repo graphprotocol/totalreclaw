@@ -212,7 +212,8 @@ impl Default for ExpansionConfig {
 /// Generate all search trapdoors for a query (word hashes + LSH bucket hashes).
 ///
 /// Combines:
-/// 1. Word blind indices (SHA-256 hashes of tokens + stems) from query text
+/// 1. Word blind indices (SHA-256 hashes of tokens + stems) from query text,
+///    with English stop words dropped (`blind::generate_query_blind_indices`)
 /// 2. LSH bucket hashes from query embedding
 ///
 /// The host batches these trapdoors (in groups of `TRAPDOOR_BATCH_SIZE`) and
@@ -222,8 +223,8 @@ pub fn generate_search_trapdoors(
     query_embedding: &[f32],
     lsh_hasher: &LshHasher,
 ) -> Result<Vec<String>> {
-    // 1. Word blind indices
-    let mut trapdoors = blind::generate_blind_indices(query);
+    // 1. Word blind indices (query filter: stop words give no trapdoor)
+    let mut trapdoors = blind::generate_query_blind_indices(query);
 
     // 2. LSH bucket hashes
     let embedding_f64: Vec<f64> = query_embedding.iter().map(|&f| f as f64).collect();
@@ -563,6 +564,28 @@ mod tests {
     #[test]
     fn test_hex_blob_to_base64_invalid() {
         assert!(hex_blob_to_base64("0xZZZZ").is_none());
+    }
+
+    #[test]
+    fn test_generate_search_trapdoors_drops_stop_words_keeps_lsh() {
+        let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let keys = crate::crypto::derive_keys_from_mnemonic(mnemonic).unwrap();
+        let lsh_seed = crate::crypto::derive_lsh_seed(mnemonic, &keys.salt).unwrap();
+        let lsh_hasher = LshHasher::new(&lsh_seed, 640).unwrap();
+        let embedding = vec![0.5f32; 640];
+
+        let trapdoors =
+            generate_search_trapdoors("what is my dog's name", &embedding, &lsh_hasher).unwrap();
+        let words = blind::generate_query_blind_indices("what is my dog's name");
+        assert!(trapdoors.starts_with(&words));
+        // LSH buckets are appended unchanged.
+        let lsh = lsh_hasher
+            .hash(&embedding.iter().map(|&f| f as f64).collect::<Vec<f64>>())
+            .unwrap();
+        assert_eq!(&trapdoors[words.len()..], lsh.as_slice());
+        // No stop-word trapdoor.
+        let what = blind::generate_blind_indices("what");
+        assert!(!trapdoors.contains(&what[0]));
     }
 
     #[test]

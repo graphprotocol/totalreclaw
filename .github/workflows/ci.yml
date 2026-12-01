@@ -357,6 +357,10 @@ jobs:
         run: |
           python3 tests/parity/fixtures/generate-keyed-blind-indices-v1.py
           git diff --exit-code -- tests/parity/fixtures/keyed-blind-indices-v1.json
+      - name: Query stop-word fixture is reproducible from the independent generator
+        run: |
+          python3 tests/parity/fixtures/generate-query-blind-indices-v1.py
+          git diff --exit-code -- tests/parity/fixtures/query-blind-indices-v1.json
       - name: Same-fact judge fixture is reproducible from the independent generator
         run: |
           python3 tests/parity/fixtures/generate-same-fact-judge-v1.py
@@ -396,6 +400,8 @@ jobs:
         run: cd python && python -m pytest ../tests/parity/test_keyed_blind_indices_parity.py -v -p no:cacheprovider
       - name: Fact ids on DataEdge V1 + V2 — PyO3 parity
         run: cd python && python -m pytest ../tests/parity/test_fact_ids_parity.py -v -p no:cacheprovider
+      - name: Query stop-word filter — PyO3 parity
+        run: cd python && python -m pytest ../tests/parity/test_query_blind_indices_parity.py -v -p no:cacheprovider
       # Hermes runs its own bundled Python 3.14. Install the client there with
       # --only-binary :all:, reusing the abi3 core wheel built above, so any
       # dependency (core included) that would need a compiler on 3.14 fails
@@ -480,6 +486,8 @@ jobs:
         run: cd tests/parity && npx tsx decay-score-parity.test.ts
       - name: Keyed blind indices — WASM parity (index scheme 1, internal#573)
         run: cd tests/parity && npx tsx keyed-blind-indices-parity.test.ts
+      - name: Query stop-word filter — WASM parity
+        run: cd tests/parity && npx tsx query-blind-indices-parity.test.ts
       - name: Forget-guard parity (TS/WASM side, internal#605)
         run: cd tests/parity && npx tsx forget-guard-parity.test.ts
       - name: Topical dedup-context parity (TS/WASM side, PRD-04 DEP-3)
