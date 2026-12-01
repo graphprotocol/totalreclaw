@@ -151,6 +151,18 @@ const NAMES_TEMPERATURE = /temperature/i;
 const LADDER: readonly FormatMode[] = ['json_schema', 'json_object', 'none'];
 
 /**
+ * An OpenAI reasoning model (`o1`, `o3`, `gpt-5*`). Model ids on OpenRouter are vendor-prefixed
+ * (`openai/gpt-5-mini`): the part after the last `/` is matched, and only for `openai/` or no prefix,
+ * so `anthropic/...` or `meta/...` ids never match.
+ */
+export function isOpenAIReasoningModel(model: string): boolean {
+  const i = model.lastIndexOf('/');
+  const vendor = i >= 0 ? model.slice(0, i) : '';
+  const name = i >= 0 ? model.slice(i + 1) : model;
+  return (vendor === '' || vendor === 'openai') && /^(o\d|gpt-5)/.test(name);
+}
+
+/**
  * Real completion over the server's LLM config: temperature 0, 2000 max
  * tokens, one attempt (no retry loop), strict schema -> JSON mode -> nothing
  * (a 400/422 steps down and sticks for the process), effort low where the API
@@ -161,8 +173,15 @@ export function makeLLMComplete(
   config: LLMClientConfig,
   chat: typeof chatCompletion = chatCompletion,
 ): JudgeComplete {
-  const supportsEffort =
-    config.apiFormat === 'openai' && config.baseUrl.includes('api.openai.com') && /^(o\d|gpt-5)/.test(config.model);
+  const reasoningModel = config.apiFormat === 'openai' && isOpenAIReasoningModel(config.model);
+  // OpenAI takes `reasoning_effort`; OpenRouter takes `reasoning: { effort }`. Other hosts get neither.
+  const effortStyle: 'openai' | 'openrouter' | null = !reasoningModel
+    ? null
+    : config.baseUrl.includes('api.openai.com')
+      ? 'openai'
+      : config.baseUrl.includes('openrouter.ai')
+        ? 'openrouter'
+        : null;
   return async (req) => {
     const messages = [
       { role: 'system' as const, content: req.system },
@@ -179,8 +198,9 @@ export function makeLLMComplete(
       if (config.apiFormat === 'openai') {
         if (mode === 'json_schema') options.responseFormat = RELATION_SCHEMA_FORMAT as unknown as Record<string, unknown>;
         else if (mode === 'json_object') options.responseFormat = { type: 'json_object' };
-        if (supportsEffort) {
-          options.reasoningEffort = 'low';
+        if (effortStyle) {
+          if (effortStyle === 'openai') options.reasoningEffort = 'low';
+          else options.reasoning = { effort: 'low' };
           options.omitTemperature = true;
         }
       }
