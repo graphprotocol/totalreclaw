@@ -354,7 +354,7 @@ pub struct ForgottenEntry {
 }
 
 /// Why a candidate was matched to a forgotten entry.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ForgottenMatch {
     /// Id of the forgotten fact the candidate restates.
     pub id: String,
@@ -394,7 +394,7 @@ pub fn adds_relation_word(base: &BTreeSet<String>, cand: &BTreeSet<String>) -> b
         .any(|t| !base.contains(t) && RELATION_WORDS.binary_search(&t.as_str()).is_ok())
 }
 
-fn cosine(a: &[f64], b: &[f64]) -> Option<f64> {
+pub(crate) fn cosine(a: &[f64], b: &[f64]) -> Option<f64> {
     if a.is_empty() || a.len() != b.len() {
         return None;
     }

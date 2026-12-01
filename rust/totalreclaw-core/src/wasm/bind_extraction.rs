@@ -116,6 +116,70 @@ pub fn wasm_decide_write(
         .map_err(|e| JsError::new(&e.to_string()))
 }
 
+/// The same-fact judge prompt for one pair: JSON `{system, user}`. Line
+/// breaks in either text are collapsed to spaces.
+#[wasm_bindgen(js_name = "judgePrompt")]
+pub fn wasm_judge_prompt(existing: &str, candidate: &str) -> Result<String, JsError> {
+    crate::same_fact_judge::judge_prompt_json(existing, candidate)
+        .map_err(|e| JsError::new(&e.to_string()))
+}
+
+/// Parse a judge reply. Returns JSON: `"SAME"` (one of the seven relation
+/// words, upper case) or `null`.
+#[wasm_bindgen(js_name = "parseJudgeAnswer")]
+pub fn wasm_parse_judge_answer(raw: &str) -> Result<String, JsError> {
+    crate::same_fact_judge::parse_judge_answer_json(raw).map_err(|e| JsError::new(&e.to_string()))
+}
+
+/// Pick the pairs the LLM should judge for a new fact (auto mode).
+///
+/// `candidatesJson`: JSON array of `{id, text, embedding?, pinned?, pending?}`.
+/// Returns a plan: `{"kind":"decided","decision":{...}}` or
+/// `{"kind":"ask","pairs":[...],"fallback":{...}}`.
+#[wasm_bindgen(js_name = "planJudgedWrite")]
+pub fn wasm_plan_judged_write(
+    text: &str,
+    embedding_json: &str,
+    candidates_json: &str,
+) -> Result<String, JsError> {
+    crate::same_fact_judge::plan_judged_write_json(text, embedding_json, candidates_json)
+        .map_err(|e| JsError::new(&e.to_string()))
+}
+
+/// Map the verdicts (JSON array, one relation word or `null` per pair) to a
+/// decision `{action, match, relation, judged}`.
+#[wasm_bindgen(js_name = "resolveJudgedWrite")]
+pub fn wasm_resolve_judged_write(
+    text: &str,
+    plan_json: &str,
+    verdicts_json: &str,
+) -> Result<String, JsError> {
+    crate::same_fact_judge::resolve_judged_write_json(text, plan_json, verdicts_json)
+        .map_err(|e| JsError::new(&e.to_string()))
+}
+
+/// Pick the forgotten entries the LLM should judge for a candidate.
+///
+/// `entriesJson`: JSON array of `{id, text, embedding?}`. Returns a plan:
+/// `{"kind":"decided","match":null|{...}}` or
+/// `{"kind":"ask","pairs":[...],"fallback":...,"unjudged":...}`.
+#[wasm_bindgen(js_name = "planForgetJudge")]
+pub fn wasm_plan_forget_judge(
+    text: &str,
+    embedding_json: &str,
+    entries_json: &str,
+) -> Result<String, JsError> {
+    crate::same_fact_judge::plan_forget_judge_json(text, embedding_json, entries_json)
+        .map_err(|e| JsError::new(&e.to_string()))
+}
+
+/// Map the verdicts to `null` (store) or the blocking match `{id, reason, cosine}`.
+#[wasm_bindgen(js_name = "resolveForgetJudge")]
+pub fn wasm_resolve_forget_judge(plan_json: &str, verdicts_json: &str) -> Result<String, JsError> {
+    crate::same_fact_judge::resolve_forget_judge_json(plan_json, verdicts_json)
+        .map_err(|e| JsError::new(&e.to_string()))
+}
+
 // ---------------------------------------------------------------------------
 // Constants (exposed as getter functions since wasm_bindgen doesn't support statics)
 // ---------------------------------------------------------------------------

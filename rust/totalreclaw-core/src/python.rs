@@ -147,6 +147,14 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_normalize_fact_text, m)?)?;
     m.add_function(wrap_pyfunction!(py_decide_write, m)?)?;
 
+    // Same-fact judge contract (prompt, parser, plan/resolve).
+    m.add_function(wrap_pyfunction!(py_judge_prompt, m)?)?;
+    m.add_function(wrap_pyfunction!(py_parse_judge_answer, m)?)?;
+    m.add_function(wrap_pyfunction!(py_plan_judged_write, m)?)?;
+    m.add_function(wrap_pyfunction!(py_resolve_judged_write, m)?)?;
+    m.add_function(wrap_pyfunction!(py_plan_forget_judge, m)?)?;
+    m.add_function(wrap_pyfunction!(py_resolve_forget_judge, m)?)?;
+
     // Reranker
     m.add_function(wrap_pyfunction!(py_rerank, m)?)?;
     m.add_function(wrap_pyfunction!(py_rerank_with_config, m)?)?;

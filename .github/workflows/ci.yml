@@ -357,6 +357,10 @@ jobs:
         run: |
           python3 tests/parity/fixtures/generate-keyed-blind-indices-v1.py
           git diff --exit-code -- tests/parity/fixtures/keyed-blind-indices-v1.json
+      - name: Same-fact judge fixture is reproducible from the independent generator
+        run: |
+          python3 tests/parity/fixtures/generate-same-fact-judge-v1.py
+          git diff --exit-code -- tests/parity/fixtures/same-fact-judge-v1.json
       - name: Run tests
         run: cd rust/totalreclaw-core && cargo test
 
@@ -480,6 +484,8 @@ jobs:
         run: cd tests/parity && npx tsx dedup-context-parity.test.ts
       - name: Store-time write gate parity (TS/WASM side)
         run: cd tests/parity && npx tsx write-gate-parity.test.ts
+      - name: Same-fact judge parity (TS/WASM side)
+        run: cd tests/parity && npx tsx same-fact-judge-parity.test.ts
 
   # NOTE: Relay unit tests run in the private totalreclaw-relay repo CI.
   # This job runs the E2E smoke test against a real relay + PostgreSQL

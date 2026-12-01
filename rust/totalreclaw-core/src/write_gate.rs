@@ -169,6 +169,10 @@ pub struct WriteGateCandidate {
     pub embedding: Option<Vec<f32>>,
     #[serde(default, deserialize_with = "null_as_false")]
     pub pinned: bool,
+    /// An earlier fact of the same extraction batch that is not stored yet.
+    /// Ignored by [`decide_write`]; only the same-fact judge reads it.
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub pending: bool,
 }
 
 fn null_as_empty<'de, D>(deserializer: D) -> Result<String, D::Error>
@@ -178,7 +182,7 @@ where
     Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
 }
 
-fn null_as_false<'de, D>(deserializer: D) -> Result<bool, D::Error>
+pub(crate) fn null_as_false<'de, D>(deserializer: D) -> Result<bool, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -206,6 +210,8 @@ pub enum WriteGateMatchKind {
     /// A shorter text whose words and names all appear in one stored fact
     /// (explicit mode only).
     Contained,
+    /// Chosen by the same-fact judge ([`crate::same_fact_judge`]).
+    Judged,
 }
 
 /// The existing fact that blocked (or nearly blocked) the write.
@@ -234,7 +240,7 @@ impl WriteGateDecision {
     }
 }
 
-fn cosine(a: &[f32], b: &[f32]) -> f64 {
+pub(crate) fn cosine(a: &[f32], b: &[f32]) -> f64 {
     crate::reranker::cosine_similarity_f32(a, b)
 }
 
@@ -411,7 +417,7 @@ mod tests {
     use super::*;
 
     fn cand(id: &str, text: &str, emb: Option<Vec<f32>>, pinned: bool) -> WriteGateCandidate {
-        WriteGateCandidate { id: id.into(), text: text.into(), embedding: emb, pinned }
+        WriteGateCandidate { id: id.into(), text: text.into(), embedding: emb, pinned, pending: false }
     }
 
     #[test]
