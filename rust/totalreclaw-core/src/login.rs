@@ -1,4 +1,4 @@
-//! Owner-signed relay login (relay #66 / audit authKey finding).
+//! Owner-signed relay login + step-up (totalreclaw-relay#66 / audit authKey finding).
 //!
 //! Managed-mode relay auth is moving off the static `authKey` bearer: a client
 //! proves control of its owner key by signing a relay-issued challenge, and the
@@ -8,14 +8,20 @@
 //! `@noble/curves`) agree byte-for-byte. The golden-vector fixture
 //! (`tests/fixtures/login_vectors.json`) locks that agreement.
 //!
-//! Decisions locked for #66:
+//! Decisions for totalreclaw-relay#66 (§5):
 //!   - **Encoding:** EIP-191 over a keccak256 digest of a canonical UTF-8 message
 //!     (reuses the SimpleAccount owner-signing path, [`crate::userop::sign_userop`]).
 //!   - **Replay:** a relay-issued single-use `nonce` (plus `expiry`) carried in
 //!     the message; the relay burns the nonce on login.
-//!   - **Domain separation:** every message starts with `"totalreclaw-login-v1"`,
-//!     so a login signature signs a different 32-byte digest than a UserOp hash
-//!     or a session-key grant — it cannot be replayed across those contexts.
+//!   - **Domain separation:** each message starts with its own tag
+//!     (`"totalreclaw-login-v1"` / `"totalreclaw-stepup-v1"`), so a login
+//!     signature, a step-up signature, a UserOp hash and a session-key grant all
+//!     sign distinct 32-byte digests — none can be replayed as another.
+//!
+//! This module ships two signers: [`LoginChallenge`] (the session login) and
+//! [`StepUpChallenge`] (a fresh owner signature over `(action, target, nonce)`
+//! for destructive ops, §3.5 — required for escrow DELETE; the full set of ops
+//! that require step-up is a relay policy decision still open in §5).
 
 use crate::userop::{keccak256_hash, sign_userop};
 use crate::{Error, Result};
@@ -79,20 +85,25 @@ pub fn sign_login(challenge: &LoginChallenge, private_key: &[u8; 32]) -> Result<
 /// The relay recovers the signer this way, then checks it owns the Smart
 /// Account via `SimpleAccountFactory.getAddress(signer, 0) == smart_account`.
 pub fn recover_login_signer(challenge: &LoginChallenge, signature: &[u8]) -> Result<String> {
+    recover_eip191_signer(&challenge.digest(), signature)
+}
+
+/// Recover the EOA address (`0x…`, lowercase) that EIP-191-signed `digest`.
+/// Shared by the login and step-up recover paths.
+fn recover_eip191_signer(digest: &[u8; 32], signature: &[u8]) -> Result<String> {
     use k256::ecdsa::{RecoveryId, Signature, VerifyingKey};
 
     if signature.len() != 65 {
         return Err(Error::Crypto(format!(
-            "login signature must be 65 bytes, got {}",
+            "signature must be 65 bytes, got {}",
             signature.len()
         )));
     }
 
     // EIP-191 prehash: keccak256("\x19Ethereum Signed Message:\n32" ‖ digest).
-    let digest = challenge.digest();
     let mut prefixed = Vec::with_capacity(60);
     prefixed.extend_from_slice(b"\x19Ethereum Signed Message:\n32");
-    prefixed.extend_from_slice(&digest);
+    prefixed.extend_from_slice(digest);
     let msg_hash = keccak256_hash(&prefixed);
 
     let sig = Signature::from_slice(&signature[..64])
@@ -114,6 +125,85 @@ pub fn recover_login_signer(challenge: &LoginChallenge, signature: &[u8]) -> Res
 /// (address compared case-insensitively).
 pub fn verify_login(challenge: &LoginChallenge, signature: &[u8], expected_owner: &str) -> bool {
     match recover_login_signer(challenge, signature) {
+        Ok(addr) => addr.eq_ignore_ascii_case(expected_owner),
+        Err(_) => false,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Step-up: fresh owner signature for destructive ops (totalreclaw-relay#66 §3.5)
+// ---------------------------------------------------------------------------
+
+/// Domain tag for step-up signatures — distinct from the login tag so a login
+/// signature can never be replayed as a step-up, nor the reverse.
+pub const STEPUP_DOMAIN_TAG: &str = "totalreclaw-stepup-v1";
+
+/// A relay-issued step-up challenge: a *fresh* owner signature authorizing one
+/// destructive operation (§3.5 — `(action, target, nonce)`, bound here to the
+/// environment + account + expiry as well). Required for `DELETE /v1/escrow/:id`;
+/// the complete set of ops that require step-up is a relay policy decision still
+/// open in §5.
+///
+/// Serializes as camelCase JSON (`{domain, chainId, smartAccount, action,
+/// target, nonce, expiry}`).
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepUpChallenge {
+    /// Relay domain — binds a step-up to one environment (staging vs prod).
+    pub domain: String,
+    /// EVM chain id.
+    pub chain_id: u64,
+    /// The caller's Smart Account address (`0x…`; lowercased in the message).
+    pub smart_account: String,
+    /// The destructive action, e.g. `escrow.delete`. Kept verbatim in the message.
+    pub action: String,
+    /// The action's target, e.g. the escrow record id. Kept verbatim.
+    pub target: String,
+    /// Relay-issued single-use nonce (`0x…`; lowercased in the message).
+    pub nonce: String,
+    /// Unix-seconds expiry after which the relay rejects the step-up.
+    pub expiry: u64,
+}
+
+impl StepUpChallenge {
+    /// Canonical UTF-8 message. `action`/`target` are kept verbatim (opaque to
+    /// core); `account`/`nonce` are lowercased, mirroring the login message.
+    pub fn message(&self) -> String {
+        format!(
+            "{tag}\ndomain: {domain}\nchainId: {chain}\naccount: {account}\naction: {action}\ntarget: {target}\nnonce: {nonce}\nexpiry: {expiry}",
+            tag = STEPUP_DOMAIN_TAG,
+            domain = self.domain,
+            chain = self.chain_id,
+            account = self.smart_account.to_lowercase(),
+            action = self.action,
+            target = self.target,
+            nonce = self.nonce.to_lowercase(),
+            expiry = self.expiry,
+        )
+    }
+
+    /// keccak256 of the canonical message — the 32-byte digest that is
+    /// EIP-191-signed.
+    pub fn digest(&self) -> [u8; 32] {
+        keccak256_hash(self.message().as_bytes())
+    }
+}
+
+/// Sign a step-up challenge with the owner private key. Returns a 65-byte
+/// `r ‖ s ‖ v` signature (EIP-191 over the digest, via [`sign_userop`]).
+pub fn sign_step_up(challenge: &StepUpChallenge, private_key: &[u8; 32]) -> Result<Vec<u8>> {
+    sign_userop(&challenge.digest(), private_key)
+}
+
+/// Recover the signer's EOA address (`0x…`, lowercase) from a step-up signature.
+pub fn recover_step_up_signer(challenge: &StepUpChallenge, signature: &[u8]) -> Result<String> {
+    recover_eip191_signer(&challenge.digest(), signature)
+}
+
+/// True iff `signature` was produced for `challenge` by `expected_owner`
+/// (address compared case-insensitively).
+pub fn verify_step_up(challenge: &StepUpChallenge, signature: &[u8], expected_owner: &str) -> bool {
+    match recover_step_up_signer(challenge, signature) {
         Ok(addr) => addr.eq_ignore_ascii_case(expected_owner),
         Err(_) => false,
     }
@@ -206,39 +296,121 @@ mod tests {
         assert!(recover_login_signer(&sample(), &[0u8; 64]).is_err());
     }
 
+    fn sample_stepup() -> StepUpChallenge {
+        StepUpChallenge {
+            domain: "api-staging.totalreclaw.xyz".to_string(),
+            chain_id: 100,
+            smart_account: "0x1111111111111111111111111111111111111111".to_string(),
+            action: "escrow.delete".to_string(),
+            target: "backup-7f3a".to_string(),
+            nonce: "0xabc123".to_string(),
+            expiry: 1_700_000_000,
+        }
+    }
+
+    #[test]
+    fn stepup_message_is_canonical_and_stable() {
+        assert_eq!(
+            sample_stepup().message(),
+            "totalreclaw-stepup-v1\n\
+             domain: api-staging.totalreclaw.xyz\n\
+             chainId: 100\n\
+             account: 0x1111111111111111111111111111111111111111\n\
+             action: escrow.delete\n\
+             target: backup-7f3a\n\
+             nonce: 0xabc123\n\
+             expiry: 1700000000"
+        );
+    }
+
+    #[test]
+    fn stepup_sign_recover_roundtrip() {
+        let w = derive_eoa(TEST_MNEMONIC).unwrap();
+        let ch = sample_stepup();
+        let sig = sign_step_up(&ch, &w.private_key).unwrap();
+        assert_eq!(sig.len(), 65);
+        assert!(verify_step_up(&ch, &sig, &w.address));
+    }
+
+    #[test]
+    fn stepup_tamper_breaks_verification() {
+        let w = derive_eoa(TEST_MNEMONIC).unwrap();
+        let ch = sample_stepup();
+        let sig = sign_step_up(&ch, &w.private_key).unwrap();
+        let mut other_target = ch.clone();
+        other_target.target = "backup-ffff".to_string();
+        assert!(!verify_step_up(&other_target, &sig, &w.address));
+        let mut other_action = ch.clone();
+        other_action.action = "escrow.read".to_string();
+        assert!(!verify_step_up(&other_action, &sig, &w.address));
+    }
+
+    #[test]
+    fn login_and_stepup_are_domain_separated() {
+        let w = derive_eoa(TEST_MNEMONIC).unwrap();
+        // A login signature must not verify as a step-up, nor the reverse —
+        // the distinct domain tags guarantee distinct digests.
+        let login_sig = sign_login(&sample(), &w.private_key).unwrap();
+        assert!(!verify_step_up(&sample_stepup(), &login_sig, &w.address));
+        let stepup_sig = sign_step_up(&sample_stepup(), &w.private_key).unwrap();
+        assert!(!verify_login(&sample(), &stepup_sig, &w.address));
+    }
+
+
     /// Cross-language golden vectors. The WASM (TS), PyO3 (Python), and relay
-    /// verifiers assert against the same fixture, so all four agree on the
-    /// message, digest, and the deterministic signature byte-for-byte.
+    /// verifiers assert against the same fixture, so all of them agree on the
+    /// message, digest, and the deterministic signature byte-for-byte — for both
+    /// the login and the step-up digests.
     #[test]
     fn golden_vectors_match() {
         let fx: serde_json::Value =
             serde_json::from_str(include_str!("../tests/fixtures/login_vectors.json")).unwrap();
 
-        let ch: LoginChallenge = serde_json::from_value(fx["challenge"].clone()).unwrap();
+        let pk: [u8; 32] =
+            hex::decode(fx["owner_private_key"].as_str().unwrap().trim_start_matches("0x"))
+                .unwrap()
+                .try_into()
+                .unwrap();
+        let owner = fx["owner_address"].as_str().unwrap();
 
-        assert_eq!(ch.message(), fx["message"].as_str().unwrap(), "message drift");
+        // --- login ---
+        let login: LoginChallenge = serde_json::from_value(fx["login"]["challenge"].clone()).unwrap();
+        assert_eq!(login.message(), fx["login"]["message"].as_str().unwrap(), "login message drift");
         assert_eq!(
-            format!("0x{}", hex::encode(ch.digest())),
-            fx["digest"].as_str().unwrap(),
-            "digest drift"
+            format!("0x{}", hex::encode(login.digest())),
+            fx["login"]["digest"].as_str().unwrap(),
+            "login digest drift"
         );
-
-        // Signing with the fixture key reproduces the exact signature (RFC-6979).
-        let pk: [u8; 32] = hex::decode(fx["owner_private_key"].as_str().unwrap().trim_start_matches("0x"))
+        let login_sig = sign_login(&login, &pk).unwrap();
+        assert_eq!(
+            format!("0x{}", hex::encode(&login_sig)),
+            fx["login"]["signature"].as_str().unwrap(),
+            "login signature drift"
+        );
+        let login_fx_sig =
+            hex::decode(fx["login"]["signature"].as_str().unwrap().trim_start_matches("0x")).unwrap();
+        assert!(recover_login_signer(&login, &login_fx_sig)
             .unwrap()
-            .try_into()
-            .unwrap();
-        let sig = sign_login(&ch, &pk).unwrap();
-        assert_eq!(
-            format!("0x{}", hex::encode(&sig)),
-            fx["signature"].as_str().unwrap(),
-            "signature drift"
-        );
+            .eq_ignore_ascii_case(owner));
 
-        // And the fixture signature recovers to the owner.
-        let sig_bytes =
-            hex::decode(fx["signature"].as_str().unwrap().trim_start_matches("0x")).unwrap();
-        let recovered = recover_login_signer(&ch, &sig_bytes).unwrap();
-        assert!(recovered.eq_ignore_ascii_case(fx["owner_address"].as_str().unwrap()));
+        // --- step-up ---
+        let su: StepUpChallenge = serde_json::from_value(fx["stepup"]["challenge"].clone()).unwrap();
+        assert_eq!(su.message(), fx["stepup"]["message"].as_str().unwrap(), "stepup message drift");
+        assert_eq!(
+            format!("0x{}", hex::encode(su.digest())),
+            fx["stepup"]["digest"].as_str().unwrap(),
+            "stepup digest drift"
+        );
+        let su_sig = sign_step_up(&su, &pk).unwrap();
+        assert_eq!(
+            format!("0x{}", hex::encode(&su_sig)),
+            fx["stepup"]["signature"].as_str().unwrap(),
+            "stepup signature drift"
+        );
+        let su_fx_sig =
+            hex::decode(fx["stepup"]["signature"].as_str().unwrap().trim_start_matches("0x")).unwrap();
+        assert!(recover_step_up_signer(&su, &su_fx_sig)
+            .unwrap()
+            .eq_ignore_ascii_case(owner));
     }
 }

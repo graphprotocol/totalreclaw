@@ -202,6 +202,10 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(py_login_digest, m)?)?;
         m.add_function(wrap_pyfunction!(py_sign_login, m)?)?;
         m.add_function(wrap_pyfunction!(py_recover_login_signer, m)?)?;
+        m.add_function(wrap_pyfunction!(py_step_up_message, m)?)?;
+        m.add_function(wrap_pyfunction!(py_step_up_digest, m)?)?;
+        m.add_function(wrap_pyfunction!(py_sign_step_up, m)?)?;
+        m.add_function(wrap_pyfunction!(py_recover_step_up_signer, m)?)?;
     }
 
     // Search pipeline — feature-gated: managed
