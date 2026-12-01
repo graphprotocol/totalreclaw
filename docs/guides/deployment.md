@@ -191,7 +191,9 @@ version to the network**. The team multisig owns both network subgraphs, so a pu
 transaction that needs its signers; (3) wait until the Gateway serves the new deployment ID
 at the chain head (`{ _meta { deployment block { number } hasIndexingErrors } }` with the env's
 key); (4) repoint all three vars on the matching service in one command (one redeploy).
-**Exception: for the V1 to V2 deploy, skip step (4) and follow §6.1**, which also moves the contract:
+**Exception: for the V1 to V2 deploy, skip step (4) and follow §6.1**, which also moves
+the contract. The block below is for ordinary (non-V2) subgraph deploys only.
+
 ```bash
 # staging:
 railway variables --set "SUBGRAPH_ENDPOINT=https://gateway.thegraph.com/api/deployments/id/<newQm>" \
@@ -260,11 +262,11 @@ checks below pass, and the maintainer approves. Setting a production variable re
      PRO_DATA_EDGE_ADDRESS, SUBGRAPH_ENDPOINT, PRO_SUBGRAPH_ENDPOINT, SUBGRAPH_FALLBACK_ENDPOINT}' > "$F"
    cat "$F"
    ```
-   Both addresses must match the V1 column above. If any value is `null`, or the file is empty,
-   stop and ask the maintainer.
+   Both addresses must match the V1 column above. If any value is `null`, stop and ask the
+   maintainer. If the file is empty, the read failed: remove that empty file and retry one time.
 2. Confirm that the new Gateway endpoint and the new Studio URL both serve the V2 deployment:
    query `{ _meta { deployment block { number } hasIndexingErrors } }` on each. `deployment` must be
-   the new `Qm…`. Send the Gateway key only as an `Authorization: Bearer` header. `/health/deep`
+   the new `Qm…`. Use a Gateway key of your own, and send it only as an `Authorization: Bearer` header. `/health/deep`
    does not compare deployment IDs, so this is the check that catches a wrong ID.
 3. Set all five variables in one command (one redeploy).
    ```bash
@@ -292,6 +294,10 @@ checks below pass, and the maintainer approves. Setting a production variable re
 **Production switch:** maintainer only. The same steps with `SVC=totalreclaw-production` in step 1
 (a separate file), `-s totalreclaw-production` in step 3, and the production V2 address, deployment
 ID, Studio URL and `/health/deep` host. Skip steps 6 and 7: test suites never run against production.
+In step 5, use the maintainer's own existing account instead of a test account: the address must be
+`0x774D…`. The maintainer then makes one write from that account with a fresh client, and confirms
+that it lands on V2 and is recalled. If nobody can do this check, do not switch. For a production
+rollback, set `SVC=totalreclaw-production` in the block below.
 
 **Rollback:** restore all five saved values in one command, never only some of them. First read the
 file and confirm that both addresses are the V1 address **of the same environment**.
