@@ -85,7 +85,7 @@ export async function gateExplicitSave(
       };
     }
     if (lookup.pinned) {
-      const ask = pinReplaceConfirmation(id, input.confirmToken, deps.confirmStore);
+      const ask = pinReplaceConfirmation(id, input.text, input.confirmToken, deps.confirmStore);
       if (ask) {
         return {
           kind: 'stop',

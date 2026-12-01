@@ -119,6 +119,7 @@ import { blobIsPinned, countStoredFacts } from './extraction/write-gate.js';
 import { JudgeCycle, pluginJudgeComplete } from './extraction/same-fact-judge.js';
 import { planFactWrite, resolveReplacements, type FactPlan } from './extraction/store-plan.js';
 import { gateExplicitSave, type ReplaceLookup } from './memory/explicit-gate.js';
+import { buildReplaceLookup } from './memory/replace-lookup.js';
 import { startTrajectoryPoller, type ExtractedFactLike } from './subgraph/trajectory-poller.js';
 import {
   clusterFacts,
@@ -154,7 +155,7 @@ import {
   runWeightTuningLoop,
   type ResolutionDecision as ContradictionDecision,
 } from './contradiction/contradiction-sync.js';
-import { searchSubgraph, searchSubgraphBroadened, getSubgraphFactCount, fetchFactById, type SubgraphSearchFact } from './subgraph/subgraph-search.js';
+import { searchSubgraph, searchSubgraphBroadened, getSubgraphFactCount, fetchFactById, fetchFactByIdAnyState, type SubgraphSearchFact } from './subgraph/subgraph-search.js';
 import {
   executePinOperation,
   validatePinArgs,
@@ -1026,12 +1027,27 @@ function getLSHHasher(logger: OpenClawPluginApi['logger']): LSHHasher | null {
  * network error, etc.). In that case, the caller should fall back to
  * word-only blind indices.
  */
+// Tiny cache of the last few embeddings by exact text, so one explicit
+// `memory_save` embeds once (write gate, then the sink) and not twice.
+const EMBEDDING_CACHE_MAX = 8;
+const embeddingCache = new Map<string, number[]>();
+async function generateEmbeddingCached(text: string): Promise<number[]> {
+  const hit = embeddingCache.get(text);
+  if (hit) return hit;
+  const embedding = await generateEmbedding(text);
+  embeddingCache.set(text, embedding);
+  if (embeddingCache.size > EMBEDDING_CACHE_MAX) {
+    embeddingCache.delete(embeddingCache.keys().next().value as string);
+  }
+  return embedding;
+}
+
 async function generateEmbeddingAndLSH(
   text: string,
   logger: OpenClawPluginApi['logger'],
 ): Promise<{ embedding: number[]; lshBuckets: string[]; encryptedEmbedding: string } | null> {
   try {
-    const embedding = await generateEmbedding(text);
+    const embedding = await generateEmbeddingCached(text);
 
     const hasher = getLSHHasher(logger);
     const lshBuckets = hasher ? hasher.hash(embedding) : [];
@@ -1812,7 +1828,9 @@ async function storeExtractedFacts(
       // Combine the plan's replacement with the resolver's decisions. A resolver
       // skip_new drops the replacement AND every tombstone (the old fact stays
       // active); otherwise each old id is tombstoned once.
-      const resolved = resolveReplacements(plan, decisions, tombstonedIds);
+      // An explicit `replaces` (skipStoreGate) was decided by the host and, for a
+      // pinned target, confirmed by the user: the resolver cannot veto it.
+      const resolved = resolveReplacements(plan, decisions, tombstonedIds, { explicitReplace: !!opts?.skipStoreGate });
       if (resolved.dropped) {
         if (plan.replaceId) {
           logger.info(`Replacement dropped — keeping ${plan.replaceId} active (no tombstone queued)`);
@@ -1876,7 +1894,7 @@ async function storeExtractedFacts(
         break; // Stop trying to store remaining facts — they'll all fail too
       }
       // Otherwise log and continue — individual fact failures shouldn't block remaining facts
-      logger.warn(`Failed to store fact "${fact.text.slice(0, 60)}…": ${factErrMsg}`);
+      logger.warn(`Failed to store a fact (${err instanceof Error ? err.name : typeof err}): ${factErrMsg}`);
       failedFacts++;
     }
   }
@@ -2341,28 +2359,32 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
               ],
               logger,
             ),
-          // Look up the fact `replaces` names. fetchFactById is owner-scoped
-          // and returns active facts only, so another user's id and a
-          // forgotten id both read as "missing". Self-hosted mode has no
-          // get-by-id: use the same trapdoor lookup as memory_get.
-          lookupReplaceTarget: async (id): Promise<ReplaceLookup> => {
-            if (!encryptionKey || !authKeyHex) return { status: 'missing' };
-            let blob: string | null = null;
-            if (isSubgraphMode()) {
-              if (!subgraphOwner) throw new Error('no smart account address');
-              const fact = await fetchFactById(subgraphOwner, id, authKeyHex);
-              if (!fact || fact.isActive === false) return { status: 'missing' };
-              blob = fact.encryptedBlob;
-            } else if (apiClient && userId) {
-              const hits = await apiClient.search(userId, [id], 10, authKeyHex);
-              const hit = hits.find((c) => c.fact_id === id);
-              if (!hit) return { status: 'missing' };
-              blob = hit.encrypted_blob;
-            }
-            if (!blob) return { status: 'missing' };
-            // Fail closed: a blob that cannot be read throws, and the gate refuses the write.
-            const plain = decryptFromHex(blob.startsWith('0x') ? blob.slice(2) : blob, encryptionKey);
-            return { status: 'exists', pinned: blobIsPinned(plain) };
+          // Look up the fact `replaces` names (memory/replace-lookup.ts).
+          // Owner-scoped; a forgotten fact reads as inactive, a digest as
+          // missing. Self-hosted mode has no get-by-id: same trapdoor lookup
+          // as memory_get.
+          lookupReplaceTarget: (id) => {
+            if (!encryptionKey || !authKeyHex) return Promise.resolve({ status: 'missing' } as ReplaceLookup);
+            const key = encryptionKey;
+            const auth = authKeyHex;
+            return buildReplaceLookup({
+              fetchSubgraphFact: isSubgraphMode()
+                ? async (factId) => {
+                    if (!subgraphOwner) throw new Error('no smart account address');
+                    return fetchFactByIdAnyState(subgraphOwner, factId, auth);
+                  }
+                : undefined,
+              searchSelfHosted:
+                !isSubgraphMode() && apiClient && userId
+                  ? async (factId) => {
+                      const hits = await apiClient!.search(userId!, [factId], 10, auth);
+                      return hits.find((c) => c.fact_id === factId)?.encrypted_blob ?? null;
+                    }
+                  : undefined,
+              decrypt: (hex) => decryptFromHex(hex, key),
+              isDigest: (plain) => isDigestBlob(plain),
+              isPinned: (plain) => blobIsPinned(plain),
+            })(id);
           },
         },
         input,

@@ -5,7 +5,9 @@
  * `memory_save` with `replaces=<id>` on a pinned fact changes nothing and
  * returns `confirmation_required` with a `confirm_token`. The replace happens
  * only when the agent calls again with the same arguments and the token, after
- * asking the user. A token is single use, bound to the fact id, expires after
+ * asking the user. A token is single use, bound to the fact id AND the new
+ * text (a token for text A is refused for text B, as MCP binds
+ * `${replacesId}|${newText}`), expires after
  * 30 minutes and cannot be redeemed sooner than 5 seconds after issue (a model
  * retrying inside its own tool loop is rejected, a user answering is not; a
  * weaker guard than a turn counter, as in MCP).
@@ -75,14 +77,16 @@ export interface PinConfirmationFields {
  */
 export function pinReplaceConfirmation(
   factId: string,
+  newText: string,
   token: unknown,
   store: ConfirmationStore = pinConfirmations,
 ): PinConfirmationFields | null {
-  if (typeof token === 'string' && token !== '' && store.redeem(token, CATEGORY, factId) === null) return null;
+  const subject = `${factId}|${newText}`;
+  if (typeof token === 'string' && token !== '' && store.redeem(token, CATEGORY, subject) === null) return null;
   return {
     confirmation_required: CATEGORY,
     message: PIN_REPLACE_MESSAGE,
-    confirm_token: store.issue(CATEGORY, factId),
+    confirm_token: store.issue(CATEGORY, subject),
     next_step:
       'Relay message to the user and wait for their answer. Only if they confirm in a later message, ' +
       'call memory_save again with the same arguments and this confirm_token.',

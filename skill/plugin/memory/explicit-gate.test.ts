@@ -186,6 +186,18 @@ await check('replaces: pinned → confirmation_required with the MCP text; then 
   assert.equal((await gateExplicitSave(d2, { text: 'x', replaces: 'pin', confirmToken: token2 })).kind, 'stop');
 });
 
+await check('replaces: a token issued for text A is refused for text B (bound to id and text)', async () => {
+  const store = new ConfirmationStore(() => clockNow);
+  const { deps } = mkDeps([], { a: { status: 'exists', pinned: true } }, { confirmStore: store });
+  const tokenA = ((await gateExplicitSave(deps, { text: 'text A', replaces: 'a' })) as any).result.details.confirm_token as string;
+  clockNow += CONFIRM_TOKEN_MIN_AGE_MS + 1;
+  const b = await gateExplicitSave(deps, { text: 'text B', replaces: 'a', confirmToken: tokenA });
+  assert.equal(b.kind, 'stop');
+  assert.equal((b as any).result.action, 'confirmation_required');
+  // the refused redeem did not consume it; with the same text it works
+  assert.deepEqual(await gateExplicitSave(deps, { text: 'text A', replaces: 'a', confirmToken: tokenA }), { kind: 'proceed', replaceId: 'a' });
+});
+
 await check('replaces: a token issued for another fact is refused', async () => {
   const store = new ConfirmationStore(() => clockNow);
   const { deps } = mkDeps([], { a: { status: 'exists', pinned: true }, b: { status: 'exists', pinned: true } }, { confirmStore: store });

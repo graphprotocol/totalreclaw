@@ -174,6 +174,19 @@ await check('no replacement, no contradiction → nothing to tombstone', () => {
   assert.deepEqual(r, { dropped: false, tombstones: [] });
 });
 
+await check('explicit replaces is not vetoed by a resolver skip_new on the named id; auto UPDATE still is', () => {
+  const skipNamed = [{ action: 'skip_new', existingFactId: 'old' }];
+  const explicit = resolveReplacements(upd, skipNamed, new Set(), { explicitReplace: true });
+  assert.deepEqual(explicit, { dropped: false, tombstones: ['old'] });
+  assert.equal(resolveReplacements(upd, skipNamed).dropped, true);
+  // a skip_new about a DIFFERENT fact still drops the write
+  const other = resolveReplacements(upd, [{ action: 'skip_new', existingFactId: 'someone-else' }], new Set(), { explicitReplace: true });
+  assert.equal(other.dropped, true);
+  // the resolver's own supersede of the named id is not double-queued
+  const both = resolveReplacements(upd, [{ action: 'supersede_existing', existingFactId: 'old' }], new Set(), { explicitReplace: true });
+  assert.deepEqual(both.tombstones, ['old']);
+});
+
 // ── stored count in subgraph mode ───────────────────────────────────────────
 await check('countStoredFacts: batch of 1 fact + 2 tombstones reports 1 stored, not 3', () => {
   assert.equal(countStoredFacts({ success: true, batchSize: 3, factPayloads: 1, tombstonePayloads: 2 }), 1);

@@ -398,6 +398,22 @@ export async function fetchFactById(
   factId: string,
   authKeyHex?: string,
 ): Promise<(SubgraphSearchFact & { owner: string }) | null> {
+  const fact = await fetchFactByIdAnyState(owner, factId, authKeyHex);
+  if (!fact || fact.isActive === false) return null;
+  return fact;
+}
+
+/**
+ * Like `fetchFactById`, but a tombstoned fact (isActive=false) is returned
+ * with `isActive: false` instead of null, so a caller can tell "forgotten or
+ * replaced" from "never existed". Still null for a missing fact or another
+ * owner's fact.
+ */
+export async function fetchFactByIdAnyState(
+  owner: string,
+  factId: string,
+  authKeyHex?: string,
+): Promise<(SubgraphSearchFact & { owner: string }) | null> {
   const config = getSubgraphConfig();
   const subgraphUrl = `${config.relayUrl}/v1/subgraph`;
 
@@ -428,7 +444,6 @@ export async function fetchFactById(
 
   const fact = subgraphResponse?.fact;
   if (!fact) return null;
-  if (fact.isActive === false) return null;
   if (typeof fact.owner === 'string' && fact.owner.toLowerCase() !== owner.toLowerCase()) {
     return null;
   }

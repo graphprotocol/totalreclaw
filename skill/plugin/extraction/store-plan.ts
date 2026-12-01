@@ -161,7 +161,15 @@ export function resolveReplacements(
   plan: Extract<FactPlan, { kind: 'store' }>,
   resolver: ResolverDecisionLike[],
   alreadyTombstoned: ReadonlySet<string> = new Set(),
+  opts: { explicitReplace?: boolean } = {},
 ): ResolvedWrite {
+  // An explicit `replaces` was decided by the host (and a pinned target was
+  // confirmed by the user): the resolver's decisions about the named id are
+  // ignored. Auto UPDATEs keep the veto.
+  if (opts.explicitReplace && plan.replaceId) {
+    const named = plan.replaceId;
+    resolver = resolver.filter((d) => d.existingFactId !== named);
+  }
   if (resolver.some((d) => d.action === 'skip_new')) return { dropped: true, tombstones: [] };
   const ids: string[] = [];
   const add = (id: string | undefined) => {
