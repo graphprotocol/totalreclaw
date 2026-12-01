@@ -287,7 +287,7 @@ def test_per_cycle_summary_counts(caplog):
     with caplog.at_level(logging.INFO, logger="totalreclaw"):
         stored = env.run()
     assert stored == ["User adopted a cat named Miso."]
-    assert any(r.getMessage() == "auto-extract: 2 proposals, 0 pii-dropped, 1 noop, 0 gate-skipped, 0 forget-skipped, 1 stored, 0 other"
+    assert any(r.getMessage() == "auto-extract: 2 proposals, 0 pii-dropped, 1 noop, 0 gate-skipped, 0 forget-skipped, 1 stored, 0 other judged=0 superseded=0 fallback=0"
                for r in caplog.records), caplog.text
     assert "Miso" not in "".join(r.getMessage() for r in caplog.records if "auto-extract:" in r.getMessage())
 
@@ -301,7 +301,7 @@ def test_summary_adds_up_with_pii_and_other(caplog):
          caplog.at_level(logging.INFO, logger="totalreclaw"):
         env.run()
     assert any(r.getMessage() == "auto-extract: 2 proposals, 1 pii-dropped, 0 noop, 0 gate-skipped, "
-                                 "0 forget-skipped, 1 stored, 0 other" for r in caplog.records), caplog.text
+                                 "0 forget-skipped, 1 stored, 0 other judged=0 superseded=0 fallback=0" for r in caplog.records), caplog.text
 
 
 # --- review round (R72) -------------------------------------------------

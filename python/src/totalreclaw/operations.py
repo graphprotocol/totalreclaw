@@ -1471,6 +1471,42 @@ async def get_fact_pin_status(
     return _has_raw_pin_sentinel(decrypted)
 
 
+async def get_fact_state(
+    fact_id: str,
+    keys: DerivedKeys,
+    owner: str,
+    relay: RelayClient,
+) -> dict:
+    """State of on-chain fact ``fact_id`` for a caller that names it as a target.
+
+    Returns ``{"active": bool, "pinned": bool}``. ``active`` is False for a
+    missing fact, a fact of another owner, an inactive fact and a tombstone
+    stub, so the caller cannot tell those apart (it must not reveal whether
+    another account's id exists). ``pinned`` is read like
+    :func:`get_fact_pin_status`. Raises on a relay error or a malformed
+    subgraph body; callers treat a raise as "unknown" and change nothing.
+    """
+    if not isinstance(fact_id, str) or not fact_id.strip():
+        raise ValueError("fact_id must be a non-empty string")
+    fact = await _fetch_fact_by_id(fact_id.strip(), owner, relay, strict=True)
+    if not fact:
+        return {"active": False, "pinned": False}
+    fact_owner = str(fact.get("owner") or "").lower()
+    if fact_owner and fact_owner != str(owner or "").lower():
+        return {"active": False, "pinned": False}
+    if fact.get("isActive") is False:
+        return {"active": False, "pinned": False}
+    blob_hex = fact.get("encryptedBlob", "") or ""
+    if is_stub_blob_hex(blob_hex):
+        return {"active": False, "pinned": False}
+    if blob_hex.startswith(("0x", "0X")):
+        blob_hex = blob_hex[2:]
+    blob_b64 = base64.b64encode(bytes.fromhex(blob_hex)).decode("ascii")
+    decrypted = decrypt(blob_b64, keys.encryption_key)
+    pinned = bool(_core.is_pinned_claim(decrypted)) or _has_raw_pin_sentinel(decrypted)
+    return {"active": True, "pinned": pinned}
+
+
 async def fetch_fact_plaintext(
     fact_id: str,
     owner: str,

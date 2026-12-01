@@ -33,6 +33,12 @@ from .extraction import (
 )
 from .contradiction import detect_and_resolve_contradictions
 from .llm_client import detect_llm_config
+from .same_fact_judge_runner import (
+    JudgeBudget,
+    judge_enabled,
+    judge_forget_decision,
+    judge_write_decision,
+)
 from .pin_guard import apply_pin_guard, fail_closed_actions
 from .debrief import Crystal, generate_crystal
 from .loop_runner import (
@@ -493,6 +499,46 @@ def _restates_forgotten(
     return None
 
 
+def _judged_restates_forgotten(
+    text: str,
+    embedding: Optional[list[float]],
+    ledger: Optional[ForgetLedger],
+    llm_config,
+    budget: JudgeBudget,
+) -> Optional[str]:
+    """Judge-backed :func:`_restates_forgotten` for the auto-extraction path.
+
+    Core picks the forgotten entries close to *text*, the extraction LLM judges
+    each one, core maps the answers to block / store. Entries the judge did not
+    see, and a pair with no answer, fall back to the rules. The reason names
+    the forgotten id and the verdict category only, never forgotten text.
+    Any failure of the judge machinery falls back to the rules.
+    """
+    entries: list[dict] = []
+    if ledger is not None:
+        try:
+            entries = ledger.entries()
+        except Exception as e:
+            logger.debug("forget ledger read failed: %s", type(e).__name__)
+    try:
+        match = run_sync(judge_forget_decision(llm_config, text, embedding, entries, budget))
+    except InterpreterShutdownError:
+        raise
+    except Exception as e:
+        if is_interpreter_shutdown_error(e):
+            raise InterpreterShutdownError(str(e)) from e
+        logger.debug("forget judge failed (%s); using the rules", type(e).__name__)
+        return _restates_forgotten(text, embedding, ledger)
+    if not match:
+        return None
+    reason = match.get("reason", "?")
+    if reason == "forget_request" or not match.get("id"):
+        return "forget-request note"
+    cosine = match.get("cosine")
+    sim = f", cosine={cosine:.2f}" if isinstance(cosine, (int, float)) else ""
+    return f"restates forgotten fact {match.get('id', '?')} ({reason}{sim})"
+
+
 #: Unprocessed-message count above which auto-extraction stops waiting for
 #: reads to come back and extracts without a vault view (facts are never dropped).
 DEFER_MAX_MESSAGES = 40
@@ -911,6 +957,24 @@ def _auto_extract_inner(
         pass
     dedup_context = _dedup_context_block(existing_memories)
 
+    # The extraction LLM config, also used by the pinned-conflict check and the
+    # same-fact judge. When auto_extract was called without one, resolve it once
+    # the same way extract_facts_llm does, so the Hermes and generic paths behave
+    # alike.
+    pin_llm_config = llm_config
+    if pin_llm_config is None:
+        try:
+            pin_llm_config = detect_llm_config()
+        except Exception:
+            pin_llm_config = None
+    # Same-fact judge (internal plan 2026-12-01): the extraction LLM decides the
+    # close matches the cosine rules cannot tell apart. Off with the kill switch
+    # or without an LLM: the rules decide, as before.
+    judge_on = judge_enabled() and pin_llm_config is not None
+    # With the judge on, the extractor's own cosine dedup pass compares nothing
+    # (the write gate below judges in-batch and stored pairs alike).
+    extract_extra: dict = {"judge_active": True} if judge_on else {}
+
     # LLM extraction. An empty answer is final (the facts may already be in
     # the vault); the pattern extractor runs only when no LLM is configured.
     facts: list[ExtractedFact] = []
@@ -924,6 +988,7 @@ def _auto_extract_inner(
                 llm_config=llm_config,
                 dedup_context=dedup_context,
                 outcome=outcome,
+                **extract_extra,
             )
         )
     except InterpreterShutdownError:
@@ -966,7 +1031,8 @@ def _auto_extract_inner(
         state.mark_messages_processed()
         logger.info(
             "auto-extract: %d proposals, %d pii-dropped, 0 noop, 0 gate-skipped, "
-            "0 forget-skipped, 0 stored, 0 other", n_proposals, n_pii,
+            "0 forget-skipped, 0 stored, 0 other judged=0 superseded=0 fallback=0",
+            n_proposals, n_pii,
         )
         return []
 
@@ -975,15 +1041,7 @@ def _auto_extract_inner(
     n_noop = n_gate_skipped = n_forget_skipped = 0
 
     # Contradiction detection: filter out facts that lose to existing vault claims
-    # The pinned-conflict check reuses the extraction LLM config. When
-    # auto_extract was called without one, resolve it once the same way
-    # extract_facts_llm does, so the Hermes and generic paths behave alike.
-    pin_llm_config = llm_config
-    if pin_llm_config is None:
-        try:
-            pin_llm_config = detect_llm_config()
-        except Exception:
-            pin_llm_config = None
+    # The pinned-conflict check reuses the extraction LLM config (resolved above).
     try:
         facts = run_sync(
             detect_and_resolve_contradictions(
@@ -1039,7 +1097,46 @@ def _auto_extract_inner(
     _settle_before_gate(client)
     forget_ledger = _forget_ledger(client)
 
-    for fact in facts:
+    judge_budget = JudgeBudget()
+    # Old facts an UPDATE / DELETE of this batch already targets. They are about
+    # to be tombstoned, so the judge neither compares against them nor targets
+    # them a second time.
+    claimed_old_ids: set[str] = {
+        f.existing_fact_id for f in facts
+        if f.action in ("UPDATE", "DELETE") and f.existing_fact_id
+    }
+
+    # Forget guard first for the whole batch (plan section 4): with the judge on,
+    # every fact's forget-guard pairs are judged before any write-gate pair, so
+    # early write-gate calls cannot use up the shared budget that later facts'
+    # forget guards need. A block wins. The embedding is computed once here.
+    pre_embeddings: dict[int, Optional[list[float]]] = {}
+    pre_forget_why: dict[int, str] = {}
+    if judge_on:
+        for idx, pre_fact in enumerate(facts):
+            try:
+                if pre_fact.action not in ("ADD", "UPDATE"):
+                    continue
+                pre_emb = None
+                try:
+                    from totalreclaw.embedding import get_embedding
+                    pre_emb = get_embedding(pre_fact.text)
+                except Exception as e:
+                    logger.debug("embed failed for a fact: %s", type(e).__name__)
+                pre_embeddings[idx] = pre_emb
+                pre_why = _judged_restates_forgotten(
+                    pre_fact.text, pre_emb, forget_ledger, pin_llm_config, judge_budget,
+                )
+                if pre_why:
+                    pre_forget_why[idx] = pre_why
+            except InterpreterShutdownError:
+                raise
+            except Exception as e:
+                if is_interpreter_shutdown_error(e):
+                    raise InterpreterShutdownError(str(e)) from e
+                logger.warning("Forget guard failed for a fact (%s); continuing", type(e).__name__)
+
+    for fact_idx, fact in enumerate(facts):
         try:
             if fact.action == "NOOP":
                 n_noop += 1
@@ -1058,19 +1155,25 @@ def _auto_extract_inner(
 
             # For ADD and UPDATE: resolve embedding + run dedup, then enqueue.
             embedding = None
-            try:
-                from totalreclaw.embedding import get_embedding
-                embedding = get_embedding(fact.text)
-            except Exception as e:
-                logger.debug("embed failed for fact %r: %s", fact.text[:40], e)
-                # degrade: store without embedding, skip near-dup detection below
+            if judge_on and fact_idx in pre_embeddings:
+                embedding = pre_embeddings[fact_idx]
+            else:
+                try:
+                    from totalreclaw.embedding import get_embedding
+                    embedding = get_embedding(fact.text)
+                except Exception as e:
+                    logger.debug("embed failed for fact %r: %s", fact.text[:40], e)
+                    # degrade: store without embedding, skip near-dup detection below
 
             # Never re-create what the user asked to forget (#605 / #640).
             # The extractor still reads text that restates it: the original
             # turn, the forget turn, or an answer built from the host's own
             # session search. An UPDATE is dropped whole, so its target is
             # not tombstoned either.
-            why = _restates_forgotten(fact.text, embedding, forget_ledger)
+            if judge_on:
+                why = pre_forget_why.get(fact_idx)  # decided in the pre-pass above
+            else:
+                why = _restates_forgotten(fact.text, embedding, forget_ledger)
             if why:
                 logger.info("Skipping extracted %s: %s", fact.action, why)
                 n_forget_skipped += 1
@@ -1085,22 +1188,33 @@ def _auto_extract_inner(
             # information about a pin; the pin itself is never touched.
             if fact.action != "UPDATE":
                 in_batch = [
-                    {"id": f"pending-{i}", "text": pf.text, "embedding": pe}
+                    {"id": f"pending-{i}", "text": pf.text, "embedding": pe, "pending": True}
                     for i, (pf, pe, _) in enumerate(pending_store)
                 ]
-                decision = decide_write(
-                    fact.text,
-                    embedding,
-                    merge_candidates(client, existing_memories, in_batch),
-                    mode="auto",
-                )
-                if not decision.store:
-                    logger.info(
-                        "Skipping %s duplicate of %s",
-                        decision.match.kind, decision.match.fact_id,
+                if not judge_on:
+                    decision = decide_write(
+                        fact.text,
+                        embedding,
+                        merge_candidates(client, existing_memories, in_batch),
+                        mode="auto",
                     )
-                    n_gate_skipped += 1
-                    continue
+                    if not decision.store:
+                        logger.info(
+                            "Skipping %s duplicate of %s",
+                            decision.match.kind, decision.match.fact_id,
+                        )
+                        n_gate_skipped += 1
+                        continue
+                else:
+                    outcome_action = _apply_judged_write(
+                        client, fact, embedding, existing_memories, in_batch,
+                        pending_store, claimed_old_ids, pin_llm_config, judge_budget,
+                    )
+                    if outcome_action == "skip":
+                        n_gate_skipped += 1
+                        continue
+                    if outcome_action == "replace_pending":
+                        n_gate_skipped += 1  # the earlier batch fact was dropped
 
             # Build the fact dict — mirrors the kwargs passed to remember() so
             # remember_batch() sees an identical payload.
@@ -1204,15 +1318,118 @@ def _auto_extract_inner(
     state.mark_messages_processed()
     logger.info(
         "auto-extract: %d proposals, %d pii-dropped, %d noop, %d gate-skipped, "
-        "%d forget-skipped, %d stored, %d other",
+        "%d forget-skipped, %d stored, %d other %s",
         n_proposals, n_pii, n_noop, n_gate_skipped, n_forget_skipped, len(stored_texts),
         n_proposals - n_pii - n_noop - n_gate_skipped - n_forget_skipped - len(stored_texts),
+        judge_budget.summary(),
     )
     if wrote_ok:
         # A write just went through, so the quota allows writes again: store
         # facts an earlier refusal queued (#747). Never raises.
         _after_successful_write(state, client)
     return stored_texts
+
+
+def _apply_judged_write(
+    client,
+    fact: ExtractedFact,
+    embedding: Optional[list[float]],
+    existing_memories: list[dict],
+    in_batch: list[dict],
+    pending_store: list,
+    claimed_old_ids: set,
+    llm_config,
+    budget: JudgeBudget,
+) -> str:
+    """Judge-backed write gate for one ADD fact. Returns the action taken:
+    ``store``, ``skip``, ``supersede`` or ``replace_pending``.
+
+    * ``skip``: the caller drops the fact.
+    * ``supersede``: *fact* becomes an UPDATE of the matched stored fact, so it
+      follows the existing UPDATE path (store, then tombstone). A target that is
+      pinned, or whose pin state cannot be read, is never tombstoned: the fact
+      is stored as a plain ADD instead.
+    * ``replace_pending``: the matched earlier batch fact is removed from
+      ``pending_store`` and *fact* is stored in its place. When the removed fact
+      was an UPDATE with an ``existing_fact_id``, *fact* inherits it, so the old
+      stored fact is still tombstoned. A ``pending-<i>`` id never reaches forget.
+    * a judge failure falls back to the rules (``decide_write``).
+    """
+    candidates = merge_candidates(
+        client, existing_memories, in_batch, exclude_ids=claimed_old_ids,
+    )
+    try:
+        decision = run_sync(judge_write_decision(llm_config, fact.text, embedding, candidates, budget))
+    except InterpreterShutdownError:
+        raise
+    except Exception as e:
+        if is_interpreter_shutdown_error(e):
+            raise InterpreterShutdownError(str(e)) from e
+        logger.debug("write judge failed (%s); using the rules", type(e).__name__)
+        rules = decide_write(fact.text, embedding, candidates, mode="auto")
+        if not rules.store:
+            logger.info("Skipping %s duplicate of %s", rules.match.kind, rules.match.fact_id)
+            return "skip"
+        return "store"
+
+    action = decision["action"]
+    match = decision.get("match") or {}
+    match_id = str(match.get("fact_id") or "")
+    relation = decision.get("relation")
+    cosine = match.get("similarity")
+    sim = f"{cosine:.2f}" if isinstance(cosine, (int, float)) else "-"
+    if action == "skip":
+        logger.info(
+            "Skipping %s duplicate of %s (relation=%s, cosine=%s, judged=%s)",
+            match.get("kind", "?"), match_id, relation, sim, decision.get("judged"),
+        )
+        return "skip"
+    if action == "supersede":
+        pinned: Optional[bool]
+        try:
+            pinned = bool(run_sync(client.get_fact_pin_status(match_id)))
+        except InterpreterShutdownError:
+            raise
+        except Exception as e:
+            if is_interpreter_shutdown_error(e):
+                raise InterpreterShutdownError(str(e)) from e
+            pinned = None
+        if pinned is not False:
+            logger.info(
+                "Judge: %s of %s not applied, target pinned or pin state unknown; storing as new "
+                "(relation=%s, cosine=%s)", action, match_id, relation, sim,
+            )
+            return "store"
+        fact.action = "UPDATE"
+        fact.existing_fact_id = match_id
+        claimed_old_ids.add(match_id)
+        budget.superseded += 1
+        logger.info(
+            "Judge: supersede %s (relation=%s, cosine=%s, action=UPDATE)", match_id, relation, sim,
+        )
+        return "supersede"
+    if action == "replace_pending":
+        idx = None
+        if match_id.startswith("pending-"):
+            try:
+                idx = int(match_id[len("pending-"):])
+            except ValueError:
+                idx = None
+        if idx is None or not 0 <= idx < len(pending_store):
+            logger.warning("Judge: replace_pending target %s not in the batch; storing as new", match_id)
+            return "store"
+        removed = pending_store[idx][0]
+        if removed.action == "UPDATE" and removed.existing_fact_id:
+            fact.action = "UPDATE"
+            fact.existing_fact_id = removed.existing_fact_id
+        del pending_store[idx]
+        budget.superseded += 1
+        logger.info(
+            "Judge: replace earlier batch fact %s (relation=%s, cosine=%s, action=%s)",
+            match_id, relation, sim, fact.action,
+        )
+        return "replace_pending"
+    return "store"
 
 
 def _process_batch_results(

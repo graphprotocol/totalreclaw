@@ -720,6 +720,8 @@ def deduplicate_facts_by_embedding(
     facts: List[ExtractedFact],
     existing_memories: List[dict],
     threshold: float = STORE_DEDUP_THRESHOLD,
+    *,
+    judge_active: bool = False,
 ) -> List[ExtractedFact]:
     """Remove near-duplicate facts (cross-existing + in-batch).
 
@@ -745,9 +747,20 @@ def deduplicate_facts_by_embedding(
 
     The first fact to appear wins — matches ``apply_mmr`` semantics
     and is deterministic for a given input order.
+
+    ``judge_active=True`` (the same-fact judge decides close matches in the
+    write gate) turns this pass into a no-op: no comparison, nothing dropped.
     """
     if not facts:
         return []
+
+    # Same-fact judge on: no comparison in this pass. The write gate in
+    # ``agent.lifecycle`` judges every close match, in-batch pairs included.
+    # A first-wins cosine drop here would lose "my dog Rex is a beagle" to an
+    # earlier "I have a dog" before any judge call. Judge off (or no LLM): the
+    # gate runs the rules, and this pass stays as it was.
+    if judge_active:
+        return list(facts)
 
     # Filter existing_memories to those that carry usable embeddings. Pinned
     # memories are left out: the prompt asks the LLM to ADD new information
@@ -1145,6 +1158,7 @@ async def extract_facts_llm(
     *,
     dedup_context: Optional[str] = None,
     outcome: Optional[dict] = None,
+    judge_active: bool = False,
 ) -> list[ExtractedFact]:
     """Extract facts using the v1 G-pipeline. Returns [] if no LLM available.
 
@@ -1181,6 +1195,9 @@ async def extract_facts_llm(
         detection via :func:`detect_llm_config` when not provided.
     outcome : dict, optional
         Out-parameter, see above.
+    judge_active : bool
+        True when the caller's write gate judges close matches with the
+        same-fact judge. The cosine dedup pass then compares nothing.
     """
     def _set(state: str) -> None:
         if isinstance(outcome, dict):
@@ -1319,6 +1336,7 @@ async def extract_facts_llm(
     # empty or facts have no computable embeddings.
     facts = deduplicate_facts_by_embedding(
         facts, existing_memories or [], threshold=STORE_DEDUP_THRESHOLD,
+        judge_active=judge_active,
     )
 
     return facts

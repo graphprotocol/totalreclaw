@@ -1,0 +1,228 @@
+"""Judge runner: ask the client's own extraction LLM whether two facts say the same thing.
+
+Internal plan 2026-12-01, section 4 (Python side). The pure contract (prompt,
+parser, pair selection, relation -> action) lives in
+:mod:`totalreclaw.same_fact_judge`; this module makes the LLM calls between
+``plan_*`` and ``resolve_*``:
+
+* :func:`judge_pairs`: one call per ``(existing, candidate)`` pair, through the
+  same extraction-model fallback walk as :mod:`totalreclaw.agent.pin_check`.
+* :class:`JudgeBudget`: per-cycle limits (timeout per call, cycle deadline,
+  call cap), shared by the forget guard and the write gate of one extraction
+  cycle.
+* :func:`judge_write_decision` / :func:`judge_forget_decision`: plan, judge,
+  resolve in one awaitable.
+
+Failure rule: a pair that gets no clear answer (no config, timeout, upstream
+error, unparseable reply, budget used up) has the verdict ``None`` and the
+rules decide, exactly as before the judge. Nothing here logs fact text or
+forgotten text.
+
+Kill switch: ``TOTALRECLAW_SAME_FACT_JUDGE`` = ``off``, ``0``, ``false`` or
+``no`` makes :func:`judge_enabled` return False; callers then use the rules.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import time
+from typing import Callable, Optional, Sequence
+
+from .. import same_fact_judge as sfj
+from .llm_client import LLMConfig, chat_completion, complete_with_extraction_fallback
+from .loop_runner import InterpreterShutdownError, is_interpreter_shutdown_error
+
+logger = logging.getLogger(__name__)
+
+#: Environment variable that switches the judge off (QA and incidents only).
+KILL_SWITCH_ENV = "TOTALRECLAW_SAME_FACT_JUDGE"
+_OFF_VALUES = frozenset({"off", "0", "false", "no"})
+
+#: One call, including the extraction-model fallback walk.
+JUDGE_CALL_TIMEOUT_S = 8.0
+#: Shared deadline of one extraction cycle (forget guard and write gate).
+JUDGE_CYCLE_BUDGET_S = 20.0
+#: With less than this left in the cycle budget no call is started.
+JUDGE_MIN_REMAINING_S = 0.5
+#: Max judge calls per extraction cycle.
+JUDGE_MAX_CALLS_PER_CYCLE = 8
+#: Max calls in flight at once.
+JUDGE_MAX_PARALLEL = 4
+#: Output token limit of one call.
+JUDGE_MAX_TOKENS = 2000
+
+#: Relations that block a restatement of a forgotten fact (core ``resolve_forget_judge``).
+_FORGET_BLOCKING = frozenset({"SAME", "SUBSET", "SUPERSET", "NEGATION"})
+
+
+def judge_enabled() -> bool:
+    """False when the kill switch ``TOTALRECLAW_SAME_FACT_JUDGE`` is off."""
+    return os.environ.get(KILL_SWITCH_ENV, "").strip().lower() not in _OFF_VALUES
+
+
+class JudgeBudget:
+    """Limits and counters of one extraction cycle.
+
+    The deadline starts at the first reservation, not at construction, so the
+    time the cycle spends before its first judge call does not count.
+    """
+
+    def __init__(
+        self,
+        *,
+        cycle_budget_s: float = JUDGE_CYCLE_BUDGET_S,
+        max_calls: int = JUDGE_MAX_CALLS_PER_CYCLE,
+        call_timeout_s: float = JUDGE_CALL_TIMEOUT_S,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.cycle_budget_s = cycle_budget_s
+        self.max_calls = max_calls
+        self.call_timeout_s = call_timeout_s
+        self._clock = clock
+        self._started: Optional[float] = None
+        self.calls = 0
+        #: Pairs that got a usable verdict.
+        self.judged = 0
+        #: Replacements that were applied (the caller counts them, after its own
+        #: checks, e.g. a pin re-check that demotes a supersede to a plain store).
+        self.superseded = 0
+        #: Decisions that fell back to the rules because a pair got no answer.
+        self.fallback = 0
+
+    def reserve(self) -> Optional[float]:
+        """Reserve one call. Returns its timeout in seconds, or ``None`` when
+        the call cap or the cycle deadline is used up."""
+        if self.calls >= self.max_calls:
+            return None
+        now = self._clock()
+        if self._started is None:
+            self._started = now
+        remaining = self.cycle_budget_s - (now - self._started)
+        if remaining < JUDGE_MIN_REMAINING_S:
+            return None
+        self.calls += 1
+        return min(self.call_timeout_s, remaining)
+
+    def summary(self) -> str:
+        return f"judged={self.judged} superseded={self.superseded} fallback={self.fallback}"
+
+
+async def _judge_completion(config: LLMConfig, system_prompt: str, user_prompt: str, **kwargs):
+    # temperature 0, 2000 output tokens. ``chat_completion`` sends JSON mode on
+    # the providers that support it; strict schemas and reasoning effort are not
+    # exposed by the shared client. Looked up at call time so tests can patch it.
+    return await chat_completion(
+        config, system_prompt, user_prompt,
+        max_tokens=JUDGE_MAX_TOKENS, temperature=0.0, **kwargs,
+    )
+
+
+async def _judge_one(
+    llm_config: LLMConfig, existing: str, candidate: str, timeout: float, gate: asyncio.Semaphore,
+) -> Optional[str]:
+    prompt = sfj.judge_prompt(existing, candidate)
+    async with gate:
+        try:
+            response, _used = await asyncio.wait_for(
+                complete_with_extraction_fallback(
+                    llm_config,
+                    prompt["system"],
+                    prompt["user"],
+                    completion=_judge_completion,
+                ),
+                timeout,
+            )
+        except Exception as exc:  # noqa: BLE001 - every failure means "no answer"
+            if is_interpreter_shutdown_error(exc):
+                raise InterpreterShutdownError(str(exc)) from exc
+            logger.debug("same-fact judge call failed (%s)", type(exc).__name__)
+            return None
+    return sfj.parse_judge_answer(response)
+
+
+async def judge_pairs(
+    llm_config: Optional[LLMConfig],
+    pairs: Sequence[tuple[str, str]],
+    budget: JudgeBudget,
+) -> list[Optional[str]]:
+    """One verdict per ``(existing_text, candidate_text)`` pair, in order.
+
+    A relation word or ``None`` (no answer). Calls run in parallel (at most
+    :data:`JUDGE_MAX_PARALLEL`); a pair the budget cannot pay for gets ``None``
+    without a call. Raises :class:`InterpreterShutdownError` only for
+    interpreter shutdown.
+    """
+    verdicts: list[Optional[str]] = [None] * len(pairs)
+    if llm_config is None or not pairs:
+        return verdicts
+    gate = asyncio.Semaphore(JUDGE_MAX_PARALLEL)
+    jobs: list[tuple[int, "asyncio.Future"]] = []
+    for i, (existing, candidate) in enumerate(pairs):
+        timeout = budget.reserve()
+        if timeout is None:
+            continue
+        jobs.append((i, asyncio.ensure_future(_judge_one(llm_config, existing, candidate, timeout, gate))))
+    try:
+        results = await asyncio.gather(*(job for _, job in jobs), return_exceptions=True)
+    except BaseException:
+        for _, job in jobs:
+            job.cancel()
+        raise
+    for (i, _), res in zip(jobs, results):
+        if isinstance(res, InterpreterShutdownError):
+            raise res
+        if isinstance(res, BaseException):
+            logger.debug("same-fact judge job failed (%s)", type(res).__name__)
+            continue
+        verdicts[i] = res
+    budget.judged += sum(1 for v in verdicts if v is not None)
+    return verdicts
+
+
+async def judge_write_decision(
+    llm_config: Optional[LLMConfig],
+    text: str,
+    embedding: Optional[Sequence[float]],
+    candidates: Sequence[dict],
+    budget: JudgeBudget,
+) -> dict:
+    """Plan, judge and resolve one auto-mode write. Returns the core
+    ``JudgedDecision`` dict: ``{action, match, relation, judged}`` with
+    ``action`` one of ``store``, ``skip``, ``supersede``, ``replace_pending``.
+    ``candidates`` may carry ``pending: True`` for earlier facts of the batch.
+    """
+    plan = sfj.plan_judged_write(text, embedding, candidates)
+    if plan["kind"] == "decided":
+        decision = plan["decision"]
+    else:
+        pairs = plan["pairs"]
+        verdicts = await judge_pairs(llm_config, [(p["text"], text) for p in pairs], budget)
+        decision = sfj.resolve_judged_write(text, plan, verdicts)
+        if not decision.get("judged"):
+            budget.fallback += 1
+    return decision
+
+
+async def judge_forget_decision(
+    llm_config: Optional[LLMConfig],
+    text: str,
+    embedding: Optional[Sequence[float]],
+    entries: Sequence[dict],
+    budget: JudgeBudget,
+) -> Optional[dict]:
+    """Plan, judge and resolve the forget guard for one candidate fact.
+
+    Returns ``None`` (the fact may be stored) or the blocking match ``{id,
+    reason, cosine}``. A deletion note blocks with reason ``forget_request``
+    and an empty id; check the reason before using the id.
+    """
+    plan = sfj.plan_forget_judge(text, embedding, entries)
+    if plan["kind"] == "decided":
+        return plan["match"]
+    pairs = plan["pairs"]
+    verdicts = await judge_pairs(llm_config, [(p["text"], text) for p in pairs], budget)
+    if any(v is None for v in verdicts) and not any(v in _FORGET_BLOCKING for v in verdicts):
+        budget.fallback += 1
+    return sfj.resolve_forget_judge(plan, verdicts)
+
