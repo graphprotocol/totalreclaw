@@ -420,9 +420,10 @@ def test_mirror_remember_suppressed_by_f7_is_not_stored():
     assert client.writes == []
 
 
-def test_mirror_replace_keeps_old_fact_when_new_one_is_suppressed():
-    """internal#803: the old fact must survive a suppressed replacement."""
-    from totalreclaw.hermes.memory_provider import _mirror_remember, _mirror_forget
+def test_mirror_remember_suppressed_with_exclude_ids_is_not_stored():
+    """internal#803: with ``exclude_ids`` (a replace) a suppressed write reports
+    not stored. The replace flow itself is tested in test_hermes_memory_reconcile."""
+    from totalreclaw.hermes.memory_provider import _mirror_remember
 
     client = LaggyClient()
     old = client.seed("User is vegetarian")

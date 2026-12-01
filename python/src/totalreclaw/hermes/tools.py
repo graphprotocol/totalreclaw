@@ -557,6 +557,26 @@ async def remember(
         return json.dumps({"error": str(e)})
 
 
+def mirror_write_outcome(out: dict) -> object:
+    """Classify a mirror ``remember`` result (internal#803).
+
+    ``True``: stored. ``"skipped"``: terminal, nothing to write and nothing to
+    retry (already in the vault, forgotten, blocked for good: sensitive text or
+    an agent self-directive). ``False``: NOT stored but it can be later (an
+    error, a quota refusal, F7 suppression, an unconfirmed write, a confirmation
+    or duplicate notice): a caller that replaces a fact must keep the old one.
+    """
+    if out.get("error"):
+        return False
+    if out.get("stored") is True:
+        return True
+    if out.get("already_stored") or out.get("skipped") == "forgotten":
+        return "skipped"
+    if out.get("blocked") in ("sensitive", "agent_self_directive"):
+        return "skipped"
+    return False
+
+
 async def remember_many(
     texts: list,
     state: "PluginState",
@@ -590,12 +610,11 @@ async def remember_many(
             ok[i] = False
         elif collected:
             plans.append((i, collected[0]))
-        elif out.get("stored") is True:
-            ok[i] = True
         else:
-            # stopped by the gate (already stored), PII-blocked, or forgotten-skipped:
-            # nothing to write and nothing to retry, but not "added" either
-            ok[i] = "skipped"
+            # True, or "skipped" (stopped by the gate, PII-blocked, forgotten:
+            # nothing to retry, but not "added" either), or False (F7-suppressed,
+            # unconfirmed, a notice: retry later, the snapshot must not advance)
+            ok[i] = mirror_write_outcome(out)
     if not plans:
         return ok
 

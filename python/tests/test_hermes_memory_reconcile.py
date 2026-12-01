@@ -381,26 +381,113 @@ def test_mirror_skips_what_a_pass_already_applied(env, caplog):
     assert caplog.text.count("already reconciled; skipped") == 1
 
 
-def test_mirror_replace_keeps_old_fact_when_f7_suppresses_the_new_one(env, caplog):
-    """internal#803: a suppressed (not stored) copy must not forget the old fact."""
+OLD_LINE = "User lives in Lisbon and works at Acme."
+NEW_LINE = "User lives in Porto and works at Acme."  # well above SAME_FACT_RATIO
+
+NOT_STORED_SHAPES = {
+    "f7_suppressed": {"stored": False, "suppressed": "duplicate_of_pending_auto_extract"},
+    "agent_self_directive": {"stored": False, "blocked": "agent_self_directive"},
+    "pii_block_notice": {"stored": False, "blocked": "sensitive", "category": "x", "override": "allow_sensitive"},
+    "unconfirmed": {"stored": False, "unconfirmed": True, "fact_id": None},
+}
+
+
+@pytest.mark.parametrize("shape", sorted(NOT_STORED_SHAPES))
+def test_mirror_replace_keeps_old_fact_when_the_new_one_is_not_stored(env, caplog, shape):
+    """internal#803: whatever way the new text was not stored, the old fact stays
+    and the snapshot does not advance (the next pass retries)."""
     caplog.set_level(logging.INFO, logger="totalreclaw.hermes.memory_provider")
     state = _state()
     provider = TotalReclawMemoryProvider(state)
-    _files(env, user=["User prefers tea."])
+    _files(env, user=[OLD_LINE])
     vault = Vault(state)
     vault.run(state)
     old_ids = list(vault.facts)
 
-    async def suppressed(args, st, **kw):
-        return json.dumps({"stored": False, "suppressed": "duplicate_of_pending_auto_extract"})
+    async def not_stored(args, st, **kw):
+        return json.dumps(NOT_STORED_SHAPES[shape])
 
-    vault.remember = suppressed  # F7 stops the new text
-    _files(env, user=["User prefers coffee."])
-    _mirror(provider, vault, "replace", "user", "User prefers coffee.",
-            metadata={"previous_content": "User prefers tea."})
+    vault.remember = not_stored
+    _files(env, user=[NEW_LINE])
+    _mirror(provider, vault, "replace", "user", NEW_LINE, metadata={"previous_content": OLD_LINE})
     assert vault.forgotten == []
     assert list(vault.facts) == old_ids
     assert "stored=0 forgotten=0" in caplog.text
+    assert "remember not stored" in caplog.text
+    snap = mr.snapshot_for(state)
+    assert snap.has("user", OLD_LINE) and not snap.has("user", NEW_LINE)
+
+
+@pytest.mark.parametrize("shape", sorted(NOT_STORED_SHAPES))
+def test_reconcile_pair_defers_when_the_new_text_is_not_stored(env, shape):
+    state = _state()
+    _files(env, user=[OLD_LINE])
+    vault = Vault(state)
+    vault.run(state)
+
+    async def not_stored(args, st, **kw):
+        return json.dumps(NOT_STORED_SHAPES[shape])
+
+    vault.remember = not_stored
+    _files(env, user=[NEW_LINE])
+    summary = vault.run(state)
+    assert summary["deferred"] == 1 and summary["changed"] == 0
+    assert vault.forgotten == []
+    snap = mr.snapshot_for(state)
+    assert snap.has("user", OLD_LINE) and not snap.has("user", NEW_LINE)
+
+
+def test_reconcile_batched_add_that_f7_suppressed_is_deferred(env):
+    state = _state()
+    _files(env, user=["Likes hiking."])
+    vault = Vault(state)
+    vault.run(state)
+
+    async def suppressed(args, st, **kw):
+        return json.dumps(NOT_STORED_SHAPES["f7_suppressed"])
+
+    vault.remember = suppressed
+    _files(env, user=["Likes hiking.", "Owns a red bicycle."])
+    summary = vault.run(state)
+    assert summary["deferred"] == 1 and summary["added"] == 0 and summary["skipped"] == 0
+    assert not mr.snapshot_for(state).has("user", "Owns a red bicycle.")
+
+
+def test_failed_forget_after_store_does_not_advance_the_snapshot(env):
+    """The store landed but the old fact could not be forgotten: the next pass
+    sees the pair again, the store resolves as already stored, the forget retries."""
+    state = _state()
+    provider = TotalReclawMemoryProvider(state)
+    _files(env, user=[OLD_LINE])
+    vault = Vault(state)
+    vault.run(state)
+    (old_id,) = vault.facts
+    real_forget, real_remember = vault.forget, vault.remember
+    forget_fails = {"on": True}
+
+    async def forget(args, st, **kw):
+        if forget_fails["on"]:
+            return json.dumps({"error": "relay down"})
+        return await real_forget(args, st, **kw)
+
+    async def remember(args, st, **kw):
+        if args["text"] in vault.facts.values():
+            return json.dumps({"stored": False, "already_stored": True})
+        return await real_remember(args, st, **kw)
+
+    vault.forget, vault.remember = forget, remember
+    _files(env, user=[NEW_LINE])
+    _mirror(provider, vault, "replace", "user", NEW_LINE, metadata={"previous_content": OLD_LINE})
+    assert vault.stored == [OLD_LINE, NEW_LINE] and old_id in vault.facts  # stored, old still active
+    snap = mr.snapshot_for(state)
+    assert snap.has("user", OLD_LINE) and not snap.has("user", NEW_LINE)
+
+    forget_fails["on"] = False
+    summary = vault.run(state)
+    assert vault.stored == [OLD_LINE, NEW_LINE]  # not written twice
+    assert vault.forgotten == [OLD_LINE] and summary["changed"] == 1
+    snap = mr.snapshot_for(state)
+    assert snap.has("user", NEW_LINE) and not snap.has("user", OLD_LINE)
 
 
 def test_mirror_without_snapshot_still_works(env):
