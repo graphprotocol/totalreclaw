@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A padded restatement of a forgotten fact no longer gets past the forget check (internal#833).** A compound such as "User doesn't eat meat. At their usual Indian restaurant near Bolhão (Porto), ..." diluted the whole-text similarity and carried names that switch the paraphrase rule off, so the agent's own `totalreclaw_remember` stored it and auto-extraction could too. The check now also runs on each sentence of the text (new `forget_guard.check_units` and `match_forgotten_units`; whole text first, sentences embedded only when needed, at most 4). The explicit remember path, which used rules only, also asks the same-fact judge about the whole text and the sentences when the judge is on and the rules found nothing (at most 2 LLM calls per remember, fails open). The auto-extraction path judges each sentence with the same budget and falls back to the rules if the judge fails; the skip log says `unit`. When the user confirms a restatement, the matched ledger entry is released by id (`ForgetLedger.release_ids`), so a judge or sentence match no longer leaves the entry behind to block later extraction. No change to the ledger file format or key, and no new user-facing text. Tests: `tests/test_forget_compound_833.py`.
+
 ## [2.7.0] - unreleased
 
 ### Added

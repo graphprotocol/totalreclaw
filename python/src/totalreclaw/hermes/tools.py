@@ -314,6 +314,7 @@ async def remember(
     # before.
     embedding = None
     embedding_ready = False
+    confirmed_forgotten_ids: list = []
     if not kwargs.get("_from_mirror"):
         embedding = _embed_for_remember(text, pii_result)
         embedding_ready = True
@@ -322,7 +323,11 @@ async def remember(
         if not kwargs.get("_skip_confirm"):
             from totalreclaw.forgotten_confirm import forgotten_notice
 
-            forgotten = forgotten_notice(
+            try:
+                _forget_llm_config = _read_hermes_llm_config()
+            except Exception:
+                _forget_llm_config = None
+            forgotten = await forgotten_notice(
                 client,
                 text,
                 embedding,
@@ -330,10 +335,13 @@ async def remember(
                 conversation_id=(
                     kwargs.get("session_id") if isinstance(kwargs.get("session_id"), str) else None
                 ),
+                embed_fn=lambda t: _embed_for_remember(t, pii_result),
+                llm_config=_forget_llm_config,
+                confirmed_ids=confirmed_forgotten_ids,
             )
             if forgotten is not None:
                 return json.dumps(forgotten)
-        _release_forgotten(client, text, embedding)
+        _release_forgotten(client, text, embedding, confirmed_forgotten_ids)
 
     if not force_write and replaces_id is None and state.manual_remember_is_dup_of_pending(text):
         state.increment_suppressed_writes()
@@ -681,7 +689,7 @@ def _embed_for_remember(text: str, pii_result) -> Optional[list]:
         return None
 
 
-def _release_forgotten(client, text: str, embedding) -> None:
+def _release_forgotten(client, text: str, embedding, extra_ids=None) -> None:
     """Best-effort: drop forget-ledger entries that an explicit remember of
     *text* releases. Logs every time (counts only), also when it is 0; stays
     silent only when the ledger is absent or empty."""
@@ -691,6 +699,10 @@ def _release_forgotten(client, text: str, embedding) -> None:
         ledger = getattr(client, "forget_ledger", None)
         if isinstance(ledger, ForgetLedger):
             released, total = ledger.release_counts(text, embedding)
+            if extra_ids:
+                # internal#833: the entry the user confirmed (a judge or
+                # sentence match the rules release cannot see).
+                released += ledger.release_ids(extra_ids)
             if total:
                 logger.info("forget ledger: explicit remember released %d of %d entries", released, total)
     except Exception as e:

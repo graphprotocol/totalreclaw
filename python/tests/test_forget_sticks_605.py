@@ -396,10 +396,12 @@ def test_715_explicit_remember_of_paraphrase_keeps_ledger_entry(env, caplog):
     state, client, vault = env
     _forget(state, "f2")
     text = "User doesn't eat meat."
+    confirmed = False
     with caplog.at_level(logging.INFO), \
          patch("totalreclaw.embedding.get_embedding", new=_embed_from({text: _at(0.83, 100)})):
         out = json.loads(run_sync(tools.remember({"text": text}, state)))
         if out.get("confirmation_required"):
+            confirmed = True
             # A core with the paraphrase rule matches this text, so the user
             # is asked first (internal#715); an older core stores directly.
             from totalreclaw.pii import note_turn_completed
@@ -407,8 +409,14 @@ def test_715_explicit_remember_of_paraphrase_keeps_ledger_entry(env, caplog):
             note_turn_completed()
             out = json.loads(run_sync(tools.remember({"text": text, "confirm_token": out["confirm_token"]}, state)))
     assert out["stored"] is True
-    assert _remember_logs(caplog) == ["forget ledger: explicit remember released 0 of 1 entries"]
-    assert len(client.forget_ledger) == 1
+    if confirmed:
+        # internal#833: the user confirmed the matched entry, so it is released
+        # by id even though the rules never release a paraphrase match.
+        assert _remember_logs(caplog) == ["forget ledger: explicit remember released 1 of 1 entries"]
+        assert len(client.forget_ledger) == 0
+    else:
+        assert _remember_logs(caplog) == ["forget ledger: explicit remember released 0 of 1 entries"]
+        assert len(client.forget_ledger) == 1
 
 
 def _two_entry_ledger(env_tuple):

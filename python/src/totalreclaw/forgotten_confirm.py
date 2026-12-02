@@ -13,9 +13,9 @@ confirmation, see :mod:`totalreclaw.pii`).
 from __future__ import annotations
 
 import logging
-from typing import Any, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence
 
-from .forget_guard import ForgetLedger
+from .forget_guard import ForgetLedger, check_units, match_forgotten_units
 from .pii import confirmations
 
 logger = logging.getLogger(__name__)
@@ -31,21 +31,78 @@ NEXT_STEP = (
 )
 
 
-def forgotten_notice(
+#: Most LLM calls the judge may make for one explicit remember (whole text + one unit).
+JUDGE_MAX_CALLS = 2
+
+
+async def _judged_match(
+    text: str,
+    embedding: Optional[Sequence[float]],
+    entries: Sequence[dict],
+    embed_fn: Callable[[str], Optional[Sequence[float]]],
+    llm_config: Any,
+) -> Optional[dict]:
+    """Judge the whole *text*, then each sentence unit, against the ledger
+    *entries* (internal#833). Fresh budget, at most ``JUDGE_MAX_CALLS`` LLM
+    calls. Fails open: any error is no match."""
+    from .agent.same_fact_judge_runner import JudgeBudget, judge_forget_decision
+
+    budget = JudgeBudget(max_calls=JUDGE_MAX_CALLS)
+    candidates: list[tuple[str, Optional[Sequence[float]]]] = [(text, embedding)]
+    for unit in check_units(text):
+        try:
+            candidates.append((unit, embed_fn(unit)))
+        except Exception:  # noqa: BLE001
+            candidates.append((unit, None))
+    for cand_text, cand_emb in candidates:
+        if budget.calls >= JUDGE_MAX_CALLS:
+            break
+        try:
+            m = await judge_forget_decision(llm_config, cand_text, cand_emb, entries, budget)
+        except Exception as exc:  # noqa: BLE001 - fail open
+            logger.debug("forgotten confirm: judge failed: %s", type(exc).__name__)
+            return None
+        # A deletion note is not a restatement the user must confirm.
+        if m and m.get("id") and m.get("reason") != "forget_request":
+            return {**m, "unit": cand_text is not text}
+    return None
+
+
+async def forgotten_notice(
     client: Any,
     text: str,
     embedding: Optional[Sequence[float]],
     confirm_token: Optional[str] = None,
     conversation_id: Optional[str] = None,
+    embed_fn: Optional[Callable[[str], Optional[Sequence[float]]]] = None,
+    llm_config: Any = None,
+    confirmed_ids: Optional[list] = None,
 ) -> Optional[dict]:
     """``None`` when the write may proceed, else the confirmation-required
     tool result. Fails open when the ledger is absent or unreadable (the
-    explicit path never blocked on it before)."""
+    explicit path never blocked on it before).
+
+    The rules run on the whole text and on each sentence unit (*embed_fn*
+    embeds a unit). When the same-fact judge is on and the rules found nothing,
+    the judge checks the whole text and the units too. When a valid
+    *confirm_token* lets the write through, the matched entry id is appended
+    to *confirmed_ids* so the caller can release it.
+    """
+    match = None
     try:
         ledger = getattr(client, "forget_ledger", None)
         if not isinstance(ledger, ForgetLedger):
             return None
-        match = ledger.match(text, embedding)
+        entries = ledger.entries()
+        if not entries:
+            return None
+        embed = embed_fn or (lambda _t: None)
+        match = match_forgotten_units(text, embedding, entries, embed)
+        if not match and llm_config is not None:
+            from .agent.same_fact_judge_runner import judge_enabled
+
+            if judge_enabled():
+                match = await _judged_match(text, embedding, entries, embed, llm_config)
     except Exception as exc:  # noqa: BLE001
         logger.debug("forgotten confirm: ledger match failed: %s", type(exc).__name__)
         return None
@@ -55,6 +112,8 @@ def forgotten_notice(
         if confirm_token:
             reason = confirmations.redeem(confirm_token, CATEGORY, text, conversation_id)
             if reason is None:
+                if confirmed_ids is not None and match.get("id"):
+                    confirmed_ids.append(match["id"])
                 logger.info("remember storing a forgotten fact's restatement after user confirmation")
                 return None
             logger.info("remember: restates a forgotten fact; confirm_token refused (reason=%s)", reason)

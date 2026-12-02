@@ -54,7 +54,7 @@ from .write_quota import (
     format_write_recovered_notice,
     lookup_write_quota_details,
 )
-from ..forget_guard import ForgetLedger, is_forget_request
+from ..forget_guard import ForgetLedger, check_units, is_forget_request, match_forgotten_units
 from ..pii import check as pii_check, drop_sensitive_facts
 
 
@@ -530,11 +530,44 @@ def _judged_restates_forgotten(
             raise InterpreterShutdownError(str(e)) from e
         logger.debug("forget judge failed (%s); using the rules", type(e).__name__)
         return _restates_forgotten(text, embedding, ledger)
+    unit_hit = False
+    if not match and entries:
+        # internal#833: a compound restatement dilutes the whole-text cosine,
+        # so judge each sentence on its own, with the same budget.
+        units = check_units(text)
+        if units:
+            from totalreclaw.embedding import get_embedding
+
+            def _embed(t: str):
+                try:
+                    return get_embedding(t)
+                except Exception as e:  # noqa: BLE001
+                    logger.debug("embed failed for a unit: %s", type(e).__name__)
+                    return None
+
+            try:
+                for unit in units:
+                    match = run_sync(judge_forget_decision(llm_config, unit, _embed(unit), entries, budget))
+                    if match and (match.get("reason") == "forget_request" or not match.get("id")):
+                        match = None  # a deletion-note unit is not a restatement
+                    if match:
+                        unit_hit = True
+                        break
+            except InterpreterShutdownError:
+                raise
+            except Exception as e:
+                if is_interpreter_shutdown_error(e):
+                    raise InterpreterShutdownError(str(e)) from e
+                logger.debug("forget judge failed on a unit (%s); using the rules", type(e).__name__)
+                match = match_forgotten_units(text, embedding, entries, _embed)
+                unit_hit = bool(match and match.get("unit"))
     if not match:
         return None
     reason = match.get("reason", "?")
     if reason == "forget_request" or not match.get("id"):
         return "forget-request note"
+    if unit_hit:
+        reason = f"{reason}, unit"
     cosine = match.get("cosine")
     sim = f", cosine={cosine:.2f}" if isinstance(cosine, (int, float)) else ""
     return f"restates forgotten fact {match.get('id', '?')} ({reason}{sim})"

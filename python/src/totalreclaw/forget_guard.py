@@ -34,7 +34,7 @@ import re
 import time
 import unicodedata
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Callable, Iterable, Optional, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -300,6 +300,66 @@ def match_forgotten(
     return _py_match_forgotten(text, embedding, entries)
 
 
+#: Sentence ends (``. ! ? ;`` then whitespace) and the spaced em dash.
+_UNIT_SPLIT_RE = re.compile(r"(?<=[.!?;])\s+|\s+\u2014\s+")
+#: Most sentence units :func:`check_units` returns.
+MAX_CHECK_UNITS = 4
+
+
+def check_units(text: str) -> list[str]:
+    """Sentence units of a compound *text* for the forget check (internal#833).
+
+    A padded restatement ("User doesn't eat meat. At their usual Indian
+    restaurant near Bolhao ...") dilutes the whole-text cosine and brings
+    anchors that switch the paraphrase rule off, so one sentence is checked on
+    its own. Splits on sentence ends (``. ! ? ;`` followed by whitespace or the
+    end of the text) and on `` \u2014 ``. Units without a content token are
+    dropped. Returns ``[]`` unless at least 2 units remain, and at most
+    ``MAX_CHECK_UNITS`` (the first ones). Pure Python; the core matcher is not
+    involved.
+    """
+    if not isinstance(text, str) or not text.strip():
+        return []
+    units = []
+    for part in _UNIT_SPLIT_RE.split(text.strip()):
+        part = part.strip()
+        if part and _tokens_and_anchors(part)[0]:
+            units.append(part)
+    if len(units) < 2:
+        return []
+    return units[:MAX_CHECK_UNITS]
+
+
+def match_forgotten_units(
+    text: str,
+    embedding: Optional[Sequence[float]],
+    entries: Sequence[dict],
+    embed_fn: Callable[[str], Optional[Sequence[float]]],
+) -> Optional[dict]:
+    """:func:`match_forgotten` on the whole *text*, then on each sentence unit.
+
+    The whole text is checked first. Only when it does not match (and *entries*
+    is not empty) are the units embedded, lazily, with *embed_fn*. A unit match
+    comes back as ``{"id", "reason", "cosine", "unit": True}``. An *embed_fn*
+    failure makes that unit checkable by text only (no embedding).
+    """
+    if not entries:
+        return None
+    match = match_forgotten(text, embedding, entries)
+    if match:
+        return match
+    for unit in check_units(text):
+        try:
+            unit_emb = embed_fn(unit)
+        except Exception as e:  # noqa: BLE001 - a unit check never raises
+            logger.debug("forget unit embed failed: %s", type(e).__name__)
+            unit_emb = None
+        m = match_forgotten(unit, unit_emb, entries)
+        if m:
+            return {**m, "unit": True}
+    return None
+
+
 def forget_release_ids(
     text: str, embedding: Optional[Sequence[float]], entries: Sequence[dict]
 ) -> list[str]:
@@ -475,3 +535,17 @@ class ForgetLedger:
         """Like :meth:`release_counts`, returning only how many entries were
         dropped."""
         return self.release_counts(text, embedding)[0]
+
+    def release_ids(self, ids: Iterable[str]) -> int:
+        """Drop the entries with these ids (the user confirmed a restatement
+        that matched them, internal#833). Returns how many were dropped. Uses
+        only :meth:`_load` and :meth:`_save`."""
+        wanted = {i for i in ids if i}
+        if not wanted:
+            return 0
+        entries = self._load()
+        kept = [e for e in entries if e.get("id") not in wanted]
+        dropped = len(entries) - len(kept)
+        if dropped:
+            self._save(kept)
+        return dropped
