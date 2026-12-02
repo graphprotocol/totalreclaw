@@ -621,3 +621,31 @@ def test_mirror_write_outcome_queued_for_batch_is_not_final():
     from totalreclaw.hermes.tools import mirror_write_outcome
 
     assert mirror_write_outcome({"stored": False, "queued_for_batch": True}) is False
+
+
+def test_live_replace_retry_does_not_forget_the_already_stored_new_fact(env):
+    """Live ``_mirror_replace`` retry: the new fact is already in the vault and the
+    old one is gone, so the new fact is the only close match of the old text. The
+    live call site must pass ``exclude_text`` or it forgets the new fact."""
+    state = _state()
+    provider = TotalReclawMemoryProvider(state)
+    vault = Vault(state, facts={"new-id": NEW_LINE})
+    stored_before = list(vault.stored)
+
+    async def remember(args, st, **kw):
+        if args["text"] in vault.facts.values():
+            return json.dumps({"stored": False, "already_stored": True})
+        raise AssertionError("a second copy must not be stored")
+
+    async def only_new_matches(query, **kw):
+        return [RerankerResult(id="new-id", text=NEW_LINE, cosine_sim=0.95, embedding=[1.0, 0.0])]
+
+    vault.remember = remember
+    state._client.recall = AsyncMock(side_effect=only_new_matches)
+    with patch("totalreclaw.hermes.tools.remember", side_effect=vault.remember), \
+         patch("totalreclaw.hermes.tools.forget", side_effect=vault.forget), \
+         patch("totalreclaw.embedding.get_embedding", return_value=[1.0, 0.0]):
+        provider.on_memory_write("replace", "user", NEW_LINE, metadata={"previous_content": OLD_LINE})
+        assert mp._MIRROR_WORKER.drain(timeout=5.0)
+    assert vault.forgotten == [] and list(vault.facts) == ["new-id"]
+    assert vault.stored == stored_before
