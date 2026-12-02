@@ -820,18 +820,23 @@ def _drain_into_state(state: "PluginState", batches: list) -> int:
 _deferred_crystals_done: set[str] = set()
 
 
-def _batch_fields(batch) -> tuple[list, Optional[str], int, bool]:
+def _batch_fields(batch) -> tuple[list, Optional[str], int, bool, Optional[str]]:
+    """``(messages, session_id, attempts, crystal, source_at)`` of a drained
+    batch. ``source_at`` is when the conversation was said (#834), ``None``
+    for a bare message list."""
     if isinstance(batch, dict):
         att = batch.get("attempts")
         if not isinstance(att, int) or isinstance(att, bool) or att < 0:
             att = 0
+        src = batch.get("source_at")
         return (
             batch.get("messages") or [],
             batch.get("session_id") or None,
             att,
             bool(batch.get("crystal")),
+            src if isinstance(src, str) and src else None,
         )
-    return batch, None, 0, False
+    return batch, None, 0, False, None
 
 
 def _drain_batches(state: "PluginState", batches: list) -> int:
@@ -842,9 +847,12 @@ def _drain_batches(state: "PluginState", batches: list) -> int:
     # dropped once the batch has landed, been queued again, or been consumed.
     tokens: list[Optional[str]] = []
     for batch in batches:
-        b_msgs, b_sid, b_att, b_crystal = _batch_fields(batch)
+        b_msgs, b_sid, b_att, b_crystal, b_src = _batch_fields(batch)
         tokens.append(
-            _journal_messages(state, b_msgs, b_sid, crystal=b_crystal, attempts=b_att, fallback_sid=False)
+            _journal_messages(
+                state, b_msgs, b_sid, crystal=b_crystal, attempts=b_att, fallback_sid=False,
+                source_at=b_src,
+            )
         )
 
     # Time-box the drain: one-shot sessions defer their work here, so N of them
@@ -860,7 +868,7 @@ def _drain_batches(state: "PluginState", batches: list) -> int:
     )
     total = 0
     for idx, batch in enumerate(batches):
-        msgs, session_id, attempts, want_crystal = _batch_fields(batch)
+        msgs, session_id, attempts, want_crystal, source_at = _batch_fields(batch)
 
         if idx > 0 and deadline - _clock() < _stage_estimate("extract"):
             logger.info(
@@ -897,6 +905,7 @@ def _drain_batches(state: "PluginState", batches: list) -> int:
                 mode="full",
                 llm_config=_get_hermes_llm_config(),
                 session_id_override=session_id,
+                source_at=source_at,
             ) or []
         except Exception as exc:
             logger.warning("TotalReclaw: drain-side auto_extract failed: %s", exc)
@@ -940,9 +949,11 @@ def _drain_batches(state: "PluginState", batches: list) -> int:
             # The LLM is down: do not spend its retry budget on every remaining
             # batch. Age them one attempt each and put them back (bounded).
             for ridx in range(idx + 1, len(batches)):
-                r_msgs, r_sid, r_att, r_crystal = _batch_fields(batches[ridx])
+                r_msgs, r_sid, r_att, r_crystal, r_src = _batch_fields(batches[ridx])
                 if r_msgs:
-                    requeue_batch_after_outage(state, r_msgs, r_sid, r_att, crystal=r_crystal)
+                    requeue_batch_after_outage(
+                        state, r_msgs, r_sid, r_att, crystal=r_crystal, source_at=r_src,
+                    )
                 _discard_journal(tokens[ridx])
             break
 
@@ -1515,9 +1526,13 @@ def _journal_messages(
     crystal: bool = False,
     attempts: int = 0,
     fallback_sid: bool = True,
+    source_at: Optional[str] = None,
 ) -> Optional[str]:
     """Persist ``messages`` to the pending queue under a fresh token.
-    ``None`` when there was nothing to write or the write failed."""
+    ``None`` when there was nothing to write or the write failed.
+
+    ``source_at`` is the time the messages were said (#834): a batch journaled
+    again keeps its original value. ``None`` means now (a first write)."""
     if not messages:
         return None
     try:
@@ -1534,7 +1549,7 @@ def _journal_messages(
     try:
         ok = _enqueue_messages(
             owner, list(messages), session_id=session_id, token=token, crystal=crystal,
-            attempts=attempts,
+            attempts=attempts, source_at=source_at,
         )
     except Exception as exc:
         logger.warning("TotalReclaw: pending-queue journal failed: %s", exc)

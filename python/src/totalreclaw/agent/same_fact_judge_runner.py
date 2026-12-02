@@ -89,6 +89,9 @@ class JudgeBudget:
         self.superseded = 0
         #: Decisions that fell back to the rules because a pair got no answer.
         self.fallback = 0
+        #: Judged writes dropped because a stored fact is newer than the
+        #: drained turn (#834). Shown in the summary only when non-zero.
+        self.stale_skipped = 0
         #: Why :meth:`reserve` last refused a call (``calls`` or ``deadline``),
         #: and whether the one cap-hit log line of this cycle was written.
         self.cap_reason: Optional[str] = None
@@ -126,7 +129,10 @@ class JudgeBudget:
         )
 
     def summary(self) -> str:
-        return f"judged={self.judged} superseded={self.superseded} fallback={self.fallback}"
+        line = f"judged={self.judged} superseded={self.superseded} fallback={self.fallback}"
+        if self.stale_skipped:
+            line += f" stale-skipped={self.stale_skipped}"
+        return line
 
 
 async def _judge_completion(config: LLMConfig, system_prompt: str, user_prompt: str, **kwargs):
@@ -213,17 +219,26 @@ async def judge_write_decision(
     ``JudgedDecision`` dict: ``{action, match, relation, judged}`` with
     ``action`` one of ``store``, ``skip``, ``supersede``, ``replace_pending``.
     ``candidates`` may carry ``pending: True`` for earlier facts of the batch.
+
+    The dict also carries a client-only ``pairs`` key, ``[{"fact_id",
+    "verdict"}]`` (verdict ``None`` = no answer; empty when nothing was judged),
+    for the staleness guard of a drained batch (#834). The core decision shape
+    is unchanged.
     """
     plan = sfj.plan_judged_write(text, embedding, candidates)
+    judged_pairs: list[dict] = []
     if plan["kind"] == "decided":
         decision = plan["decision"]
     else:
         pairs = plan["pairs"]
         verdicts = await judge_pairs(llm_config, [(p["text"], text) for p in pairs], budget)
         decision = sfj.resolve_judged_write(text, plan, verdicts)
+        judged_pairs = [
+            {"fact_id": p["fact_id"], "verdict": v} for p, v in zip(pairs, verdicts)
+        ]
         if not decision.get("judged"):
             budget.fallback += 1
-    return decision
+    return {**decision, "pairs": judged_pairs}
 
 
 async def judge_forget_decision(

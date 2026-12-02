@@ -275,7 +275,7 @@ def test_drain_into_state_applies_per_batch_session_override(pending_path, monke
 
     calls: list = []
 
-    def fake_auto_extract(state, mode="turn", llm_config=None, session_id_override=None):
+    def fake_auto_extract(state, mode="turn", llm_config=None, session_id_override=None, source_at=None):
         calls.append({
             "content": state._messages[-1]["content"],
             "override": session_id_override,

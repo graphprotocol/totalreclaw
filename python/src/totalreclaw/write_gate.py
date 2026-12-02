@@ -329,6 +329,7 @@ class RecentWriteLedger:
                 "text": text,
                 "embedding": list(embedding) if embedding else None,
                 "pinned": bool(pinned),
+                "created_at": time.time(),
             })
             self._forgotten.pop(fact_id, None)
             self._prune(now)
@@ -450,6 +451,7 @@ class VaultViewCache:
                     "text": text,
                     "embedding": array.array("f", emb),
                     "pinned": bool(c.get("pinned")),
+                    **_created_at_item(c.get("created_at")),
                 })
             self._prune(now)
 
@@ -552,8 +554,18 @@ def results_to_candidates(results: Iterable[Any]) -> list[dict]:
                 "text": str(text),
                 "embedding": list(getattr(r, "embedding", None) or []) or None,
                 "pinned": bool(getattr(r, "pinned", False)),
+                **_created_at_item(getattr(r, "created_at", None)),
             })
     return out
+
+
+def _created_at_item(value: Any) -> dict:
+    """``{"created_at": epoch_seconds}`` when *value* is a usable time, else
+    ``{}``. Candidates carry it for the staleness guard of a drained batch
+    (#834); the core judge ignores unknown keys."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+        return {"created_at": float(value)}
+    return {}
 
 
 async def fetch_topical_candidates(
