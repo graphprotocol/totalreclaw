@@ -11,6 +11,8 @@ from unittest import mock
 
 import pytest
 
+from totalreclaw import crypto
+
 from totalreclaw import operations
 from totalreclaw.crypto import generate_blind_indices, generate_query_blind_indices
 
@@ -82,3 +84,10 @@ async def test_search_facts_sends_filtered_trapdoors() -> None:
 async def test_search_facts_all_stop_word_query_keeps_todays_trapdoors() -> None:
     sent = await _search("who am I")
     assert sent == _set("who am I")
+
+
+def test_missing_core_function_raises_clear_error() -> None:
+    fake_core = mock.Mock(spec=[])  # no generate_query_blind_indices attribute
+    with mock.patch.object(crypto, "totalreclaw_core", fake_core):
+        with pytest.raises(RuntimeError, match=r"totalreclaw-core>=2\.8\.0rc3"):
+            crypto.generate_query_blind_indices("dog")

@@ -8,10 +8,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-
-- **Search queries no longer build word trapdoors for English stop words (internal plan 2026-12-01, phase P2).** `search_facts` (and so `client.recall`, the write gate and the same-fact judge, which all search through it) now calls the new `crypto.generate_query_blind_indices`, which drops stop words such as "the", "what" and "my" before hashing. Stop-word trapdoors matched a large share of the vault and filled the candidate page, so rare-word rows fell off the end. A query made only of stop words keeps today's trapdoors. Writes are unchanged: `generate_blind_indices` still indexes every word, so no migration is needed. The floor moves to `totalreclaw-core>=2.8.0rc3,<3.0.0`; there is no fallback to the unfiltered function. Tests: `tests/test_query_stop_words.py`.
-
 ## [2.7.0] - unreleased
 
 ### Added
@@ -25,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The pair page now shows the paired account's plan (totalreclaw-relay#79).** After a relay pairing completes, the ack to the relay carries the paired Smart Account address (`wallet_address`), so the relay can show the tier, monthly usage and an upgrade button on the "You're all set" screen. The address is resolved in parallel with writing credentials and waited for at most 3 s (`WALLET_RESOLVE_TIMEOUT_S`); a bundle pairing uses the bundle's `account.smart_account`. It is sent only when pairing completed (`state == "active"`). If the lookup fails or is slow, the ack is unchanged and the page looks as before. The lookup never falls back to the EOA (new `client.derive_smart_account_address_strict`). Wired in the Hermes pair tool and the pair sidecar. Tests: `tests/test_pair_remote_client.py`, `tests/test_pair_completion_bundle.py`; `tests/conftest.py` stubs the RPC for every test.
 
 ### Changed
+
+- **Search queries no longer build word trapdoors for English stop words (internal plan 2026-12-01, phase P2).** `search_facts` (and so `client.recall`, the write gate and the same-fact judge, which all search through it) now calls the new `crypto.generate_query_blind_indices`, which drops stop words such as "the", "what" and "my" before hashing. Stop-word trapdoors matched a large share of the vault and filled the candidate page, so rare-word rows fell off the end. A query made only of stop words keeps today's trapdoors. Writes are unchanged: `generate_blind_indices` still indexes every word, so no migration is needed. The floor moves to `totalreclaw-core>=2.8.0rc3,<3.0.0`; there is no fallback to the unfiltered function. Tests: `tests/test_query_stop_words.py`.
 
 - **An explicit `totalreclaw_remember` that restates a forgotten fact now asks the user first (internal#715).** The forget ledger already kept auto-extraction from re-creating a forgotten fact, but the agent could bring one back with its own `remember`. When the text matches a ledger entry (same matching as the forget guard, including the paraphrase rules), the tool stores nothing and returns `confirmation_required: "restates_forgotten"`, the ledger `fact_id`, a `message` for the user and a `confirm_token`. The text is stored only when the agent calls again with the same text and that token after a completed user turn (same token store and turn rule as the sensitive-data confirmation). Wrong, unknown, expired, reused and other-text tokens are refused with a fresh prompt. The USER.md mirror and internal bookkeeping writes never prompt; unrelated remembers are unchanged. Hermes SKILL.md and the `confirm_token` schema text tell the agent to ask. Tests: `tests/test_forget_sticks_605.py`. MCP and the parked OpenClaw plugin have no forget ledger, so they are not covered (see CLAUDE.md Known Gaps).
 

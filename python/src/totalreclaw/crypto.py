@@ -109,7 +109,13 @@ def generate_query_blind_indices(query: str) -> list[str]:
     Needs ``totalreclaw-core>=2.8.0rc3``; there is no fallback to the
     unfiltered function.
     """
-    return totalreclaw_core.generate_query_blind_indices(query)
+    fn = getattr(totalreclaw_core, "generate_query_blind_indices", None)
+    if fn is None:
+        raise RuntimeError(
+            "totalreclaw-core>=2.8.0rc3 is required "
+            "(generate_query_blind_indices missing); upgrade totalreclaw-core"
+        )
+    return fn(query)
 
 
 # ---------------------------------------------------------------------------
