@@ -378,6 +378,30 @@ def test_live_finalize_queues_instead_of_losing_messages_when_the_lock_is_busy(e
     w.join(10)
 
 
+def test_live_extraction_that_cannot_defer_waits_and_warns(env, monkeypatch, caplog):
+    import logging
+
+    _journal_backlog(monkeypatch, 1)
+    monkeypatch.setenv(lifecycle.LIVE_LOCK_TIMEOUT_ENV, "0.05")
+    live = _state()
+    entered, release = threading.Event(), threading.Event()
+    monkeypatch.setattr(lifecycle, "_auto_extract_inner", _blocking_inner(live, entered, release))
+    w = _worker()
+    w.start(live)
+    assert entered.wait(5)
+    for i in range(lifecycle.DEFER_MAX_MESSAGES + 1):  # over the defer cap
+        live.add_message("user", f"secret-content-{i}")
+    threading.Timer(0.3, release.set).start()
+    with caplog.at_level(logging.WARNING):
+        lifecycle.auto_extract(live, mode="turn")  # waits, then extracts
+    w.join(10)
+    warns = [r.getMessage() for r in caplog.records if "waited" in r.getMessage()]
+    assert len(warns) == 1
+    assert "could not defer" in warns[0] and "defer cap" in warns[0]
+    assert "secret-content" not in warns[0]  # no message content
+    assert not live.has_unprocessed_messages()
+
+
 def test_worker_waits_while_the_user_is_active(env, monkeypatch):
     _journal_backlog(monkeypatch, 2)
     extract = Extract()

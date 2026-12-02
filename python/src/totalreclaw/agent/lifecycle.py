@@ -866,15 +866,6 @@ def _defer_for_paused_reads(
 LIVE_LOCK_TIMEOUT_ENV = "TOTALRECLAW_LIVE_EXTRACT_LOCK_TIMEOUT_SECONDS"
 LIVE_LOCK_TIMEOUT_DEFAULT_S = 2.0
 
-# Time of the last live auto-extraction request (monotonic); the drain worker
-# also reads the state's own ``_last_activity``. Informational for logs/tests.
-_last_live_extract = 0.0
-
-
-def note_live_activity() -> None:
-    global _last_live_extract
-    _last_live_extract = time.monotonic()
-
 
 def _live_lock_timeout() -> float:
     raw = os.environ.get(LIVE_LOCK_TIMEOUT_ENV, "").strip()
@@ -1037,12 +1028,23 @@ def auto_extract(
             # A live extraction (no ``source_at``) never waits long on a worker
             # batch: it defers to the next cycle instead (#835 review). A
             # drained batch waits its turn.
-            if source_at is None:
-                note_live_activity()
             if not _acquire_extraction_lock(live=source_at is None):
                 if _defer_for_busy_lock(state, client, messages, on_paused):
                     return []
-                _EXTRACTION_LOCK.acquire()  # cannot defer (too many messages): wait
+                # Cannot defer: wait for the lock, and say why and for how long.
+                n_msgs = len(messages)
+                if on_paused == ON_PAUSED_DEFER:
+                    reason = f"{n_msgs} messages exceed the defer cap of {DEFER_MAX_MESSAGES}"
+                elif on_paused == ON_PAUSED_QUEUE:
+                    reason = "the pending-queue write failed"
+                else:
+                    reason = f"policy is {on_paused!r}"
+                waited_from = time.monotonic()
+                _EXTRACTION_LOCK.acquire()
+                logger.warning(
+                    "auto-extraction waited %.1fs for a background extraction: it could not defer (%s)",
+                    time.monotonic() - waited_from, reason,
+                )
             try:
                 # The session tag is applied per call chain, inside the lock
                 # (see ``_session_scope``).
