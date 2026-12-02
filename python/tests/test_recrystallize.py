@@ -495,6 +495,11 @@ def _no_confirm(monkeypatch):
         return True
 
     monkeypatch.setattr(ci, "confirm_indexed", _fake_confirm)
+
+    async def _fake_many(fact_ids, relay, **kwargs):
+        return True
+
+    monkeypatch.setattr(ci, "confirm_indexed_many", _fake_many)
     return _fake_confirm
 
 

@@ -910,7 +910,7 @@ async def execute_recrystallize(
     for f in [f for s in plan.corrected_sessions for f in s.facts] + plan.old_crystals:
         f.fact_id = to_payload_id(plan.owner, f.fact_id)
 
-    from totalreclaw.confirm_indexed import confirm_indexed as _confirm_indexed
+    from totalreclaw import confirm_indexed as _confirm
 
     # Resume index: map each already-planned session's OLD-fact-id set to its
     # stored checkpoint. Segmentation is deterministic, so a re-derived plan
@@ -963,8 +963,12 @@ async def execute_recrystallize(
                     checkpoint.save()  # persist BEFORE the Crystal write
                 if session.needs_crystal and not sc.crystal_written:
                     crystal_id = await _write_crystal(client, session, llm_completion)
-                    if crystal_id:
-                        sc.new_fact_ids.append(crystal_id)
+                    if not crystal_id:
+                        raise RuntimeError(
+                            "recrystallize stopped: the Crystal was not stored; a resume "
+                            "writes it again, no old fact was forgotten"
+                        )
+                    sc.new_fact_ids.append(crystal_id)
                     sc.crystal_written = True
                     checkpoint.save()
                 sc.phase = "written"
@@ -987,14 +991,13 @@ async def execute_recrystallize(
                             "recrystallize stopped: some facts have no replacement; "
                             "no old fact was forgotten for this session"
                         )
-                    for new_id in sc.new_fact_ids:
-                        if not await _confirm_indexed(
-                            new_id, client._relay, owner=plan.owner, expect="active"
-                        ):
-                            raise RuntimeError(
-                                "recrystallize stopped: a rewritten fact is not indexed "
-                                "yet; resume later, no further old fact was forgotten"
-                            )
+                    if not await _confirm.confirm_indexed_many(
+                        sc.new_fact_ids, client._relay, owner=plan.owner, expect="active"
+                    ):
+                        raise RuntimeError(
+                            "recrystallize stopped: a rewritten fact is not indexed "
+                            "yet; resume later, no further old fact was forgotten"
+                        )
                 for old_id in remaining:
                     await client.forget(old_id)
                     sc.old_fact_ids_tombstoned.append(old_id)

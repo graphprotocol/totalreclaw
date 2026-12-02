@@ -1673,6 +1673,13 @@ class TotalReclaw:
             deadline_s=deadline_s,
         )
         success = bool(outcome)
+        if suppress_reextraction and success and not snapshot:
+            # Not indexed yet (or not on the deployment that answered): this
+            # process wrote it moments ago, so the write ledger has its text.
+            written = {c["id"]: c for c in ledger_for(self).candidates()}.get(fact_id)
+            if written:
+                snapshot = {"text": written["text"], "embedding": written.get("embedding"),
+                            "pinned": written["pinned"]}
         if success:
             # Store-time write gate: the subgraph keeps listing this fact until
             # it indexes the tombstone; the ledger knows it is gone.

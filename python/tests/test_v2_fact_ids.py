@@ -944,3 +944,164 @@ def test_the_core_floor_carries_the_functions():
     assert not req.specifier.contains("2.8.0rc1", prereleases=True)
     assert req.specifier.contains("2.8.0rc2", prereleases=True)
     assert req.specifier.contains("2.8.0")
+
+
+# -- review of #874: polling cost, batch confirm, forget ledger, Crystal ------
+
+
+class FakeClock:
+    def __init__(self, monkeypatch):
+        self.t, self.sleeps = 0.0, []
+        monkeypatch.setattr(ci, "_now", lambda: self.t)
+        monkeypatch.setattr(ci, "_sleep", self.sleep)
+
+    async def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.t += seconds
+
+
+def counting(client):
+    calls = []
+    real = client.relay.query_subgraph
+
+    async def query(gql, variables, chain=None):
+        calls.append(variables)
+        return await real(gql, variables)
+
+    client.relay.query_subgraph = query
+    return calls
+
+
+async def test_confirm_backs_off_within_the_budget(edge, client, monkeypatch):
+    fid = await store(client, "Likes tea")
+    clock = FakeClock(monkeypatch)
+    calls = counting(client)
+    assert await ci.confirm_indexed(fid, client.relay, owner=SA, expect="inactive",
+                                    poll_interval_ms=1000, timeout_ms=30_000) is False
+    assert clock.sleeps == [1, 2, 4, 8, 15]
+    assert len(calls) == 6
+
+
+@pytest.mark.parametrize("expect", ["active", "inactive"])
+async def test_confirm_resolves_on_the_poll_that_sees_it(edge, client, monkeypatch, expect):
+    fid = await store(client, "Likes tea")
+    if expect == "inactive":
+        await client.forget(fid)
+    clock = FakeClock(monkeypatch)
+    assert await ci.confirm_indexed(fid, client.relay, owner=SA, expect=expect) is True
+    assert clock.sleeps == []
+
+
+async def test_forget_of_a_row_that_never_appears_stops_early(edge, client, monkeypatch):
+    clock = FakeClock(monkeypatch)
+    calls = counting(client)
+    assert await ci.confirm_indexed("00000000-0000-4000-8000-000000000000", client.relay, owner=SA,
+                                    expect="inactive", poll_interval_ms=1000, timeout_ms=30_000) is False
+    assert len(calls) == ci.MISSING_GIVE_UP_POLLS == 3
+    assert clock.sleeps == [1, 2]
+
+
+async def test_a_new_fact_may_take_the_whole_budget_to_appear(edge, client, monkeypatch):
+    FakeClock(monkeypatch)
+    calls = counting(client)
+    assert await ci.confirm_indexed("00000000-0000-4000-8000-000000000000", client.relay, owner=SA,
+                                    expect="active", poll_interval_ms=1000, timeout_ms=30_000) is False
+    assert len(calls) == 6
+
+
+async def test_unconfirmed_forget_is_partial_never_deleted(edge, client, monkeypatch):
+    FakeClock(monkeypatch)
+    monkeypatch.setattr(ci, "_default_timeout_ms", lambda: 30_000)
+    monkeypatch.setattr(ci, "_default_poll_ms", lambda: 1000)
+    edge.indexing = False  # the tombstone is sent but never shows
+    out = json.loads(await tools.forget({"fact_id": "00000000-0000-4000-8000-000000000000"}, hermes_state(client)))
+    assert out.get("error")
+    result = await client.forget("00000000-0000-4000-8000-000000000000")
+    assert result["success"] is True and result["partial"] is True
+
+
+async def test_confirm_many(edge, client, monkeypatch, form):
+    FakeClock(monkeypatch)
+    monkeypatch.setattr(ci, "BATCH_SIZE", 2)
+    ids = [await store(client, f"Fact {i}") for i in range(5)]
+    calls = counting(client)
+    assert await ci.confirm_indexed_many([form(i) for i in ids], client.relay, owner=SA) is True
+    assert len(calls) == 3  # one poll, three chunks
+    assert all(v["owner"] == SA for v in calls)
+    del edge.facts[edge.read][ids[3] if edge.read == "v1" else composite_id(SA, ids[3])]
+    assert await ci.confirm_indexed_many(ids, client.relay, owner=SA) is False
+    await client.forget(ids[0])
+    assert await ci.confirm_indexed_many(ids[:3], client.relay, owner=SA) is False
+    assert await ci.confirm_indexed_many(ids[:1], client.relay, owner=SA, expect="inactive") is True
+
+
+async def test_confirm_many_refuses_another_accounts_id(edge, client):
+    with pytest.raises(ValueError, match="another account"):
+        await ci.confirm_indexed_many(["x", f"{OTHER}:y"], client.relay, owner=SA)
+
+
+async def test_recrystallize_confirms_in_batches(edge, client, rec_dir, monkeypatch):
+    for i in range(4):
+        await client.remember(f"Project Alpha detail {i}", embedding=fake_embedding("Project Alpha"),
+                              extra_metadata={"session_id": "giant"})
+    plan = await rec_plan(client)
+    real = edge.query
+    by_query = []
+
+    async def query(gql, variables, chain=None):
+        if "id_in" in gql and "isActive" in gql and "encryptedBlob" not in gql:
+            by_query.append(len(variables["ids"]))
+        return await real(gql, variables)
+
+    client.relay.query_subgraph = query
+    calls = []
+    real_many = ci.confirm_indexed_many
+
+    async def spy(ids, *a, **k):
+        calls.append((len(ids), k.get("expect", "active")))
+        return await real_many(ids, *a, **k)
+
+    monkeypatch.setattr(ci, "confirm_indexed_many", spy)
+    cp = await rec_run(client, plan)
+    assert cp.status == "completed"
+    assert (5, "active") in calls  # four facts and the Crystal, one call
+
+
+async def test_forget_of_a_just_written_fact_goes_into_the_forget_ledger(edge, client, form):
+    state = hermes_state(client)
+    edge.indexing = False
+    fid = json.loads(await tools.remember({"text": "User is vegetarian", "force": True}, state))["fact_id"]
+    out = json.loads(await tools.forget({"fact_id": form(fid)}, state))
+    assert out["deleted"] is True
+    (entry,) = client.forget_ledger.entries()
+    assert (entry["id"], entry["text"]) == (fid, "User is vegetarian")
+    assert entry.get("embedding")
+
+
+async def test_internal_forget_of_a_just_written_fact_records_nothing(edge, client):
+    edge.indexing = False
+    fid = await store(client, "User is vegetarian")
+    ledger_for(client).record(fid, "User is vegetarian", None)
+    await client.forget(fid)
+    assert client.forget_ledger.entries() == []
+
+
+async def test_recrystallize_a_missing_crystal_id_is_retried_on_resume(edge, client, rec_dir):
+    old = await seed_vault(client)
+    plan = await rec_plan(client)
+    real = client.remember
+
+    async def no_id(*a, **k):
+        await real(*a, **k)
+        return None
+
+    client.remember = no_id
+    with pytest.raises(RuntimeError, match="Crystal"):
+        await rec_run(client, plan)
+    assert edge.tombstoned == []
+    cp = rec_dir.RecrystallizeCheckpoint.load(client.wallet_address)
+    (session,) = cp.sessions.values()
+    assert session.facts_written and not session.crystal_written
+    client.remember = real
+    assert (await rec_run(client, plan, cp)).status == "completed"
+    assert sorted(edge.tombstoned) == sorted(old)
