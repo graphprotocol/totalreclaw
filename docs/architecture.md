@@ -80,7 +80,7 @@ HKDF and BIP-32 are different functions over the seed, so neither branch can be 
 
 | Key | Purpose | What the relay sees |
 | --- | --- | --- |
-| `authKey` | Authenticates with the relay. Sent as a bearer token (`Authorization: Bearer <authKey>`) on every request | The key itself, on each request (over TLS). Stores only `SHA-256(authKey)`. Grants relay access only (reads, quota, billing, escrow management) — it cannot decrypt memories or sign on-chain writes |
+| `authKey` | Authenticates with the relay. Sent as a bearer token (`Authorization: Bearer <authKey>`) on every request | The key itself, on each request (over TLS). Stores only `SHA-256(authKey)`. Grants relay access only (reads, quota, billing) — it cannot decrypt memories or sign on-chain writes |
 | `encryptionKey` | Encrypts all memory content via XChaCha20-Poly1305 | Nothing — never transmitted |
 | `dedupKey` | Keys the HMAC-SHA256 content fingerprints used for exact-duplicate detection | Fingerprints only |
 | `lshSeed` | Seeds the per-user random hyperplanes for LSH bucket hashes | Bucket hashes only |

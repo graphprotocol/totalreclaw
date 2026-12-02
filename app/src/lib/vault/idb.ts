@@ -3,7 +3,7 @@
  * public metadata — never a plaintext key, never the mnemonic (design §4.5).
  * Backed by idb-keyval (IndexedDB). One record per Smart Account.
  */
-import { get, set, del, keys } from "idb-keyval";
+import { get, set, del, delMany, keys, createStore, promisifyRequest } from "idb-keyval";
 import type { WrappedKey } from "../auth/wrap";
 
 export interface VaultRecord {
@@ -40,8 +40,20 @@ function nowSeconds(): number {
 
 const recordKey = (sa: string) => PREFIX + sa.toLowerCase();
 
+/**
+ * The recovery phrase is never stored on the device, in any form, wrapped or
+ * not. No build of this app ever wrote one; this is the guard that keeps it so.
+ * Any such field is dropped from every write and hidden from every read. Other
+ * unknown fields pass through (a newer build's record must survive this one).
+ */
+const PHRASE_FIELDS = ["wrapped_phrase", "phrase", "mnemonic", "recovery_phrase"];
+
+function withoutPhrase(rec: VaultRecord): VaultRecord {
+  return Object.fromEntries(Object.entries(rec).filter(([k]) => !PHRASE_FIELDS.includes(k))) as unknown as VaultRecord;
+}
+
 export async function saveVaultRecord(rec: VaultRecord): Promise<void> {
-  await set(recordKey(rec.smart_account), rec);
+  await set(recordKey(rec.smart_account), withoutPhrase(rec));
 }
 
 /**
@@ -56,14 +68,26 @@ export function isVaultRecordExpired(rec: VaultRecord, now: number): boolean {
  * Sliding-TTL refresh: bump `created_at` to now and re-save. Call on every
  * successful passkey unlock so an active vault never ages out (#440). Wrapped
  * keys are carried through byte-identical — only the timestamp moves.
+ *
+ * Re-reads the record and saves it in ONE transaction: if another tab forgot
+ * this device, or enrolled a new passkey, since `rec` was loaded, nothing is
+ * written. A refresh must never bring a forgotten record back.
  */
 export async function refreshVaultRecordTtl(rec: VaultRecord): Promise<void> {
-  await saveVaultRecord({ ...rec, created_at: nowSeconds() });
+  const key = recordKey(rec.smart_account);
+  // idb-keyval's own default database and store.
+  await createStore("keyval-store", "keyval")("readwrite", async (store) => {
+    const current = (await promisifyRequest(store.get(key))) as VaultRecord | undefined;
+    if (current?.credential_id !== rec.credential_id) return;
+    store.put({ ...withoutPhrase(current), created_at: nowSeconds() }, key);
+    await promisifyRequest(store.transaction);
+  });
 }
 
 /** Return `rec` only if it is live; otherwise delete it (treated as absent) and return null. */
 async function liveOrNull(rec: VaultRecord | null): Promise<VaultRecord | null> {
-  if (!rec || !isVaultRecordExpired(rec, nowSeconds())) return rec;
+  if (!rec) return null;
+  if (!isVaultRecordExpired(rec, nowSeconds())) return withoutPhrase(rec);
   await del(recordKey(rec.smart_account));
   return null;
 }
@@ -99,6 +123,42 @@ export async function hasAnyVault(): Promise<boolean> {
     }
   }
   return anyLive;
+}
+
+/** Thrown instead of storing a second vault beside a live one. */
+export class OtherVaultOnDeviceError extends Error {
+  constructor() {
+    super(
+      "This device already has a different vault. Unlock that one, or use “Forget this device” on the unlock page first. You need its recovery phrase to open it again.",
+    );
+    this.name = "OtherVaultOnDeviceError";
+  }
+}
+
+/**
+ * One vault per device: refuse `smartAccount` when a live record for another
+ * vault exists and none for this one. With two records, "the first vault on this
+ * device" is whichever key sorts first, so a passkey unlock could open the wrong
+ * one. A device that already has both (older builds) can still open either.
+ */
+export async function assertNoOtherVault(smartAccount: string): Promise<void> {
+  if (await loadVaultRecord(smartAccount)) return;
+  if (await hasAnyVault()) throw new OtherVaultOnDeviceError();
+}
+
+const APP_PREFIX = "totalreclaw-spa:";
+
+/**
+ * "Forget this device": remove EVERY local record of this app, not only the open
+ * vault's. Covers other, expired and unreadable vault records, and this app's
+ * localStorage and sessionStorage entries. Throws if anything could not be
+ * removed. On-chain data is untouched.
+ */
+export async function clearLocalRecords(): Promise<void> {
+  await delMany((await keys()).filter((k) => String(k).startsWith(APP_PREFIX)));
+  for (const storage of [localStorage, sessionStorage]) {
+    for (const k of Object.keys(storage)) if (k.startsWith(APP_PREFIX)) storage.removeItem(k);
+  }
 }
 
 /** Remove a vault's wrapped keys from THIS device. On-chain data is untouched. */

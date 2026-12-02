@@ -62,7 +62,7 @@ try {
   check("recovery phrase rendered (12 words)", words.length === 12 && words.every(Boolean));
 
   await page.getByText("I’ve written it down").click();
-  await page.getByText("Confirm your backup").waitFor({ timeout: 10000 });
+  await page.getByText("Confirm your recovery phrase").waitFor({ timeout: 10000 });
 
   // Fill the requested word positions from the shown phrase.
   const labels = await page.$$("label");
@@ -77,13 +77,6 @@ try {
   }
 
   await page.getByRole("button", { name: "Continue" }).click();
-
-  // Escrow consent (Option E Phase 1, #582): decline here so this run
-  // doesn't depend on the relay's /v1/escrow endpoints being live yet —
-  // that path is covered by escrow-roundtrip.mjs once the relay PR merges.
-  await page.getByText("Back up your recovery phrase?").waitFor({ timeout: 10000 });
-  check("escrow consent step shown", true);
-  await page.getByRole("button", { name: "Not now" }).click();
 
   // Bootstrap derives keys, hits staging (/v1/smart-account, /v1/register),
   // enrols the passkey, wraps, persists — then lands on /memory.
