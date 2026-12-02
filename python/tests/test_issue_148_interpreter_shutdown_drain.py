@@ -274,6 +274,8 @@ def test_auto_extract_with_clean_recall_does_not_touch_queue(pending_path):
 def test_on_session_start_drains_pending_into_state(pending_path, monkeypatch):
     from totalreclaw.hermes import hooks
 
+    monkeypatch.setenv("TOTALRECLAW_PENDING_DRAIN_GAP_SECONDS", "0")
+
     drained_calls: list = []
 
     def fake_auto_extract(state, mode="turn", llm_config=None, session_id_override=None, source_at=None):
@@ -295,13 +297,20 @@ def test_on_session_start_drains_pending_into_state(pending_path, monkeypatch):
     state = _FakeState(_FakeClient(raise_on="never"), [])
     # PluginState in production exposes ``add_message`` + ``reset_turn_counter``;
     # FakeState already has add_message-equivalent (we use it via append).
-    state.add_message = lambda role, content: state._messages.append(
-        {"role": role, "content": content}
+    # Class-level (not a closure over ``state``): the worker drains on a copy.
+    monkeypatch.setattr(
+        _FakeState, "add_message",
+        lambda self, role, content: self._messages.append({"role": role, "content": content}),
+        raising=False,
     )
     state.reset_turn_counter = lambda: None
     state.get_cached_billing = lambda: None
 
     hooks.on_session_start(state, session_id="test-session")
+    # The drain runs on the background worker (#835): wait for it.
+    from totalreclaw.hermes import drain_worker
+
+    assert drain_worker.get_worker().join(10)
 
     assert len(drained_calls) == 1
     assert drained_calls[0]["mode"] == "full"

@@ -262,6 +262,8 @@ def test_on_session_start_drains_eoa_queue_when_sa_eagerly_resolved(
     """
     from totalreclaw.hermes import hooks
 
+    monkeypatch.setenv("TOTALRECLAW_PENDING_DRAIN_GAP_SECONDS", "0")
+
     eoa = "0xc8d4183100000000000000000000000000000000"
     sa = "0x22636a7300000000000000000000000000000000"
 
@@ -287,6 +289,10 @@ def test_on_session_start_drains_eoa_queue_when_sa_eagerly_resolved(
     monkeypatch.setattr(hooks, "_get_hermes_llm_config", lambda: None)
 
     hooks.on_session_start(state, session_id="test-session")
+    # The drain runs on the background worker (#835): wait for it.
+    from totalreclaw.hermes import drain_worker
+
+    assert drain_worker.get_worker().join(10)
 
     # Drain ran, _auto_extract called with the recovered messages.
     assert len(drained_calls) == 1, "drain did not run — F6 still latent"

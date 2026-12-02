@@ -448,3 +448,33 @@ def count_pending(owner: OwnerSpec, path: Optional[Path] = None) -> int:
         if any(f'"owner": "{addr}"' in line for addr in accept):
             n += 1
     return n
+
+
+def pending_summary(owner: OwnerSpec, path: Optional[Path] = None) -> tuple[int, Optional[str]]:
+    """``(count, oldest_source_at)`` of the batches queued for ``owner``.
+
+    ``oldest_source_at`` is the smallest ``source_at`` (``queued_at`` for old
+    records) as ISO 8601 text, ``None`` when nothing is queued. Read-only, for
+    the drain worker's log line (#835)."""
+    pending = path or _pending_path()
+    accept = _normalize_owners(owner)
+    if not accept or not pending.exists():
+        return 0, None
+    try:
+        raw = pending.read_text(encoding="utf-8")
+    except Exception:
+        return 0, None
+    n = 0
+    oldest: Optional[str] = None
+    for line in raw.splitlines():
+        try:
+            rec = json.loads(line)
+        except Exception:
+            continue
+        if not isinstance(rec, dict) or (rec.get("owner", "") or "").lower() not in accept:
+            continue
+        n += 1
+        at = rec.get("source_at") or rec.get("queued_at")
+        if isinstance(at, str) and at and (oldest is None or at < oldest):
+            oldest = at
+    return n, oldest

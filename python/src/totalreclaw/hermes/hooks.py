@@ -601,8 +601,10 @@ def on_session_start(state: "PluginState", **kwargs) -> None:
     _eager_account_register(state)
 
     # Drain any messages that a prior interpreter-shutdown race deferred.
-    # This must run before billing-cache logic so a drain-induced
-    # quota_warning isn't overwritten.
+    # The drain runs on a background worker (#835): it takes one queued batch
+    # at a time on its own state, so this hook no longer blocks the first turn
+    # (and a backlog can shrink faster than finalize adds to it). The "caught
+    # up" note is set on this state by the worker when batches have landed.
     #
     # We pass ALL known owner addresses (EOA + SA) so the drain matches
     # entries written under either side. Issue #169: ``_owner_address``
@@ -612,22 +614,25 @@ def on_session_start(state: "PluginState", **kwargs) -> None:
     try:
         owners = _owner_addresses(state)
         outage = read_backoff.current() if owners else None
-        if outage is not None and has_pending(owners):
-            # Relay reads are failing (5xx / network): leave the batches queued
-            # for a later session instead of spending the budget on reads.
-            logger.info(read_backoff.describe(outage, "session-start drain", count_pending(owners)))
-        elif owners and has_pending(owners):
-            batches = drain_pending(owners, with_meta=True)
-            recovered_count = _drain_into_state(state, batches)
-            if recovered_count > 0:
-                logger.info(
-                    "TotalReclaw: drained %d message(s) from prior interpreter-shutdown race.",
-                    recovered_count,
-                )
-                state.set_quota_warning(
-                    f"TotalReclaw: caught up on auto-extraction for {recovered_count} "
-                    f"message(s) deferred from a prior CLI session."
-                )
+        if owners and has_pending(owners):
+            if outage is not None:
+                # Relay reads are failing (5xx / network): the worker leaves the
+                # batches queued until the backoff ends.
+                logger.info(read_backoff.describe(outage, "session-start drain", count_pending(owners)))
+            if not _start_drain_worker(state) and outage is None:
+                # The worker cannot start (disabled, interpreter shutting down):
+                # drain inline, as before.
+                batches = drain_pending(owners, with_meta=True)
+                recovered_count = _drain_into_state(state, batches)
+                if recovered_count > 0:
+                    logger.info(
+                        "TotalReclaw: drained %d message(s) from prior interpreter-shutdown race.",
+                        recovered_count,
+                    )
+                    state.set_quota_warning(
+                        f"TotalReclaw: caught up on auto-extraction for {recovered_count} "
+                        f"message(s) deferred from a prior CLI session."
+                    )
     except Exception as exc:
         logger.warning("TotalReclaw: pending-drain failed at session start: %s", exc)
 
@@ -740,6 +745,17 @@ def _maybe_queue_update_notice(state: "PluginState", billing: dict) -> None:
             )
     except Exception:
         pass
+
+
+def _start_drain_worker(state) -> bool:
+    """Start (or wake) the background drain worker; ``False`` when it cannot."""
+    try:
+        from totalreclaw.hermes import drain_worker
+
+        return drain_worker.ensure_started(state)
+    except Exception as exc:  # noqa: BLE001 - never break a hook
+        logger.debug("pending-extract: worker start failed: %s", exc)
+        return False
 
 
 def _auto_extract_queueing(state, **kwargs):
@@ -1711,6 +1727,14 @@ def on_session_finalize(state: "PluginState", **kwargs) -> None:
             state.reset_conversations()
         if carried:
             state.carry_conversations(carried)
+    # A finalize that ran out of time journaled its batch: let the worker take
+    # it now instead of waiting for the next session start (#835).
+    try:
+        owners = _owner_addresses(state)
+        if owners and has_pending(owners):
+            _start_drain_worker(state)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("pending-extract: post-finalize worker start skipped: %s", exc)
 
 
 def on_session_reset(state: "PluginState", **kwargs) -> None:
