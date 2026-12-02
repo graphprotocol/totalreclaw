@@ -237,7 +237,7 @@ class _BatchClient(LaggyClient):
         return await super().remember_batch(facts, source=source)
 
 
-def _extract(state, facts, **kw):
+def _extract(state, facts, llm_config=None, **kw):
     async def fake_extract(*a, **k):
         return list(facts)
 
@@ -249,7 +249,7 @@ def _extract(state, facts, **kw):
          patch("totalreclaw.agent.lifecycle.drop_sensitive_facts", new=lambda fs: fs):
         state.add_message("user", "Some conversation about my life and things.")
         state.add_message("assistant", "Noted.")
-        return lifecycle.auto_extract(state, llm_config=None, **kw)
+        return lifecycle.auto_extract(state, llm_config=llm_config, **kw)
 
 
 def test_drained_fact_is_stamped_with_the_source_time():
@@ -272,3 +272,88 @@ def test_live_fact_has_no_extracted_at():
         [ExtractedFact(text="User likes green tea", type="claim", importance=7, action="ADD", source="user")],
     )
     assert "extracted_at" not in client.batches[0][0]
+
+
+# ----------------------------------- extractor-proposed UPDATE / DELETE
+
+
+def _fact(text, action="ADD", existing=None):
+    return ExtractedFact(text=text, type="claim", importance=7, action=action,
+                         existing_fact_id=existing, source="user")
+
+
+def _seed_ledger(client, fact_id, text, created_at):
+    from totalreclaw.write_gate import record_write
+
+    client.facts[fact_id] = {"text": text, "embedding": list(EMB), "pinned": False}
+    record_write(client, fact_id, text, list(EMB), created_at=created_at)
+
+
+def test_stale_extractor_update_does_not_tombstone_a_newer_fact(caplog):
+    client = _BatchClient()
+    state = _plugin_state(client)
+    _seed_ledger(client, "x", "Miso is a short-haired tabby", T + 300)
+    with caplog.at_level(logging.INFO):
+        _extract(state, [_fact(CAND_TEXT, "UPDATE", "x")], source_at=_iso(T))
+    assert client.forgotten == []  # the newer fact stays
+    assert "stale target skipped; x is newer than the source turn (action=UPDATE)" in caplog.text
+    assert "stale-skipped=1" in caplog.text
+
+
+def test_stale_extractor_delete_is_dropped(caplog):
+    client = _BatchClient()
+    state = _plugin_state(client)
+    _seed_ledger(client, "x", "Miso is a short-haired tabby", T + 300)
+    with caplog.at_level(logging.INFO):
+        _extract(state, [_fact("", "DELETE", "x")], source_at=_iso(T))
+    assert client.forgotten == []
+    assert "stale target skipped" in caplog.text
+
+
+def test_extractor_update_of_an_older_fact_still_applies_on_a_drained_batch():
+    client = _BatchClient()
+    state = _plugin_state(client)
+    _seed_ledger(client, "x", "Miso is a tabby", T - 3600)
+    _extract(state, [_fact(CAND_TEXT, "UPDATE", "x")], source_at=_iso(T))
+    assert client.forgotten == ["x"]
+
+
+def test_live_extractor_update_is_unchanged():
+    client = _BatchClient()
+    state = _plugin_state(client)
+    _seed_ledger(client, "x", "Miso is a short-haired tabby", T + 300)
+    _extract(state, [_fact(CAND_TEXT, "UPDATE", "x")])  # no source_at
+    assert client.forgotten == ["x"]
+
+
+# ------------------------------------------- ledger time of drained writes
+
+T2 = 1_700_000_000.0
+
+
+def test_backlog_drain_keeps_the_newer_correction(monkeypatch):
+    """Lisbon (turn T2) then Porto (turn T2+30 min) drain in order, 14 h later.
+    The ledger must hold Lisbon at its turn time, so Porto is not judged to be
+    older than a fact 'newer' than itself and dropped."""
+    monkeypatch.setenv("TOTALRECLAW_SAME_FACT_JUDGE", "on")
+    client = _BatchClient()
+    state = _plugin_state(client)
+    with patch.object(runner, "chat_completion", new=_Judge({"User lives in Lisbon": "UPDATE"})):
+        a = _extract(state, [_fact("User lives in Lisbon")], llm_config=CFG, source_at=_iso(T2))
+        lisbon_id = next(iter(client.facts))
+        from totalreclaw.write_gate import ledger_for
+
+        assert ledger_for(client).candidates()[0]["created_at"] == T2  # the turn, not the drain
+        b = _extract(state, [_fact("User moved to Porto")], llm_config=CFG, source_at=_iso(T2 + 1800))
+    assert a == ["User lives in Lisbon"]
+    assert b == ["User moved to Porto"]  # not dropped as stale
+    assert client.forgotten == [lisbon_id]  # the old fact is superseded
+
+
+def test_view_cache_keeps_created_at():
+    from totalreclaw.write_gate import record_write, view_cache_for
+
+    client = _BatchClient()
+    record_write(client, "f1", "text", list(EMB), created_at=T2)
+    (c,) = view_cache_for(client).candidates()
+    assert c["created_at"] == T2

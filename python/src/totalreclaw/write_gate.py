@@ -318,7 +318,12 @@ class RecentWriteLedger:
         while len(self._forgotten) > self._max:
             self._forgotten.popitem(last=False)
 
-    def record(self, fact_id: str, text: str, embedding: Optional[list[float]], pinned: bool = False) -> None:
+    def record(
+        self, fact_id: str, text: str, embedding: Optional[list[float]], pinned: bool = False,
+        created_at: Optional[float] = None,
+    ) -> None:
+        """``created_at`` (epoch seconds) is when the fact was said; it defaults
+        to now. A drained batch passes its turn time (#834)."""
         if not fact_id or not text:
             return
         now = self._clock()
@@ -329,7 +334,7 @@ class RecentWriteLedger:
                 "text": text,
                 "embedding": list(embedding) if embedding else None,
                 "pinned": bool(pinned),
-                "created_at": time.time(),
+                "created_at": float(created_at) if _created_at_item(created_at) else time.time(),
             })
             self._forgotten.pop(fact_id, None)
             self._prune(now)
@@ -504,15 +509,22 @@ def view_cache_for(client: Any) -> VaultViewCache:
             return VaultViewCache()
 
 
-def record_write(client: Any, fact_id: Optional[str], text: str, embedding: Optional[list[float]]) -> None:
+def record_write(
+    client: Any, fact_id: Optional[str], text: str, embedding: Optional[list[float]],
+    created_at: Optional[float] = None,
+) -> None:
     """Remember a confirmed write so the next gate check sees it before the
-    subgraph does."""
+    subgraph does. ``created_at`` (epoch seconds) is when the fact was said (a
+    drained batch's turn time, #834); the default is now."""
     if fact_id:
-        ledger_for(client).record(str(fact_id), text, embedding)
+        ledger_for(client).record(str(fact_id), text, embedding, created_at=created_at)
         if text and embedding:
             try:  # outlives the ledger TTL during a long read pause
                 view_cache_for(client).update(
-                    [{"id": str(fact_id), "text": text, "embedding": embedding}]
+                    [{
+                        "id": str(fact_id), "text": text, "embedding": embedding,
+                        "created_at": created_at if _created_at_item(created_at) else time.time(),
+                    }]
                 )
             except Exception:  # noqa: BLE001 - never fail a write over the cache
                 pass

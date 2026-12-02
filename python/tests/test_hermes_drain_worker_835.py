@@ -90,8 +90,12 @@ class Extract:
         return ["fact"]
 
 
-def _worker() -> DrainWorker:
-    return DrainWorker(gap_s=0.0, pause_poll_s=0.01)
+def _worker(**kw) -> DrainWorker:
+    kw.setdefault("gap_s", 0.0)
+    kw.setdefault("pause_poll_s", 0.01)
+    kw.setdefault("active_window_s", 0.0)
+    kw.setdefault("requeue_sleep_s", 0.0)
+    return DrainWorker(**kw)
 
 
 # ------------------------------------------------------------------ backlog
@@ -224,19 +228,206 @@ def test_nothing_drains_while_reads_are_backed_off(env, monkeypatch):
     assert len(extract.calls) == 3
 
 
-def test_a_batch_queued_again_stops_the_worker_instead_of_spinning(env, monkeypatch):
-    _journal_backlog(monkeypatch, 2)
-    calls = []
+def _requeueing_extract(calls, fail_times):
+    """Stub that queues the batch again (like a paused read / LLM outage) the
+    first ``fail_times`` times it is called."""
 
-    def outage(state, **kw):
+    def fake(state, mode="turn", llm_config=None, session_id_override=None, source_at=None, **kw):
         calls.append(1)
-        state._extraction_llm_outage = True
+        msgs = list(state.get_unprocessed_messages())
+        if len(calls) <= fail_times:
+            pending_drain.enqueue_messages(
+                OWNER, msgs, session_id=session_id_override, attempts=len(calls), source_at=source_at,
+            )
+            state._extraction_requeued = True
+            state.mark_messages_processed()
+            return []
+        state.mark_messages_processed()
+        return ["fact"]
+
+    return fake
+
+
+def test_a_requeued_batch_is_retried_after_a_pause_then_drains(env, monkeypatch):
+    _journal_backlog(monkeypatch, 3)
+    calls: list = []
+    monkeypatch.setattr(hooks, "_auto_extract", _requeueing_extract(calls, fail_times=2))
+    live = _state()
+    _worker().run_until_idle(live)
+    assert pending_drain.count_pending([OWNER]) == 0  # did not stop at the first requeue
+    assert len(calls) == 5  # 2 requeued tries + 3 batches
+    assert live.get_quota_warning() == NOTE.format(n=6)  # only landed batches counted
+
+
+def test_retries_per_run_are_bounded(env, monkeypatch):
+    _journal_backlog(monkeypatch, 1)
+    calls: list = []
+    monkeypatch.setattr(hooks, "_auto_extract", _requeueing_extract(calls, fail_times=10_000))
+    live = _state()
+    _worker(max_requeue_retries=3).run_until_idle(live)
+    assert len(calls) == 4  # first try + 3 retries, then it leaves the batch queued
+    assert pending_drain.count_pending([OWNER]) == 1
+    assert live.get_quota_warning() is None  # nothing landed, no false note
+
+
+def test_interpreter_shutdown_requeue_is_not_counted_as_landed(env, monkeypatch):
+    from totalreclaw.agent.loop_runner import InterpreterShutdownError
+
+    _journal_backlog(monkeypatch, 1)
+
+    def inner(*a, **k):
+        raise InterpreterShutdownError("cannot schedule new futures after interpreter shutdown")
+
+    monkeypatch.setattr(lifecycle, "_auto_extract_inner", inner)
+    live = _state()
+    assert _worker(max_requeue_retries=0).run_until_idle(live) == 0
+    assert live.get_quota_warning() is None
+    assert pending_drain.count_pending([OWNER]) == 1  # still queued, nothing lost
+
+
+def test_worker_does_not_start_while_the_interpreter_is_finalizing(env, monkeypatch):
+    _journal_backlog(monkeypatch, 1)
+    monkeypatch.setattr(drain_worker.sys, "is_finalizing", lambda: True)
+    assert _worker().start(_state()) is False
+
+
+def test_legacy_record_without_session_id_is_tagged_with_the_live_session(env, monkeypatch):
+    pending_drain.enqueue_messages(OWNER, [{"role": "user", "content": "old"}])  # no session id
+    pending_drain.enqueue_messages(OWNER, [{"role": "user", "content": "new"}], session_id="s-orig")
+    seen: list = []
+
+    def fake(state, mode="turn", llm_config=None, session_id_override=None, source_at=None, **kw):
+        seen.append((state.get_unprocessed_messages()[0]["content"], session_id_override, state.session_id))
+        state.mark_messages_processed()
         return []
 
-    monkeypatch.setattr(hooks, "_auto_extract", outage)
+    monkeypatch.setattr(hooks, "_auto_extract", fake)
+    live = _state()
+    live_sid = live.session_id
+    _worker().run_until_idle(live)
+    by = {c: (ov, sid) for c, ov, sid in seen}
+    assert by["old"] == (None, live_sid)  # falls back to the live/draining session
+    assert by["new"][0] == "s-orig"  # an own session id still wins
+
+
+def test_push_quota_notice_is_thread_safe():
+    st = _state()
+    threads = [
+        threading.Thread(target=lambda i=i: st.push_quota_notice(f"note-{i}")) for i in range(50)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    warning = st.get_quota_warning()
+    assert all(f"note-{i}" in warning for i in range(50))  # none lost
+
+
+# ----------------------------------------------- live priority + activity
+
+
+def _blocking_inner(live, entered, release):
+    def inner(state, mode, llm_config, messages, max_facts, client, stored_texts):
+        if state is not live:
+            entered.set()
+            assert release.wait(10)
+        state.mark_messages_processed()
+        return []
+
+    return inner
+
+
+def test_live_extraction_does_not_stall_on_a_busy_worker(env, monkeypatch):
+    _journal_backlog(monkeypatch, 1)
+    monkeypatch.setenv(lifecycle.LIVE_LOCK_TIMEOUT_ENV, "0.2")
+    live = _state()
+    entered, release = threading.Event(), threading.Event()
+    monkeypatch.setattr(lifecycle, "_auto_extract_inner", _blocking_inner(live, entered, release))
     w = _worker()
-    assert w.run_until_idle(_state()) == 0
-    assert len(calls) == 1  # it did not retry the same batch in a loop
+    w.start(live)
+    assert entered.wait(5)  # the worker holds the lock now
+
+    live.add_message("user", "live turn")
+    t0 = time.monotonic()
+    assert lifecycle.auto_extract(live, mode="turn") == []
+    assert time.monotonic() - t0 < 2.0
+    assert live.has_unprocessed_messages()  # deferred, nothing lost
+    assert live._extraction_deferred is True
+
+    release.set()
+    assert w.join(10)
+    lifecycle.auto_extract(live, mode="turn")  # next cycle: extracts
+    assert not live.has_unprocessed_messages()
+
+
+def test_live_finalize_queues_instead_of_losing_messages_when_the_lock_is_busy(env, monkeypatch):
+    _journal_backlog(monkeypatch, 1)
+    monkeypatch.setenv(lifecycle.LIVE_LOCK_TIMEOUT_ENV, "0.1")
+    live = _state()
+    entered, release = threading.Event(), threading.Event()
+    monkeypatch.setattr(lifecycle, "_auto_extract_inner", _blocking_inner(live, entered, release))
+    w = _worker()
+    w.start(live)
+    assert entered.wait(5)
+    live.add_message("user", "closing turn")
+    with lifecycle.on_paused_policy("queue"):
+        assert lifecycle.auto_extract(live, mode="full") == []
+    assert not live.has_unprocessed_messages()  # handed to the queue
+    assert pending_drain.count_pending([OWNER]) >= 1
+    release.set()
+    w.join(10)
+
+
+def test_worker_waits_while_the_user_is_active(env, monkeypatch):
+    _journal_backlog(monkeypatch, 2)
+    extract = Extract()
+    monkeypatch.setattr(hooks, "_auto_extract", extract)
+    live = _state()
+    live._last_activity = time.monotonic()  # a turn just happened
+    w = _worker(active_window_s=30.0)
+    w.start(live)
+    time.sleep(0.15)
+    assert extract.calls == [] and pending_drain.count_pending([OWNER]) == 2
+    live._last_activity = time.monotonic() - 60  # idle
+    assert w.join(10)
+    assert len(extract.calls) == 2
+
+
+# ------------------------------------------------------ session id scoping
+
+
+def test_worker_session_tag_does_not_leak_to_concurrent_live_writes():
+    from totalreclaw.relay import RelayClient
+
+    relay = RelayClient(relay_url="http://localhost:1", auth_key_hex="00", session_id="live-sess")
+    seen: dict = {}
+    inside = threading.Event()
+    done = threading.Event()
+
+    def worker():
+        with lifecycle._session_scope(relay, "s-A"):
+            seen["worker_header"] = relay._base_headers()["X-TotalReclaw-Session"]
+            # also through run_sync, like a real extraction
+            async def hdr():
+                return relay._base_headers()["X-TotalReclaw-Session"]
+
+            seen["worker_via_run_sync"] = run_sync(hdr())
+            inside.set()
+            assert done.wait(5)
+
+    t = threading.Thread(target=worker)
+    t.start()
+    assert inside.wait(5)
+    # a concurrent explicit write of the live session, while the worker extracts
+    async def live_hdr():
+        return relay._base_headers()["X-TotalReclaw-Session"]
+
+    seen["live_during"] = run_sync(live_hdr())
+    done.set()
+    t.join(5)
+    assert seen["worker_header"] == "s-A" and seen["worker_via_run_sync"] == "s-A"
+    assert seen["live_during"] == "live-sess"
+    assert relay._base_headers()["X-TotalReclaw-Session"] == "live-sess"
 
 
 # -------------------------------------------------------------- cross-process

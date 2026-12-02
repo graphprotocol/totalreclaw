@@ -16,7 +16,11 @@ This worker moves the drain off the session-start path:
 * A minimum gap between batches (``TOTALRECLAW_PENDING_DRAIN_GAP_SECONDS``,
   default 5 s); it exits when the queue is empty.
 * Extraction itself is serialised with live auto-extraction by the lock in
-  ``agent.lifecycle.auto_extract``.
+  ``agent.lifecycle.auto_extract``. A live extraction never waits long for it
+  (it defers to its next cycle), and the worker starts no new batch while the
+  user was active within the last 20 s, so it drains between turns.
+* A batch that was queued again (reads paused again, LLM outage) is retried
+  after a pause, a bounded number of times per run.
 * At-least-once: ``_drain_batches`` journals the batch back under a token
   before any LLM work, so a kill mid-batch leaves it queued.
 
@@ -28,6 +32,7 @@ from __future__ import annotations
 import copy
 import logging
 import os
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -43,6 +48,21 @@ DISABLE_ENV = "TOTALRECLAW_PENDING_DRAIN_WORKER"
 DEFAULT_GAP_S = 5.0
 #: Poll interval while reads are blocked (the wait ends early at the resume time).
 DEFAULT_PAUSE_POLL_S = 30.0
+ACTIVE_WINDOW_ENV = "TOTALRECLAW_PENDING_DRAIN_ACTIVE_WINDOW_SECONDS"
+DEFAULT_ACTIVE_WINDOW_S = 20.0
+REQUEUE_SLEEP_ENV = "TOTALRECLAW_PENDING_DRAIN_RETRY_SECONDS"
+DEFAULT_REQUEUE_SLEEP_S = 60.0
+DEFAULT_MAX_REQUEUE_RETRIES = 5
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name, "").strip()
+    if raw:
+        try:
+            return max(0.0, float(raw))
+        except ValueError:
+            pass
+    return default
 
 
 def _env_gap() -> float:
@@ -69,7 +89,9 @@ def make_worker_state(live):
     st._session_slots = {}
     st._active_conversation_key = None
     st._pending_extract_buffer = []
-    st._session_id = None
+    # ``_session_id`` stays the live session's: a legacy record without a session
+    # id is then tagged with it, as the inline drain did; a record with one
+    # overrides it for its own facts.
     st._turn_count = 0
     st._quota_warning = None
     st._extraction_deferred = False
@@ -95,6 +117,15 @@ def _blocked_for(client) -> Optional[float]:
     return None
 
 
+def _seconds_since_activity(live_state) -> Optional[float]:
+    """Seconds since the live session last saw a turn, ``None`` when unknown
+    (never active, or a state without the field)."""
+    last = getattr(live_state, "_last_activity", None)
+    if not isinstance(last, (int, float)) or isinstance(last, bool) or last <= 0:
+        return None
+    return max(0.0, time.monotonic() - last)
+
+
 def _oldest_minutes(oldest_iso: Optional[str]) -> int:
     if not oldest_iso:
         return 0
@@ -114,9 +145,15 @@ class DrainWorker:
         self,
         gap_s: Optional[float] = None,
         pause_poll_s: float = DEFAULT_PAUSE_POLL_S,
+        active_window_s: Optional[float] = None,
+        requeue_sleep_s: Optional[float] = None,
+        max_requeue_retries: int = DEFAULT_MAX_REQUEUE_RETRIES,
     ) -> None:
         self._gap_s = gap_s
         self._pause_poll_s = pause_poll_s
+        self._active_window_s = active_window_s
+        self._requeue_sleep_s = requeue_sleep_s
+        self._max_requeue_retries = max_requeue_retries
         self._lock = threading.Lock()
         self._thread: Optional[threading.Thread] = None
         self._wake = False
@@ -127,7 +164,7 @@ class DrainWorker:
     def start(self, live_state) -> bool:
         """Start the worker thread if none runs (idempotent). ``False`` when it
         cannot start (disabled, or the interpreter is shutting down)."""
-        if not worker_enabled():
+        if not worker_enabled() or sys.is_finalizing():
             return False
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
@@ -189,6 +226,15 @@ class DrainWorker:
         from totalreclaw.agent.lifecycle import _owner_addresses
 
         gap = _env_gap() if self._gap_s is None else self._gap_s
+        window = (
+            _env_float(ACTIVE_WINDOW_ENV, DEFAULT_ACTIVE_WINDOW_S)
+            if self._active_window_s is None else self._active_window_s
+        )
+        retry_s = (
+            _env_float(REQUEUE_SLEEP_ENV, DEFAULT_REQUEUE_SLEEP_S)
+            if self._requeue_sleep_s is None else self._requeue_sleep_s
+        )
+        retries = 0
         landed = 0
         first = True
         try:
@@ -204,6 +250,12 @@ class DrainWorker:
                     continue
                 if not first and self._stop.wait(gap):
                     break
+                # Drain between turns: no new batch while the user is active.
+                idle = _seconds_since_activity(live_state)
+                if idle is not None and idle < window:
+                    if self._stop.wait(min(window - idle + 0.05, self._pause_poll_s)):
+                        break
+                    continue
                 first = False
                 outcome = self._drain_one(live_state, owners)
                 if outcome is None:
@@ -211,7 +263,14 @@ class DrainWorker:
                 n, ok = outcome
                 landed += n
                 if not ok:
-                    break
+                    # Queued again (reads paused, LLM outage): wait and retry,
+                    # a bounded number of times per run.
+                    retries += 1
+                    if retries > self._max_requeue_retries:
+                        logger.info("pending-extract: giving up for now after %d retries", retries - 1)
+                        break
+                    if self._stop.wait(retry_s):
+                        break
         except Exception as exc:  # noqa: BLE001 - best effort, the journal keeps the batch
             logger.warning("TotalReclaw: pending-drain worker stopped: %s", exc)
         finally:

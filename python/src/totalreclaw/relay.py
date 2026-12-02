@@ -29,6 +29,8 @@ loop-bound client. Old clients from orphaned loops are dropped.
 """
 from __future__ import annotations
 import asyncio
+import contextlib
+import contextvars
 import logging
 import math
 import os
@@ -661,6 +663,12 @@ class CheckoutResponse:
     session_id: Optional[str] = None
 
 
+# Per-context session-tag override (relay, tag); see RelayClient.session_override.
+_SESSION_OVERRIDE: "contextvars.ContextVar[Optional[tuple]]" = contextvars.ContextVar(
+    "totalreclaw_relay_session_override", default=None
+)
+
+
 class RelayClient:
     def __init__(
         self,
@@ -693,7 +701,7 @@ class RelayClient:
         if resolved_session is None:
             env_session = os.environ.get("TOTALRECLAW_SESSION_ID")
             resolved_session = env_session if env_session else None
-        self._session_id: Optional[str] = resolved_session or None
+        self._base_session_id: Optional[str] = resolved_session or None
         # Cache httpx.AsyncClient per event loop. Sharing one client across
         # loops is the root cause of "Event loop is closed" in v2.0.1 — see
         # the module docstring. Keying by ``id(loop)`` means each loop gets
@@ -779,6 +787,32 @@ class RelayClient:
     # small read API + an explicit ``set_wallet_address`` keeps that state
     # transition inside ``RelayClient`` rather than smeared across the seam.
     # ------------------------------------------------------------------
+    @property
+    def _session_id(self) -> Optional[str]:
+        """The session tag sent as ``X-TotalReclaw-Session``: the per-call
+        override of the current context (see :meth:`session_override`) when one
+        is active for this relay, else the client-wide value."""
+        ov = _SESSION_OVERRIDE.get()
+        if ov is not None and ov[0] is self:
+            return ov[1]
+        return self._base_session_id
+
+    @_session_id.setter
+    def _session_id(self, value: Optional[str]) -> None:
+        self._base_session_id = value
+
+    @contextlib.contextmanager
+    def session_override(self, session_id: Optional[str]):
+        """Tag the relay calls made in this context with ``session_id`` without
+        touching the client-wide value, so concurrent calls of other contexts
+        (the live session) keep their own tag. The context propagates through
+        ``run_sync`` into the coroutines it schedules."""
+        token = _SESSION_OVERRIDE.set((self, session_id or None))
+        try:
+            yield
+        finally:
+            _SESSION_OVERRIDE.reset(token)
+
     @property
     def relay_url(self) -> str:
         """The resolved relay base URL (trailing slash stripped)."""

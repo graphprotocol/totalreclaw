@@ -777,7 +777,8 @@ def _drain_into_state(state: "PluginState", batches: list) -> int:
     ``session_id_override`` — a single combined extraction could only carry
     one session tag. ``session_id`` is ``None`` for legacy pre-#494 records,
     in which case no override is applied (facts keep the draining session's
-    id, the prior behavior).
+    id, the prior behavior; the background worker's state carries the live
+    session's id for the same effect).
 
     Returns the total number of messages recovered (batches queued again because
     relay reads are still paused or the LLM is in an outage are not counted).
