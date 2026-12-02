@@ -49,7 +49,7 @@ await cdp.send("WebAuthn.addVirtualAuthenticator", {
 });
 
 try {
-  // --- Bootstrap a fresh vault (decline escrow — irrelevant to this test) ---
+  // --- Bootstrap a fresh vault ---
   await page.goto(`${BASE}/bootstrap`, { waitUntil: "domcontentloaded" });
   await page.getByText("Create a new vault", { exact: true }).waitFor({ timeout: 15000 });
   await page.getByText("Create a new vault", { exact: true }).click();
@@ -59,7 +59,7 @@ try {
     lis.map((li) => li.querySelectorAll("span")[1]?.textContent?.trim() ?? ""),
   );
   await page.getByText("I’ve written it down").click();
-  await page.getByText("Confirm your backup").waitFor({ timeout: 10000 });
+  await page.getByText("Confirm your recovery phrase").waitFor({ timeout: 10000 });
   const labels = await page.$$("label");
   for (const label of labels) {
     const span = await label.$("span");
@@ -71,8 +71,6 @@ try {
     await input?.fill(words[n - 1]);
   }
   await page.getByRole("button", { name: "Continue" }).click();
-  await page.getByText("Back up your recovery phrase?").waitFor({ timeout: 10000 });
-  await page.getByRole("button", { name: "Not now" }).click();
   await page.waitForURL("**/memory", { timeout: 30000 });
   check("bootstrap landed on /memory (unlocked)", page.url().endsWith("/memory"));
 

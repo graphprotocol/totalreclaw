@@ -89,20 +89,41 @@ class JudgeBudget:
         self.superseded = 0
         #: Decisions that fell back to the rules because a pair got no answer.
         self.fallback = 0
+        #: Why :meth:`reserve` last refused a call (``calls`` or ``deadline``),
+        #: and whether the one cap-hit log line of this cycle was written.
+        self.cap_reason: Optional[str] = None
+        self._cap_logged = False
 
     def reserve(self) -> Optional[float]:
         """Reserve one call. Returns its timeout in seconds, or ``None`` when
         the call cap or the cycle deadline is used up."""
         if self.calls >= self.max_calls:
+            self.cap_reason = "calls"
             return None
         now = self._clock()
         if self._started is None:
             self._started = now
         remaining = self.cycle_budget_s - (now - self._started)
         if remaining < JUDGE_MIN_REMAINING_S:
+            self.cap_reason = "deadline"
             return None
         self.calls += 1
         return min(self.call_timeout_s, remaining)
+
+    def log_cap_hit(self) -> None:
+        """Log, once per cycle, that the call cap or the cycle deadline stopped
+        the judge and the rules decided the remaining pairs. Counters only,
+        never fact text. The QA harness greps ``same-fact judge: cycle cap
+        reached``."""
+        if self.cap_reason is None or self._cap_logged:
+            return
+        self._cap_logged = True
+        elapsed = 0.0 if self._started is None else max(0.0, self._clock() - self._started)
+        logger.info(
+            "same-fact judge: cycle cap reached (reason=%s calls=%d/%d elapsed=%.1fs/%.0fs "
+            "judged=%d); the remaining pairs are decided by the rules",
+            self.cap_reason, self.calls, self.max_calls, elapsed, self.cycle_budget_s, self.judged,
+        )
 
     def summary(self) -> str:
         return f"judged={self.judged} superseded={self.superseded} fallback={self.fallback}"
@@ -177,6 +198,7 @@ async def judge_pairs(
             continue
         verdicts[i] = res
     budget.judged += sum(1 for v in verdicts if v is not None)
+    budget.log_cap_hit()
     return verdicts
 
 

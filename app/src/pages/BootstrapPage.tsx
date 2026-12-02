@@ -1,12 +1,11 @@
 import { useState, useEffect, useCallback } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { useCrypto, type EscrowChoice } from "../contexts/CryptoContext";
+import { useCrypto } from "../contexts/CryptoContext";
 import { isMnemonicValid } from "../lib/crypto";
 import { assessPasskeySupport, currentPasskeyPlatform, type PasskeySupport } from "../lib/auth/prf-support";
 import { PrfUnsupportedError } from "../lib/auth/passkey";
-import { download } from "../lib/download";
-import { escrowFilename } from "../lib/auth/escrow";
-import { recordFileBackup } from "../lib/vault/fileBackupRecord";
+import { pickPositions } from "../lib/pickPositions";
+import { NO_RECOVERY_COPY, PASSKEY_NOT_BACKUP_COPY } from "../lib/recoveryStatusCopy";
 import {
   PasskeyAdvisoryNotice,
   PasskeyEnrolFailedNotice,
@@ -17,24 +16,21 @@ type Step =
   | "checking"
   | "unsupported"
   | "enrol-failed"
+  | "setup-failed"
   | "advisory"
   | "choose"
   | "show-phrase"
   | "confirm-backup"
-  | "escrow-consent"
-  | "file-caveat"
   | "import"
-  | "working"
-  | "escrow-notice";
+  | "working";
 
-/** Pick `n` distinct 0-based positions from `len` words (backup challenge). */
-function pickPositions(len: number, n: number): number[] {
-  const pool = Array.from({ length: len }, (_, i) => i);
-  for (let i = pool.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [pool[i], pool[j]] = [pool[j], pool[i]];
-  }
-  return pool.slice(0, n).sort((a, b) => a - b);
+export const PHRASE_WORDS = 12;
+/** How many of them the user types back, at random positions (Pedro, 2026-12-02). */
+export const CHECKED_WORDS = 4;
+
+/** The words in typed or pasted text: case, line breaks and "1." numbering don't matter. */
+function splitWords(text: string): string[] {
+  return text.toLowerCase().match(/[a-z]+/g) ?? [];
 }
 
 function Shell({ children }: { children: React.ReactNode }) {
@@ -71,11 +67,19 @@ export function stepAfterSupportCheck(
 /**
  * Where a failed bootstrap sends the user. PRF missing at enrolment comes
  * AFTER they wrote down a phrase, so it gets a recoverable screen (retry with
- * another passkey, keep the phrase) rather than the bare pre-gate block.
+ * another passkey, keep the phrase) rather than the bare pre-gate block. Any
+ * other failure (cancelled prompt, relay down, storage error) also keeps the
+ * phrase: the user wrote it down, so nothing may silently replace it.
  */
-export function stepAfterBootstrapError(e: unknown): "enrol-failed" | "choose" {
-  return e instanceof PrfUnsupportedError ? "enrol-failed" : "choose";
+export function stepAfterBootstrapError(e: unknown): "enrol-failed" | "setup-failed" {
+  return e instanceof PrfUnsupportedError ? "enrol-failed" : "setup-failed";
 }
+
+/** Starting over is the ONLY way to discard a phrase after a failed setup. */
+export const START_OVER_NEW_PHRASE_CONFIRM =
+  "Start over?\n\nThe phrase you wrote down was not used: it will not open the vault you create next. Throw that copy away, and write down the new phrase if you create a vault.";
+export const START_OVER_IMPORTED_CONFIRM =
+  "Start over?\n\nThe phrase you entered was not used on this device. The vault it belongs to is not affected, so keep your written copy.";
 
 export function BootstrapPage() {
   const { generatePhrase, bootstrap } = useCrypto();
@@ -86,7 +90,10 @@ export function BootstrapPage() {
   const [step, setStep] = useState<Step>("checking");
   const [phrase, setPhrase] = useState("");
   const [positions, setPositions] = useState<number[]>([]);
-  const [answers, setAnswers] = useState<Record<number, string>>({});
+  const [answers, setAnswers] = useState<Record<number, string>>({}); // by position
+  const [checked, setChecked] = useState(false); // a box was left since the last change
+  const [severalWords, setSeveralWords] = useState(false);
+  const [imported, setImported] = useState(false);
   const [importValue, setImportValue] = useState("");
   const [error, setError] = useState<string | null>(null);
 
@@ -94,35 +101,39 @@ export function BootstrapPage() {
 
   const goVault = useCallback(() => navigate("/memory", { replace: true }), [navigate]);
 
+  /** Drop every copy of the phrase this page holds. */
+  const clearPhrase = useCallback(() => {
+    setPhrase("");
+    setImportValue("");
+    setAnswers({});
+    setChecked(false);
+    setSeveralWords(false);
+  }, []);
+
   const doBootstrap = useCallback(
-    async (mnemonic: string, escrow: EscrowChoice) => {
+    async (mnemonic: string) => {
       setStep("working");
       setError(null);
       try {
-        const result = await bootstrap({ mnemonic, escrow });
-        if (result.escrowFile) {
-          download(escrowFilename(), JSON.stringify(result.escrowFile, null, 2), "application/json");
-          recordFileBackup(result.smartAccount);
-        }
-        if (result.escrowSaveFailed) {
-          setStep("escrow-notice");
-          return;
-        }
+        await bootstrap({ mnemonic });
+        clearPhrase();
         goVault();
       } catch (e) {
         const next = stepAfterBootstrapError(e);
-        if (next === "choose") setError(e instanceof Error ? e.message : String(e));
+        if (next === "setup-failed") setError(e instanceof Error ? e.message : String(e));
         setStep(next);
       }
     },
-    [bootstrap, goVault],
+    [bootstrap, clearPhrase, goVault],
   );
 
   const startCreate = useCallback(() => {
     const p = generatePhrase();
     setPhrase(p);
-    setPositions([]);
+    setImported(false);
     setAnswers({});
+    setChecked(false);
+    setSeveralWords(false);
     setError(null);
     setStep("show-phrase");
   }, [generatePhrase]);
@@ -152,14 +163,30 @@ export function BootstrapPage() {
   }, []);
 
   const beginBackupCheck = useCallback(() => {
-    setPositions(pickPositions(words.length, 3));
+    // New positions every time the user comes from the phrase.
+    setPositions((prev) => pickPositions(PHRASE_WORDS, CHECKED_WORDS, prev));
     setAnswers({});
+    setChecked(false);
+    setSeveralWords(false);
     setStep("confirm-backup");
-  }, [words.length]);
+  }, []);
 
   const backupOk =
-    positions.length > 0 &&
-    positions.every((p) => (answers[p] ?? "").trim().toLowerCase() === words[p]);
+    words.length === PHRASE_WORDS &&
+    positions.length === CHECKED_WORDS &&
+    positions.every((p) => splitWords(answers[p] ?? "").join(" ") === words[p]);
+  // One message for all boxes, and only once all are filled: naming the wrong
+  // one would let someone find the words one at a time.
+  const mismatch = checked && !backupOk && positions.every((p) => splitWords(answers[p] ?? "").length > 0);
+
+  /** Fill one box. Several words fill nothing. */
+  const answer = (p: number, value: string) => {
+    const several = splitWords(value).length > 1;
+    setSeveralWords(several);
+    if (several) return;
+    setChecked(false);
+    setAnswers((a) => ({ ...a, [p]: value }));
+  };
 
   // ---- render ----
 
@@ -182,7 +209,37 @@ export function BootstrapPage() {
   if (step === "enrol-failed") {
     return (
       <Shell>
-        <PasskeyEnrolFailedNotice platform={platform} onRetry={() => setStep("escrow-consent")} />
+        <PasskeyEnrolFailedNotice platform={platform} onRetry={() => void doBootstrap(phrase)} />
+      </Shell>
+    );
+  }
+
+  if (step === "setup-failed") {
+    return (
+      <Shell>
+        <h1 className="font-display text-2xl font-semibold text-ink">Your vault isn’t set up yet</h1>
+        {error && <p className="mt-4 rounded-control bg-clay-tint px-3 py-2 text-sm text-clay-deep">{error}</p>}
+        <p className="mt-3 text-ink-muted">
+          Keep the recovery phrase you {imported ? "entered" : "wrote down"}. Trying again uses the same phrase.
+          Don’t close or reload this page.
+        </p>
+        <button
+          onClick={() => void doBootstrap(phrase)}
+          className="mt-6 w-full rounded-control bg-clay px-5 py-3 font-semibold text-warm-white transition duration-200 ease-keeper hover:bg-clay-deep"
+        >
+          Try again
+        </button>
+        <button
+          onClick={() => {
+            if (!confirm(imported ? START_OVER_IMPORTED_CONFIRM : START_OVER_NEW_PHRASE_CONFIRM)) return;
+            clearPhrase();
+            setError(null);
+            setStep("choose");
+          }}
+          className="mt-2 w-full rounded-control px-5 py-2 text-sm font-semibold text-ink-muted hover:text-ink"
+        >
+          Start over
+        </button>
       </Shell>
     );
   }
@@ -201,26 +258,6 @@ export function BootstrapPage() {
         <p className="text-center text-ink-muted">
           Setting up your vault… confirm with your device when prompted.
         </p>
-      </Shell>
-    );
-  }
-
-  if (step === "escrow-notice") {
-    return (
-      <Shell>
-        <h1 className="font-display text-2xl font-semibold text-ink">Your vault is ready</h1>
-        <p className="mt-3 rounded-control bg-clay-tint px-3 py-2 text-sm text-clay-deep">
-          We couldn’t save your backup. You can turn it on later in Settings.
-        </p>
-        <p className="mt-3 text-ink-muted">
-          Your written recovery phrase still works — nothing about your vault is affected.
-        </p>
-        <button
-          onClick={goVault}
-          className="mt-6 w-full rounded-control bg-clay px-5 py-3 font-semibold text-warm-white transition duration-200 ease-keeper hover:bg-clay-deep"
-        >
-          Continue to your vault
-        </button>
       </Shell>
     );
   }
@@ -260,9 +297,9 @@ export function BootstrapPage() {
       <Shell>
         <h1 className="font-display text-2xl font-semibold text-ink">Write this down</h1>
         <p className="mt-2 text-ink-muted">
-          This recovery phrase is the only way to restore your vault if you lose this device. Keep it
-          somewhere safe and private. We never see it.
+          {NO_RECOVERY_COPY} Keep it somewhere safe and private. Check every word of your copy against this list before you go on.
         </p>
+        <p className="mt-2 text-ink-muted">{PASSKEY_NOT_BACKUP_COPY}</p>
         <ol className="mt-6 grid grid-cols-2 gap-2 rounded-card bg-surface p-4 shadow-soft">
           {words.map((w, i) => (
             <li key={i} className="flex items-baseline gap-2 font-mono text-sm text-ink">
@@ -284,16 +321,30 @@ export function BootstrapPage() {
   if (step === "confirm-backup") {
     return (
       <Shell>
-        <h1 className="font-display text-2xl font-semibold text-ink">Confirm your backup</h1>
-        <p className="mt-2 text-ink-muted">Type these words from your phrase to confirm you saved it.</p>
+        <h1 className="font-display text-2xl font-semibold text-ink">Confirm your recovery phrase</h1>
+        <p className="mt-2 text-ink-muted">
+          Type these {CHECKED_WORDS} words from your own copy. This checks only these {CHECKED_WORDS} words, so also
+          check every word of your copy yourself: go back and compare it with the list.
+        </p>
+        <p className="mt-2 font-semibold text-ink">
+          There is no backup. A lost or wrongly saved phrase cannot be recovered.
+        </p>
         <div className="mt-6 space-y-4">
           {positions.map((p) => (
             <label key={p} className="block">
               <span className="text-sm font-semibold text-ink-muted">Word #{p + 1}</span>
               <input
                 value={answers[p] ?? ""}
-                onChange={(e) => setAnswers((a) => ({ ...a, [p]: e.target.value }))}
+                onChange={(e) => answer(p, e.target.value)}
+                onPaste={(e) => {
+                  // Read here: an <input> would join pasted lines into one word.
+                  const several = splitWords(e.clipboardData.getData("text")).length > 1;
+                  setSeveralWords(several);
+                  if (several) e.preventDefault();
+                }}
+                onBlur={() => setChecked(true)}
                 autoCapitalize="off"
+                autoComplete="off"
                 autoCorrect="off"
                 spellCheck={false}
                 className="mt-1 w-full rounded-control bg-surface px-4 py-3 font-mono text-ink ring-1 ring-hairline focus:outline-none focus:ring-2 focus:ring-clay"
@@ -301,9 +352,19 @@ export function BootstrapPage() {
             </label>
           ))}
         </div>
+        {severalWords && (
+          <p role="alert" className="mt-4 text-sm text-clay-deep">
+            Each box takes one word. Nothing was filled in.
+          </p>
+        )}
+        {mismatch && (
+          <p role="alert" className="mt-4 text-sm text-clay-deep">
+            At least one word doesn’t match. Check your copy, or go back to see the phrase again.
+          </p>
+        )}
         <button
           disabled={!backupOk}
-          onClick={() => setStep("escrow-consent")}
+          onClick={() => void doBootstrap(phrase)}
           className="mt-6 w-full rounded-control bg-clay px-5 py-3 font-semibold text-warm-white transition duration-200 ease-keeper hover:bg-clay-deep disabled:cursor-not-allowed disabled:opacity-40"
         >
           Continue
@@ -318,82 +379,14 @@ export function BootstrapPage() {
     );
   }
 
-  if (step === "escrow-consent") {
-    return (
-      <Shell>
-        <h1 className="font-display text-2xl font-semibold text-ink">Back up your recovery phrase?</h1>
-        <p className="mt-3 text-ink-muted">
-          We can store an encrypted copy of your phrase that only this passkey can open. If you lose
-          this device, the passkey opens it on any other device where you have it, such as a phone
-          or laptop signed in to the same Apple, Google or password manager account. A passkey that
-          stays on one device, like Windows Hello or a security key, can’t do that.
-        </p>
-        <p className="mt-3 text-ink-muted">
-          We can’t read the copy. But anyone who gets into the account that syncs this passkey,
-          along with its PIN or device passcode, could open it and reach your memories. Without a
-          backup, losing this device and your written phrase means losing your vault permanently.
-        </p>
-        <div className="mt-6 space-y-3">
-          <button
-            onClick={() => doBootstrap(phrase, "relay")}
-            className="w-full rounded-control bg-clay px-5 py-3 font-semibold text-warm-white transition duration-200 ease-keeper hover:bg-clay-deep"
-          >
-            Back up my phrase
-          </button>
-          <button
-            onClick={() => setStep("file-caveat")}
-            className="w-full rounded-control bg-surface px-5 py-3 font-semibold text-ink ring-1 ring-hairline transition duration-200 ease-keeper hover:ring-clay"
-          >
-            Download an encrypted file instead
-          </button>
-          <button
-            onClick={() => doBootstrap(phrase, "none")}
-            className="w-full rounded-control px-5 py-2 text-sm font-semibold text-ink-muted hover:text-ink"
-          >
-            Not now
-          </button>
-        </div>
-        <p className="mt-4 text-center text-xs text-ink-muted">You can change this any time in Settings.</p>
-      </Shell>
-    );
-  }
-
-  if (step === "file-caveat") {
-    return (
-      <Shell>
-        <h1 className="font-display text-2xl font-semibold text-ink">Where you put this matters.</h1>
-        <p className="mt-3 text-ink-muted">
-          If you save it to the same account that stores your passkey — iCloud with iCloud Keychain,
-          or Google Drive with Google Password Manager — then anyone who gets into that account has
-          both halves, and the file protects you less than it appears to. Somewhere separate is safer:
-          a different provider, or a USB drive.
-        </p>
-        <div className="mt-6 space-y-3">
-          <button
-            onClick={() => doBootstrap(phrase, "file")}
-            className="w-full rounded-control bg-clay px-5 py-3 font-semibold text-warm-white transition duration-200 ease-keeper hover:bg-clay-deep"
-          >
-            Download backup
-          </button>
-          <button
-            onClick={() => setStep("escrow-consent")}
-            className="w-full rounded-control px-5 py-2 text-sm font-semibold text-ink-muted hover:text-ink"
-          >
-            Back
-          </button>
-        </div>
-      </Shell>
-    );
-  }
-
   // step === "import"
   const importValid = isMnemonicValid(importValue);
   return (
     <Shell>
       <h1 className="font-display text-2xl font-semibold text-ink">Restore your vault</h1>
       <p className="mt-2 text-ink-muted">
-        Enter your recovery phrase. This device will enrol its own passkey so you won’t need to type
-        it again.
+        Enter your recovery phrase. This device will enrol its own passkey, so you won’t need to type
+        the phrase each time you unlock. {PASSKEY_NOT_BACKUP_COPY}
       </p>
       {error && <p className="mt-4 rounded-control bg-clay-tint px-3 py-2 text-sm text-clay-deep">{error}</p>}
       <textarea
@@ -409,8 +402,12 @@ export function BootstrapPage() {
       <button
         disabled={!importValid}
         onClick={() => {
-          setPhrase(importValue.trim().toLowerCase());
-          setStep("escrow-consent");
+          // Kept so a failed setup can be retried with the same phrase.
+          const mnemonic = importValue.trim().toLowerCase();
+          setPhrase(mnemonic);
+          setImportValue(""); // `phrase` is the one copy kept for a retry
+          setImported(true);
+          void doBootstrap(mnemonic);
         }}
         className="mt-4 w-full rounded-control bg-clay px-5 py-3 font-semibold text-warm-white transition duration-200 ease-keeper hover:bg-clay-deep disabled:cursor-not-allowed disabled:opacity-40"
       >

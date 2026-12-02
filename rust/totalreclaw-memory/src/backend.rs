@@ -624,8 +624,9 @@ impl TotalReclawMemory {
             }
         }
 
-        // 3. Generate query trapdoors (word hashes + stems)
-        let word_trapdoors = crate::blind::generate_blind_indices(query);
+        // 3. Generate query trapdoors (word hashes + stems, English stop words dropped;
+        //    writes in store.rs keep the unfiltered generate_blind_indices)
+        let word_trapdoors = crate::blind::generate_query_blind_indices(query);
 
         // 4. Generate LSH trapdoors from embedding
         let embedding_f64: Vec<f64> = query_embedding.iter().map(|&f| f as f64).collect();

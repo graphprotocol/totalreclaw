@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { mapUnlockError } from "./errorTaxonomy";
 import { PrfUnsupportedError } from "./auth/passkey";
-import { EscrowVersionUnsupportedError } from "./auth/escrow";
+import { OtherVaultOnDeviceError } from "./vault/idb";
 
 describe("mapUnlockError", () => {
   it("maps PrfUnsupportedError to prf-unsupported, keeping its own message", () => {
@@ -11,10 +11,9 @@ describe("mapUnlockError", () => {
     expect(mapped.message).toBe(e.message);
   });
 
-  it("maps EscrowVersionUnsupportedError to escrow-version-unsupported", () => {
-    const mapped = mapUnlockError(new EscrowVersionUnsupportedError(2));
-    expect(mapped.kind).toBe("escrow-version-unsupported");
-    expect(mapped.message).toMatch(/newer version/i);
+  it("maps OtherVaultOnDeviceError to other-vault, keeping its own message", () => {
+    const e = new OtherVaultOnDeviceError();
+    expect(mapUnlockError(e)).toEqual({ kind: "other-vault", message: e.message });
   });
 
   it("maps a NotAllowedError DOMException to cancelled", () => {
@@ -35,25 +34,7 @@ describe("mapUnlockError", () => {
     expect(mapped.message).toMatch(/can.t reach/i);
   });
 
-  it('defaults to "unwrap-failed" with the LOCAL message for context "local"', () => {
-    const mapped = mapUnlockError(new Error("bad decrypt"), "local");
-    expect(mapped.kind).toBe("unwrap-failed");
-    expect(mapped.message).toMatch(/try your recovery phrase/i);
-  });
-
-  it('defaults to "unwrap-failed" with the ESCROW message for context "escrow" — distinct from the local message', () => {
-    const mapped = mapUnlockError(new Error("bad decrypt"), "escrow");
-    expect(mapped.kind).toBe("unwrap-failed");
-    expect(mapped.message).toMatch(/damaged/i);
-  });
-
-  it('defaults to "unwrap-failed" with the FILE message for context "file" — distinct from local and escrow', () => {
-    const mapped = mapUnlockError(new Error("bad decrypt"), "file");
-    expect(mapped.kind).toBe("unwrap-failed");
-    expect(mapped.message).toMatch(/different passkey/i);
-  });
-
-  it("context defaults to local when omitted", () => {
+  it("anything else is unwrap-failed and points at the recovery phrase", () => {
     const mapped = mapUnlockError(new Error("bad decrypt"));
     expect(mapped.message).toMatch(/try your recovery phrase/i);
   });
@@ -61,7 +42,6 @@ describe("mapUnlockError", () => {
   it("every mapped kind has a non-empty message (no state leaves the user without a forward path)", () => {
     const cases: unknown[] = [
       new PrfUnsupportedError(),
-      new EscrowVersionUnsupportedError(2),
       new DOMException("x", "NotAllowedError"),
       new Error("cancelled"),
       new TypeError("Failed to fetch"),

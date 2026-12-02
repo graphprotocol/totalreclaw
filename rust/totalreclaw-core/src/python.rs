@@ -107,6 +107,7 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // Search
     m.add_function(wrap_pyfunction!(py_generate_blind_indices, m)?)?;
+    m.add_function(wrap_pyfunction!(py_generate_query_blind_indices, m)?)?;
     m.add_function(wrap_pyfunction!(py_generate_content_fingerprint, m)?)?;
     m.add_function(wrap_pyfunction!(py_normalize_text, m)?)?;
     // Keyed blind indices, index scheme 1 (internal#573)

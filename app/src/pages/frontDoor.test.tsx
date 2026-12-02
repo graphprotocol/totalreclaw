@@ -9,8 +9,6 @@ vi.mock("../contexts/CryptoContext", () => ({
     status: cryptoState.status,
     unlock: vi.fn(),
     unlockWithPhrase: vi.fn(),
-    restoreFromEscrow: vi.fn(),
-    restoreFromFile: vi.fn(),
     generatePhrase: vi.fn(),
     bootstrap: vi.fn(),
   }),
@@ -101,7 +99,7 @@ describe("PRF missing at enrolment, after the phrase step", () => {
     expect(stepAfterBootstrapError(new PrfUnsupportedError())).toBe("enrol-failed");
   });
 
-  it("any other failure returns to the create-or-restore choice with the error", () => {
-    expect(stepAfterBootstrapError(new Error("relay down"))).toBe("choose");
+  it("any other failure goes to the retry screen, which keeps the phrase", () => {
+    expect(stepAfterBootstrapError(new Error("relay down"))).toBe("setup-failed");
   });
 });

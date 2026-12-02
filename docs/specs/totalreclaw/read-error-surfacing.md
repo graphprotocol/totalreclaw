@@ -142,6 +142,16 @@ Expose `TotalReclaw.read_block` as a property on `client.py`: `return self._rela
 
 The pause is **not persisted** to disk. A daemon restart costs one probe. See open question Q2.
 
+### 4.3a Read-failure backoff (5xx / network errors, `totalreclaw/read_backoff.py`)
+
+The read pause above covers quota and rate limits. A relay outage (HTTP 5xx, connection error, timeout) is a different failure: every background step that needs a vault view used to spend its whole time budget on reads that failed. The backoff is process-level state, separate from the read pause, and has no user-facing text.
+
+- **Triggers.** A `query_subgraph` call that fails with a 5xx response or an `httpx.TransportError` (connect error, timeout) starts it. Never a trigger: 429, read quota, other 4xx, and a 2xx whose body has no `data` (the client cannot tell a query error from an upstream failure in that shape).
+- **Windows.** 60 s on the first failure; each failure after a window has expired (a probe) doubles it, capped at 900 s (15 min). A failure inside an active window changes nothing. The first 2xx with a non-null `data` resets it; a 2xx with `errors` and no data does not.
+- **What defers (no read attempted, one log line, no fact text):** auto-extraction (turn, finalize, idle, drain, compaction; also when the backoff is set by a read inside the same cycle, so a probe that fails does not extract blind), the Hermes session-start drain, finalize (the conversation and its Crystal go to the pending queue), and the queued-store drain (entries stay queued; a deferred drain does not announce write recovery). Messages stay in the session buffer or the pending queue as for a read pause.
+- **What never defers:** user-initiated recall and the tool reads (one attempt each, as today), and auto-recall. A single client timeout sets a 60 s window, so skipping recall for it would drop memory context for no reason.
+- **Log line:** `relay reads failing (HTTP 502); deferring <step>, backoff <N>s, <count> <unit>`.
+
 ### 4.4 Call sites of `query_subgraph` and their decisions
 
 | # | Site | Used by | Decision | Change |

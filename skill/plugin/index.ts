@@ -73,6 +73,7 @@ import {
   encrypt,
   decrypt,
   generateBlindIndices,
+  generateQueryBlindIndices,
   generateContentFingerprint,
 } from './crypto/crypto.js';
 import { createApiClient, type StoreFactPayload } from './billing/api-client.js';
@@ -1487,7 +1488,7 @@ async function fetchExistingMemoriesForExtraction(
     const queryText = textChunks.join(' ').slice(0, 500); // cap to avoid giant trapdoor sets
     if (!queryText.trim()) return [];
 
-    const trapdoors = generateBlindIndices(queryText);
+    const trapdoors = generateQueryBlindIndices(queryText);
     if (trapdoors.length === 0) return [];
 
     const results: Array<{ id: string; text: string }> = [];
@@ -1674,13 +1675,20 @@ async function storeExtractedFacts(
       const allIndices = embeddingResult
         ? [...blindIndices, ...embeddingResult.lshBuckets, ...entityTrapdoors]
         : [...blindIndices, ...entityTrapdoors];
+      // Write-gate candidate query: a QUERY, so stop-word trapdoors are
+      // dropped. `allIndices` above is stored with the fact and stays as is.
+      const gateQueryIndices = [
+        ...generateQueryBlindIndices(fact.text),
+        ...(embeddingResult?.lshBuckets ?? []),
+        ...entityTrapdoors,
+      ];
 
       // Decide what to do with this fact (extraction/store-plan.ts): NOOP / DELETE /
       // UPDATE-with-id / the store-time write gate (core decideWrite, auto mode).
       // Nothing is tombstoned yet: a tombstone is queued only after the
       // replacement that justifies it has passed every check below.
       const plan: FactPlan = await planFactWrite(fact, embeddingResult?.embedding ?? null, {
-        loadCandidates: () => loadWriteCandidates(allIndices, logger),
+        loadCandidates: () => loadWriteCandidates(gateQueryIndices, logger),
         threshold: getStoreDedupThreshold(),
         gateEnabled: STORE_DEDUP_ENABLED,
         skipGate: opts?.skipStoreGate,
@@ -2072,7 +2080,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
     const k = Math.min(opts?.maxResults ?? getRecallTopK(), 20);
 
     // 1. Generate word trapdoors (blind indices for the query).
-    const wordTrapdoors = generateBlindIndices(query);
+    const wordTrapdoors = generateQueryBlindIndices(query);
 
     // 2. Generate query embedding + LSH trapdoors (may fail gracefully).
     let queryEmbedding: number[] | null = null;
@@ -2355,7 +2363,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
           loadCandidates: (text, entities, lshBuckets) =>
             loadWriteCandidates(
               [
-                ...generateBlindIndices(text),
+                ...generateQueryBlindIndices(text),
                 ...lshBuckets,
                 ...computeEntityTrapdoors(entities as ExtractedFact['entities']),
               ],
@@ -3848,7 +3856,7 @@ const plugin = {
 
             // Query subgraph in parallel for fresh results.
             // 1. Generate word trapdoors from the user prompt.
-            const wordTrapdoors = generateBlindIndices(evt.prompt);
+            const wordTrapdoors = generateQueryBlindIndices(evt.prompt);
 
             // 2. Generate query embedding + LSH trapdoors (may fail gracefully).
             let queryEmbedding: number[] | null = null;
@@ -4030,7 +4038,7 @@ const plugin = {
           // --- Server mode (existing behavior) ---
 
           // 1. Generate word trapdoors from the user prompt.
-          const wordTrapdoors = generateBlindIndices(evt.prompt);
+          const wordTrapdoors = generateQueryBlindIndices(evt.prompt);
 
           // 2. Generate query embedding + LSH trapdoors (may fail gracefully).
           let queryEmbedding: number[] | null = null;

@@ -5,14 +5,10 @@ import { ReactNode } from "react";
 export function ProtectedRoute({ children }: { children: ReactNode }) {
   const { status } = useCrypto();
   if (status === "loading") return null;
-  // Both "no-vault" (no local VaultRecord at all) and "locked" (a record
-  // exists but needs a passkey assertion) land on /unlock — its four-way
-  // choice (spa-passkey-unlock.md §6.3) is the right destination for a
-  // no-vault device too: it offers escrow/file recovery before "create a
-  // new vault", which App.tsx's top-level redirect also does. Matching
-  // that here (rather than going straight to /bootstrap) matters because a
-  // session can transition to "no-vault" mid-visit — e.g. storage cleared,
-  // or forgetDevice() — while sitting on a protected route.
+  // Both "no-vault" (no local VaultRecord) and "locked" (a record exists but
+  // needs a passkey assertion) land on /unlock, as App.tsx's top-level redirect
+  // does. A session can become "no-vault" mid-visit on a protected route (storage
+  // cleared, forgetDevice()); /unlock offers create or phrase entry.
   if (status === "no-vault" || status === "locked") return <Navigate to="/unlock" replace />;
   return <>{children}</>;
 }

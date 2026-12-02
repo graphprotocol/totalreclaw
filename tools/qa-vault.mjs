@@ -11,17 +11,14 @@
  *     screen ("Create a new vault" / "I have a recovery phrase"). We attach a
  *     CDP WebAuthn virtual authenticator (mirroring the config in the SPA's own
  *     E2E, app/e2e/bootstrap-unlock.mjs — ctap2/internal/PRF) and drive the
- *     "I have a recovery phrase" → restore flow. Since PR #588 (phrase escrow),
- *     the import step routes through an "escrow-consent" interstitial ("Back up
- *     your recovery phrase?") before landing on the vault — the driver declines
- *     it ("Not now") so QA runs never write escrow records.
- *   - UNLOCK (#588 "escrow recovery"): a device with no local vault record now
- *     routes to /unlock instead of /bootstrap, showing a four-way ladder
- *     ("Recover with passkey" / "Open a backup file" / "Use recovery phrase
- *     instead" / "Create a new vault") — or, for a device with a cached vault
- *     record, a two-way ladder ("Unlock with passkey" / "Use recovery phrase
- *     instead"). Both expose "Use recovery phrase instead" as the same
- *     phrase-entry toggle, so one driver function covers both. This is the
+ *     "I have a recovery phrase" → restore flow. Builds from #588 until the
+ *     phrase backups were removed (2026-12) show a backup offer after the import;
+ *     the driver declines it ("Not now").
+ *   - UNLOCK: a device with no local vault record routes to /unlock: front door
+ *     ("Create a vault" / "I already have one"), then phrase entry. Builds from
+ *     #588 until 2026-12 show a four-way ladder before phrase entry. A device
+ *     with a cached record shows "Unlock with passkey" / "Use recovery phrase
+ *     instead". One driver function covers all of them. This is the
  *     REAL production entry point today: a fresh Playwright context always has
  *     no local vault record, so this is the path exercised on every QA run.
  *
@@ -150,7 +147,7 @@ async function detectSurface(page) {
       page
         .waitForSelector('text=I have a recovery phrase', { timeout: 12000 })
         .then(() => "bootstrap"),
-      // #588 unlock ladder (no-vault four-way, or locked two-way).
+      // /unlock: the ladder (locked device, or a build from #588 to 2026-12).
       page
         .waitForSelector(
           'text=Use recovery phrase instead, text=Recover with passkey',
@@ -211,13 +208,9 @@ async function waitForVaultOrError(page) {
 }
 
 /**
- * PR #588 added an "escrow-consent" interstitial ("Back up your recovery
- * phrase?") to the /bootstrap restore path, offering to save an encrypted
- * copy of the phrase to the relay or as a downloaded file. QA must NOT create
- * escrow records or trigger file downloads on every run, so this always
- * declines via the "Not now" button when the step appears. Non-fatal and
- * fast to skip when the step doesn't show (e.g. the /unlock phrase-entry
- * path, whose unlockWithPhrase() call has no escrow branch at all).
+ * Builds from #588 until the phrase backups were removed (2026-12) offer a
+ * backup on the /bootstrap restore path. QA must not create one, so this
+ * declines it when the step appears. Current builds never show it.
  */
 async function declineEscrowConsentIfPresent(page) {
   const notNow = page.getByRole("button", { name: "Not now" });
@@ -262,34 +255,26 @@ async function driveBootstrap(page, phrase) {
   );
   await page.getByRole("button", { name: "Restore vault" }).click();
 
-  // #588: a valid import now routes through the escrow-consent interstitial
-  // before landing on /memory — decline it.
+  // Older builds only: decline the backup offer.
   await declineEscrowConsentIfPresent(page);
 
   await waitForVaultOrError(page);
 }
 
 /**
- * UNLOCK path (#588 phrase escrow, PR #588 merged 2026-08-03): the real
- * production entry point today. App.tsx routes any device with no local
- * vault record straight to /unlock, which shows a four-way recovery ladder
- * ("Recover with passkey" / "Open a backup file" / "Use recovery phrase
- * instead" / "Create a new vault"); a device WITH a cached vault record shows
- * a two-way ladder ("Unlock with passkey" / "Use recovery phrase instead").
- * Both variants expose the identical "Use recovery phrase instead" toggle
- * into the same phrase-entry form, so one function drives either.
+ * UNLOCK path: the real production entry point. App.tsx routes any device with
+ * no local vault record to /unlock. Current builds go from "I already have one"
+ * to phrase entry; builds from #588 to 2026-12 show a four-way ladder first. A
+ * device WITH a record shows "Use recovery phrase instead". One function drives
+ * all of them.
  *
- * We deliberately never click "Recover with passkey", "Open a backup file",
- * or "Create a new vault": the virtual authenticator has no enrolled
- * credential yet (so passkey recovery would just fail), there's no backup
- * file to open, and creating a new vault would land on an empty vault with
- * no real memories to assert against. The known QA phrase is the one branch
- * that both authenticates AND lands on real data — same rationale as the
- * bootstrap path above.
+ * We deliberately never create a vault here: it would be empty, with no real
+ * memories to assert against. The known QA phrase is the one branch that both
+ * authenticates AND lands on real data.
  *
  * #724 ("vault front door", deployed 2026-11-03) inserts NoVaultFrontDoor
  * BEFORE the ladder on a fresh device: "Create a vault" / "I already have
- * one". Only after "I already have one" does the recovery ladder render.
+ * one". After "I already have one" comes phrase entry (or the ladder, see above).
  * A device WITH a cached vault record still skips straight to the ladder,
  * so we accept either order (race the two locators).
  */
@@ -304,8 +289,13 @@ async function driveUnlock(page, phrase) {
   if (await frontDoor.isVisible().catch(() => false)) {
     await frontDoor.click();
   }
-  await ladder.waitFor({ timeout: 15000 });
-  await ladder.click();
+  // Since the phrase backups were removed, "I already have one" opens phrase
+  // entry directly; a locked vault (and older builds) show the ladder first.
+  const entry = page.locator('textarea[placeholder="twelve words separated by spaces"]');
+  await Promise.race([entry.waitFor({ timeout: 15000 }), ladder.waitFor({ timeout: 15000 })]).catch(() =>
+    ladder.waitFor({ timeout: 15000 }),
+  );
+  if (!(await entry.isVisible().catch(() => false))) await ladder.click();
 
   await page.waitForSelector(
     'textarea[placeholder="twelve words separated by spaces"]',
@@ -317,9 +307,7 @@ async function driveUnlock(page, phrase) {
   );
   await page.getByRole("button", { name: "Restore & enrol passkey" }).click();
 
-  // unlockWithPhrase() has no escrow branch (see CryptoContext.tsx), so this
-  // step is not expected to appear here — but guard anyway in case a future
-  // revision folds escrow-consent into this path too.
+  // Not expected on this path; harmless if absent.
   await declineEscrowConsentIfPresent(page);
 
   await waitForVaultOrError(page);

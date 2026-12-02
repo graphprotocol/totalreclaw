@@ -91,6 +91,7 @@ def _write_outcome_kind(exc: BaseException) -> str:
     return ""
 
 
+from .. import read_backoff
 from ..relay import (
     ReadBlockState,
     RelayReadBlocked,
@@ -738,11 +739,15 @@ def _defer_for_paused_reads(
     messages: list[dict],
     on_paused: str,
     errors: Optional[list] = None,
+    backoff: Optional["read_backoff.Backoff"] = None,
 ) -> bool:
     """Handle an extraction cycle that would run without a vault view.
 
     Returns ``True`` when the cycle must stop (nothing stored, messages kept
     or queued), ``False`` when it should go on blind (a WARNING is logged).
+    ``backoff`` is the active read-failure backoff (relay 5xx / network
+    errors) when that, not a read pause, is why reads are not tried: same
+    deferral, one different log line.
     """
     n = len(messages)
     until = _paused_until_text(client, errors)
@@ -751,10 +756,13 @@ def _defer_for_paused_reads(
     except Exception:
         pass
     if on_paused == ON_PAUSED_DEFER and n <= DEFER_MAX_MESSAGES:
-        logger.info(
-            "auto-extraction deferred: reads paused until %s UTC (%d messages kept)",
-            until, n,
-        )
+        if backoff is not None:
+            logger.info(read_backoff.describe(backoff, "extraction", n, "message(s) kept in the session buffer", queued_word=False))
+        else:
+            logger.info(
+                "auto-extraction deferred: reads paused until %s UTC (%d messages kept)",
+                until, n,
+            )
         try:
             state._extraction_deferred = True
         except Exception:
@@ -763,10 +771,13 @@ def _defer_for_paused_reads(
     if on_paused == ON_PAUSED_QUEUE and _enqueue_unprocessed(
         state, client, messages, attempts=_outage_streak(state),
     ):
-        logger.info(
-            "auto-extraction deferred: reads paused until %s UTC (%d messages kept, "
-            "queued for the next session)", until, n,
-        )
+        if backoff is not None:
+            logger.info(read_backoff.describe(backoff, "extraction", n, "message(s)"))
+        else:
+            logger.info(
+                "auto-extraction deferred: reads paused until %s UTC (%d messages kept, "
+                "queued for the next session)", until, n,
+            )
         state.mark_messages_processed()
         try:
             state._extraction_deferred = False
@@ -775,7 +786,8 @@ def _defer_for_paused_reads(
             pass
         return True
     logger.warning(
-        "auto-extraction ran without a vault view: reads paused and %d messages waiting", n,
+        "auto-extraction ran without a vault view: reads %s and %d messages waiting",
+        "failing" if backoff is not None else "paused", n,
     )
     return False
 
@@ -933,6 +945,13 @@ def _auto_extract_inner(
     # client already knows reads are paused; signal (b): a sub-fetch hit
     # ``RelayReadBlocked`` just now.
     already_blind = False
+    # Relay reads are failing (5xx / network): take the deferral path at once,
+    # without spending the cycle's time on reads that will fail again.
+    outage = read_backoff.current()
+    if outage is not None and _real_read_block(client) is None:
+        if _defer_for_paused_reads(state, client, messages, on_paused, backoff=outage):
+            return []
+        already_blind = True  # WARNING already logged
     if _real_read_block(client) is not None:
         if _defer_for_paused_reads(state, client, messages, on_paused):
             return []
@@ -951,6 +970,13 @@ def _auto_extract_inner(
     existing_memories = _fetch_recent_memories(state, messages, mode, blocked=blocked)
     if blocked and not already_blind and _defer_for_paused_reads(state, client, messages, on_paused, blocked):
         return []
+    # A read in this cycle just failed with a 5xx / network error (the probe
+    # after an expired window, or the first failure): the vault view above is
+    # empty, so do not extract blind. Same deferral as at the top of the cycle.
+    outage = read_backoff.current()
+    if outage is not None and not already_blind and not blocked:
+        if _defer_for_paused_reads(state, client, messages, on_paused, backoff=outage):
+            return []
     try:
         state._extraction_deferred = False
     except Exception:
@@ -1232,6 +1258,9 @@ def _auto_extract_inner(
             }
             if active_session_id:
                 fact_dict["extra_metadata"] = {"session_id": active_session_id}
+            if fact.action == "UPDATE" and fact.existing_fact_id:
+                # Only read by the retry queue (internal#804); the writer ignores it.
+                fact_dict["existingFactId"] = fact.existing_fact_id
             pending_store.append((fact, embedding, fact_dict))
 
         except InterpreterShutdownError:
@@ -1485,9 +1514,10 @@ def _process_batch_results(
 # A refusal used to drop the facts with a log line and tell nobody. Now the
 # refused facts go to an encrypted per-account queue (``agent.pending_store``),
 # the user is told once per session through the quota-warning slot, and the
-# queue is stored once a write succeeds again. Drained facts are stored as
-# plain ADDs: a queued UPDATE does not tombstone its old fact weeks later,
-# when that fact may have been pinned or changed.
+# queue is stored once a write succeeds again. Drained facts are stored
+# like any fact; a queued UPDATE also keeps ``existingFactId`` and, once its
+# replacement is stored, tombstones the old fact unless that fact is pinned,
+# its pin state is unknown or the user already forgot it (internal#804).
 # ---------------------------------------------------------------------------
 
 #: Facts stored per drain call: one batch, so a drain never stalls a turn or
@@ -1645,6 +1675,15 @@ def _handle_write_quota(
 
 def _after_successful_write(state: "AgentState", client) -> None:
     saved = drain_pending_stores(state, client)
+    if read_backoff.current() is not None:
+        # The drain deferred (relay reads failing): facts are still queued, so
+        # neither the recovery notice nor the latch reset is due yet.
+        queue = _pending_store(client)
+        try:
+            if queue is not None and queue.count() > 0:
+                return
+        except Exception:
+            pass
     if getattr(state, "write_quota_announced", False) is True:
         try:
             state.push_quota_notice(format_write_recovered_notice(saved))
@@ -1668,6 +1707,17 @@ def drain_pending_stores(
     client = client if client is not None else state.get_client()
     queue = _pending_store(client)
     if queue is None:
+        return 0
+    outage = read_backoff.current()
+    if outage is not None:
+        # The drain reads recent facts first; relay reads are failing, so the
+        # entries stay queued and nothing is tried until the backoff ends.
+        try:
+            queued = queue.count()
+        except Exception:
+            queued = 0
+        if queued:
+            logger.info(read_backoff.describe(outage, "queued-store drain", queued, "fact(s)"))
         return 0
     try:
         entries = queue.take(max_facts)
@@ -1775,6 +1825,10 @@ def _resolve_maybe_entries(client, queue: PendingStoreQueue, entries: list[dict]
             record_write(client, fact_id, fact.get("text") or "", None)
             stored += 1
             logger.info("pending store: a maybe-stored fact was confirmed on-chain; dropping its entry")
+            # A queued UPDATE: its replacement is stored, so tombstone the old fact
+            # (pin / forget-ledger guards inside; no-op for an entry without the field).
+            if fact_id:
+                _tombstone_replaced_fact(client, fact.get("existingFactId") or "", fact_id)
         elif verdict in ("reverted", "dead", "gone"):
             if fact_id:
                 ledger_for(client).forget(fact_id)
@@ -1794,6 +1848,50 @@ def _resolve_maybe_entries(client, queue: PendingStoreQueue, entries: list[dict]
         queue.put_back(keep)
         logger.info("pending store: %d maybe-stored fact(s) still unresolved; kept with no attempt counted", len(keep))
     return out, stored
+
+
+def _tombstone_replaced_fact(client, old_id: str, new_id: str) -> bool:
+    """Tombstone the fact a drained, queued UPDATE replaces (internal#804),
+    after the replacement landed. Same rules as the live UPDATE path, applied
+    now because the queue may have held the entry for a long time: a pinned
+    fact (or one whose pin state cannot be read) is never tombstoned, and a
+    fact the user already forgot is left alone. Never raises except for
+    interpreter shutdown. Returns True when a tombstone was written."""
+    if not isinstance(old_id, str) or not old_id or old_id == new_id:
+        return False
+    ledger = _forget_ledger(client)
+    if ledger is not None:
+        try:
+            if any(e.get("id") == old_id for e in ledger.entries()):
+                logger.info("pending store: queued UPDATE target already forgotten; not tombstoned again")
+                return False
+        except Exception as e:
+            logger.debug("forget ledger read failed: %s", type(e).__name__)
+    try:
+        pinned = bool(run_sync(client.get_fact_pin_status(old_id)))
+    except InterpreterShutdownError:
+        raise
+    except Exception as e:
+        if is_interpreter_shutdown_error(e):
+            raise InterpreterShutdownError(str(e)) from e
+        logger.info("pending store: queued UPDATE target not tombstoned (pin state unknown)")
+        return False
+    if pinned:
+        logger.info("pending store: queued UPDATE target is pinned; not tombstoned")
+        return False
+    try:
+        run_sync(client.forget(old_id))
+    except InterpreterShutdownError:
+        raise
+    except Exception as e:
+        if is_interpreter_shutdown_error(e):
+            raise InterpreterShutdownError(str(e)) from e
+        # Known gap: the replacement is stored but the old fact stays active, and
+        # nothing retries the tombstone (the entry is already consumed). In a
+        # quota drain the forget is usually refused too. No retry queue yet.
+        logger.warning("Failed to tombstone old fact %s after a queued UPDATE: %s", old_id, e)
+        return False
+    return True
 
 
 def _drain_entries(state: "AgentState", client, queue: PendingStoreQueue, entries: list[dict]) -> int:
@@ -1817,12 +1915,23 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
             _best_effort("recent fetch", lambda: run_sync(fetch(limit=DRAIN_RECENT_LIMIT))),
             "recent",
         )
+        outage = read_backoff.current()
+        if outage is not None:
+            # The fetch just failed (5xx / network): without the vault view the
+            # duplicate check is blind. Keep every entry, no attempt counted.
+            queue.put_back(entries)
+            logger.info(read_backoff.describe(outage, "queued-store drain", len(entries), "fact(s)"))
+            return 0
     ledger = _forget_ledger(client)
 
     to_store: list[dict] = []
     to_store_entries: list[dict] = []
+    to_store_old: list[Optional[str]] = []  # fact each queued UPDATE replaces (internal#804)
     for entry in entries:
         fact = dict(entry["fact"])
+        old_id = fact.pop("existingFactId", None)
+        if not isinstance(old_id, str) or not old_id:
+            old_id = None
         _decode_legacy_queued_importance(fact)
         if _is_session_crystal(fact):
             # Stored the way session_debrief stores it: forget scrub per
@@ -1833,6 +1942,7 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
                 continue
             to_store.append(fact)
             to_store_entries.append(entry)
+            to_store_old.append(None)
             continue
         text = fact.get("text") or ""
         embedding = None
@@ -1849,7 +1959,13 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
             {"id": f"pending-{i}", "text": f["text"], "embedding": f.get("embedding")}
             for i, f in enumerate(to_store)
         ]
-        decision = decide_write(text, embedding, merge_candidates(client, recent, in_batch), mode="auto")
+        # An UPDATE is a near duplicate of the fact it replaces: leave that
+        # fact out of the gate, as the live path stores UPDATEs ungated.
+        decision = decide_write(
+            text, embedding,
+            merge_candidates(client, recent, in_batch, exclude_ids=[old_id] if old_id else ()),
+            mode="auto",
+        )
         if not decision.store:
             logger.info(
                 "pending store: dropping queued %s duplicate of %s",
@@ -1860,6 +1976,7 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
             fact["embedding"] = embedding
         to_store.append(fact)
         to_store_entries.append(entry)
+        to_store_old.append(old_id)
 
     if not to_store:
         return 0
@@ -1873,10 +1990,12 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
         results = per_fact_results(e, len(to_store))
         stored = 0
         back = []
-        for fact, entry, fact_id in zip(to_store, to_store_entries, results):
+        for fact, entry, old_id, fact_id in zip(to_store, to_store_entries, to_store_old, results):
             if fact_id:
                 record_write(client, fact_id, fact["text"], fact.get("embedding"))
                 stored += 1
+                if old_id:
+                    _tombstone_replaced_fact(client, old_id, fact_id)
             else:
                 back.append(entry)
         queue.put_back(back)
@@ -1896,10 +2015,12 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
 
     stored = 0
     not_stored = []
-    for fact, entry, fact_id in zip(to_store, to_store_entries, results):
+    for fact, entry, old_id, fact_id in zip(to_store, to_store_entries, to_store_old, results):
         if fact_id:
             record_write(client, fact_id, fact["text"], fact.get("embedding"))
             stored += 1
+            if old_id:
+                _tombstone_replaced_fact(client, old_id, fact_id)
         else:
             not_stored.append(entry)
     # #646/#650: a group that never reached the bundler goes back as it was; a

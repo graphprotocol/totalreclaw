@@ -48,6 +48,17 @@ def _stub_wallet_privates(client) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _reset_read_backoff():
+    """The relay read-failure backoff is process-level state: no test may
+    inherit another test's 5xx / network failure."""
+    from totalreclaw import read_backoff
+
+    read_backoff.reset()
+    yield
+    read_backoff.reset()
+
+
+@pytest.fixture(autouse=True)
 def _no_real_credentials(monkeypatch, tmp_path_factory):
     """#704: no test may auto-configure from a developer's real vault.
 

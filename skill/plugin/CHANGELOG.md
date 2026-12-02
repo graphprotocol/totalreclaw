@@ -4,10 +4,12 @@
 
 ### Dependencies
 
-- **`@totalreclaw/core` → 2.8.0-rc.1 (exact pin)**, for the same-fact judge functions.
+- **`@totalreclaw/core` → 2.8.0-rc.3 (exact pin)**, for the same-fact judge functions (rc.1) and the query stop-word filter (rc.3).
 - **`@totalreclaw/core` 2.6.0-rc.1 → 2.7.0.** Outputs verified byte-identical; `liveDecayScore` stays local until the next core minor.
 
 ### Changed
+
+- **Search queries drop English stop-word trapdoors (query stop-word plan, P2).** Every path that builds word trapdoors from a query now uses core's `generateQueryBlindIndices`, which skips stop words such as "the", "what" and "my" (a query made only of stop words keeps today's trapdoors): auto-recall in both prompt hooks, native `memory_search`, the existing-memories lookup for extraction, and the candidate queries of both write gates (the explicit-save gate and the auto-extraction gate in `storeExtractedFacts`). The gate query lists are separate from the indices stored with a fact. Writes are unchanged: stored indices, the update path and `tr-cli` still index every word with `generateBlindIndices`, so there is no on-chain change. The core pin is exactly `2.8.0-rc.3`, which exports the function; there is no fallback to the unfiltered one. Staging check: the Hermes and MCP QA re-run of this RC train (plan section 5). Tests: `query-stop-words.test.ts`.
 
 - **Auto-extraction uses the core write gate; importance no longer decides a replace.** The sink (`storeExtractedFacts`) now asks core `decideWrite` (auto mode) instead of `findBestNearDuplicate` plus `shouldSupersede`. A close match is a skip. Pinned facts are read from the blob and are never superseded by the sink. **Interim behaviour:** without a judge answer (no LLM, kill switch off, timeout), a close auto match that is not an UPDATE with an id is now skipped, where the old importance rule superseded it; the judge restores replaces.
 - **`memory_save` never replaces silently.** On a close match it writes nothing and returns `possible_duplicate` with the existing fact (`existing_fact_id`, `existing_text`, `similarity`, `pinned`). An exact restatement returns `already_stored`. New parameters: `replaces` (id of the fact the new text corrects; the old fact is tombstoned after the new one is stored), `force` (keep both) and `confirm_token` (replacing a pinned fact asks the user first: "This memory is pinned. Replace it anyway?"). The tool description and `SKILL.md` describe the new `stored: 0` results.

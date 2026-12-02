@@ -35,6 +35,7 @@ from .crypto import (
     encrypt,
     decrypt,
     generate_blind_indices,
+    generate_query_blind_indices,
     generate_content_fingerprint,
     encrypt_embedding,
     decrypt_embedding,
@@ -952,7 +953,7 @@ async def search_facts(
     owner = owner.lower() if owner else owner
 
     # Generate search trapdoors from query text
-    word_trapdoors = generate_blind_indices(query)
+    word_trapdoors = generate_query_blind_indices(query)
 
     # Generate LSH trapdoors from embedding (if available)
     lsh_trapdoors: list[str] = []

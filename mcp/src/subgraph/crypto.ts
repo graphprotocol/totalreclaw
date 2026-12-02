@@ -199,6 +199,17 @@ export function generateBlindIndices(text: string): string[] {
   return wasm.generateBlindIndices(text);
 }
 
+/**
+ * Generate word trapdoors for a SEARCH QUERY: like `generateBlindIndices`, but
+ * English stop words are dropped (a query made only of stop words keeps the
+ * unfiltered list). Query paths only; a fact being WRITTEN keeps
+ * `generateBlindIndices`. No fallback to the unfiltered function: the exact
+ * `@totalreclaw/core` pin guarantees this export exists.
+ */
+export function generateQueryBlindIndices(query: string): string[] {
+  return wasm.generateQueryBlindIndices(query);
+}
+
 // ---------------------------------------------------------------------------
 // Content Fingerprint (Dedup)
 // ---------------------------------------------------------------------------
