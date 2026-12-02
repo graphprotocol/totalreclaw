@@ -203,46 +203,69 @@ jobs:
               f.write(f"version={version}\n")
           PY
 
-      - name: Apply RC version suffix + pin core dep to RC (rc mode only)
-        if: inputs.release-type == 'rc'
+      - name: Pin core dep to the registry version (+ RC suffix in rc mode)
+        env:
+          RELEASE_TYPE: ${{ inputs.release-type }}
+          RC_NUMBER: ${{ inputs.rc-number }}
+          CORE_VERSION: ${{ steps.core.outputs.version }}
         run: |
-          # Bump memory's own version AND rewrite its `totalreclaw-core` dep
-          # from `version = "2.0"` to the exact `-rc.<N>` string, because
-          # cargo's semver pre-release rule refuses to resolve `"2.0"` against
-          # a pre-release like `2.1.0-rc.1`. The exact core version comes from
-          # the "Resolve the totalreclaw-core version" step above (this job's
-          # checkout only has core's base version, not the RC suffix).
+          # Every publish (rc and stable): drop the `path` key from memory's
+          # `totalreclaw-core` dependency and pin `version = "=<core version>"`,
+          # so packaging resolves core from crates.io (what users get) and not
+          # from the local path crate, whose base version (2.8.0) can never
+          # match an `-rc.N` pin. The exact version comes from the "Resolve the
+          # totalreclaw-core version" step above. In rc mode memory's own
+          # version also gets `-rc.<N>`.
           python3 <<'PY'
-          import re, pathlib
-          rc_num = "${{ inputs.rc-number }}"
-
-          core_version = "${{ steps.core.outputs.version }}"
+          import os, re, pathlib
+          rc_mode = os.environ['RELEASE_TYPE'] == 'rc'
+          rc_num = os.environ['RC_NUMBER']
+          core_version = os.environ['CORE_VERSION']
           print(f"core @ {core_version}")
 
-          # Mutate memory's own version.
           mem_path = pathlib.Path('rust/totalreclaw-memory/Cargo.toml')
           mem_text = mem_path.read_text()
-          def mem_version_repl(m):
-              base = re.sub(r'-rc\.\d+$', '', m.group(2))
-              return f'{m.group(1)}"{base}-rc.{rc_num}"'
-          mem_text = re.sub(
-              r'(^version\s*=\s*)"([^"]+)"',
-              mem_version_repl,
-              mem_text,
-              count=1,
-              flags=re.MULTILINE,
-          )
 
-          # Rewrite the core dep line so its `version = "…"` points at the RC.
-          # Match: totalreclaw-core = { path = "…", version = "2.0" }
-          mem_text = re.sub(
-              r'(totalreclaw-core\s*=\s*\{[^}]*version\s*=\s*)"[^"]+"',
-              rf'\1"={core_version}"',
-              mem_text,
+          if rc_mode:
+              def mem_version_repl(m):
+                  base = re.sub(r'-rc\.\d+$', '', m.group(2))
+                  return f'{m.group(1)}"{base}-rc.{rc_num}"'
+              mem_text = re.sub(
+                  r'(^version\s*=\s*)"([^"]+)"',
+                  mem_version_repl,
+                  mem_text,
+                  count=1,
+                  flags=re.MULTILINE,
+              )
+
+          pin = f'"={core_version}"'
+          # Inline form: totalreclaw-core = { path = "...", version = "..." }
+          def inline_repl(m):
+              # Keep every key except `path` and `version`, then put the pin first.
+              keys = [k.strip() for k in re.split(r',(?![^\[]*\])', m.group(2)) if k.strip()]
+              keys = [k for k in keys if not re.match(r'(path|version)\s*=', k)]
+              return f'{m.group(1)}{{ ' + ', '.join([f'version = {pin}'] + keys) + ' }'
+          new_text, n = re.subn(
+              r'(^totalreclaw-core\s*=\s*)\{([^}]*)\}',
+              inline_repl, mem_text, flags=re.MULTILINE,
           )
-          mem_path.write_text(mem_text)
+          if n == 0:
+              # Table form: [dependencies.totalreclaw-core] ... path / version keys
+              def table_repl(m):
+                  body = re.sub(r'^path\s*=.*\n', '', m.group(2), flags=re.MULTILINE)
+                  if re.search(r'^version\s*=', body, flags=re.MULTILINE):
+                      body = re.sub(r'^version\s*=.*$', f'version = {pin}', body, flags=re.MULTILINE)
+                  else:
+                      body = f'version = {pin}\n' + body
+                  return m.group(1) + body
+              new_text, n = re.subn(
+                  r'(^\[dependencies\.totalreclaw-core\]\n)((?:(?!\[).*\n?)*)',
+                  table_repl, mem_text, flags=re.MULTILINE,
+              )
+          assert n == 1, "could not find the totalreclaw-core dependency in Cargo.toml"
+          mem_path.write_text(new_text)
           print("memory Cargo.toml head:")
-          print('\n'.join(mem_text.splitlines()[:20]))
+          print('\n'.join(new_text.splitlines()[:25]))
           PY
 
       - name: Wait for core to be queryable on crates.io
