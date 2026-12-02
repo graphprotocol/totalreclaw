@@ -18,7 +18,9 @@ fn parse_challenge(challenge_json: &str) -> PyResult<LoginChallenge> {
 #[pyfunction]
 #[pyo3(name = "login_message")]
 pub(crate) fn py_login_message(challenge_json: &str) -> PyResult<String> {
-    Ok(parse_challenge(challenge_json)?.message())
+    parse_challenge(challenge_json)?
+        .message()
+        .map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
 /// 32-byte login digest.
@@ -29,7 +31,10 @@ pub(crate) fn py_login_digest<'py>(
     py: Python<'py>,
     challenge_json: &str,
 ) -> PyResult<Bound<'py, PyBytes>> {
-    Ok(PyBytes::new(py, &parse_challenge(challenge_json)?.digest()))
+    let digest = parse_challenge(challenge_json)?
+        .digest()
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    Ok(PyBytes::new(py, &digest))
 }
 
 /// Sign a login challenge with the owner private key (32 bytes).
