@@ -1675,13 +1675,20 @@ async function storeExtractedFacts(
       const allIndices = embeddingResult
         ? [...blindIndices, ...embeddingResult.lshBuckets, ...entityTrapdoors]
         : [...blindIndices, ...entityTrapdoors];
+      // Write-gate candidate query: a QUERY, so stop-word trapdoors are
+      // dropped. `allIndices` above is stored with the fact and stays as is.
+      const gateQueryIndices = [
+        ...generateQueryBlindIndices(fact.text),
+        ...(embeddingResult?.lshBuckets ?? []),
+        ...entityTrapdoors,
+      ];
 
       // Decide what to do with this fact (extraction/store-plan.ts): NOOP / DELETE /
       // UPDATE-with-id / the store-time write gate (core decideWrite, auto mode).
       // Nothing is tombstoned yet: a tombstone is queued only after the
       // replacement that justifies it has passed every check below.
       const plan: FactPlan = await planFactWrite(fact, embeddingResult?.embedding ?? null, {
-        loadCandidates: () => loadWriteCandidates(allIndices, logger),
+        loadCandidates: () => loadWriteCandidates(gateQueryIndices, logger),
         threshold: getStoreDedupThreshold(),
         gateEnabled: STORE_DEDUP_ENABLED,
         skipGate: opts?.skipStoreGate,

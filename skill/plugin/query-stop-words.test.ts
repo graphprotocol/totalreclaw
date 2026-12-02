@@ -38,12 +38,17 @@ const count = (s: string, needle: string) => s.split(needle).length - 1;
 }
 
 // --- call-site wiring ---
-ok(count(INDEX_SRC, 'generateQueryBlindIndices(') === 5, 'index.ts: five query sites use the query function');
+ok(count(INDEX_SRC, 'generateQueryBlindIndices(') === 6, 'index.ts: six query sites use the query function');
 ok(/const trapdoors = generateQueryBlindIndices\(queryText\)/.test(INDEX_SRC), 'fetchExistingMemoriesForExtraction');
 ok(/const wordTrapdoors = generateQueryBlindIndices\(query\)/.test(INDEX_SRC), 'native memory_search deps');
 ok(count(INDEX_SRC, 'const wordTrapdoors = generateQueryBlindIndices(evt.prompt)') === 2, 'both auto-recall hooks');
 ok(/\.\.\.generateQueryBlindIndices\(text\),\s*\.\.\.lshBuckets,\s*\.\.\.computeEntityTrapdoors/.test(INDEX_SRC),
   'explicit write gate candidate query (query list only)');
+ok(/\.\.\.generateQueryBlindIndices\(fact\.text\),\s*\.\.\.\(embeddingResult\?\.lshBuckets \?\? \[\]\),\s*\.\.\.entityTrapdoors/.test(INDEX_SRC),
+  'auto-extraction write gate builds a query-only list');
+ok(/loadCandidates: \(\) => loadWriteCandidates\(gateQueryIndices, logger\)/.test(INDEX_SRC), 'auto sink gate queries with gateQueryIndices');
+ok(!INDEX_SRC.includes('loadWriteCandidates(allIndices'), 'no write gate queries with the stored allIndices');
+ok(/blindIndices: allIndices,/.test(INDEX_SRC), 'stored payload still uses allIndices');
 ok(!/generateBlindIndices\((query|queryText|evt\.prompt)\)/.test(INDEX_SRC), 'no query site left on the write function');
 ok(/const blindIndices = generateBlindIndices\(fact\.text\)/.test(INDEX_SRC), 'storeExtractedFacts keeps the write function');
 ok(/const wordIndices = generateBlindIndices\(text\)/.test(INDEX_SRC), 'update/pin write path keeps the write function');
