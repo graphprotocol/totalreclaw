@@ -5,7 +5,7 @@
  * Against STAGING. Run: dev server on :5173 (VITE_SERVER_URL=staging), then
  * `node e2e/no-new-backup.mjs`.
  *
- * L3 phrase-safety: reads the phrase from the DOM only to pass the 3-word
+ * L3 phrase-safety: reads the phrase from the DOM only to pass the 4-word
  * check. Never logged.
  */
 import { chromium } from "@playwright/test";
@@ -65,7 +65,21 @@ try {
   await page.getByText("I’ve written it down").click();
   await page.getByText("Confirm your recovery phrase").waitFor({ timeout: 10000 });
   const labels = await page.$$("label");
-  for (const label of labels) {
+  check("four words are asked for", labels.length === 4);
+  check("the phrase is not on screen during the check", (await page.locator("ol li").count()) === 0);
+  const first = await page.locator("label span").allTextContents();
+  await page.locator("input").first().focus();
+  await page.evaluate((t) => {
+    const d = new DataTransfer();
+    d.setData("text", t);
+    document.activeElement.dispatchEvent(new ClipboardEvent("paste", { clipboardData: d, bubbles: true, cancelable: true }));
+  }, words.join(" "));
+  check("pasting the whole phrase fills nothing", await page.$$eval("input", (els) => els.every((e) => e.value === "")));
+  check("and says so", await page.getByText("Each box takes one word.", { exact: false }).isVisible());
+  await page.getByRole("button", { name: "Show the phrase again" }).click();
+  await page.getByText("I’ve written it down").click();
+  check("new positions after a return", (await page.locator("label span").allTextContents()).join() !== first.join());
+  for (const label of await page.$$("label")) {
     const span = await label.$("span");
     const txt = (await span?.textContent()) ?? "";
     const m = txt.match(/#(\d+)/);

@@ -71,24 +71,31 @@ const paste = (el: HTMLInputElement, data: string) =>
     const e = new Event("paste", { bubbles: true, cancelable: true });
     Object.assign(e, { clipboardData: { getData: () => data } });
     el.dispatchEvent(e);
+    return e;
   });
 const inputs = () => [...host.querySelectorAll("input")];
+const asked = () => [...host.querySelectorAll("label span:first-child")].map((x) => Number(x.textContent!.match(/^Word #(\d+)$/)![1]));
+const right = (i: number) => B.split(" ")[asked()[i] - 1];
+const leave = (i: number) => act(async () => inputs()[i].dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+const MISMATCH = "At least one word doesn’t match";
+const ONE_WORD = "Each box takes one word. Nothing was filled in.";
 
-describe("all 12 words are confirmed", () => {
-  it("asks for every word, in order", async () => {
+describe("four words at random positions are confirmed", () => {
+  it("asks for four distinct positions, ascending, labelled by position", async () => {
     await toCheck();
-    expect([...host.querySelectorAll("label span")].map((x) => x.textContent)).toEqual(
-      Array.from({ length: 12 }, (_, i) => `Word #${i + 1}`),
-    );
+    expect(asked()).toHaveLength(4);
+    expect(new Set(asked()).size).toBe(4);
+    expect(asked().every((n) => n >= 1 && n <= 12)).toBe(true);
+    expect(asked()).toEqual([...asked()].sort((a, b) => a - b));
     expect(button("Continue").disabled).toBe(true);
   });
 
-  for (let n = 0; n < 12; n++) {
-    it(`a wrong or missing word ${n + 1} keeps Continue disabled, and it does nothing`, async () => {
+  for (let n = 0; n < 4; n++) {
+    it(`a wrong, missing or partial answer ${n + 1} of 4 keeps Continue disabled, and it does nothing`, async () => {
       await toCheck();
       await fillCheck();
       expect(button("Continue").disabled).toBe(false);
-      for (const bad of ["zoo", ""]) {
+      for (const bad of ["zoo", "", right(n).slice(0, 3), right(n) + "s"]) {
         await type(inputs()[n], bad);
         expect(button("Continue").disabled).toBe(true);
         await click("Continue");
@@ -97,79 +104,181 @@ describe("all 12 words are confirmed", () => {
     });
   }
 
-  it("a phrase that is not 12 words can never pass", async () => {
-    generatePhrase.mockReset().mockReturnValue("legal winner");
+  it("the right words in the wrong boxes do not pass", async () => {
     await toCheck();
-    const w = ["legal", "winner"];
-    for (let i = 0; i < inputs().length; i++) await type(inputs()[i], w[i] ?? "");
-    expect(button("Continue").disabled).toBe(true);
+    const w = [0, 1, 2, 3].map(right);
+    for (let i = 0; i < 4; i++) await type(inputs()[i], w[(i + 1) % 4]);
+    const same = w.every((x, i) => x === w[(i + 1) % 4]);
+    expect(button("Continue").disabled).toBe(!same);
   });
+
+  for (const phrase of ["legal winner thank year", B + " zoo"]) {
+    it(`a phrase of ${phrase.split(" ").length} words can never pass`, async () => {
+      generatePhrase.mockReset().mockReturnValue(phrase);
+      await toCheck();
+      for (let i = 0; i < inputs().length; i++) await type(inputs()[i], phrase.split(" ")[asked()[i] - 1] ?? "");
+      expect(button("Continue").disabled).toBe(true);
+    });
+  }
 
   it("case and stray spaces do not matter", async () => {
     await toCheck();
     await fillCheck();
-    await type(inputs()[0], "  LEGAL ");
+    await type(inputs()[0], `  ${right(0).toUpperCase()} `);
     expect(button("Continue").disabled).toBe(false);
   });
 
+  it("new positions, and empty boxes, every time the user returns from the phrase", async () => {
+    await toCheck();
+    for (let i = 0; i < 25; i++) {
+      const before = asked().join();
+      await type(inputs()[0], "zoo");
+      await click("Show the phrase again");
+      await click("I’ve written it down");
+      expect(asked().join()).not.toBe(before);
+      expect(inputs().map((x) => x.value)).toEqual(["", "", "", ""]);
+      expect(text()).not.toContain(MISMATCH);
+    }
+  });
+
+  it("a draw that repeats the last set is thrown away", async () => {
+    const queue = [0, 0, 0, 0, /* return: */ 0, 0, 0, 0, 5, 5, 5, 5];
+    const spy = vi.spyOn(crypto, "getRandomValues").mockImplementation((a) => {
+      (a as unknown as Uint8Array)[0] = queue.shift() ?? 7;
+      return a;
+    });
+    await toCheck();
+    expect(asked()).toEqual([1, 2, 3, 4]);
+    await click("Show the phrase again");
+    await click("I’ve written it down");
+    spy.mockRestore();
+    expect(asked()).toEqual([6, 7, 8, 9]);
+  });
+
+  it("the positions stay the same while the check is open, whatever is typed", async () => {
+    await toCheck();
+    const before = asked();
+    for (const w of ["zoo", "abandon", ""]) for (let i = 0; i < 4; i++) {
+      await type(inputs()[i], w);
+      await leave(i);
+    }
+    await paste(inputs()[0], B);
+    await click("Continue");
+    expect(asked()).toEqual(before);
+  });
+
+  it("the phrase is not on the page while the check is open; going back shows it", async () => {
+    const html = () => host.innerHTML.toLowerCase();
+    await toCheck();
+    for (const w of new Set(B.split(" "))) expect(html()).not.toMatch(new RegExp("\\b" + w + "\\b"));
+    await click("Show the phrase again");
+    expect([...host.querySelectorAll("li span:last-child")].map((x) => x.textContent)).toEqual(B.split(" "));
+  });
+});
+
+describe("a wrong answer tells nothing about a single word", () => {
+  it("one message, only when all four boxes are filled and one is left", async () => {
+    await toCheck();
+    for (let i = 0; i < 3; i++) {
+      await type(inputs()[i], "zoo");
+      await leave(i);
+      expect(text()).not.toContain(MISMATCH);
+    }
+    await type(inputs()[3], "zoo");
+    expect(text()).not.toContain(MISMATCH);
+    await leave(3);
+    expect(text()).toContain(MISMATCH);
+  });
+
+  it("the page looks the same whichever word is wrong, and how many", async () => {
+    await toCheck();
+    const looks: string[] = [];
+    for (let mask = 1; mask < 16; mask++) {
+      for (let i = 0; i < 4; i++) await type(inputs()[i], mask & (1 << i) ? "zoo" : right(i));
+      await leave(3);
+      // `disabled` is compared as a count: toggling it moves it within the tag.
+      const plain = host.innerHTML.replace(/ value="[^"]*"/g, "").replace(/ disabled=""/g, "");
+      looks.push(`${host.querySelectorAll(":disabled").length} ${plain}`);
+    }
+    expect(looks[0]).toContain(MISMATCH);
+    expect(new Set(looks).size).toBe(1);
+  });
+
+  it("never shows a right word", async () => {
+    await toCheck();
+    for (let i = 0; i < 4; i++) await type(inputs()[i], "zoo");
+    await leave(3);
+    for (let i = 0; i < 4; i++) expect(host.innerHTML).not.toMatch(new RegExp(`[>"#: ]${right(i)}[<". ]`));
+  });
+
+  it("the message goes when an answer changes, and when all are right", async () => {
+    await toCheck();
+    await fillCheck(true);
+    await leave(0);
+    expect(text()).toContain(MISMATCH);
+    await type(inputs()[0], "z");
+    expect(text()).not.toContain(MISMATCH);
+    await fillCheck();
+    await leave(0);
+    expect(text()).not.toContain(MISMATCH);
+  });
+});
+
+describe("a box takes one word", () => {
   for (const [name, data] of [
-    ["one line", B],
+    ["the whole phrase", B],
     ["one word per line", B.split(" ").join("\r\n")],
     ["a numbered list", B.split(" ").map((w, i) => `${i + 1}. ${w}`).join("\n")],
-    ["upper case, extra spaces", `  ${B.toUpperCase().split(" ").join("   ")}  `],
+    ["exactly four words", "legal winner thank year"],
+    ["two words", "legal winner"],
+    ["two words with a comma", "legal,winner"],
   ] as const) {
-    it(`pasting the whole phrase (${name}) into any box fills all 12`, async () => {
-      await toCheck();
-      await paste(inputs()[4], data);
-      expect(inputs().map((x) => x.value)).toEqual(B.split(" "));
-      expect(button("Continue").disabled).toBe(false);
+    it(`pasting ${name} fills nothing, in any box, and says so`, async () => {
+      for (const box of [0, 3]) {
+        await act(async () => root.render(<MemoryRouter key={`${name}${box}`}><BootstrapPage /></MemoryRouter>));
+        generatePhrase.mockReset().mockReturnValue(B);
+        await toCheck();
+        await type(inputs()[1], "keep");
+        const e = await paste(inputs()[box], data);
+        expect(e.defaultPrevented).toBe(true);
+        expect(inputs().map((x) => x.value)).toEqual(["", "keep", "", ""]);
+        expect(text()).toContain(ONE_WORD);
+      }
     });
   }
 
-  it("pasting part of the phrase fills from that box on", async () => {
+  it("pasting one word is left to the browser, with no message", async () => {
     await toCheck();
-    await paste(inputs()[2], "thank year");
-    expect(inputs().map((x) => x.value).slice(0, 5)).toEqual(["", "", "thank", "year", ""]);
+    const e = await paste(inputs()[0], ` ${right(0)}\n`);
+    expect(e.defaultPrevented).toBe(false);
+    expect(text()).not.toContain(ONE_WORD);
   });
 
-  it("pasting part of the phrase keeps what the other boxes hold", async () => {
+  it("typing, dictating or autofilling several words into a box fills nothing and says so", async () => {
     await toCheck();
-    await fillCheck();
-    await paste(inputs()[2], "thank year");
-    expect(inputs().map((x) => x.value)).toEqual(B.split(" "));
+    await type(inputs()[1], "keep");
+    await type(inputs()[0], B);
+    expect(inputs().map((x) => x.value)).toEqual(["", "keep", "", ""]);
+    expect(text()).toContain(ONE_WORD);
+    await type(inputs()[0], "zoo");
+    expect(text()).not.toContain(ONE_WORD);
   });
+});
 
-  it("a paste that does not fit changes nothing", async () => {
-    await toCheck();
-    await paste(inputs()[10], "thank yellow zoo");
-    await paste(inputs()[0], `${B} zoo`);
-    expect(inputs().every((x) => x.value === "")).toBe(true);
+describe("what the check says", () => {
+  it("does not claim to prove the whole phrase, and says nothing can be recovered", async () => {
+    await click("Create a new vault");
+    expect(text()).toContain("Check every word of your copy against this list");
+    await click("I’ve written it down");
+    expect(text()).toContain("Type these 4 words from your own copy.");
+    expect(text()).toContain("This checks only these 4 words");
+    expect(text()).toContain("check every word of your copy");
+    expect(text()).toContain("A lost or wrongly saved phrase cannot be recovered.");
+    expect(text()).not.toMatch(/all 12|confirm you saved it|your phrase is (safe|correct|right)|last chance/i);
   });
+});
 
-  it("typing or dictating several words into one box spreads them", async () => {
-    await toCheck();
-    await type(inputs()[0], "legal winner");
-    expect(inputs().map((x) => x.value).slice(0, 3)).toEqual(["legal", "winner", ""]);
-  });
-
-  it("names a wrong word after the box is left, not while typing, and never shows the right one", async () => {
-    await toCheck();
-    await type(inputs()[1], "winne");
-    expect(text()).not.toContain("Check this word");
-    await act(async () => inputs()[1].dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
-    expect(host.querySelectorAll("label")[1].textContent).toContain("Check this word");
-    expect(inputs()[1].getAttribute("aria-invalid")).toBe("true");
-    expect(text()).not.toContain("winner");
-    await type(inputs()[1], "winner");
-    expect(text()).not.toContain("Check this word");
-  });
-
-  it("says plainly what to do", async () => {
-    await toCheck();
-    expect(text()).toContain("Type all 12 words");
-    expect(text()).toContain("This device doesn’t keep your phrase");
-  });
-
+describe("a checked phrase", () => {
   it("Continue passes exactly the confirmed phrase, and nothing else", async () => {
     await toCheck();
     await fillCheck();
