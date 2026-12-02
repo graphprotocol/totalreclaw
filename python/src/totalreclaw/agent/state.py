@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -192,6 +193,11 @@ _SLOT_FIELDS = (
 # Fields added after the slot layout shipped: a slot captured without them
 # restores to these defaults instead of raising KeyError.
 _SLOT_DEFAULTS = {"_extraction_deferred": False, "_extraction_outage_streak": 0}
+
+
+# The drain worker pushes notices from its own thread (#835 review); one
+# process-wide lock covers the quota-warning read-modify-write of every state.
+_QUOTA_LOCK = threading.Lock()
 
 
 class AgentState:
@@ -1200,7 +1206,8 @@ class AgentState:
     # Quota warning
     def set_quota_warning(self, warning: str) -> None:
         """Set a quota warning to inject on next pre_llm_call."""
-        self._quota_warning = warning
+        with _QUOTA_LOCK:
+            self._quota_warning = warning
 
     def get_quota_warning(self) -> Optional[str]:
         """Return the pending quota warning, or None."""
@@ -1208,17 +1215,19 @@ class AgentState:
 
     def clear_quota_warning(self) -> None:
         """Clear the quota warning after it has been shown."""
-        self._quota_warning = None
+        with _QUOTA_LOCK:
+            self._quota_warning = None
 
     def push_quota_notice(self, notice: str) -> None:
         """Queue *notice* for the next ``pre_llm_call`` without discarding a
         warning that is already pending (``set_quota_warning`` replaces it).
         The newer notice goes first."""
-        existing = self._quota_warning
-        if not existing:
-            self._quota_warning = notice
-        elif notice not in existing:
-            self._quota_warning = f"{notice}\n\n{existing}"
+        with _QUOTA_LOCK:
+            existing = self._quota_warning
+            if not existing:
+                self._quota_warning = notice
+            elif notice not in existing:
+                self._quota_warning = f"{notice}\n\n{existing}"
 
     # ------------------------------------------------------------------
     # Write-quota refusal (#747). Announced through the quota-warning slot

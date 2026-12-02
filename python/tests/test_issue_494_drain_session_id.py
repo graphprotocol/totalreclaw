@@ -267,6 +267,8 @@ def test_auto_extract_without_override_leaves_relay_session_untouched(pending_pa
 def test_drain_into_state_applies_per_batch_session_override(pending_path, monkeypatch):
     from totalreclaw.hermes import hooks
 
+    monkeypatch.setenv("TOTALRECLAW_PENDING_DRAIN_GAP_SECONDS", "0")
+
     eoa = "0xdeadbeef00000000000000000000000000000002"
     enqueue_messages(eoa, [{"role": "user", "content": "from-session-A"}],
                      session_id="sess-A")
@@ -275,7 +277,7 @@ def test_drain_into_state_applies_per_batch_session_override(pending_path, monke
 
     calls: list = []
 
-    def fake_auto_extract(state, mode="turn", llm_config=None, session_id_override=None):
+    def fake_auto_extract(state, mode="turn", llm_config=None, session_id_override=None, source_at=None):
         calls.append({
             "content": state._messages[-1]["content"],
             "override": session_id_override,
@@ -287,6 +289,10 @@ def test_drain_into_state_applies_per_batch_session_override(pending_path, monke
 
     state = _FakeState(_FakeClient(eoa=eoa), [])
     hooks.on_session_start(state, session_id="new-draining-session")
+    # The drain runs on the background worker (#835): wait for it.
+    from totalreclaw.hermes import drain_worker
+
+    assert drain_worker.get_worker().join(10)
 
     # Both batches drained, each stamped with its own ORIGINAL session id —
     # NOT the new draining session.

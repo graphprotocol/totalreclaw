@@ -2373,12 +2373,20 @@ def _decode_fact_row(fact: dict, keys: DerivedKeys) -> Optional[dict]:
             embedding = None
     if embedding is not None and len(embedding) != get_embedding_dims():
         embedding = None
-    return {
+    row = {
         "id": str(fact_id),
         "text": text,
         "embedding": embedding,
         "pinned": bool(_core.is_pinned_claim(plaintext)),
     }
+    # When the fact was said (epoch seconds), for the staleness guard of a
+    # drained batch (#834). Same preference as recall: createdAt, else timestamp.
+    created_at = parse_subgraph_timestamp(fact.get("createdAt")) or parse_subgraph_timestamp(
+        fact.get("timestamp")
+    )
+    if created_at:
+        row["created_at"] = created_at
+    return row
 
 
 async def fetch_recent_facts(

@@ -26,9 +26,16 @@ owner address. Each line carries::
 
     {"owner": "<eoa-or-sa-hex>",
      "queued_at": "<iso8601>",
+     "source_at": "<iso8601>",
      "session_id": "<original-session-id-or-empty>",
      "attempts": <int, optional>,
      "messages": [{"role": "...", "content": "..."}, ...]}
+
+``source_at`` (internal #834) is when the conversation the batch holds was
+said, not when it was written to the queue. A batch that is journaled again
+(a drain, a requeue) carries it unchanged, so a late drain stamps its facts
+with the time of the turn and can tell they are older than facts stored
+since. Absent on older records: the reader falls back to ``queued_at``.
 
 ``session_id`` records the source session's id (issue #494) so the
 next-session drain can stamp re-extracted facts with the ORIGINAL
@@ -57,13 +64,19 @@ Failure semantics
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
 import tempfile
 import time
 from pathlib import Path
-from typing import Iterable, Optional, Union
+from typing import Iterable, Iterator, Optional, Union
+
+try:  # POSIX only; elsewhere the queue lock is a no-op
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None  # type: ignore[assignment]
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +85,43 @@ OwnerSpec = Union[str, Iterable[str]]
 
 def _pending_path() -> Path:
     return Path.home() / ".totalreclaw" / ".pending_extract.jsonl"
+
+
+def _now_iso() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+@contextlib.contextmanager
+def _queue_lock(pending: Path) -> Iterator[None]:
+    """Hold an exclusive ``flock`` on ``.pending_extract.lock`` (next to the
+    queue file) for one read-modify-write (#835): a gateway, a CLI process and
+    the drain worker can share the file. ``flock`` locks per open file, so it
+    also serialises threads of one process. A no-op where ``fcntl`` is missing
+    or the lock file cannot be opened (the queue then works as before)."""
+    if fcntl is None:
+        yield
+        return
+    fh = None
+    try:
+        pending.parent.mkdir(parents=True, exist_ok=True)
+        fh = open(pending.parent / ".pending_extract.lock", "a")
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+    except Exception as exc:  # noqa: BLE001 - never block the queue on its lock
+        logger.debug("TotalReclaw: pending-queue lock unavailable: %s", exc)
+        if fh is not None:
+            try:
+                fh.close()
+            except Exception:
+                pass
+            fh = None
+    try:
+        yield
+    finally:
+        if fh is not None:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            finally:
+                fh.close()
 
 
 def _normalize_owners(owner: OwnerSpec) -> frozenset[str]:
@@ -96,6 +146,7 @@ def enqueue_messages(
     attempts: int = 0,
     token: Optional[str] = None,
     crystal: bool = False,
+    source_at: Optional[str] = None,
 ) -> bool:
     """Append a batch of unprocessed messages to the pending queue.
 
@@ -117,6 +168,10 @@ def enqueue_messages(
     journal-first pattern used by session finalize, #657). ``crystal`` marks a
     batch whose drain should also write a session Crystal.
 
+    ``source_at`` (ISO 8601 UTC) is when the messages were said (#834). The
+    default is now, which is right for a first journal write; a caller that
+    queues a batch again passes the original value so it is never reset.
+
     Empty ``messages`` is a no-op (returns ``True``).
     """
     if not messages:
@@ -127,7 +182,8 @@ def enqueue_messages(
         pending.parent.mkdir(parents=True, exist_ok=True)
         record = {
             "owner": owner or "",
-            "queued_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "queued_at": _now_iso(),
+            "source_at": source_at if isinstance(source_at, str) and source_at else _now_iso(),
             "session_id": session_id or "",
             "messages": messages,
         }
@@ -137,12 +193,13 @@ def enqueue_messages(
             record["token"] = token
         if crystal:
             record["crystal"] = True
-        with pending.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
-        try:
-            pending.chmod(0o600)
-        except OSError:
-            pass
+        with _queue_lock(pending):
+            with pending.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+            try:
+                pending.chmod(0o600)
+            except OSError:
+                pass
         return True
     except Exception as exc:
         logger.warning(
@@ -156,6 +213,7 @@ def drain_pending(
     owner: OwnerSpec,
     path: Optional[Path] = None,
     with_meta: bool = False,
+    limit: Optional[int] = None,
 ) -> list:
     """Atomically read + remove all batches matching ``owner``.
 
@@ -175,11 +233,27 @@ def drain_pending(
     that lack the field. The default (``with_meta=False``) preserves the
     original message-list return shape for existing callers/tests.
 
+    ``source_at`` (with ``with_meta``) is when the batch was said (#834);
+    records written before it existed return their ``queued_at``.
+
+    ``limit`` takes only the oldest ``limit`` matching batches and leaves the
+    rest in the file (the background worker takes one at a time, #835). The
+    whole read-modify-write runs under the queue's file lock.
+
     Drain on a missing or empty file returns ``[]`` without error — both
     conditions are normal (no prior shutdown loss, or another process
     already drained).
     """
     pending = path or _pending_path()
+    if not pending.exists():
+        return []
+    with _queue_lock(pending):
+        return _drain_pending_locked(owner, pending, with_meta, limit)
+
+
+def _drain_pending_locked(
+    owner: OwnerSpec, pending: Path, with_meta: bool, limit: Optional[int],
+) -> list:
     if not pending.exists():
         return []
 
@@ -210,14 +284,18 @@ def drain_pending(
         if not isinstance(rec_msgs, list):
             continue
 
-        if rec_owner in accept:
+        if rec_owner in accept and limit is not None and len(drained) >= max(limit, 0):
+            keep_lines.append(line)  # over the limit: stays queued, in order
+        elif rec_owner in accept:
             if with_meta:
                 rec_sid = record.get("session_id") or None
                 rec_att = record.get("attempts")
                 if not isinstance(rec_att, int) or isinstance(rec_att, bool) or rec_att < 0:
                     rec_att = 0
+                rec_src = record.get("source_at") or record.get("queued_at")
                 drained.append({
                     "messages": rec_msgs,
+                    "source_at": rec_src if isinstance(rec_src, str) and rec_src else None,
                     "session_id": rec_sid,
                     "attempts": rec_att,
                     "crystal": bool(record.get("crystal")),
@@ -271,6 +349,15 @@ def discard_record(token: str, path: Optional[Path] = None) -> bool:
     pending = path or _pending_path()
     if not pending.exists():
         return False
+    try:
+        with _queue_lock(pending):
+            return _discard_record_locked(token, pending)
+    except Exception as exc:
+        logger.warning("TotalReclaw: failed to discard pending record: %s", exc)
+        return False
+
+
+def _discard_record_locked(token: str, pending: Path) -> bool:
     try:
         raw = pending.read_text(encoding="utf-8")
         keep: list[str] = []
@@ -361,3 +448,33 @@ def count_pending(owner: OwnerSpec, path: Optional[Path] = None) -> int:
         if any(f'"owner": "{addr}"' in line for addr in accept):
             n += 1
     return n
+
+
+def pending_summary(owner: OwnerSpec, path: Optional[Path] = None) -> tuple[int, Optional[str]]:
+    """``(count, oldest_source_at)`` of the batches queued for ``owner``.
+
+    ``oldest_source_at`` is the smallest ``source_at`` (``queued_at`` for old
+    records) as ISO 8601 text, ``None`` when nothing is queued. Read-only, for
+    the drain worker's log line (#835)."""
+    pending = path or _pending_path()
+    accept = _normalize_owners(owner)
+    if not accept or not pending.exists():
+        return 0, None
+    try:
+        raw = pending.read_text(encoding="utf-8")
+    except Exception:
+        return 0, None
+    n = 0
+    oldest: Optional[str] = None
+    for line in raw.splitlines():
+        try:
+            rec = json.loads(line)
+        except Exception:
+            continue
+        if not isinstance(rec, dict) or (rec.get("owner", "") or "").lower() not in accept:
+            continue
+        n += 1
+        at = rec.get("source_at") or rec.get("queued_at")
+        if isinstance(at, str) and at and (oldest is None or at < oldest):
+            oldest = at
+    return n, oldest

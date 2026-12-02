@@ -17,7 +17,9 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import logging
+import os
 import re
+import threading
 import time
 from typing import Optional, TYPE_CHECKING
 
@@ -119,7 +121,6 @@ _INTERPRETER_SHUTDOWN_QUOTA_NOTE = (
 
 # Sentinel distinguishing "no session override applied" from "override to
 # None" in ``auto_extract``'s save/restore of ``relay._session_id`` (#494).
-_SESSION_OVERRIDE_UNSET = object()
 
 
 def _is_write_quota_error(exc: BaseException) -> bool:
@@ -302,6 +303,19 @@ def _best_effort(label: str, fetch, blocked: Optional[list] = None) -> list:
         return []
 
 
+def _epoch_of(iso: Optional[str]) -> Optional[float]:
+    """Epoch seconds of an ISO 8601 time, ``None`` when empty or unusable."""
+    if not iso:
+        return None
+    from ..subgraph_time import parse_subgraph_timestamp
+
+    return parse_subgraph_timestamp(iso) or None
+
+
+def _is_epoch(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0
+
+
 def _tag(items: list, section: str) -> list[dict]:
     out: list[dict] = []
     for m in items or []:
@@ -312,6 +326,7 @@ def _tag(items: list, section: str) -> list[dict]:
                 "embedding": m.get("embedding"),
                 "pinned": bool(m.get("pinned")),
                 "section": section,
+                **({"created_at": m["created_at"]} if _is_epoch(m.get("created_at")) else {}),
             })
     return out
 
@@ -601,6 +616,22 @@ _FACT_SESSION_STAMP: contextvars.ContextVar[Optional[str]] = contextvars.Context
     "totalreclaw_fact_session_stamp", default=None
 )
 
+# When the conversation of a drained batch was said (ISO 8601, #834). Set only
+# while a drained batch is extracted: its facts are stamped ``extracted_at`` with
+# it, the staleness guard compares stored facts against it, and a batch queued
+# again keeps it. Unset on the live path.
+_FACT_TIME_STAMP: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
+    "totalreclaw_fact_time_stamp", default=None
+)
+
+#: A stored fact newer than the drained turn by more than this is "newer than
+#: the source" for the staleness guard (covers journal-to-store latency).
+STALE_SLACK_SECONDS = 60.0
+
+# One auto-extraction at a time per process (#835): the background drain worker
+# and the live turn must not write against the same dedup view at once.
+_EXTRACTION_LOCK = threading.RLock()
+
 _ON_PAUSED_POLICY: contextvars.ContextVar[str] = contextvars.ContextVar(
     "totalreclaw_on_paused_policy", default=ON_PAUSED_DEFER
 )
@@ -662,6 +693,7 @@ def _enqueue_unprocessed(
         return bool(
             enqueue_messages(
                 owner, list(messages), session_id=session_id, attempts=attempts, crystal=bool(crystal),
+                source_at=_FACT_TIME_STAMP.get(),
             )
         )
     except Exception as exc:
@@ -736,7 +768,7 @@ def _requeue_after_llm_outage(
 
 def requeue_batch_after_outage(
     state: "AgentState", messages: list[dict], session_id: Optional[str], prior_attempts: int,
-    crystal: bool = False,
+    crystal: bool = False, source_at: Optional[str] = None,
 ) -> bool:
     """Count one failed attempt for a drained batch the session-start drain did
     not try (the LLM was just down) and put it back on the pending queue.
@@ -760,6 +792,7 @@ def requeue_batch_after_outage(
         return False
     ok = enqueue_messages(
         owner, list(messages), session_id=session_id, attempts=attempt, crystal=crystal,
+        source_at=source_at,
     )
     if not ok:
         logger.warning(
@@ -828,12 +861,95 @@ def _defer_for_paused_reads(
     return False
 
 
+#: How long a LIVE auto-extraction waits for the extraction lock (a worker batch
+#: holds it) before it defers to the next cycle. Seconds; env-overridable.
+LIVE_LOCK_TIMEOUT_ENV = "TOTALRECLAW_LIVE_EXTRACT_LOCK_TIMEOUT_SECONDS"
+LIVE_LOCK_TIMEOUT_DEFAULT_S = 2.0
+
+
+def _live_lock_timeout() -> float:
+    raw = os.environ.get(LIVE_LOCK_TIMEOUT_ENV, "").strip()
+    if raw:
+        try:
+            return max(0.0, float(raw))
+        except ValueError:
+            pass
+    return LIVE_LOCK_TIMEOUT_DEFAULT_S
+
+
+def _acquire_extraction_lock(live: bool) -> bool:
+    """Take ``_EXTRACTION_LOCK``. A drained batch blocks until it has it; a live
+    extraction waits at most :func:`_live_lock_timeout` and returns ``False``
+    when it could not."""
+    if not live:
+        _EXTRACTION_LOCK.acquire()
+        return True
+    return _EXTRACTION_LOCK.acquire(timeout=_live_lock_timeout())
+
+
+def _defer_for_busy_lock(state, client, messages: list[dict], on_paused: str) -> bool:
+    """A live extraction found the lock held by a worker batch: keep or queue
+    the messages like a read pause does (nothing is lost, nothing stalls).
+    ``False`` when neither is possible (the caller then waits for the lock)."""
+    n = len(messages)
+    if on_paused == ON_PAUSED_DEFER and n <= DEFER_MAX_MESSAGES:
+        logger.info(
+            "auto-extraction deferred: a background extraction is running (%d messages kept "
+            "for the next cycle)", n,
+        )
+        _set_flag(state, "_extraction_requeued", False)
+        _set_flag(state, "_extraction_deferred", True)
+        return True
+    if on_paused == ON_PAUSED_QUEUE and _enqueue_unprocessed(
+        state, client, messages, attempts=_outage_streak(state),
+    ):
+        logger.info(
+            "auto-extraction deferred: a background extraction is running (%d messages queued "
+            "for the next session)", n,
+        )
+        state.mark_messages_processed()
+        _set_flag(state, "_extraction_deferred", False)
+        _set_flag(state, "_extraction_requeued", True)
+        return True
+    return False
+
+
+@contextlib.contextmanager
+def _session_scope(relay, session_id_override: Optional[str]):
+    """Tag this extraction's relay calls with the ORIGINAL session (issue #494).
+
+    A real ``RelayClient`` takes the tag per call chain (a context variable the
+    header builder reads), so concurrent writes of the live session keep their
+    own tag. A relay without that seam (a test double) is mutated for the
+    duration, which the caller does inside the extraction lock; the old value
+    is restored afterwards."""
+    if session_id_override is None or relay is None:
+        yield
+        return
+    scope = getattr(type(relay), "session_override", None)
+    if callable(scope):
+        with relay.session_override(session_id_override or None):
+            yield
+        return
+    if not hasattr(relay, "_session_id"):
+        yield
+        return
+    saved = relay._session_id
+    relay._session_id = session_id_override or None
+    try:
+        yield
+    finally:
+        relay._session_id = saved
+
+
+
 def auto_extract(
     state: "AgentState",
     mode: str = "turn",
     llm_config=None,
     session_id_override: Optional[str] = None,
     on_paused: Optional[str] = None,
+    source_at: Optional[str] = None,
 ) -> list[str]:
     """Extract facts from conversation and store them.
 
@@ -862,6 +978,11 @@ def auto_extract(
             session (use when the buffer is about to be cleared); ``"blind"``
             extracts anyway and logs a WARNING. ``"defer"`` also falls back to
             blind past ``DEFER_MAX_MESSAGES`` waiting messages.
+        source_at: ISO 8601 UTC time the messages were said, for a drained
+            batch (#834). Stamps each stored fact's ``extracted_at`` (so its
+            ``created_at`` is the turn time, not the drain time), arms the
+            staleness guard of the judged write, and travels with a batch that
+            is queued again. ``None`` (the live path) changes nothing.
 
     An LLM upstream outage (the extraction call stayed rate-limited or down
     through its retry budget) never marks the window processed: it is kept
@@ -897,21 +1018,44 @@ def auto_extract(
     # stamped correctly, then restore. Reading it back inside the shutdown
     # handler below also lets a re-deferred drain re-enqueue the ORIGINAL id.
     relay = getattr(client, "_relay", None)
-    _saved_session_id = _SESSION_OVERRIDE_UNSET
-    if session_id_override is not None and relay is not None and hasattr(relay, "_session_id"):
-        _saved_session_id = relay._session_id
-        relay._session_id = session_id_override or None
 
     stored_texts: list[str] = []
 
     try:
         stamp_token = _FACT_SESSION_STAMP.set(session_id_override or None)
+        time_token = _FACT_TIME_STAMP.set(source_at or None)
         try:
-            with on_paused_policy(on_paused):
-                return _auto_extract_inner(
-                    state, mode, llm_config, messages, max_facts, client, stored_texts,
+            # A live extraction (no ``source_at``) never waits long on a worker
+            # batch: it defers to the next cycle instead (#835 review). A
+            # drained batch waits its turn.
+            if not _acquire_extraction_lock(live=source_at is None):
+                if _defer_for_busy_lock(state, client, messages, on_paused):
+                    return []
+                # Cannot defer: wait for the lock, and say why and for how long.
+                n_msgs = len(messages)
+                if on_paused == ON_PAUSED_DEFER:
+                    reason = f"{n_msgs} messages exceed the defer cap of {DEFER_MAX_MESSAGES}"
+                elif on_paused == ON_PAUSED_QUEUE:
+                    reason = "the pending-queue write failed"
+                else:
+                    reason = f"policy is {on_paused!r}"
+                waited_from = time.monotonic()
+                _EXTRACTION_LOCK.acquire()
+                logger.warning(
+                    "auto-extraction waited %.1fs for a background extraction: it could not defer (%s)",
+                    time.monotonic() - waited_from, reason,
                 )
+            try:
+                # The session tag is applied per call chain, inside the lock
+                # (see ``_session_scope``).
+                with on_paused_policy(on_paused), _session_scope(relay, session_id_override):
+                    return _auto_extract_inner(
+                        state, mode, llm_config, messages, max_facts, client, stored_texts,
+                    )
+            finally:
+                _EXTRACTION_LOCK.release()
         finally:
+            _FACT_TIME_STAMP.reset(time_token)
             _FACT_SESSION_STAMP.reset(stamp_token)
     except InterpreterShutdownError:
         # The host interpreter is shutting down (atexit chain in
@@ -924,15 +1068,21 @@ def auto_extract(
         # re-stamps facts with the original session. ``relay._session_id`` here
         # reflects any active override, so a re-deferred drain preserves it.
         owner = _owner_address(state)
-        source_session_id = getattr(relay, "_session_id", None) if relay is not None else None
+        if session_id_override is not None:
+            source_session_id = session_id_override or None
+        else:
+            source_session_id = getattr(relay, "_session_id", None) if relay is not None else None
         if owner:
             persisted = enqueue_messages(
                 owner, list(messages), session_id=source_session_id,
-                attempts=_outage_streak(state),
+                attempts=_outage_streak(state), source_at=source_at,
             )
         else:
             persisted = False
         if persisted:
+            # The drain tells "queued again" from "landed" by this flag, so a
+            # worker does not count the batch as landed (#835 review).
+            _set_flag(state, "_extraction_requeued", True)
             logger.warning(
                 "TotalReclaw: auto-extract deferred — interpreter shutdown "
                 "race; %d msg(s) queued for next-session drain.",
@@ -954,10 +1104,6 @@ def auto_extract(
         # unprocessed is harmless (state dies with the process anyway) and
         # makes the failure visible to any in-process retry path.
         return []
-    finally:
-        # Restore the relay session tag if we overrode it (issue #494).
-        if _saved_session_id is not _SESSION_OVERRIDE_UNSET:
-            relay._session_id = _saved_session_id
 
 
 def _auto_extract_inner(
@@ -1151,6 +1297,7 @@ def _auto_extract_inner(
     # Crystal together. Encrypted-blob-only via ``metadata.session_id``; absent
     # when there's no active conversation (unconfigured / pre-session).
     active_session_id = _FACT_SESSION_STAMP.get() or state.session_id
+    drained_source_at = _FACT_TIME_STAMP.get()
 
     # Facts the user explicitly forgot (#605).
     # #646/#650: resolve the account's earlier accepted writes before the write
@@ -1160,6 +1307,8 @@ def _auto_extract_inner(
     forget_ledger = _forget_ledger(client)
 
     judge_budget = JudgeBudget()
+    if drained_source_at:
+        _demote_stale_targets(facts, existing_memories, drained_source_at, judge_budget)
     # Old facts an UPDATE / DELETE of this batch already targets. They are about
     # to be tombstoned, so the judge neither compares against them nor targets
     # them a second time.
@@ -1294,6 +1443,9 @@ def _auto_extract_inner(
             }
             if active_session_id:
                 fact_dict["extra_metadata"] = {"session_id": active_session_id}
+            if drained_source_at:
+                # A drained batch: created_at is when the user said it (#834).
+                fact_dict["extracted_at"] = drained_source_at
             if fact.action == "UPDATE" and fact.existing_fact_id:
                 # Only read by the retry queue (internal#804); the writer ignores it.
                 fact_dict["existingFactId"] = fact.existing_fact_id
@@ -1405,6 +1557,7 @@ def _apply_judged_write(
     claimed_old_ids: set,
     llm_config,
     budget: JudgeBudget,
+    source_at: Optional[str] = None,
 ) -> str:
     """Judge-backed write gate for one ADD fact. Returns the action taken:
     ``store``, ``skip``, ``supersede`` or ``replace_pending``.
@@ -1419,7 +1572,16 @@ def _apply_judged_write(
       was an UPDATE with an ``existing_fact_id``, *fact* inherits it, so the old
       stored fact is still tombstoned. A ``pending-<i>`` id never reaches forget.
     * a judge failure falls back to the rules (``decide_write``).
+
+    ``source_at`` (default: the drained batch's time, :data:`_FACT_TIME_STAMP`)
+    arms the staleness guard (#834): the judge reads UPDATE / NEGATION /
+    SUPERSET as "the candidate is newer than the stored fact", which is false
+    for a late-drained batch. When such a pair's stored fact is newer than the
+    turn (plus ``STALE_SLACK_SECONDS``), the fact is skipped, never stored and
+    never superseding. A pair without ``created_at`` is not guarded.
     """
+    if source_at is None:
+        source_at = _FACT_TIME_STAMP.get()
     candidates = merge_candidates(
         client, existing_memories, in_batch, exclude_ids=claimed_old_ids,
     )
@@ -1443,6 +1605,16 @@ def _apply_judged_write(
     relation = decision.get("relation")
     cosine = match.get("similarity")
     sim = f"{cosine:.2f}" if isinstance(cosine, (int, float)) else "-"
+    if source_at and action != "skip":
+        stale = _stale_pair(source_at, decision.get("pairs") or [], candidates)
+        if stale is not None:
+            stale_id, stale_verdict = stale
+            budget.stale_skipped += 1
+            logger.info(
+                "Judge: stale fact skipped; %s is newer than the source turn (relation=%s, cosine=%s)",
+                stale_id, stale_verdict, sim,
+            )
+            return "skip"
     if action == "skip":
         logger.info(
             "Skipping %s duplicate of %s (relation=%s, cosine=%s, judged=%s)",
@@ -1497,6 +1669,68 @@ def _apply_judged_write(
     return "store"
 
 
+_NEWER_VERDICTS = frozenset({"UPDATE", "NEGATION", "SUPERSET"})
+
+
+def _demote_stale_targets(
+    facts: list, existing_memories: list[dict], source_at: str, budget: JudgeBudget,
+) -> None:
+    """Staleness guard for UPDATE / DELETE the extractor proposes on a drained
+    batch (#834 review). The extractor sees stored facts without times, so it
+    can name a fact that is newer than the turn being extracted. Such an UPDATE
+    becomes an ADD (it then passes the write gate, where the judged guard
+    applies) and such a DELETE is dropped; the newer fact stays."""
+    from ..subgraph_time import parse_subgraph_timestamp
+
+    source_epoch = parse_subgraph_timestamp(source_at)
+    if not source_epoch:
+        return
+    created = {
+        str(m.get("id")): m.get("created_at")
+        for m in existing_memories if isinstance(m, dict) and _is_epoch(m.get("created_at"))
+    }
+    for fact in facts:
+        if fact.action not in ("UPDATE", "DELETE") or not fact.existing_fact_id:
+            continue
+        ts = created.get(str(fact.existing_fact_id))
+        if ts is None or ts <= source_epoch + STALE_SLACK_SECONDS:
+            continue
+        logger.info(
+            "Judge: stale target skipped; %s is newer than the source turn (action=%s)",
+            fact.existing_fact_id, fact.action,
+        )
+        budget.stale_skipped += 1
+        if fact.action == "DELETE":
+            fact.action = "NOOP"
+        else:
+            fact.action = "ADD"
+        fact.existing_fact_id = None
+
+
+def _stale_pair(source_at: str, pairs: list, candidates: list[dict]) -> Optional[tuple[str, str]]:
+    """``(fact_id, verdict)`` of the first judged pair that reads the new fact
+    as newer (UPDATE / NEGATION / SUPERSET) while the stored fact is newer than
+    ``source_at`` by more than ``STALE_SLACK_SECONDS``; ``None`` when no pair is
+    (a missing ``created_at`` or an unparseable ``source_at`` never guards)."""
+    from ..subgraph_time import parse_subgraph_timestamp
+
+    source_epoch = parse_subgraph_timestamp(source_at)
+    if not source_epoch:
+        return None
+    created = {
+        str(c.get("id")): c.get("created_at")
+        for c in candidates if isinstance(c, dict) and _is_epoch(c.get("created_at"))
+    }
+    for pair in pairs:
+        if not isinstance(pair, dict) or pair.get("verdict") not in _NEWER_VERDICTS:
+            continue
+        fid = str(pair.get("fact_id") or "")
+        ts = created.get(fid)
+        if ts is not None and ts > source_epoch + STALE_SLACK_SECONDS:
+            return fid, str(pair["verdict"])
+    return None
+
+
 def _process_batch_results(
     client,
     chunk: list,
@@ -1508,14 +1742,20 @@ def _process_batch_results(
     """Per-fact bookkeeping after a batch: record stored facts and issue the
     UPDATE tombstones for replacements that landed. ``fact_ids[i]`` is the id
     of ``chunk[i]`` or falsy when it was not stored."""
-    for i, (fact, fact_embedding, _) in enumerate(chunk):
+    for i, (fact, fact_embedding, fact_dict) in enumerate(chunk):
         try:
             fact_id = fact_ids[i] if i < len(fact_ids) else None
             if fact_id:
                 stored_texts.append(fact.text)
                 # The next gate check (any path) sees this fact before
-                # the subgraph indexes it (#501).
-                record_write(client, fact_id, fact.text, fact_embedding)
+                # the subgraph indexes it (#501). A drained fact is recorded
+                # with the time of its turn, not the drain time (#834).
+                record_write(
+                    client, fact_id, fact.text, fact_embedding,
+                    created_at=_epoch_of(
+                        (fact_dict or {}).get("extracted_at") or _FACT_TIME_STAMP.get()
+                    ),
+                )
                 # For UPDATE: tombstone the old fact after the replacement
                 # has been successfully stored.
                 if fact.action == "UPDATE" and fact.existing_fact_id:
