@@ -28,6 +28,11 @@ on:
         required: false
         type: number
         default: 1
+      core-rc-number:
+        description: 'RC increment of the totalreclaw-core release that totalreclaw-memory depends on (only used when release-type=rc; empty means the same as rc-number; set it only with crate=totalreclaw-memory, because crate=all publishes core at rc-number)'
+        required: false
+        type: string
+        default: ''
       dry-run:
         description: 'Dry run (package only, no publish)'
         required: false
@@ -172,22 +177,46 @@ jobs:
             rust/totalreclaw-memory/target
           key: ${{ runner.os }}-cargo-memory-${{ hashFiles('rust/totalreclaw-memory/Cargo.lock') }}
 
+      - name: Resolve the totalreclaw-core version memory depends on
+        id: core
+        env:
+          RELEASE_TYPE: ${{ inputs.release-type }}
+          RC_NUMBER: ${{ inputs.rc-number }}
+          CORE_RC_NUMBER: ${{ inputs.core-rc-number }}
+        run: |
+          # This job runs on its own fresh checkout, so core's Cargo.toml holds
+          # only the BASE version (the `-rc.<N>` suffix is applied in-workflow
+          # on the publish-core runner and is not committed). Build the exact
+          # core version here: rc mode = `<base>-rc.<core-rc-number>` (defaults
+          # to rc-number), stable mode = `<base>`.
+          python3 <<'PY'
+          import os, re, pathlib, tomllib
+          base = tomllib.loads(pathlib.Path('rust/totalreclaw-core/Cargo.toml').read_text())['package']['version']
+          base = re.sub(r'-rc\.\d+$', '', base)
+          if os.environ['RELEASE_TYPE'] == 'rc':
+              n = os.environ['CORE_RC_NUMBER'].strip() or os.environ['RC_NUMBER']
+              version = f"{base}-rc.{n}"
+          else:
+              version = base
+          print(f"core dependency version: {version}")
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write(f"version={version}\n")
+          PY
+
       - name: Apply RC version suffix + pin core dep to RC (rc mode only)
         if: inputs.release-type == 'rc'
         run: |
           # Bump memory's own version AND rewrite its `totalreclaw-core` dep
           # from `version = "2.0"` to the exact `-rc.<N>` string, because
           # cargo's semver pre-release rule refuses to resolve `"2.0"` against
-          # a pre-release like `2.1.0-rc.1`. We read the RC'd core version
-          # straight from core's Cargo.toml (same workflow run mutated it).
+          # a pre-release like `2.1.0-rc.1`. The exact core version comes from
+          # the "Resolve the totalreclaw-core version" step above (this job's
+          # checkout only has core's base version, not the RC suffix).
           python3 <<'PY'
           import re, pathlib
           rc_num = "${{ inputs.rc-number }}"
 
-          # Read the core version that the publish-core job just set.
-          core_toml = pathlib.Path('rust/totalreclaw-core/Cargo.toml').read_text()
-          core_version_m = re.search(r'^version\s*=\s*"([^"]+)"', core_toml, re.MULTILINE)
-          core_version = core_version_m.group(1)
+          core_version = "${{ steps.core.outputs.version }}"
           print(f"core @ {core_version}")
 
           # Mutate memory's own version.
@@ -217,7 +246,6 @@ jobs:
           PY
 
       - name: Wait for core to be queryable on crates.io
-        if: needs.publish-core.result == 'success'
         run: |
           # crates.io index propagation can take a few seconds after publish.
           # Poll until the version we depend on shows up (or bail after ~2 min).
@@ -231,7 +259,9 @@ jobs:
           # validate-rc-exists step — this one is live on the default
           # `crate=all` publish-crates.yml run, not just the retired promote
           # workflow).
-          CORE_VERSION=$(python3 -c "import tomllib,sys; d=tomllib.load(open('rust/totalreclaw-core/Cargo.toml','rb')); print(d['package']['version'])")
+          # Runs for every memory publish (rc or stable, with or without a
+          # core publish in the same run) and verifies the exact version.
+          CORE_VERSION="${{ steps.core.outputs.version }}"
           echo "Waiting for totalreclaw-core@$CORE_VERSION on crates.io..."
           for i in $(seq 1 24); do
             if curl -sSf -H 'User-Agent: totalreclaw-ci (https://github.com/graphprotocol/totalreclaw)' "https://crates.io/api/v1/crates/totalreclaw-core/$CORE_VERSION" >/dev/null 2>&1; then
