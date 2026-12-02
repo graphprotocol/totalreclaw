@@ -567,3 +567,57 @@ def test_pass_errors_never_escape(env, auto_on):
         assert mp._MIRROR_WORKER.drain(timeout=5.0)
     with patch.object(mp._MIRROR_WORKER, "submit", side_effect=RuntimeError("no thread")):
         provider.on_session_end([])
+
+
+def test_forget_retry_does_not_restore_or_forget_the_new_fact(env):
+    """Pass 1 stores the new text but the forget fails. The old fact is then
+    tombstoned elsewhere (contradiction resolver), so on pass 2 the NEW fact is
+    the only close match of the old text. It must not be returned for the forget
+    and no second copy may be stored."""
+    state = _state()
+    provider = TotalReclawMemoryProvider(state)
+    _files(env, user=[OLD_LINE])
+    vault = Vault(state)
+    vault.run(state)
+    (old_id,) = vault.facts
+    real_forget, real_remember = vault.forget, vault.remember
+    forget_fails = {"on": True}
+
+    async def forget(args, st, **kw):
+        if forget_fails["on"]:
+            return json.dumps({"error": "relay down"})
+        return await real_forget(args, st, **kw)
+
+    async def remember(args, st, **kw):
+        if args["text"] in vault.facts.values():
+            return json.dumps({"stored": False, "already_stored": True})
+        return await real_remember(args, st, **kw)
+
+    vault.forget, vault.remember = forget, remember
+    _files(env, user=[NEW_LINE])
+    _mirror(provider, vault, "replace", "user", NEW_LINE, metadata={"previous_content": OLD_LINE})
+    assert vault.stored == [OLD_LINE, NEW_LINE]
+    (new_id,) = [i for i in vault.facts if i != old_id]
+
+    vault.facts.pop(old_id)  # tombstoned elsewhere, in between
+    forget_fails["on"] = False
+
+    async def only_new_matches(query, **kw):
+        # the recall for the old text finds only the new fact (very close)
+        return [RerankerResult(id=new_id, text=NEW_LINE, cosine_sim=0.95, embedding=[1.0, 0.0])]
+
+    state._client.recall = AsyncMock(side_effect=only_new_matches)
+    with patch("totalreclaw.hermes.tools.remember", side_effect=vault.remember), \
+         patch("totalreclaw.hermes.tools.forget", side_effect=vault.forget), \
+         patch("totalreclaw.embedding.get_embedding", return_value=[1.0, 0.0]):
+        summary = mr.reconcile(state, force=True)
+    assert vault.stored == [OLD_LINE, NEW_LINE]  # no second copy
+    assert vault.forgotten == []                 # the new fact is not forgotten
+    assert list(vault.facts) == [new_id]
+    assert summary["forgotten"] == 0
+
+
+def test_mirror_write_outcome_queued_for_batch_is_not_final():
+    from totalreclaw.hermes.tools import mirror_write_outcome
+
+    assert mirror_write_outcome({"stored": False, "queued_for_batch": True}) is False

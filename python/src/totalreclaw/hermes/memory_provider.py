@@ -221,7 +221,9 @@ def _same_fact(old: str, new: str) -> bool:
     return difflib.SequenceMatcher(None, a, b).ratio() >= SAME_FACT_RATIO
 
 
-def _find_mirrored_facts(state: "PluginState", text: str) -> List[str]:
+def _find_mirrored_facts(
+    state: "PluginState", text: str, exclude_text: Optional[str] = None,
+) -> List[str]:
     """IDs of the vault facts that ARE the built-in entry *text*.
 
     Searches the vault with the entry text (the same recall the
@@ -235,6 +237,11 @@ def _find_mirrored_facts(state: "PluginState", text: str) -> List[str]:
     Anything else (no candidate, two close candidates, too many identical
     copies, no embedding) returns ``[]``: the caller logs and skips rather
     than guess which memory to delete.
+
+    ``exclude_text`` is the NEW text of a replace: a candidate whose normalized
+    text equals it is the replacement itself (stored by an earlier pass whose
+    forget failed) and is never returned, so a retry cannot forget it or store
+    a second copy (internal#803).
     """
     from totalreclaw.agent.loop_runner import run_sync
     from totalreclaw.agent.state import _normalize_for_dedup
@@ -260,6 +267,10 @@ def _find_mirrored_facts(state: "PluginState", text: str) -> List[str]:
             max_candidates=state.get_max_candidate_pool(),
         )
     )
+
+    if exclude_text:
+        skip = _normalize_for_dedup(exclude_text)
+        results = [r for r in results if _normalize_for_dedup(r.text or "") != skip]
 
     exact = [r.id for r in results if _normalize_for_dedup(r.text or "") == wanted]
     if exact:
@@ -921,7 +932,7 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         old_ids: List[str] = []
         if supersede:
             try:
-                old_ids = _find_mirrored_facts(self._state, previous)
+                old_ids = _find_mirrored_facts(self._state, previous, exclude_text=text)
             except Exception as exc:  # e.g. reads paused: still store the new entry
                 logger.info("memory mirror: old-entry lookup failed: %s", exc)
         if not _mirror_remember(self._state, {"text": text}, exclude_ids=old_ids):

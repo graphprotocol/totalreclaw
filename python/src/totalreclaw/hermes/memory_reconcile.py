@@ -315,7 +315,7 @@ def reconcile(
             old_ids: List[str] = []
             if _same_fact(old, new):
                 try:
-                    old_ids = _find_mirrored_facts(state, old)
+                    old_ids = _find_mirrored_facts(state, old, exclude_text=new)
                 except Exception as exc:
                     logger.debug("memory reconcile: lookup failed: %s", exc)
                     counts["deferred"] += 1

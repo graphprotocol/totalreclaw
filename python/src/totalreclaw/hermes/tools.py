@@ -570,6 +570,10 @@ def mirror_write_outcome(out: dict) -> object:
         return False
     if out.get("stored") is True:
         return True
+    if out.get("queued_for_batch"):
+        # Only returned with ``_collect`` (the write is handed to a batch and its
+        # outcome comes later): never final here, so not stored.
+        return False
     if out.get("already_stored") or out.get("skipped") == "forgotten":
         return "skipped"
     if out.get("blocked") in ("sensitive", "agent_self_directive"):
