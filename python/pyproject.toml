@@ -75,7 +75,10 @@ dependencies = [
     # >=2.8.0rc1: the client now calls the same-fact judge functions and
     # needs the behaviour of core PR #814, first shipped in core 2.8.0. The
     # floor moves to `>=2.8.0` in the stable PR.
-    "totalreclaw-core>=2.8.0rc1,<3.0.0",
+    # >=2.8.0rc3: `generate_query_blind_indices` (query stop-word filter,
+    # internal plan 2026-12-01) first ships in core 2.8.0rc3. `search_facts`
+    # calls it with no fallback to the unfiltered function.
+    "totalreclaw-core>=2.8.0rc3,<3.0.0",
     # <1: httpx 1.0 (pre-releases on PyPI since 2026-08-31, e.g. 1.0.dev6) is a
     # rewrite with no `httpx.HTTPStatusError`, which `relay.py` subclasses at
     # import time (`RelayReadError`, #662). Any `pip install --pre totalreclaw`
