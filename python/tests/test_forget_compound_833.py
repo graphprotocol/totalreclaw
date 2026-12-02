@@ -12,6 +12,7 @@ from totalreclaw.agent.loop_runner import run_sync
 from totalreclaw.agent.same_fact_judge_runner import JudgeBudget
 
 from tests.test_forget_sticks_605 import (  # noqa: F401  (env is a fixture)
+    PGB,
     VEG,
     _at,
     _embed_from,
@@ -267,3 +268,91 @@ def test_833_auto_unit_judge_failure_falls_back_to_the_rules(env):
          patch("totalreclaw.agent.lifecycle.judge_forget_decision", new=flaky):
         why = _judged_restates_forgotten(COMPOUND, table[COMPOUND], ledger, object(), JudgeBudget())
     assert why and "restates forgotten fact f2" in why and "unit" in why
+
+
+# -- review nits (R166) --------------------------------------------------------
+
+
+def test_check_units_keeps_abbreviations_inside_a_unit():
+    from totalreclaw.forget_guard import check_units
+
+    units = check_units("We met Dr. Smith at 5 p.m. yesterday. It was sunny. User doesn't eat meat.")
+    assert units == ["We met Dr. Smith at 5 p.m. yesterday.", "It was sunny.", "User doesn't eat meat."]
+    assert check_units("Mr. J. Smith likes jazz. User doesn't eat meat.") == [
+        "Mr. J. Smith likes jazz.",
+        "User doesn't eat meat.",
+    ]
+
+
+def test_833_explicit_judge_does_not_starve_the_units(env, monkeypatch):
+    """Two related ledger entries must not use both judge calls on the whole text."""
+    import math
+
+    from totalreclaw.hermes import tools
+
+    monkeypatch.setenv("TOTALRECLAW_SAME_FACT_JUDGE", "on")
+    state, client, vault = env
+    _forget(state, "f1")
+    _forget(state, "f2")
+    pgb_text = client.forget_ledger.entries()[0]["text"]
+    v, p = fake_embedding(VEG), fake_embedding(pgb_text)
+    whole = [a + b for a, b in zip(v, p)]
+    n = math.sqrt(sum(x * x for x in whole))
+    table = {
+        COMPOUND: [x / n for x in whole],  # ~0.73 to both entries: both are judge candidates
+        CLAUSE: _at(0.7, 100),
+        REST: _at(0.1, 102),
+    }
+    calls = []
+
+    async def judge(llm_config, existing, candidate, timeout, gate):
+        calls.append((existing, candidate))
+        return "SAME" if (existing == VEG and candidate == CLAUSE) else "UNRELATED"
+
+    with patch("totalreclaw.embedding.get_embedding", new=_embed_from(table)), \
+         patch.object(tools, "_read_hermes_llm_config", return_value=object()), \
+         patch("totalreclaw.agent.same_fact_judge_runner._judge_one", new=judge):
+        out = json.loads(run_sync(tools.remember({"text": COMPOUND}, state)))
+    assert out["confirmation_required"] == "restates_forgotten" and out["fact_id"] == "f2"
+    assert len(calls) == 2
+
+
+def test_833_explicit_units_are_embedded_lazily(env, monkeypatch):
+    from totalreclaw.forgotten_confirm import _judged_match
+
+    entries = [{"id": "f2", "text": VEG, "embedding": fake_embedding(VEG)}]
+    embedded = []
+
+    async def judge(llm_config, existing, candidate, timeout, gate):
+        return "UNRELATED"
+
+    text = "Sentence one is about jazz. Sentence two is about jazz. Sentence three is about jazz. Sentence four is about jazz."
+
+    def embed(t):
+        embedded.append(t)
+        return _at(0.7, 100)
+
+    with patch("totalreclaw.agent.same_fact_judge_runner._judge_one", new=judge):
+        assert run_sync(_judged_match(text, _at(0.7, 101), entries, embed, object())) is None
+    assert len(embedded) == 1  # whole text used 1 call, 1 call left: one unit judged
+
+
+def test_833_auto_path_checks_units_with_the_judge_off(env, caplog):
+    import logging
+
+    from totalreclaw.agent.lifecycle import auto_extract
+    from tests.test_forget_sticks_605 import _extract_returning
+
+    state, client, vault = env  # conftest sets TOTALRECLAW_SAME_FACT_JUDGE=off
+    _forget(state, "f2")
+    state.add_message("user", "I order the lentil curry there, no meat.")
+    state.add_message("assistant", "Noted.")
+    with caplog.at_level(logging.INFO), \
+         patch("totalreclaw.embedding.get_embedding", new=_embed_from(_table())), \
+         _extract_returning([(COMPOUND, "claim")]):
+        assert auto_extract(state) == []
+    assert any(
+        "Skipping extracted ADD: restates forgotten fact f2 (paraphrase, unit)" in r.getMessage()
+        for r in caplog.records
+    )
+    assert vault.active_texts() == [PGB]

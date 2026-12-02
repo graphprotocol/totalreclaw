@@ -47,24 +47,34 @@ async def _judged_match(
     calls. Fails open: any error is no match."""
     from .agent.same_fact_judge_runner import JudgeBudget, judge_forget_decision
 
-    budget = JudgeBudget(max_calls=JUDGE_MAX_CALLS)
-    candidates: list[tuple[str, Optional[Sequence[float]]]] = [(text, embedding)]
-    for unit in check_units(text):
-        try:
-            candidates.append((unit, embed_fn(unit)))
-        except Exception:  # noqa: BLE001
-            candidates.append((unit, None))
-    for cand_text, cand_emb in candidates:
-        if budget.calls >= JUDGE_MAX_CALLS:
+    units = check_units(text)
+    # With units to check, the whole-text phase gets one call at most, so a
+    # unit always has a slot (two related ledger entries would otherwise use
+    # both calls on the whole text).
+    whole_budget = JudgeBudget(max_calls=1 if units else JUDGE_MAX_CALLS)
+    try:
+        m = await judge_forget_decision(llm_config, text, embedding, entries, whole_budget)
+    except Exception as exc:  # noqa: BLE001 - fail open
+        logger.debug("forgotten confirm: judge failed: %s", type(exc).__name__)
+        return None
+    # A deletion note is not a restatement the user must confirm.
+    if m and m.get("id") and m.get("reason") != "forget_request":
+        return {**m, "unit": False}
+    unit_budget = JudgeBudget(max_calls=JUDGE_MAX_CALLS - whole_budget.calls)
+    for unit in units:
+        if unit_budget.calls >= unit_budget.max_calls:
             break
         try:
-            m = await judge_forget_decision(llm_config, cand_text, cand_emb, entries, budget)
+            unit_emb = embed_fn(unit)  # lazily: only while a call slot is left
+        except Exception:  # noqa: BLE001
+            unit_emb = None
+        try:
+            m = await judge_forget_decision(llm_config, unit, unit_emb, entries, unit_budget)
         except Exception as exc:  # noqa: BLE001 - fail open
             logger.debug("forgotten confirm: judge failed: %s", type(exc).__name__)
             return None
-        # A deletion note is not a restatement the user must confirm.
         if m and m.get("id") and m.get("reason") != "forget_request":
-            return {**m, "unit": cand_text is not text}
+            return {**m, "unit": True}
     return None
 
 

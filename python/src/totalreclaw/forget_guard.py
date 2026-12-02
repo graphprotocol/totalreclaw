@@ -306,6 +306,23 @@ _UNIT_SPLIT_RE = re.compile(r"(?<=[.!?;])\s+|\s+\u2014\s+")
 MAX_CHECK_UNITS = 4
 
 
+#: Words (lowercase, with the dot) after which a sentence split is not a split.
+_ABBREVIATIONS = frozenset((
+    "dr.", "mr.", "mrs.", "ms.", "st.", "prof.", "sr.", "jr.", "vs.",
+    "p.m.", "a.m.", "e.g.", "i.e.",
+))
+
+
+def _ends_in_abbreviation(part: str) -> bool:
+    """True when *part* ends in a common abbreviation or a single capital
+    letter and a dot (an initial)."""
+    words = part.split()
+    if not words:
+        return False
+    last = words[-1]
+    return last.lower() in _ABBREVIATIONS or re.fullmatch(r"[A-Z]\.", last) is not None
+
+
 def check_units(text: str) -> list[str]:
     """Sentence units of a compound *text* for the forget check (internal#833).
 
@@ -320,11 +337,22 @@ def check_units(text: str) -> list[str]:
     """
     if not isinstance(text, str) or not text.strip():
         return []
-    units = []
+    # Merge a fragment that ends mid-abbreviation or on an initial ("Dr.",
+    # "p.m.", "J.") into the next piece, so "We met Dr. Smith at 5 p.m.
+    # yesterday." stays one unit and does not eat the unit cap.
+    merged: list[str] = []
+    carry = ""
     for part in _UNIT_SPLIT_RE.split(text.strip()):
         part = part.strip()
-        if part and _tokens_and_anchors(part)[0]:
-            units.append(part)
+        if not part:
+            continue
+        part = f"{carry} {part}".strip() if carry else part
+        carry = part if _ends_in_abbreviation(part) else ""
+        if not carry:
+            merged.append(part)
+    if carry:
+        merged.append(carry)
+    units = [p for p in merged if _tokens_and_anchors(p)[0]]
     if len(units) < 2:
         return []
     return units[:MAX_CHECK_UNITS]

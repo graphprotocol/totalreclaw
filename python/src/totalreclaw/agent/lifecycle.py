@@ -491,12 +491,15 @@ def _restates_forgotten(
     if ledger is None:
         return None
     try:
-        match = ledger.match(text, embedding)
+        from totalreclaw.embedding import get_embedding
+
+        match = match_forgotten_units(text, embedding, ledger.entries(), get_embedding)
     except Exception as e:
         logger.debug("forget ledger match failed: %s", type(e).__name__)
         return None
     if match:
-        return f"restates forgotten fact {match.get('id', '?')} ({match.get('reason', '?')})"
+        reason = f"{match.get('reason', '?')}, unit" if match.get("unit") else match.get("reason", "?")
+        return f"restates forgotten fact {match.get('id', '?')} ({reason})"
     return None
 
 
