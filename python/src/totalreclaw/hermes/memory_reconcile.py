@@ -315,7 +315,7 @@ def reconcile(
             old_ids: List[str] = []
             if _same_fact(old, new):
                 try:
-                    old_ids = _find_mirrored_facts(state, old)
+                    old_ids = _find_mirrored_facts(state, old, exclude_text=new)
                 except Exception as exc:
                     logger.debug("memory reconcile: lookup failed: %s", exc)
                     counts["deferred"] += 1
@@ -328,8 +328,14 @@ def reconcile(
             if not stored:
                 counts["deferred"] += 1
                 continue
+            forgot = _mirror_forget(state, old_ids)
+            counts["forgotten"] += forgot
+            if forgot < len(old_ids):
+                # Old fact still active: keep the pair in the snapshot so the next
+                # pass finds the new text already stored and retries the forget.
+                counts["deferred"] += 1
+                continue
             counts["changed"] += 1
-            counts["forgotten"] += _mirror_forget(state, old_ids)
             snap.discard(target, old)
             snap.add(target, new)
             snap.save()

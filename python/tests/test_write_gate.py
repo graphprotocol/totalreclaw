@@ -409,6 +409,30 @@ def test_mirror_replace_is_not_blocked_by_the_fact_it_replaces():
     assert client.writes == ["User is vegetarian!"]
 
 
+def test_mirror_remember_suppressed_by_f7_is_not_stored():
+    """internal#803: F7 suppression writes nothing, so it is not a success."""
+    from totalreclaw.hermes.memory_provider import _mirror_remember
+
+    client = LaggyClient()
+    state = _plugin_state(client)
+    with patch.object(state, "manual_remember_is_dup_of_pending", return_value=True):
+        assert _mirror_remember(state, {"text": "User lives in Porto"}) is False
+    assert client.writes == []
+
+
+def test_mirror_remember_suppressed_with_exclude_ids_is_not_stored():
+    """internal#803: with ``exclude_ids`` (a replace) a suppressed write reports
+    not stored. The replace flow itself is tested in test_hermes_memory_reconcile."""
+    from totalreclaw.hermes.memory_provider import _mirror_remember
+
+    client = LaggyClient()
+    old = client.seed("User is vegetarian")
+    state = _plugin_state(client)
+    with patch.object(state, "manual_remember_is_dup_of_pending", return_value=True):
+        assert _mirror_remember(state, {"text": "User is vegan"}, exclude_ids=[old]) is False
+    assert client.forgotten == [] and old in client.facts
+
+
 # -- ledger ------------------------------------------------------------------------
 
 
