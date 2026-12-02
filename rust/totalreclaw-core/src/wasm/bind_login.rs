@@ -18,14 +18,15 @@ fn parse_challenge(challenge_json: &str) -> Result<LoginChallenge, JsError> {
 #[cfg(feature = "managed")]
 #[wasm_bindgen(js_name = "loginMessage")]
 pub fn wasm_login_message(challenge_json: &str) -> Result<String, JsError> {
-    Ok(parse_challenge(challenge_json)?.message())
+    parse_challenge(challenge_json)?.message().map_err(to_js_error)
 }
 
 /// 32-byte login digest as a hex string (no `0x`).
 #[cfg(feature = "managed")]
 #[wasm_bindgen(js_name = "loginDigest")]
 pub fn wasm_login_digest(challenge_json: &str) -> Result<String, JsError> {
-    Ok(hex::encode(parse_challenge(challenge_json)?.digest()))
+    let digest = parse_challenge(challenge_json)?.digest().map_err(to_js_error)?;
+    Ok(hex::encode(digest))
 }
 
 /// Sign a login challenge with the owner private key.

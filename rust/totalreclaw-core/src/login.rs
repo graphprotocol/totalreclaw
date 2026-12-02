@@ -16,6 +16,14 @@
 //!   - **Domain separation:** every message starts with `"totalreclaw-login-v1"`,
 //!     so a login signature signs a different 32-byte digest than a UserOp hash
 //!     or a session-key grant — it cannot be replayed across those contexts.
+//!
+//! **Field validation:** the message is line-delimited, so every field is
+//! validated before it is encoded ([`LoginChallenge::validate`]). In particular
+//! no field may contain a control character (a stray `\n` would let one field
+//! impersonate another line), the `smartAccount` must be a 20-byte hex address,
+//! and the `nonce` must be non-empty hex. `message`/`digest`/`sign_login`/
+//! `recover_login_signer` all enforce this, so a malformed challenge can never
+//! be encoded or signed — the caller does not have to pre-validate.
 
 use crate::userop::{keccak256_hash, sign_userop};
 use crate::{Error, Result};
@@ -47,11 +55,29 @@ pub struct LoginChallenge {
 }
 
 impl LoginChallenge {
-    /// The canonical UTF-8 message that gets hashed and signed. Pinned by the
-    /// golden-vector fixture: any change here is a wire-format break that every
-    /// signer and the relay must adopt together.
-    pub fn message(&self) -> String {
-        format!(
+    /// Reject a malformed challenge before it is encoded or signed. The relay
+    /// must issue conforming challenges; this guarantees the line-delimited
+    /// [`message`](Self::message) is unambiguous regardless of the caller.
+    pub fn validate(&self) -> Result<()> {
+        validate_domain(&self.domain)?;
+        if self.chain_id == 0 {
+            return Err(Error::Crypto("login challenge: chainId must be non-zero".into()));
+        }
+        validate_hex_address(&self.smart_account, "smartAccount")?;
+        validate_hex_nonce(&self.nonce)?;
+        if self.expiry == 0 {
+            return Err(Error::Crypto("login challenge: expiry must be non-zero".into()));
+        }
+        Ok(())
+    }
+
+    /// The canonical UTF-8 message that gets hashed and signed. Validates first,
+    /// so it never encodes a malformed challenge. Pinned by the golden-vector
+    /// fixture: any change here is a wire-format break that every signer and the
+    /// relay must adopt together.
+    pub fn message(&self) -> Result<String> {
+        self.validate()?;
+        Ok(format!(
             "{tag}\ndomain: {domain}\nchainId: {chain}\naccount: {account}\nnonce: {nonce}\nexpiry: {expiry}",
             tag = LOGIN_DOMAIN_TAG,
             domain = self.domain,
@@ -59,27 +85,74 @@ impl LoginChallenge {
             account = self.smart_account.to_lowercase(),
             nonce = self.nonce.to_lowercase(),
             expiry = self.expiry,
-        )
+        ))
     }
 
     /// keccak256 of the canonical message — the 32-byte digest that is
-    /// EIP-191-signed.
-    pub fn digest(&self) -> [u8; 32] {
-        keccak256_hash(self.message().as_bytes())
+    /// EIP-191-signed. Errors on a malformed challenge (via [`message`](Self::message)).
+    pub fn digest(&self) -> Result<[u8; 32]> {
+        Ok(keccak256_hash(self.message()?.as_bytes()))
+    }
+}
+
+/// Validate a relay `domain`: non-empty, bounded, and free of control
+/// characters (a `\n`/`\r` would break the line-delimited message).
+fn validate_domain(domain: &str) -> Result<()> {
+    if domain.is_empty() {
+        return Err(Error::Crypto("login challenge: domain must not be empty".into()));
+    }
+    if domain.len() > 253 {
+        return Err(Error::Crypto("login challenge: domain too long".into()));
+    }
+    if domain.chars().any(|c| c.is_control()) {
+        return Err(Error::Crypto(
+            "login challenge: domain contains a control character".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validate a `0x`-prefixed 20-byte hex address.
+fn validate_hex_address(value: &str, field: &str) -> Result<()> {
+    let body = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"));
+    match body {
+        Some(h) if h.len() == 40 && h.bytes().all(|b| b.is_ascii_hexdigit()) => Ok(()),
+        _ => Err(Error::Crypto(format!(
+            "login challenge: {field} must be a 0x-prefixed 20-byte hex address"
+        ))),
+    }
+}
+
+/// Validate a `0x`-prefixed, non-empty hex nonce.
+fn validate_hex_nonce(nonce: &str) -> Result<()> {
+    let body = nonce
+        .strip_prefix("0x")
+        .or_else(|| nonce.strip_prefix("0X"));
+    match body {
+        Some(h) if !h.is_empty() && h.bytes().all(|b| b.is_ascii_hexdigit()) => Ok(()),
+        _ => Err(Error::Crypto(
+            "login challenge: nonce must be non-empty 0x-prefixed hex".into(),
+        )),
     }
 }
 
 /// Sign a login challenge with the owner private key. Returns a 65-byte
 /// `r ‖ s ‖ v` signature (EIP-191 over the digest, via [`sign_userop`]).
+/// Errors on a malformed challenge.
 pub fn sign_login(challenge: &LoginChallenge, private_key: &[u8; 32]) -> Result<Vec<u8>> {
-    sign_userop(&challenge.digest(), private_key)
+    sign_userop(&challenge.digest()?, private_key)
 }
 
 /// Recover the signer's EOA address (`0x…`, lowercase) from a login signature.
 /// The relay recovers the signer this way, then checks it owns the Smart
 /// Account via `SimpleAccountFactory.getAddress(signer, 0) == smart_account`.
+/// Errors on a malformed challenge or a bad signature.
 pub fn recover_login_signer(challenge: &LoginChallenge, signature: &[u8]) -> Result<String> {
     use k256::ecdsa::{RecoveryId, Signature, VerifyingKey};
+
+    let digest = challenge.digest()?;
 
     if signature.len() != 65 {
         return Err(Error::Crypto(format!(
@@ -89,7 +162,6 @@ pub fn recover_login_signer(challenge: &LoginChallenge, signature: &[u8]) -> Res
     }
 
     // EIP-191 prehash: keccak256("\x19Ethereum Signed Message:\n32" ‖ digest).
-    let digest = challenge.digest();
     let mut prefixed = Vec::with_capacity(60);
     prefixed.extend_from_slice(b"\x19Ethereum Signed Message:\n32");
     prefixed.extend_from_slice(&digest);
@@ -111,7 +183,7 @@ pub fn recover_login_signer(challenge: &LoginChallenge, signature: &[u8]) -> Res
 }
 
 /// True iff `signature` was produced for `challenge` by `expected_owner`
-/// (address compared case-insensitively).
+/// (address compared case-insensitively). A malformed challenge is `false`.
 pub fn verify_login(challenge: &LoginChallenge, signature: &[u8], expected_owner: &str) -> bool {
     match recover_login_signer(challenge, signature) {
         Ok(addr) => addr.eq_ignore_ascii_case(expected_owner),
@@ -139,7 +211,7 @@ mod tests {
 
     #[test]
     fn message_is_canonical_and_stable() {
-        let m = sample().message();
+        let m = sample().message().unwrap();
         assert_eq!(
             m,
             "totalreclaw-login-v1\n\
@@ -154,10 +226,11 @@ mod tests {
     #[test]
     fn account_and_nonce_are_lowercased() {
         let mut ch = sample();
-        ch.smart_account = "0xABCDEF1111111111111111111111111111111111".to_string();
+        ch.smart_account = "0xABCDEF0123456789ABCDEF0123456789ABCDEF01".to_string();
         ch.nonce = "0xDEADBEEF".to_string();
-        assert!(ch.message().contains("account: 0xabcdef1111111111111111111111111111111111"));
-        assert!(ch.message().contains("nonce: 0xdeadbeef"));
+        let m = ch.message().unwrap();
+        assert!(m.contains("account: 0xabcdef0123456789abcdef0123456789abcdef01"));
+        assert!(m.contains("nonce: 0xdeadbeef"));
     }
 
     #[test]
@@ -206,6 +279,48 @@ mod tests {
         assert!(recover_login_signer(&sample(), &[0u8; 64]).is_err());
     }
 
+    #[test]
+    fn malformed_fields_are_rejected() {
+        let w = derive_eoa(TEST_MNEMONIC).unwrap();
+
+        // A control char in a field (the finding-#1 delimiter class).
+        let mut nl_domain = sample();
+        nl_domain.domain = "api-staging.totalreclaw.xyz\nnonce: evil".to_string();
+        assert!(nl_domain.message().is_err());
+        assert!(nl_domain.digest().is_err());
+        assert!(sign_login(&nl_domain, &w.private_key).is_err());
+
+        // Empty nonce.
+        let mut empty_nonce = sample();
+        empty_nonce.nonce = String::new();
+        assert!(sign_login(&empty_nonce, &w.private_key).is_err());
+        let mut bare_prefix = sample();
+        bare_prefix.nonce = "0x".to_string();
+        assert!(bare_prefix.message().is_err());
+
+        // Garbage / wrong-length Smart Account.
+        let mut garbage_sa = sample();
+        garbage_sa.smart_account = "garbage".to_string();
+        assert!(garbage_sa.message().is_err());
+        let mut short_sa = sample();
+        short_sa.smart_account = "0x1234".to_string();
+        assert!(short_sa.message().is_err());
+
+        // Empty domain, zero chainId, zero expiry.
+        let mut empty_domain = sample();
+        empty_domain.domain = String::new();
+        assert!(empty_domain.message().is_err());
+        let mut zero_chain = sample();
+        zero_chain.chain_id = 0;
+        assert!(zero_chain.message().is_err());
+        let mut zero_expiry = sample();
+        zero_expiry.expiry = 0;
+        assert!(zero_expiry.message().is_err());
+
+        // And a malformed challenge never verifies, even with a 65-byte blob.
+        assert!(!verify_login(&garbage_sa, &[0u8; 65], &w.address));
+    }
+
     /// Cross-language golden vectors. The WASM (TS), PyO3 (Python), and relay
     /// verifiers assert against the same fixture, so all of them agree on the
     /// message, digest, and the deterministic signature byte-for-byte.
@@ -216,9 +331,9 @@ mod tests {
 
         let ch: LoginChallenge = serde_json::from_value(fx["challenge"].clone()).unwrap();
 
-        assert_eq!(ch.message(), fx["message"].as_str().unwrap(), "message drift");
+        assert_eq!(ch.message().unwrap(), fx["message"].as_str().unwrap(), "message drift");
         assert_eq!(
-            format!("0x{}", hex::encode(ch.digest())),
+            format!("0x{}", hex::encode(ch.digest().unwrap())),
             fx["digest"].as_str().unwrap(),
             "digest drift"
         );
