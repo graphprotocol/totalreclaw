@@ -597,13 +597,16 @@ async def check_store(
     *,
     mode: str,
     exclude_ids: Iterable[str] = (),
+    log_decision: bool = True,
 ) -> GateDecision:
     """Gate one write: fetch topical candidates, add the ledger, decide.
 
     A failed subgraph read (reads paused, network) degrades to the ledger
     plus the cached view of facts this process saw
     (``VIEW_CACHE_TTL_SECONDS``), so writes are never blocked by a read
-    failure. Interpreter shutdown errors propagate.
+    failure. Interpreter shutdown errors propagate. ``log_decision=False``
+    silences the ``write gate:`` line for a probe whose verdict is not the
+    gate's decision (the forced-remember pin probe).
     """
     from .agent.loop_runner import InterpreterShutdownError, is_interpreter_shutdown_error
 
@@ -634,7 +637,7 @@ async def check_store(
             )
     candidates = merge_candidates(client, topical, exclude_ids=exclude_ids)
     decision = decide_write(text, embedding, candidates, mode=mode)
-    if decision.match is not None:
+    if log_decision and decision.match is not None:
         logger.info(
             "write gate: action=%s kind=%s sim=%.3f pinned=%s mode=%s",
             decision.action, decision.match.kind, decision.match.similarity,

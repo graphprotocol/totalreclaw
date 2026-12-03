@@ -412,9 +412,18 @@ async def remember(
             force_write and gate_mode is None and not kwargs.get("_from_mirror")
             and not kwargs.get("_skip_confirm") and decision.action == "store"
         ):
-            probe = await check_store(client, text, embedding, mode="explicit", exclude_ids=gate_exclude_ids)
-            if probe.action == "confirm" and probe.match is not None and probe.match.pinned:
-                pin_hit = probe.match
+            probe = await check_store(
+                client, text, embedding, mode="explicit", exclude_ids=gate_exclude_ids,
+                log_decision=False,
+            )
+            if probe.action == "confirm" and probe.match is not None:
+                if probe.match.pinned:
+                    pin_hit = probe.match
+                else:
+                    logger.info(
+                        "totalreclaw_remember force=true: near-duplicate check skipped by the caller "
+                        "(kind=%s sim=%.3f)", probe.match.kind, probe.match.similarity,
+                    )
         # ``_skip_confirm``: internal bookkeeping writes with no agent to ask
         # (the import-memory persist note passes it).
         if pin_hit is not None and not kwargs.get("_skip_confirm"):
@@ -499,6 +508,8 @@ async def remember(
             **write_kw,
         )
         record_write(client, fact_id, text, embedding)
+        if replaces_id is not None:
+            _record_curated(fact_id, "replaces")
         result = {
             "stored": True,
             "fact_id": fact_id,
@@ -589,6 +600,18 @@ def mirror_write_outcome(out: dict) -> object:
     if out.get("blocked") in ("sensitive", "agent_self_directive"):
         return "skipped"
     return False
+
+
+def _record_curated(new_id, via: str) -> None:
+    """Note a fact the user just curated (internal#847). Never changes a tool result."""
+    if not isinstance(new_id, str) or not new_id:
+        return
+    try:
+        from totalreclaw import curated_ledger
+
+        curated_ledger.record(new_id, via)
+    except Exception as e:  # noqa: BLE001
+        logger.debug("curated ledger record failed (%s)", type(e).__name__)
 
 
 async def remember_many(
@@ -847,6 +870,7 @@ async def pin(args: dict, state: "PluginState", **kwargs) -> str:
 
     try:
         result = await client.pin_fact(fact_id, profile="interactive")
+        _record_curated(result.get("new_fact_id"), "pin")
         response = {
             "pinned": True,
             "fact_id": result.get("fact_id"),
@@ -893,6 +917,7 @@ async def unpin(args: dict, state: "PluginState", **kwargs) -> str:
         if notice is not None:
             return json.dumps(notice)
         result = await client.unpin_fact(fact_id, profile="interactive")
+        _record_curated(result.get("new_fact_id"), "unpin")
         response = {
             "unpinned": True,
             "fact_id": result.get("fact_id"),
@@ -947,6 +972,7 @@ async def retype(args: dict, state: "PluginState", **kwargs) -> str:
         )
         if not result.get("success"):
             return json.dumps({"error": result.get("error", "retype failed")})
+        _record_curated(result.get("new_fact_id"), "retype")
         response = {
             "retyped": True,
             "fact_id": result.get("fact_id"),
@@ -999,6 +1025,7 @@ async def set_scope(args: dict, state: "PluginState", **kwargs) -> str:
         )
         if not result.get("success"):
             return json.dumps({"error": result.get("error", "set_scope failed")})
+        _record_curated(result.get("new_fact_id"), "set_scope")
         response = {
             "scope_set": True,
             "fact_id": result.get("fact_id"),

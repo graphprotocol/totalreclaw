@@ -95,7 +95,7 @@ def _write_outcome_kind(exc: BaseException) -> str:
     return ""
 
 
-from .. import read_backoff
+from .. import curated_ledger, read_backoff
 from ..relay import (
     ReadBlockState,
     RelayReadBlocked,
@@ -629,6 +629,10 @@ _FACT_TIME_STAMP: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar
 #: A stored fact newer than the drained turn by more than this is "newer than
 #: the source" for the staleness guard (covers journal-to-store latency).
 STALE_SLACK_SECONDS = 60.0
+
+#: A fact the user curated through a tool this recently is never superseded by
+#: the auto path (internal#847).
+CURATED_PROTECT_SECONDS = 2 * 3600.0
 
 # One auto-extraction at a time per process (#835): the background drain worker
 # and the live turn must not write against the same dedup view at once.
@@ -1312,7 +1316,9 @@ def _auto_extract_inner(
     if drained_source_at:
         _demote_stale_targets(facts, existing_memories, drained_source_at, judge_budget)
     # Protected targets (internal#842): live and drained batches alike.
-    _demote_protected_targets(facts, existing_memories, judge_budget, client)
+    _demote_protected_targets(
+        facts, existing_memories, judge_budget, client, source_at=drained_source_at,
+    )
     # Old facts an UPDATE / DELETE of this batch already targets. They are about
     # to be tombstoned, so the judge neither compares against them nor targets
     # them a second time.
@@ -1627,7 +1633,7 @@ def _apply_judged_write(
         return "skip"
     if action == "supersede":
         target_text = _candidate_text(candidates, match_id)
-        reason = _protected_target_reason(fact, match_id, target_text, relation)
+        reason = _protected_target_reason(fact, match_id, target_text, relation, source_at=source_at)
         if reason:
             budget.protected_skipped += 1
             logger.info(
@@ -1675,6 +1681,7 @@ def _apply_judged_write(
             # merge_candidates excluded it; its text can only come from existing_memories.
             reason = _protected_target_reason(
                 fact, inherited, _candidate_text(existing_memories, inherited),
+                source_at=source_at,
             )
             if reason:
                 budget.protected_skipped += 1
@@ -1711,15 +1718,31 @@ def _candidate_text(candidates, fact_id: str) -> Optional[str]:
 
 def _protected_target_reason(
     fact, target_id: str, target_text: Optional[str], relation: Optional[str] = None,
+    source_at: Optional[str] = None,
 ) -> Optional[str]:
     """Auto-path supersede guard (internal#842), a sibling of the pin guard.
 
     Returns why *fact* must not replace the stored fact ``target_id``, or None.
-    First match wins: ``sensitive_target`` (the pii filter does not allow the
+    First match wins: ``user_curated`` (internal#847: the user just curated the
+    target through retype / set_scope / pin / unpin / remember-with-replaces, see
+    :mod:`totalreclaw.curated_ledger`; protected for ``CURATED_PROTECT_SECONDS``,
+    and also when it was curated at or after the turn being extracted,
+    ``source_at``, minus ``STALE_SLACK_SECONDS``; an unreadable ledger fails
+    closed), ``sensitive_target`` (the pii filter does not allow the
     target text, a filter failure included: fail closed; an unknown target text
     skips this rule), ``assistant_source`` (the candidate is the assistant's own
     words), ``payload_missing`` (judge SUPERSET only: the target has a run of 3+
     digits that the candidate lacks). Ids and reasons only; never logs text."""
+    try:
+        curated = curated_ledger.curated_at(str(target_id))
+    except curated_ledger.CuratedLedgerError:
+        return "user_curated"
+    if curated is not None:
+        if time.time() - curated <= CURATED_PROTECT_SECONDS:
+            return "user_curated"
+        source_epoch = _epoch_of(source_at)
+        if source_epoch and curated >= source_epoch - STALE_SLACK_SECONDS:
+            return "user_curated"
     if target_text:
         try:
             allowed = bool(pii_check(target_text).is_allow)
@@ -1743,6 +1766,7 @@ def _protected_target_reason(
 
 def _demote_protected_targets(
     facts: list, existing_memories: list[dict], budget: JudgeBudget, client=None,
+    source_at: Optional[str] = None,
 ) -> None:
     """Extractor UPDATE / DELETE guard (internal#842): rules 1 and 2 of
     :func:`_protected_target_reason` against the target the extractor names.
@@ -1758,7 +1782,9 @@ def _demote_protected_targets(
         if fact.action not in ("UPDATE", "DELETE") or not fact.existing_fact_id:
             continue
         target_id = str(fact.existing_fact_id)
-        reason = _protected_target_reason(fact, target_id, _candidate_text(pool, target_id))
+        reason = _protected_target_reason(
+            fact, target_id, _candidate_text(pool, target_id), source_at=source_at,
+        )
         if not reason:
             continue
         logger.info("Judge: %s of %s not applied (reason=%s); the stored fact stays", fact.action, target_id, reason)
@@ -2201,6 +2227,7 @@ def _resolve_maybe_entries(client, queue: PendingStoreQueue, entries: list[dict]
             if fact_id:
                 _tombstone_replaced_fact(
                     client, fact.get("existingFactId") or "", fact_id, fact.get("provenance"),
+                    source_at=fact.get("extracted_at"),
                 )
         elif verdict in ("reverted", "dead", "gone"):
             if fact_id:
@@ -2223,7 +2250,10 @@ def _resolve_maybe_entries(client, queue: PendingStoreQueue, entries: list[dict]
     return out, stored
 
 
-def _tombstone_replaced_fact(client, old_id: str, new_id: str, provenance: Optional[str] = None) -> bool:
+def _tombstone_replaced_fact(
+    client, old_id: str, new_id: str, provenance: Optional[str] = None,
+    source_at: Optional[str] = None,
+) -> bool:
     """Tombstone the fact a drained, queued UPDATE replaces (internal#804),
     after the replacement landed. Same rules as the live UPDATE path, applied
     now because the queue may have held the entry for a long time: a pinned
@@ -2232,7 +2262,8 @@ def _tombstone_replaced_fact(client, old_id: str, new_id: str, provenance: Optio
     (internal#842) applies too, so an UPDATE queued by an older process cannot
     tombstone its target: an assistant-sourced replacement, or a target whose
     text the ledger knows and the pii filter does not allow, keeps the old fact
-    (the new fact stays stored). Never raises except for
+    (the new fact stays stored). A target the user just curated (#847) is kept
+    the same way; ``source_at`` is the queued fact's ``extracted_at``. Never raises except for
     interpreter shutdown. Returns True when a tombstone was written."""
     if not isinstance(old_id, str) or not old_id or old_id == new_id:
         return False
@@ -2250,6 +2281,7 @@ def _tombstone_replaced_fact(client, old_id: str, new_id: str, provenance: Optio
         known = []
     reason = _protected_target_reason(
         types.SimpleNamespace(source=provenance, text=""), old_id, _candidate_text(known, old_id),
+        source_at=source_at,
     )
     if reason:
         logger.info("Judge: UPDATE of %s not applied (reason=%s); the stored fact stays", old_id, reason)
@@ -2382,7 +2414,10 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
                 record_write(client, fact_id, fact["text"], fact.get("embedding"))
                 stored += 1
                 if old_id:
-                    _tombstone_replaced_fact(client, old_id, fact_id, fact.get("provenance"))
+                    _tombstone_replaced_fact(
+                        client, old_id, fact_id, fact.get("provenance"),
+                        source_at=fact.get("extracted_at"),
+                    )
             else:
                 back.append(entry)
         queue.put_back(back)
@@ -2407,7 +2442,10 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
             record_write(client, fact_id, fact["text"], fact.get("embedding"))
             stored += 1
             if old_id:
-                _tombstone_replaced_fact(client, old_id, fact_id, fact.get("provenance"))
+                _tombstone_replaced_fact(
+                    client, old_id, fact_id, fact.get("provenance"),
+                    source_at=fact.get("extracted_at"),
+                )
         else:
             not_stored.append(entry)
     # #646/#650: a group that never reached the bundler goes back as it was; a

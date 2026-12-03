@@ -106,10 +106,34 @@ CONFIRM_TOKEN_TTL_SECONDS = 30 * 60
 CONFIRM_TOKEN_MAX_LIVE = 32
 
 CONFIRM_NEXT_STEP = (
-    "Relay message to the user and wait for their answer. Only if they confirm "
-    "in a later message, call totalreclaw_remember again with "
-    "allow_sensitive=true and this confirm_token."
+    "Relay message to the user and show them the exact text you sent in this call. "
+    "Only if they confirm in a later message, call totalreclaw_remember again with "
+    "that exact text, allow_sensitive=true and this confirm_token. Never store a "
+    "paraphrase or a description of the value instead, and never tell the user it "
+    "was stored while stored is false."
 )
+
+#: ``next_step`` for a redeem that failed on ``value_mismatch`` (internal#848).
+VALUE_MISMATCH_NEXT_STEP = (
+    "The confirm_token you sent belongs to different text and is still valid for "
+    "that text. If the user confirmed the earlier text, call again with that exact "
+    "earlier text and the earlier confirm_token. This new text needs its own "
+    "confirmation: show it to the user and wait for their next message, then use "
+    "the new confirm_token. Never store a paraphrase or a description of the value "
+    "instead."
+)
+
+#: ``next_step`` for a redeem that failed on ``same_turn`` (internal#848).
+SAME_TURN_NEXT_STEP = (
+    "The user has not confirmed this yet. Relay message, show the exact text, and "
+    "wait for the user's next message; do not call again in this turn. Never store "
+    "a paraphrase or a description of the value instead."
+)
+
+_REJECT_NEXT_STEPS = {
+    "value_mismatch": VALUE_MISMATCH_NEXT_STEP,
+    "same_turn": SAME_TURN_NEXT_STEP,
+}
 
 
 def _normalize_value(text: str) -> str:
@@ -255,14 +279,21 @@ def note_turn_completed(conversation_id: Optional[str] = None) -> None:
         store.note_turn_completed(conversation_id)
 
 
-def block_notice(result: PiiResult, confirm_token: Optional[str] = None) -> dict:
+def block_notice(
+    result: PiiResult,
+    confirm_token: Optional[str] = None,
+    confirm_rejected: Optional[str] = None,
+) -> dict:
     """Block-and-tell tool result.
 
     Keys and order match the planned MCP ``sensitiveBlockNotice``
     (``mcp/src/pii.ts`` does not exist yet; the MCP client must adopt this
     same shape, including ``confirm_token`` and ``next_step``, when it adds
     the filter). ``confirm_token`` and ``next_step`` are appended only when a
-    token is given.
+    token is given. ``confirm_rejected`` (the reason a redeem failed, #848) is
+    appended after them only when given, and picks a reason-specific
+    ``next_step``; the MCP client may adopt it later (not part of the planned
+    shape yet).
     """
     notice = {
         "stored": False,
@@ -273,7 +304,9 @@ def block_notice(result: PiiResult, confirm_token: Optional[str] = None) -> dict
     }
     if confirm_token is not None:
         notice["confirm_token"] = confirm_token
-        notice["next_step"] = CONFIRM_NEXT_STEP
+        notice["next_step"] = _REJECT_NEXT_STEPS.get(confirm_rejected or "", CONFIRM_NEXT_STEP)
+        if confirm_rejected:
+            notice["confirm_rejected"] = confirm_rejected
     return notice
 
 
@@ -299,6 +332,7 @@ def screen_explicit(
     """
     result = check(text)
     if result.decision == "block":
+        rejected: Optional[str] = None
         try:
             if allow_sensitive:
                 reason = confirmations.redeem(
@@ -317,13 +351,18 @@ def screen_explicit(
                     reason,
                     result.category,
                 )
+                rejected = reason
             else:
                 logger.info("remember blocked: sensitive text (category=%s)", result.category)
-            return result, block_notice(result, confirmations.issue(result.category, text, conversation_id))
+            return result, block_notice(
+                result, confirmations.issue(result.category, text, conversation_id), rejected,
+            )
         except Exception as exc:  # noqa: BLE001 — fail closed: never store, never raise
             logger.warning("remember blocked: confirmation store error (%s)", type(exc).__name__)
             try:
-                return result, block_notice(result, confirmations.issue(result.category, text, conversation_id))
+                return result, block_notice(
+                    result, confirmations.issue(result.category, text, conversation_id), rejected,
+                )
             except Exception:  # noqa: BLE001
                 return result, block_notice(result)
     if not result.is_allow:

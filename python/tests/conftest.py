@@ -94,6 +94,27 @@ def _no_real_credentials(monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def _fresh_curated_ledger():
+    """internal#847: the curated-facts ledger lives in the state dir (the fake
+    HOME here), so fact ids a test curates would protect the same ids in later
+    tests (fakes reuse ``fact-1`` / ``n1``). Start and end each test without it."""
+    from totalreclaw import curated_ledger
+
+    def _clear():
+        for name in (curated_ledger._FILE_NAME, curated_ledger._LOCK_NAME):
+            try:
+                (curated_ledger._state_dir() / name).unlink()
+            except OSError:
+                pass
+        curated_ledger._warned_corrupt = False
+        curated_ledger._warned_write = False
+
+    _clear()
+    yield
+    _clear()
+
+
+@pytest.fixture(autouse=True)
 def _no_real_keychain(monkeypatch):
     """cred-2 (#262) phrase-safety invariant: no test may touch the real OS
     keychain. ``credentials_wrap`` honours ``TOTALRECLAW_NO_KEYCHAIN=1`` as a
