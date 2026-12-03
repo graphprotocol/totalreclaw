@@ -36,6 +36,8 @@ import unicodedata
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
 
+from .fact_ids import to_payload_id
+
 logger = logging.getLogger(__name__)
 
 #: Minimum cosine for a ``subset`` match (the candidate adds no content word).
@@ -461,6 +463,21 @@ class ForgetLedger:
         self._key = encryption_key
         self._entries: Optional[list[dict]] = None
         self._mtime: Optional[float] = None
+        self._account: Optional[str] = None
+
+    def set_account(self, account: Optional[str]) -> None:
+        """Smart Account of this vault: entry ids are read as payload ids."""
+        if account != self._account:
+            self._account = account
+            self._entries = None
+
+    def _payload_id(self, fact_id: str) -> str:
+        if not self._account or not isinstance(fact_id, str):
+            return fact_id
+        try:
+            return to_payload_id(self._account, fact_id)
+        except (ValueError, RuntimeError):  # unusual id, or a core without V2 ids
+            return fact_id
 
     @classmethod
     def for_owner(cls, owner: str, encryption_key: bytes) -> "ForgetLedger":
@@ -491,7 +508,10 @@ class ForgetLedger:
             doc = json.loads(decrypt(self._path.read_text(encoding="ascii").strip(), self._key))
             raw = doc.get("entries") if isinstance(doc, dict) else None
             if isinstance(raw, list):
-                entries = [e for e in raw if isinstance(e, dict) and e.get("id")]
+                entries = [
+                    {**e, "id": self._payload_id(e["id"])}
+                    for e in raw if isinstance(e, dict) and e.get("id")
+                ]
         except Exception as e:
             logger.warning("forget ledger: %s is unreadable; treating it as empty (%s)", self._path, type(e).__name__)
         self._entries, self._mtime = entries, mtime

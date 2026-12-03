@@ -97,7 +97,7 @@ def _relay_with(timestamp, created_at=None):
 async def test_search_facts_sets_created_at(ts):
     keys, relay = _relay_with(ts)
     with patch("totalreclaw.operations.get_embedding", side_effect=Exception("no model")):
-        results = await search_facts(query="Pedro dark mode preferences", keys=keys, owner="0x1234", relay=relay)
+        results = await search_facts(query="Pedro dark mode preferences", keys=keys, owner="0x" + "ab" * 20, relay=relay)
     assert results and results[0].created_at == SECS
 
 
@@ -112,7 +112,7 @@ BACKDATED = 1700000000  # 2023-11-14 22:13:20 UTC
 async def test_created_at_preferred_over_block_timestamp(created_at, expected):
     keys, relay = _relay_with(str(SECS), created_at)
     with patch("totalreclaw.operations.get_embedding", side_effect=Exception("no model")):
-        results = await search_facts(query="Pedro dark mode preferences", keys=keys, owner="0x1234", relay=relay)
+        results = await search_facts(query="Pedro dark mode preferences", keys=keys, owner="0x" + "ab" * 20, relay=relay)
     assert results and results[0].created_at == expected
 
 
@@ -122,7 +122,7 @@ async def test_real_subgraph_shape_reaches_hermes_recall_date():
 
     keys, relay = _relay_with(str(SECS))
     with patch("totalreclaw.operations.get_embedding", side_effect=Exception("no model")):
-        results = await search_facts(query="Pedro dark mode preferences", keys=keys, owner="0x1234", relay=relay)
+        results = await search_facts(query="Pedro dark mode preferences", keys=keys, owner="0x" + "ab" * 20, relay=relay)
     assert results
 
     async def _recall(query, query_embedding=None, top_k=8, max_candidates=250, include_embeddings=True):

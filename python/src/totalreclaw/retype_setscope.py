@@ -77,30 +77,12 @@ from .crypto import (
 from .embedding import get_embedding
 from .lsh import LSHHasher
 from .protobuf import FactPayload, encode_fact_protobuf, encode_tombstone_protobuf
-from .relay import RelayClient, parse_subgraph_data
+from .fact_ids import own_payload_id
+from .relay import RelayClient
 from .userop import build_and_send_userop_batch
-from .operations import live_decay_score
+from .operations import _fetch_fact_by_id, live_decay_score
 
 logger = logging.getLogger(__name__)
-
-# GraphQL query — must mirror ``operations.FACT_BY_ID_QUERY`` so a single-source
-# fetcher feeds both the pin path and this one without divergence risk.
-_FACT_BY_ID_QUERY = """
-  query FactById($id: ID!) {
-    fact(id: $id) {
-      id
-      owner
-      encryptedBlob
-      encryptedEmbedding
-      decayScore
-      timestamp
-      createdAt
-      isActive
-      contentFp
-    }
-  }
-"""
-
 
 # ---------------------------------------------------------------------------
 # Normalized projector — decrypted plaintext → v1-shape dict for mutation.
@@ -351,13 +333,13 @@ async def _rewrite_with_mutation(
     if mutate_field not in ("type", "scope"):
         raise ValueError(f"unsupported mutate_field {mutate_field!r}")
 
-    fact_id = fact_id.strip()
     smart_account = sender or owner
+    # Payload id from either form; another account's id raises before any write.
+    fact_id = own_payload_id(smart_account, fact_id)
 
-    # 1. Fetch existing fact.
-    data = await relay.query_subgraph(_FACT_BY_ID_QUERY, {"id": fact_id})
-    # An indexer error body must not read as "Fact not found" (internal#559).
-    fact = parse_subgraph_data(data).get("fact")
+    # 1. Fetch existing fact (V1 + V2). An indexer error body raises: it must
+    # not read as "Fact not found" (internal#559).
+    fact = await _fetch_fact_by_id(fact_id, smart_account, relay)
     if not fact:
         return {
             "success": False,
@@ -542,7 +524,9 @@ async def _rewrite_with_mutation(
     from .confirm_indexed import confirm_indexed as _confirm_indexed
 
     try:
-        indexed = await _confirm_indexed(new_fact_id, relay, expect="active")
+        indexed = await _confirm_indexed(
+            new_fact_id, relay, owner=smart_account, expect="active"
+        )
     except Exception:
         indexed = False
 

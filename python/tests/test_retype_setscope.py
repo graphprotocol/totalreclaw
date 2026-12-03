@@ -113,13 +113,13 @@ def _build_relay_mock(
     relay._client_id = "test"
 
     async def query(query_str, variables, chain=None):
-        if "fact(id" in query_str or "id: $id" in query_str:
+        if "id_in: $ids" in query_str:
             if fetch_returns_null:
-                return {"data": {"fact": None}}
+                return {"data": {"facts": []}}
             return {
                 "data": {
-                    "fact": {
-                        "id": fact_id,
+                    "facts": [{
+                        "id": variables["ids"][0],
                         "owner": OWNER.lower(),
                         "encryptedBlob": _encrypted_hex(blob, keys.encryption_key),
                         "encryptedEmbedding": None,
@@ -128,7 +128,7 @@ def _build_relay_mock(
                         "createdAt": "1760000000",
                         "isActive": True,
                         "contentFp": "abc123",
-                    }
+                    }]
                 }
             }
         return {"data": {}}

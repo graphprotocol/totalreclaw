@@ -21,6 +21,7 @@ from eth_account import Account as _Account
 _Account.enable_unaudited_hdwallet_features()
 _EOA = _Account.from_mnemonic(TEST_MNEMONIC, account_path="m/44'/60'/0'/0/0")
 EOA_ADDRESS = _EOA.address
+OWNER = "0x" + "ab" * 20
 EOA_PRIVATE_KEY = bytes(_EOA.key)
 
 
@@ -39,10 +40,10 @@ class TestStoreFact:
         relay._client_id = "test"
         wallet = WalletContext(
             keys=keys,
-            owner="0x1234",
+            owner=OWNER,
             eoa_private_key=EOA_PRIVATE_KEY,
             eoa_address=EOA_ADDRESS,
-            sender="0x1234",
+            sender=OWNER,
         )
         fact_id = await store_fact(
             text="Test fact",
@@ -69,10 +70,10 @@ class TestStoreFact:
 
         wallet = WalletContext(
             keys=keys,
-            owner="0x1234",
+            owner=OWNER,
             eoa_private_key=EOA_PRIVATE_KEY,
             eoa_address=EOA_ADDRESS,
-            sender="0x1234",
+            sender=OWNER,
         )
         fact_id = await store_fact(
             text="Test fact",
@@ -86,7 +87,7 @@ class TestStoreFact:
     @pytest.mark.asyncio
     async def test_store_requires_eoa_key(self, keys):
         relay = AsyncMock(spec=RelayClient)
-        wallet = WalletContext(keys=keys, owner="0x1234")
+        wallet = WalletContext(keys=keys, owner=OWNER)
         with pytest.raises(ValueError, match="eoa_private_key"):
             await store_fact(
                 text="Test fact",
@@ -109,7 +110,7 @@ class TestSearchFacts:
         results = await search_facts(
             query="ab",  # Very short query, few trapdoors
             keys=keys,
-            owner="0x1234",
+            owner=OWNER,
             relay=relay,
         )
         # With such a short query we may get trapdoors, but empty results from relay
@@ -146,7 +147,7 @@ class TestSearchFacts:
         results = await search_facts(
             query="Pedro dark mode preferences",
             keys=keys,
-            owner="0x1234",
+            owner=OWNER,
             relay=relay,
         )
         assert len(results) >= 1
@@ -210,7 +211,7 @@ class TestSearchFacts:
             results = await search_facts(
                 query="Pedro dark mode preferences",
                 keys=keys,
-                owner="0x1234",
+                owner=OWNER,
                 relay=relay,
             )
 
@@ -254,15 +255,18 @@ class TestForgetFact:
         relay._relay_url = "https://api.totalreclaw.xyz"
         relay._auth_key_hex = "deadbeef"
         relay._client_id = "test"
+        relay.query_subgraph = AsyncMock(return_value={"data": {"facts": [
+            {"id": "fact-id-123", "owner": OWNER, "isActive": False, "blockNumber": "1"},
+        ]}})
         result = await forget_fact(
             "fact-id-123",
-            "0x1234",
+            OWNER,
             relay,
             eoa_private_key=EOA_PRIVATE_KEY,
             eoa_address=EOA_ADDRESS,
-            sender="0x1234",
+            sender=OWNER,
         )
-        assert result is True
+        assert result
 
     @pytest.mark.asyncio
     @patch("totalreclaw.operations.build_and_send_userop", new_callable=AsyncMock)
@@ -274,19 +278,19 @@ class TestForgetFact:
         relay._client_id = "test"
         result = await forget_fact(
             "fact-id-123",
-            "0x1234",
+            OWNER,
             relay,
             eoa_private_key=EOA_PRIVATE_KEY,
             eoa_address=EOA_ADDRESS,
-            sender="0x1234",
+            sender=OWNER,
         )
-        assert result is False
+        assert not result
 
     @pytest.mark.asyncio
     async def test_forget_requires_eoa_key(self):
         relay = AsyncMock(spec=RelayClient)
         with pytest.raises(ValueError, match="eoa_private_key"):
-            await forget_fact("fact-id-123", "0x1234", relay)
+            await forget_fact("fact-id-123", OWNER, relay)
 
 
 class TestExportFacts:
@@ -298,7 +302,7 @@ class TestExportFacts:
     async def test_export_empty(self, keys):
         relay = AsyncMock(spec=RelayClient)
         relay.query_subgraph = AsyncMock(return_value={"data": {"facts": []}})
-        results = await export_facts(keys, "0x1234", relay)
+        results = await export_facts(keys, OWNER, relay)
         assert results == []
 
     @pytest.mark.asyncio
@@ -324,7 +328,7 @@ class TestExportFacts:
                 }
             }
         )
-        results = await export_facts(keys, "0x1234", relay)
+        results = await export_facts(keys, OWNER, relay)
         assert len(results) == 1
         assert results[0]["text"] == "Test memory"
         # #789: importance comes from the blob (raw text -> default 5), never
@@ -358,7 +362,7 @@ class TestExportFacts:
                 }
             }
         )
-        results = await export_facts(keys, "0x1234", relay)
+        results = await export_facts(keys, OWNER, relay)
         assert results[0]["importance"] == 7
         assert isinstance(results[0]["importance"], int)
 
@@ -385,7 +389,7 @@ class TestSourceWeightsDefault:
         await search_facts(
             query="hello world test",
             keys=keys,
-            owner="0x1234",
+            owner=OWNER,
             relay=relay,
         )
 

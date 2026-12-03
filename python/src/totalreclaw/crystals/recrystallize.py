@@ -49,6 +49,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from totalreclaw.client import per_fact_results
+from totalreclaw.fact_ids import by_payload_id, to_payload_id
 
 # Single source of truth for the relay URL (repo forbids duplicate URL literals).
 from totalreclaw.relay import _HARDCODED_DEFAULT_URL as _CANONICAL_PROD_URL
@@ -440,6 +441,7 @@ async def fetch_and_decrypt_vault(client: Any) -> list[DecryptedFact]:
     owner = client.wallet_address.lower()
 
     out: list[DecryptedFact] = []
+    rows: list[dict[str, Any]] = []
     skip = 0
     while True:
         data = await relay.query_subgraph(
@@ -447,92 +449,90 @@ async def fetch_and_decrypt_vault(client: Any) -> list[DecryptedFact]:
             {"owner": owner, "first": FETCH_PAGE_SIZE, "skip": skip},
         )
         facts = parse_subgraph_data(data).get("facts", [])
-        if not facts:
-            break
-
-        for fact in facts:
-            try:
-                encrypted_hex = fact.get("encryptedBlob", "") or ""
-                if is_stub_blob_hex(encrypted_hex):
-                    continue
-                if encrypted_hex.startswith("0x"):
-                    encrypted_hex = encrypted_hex[2:]
-                if not encrypted_hex:
-                    continue
-                encrypted_b64 = base64.b64encode(
-                    bytes.fromhex(encrypted_hex)
-                ).decode("ascii")
-                decrypted_blob = decrypt(encrypted_b64, keys.encryption_key)
-                if is_digest_blob(decrypted_blob):
-                    continue
-
-                # Raw metadata (session_id / subtype / import_source) — design §3.1.
-                metadata = _decode_raw_blob(decrypted_blob)
-                # Canonical display fields the raw blob doesn't normalize.
-                doc = read_blob_unified(decrypted_blob)
-                text = doc.get("text") or ""
-                if not text:
-                    continue
-                importance = float(doc.get("importance", 5))
-                fact_type = doc.get("category", "claim")
-
-                # v1 provenance lives in the blob's whitelisted metadata; the
-                # raw metadata dict (session_id etc.) does not carry ``source``.
-                doc_meta = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
-                provenance = (
-                    doc_meta.get("source")
-                    if isinstance(doc_meta.get("source"), str)
-                    else "user-inferred"
-                )
-
-                # Entities off the raw v1 blob (re-attached verbatim on rewrite).
-                entities = None
-                try:
-                    raw_obj = json.loads(decrypted_blob)
-                    if isinstance(raw_obj, dict) and isinstance(
-                        raw_obj.get("entities"), list
-                    ):
-                        entities = raw_obj["entities"]
-                except (ValueError, TypeError):
-                    pass
-
-                embedding: Optional[list[float]] = None
-                enc_emb = fact.get("encryptedEmbedding")
-                if enc_emb:
-                    try:
-                        embedding = decrypt_embedding(enc_emb, keys.encryption_key)
-                    except Exception:
-                        embedding = None
-
-                created_at = _subgraph_ts_to_unix(
-                    fact.get("createdAt") or fact.get("timestamp")
-                )
-
-                out.append(
-                    DecryptedFact(
-                        pinned=_blob_is_pinned(decrypted_blob),
-                        fact_id=fact["id"],
-                        text=text,
-                        embedding=embedding,
-                        created_at=created_at,
-                        importance=importance,
-                        fact_type=fact_type,
-                        provenance=provenance,
-                        metadata=metadata,
-                        entities=entities,
-                    )
-                )
-            except Exception as exc:
-                logger.warning(
-                    "recrystallize: skipped undecryptable fact %s: %s",
-                    fact.get("id"),
-                    exc,
-                )
-                continue
-
+        rows.extend(facts)
         if len(facts) < FETCH_PAGE_SIZE:
             break
         skip += FETCH_PAGE_SIZE
+
+    for fact_id, fact in by_payload_id(owner, rows).items():
+        try:
+            encrypted_hex = fact.get("encryptedBlob", "") or ""
+            if is_stub_blob_hex(encrypted_hex):
+                continue
+            if encrypted_hex.startswith("0x"):
+                encrypted_hex = encrypted_hex[2:]
+            if not encrypted_hex:
+                continue
+            encrypted_b64 = base64.b64encode(
+                bytes.fromhex(encrypted_hex)
+            ).decode("ascii")
+            decrypted_blob = decrypt(encrypted_b64, keys.encryption_key)
+            if is_digest_blob(decrypted_blob):
+                continue
+
+            # Raw metadata (session_id / subtype / import_source) — design §3.1.
+            metadata = _decode_raw_blob(decrypted_blob)
+            # Canonical display fields the raw blob doesn't normalize.
+            doc = read_blob_unified(decrypted_blob)
+            text = doc.get("text") or ""
+            if not text:
+                continue
+            importance = float(doc.get("importance", 5))
+            fact_type = doc.get("category", "claim")
+
+            # v1 provenance lives in the blob's whitelisted metadata; the
+            # raw metadata dict (session_id etc.) does not carry ``source``.
+            doc_meta = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
+            provenance = (
+                doc_meta.get("source")
+                if isinstance(doc_meta.get("source"), str)
+                else "user-inferred"
+            )
+
+            # Entities off the raw v1 blob (re-attached verbatim on rewrite).
+            entities = None
+            try:
+                raw_obj = json.loads(decrypted_blob)
+                if isinstance(raw_obj, dict) and isinstance(
+                    raw_obj.get("entities"), list
+                ):
+                    entities = raw_obj["entities"]
+            except (ValueError, TypeError):
+                pass
+
+            embedding: Optional[list[float]] = None
+            enc_emb = fact.get("encryptedEmbedding")
+            if enc_emb:
+                try:
+                    embedding = decrypt_embedding(enc_emb, keys.encryption_key)
+                except Exception:
+                    embedding = None
+
+            created_at = _subgraph_ts_to_unix(
+                fact.get("createdAt") or fact.get("timestamp")
+            )
+
+            out.append(
+                DecryptedFact(
+                    pinned=_blob_is_pinned(decrypted_blob),
+                    fact_id=fact_id,
+                    text=text,
+                    embedding=embedding,
+                    created_at=created_at,
+                    importance=importance,
+                    fact_type=fact_type,
+                    provenance=provenance,
+                    metadata=metadata,
+                    entities=entities,
+                )
+            )
+        except Exception as exc:
+            logger.warning(
+                "recrystallize: skipped undecryptable fact %s: %s",
+                fact_id,
+                exc,
+            )
+            continue
 
     return out
 
@@ -830,8 +830,10 @@ async def execute_recrystallize(
          ``extra_metadata``, original embedding reused) in ≤30-fact batches.
       2. For a multi-fact session, build + write a fresh Crystal
          (:func:`_build_crystal_text`).
-      3. ``confirm_indexed`` the last new fact, THEN ``client.forget`` each old
-         fact (per-fact tombstone; design §4.1 — no batch-delete exists).
+      3. ``confirm_indexed`` every new fact, THEN ``client.forget`` each old
+         fact (per-fact tombstone; design §4.1 — no batch-delete exists). When
+         a fact has no replacement, or a replacement is not shown as active,
+         the run stops (``status=failed``, resumable) and forgets nothing.
 
     Finally, every old mixed Crystal is tombstoned (design §4.2).
 
@@ -902,7 +904,13 @@ async def execute_recrystallize(
         checkpoint.status = "running"
         checkpoint.quota_exhausted_at = None
 
-    from totalreclaw.confirm_indexed import confirm_indexed as _confirm_indexed
+    # Ids of a plan or checkpoint written by an older version can be V2 subgraph
+    # ids: compare and write payload ids only, or a resume forgets twice.
+    _checkpoint_to_payload_ids(checkpoint, plan.owner)
+    for f in [f for s in plan.corrected_sessions for f in s.facts] + plan.old_crystals:
+        f.fact_id = to_payload_id(plan.owner, f.fact_id)
+
+    from totalreclaw import confirm_indexed as _confirm
 
     # Resume index: map each already-planned session's OLD-fact-id set to its
     # stored checkpoint. Segmentation is deterministic, so a re-derived plan
@@ -946,12 +954,21 @@ async def execute_recrystallize(
                     sc.new_fact_ids = await _rewrite_session_facts(
                         client, session, sc.new_fact_ids_by_old_id, checkpoint.save,
                     )
+                    if len(sc.new_fact_ids) < len(session.facts):
+                        raise RuntimeError(
+                            "recrystallize stopped: some facts were not stored; a resume "
+                            "writes the missing ones, no old fact was forgotten"
+                        )
                     sc.facts_written = True
                     checkpoint.save()  # persist BEFORE the Crystal write
                 if session.needs_crystal and not sc.crystal_written:
                     crystal_id = await _write_crystal(client, session, llm_completion)
-                    if crystal_id:
-                        sc.new_fact_ids.append(crystal_id)
+                    if not crystal_id:
+                        raise RuntimeError(
+                            "recrystallize stopped: the Crystal was not stored; a resume "
+                            "writes it again, no old fact was forgotten"
+                        )
+                    sc.new_fact_ids.append(crystal_id)
                     sc.crystal_written = True
                     checkpoint.save()
                 sc.phase = "written"
@@ -961,11 +978,26 @@ async def execute_recrystallize(
             #    ``tombstoned`` means a prior run crashed mid-tombstone — re-enter
             #    and finish the remaining (skip-already-tombstoned) forgets.
             if sc.phase in ("written", "tombstoned"):
-                if sc.phase == "written" and sc.new_fact_ids:
-                    await _confirm_indexed(sc.new_fact_ids[-1], client._relay, expect="active")
                 remaining = [
                     fid for fid in sc.old_fact_ids if fid not in sc.old_fact_ids_tombstoned
                 ]
+                # Also on a resume: the reads may come from another deployment
+                # now, and an old fact must never go before its replacement is
+                # seen there.
+                if remaining:
+                    has_crystal = session.needs_crystal and sc.crystal_written
+                    if len(sc.new_fact_ids) < len(sc.old_fact_ids) + has_crystal:
+                        raise RuntimeError(
+                            "recrystallize stopped: some facts have no replacement; "
+                            "no old fact was forgotten for this session"
+                        )
+                    if not await _confirm.confirm_indexed_many(
+                        sc.new_fact_ids, client._relay, owner=plan.owner, expect="active"
+                    ):
+                        raise RuntimeError(
+                            "recrystallize stopped: a rewritten fact is not indexed "
+                            "yet; resume later, no further old fact was forgotten"
+                        )
                 for old_id in remaining:
                     await client.forget(old_id)
                     sc.old_fact_ids_tombstoned.append(old_id)
@@ -1132,6 +1164,22 @@ class RecrystallizeCheckpoint:
 
 
 # ── Small pure helpers ────────────────────────────────────────────────────────
+
+
+def _checkpoint_to_payload_ids(checkpoint: RecrystallizeCheckpoint, owner: str) -> None:
+    """Rewrite every fact id of *checkpoint* to the payload id, in place."""
+    for sc in checkpoint.sessions.values():
+        for name in (
+            "old_fact_ids",
+            "new_fact_ids",
+            "old_fact_ids_tombstoned",
+            "old_crystal_ids_tombstoned",
+        ):
+            setattr(sc, name, [to_payload_id(owner, i) for i in getattr(sc, name)])
+        sc.new_fact_ids_by_old_id = {
+            to_payload_id(owner, old): to_payload_id(owner, new)
+            for old, new in sc.new_fact_ids_by_old_id.items()
+        }
 
 
 def _dc_fields(cls_or_instance: Any):

@@ -15,7 +15,9 @@ from __future__ import annotations
 import logging
 from typing import Any, Optional
 
+from .fact_ids import FactNotFoundError
 from .pii import ConfirmationStore, register_turn_store
+from .write_gate import ledger_for
 
 logger = logging.getLogger(__name__)
 
@@ -92,13 +94,24 @@ async def pinned_change_notice(
     *,
     subject: Optional[str] = None,
 ) -> Optional[dict]:
-    """Look up the pin state of ``fact_id`` and, when it is pinned, return the
-    confirmation-required result (or ``None`` once a valid token is given).
+    """Look up the pin state of ``fact_id`` (a payload id) and, when it is
+    pinned, return the confirmation-required result (or ``None`` once a valid
+    token is given).
 
     A failed pin lookup raises: the calling tool reports the error and changes
-    nothing (fail closed), the same as the pin guard on auto-extraction.
+    nothing (fail closed), the same as the pin guard on auto-extraction. A fact
+    the subgraph does not have is a failed lookup too, with one exception: a
+    forget of a fact this process wrote moments ago (not indexed yet) uses the
+    pin state of that write.
     """
-    if not await client.get_fact_pin_status(fact_id):
+    try:
+        pinned = await client.get_fact_pin_status(fact_id)
+    except FactNotFoundError:
+        own = {c["id"]: c["pinned"] for c in ledger_for(client).candidates()}
+        if action != "forget" or fact_id not in own:
+            raise
+        pinned = own[fact_id]
+    if not pinned:
         return None
     token = args.get("confirm_token")
     conv = kwargs.get("session_id")

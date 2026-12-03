@@ -70,7 +70,8 @@ class Vault:
         }
 
     async def query_subgraph(self, query, variables):
-        return {"data": {"fact": self.subgraph_fact(variables.get("id"))}}
+        row = self.subgraph_fact(variables["ids"][0])
+        return {"data": {"facts": [row] if row else []}}
 
     async def forget_fact(self, fact_id, *a, **kw):  # chain write
         self.facts[fact_id]["active"] = False

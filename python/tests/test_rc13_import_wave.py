@@ -364,7 +364,7 @@ def test_export_facts_include_provenance(monkeypatch):
     ])
     keys = MagicMock(encryption_key=b"k" * 32)
 
-    facts = asyncio.run(ops.export_facts(keys, "0xOWNER", relay, page_size=1))
+    facts = asyncio.run(ops.export_facts(keys, "0x" + "ab" * 20, relay, page_size=1))
     assert facts[0]["type"] == "episode"
     assert facts[0]["source"] == "external"
     assert facts[0]["import_source"] == "chatgpt"
@@ -440,7 +440,7 @@ async def test_find_duplicate_texts_maps_fingerprints():
 
     tr = TotalReclaw.__new__(TotalReclaw)  # no real init — no phrase involved
     tr._keys = MagicMock(dedup_key=b"k" * 32)
-    tr._wallet_address = "0xOWNER"
+    tr._wallet_address = "0x" + "ab" * 20
     tr._relay = MagicMock()
 
     async def _noop():

@@ -86,14 +86,13 @@ class TestExport:
 
 
 class TestFetchFactById:
-    @pytest.mark.parametrize("strict", [True, False])
     @pytest.mark.parametrize("body", BAD_BODIES)
-    async def test_error_raises(self, body, strict):
+    async def test_error_raises(self, body):
         with pytest.raises(RuntimeError):
-            await _fetch_fact_by_id("f1", OWNER, _relay(body), strict=strict)
+            await _fetch_fact_by_id("f1", OWNER, _relay(body))
 
-    async def test_missing_fact_is_none_when_lenient(self):
-        assert await _fetch_fact_by_id("f1", OWNER, _relay({"data": {"fact": None}})) is None
+    async def test_missing_fact_is_none(self):
+        assert await _fetch_fact_by_id("f1", OWNER, _relay({"data": {"facts": []}})) is None
 
 
 class TestRetype:
@@ -109,7 +108,7 @@ class TestRetype:
     async def test_genuinely_missing_fact_still_reported(self):
         keys = derive_keys_from_mnemonic(MNEMONIC)
         res = await execute_retype(
-            "f1", "claim", keys, OWNER, _relay({"data": {"fact": None}}),
+            "f1", "claim", keys, OWNER, _relay({"data": {"facts": []}}),
             eoa_private_key=b"\x01" * 32, eoa_address=OWNER,
         )
         assert res["success"] is False and "Fact not found" in res["error"]

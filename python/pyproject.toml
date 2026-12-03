@@ -75,6 +75,9 @@ dependencies = [
     # >=2.8.0rc1: the client now calls the same-fact judge functions and
     # needs the behaviour of core PR #814, first shipped in core 2.8.0. The
     # floor moves to `>=2.8.0` in the stable PR.
+    # >=2.8.0rc2: `totalreclaw.fact_ids` (fact ids on DataEdge V1 and V2)
+    # calls `lookup_ids`, `to_payload_id`, `select_fact_row` and
+    # `confirm_lookup_*` with no local fallback; rc1 does not have them.
     # >=2.8.0rc3: `generate_query_blind_indices` (query stop-word filter,
     # internal plan 2026-12-01) first ships in core 2.8.0rc3. `search_facts`
     # calls it with no fallback to the unfiltered function.

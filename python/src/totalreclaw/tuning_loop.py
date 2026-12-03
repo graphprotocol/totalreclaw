@@ -15,9 +15,11 @@ import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 import totalreclaw_core as _core
+
+from .fact_ids import to_payload_id
 
 FEEDBACK_LOG_MAX_LINES = 10_000
 TUNING_LOOP_MIN_INTERVAL_SECONDS = 3600
@@ -60,12 +62,22 @@ def weights_file_path() -> Path:
     return resolve_state_dir() / "weights.json"
 
 
+def _payload_id(owner: Optional[str], fact_id: Any) -> Any:
+    if not owner or not isinstance(fact_id, str) or not fact_id:
+        return fact_id
+    return to_payload_id(owner, fact_id)
+
+
 def find_decision_for_pin(
     fact_id: str,
     role: Role,
     log_content: str,
+    owner: Optional[str] = None,
 ) -> Optional[dict]:
     """Walk decisions.jsonl in reverse, return the newest matching row.
+
+    With ``owner`` (the Smart Account), ids compare as payload ids and the
+    returned row carries payload ids: rows on disk can hold either form.
 
     Slice 2f rows must have both ``winner_components`` and
     ``loser_components`` — legacy rows (pre-Slice 2f) are skipped.
@@ -82,6 +94,9 @@ def find_decision_for_pin(
             continue
         if not entry.get("winner_components") or not entry.get("loser_components"):
             continue
+        for key in ("existing_claim_id", "new_claim_id"):
+            if key in entry:
+                entry[key] = _payload_id(owner, entry[key])
         if role == "loser" and entry.get("existing_claim_id") == fact_id:
             return entry
         if role == "winner" and entry.get("new_claim_id") == fact_id:
@@ -131,6 +146,7 @@ def maybe_write_feedback_for_pin(
     target_status: TargetStatus,
     now_unix_seconds: int,
     logger: Optional[logging.Logger] = None,
+    owner: Optional[str] = None,
 ) -> Optional[dict]:
     """On pin/unpin, record a counterexample if the user overrode the formula.
 
@@ -144,7 +160,7 @@ def maybe_write_feedback_for_pin(
     except Exception:
         log = ""
     role: Role = "loser" if target_status == "pinned" else "winner"
-    decision = find_decision_for_pin(fact_id, role, log)
+    decision = find_decision_for_pin(_payload_id(owner, fact_id), role, log, owner)
     if not decision:
         if logger is not None:
             short = fact_id[:10]

@@ -93,7 +93,7 @@ async def test_batches_run_concurrently_and_bounded(keys):
 
     loop = asyncio.get_running_loop()
     started = loop.time()
-    results = await search_facts(query=LONG_QUERY, keys=keys, owner="0xABC", relay=relay, top_k=50)
+    results = await search_facts(query=LONG_QUERY, keys=keys, owner="0x" + "AB" * 20, relay=relay, top_k=50)
     elapsed = loop.time() - started
 
     # Every batch (+ entity trapdoors) and the broadened query still ran.
@@ -119,7 +119,7 @@ async def test_failed_batch_degrades_while_others_succeed(keys):
         return await real(query, variables)
 
     relay.query_subgraph = flaky
-    results = await search_facts(query=LONG_QUERY, keys=keys, owner="0xabc", relay=relay, top_k=50)
+    results = await search_facts(query=LONG_QUERY, keys=keys, owner="0x" + "ab" * 20, relay=relay, top_k=50)
     assert results
     assert "broad-1" in {r.id for r in results}
 
@@ -153,7 +153,7 @@ class _IdsOnlyRelay:
 @pytest.mark.asyncio
 async def test_payloads_fetched_once_per_unique_fact(keys):
     relay = _IdsOnlyRelay(keys)
-    results = await search_facts(query=LONG_QUERY, keys=keys, owner="0xabc", relay=relay, top_k=50)
+    results = await search_facts(query=LONG_QUERY, keys=keys, owner="0x" + "ab" * 20, relay=relay, top_k=50)
 
     assert relay.calls["batch"] >= 8
     # Only the 20 facts the broadened query didn't already carry are fetched,
@@ -167,9 +167,9 @@ async def test_payloads_fetched_once_per_unique_fact(keys):
 async def test_without_embeddings_ranks_identically(keys):
     with_emb = _IdsOnlyRelay(keys)
     without = _IdsOnlyRelay(keys)
-    a = await search_facts(query=LONG_QUERY, keys=keys, owner="0xabc", relay=with_emb, top_k=50)
+    a = await search_facts(query=LONG_QUERY, keys=keys, owner="0x" + "ab" * 20, relay=with_emb, top_k=50)
     b = await search_facts(
-        query=LONG_QUERY, keys=keys, owner="0xabc", relay=without, top_k=50,
+        query=LONG_QUERY, keys=keys, owner="0x" + "ab" * 20, relay=without, top_k=50,
         include_embeddings=False,
     )
     assert set(with_emb.queries) <= {BROADENED_SEARCH_QUERY, FACTS_BY_IDS_QUERY}
@@ -190,4 +190,4 @@ async def test_hits_with_failed_payload_fetch_raise_not_empty(keys):
 
     relay.query_subgraph = payloads_down
     with pytest.raises(RuntimeError, match="502"):
-        await search_facts(query=LONG_QUERY, keys=keys, owner="0xabc", relay=relay)
+        await search_facts(query=LONG_QUERY, keys=keys, owner="0x" + "ab" * 20, relay=relay)

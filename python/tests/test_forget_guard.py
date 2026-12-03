@@ -265,7 +265,7 @@ async def test_fetch_fact_plaintext_decrypts(tmp_path):
     emb = [0.0] * 640
     emb[0] = 1.0
     fact = _subgraph_fact("f1", "User is vegetarian", c.keys, embedding=emb)
-    c._relay.query_subgraph = AsyncMock(return_value={"data": {"fact": fact}})
+    c._relay.query_subgraph = AsyncMock(return_value={"data": {"facts": [fact]}})
     got = await fetch_fact_plaintext("f1", SA, c._relay, c.keys)
     assert got["text"] == "User is vegetarian"
     assert got["embedding"][0] == pytest.approx(1.0)
@@ -277,7 +277,7 @@ async def test_fetch_fact_plaintext_rejects_other_owner():
 
     c = _client()
     fact = _subgraph_fact("f1", "User is vegetarian", c.keys, owner="0x" + "11" * 20)
-    c._relay.query_subgraph = AsyncMock(return_value={"data": {"fact": fact}})
+    c._relay.query_subgraph = AsyncMock(return_value={"data": {"facts": [fact]}})
     assert await fetch_fact_plaintext("f1", SA, c._relay, c.keys) is None
 
 
@@ -286,7 +286,7 @@ async def test_client_forget_records_only_when_asked(tmp_path, monkeypatch):
     monkeypatch.setenv("TOTALRECLAW_STATE_DIR", str(tmp_path))
     c = _client()
     fact = _subgraph_fact("f1", "User is vegetarian", c.keys)
-    c._relay.query_subgraph = AsyncMock(return_value={"data": {"fact": fact}})
+    c._relay.query_subgraph = AsyncMock(return_value={"data": {"facts": [fact]}})
     with patch("totalreclaw.client.forget_fact", new=AsyncMock(return_value=True)):
         assert (await c.forget("f1"))["success"] is True  # internal tombstone
         assert len(c.forget_ledger) == 0
@@ -300,7 +300,7 @@ async def test_client_forget_failure_records_nothing(tmp_path, monkeypatch):
     monkeypatch.setenv("TOTALRECLAW_STATE_DIR", str(tmp_path))
     c = _client()
     fact = _subgraph_fact("f1", "User is vegetarian", c.keys)
-    c._relay.query_subgraph = AsyncMock(return_value={"data": {"fact": fact}})
+    c._relay.query_subgraph = AsyncMock(return_value={"data": {"facts": [fact]}})
     with patch("totalreclaw.client.forget_fact", new=AsyncMock(return_value=False)):
         assert (await c.forget("f1", suppress_reextraction=True))["success"] is False
     assert len(c.forget_ledger) == 0

@@ -362,11 +362,11 @@ class TestBug8PinEmitsV4Pinned:
         relay._client_id = "test"
 
         async def query(query_str, variables, chain=None):
-            if "fact(id" in query_str or "id: $id" in query_str:
+            if "id_in: $ids" in query_str:
                 return {
                     "data": {
-                        "fact": {
-                            "id": fact_id,
+                        "facts": [{
+                            "id": variables["ids"][0],
                             "owner": "0x0000000000000000000000000000000000001234".lower(),
                             "encryptedBlob": self._encrypted_hex(claim_json, keys.encryption_key),
                             "encryptedEmbedding": None,
@@ -375,7 +375,7 @@ class TestBug8PinEmitsV4Pinned:
                             "createdAt": "1760000000",
                             "isActive": True,
                             "contentFp": "abc",
-                        }
+                        }]
                     }
                 }
             return {"data": {}}

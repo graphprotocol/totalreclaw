@@ -32,6 +32,10 @@ from totalreclaw.recrystallize import (
 )
 
 
+OWNER = "0x" + "ab" * 20
+OWNER_UPPER = "0x" + "AB" * 20
+
+
 # ── Fixtures / helpers ────────────────────────────────────────────────────────
 
 
@@ -253,9 +257,9 @@ def test_build_plan_integration():
                         "session_id": "old-giant"}),
     ]
     plan = build_plan(
-        "0xabc", decrypted, session_id_factory=_counting_id_factory()
+        OWNER, decrypted, session_id_factory=_counting_id_factory()
     )
-    assert plan.owner == "0xabc"
+    assert plan.owner == OWNER
     # 2 corrected sessions (topic A pair, topic B singleton); 1 old crystal split out.
     assert len(plan.corrected_sessions) == 2
     assert len(plan.old_crystals) == 1
@@ -268,7 +272,7 @@ def test_build_plan_integration():
     # summary renders without error and mentions the total.
     lines = plan.summary_lines()
     assert any("TOTAL QUOTA COST" in ln for ln in lines)
-    assert any("0xabc" in ln for ln in lines)
+    assert any(OWNER in ln for ln in lines)
 
 
 # ── _decode_raw_blob (recovers metadata read_blob_unified drops) ──────────────
@@ -293,7 +297,7 @@ def test_decode_raw_blob_bad_input():
 
 @pytest.mark.asyncio
 async def test_execute_refuses_without_write_side_fix():
-    plan = build_plan("0xabc", [], session_id_factory=_counting_id_factory())
+    plan = build_plan(OWNER, [], session_id_factory=_counting_id_factory())
     with pytest.raises(RuntimeError, match="write_side_fix_confirmed"):
         await execute_recrystallize(
             client=None, plan=plan, write_side_fix_confirmed=False, confirm=True
@@ -302,7 +306,7 @@ async def test_execute_refuses_without_write_side_fix():
 
 @pytest.mark.asyncio
 async def test_execute_refuses_without_confirm():
-    plan = build_plan("0xabc", [], session_id_factory=_counting_id_factory())
+    plan = build_plan(OWNER, [], session_id_factory=_counting_id_factory())
     with pytest.raises(RuntimeError, match="confirm"):
         await execute_recrystallize(
             client=None, plan=plan, write_side_fix_confirmed=True, confirm=False
@@ -321,8 +325,8 @@ async def test_execute_refuses_without_plan():
 
 
 def test_checkpoint_fingerprint_is_case_insensitive():
-    cp = RecrystallizeCheckpoint(owner="0xABC", started_at="t0", last_updated="t0")
-    assert cp.fingerprint("0xABC") == cp.fingerprint("0xabc")
+    cp = RecrystallizeCheckpoint(owner=OWNER_UPPER, started_at="t0", last_updated="t0")
+    assert cp.fingerprint(OWNER_UPPER) == cp.fingerprint(OWNER)
     assert str(cp.path()).endswith(".json")
 
 
@@ -332,7 +336,7 @@ def test_checkpoint_save_load_round_trip(monkeypatch, tmp_path):
 
     monkeypatch.setattr(rec, "RECRYSTALLIZE_STATE_DIR", tmp_path)
     cp = RecrystallizeCheckpoint(
-        owner="0xABC", started_at="t0", last_updated="t0", status="running"
+        owner=OWNER_UPPER, started_at="t0", last_updated="t0", status="running"
     )
     cp.sessions["sess-1"] = SessionCheckpoint(
         phase="written",
@@ -342,9 +346,9 @@ def test_checkpoint_save_load_round_trip(monkeypatch, tmp_path):
     )
     cp.save()
 
-    loaded = RecrystallizeCheckpoint.load("0xabc")  # case-insensitive fingerprint
+    loaded = RecrystallizeCheckpoint.load(OWNER)  # case-insensitive fingerprint
     assert loaded is not None
-    assert loaded.owner == "0xABC"
+    assert loaded.owner == OWNER_UPPER
     assert loaded.status == "running"
     sc = loaded.sessions["sess-1"]
     assert isinstance(sc, SessionCheckpoint)
@@ -358,7 +362,7 @@ def test_checkpoint_load_missing_returns_none(monkeypatch, tmp_path):
     import totalreclaw.recrystallize as rec
 
     monkeypatch.setattr(rec, "RECRYSTALLIZE_STATE_DIR", tmp_path)
-    assert RecrystallizeCheckpoint.load("0xnever") is None
+    assert RecrystallizeCheckpoint.load("0x" + "ee" * 20) is None
 
 
 def test_checkpoint_load_tolerates_unknown_keys(monkeypatch, tmp_path):
@@ -366,11 +370,11 @@ def test_checkpoint_load_tolerates_unknown_keys(monkeypatch, tmp_path):
     import totalreclaw.recrystallize as rec
 
     monkeypatch.setattr(rec, "RECRYSTALLIZE_STATE_DIR", tmp_path)
-    fp = rec.RecrystallizeCheckpoint.fingerprint("0xabc")
+    fp = rec.RecrystallizeCheckpoint.fingerprint(OWNER)
     (tmp_path / f"{fp}.json").write_text(
         json.dumps(
             {
-                "owner": "0xabc",
+                "owner": OWNER,
                 "started_at": "t0",
                 "last_updated": "t0",
                 "status": "running",
@@ -380,7 +384,7 @@ def test_checkpoint_load_tolerates_unknown_keys(monkeypatch, tmp_path):
         ),
         encoding="utf-8",
     )
-    loaded = RecrystallizeCheckpoint.load("0xabc")
+    loaded = RecrystallizeCheckpoint.load(OWNER)
     assert loaded is not None
     assert loaded.sessions["s"].phase == "done"
 
@@ -394,11 +398,11 @@ def test_checkpoint_load_pre_753_session_without_new_fact_ids_by_old_id(
     import totalreclaw.recrystallize as rec
 
     monkeypatch.setattr(rec, "RECRYSTALLIZE_STATE_DIR", tmp_path)
-    fp = rec.RecrystallizeCheckpoint.fingerprint("0xabc")
+    fp = rec.RecrystallizeCheckpoint.fingerprint(OWNER)
     (tmp_path / f"{fp}.json").write_text(
         json.dumps(
             {
-                "owner": "0xabc",
+                "owner": OWNER,
                 "started_at": "t0",
                 "last_updated": "t0",
                 "status": "running",
@@ -414,7 +418,7 @@ def test_checkpoint_load_pre_753_session_without_new_fact_ids_by_old_id(
         ),
         encoding="utf-8",
     )
-    loaded = RecrystallizeCheckpoint.load("0xabc")
+    loaded = RecrystallizeCheckpoint.load(OWNER)
     assert loaded is not None
     sc = loaded.sessions["s"]
     assert sc.new_fact_ids_by_old_id == {}
@@ -491,6 +495,11 @@ def _no_confirm(monkeypatch):
         return True
 
     monkeypatch.setattr(ci, "confirm_indexed", _fake_confirm)
+
+    async def _fake_many(fact_ids, relay, **kwargs):
+        return True
+
+    monkeypatch.setattr(ci, "confirm_indexed_many", _fake_many)
     return _fake_confirm
 
 
@@ -503,7 +512,7 @@ def _sample_plan():
         _fact("cry", embedding=None, created_at=1,
               metadata={"subtype": METADATA_SUBTYPE_SESSION_CRYSTAL, "session_id": "old-giant"}),
     ]
-    return build_plan("0xabc", decrypted, session_id_factory=_counting_id_factory())
+    return build_plan(OWNER, decrypted, session_id_factory=_counting_id_factory())
 
 
 @pytest.mark.asyncio
@@ -545,7 +554,7 @@ async def test_execute_no_crystal_for_singletons(monkeypatch, tmp_path, _no_conf
         _fact("s1", embedding=TOPIC_A, created_at=0),
         _fact("s2", embedding=TOPIC_B, created_at=99999),
     ]
-    plan = build_plan("0xabc", decrypted, session_id_factory=_counting_id_factory())
+    plan = build_plan(OWNER, decrypted, session_id_factory=_counting_id_factory())
     client = _FakeClient()
     await execute_recrystallize(
         client, plan, write_side_fix_confirmed=True, confirm=True,
@@ -566,7 +575,7 @@ async def test_execute_resume_skips_completed(monkeypatch, tmp_path, _no_confirm
         await execute_recrystallize(
             client1, plan, write_side_fix_confirmed=True, confirm=True,
         )
-    cp = RecrystallizeCheckpoint.load("0xabc")
+    cp = RecrystallizeCheckpoint.load(OWNER)
     assert cp is not None
     assert cp.status == "failed"
 
@@ -597,7 +606,7 @@ async def test_execute_resume_never_double_mints(monkeypatch, tmp_path, _no_conf
         await execute_recrystallize(
             client1, plan, write_side_fix_confirmed=True, confirm=True,
         )
-    cp = RecrystallizeCheckpoint.load("0xabc")
+    cp = RecrystallizeCheckpoint.load(OWNER)
 
     plan2 = _sample_plan()
     client2 = _FakeClient()
@@ -651,7 +660,7 @@ async def test_execute_resume_after_partial_batch_writes_only_unwritten_facts(
     client2 = _FakeClient()
     cp2 = await execute_recrystallize(
         client2, _sample_plan(), write_side_fix_confirmed=True, confirm=True,
-        checkpoint=RecrystallizeCheckpoint.load("0xabc"),
+        checkpoint=RecrystallizeCheckpoint.load(OWNER),
     )
     assert cp2.status == "completed"
     run2_texts = [t for c in client2.calls if c[0] == "remember_batch" for t in c[1]]
@@ -677,7 +686,7 @@ async def test_each_landed_batch_is_checkpointed_before_the_next(
     class _KilledOnSecondBatch(_FakeClient):
         async def remember_batch(self, facts, source="python-client"):
             if any(c[0] == "remember_batch" for c in self.calls):
-                cp = RecrystallizeCheckpoint.load("0xabc")
+                cp = RecrystallizeCheckpoint.load(OWNER)
                 on_disk_before_second.append(
                     [i for sc in cp.sessions.values() for i in sc.new_fact_ids_by_old_id.values()]
                 )
@@ -695,7 +704,7 @@ async def test_each_landed_batch_is_checkpointed_before_the_next(
     client2 = _FakeClient()
     await execute_recrystallize(
         client2, _sample_plan(), write_side_fix_confirmed=True, confirm=True,
-        checkpoint=RecrystallizeCheckpoint.load("0xabc"),
+        checkpoint=RecrystallizeCheckpoint.load(OWNER),
     )
     run2_texts = [t for c in client2.calls if c[0] == "remember_batch" for t in c[1]]
     assert landed not in run2_texts
@@ -719,7 +728,7 @@ async def test_partial_failure_in_second_batch_keeps_both_batches_landed(
                   metadata={"session_id": "old-giant"})
             for i in range(4)
         ]
-        return build_plan("0xabc", decrypted, session_id_factory=_counting_id_factory())
+        return build_plan(OWNER, decrypted, session_id_factory=_counting_id_factory())
 
     class _SecondBatchPartial(_FakeClient):
         async def remember_batch(self, facts, source="python-client"):
@@ -741,7 +750,7 @@ async def test_partial_failure_in_second_batch_keeps_both_batches_landed(
     assert [len(b) for b in batches] == [2, 2]
     batch1, (landed2, failed2) = batches
 
-    cp = RecrystallizeCheckpoint.load("0xabc")
+    cp = RecrystallizeCheckpoint.load(OWNER)
     [sc] = cp.sessions.values()
     assert len(sc.new_fact_ids_by_old_id) == 3  # batch 1 (2) + landed half of batch 2
 
@@ -767,7 +776,7 @@ async def test_execute_quota_pause_is_clean(monkeypatch, tmp_path, _no_confirm):
         await execute_recrystallize(
             client, plan, write_side_fix_confirmed=True, confirm=True,
         )
-    cp = RecrystallizeCheckpoint.load("0xabc")
+    cp = RecrystallizeCheckpoint.load(OWNER)
     assert cp is not None
     assert cp.status == "paused_quota"
     assert cp.quota_exhausted_at is not None
@@ -824,7 +833,7 @@ def _pinned_vault():
 
 
 def test_plan_keeps_pinned_out_of_sessions_and_counts_them():
-    plan = build_plan("0xabc", _pinned_vault(), session_id_factory=_counting_id_factory())
+    plan = build_plan(OWNER, _pinned_vault(), session_id_factory=_counting_id_factory())
     grouped = {f.fact_id for s in plan.corrected_sessions for f in s.facts}
     assert grouped == {"a1", "a2"}
     assert {c.fact_id for c in plan.old_crystals} == {"cry"}
@@ -840,7 +849,7 @@ async def test_execute_never_forgets_pinned(monkeypatch, tmp_path, _no_confirm):
     monkeypatch.setattr(rec, "RECRYSTALLIZE_STATE_DIR", tmp_path)
 
     client = _FakeClient()
-    plan = build_plan("0xabc", _pinned_vault(), session_id_factory=_counting_id_factory())
+    plan = build_plan(OWNER, _pinned_vault(), session_id_factory=_counting_id_factory())
     await execute_recrystallize(client, plan, write_side_fix_confirmed=True, confirm=True)
     forgotten = {c[1] for c in client.calls if c[0] == "forget"}
     assert forgotten == {"a1", "a2", "cry"}

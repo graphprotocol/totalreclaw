@@ -10,8 +10,9 @@ state with ``client.get_fact_pin_status`` and:
 * target pinned -> drop the action entirely (UPDATE and DELETE). This is the
   same outcome core's contradiction resolver gives a new claim that
   contradicts a pinned one (``SkipNew { reason: ExistingPinned }``).
-* pin state unknown (the read raised) -> fail closed on the destructive half:
-  DELETE is dropped, UPDATE is kept as a plain ADD (no tombstone).
+* pin state unknown (the read raised, the fact is missing, or the id belongs
+  to another account) -> fail closed on the destructive half: DELETE is
+  dropped, UPDATE is kept as a plain ADD (no tombstone).
 * target not pinned -> action unchanged.
 
 Log lines carry the action and a reason category only -- never fact text or
@@ -23,6 +24,7 @@ import dataclasses
 import logging
 from typing import TYPE_CHECKING, Any, Optional
 
+from ..fact_ids import payload_id_for
 from .loop_runner import InterpreterShutdownError, is_interpreter_shutdown_error
 
 if TYPE_CHECKING:
@@ -83,16 +85,21 @@ async def apply_pin_guard(
     if log is None:
         log = logger
 
-    targets: list[str] = []
-    for fact in facts:
-        if _is_guarded(fact) and fact.existing_fact_id not in targets:
-            targets.append(fact.existing_fact_id)
-    if not targets:
-        return list(facts)
-
+    # The model copies ids from the prompt: bring every form to the payload id
+    # first, so one fact has one pin state and one tombstone id. An id that
+    # does not resolve to this account has no known pin state.
+    facts = list(facts)
     pinned_state: dict[str, Optional[bool]] = {}
-    for fact_id in targets:
+    for i, fact in enumerate(facts):
+        if not _is_guarded(fact):
+            continue
+        fact_id = fact.existing_fact_id
         try:
+            fact_id = await payload_id_for(client, fact_id)
+            if fact_id != fact.existing_fact_id:
+                facts[i] = dataclasses.replace(fact, existing_fact_id=fact_id)
+            if fact_id in pinned_state:
+                continue
             pinned_state[fact_id] = bool(await client.get_fact_pin_status(fact_id))
         except InterpreterShutdownError:
             raise

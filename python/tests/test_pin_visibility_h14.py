@@ -107,6 +107,6 @@ async def test_export_marks_pinned_facts() -> None:
         fact("p1", "Tidewater moves analytics to ClickHouse", True),
         fact("u1", "User likes jazz", False),
     ]}})
-    out = {e["id"]: e for e in await export_facts(keys, "0xabc", relay)}
+    out = {e["id"]: e for e in await export_facts(keys, "0x" + "ab" * 20, relay)}
     assert out["p1"]["pinned"] is True
     assert "pinned" not in out["u1"]
