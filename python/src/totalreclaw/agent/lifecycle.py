@@ -21,6 +21,7 @@ import os
 import re
 import threading
 import time
+import unicodedata
 from typing import Optional, TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -1309,6 +1310,8 @@ def _auto_extract_inner(
     judge_budget = JudgeBudget()
     if drained_source_at:
         _demote_stale_targets(facts, existing_memories, drained_source_at, judge_budget)
+    # Protected targets (internal#842): live and drained batches alike.
+    _demote_protected_targets(facts, existing_memories, judge_budget, client)
     # Old facts an UPDATE / DELETE of this batch already targets. They are about
     # to be tombstoned, so the judge neither compares against them nor targets
     # them a second time.
@@ -1622,6 +1625,15 @@ def _apply_judged_write(
         )
         return "skip"
     if action == "supersede":
+        target_text = _candidate_text(candidates, match_id)
+        reason = _protected_target_reason(fact, match_id, target_text, relation)
+        if reason:
+            budget.protected_skipped += 1
+            logger.info(
+                "Judge: supersede of %s not applied (reason=%s, relation=%s, cosine=%s); storing as new",
+                match_id, reason, relation, sim,
+            )
+            return "store"
         pinned: Optional[bool]
         try:
             pinned = bool(run_sync(client.get_fact_pin_status(match_id)))
@@ -1657,8 +1669,19 @@ def _apply_judged_write(
             return "store"
         removed = pending_store[idx][0]
         if removed.action == "UPDATE" and removed.existing_fact_id:
-            fact.action = "UPDATE"
-            fact.existing_fact_id = removed.existing_fact_id
+            inherited = str(removed.existing_fact_id)
+            reason = _protected_target_reason(
+                fact, inherited, _candidate_text(candidates, inherited) or _candidate_text(existing_memories, inherited),
+            )
+            if reason:
+                budget.protected_skipped += 1
+                logger.info(
+                    "Judge: supersede of %s not applied (reason=%s, relation=%s, cosine=%s); storing as new",
+                    inherited, reason, relation, sim,
+                )
+            else:
+                fact.action = "UPDATE"
+                fact.existing_fact_id = removed.existing_fact_id
         del pending_store[idx]
         budget.superseded += 1
         logger.info(
@@ -1670,6 +1693,75 @@ def _apply_judged_write(
 
 
 _NEWER_VERDICTS = frozenset({"UPDATE", "NEGATION", "SUPERSET"})
+
+_DIGIT_RUN_RE = re.compile(r"\d{3,}")
+
+
+def _candidate_text(candidates, fact_id: str) -> Optional[str]:
+    """Text of the stored fact ``fact_id`` among ``candidates``, or None."""
+    for c in candidates or []:
+        if isinstance(c, dict) and str(c.get("id") or "") == str(fact_id):
+            text = c.get("text")
+            return str(text) if text else None
+    return None
+
+
+def _protected_target_reason(
+    fact, target_id: str, target_text: Optional[str], relation: Optional[str] = None,
+) -> Optional[str]:
+    """Auto-path supersede guard (internal#842), a sibling of the pin guard.
+
+    Returns why *fact* must not replace the stored fact ``target_id``, or None.
+    First match wins: ``sensitive_target`` (the pii filter does not allow the
+    target text, a filter failure included: fail closed; an unknown target text
+    skips this rule), ``assistant_source`` (the candidate is the assistant's own
+    words), ``payload_missing`` (judge SUPERSET only: the target has a run of 3+
+    digits that the candidate lacks). Ids and reasons only; never logs text."""
+    if target_text:
+        try:
+            allowed = bool(pii_check(target_text).is_allow)
+        except Exception:  # noqa: BLE001 - fail closed
+            allowed = False
+        if not allowed:
+            return "sensitive_target"
+    if str(getattr(fact, "source", "") or "").lower() == "assistant":
+        return "assistant_source"
+    if relation == "SUPERSET" and target_text:
+        old_runs = _DIGIT_RUN_RE.findall(unicodedata.normalize("NFKC", target_text))
+        if old_runs:
+            new_stream = "".join(
+                ch for ch in unicodedata.normalize("NFKC", str(getattr(fact, "text", "") or ""))
+                if ch.isdigit()
+            )
+            if any(run not in new_stream for run in old_runs):
+                return "payload_missing"
+    return None
+
+
+def _demote_protected_targets(
+    facts: list, existing_memories: list[dict], budget: JudgeBudget, client=None,
+) -> None:
+    """Extractor UPDATE / DELETE guard (internal#842): rules 1 and 2 of
+    :func:`_protected_target_reason` against the target the extractor names.
+    A protected UPDATE becomes an ADD (it then passes the write gate, where the
+    judged guard applies again); a protected DELETE becomes a NOOP."""
+    pool = list(existing_memories or [])
+    if client is not None:
+        try:
+            pool = merge_candidates(client, existing_memories)
+        except Exception:  # noqa: BLE001 - ledger unreadable: use what we have
+            pass
+    for fact in facts:
+        if fact.action not in ("UPDATE", "DELETE") or not fact.existing_fact_id:
+            continue
+        target_id = str(fact.existing_fact_id)
+        reason = _protected_target_reason(fact, target_id, _candidate_text(pool, target_id))
+        if not reason:
+            continue
+        logger.info("Judge: %s of %s not applied (reason=%s); the stored fact stays", fact.action, target_id, reason)
+        budget.protected_skipped += 1
+        fact.action = "NOOP" if fact.action == "DELETE" else "ADD"
+        fact.existing_fact_id = None
 
 
 def _demote_stale_targets(
