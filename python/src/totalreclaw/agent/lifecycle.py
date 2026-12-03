@@ -2415,9 +2415,9 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
                 stored += 1
                 if old_id:
                     _tombstone_replaced_fact(
-                    client, old_id, fact_id, fact.get("provenance"),
-                    source_at=fact.get("extracted_at"),
-                )
+                        client, old_id, fact_id, fact.get("provenance"),
+                        source_at=fact.get("extracted_at"),
+                    )
             else:
                 back.append(entry)
         queue.put_back(back)

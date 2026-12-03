@@ -14,6 +14,10 @@ Fact ids, times and operation names only; never fact text. The tool call and
 the extraction drain can run in different processes, so the read-modify-write
 holds an exclusive ``flock`` on a sibling lock file and the file is replaced
 atomically.
+
+One file per state dir, not per account: fact ids are random UUIDs, so a
+cross-account collision is not realistic, and the effect would be bounded to
+2 h with the candidate still stored as new.
 """
 from __future__ import annotations
 
@@ -41,6 +45,7 @@ _FILE_NAME = "curated-facts.json"
 _LOCK_NAME = "curated-facts.lock"
 
 _warned_corrupt = False
+_warned_write = False
 
 
 class CuratedLedgerError(Exception):
@@ -54,14 +59,14 @@ def _path() -> Path:
 def _read_entries(path: Path) -> dict:
     """Entries dict; ``{}`` for a missing file; ``CuratedLedgerError`` otherwise."""
     try:
-        raw = path.read_text(encoding="utf-8")
+        raw = path.read_bytes()
     except FileNotFoundError:
         return {}
     except OSError as e:
         raise CuratedLedgerError(type(e).__name__) from e
     try:
-        data = json.loads(raw)
-    except ValueError as e:
+        data = json.loads(raw.decode("utf-8"))
+    except Exception as e:  # noqa: BLE001 - bad UTF-8, bad JSON, absurd nesting: all corrupt
         raise CuratedLedgerError("corrupt") from e
     entries = data.get("entries") if isinstance(data, dict) else None
     if not isinstance(entries, dict):
@@ -69,7 +74,8 @@ def _read_entries(path: Path) -> dict:
     clean = {}
     for fid, rec in entries.items():
         if isinstance(fid, str) and isinstance(rec, dict) and isinstance(rec.get("at"), (int, float)) \
-                and not isinstance(rec.get("at"), bool):
+                and not isinstance(rec.get("at"), bool) \
+                and rec["at"] == rec["at"]:  # NaN is not a time
             clean[fid] = {"at": float(rec["at"]), "via": str(rec.get("via") or "")}
     return clean
 
@@ -111,7 +117,14 @@ def record(fact_id: str, via: str, *, now: Optional[float] = None) -> None:
                 pass
             raise
     except Exception as e:  # noqa: BLE001 - best effort, never changes a tool result
-        logger.debug("curated ledger write failed (%s)", type(e).__name__)
+        global _warned_write
+        if not _warned_write:
+            _warned_write = True
+            logger.warning(
+                "curated ledger not written (%s); the state dir may be unwritable", type(e).__name__,
+            )
+        else:
+            logger.debug("curated ledger write failed (%s)", type(e).__name__)
     finally:
         if lock_fh is not None:
             try:

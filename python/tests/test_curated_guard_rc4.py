@@ -158,6 +158,7 @@ def test_remember_with_replaces_is_protected(judge, caplog):
         stored = _extract(_plugin_state(client), [_fact(MOVED)])
     assert stored == [MOVED] and client.forgotten == [] and new_id in client.facts
     assert "reason=user_curated" in caplog.text
+    assert "protected=1" in _summary(caplog)
 
 
 def test_recording_failure_never_changes_the_tool_result(judge):
@@ -365,3 +366,59 @@ def test_two_processes_recording_at_once_both_persist(tmp_path):
     assert [p.wait(timeout=120) for p in procs] == [0, 0]
     entries = json.loads(_ledger_file().read_text())["entries"]
     assert {f"{t}-{i}" for t in "ab" for i in range(30)} <= set(entries)
+
+
+# ------------------------------------------- unreadable / malformed ledger files
+
+
+def _write_raw(data: bytes):
+    path = _ledger_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+def test_invalid_utf8_fails_closed_with_one_warning_and_heals(caplog):
+    _write_raw(b'{"v":1,\xff\xfe}')
+    with pytest.raises(curated_ledger.CuratedLedgerError):
+        curated_ledger.curated_at("t1")
+    with caplog.at_level(logging.DEBUG):
+        assert _reason() == "user_curated"
+        assert _reason() == "user_curated"
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING and "curated ledger" in r.getMessage()]
+    assert len(warnings) == 1  # the first raise above already warned: none new after it
+    curated_ledger.record("t2", "pin")
+    assert curated_ledger.curated_at("t2") is not None
+    assert json.loads(_ledger_file().read_text())["v"] == 1
+
+
+@pytest.mark.parametrize("body", [
+    b"[]", b'"x"', b"null", b'{"v":1,"entries":[]}', b'{"v":1,"entries":"x"}', b"[" * 100000,
+])
+def test_wrong_shape_is_corrupt_and_heals(body):
+    _write_raw(body)
+    with pytest.raises(curated_ledger.CuratedLedgerError):
+        curated_ledger.curated_at("t1")
+    curated_ledger.record("t2", "pin")
+    assert curated_ledger.curated_at("t2") is not None
+
+
+@pytest.mark.parametrize("entry", ['"x"', "[]", '{"at":"yesterday"}', '{"at":true}', '{"at":NaN}', "{}"])
+def test_bad_entries_are_skipped_safely(entry):
+    _write_raw(('{"v":1,"entries":{"bad":%s,"ok":{"at":%s,"via":"pin"}}}' % (entry, time.time())).encode())
+    assert curated_ledger.curated_at("bad") is None
+    assert curated_ledger.curated_at("ok") is not None
+    curated_ledger.record("t2", "pin")
+    assert curated_ledger.curated_at("t2") is not None
+
+
+def test_unwritable_state_dir_warns_once(tmp_path, monkeypatch, caplog):
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    monkeypatch.setenv("TOTALRECLAW_STATE_DIR", str(blocker / "sub"))
+    with caplog.at_level(logging.DEBUG):
+        curated_ledger.record("fact-secret-id", "pin")
+        curated_ledger.record("fact-secret-id", "pin")
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING and "curated ledger" in r.getMessage()]
+    assert len(warnings) == 1
+    assert "fact-secret-id" not in warnings[0].getMessage()
+    assert str(blocker) not in warnings[0].getMessage()

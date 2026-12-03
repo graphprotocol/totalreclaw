@@ -107,6 +107,7 @@ def _fresh_curated_ledger():
             except OSError:
                 pass
         curated_ledger._warned_corrupt = False
+        curated_ledger._warned_write = False
 
     _clear()
     yield
