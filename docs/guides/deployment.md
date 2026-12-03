@@ -186,10 +186,12 @@ relay refuses key-in-URL endpoints at startup and redacts them in logs.
 | staging (`totalreclaw`) | `4SPfU4DuuiFG4zsfDuAoRexrxN2XxTuCP5beZSgKFtCU` | `https://gateway.thegraph.com/api/deployments/id/<Qm…>` | `https://api.studio.thegraph.com/query/65281/total-reclaw-gnosis-staging/<v>` |
 | production (`totalreclaw-production`) | `AWYQJaB4jUjEm49BPdYbVn7RP8v8usRyqTET2rRHCFTZ` | `https://gateway.thegraph.com/api/deployments/id/<Qm…>` | `https://api.studio.thegraph.com/query/65281/total-reclaw-gnosis/<v>` |
 
-**Studio account.** Since the move to the team multisig (2026-12), both Studio subgraphs live under
-Studio user `65281`. The old `41768` URLs return `Not found`. As of 2026-12-02 the `65281` Studio
-subgraphs serve only the **V2** deployments (§6.1). There is no working V1 Studio URL, so the relays'
-current V1 fallbacks are dead and a Gateway error has no retry until the V2 switch.
+**Studio account.** The subgraphs moved to the team multisig in December 2026. Their Studio URLs
+now use user ID `65281`; the old `41768` URLs return `Not found`.
+
+Today (2026-12-02) both `65281` subgraphs serve only the **V2** deployments (§6.1). No V1 Studio
+URL works any more. So until the V2 switch, the relays have no working fallback: if the Gateway
+fails, the request fails.
 
 **After ANY subgraph deploy:** (1) `graph deploy` to Studio as above; (2) **publish the new
 version to the network**. The team multisig owns both network subgraphs, so a publish is a Safe
@@ -245,18 +247,20 @@ encrypted on both versions.
 
 `contracts/deployed-addresses.json` (`stagingGnosisV2`, `gnosisV2`) is the source for these values.
 
-V2 subgraph endpoints, checked 2026-12-02 with `_meta` and the deployment manifest (the manifest
-names the V2 DataEdge and start block above):
+**V2 subgraph endpoints** (checked 2026-12-02: each deployment's manifest indexes the V2 DataEdge
+and start block in the table above):
 
 | Env | V2 deployment ID | Gateway (primary) | Studio (fallback) |
 |---|---|---|---|
 | staging | `QmUJz18vLWiXvdfUSYVq6bqtTsMF44vNKVeu1rPByJak8n` | `https://gateway.thegraph.com/api/deployments/id/QmUJz18vLWiXvdfUSYVq6bqtTsMF44vNKVeu1rPByJak8n` | `https://api.studio.thegraph.com/query/65281/total-reclaw-gnosis-staging/version/latest` |
 | production | `QmTJFvsGF2bmdwbgwWv2gFPTL9sn5YyYQKa7hK5FdcCcyC` | not served by the Gateway yet (not published) | `https://api.studio.thegraph.com/query/65281/total-reclaw-gnosis/version/latest` |
 
-These deployments are built from `main` **before** the pending mapping fixes, so they do not meet
-the first precondition below. Replace them with the fixed build before either switch, and update
-this table. `version/latest` follows every new Studio deploy; before a switch, use the version URL
-of the deployment that the Gateway pins (`.../<version label>`) so primary and fallback match.
+Do not switch to these deployments yet:
+- They were built before the pending mapping fixes, so they fail the first check under "Before
+  either switch". Deploy the fixed build first, then update this table.
+- `version/latest` moves with every Studio deploy. When you switch, use the versioned Studio URL
+  (`.../<version label>`) of the deployment the Gateway pins, so primary and fallback serve the
+  same deployment.
 
 **Before either switch:**
 - The deployed version is built from `main`, after all pending mapping changes and tests merge.
