@@ -21,10 +21,18 @@ from totalreclaw.agent.extraction import ExtractedFact
 from tests.test_same_fact_judge_p1 import CFG, FakeJudge, PinClient as _P1Client, _plugin_state, _v
 
 IBAN = "User's IBAN for invoices: GB82 WEST 1234 5698 7654 32"
-ECHO = "User's stored IBAN used for invoices is suspected to be a placeholder documentation sample"
+ECHO = ("User's stored IBAN used for invoices is suspected to be a placeholder documentation sample "
+        "from a public banking example, probably not a real account")
 PLAIN = "User lives in Lisbon"
 MOVED = "User moved to Porto"
 FLIGHT = "User flies LH1234 in 2026"
+
+
+def _ntok(text):
+    """The core's 'longer' measure: distinctive tokens (same_fact_judge.py)."""
+    from totalreclaw import forget_guard
+
+    return len(forget_guard._tokens_and_anchors(text)[0])
 
 
 _STORED = {IBAN, PLAIN, FLIGHT, "User flew LH 1234 in 2026", "User flies LH1234 in 2026",
@@ -34,6 +42,8 @@ _STORED = {IBAN, PLAIN, FLIGHT, "User flew LH 1234 in 2026", "User flies LH1234 
 def fake_embedding(text):
     """Stored texts share one axis; every other text sits at cosine 0.8 from it,
     so the judge (not the duplicate rule) decides each pair."""
+    if text == ECHO:  # cosine 0.73 with the stored IBAN, as in the rc3 log
+        return list(_v(0, 1, 0.73, 0.6834))
     return list(_v(0) if text in _STORED else _v(0, 1, 0.8, 0.6))
 
 
@@ -59,8 +69,10 @@ def judge():
 
 
 def _forced_supersede(target_id, relation, cosine=0.73):
-    """The pinned core resolves SUPERSET to a skip, but the rc3 QA log shows a
-    supersede with relation=SUPERSET; force that decision to test the guard."""
+    """Force a judged supersede decision, for the unit tests that call
+    ``_apply_judged_write`` directly with a candidate text that is not longer
+    than the stored one (the core turns SUPERSET into a skip then). The
+    end-to-end tests below use the real ``judge_write_decision`` instead."""
     async def decide(llm_config, text, embedding, candidates, budget):
         text_of = {c["id"]: c["text"] for c in candidates}
         return {
@@ -103,8 +115,13 @@ def test_iban_regression_assistant_echo_does_not_tombstone(judge, caplog):
     client = PinClient()
     old = client.seed(IBAN)
     state = _plugin_state(client)
-    with _forced_supersede(old, "SUPERSET"), caplog.at_level(logging.INFO):
+    # Real judge path: SUPERSET with a candidate longer than the stored fact
+    # resolves to a supersede in the core (same_fact_judge.py).
+    assert _ntok(ECHO) > _ntok(IBAN)
+    judge.script = {(IBAN, ECHO): "SUPERSET"}
+    with caplog.at_level(logging.INFO):
         stored = _extract(state, [_fact(ECHO, source="assistant")])
+    assert judge.calls == [(IBAN, ECHO)]
     assert stored == [ECHO]
     assert client.forgotten == []
     assert old in client.facts
@@ -152,6 +169,22 @@ def test_judge_off_path_unchanged(monkeypatch):
 
 
 # --------------------------------------------------------- payload_missing
+
+LONGER_NO_DIGITS = "User travels often by plane across Europe for work and likes the window seat"
+
+
+def test_real_judge_longer_superset_dropping_digits_is_stored_as_new(judge, caplog):
+    client = PinClient()
+    old = client.seed(FLIGHT)
+    state = _plugin_state(client)
+    assert _ntok(LONGER_NO_DIGITS) > _ntok(FLIGHT)
+    judge.script = {(FLIGHT, LONGER_NO_DIGITS): "SUPERSET"}
+    with caplog.at_level(logging.INFO):
+        stored = _extract(state, [_fact(LONGER_NO_DIGITS)])
+    assert stored == [LONGER_NO_DIGITS]
+    assert client.forgotten == [] and old in client.facts
+    assert "reason=payload_missing" in caplog.text and "protected=1" in _summary(caplog)
+
 
 
 def _judged(target_text, new_text, relation, source="user"):
