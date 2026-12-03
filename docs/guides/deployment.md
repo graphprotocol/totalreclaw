@@ -252,11 +252,15 @@ and start block in the table above):
 
 | Env | V2 deployment ID | Gateway (primary) | Studio (fallback) |
 |---|---|---|---|
-| staging | `QmUJz18vLWiXvdfUSYVq6bqtTsMF44vNKVeu1rPByJak8n` | `https://gateway.thegraph.com/api/deployments/id/QmUJz18vLWiXvdfUSYVq6bqtTsMF44vNKVeu1rPByJak8n` | `https://api.studio.thegraph.com/query/65281/total-reclaw-gnosis-staging/version/latest` |
+| staging | `QmUJz18vLWiXvdfUSYVq6bqtTsMF44vNKVeu1rPByJak8n` | `https://gateway.thegraph.com/api/deployments/id/QmUJz18vLWiXvdfUSYVq6bqtTsMF44vNKVeu1rPByJak8n` | `https://api.studio.thegraph.com/query/65281/total-reclaw-gnosis-staging/v0.7.0` |
 | production | `QmTJFvsGF2bmdwbgwWv2gFPTL9sn5YyYQKa7hK5FdcCcyC` | not served by the Gateway yet (not published) | `https://api.studio.thegraph.com/query/65281/total-reclaw-gnosis/version/latest` |
 
-Do not switch to these deployments yet:
-- They were built before the pending mapping fixes, so they fail the first check under "Before
+**Staging switched on 2026-12-03** to the staging deployment above (Studio `v0.7.0`). The checks in
+steps 4 to 6 passed. Step 7's write-authorization check is still open. This staging build predates
+the pending mapping fixes; deploy the fixed build to staging when they merge.
+
+Do not switch production to its deployment yet:
+- It was built before the pending mapping fixes, so it fails the first check under "Before
   either switch". Deploy the fixed build first, then update this table.
 - `version/latest` moves with every Studio deploy. When you switch, use the versioned Studio URL
   (`.../<version label>`) of the deployment the Gateway pins, so primary and fallback serve the
@@ -309,6 +313,9 @@ checks below pass, and the maintainer approves. Setting a production variable re
    `tests/e2e-batch/e2e-dep6-mcp-outer-fields.ts`, `tests/e2e-relay/docker-compose.yml`, the QA
    export in `docs/guides/openclaw-setup.md`, and any host that sets
    `TOTALRECLAW_DATA_EDGE_ADDRESS` (it overrides billing).
+   Also run the Python fact-ID E2E:
+   `cd python && PYTHONPATH=src:. python tests/e2e/fact_ids_staging_e2e.py`. Its `S0 preflight` line
+   must name DataEdge V2, and its `S1` line must show a `<sender>:<payload id>` subgraph ID.
 7. Run the write-authorization check: a write from one account that targets another account's fact
    must not change it. There is no script in this repo for the live check. Also confirm that forget
    and pin by ID work from a client with the new IDs, and that an old V1 fact is no longer recalled.
