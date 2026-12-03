@@ -21,6 +21,8 @@ import os
 import re
 import threading
 import time
+import types
+import unicodedata
 from typing import Optional, TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -1309,6 +1311,8 @@ def _auto_extract_inner(
     judge_budget = JudgeBudget()
     if drained_source_at:
         _demote_stale_targets(facts, existing_memories, drained_source_at, judge_budget)
+    # Protected targets (internal#842): live and drained batches alike.
+    _demote_protected_targets(facts, existing_memories, judge_budget, client)
     # Old facts an UPDATE / DELETE of this batch already targets. They are about
     # to be tombstoned, so the judge neither compares against them nor targets
     # them a second time.
@@ -1622,6 +1626,15 @@ def _apply_judged_write(
         )
         return "skip"
     if action == "supersede":
+        target_text = _candidate_text(candidates, match_id)
+        reason = _protected_target_reason(fact, match_id, target_text, relation)
+        if reason:
+            budget.protected_skipped += 1
+            logger.info(
+                "Judge: supersede of %s not applied (reason=%s, relation=%s, cosine=%s); storing as new",
+                match_id, reason, relation, sim,
+            )
+            return "store"
         pinned: Optional[bool]
         try:
             pinned = bool(run_sync(client.get_fact_pin_status(match_id)))
@@ -1657,8 +1670,21 @@ def _apply_judged_write(
             return "store"
         removed = pending_store[idx][0]
         if removed.action == "UPDATE" and removed.existing_fact_id:
-            fact.action = "UPDATE"
-            fact.existing_fact_id = removed.existing_fact_id
+            inherited = str(removed.existing_fact_id)
+            # Not in ``candidates``: the inherited id is in claimed_old_ids, so
+            # merge_candidates excluded it; its text can only come from existing_memories.
+            reason = _protected_target_reason(
+                fact, inherited, _candidate_text(existing_memories, inherited),
+            )
+            if reason:
+                budget.protected_skipped += 1
+                logger.info(
+                    "Judge: supersede of %s not applied (reason=%s, relation=%s, cosine=%s); storing as new",
+                    inherited, reason, relation, sim,
+                )
+            else:
+                fact.action = "UPDATE"
+                fact.existing_fact_id = removed.existing_fact_id
         del pending_store[idx]
         budget.superseded += 1
         logger.info(
@@ -1670,6 +1696,75 @@ def _apply_judged_write(
 
 
 _NEWER_VERDICTS = frozenset({"UPDATE", "NEGATION", "SUPERSET"})
+
+_DIGIT_RUN_RE = re.compile(r"\d{3,}")
+
+
+def _candidate_text(candidates, fact_id: str) -> Optional[str]:
+    """Text of the stored fact ``fact_id`` among ``candidates``, or None."""
+    for c in candidates or []:
+        if isinstance(c, dict) and str(c.get("id") or "") == str(fact_id):
+            text = c.get("text")
+            return str(text) if text else None
+    return None
+
+
+def _protected_target_reason(
+    fact, target_id: str, target_text: Optional[str], relation: Optional[str] = None,
+) -> Optional[str]:
+    """Auto-path supersede guard (internal#842), a sibling of the pin guard.
+
+    Returns why *fact* must not replace the stored fact ``target_id``, or None.
+    First match wins: ``sensitive_target`` (the pii filter does not allow the
+    target text, a filter failure included: fail closed; an unknown target text
+    skips this rule), ``assistant_source`` (the candidate is the assistant's own
+    words), ``payload_missing`` (judge SUPERSET only: the target has a run of 3+
+    digits that the candidate lacks). Ids and reasons only; never logs text."""
+    if target_text:
+        try:
+            allowed = bool(pii_check(target_text).is_allow)
+        except Exception:  # noqa: BLE001 - fail closed
+            allowed = False
+        if not allowed:
+            return "sensitive_target"
+    if str(getattr(fact, "source", "") or "").lower() == "assistant":
+        return "assistant_source"
+    if relation == "SUPERSET" and target_text:
+        old_runs = _DIGIT_RUN_RE.findall(unicodedata.normalize("NFKC", target_text))
+        if old_runs:
+            new_stream = "".join(
+                ch for ch in unicodedata.normalize("NFKC", str(getattr(fact, "text", "") or ""))
+                if ch.isdigit()
+            )
+            if any(run not in new_stream for run in old_runs):
+                return "payload_missing"
+    return None
+
+
+def _demote_protected_targets(
+    facts: list, existing_memories: list[dict], budget: JudgeBudget, client=None,
+) -> None:
+    """Extractor UPDATE / DELETE guard (internal#842): rules 1 and 2 of
+    :func:`_protected_target_reason` against the target the extractor names.
+    A protected UPDATE becomes an ADD (it then passes the write gate, where the
+    judged guard applies again); a protected DELETE becomes a NOOP."""
+    pool = list(existing_memories or [])
+    if client is not None:
+        try:
+            pool = merge_candidates(client, existing_memories)
+        except Exception:  # noqa: BLE001 - ledger unreadable: use what we have
+            pass
+    for fact in facts:
+        if fact.action not in ("UPDATE", "DELETE") or not fact.existing_fact_id:
+            continue
+        target_id = str(fact.existing_fact_id)
+        reason = _protected_target_reason(fact, target_id, _candidate_text(pool, target_id))
+        if not reason:
+            continue
+        logger.info("Judge: %s of %s not applied (reason=%s); the stored fact stays", fact.action, target_id, reason)
+        budget.protected_skipped += 1
+        fact.action = "NOOP" if fact.action == "DELETE" else "ADD"
+        fact.existing_fact_id = None
 
 
 def _demote_stale_targets(
@@ -2104,7 +2199,9 @@ def _resolve_maybe_entries(client, queue: PendingStoreQueue, entries: list[dict]
             # A queued UPDATE: its replacement is stored, so tombstone the old fact
             # (pin / forget-ledger guards inside; no-op for an entry without the field).
             if fact_id:
-                _tombstone_replaced_fact(client, fact.get("existingFactId") or "", fact_id)
+                _tombstone_replaced_fact(
+                    client, fact.get("existingFactId") or "", fact_id, fact.get("provenance"),
+                )
         elif verdict in ("reverted", "dead", "gone"):
             if fact_id:
                 ledger_for(client).forget(fact_id)
@@ -2126,12 +2223,16 @@ def _resolve_maybe_entries(client, queue: PendingStoreQueue, entries: list[dict]
     return out, stored
 
 
-def _tombstone_replaced_fact(client, old_id: str, new_id: str) -> bool:
+def _tombstone_replaced_fact(client, old_id: str, new_id: str, provenance: Optional[str] = None) -> bool:
     """Tombstone the fact a drained, queued UPDATE replaces (internal#804),
     after the replacement landed. Same rules as the live UPDATE path, applied
     now because the queue may have held the entry for a long time: a pinned
     fact (or one whose pin state cannot be read) is never tombstoned, and a
-    fact the user already forgot is left alone. Never raises except for
+    fact the user already forgot is left alone. The protected-target guard
+    (internal#842) applies too, so an UPDATE queued by an older process cannot
+    tombstone its target: an assistant-sourced replacement, or a target whose
+    text the ledger knows and the pii filter does not allow, keeps the old fact
+    (the new fact stays stored). Never raises except for
     interpreter shutdown. Returns True when a tombstone was written."""
     if not isinstance(old_id, str) or not old_id or old_id == new_id:
         return False
@@ -2143,6 +2244,16 @@ def _tombstone_replaced_fact(client, old_id: str, new_id: str) -> bool:
                 return False
         except Exception as e:
             logger.debug("forget ledger read failed: %s", type(e).__name__)
+    try:
+        known = merge_candidates(client)  # the write ledger only: no network
+    except Exception:  # noqa: BLE001
+        known = []
+    reason = _protected_target_reason(
+        types.SimpleNamespace(source=provenance, text=""), old_id, _candidate_text(known, old_id),
+    )
+    if reason:
+        logger.info("Judge: UPDATE of %s not applied (reason=%s); the stored fact stays", old_id, reason)
+        return False
     try:
         pinned = bool(run_sync(client.get_fact_pin_status(old_id)))
     except InterpreterShutdownError:
@@ -2271,7 +2382,7 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
                 record_write(client, fact_id, fact["text"], fact.get("embedding"))
                 stored += 1
                 if old_id:
-                    _tombstone_replaced_fact(client, old_id, fact_id)
+                    _tombstone_replaced_fact(client, old_id, fact_id, fact.get("provenance"))
             else:
                 back.append(entry)
         queue.put_back(back)
@@ -2296,7 +2407,7 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
             record_write(client, fact_id, fact["text"], fact.get("embedding"))
             stored += 1
             if old_id:
-                _tombstone_replaced_fact(client, old_id, fact_id)
+                _tombstone_replaced_fact(client, old_id, fact_id, fact.get("provenance"))
         else:
             not_stored.append(entry)
     # #646/#650: a group that never reached the bundler goes back as it was; a

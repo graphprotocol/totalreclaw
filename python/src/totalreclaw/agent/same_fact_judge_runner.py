@@ -92,6 +92,9 @@ class JudgeBudget:
         #: Judged writes dropped because a stored fact is newer than the
         #: drained turn (#834). Shown in the summary only when non-zero.
         self.stale_skipped = 0
+        #: Supersedes / UPDATE / DELETE the protected-target guard refused
+        #: (internal#842). Shown in the summary only when non-zero.
+        self.protected_skipped = 0
         #: Why :meth:`reserve` last refused a call (``calls`` or ``deadline``),
         #: and whether the one cap-hit log line of this cycle was written.
         self.cap_reason: Optional[str] = None
@@ -132,6 +135,8 @@ class JudgeBudget:
         line = f"judged={self.judged} superseded={self.superseded} fallback={self.fallback}"
         if self.stale_skipped:
             line += f" stale-skipped={self.stale_skipped}"
+        if self.protected_skipped:
+            line += f" protected={self.protected_skipped}"
         return line
 
 
