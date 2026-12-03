@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import tempfile
 import time
@@ -73,10 +74,18 @@ def _read_entries(path: Path) -> dict:
         raise CuratedLedgerError("corrupt")
     clean = {}
     for fid, rec in entries.items():
-        if isinstance(fid, str) and isinstance(rec, dict) and isinstance(rec.get("at"), (int, float)) \
-                and not isinstance(rec.get("at"), bool) \
-                and rec["at"] == rec["at"]:  # NaN is not a time
-            clean[fid] = {"at": float(rec["at"]), "via": str(rec.get("via") or "")}
+        if not (isinstance(fid, str) and isinstance(rec, dict)):
+            continue
+        at = rec.get("at")
+        if isinstance(at, bool) or not isinstance(at, (int, float)):
+            continue
+        try:
+            at_f = float(at)  # a 400-digit int raises OverflowError
+        except (OverflowError, ValueError):
+            continue
+        if not math.isfinite(at_f):  # NaN and +-inf are not times
+            continue
+        clean[fid] = {"at": at_f, "via": str(rec.get("via") or "")}
     return clean
 
 

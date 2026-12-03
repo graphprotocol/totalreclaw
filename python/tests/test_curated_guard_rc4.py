@@ -402,7 +402,9 @@ def test_wrong_shape_is_corrupt_and_heals(body):
     assert curated_ledger.curated_at("t2") is not None
 
 
-@pytest.mark.parametrize("entry", ['"x"', "[]", '{"at":"yesterday"}', '{"at":true}', '{"at":NaN}', "{}"])
+@pytest.mark.parametrize("entry", ['"x"', "[]", '{"at":"yesterday"}', '{"at":true}', '{"at":NaN}', "{}",
+    '{"at":%s}' % ("9" * 400), '{"at":1e999}', '{"at":-1e999}',
+])
 def test_bad_entries_are_skipped_safely(entry):
     _write_raw(('{"v":1,"entries":{"bad":%s,"ok":{"at":%s,"via":"pin"}}}' % (entry, time.time())).encode())
     assert curated_ledger.curated_at("bad") is None
