@@ -75,8 +75,12 @@ class TestStagingIntegration:
 
         await _wait_for_indexing(10)
 
-        success = await client.forget(fact_id)
-        assert success is True
+        # ``forget`` returns a ``ForgetResult`` mapping since #768 (2026-11-19):
+        # ``bool(result)`` is the success flag. ``is True`` failed every
+        # successful forget.
+        result = await client.forget(fact_id)
+        assert bool(result) is True
+        assert result["fact_id"] == fact_id
 
     @pytest.mark.asyncio
     async def test_export(self, client):
