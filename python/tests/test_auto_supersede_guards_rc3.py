@@ -304,3 +304,41 @@ def test_filter_error_fails_closed():
 def test_unknown_target_text_skips_the_sensitive_rule():
     assert lifecycle._protected_target_reason(_fact(MOVED), "t", None) is None
     assert lifecycle._protected_target_reason(_fact(MOVED, source="assistant"), "t", None) == "assistant_source"
+
+
+# ------------------------------------- judge off, and the queued-UPDATE drain
+
+
+def test_judge_off_extractor_assistant_update_becomes_add(monkeypatch):
+    monkeypatch.setenv("TOTALRECLAW_SAME_FACT_JUDGE", "off")
+    client = PinClient()
+    old = client.seed(PLAIN)
+    state = _plugin_state(client)
+    assert _extract(state, [_fact(MOVED, "UPDATE", old, source="assistant")]) == [MOVED]
+    assert client.forgotten == [] and old in client.facts
+
+
+def test_queued_assistant_update_does_not_tombstone_on_drain(caplog):
+    client = PinClient()
+    old = client.seed(PLAIN)
+    with caplog.at_level(logging.INFO):
+        assert lifecycle._tombstone_replaced_fact(client, old, "new1", "assistant") is False
+    assert client.forgotten == []
+    assert "UPDATE of %s not applied (reason=assistant_source); the stored fact stays" % old in caplog.text
+
+
+def test_queued_update_of_a_sensitive_known_target_does_not_tombstone_on_drain():
+    from totalreclaw.write_gate import record_write
+
+    client = PinClient()
+    old = client.seed(IBAN)
+    record_write(client, old, IBAN, fake_embedding(IBAN))
+    assert lifecycle._tombstone_replaced_fact(client, old, "new1", "user") is False
+    assert client.forgotten == []
+
+
+def test_queued_user_update_of_a_plain_target_still_tombstones_on_drain():
+    client = PinClient()
+    old = client.seed(PLAIN)
+    assert lifecycle._tombstone_replaced_fact(client, old, "new1", "user") is True
+    assert client.forgotten == [old]

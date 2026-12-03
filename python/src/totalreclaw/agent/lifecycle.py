@@ -21,6 +21,7 @@ import os
 import re
 import threading
 import time
+import types
 import unicodedata
 from typing import Optional, TYPE_CHECKING
 
@@ -1670,8 +1671,10 @@ def _apply_judged_write(
         removed = pending_store[idx][0]
         if removed.action == "UPDATE" and removed.existing_fact_id:
             inherited = str(removed.existing_fact_id)
+            # Not in ``candidates``: the inherited id is in claimed_old_ids, so
+            # merge_candidates excluded it; its text can only come from existing_memories.
             reason = _protected_target_reason(
-                fact, inherited, _candidate_text(candidates, inherited) or _candidate_text(existing_memories, inherited),
+                fact, inherited, _candidate_text(existing_memories, inherited),
             )
             if reason:
                 budget.protected_skipped += 1
@@ -2196,7 +2199,9 @@ def _resolve_maybe_entries(client, queue: PendingStoreQueue, entries: list[dict]
             # A queued UPDATE: its replacement is stored, so tombstone the old fact
             # (pin / forget-ledger guards inside; no-op for an entry without the field).
             if fact_id:
-                _tombstone_replaced_fact(client, fact.get("existingFactId") or "", fact_id)
+                _tombstone_replaced_fact(
+                    client, fact.get("existingFactId") or "", fact_id, fact.get("provenance"),
+                )
         elif verdict in ("reverted", "dead", "gone"):
             if fact_id:
                 ledger_for(client).forget(fact_id)
@@ -2218,12 +2223,16 @@ def _resolve_maybe_entries(client, queue: PendingStoreQueue, entries: list[dict]
     return out, stored
 
 
-def _tombstone_replaced_fact(client, old_id: str, new_id: str) -> bool:
+def _tombstone_replaced_fact(client, old_id: str, new_id: str, provenance: Optional[str] = None) -> bool:
     """Tombstone the fact a drained, queued UPDATE replaces (internal#804),
     after the replacement landed. Same rules as the live UPDATE path, applied
     now because the queue may have held the entry for a long time: a pinned
     fact (or one whose pin state cannot be read) is never tombstoned, and a
-    fact the user already forgot is left alone. Never raises except for
+    fact the user already forgot is left alone. The protected-target guard
+    (internal#842) applies too, so an UPDATE queued by an older process cannot
+    tombstone its target: an assistant-sourced replacement, or a target whose
+    text the ledger knows and the pii filter does not allow, keeps the old fact
+    (the new fact stays stored). Never raises except for
     interpreter shutdown. Returns True when a tombstone was written."""
     if not isinstance(old_id, str) or not old_id or old_id == new_id:
         return False
@@ -2235,6 +2244,16 @@ def _tombstone_replaced_fact(client, old_id: str, new_id: str) -> bool:
                 return False
         except Exception as e:
             logger.debug("forget ledger read failed: %s", type(e).__name__)
+    try:
+        known = merge_candidates(client)  # the write ledger only: no network
+    except Exception:  # noqa: BLE001
+        known = []
+    reason = _protected_target_reason(
+        types.SimpleNamespace(source=provenance, text=""), old_id, _candidate_text(known, old_id),
+    )
+    if reason:
+        logger.info("Judge: UPDATE of %s not applied (reason=%s); the stored fact stays", old_id, reason)
+        return False
     try:
         pinned = bool(run_sync(client.get_fact_pin_status(old_id)))
     except InterpreterShutdownError:
@@ -2363,7 +2382,7 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
                 record_write(client, fact_id, fact["text"], fact.get("embedding"))
                 stored += 1
                 if old_id:
-                    _tombstone_replaced_fact(client, old_id, fact_id)
+                    _tombstone_replaced_fact(client, old_id, fact_id, fact.get("provenance"))
             else:
                 back.append(entry)
         queue.put_back(back)
@@ -2388,7 +2407,7 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
             record_write(client, fact_id, fact["text"], fact.get("embedding"))
             stored += 1
             if old_id:
-                _tombstone_replaced_fact(client, old_id, fact_id)
+                _tombstone_replaced_fact(client, old_id, fact_id, fact.get("provenance"))
         else:
             not_stored.append(entry)
     # #646/#650: a group that never reached the bundler goes back as it was; a
