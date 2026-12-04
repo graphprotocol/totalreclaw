@@ -2,7 +2,9 @@
 
 TotalReclaw gives Claude Desktop encrypted memory that lasts across chats and works with your other TotalReclaw apps. Setup takes about 5 minutes, and **your recovery phrase never goes through the chat.**
 
-> **Wrong app?** For **Claude Code, Cursor or Windsurf**, use [`claude-code-setup.md`](./claude-code-setup.md). For anything else, use [`install.md`](./install.md).
+> **Looking for Claude Code? Don't use this guide.** This guide is only for the Claude Desktop chat app. The Claude Code integration is being revamped (hooks plus a skill, so recall and capture happen automatically). Until the new version ships, set up Claude Code with [`claude-code-setup.md`](./claude-code-setup.md).
+>
+> **Other apps:** for **Cursor or Windsurf**, use [`claude-code-setup.md`](./claude-code-setup.md); for **Codex**, use [`codex-setup.md`](./codex-setup.md). For anything else, use [`install.md`](./install.md).
 
 ## Set up
 

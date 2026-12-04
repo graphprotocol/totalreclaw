@@ -86,7 +86,7 @@ Because extraction is LLM-driven and runs per-chunk, processing time scales with
 - **Typical exports** (a few hundred conversations): 5-15 minutes
 - **Large exports** (3,000+ conversations): 10-60+ minutes depending on your LLM provider and rate limits
 
-The import runs in the **background** on OpenClaw + Hermes — you can keep chatting with your agent during the import. Ask "how's the import?" anytime to see progress. On MCP integrations (Claude Desktop, Claude Code, Cursor, Windsurf), the host's LLM drives the extraction loop one chunk per turn, so you'll see chunks process in the foreground.
+The import runs in the **background** on OpenClaw + Hermes — you can keep chatting with your agent during the import. Ask "how's the import?" anytime to see progress. On MCP integrations (Claude Desktop, Claude Code, Cursor, Windsurf; self-hosted server only), the host's LLM drives the extraction loop one chunk per turn, so you'll see chunks process in the foreground.
 
 ### Privacy disclosure
 
@@ -116,8 +116,9 @@ This parses your data and shows an estimate: `total_chunks`, `est_facts`, `est_m
 
 ## Tier gating
 
-- **Free tier**: one import lifetime (across all sources). Subsequent attempts are blocked with an upgrade prompt.
-- **Pro tier**: up to 3,000 memories/month (see [totalreclaw.xyz/pricing](https://totalreclaw.xyz/pricing)). The pre-flight projects the LLM cost vs your subscription; soft warning if the projection exceeds $1.00, hard block above $5.00 (you can override with a flag).
+- **Import is a Pro feature on the managed service.** On the free tier, Hermes stops before it extracts or stores anything and offers the upgrade link.
+- **Pro tier**: up to 3,000 memories/month (see [totalreclaw.xyz/pricing](https://totalreclaw.xyz/pricing)). Every imported memory counts toward that monthly allowance. Run a dry run first: it shows the estimated number of memories and the time the import will take, without storing anything.
+- **Self-hosted server**: no tier limits.
 
 ---
 
