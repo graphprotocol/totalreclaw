@@ -43,6 +43,13 @@ import { decodeFact } from "./protobuf";
 const GLOBAL_STATE_ID = "global";
 const INACTIVE_THRESHOLD = BigDecimal.fromString("0.3");
 
+// Entity `id` and the indexed `hash` are Postgres btree keys; a value near the
+// ~2700-byte row limit fails the insert and halts indexing for every user.
+// Honest ids are ~79 chars (composite) and hashes are 64 hex chars, so these
+// caps reject only abuse while leaving generous headroom under the limit.
+const MAX_FACT_ID_LEN = 256;
+const MAX_BLIND_INDEX_LEN = 256;
+
 /**
  * Parse a subset of ISO 8601 timestamps into Unix seconds (BigInt).
  *
@@ -142,6 +149,17 @@ export function handleLog(event: Log): void {
 
   let factId = compositeId(senderHex, payloadId);
 
+  // Reject an oversized id outright — storing it would overflow the Postgres
+  // btree key and halt indexing for everyone. Honest ids are tens of chars.
+  if (factId.length > MAX_FACT_ID_LEN) {
+    log.warning("V2: skipping oversized fact id ({} chars) from {} (tx {})", [
+      factId.length.toString(),
+      senderHex,
+      event.transaction.hash.toHexString(),
+    ]);
+    return;
+  }
+
   let fact = Fact.load(factId);
   let isNew = fact == null;
 
@@ -199,7 +217,29 @@ export function handleLog(event: Log): void {
   let indices = decoded.blindIndices;
   for (let i = 0; i < indices.length; i++) {
     let hash = indices[i];
+
+    // Skip an oversized hash (btree limit) rather than crash the subgraph.
+    if (hash.length > MAX_BLIND_INDEX_LEN) {
+      log.warning("V2: skipping oversized blind index ({} chars) on {} (tx {})", [
+        hash.length.toString(),
+        factId,
+        event.transaction.hash.toHexString(),
+      ]);
+      continue;
+    }
+
     let indexId = factId + "-" + hash;
+
+    // BlindIndex is immutable, so re-saving an existing id throws and halts
+    // indexing. Two cases hit this: (a) a re-write (forget / pin / retype)
+    // re-emits the same indices under the same factId, and (b) a crafted
+    // id-vs-tag delimiter collision — `a-b` + `c` and `a` + `b-c` both yield
+    // `…:a-b-c`. Create each id at most once; a duplicate is a harmless no-op
+    // (the fact's own isActive gates search, so a dropped duplicate tag is safe).
+    if (BlindIndex.load(indexId) != null) {
+      continue;
+    }
+
     let blindIndex = new BlindIndex(indexId);
     blindIndex.hash = hash;
     blindIndex.fact = factId;
