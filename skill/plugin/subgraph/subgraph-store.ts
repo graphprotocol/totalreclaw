@@ -24,6 +24,7 @@ function getWasm() {
 import { CONFIG, getDataEdgeAddressOverride } from '../config.js';
 import { buildRelayHeaders } from '../billing/relay-headers.js';
 import { rpcRequest, rpcWithRetry } from '../billing/relay.js';
+import { refetchDataEdgeAddress } from '../billing/dataedge-refresh.js';
 import { signUserOp } from '../crypto/vault-crypto.js';
 import {
   MAX_BATCH_BYTES,
@@ -424,6 +425,90 @@ function reassertInitCodeAfterSponsorship(
 }
 
 // ---------------------------------------------------------------------------
+// DataEdge switch: re-read the address after a sponsorship rejection (#871)
+// ---------------------------------------------------------------------------
+
+/** JSON-RPC `data.reason` the relay sets when the write targets a DataEdge it no longer sponsors. */
+const SPONSORSHIP_REJECTED_REASON = 'sponsorship_call_not_allowed';
+
+/** At most one billing re-fetch per process in this window. */
+const DATAEDGE_REFETCH_MIN_INTERVAL_MS = 60_000;
+let lastDataEdgeRefetchAt = 0;
+
+export function __resetDataEdgeRefetchForTests(): void {
+  lastDataEdgeRefetchAt = 0;
+}
+
+function isSponsorshipRejection(err: unknown): boolean {
+  const data = (err as { rpcData?: unknown } | null)?.rpcData;
+  return (
+    typeof data === 'object' &&
+    data !== null &&
+    (data as { reason?: unknown }).reason === SPONSORSHIP_REJECTED_REASON
+  );
+}
+
+/** State shared by every attempt of one write call (single, or all groups of a batch). */
+interface DataEdgeRetryHolder {
+  config: SubgraphStoreConfig;
+  /** This write call already re-fetched once. */
+  refetched: boolean;
+}
+
+/**
+ * Run one submission attempt. If the relay rejects it at the sponsor stage
+ * because the DataEdge is retired, re-read the address once and, when it
+ * changed, rebuild the same write (same payloads, same fact ids) against the
+ * new target and retry once.
+ *
+ *   - `TOTALRECLAW_DATA_EDGE_ADDRESS` set: no re-fetch; the error carries a hint.
+ *   - Same address, failed re-fetch, or a re-fetch already made by this call
+ *     or within the last 60 s of this process: the original error.
+ *
+ * Keys, signing, paymaster call order and payload bytes are untouched: the
+ * retry is the same `run`, with only `config.dataEdgeAddress` different.
+ */
+async function runWithDataEdgeRetry<T>(
+  holder: DataEdgeRetryHolder,
+  sender: string,
+  run: (config: SubgraphStoreConfig) => Promise<T>,
+): Promise<T> {
+  const used = holder.config;
+  try {
+    return await run(used);
+  } catch (err) {
+    if (!isSponsorshipRejection(err)) throw err;
+
+    if (CONFIG.dataEdgeAddress) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `${msg} (TOTALRECLAW_DATA_EDGE_ADDRESS is set and may name a retired DataEdge; ` +
+          `unset it or point it at the relay's current DataEdge)`,
+        { cause: err },
+      );
+    }
+
+    const now = Date.now();
+    if (holder.refetched || now - lastDataEdgeRefetchAt < DATAEDGE_REFETCH_MIN_INTERVAL_MS) throw err;
+    holder.refetched = true;
+    lastDataEdgeRefetchAt = now;
+
+    const fresh = await refetchDataEdgeAddress({
+      relayUrl: used.relayUrl,
+      walletAddress: sender,
+      authKeyHex: used.authKeyHex,
+    });
+    if (!fresh || fresh.toLowerCase() === (used.dataEdgeAddress ?? '').toLowerCase()) throw err;
+
+    console.error(
+      `[TotalReclaw] DataEdge address changed (sponsorship rejected): ${used.dataEdgeAddress || '(default)'} -> ${fresh}; retrying the write once`,
+    );
+    holder.config = { ...holder.config, dataEdgeAddress: fresh };
+    return run(holder.config);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // On-chain submission (ERC-4337 UserOps via relay.ts network site)
 // ---------------------------------------------------------------------------
 
@@ -456,8 +541,9 @@ export async function submitFactOnChain(
   const eoa = getWasm().deriveEoa(config.mnemonic) as { private_key: string; address: string };
   const sender = config.walletAddress || await deriveSmartAccountAddress(config.mnemonic, config.chainId);
 
-  return withSenderLock(sender, () => submitFactOnChainLocked(
-    protobufPayload, config, eoa, sender,
+  const holder: DataEdgeRetryHolder = { config, refetched: false };
+  return withSenderLock(sender, () => runWithDataEdgeRetry(
+    holder, sender, (cfg) => submitFactOnChainLocked(protobufPayload, cfg, eoa, sender),
   ));
 }
 
@@ -723,8 +809,11 @@ export async function submitFactBatchOnChain(
     // submitFactBatchOnChainLocked (AA25 mutex + AA10 handling left intact). A
     // group that sim-reverts (`-32500`) is halved and retried down to a single
     // fact, so oversized imports succeed instead of failing at the encode guard.
+    const holder: DataEdgeRetryHolder = { config, refetched: false };
     const storeFn = async (group: Buffer[]) => {
-      const r = await submitFactBatchOnChainLocked(group, config, eoa, sender);
+      const r = await runWithDataEdgeRetry(
+        holder, sender, (cfg) => submitFactBatchOnChainLocked(group, cfg, eoa, sender),
+      );
       if (!r.success) {
         // Mined-but-reverted receipt — NOT a sim-time size revert (isSimRevertError
         // returns false on this message), so it surfaces as an error, not a halve.
