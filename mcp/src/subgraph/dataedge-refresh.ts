@@ -72,7 +72,7 @@ export function resetDataEdgeRefreshLimiter(limiter: RefreshLimiter = processLim
 
 export interface DataEdgeRefreshOptions<C extends { dataEdgeAddress?: string }, R> {
   /** The state every write reads its DataEdge from. Updated in place on a change. */
-  state: { dataEdgeAddress?: string };
+  state: { dataEdgeAddress?: string; chainId?: number };
   /** Builds the write config from the state (resolves chain and DataEdge first). */
   buildConfig: () => Promise<C>;
   /** Sends the write. Called with the same payloads on a retry. */
@@ -150,6 +150,11 @@ export async function submitWithDataEdgeRefresh<C extends { dataEdgeAddress?: st
       // Re-fetch refused (limit), failed, silent or unchanged: the original error.
       if (!fetched || !fetched.billingResolved || !fetched.dataEdgeAddress) throw err;
       if (sameAddress(fetched.dataEdgeAddress, used)) throw err;
+      // Only the address is applied: a changed chain is not followed (no retry).
+      if (typeof opts.state.chainId === 'number' && fetched.chainId !== opts.state.chainId) {
+        log(`TotalReclaw: the relay's chain changed (old=${opts.state.chainId}, new=${fetched.chainId}); not retrying the write, restart to follow it.`);
+        throw err;
+      }
       target = fetched.dataEdgeAddress;
       // Concurrent writes share one re-fetch; the first one to resume applies and logs it.
       if (!sameAddress(opts.state.dataEdgeAddress, target)) {

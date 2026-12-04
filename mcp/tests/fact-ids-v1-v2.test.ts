@@ -310,6 +310,10 @@ describe.each<DataEdgeVersion>(['v1', 'v2'])('fact ids on DataEdge %s', (version
       expect(findDecisionForPin(ID, 'loser', row(f), OWNER)).not.toBeNull();
     }
     expect(findDecisionForPin(ID, 'loser', row(`${OTHER}:${ID}`), OWNER)).toBeNull();
+    // An empty legacy row id does not throw and does not match; an older matching row is still found.
+    const log = [row(ID), row('')].join('\n');
+    expect(() => findDecisionForPin(ID, 'loser', log, OWNER)).not.toThrow();
+    expect(findDecisionForPin(ID, 'loser', log, OWNER)).not.toBeNull();
   });
 
   test('rowsByPayloadId: both forms of one fact return one row, the bare one', () => {
