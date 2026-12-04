@@ -129,6 +129,13 @@ impl PyBlindIndexer {
         self.inner.stem_tags(text)
     }
 
+    /// Stem tags of a QUERY, sorted and deduplicated: like ``stem_tags``, but
+    /// English stop words give no stem tag (a query made only of stop words
+    /// keeps them). Queries only; writes keep ``stem_tags``.
+    fn query_stem_tags(&self, query: &str) -> Vec<String> {
+        self.inner.query_stem_tags(query)
+    }
+
     /// Tag of an entity name (normalised in core).
     fn entity_tag(&self, name: &str) -> String {
         self.inner.entity_tag(name)

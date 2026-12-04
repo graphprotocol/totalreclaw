@@ -141,6 +141,15 @@ impl WasmBlindIndexer {
             .map_err(|e| JsError::new(&e.to_string()))
     }
 
+    /// Stem tags of a QUERY, sorted and deduplicated: like `stemTags`, but
+    /// English stop words give no stem tag (a query made only of stop words
+    /// keeps them). Queries only; writes keep `stemTags`. JSON array of hex strings.
+    #[wasm_bindgen(js_name = "queryStemTags")]
+    pub fn query_stem_tags(&self, query: &str) -> Result<JsValue, JsError> {
+        serde_wasm_bindgen::to_value(&self.inner.query_stem_tags(query))
+            .map_err(|e| JsError::new(&e.to_string()))
+    }
+
     /// Tag of an entity name (normalised in core).
     #[wasm_bindgen(js_name = "entityTag")]
     pub fn entity_tag(&self, name: &str) -> String {
