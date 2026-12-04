@@ -28,6 +28,7 @@ import asyncio
 import inspect
 import json
 import logging
+import os
 import random
 import time
 from dataclasses import dataclass, field
@@ -1569,22 +1570,99 @@ async def _await_fate(
         await _sleep(_poll_delay(_now() - start))
 
 
+# ---------------------------------------------------------------------------
+# DataEdge address refresh after a sponsorship rejection (internal#871)
+# ---------------------------------------------------------------------------
+#
+# The relay's paymaster sponsors calls to the CURRENT DataEdge only. A client
+# that read ``data_edge_address`` before a DataEdge switch keeps the old one for
+# the life of its process, and every write is rejected at the sponsor stage
+# (JSON-RPC ``data.reason == "sponsorship_call_not_allowed"``), before anything
+# is sent. The client registers a refresher per Smart Account; ``_submit_userop``
+# asks it for the current address on that one error and rebuilds the same write
+# (same payloads, same fact ids; nothing was sent, so no nonce is pinned) to the
+# new target, once.
+
+SPONSORSHIP_REJECTED_REASON = "sponsorship_call_not_allowed"
+DATA_EDGE_ENV_OVERRIDE = "TOTALRECLAW_DATA_EDGE_ADDRESS"
+
+#: sender (lowercase) -> weak reference to an async ``refresher(used_address)``
+#: returning the address to retry with, or ``None`` (keep the original error).
+_DATA_EDGE_REFRESHERS: dict[str, Any] = {}
+
+
+def register_data_edge_refresher(sender: str, refresher: Callable[[Optional[str]], Any]) -> None:
+    """Register ``async refresher(used_address) -> Optional[str]`` for ``sender``.
+    Held weakly (bound methods) so a dropped client is not kept alive."""
+    import weakref
+    try:
+        ref: Any = weakref.WeakMethod(refresher)  # type: ignore[arg-type]
+    except TypeError:
+        ref = (lambda r=refresher: r)
+    _DATA_EDGE_REFRESHERS[sender.lower()] = ref
+
+
+def _is_sponsorship_rejection(exc: BaseException) -> bool:
+    """The relay refused to sponsor the call target (nothing was sent)."""
+    if SPONSORSHIP_REJECTED_REASON in str(exc):
+        return True
+    err = _jsonrpc_error_from_http(exc)
+    return err is not None and SPONSORSHIP_REJECTED_REASON in str(err)
+
+
+async def _refreshed_data_edge(sender: str, used: Optional[str], exc: BaseException) -> Optional[str]:
+    """New DataEdge address to retry with, ``None`` to keep the original error.
+    Raises the original error with a hint when the env override is set."""
+    if os.environ.get(DATA_EDGE_ENV_OVERRIDE, "").strip():
+        raise _StageError(
+            f"{exc} (hint: {DATA_EDGE_ENV_OVERRIDE} is set and may name a retired "
+            f"DataEdge; unset it or update it to the relay's current DataEdge)",
+            "sponsor",
+        ) from exc
+    ref = _DATA_EDGE_REFRESHERS.get(sender.lower())
+    refresher = ref() if ref is not None else None
+    if refresher is None:
+        return None
+    try:
+        new = await refresher(used)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        logger.warning("DataEdge address re-read failed: %s", str(e)[:200])
+        return None
+    if not new or (used and new.lower() == used.lower()):
+        return None
+    return new
+
+
 async def _submit_userop(**kw) -> str:
     """:func:`_submit_userop_once`, then a re-send (once) of every earlier write
-    of this account that the gate proved replaced or dropped (#646/#650)."""
+    of this account that the gate proved replaced or dropped (#646/#650).
+
+    On a sponsorship rejection (the DataEdge changed under a running client,
+    internal#871) the same write is rebuilt once against the current DataEdge."""
     lost: list = []
-    base = {k: kw[k] for k in (
+    keys = (
         "sender", "eoa_address", "eoa_private_key", "relay_url", "auth_key_hex",
         "wallet_address", "chain_id", "client_id", "session_id", "data_edge_address", "profile",
-    )}
+    )
     try:
-        result = await _submit_userop_once(**kw, lost_sink=lost, resends=0)
+        try:
+            result = await _submit_userop_once(**kw, lost_sink=lost, resends=0)
+        except Exception as e:
+            if not _is_sponsorship_rejection(e):
+                raise
+            new = await _refreshed_data_edge(kw["sender"], kw.get("data_edge_address"), e)
+            if new is None:
+                raise
+            kw = {**kw, "data_edge_address": new}
+            result = await _submit_userop_once(**kw, lost_sink=lost, resends=0)
     except Exception:
         if lost:
-            await _resend_lost(lost, base)
+            await _resend_lost(lost, {k: kw[k] for k in keys})
         raise
     if lost:
-        await _resend_lost(lost, base)
+        await _resend_lost(lost, {k: kw[k] for k in keys})
     return result
 
 

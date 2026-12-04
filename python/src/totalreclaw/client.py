@@ -20,6 +20,7 @@ import asyncio
 import logging
 import os
 import re
+import time
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 import httpx as _httpx
@@ -69,6 +70,7 @@ from .userop import DATA_EDGE_ADDRESS as _PROD_DATA_EDGE_ADDRESS_DEFAULT
 from .userop import (
     NothingSentError,
     UserOpAmbiguousError,
+    register_data_edge_refresher,
     resolve_op_fate,
     settle_pending_writes,
 )
@@ -124,6 +126,11 @@ def _chain_id_from_billing(payload: object) -> int:
         if payload.get("tier") == "pro":
             return DEFAULT_CHAIN_ID_PRO
     return DEFAULT_CHAIN_ID_FREE
+
+
+#: Process-wide: at most one DataEdge re-read per this many seconds (internal#871).
+DATA_EDGE_REFETCH_MIN_INTERVAL_S: float = 60.0
+_LAST_DATA_EDGE_REFETCH: Optional[float] = None
 
 
 def _data_edge_from_billing(payload: object) -> Optional[str]:
@@ -810,6 +817,62 @@ class TotalReclaw:
         """Lazily resolve the Smart Account address if not yet done."""
         if not self._address_resolved:
             await self.resolve_address()
+        if self._wallet_address is not None:
+            # internal#871: lets the write path ask for the current DataEdge
+            # after a sponsorship rejection (idempotent, weakly held).
+            register_data_edge_refresher(self._wallet_address, self._refresh_data_edge_address)
+
+    async def _refresh_data_edge_address(self, used: Optional[str]) -> Optional[str]:
+        """Current DataEdge address after the relay rejected a write at the
+        sponsor stage (``sponsorship_call_not_allowed``), or ``None``.
+
+        A running client keeps the ``data_edge_address`` it read at start; after
+        a DataEdge switch every write is refused until restart (internal#871).
+        When the address in use (``used``) is no longer the client's own, the
+        client has already been updated (a concurrent write): return it with no
+        fetch. Otherwise re-read ``/v1/billing/status`` (never cached), at most
+        once per 60 s per process, store the new address on the client (the
+        Hermes shared state holds this client, so every later write uses it)
+        and return it. Returns ``None`` (original error stands) when the address
+        is unchanged, the fetch fails or the 60 s window is still open. The
+        ``TOTALRECLAW_DATA_EDGE_ADDRESS`` override is handled by the caller
+        (no re-fetch, a hint instead)."""
+        cur = self._data_edge_address
+        if cur and used and cur.lower() != used.lower():
+            return cur
+        global _LAST_DATA_EDGE_REFETCH
+        now = time.monotonic()
+        if _LAST_DATA_EDGE_REFETCH is not None and now - _LAST_DATA_EDGE_REFETCH < DATA_EDGE_REFETCH_MIN_INTERVAL_S:
+            return None
+        _LAST_DATA_EDGE_REFETCH = now
+        await self._ensure_address()
+        sa = self._wallet_address
+        headers: dict[str, str] = {
+            "Authorization": f"Bearer {self._auth_key_hex}",
+            "X-TotalReclaw-Client": _client_header_value(self._relay.client_id),
+        }
+        if self._relay.session_id:
+            headers["X-TotalReclaw-Session"] = self._relay.session_id
+        try:
+            async with _httpx.AsyncClient(timeout=CHAIN_ID_AUTODETECT_TIMEOUT_SECONDS) as http:
+                resp = await http.get(
+                    f"{self._relay.relay_url.rstrip('/')}/v1/billing/status",
+                    params={"wallet_address": sa},
+                    headers=headers,
+                )
+            if resp.status_code != 200:
+                return None
+            new = _data_edge_from_billing(resp.json())
+        except Exception:
+            return None
+        if new is None or (used and new.lower() == used.lower()):
+            return None
+        logger.warning(
+            "TotalReclaw: the relay rejected a write (sponsorship_call_not_allowed); "
+            "the DataEdge changed from %s to %s. Using the new address.", used, new,
+        )
+        self._data_edge_address = new
+        return new
 
     async def _ensure_registered(self) -> None:
         """Register auth key with relay if not yet done (idempotent).
