@@ -851,7 +851,7 @@ async function main(): Promise<void> {
         '  tr status [--json]                          — onboarding + plugin load state\n' +
         '  tr pair [--json]                            — start a relay pairing session\n' +
         '  tr remember [--json] <text>                 — store a memory (on-chain UserOp)\n' +
-        '  tr forget [--json] <factId>                 — tombstone a memory on-chain\n' +
+        '  tr forget [--json] <factId>                 — tombstone a memory on-chain (ONLY when the user asks to forget; to correct a memory use memory_save with replaces)\n' +
         '  tr pin [--json] <factId> [--reason <text>]  — pin a memory (nothing supersedes it)\n' +
         '  tr unpin [--json] <factId>                  — remove a pin (allow auto-supersede again)\n' +
         '  tr retype [--json] <factId> <type>          — change type (claim|preference|directive|commitment|episode|summary)\n' +
