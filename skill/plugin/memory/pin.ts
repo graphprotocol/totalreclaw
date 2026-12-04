@@ -28,6 +28,7 @@ import { PROTOBUF_VERSION_V4 } from '../subgraph/subgraph-store.js';
 import { liveDecayScore } from '../subgraph/decay-score.js';
 import type { SubgraphSearchFact } from '../subgraph/subgraph-search.js';
 import { confirmIndexed, type ConfirmIndexedOptions } from '../subgraph/confirm-indexed.js';
+import { ownPayloadId } from '../subgraph/fact-ids.js';
 
 // Lazy-load WASM core (mirrors claims-helper.ts pattern — plays nicely under
 // both the OpenClaw runtime (CJS-ish tsx) and bare Node ESM used by tests).
@@ -477,12 +478,26 @@ export interface PinOpResult {
  * semantics (short keys, idempotent no-op, decayScore=1.0, trapdoor regen).
  */
 export async function executePinOperation(
-  factId: string,
+  inputFactId: string,
   targetStatus: 'pinned' | 'active',
   deps: PinOpDeps,
   reason?: string,
   confirmOpts?: ConfirmIndexedOptions,
 ): Promise<PinOpResult> {
+  // 0. The id may arrive as the payload id or the V2 subgraph id, in any
+  // case. Everything below (tombstone, `superseded_by`, results, ledgers)
+  // uses the payload id. Another account's id is refused before any write.
+  let factId: string;
+  try {
+    factId = ownPayloadId(deps.owner, inputFactId);
+  } catch (err) {
+    return {
+      success: false,
+      fact_id: typeof inputFactId === 'string' ? inputFactId : '',
+      error: `Invalid memory id: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
   // 1. Fetch the existing fact
   const existing = await deps.fetchFactById(factId);
   if (!existing) {
@@ -522,7 +537,7 @@ export async function executePinOperation(
         error: `Failed to decrypt fact: ${errMsg}`,
       };
     }
-    const recovered = findLoserClaimInDecisionLog(factId);
+    const recovered = findLoserClaimInDecisionLog(factId, deps.owner);
     if (!recovered) {
       return {
         success: false,
@@ -681,6 +696,7 @@ export async function executePinOperation(
       targetStatus,
       Math.floor(Date.now() / 1000),
       feedbackLogger,
+      deps.owner,
     );
   } catch {
     // Feedback wiring is best-effort — never block the pin op.
@@ -702,7 +718,7 @@ export async function executePinOperation(
     // fact id is indexed and active. On timeout, surface `partial: true`
     // so a follow-up recall/export that races against indexer lag can
     // surface a clear "still propagating" hint rather than apparent staleness.
-    const confirm = await confirmIndexed(newFactId, confirmOpts);
+    const confirm = await confirmIndexed(newFactId, { ...confirmOpts, owner: deps.owner });
     return {
       success: true,
       fact_id: factId,

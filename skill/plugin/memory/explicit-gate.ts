@@ -33,6 +33,12 @@ export interface ExplicitGateDeps {
     lshBuckets: string[],
   ) => Promise<DecryptedCandidate[]>;
   threshold: number;
+  /**
+   * Payload id of the id `replaces` names, from either id form in any case.
+   * Throws for an empty id or another account's id; the write is then refused
+   * before anything is stored. Omit where ids have a single form.
+   */
+  normalizeId?: (id: string) => string;
   confirmStore?: ConfirmationStore;
   log?: (msg: string) => void;
 }
@@ -56,7 +62,22 @@ export async function gateExplicitSave(
   let replaceId: string | undefined;
 
   if (input.replaces) {
-    const id = input.replaces;
+    let id = input.replaces;
+    if (deps.normalizeId) {
+      try {
+        id = deps.normalizeId(id);
+      } catch (err) {
+        deps.log?.(`Replace id refused: ${err instanceof Error ? err.message : String(err)}`);
+        return {
+          kind: 'stop',
+          result: {
+            ok: false,
+            stored: 0,
+            error: `Memory ${input.replaces} is not one of this account's memories; nothing was written. Use an id from a memory_search result.`,
+          },
+        };
+      }
+    }
     let lookup: ReplaceLookup;
     try {
       lookup = await deps.lookupReplaceTarget(id);

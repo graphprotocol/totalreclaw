@@ -86,6 +86,8 @@ import {
   type CurationParsedArgs,
 } from '../memory/curation-op.js';
 import { fetchFactById } from '../subgraph/subgraph-search.js';
+import { confirmIndexed } from '../subgraph/confirm-indexed.js';
+import { ownPayloadId } from '../subgraph/fact-ids.js';
 import { generateEmbedding, getEmbeddingDims } from '../embedding/embedding.js';
 import { LSHHasher } from '../embedding/lsh.js';
 import { encodeEmbeddingPayload } from '../embedding/embedding-codec.js';
@@ -439,21 +441,34 @@ async function cmdRemember(rawArgs: string[]): Promise<void> {
 
 async function cmdForget(rawArgs: string[]): Promise<void> {
   const [jsonMode, args] = popFlag(rawArgs, '--json');
-  const factId = (args[0] ?? '').trim();
-  if (!factId) {
+  const inputId = (args[0] ?? '').trim();
+  if (!inputId) {
     die('Usage: tr forget [--json] <factId>');
+  }
+
+  const ctx = await buildContext();
+
+  // The id may be the payload id or the V2 subgraph id (`<owner>:<id>`), in any
+  // case. The tombstone carries the payload id; another account's id is
+  // refused before anything is written.
+  let factId: string;
+  try {
+    factId = ownPayloadId(ctx.walletAddress, inputId);
+  } catch {
+    die(
+      `forget failed: "${inputId.slice(0, 60)}" is not one of this account's memory ids. ` +
+        `Ask the agent to look it up via memory_search (or tr export) and pass a result's id.`,
+    );
   }
   // UUID-v4-ish shape check — same validation the old totalreclaw_forget
   // tool applied. Prevents fabricated / natural-language IDs from reaching
   // the UserOp path and silently no-op'ing on-chain.
   if (!/^[0-9a-f-]{8,}$/i.test(factId)) {
     die(
-      `forget failed: "${factId.slice(0, 60)}" doesn't look like a memory ID. ` +
+      `forget failed: "${inputId.slice(0, 60)}" doesn't look like a memory ID. ` +
         `Ask the agent to look it up via memory_search (or tr export) and pass a result's id.`,
     );
   }
-
-  const ctx = await buildContext();
 
   // Tombstone shape (pin/unpin & native forget use the same one — see
   // index.ts:4253-4267 + pin.ts:611-621). Deliberately NO version field
@@ -489,10 +504,30 @@ async function cmdForget(rawArgs: string[]): Promise<void> {
       );
     }
 
+    // A forget is confirmed only by an inactive row, never by a missing one
+    // (not indexed yet, or the wrong deployment answered). Unconfirmed after
+    // the poll budget -> `partial: true`; the chain write is acknowledged.
+    const confirm = await confirmIndexed(factId, {
+      owner: ctx.walletAddress,
+      authKeyHex: ctx.authKeyHex,
+      expect: 'inactive',
+    });
+    const partial = !confirm.indexed;
+
     if (jsonMode) {
-      log(JSON.stringify({ ok: true, id: factId, tx_hash: submitResult.txHash }));
+      log(
+        JSON.stringify({
+          ok: true,
+          id: factId,
+          tx_hash: submitResult.txHash,
+          ...(partial ? { partial: true } : {}),
+        }),
+      );
     } else {
-      log(`ok — tombstoned ${factId} (tx=${submitResult.txHash || 'pending'})`);
+      log(
+        `ok — tombstoned ${factId} (tx=${submitResult.txHash || 'pending'})` +
+          (partial ? ' — written on-chain, not yet confirmed by the subgraph' : ''),
+      );
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

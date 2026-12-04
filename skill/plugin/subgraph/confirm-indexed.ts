@@ -26,29 +26,13 @@
  * blockNumber} of a fact.
  */
 
-import { createRequire } from 'node:module';
 import { getSubgraphConfig } from './subgraph-store.js';
 import { buildRelayHeaders } from '../billing/relay-headers.js';
+import { confirmLookupParse, confirmLookupQuery, lookupIds } from './fact-ids.js';
 
-/**
- * The four `wasmConfirmIndexed*` exports below ship in `@totalreclaw/core@2.3.x`
- * (the `confirm` module added in 2.2.x). Older type declarations don't list
- * them — we use a structural cast so the plugin's `--noCheck` build is
- * unblocked and runtime resolution is via dynamic require.
- */
-type ConfirmIndexedCore = typeof import('@totalreclaw/core') & {
-  wasmConfirmIndexedQuery(): string;
-  wasmConfirmIndexedParse(responseJson: string): boolean;
-  wasmConfirmIndexedDefaultPollMs(): number;
-  wasmConfirmIndexedDefaultTimeoutMs(): number;
-};
-
-const requireWasm = createRequire(import.meta.url);
-let _wasm: ConfirmIndexedCore | null = null;
-function getWasm(): ConfirmIndexedCore {
-  if (!_wasm) _wasm = requireWasm('@totalreclaw/core') as unknown as ConfirmIndexedCore;
-  return _wasm!;
-}
+// Default poll cadence + budget (the core's `wasmConfirmIndexedDefault*` values).
+const DEFAULT_POLL_MS = 1000;
+const DEFAULT_TIMEOUT_MS = 30000;
 
 /** Result of a confirm-indexed poll loop. */
 export interface ConfirmIndexedResult {
@@ -63,6 +47,11 @@ export interface ConfirmIndexedResult {
 }
 
 export interface ConfirmIndexedOptions {
+  /**
+   * Smart Account that owns the fact (the UserOp sender). Required: the query
+   * is owner-scoped and finds the fact on V1 (bare id) and V2 (`<owner>:<id>`).
+   */
+  owner?: string;
   /** Override the default 1s poll interval. */
   pollIntervalMs?: number;
   /** Override the default 30s total timeout. */
@@ -76,10 +65,9 @@ export interface ConfirmIndexedOptions {
    *   - `"active"` (default) — wait until fact is found AND `isActive == true`.
    *     Use after pin/unpin/retype/set_scope (we're confirming the *new* fact
    *     id has appeared).
-   *   - `"inactive"` — wait until fact either disappears OR `isActive ==
-   *     false`. Use after `forget`, where the *original* fact id is being
-   *     tombstoned and a confirm-indexed wait should resolve once the
-   *     subgraph has flipped it.
+   *   - `"inactive"` — wait until the fact's row is there with `isActive ==
+   *     false`. Use after `forget`. A MISSING row never confirms a forget
+   *     (not indexed yet, or the wrong deployment answered).
    */
   expect?: 'active' | 'inactive';
   /**
@@ -108,27 +96,26 @@ export async function confirmIndexed(
   factId: string,
   options: ConfirmIndexedOptions = {},
 ): Promise<ConfirmIndexedResult> {
-  // WASM bindings may be unavailable (e.g. core@<2.3.0 not yet published).
-  // In that case the chain write has still succeeded — confirm step is
-  // observational only. Return `indexed: false` so callers surface
-  // `partial: true` rather than fail the whole tool invocation.
-  let wasm: ConfirmIndexedCore;
+  // The chain write has already succeeded when this runs; the confirm step is
+  // observational. Anything that stops us from polling returns
+  // `indexed: false` so callers surface `partial: true` instead of failing.
+  const owner = options.owner;
   let query: string;
-  let pollIntervalMs: number;
-  let timeoutMs: number;
+  let ids: string[];
   try {
-    wasm = getWasm();
-    pollIntervalMs = options.pollIntervalMs ?? Number(wasm.wasmConfirmIndexedDefaultPollMs?.() ?? 1000);
-    timeoutMs = options.timeoutMs ?? Number(wasm.wasmConfirmIndexedDefaultTimeoutMs?.() ?? 30000);
-    query = wasm.wasmConfirmIndexedQuery();
+    if (!owner) throw new Error('owner is required');
+    query = confirmLookupQuery();
+    ids = lookupIds(owner, factId);
   } catch (err) {
     return {
       indexed: false,
       attempts: 0,
       elapsedMs: 0,
-      lastError: `confirm-indexed wasm bindings unavailable: ${err instanceof Error ? err.message : String(err)}`,
+      lastError: `confirm-indexed unavailable: ${err instanceof Error ? err.message : String(err)}`,
     };
   }
+  const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_MS;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const subgraphUrl =
     options.subgraphUrl ?? `${getSubgraphConfig().relayUrl}/v1/subgraph`;
 
@@ -138,7 +125,7 @@ export async function confirmIndexed(
   if (options.authKeyHex) overrides['Authorization'] = `Bearer ${options.authKeyHex}`;
   const headers = buildRelayHeaders(overrides);
 
-  const body = JSON.stringify({ query, variables: { id: factId } });
+  const body = JSON.stringify({ query, variables: { ids, owner: owner!.toLowerCase() } });
 
   const poster =
     options.poster ??
@@ -159,12 +146,10 @@ export async function confirmIndexed(
       if (r.ok) {
         const txt = await r.text();
         try {
-          // wasmConfirmIndexedParse returns `true` when fact is present AND
-          // isActive==true. For `expect: 'inactive'` we invert: a `false`
-          // (fact missing OR present-but-inactive) is the resolution signal.
-          const isActive = wasm.wasmConfirmIndexedParse(txt);
-          const resolved = expect === 'active' ? isActive : !isActive;
-          if (resolved) {
+          // `missing` never resolves either direction: a fact the subgraph
+          // does not return is not a confirmed delete and not a confirmed write.
+          const state = confirmLookupParse(owner!, factId, txt);
+          if (state === expect) {
             return { indexed: true, attempts, elapsedMs: Date.now() - start };
           }
         } catch (parseErr) {

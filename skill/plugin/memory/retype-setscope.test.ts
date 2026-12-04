@@ -52,12 +52,16 @@ import type { ConfirmIndexedOptions } from '../subgraph/confirm-indexed.js';
 const FAST_CONFIRM_OPTS: ConfirmIndexedOptions = {
   pollIntervalMs: 0,
   timeoutMs: 1_000, // backstop only — poster resolves on attempt #1
-  poster: async () => ({
-    ok: true,
-    status: 200,
-    text: async () =>
-      JSON.stringify({ data: { fact: { id: 'stub', isActive: true, blockNumber: '1' } } }),
-  }),
+  poster: async (_url, body) => {
+    // Answer like the owner-scoped `id_in` query: the first requested id, active.
+    const v = JSON.parse(body).variables as { ids: string[]; owner: string };
+    return {
+      ok: true,
+      status: 200,
+      text: async () =>
+        JSON.stringify({ data: { facts: [{ id: v.ids[0], owner: v.owner, isActive: true }] } }),
+    };
+  },
 };
 
 // Wrappers so every call site gets the fast confirm opts without repeating the
@@ -207,7 +211,7 @@ function buildMockDeps(opts: {
 } {
   const captured = { payloads: null as Buffer[] | null, fetchCalls: [] as string[] };
   return {
-    owner: '0xowner',
+    owner: '0x1111111111111111111111111111111111111111',
     sourceAgent: 'test',
     fetchFactById: async (factId: string) => {
       captured.fetchCalls.push(factId);

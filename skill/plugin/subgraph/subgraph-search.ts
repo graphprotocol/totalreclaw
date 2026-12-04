@@ -33,6 +33,7 @@ import { getSubgraphConfig } from './subgraph-store.js';
 import { CONFIG } from '../config.js';
 import { buildRelayHeaders } from '../billing/relay-headers.js';
 import { relayFetch } from '../billing/relay.js';
+import { byPayloadId, lookupIds, selectFactRow, toPayloadId } from './fact-ids.js';
 
 export interface SubgraphSearchFact {
   id: string;
@@ -216,10 +217,18 @@ async function fetchFactPayloads(
       if (fact && fact.isActive !== false) payloads.set(fact.id, fact);
     }
   }
+  // Raw subgraph ids stop here: callers get payload ids (V1 bare, V2 without
+  // the owner prefix). If both forms of one fact came back, the bare row wins.
   const out: SubgraphSearchFact[] = [];
+  const seen = new Set<string>();
+  const byPayload = byPayloadId(owner, payloads.values());
   for (const id of ids) {
     const fact = payloads.get(id);
-    if (fact) out.push(fact);
+    if (!fact) continue;
+    const payloadId = toPayloadId(owner, fact.id);
+    if (seen.has(payloadId)) continue;
+    seen.add(payloadId);
+    out.push({ ...(byPayload.get(payloadId) ?? fact), id: payloadId });
   }
   return out;
 }
@@ -381,7 +390,9 @@ export async function searchSubgraphBroadened(
     authKeyHex,
   );
 
-  return (subgraphResponse?.facts ?? []).filter(f => f.isActive !== false);
+  const rows = (subgraphResponse?.facts ?? []).filter(f => f.isActive !== false);
+  const byPayload = byPayloadId(owner, rows);
+  return Array.from(byPayload.entries()).map(([payloadId, row]) => ({ ...row, id: payloadId }));
 }
 
 /**
@@ -417,9 +428,13 @@ export async function fetchFactByIdAnyState(
   const config = getSubgraphConfig();
   const subgraphUrl = `${config.relayUrl}/v1/subgraph`;
 
+  // One owner-scoped `id_in` query finds the fact on V1 (bare id) and V2
+  // (`<owner>:<id>`). A response with another account's row is refused by the
+  // owner filter; the row is chosen by core, so the payload-id row wins when a
+  // composite id was also written on V1.
   const query = `
-    query GetFactById($id: ID!) {
-      fact(id: $id) {
+    query GetFactById($ids: [ID!]!, $owner: Bytes!) {
+      facts(where: { id_in: $ids, owner: $owner }, first: 5) {
         id
         owner
         encryptedBlob
@@ -435,19 +450,33 @@ export async function fetchFactByIdAnyState(
     }
   `;
 
-  const subgraphResponse = await gqlQuery<{ fact?: (SubgraphSearchFact & { owner: string }) | null }>(
+  let ids: string[];
+  try {
+    ids = lookupIds(owner, factId);
+  } catch {
+    // Empty id or another account's id: never queried.
+    return null;
+  }
+
+  const subgraphResponse = await gqlQuery<{ facts?: Array<SubgraphSearchFact & { owner: string }> }>(
     subgraphUrl,
     query,
-    { id: factId },
+    { ids, owner: owner.toLowerCase() },
     authKeyHex,
   );
+  if (!subgraphResponse) return null;
 
-  const fact = subgraphResponse?.fact;
+  let fact: (SubgraphSearchFact & { owner: string }) | null;
+  try {
+    fact = selectFactRow<SubgraphSearchFact & { owner: string }>(owner, factId, subgraphResponse);
+  } catch {
+    return null;
+  }
   if (!fact) return null;
   if (typeof fact.owner === 'string' && fact.owner.toLowerCase() !== owner.toLowerCase()) {
     return null;
   }
-  return fact;
+  return { ...fact, id: toPayloadId(owner, fact.id) };
 }
 
 /**
