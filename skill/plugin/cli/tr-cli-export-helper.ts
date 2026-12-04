@@ -16,6 +16,7 @@
 import { CONFIG } from '../config.js';
 import { buildRelayHeaders } from '../billing/relay-headers.js';
 import { decrypt } from '../crypto/crypto.js';
+import { byPayloadId, toPayloadId } from '../subgraph/fact-ids.js';
 
 /** Decode a hex blob written by submitFactBatchOnChain back to plaintext. */
 function fromHexBlob(hexBlob: string, encryptionKey: Buffer): string {
@@ -108,7 +109,11 @@ export async function exportAllFacts(
     const facts = subgraphResponse?.facts ?? [];
     if (facts.length === 0) break;
 
+    // Exported ids are payload ids (V2 rows are `<owner>:<id>`). If both forms
+    // of one fact come back, the bare row is the fact.
+    const keep = byPayloadId(walletAddress, facts);
     for (const f of facts) {
+      if (keep.get(toPayloadId(walletAddress, f.id)) !== f) continue;
       try {
         const docJson = fromHexBlob(f.encryptedBlob, encryptionKey);
         const parsed = JSON.parse(docJson) as {
@@ -118,7 +123,7 @@ export async function exportAllFacts(
         if (!parsed.text) continue; // skip digests / tombstones
         const created = parseInt(f.timestamp, 10);
         allFacts.push({
-          id: f.id,
+          id: toPayloadId(walletAddress, f.id),
           text: parsed.text,
           metadata: parsed.metadata ?? {},
           created_at: Number.isFinite(created)

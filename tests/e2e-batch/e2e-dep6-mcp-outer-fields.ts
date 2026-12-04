@@ -41,7 +41,8 @@ const require = createRequire(import.meta.url);
 
 // STAGING ONLY — hardcoded on purpose; there is no override.
 const RELAY_URL = 'https://api-staging.totalreclaw.xyz';
-const STAGING_DATA_EDGE = '0xe7a4d2677b686e13775ba9092631089e35f0bb91';
+// Staging DataEdge V2 (live since 2026-12-03). The old staging V1 (0xE7a4...0B91) is retired; its writes are rejected.
+const STAGING_DATA_EDGE = '0xd3Dce61eDBCFc76c781a617BEd722bBDC23a57C6'.toLowerCase();
 const PRODUCTION_DATA_EDGE = '0xc445af1d4eb9fce4e1e61fe96ea7b8febf03c5ca';
 const GNOSIS_RPC_URL = process.env.GNOSIS_RPC_URL || 'https://rpc.gnosischain.com';
 const MCP_ENTRY = join(__dirname, '..', '..', 'mcp', 'dist', 'index.js');
@@ -252,17 +253,20 @@ async function main(): Promise<void> {
     // 4. Staging subgraph (through the staging relay) indexed the same tx.
     const { deriveKeys } = require(MCP_CRYPTO) as { deriveKeys: (phrase: string) => { authKey: Buffer } };
     authKeyHex = deriveKeys(mnemonic).authKey.toString('hex');
-    const query = 'query($ids: [String!]) { facts(where: { id_in: $ids }) { id txHash } }';
+    // Staging runs DataEdge V2, which keys a fact by `<owner>:<payload id>`, so the
+    // bare payload id no longer matches an `id_in` lookup; find the fact by its tx.
+    const query = 'query($tx: Bytes!) { facts(where: { txHash: $tx }) { id txHash } }';
     let indexedTx = '';
     for (let i = 0; i < 30 && !indexedTx; i++) {
       await new Promise((r) => setTimeout(r, 10_000));
       const res = await fetch(`${RELAY_URL}/v1/subgraph`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authKeyHex}`, ...TEST_HEADERS },
-        body: JSON.stringify({ query, variables: { ids: [factId] } }),
+        body: JSON.stringify({ query, variables: { tx: txHash } }),
       });
       const json = (await res.json().catch(() => ({}))) as { data?: { facts?: Array<{ id: string; txHash: string }> } };
-      indexedTx = json.data?.facts?.[0]?.txHash ?? '';
+      const hit = json.data?.facts?.find((f) => f.id === factId || f.id.endsWith(`:${factId}`));
+      indexedTx = hit?.txHash ?? '';
       console.log(`# subgraph poll ${i + 1}: ${indexedTx ? 'indexed' : 'not yet'}`);
     }
     check(indexedTx.toLowerCase() === txHash.toLowerCase(), 'staging subgraph indexed the fact with the same txHash');

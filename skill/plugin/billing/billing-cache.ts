@@ -183,6 +183,20 @@ export function readBillingCache(): BillingCache | null {
 }
 
 /**
+ * Drop the on-disk billing cache so the next read misses and a fresh
+ * `/v1/billing/status` is fetched. Best-effort; a missing file is fine. The
+ * in-process DataEdge / chain overrides are left as they are until a fresh
+ * response is applied with `writeBillingCache`.
+ */
+export function invalidateBillingCache(): void {
+  try {
+    fs.unlinkSync(BILLING_CACHE_PATH);
+  } catch {
+    // Missing or unwritable: nothing to invalidate.
+  }
+}
+
+/**
  * Persist a billing response to disk (best-effort) and sync the chain-id
  * override. A disk-write failure does NOT block chain sync — in-process
  * UserOp signing must pick up the new chain immediately.

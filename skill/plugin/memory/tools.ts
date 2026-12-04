@@ -602,6 +602,10 @@ export function createMemorySaveTool(store: TrMemorySaveFn): AgentToolLike {
       'memory_save to fake a curation op (e.g. storing a fact and describing it ' +
       'as "pinned") — that reports an operation that did not happen; ' +
       'importance affects RANKING, pin/retype/set_scope change STATUS/TYPE/SCOPE. ' +
+      'When the user CORRECTS or CONTRADICTS a stored memory ("actually I moved", ' +
+      '"no, it is X now"), NEVER forget the old one: call this tool with ' +
+      '`replaces=<old fact id>` (id from memory_search), or leave it to ' +
+      'auto-extraction. Forgetting is only for when the user asks to forget. ' +
       'For storing a NEW fact, prefer this tool over shelling out to `tr remember` ' +
       '(it cannot be confused with GNU coreutils `tr`). Do NOT use this for ' +
       'background capture (that is automatic).',

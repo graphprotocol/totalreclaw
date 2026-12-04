@@ -1,5 +1,18 @@
 ## [Unreleased]
 
+### Fixed
+
+- **Fact ids on DataEdge V1 and V2.** The V2 subgraph keys a fact by `<owner lowercase>:<payload id>`, V1 by the bare payload id; the plugin looked facts up by bare id, so on V2 pin, unpin, retype, set_scope, `memory_get`, `replaces` and `tr forget` found nothing. Raw subgraph ids now stay inside query code (`subgraph/fact-ids.ts`, on `@totalreclaw/core` 2.8.0: the dependency moves from `2.8.0-rc.3` to `^2.8.0`). Tools, results, tombstones, `superseded_by`, confirm tokens and `decisions.jsonl` lookups use the payload id; input accepts either form in any case. By-id reads are one owner-scoped `id_in` query. Another account's id is refused before any write. A fact the subgraph does not return is never read as "not pinned" (a DELETE of an unreadable target is skipped, an UPDATE is stored as an ADD). A forget is confirmed only by an inactive row, never by a missing one; `tr forget --json` adds `partial: true` when the subgraph has not confirmed yet. Search and export list payload ids. Tests run on in-memory V1- and V2-shaped subgraphs. Port of the Python change (public #874).
+- **A DataEdge switch no longer breaks writes for up to 2 hours (internal#871).** When the relay rejects a write at the sponsor stage with `sponsorship_call_not_allowed`, the plugin drops its billing cache, re-reads `/v1/billing/status` once and, if `data_edge_address` changed, rebuilds the same write (same payloads and fact ids) against the new address and retries once. Same address or a failed re-fetch gives the original error. At most one re-fetch per write call and one per 60 s per process. With `TOTALRECLAW_DATA_EDGE_ADDRESS` set nothing is re-fetched, and the error says the override may name a retired DataEdge. Single and batch writes; keys, signing and the protobuf payload are unchanged.
+
+### Changed
+
+- **Forget only when the user asks (internal#866).** The agent-facing guidance (`SKILL.md`, the `memory_save` tool description, `skill.json`, `tr forget` help) now says: call forget only when the user asks to forget, delete or remove a memory; when the user corrects or contradicts a stored memory, never forget the old one but call `memory_save` with `replaces=<old fact id>` (or leave it to auto-extraction); if unsure, ask. The pinned-fact confirmation is unchanged. Guidance only: no code path changes.
+
+### Tests
+
+- QA pins now name the staging DataEdge V2 (`0xd3Dc...57C6`) in `tests/e2e-batch/e2e-dep6-mcp-outer-fields.ts`, `tests/e2e-relay/docker-compose.yml` (also `PIMLICO_CHAIN_ID` 100) and `docs/guides/openclaw-setup.md`; the retired staging V1 rejects writes. `batch-e2e.ts` and `gnosis-batch-cycle.test.ts` no longer default to a DataEdge: they fail when staging billing omits `data_edge_address`.
+
 ## [3.5.0] - unreleased
 
 ### Dependencies

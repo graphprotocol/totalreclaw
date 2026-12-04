@@ -156,6 +156,7 @@ import {
   runWeightTuningLoop,
   type ResolutionDecision as ContradictionDecision,
 } from './contradiction/contradiction-sync.js';
+import { isOwnerAddress, ownPayloadId, toPayloadId } from './subgraph/fact-ids.js';
 import { searchSubgraph, searchSubgraphBroadened, getSubgraphFactCount, fetchFactById, fetchFactByIdAnyState, type SubgraphSearchFact } from './subgraph/subgraph-search.js';
 import {
   executePinOperation,
@@ -1632,7 +1633,18 @@ async function storeExtractedFacts(
 
   // Tombstone (forget) a stored fact: queued into the batch in subgraph mode,
   // a REST delete in self-hosted mode. Each id at most once per batch.
-  const tombstoneFact = async (id: string, why: string): Promise<void> => {
+  const tombstoneFact = async (rawId: string, why: string): Promise<void> => {
+    // The tombstone carries the payload id: it lands on the fact on V1 (bare)
+    // and V2 (the mapping prefixes the sender). Another account's id is refused.
+    let id = rawId;
+    if (isSubgraphMode() && isOwnerAddress(subgraphOwner)) {
+      try {
+        id = ownPayloadId(subgraphOwner, rawId);
+      } catch (err) {
+        logger.warn(`${why}: refused to tombstone ${rawId}: ${err instanceof Error ? err.message : String(err)}`);
+        return;
+      }
+    }
     if (tombstonedIds.has(id)) return;
     tombstonedIds.add(id);
     if (isSubgraphMode()) {
@@ -1694,6 +1706,26 @@ async function storeExtractedFacts(
         skipGate: opts?.skipStoreGate,
         judge: opts?.judge === false ? undefined : judgeCycle,
         log: (m) => logger.info(m),
+        // Ids from the model are either form, any case: payload id first, and
+        // another account's id is dropped before anything is tombstoned.
+        normalizeId: isSubgraphMode() && isOwnerAddress(subgraphOwner)
+          ? (id) => ownPayloadId(subgraphOwner!, id)
+          : undefined,
+        // A target outside the candidate list is read by id; a fact the
+        // subgraph does not return is never read as "not pinned".
+        lookupTargetPin: isSubgraphMode() && isOwnerAddress(subgraphOwner) && encryptionKey && authKeyHex
+          ? async (id) => {
+              const row = await fetchFactByIdAnyState(subgraphOwner!, id, authKeyHex!);
+              if (!row || row.isActive === false) return 'unknown';
+              try {
+                const plain = decryptFromHex(row.encryptedBlob, encryptionKey!);
+                if (isDigestBlob(plain)) return 'unknown';
+                return blobIsPinned(plain) ? 'pinned' : 'unpinned';
+              } catch {
+                return 'unknown';
+              }
+            }
+          : undefined,
       });
 
       if (plan.kind === 'skip') {
@@ -1703,6 +1735,8 @@ async function storeExtractedFacts(
           logger.info('LLM dedup: DELETE without an id — dropped (nothing to delete, nothing stored)');
         } else if (plan.reason === 'pinned_target') {
           logger.info(`LLM dedup: DELETE target ${plan.matchId} is pinned — not deleted`);
+        } else if (plan.reason === 'target_unreadable') {
+          logger.info(`LLM dedup: DELETE target ${plan.matchId} could not be read (no row, inactive or unreadable) — not deleted`);
         } else {
           logger.info(
             `Store-time dedup: skipping a fact (sim=${(plan.similarity ?? 0).toFixed(3)}, existing ID=${plan.matchId})`,
@@ -2269,7 +2303,8 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
         const docJson = decryptFromHex(fetchedFact.encryptedBlob, encryptionKey);
         if (isDigestBlob(docJson)) return null;
         const doc = readClaimFromBlob(docJson);
-        return { id, plaintext: doc.text };
+        // The caller may have passed either id form; the result carries the payload id.
+        return { id: fetchedFact.id, plaintext: doc.text };
       } catch {
         return null;
       }
@@ -2356,6 +2391,9 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
         {
           threshold: getStoreDedupThreshold(),
           log: (m) => logger.info(m),
+          normalizeId: isSubgraphMode() && isOwnerAddress(subgraphOwner)
+            ? (id) => ownPayloadId(subgraphOwner!, id)
+            : undefined,
           embed: async (text) => {
             const r = await generateEmbeddingAndLSH(text, logger);
             return r ? { embedding: r.embedding, lshBuckets: r.lshBuckets } : null;

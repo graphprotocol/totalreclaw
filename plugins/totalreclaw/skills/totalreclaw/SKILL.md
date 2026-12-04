@@ -26,7 +26,9 @@ Store atomic facts ("User prefers dark mode", not a paraphrase of the whole mess
 
 Never store secrets: passwords, API keys, tokens, private keys, or a recovery phrase. Also skip transient context (today's weather, a one-off task) and generic world knowledge.
 
-When the user says "forget X", use `totalreclaw_forget`. For pinning, retyping or re-scoping a memory, use `totalreclaw_pin`, `totalreclaw_retype` and `totalreclaw_set_scope`.
+You MUST call `totalreclaw_forget` ONLY when the user asks to forget, delete or remove a memory ("forget X"). When the user corrects or contradicts a stored memory, you MUST NEVER forget the old one: call `totalreclaw_remember` with `replaces=<old fact id>` (id from `totalreclaw_recall`), or leave it to auto-extraction. If you are not sure whether the user wants a memory deleted or changed, ask. A pinned memory is never replaced without the user's confirmation: relay the `confirmation_required` message, and only after the user says yes call again with the same arguments and the `confirm_token`.
+
+For pinning, retyping or re-scoping a memory, use `totalreclaw_pin`, `totalreclaw_retype` and `totalreclaw_set_scope`.
 
 - Scope requests ("file that under work", "put that in my personal memories", "that's a work thing", "categorize as health") are not searches: call `totalreclaw_set_scope` on the fact just discussed. Call `totalreclaw_recall` first only if you don't already have its id.
 - Type corrections ("that's a directive, not a preference", "make that a decision") likewise call `totalreclaw_retype` on that fact, not recall.

@@ -323,7 +323,8 @@ export function createTrMemorySearchManager(deps: TrMemorySearchManagerDeps) {
 
     return {
       text,
-      path: `${FACT_PATH_PREFIX}${id}`,
+      // The payload id, whichever id form the caller passed.
+      path: `${FACT_PATH_PREFIX}${f.id || id}`,
       truncated,
       from,
       // Clamp to non-negative: when `from` exceeds totalLines (e.g. reading

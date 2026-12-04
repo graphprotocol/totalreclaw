@@ -51,6 +51,7 @@ import { PROTOBUF_VERSION_V4 } from '../subgraph/subgraph-store.js';
 import { liveDecayScore } from '../subgraph/decay-score.js';
 import type { SubgraphSearchFact } from '../subgraph/subgraph-search.js';
 import { confirmIndexed, type ConfirmIndexedOptions } from '../subgraph/confirm-indexed.js';
+import { ownPayloadId } from '../subgraph/fact-ids.js';
 
 // Lazy-load WASM core — mirrors pin.ts pattern.
 const requireWasm = createRequire(import.meta.url);
@@ -246,11 +247,23 @@ function projectFromDecrypted(decrypted: string): NormalizedFact | null {
 // ---------------------------------------------------------------------------
 
 async function rewriteWithMutation(
-  factId: string,
+  inputFactId: string,
   deps: RetypeSetScopeDeps,
   mutate: (existing: NormalizedFact) => NormalizedFact,
   confirmOpts?: ConfirmIndexedOptions,
 ): Promise<RetypeSetScopeResult> {
+  // Either id form, any case, becomes the payload id; another account's id is
+  // refused before any write. Tombstone, `superseded_by` and results use it.
+  let factId: string;
+  try {
+    factId = ownPayloadId(deps.owner, inputFactId);
+  } catch (err) {
+    return {
+      success: false,
+      fact_id: typeof inputFactId === 'string' ? inputFactId : '',
+      error: `Invalid memory id: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
   const existing = await deps.fetchFactById(factId);
   if (!existing) {
     return { success: false, fact_id: factId, error: `Fact not found: ${factId}` };
@@ -381,7 +394,7 @@ async function rewriteWithMutation(
     // never fail the whole operation just because confirm step couldn't run.
     let indexed = false;
     try {
-      const confirm = await confirmIndexed(newFactId, confirmOpts);
+      const confirm = await confirmIndexed(newFactId, { ...confirmOpts, owner: deps.owner });
       indexed = confirm.indexed;
     } catch {
       indexed = false;

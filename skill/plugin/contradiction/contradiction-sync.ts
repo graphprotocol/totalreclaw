@@ -17,6 +17,7 @@
 
 import { createRequire } from 'node:module';
 import { decodeEmbeddingUniversal } from '../embedding/embedding-codec.js';
+import { isOwnerAddress, lookupIds } from '../subgraph/fact-ids.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -165,6 +166,16 @@ function ensureStateDir(): string {
     // Caller handles downstream read/write failures.
   }
   return dir;
+}
+
+/** Forms an id can have in a ledger: payload id first, then the V2 subgraph id. Without a valid owner, the id as given. */
+function idForms(owner: string | undefined, id: string): string[] {
+  if (!isOwnerAddress(owner)) return [id];
+  try {
+    return lookupIds(owner, id);
+  } catch {
+    return [id];
+  }
 }
 
 export function decisionsLogPath(): string {
@@ -1097,7 +1108,17 @@ export function findDecisionForPin(
  * Only returns rows that have `loser_claim_json` populated — pre-Phase-2.1
  * supersede rows do not carry the field and cannot be recovered from.
  */
-export function findLoserClaimInDecisionLog(factId: string): string | null {
+export function findLoserClaimInDecisionLog(factId: string, owner?: string): string | null {
+  // Rows written on DataEdge V2 before ids were normalized hold the composite
+  // `<owner>:<payload id>` form: look for both forms of the id.
+  for (const form of idForms(owner, factId)) {
+    const hit = findLoserClaimInDecisionLogExact(form);
+    if (hit !== null) return hit;
+  }
+  return null;
+}
+
+function findLoserClaimInDecisionLogExact(factId: string): string | null {
   let logContent = '';
   try {
     logContent = fs.readFileSync(decisionsLogPath(), 'utf-8');
@@ -1215,6 +1236,7 @@ export async function maybeWriteFeedbackForPin(
   targetStatus: 'pinned' | 'active',
   nowUnixSeconds: number,
   logger: ContradictionLogger,
+  owner?: string,
 ): Promise<FeedbackEntry | null> {
   let logContent = '';
   try {
@@ -1225,7 +1247,13 @@ export async function maybeWriteFeedbackForPin(
   // For pin: the user is saying the loser was right → match loser.
   // For unpin: the user is flipping the winner back → match winner.
   const role: 'loser' | 'winner' = targetStatus === 'pinned' ? 'loser' : 'winner';
-  const decision = findDecisionForPin(factId, role, logContent);
+  // The log holds payload ids; rows from before ids were normalized may hold
+  // the V2 composite form. Accept both.
+  let decision: DecisionLogEntry | null = null;
+  for (const form of idForms(owner, factId)) {
+    decision = findDecisionForPin(form, role, logContent);
+    if (decision) break;
+  }
   if (!decision) {
     logger.info(
       targetStatus === 'pinned'
