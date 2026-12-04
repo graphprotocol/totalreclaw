@@ -128,7 +128,7 @@ export function findDecisionForPin(
 ): DecisionLogEntry | null {
   // Rows written on V2 before the payload-id rule may carry `<owner>:<id>`: accept both forms.
   const same = (rowId: string | undefined): boolean =>
-    rowId === factId || (!!owner && typeof rowId === 'string' && toPayloadId(owner, rowId) === factId);
+    rowId === factId || (!!owner && !!rowId && typeof rowId === 'string' && toPayloadId(owner, rowId) === factId);
   if (!logContent || logContent.length === 0) return null;
   const lines = logContent.split('\n').filter((l) => l.length > 0);
   for (let i = lines.length - 1; i >= 0; i--) {

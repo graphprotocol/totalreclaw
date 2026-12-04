@@ -180,6 +180,24 @@ describe('submitWithDataEdgeRefresh', () => {
     }
   });
 
+  test('a changed chain_id is not followed: original error, no retry, a log line', async () => {
+    const h = harness();
+    (h.state as { chainId?: number }).chainId = 100;
+    await expect(write(h, [payload('a')], { acceptedEdge: NEW, refetch: async () => ({ chainId: 84532, dataEdgeAddress: NEW, billingResolved: true }) }))
+      .rejects.toMatchObject({ message: 'Failed to send user operation' });
+    expect(h.sent).toHaveLength(1);
+    expect(h.state.dataEdgeAddress).toBe(OLD);
+    expect(h.logs).toHaveLength(1);
+    expect(h.logs[0]).toMatch(/chain changed/);
+  });
+
+  test('the same chain_id still retries', async () => {
+    const h = harness();
+    (h.state as { chainId?: number }).chainId = 100;
+    const r = await write(h, [payload('a')], { acceptedEdge: NEW, refetch: async () => billing(NEW) });
+    expect(r.txHash).toBe('0xok');
+  });
+
   test('a retry that fails again returns its own error: at most one retry', async () => {
     const h = harness();
     // The relay now accepts a third address, so the retry on NEW is rejected too.
