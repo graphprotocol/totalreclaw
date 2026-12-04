@@ -4,14 +4,14 @@
 
 ## @totalreclaw/core 2.8.0 — library release (npm, 2026-12-03)
 
-No setup change for you. Core is the shared engine inside the TotalReclaw clients. This release adds the search and fact-id building blocks that the next client releases use: it skips common words such as "the" and "my" when it searches, and it handles memory ids on the new DataEdge version. npm only for now.
+No setup change for you. Core is the shared engine inside the TotalReclaw clients. This release adds the search and fact-id building blocks that the next client releases use: it skips common words such as "the" and "my" when it searches, and it handles memory ids on the new on-chain storage contract. npm only for now.
 
 Full list: [`rust/totalreclaw-core/CHANGELOG.md`](https://github.com/graphprotocol/totalreclaw/blob/main/rust/totalreclaw-core/CHANGELOG.md).
 
 ## TotalReclaw MCP server 3.7.0 (2026-12-03)
 
 **What's new since 3.6.3**
-- Saving a memory no longer replaces an older one without notice. When a new memory matches one you already have, nothing is written, and Claude is told about the match. Claude can then keep both or update the old memory on purpose.
+- Saving a memory no longer replaces an older one without notice. When a new memory matches one you already have, nothing is written, and your agent is told about the match. It can then keep both or update the old memory on purpose.
 - Better recall: searches skip common words such as "the" and "my", so the memories that hold the answer come first.
 - Passwords, card numbers and other secrets are not saved unless you confirm.
 - Pinned memories are marked in recall results and are not replaced automatically.
@@ -44,14 +44,14 @@ Full list: [`mcp/CHANGELOG.md`](https://github.com/graphprotocol/totalreclaw/blo
 
 ## @totalreclaw/core 2.7.0 — library release (PyPI and crates.io 2026-11-23, npm 2026-11-24)
 
-No setup change for you. Core is the shared engine inside the TotalReclaw clients. This release powers the Hermes 2.6.0 and MCP 3.6 features below: protection for pinned memories, a check that keeps a forgotten fact forgotten, a filter for passwords and card numbers, and fewer non-facts saved from chats. It also fixes a crash on accented text near a secret.
+No setup change for you. Core is the shared engine inside the TotalReclaw clients. This release powers features in Hermes 2.6.0 and MCP server 3.7.0: protection for pinned memories, a check that keeps a forgotten fact forgotten, a filter for passwords and card numbers, and fewer non-facts saved from chats. It also fixes a crash on accented text near a secret.
 
 Full list: [`rust/totalreclaw-core/CHANGELOG.md`](https://github.com/graphprotocol/totalreclaw/blob/main/rust/totalreclaw-core/CHANGELOG.md).
 
 ## totalreclaw (Python / Hermes) 2.6.0 (2026-11-23)
 
 **What's new since 2.5.3**
-- Pinned memories are protected. Auto-extraction can't change or delete one, pinned memories rank higher in recall, and the agent asks you before it forgets or edits one.
+- Pinned memories are protected. Auto-extraction can't change or delete one, pinned memories rank higher in recall. Pinned memories are marked, so your agent knows which ones you chose to keep.
 - A memory you forget stays forgotten, even when you restate it with extra detail later. Saying "remember it again" lifts the block.
 - Passwords, card numbers and other secrets are not saved unless you confirm. The confirmation only works for the exact text you were asked about.
 - Fewer duplicate memories: every save path now checks for near-duplicates first, and fragments such as "these days?" are no longer stored as facts.
@@ -72,6 +72,12 @@ Full list: [`python/CHANGELOG.md`](https://github.com/graphprotocol/totalreclaw/
 - Requires Node.js 20 or later (the extension uses the Node built into Claude Desktop).
 
 Full list: [`mcp/CHANGELOG.md`](https://github.com/graphprotocol/totalreclaw/blob/main/mcp/CHANGELOG.md).
+
+## @totalreclaw/core 2.6.1 — library release (PyPI, 2026-11-02)
+
+No setup change for you. Core's PyPI wheels now work on Python 3.10 and later. Before, on Python 3.13 and 3.14, pip needed a Rust and C toolchain to install it.
+
+Full list: [`rust/totalreclaw-core/CHANGELOG.md`](https://github.com/graphprotocol/totalreclaw/blob/main/rust/totalreclaw-core/CHANGELOG.md).
 
 ## totalreclaw (Python / Hermes) 2.5.3 — patch release (2026-11-02)
 

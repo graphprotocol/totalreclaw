@@ -210,7 +210,8 @@ differ. Ship with the table below in front of you.
    `totalreclaw-internal/docs/notes/QA-<integration>-<YYYYMMDD>.md`.
 
 5. **On GO verdict: dispatch the SAME `publish-*.yml` workflow again, with
-   `release-type=stable`.** There is no separate "promote" workflow
+   `release-type=stable`.** First complete "Before any stable promote"
+   (below): tidy the CHANGELOG and write the "What's new" summary. There is no separate "promote" workflow
    (`promote-rc.yml` was retired 2026-08-16, issue #625 — see the note at
    the top of this guide). This is a fresh build of `main` at the
    checked-in version string, not a repack of the RC artifact — true for
@@ -300,13 +301,14 @@ differ. Ship with the table below in front of you.
 ## Before any stable promote: tidy the changelog and write "What's new"
 
 **Required for every package, before any stable promote or stable publish**
-(npm, PyPI, crates.io, ClawHub, `.mcpb` extension). Do it in the release PR or
+(npm, PyPI, crates.io, `.mcpb` extension). Do it in the release PR or
 in a docs PR that merges before you dispatch the stable workflow. Unlike the
 git-cliff step, this step can block a release. Do not promote without it.
 
 1. **Tidy the package CHANGELOG section that ships.** The files are
    `python/CHANGELOG.md`, `mcp/CHANGELOG.md`, `skill/plugin/CHANGELOG.md`,
-   `rust/totalreclaw-core/CHANGELOG.md` and `skill-nanoclaw/CHANGELOG.md`.
+   `rust/totalreclaw-core/CHANGELOG.md`, `rust/totalreclaw-memory/CHANGELOG.md`
+   and `skill-nanoclaw/CHANGELOG.md`.
    - The section has the release version and the release date.
    - Nothing that ships is left under `[Unreleased]`.
    - No bullet appears twice. Merge duplicates.
@@ -322,12 +324,14 @@ git-cliff step, this step can block a release. Do not promote without it.
    - If the release only fixes bugs, say which problems are gone.
    - A core release says what it means for people who use the clients, in
      one line if it has no visible change.
-   - The MCP server 3.7.0 release is the model.
+   - The [MCP server 3.7.0 release](https://github.com/graphprotocol/totalreclaw/releases/tag/mcp-server-v3.7.0) is the model.
 
 3. **Publish the summary in two places.**
    - Put it at the top of the GitHub release notes, above any other text.
-     Link the full package CHANGELOG at the end of the summary.
-   - Add it as a new entry at the top of
+     Link the full package CHANGELOG at the end of the summary. The release
+     exists only at or after the stable dispatch, so whoever cuts it pastes
+     the same summary in at that moment.
+   - Before the dispatch, add it as a new entry at the top of
      [`CHANGELOG-public.md`](../../CHANGELOG-public.md), newest first, with
      the same link.
 
