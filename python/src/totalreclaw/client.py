@@ -70,6 +70,7 @@ from .userop import DATA_EDGE_ADDRESS as _PROD_DATA_EDGE_ADDRESS_DEFAULT
 from .userop import (
     NothingSentError,
     UserOpAmbiguousError,
+    DataEdgeOverrideInUse,
     register_data_edge_refresher,
     resolve_op_fate,
     settle_pending_writes,
@@ -652,6 +653,9 @@ class TotalReclaw:
         # default DataEdge (correct for prod). Set for chain/env-isolated
         # environments such as the staging Gnosis DataEdge.
         self._data_edge_address: Optional[str] = None
+        # internal#871: provenance (env override) and the in-flight re-read.
+        self._data_edge_from_env: bool = False
+        self._data_edge_refetch: Optional[asyncio.Task] = None
         # #619 — did the LAST resolve_chain_id() billing fetch actually
         # fail (network error / timeout / non-200), as opposed to
         # succeeding with a payload that simply omits data_edge_address
@@ -788,6 +792,9 @@ class TotalReclaw:
         self._chain_id: int = bundle.account.chain_id
         self._chain_id_resolved: bool = False
         self._data_edge_address: Optional[str] = None
+        # internal#871: provenance (env override) and the in-flight re-read.
+        self._data_edge_from_env: bool = False
+        self._data_edge_refetch: Optional[asyncio.Task] = None
         # #619 — see the matching field in __init__ for the full contract.
         self._billing_fetch_failed: bool = False
 
@@ -828,23 +835,48 @@ class TotalReclaw:
 
         A running client keeps the ``data_edge_address`` it read at start; after
         a DataEdge switch every write is refused until restart (internal#871).
-        When the address in use (``used``) is no longer the client's own, the
-        client has already been updated (a concurrent write): return it with no
-        fetch. Otherwise re-read ``/v1/billing/status`` (never cached), at most
-        once per 60 s per process, store the new address on the client (the
-        Hermes shared state holds this client, so every later write uses it)
-        and return it. Returns ``None`` (original error stands) when the address
-        is unchanged, the fetch fails or the 60 s window is still open. The
-        ``TOTALRECLAW_DATA_EDGE_ADDRESS`` override is handled by the caller
-        (no re-fetch, a hint instead)."""
+
+        * The address in use (``used``) is no longer the client's own: another
+          write already updated the client; return the client's address, no fetch.
+        * The client's address came from ``TOTALRECLAW_DATA_EDGE_ADDRESS``
+          (provenance, not merely the variable being set): raise
+          :class:`~totalreclaw.userop.DataEdgeOverrideInUse` (no re-read; the
+          caller adds a hint).
+        * A re-read of this client is in flight (another write's rejection):
+          await it and use its result.
+        * Otherwise re-read ``/v1/billing/status`` (never cached), at most once
+          per 60 s per process, store the new address on the client (the Hermes
+          shared state holds this client, so every later write uses it) and
+          return it. ``None`` (original error stands): address unchanged, fetch
+          failed, or the 60 s window is still open.
+        """
         cur = self._data_edge_address
         if cur and used and cur.lower() != used.lower():
             return cur
-        global _LAST_DATA_EDGE_REFETCH
-        now = time.monotonic()
-        if _LAST_DATA_EDGE_REFETCH is not None and now - _LAST_DATA_EDGE_REFETCH < DATA_EDGE_REFETCH_MIN_INTERVAL_S:
+        if self._data_edge_from_env:
+            raise DataEdgeOverrideInUse()
+        loop = asyncio.get_running_loop()
+        task = self._data_edge_refetch
+        if task is None or task.done() or task.get_loop() is not loop:
+            global _LAST_DATA_EDGE_REFETCH
+            now = time.monotonic()
+            if (
+                _LAST_DATA_EDGE_REFETCH is not None
+                and now - _LAST_DATA_EDGE_REFETCH < DATA_EDGE_REFETCH_MIN_INTERVAL_S
+            ):
+                return None
+            _LAST_DATA_EDGE_REFETCH = now
+            task = self._data_edge_refetch = loop.create_task(self._fetch_data_edge_address(used))
+        new = await asyncio.shield(task)
+        if new is None or (used and new.lower() == used.lower()):
             return None
-        _LAST_DATA_EDGE_REFETCH = now
+        return new
+
+    async def _fetch_data_edge_address(self, used: Optional[str]) -> Optional[str]:
+        """One uncached billing read; sets the client's address when it changed.
+
+        Only the DataEdge address is refreshed: ``chain_id`` is NOT re-read
+        here (single-chain today; a chain move needs a new client)."""
         await self._ensure_address()
         sa = self._wallet_address
         headers: dict[str, str] = {
@@ -872,6 +904,7 @@ class TotalReclaw:
             "the DataEdge changed from %s to %s. Using the new address.", used, new,
         )
         self._data_edge_address = new
+        self._data_edge_from_env = False
         return new
 
     async def _ensure_registered(self) -> None:
@@ -983,6 +1016,7 @@ class TotalReclaw:
                 payload = resp.json()
                 self._chain_id = _chain_id_from_billing(payload)
                 self._data_edge_address = _data_edge_from_billing(payload)
+                self._data_edge_from_env = False
             else:
                 billing_fetch_failed = True
                 self._chain_id = self._chain_id_fallback()
@@ -1009,6 +1043,7 @@ class TotalReclaw:
                 env_override = _data_edge_address_env_override()
                 if env_override is not None:
                     self._data_edge_address = env_override
+                    self._data_edge_from_env = True
                 else:
                     raise BundleDataEdgeUnresolvedError(
                         "TotalReclaw (bundle mode): the billing fetch to "

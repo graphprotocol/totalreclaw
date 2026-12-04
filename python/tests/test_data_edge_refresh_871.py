@@ -6,6 +6,7 @@ ERC-4337 world (``tests/fakes/fake_erc4337.py``); billing is a small stub.
 """
 from __future__ import annotations
 
+import asyncio
 import types
 from unittest.mock import AsyncMock, MagicMock
 
@@ -84,7 +85,9 @@ def stack(monkeypatch, tmp_path):
     client.recall = AsyncMock(return_value=[])
     client.fetch_recent_facts = AsyncMock(return_value=[])
     monkeypatch.setattr("totalreclaw.embedding.get_embedding", lambda t: None)
-    return w, client, sent
+    userop._DATA_EDGE_REFRESHERS.clear()
+    yield w, client, sent
+    userop._DATA_EDGE_REFRESHERS.clear()
 
 
 def _fact(text: str) -> dict:
@@ -134,15 +137,26 @@ async def test_same_address_keeps_original_error_no_loop(stack):
 
 
 @pytest.mark.asyncio
-async def test_env_override_does_not_refetch_and_hints(stack, monkeypatch):
+async def test_env_override_in_use_does_not_refetch_and_hints(stack, monkeypatch):
     w, client, sent = stack
     monkeypatch.setenv("TOTALRECLAW_DATA_EDGE_ADDRESS", OLD)
+    client._data_edge_from_env = True           # the address in use came from the env
     with pytest.raises(Exception) as ei:
         await client.remember("a fact", importance=7)
     msg = str(ei.value)
     assert "sponsorship_call_not_allowed" in msg and "TOTALRECLAW_DATA_EDGE_ADDRESS" in msg
     assert _Billing.calls == 0
     assert w.sponsor_targets_rejected == 1 and not sent
+
+
+@pytest.mark.asyncio
+async def test_env_set_but_address_from_billing_still_refetches(stack, monkeypatch):
+    w, client, sent = stack
+    monkeypatch.setenv("TOTALRECLAW_DATA_EDGE_ADDRESS", OLD)
+    assert client._data_edge_from_env is False   # the address in use came from billing
+    await client.remember("a fact", importance=7)
+    assert _Billing.calls == 1 and client._data_edge_address == NEW
+    assert len(sent) == 1 and _addr_in(sent[0], NEW)
 
 
 @pytest.mark.asyncio
@@ -224,3 +238,99 @@ async def test_tombstone_style_batch_call_via_userop_retries(stack):
     assert w.sponsor_targets_rejected == 1
     assert len(sent) == 1 and _addr_in(sent[0], NEW)
     assert client._data_edge_address == NEW
+
+
+# ---------------------------------------------------------------------------
+# review round: structural classification, re-sends, in-flight fetch
+# ---------------------------------------------------------------------------
+
+
+def test_rejection_is_classified_structurally_not_by_text():
+    reason = {"code": -32602, "message": "x", "data": {"reason": "sponsorship_call_not_allowed"}}
+    assert userop._is_sponsorship_rejection(userop._StageError("m", "sponsor", reason))
+    assert userop._is_sponsorship_rejection(userop._StageError("m", "send", reason))
+    # the reason in the TEXT only: not a rejection
+    assert not userop._is_sponsorship_rejection(
+        userop._StageError("sponsorship_call_not_allowed", "sponsor", {"code": -32602, "message": "sponsorship_call_not_allowed"})
+    )
+    assert not userop._is_sponsorship_rejection(RuntimeError("sponsorship_call_not_allowed"))
+    # a maybe-stored error whose text carries the reason is never a rejection
+    assert not userop._is_sponsorship_rejection(
+        userop.UserOpAmbiguousError("write may be stored: sponsorship_call_not_allowed", fact_ids=["a"], hashes=["0x1"])
+    )
+    other = {"code": -32500, "message": "AA25", "data": {"reason": "other"}}
+    assert not userop._is_sponsorship_rejection(userop._StageError("m", "sponsor", other))
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_error_with_the_reason_in_its_text_never_retries(stack, monkeypatch):
+    w, client, sent = stack
+    calls = {"n": 0}
+
+    async def fake_once(**kw):
+        calls["n"] += 1
+        raise userop.UserOpAmbiguousError(
+            "A write may have been stored: sponsorship_call_not_allowed", fact_ids=["f"], hashes=["0x" + "11" * 32],
+        )
+
+    monkeypatch.setattr(userop, "_submit_userop_once", fake_once)
+    with pytest.raises(userop.UserOpAmbiguousError):
+        await userop.build_and_send_userop(
+            sender=SA, eoa_address=client._eoa_address, eoa_private_key=client._signing_priv_key,
+            protobuf_payload=b"x", relay_url="http://relay.test", auth_key_hex="ab" * 32,
+            wallet_address=SA, chain_id=100, data_edge_address=OLD, fact_ids=["f"],
+        )
+    assert calls["n"] == 1 and _Billing.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_resend_of_a_proven_lost_write_recovers_after_a_switch(stack):
+    w, client, sent = stack
+    await client._ensure_address()
+
+    class Rec:
+        kind = "single"
+        payloads = [b"\x02lostwrite"]
+        fact_ids = ["lost-1"]
+        on_lost = None
+        resends = 0
+        hashes = ["0x" + "22" * 32]
+
+    base = dict(
+        sender=SA, eoa_address=client._eoa_address, eoa_private_key=client._signing_priv_key,
+        relay_url="http://relay.test", auth_key_hex="ab" * 32, wallet_address=SA, chain_id=100,
+        client_id="python-client", session_id=None, data_edge_address=OLD, profile="background",
+    )
+    await userop._resend_lost([Rec()], base)
+    assert w.sponsor_targets_rejected == 1
+    assert len(sent) == 1 and _addr_in(sent[0], NEW)
+    assert base["data_edge_address"] == NEW and client._data_edge_address == NEW
+
+
+@pytest.mark.asyncio
+async def test_rejection_during_an_in_flight_fetch_awaits_it_and_retries(stack, monkeypatch):
+    w, client, sent = stack
+    gate = asyncio.Event()
+    real_get = _Billing.get
+
+    async def slow_get(self, url, params=None, headers=None):
+        await gate.wait()
+        return await real_get(self, url, params=params, headers=headers)
+
+    monkeypatch.setattr(_Billing, "get", slow_get)
+    t1 = asyncio.ensure_future(client.remember("first", importance=7))
+    for _ in range(200):                        # write 1 is rejected and its fetch is waiting
+        await asyncio.sleep(0)
+        if client._data_edge_refetch is not None:
+            break
+    assert client._data_edge_refetch is not None and not client._data_edge_refetch.done()
+    t2 = asyncio.ensure_future(client.remember("second", importance=7))
+    for _ in range(400):                        # write 2 is rejected as well
+        await asyncio.sleep(0)
+        if w.sponsor_targets_rejected >= 2:
+            break
+    assert w.sponsor_targets_rejected == 2 and not t2.done()
+    gate.set()
+    assert await t1 and await t2
+    assert _Billing.calls == 1                  # one fetch served both writes
+    assert len(sent) == 2 and all(_addr_in(c, NEW) for c in sent)
