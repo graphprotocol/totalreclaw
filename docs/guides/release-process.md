@@ -210,7 +210,8 @@ differ. Ship with the table below in front of you.
    `totalreclaw-internal/docs/notes/QA-<integration>-<YYYYMMDD>.md`.
 
 5. **On GO verdict: dispatch the SAME `publish-*.yml` workflow again, with
-   `release-type=stable`.** There is no separate "promote" workflow
+   `release-type=stable`.** First complete "Before any stable promote"
+   (below): tidy the CHANGELOG and write the "What's new" summary. There is no separate "promote" workflow
    (`promote-rc.yml` was retired 2026-08-16, issue #625 — see the note at
    the top of this guide). This is a fresh build of `main` at the
    checked-in version string, not a repack of the RC artifact — true for
@@ -291,9 +292,52 @@ differ. Ship with the table below in front of you.
 
 7. **Generate the changelog.** Dispatch `changelog.yml` for the stable
    version (see "Changelog automation" below). It opens a reviewable PR
-   with the auto-generated section; review and merge it.
+   with the auto-generated section; review and merge it. This is the
+   developer changelog for Python only. It does not replace the "What's
+   new" summary from "Before any stable promote" below.
 
 8. **Announce.** GitHub release, Telegram notification, website update.
+
+## Before any stable promote: tidy the changelog and write "What's new"
+
+**Required for every package, before any stable promote or stable publish**
+(npm, PyPI, crates.io, `.mcpb` extension). Do it in the release PR or
+in a docs PR that merges before you dispatch the stable workflow. Unlike the
+git-cliff step, this step can block a release. Do not promote without it.
+
+1. **Tidy the package CHANGELOG section that ships.** The files are
+   `python/CHANGELOG.md`, `mcp/CHANGELOG.md`, `skill/plugin/CHANGELOG.md`,
+   `rust/totalreclaw-core/CHANGELOG.md`, `rust/totalreclaw-memory/CHANGELOG.md`
+   and `skill-nanoclaw/CHANGELOG.md`.
+   - The section has the release version and the release date.
+   - Nothing that ships is left under `[Unreleased]`.
+   - No bullet appears twice. Merge duplicates.
+   - The section lists only changes in the version you ship. Work that
+     lands later goes in the next section.
+
+2. **Write a short "What's new" summary for users.**
+   - 3 to 8 bullets.
+   - Plain words, short sentences, active voice.
+   - Group by what the user notices (for example "Saving memories",
+     "Recall", "Setup").
+   - No internal repo links, no private issue numbers, no RC or QA state.
+   - If the release only fixes bugs, say which problems are gone.
+   - A core release says what it means for people who use the clients, in
+     one line if it has no visible change.
+   - The [MCP server 3.7.0 release](https://github.com/graphprotocol/totalreclaw/releases/tag/mcp-server-v3.7.0) is the model.
+
+3. **Publish the summary in two places.**
+   - Put it at the top of the GitHub release notes, above any other text.
+     Link the full package CHANGELOG at the end of the summary. The release
+     exists only at or after the stable dispatch, so whoever cuts it pastes
+     the same summary in at that moment.
+   - Before the dispatch, add it as a new entry at the top of
+     [`CHANGELOG-public.md`](../../CHANGELOG-public.md), newest first, with
+     the same link.
+
+Check the date against the registry (`npm view <pkg> time --json`, the PyPI
+JSON API) before you write it down. If a release ships several packages, write
+one entry per package.
 
 ## Changelog automation (git-cliff)
 
@@ -303,7 +347,7 @@ differ. Ship with the table below in front of you.
 hand-assembling the "what changed" bullet list each release.
 
 **Design — decoupled on purpose.** The workflow is standalone and never runs
-inside the publish workflows. A changelog failure can't block a release, and
+inside the publish workflows. A changelog failure can't block a release (the "What's new" step above is separate and required), and
 every generated section lands as a normal, reviewable PR. git-cliff renders one
 bullet per commit subject; enrich the prose before merging if you like — the
 Keep-a-Changelog preamble and all prior entries are preserved (the new section
