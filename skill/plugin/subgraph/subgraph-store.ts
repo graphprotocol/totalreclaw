@@ -498,12 +498,21 @@ async function runWithDataEdgeRetry<T>(
       walletAddress: sender,
       authKeyHex: used.authKeyHex,
     });
-    if (!fresh || fresh.toLowerCase() === (used.dataEdgeAddress ?? '').toLowerCase()) throw err;
+    if (!fresh || fresh.address.toLowerCase() === (used.dataEdgeAddress ?? '').toLowerCase()) throw err;
+
+    // A different chain is a different deployment, not a DataEdge switch: the
+    // UserOp was built and signed for `used.chainId`. No retry.
+    if (fresh.chainId !== used.chainId) {
+      console.error(
+        `[TotalReclaw] Relay billing now reports chain ${fresh.chainId} (write was built for chain ${used.chainId}); not retrying the rejected write`,
+      );
+      throw err;
+    }
 
     console.error(
-      `[TotalReclaw] DataEdge address changed (sponsorship rejected): ${used.dataEdgeAddress || '(default)'} -> ${fresh}; retrying the write once`,
+      `[TotalReclaw] DataEdge address changed (sponsorship rejected): ${used.dataEdgeAddress || '(default)'} -> ${fresh.address}; retrying the write once`,
     );
-    holder.config = { ...holder.config, dataEdgeAddress: fresh };
+    holder.config = { ...holder.config, dataEdgeAddress: fresh.address };
     return run(holder.config);
   }
 }

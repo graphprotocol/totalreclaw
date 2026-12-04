@@ -7,7 +7,7 @@
  * anything is sent. `refetchDataEdgeAddress` drops the cache, asks
  * `/v1/billing/status` once, applies the answer (billing cache + runtime
  * override, exactly like a normal billing refresh) and returns the new
- * `data_edge_address`, or `null` when the answer is unusable.
+ * `data_edge_address` with the relay's `chain_id`, or `null` when the answer is unusable.
  *
  * The network call goes through `relay.ts` (the plugin's single outbound
  * site); this file reads no environment and no files.
@@ -23,7 +23,7 @@ export async function refetchDataEdgeAddress(opts: {
   relayUrl: string;
   walletAddress: string;
   authKeyHex?: string;
-}): Promise<string | null> {
+}): Promise<{ address: string; chainId: number } | null> {
   invalidateBillingCache();
   try {
     const headers: Record<string, string> = { Accept: 'application/json' };
@@ -47,7 +47,9 @@ export async function refetchDataEdgeAddress(opts: {
       checked_at: Date.now(),
     };
     writeBillingCache(cache);
-    return address;
+    // A relay that omits chain_id means Gnosis (same default as syncChainIdFromBilling).
+    const chainId = typeof cache.chain_id === 'number' && Number.isFinite(cache.chain_id) ? cache.chain_id : 100;
+    return { address, chainId };
   } catch {
     return null;
   }

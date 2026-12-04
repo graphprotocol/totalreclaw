@@ -65,6 +65,7 @@ interface Ctl {
   billingFetches: number;
   /** Address the relay's billing endpoint reports (null: the fetch fails). */
   billingAddress: string | null;
+  billingChainId: number;
   /** Targets (lowercase, no 0x) the sponsor stage still accepts. */
   sponsored: Set<string>;
   sentCallData: string[];
@@ -76,6 +77,7 @@ function installRelay(sponsored: string[], billingAddress: string | null): Ctl {
     sponsorCalls: [],
     billingFetches: 0,
     billingAddress,
+    billingChainId: 100,
     sponsored: new Set(sponsored.map((a) => a.toLowerCase())),
     sentCallData: [],
     restore: () => {},
@@ -87,7 +89,7 @@ function installRelay(sponsored: string[], billingAddress: string | null): Ctl {
       ctl.billingFetches++;
       if (ctl.billingAddress === null) return new Response('down', { status: 503 });
       return new Response(
-        JSON.stringify({ tier: 'free', free_writes_used: 1, free_writes_limit: 100, chain_id: 100, data_edge_address: ctl.billingAddress }),
+        JSON.stringify({ tier: 'free', free_writes_used: 1, free_writes_limit: 100, chain_id: ctl.billingChainId, data_edge_address: ctl.billingAddress }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       );
     }
@@ -239,6 +241,31 @@ await scenario('env override set', { sponsored: [NEW_BYTES], billing: NEW_EDGE, 
   check(ctl.billingFetches === 0, 'env override: no billing re-fetch');
   check(ctl.sponsorCalls.length === 1 && ctl.sentCallData.length === 0, 'env override: no retry');
 });
+
+// --- chain id changed: not a DataEdge switch -> no retry --------------------
+{
+  __resetDeployedAccountsForTests();
+  __resetDataEdgeRefetchForTests();
+  __resetDataEdgeAddressOverrideForTests();
+  seedStaleCache();
+  const ctl = installRelay([NEW_BYTES], NEW_EDGE);
+  ctl.billingChainId = 84532;
+  __setWasmForTests(makeMockWasm());
+  try {
+    console.log('# re-fetched billing changed chain_id');
+    let msg = '';
+    try {
+      await submitFactOnChain(Buffer.from([1, 2, 3]), baseConfig);
+    } catch (e) {
+      msg = e instanceof Error ? e.message : String(e);
+    }
+    check(/RPC pm_sponsorUserOperation/.test(msg), 'chain change: the original error is surfaced');
+    check(ctl.billingFetches === 1 && ctl.sponsorCalls.length === 1 && ctl.sentCallData.length === 0, 'chain change: one re-fetch, no retry, nothing sent');
+  } finally {
+    ctl.restore();
+    __clearWasmForTests();
+  }
+}
 
 // --- other errors are not retried -------------------------------------------
 {
