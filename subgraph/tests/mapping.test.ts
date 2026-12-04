@@ -86,7 +86,8 @@ describe("handleLog: index_scheme gate", () => {
 
   test("unmarked tombstone has no effect on a known marked fact", () => {
     send(vec("marked_fact").hex);
-    // Same id as the marked fact so a leak would show as a deactivation.
+    // The gate drops every unmarked payload before any lookup, so the
+    // marked fact and the count stay unchanged.
     let legacyTomb = vec("legacy_unmarked_tombstone");
     assert.assertTrue(legacyTomb.id == LEGACY_ID);
     send(legacyTomb.hex);
