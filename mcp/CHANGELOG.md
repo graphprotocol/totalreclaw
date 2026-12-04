@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- **Fact ids work on DataEdge V1 and V2.** The V2 subgraph keys a fact by `<owner lowercase>:<payload id>`; V1 keys it by the bare payload id. MCP looked facts up by the bare id, so on V2 forget, pin, unpin, retype, set_scope and `replaces` found nothing. Now every by-id read is one owner-scoped `id_in` query with the ids from core (`lookupIds`), and core picks the row (`selectFactRow`). Raw subgraph ids stay inside the query code. Recall, search, tool arguments and results, the recent-writes cache, confirm tokens, tombstones and `superseded_by` all use the payload id. Input accepts either form in any case. An id of another account is refused before any read or write. A fact the subgraph does not return changes nothing (pin, unpin, retype, set_scope, forget and `replaces` report "not found"). A forget is confirmed only by a row with `isActive: false`; a missing row never confirms it (it used to, so a forget of an unknown id could report success). The confirm polls use core's `confirmLookupQuery` and `confirmLookupParse`. Decision-log rows written on V2 with the composite id are still found. Needs `@totalreclaw/core` 2.8.0 (already the floor). Tests: `tests/fact-ids-v1-v2.test.ts` on an in-memory V1 and V2 subgraph (`tests/helpers/fake-subgraph.ts`).
+
 ## [3.7.0] - 2026-12-03
 
 ### Changed

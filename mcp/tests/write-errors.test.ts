@@ -426,19 +426,19 @@ describe('forget lookup tells exists / missing / inactive / failed apart (review
   const run = () => classifyForgetTarget(() => fetchFactForForget(OWNER, 'id1', 'https://relay.invalid', 'aa'));
 
   test('(a) active fact of this owner => exists', async () => {
-    mockFetch(ok({ data: { fact: { id: 'id1', owner: OWNER.toLowerCase(), isActive: true } } }));
+    mockFetch(ok({ data: { facts: [{ id: 'id1', owner: OWNER.toLowerCase(), isActive: true }] } }));
     expect(await run()).toBe('exists');
   });
-  test('(b) subgraph answers fact: null => missing', async () => {
-    mockFetch(ok({ data: { fact: null } }));
+  test('(b) subgraph answers no row => missing', async () => {
+    mockFetch(ok({ data: { facts: [] } }));
     expect(await run()).toBe('missing');
   });
   test('fact owned by someone else => missing', async () => {
-    mockFetch(ok({ data: { fact: { id: 'id1', owner: '0xdead', isActive: true } } }));
+    mockFetch(ok({ data: { facts: [{ id: 'id1', owner: '0x000000000000000000000000000000000000dead', isActive: true }] } }));
     expect(await run()).toBe('missing');
   });
   test('inactive fact is visible => inactive ("already forgotten")', async () => {
-    mockFetch(ok({ data: { fact: { id: 'id1', owner: OWNER, isActive: false } } }));
+    mockFetch(ok({ data: { facts: [{ id: 'id1', owner: OWNER, isActive: false }] } }));
     expect(await run()).toBe('inactive');
     const body = JSON.parse(forgetNotFoundResponse('id1', 'inactive').content[0].text);
     expect(body.error).toMatch(/already forgotten/);

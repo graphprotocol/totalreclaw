@@ -99,6 +99,7 @@ import { liveDecayScore } from './subgraph/decay.js';
 import { RecentWrites, recordSubmittedPayloads, TOMBSTONE_BLOB_HEX } from './subgraph/recent-writes.js';
 import { createRewriteLookup, createForgetLookup } from './subgraph/fact-lookup.js';
 import { confirmIndexed } from './subgraph/confirm-indexed.js';
+import { ownPayloadIdOrRefusal } from './subgraph/fact-ids.js';
 import {
   decodeEmbeddingUniversal,
   encodeEmbeddingPayload,
@@ -1124,8 +1125,25 @@ async function handleRememberSubgraph(
       // silent replace.
       let replaceId: string | undefined;
       if (!internalAuto) {
-        if (!STORE_DEDUP_ENABLED && item.replaces) {
-          results.push(replacesNotFoundResult(item.replaces, 'missing') as unknown as typeof results[number]);
+        // `replaces` as a payload id, from either form (DataEdge V1 and V2).
+        // Another account's id is refused before anything is read or written.
+        let itemReplaces = item.replaces;
+        if (itemReplaces) {
+          const own = ownPayloadIdOrRefusal(state.smartAccountAddress, itemReplaces);
+          if (own.error) {
+            results.push({
+              success: false,
+              fact_id: '',
+              action: 'skipped',
+              replaces: itemReplaces,
+              error: own.error,
+            } as unknown as typeof results[number]);
+            continue;
+          }
+          itemReplaces = own.id;
+        }
+        if (!STORE_DEDUP_ENABLED && itemReplaces) {
+          results.push(replacesNotFoundResult(itemReplaces, 'missing') as unknown as typeof results[number]);
           continue;
         }
         const outcome: ExplicitItemOutcome = STORE_DEDUP_ENABLED
@@ -1135,7 +1153,7 @@ async function handleRememberSubgraph(
                 text: item.text,
                 embedding,
                 force: item.force,
-                replaces: item.replaces,
+                replaces: itemReplaces,
                 logLabel: itemLogText.get(item),
               },
               input?.confirm_token,
@@ -1831,9 +1849,9 @@ async function handleForgetSubgraph(
   args: unknown,
 ): Promise<{ content: Array<{ type: string; text: string }> }> {
   const input = args as Record<string, unknown>;
-  const factId = pickMemoryId(input);
+  const givenId = pickMemoryId(input);
 
-  if (!factId) {
+  if (!givenId) {
     return {
       content: [{
         type: 'text',
@@ -1845,6 +1863,19 @@ async function handleForgetSubgraph(
       }],
     };
   }
+
+  // The payload id, from either form (DataEdge V1 and V2). Another account's
+  // id is refused here, before any lookup or write.
+  const own = ownPayloadIdOrRefusal(state.smartAccountAddress, givenId);
+  if (own.error) {
+    return {
+      content: [{
+        type: 'text',
+        text: JSON.stringify({ deleted_count: 0, fact_ids: [], error: own.error, mode: 'subgraph' }),
+      }],
+    };
+  }
+  const factId = own.id;
 
   try {
     // Existence check first: never tombstone (or report deleted_count: 1 for)

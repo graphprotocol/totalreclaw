@@ -17,6 +17,7 @@ import type { ToolContext } from './types.js';
 import { resolveMemoryId } from './helpers.js';
 import { buildV1ClaimBlob, readBlobUnified, type PinStatus } from '../claims-helper.js';
 import { findLoserClaimInDecisionLog } from '../decision-log-reader.js';
+import { ownPayloadIdOrRefusal, toPayloadId } from '../subgraph/fact-ids.js';
 import type {
   MemoryTypeV1,
   MemorySource,
@@ -123,7 +124,11 @@ export function findDecisionForPin(
   factId: string,
   role: 'loser' | 'winner',
   logContent: string,
+  owner?: string,
 ): DecisionLogEntry | null {
+  // Rows written on V2 before the payload-id rule may carry `<owner>:<id>`: accept both forms.
+  const same = (rowId: string | undefined): boolean =>
+    rowId === factId || (!!owner && typeof rowId === 'string' && toPayloadId(owner, rowId) === factId);
   if (!logContent || logContent.length === 0) return null;
   const lines = logContent.split('\n').filter((l) => l.length > 0);
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -135,8 +140,8 @@ export function findDecisionForPin(
     }
     if (entry.action !== 'supersede_existing') continue;
     if (!entry.winner_components || !entry.loser_components) continue;
-    if (role === 'loser' && entry.existing_claim_id === factId) return entry;
-    if (role === 'winner' && entry.new_claim_id === factId) return entry;
+    if (role === 'loser' && same(entry.existing_claim_id)) return entry;
+    if (role === 'winner' && same(entry.new_claim_id)) return entry;
   }
   return null;
 }
@@ -188,6 +193,7 @@ export async function maybeWriteFeedbackForPin(
   factId: string,
   targetStatus: 'pinned' | 'active',
   nowUnixSeconds: number,
+  owner?: string,
 ): Promise<FeedbackEntry | null> {
   let logContent = '';
   try {
@@ -196,7 +202,7 @@ export async function maybeWriteFeedbackForPin(
     logContent = '';
   }
   const role: 'loser' | 'winner' = targetStatus === 'pinned' ? 'loser' : 'winner';
-  const decision = findDecisionForPin(factId, role, logContent);
+  const decision = findDecisionForPin(factId, role, logContent, owner);
   if (!decision) return null;
   const action = targetStatus === 'pinned' ? 'pin_loser' : 'unpin_winner';
   const entry = buildFeedbackFromDecision(decision, action, nowUnixSeconds);
@@ -607,12 +613,18 @@ export interface PinOpResult extends Partial<PinConfirmationFields> {
  * returns success with `idempotent: true` and no on-chain write.
  */
 export async function executePinOperation(
-  factId: string,
+  inputFactId: string,
   targetStatus: 'pinned' | 'active',
   deps: PinOpDeps,
   reason?: string,
   confirm?: PinConfirmInput,
 ): Promise<PinOpResult> {
+  // 0. The payload id, from either form (DataEdge V1 and V2). Another
+  // account's id is refused before anything is read or written.
+  const own = ownPayloadIdOrRefusal(deps.owner, inputFactId);
+  if (own.error) return { success: false, fact_id: inputFactId, error: own.error };
+  const factId = own.id;
+
   // 1. Fetch the existing fact
   const existing = await deps.fetchFactById(factId);
   if (!existing) {
@@ -656,7 +668,7 @@ export async function executePinOperation(
         error: `Failed to decrypt fact: ${errMsg}`,
       };
     }
-    const recovered = findLoserClaimInDecisionLog(factId);
+    const recovered = findLoserClaimInDecisionLog(factId, deps.owner);
     if (!recovered) {
       return {
         success: false,
@@ -807,7 +819,7 @@ export async function executePinOperation(
   // loop itself (no digest-compile hook) — the next plugin / Hermes digest
   // compile on the same vault consumes these entries.
   try {
-    await maybeWriteFeedbackForPin(factId, targetStatus, Math.floor(Date.now() / 1000));
+    await maybeWriteFeedbackForPin(factId, targetStatus, Math.floor(Date.now() / 1000), deps.owner);
   } catch {
     // Feedback wiring is never fatal.
   }
