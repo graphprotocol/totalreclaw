@@ -149,8 +149,14 @@ export function handleLog(event: Log): void {
 
   let factId = compositeId(senderHex, payloadId);
 
-  // Reject an oversized id outright — storing it would overflow the Postgres
-  // btree key and halt indexing for everyone. Honest ids are tens of chars.
+  let fact = Fact.load(factId);
+  let isNew = fact == null;
+
+  // Reject an oversized id — storing it would overflow the Postgres btree key
+  // and fail the insert. Honest ids are tens of chars. Placed after the load (a
+  // safe read; the overflow is on insert, not lookup) so the fact-id key-rule
+  // snippet stays contiguous for the parity drift-check
+  // (tests/parity/fact-ids-parity.test.ts + fact_ids_parity.rs).
   if (factId.length > MAX_FACT_ID_LEN) {
     log.warning("V2: skipping oversized fact id ({} chars) from {} (tx {})", [
       factId.length.toString(),
@@ -159,9 +165,6 @@ export function handleLog(event: Log): void {
     ]);
     return;
   }
-
-  let fact = Fact.load(factId);
-  let isNew = fact == null;
 
   // Defense in depth. The composite key already embeds the caller, so an entity
   // under this key can only have been created by this sender; a mismatch would
