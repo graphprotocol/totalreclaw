@@ -2,6 +2,90 @@
 
 > **Note:** This file lists releases promoted to the public registries' stable tags. Active release-candidate work (`@rc` dist-tag on npm, `rcN` on PyPI, etc.) is tracked in the internal release-pipeline tracker, not here.
 
+## @totalreclaw/core 2.8.0 — library release (npm, 2026-12-03)
+
+No setup change for you. Core is the shared engine inside the TotalReclaw clients. This release adds the search and fact-id building blocks that the next client releases use: it skips common words such as "the" and "my" when it searches, and it handles memory ids on the new DataEdge version. npm only for now.
+
+Full list: [`rust/totalreclaw-core/CHANGELOG.md`](https://github.com/graphprotocol/totalreclaw/blob/main/rust/totalreclaw-core/CHANGELOG.md).
+
+## TotalReclaw MCP server 3.7.0 (2026-12-03)
+
+**What's new since 3.6.3**
+- Saving a memory no longer replaces an older one without notice. When a new memory matches one you already have, nothing is written, and Claude is told about the match. Claude can then keep both or update the old memory on purpose.
+- Better recall: searches skip common words such as "the" and "my", so the memories that hold the answer come first.
+- Passwords, card numbers and other secrets are not saved unless you confirm.
+- Pinned memories are marked in recall results and are not replaced automatically.
+- A relay read limit now shows as a clear message instead of an empty memory.
+
+Full list: [`mcp/CHANGELOG.md`](https://github.com/graphprotocol/totalreclaw/blob/main/mcp/CHANGELOG.md).
+
+## TotalReclaw MCP server 3.6.3 (2026-11-24)
+
+**What's new since 3.6.2**
+- Claude Desktop: the one-time tip after pairing ("Make TotalReclaw my main memory.") now also shows when you install TotalReclaw as an extension. In 3.6.2 it could be missing there.
+
+Full list: [`mcp/CHANGELOG.md`](https://github.com/graphprotocol/totalreclaw/blob/main/mcp/CHANGELOG.md).
+
+## TotalReclaw MCP server 3.6.2 (2026-11-23)
+
+**What's new since 3.6.1**
+- Claude Desktop: after pairing, Claude shows a one-time tip. Claude's own memory is on by default and Claude uses it first. To have Claude use TotalReclaw automatically, say once: "Make TotalReclaw my main memory."
+- The monthly write limit shown in status and account comes from your plan on the relay.
+
+Full list: [`mcp/CHANGELOG.md`](https://github.com/graphprotocol/totalreclaw/blob/main/mcp/CHANGELOG.md).
+
+## TotalReclaw MCP server 3.6.1 (2026-11-23)
+
+**What's new since 3.6.0**
+- No restart after pairing: the memory tools work in the same chat. If a tool still says it is not set up, quit and reopen the app.
+- Self-hosted imports now list failed writes as errors instead of counting them as skipped duplicates.
+
+Full list: [`mcp/CHANGELOG.md`](https://github.com/graphprotocol/totalreclaw/blob/main/mcp/CHANGELOG.md).
+
+## @totalreclaw/core 2.7.0 — library release (PyPI and crates.io 2026-11-23, npm 2026-11-24)
+
+No setup change for you. Core is the shared engine inside the TotalReclaw clients. This release powers the Hermes 2.6.0 and MCP 3.6 features below: protection for pinned memories, a check that keeps a forgotten fact forgotten, a filter for passwords and card numbers, and fewer non-facts saved from chats. It also fixes a crash on accented text near a secret.
+
+Full list: [`rust/totalreclaw-core/CHANGELOG.md`](https://github.com/graphprotocol/totalreclaw/blob/main/rust/totalreclaw-core/CHANGELOG.md).
+
+## totalreclaw (Python / Hermes) 2.6.0 (2026-11-23)
+
+**What's new since 2.5.3**
+- Pinned memories are protected. Auto-extraction can't change or delete one, pinned memories rank higher in recall, and the agent asks you before it forgets or edits one.
+- A memory you forget stays forgotten, even when you restate it with extra detail later. Saying "remember it again" lifts the block.
+- Passwords, card numbers and other secrets are not saved unless you confirm. The confirmation only works for the exact text you were asked about.
+- Fewer duplicate memories: every save path now checks for near-duplicates first, and fragments such as "these days?" are no longer stored as facts.
+- A used-up monthly write allowance is no longer silent. Facts that could not be written are kept and retried, and the session summary is not lost.
+- Hermes shows the right limits for your plan, and a batch that partly fails keeps the facts it did store.
+
+Full list: [`python/CHANGELOG.md`](https://github.com/graphprotocol/totalreclaw/blob/main/python/CHANGELOG.md).
+
+## TotalReclaw MCP server 3.6.0 (2026-11-18)
+
+**What's in 3.6.0**
+- Setup through `totalreclaw_pair`: the link stays valid for about 10 minutes, and the phrase never passes through the chat or a config file.
+- Pairing never silently replaces an account that other TotalReclaw apps on the computer share. Replacing it needs your confirmation on the setup page, and the old file is kept as a backup.
+- Pairing works on Node 26.
+- Recall returns 16 memories by default and downloads less data on large vaults.
+- Supports the MCP protocol 2026-07-28 as well as 2025-11-25.
+- Clear messages at the monthly limit, and a server that starts (and explains why) when it finds credentials it can't use.
+- Requires Node.js 20 or later (the extension uses the Node built into Claude Desktop).
+
+Full list: [`mcp/CHANGELOG.md`](https://github.com/graphprotocol/totalreclaw/blob/main/mcp/CHANGELOG.md).
+
+## totalreclaw (Python / Hermes) 2.5.3 — patch release (2026-11-02)
+
+**What's new since 2.5.2**
+- Works with Hermes 0.22: TotalReclaw's tools load, `hermes chat` keeps working after install, and session summaries are written again.
+- TotalReclaw now runs next to Hermes' built-in memory. New and edited built-in memory entries are copied into TotalReclaw.
+- Semantic search works in the Python client. It was returning weaker matches before.
+- You don't choose the extraction model. TotalReclaw tries a list of tested models and you can change it in chat.
+- Pairing is more reliable: a new account made with "Generate new" works, and Hermes keeps TotalReclaw on for the turn right after pairing.
+- Recall before each turn is fast enough for Hermes again.
+- To update, ask the agent to update TotalReclaw. It tells you to send `/restart`.
+
+Full list: [`python/CHANGELOG.md`](https://github.com/graphprotocol/totalreclaw/blob/main/python/CHANGELOG.md).
+
 ## totalreclaw (Python / Hermes) 2.5.2 — patch release (2026-09-26)
 
 - **Fixed: relay read denials are no longer silent** ([#662](https://github.com/p-diogo/totalreclaw/issues/662)). When the relay refused memory reads (a monthly read-quota denial or a rate limit), Hermes used to treat it as "no memories", so recall quietly returned nothing, and every recall kept re-sending queries into the denial. Hermes now tells you that memory lookups are paused and why. It stops a recall at the first denied query, pauses reads until the relay's retry time (re-checking every 15 minutes), and says once when lookups work again. Writes are unaffected. `totalreclaw_export` no longer returns a silent partial export on relay errors. Relay side, shipped the same day: reads are now counted rather than capped (observe-only), and wallet addresses are normalized, so one wallet can no longer end up with split quota rows.
