@@ -241,8 +241,8 @@ encrypted on both versions.
   so a running plugin recovers within 2 hours without a restart. No client refreshes the address
   after a write error. The same happens after a rollback.
 - **A stale client's writes fail; they do not land on the old contract.** The relay paymaster
-  rejects them (`sponsorship_call_not_allowed`), and nothing is stored. Restart the client process
-  to fix it. Staging, 2026-12-03: a Hermes gateway that started before the switch failed every
+  rejects them (`sponsorship_call_not_allowed`), and nothing is stored. Restart Hermes or the MCP
+  server to fix it at once; the plugin also recovers when its cache expires. Staging, 2026-12-03: a Hermes gateway that started before the switch failed every
   write until it restarted. On staging, test with a fresh client. Before production, the
   maintainer decides how to handle that window.
 
