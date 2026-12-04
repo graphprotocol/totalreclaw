@@ -177,8 +177,9 @@ impl BlindIndexer {
         self.key.hmac_hex(&message)
     }
 
-    /// Stem tags of a text, sorted and deduplicated. Used for both store and
-    /// query, so a stored fact and a query for the same words always meet.
+    /// Stem tags of a text, sorted and deduplicated. The write path, and the
+    /// base of [`Self::query_stem_tags`] for queries, so a stored fact and a
+    /// query for the same words always meet.
     ///
     /// Tokenizer (frozen by scheme 1): lowercase, NFC, replace every character
     /// that is neither alphanumeric nor whitespace with a space, split on
@@ -197,6 +198,28 @@ impl BlindIndexer {
         tags.into_iter().collect()
     }
 
+    /// Stem tags of a QUERY, sorted and deduplicated: [`Self::stem_tags`] with
+    /// the query stop-word filter of [`generate_query_blind_indices`].
+    ///
+    /// - Same stop list ([`QUERY_STOP_WORDS`]); there is no second list.
+    /// - The token is tested, not its stem.
+    /// - A token in the list produces no stem tag. Every other token produces
+    ///   exactly the tag [`Self::stem_tags`] gives it.
+    /// - A query made only of stop words ("who am I") returns [`Self::stem_tags`]
+    ///   of the whole query unchanged.
+    /// - An empty query returns an empty list.
+    /// - Sorted and deduplicated, like [`Self::stem_tags`].
+    ///
+    /// Queries only. Writes ([`Self::stem_tags`], `prepare_fact_v1_keyed` and
+    /// every store path) keep tagging every token, so a stored fact and a
+    /// query for the same words still meet.
+    pub fn query_stem_tags(&self, query: &str) -> Vec<String> {
+        let inputs = query_stem_inputs(query).unwrap_or_else(|| stem_inputs(query));
+        let tags: BTreeSet<String> =
+            inputs.iter().map(|input| self.tag(DOMAIN_STEM, input)).collect();
+        tags.into_iter().collect()
+    }
+
     /// Tag of an entity name: `tag("entity:", normalize_entity_name(name))`.
     pub fn entity_tag(&self, name: &str) -> String {
         self.tag(DOMAIN_ENTITY, &crate::claims::normalize_entity_name(name))
@@ -208,16 +231,32 @@ impl BlindIndexer {
     }
 }
 
-/// The strings that get a stem tag: the Porter stem of each token, or the token
-/// itself when the stem is under 2 bytes (`"ies"` stems to `"i"`).
+/// The strings that get a stem tag for every token of `text` (the write path;
+/// a query filters its tokens first, see [`query_stem_inputs`]).
 fn stem_inputs(text: &str) -> Vec<String> {
-    split_tokens(&lowercase_nfc(text))
+    split_tokens(&lowercase_nfc(text)).into_iter().map(stem_input).collect()
+}
+
+/// The stem input of one token: its Porter stem, or the token itself when the
+/// stem is under 2 bytes (`"ies"` stems to `"i"`).
+fn stem_input(token: String) -> String {
+    let stem = stemmer::stem(&token);
+    if stem.len() >= 2 { stem } else { token }
+}
+
+/// The strings that get a stem tag when a query is searched: the stem input of
+/// each token of `query` that is not in [`QUERY_STOP_WORDS`]. `None` when no
+/// token survives (the query is empty or made only of stop words), in which
+/// case the caller uses [`stem_inputs`] of the whole query.
+fn query_stem_inputs(query: &str) -> Option<Vec<String>> {
+    let kept: Vec<String> = split_tokens(&lowercase_nfc(query))
         .into_iter()
-        .map(|token| {
-            let stem = stemmer::stem(&token);
-            if stem.len() >= 2 { stem } else { token }
-        })
-        .collect()
+        .filter(|token| !is_query_stop_word(token))
+        .collect();
+    if kept.is_empty() {
+        return None;
+    }
+    Some(kept.into_iter().map(stem_input).collect())
 }
 
 /// Sort ascending (byte order of the lowercase hex) and deduplicate.
@@ -384,6 +423,95 @@ mod tests {
         assert_eq!(generate_blind_indices(c["query"].as_str().unwrap()), unf);
     }
 
+    // ---- keyed query stop-word filter (BlindIndexer::query_stem_tags) ----
+
+    fn keyed() -> BlindIndexer {
+        BlindIndexer::new(&[0x5a; 32]).unwrap()
+    }
+
+    /// Sorted, deduplicated union of `stem_tags` of each part.
+    fn stem_tags_of(ix: &BlindIndexer, parts: &[&str]) -> Vec<String> {
+        sort_dedup_tags(parts.iter().flat_map(|p| ix.stem_tags(p)).collect())
+    }
+
+    #[test]
+    fn keyed_query_drops_stop_words_and_keeps_the_other_tags() {
+        let ix = keyed();
+        let got = ix.query_stem_tags("what is my favourite colour");
+        // "what", "is" and "my" give no tag; every other token keeps exactly the
+        // tag stem_tags gives it.
+        assert_eq!(got, stem_tags_of(&ix, &["favourite", "colour"]));
+        assert_eq!(got, stem_tags_of(&ix, &["colour", "favourite"]));
+        // A stored fact and the filtered query still meet on every kept word.
+        let fact = ix.stem_tags("My favourite colour is blue");
+        assert!(got.iter().all(|t| fact.contains(t)));
+    }
+
+    #[test]
+    fn keyed_query_tests_the_token_not_the_stem() {
+        let ix = keyed();
+        // "dos" is not a stop word although its stem "do" is: it keeps its tag.
+        assert_eq!(crate::stemmer::stem("dos"), "do");
+        assert_eq!(ix.query_stem_tags("dos"), ix.stem_tags("dos"));
+        assert_eq!(ix.query_stem_tags("dos"), vec![ix.tag(DOMAIN_STEM, "do")]);
+        // "does" is a stop word although its stem "doe" is not: no tag for it.
+        assert_eq!(crate::stemmer::stem("does"), "doe");
+        assert_eq!(ix.query_stem_tags("does keys"), stem_tags_of(&ix, &["keys"]));
+        // On its own it is an all-stop-word query: the fallback keeps it.
+        assert_eq!(ix.query_stem_tags("does"), ix.stem_tags("does"));
+    }
+
+    #[test]
+    fn keyed_query_all_stop_words_falls_back_to_stem_tags() {
+        let ix = keyed();
+        for q in ["who am I", "what is the", "to be or not to be"] {
+            assert_eq!(ix.query_stem_tags(q), ix.stem_tags(q), "{q}");
+            assert!(!ix.stem_tags(q).is_empty(), "{q}");
+        }
+    }
+
+    #[test]
+    fn keyed_query_empty_and_punctuation_only_give_nothing() {
+        let ix = keyed();
+        for q in ["", "*", "   ", "?!"] {
+            assert!(ix.query_stem_tags(q).is_empty(), "{q:?}");
+            assert_eq!(ix.query_stem_tags(q), ix.stem_tags(q), "{q:?}");
+        }
+    }
+
+    #[test]
+    fn keyed_query_is_sorted_and_deduplicated() {
+        let ix = keyed();
+        let got = ix.query_stem_tags("the cats running, runs!");
+        // "cats" -> cat; "running" and "runs" -> run: three tokens, two tags.
+        assert_eq!(got, stem_tags_of(&ix, &["cats", "running", "runs"]));
+        assert_eq!(got.len(), 2);
+        assert!(got.windows(2).all(|w| w[0] < w[1]), "ascending");
+        assert_eq!(got, ix.query_stem_tags("runs the cats running"));
+    }
+
+    #[test]
+    fn keyed_query_matches_a_stop_word_in_any_case() {
+        let ix = keyed();
+        assert_eq!(ix.query_stem_tags("The Lisbon office"), ix.query_stem_tags("the lisbon office"));
+        assert_eq!(ix.query_stem_tags("The Lisbon office"), stem_tags_of(&ix, &["Lisbon", "office"]));
+        assert!(ix.stem_tags("The Lisbon office").len() > ix.query_stem_tags("The Lisbon office").len());
+    }
+
+    #[test]
+    fn keyed_stem_tags_is_unchanged_and_filters_nothing() {
+        let ix = keyed();
+        // Writes keep tagging every token, stop words included.
+        assert_eq!(
+            ix.stem_tags("what is my favourite colour"),
+            stem_tags_of(&ix, &["what", "is", "my", "favourite", "colour"])
+        );
+        assert_eq!(ix.stem_tags("what is my favourite colour").len(), 5);
+        // A query without stop words is not changed by the filter.
+        for q in ["favourite colour", "Lisbon office", "keys"] {
+            assert_eq!(ix.query_stem_tags(q), ix.stem_tags(q), "{q}");
+        }
+    }
 
     #[test]
     fn test_blind_indices_parity() {
