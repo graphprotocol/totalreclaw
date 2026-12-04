@@ -11,7 +11,7 @@
 
 ### Tests
 
-- QA pins (`tests/e2e-batch`, `tests/e2e-relay`, `docs/guides/openclaw-setup.md`) now name the staging DataEdge V2 (`0xd3Dc...57C6`); the retired staging V1 rejects writes.
+- QA pins now name the staging DataEdge V2 (`0xd3Dc...57C6`) in `tests/e2e-batch/e2e-dep6-mcp-outer-fields.ts`, `tests/e2e-relay/docker-compose.yml` (also `PIMLICO_CHAIN_ID` 100) and `docs/guides/openclaw-setup.md`; the retired staging V1 rejects writes. `batch-e2e.ts` and `gnosis-batch-cycle.test.ts` no longer default to a DataEdge: they fail when staging billing omits `data_edge_address`.
 
 ## [3.5.0] - unreleased
 
