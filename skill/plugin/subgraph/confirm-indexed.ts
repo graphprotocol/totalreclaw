@@ -3,9 +3,9 @@
  * subgraph after an on-chain mutation (retype / set_scope / pin / unpin /
  * forget).
  *
- * Wraps the pure-compute halves exported by `@totalreclaw/core`
- * (`wasmConfirmIndexedQuery`, `wasmConfirmIndexedParse`) in a host-side
- * polling loop. Subgraph indexer lag on Gnosis production runs 5-30s; this
+ * Wraps the owner-scoped lookup exported by `@totalreclaw/core`
+ * (`confirmLookupQuery`, `confirmLookupParse`, `lookupIds`; see `fact-ids.ts`)
+ * in a host-side polling loop. Subgraph indexer lag on Gnosis production runs 5-30s; this
  * helper polls every `pollIntervalMs` (default 1000ms) up to `timeoutMs`
  * (default 30000ms).
  *
@@ -16,7 +16,7 @@
  * pre-mutation state, because the subgraph indexer hadn't yet observed the
  * L1 inclusion. Confusing UX, root cause of rc.18 finding #117.
  *
- * Post-fix, mutation tools call `confirmIndexed(newFactId)` after submitting
+ * Post-fix, mutation tools call `confirmIndexed(newFactId, { owner })` after submitting
  * the batched UserOp; on success they return normally, on timeout they
  * return `{success: true, partial: true, ...}` with the chain write
  * acknowledged but the indexer-level confirmation withheld.
@@ -30,7 +30,7 @@ import { getSubgraphConfig } from './subgraph-store.js';
 import { buildRelayHeaders } from '../billing/relay-headers.js';
 import { confirmLookupParse, confirmLookupQuery, lookupIds } from './fact-ids.js';
 
-// Default poll cadence + budget (the core's `wasmConfirmIndexedDefault*` values).
+// Default poll cadence + budget (same values as core's confirm defaults).
 const DEFAULT_POLL_MS = 1000;
 const DEFAULT_TIMEOUT_MS = 30000;
 

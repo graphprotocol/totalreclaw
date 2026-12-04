@@ -46,24 +46,11 @@ function core(): FactIdCore {
   return _core;
 }
 
-/** Test seam: replace the core binding (or pass null to reset). */
-export function __setFactIdCoreForTests(c: FactIdCore | null): void {
-  _core = c;
-}
-
 const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 
 /** True when `owner` is a Smart Account address (0x + 40 hex digits). */
 export function isOwnerAddress(owner: unknown): owner is string {
   return typeof owner === 'string' && ADDRESS_RE.test(owner);
-}
-
-/** The subgraph has no row for this fact: not indexed yet, not on the deployment that answered, or never written. Says nothing about the fact's state. */
-export class FactNotFoundError extends Error {
-  constructor() {
-    super('no memory with that id was found; nothing was changed');
-    this.name = 'FactNotFoundError';
-  }
 }
 
 /**
@@ -125,19 +112,6 @@ export function confirmLookupParse(owner: string, id: string, body: unknown): 'a
     | 'active'
     | 'inactive'
     | 'missing';
-}
-
-/** Ids of one fact as raw subgraph ids, for a query that takes a list of facts (`id_in`, `fact_in`). */
-export function rawIdsFor(owner: string, payloadIds: string[]): string[] {
-  const out = new Set<string>();
-  for (const id of payloadIds) {
-    try {
-      for (const raw of lookupIds(owner, id)) out.add(raw);
-    } catch {
-      out.add(id);
-    }
-  }
-  return Array.from(out);
 }
 
 /**
