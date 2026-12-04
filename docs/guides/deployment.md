@@ -235,14 +235,16 @@ encrypted on both versions.
   the relay switches. This is intentional (pre-launch test data).
 - The relay sends the DataEdge address to clients in `/v1/billing/status`. The contract and the
   subgraph must switch **together**: otherwise new writes land where the relay does not read.
-- **Running clients keep the old DataEdge address until they restart.** The Python client (Hermes)
-  and the MCP server read the address once, at process start. The OpenClaw plugin re-reads it only
-  when its 2-hour billing cache expires. No client re-fetches billing after a write error. The
-  relay paymaster rejects a write that targets the old contract (`sponsorship_call_not_allowed`),
-  so a stale client gets an error and nothing is stored. It does not write unindexed facts to the
-  old contract. Restart the client process to fix it. Staging, 2026-12-03: a Hermes gateway that
-  started before the switch failed every write until it restarted. On staging, test with a fresh
-  client. Before production, the maintainer decides how to handle that window.
+- **Running clients keep the old DataEdge address.** The Python client (Hermes) resolves it on
+  first use and keeps it for the life of the process. The MCP server reads it once at startup. The
+  OpenClaw plugin reads it at process start and again whenever its 2-hour billing cache expires,
+  so a running plugin recovers within 2 hours without a restart. No client refreshes the address
+  after a write error. The same happens after a rollback.
+- **A stale client's writes fail; they do not land on the old contract.** The relay paymaster
+  rejects them (`sponsorship_call_not_allowed`), and nothing is stored. Restart the client process
+  to fix it. Staging, 2026-12-03: a Hermes gateway that started before the switch failed every
+  write until it restarted. On staging, test with a fresh client. Before production, the
+  maintainer decides how to handle that window.
 
 | Env | Relay service | V1 DataEdge (retired by the switch) | V2 DataEdge | V2 start block |
 |---|---|---|---|---|
