@@ -86,7 +86,7 @@
     },
     {
       "name": "totalreclaw_forget",
-      "description": "Delete a specific fact from memory. You MUST call this ONLY when the user asks to forget, delete or remove a memory. When the user corrects or contradicts a stored memory, NEVER forget the old one: call totalreclaw_remember with replaces=<old fact id>, or leave it to auto-extraction. If unsure, ask.",
+      "description": "Delete a specific fact from memory. You MUST call this ONLY when the user asks to forget, delete or remove a memory. When the user corrects or contradicts a stored memory, NEVER forget the old one: leave it to auto-extraction (or call memory_save with replaces=<old fact id> where that tool exists). If unsure, ask.",
       "handler": "./dist/index.js",
       "parameters": {
         "factId": {
@@ -239,7 +239,7 @@
       },
       {
         "name": "totalreclaw_forget",
-        "description": "Delete a specific fact from memory. You MUST call this ONLY when the user asks to forget, delete or remove a memory. When the user corrects or contradicts a stored memory, NEVER forget the old one: call totalreclaw_remember with replaces=<old fact id>, or leave it to auto-extraction. If unsure, ask.",
+        "description": "Delete a specific fact from memory. You MUST call this ONLY when the user asks to forget, delete or remove a memory. When the user corrects or contradicts a stored memory, NEVER forget the old one: leave it to auto-extraction (or call memory_save with replaces=<old fact id> where that tool exists). If unsure, ask.",
         "parameters": {
           "factId": {
             "type": "string",
