@@ -223,7 +223,9 @@ describe('index.ts write sites (#689 static guard)', () => {
     const body = src.slice(src.indexOf('async function writeConfigFor('));
     expect(body.indexOf('ensureWriteChainResolved(')).toBeGreaterThan(-1);
     expect(body.indexOf('ensureWriteChainResolved(')).toBeLessThan(body.indexOf('getSubgraphConfig(stateWriteOverrides('));
-    expect((src.match(/await writeConfigFor\(state\)/g) ?? []).length).toBeGreaterThanOrEqual(5);
+    // The write sites call the two wrappers (internal#871), which build their config with writeConfigFor.
+    expect((src.match(/buildConfig: \(\) => writeConfigFor\(state\)/g) ?? []).length).toBe(2);
+    expect((src.match(/\bsubmit(Batch|Fact)ForState\(state, /g) ?? []).length).toBeGreaterThanOrEqual(5);
   });
 
   it('the old "proceed on the production default" fallback is gone', () => {
