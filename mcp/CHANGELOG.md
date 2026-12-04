@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [3.8.0] - unreleased
 
 ### Fixed
 - **Review nits on fact ids and the DataEdge re-read.** A changed `chain_id` in the re-fetched billing is no longer ignored: the write is not retried, the original error comes back and one line is logged. `findDecisionForPin` no longer throws on an empty legacy decision-log row id, which had dropped the pin feedback entry. Tests: `tests/dataedge-refresh.test.ts`, `tests/fact-ids-v1-v2.test.ts`.
