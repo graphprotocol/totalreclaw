@@ -51,7 +51,7 @@ Full list: [`rust/totalreclaw-core/CHANGELOG.md`](https://github.com/graphprotoc
 ## totalreclaw (Python / Hermes) 2.6.0 (2026-11-23)
 
 **What's new since 2.5.3**
-- Pinned memories are protected. Auto-extraction can't change or delete one, pinned memories rank higher in recall. Pinned memories are marked, so your agent knows which ones you chose to keep.
+- Pinned memories are protected: auto-extraction can't change or delete one, and pinned memories rank higher in recall. They are also marked, so your agent knows which ones you chose to keep.
 - A memory you forget stays forgotten, even when you restate it with extra detail later. Saying "remember it again" lifts the block.
 - Passwords, card numbers and other secrets are not saved unless you confirm. The confirmation only works for the exact text you were asked about.
 - Fewer duplicate memories: every save path now checks for near-duplicates first, and fragments such as "these days?" are no longer stored as facts.
