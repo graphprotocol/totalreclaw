@@ -206,7 +206,7 @@
   },
   {
     "name": "totalreclaw_forget",
-    "description": "Permanently remove memory.\nINVOKE WHEN USER SAYS:\n- \"forget what I said about X\" / \"delete that fact\"\n- \"that's wrong/outdated — remove it\"\n- \"I don't want you remembering X\"\nWHEN NOT TO USE:\n- CORRECTING → totalreclaw_remember with replaces=<old id>\n- never forget proactively; pinned → ask user first\nDOES: memory_id → tombstone. query → recall ≤50, tombstone all (self-hosted only; managed service needs an id).\nPARAMS: memory_id = the fact_id from a recall result, query, scope.",
+    "description": "Remove memory. MUST call ONLY when user asks to forget/delete/remove.\nINVOKE WHEN USER SAYS:\n- \"forget X\" / \"delete that fact\"\n- \"that's wrong — remove it\"\n- \"don't remember X\"\nWHEN NOT TO USE:\n- user corrects a memory (new car) → NEVER forget the old one: totalreclaw_remember replaces=<old id>\n- unsure → ask; pinned → ask first\nDOES: memory_id → tombstone. query → tombstone ≤50 matches (self-hosted only; managed service needs an id).\nPARAMS: memory_id = the fact_id from a recall result, query.",
     "inputSchema": {
       "type": "object",
       "properties": {

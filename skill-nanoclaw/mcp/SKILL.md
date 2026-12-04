@@ -44,11 +44,9 @@ Call `mcp__totalreclaw__totalreclaw_remember` when:
 
 ## When to Forget
 
-Call `mcp__totalreclaw__totalreclaw_forget` when:
+You MUST call `mcp__totalreclaw__totalreclaw_forget` ONLY when the user asks to forget, delete or remove a memory (this includes sensitive information they want removed).
 
-- The user explicitly asks to forget or delete something
-- The user says information is outdated or wrong (forget old, remember new)
-- The user requests removal of sensitive information
+When the user corrects or contradicts a stored memory (a new car, a new city), NEVER forget the old one. Call `mcp__totalreclaw__totalreclaw_remember` with `replaces=<old fact id>` (keeps the history), or leave it to auto-extraction. If you are unsure whether the user wants a memory removed, ask.
 
 Always confirm with the user before deleting. Use the `fact_id` from recall results.
 

@@ -12,26 +12,27 @@ const fact = (extra: Record<string, unknown> = {}) => ({
   id: 'f1', owner: OWNER, encryptedBlob: 'aa', encryptedEmbedding: null,
   decayScore: '1', timestamp: '1', isActive: true, ...extra,
 });
+const facts = (...rows: unknown[]) => ({ data: { facts: rows } });
 
 beforeEach(() => { delete process.env.TOTALRECLAW_SUBGRAPH_URL; });
 afterEach(() => { global.fetch = realFetch; });
 
 describe('lookupFactById', () => {
   const call = () => lookupFactById(OWNER, 'f1', 'https://relay.test');
-  test('null fact is absent', async () => {
-    stub({ data: { fact: null } });
+  test('no row is absent', async () => {
+    stub(facts());
     expect(await call()).toEqual({ state: 'absent' });
   });
   test('inactive fact of the owner is inactive', async () => {
-    stub({ data: { fact: fact({ isActive: false }) } });
+    stub(facts(fact({ isActive: false })));
     expect(await call()).toEqual({ state: 'inactive' });
   });
   test('another owner is absent', async () => {
-    stub({ data: { fact: fact({ owner: '0x0000000000000000000000000000000000000009' }) } });
+    stub(facts(fact({ owner: '0x0000000000000000000000000000000000000009' })));
     expect(await call()).toEqual({ state: 'absent' });
   });
   test('active fact, owner compared case-insensitively', async () => {
-    stub({ data: { fact: fact({ owner: OWNER.toUpperCase().replace('0X', '0x') }) } });
+    stub(facts(fact({ owner: OWNER.toUpperCase().replace('0X', '0x') })));
     const r = await call();
     expect(r.state).toBe('active');
     if (r.state === 'active') expect(r.fact.id).toBe('f1');
@@ -40,10 +41,14 @@ describe('lookupFactById', () => {
     stub({}, false, 500);
     expect(await call()).toEqual({ state: 'absent' });
   });
+  test('an unreadable answer is absent, never a row', async () => {
+    stub({ data: { facts: [{ id: 'f1' }] } });
+    expect(await call()).toEqual({ state: 'absent' });
+  });
   test('fetchFactById keeps its behaviour', async () => {
-    stub({ data: { fact: fact() } });
+    stub(facts(fact()));
     expect((await fetchFactById(OWNER, 'f1', 'https://relay.test'))?.id).toBe('f1');
-    stub({ data: { fact: fact({ isActive: false }) } });
+    stub(facts(fact({ isActive: false })));
     expect(await fetchFactById(OWNER, 'f1', 'https://relay.test')).toBeNull();
   });
 });

@@ -28,6 +28,7 @@ import type { MemoryEntityV1 } from '../v1-types.js';
 import { rethrowIfQuota, shortErrorMessage, logWriteError } from './write-errors.js';
 import { pinConfirmation, pinConfirmTokenSchema, type PinConfirmInput, type PinConfirmationFields } from '../pin-confirm.js';
 import { blobIsPinned } from '../claims-helper.js';
+import { ownPayloadIdOrRefusal } from '../subgraph/fact-ids.js';
 
 // ── Tool definition ──────────────────────────────────────────────────────────
 
@@ -332,7 +333,7 @@ export function carriedFields(
  * diff to the tool response.
  */
 export async function executeMetadataOp<T>(
-  memoryId: string,
+  inputMemoryId: string,
   deps: MetadataOpDeps,
   readCurrent: (extracted: ReturnType<typeof extractV1Fields>) => T,
   isNoop: (current: T, next: T) => boolean,
@@ -344,6 +345,12 @@ export async function executeMetadataOp<T>(
   opName: string,
   confirm?: PinConfirmInput,
 ): Promise<MetadataOpResult> {
+  // 0. The payload id, from either form (DataEdge V1 and V2). Another
+  // account's id is refused before anything is read or written.
+  const own = ownPayloadIdOrRefusal(deps.owner, inputMemoryId);
+  if (own.error) return { success: false, memory_id: inputMemoryId, error: own.error };
+  const memoryId = own.id;
+
   // 1. Fetch the original fact
   const existing = await deps.fetchFactById(memoryId);
   if (!existing) {
@@ -530,11 +537,14 @@ interface FactPayloadMinimal {
  * chain it over the original via `superseded_by`.
  */
 export async function executeRetype(
-  memoryId: string,
+  inputMemoryId: string,
   newType: MemoryTypeV1,
   deps: MetadataOpDeps,
   confirm?: PinConfirmInput,
 ): Promise<MetadataOpResult> {
+  const own = ownPayloadIdOrRefusal(deps.owner, inputMemoryId);
+  if (own.error) return { success: false, memory_id: inputMemoryId, error: own.error };
+  const memoryId = own.id;
   return executeMetadataOp<MemoryTypeV1>(
     memoryId,
     deps,
