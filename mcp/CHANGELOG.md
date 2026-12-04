@@ -10,6 +10,9 @@
 ### Changed
 - **Forget only when the user asks (internal#866).** The agent-facing forget guidance now says it with MUST and NEVER: call `totalreclaw_forget` only when the user asks to forget, delete or remove a memory. When the user corrects or contradicts a stored memory (a new car, a new city), NEVER forget the old one: call `totalreclaw_remember` with `replaces=<old fact id>` (keeps the history), or leave it to auto-extraction. If unsure whether the user wants a memory removed, ask. Changed text: the forget tool description, the server instructions (new "Forgetting" section; other sections shortened to stay at 2,000 characters), the usage guide, and the NanoClaw skill files (`skill-nanoclaw/SKILL.md`, `skill-nanoclaw/mcp/SKILL.md`). The pinned-memory confirmation text is unchanged. No tool behaviour changed. The tools/list golden is regenerated for the new forget description. Tests: `tests/forget-guidance.test.ts`.
 
+### Added
+- **Staging E2E script for fact ids on DataEdge V2 ([#908](https://github.com/graphprotocol/totalreclaw/issues/908)).** `mcp/tests/e2e/fact-ids-staging-e2e.mjs` drives the built server over stdio against the staging relay with a throwaway account: `--self-test` checks its own safety code offline, `--report <file.json>` is the staging run (pin, retype, set_scope, unpin, `replaces`, forget, and refused ids, by bare id and by `<sender>:<id>`). No product code changed.
+
 ## [3.7.0] - 2026-12-03
 
 ### Changed
