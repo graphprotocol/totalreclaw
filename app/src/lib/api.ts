@@ -13,6 +13,8 @@ import {
 } from "./types";
 import { decryptBlob, encryptBlob } from "./crypto";
 import type { PinStatus } from "./types";
+import type { FactRow } from "./factId";
+import { lookupIds, selectFactRow, toPayloadId, toWriteId } from "./factId";
 import { SessionKeys } from "./types";
 // Type-only: erased at compile time, so it does NOT pull the userop/wasm write
 // chunk into the read bundle. The runtime import is dynamic (see deleteFact).
@@ -142,6 +144,11 @@ const PAGE_QUERY_ALL = `
   }
 `;
 
+/** The owner as every subgraph query sends it: lowercase Bytes. One place. */
+function subgraphOwner(keys: SessionKeys): string {
+  return keys.walletAddress.toLowerCase();
+}
+
 const PAGE_SIZE = 1000; // Graph Studio caps `first` at 1000
 
 /**
@@ -153,7 +160,7 @@ export async function exportAllFacts(
   onProgress?: (loaded: number, total: number | undefined) => void,
   opts?: { includeInactive?: boolean },
 ): Promise<RawFact[]> {
-  const all: RawFact[] = [];
+  const all: SubgraphFact[] = [];
   let skip = 0;
   const query = opts?.includeInactive ? PAGE_QUERY_ALL : PAGE_QUERY;
 
@@ -166,7 +173,7 @@ export async function exportAllFacts(
         body: JSON.stringify({
           query,
           variables: {
-            owner: keys.walletAddress,
+            owner: subgraphOwner(keys),
             first: PAGE_SIZE,
             skip,
           },
@@ -180,7 +187,7 @@ export async function exportAllFacts(
 
     const page = subgraphResponse.data?.facts ?? [];
     for (const fact of page) {
-      all.push(subgraphFactToRawFact(fact));
+      all.push(fact);
     }
     onProgress?.(all.length, undefined);
 
@@ -188,16 +195,36 @@ export async function exportAllFacts(
     skip += PAGE_SIZE;
   }
 
-  return all;
+  return subgraphFactsToRawFacts(all, keys.walletAddress);
 }
 
-function subgraphFactToRawFact(sf: SubgraphFact): RawFact {
+/**
+ * Subgraph rows -> RawFacts with payload ids. One fact can come back in both
+ * forms only on V1 when a client wrote a composite id there; the bare-id row
+ * is the fact, so it wins whatever the order.
+ */
+export function subgraphFactsToRawFacts(
+  sfs: SubgraphFact[],
+  owner: string,
+): RawFact[] {
+  const out = new Map<string, { raw: RawFact; bare: boolean }>();
+  for (const sf of sfs) {
+    const raw = subgraphFactToRawFact(sf, owner);
+    const bare = sf.id === raw.id;
+    const prev = out.get(raw.id);
+    if (!prev || (bare && !prev.bare)) out.set(raw.id, { raw, bare });
+  }
+  return [...out.values()].map((e) => e.raw);
+}
+
+function subgraphFactToRawFact(sf: SubgraphFact, owner: string): RawFact {
   const createdAtMs = Number(sf.createdAt || sf.timestamp) * 1000;
   const iso = Number.isFinite(createdAtMs)
     ? new Date(createdAtMs).toISOString()
     : new Date().toISOString();
   return {
-    id: sf.id,
+    // Payload id: V2 subgraph rows come back as `<owner>:<payload id>`.
+    id: toPayloadId(owner, sf.id),
     encrypted_blob: sf.encryptedBlob.replace(/^0x/, ""),
     blind_indices: [], // subgraph carries blind indices separately; not needed for read path
     decay_score: Number(sf.decayScore),
@@ -308,9 +335,11 @@ export async function deleteFact(
   keys: SessionKeys,
   sign: SignUserOpHash,
 ): Promise<void> {
+  // Payload id; an id of another account throws here, before any network call.
+  const writeId = toWriteId(keys.walletAddress, factId);
   const target = await resolveWriteTarget(keys);
   const { submitTombstones } = await import("./userop");
-  const res = await submitTombstones([factId], { keys, sign, ...target });
+  const res = await submitTombstones([writeId], { keys, sign, ...target });
   if (!res.success) {
     throw new Error("The delete was submitted but not confirmed on-chain. Try again.");
   }
@@ -323,9 +352,11 @@ export async function batchDeleteFacts(
   sign: SignUserOpHash,
 ): Promise<void> {
   if (factIds.length === 0) return;
+  // All ids checked before anything is sent: one foreign id refuses the batch.
+  const writeIds = factIds.map((id) => toWriteId(keys.walletAddress, id));
   const target = await resolveWriteTarget(keys);
   const { submitTombstones } = await import("./userop");
-  const res = await submitTombstones(factIds, { keys, sign, ...target });
+  const res = await submitTombstones(writeIds, { keys, sign, ...target });
   if (!res.success) {
     throw new Error("The delete was submitted but not confirmed on-chain. Try again.");
   }
@@ -336,39 +367,55 @@ export async function batchDeleteFacts(
  * deliberately skips (`encryptedEmbedding` is ~5.2KB/fact) plus its blind
  * indices (derived `blindIndexEntries`). A supersession write copies both
  * forward — the text never changes on pin/unpin, so the old search vectors
- * stay exact. Missing fact → empty fields (the write still proceeds; trapdoor
- * search simply won't cover the superseding row, same as a Hermes pin).
+ * stay exact.
+ *
+ * One owner-scoped `id_in` query finds the fact on V1 (bare id) and V2
+ * (`<owner>:<id>`). A fact the subgraph does not return, or one that is no
+ * longer active, throws: the write would otherwise lose the search vectors or
+ * bring a deleted fact back. Never read as "no fields".
  */
-async function fetchFactWireFields(
+export async function fetchFactWireFields(
   keys: SessionKeys,
   factId: string,
 ): Promise<{ encryptedEmbedding?: string; blindIndices: string[] }> {
+  const ids = lookupIds(keys.walletAddress, factId);
   const query = `
-    query FactWireFields($id: ID!) {
-      fact(id: $id) {
+    query FactWireFields($ids: [ID!]!, $owner: Bytes!) {
+      facts(where: { id_in: $ids, owner: $owner }) {
+        id
+        owner
+        isActive
         encryptedEmbedding
         blindIndexEntries { hash }
       }
     }
   `;
-  const resp = await apiFetch<
-    SubgraphResponse<{
-      fact: {
-        encryptedEmbedding?: string | null;
-        blindIndexEntries?: Array<{ hash: string }>;
-      } | null;
-    }>
-  >("/v1/subgraph", keys, {
+  type WireRow = FactRow & {
+    encryptedEmbedding?: string | null;
+    blindIndexEntries?: Array<{ hash: string }>;
+  };
+  const resp = await apiFetch<SubgraphResponse<{ facts: WireRow[] }>>("/v1/subgraph", keys, {
     method: "POST",
-    body: JSON.stringify({ query, variables: { id: factId } }),
+    body: JSON.stringify({
+      query,
+      variables: { ids, owner: subgraphOwner(keys) },
+    }),
   });
   if (resp.errors?.length) {
     throw new Error(`subgraph: ${resp.errors.map((e) => e.message).join("; ")}`);
   }
-  const fact = resp.data?.fact;
+  const fact = selectFactRow<WireRow>(keys.walletAddress, factId, resp.data?.facts);
+  if (!fact) {
+    throw new Error(
+      "This memory was not found in the index yet, so it was not changed. Try again in a moment.",
+    );
+  }
+  if (!fact.isActive) {
+    throw new Error("This memory is no longer active, so it was not changed.");
+  }
   return {
-    encryptedEmbedding: fact?.encryptedEmbedding ?? undefined,
-    blindIndices: (fact?.blindIndexEntries ?? []).map((e) => e.hash),
+    encryptedEmbedding: fact.encryptedEmbedding ?? undefined,
+    blindIndices: (fact.blindIndexEntries ?? []).map((e) => e.hash),
   };
 }
 
@@ -410,6 +457,8 @@ async function supersedeClaim(
   keys: SessionKeys,
   sign: SignUserOpHash,
 ): Promise<CurationWriteResult> {
+  // Payload id of the old fact; another account's id throws before any network call.
+  const oldFactId = toWriteId(keys.walletAddress, item.id);
   const targetChain = await resolveWriteTarget(keys);
   const [{ loadCore }, { rebuildClaimJson }, { submitSupersession }] =
     await Promise.all([import("./wasm"), import("./claim"), import("./userop")]);
@@ -422,18 +471,18 @@ async function supersedeClaim(
   const newFactId = crypto.randomUUID();
   const canonicalJson = rebuildClaimJson(core, plaintext, {
     newId: newFactId,
-    supersededBy: item.id,
+    supersededBy: oldFactId,
     ...mutation,
   });
   const newBlobHex = encryptBlob(canonicalJson, keys.encryptionKey);
 
   // Copy embedding + blind indices forward from the old on-chain fact.
-  const wire = await fetchFactWireFields(keys, item.id);
+  const wire = await fetchFactWireFields(keys, oldFactId);
   const blindIndices =
     item.blindIndices.length > 0 ? item.blindIndices : wire.blindIndices;
 
   const res = await submitSupersession(
-    item.id,
+    oldFactId,
     {
       id: newFactId,
       encryptedBlobHex: newBlobHex,
