@@ -144,6 +144,11 @@ const PAGE_QUERY_ALL = `
   }
 `;
 
+/** The owner as every subgraph query sends it: lowercase Bytes. One place. */
+function subgraphOwner(keys: SessionKeys): string {
+  return keys.walletAddress.toLowerCase();
+}
+
 const PAGE_SIZE = 1000; // Graph Studio caps `first` at 1000
 
 /**
@@ -168,7 +173,7 @@ export async function exportAllFacts(
         body: JSON.stringify({
           query,
           variables: {
-            owner: keys.walletAddress,
+            owner: subgraphOwner(keys),
             first: PAGE_SIZE,
             skip,
           },
@@ -393,7 +398,7 @@ export async function fetchFactWireFields(
     method: "POST",
     body: JSON.stringify({
       query,
-      variables: { ids, owner: keys.walletAddress.toLowerCase() },
+      variables: { ids, owner: subgraphOwner(keys) },
     }),
   });
   if (resp.errors?.length) {

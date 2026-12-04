@@ -92,6 +92,7 @@ export function useDeleteFact(keys: SessionKeys | null) {
           ? { ...prev, items: prev.items.filter((it) => it.id !== payloadId) }
           : prev,
       );
+      void qc.invalidateQueries({ queryKey: VAULT_HISTORY_QUERY_KEY });
     },
   });
 }
@@ -113,6 +114,7 @@ export function useBatchDelete(keys: SessionKeys | null) {
           ? { ...prev, items: prev.items.filter((it) => !idSet.has(it.id)) }
           : prev,
       );
+      void qc.invalidateQueries({ queryKey: VAULT_HISTORY_QUERY_KEY });
     },
   });
 }
@@ -167,6 +169,8 @@ function reconcileSupersession(
         }
       : prev,
   );
+  // History keeps the superseded + tombstoned rows; refetch it.
+  void qc.invalidateQueries({ queryKey: VAULT_HISTORY_QUERY_KEY });
 }
 
 /**
