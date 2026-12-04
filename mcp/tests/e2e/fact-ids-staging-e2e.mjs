@@ -583,6 +583,25 @@ async function selfTest() {
       stillPolling && outageCalls === RECALL_OUTAGE_CALLS && wasOut && inOutage === 'polled' &&
       probeDown === false && probeUp === true && !recallOut() && recallState.failures === 0);
 
+    // waitGone(): "gone" is an answered recall that leaves the id out of what is still stored. An answered but empty
+    // recall is not "gone" (other facts are active mid-run, so that answer is anomalous), and neither is no answer or
+    // an id that is not a payload id. Each fake answers the same on every poll, and 40 ms is only the wait's timeout.
+    const goneId = '0190ab00-cdef-7000-8000-000000000002';
+    const keptId = '0190ab00-cdef-7000-8000-000000000003';
+    const answering = (payload) => ({ callTool: async () => ({ content: [{ type: 'text', text: JSON.stringify(payload) }] }) });
+    const goneCases = [
+      [answering({ memories: [{ fact_id: keptId }] }), goneId, true],
+      [answering({ memories: [] }), goneId, false],
+      [answering({ memories: [{ fact_id: goneId }, { fact_id: keptId }] }), goneId, false],
+      [answering({ memories: [], error: 'Failed to recall memories: boom' }), goneId, false],
+      [answering({ memories: [] }), 'not-a-payload-id', false],
+    ];
+    const goneVerdicts = [];
+    for (const [fake, factId] of goneCases) goneVerdicts.push(await waitGone(fake, factId, 40));
+    recallState.failures = 0;
+    that('waitGone(): gone only when an answered recall leaves the id out; an empty answer, no answer or a bad id is not gone',
+      goneVerdicts.every((got, i) => got === goneCases[i][2]));
+
     // Arguments: --self-test is offline whatever else is on the command line.
     const plain = (o) => JSON.stringify(o);
     that('parseArgs(): --self-test is the offline self-test, with or without --report, in any order',
@@ -830,13 +849,14 @@ const waitRecall = (client, id, pred = () => true) =>
 
 /**
  * Poll until `id` is no longer returned by recall (a tombstone, indexed). Returns `true`, or `false`: `false` too
- * when recall does not answer (unknown is not "gone") or `id` is not a payload id.
+ * when recall does not answer (unknown is not "gone"), when it answers with no memory at all (other facts are
+ * active mid-run, so that answer is anomalous, not "gone") or `id` is not a payload id.
  */
 const waitGone = (client, id, timeoutMs = INDEX_TIMEOUT_MS) =>
   isPayloadId(id)
     ? waitFor(async () => {
         const r = await recall(client, 'totalreclaw vault');
-        return r.ids && !r.ids.includes(id) ? true : false;
+        return r.ids !== null && r.ids.length > 0 && !r.ids.includes(id) ? true : false;
       }, timeoutMs, 5_000)
     : Promise.resolve(false);
 
@@ -1265,8 +1285,10 @@ async function s10Foreign(ctx) {
   const after = await recall(ctx.client, 'totalreclaw vault');
   const afterA = after.list?.find((m) => m.fact_id === a) ?? null;
   const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+  // A's pin state is whatever S6 left it (shapeOf compares it before and after): a still-pinned A would only
+  // repeat an S6 failure here.
   check(step, 'A is still active and unchanged afterwards',
-    Boolean(beforeA) && same(shapeOf(beforeA), shapeOf(afterA)) && beforeA?.pinned !== true && afterA?.pinned !== true,
+    Boolean(beforeA) && same(shapeOf(beforeA), shapeOf(afterA)),
     { before: shapeOf(beforeA), after: shapeOf(afterA) });
   return afterA && same(shapeOf(beforeA), shapeOf(afterA)) ? EXIT_OK : EXIT_FAILED;
 }
