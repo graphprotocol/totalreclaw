@@ -65,6 +65,12 @@ class CuratingClient(PinClient):
         f = self.facts.get(fact_id)
         return {"active": f is not None, "pinned": bool(f and f["pinned"])}
 
+    async def ensure_keyed_fact(self, fact_id):
+        # The real client refuses a fact that is not confirmed index scheme 1
+        # before a pinned change may ask for confirmation (internal#573).
+        # This vault holds keyed facts only, so the check passes.
+        return None
+
 
 @pytest.fixture(autouse=True)
 def _env(monkeypatch, tmp_path):
