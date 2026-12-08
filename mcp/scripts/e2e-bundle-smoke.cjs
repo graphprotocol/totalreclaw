@@ -47,6 +47,7 @@ const chainConfigMod = require(path.join(distDir, 'subgraph/chain-config.js'));
 const cryptoMod = require(path.join(distDir, 'subgraph/crypto.js'));
 const storeMod = require(path.join(distDir, 'subgraph/store.js'));
 const lshMod = require(path.join(distDir, 'subgraph/lsh.js'));
+const keyTagsMod = require(path.join(distDir, 'subgraph/keyed-tags.js'));
 const embeddingMod = require(path.join(distDir, 'subgraph/embedding.js'));
 const searchMod = require(path.join(distDir, 'subgraph/search.js'));
 const setupMod = require(path.join(distDir, 'cli/setup.js'));
@@ -143,12 +144,12 @@ async function main() {
   const vaultBuffers = bundleMod.bundleVaultToBuffers(bundle);
   const dims = embeddingMod.getEmbeddingDims();
   const lshHasher = new lshMod.LSHHasher(vaultBuffers.lshSeed, dims);
+  // internal#573: tags and fingerprint come from core under the vault key.
+  const tagger = new keyTagsMod.KeyedTagger(vaultBuffers.encryptionKey, vaultBuffers.dedupKey, lshHasher);
 
   const factText = `P2-13 MCP bundle-mode E2E smoke test — ${new Date().toISOString()}`;
-  const wordIndices = cryptoMod.generateBlindIndices(factText);
   const embedding = await embeddingMod.generateEmbedding(factText);
-  const lshIndices = lshHasher.hash(embedding);
-  const allIndices = [...wordIndices, ...lshIndices];
+  const allIndices = tagger.factTags(factText, embedding, []);
 
   const blobPlaintext = claimsHelperMod.buildV1ClaimBlob({
     text: factText,
@@ -158,7 +159,7 @@ async function main() {
     importance: 5,
   });
   const encryptedBlob = cryptoMod.encrypt(blobPlaintext, vaultBuffers.encryptionKey);
-  const contentFp = cryptoMod.generateContentFingerprint(factText, vaultBuffers.dedupKey);
+  const contentFp = tagger.contentFp(factText);
 
   const factId = crypto.randomUUID();
   const factPayload = {
@@ -187,7 +188,7 @@ async function main() {
   assert(ownerAccount.address.toLowerCase() === bundle.signing.address.toLowerCase(), 'resolveOwnerAccount(bundle-mode config) matches bundle.signing.address');
 
   log('Submitting fact on-chain (bundle-mode signing)…');
-  const protobuf = storeMod.encodeFactProtobuf(factPayload);
+  const protobuf = storeMod.encodeFactProtobufKeyed(factPayload);
   const batchResult = await storeMod.submitFactBatchOnChain([protobuf], storeConfig);
   assert(batchResult.success, `on-chain submission succeeded (tx=${batchResult.txHash})`);
   log(`tx_hash=${batchResult.txHash}`);

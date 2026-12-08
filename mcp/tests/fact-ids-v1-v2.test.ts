@@ -175,6 +175,7 @@ describe.each<DataEdgeVersion>(['v1', 'v2'])('fact ids on DataEdge %s', (version
       decryptBlob: unhex,
       encryptBlob: hex,
       submitBatch: async (p) => { submitted.push(p); return { txHash: '0xabc', success: true }; },
+      fetchIndexScheme: async () => 1, // internal#573: keyed fact (guard passes)
       generateIndices: async () => ({ blindIndices: [] }),
       recordWrites: (r) => { written.push(...r); recordSubmittedPayloads(cache, OWNER, r, { success: true }); },
     };

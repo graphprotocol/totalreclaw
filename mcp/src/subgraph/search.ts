@@ -618,6 +618,114 @@ export async function lookupFactById(
   return { state: 'active', fact: rowsByPayloadId(owner, [row])[0] };
 }
 
+/**
+ * The one query that selects `indexScheme` (internal#573). Used only by the
+ * pin / unpin / retype / set_scope guard. It must never be added to another
+ * query: the old subgraph has no such field, so a rollback would break every
+ * read that selected it.
+ *
+ * By-id lookup with the fact-id rules of #901: `facts(where: { id_in, owner })`
+ * with the ids core derives, so the fact is found on DataEdge V1 (bare payload
+ * id) and V2 (`<owner>:<payload id>`). `isActive` is selected because core's
+ * `selectFactRow` needs it to pick the row.
+ */
+export const FACT_INDEX_SCHEME_QUERY = `
+    query FactIndexScheme($ids: [ID!]!, $owner: Bytes!) {
+      facts(where: { id_in: $ids, owner: $owner }, first: 5) {
+        id
+        owner
+        isActive
+        indexScheme
+      }
+    }
+  `;
+
+interface IndexSchemeRow {
+  id: string;
+  owner: string;
+  isActive: boolean;
+  indexScheme?: unknown;
+}
+
+/**
+ * Read the keyed-index scheme of one fact, for the pin/retype guard.
+ *
+ * Returns 1 (keyed) only for a fact that exists, belongs
+ * to `owner` and carries `indexScheme` 1. Returns `null` for everything
+ * else: missing fact, owner mismatch, a GraphQL error body (the old subgraph
+ * answers a validation error), a malformed body, any network failure or any
+ * relay error other than a read denial. A read denial (`RelayReadBlocked`)
+ * propagates so the "reads paused" response shows.
+ *
+ * Logs one line with a reason code only (never the fact, the id or the body).
+ *
+ * `factId` is the payload id (#901). Throws `FactIdError` for an empty id or
+ * another account's id before any request, like `lookupFactById` (the tools
+ * refuse those first). Core picks the row (`selectFactRow`), so a raw subgraph
+ * id never leaves this function.
+ */
+export async function lookupFactIndexScheme(
+  owner: string,
+  factId: string,
+  relayUrl?: string,
+  authKeyHex?: string,
+): Promise<number | null> {
+  const effectiveRelayUrl = relayUrl ?? getSubgraphConfig().relayUrl;
+  const subgraphUrl = process.env.TOTALRECLAW_SUBGRAPH_URL || `${effectiveRelayUrl}/v1/subgraph`;
+  const refuse = (reason: 'not_found' | 'owner_mismatch' | 'not_keyed' | 'query_error'): null => {
+    console.error(`[index-scheme-guard] refused: ${reason}`);
+    return null;
+  };
+
+  const paused = getReadBlock(owner);
+  if (paused) throw paused.error;
+
+  // The ids core derives for the payload id: the bare id, then the V2 id.
+  const ids = lookupIds(owner, factId);
+
+  let json: { data?: { facts?: unknown }; errors?: unknown[] };
+  try {
+    const response = await fetch(subgraphUrl, {
+      method: 'POST',
+      headers: buildSubgraphHeaders({ walletAddress: owner, authKeyHex }),
+      body: JSON.stringify({ query: FACT_INDEX_SCHEME_QUERY, variables: { ids, owner: owner.toLowerCase() } }),
+    });
+    if (!response.ok) {
+      const bodyText = await Promise.resolve(response.text?.()).catch(() => '') ?? '';
+      const err = classifySubgraphError(response.status, bodyText, response.headers?.get?.('retry-after') ?? null);
+      if (err instanceof RelayReadBlocked) {
+        setReadBlock(err, owner);
+        throw err;
+      }
+      return refuse('query_error');
+    }
+    clearReadBlock(owner);
+    json = (await response.json()) as typeof json;
+  } catch (err) {
+    if (err instanceof RelayReadBlocked) throw err;
+    return refuse('query_error');
+  }
+
+  if (!json || typeof json !== 'object') return refuse('query_error');
+  if (Array.isArray(json.errors) && json.errors.length > 0) return refuse('query_error');
+  if (!json.data || typeof json.data !== 'object' || !('facts' in json.data)) return refuse('query_error');
+  let fact: IndexSchemeRow | null;
+  try {
+    fact = selectFactRow<IndexSchemeRow>(owner, factId, { data: json.data });
+  } catch {
+    // An unreadable answer is never a row (same rule as fetchFactForForget).
+    return refuse('query_error');
+  }
+  if (!fact) return refuse('not_found');
+  if (typeof fact.owner !== 'string' || fact.owner.toLowerCase() !== owner.toLowerCase()) {
+    return refuse('owner_mismatch');
+  }
+  // Anything but scheme 1 (missing, non-numeric, 0, a future 2) is refused here,
+  // so every refusal logs its reason code. The result is 1 or null.
+  if (fact.indexScheme !== 1) return refuse('not_keyed');
+  return 1;
+}
+
 /** Fetch a single fact by its payload id. Returns null if not found or inactive. */
 export async function fetchFactById(
   owner: string,

@@ -19,6 +19,8 @@ export interface FakeFact {
   isActive: boolean;
   hashes: string[];
   timestamp?: string;
+  /** Blind-index scheme of the fact (internal#573 guard). Absent = the subgraph has no such field for it. */
+  indexScheme?: number;
 }
 
 export class FakeSubgraph {
@@ -63,6 +65,7 @@ export class FakeSubgraph {
       sequenceId: '1',
       version: 4,
       blockNumber: '1',
+      ...(f.indexScheme === undefined ? {} : { indexScheme: f.indexScheme }),
     };
   }
 
