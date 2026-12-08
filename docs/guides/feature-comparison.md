@@ -1,61 +1,73 @@
 # Feature Comparison -- TotalReclaw Integrations
 
-TotalReclaw works across multiple AI agent platforms. The core encryption, storage, search pipeline, and v1 taxonomy are identical everywhere -- the differences are in automation (lifecycle hooks) and available tools. This table shows what each platform supports.
+TotalReclaw works across several AI agent platforms. Encryption, storage, search and the v1 memory taxonomy are the same everywhere. The differences are in automation (lifecycle hooks), which actions are available, and which storage modes each client supports.
 
-All clients ship v1 by default. Stable production versions: core 2.5.6 (npm; 2.5.5 on PyPI/crates.io), plugin 3.3.13, mcp-server 3.4.0, python 2.4.6.
+Current stable versions (2026-12-04): OpenClaw plugin `@totalreclaw/totalreclaw` 3.4.5, MCP server `@totalreclaw/mcp-server` 3.7.0, Hermes `totalreclaw` 2.6.0 (PyPI), ZeroClaw `totalreclaw-memory` 2.0.1 (crates.io), core 2.8.0 (npm; 2.7.0 on PyPI and crates.io).
+
+> **Using Claude Code?** The Claude Code integration is being revamped (hooks plus a skill, so recall and capture happen automatically). Until the new version ships, Claude Code uses the MCP server column below; follow [`claude-code-setup.md`](claude-code-setup.md), not the Claude Desktop guide.
 
 ---
 
 ## Platform Feature Matrix
 
-| Feature | OpenClaw | MCP (Claude Desktop, Cursor, Windsurf) | Hermes (Python) | IronClaw (NEAR AI) — paused | ZeroClaw (Rust) |
-|---------|:-:|:-:|:-:|:-:|:-:|
-| **Memory Taxonomy v1** | | | | | |
-| 6-type taxonomy (claim/preference/directive/commitment/episode/summary) | Yes (default) | Yes | Yes | Yes (via MCP) | Yes |
-| source / scope / volatility axes | Yes | Yes | Yes | Yes (via MCP) | Yes |
-| reasoning field for decision-style claims | Yes | Yes | Yes | Yes (via MCP) | Yes |
-| Retrieval v2 Tier 1 (source-weighted rerank) | Yes | Yes | Yes | Yes (via MCP) | Yes |
-| Protobuf v4 outer wrapper | Yes | Yes | Yes | Yes (via MCP) | Yes |
-| **Automatic Memory** | | | | | |
-| Auto-recall (every message) | Yes | -- | Yes | -- | Yes |
-| Auto-extract (G-pipeline, every 3 turns) | Yes | -- | Yes | -- | Yes |
-| Pre-compaction flush | Yes | -- | -- | -- | -- |
-| Session debrief (v1 `summary`, source=derived) | Yes | Yes (tool) | Yes | Yes (tool) | Yes |
-| **Explicit Tools** | | | | | |
-| Remember / Recall / Forget / Export | Yes | Yes | Yes | Yes | Yes |
-| Status (billing & usage) | Yes | Yes | Yes | Yes | Yes |
-| Pin / Unpin (v1) | Yes | Yes | Yes | Yes (via MCP) | -- |
-| Retype (v1) | Yes | Yes | Yes | Yes (via MCP) | -- |
-| Set scope (v1) | Yes | Yes | Yes | Yes (via MCP) | -- |
-| Import from Mem0 / ChatGPT / Claude / Gemini | Yes | Yes | Yes | Yes | -- |
-| Upgrade to Pro | Yes | Yes | -- | Yes | -- |
-| Consolidate (bulk dedup) | Self-hosted only | Self-hosted only | -- | Self-hosted only | -- |
-| **Dedup** | | | | | |
-| Cosine near-duplicate prevention | Yes | Yes | Yes | Yes | Yes |
-| LLM-guided dedup (contradictions) | Yes | -- | Yes | -- | -- |
-| Content fingerprint (exact match) | Yes | Yes | Yes | Yes | Yes |
-| **Search** | | | | | |
-| BM25 + Cosine + RRF reranking | Yes | Yes | Yes | Yes | Yes |
-| Source-weighted final score (v1 Tier 1) | Yes | Yes | Yes | Yes | Yes |
-| Broadened search fallback | Yes | Yes | Yes | Yes | Yes |
-| Hot cache (skip remote on repeat) | Yes | -- | -- | -- | Yes |
+"MCP" covers every MCP host: Claude Desktop, Codex, Claude Code, Cursor and Windsurf. IronClaw (paused) also runs through the MCP server, so it has the same features as the MCP column.
 
-> **Import is Pro-only on the managed service.** Importing from Mem0 / ChatGPT / Claude / Gemini is a Pro feature on the managed service (the free tier includes one lifetime import). Self-hosted deployments have no such limit.
+| Feature | OpenClaw | MCP hosts | Hermes (Python) | ZeroClaw (Rust) |
+|---------|:-:|:-:|:-:|:-:|
+| **Memory Taxonomy v1** | | | | |
+| 6-type taxonomy (claim / preference / directive / commitment / episode / summary) | Yes | Yes | Yes | Yes |
+| source / scope / volatility axes | Yes | Yes | Yes | Yes |
+| reasoning field for decision-style claims | Yes | Yes | Yes | Yes |
+| **Automatic Memory** | | | | |
+| Auto-recall (every message) | Yes | -- | Yes | Yes |
+| Auto-extract (every 3 turns) | Yes | -- | Yes | Yes |
+| Extract before context compaction | Yes | -- | Yes (as memory provider) | -- |
+| Extract on reset / session end | Yes (reset) | -- | Yes (session end) | -- |
+| Session debrief (v1 `summary`) | Yes | Yes (tool) | Yes | Yes |
+| Mirror the host's built-in memory | -- | -- | Yes (`USER.md` / `MEMORY.md`) | -- |
+| **Actions** | | | | |
+| Remember / Recall | Yes | Yes | Yes | Yes |
+| Forget / Export | Yes (CLI) | Forget: Yes. Export: self-hosted only | Yes | Yes |
+| Status (billing and usage) | Yes (CLI) | Yes | Yes | Yes |
+| Pin / Unpin | Yes | Managed service only | Yes | -- |
+| Retype / Set scope | Yes | Managed service only | Yes | -- |
+| Import from Mem0 / ChatGPT / Claude / Gemini | Yes (CLI) | Self-hosted only | Yes | -- |
+| Upgrade to Pro | Yes (CLI) | Yes | Yes | Yes |
+| Consolidate (bulk dedup) | -- | Self-hosted only | -- | -- |
+| **Dedup and safety** | | | | |
+| Exact-match fingerprint | Yes | Yes (managed service) | Yes | Yes |
+| Near-duplicate check (cosine) | Yes | Yes | Yes | Yes |
+| LLM-guided updates and contradictions | Yes | -- | Yes | -- |
+| Sensitive-data filter ([guide](sensitive-data-filter.md)) | -- | Yes | Yes | -- |
+| **Search** | | | | |
+| BM25 + Cosine + RRF reranking | Yes | Yes | Yes | Yes |
+| Source-weighted final score (Retrieval v2 Tier 1) | Yes | Yes | Yes | Yes |
+| Pinned memories rank higher | -- | Yes (managed service) | Yes | -- |
+| Broadened search fallback | Yes | Yes | Yes | Yes |
+| Hot cache (skip remote on repeat) | Yes | -- | -- | Yes |
+| **Storage** | | | | |
+| Managed service | Yes | Yes | Yes | Yes |
+| Self-hosted server ([guide](self-hosted-deployment.md)) | Not recently validated | Yes | -- | -- |
+
+"CLI" means the action is a terminal command (`tr <command>` or `openclaw totalreclaw <command>`), not an agent tool.
+
+> **Import is a Pro feature on the managed service.** On the MCP server, import works only with a self-hosted server.
 
 ---
 
 ## Platform Notes
 
-**OpenClaw** -- Fully automatic. Memory extraction and recall happen via lifecycle hooks with no user intervention. Best experience for users who want set-and-forget memory.
+**OpenClaw** -- Fully automatic. Memory extraction and recall happen through lifecycle hooks with no user action. The agent has the native `memory_search` / `memory_get` / `memory_save` tools plus `memory_pin` / `memory_unpin` / `memory_retype` / `memory_set_scope`. Forget, export and status are terminal commands (`tr <command>` or `openclaw totalreclaw <command>`); import and upgrade run only as `openclaw totalreclaw import` / `openclaw totalreclaw upgrade`, because they need the running gateway.
 
-**MCP (Claude Desktop, Cursor, Windsurf)** -- Tools only. The host agent (Claude, Cursor, etc.) decides when to call memory tools based on context. No automatic extraction -- the agent uses tools when contextually appropriate. Setup via `npx @totalreclaw/mcp-server setup` (run it yourself in a terminal, never via your AI agent -- the wizard prints your recovery phrase).
+**MCP hosts (Claude Desktop, Codex, Claude Code, Cursor, Windsurf)** -- Tools only. The host agent decides when to call the memory tools; there is no automatic extraction. Account setup happens in your browser through `totalreclaw_pair`: your agent gives you a link and a PIN, and your recovery phrase never goes through the chat. On the managed service (the default), export, import and consolidate are not available; they need a self-hosted server. Pin, unpin, retype and set scope work on the managed service only.
 
+**Hermes (Python)** -- Automatic, through Hermes' pre/post LLM call and session hooks. Pairing makes TotalReclaw Hermes' memory provider, which adds extraction before context compaction and mirrors Hermes' built-in memory (`USER.md` / `MEMORY.md`) into the vault. Tools: remember / recall / forget / export / status / pair / pin / unpin / retype / set_scope / import_from / upgrade / debrief. Hermes works with the managed service only; it cannot use a self-hosted server.
 
-**Hermes (Python)** -- Automatic via pre/post LLM call hooks. LLM extraction (a basic pattern extractor runs only when no LLM is configured). Full tool parity with OpenClaw plugin since 2.3.x: remember / recall / forget / export / status / account-setup (`totalreclaw_pair`) / pin / unpin / retype / set_scope / import_from / upgrade. Consolidate is self-hosted-only (no batch delete on the managed service) and is exposed via the plugin / MCP server.
+**IronClaw (NEAR AI)** -- First-class integration has been paused since 2026-04-18. IronClaw works through the generic MCP server only (no `ironclaw mcp add` CLI, no lifecycle hooks), and automatic extraction requires routines (cron). The TEE protects the runtime; TotalReclaw protects the data.
 
-**IronClaw (NEAR AI)** -- First-class integration has been paused since 2026-04-18; IronClaw works via the generic MCP server only (no `ironclaw mcp add` CLI, no lifecycle hooks). It uses the MCP server for tools; auto-extraction requires setting up routines (cron). The TEE protects the runtime; TotalReclaw protects the data.
+**ZeroClaw (Rust)** -- Native Rust implementation through the Memory trait. Automatic recall and extraction, hot cache, decay handling (7-day half-life) and conflict resolution. Pin / unpin / retype / set scope and import are not implemented yet, and it works with the managed service only.
 
-**ZeroClaw (Rust)** -- Native Rust implementation via the Memory trait. Automatic recall and extraction. Includes hot cache, decay handling (7-day half-life), and conflict resolution. Import not yet implemented.
+**NanoClaw** -- Not supported. See [nanoclaw-getting-started.md](nanoclaw-getting-started.md).
 
 ---
 
@@ -63,21 +75,25 @@ All clients ship v1 by default. Stable production versions: core 2.5.6 (npm; 2.5
 
 - [OpenClaw](openclaw-setup.md)
 - [Claude Desktop](claude-desktop-setup.md)
-- [Claude Code / Cursor / Windsurf](claude-code-setup.md)
+- [Codex](codex-setup.md)
+- [Claude Code / Cursor / Windsurf](claude-code-setup.md) (the Claude Code integration is being revamped)
 - [Hermes (Python)](hermes-setup.md)
-- [IronClaw (NEAR AI)](ironclaw-setup.md)
+- [IronClaw (NEAR AI)](ironclaw-setup.md) (paused)
 - [ZeroClaw (Rust)](zeroclaw-setup.md)
+
+Not sure which one? Start at [install.md](install.md).
 
 ---
 
 ## Storage Modes
 
-All platforms support two storage modes. The encryption is identical -- the difference is where encrypted data is stored.
+There are two storage modes. The encryption is identical; the difference is where the encrypted data is stored. Every client supports the managed service. Only the MCP server supports a self-hosted server today (see the matrix above and [self-hosted-deployment.md](self-hosted-deployment.md)).
 
 | | Managed Service (default) | Self-Hosted |
 |---|---|---|
 | **Storage** | On-chain (Gnosis Chain) via The Graph | Your PostgreSQL database |
 | **Free tier** | 250 memories/month on Gnosis mainnet, permanent | Subject to your infrastructure |
-| **Pro tier** | 3,000 memories/month on Gnosis mainnet, permanent (see `totalreclaw_status` for current pricing) | N/A |
-| **Setup** | Nothing -- works out of the box | Set `TOTALRECLAW_SELF_HOSTED=true` + server URL |
-| **Consolidation tool** | Not available (no batch delete on-chain) | Available |
+| **Pro tier** | 3,000 memories/month on Gnosis mainnet, permanent, plus import (see `totalreclaw_status` for current pricing) | N/A |
+| **Setup** | Pair in your browser through your client's setup guide | Run `server/`, then set `TOTALRECLAW_SELF_HOSTED=true` + `TOTALRECLAW_SERVER_URL` on the MCP server |
+| **Export / import (MCP server)** | Not available | Available |
+| **Consolidation tool** | Not available (no batch delete on-chain) | Available (MCP server) |

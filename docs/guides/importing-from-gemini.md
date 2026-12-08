@@ -47,7 +47,7 @@ The flow:
 1. **Dry run first**: the tool returns an estimate — `conversations_found`, `estimated_facts`, `estimated_minutes`, projected LLM cost.
 2. **Privacy disclosure**: the agent shows what will be sent to your LLM provider for extraction (see [Privacy disclosure](#privacy-disclosure) below) and asks for explicit confirmation.
 3. **Background execution** (OpenClaw + Hermes): the actual extraction runs out-of-band. You can keep chatting with your agent and ask "how's the import?" any time.
-4. **Foreground execution** (MCP hosts — Claude Desktop, Claude Code, Cursor, Windsurf): your host's LLM drives the extraction loop one chunk per turn.
+4. **Foreground execution** (MCP hosts — Claude Desktop, Claude Code, Cursor, Windsurf; self-hosted server only): your host's LLM drives the extraction loop one chunk per turn.
 5. **Completion notification**: when the import finishes, your agent injects a system message on your next turn — e.g., *"Import done. 234 memories stored, 18 dups skipped."*
 
 ---
@@ -96,8 +96,9 @@ This is the same trade-off that applies to the `conversations.json` path for Cha
 
 ## Tier gating
 
-- **Free tier**: one import lifetime (across all sources — Gemini, ChatGPT, Claude, Mem0, MCP-Memory). Subsequent attempts are blocked with an upgrade prompt.
-- **Pro tier**: up to 3,000 memories/month (see [totalreclaw.xyz/pricing](https://totalreclaw.xyz/pricing)). The pre-flight projects the LLM cost vs your subscription; soft warning if the projection exceeds $1.00, hard block above $5.00 (you can override with a flag).
+- **Import is a Pro feature on the managed service.** On the free tier, Hermes stops before it extracts or stores anything and offers the upgrade link.
+- **Pro tier**: up to 3,000 memories/month (see [totalreclaw.xyz/pricing](https://totalreclaw.xyz/pricing)). Every imported memory counts toward that monthly allowance. Run a dry run first: it shows the estimated number of memories and the time the import will take, without storing anything.
+- **Self-hosted server**: no tier limits.
 
 ---
 
