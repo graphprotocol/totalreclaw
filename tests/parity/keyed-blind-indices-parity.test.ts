@@ -57,6 +57,21 @@ for (const v of fx.stem_vectors) {
   produced.push(...got);
 }
 
+// 2b. Query stem tags: the stop-word filter, keyed. The stop list lives in
+// query-blind-indices-v1.json; the generator reads it from there.
+for (const v of fx.query_stem_vectors) {
+  const got = ix.queryStemTags(v.query) as string[];
+  check(same(got, v.tags), `query stem tags: ${v.name}`);
+  check(same(got, [...new Set(v.stem_inputs.map((s: string) => hmac(indexKey, 'stem:' + s)))].sort()), `query stem tags (node HMAC): ${v.name}`);
+  if (v.kept_tokens.length > 0) {
+    // The filter is observable.
+    check((ix.stemTags(v.query) as string[]).length > got.length, `query stem tags drop something: ${v.name}`);
+  } else if (got.length > 0) {
+    // Only stop words: every tag is kept.
+    check(same(got, ix.stemTags(v.query) as string[]), `query stem tags keep every tag: ${v.name}`);
+  }
+}
+
 // 3. Entities, marker, separation.
 for (const v of fx.entity_vectors) {
   // The RAW name goes in; normalisation happens in core.
@@ -117,6 +132,13 @@ const expectTrap = [...new Set([...(ix.stemTags(queryText) as string[]), ...name
 check(same(trap, expectTrap), 'keyed query trapdoors == sorted(stems U entities U keyed LSH)');
 const legacyTrap = new Set<string>(wasm.generateSearchTrapdoors(queryText, f32, hasher) as string[]);
 check(trap.every((t) => !legacyTrap.has(t)), 'keyed trapdoors share nothing with legacy trapdoors');
+
+// 6c. The keyed query binding applies the stop-word filter: with no entities,
+// the result is exactly the fixture's query stem tags plus the keyed LSH tags.
+for (const v of fx.query_stem_vectors) {
+  const got = wasm.generateSearchTrapdoorsKeyed(v.query, [], f32, ix, hasher) as string[];
+  check(same(got, [...new Set([...v.tags, ...keyed])].sort()), `keyed query trapdoors == sorted(query stem tags U keyed LSH): ${v.name}`);
+}
 
 // 7. No keyed output equals a legacy sha256 value.
 const banned = new Set<string>([...fx.legacy_sha256.tokens, ...fx.legacy_sha256.stems, ...fx.legacy_sha256.entities, ...fx.legacy_sha256.lsh, fx.legacy_sha256.marker]);

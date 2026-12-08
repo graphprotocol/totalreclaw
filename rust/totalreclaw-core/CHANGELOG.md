@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Keyed query stop-word filter (index scheme 1, internal#573).** The keyed search path gets the query stop-word filter the unkeyed path has since 2.8.0, so the keyed cutover does not lose it. `search::generate_search_trapdoors_keyed` builds its stem part with `BlindIndexer::query_stem_tags(query)` instead of `BlindIndexer::stem_tags(query)`.
+  - Rules, the same as `generate_query_blind_indices`: one stop list (`QUERY_STOP_WORDS`, 153 entries; no second list); the token is tested, not its stem; a token in the list gives no stem tag, and every other token gives exactly the tag `stem_tags` gives it; a query made only of stop words ("who am I") returns `stem_tags` of the whole query unchanged; an empty query returns an empty list; the result is sorted and deduplicated.
+  - Writes are unchanged: `stem_tags`, `prepare_fact_v1_keyed` and every store path keep tagging every token. Only query trapdoors filter. Entity tags and keyed LSH tags are unchanged.
+  - New bindings: WASM `WasmBlindIndexer.queryStemTags(query)`, PyO3 `BlindIndexer.query_stem_tags(query)`. Clients that call `generateSearchTrapdoorsKeyed` / `generate_search_trapdoors_keyed` get the filter with no code change.
+  - Tests: unit tests in `blind.rs`, a search test, and the new fixture key `query_stem_vectors` in `tests/parity/fixtures/keyed-blind-indices-v1.json` (generator `generate-keyed-blind-indices-v1.py`, which reads the stop list from `query-blind-indices-v1.json`), checked by `tests/keyed_blind_indices.rs`, `tests/parity/keyed-blind-indices-parity.test.ts` (WASM) and `tests/parity/test_keyed_blind_indices_parity.py` (PyO3). No version bump here.
+
 ## [2.8.0] - unreleased
 
 ### Added
