@@ -23,6 +23,7 @@
 //! - [`userop`] — ERC-4337 v0.7 UserOp building + signing (feature: `managed`)
 //! - [`hotcache`] — Generic in-memory hot cache for semantic query dedup (no WASM binding)
 //! - [`consolidation`] — Store-time near-duplicate detection + supersede logic
+//! - [`import_gate`] — Import plan gate: import is Pro-only on the managed service (#911)
 //! - [`smart_import`] — Smart import profiling (prompt construction + response parsing)
 //! - [`memory_types`] — Memory Taxonomy v1 string-level constants + runtime guard
 //! - [`pii`] — PII / credential filter: allow | block | flag for candidate memories (PRD-04 DEP-4)
@@ -63,6 +64,7 @@ pub mod protobuf;
 pub mod recall_context;
 pub mod session_segmentation;
 pub mod import_parsers;
+pub mod import_gate;
 pub mod reranker;
 pub mod secrets;
 pub mod smart_import;

@@ -244,7 +244,8 @@ async def test_import_batch_enforces_pro_gate(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_import_batch_fails_open_when_billing_unreachable(tmp_path, monkeypatch):
+async def test_import_batch_fails_closed_when_billing_unreachable(tmp_path, monkeypatch):
+    """#911: import is Pro-only; an unknown plan blocks (fail closed)."""
     _redirect_state_dir(tmp_path, monkeypatch)
     from totalreclaw.hermes import tools
     process = _patch_engine(monkeypatch)
@@ -263,8 +264,9 @@ async def test_import_batch_fails_open_when_billing_unreachable(tmp_path, monkey
     res = json.loads(await tools.import_batch(
         {"source": "chatgpt", "content": "x", "offset": 0}, state,
     ))
-    assert res.get("blocked") is not True
-    assert process.await_count >= 1
+    assert res.get("blocked") is True
+    assert res["reason"] == "tier_unknown"
+    assert process.await_count == 0
 
 
 # ---------------------------------------------------------------------------

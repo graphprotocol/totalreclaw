@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Import plan gate (#911): import is a Pro feature on the managed service.** New module `import_gate` with `import_tier_gate(managed, tier)`. Self-hosted: allowed (`self_hosted`). Managed service: allowed only when the tier, trimmed and lowercased, is exactly `pro` (`pro`). Any other tier is blocked (`import_is_pro_only`, normalized tier echoed). An unknown tier is also blocked (`tier_unknown`): the billing check failed, or the tier is empty. Fail closed. Clients word the message themselves, because the upgrade action differs per client.
+  - Bindings: WASM `importTierGate(managed, tier?)`, PyO3 `import_tier_gate(managed, tier=None)`. Both return the same canonical JSON, e.g. `{"allowed":false,"reason":"import_is_pro_only","tier":"free"}`.
+  - Parity fixture: `tests/parity/fixtures/import-gate-v1.json`, used by the Rust unit tests, the Python adapter tests and the OpenClaw plugin tests.
+
 - **Keyed query stop-word filter (index scheme 1, internal#573).** The keyed search path gets the query stop-word filter the unkeyed path has since 2.8.0, so the keyed cutover does not lose it. `search::generate_search_trapdoors_keyed` builds its stem part with `BlindIndexer::query_stem_tags(query)` instead of `BlindIndexer::stem_tags(query)`.
   - Rules, the same as `generate_query_blind_indices`: one stop list (`QUERY_STOP_WORDS`, 153 entries; no second list); the token is tested, not its stem; a token in the list gives no stem tag, and every other token gives exactly the tag `stem_tags` gives it; a query made only of stop words ("who am I") returns `stem_tags` of the whole query unchanged; an empty query returns an empty list; the result is sorted and deduplicated.
   - Writes are unchanged: `stem_tags`, `prepare_fact_v1_keyed` and every store path keep tagging every token. Only query trapdoors filter. Entity tags and keyed LSH tags are unchanged.

@@ -1,5 +1,11 @@
 ## [3.5.0] - unreleased
 
+### Added
+
+- **Import is Pro-only on the managed service (#911).** `openclaw totalreclaw import from <source>` (and the auto-resume of an interrupted import) now asks the import plan gate before it extracts or stores anything. The gate is core `importTierGate`, with a local copy of the same rules until the pinned `@totalreclaw/core` ships it. Free accounts get `blocked: true`, `reason: "import_is_pro_only"` and a pointer to `openclaw totalreclaw upgrade`. If neither the relay nor a recent billing cache can say which plan the account is on, the import is blocked with `reason: "tier_unknown"`. A dry run (`--dry-run`) still works on every plan. Self-hosted mode is not gated.
+
+- **`openclaw totalreclaw import from` no longer prints "Imported 0/0 facts" for a failed import.** Without `--json`, a failed or blocked import now prints `import failed: <reason>` on stderr and exits with code 1.
+
 ### Dependencies
 
 - **`@totalreclaw/core` → 2.8.0-rc.3 (exact pin)**, for the same-fact judge functions (rc.1) and the query stop-word filter (rc.3).

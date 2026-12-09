@@ -2021,7 +2021,36 @@ async function storeExtractedFacts(
 // Import subsystem extracted to ./import/import-runtime.ts.
 // storeExtractedFacts is injected below (it closes over plugin session state).
 // ---------------------------------------------------------------------------
-configureImportRuntime({ storeExtractedFacts });
+/**
+ * The account's plan for the import gate (#911). Asks the relay for the
+ * current tier (a user who just upgraded must not be blocked by a stale
+ * cache). If the relay cannot be reached, a cached tier from the last two
+ * hours is used; with neither, tier is null and the gate blocks (fail closed).
+ */
+async function getImportPlan(): Promise<{ managed: boolean; tier: string | null }> {
+  if (!isSubgraphMode()) return { managed: false, tier: null };
+  const walletAddr = subgraphOwner || userId || '';
+  if (authKeyHex && walletAddr) {
+    try {
+      const resp = await fetch(
+        `${CONFIG.serverUrl}/v1/billing/status?wallet_address=${encodeURIComponent(walletAddr)}`,
+        {
+          method: 'GET',
+          headers: buildRelayHeaders({ 'Authorization': `Bearer ${authKeyHex}`, 'Accept': 'application/json' }),
+        },
+      );
+      if (resp.ok) {
+        const data = await resp.json() as Record<string, unknown>;
+        return { managed: true, tier: typeof data.tier === 'string' ? data.tier : null };
+      }
+    } catch {
+      // Relay unreachable: fall back to the cached tier below.
+    }
+  }
+  return { managed: true, tier: readBillingCache()?.tier ?? null };
+}
+
+configureImportRuntime({ storeExtractedFacts, getImportPlan });
 
 // ---------------------------------------------------------------------------
 // buildRecallDeps — bind the real recall pipeline into the closures the
@@ -3039,7 +3068,12 @@ const plugin = {
                   // Human-readable summary. The handler already returns a
                   // `message` for chunked (background) imports; for direct
                   // stores + dry runs, synthesize a short summary.
-                  if (importResult.dry_run) {
+                  if (importResult.success === false) {
+                    // Blocked by the plan gate (#911) or failed: say so plainly
+                    // instead of a misleading "Imported 0/0 facts".
+                    process.stderr.write(`import failed: ${String(importResult.error ?? 'unknown error')}\n`);
+                    process.exitCode = 1;
+                  } else if (importResult.dry_run) {
                     const chunks = importResult.total_chunks as number | undefined;
                     if (chunks !== undefined) {
                       process.stdout.write(

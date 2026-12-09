@@ -51,7 +51,7 @@ Current stable versions (2026-12-04): OpenClaw plugin `@totalreclaw/totalreclaw`
 
 "CLI" means the action is a terminal command (`tr <command>` or `openclaw totalreclaw <command>`), not an agent tool.
 
-> **Import is a Pro feature on the managed service.** On the MCP server, import works only with a self-hosted server.
+> **Import is a Pro feature on the managed service.** Hermes and OpenClaw check your plan before an import starts; a dry run works on every plan. On the MCP server, import works only with a self-hosted server.
 
 ---
 

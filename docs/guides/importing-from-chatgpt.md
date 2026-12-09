@@ -116,7 +116,7 @@ This parses your data and shows an estimate: `total_chunks`, `est_facts`, `est_m
 
 ## Tier gating
 
-- **Import is a Pro feature on the managed service.** On the free tier, Hermes stops before it extracts or stores anything and offers the upgrade link.
+- **Import is a Pro feature on the managed service.** On the free tier, Hermes and OpenClaw stop before they extract or store anything and offer the upgrade link. If TotalReclaw cannot check your plan (for example, the billing service is briefly unreachable), the import does not start; try again a minute later.
 - **Pro tier**: up to 3,000 memories/month (see [totalreclaw.xyz/pricing](https://totalreclaw.xyz/pricing)). Every imported memory counts toward that monthly allowance. Run a dry run first: it shows the estimated number of memories and the time the import will take, without storing anything.
 - **Self-hosted server**: no tier limits.
 

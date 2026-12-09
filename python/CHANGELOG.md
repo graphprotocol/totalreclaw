@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Import plan gate uses core `import_tier_gate` and fails closed (#911).** `totalreclaw_import_from` and `totalreclaw_import_batch` now share one check (`totalreclaw.import_gate`). It calls core `import_tier_gate` when the installed `totalreclaw-core` has it, and otherwise runs a local copy with the same rules (pinned by `tests/parity/fixtures/import-gate-v1.json`). Behaviour change: if the billing check fails, the import is now **blocked** with `reason: "tier_unknown"` and a "try again" message. Before, it was let through. Import is Pro-only on the managed service, and Hermes always uses the managed service. The block message no longer hard-codes a price (prices come from Stripe).
+
 ### Fixed
 
 - **Staging E2E for fact ids on DataEdge V1 and V2 (verifies the fact-ids entry under 2.7.0).** No product code. `python/tests/e2e/fact_ids_staging_e2e.py` drives the real client and the Hermes tools against the staging relay with a throwaway account: every flow that names a fact by id, with the bare payload id and with the `<sender>:<payload id>` form, a missing or foreign id that must change nothing, and a forget that is confirmed only by an inactive row. It refuses to write unless billing resolves a staging DataEdge. `fact_ids_staging_e2e_dry_run.py` next to it runs the same script offline on the in-memory DataEdge (`tests/fakes/fake_dataedge.py`), with a stub embedding or with the real model from the local cache. First run on staging V1: 96 of 96 checks (2026-12-03). The run on V2 follows the relay switch. Also fixes a stale assertion in `tests/test_staging_integration.py`: `forget` has returned a mapping since #768, so `is True` failed every successful forget.

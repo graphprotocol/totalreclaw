@@ -30,6 +30,7 @@ import {
 import { resolveLLMConfig, chatCompletion } from '../llm/llm-client.js';
 import { encrypt } from '../crypto/crypto.js';
 import type { OpenClawPluginApi, SmartImportContext } from '../runtime/types.js';
+import { importTierGate, importGateBlockedMessage } from './import-gate.js';
 
 const __cjsRequire = createRequire(import.meta.url);
 
@@ -43,8 +44,18 @@ type StoreExtractedFacts = (
   opts?: { skipStoreGate?: boolean; judge?: boolean },
 ) => Promise<number>;
 let _storeExtractedFacts: StoreExtractedFacts | null = null;
-export function configureImportRuntime(deps: { storeExtractedFacts: StoreExtractedFacts }): void {
+
+// The account's plan for the import gate (#911), injected from index.ts (it
+// needs the relay URL + auth key). `tier` is null when the billing check failed.
+export type GetImportPlan = () => Promise<{ managed: boolean; tier: string | null }>;
+let _getImportPlan: GetImportPlan | null = null;
+
+export function configureImportRuntime(deps: {
+  storeExtractedFacts: StoreExtractedFacts;
+  getImportPlan?: GetImportPlan;
+}): void {
   _storeExtractedFacts = deps.storeExtractedFacts;
+  _getImportPlan = deps.getImportPlan ?? null;
 }
 function storeExtractedFacts(
   facts: ExtractedFact[],
@@ -166,6 +177,31 @@ export async function handlePluginImportFrom(
           importance: f.importance,
         })),
         warnings: parseResult.warnings,
+      };
+    }
+
+    // ── Import plan gate (#911): import is a Pro feature on the managed
+    // service. Runs after the dry run (free users can still preview) and
+    // before any extraction or write. No plan source configured → plan
+    // unknown → blocked (fail closed).
+    let plan: { managed: boolean; tier: string | null } = { managed: true, tier: null };
+    if (_getImportPlan) {
+      try {
+        plan = await _getImportPlan();
+      } catch (err) {
+        logger.warn(`Import plan check failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    const gate = importTierGate(plan.managed, plan.tier);
+    if (!gate.allowed) {
+      _importInProgress = false;
+      return {
+        success: false,
+        blocked: true,
+        reason: gate.reason,
+        ...(gate.tier ? { tier: gate.tier } : {}),
+        import_id: importId,
+        error: importGateBlockedMessage(gate),
       };
     }
 
