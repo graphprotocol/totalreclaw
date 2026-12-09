@@ -106,6 +106,7 @@ async def test_import_batch_reuses_engine_across_calls(monkeypatch):
     # consent + tier gates and state bookkeeping are covered elsewhere;
     # this test isolates engine-instance caching.
     monkeypatch.setattr(tools, "_disclosure_consent_ok", lambda *a, **k: True)
+    monkeypatch.setattr(tools, "_check_import_tier_gate", AsyncMock(return_value=None))
     monkeypatch.setattr(tools, "write_import_state", lambda *a, **k: None, raising=False)
 
     # Stub process_batch so we don't trip on missing adapters / files / LLMs.
@@ -161,6 +162,7 @@ async def test_import_batch_content_only_creates_fresh_engine(monkeypatch):
     # consent + tier gates and state bookkeeping are covered elsewhere;
     # this test isolates engine-instance caching.
     monkeypatch.setattr(tools, "_disclosure_consent_ok", lambda *a, **k: True)
+    monkeypatch.setattr(tools, "_check_import_tier_gate", AsyncMock(return_value=None))
     monkeypatch.setattr(tools, "write_import_state", lambda *a, **k: None, raising=False)
 
     async def fake_process_batch(self, **kwargs):

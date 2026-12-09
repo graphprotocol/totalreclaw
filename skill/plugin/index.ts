@@ -832,7 +832,20 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
       void handlePluginImportFrom(
         { source: activeImport.source, file_path: activeImport.file_path, resume_id: activeImport.import_id },
         logger,
-      ).catch((err: unknown) => {
+      ).then((result) => {
+        if (!result.blocked) return;
+        // Import plan gate (#911). Not Pro: stop resuming this import on every
+        // start. Plan unknown: may be temporary, keep it resumable.
+        logger.warn(`Import ${activeImport.import_id}: auto-resume blocked (${String(result.reason)}): ${String(result.error)}`);
+        if (result.reason === 'import_is_pro_only') {
+          writeImportState({
+            ...activeImport,
+            status: 'failed',
+            last_updated: new Date().toISOString(),
+            errors: [...(activeImport.errors ?? []), String(result.error)],
+          });
+        }
+      }).catch((err: unknown) => {
         const msg = err instanceof Error ? err.message : String(err);
         logger.warn(`Import ${activeImport.import_id}: auto-resume failed: ${msg}`);
       });
@@ -2021,7 +2034,36 @@ async function storeExtractedFacts(
 // Import subsystem extracted to ./import/import-runtime.ts.
 // storeExtractedFacts is injected below (it closes over plugin session state).
 // ---------------------------------------------------------------------------
-configureImportRuntime({ storeExtractedFacts });
+/**
+ * The account's plan for the import gate (#911). Asks the relay for the
+ * current tier (a user who just upgraded must not be blocked by a stale
+ * cache). If the relay cannot be reached, a cached tier from the last two
+ * hours is used; with neither, tier is null and the gate blocks (fail closed).
+ */
+async function getImportPlan(): Promise<{ managed: boolean; tier: string | null }> {
+  if (!isSubgraphMode()) return { managed: false, tier: null };
+  const walletAddr = subgraphOwner || userId || '';
+  if (authKeyHex && walletAddr) {
+    try {
+      const resp = await fetch(
+        `${CONFIG.serverUrl}/v1/billing/status?wallet_address=${encodeURIComponent(walletAddr)}`,
+        {
+          method: 'GET',
+          headers: buildRelayHeaders({ 'Authorization': `Bearer ${authKeyHex}`, 'Accept': 'application/json' }),
+        },
+      );
+      if (resp.ok) {
+        const data = await resp.json() as Record<string, unknown>;
+        return { managed: true, tier: typeof data.tier === 'string' ? data.tier : null };
+      }
+    } catch {
+      // Relay unreachable: fall back to the cached tier below.
+    }
+  }
+  return { managed: true, tier: readBillingCache()?.tier ?? null };
+}
+
+configureImportRuntime({ storeExtractedFacts, getImportPlan });
 
 // ---------------------------------------------------------------------------
 // buildRecallDeps — bind the real recall pipeline into the closures the
@@ -3039,7 +3081,12 @@ const plugin = {
                   // Human-readable summary. The handler already returns a
                   // `message` for chunked (background) imports; for direct
                   // stores + dry runs, synthesize a short summary.
-                  if (importResult.dry_run) {
+                  if (importResult.success === false) {
+                    // Blocked by the plan gate (#911) or failed: say so plainly
+                    // instead of a misleading "Imported 0/0 facts".
+                    process.stderr.write(`import failed: ${String(importResult.error ?? 'unknown error')}\n`);
+                    process.exitCode = 1;
+                  } else if (importResult.dry_run) {
                     const chunks = importResult.total_chunks as number | undefined;
                     if (chunks !== undefined) {
                       process.stdout.write(

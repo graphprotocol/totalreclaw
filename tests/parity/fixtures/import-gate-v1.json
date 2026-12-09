@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "description": "Import plan gate, graphprotocol/totalreclaw#911. Import is a Pro feature on the managed service. Inputs: managed (bool), tier (string or null, as the relay's /v1/billing/status returns it; null = the billing check failed). Output: the canonical JSON of core import_tier_gate. The tier is trimmed and lowercased; an empty tier counts as unknown. Unknown blocks (fail closed).",
+  "cases": [
+    { "name": "self-hosted, no tier", "managed": false, "tier": null, "expected": "{\"allowed\":true,\"reason\":\"self_hosted\"}" },
+    { "name": "self-hosted ignores free tier", "managed": false, "tier": "free", "expected": "{\"allowed\":true,\"reason\":\"self_hosted\"}" },
+    { "name": "pro", "managed": true, "tier": "pro", "expected": "{\"allowed\":true,\"reason\":\"pro\"}" },
+    { "name": "pro, mixed case and whitespace", "managed": true, "tier": "  Pro\n", "expected": "{\"allowed\":true,\"reason\":\"pro\"}" },
+    { "name": "free", "managed": true, "tier": "free", "expected": "{\"allowed\":false,\"reason\":\"import_is_pro_only\",\"tier\":\"free\"}" },
+    { "name": "free, upper case", "managed": true, "tier": "FREE", "expected": "{\"allowed\":false,\"reason\":\"import_is_pro_only\",\"tier\":\"free\"}" },
+    { "name": "unrecognised tier blocks", "managed": true, "tier": "trial", "expected": "{\"allowed\":false,\"reason\":\"import_is_pro_only\",\"tier\":\"trial\"}" },
+    { "name": "pro prefix is not pro", "managed": true, "tier": "professional", "expected": "{\"allowed\":false,\"reason\":\"import_is_pro_only\",\"tier\":\"professional\"}" },
+    { "name": "billing check failed", "managed": true, "tier": null, "expected": "{\"allowed\":false,\"reason\":\"tier_unknown\"}" },
+    { "name": "empty tier is unknown", "managed": true, "tier": "", "expected": "{\"allowed\":false,\"reason\":\"tier_unknown\"}" },
+    { "name": "whitespace tier is unknown", "managed": true, "tier": "   ", "expected": "{\"allowed\":false,\"reason\":\"tier_unknown\"}" }
+  ]
+}
