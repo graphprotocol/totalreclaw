@@ -98,6 +98,7 @@ export async function handlePluginImportFrom(
   params: Record<string, unknown>,
   logger: OpenClawPluginApi['logger'],
 ): Promise<Record<string, unknown>> {
+  const priorInProgress = _importInProgress;
   _importInProgress = true;
   const startTime = Date.now();
 
@@ -194,7 +195,8 @@ export async function handlePluginImportFrom(
     }
     const gate = importTierGate(plan.managed, plan.tier);
     if (!gate.allowed) {
-      _importInProgress = false;
+      // Restore, don't clear: another import may really be running.
+      _importInProgress = priorInProgress;
       return {
         success: false,
         blocked: true,

@@ -832,7 +832,20 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
       void handlePluginImportFrom(
         { source: activeImport.source, file_path: activeImport.file_path, resume_id: activeImport.import_id },
         logger,
-      ).catch((err: unknown) => {
+      ).then((result) => {
+        if (!result.blocked) return;
+        // Import plan gate (#911). Not Pro: stop resuming this import on every
+        // start. Plan unknown: may be temporary, keep it resumable.
+        logger.warn(`Import ${activeImport.import_id}: auto-resume blocked (${String(result.reason)}): ${String(result.error)}`);
+        if (result.reason === 'import_is_pro_only') {
+          writeImportState({
+            ...activeImport,
+            status: 'failed',
+            last_updated: new Date().toISOString(),
+            errors: [...(activeImport.errors ?? []), String(result.error)],
+          });
+        }
+      }).catch((err: unknown) => {
         const msg = err instanceof Error ? err.message : String(err);
         logger.warn(`Import ${activeImport.import_id}: auto-resume failed: ${msg}`);
       });
