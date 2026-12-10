@@ -1,3 +1,9 @@
+# Changelog
+
+All notable changes to `@totalreclaw/totalreclaw` (the OpenClaw plugin) are documented here.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
 ## [3.5.0] - unreleased
 
 ### Added
@@ -8,12 +14,12 @@
 
 ### Dependencies
 
-- **`@totalreclaw/core` → 2.8.0-rc.3 (exact pin)**, for the same-fact judge functions (rc.1) and the query stop-word filter (rc.3).
+- **`@totalreclaw/core` → `^2.8.0`**, for the same-fact judge functions (rc.1) and the query stop-word filter (rc.3).
 - **`@totalreclaw/core` 2.6.0-rc.1 → 2.7.0.** Outputs verified byte-identical; `liveDecayScore` stays local until the next core minor.
 
 ### Changed
 
-- **Search queries drop English stop-word trapdoors (query stop-word plan, P2).** Every path that builds word trapdoors from a query now uses core's `generateQueryBlindIndices`, which skips stop words such as "the", "what" and "my" (a query made only of stop words keeps today's trapdoors): auto-recall in both prompt hooks, native `memory_search`, the existing-memories lookup for extraction, and the candidate queries of both write gates (the explicit-save gate and the auto-extraction gate in `storeExtractedFacts`). The gate query lists are separate from the indices stored with a fact. Writes are unchanged: stored indices, the update path and `tr-cli` still index every word with `generateBlindIndices`, so there is no on-chain change. The core pin is exactly `2.8.0-rc.3`, which exports the function; there is no fallback to the unfiltered one. Staging check: the Hermes and MCP QA re-run of this RC train (plan section 5). Tests: `query-stop-words.test.ts`.
+- **Search queries drop English stop-word trapdoors (query stop-word plan, P2).** Every path that builds word trapdoors from a query now uses core's `generateQueryBlindIndices`, which skips stop words such as "the", "what" and "my" (a query made only of stop words keeps today's trapdoors): auto-recall in both prompt hooks, native `memory_search`, the existing-memories lookup for extraction, and the candidate queries of both write gates (the explicit-save gate and the auto-extraction gate in `storeExtractedFacts`). The gate query lists are separate from the indices stored with a fact. Writes are unchanged: stored indices, the update path and `tr-cli` still index every word with `generateBlindIndices`, so there is no on-chain change. The core pin is `^2.8.0`, which exports the function; there is no fallback to the unfiltered one. Staging check: the Hermes and MCP QA re-run of this RC train (plan section 5). Tests: `query-stop-words.test.ts`.
 
 - **Auto-extraction uses the core write gate; importance no longer decides a replace.** The sink (`storeExtractedFacts`) now asks core `decideWrite` (auto mode) instead of `findBestNearDuplicate` plus `shouldSupersede`. A close match is a skip. Pinned facts are read from the blob and are never superseded by the sink. **Interim behaviour:** without a judge answer (no LLM, kill switch off, timeout), a close auto match that is not an UPDATE with an id is now skipped, where the old importance rule superseded it; the judge restores replaces.
 - **`memory_save` never replaces silently.** On a close match it writes nothing and returns `possible_duplicate` with the existing fact (`existing_fact_id`, `existing_text`, `similarity`, `pinned`). An exact restatement returns `already_stored`. New parameters: `replaces` (id of the fact the new text corrects; the old fact is tombstoned after the new one is stored), `force` (keep both) and `confirm_token` (replacing a pinned fact asks the user first: "This memory is pinned. Replace it anyway?"). The tool description and `SKILL.md` describe the new `stored: 0` results.
@@ -43,7 +49,7 @@
 - **`openclaw totalreclaw pair` over an existing account is refused at start whenever the effective mode is local** (not only with an explicit `--local`), for example when no relay runner is available.
 - **Fact ids on DataEdge V1 and V2.** The V2 subgraph keys a fact by `<owner lowercase>:<payload id>`, V1 by the bare payload id; the plugin looked facts up by bare id, so on V2 pin, unpin, retype, set_scope, `memory_get`, `replaces` and `tr forget` found nothing. Raw subgraph ids now stay inside query code (`subgraph/fact-ids.ts`, on `@totalreclaw/core` 2.8.0: the dependency moves from `2.8.0-rc.3` to `^2.8.0`). Tools, results, tombstones, `superseded_by`, confirm tokens and `decisions.jsonl` lookups use the payload id; input accepts either form in any case. By-id reads are one owner-scoped `id_in` query. Another account's id is refused before any write. A fact the subgraph does not return is never read as "not pinned" (a DELETE of an unreadable target is skipped, an UPDATE is stored as an ADD). A forget is confirmed only by an inactive row, never by a missing one; `tr forget --json` adds `partial: true` when the subgraph has not confirmed yet. Search and export list payload ids. Tests run on in-memory V1- and V2-shaped subgraphs. Port of the Python change (public #874).
 - **A DataEdge switch no longer breaks writes for up to 2 hours (internal#871).** When the relay rejects a write at the sponsor stage with `sponsorship_call_not_allowed`, the plugin drops its billing cache, re-reads `/v1/billing/status` once and, if `data_edge_address` changed, rebuilds the same write (same payloads and fact ids) against the new address and retries once. Same address or a failed re-fetch gives the original error. At most one re-fetch per write call and one per 60 s per process. With `TOTALRECLAW_DATA_EDGE_ADDRESS` set nothing is re-fetched, and the error says the override may name a retired DataEdge. Single and batch writes; keys, signing and the protobuf payload are unchanged.
-- **Pro tier copy is 3,000 memories/month, not 1,500.** Stripe is the source of truth (Free 250/month, Pro 3,000/month). Updated the upgrade tool descriptions in `skill.json`. Text only; no behaviour change.
+- **Tier and upgrade copy no longer states quota numbers, and the quota warning is tier-aware (#742, #788).** The `totalreclaw_upgrade` tool description said "Pro (1,500 memories/month on Gnosis mainnet)"; it now says "Pro (higher monthly memory cap; exact figures via totalreclaw_status)". The >80% quota warning comes from `billing/quota-warning.ts`: a Pro user gets a reset notice with no upgrade pitch, and no warning is shown when the relay sent no limit. The caps come from `/v1/billing/status`, which the relay sources from Stripe (Free 250/month, Pro 3,000/month). `copy-guard.test.ts` pins `index.ts` and `skill.json` against "1,500", "3,000 memories", "unlimited memories" and "stored on testnet".
 
 ### Security
 
@@ -60,12 +66,6 @@
 - **[#639] `tr remember` / `tr forget` in human mode (no `--json`) reported failure for operations that had already succeeded on-chain.** Both human-mode success logs referenced an undefined variable — `result.txHash` where the batch-submit result in scope is named `submitResult` — so once the UserOp had landed, the template literal threw `ReferenceError: result is not defined`, the surrounding catch swallowed it, and the user saw `remember failed: result is not defined` (same for `forget`) for a write that was in fact committed on-chain. The worst consequence is the invited re-run: believing the first attempt failed, a user or agent would store the fact (or tombstone) a second time. The `--json` path was never affected — it reads `submitResult` correctly — so agent callers got truthful output; only the human-readable log lied. The fix is two tokens: both logs now print `submitResult.txHash`. ([#639](https://github.com/p-diogo/totalreclaw/issues/639))
 
   **Why no gate caught it:** the package build runs `tsc --noCheck` (transpile-only) and the package had no typecheck script at all, so nothing ever type-checked `cli/tr-cli.ts`; the existing CLI test asserted only `--json`-mode output shape via static source analysis, leaving human mode with zero coverage. This release adds an ungated `npm run typecheck` (`tsc --noEmit`) as a follow-up handle — the tree still carries ~30 pre-existing type errors unrelated to this fix, so it is deliberately NOT wired into any gate (test runner, CI, prepack) yet — plus static regression assertions in `cli/tr-cli-json-output.test.ts` that both handlers' human-mode success logs report `submitResult.txHash` and contain no unqualified `result.txHash` (verified to fail against the pre-fix source).
-
-# Changelog
-
-All notable changes to `@totalreclaw/totalreclaw` (the OpenClaw plugin) are documented here.
-
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [3.4.4] — 2026-08-05
 

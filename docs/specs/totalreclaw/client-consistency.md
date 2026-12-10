@@ -206,7 +206,7 @@ Every client reading `POST /v1/subgraph` must classify a non-2xx response the sa
 | Case | Status | Body (relevant keys) | Headers |
 |---|---|---|---|
 | Legacy read quota | 403 | `{"error":"quota_exceeded","message":"...","upgrade_url":"..."}` | none |
-| New read quota (`READ_QUOTA_MODE=enforce`) | 429 | `{"error":"read_quota_exceeded","error_code":"read_quota_exceeded","message","tier","limit","used","resets_at","retry_after","upgrade_url"|null}` | `Retry-After: <s>` |
+| New read quota (`READ_QUOTA_MODE=enforce`) | 429 | `{"error":"read_quota_exceeded","error_code":"read_quota_exceeded","message","tier","limit","used","resets_at","retry_after","upgrade_url"\|null}` | `Retry-After: <s>` |
 | Rate limit | 429 | `{"success":false,"error":"...","retry_after":N}`, plus `error_code:"rate_limited"` | `Retry-After` |
 
 **Matching rule:** compare `error_code` first, then `error`, by **string equality only** — never substring (`read_quota_exceeded` contains the substring `quota_exceeded`). First match wins: (1) `code == "read_quota_exceeded"` at any status; (2) `status == 403 and code == "quota_exceeded"`; (3) `status == 429`; (4) otherwise a plain (non-blocking) read error. A 403 with a non-JSON or unrecognized body is NOT quota.
