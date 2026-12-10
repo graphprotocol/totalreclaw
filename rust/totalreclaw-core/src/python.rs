@@ -58,6 +58,7 @@ mod bind_extraction;
 mod bind_reranker;
 mod bind_wallet;
 mod bind_userop;
+mod bind_login;
 mod bind_store;
 mod bind_search;
 mod bind_kg;
@@ -72,6 +73,7 @@ pub(crate) use bind_extraction::*;
 pub(crate) use bind_reranker::*;
 pub(crate) use bind_wallet::*;
 pub(crate) use bind_userop::*;
+pub(crate) use bind_login::*;
 pub(crate) use bind_store::*;
 pub(crate) use bind_search::*;
 pub(crate) use bind_kg::*;
@@ -191,6 +193,15 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(py_sign_userop, m)?)?;
         m.add_function(wrap_pyfunction!(py_build_single_calldata_from_prepared, m)?)?;
         m.add_function(wrap_pyfunction!(py_build_batch_calldata_from_prepared, m)?)?;
+    }
+
+    // Owner-signed relay login (#66) — feature-gated: managed
+    #[cfg(feature = "managed")]
+    {
+        m.add_function(wrap_pyfunction!(py_login_message, m)?)?;
+        m.add_function(wrap_pyfunction!(py_login_digest, m)?)?;
+        m.add_function(wrap_pyfunction!(py_sign_login, m)?)?;
+        m.add_function(wrap_pyfunction!(py_recover_login_signer, m)?)?;
     }
 
     // Search pipeline — feature-gated: managed

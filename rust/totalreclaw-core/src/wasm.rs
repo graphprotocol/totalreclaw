@@ -40,6 +40,7 @@ mod bind_extraction;
 mod bind_reranker;
 mod bind_wallet;
 mod bind_userop;
+mod bind_login;
 mod bind_store;
 mod bind_search;
 mod bind_kg;

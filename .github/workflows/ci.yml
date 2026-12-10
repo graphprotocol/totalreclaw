@@ -402,6 +402,8 @@ jobs:
         run: cd python && python -m pytest ../tests/parity/test_fact_ids_parity.py -v -p no:cacheprovider
       - name: Query stop-word filter — PyO3 parity
         run: cd python && python -m pytest ../tests/parity/test_query_blind_indices_parity.py -v -p no:cacheprovider
+      - name: Login signer vectors — PyO3 parity (totalreclaw-relay#66)
+        run: cd python && python -m pytest ../tests/parity/test_login_parity.py -v -p no:cacheprovider
       # Hermes runs its own bundled Python 3.14. Install the client there with
       # --only-binary :all:, reusing the abi3 core wheel built above, so any
       # dependency (core included) that would need a compiler on 3.14 fails
@@ -498,6 +500,8 @@ jobs:
         run: cd tests/parity && npx tsx same-fact-judge-parity.test.ts
       - name: Fact ids on DataEdge V1 + V2 — WASM parity, and the subgraph mapping's compositeId
         run: cd tests/parity && npx tsx fact-ids-parity.test.ts
+      - name: Login signer vectors (TS/WASM side, totalreclaw-relay#66)
+        run: cd tests/parity && npx tsx login-parity.test.ts
 
   # NOTE: Relay unit tests run in the private totalreclaw-relay repo CI.
   # This job runs the E2E smoke test against a real relay + PostgreSQL
