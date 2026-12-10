@@ -28,6 +28,7 @@ import asyncio
 import inspect
 import json
 import logging
+import os
 import random
 import time
 from dataclasses import dataclass, field
@@ -455,9 +456,11 @@ class _StageError(RuntimeError):
     """A JSON-RPC rejection tagged with the stage that produced it. The
     message text is exactly what the old code raised."""
 
-    def __init__(self, message: str, stage: str) -> None:
+    def __init__(self, message: str, stage: str, rpc_error: Optional[dict] = None) -> None:
         super().__init__(message)
         self.stage = stage
+        #: The parsed JSON-RPC ``error`` object, when the relay sent one.
+        self.rpc_error = rpc_error
 
 
 class _SendAmbiguous(RuntimeError):
@@ -1324,11 +1327,13 @@ async def _resend_lost(lost: list, base: dict) -> None:
             rec.hashes[-1], "lost", rec.fact_ids,
         )
         try:
-            await _submit_userop_once(
+            _, new = await _once_with_refresh(dict(
                 kind=rec.kind, payloads=list(rec.payloads), confirm="accept",
                 deadline_s=None, fact_ids=list(rec.fact_ids), on_lost=rec.on_lost,
                 lost_sink=None, resends=rec.resends + 1, **base,
-            )
+            ))
+            if new is not None:
+                base["data_edge_address"] = new     # later re-sends go straight there
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001
@@ -1467,7 +1472,10 @@ async def _build_sign_send(
         user_op["paymasterVerificationGasLimit"] = sp["paymasterVerificationGasLimit"]
         user_op["paymasterPostOpGasLimit"] = sp["paymasterPostOpGasLimit"]
     elif "error" in sponsor_data:
-        raise _StageError(f"{sponsor_fail_msg}{sponsor_data['error']}", "sponsor")
+        raise _StageError(
+            f"{sponsor_fail_msg}{sponsor_data['error']}", "sponsor",
+            sponsor_data["error"] if isinstance(sponsor_data["error"], dict) else None,
+        )
     else:
         raise _StageError("pm_sponsorUserOperation returned no result or error", "sponsor")
 
@@ -1497,11 +1505,14 @@ async def _build_sign_send(
         err = _jsonrpc_error_from_http(exc)
         if err is not None:
             att["sending"] = False
-            raise _StageError(f"{send_fail_msg}{err}", "send") from exc
+            raise _StageError(f"{send_fail_msg}{err}", "send", err if isinstance(err, dict) else None) from exc
         raise _SendAmbiguous(exc) from exc
     att["sending"] = False
     if "error" in send_data:
-        raise _StageError(f"{send_fail_msg}{send_data['error']}", "send")
+        raise _StageError(
+            f"{send_fail_msg}{send_data['error']}", "send",
+            send_data["error"] if isinstance(send_data["error"], dict) else None,
+        )
     returned = send_data.get("result", "")
     if not returned:
         logger.warning("bundler returned no op hash; using the locally computed %s", local_hash)
@@ -1569,22 +1580,130 @@ async def _await_fate(
         await _sleep(_poll_delay(_now() - start))
 
 
+# ---------------------------------------------------------------------------
+# DataEdge address refresh after a sponsorship rejection (internal#871)
+# ---------------------------------------------------------------------------
+#
+# The relay's paymaster sponsors calls to the CURRENT DataEdge only. A client
+# that read ``data_edge_address`` before a DataEdge switch keeps the old one for
+# the life of its process, and every write is rejected at the sponsor stage
+# (JSON-RPC ``data.reason == "sponsorship_call_not_allowed"``), before anything
+# is sent. The client registers a refresher per Smart Account; ``_submit_userop``
+# asks it for the current address on that one error and rebuilds the same write
+# (same payloads, same fact ids; nothing was sent, so no nonce is pinned) to the
+# new target, once.
+
+SPONSORSHIP_REJECTED_REASON = "sponsorship_call_not_allowed"
+DATA_EDGE_ENV_OVERRIDE = "TOTALRECLAW_DATA_EDGE_ADDRESS"
+
+#: sender (lowercase) -> weak reference to an async ``refresher(used_address)``
+#: returning the address to retry with, or ``None`` (keep the original error).
+_DATA_EDGE_REFRESHERS: dict[str, Any] = {}
+
+
+def register_data_edge_refresher(sender: str, refresher: Callable[[Optional[str]], Any]) -> None:
+    """Register ``async refresher(used_address) -> Optional[str]`` for ``sender``.
+    Held weakly (bound methods) so a dropped client is not kept alive."""
+    import weakref
+    try:
+        ref: Any = weakref.WeakMethod(refresher)  # type: ignore[arg-type]
+    except TypeError:
+        ref = (lambda r=refresher: r)
+    _DATA_EDGE_REFRESHERS[sender.lower()] = ref
+
+
+class DataEdgeOverrideInUse(Exception):
+    """Raised by a refresher: the DataEdge address in use came from
+    ``TOTALRECLAW_DATA_EDGE_ADDRESS``, so it must not be re-read."""
+
+
+def _rpc_reason(err: Any) -> Optional[str]:
+    if isinstance(err, dict):
+        data = err.get("data")
+        if isinstance(data, dict) and isinstance(data.get("reason"), str):
+            return data["reason"]
+    return None
+
+
+def _is_sponsorship_rejection(exc: BaseException) -> bool:
+    """The relay refused to sponsor the call target BEFORE forwarding anything
+    upstream. Structural: only a definite JSON-RPC rejection (a stage error that
+    carries the parsed error object, or an HTTP error whose JSON-RPC body is
+    parsed) with ``data.reason == "sponsorship_call_not_allowed"``. Never the
+    text of an error, and never a :class:`UserOpAmbiguousError` (a maybe-stored
+    write must not be rebuilt: #646/#650)."""
+    if isinstance(exc, (UserOpAmbiguousError, _SendAmbiguous)):
+        return False
+    if isinstance(exc, _StageError):
+        return _rpc_reason(exc.rpc_error) == SPONSORSHIP_REJECTED_REASON
+    if isinstance(exc, httpx.HTTPStatusError):
+        return _rpc_reason(_jsonrpc_error_from_http(exc)) == SPONSORSHIP_REJECTED_REASON
+    return False
+
+
+async def _refreshed_data_edge(sender: str, used: Optional[str], exc: BaseException) -> Optional[str]:
+    """New DataEdge address to retry with, ``None`` to keep the original error.
+    Raises the original error with a hint when the address in use came from the
+    env override (the refresher says so)."""
+    ref = _DATA_EDGE_REFRESHERS.get(sender.lower())
+    refresher = ref() if ref is not None else None
+    if refresher is None:
+        return None
+    try:
+        new = await refresher(used)
+    except DataEdgeOverrideInUse:
+        raise _StageError(
+            f"{exc} (hint: the DataEdge address in use comes from {DATA_EDGE_ENV_OVERRIDE} "
+            f"and may name a retired DataEdge; unset it or update it to the relay's "
+            f"current DataEdge)",
+            "sponsor", getattr(exc, "rpc_error", None),
+        ) from exc
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        logger.warning("DataEdge address re-read failed: %s", str(e)[:200])
+        return None
+    if not new or (used and new.lower() == used.lower()):
+        return None
+    return new
+
+
+async def _once_with_refresh(kw: dict) -> tuple[str, Optional[str]]:
+    """:func:`_submit_userop_once` with ``kw``; on a sponsorship rejection
+    (nothing was sent) rebuild the SAME write once against the current DataEdge.
+    Returns ``(result, new_address_or_None)``."""
+    try:
+        return await _submit_userop_once(**kw), None
+    except Exception as e:
+        if not _is_sponsorship_rejection(e):
+            raise
+        new = await _refreshed_data_edge(kw["sender"], kw.get("data_edge_address"), e)
+        if new is None:
+            raise
+        return await _submit_userop_once(**{**kw, "data_edge_address": new}), new
+
+
 async def _submit_userop(**kw) -> str:
     """:func:`_submit_userop_once`, then a re-send (once) of every earlier write
-    of this account that the gate proved replaced or dropped (#646/#650)."""
+    of this account that the gate proved replaced or dropped (#646/#650).
+
+    On a sponsorship rejection (the DataEdge changed under a running client,
+    internal#871) the same write is rebuilt once against the current DataEdge."""
     lost: list = []
-    base = {k: kw[k] for k in (
+    keys = (
         "sender", "eoa_address", "eoa_private_key", "relay_url", "auth_key_hex",
         "wallet_address", "chain_id", "client_id", "session_id", "data_edge_address", "profile",
-    )}
+    )
     try:
-        result = await _submit_userop_once(**kw, lost_sink=lost, resends=0)
+        result, new = await _once_with_refresh({**kw, "lost_sink": lost, "resends": 0})
+        if new is not None:
+            kw = {**kw, "data_edge_address": new}
     except Exception:
         if lost:
-            await _resend_lost(lost, base)
+            await _resend_lost(lost, {k: kw[k] for k in keys})
         raise
     if lost:
-        await _resend_lost(lost, base)
+        await _resend_lost(lost, {k: kw[k] for k in keys})
     return result
 
 

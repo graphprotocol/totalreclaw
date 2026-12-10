@@ -84,7 +84,8 @@ Hermes provides `session_search` for the local session DB, which has limited ret
 
 Pattern is always **recall first → mutate second**, because the mutation tools need `fact_id`:
 
-- `forget X` → `totalreclaw_recall("X")` → pick the right `fact_id` → `totalreclaw_forget(fact_id)`. Tombstones the fact (still retained for audit; recall filters it out). If X is also in Hermes' built-in memory, remove it there too (`memory` tool, action `remove`).
+- **Call `totalreclaw_forget` ONLY when the user asks to forget, delete or remove a memory.** When the user corrects or contradicts a stored memory (a new car, a new city, a changed preference), you MUST NOT forget the old one, and you MUST NEVER drop it on your own as "stale". Call `totalreclaw_remember` with `replaces=<old fact id>` (the old memory stays in history), or leave it to automatic extraction. If you are unsure whether the user wants a memory removed, ask.
+- When the user asks "forget X": `totalreclaw_recall("X")` → pick the right `fact_id` → `totalreclaw_forget(fact_id)`. Tombstones the fact (still retained for audit; recall filters it out). If X is also in Hermes' built-in memory, remove it there too (`memory` tool, action `remove`).
 - `pin X as canonical` → recall → `totalreclaw_pin(fact_id)`. Automatic extraction never updates or deletes a pinned fact, and pinned facts rank higher in recall when they match the query — pinning does not add a fact to every recall.
 - `unpin X` → recall → `totalreclaw_unpin(fact_id)`.
 - Memories marked `pinned: true` are ones the user chose to protect. Never forget a pinned memory unless the user asked to forget that specific memory. When the user reverses a pinned decision, remember the new decision and ask whether to unpin or remove the old one.
