@@ -133,11 +133,12 @@ async function main() {
     },
   });
   assert(resolved.chainId === 100, `resolved chainId is 100 (Gnosis) — got ${resolved.chainId}`);
+  const edge = String(resolved.dataEdgeAddress ?? '').toLowerCase();
   assert(
-    resolved.dataEdgeAddress.toLowerCase() === STAGING_DATA_EDGE.toLowerCase(),
+    edge === STAGING_DATA_EDGE.toLowerCase(),
     `resolved dataEdgeAddress is the STAGING DataEdge (${STAGING_DATA_EDGE}), not prod — got ${resolved.dataEdgeAddress}`,
   );
-  assert(resolved.dataEdgeAddress.toLowerCase() !== PROD_DATA_EDGE.toLowerCase(), 'resolved dataEdgeAddress is NOT the prod default');
+  assert(edge !== PROD_DATA_EDGE.toLowerCase(), 'resolved dataEdgeAddress is NOT the prod default');
 
   // 5. Build + encrypt a fact, submit on-chain via bundle-mode signing
   //    (ownerPrivateKeyHex, never a mnemonic).

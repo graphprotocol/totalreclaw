@@ -28,7 +28,19 @@ import { dirname, join } from "node:path";
 const require = createRequire(import.meta.url);
 const core = require("@totalreclaw/core");
 
-const RELAY = process.env.RELAY_URL || "https://api-staging.totalreclaw.xyz";
+const STAGING_RELAY = "https://api-staging.totalreclaw.xyz";
+const RELAY = process.env.RELAY_URL || STAGING_RELAY;
+// Staging only: refuse before any network call if RELAY_URL names anything but the staging relay.
+let relayOrigin = "";
+try {
+  relayOrigin = new URL(RELAY).origin;
+} catch {
+  /* refused below */
+}
+if (relayOrigin !== STAGING_RELAY) {
+  console.error("[e2e] refusing to run: RELAY_URL is not the staging relay");
+  process.exit(2);
+}
 const CHAIN_ID = 100; // Gnosis mainnet (single-chain)
 // The staging V2 DataEdge (contracts/deployed-addresses.json `stagingGnosisV2`); the staging subgraph indexes only it since 2026-12-03.
 const STAGING_DATA_EDGE = "0xd3Dce61eDBCFc76c781a617BEd722bBDC23a57C6";
@@ -68,7 +80,7 @@ async function relayFetch(path, opts = {}, authKeyHex, wallet) {
     ...(wallet ? { "X-Wallet-Address": wallet } : {}),
     ...(opts.headers || {}),
   };
-  const res = await fetch(`${RELAY}${path}`, { ...opts, headers });
+  const res = await fetch(`${RELAY}${path}`, { ...opts, headers, redirect: "error" });
   const text = await res.text();
   return { ok: res.ok, status: res.status, text };
 }
@@ -79,6 +91,7 @@ async function relayFetch(path, opts = {}, authKeyHex, wallet) {
 async function bundlerRpc(authKeyHex, wallet, method, params) {
   const res = await fetch(`${RELAY}/v1/bundler`, {
     method: "POST",
+    redirect: "error",
     headers: {
       "Content-Type": "application/json",
       "X-TotalReclaw-Client": "ts-spa-vault",
@@ -211,8 +224,12 @@ try {
   );
   const dataEdge = billing.data_edge_address;
   out(`relay data_edge_address: ${dataEdge}  (chain_id ${billing.chain_id}, env ${billing.environment})`);
+  const edgeOk = dataEdge?.toLowerCase() === STAGING_DATA_EDGE.toLowerCase();
   check("relay reports the STAGING DataEdge (0xd3Dc… V2), not prod (0xC445…)",
-    dataEdge?.toLowerCase() === STAGING_DATA_EDGE.toLowerCase());
+    edgeOk);
+  if (!edgeOk || billing.chain_id !== CHAIN_ID) {
+    throw new Error("refusing to write: the relay did not resolve the staging DataEdge on chain 100");
+  }
 
   // 1. WRITE a throwaway fact so there is something real to delete.
   const factId = randomUUID();
@@ -249,7 +266,7 @@ try {
   for (let i = 0; i < 30; i++) {
     await sleep(4000);
     const active = await subgraphFacts(authKeyHex, wallet, wallet, false);
-    if (active.some((f) => payloadId(wallet.toLowerCase(), f.id).toLowerCase() === factId.toLowerCase())) {
+    if (active.some((f) => payloadId(wallet, f.id) === factId)) {
       indexed = true;
       break;
     }
@@ -266,7 +283,7 @@ try {
   check("delete UserOp mined", !!del.receipt);
   out(`delete userOpHash: ${del.userOpHash}`);
 
-  // Rider 3a: receipt targeted the STAGING DataEdge (a DataEdge log at 0xE7a4…).
+  // Rider 3a: receipt targeted the STAGING DataEdge (a DataEdge log at 0xd3Dc… V2).
   const logs = del.receipt?.logs ?? del.receipt?.receipt?.logs ?? [];
   const hitStaging = logs.some((l) => (l.address || "").toLowerCase() === STAGING_DATA_EDGE.toLowerCase());
   const hitProd = logs.some((l) => (l.address || "").toLowerCase() === PROD_DATA_EDGE.toLowerCase());
@@ -278,7 +295,7 @@ try {
   for (let i = 0; i < 30; i++) {
     await sleep(4000);
     const all = await subgraphFacts(authKeyHex, wallet, wallet, true);
-    const row = all.find((f) => payloadId(wallet.toLowerCase(), f.id).toLowerCase() === factId.toLowerCase());
+    const row = all.find((f) => payloadId(wallet, f.id) === factId);
     if (row && row.isActive === false) {
       flipped = true;
       break;

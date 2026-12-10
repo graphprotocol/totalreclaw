@@ -35,7 +35,19 @@ import { dirname, join } from "node:path";
 const require = createRequire(import.meta.url);
 const core = require("@totalreclaw/core");
 
-const RELAY = process.env.RELAY_URL || "https://api-staging.totalreclaw.xyz";
+const STAGING_RELAY = "https://api-staging.totalreclaw.xyz";
+const RELAY = process.env.RELAY_URL || STAGING_RELAY;
+// Staging only: refuse before any network call if RELAY_URL names anything but the staging relay.
+let relayOrigin = "";
+try {
+  relayOrigin = new URL(RELAY).origin;
+} catch {
+  /* refused below */
+}
+if (relayOrigin !== STAGING_RELAY) {
+  console.error("[e2e] refusing to run: RELAY_URL is not the staging relay");
+  process.exit(2);
+}
 const CHAIN_ID = 100; // Gnosis mainnet (single-chain)
 // The staging V2 DataEdge (contracts/deployed-addresses.json `stagingGnosisV2`); the staging subgraph indexes only it since 2026-12-03.
 const STAGING_DATA_EDGE = "0xd3Dce61eDBCFc76c781a617BEd722bBDC23a57C6";
@@ -74,7 +86,7 @@ async function relayFetch(path, opts = {}, authKeyHex, wallet) {
     ...(wallet ? { "X-Wallet-Address": wallet } : {}),
     ...(opts.headers || {}),
   };
-  const res = await fetch(`${RELAY}${path}`, { ...opts, headers });
+  const res = await fetch(`${RELAY}${path}`, { ...opts, headers, redirect: "error" });
   const text = await res.text();
   return { ok: res.ok, status: res.status, text };
 }
@@ -82,6 +94,7 @@ async function relayFetch(path, opts = {}, authKeyHex, wallet) {
 async function bundlerRpc(authKeyHex, wallet, method, params) {
   const res = await fetch(`${RELAY}/v1/bundler`, {
     method: "POST",
+    redirect: "error",
     headers: {
       "Content-Type": "application/json",
       "X-TotalReclaw-Client": "ts-spa-vault",
@@ -122,7 +135,7 @@ async function factById(authKeyHex, wallet, id) {
   );
   const rows = data.facts ?? [];
   for (const want of ids) {
-    const row = rows.find((r) => r.id === want);
+    const row = rows.find((r) => r.id === want && r.owner?.toLowerCase() === owner);
     if (row) return row;
   }
   return null;
@@ -367,8 +380,12 @@ try {
   );
   const dataEdge = billing.data_edge_address;
   out(`relay data_edge_address: ${dataEdge}  (chain_id ${billing.chain_id}, env ${billing.environment})`);
+  const edgeOk = dataEdge?.toLowerCase() === STAGING_DATA_EDGE.toLowerCase();
   check("relay reports the STAGING DataEdge (0xd3Dc… V2), not prod (0xC445…)",
-    dataEdge?.toLowerCase() === STAGING_DATA_EDGE.toLowerCase());
+    edgeOk);
+  if (!edgeOk || billing.chain_id !== CHAIN_ID) {
+    throw new Error("refusing to write: the relay did not resolve the staging DataEdge on chain 100");
+  }
 
   const ctx = { authKeyHex, wallet, eoa, keys, dataEdge };
 

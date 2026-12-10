@@ -316,9 +316,11 @@ checks below pass, and the maintainer approves. Setting a production variable re
 5. Check that `/v1/billing/status` returns the V2 `data_edge_address` for a fresh test account.
 6. Run the §5 Step 3 E2E suites, including `--test B`. Its `DataEdge:` line must show `0xd3Dc…`,
    without `(default fallback)`. These still pin V1, so update them first if you use them:
-   `tests/e2e-batch/e2e-dep6-mcp-outer-fields.ts`, `tests/e2e-relay/docker-compose.yml`, the QA
-   export in `docs/guides/openclaw-setup.md`, and any host that sets
+   the QA export in `docs/guides/openclaw-setup.md`, and any host that sets
    `TOTALRECLAW_DATA_EDGE_ADDRESS` (it overrides billing).
+   These are V2-ready: `app/e2e/pin-onchain.mjs`, `app/e2e/delete-onchain.mjs`,
+   `app/e2e/retype-setscope-onchain.mjs`, `mcp/scripts/e2e-bundle-smoke.cjs`,
+   `mcp/scripts/e2e-dual-era-staging.cjs` and `python/tests/test_staging_pin_contract.py`.
    Also run the Python fact-ID E2E:
    `cd python && PYTHONPATH=src:. python tests/e2e/fact_ids_staging_e2e.py`. Its `S0 preflight` line
    must name DataEdge V2, and its `S1` line must show a `<sender>:<payload id>` subgraph ID.
