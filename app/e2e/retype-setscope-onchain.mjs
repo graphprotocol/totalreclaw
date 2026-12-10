@@ -22,6 +22,8 @@
  * ~19-min 429 window — NEVER re-register). The mnemonic + private key are
  * NEVER printed or logged. Only public data is emitted.
  *
+ * RELAY_URL may only name the staging relay; anything else exits 2 before any request.
+ *
  * Run: cd app && node e2e/retype-setscope-onchain.mjs
  */
 import { generateMnemonic } from "@scure/bip39";
@@ -35,9 +37,16 @@ import { dirname, join } from "node:path";
 const require = createRequire(import.meta.url);
 const core = require("@totalreclaw/core");
 
-const RELAY = process.env.RELAY_URL || "https://api-staging.totalreclaw.xyz";
+const STAGING_RELAY = "https://api-staging.totalreclaw.xyz";
+// Exact string only: no userinfo, path, query or other scheme gets through.
+const RELAY = String(process.env.RELAY_URL ?? "").trim().replace(/\/+$/, "") || STAGING_RELAY;
+if (RELAY !== STAGING_RELAY) {
+  console.error("[e2e] refusing to run: RELAY_URL must be exactly https://api-staging.totalreclaw.xyz");
+  process.exit(2);
+}
 const CHAIN_ID = 100; // Gnosis mainnet (single-chain)
-const STAGING_DATA_EDGE = "0xE7a4D2677B686e13775Ba9092631089e35F0BB91";
+// The staging V2 DataEdge (contracts/deployed-addresses.json `stagingGnosisV2`); the staging subgraph indexes only it since 2026-12-03.
+const STAGING_DATA_EDGE = "0xd3Dce61eDBCFc76c781a617BEd722bBDC23a57C6";
 const PROD_DATA_EDGE = "0xC445af1D4EB9fce4e1E61fE96ea7B8feBF03c5ca";
 const SECRET_FILE = join(dirname(fileURLToPath(import.meta.url)), "..", ".e2e-secret");
 
@@ -73,7 +82,7 @@ async function relayFetch(path, opts = {}, authKeyHex, wallet) {
     ...(wallet ? { "X-Wallet-Address": wallet } : {}),
     ...(opts.headers || {}),
   };
-  const res = await fetch(`${RELAY}${path}`, { ...opts, headers });
+  const res = await fetch(`${RELAY}${path}`, { ...opts, headers, redirect: "error" });
   const text = await res.text();
   return { ok: res.ok, status: res.status, text };
 }
@@ -81,6 +90,7 @@ async function relayFetch(path, opts = {}, authKeyHex, wallet) {
 async function bundlerRpc(authKeyHex, wallet, method, params) {
   const res = await fetch(`${RELAY}/v1/bundler`, {
     method: "POST",
+    redirect: "error",
     headers: {
       "Content-Type": "application/json",
       "X-TotalReclaw-Client": "ts-spa-vault",
@@ -107,14 +117,24 @@ async function subgraphQuery(authKeyHex, wallet, query, variables) {
   return json.data;
 }
 
+// DataEdge V2 keys a fact in the subgraph by `<owner lowercase>:<payload id>` (V1: the bare payload id).
+// Everything this script stores, compares or writes is the PAYLOAD id; the V2 row id stays inside this query.
+// Same rule as src/lib/factId.ts `lookupIds` / `selectFactRow`: the payload-id row wins over the V2 row.
 async function factById(authKeyHex, wallet, id) {
+  const owner = wallet.toLowerCase();
+  const ids = [id, `${owner}:${id}`];
   const data = await subgraphQuery(
     authKeyHex,
     wallet,
-    `query F($id: ID!) { fact(id: $id) { id isActive encryptedBlob encryptedEmbedding blindIndexEntries { hash } } }`,
-    { id },
+    `query F($ids: [ID!]!, $owner: Bytes!) { facts(where: { id_in: $ids, owner: $owner }, first: 5) { id owner isActive encryptedBlob encryptedEmbedding blindIndexEntries { hash } } }`,
+    { ids, owner },
   );
-  return data.fact;
+  const rows = data.facts ?? [];
+  for (const want of ids) {
+    const row = rows.find((r) => r.id === want && r.owner?.toLowerCase() === owner);
+    if (row) return row;
+  }
+  return null;
 }
 
 async function activeFacts(authKeyHex, wallet, ownerLower) {
@@ -299,7 +319,7 @@ async function assertSupersession(label, oldId, sup, ctx, { metadata, oldEmbeddi
   const { authKeyHex, wallet, keys } = ctx;
   check(`${label}: UserOp mined`, !sup.idempotent && !!sup.receipt);
   const logs = sup.receipt?.logs ?? sup.receipt?.receipt?.logs ?? [];
-  check(`${label}: receipt log at STAGING DataEdge (0xE7a4…)`,
+  check(`${label}: receipt log at STAGING DataEdge (0xd3Dc… V2)`,
     logs.some((l) => (l.address || "").toLowerCase() === STAGING_DATA_EDGE.toLowerCase()));
   check(`${label}: receipt did NOT touch prod DataEdge (0xC445…)`,
     !logs.some((l) => (l.address || "").toLowerCase() === PROD_DATA_EDGE.toLowerCase()));
@@ -356,8 +376,12 @@ try {
   );
   const dataEdge = billing.data_edge_address;
   out(`relay data_edge_address: ${dataEdge}  (chain_id ${billing.chain_id}, env ${billing.environment})`);
-  check("relay reports the STAGING DataEdge (0xE7a4…), not prod (0xC445…)",
-    dataEdge?.toLowerCase() === STAGING_DATA_EDGE.toLowerCase());
+  const edgeOk = dataEdge?.toLowerCase() === STAGING_DATA_EDGE.toLowerCase();
+  check("relay reports the STAGING DataEdge (0xd3Dc… V2), not prod (0xC445…)",
+    edgeOk);
+  if (!edgeOk || billing.chain_id !== CHAIN_ID) {
+    throw new Error("refusing to write: the relay did not resolve the staging DataEdge on chain 100");
+  }
 
   const ctx = { authKeyHex, wallet, eoa, keys, dataEdge };
 
