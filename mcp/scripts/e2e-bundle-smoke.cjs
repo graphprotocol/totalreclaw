@@ -62,7 +62,8 @@ const { entryPoint07Address } = require('viem/account-abstraction');
 const crypto = require('node:crypto');
 
 const STAGING_URL = 'https://api-staging.totalreclaw.xyz';
-const STAGING_DATA_EDGE = '0xE7a4D2677B686e13775Ba9092631089e35F0BB91';
+// The staging V2 DataEdge (contracts/deployed-addresses.json `stagingGnosisV2`); the staging subgraph indexes only it since 2026-12-03.
+const STAGING_DATA_EDGE = '0xd3Dce61eDBCFc76c781a617BEd722bBDC23a57C6';
 const PROD_DATA_EDGE = '0xC445af1D4EB9fce4e1E61fE96ea7B8feBF03c5ca';
 
 function log(msg) {
@@ -133,10 +134,10 @@ async function main() {
   });
   assert(resolved.chainId === 100, `resolved chainId is 100 (Gnosis) — got ${resolved.chainId}`);
   assert(
-    resolved.dataEdgeAddress === STAGING_DATA_EDGE,
+    resolved.dataEdgeAddress.toLowerCase() === STAGING_DATA_EDGE.toLowerCase(),
     `resolved dataEdgeAddress is the STAGING DataEdge (${STAGING_DATA_EDGE}), not prod — got ${resolved.dataEdgeAddress}`,
   );
-  assert(resolved.dataEdgeAddress !== PROD_DATA_EDGE, 'resolved dataEdgeAddress is NOT the prod default');
+  assert(resolved.dataEdgeAddress.toLowerCase() !== PROD_DATA_EDGE.toLowerCase(), 'resolved dataEdgeAddress is NOT the prod default');
 
   // 5. Build + encrypt a fact, submit on-chain via bundle-mode signing
   //    (ownerPrivateKeyHex, never a mnemonic).
@@ -204,7 +205,8 @@ async function main() {
       STAGING_URL,
       authKeyHex,
     );
-    found = candidates.find((c) => c.id === factId) || null;
+    // DataEdge V2 keys a fact by `<owner lowercase>:<payload id>`; compare the payload id.
+    found = candidates.find((c) => c.id === factId || c.id === `${smartAccountAddress}:${factId}`) || null;
     log(`attempt ${attempt + 1}: ${candidates.length} candidates, found=${!!found}`);
   }
   assert(!!found, 'fact indexed by the staging subgraph within polling window');

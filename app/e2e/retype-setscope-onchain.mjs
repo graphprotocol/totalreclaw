@@ -37,7 +37,8 @@ const core = require("@totalreclaw/core");
 
 const RELAY = process.env.RELAY_URL || "https://api-staging.totalreclaw.xyz";
 const CHAIN_ID = 100; // Gnosis mainnet (single-chain)
-const STAGING_DATA_EDGE = "0xE7a4D2677B686e13775Ba9092631089e35F0BB91";
+// The staging V2 DataEdge (contracts/deployed-addresses.json `stagingGnosisV2`); the staging subgraph indexes only it since 2026-12-03.
+const STAGING_DATA_EDGE = "0xd3Dce61eDBCFc76c781a617BEd722bBDC23a57C6";
 const PROD_DATA_EDGE = "0xC445af1D4EB9fce4e1E61fE96ea7B8feBF03c5ca";
 const SECRET_FILE = join(dirname(fileURLToPath(import.meta.url)), "..", ".e2e-secret");
 
@@ -107,14 +108,24 @@ async function subgraphQuery(authKeyHex, wallet, query, variables) {
   return json.data;
 }
 
+// DataEdge V2 keys a fact in the subgraph by `<owner lowercase>:<payload id>` (V1: the bare payload id).
+// Everything this script stores, compares or writes is the PAYLOAD id; the V2 row id stays inside this query.
+// Same rule as src/lib/factId.ts `lookupIds` / `selectFactRow`: the payload-id row wins over the V2 row.
 async function factById(authKeyHex, wallet, id) {
+  const owner = wallet.toLowerCase();
+  const ids = [id, `${owner}:${id}`];
   const data = await subgraphQuery(
     authKeyHex,
     wallet,
-    `query F($id: ID!) { fact(id: $id) { id isActive encryptedBlob encryptedEmbedding blindIndexEntries { hash } } }`,
-    { id },
+    `query F($ids: [ID!]!, $owner: Bytes!) { facts(where: { id_in: $ids, owner: $owner }, first: 5) { id owner isActive encryptedBlob encryptedEmbedding blindIndexEntries { hash } } }`,
+    { ids, owner },
   );
-  return data.fact;
+  const rows = data.facts ?? [];
+  for (const want of ids) {
+    const row = rows.find((r) => r.id === want);
+    if (row) return row;
+  }
+  return null;
 }
 
 async function activeFacts(authKeyHex, wallet, ownerLower) {
@@ -299,7 +310,7 @@ async function assertSupersession(label, oldId, sup, ctx, { metadata, oldEmbeddi
   const { authKeyHex, wallet, keys } = ctx;
   check(`${label}: UserOp mined`, !sup.idempotent && !!sup.receipt);
   const logs = sup.receipt?.logs ?? sup.receipt?.receipt?.logs ?? [];
-  check(`${label}: receipt log at STAGING DataEdge (0xE7a4…)`,
+  check(`${label}: receipt log at STAGING DataEdge (0xd3Dc… V2)`,
     logs.some((l) => (l.address || "").toLowerCase() === STAGING_DATA_EDGE.toLowerCase()));
   check(`${label}: receipt did NOT touch prod DataEdge (0xC445…)`,
     !logs.some((l) => (l.address || "").toLowerCase() === PROD_DATA_EDGE.toLowerCase()));
@@ -356,7 +367,7 @@ try {
   );
   const dataEdge = billing.data_edge_address;
   out(`relay data_edge_address: ${dataEdge}  (chain_id ${billing.chain_id}, env ${billing.environment})`);
-  check("relay reports the STAGING DataEdge (0xE7a4…), not prod (0xC445…)",
+  check("relay reports the STAGING DataEdge (0xd3Dc… V2), not prod (0xC445…)",
     dataEdge?.toLowerCase() === STAGING_DATA_EDGE.toLowerCase());
 
   const ctx = { authKeyHex, wallet, eoa, keys, dataEdge };
