@@ -18,7 +18,7 @@ Install TotalReclaw. See https://github.com/graphprotocol/totalreclaw/blob/main/
 
 The agent installs the stable channel (`@totalreclaw/totalreclaw` from npm `latest`) and proceeds to setup.
 
-To see what the channels currently resolve to: `npm view @totalreclaw/totalreclaw dist-tags` (e.g. `latest: 3.4.5`, `rc: 3.4.2-rc.2` as of 2026-11-25).
+To see what the channels currently resolve to: `npm view @totalreclaw/totalreclaw dist-tags` (e.g. `latest: 3.4.5`, `rc: 3.5.0-rc.1` as of 2026-12-10).
 
 ### RC (user specifies a version)
 
