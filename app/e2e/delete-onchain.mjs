@@ -15,6 +15,8 @@
  * printed or logged. Only public data (addresses, ids, userOpHash, DataEdge,
  * subgraph counts) is emitted.
  *
+ * RELAY_URL may only name the staging relay; anything else exits 2 before any request.
+ *
  * Run: cd app && node e2e/delete-onchain.mjs
  */
 import { generateMnemonic } from "@scure/bip39";
@@ -29,16 +31,10 @@ const require = createRequire(import.meta.url);
 const core = require("@totalreclaw/core");
 
 const STAGING_RELAY = "https://api-staging.totalreclaw.xyz";
-const RELAY = process.env.RELAY_URL || STAGING_RELAY;
-// Staging only: refuse before any network call if RELAY_URL names anything but the staging relay.
-let relayOrigin = "";
-try {
-  relayOrigin = new URL(RELAY).origin;
-} catch {
-  /* refused below */
-}
-if (relayOrigin !== STAGING_RELAY) {
-  console.error("[e2e] refusing to run: RELAY_URL is not the staging relay");
+// Exact string only: no userinfo, path, query or other scheme gets through.
+const RELAY = String(process.env.RELAY_URL ?? "").trim().replace(/\/+$/, "") || STAGING_RELAY;
+if (RELAY !== STAGING_RELAY) {
+  console.error("[e2e] refusing to run: RELAY_URL must be exactly https://api-staging.totalreclaw.xyz");
   process.exit(2);
 }
 const CHAIN_ID = 100; // Gnosis mainnet (single-chain)
