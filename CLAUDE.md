@@ -217,7 +217,7 @@ Features across OpenClaw plugin (`skill/plugin/`), MCP server (`mcp/`), NanoClaw
 | `totalreclaw_unpin` tool | **Yes** (3.4.4) | Yes (managed only) | Yes (via MCP, managed only) | **Yes** | Yes (via MCP) | -- | New in v1 — releases the pin. OpenClaw plugin: `memory_unpin` agent tool ([#573](https://github.com/graphprotocol/totalreclaw/issues/573)); `tr unpin` CLI as manual/debug. |
 | `totalreclaw_retype` tool | **Yes** (3.4.4) | Yes (managed only) | Yes (via MCP, managed only) | **Yes** | Yes (via MCP) | -- | New in v1 — change memory type (e.g. preference → directive). OpenClaw plugin: `memory_retype` agent tool ([#573](https://github.com/graphprotocol/totalreclaw/issues/573)); `tr retype` CLI as manual/debug. |
 | `totalreclaw_set_scope` tool | **Yes** (3.4.4) | Yes (managed only) | Yes (via MCP, managed only) | **Yes** | Yes (via MCP) | -- | New in v1 — assign memory to a scope. OpenClaw plugin: `memory_set_scope` agent tool ([#573](https://github.com/graphprotocol/totalreclaw/issues/573)); `tr set_scope` CLI as manual/debug. |
-| **Dedup** | | | | | | |
+| **Dedup** | | | | | | | |
 | Content fingerprint (exact) | Yes | Yes | Yes | Yes | Yes (via MCP) | Yes | Server-side HMAC-SHA256 |
 | Within-batch semantic dedup | Yes | -- | -- | -- | -- | -- | Cosine >= 0.9, during extraction |
 | Store-time near-duplicate | Yes (core) | Yes (core) | Yes (via MCP) | Yes (core) | Yes (via MCP) | Yes (cosine >= 0.85) | Via `@totalreclaw/core` `findBestNearDuplicate` with local fallback |
@@ -226,14 +226,14 @@ Features across OpenClaw plugin (`skill/plugin/`), MCP server (`mcp/`), NanoClaw
 | Topical dedup context (PRD-04 DEP-3) | -- | -- | -- | Yes (core) | -- | -- | Core `build_dedup_context`: topical top-20 + just-written + newest 10, pinned first and marked read-only. Plugin/MCP still build the block inline. |
 | LLM-guided dedup (ADD/UPDATE/DELETE) | Yes | Partial (poller judge) | Yes | Yes | -- | -- | All tiers — uses user's own LLM API key, zero cost to us. MCP (#857): only the OpenClaw-trajectory poller judges same-fact pairs (core `planJudgedWrite` / `resolveJudgedWrite`, the server's own LLM, kill switch `TOTALRECLAW_SAME_FACT_JUDGE`); host `remember` stays rules + host decision. |
 | Bulk consolidation tool | -- | Self-hosted only | Self-hosted only (via MCP) | -- | Self-hosted only (via MCP) | -- | Self-hosted only (no batch delete on managed service); OpenClaw entry point retired in 3.2 |
-| **Pro Tier Gating** | | | | | | |
+| **Pro Tier Gating** | | | | | | | |
 | Feature gating via billing cache | Yes | -- | Yes | Yes | -- | Yes (2h TTL) | Server returns `features` dict, plugin/skill gates client-side |
 | Server-side extraction config | Yes | -- | Yes | -- | -- | Yes | Relay returns `extraction_interval` + `max_facts_per_extraction` in billing status |
 | Unified extraction interval (3 turns) | Yes | -- | Yes | Yes | -- | Yes | Server-tunable via relay config (no npm publish needed) |
 | Max facts per extraction | Yes | -- | Yes | Yes | -- | Yes | Server-tunable via relay config (default 15) |
 | Chain auto-detect from billing | Yes | Yes | Yes | -- | -- | Yes | Client reads its chain from the relay billing response. Relay routes both tiers to Gnosis (100) — single-chain shipped (ops-1, #283 closed 2026-06-05). |
 | Quota caps from billing (no hardcoded numbers) | Yes | Yes | Yes | Yes | -- | Yes | Relay `free_writes_limit` = cap for the wallet's current tier from `tiers.write_quota` (Stripe); `upgrade_writes_limit` (Free only) and `write_grace` added 2026-11-20. Clients render caps from these fields and warn Pro users without an upgrade pitch. ZeroClaw read `facts_used`/`facts_limit` (never sent) until this fix. Spec: totalreclaw-internal `docs/specs/ops/write-quota-source-of-truth.md`. |
-| **Credential Material** | | | | | | |
+| **Credential Material** | | | | | | | |
 | Recovery-phrase configuration | Yes | Yes | Yes (via MCP) | Yes | Yes (via MCP) | Yes | The legacy root path; retained indefinitely |
 | `derived-bundle-v1` configuration | -- | Yes | -- | Yes | -- | -- | Host holds derived keys + signing key, never the phrase. MCP (P2-13, [#581](https://github.com/graphprotocol/totalreclaw/issues/581)) is the second client — `~/.totalreclaw/credentials.json` `version: 2` detected alongside the legacy mnemonic shape; no OS-keychain unwrap or `TOTALRECLAW_CREDENTIALS_PROVIDER` support (Python/Hermes-only) — see Known Gaps. Requires `@totalreclaw/core>=2.6.0` (published 2026-08-16) — gate cleared. Parked clients (OpenClaw/NanoClaw/ZeroClaw) unimplemented — see Known Gaps. |
 | Local phrase→bundle migration | -- | -- | -- | Yes | -- | -- | Automatic, idempotent, no re-pair; Hermes only |
@@ -242,15 +242,15 @@ Features across OpenClaw plugin (`skill/plugin/`), MCP server (`mcp/`), NanoClaw
 | Keychain-wrapped bundle (`__keychain__:v2:`) | -- | -- | -- | Yes | -- | -- | Desktop; coexists with the v1 mnemonic marker |
 | External-provider bundle injection | -- | -- | -- | Yes | -- | -- | `TOTALRECLAW_EXTERNAL_CREDENTIALS_PATH` / `_JSON`; headless |
 | Revocable scoped signing key | -- | -- | -- | -- | -- | -- | **Not shipped** — requires the signing-delegation phase; see Known Gaps |
-| **Batching** | | | | | | |
+| **Batching** | | | | | | | |
 | Client batching (multi-call UserOps) | Yes | Yes | Yes (via MCP) | Yes | Yes (via MCP) | Yes | Hermes batches via `client.remember_batch()` (PyPI 2.0.0+). With both tiers on Gnosis (chain 100) post-ops-1, free batches via the same `executeBatch` path as pro — the old Base Sepolia gas-estimation blocker no longer applies. **Verified 2026-07-04 on staging**: fresh free-tier account, chain_id=100, 5 facts written via one `executeBatch` UserOp (tx `0xca441bc4...`), all 5 indexed + individually recallable in ~21s, then tombstoned. |
-| **Billing** | | | | | | |
+| **Billing** | | | | | | | |
 | Quota warnings (>80%) | Yes | -- | Yes | Yes | -- | Yes | Injected via on_session_start hook; ZeroClaw via quota_warning() method |
 | 403 handling + cache invalidation | Yes | Yes | Yes | -- | Yes (via MCP) | Yes | ZeroClaw invalidates billing cache on 403, returns QuotaExceeded error |
 | Update-available notice | -- | -- | -- | Yes | -- | -- | Hermes-only. Relay serves `features.latest_stable_python` (set via `LATEST_STABLE_PYTHON` env — dark until configured); client compares vs installed `__version__` (rc<final aware), nudges once/24h via quota-warning channel. Kill-switch `TOTALRECLAW_DISABLE_UPDATE_NOTICE=1`. Fires fleet-wide on the one env flip at each stable promote. |
 | Read-denial surfacing (quota / rate-limit notice + read back-off) | -- | -- | -- | Yes | -- | Partial | #662. Typed errors (`RelayReadQuotaExceeded` / `RelayRateLimited`, both `httpx.HTTPStatusError`) + a client-wide read pause (re-probes every 15 min) + a plain-language user notice. Distinct from the write-quota warning above — this is a *read* denial on `/v1/subgraph`. ZeroClaw maps any `/v1/subgraph` 403 to `QuotaExceeded` with write-quota wording and invalidates billing (misleading); MCP/plugin `gqlQuery` return null (silent empty recall); NanoClaw inherits MCP. |
 | Write-quota refusal surfacing (notice + structured error + retry queue) | -- | Partial | Partial (via MCP) | Yes | Partial (via MCP) | Partial | #747. Relay `403 quota_exceeded` on `/v1/bundler`. **Hermes:** typed `RelayWriteQuotaExceeded`; `remember_batch` reports per-fact outcomes (`batch_results`); auto-extraction and the session-end Crystal (#749) queue refused writes in an encrypted per-account file and store them once writes succeed again (facts deduped against the vault, Crystal forget-scrubbed, original `created_at` kept); next-turn notice once per session; `totalreclaw_remember` returns `error_code: quota_exceeded` + usage + reset date. **MCP:** structured tool error (`tools/write-errors.ts`), no auto-extraction so nothing to queue. **ZeroClaw:** `QuotaExceeded` + billing invalidation, no queue. **OpenClaw plugin:** quota refusal misreported (#550). |
-| **Search Optimizations** | | | | | | |
+| **Search Optimizations** | | | | | | | |
 | Hot cache + two-tier search | Yes (managed) | -- | -- | -- | -- | Yes (30 entries, cosine >= 0.85) | Skips remote query if cached query similar |
 | Dynamic candidate pool sizing | Yes | Yes | Yes (via MCP) | -- | Yes (via MCP) | Yes | Server-configurable via billing features; env overrides `CANDIDATE_POOL_MAX_FREE`/`CANDIDATE_POOL_MAX_PRO` |
 | Server-side candidate pool | Yes | Yes | Yes (via MCP) | -- | Yes (via MCP) | Yes | Relay computes `max_candidate_pool` from vault size + tier; clients read from billing cache with local fallback |
@@ -263,9 +263,9 @@ Features across OpenClaw plugin (`skill/plugin/`), MCP server (`mcp/`), NanoClaw
 | Vault conversation grouping (SPA read) | n/a | n/a | n/a | n/a | n/a | n/a | Vault SPA (`app/`): the **Conversations** view partitions decrypted memories by `metadata.session_id` (surfaced as `VaultItem.sessionId`), time-gap sub-split within each session + a pure time-gap fallback where absent. Not a per-client column — it's the web vault reading whatever the write-side stamped. |
 | **MCP Transport** | | | | | | | |
 | MCP protocol 2026-07-28, dual-era with 2025-11-25 (`initialize` + `server/discover`) | -- | Yes (stdio, SDK v2) | Yes (via MCP) | -- | Yes (via MCP) | -- | DEP-15. One stdio process serves whichever era the host opens with; tools, schemas, order and instructions are identical in both (golden-pinned). Node ≥ 20. Plugin/Hermes/ZeroClaw are not MCP servers. The hosted/HTTP variant is the enclave (PRD-03), which mirrors `docs/specs/totalreclaw/mcp-dual-era.md` §6. |
-| **Admin & Analytics** | | | | | | |
+| **Admin & Analytics** | | | | | | | |
 | X-TotalReclaw-Client header | Yes | Yes | Yes (via MCP) | Yes | Yes (via MCP) | Yes (rust-client:zeroclaw) | Sent on every relay request. Python client appends its version (`python-client/<version>`) for observability; the relay buckets analytics on the part before the first `/`, so per-release version suffixes don't fragment client-type aggregation. |
-| Admin dashboard | -- | -- | -- | -- | -- | Admin-only (relay service), not a client feature |
+| Admin dashboard | -- | -- | -- | -- | -- | -- | Admin-only (relay service), not a client feature |
 
 ### Storage Mode Support
 

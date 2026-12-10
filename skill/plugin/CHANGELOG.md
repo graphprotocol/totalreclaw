@@ -43,6 +43,7 @@
 - **`openclaw totalreclaw pair` over an existing account is refused at start whenever the effective mode is local** (not only with an explicit `--local`), for example when no relay runner is available.
 - **Fact ids on DataEdge V1 and V2.** The V2 subgraph keys a fact by `<owner lowercase>:<payload id>`, V1 by the bare payload id; the plugin looked facts up by bare id, so on V2 pin, unpin, retype, set_scope, `memory_get`, `replaces` and `tr forget` found nothing. Raw subgraph ids now stay inside query code (`subgraph/fact-ids.ts`, on `@totalreclaw/core` 2.8.0: the dependency moves from `2.8.0-rc.3` to `^2.8.0`). Tools, results, tombstones, `superseded_by`, confirm tokens and `decisions.jsonl` lookups use the payload id; input accepts either form in any case. By-id reads are one owner-scoped `id_in` query. Another account's id is refused before any write. A fact the subgraph does not return is never read as "not pinned" (a DELETE of an unreadable target is skipped, an UPDATE is stored as an ADD). A forget is confirmed only by an inactive row, never by a missing one; `tr forget --json` adds `partial: true` when the subgraph has not confirmed yet. Search and export list payload ids. Tests run on in-memory V1- and V2-shaped subgraphs. Port of the Python change (public #874).
 - **A DataEdge switch no longer breaks writes for up to 2 hours (internal#871).** When the relay rejects a write at the sponsor stage with `sponsorship_call_not_allowed`, the plugin drops its billing cache, re-reads `/v1/billing/status` once and, if `data_edge_address` changed, rebuilds the same write (same payloads and fact ids) against the new address and retries once. Same address or a failed re-fetch gives the original error. At most one re-fetch per write call and one per 60 s per process. With `TOTALRECLAW_DATA_EDGE_ADDRESS` set nothing is re-fetched, and the error says the override may name a retired DataEdge. Single and batch writes; keys, signing and the protobuf payload are unchanged.
+- **Pro tier copy is 3,000 memories/month, not 1,500.** Stripe is the source of truth (Free 250/month, Pro 3,000/month). Updated the upgrade tool descriptions in `skill.json`. Text only; no behaviour change.
 
 ### Security
 
@@ -65,12 +66,6 @@
 All notable changes to `@totalreclaw/totalreclaw` (the OpenClaw plugin) are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-
-## [Unreleased]
-
-### Fixed
-
-- **Pro tier copy is 3,000 memories/month, not 1,500.** Stripe is the source of truth (Free 250/month, Pro 3,000/month). Updated the upgrade tool descriptions in `skill.json`. Text only; no behaviour change.
 
 ## [3.4.4] — 2026-08-05
 
