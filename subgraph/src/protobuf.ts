@@ -128,17 +128,38 @@ export function decodeFact(data: Bytes): DecodedFact {
           bits = bits | (u64(data[offset + b]) << u64(8 * b));
         }
         let dval = reinterpret<f64>(bits);
+        // A malformed or malicious double must never reach BigDecimal.fromString:
+        // "NaN" / "Infinity" / "-Infinity" throw and halt indexing for EVERY user
+        // (the mapping fails deterministically, so the subgraph sticks at that
+        // block). `isFinite` rejects NaN and ±Infinity; we then clamp to the valid
+        // [0,1] decay-score domain, which also bounds any absurd finite value, and
+        // floor negligible magnitudes to 0 so toString() can't emit exponent
+        // notation that BigDecimal might not parse.
+        if (!isFinite(dval) || dval < 0.0) {
+          dval = 0.0;
+        } else if (dval > 1.0) {
+          dval = 1.0;
+        } else if (dval < 1e-12) {
+          dval = 0.0;
+        }
         fact.decayScore = BigDecimal.fromString(dval.toString());
       }
       offset += 8;
     } else if (wireType == 2) {
       // Length-delimited
       let lenResult = decodeVarint(data, offset);
-      let len = lenResult[0] as i32;
+      let lenI64 = lenResult[0]; // keep as i64 — do NOT truncate to i32 yet
       offset = lenResult[1] as i32;
 
-      if (offset + len > data.length) break;
+      // Validate the declared length in i64 against the bytes that remain.
+      // Truncating to i32 first and testing `offset + len` overflows for a
+      // length near 0x7fffffff (wraps negative, so the check passes and the
+      // slice reads out of range), and a negative length would move `offset`
+      // backwards into an infinite loop. A bad length ends the message.
+      let remaining: i64 = (data.length as i64) - (offset as i64);
+      if (lenI64 < 0 || lenI64 > remaining) break;
 
+      let len = lenI64 as i32; // now provably 0 <= len <= remaining, fits i32
       let slice = data.subarray(offset, offset + len);
       // Convert Uint8Array to Bytes so toString() does UTF-8 decoding
       // (Uint8Array.toString() returns comma-separated numbers in AssemblyScript)
