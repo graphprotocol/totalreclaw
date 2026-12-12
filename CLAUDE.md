@@ -420,7 +420,7 @@ Every new feature implementation MUST include:
 
 ### Session wrap — mandatory before close
 
-Before telling the user a session can close, run the **`totalreclaw-session-wrap`** skill (user-level, `~/.claude/skills/totalreclaw-session-wrap/SKILL.md`). It runs the deterministic close-out so nothing is lost: assess+warn → commit/push the session's own work → update changelog + roadmap upstream → file pending items/decisions as GitHub issues → remove only this session's worktrees → persist to memory → reason through gaps before confirming. Key invariants it enforces: stage only your own files (never `git add -A` on a shared dirty branch), check for an in-progress cherry-pick/rebase before discarding anything, docs PRs may auto-merge after orchestrator verification but code/crypto needs a real-Sonnet/Fable review, and `docs/plans/` + `.claude/` are gitignored in this repo. **Do not declare a session closed until this skill has run.**
+Before telling the user a session can close, run the **`totalreclaw-session-wrap`** skill (user-level, `~/.claude/skills/totalreclaw-session-wrap/SKILL.md`). It runs the deterministic close-out so nothing is lost: assess+warn → commit/push the session's own work → update changelog + roadmap upstream → file pending items/decisions as GitHub issues → remove only this session's worktrees → persist to memory → reason through gaps before confirming. Key invariants it enforces: stage only your own files (never `git add -A` on a shared dirty branch), check for an in-progress cherry-pick/rebase before discarding anything, docs PRs may auto-merge after orchestrator verification, but code/crypto needs an independent review: work a Claude model implemented is reviewed by `cc-glm` (GLM-5.4), and `docs/plans/` + `.claude/` are gitignored in this repo. **Do not declare a session closed until this skill has run.**
 
 ---
 
@@ -561,7 +561,8 @@ git checkout main
 ```bash
 # 1. Tests pass: cd client && npm test
 # 2. E2E against staging: RELAY_URL=https://api-staging.totalreclaw.xyz npx tsx tests/e2e-relay/smoke-test.ts
-# 3. Version bump + publish: cd client && npm version patch && npm run build && npm publish
+# 3. Bump the version in a PR, merge it, then publish through CI (never `npm publish` by hand):
+#    gh workflow run npm-publish.yml -f package=client -f release-type=rc -f rc-number=<n>
 # 4. Verify: ./tests/verify-publish.sh
 ```
 
