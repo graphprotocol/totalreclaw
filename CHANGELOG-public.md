@@ -8,6 +8,17 @@ No setup change for you. Core is the shared engine inside the TotalReclaw client
 
 Full list: [`rust/totalreclaw-core/CHANGELOG.md`](https://github.com/graphprotocol/totalreclaw/blob/main/rust/totalreclaw-core/CHANGELOG.md).
 
+## TotalReclaw MCP server 3.8.0 (2026-12-16)
+
+**What's new since 3.7.0**
+- Memory ids work with the new storage contract. Pin, unpin, retype, set scope, forget and "replaces" now find your memories on both the old and the new contract.
+- Forgetting an id that does not exist no longer reports success. It says the memory was not found.
+- A write that the relay rejects because the storage contract address changed is retried once with the new address. A running server no longer needs a restart for this.
+- Your agent forgets a memory only when you ask it to forget, delete or remove one.
+- When you correct a memory (a new car, a new city), your agent saves the new fact and replaces the old one. The history stays.
+
+Full list: [`mcp/CHANGELOG.md`](https://github.com/graphprotocol/totalreclaw/blob/main/mcp/CHANGELOG.md).
+
 ## TotalReclaw MCP server 3.7.0 (2026-12-03)
 
 **What's new since 3.6.3**
