@@ -75,6 +75,50 @@ fn stem_tags_match_frozen_vectors() {
 }
 
 #[test]
+fn query_stem_tags_match_frozen_vectors() {
+    let f = fx();
+    let ix = indexer();
+    for v in f["query_stem_vectors"].as_array().unwrap() {
+        let name = v["name"].as_str().unwrap();
+        let query = v["query"].as_str().unwrap();
+        let got = ix.query_stem_tags(query);
+        assert_eq!(got, strings(&v["tags"]), "query stem vector {name}");
+        assert!(is_sorted_unique(&got), "{name}: sorted and deduplicated");
+        let kept = strings(&v["kept_tokens"]);
+        if kept.is_empty() {
+            // No token survives: only stop words keep every tag, an empty query keeps none.
+            assert_eq!(got, ix.stem_tags(query), "{name}");
+        } else {
+            // The filter is observable, and every kept token keeps the tag stem_tags gives it.
+            assert!(ix.stem_tags(query).len() > got.len(), "{name}");
+            for token in &kept {
+                assert!(ix.stem_tags(token).iter().all(|t| got.contains(t)), "{name}: token {token}");
+            }
+        }
+    }
+}
+
+#[test]
+fn keyed_query_trapdoors_carry_the_filtered_stem_tags() {
+    use totalreclaw_core::search::generate_search_trapdoors_keyed;
+
+    let f = fx();
+    let l = &f["lsh"];
+    let ix = indexer();
+    let hasher = lsh_hasher(l);
+    let embedding: Vec<f32> = lsh_embedding(l).iter().map(|&x| x as f32).collect();
+    let keyed = hasher.hash_keyed(&lsh_embedding(l)).unwrap();
+    for v in f["query_stem_vectors"].as_array().unwrap() {
+        let name = v["name"].as_str().unwrap();
+        let query = v["query"].as_str().unwrap();
+        let mut expect = strings(&v["tags"]);
+        expect.extend(keyed.iter().cloned());
+        let got = generate_search_trapdoors_keyed(query, &[], &embedding, &ix, &hasher).unwrap();
+        assert_eq!(got, sort_dedup_tags(expect), "{name}");
+    }
+}
+
+#[test]
 fn nfc_and_nfd_input_give_identical_tags() {
     let ix = indexer();
     assert_eq!(ix.stem_tags("caf\u{e9}"), ix.stem_tags("cafe\u{301}"));

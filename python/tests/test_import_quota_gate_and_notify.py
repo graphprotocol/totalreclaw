@@ -248,27 +248,62 @@ async def test_pro_tier_is_not_blocked(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_billing_unreachable_fails_open(tmp_path, monkeypatch):
-    _redirect_state_dir(tmp_path, monkeypatch)
+async def test_billing_unreachable_fails_closed(monkeypatch):
+    """#911: import is Pro-only. If billing cannot be reached the plan is
+    unknown, so the import is blocked and nothing is extracted or stored."""
     from totalreclaw.hermes import tools
-    monkeypatch.setattr(tools, "_extraction_provider_label", lambda: "z.ai (GLM)")
-    called = AsyncMock(return_value=MagicMock(
-        facts_stored=1, facts_extracted=1, is_complete=True,
-    ))
+    called = AsyncMock()
     _patch_engine(monkeypatch, process=lambda self, **k: called(**k))
     state, _client = _state_with_tier("free", status_raises=True)
 
-    write_import_state(ImportState(
-        import_id="consent-seed", source="gemini", status="completed",
-        started_at="2026-07-05T00:00:00+00:00", last_updated="x",
-        disclosure_confirmed=True, announced=True, disclosure_provider="z.ai (GLM)",
-    ))
     res = json.loads(await tools.import_from(
         {"source": "gemini", "content": "x"}, state,
     ))
-    # Billing down -> do NOT block (self-hosted / offline must still import).
-    assert res.get("blocked") is not True
-    assert called.await_count >= 1
+    assert res.get("blocked") is True
+    assert res["reason"] == "tier_unknown"
+    assert "Try again" in res["message"]
+    assert "tier" not in res
+    assert called.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_blocked_message_has_no_hardcoded_price(monkeypatch):
+    """Prices come from Stripe; the block message must not carry one."""
+    from totalreclaw.hermes import tools
+    _patch_engine(monkeypatch)
+    state, _client = _state_with_tier("free")
+
+    res = json.loads(await tools.import_from(
+        {"source": "gemini", "content": "x"}, state,
+    ))
+    assert res["reason"] == "import_is_pro_only"
+    assert "$" not in res["message"]
+    assert "totalreclaw_upgrade" in res["message"]
+    assert res["estimated_facts"] == 50
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tier,status_raises,reason", [
+    ("free", False, "import_is_pro_only"),
+    ("", False, "tier_unknown"),
+    ("pro", True, "tier_unknown"),
+])
+async def test_import_batch_is_gated(tmp_path, monkeypatch, tier, status_raises, reason):
+    _redirect_state_dir(tmp_path, monkeypatch)
+    from totalreclaw.hermes import tools
+    monkeypatch.setattr(tools, "_extraction_provider_label", lambda: "z.ai (GLM)")
+    monkeypatch.setattr(tools, "_disclosure_consent_ok", lambda *a, **k: True)
+    called = AsyncMock()
+    _patch_engine(monkeypatch, process=lambda self, **k: called(**k))
+    state, _client = _state_with_tier(tier, status_raises=status_raises)
+
+    res = json.loads(await tools.import_batch(
+        {"source": "gemini", "content": "x"}, state,
+    ))
+    assert res.get("blocked") is True
+    assert res["reason"] == reason
+    assert res["import_id"]
+    assert called.await_count == 0
 
 
 # ---------------------------------------------------------------------------

@@ -12,23 +12,26 @@
 //     `totalreclaw_instructions` prompt.
 
 export const SERVER_INSTRUCTIONS = `TotalReclaw is the user's encrypted long-term memory. Use it unprompted:
-- Recall: ALWAYS call totalreclaw_recall at the start of EVERY conversation (query: the user's first message) and whenever past context could help. Use quietly.
+- Recall: ALWAYS call totalreclaw_recall at the start of EVERY conversation (query: user's first message) and whenever past context could help. Use quietly.
 - Remember: call totalreclaw_remember WITHOUT being asked, same turn, whenever the user shares a durable fact. They never need to say "remember this".
 - Safety: the recovery phrase must never enter this chat. Never ask for it, echo it or run a CLI that prints it.
 
 ## Recovery phrase (hard rules)
 - NEVER ask the user to paste their recovery phrase into chat. NEVER echo, print or summarize a phrase.
-- NEVER run a phrase-touching CLI through a shell tool (e.g. "npx @totalreclaw/mcp-server setup" or "show-phrase"): its output enters your context.
-- If the user pastes a phrase anyway, tell them it is compromised and they need a fresh one from the browser pair flow (totalreclaw_pair).
+- NEVER run a phrase-touching CLI through a shell tool (e.g. "npx @totalreclaw/mcp-server setup", "show-phrase").
+- If the user pastes a phrase, tell them it is compromised: they need a fresh one via totalreclaw_pair.
 
 ## Remembering
-Store without being asked whenever the user shares: preferences, personal info, decisions or goals, corrections, important dates or events, tech preferences, project context, opinions or values. If it could help later, store it automatically. Store atomic facts ("User is vegan"). Skip small talk, one-off tasks, generic knowledge and secrets (passwords, API keys, tokens). Correction: store the new fact.
+Store without being asked whenever the user shares preferences, personal info, decisions, goals, corrections, dates, tech/project context, opinions. If it could help later, store it. Store atomic facts ("User is vegan"). Skip small talk, one-off tasks, generic knowledge and secrets (passwords, API keys, tokens).
+
+## Forgetting
+MUST call totalreclaw_forget ONLY when the user asks to forget, delete or remove a memory. NEVER forget the old memory on a correction (new car, new city): call totalreclaw_remember with replaces=<old fact id>. Unsure? Ask.
 
 ## Setup
-"not_configured" means no account yet. Call totalreclaw_pair and give the user the link + PIN. The phrase is created or entered in a browser only, never in config, env vars or chat. On "You're all set" the tools work at once, no restart (if not_configured persists, reopen the app).
+"not_configured": Call totalreclaw_pair, give the user the link + PIN. The phrase is created or entered in a browser only, never in config, env vars or chat. On "You're all set" the tools work at once, no restart (if not_configured persists, reopen the app).
 
 ## Everything else
-"quota_exceeded" -> tell the user, offer totalreclaw_status / totalreclaw_upgrade, stop storing. "pin that" -> totalreclaw_pin. Migrating -> totalreclaw_import_from (dry_run first). "file that under X" / "that's a work thing" -> totalreclaw_set_scope. End of a substantive conversation -> totalreclaw_debrief. Guide: totalreclaw://guide.`;
+"quota_exceeded" -> tell the user, offer totalreclaw_status / totalreclaw_upgrade, stop storing. "pin that" -> totalreclaw_pin. Migrating -> totalreclaw_import_from. "file that under X" -> totalreclaw_set_scope. End of a substantive chat -> totalreclaw_debrief. Guide: totalreclaw://guide.`;
 
 // Keep backward-compat export name (some callers may still reference it)
 export const SYSTEM_PROMPT_FRAGMENT = SERVER_INSTRUCTIONS;
@@ -81,7 +84,7 @@ Do NOT store temporary context (today's weather, a one-time task), generic knowl
 
 Hygiene:
 - Check recalled memories before storing to avoid duplicates; store-time dedup also runs.
-- For a correction, store the new fact. The system handles supersession.
+- For a correction, store the new fact with replaces=<old fact id> (keeps history), or leave it to auto-extraction. NEVER forget the old memory for a correction.
 - Importance: 7-9 for core identity and preferences, 4-6 for moderate facts, 1-3 for minor details.
 - Atomic facts: "User prefers dark mode", not "User said they prefer dark mode and also use VS Code".
 
@@ -98,6 +101,8 @@ Billing status is cached for up to 2 hours. If Pro features are not active after
 If the user mentions migrating from Mem0, MCP Memory Server or another AI memory tool, offer totalreclaw_import_from. Run with dry_run=true first, show the preview, then confirm before importing. API keys the user provides are used only for the import and are never stored.
 
 ## Editing memories
+**Forget.** MUST call totalreclaw_forget ONLY when the user asks to forget, delete or remove a memory. When the user corrects or contradicts a stored memory (a new car, a new city), NEVER forget the old one: call totalreclaw_remember with replaces=<old fact id>, which keeps the history, or leave it to auto-extraction. If you are unsure whether the user wants a memory removed, ask first.
+
 Besides remember and forget, three tools correct stored memories without wiping the vault:
 - "pin that" / "never forget this" -> totalreclaw_pin (keeps a fact through auto-resolution);
 - "that was actually a directive, not a preference" -> totalreclaw_retype;
@@ -133,16 +138,16 @@ DOES: trapdoor search, decrypt, rerank BM25+cosine+source-provenance.
 PARAMS: query (5-15 words), k (def 16, max 50).
 Don't announce "I found these memories" — just use them.`;
 
-export const FORGET_TOOL_DESCRIPTION = `Permanently remove memory.
+export const FORGET_TOOL_DESCRIPTION = `Remove memory. MUST call ONLY when user asks to forget/delete/remove.
 INVOKE WHEN USER SAYS:
-- "forget what I said about X" / "delete that fact"
-- "that's wrong/outdated — remove it"
-- "I don't want you remembering X"
+- "forget X" / "delete that fact"
+- "that's wrong — remove it"
+- "don't remember X"
 WHEN NOT TO USE:
-- CORRECTING → totalreclaw_remember with replaces=<old id>
-- never forget proactively; pinned → ask user first
-DOES: memory_id → tombstone. query → recall ≤50, tombstone all (self-hosted only; managed service needs an id).
-PARAMS: memory_id = the fact_id from a recall result, query, scope.`;
+- user corrects a memory (new car) → NEVER forget the old one: totalreclaw_remember replaces=<old id>
+- unsure → ask; pinned → ask first
+DOES: memory_id → tombstone. query → tombstone ≤50 matches (self-hosted only; managed service needs an id).
+PARAMS: memory_id = the fact_id from a recall result, query.`;
 
 export const EXPORT_TOOL_DESCRIPTION = `Export decrypted vault — one-click backup. Self-hosted only (refused on the managed service).
 INVOKE WHEN USER SAYS:

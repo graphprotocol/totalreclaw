@@ -111,7 +111,7 @@ export async function runCurationOp(
       return {
         ok: r.success,
         op,
-        fact_id,
+        fact_id: r.fact_id,
         new_fact_id: r.new_fact_id,
         previous_status: r.previous_status,
         new_status: r.new_status,
@@ -128,7 +128,7 @@ export async function runCurationOp(
       return {
         ok: r.success,
         op,
-        fact_id,
+        fact_id: r.fact_id,
         new_fact_id: r.new_fact_id,
         previous_type: r.previous_type,
         new_type: r.new_type,
@@ -143,7 +143,7 @@ export async function runCurationOp(
     return {
       ok: r.success,
       op,
-      fact_id,
+      fact_id: r.fact_id,
       new_fact_id: r.new_fact_id,
       previous_scope: r.previous_scope,
       new_scope: r.new_scope,

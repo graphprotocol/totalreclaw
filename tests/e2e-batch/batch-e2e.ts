@@ -43,7 +43,6 @@ const RELAY_URL = process.env.RELAY_URL || 'https://api-staging.totalreclaw.xyz'
 // closed 2026-06-05). The legacy Free -> Base Sepolia (84532) split no
 // longer exists — do not branch on tier here.
 const CHAIN_ID = 100; // Gnosis mainnet
-const DEFAULT_DATA_EDGE_ADDRESS = '0xC445af1D4EB9fce4e1E61fE96ea7B8feBF03c5ca' as const;
 const ENTRYPOINT_ADDRESS = '0x0000000071727De22E5E9d8BAf0edAc6f37da032' as const;
 
 // Subgraph polling — Graph Studio has variable indexing latency (5-40+ min)
@@ -859,19 +858,23 @@ async function main() {
   // Resolve the authoritative DataEdge address from the relay billing response.
   // Staging is on-chain isolated (ops-5/6): its DataEdge (`0xE7a4...`) differs
   // from production (`0xC445...`). The relay advertises it per-tier as
-  // `data_edge_address`; fall back to the prod default for older relays.
+  // `data_edge_address`; fail when it is absent (no default).
   // Hardcoding the prod address would write to a DataEdge the staging subgraph
   // doesn't index, so the round-trip would never validate.
   const probeWallet = '0x' + randomBytes(20).toString('hex');
   const probeBilling = await getBillingStatus(keys.authKeyHex, probeWallet);
   const dataEdgeAddress: string =
-    (typeof probeBilling.data?.data_edge_address === 'string' && probeBilling.data.data_edge_address)
-    || DEFAULT_DATA_EDGE_ADDRESS;
+    typeof probeBilling.data?.data_edge_address === 'string' ? probeBilling.data.data_edge_address : '';
+  if (dataEdgeAddress === '') {
+    // No fallback: a default would be a stale or production DataEdge.
+    console.error('FATAL: staging billing did not return data_edge_address; refusing to guess a DataEdge');
+    process.exit(1);
+  }
   if (!/^0x[0-9a-fA-F]{40}$/.test(dataEdgeAddress)) {
     console.error(`FATAL: invalid data_edge_address from billing: ${dataEdgeAddress}`);
     process.exit(1);
   }
-  console.log(`  DataEdge:  ${dataEdgeAddress}${dataEdgeAddress === DEFAULT_DATA_EDGE_ADDRESS ? ' (default fallback)' : ''}\n`);
+  console.log(`  DataEdge:  ${dataEdgeAddress}\n`);
 
   // ---- PHASE 1: Submit all on-chain transactions ----
   let bCtx: SubmissionContext | null = null;

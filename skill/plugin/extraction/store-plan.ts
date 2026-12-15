@@ -17,7 +17,7 @@ import type { ExtractedFact } from './extractor.js';
 import type { DecryptedCandidate } from './consolidation.js';
 import { decideStoreTime, type StoreTimeJudge } from './write-gate.js';
 
-export type SkipReason = 'noop' | 'delete_without_id' | 'near_duplicate' | 'pinned_target';
+export type SkipReason = 'noop' | 'delete_without_id' | 'near_duplicate' | 'pinned_target' | 'target_unreadable';
 
 export type FactPlan =
   /** Write nothing. */
@@ -45,6 +45,18 @@ export interface PlanDeps {
   skipGate?: boolean;
   /** The same-fact judge for this cycle (omit: the rules decide). */
   judge?: StoreTimeJudge;
+  /**
+   * Payload id of an id the extractor named, from either id form. Throws for an
+   * empty id or another account's id: the id is then dropped (a DELETE is
+   * skipped, an UPDATE is planned as an ADD) and nothing is tombstoned.
+   */
+  normalizeId?: (id: string) => string;
+  /**
+   * Pin state of a stored fact that is not in the candidate list. `unknown`
+   * (no row, another account, unreadable) is never read as "not pinned": a
+   * DELETE is skipped and an UPDATE is planned as an ADD.
+   */
+  lookupTargetPin?: (id: string) => Promise<'pinned' | 'unpinned' | 'unknown'>;
   log?: (msg: string) => void;
 }
 
@@ -69,6 +81,16 @@ export async function planFactWrite(
 
   if (fact.action === 'NOOP') return { kind: 'skip', reason: 'noop' };
 
+  // Ids from the model become payload ids first (either form, any case).
+  if (fact.existingFactId && deps.normalizeId) {
+    try {
+      fact = { ...fact, existingFactId: deps.normalizeId(fact.existingFactId) };
+    } catch (err) {
+      log(`Store plan: dropped a memory id that is not one of this account's (${err instanceof Error ? err.message : String(err)})`);
+      fact = { ...fact, existingFactId: undefined };
+    }
+  }
+
   // The vault read is lazy and shared by the pin check and the gate.
   let cached: Promise<DecryptedCandidate[] | null> | null = null;
   const candidates = (): Promise<DecryptedCandidate[] | null> => {
@@ -81,24 +103,38 @@ export async function planFactWrite(
     }
     return cached;
   };
-  const targetIsPinned = async (id: string): Promise<boolean> => {
-    if (deps.skipGate) return false;
+  const targetPinState = async (id: string): Promise<'pinned' | 'unpinned' | 'unknown'> => {
+    if (deps.skipGate) return 'unpinned';
     const list = await candidates();
-    return !!list?.some((c) => c.id === id && c.pinned);
+    const hit = list?.find((c) => c.id === id);
+    if (hit) return hit.pinned ? 'pinned' : 'unpinned';
+    if (!deps.lookupTargetPin) return 'unpinned';
+    try {
+      return await deps.lookupTargetPin(id);
+    } catch {
+      return 'unknown';
+    }
   };
 
   if (fact.action === 'DELETE') {
     if (!fact.existingFactId) return { kind: 'skip', reason: 'delete_without_id' };
-    if (await targetIsPinned(fact.existingFactId)) {
+    const state = await targetPinState(fact.existingFactId);
+    if (state === 'pinned') {
       return { kind: 'skip', reason: 'pinned_target', matchId: fact.existingFactId };
+    }
+    if (state === 'unknown') {
+      return { kind: 'skip', reason: 'target_unreadable', matchId: fact.existingFactId };
     }
     return { kind: 'delete', targetId: fact.existingFactId };
   }
 
   let updateTarget: string | undefined;
   if (fact.action === 'UPDATE' && fact.existingFactId) {
-    if (await targetIsPinned(fact.existingFactId)) {
+    const state = await targetPinState(fact.existingFactId);
+    if (state === 'pinned') {
       log(`UPDATE target ${fact.existingFactId.slice(0, 10)}… is pinned: not replacing it, treating as ADD`);
+    } else if (state === 'unknown') {
+      log(`UPDATE target ${fact.existingFactId.slice(0, 10)}… could not be read: not replacing it, treating as ADD`);
     } else {
       updateTarget = fact.existingFactId;
     }

@@ -755,40 +755,62 @@ def _gate_url_input(
     return file_path, None
 
 
-async def _check_import_tier_gate(client, import_id: str, estimate: dict) -> Optional[str]:
-    """Tier gate (PRD-IMP §6: import is a Pro-only feature).
+async def _check_import_tier_gate(
+    client, import_id: str, estimate: Optional[dict] = None,
+) -> Optional[str]:
+    """Import plan gate (#911): import is a Pro feature on the managed service.
 
-    Interim client-side UX gate: a free-tier user hits the upgrade wall
-    BEFORE any LLM extraction or on-chain write, so they aren't charged
-    cost/quota by surprise. The relay still enforces the real write quota
-    server-side. Fails OPEN if billing is unreachable (self-hosted / offline)
-    so those flows are not blocked. Returns the blocked JSON, or None to
-    proceed.
+    Runs BEFORE any LLM extraction or on-chain write, so a free-tier user
+    hits the upgrade wall without spending quota. The rule lives in core
+    ``import_tier_gate`` (``totalreclaw.import_gate``). Hermes always uses the
+    managed service, so ``managed=True``. If billing cannot be reached the
+    tier is unknown and the import is blocked (fail closed); the user retries.
+    Returns the blocked JSON, or None to proceed.
     """
+    from totalreclaw.import_gate import REASON_TIER_UNKNOWN, import_tier_gate
+
     try:
         billing = await client.status()
-        tier = (getattr(billing, "tier", "") or "").strip().lower()
-    except Exception:
-        tier = ""
-    if tier and tier != "pro":
-        return json.dumps({
-            "blocked": True,
-            "reason": "import_is_pro_only",
-            "tier": tier,
-            "import_id": import_id,
-            "estimated_facts": estimate.get("estimated_facts"),
-            "estimated_minutes": estimate.get("estimated_minutes"),
-            "message": (
-                "Importing your AI memory history is a Pro feature. Your "
-                f"archive looks like ~{estimate.get('estimated_facts', '?')} "
-                "memories (~"
-                f"{estimate.get('estimated_minutes', '?')} min to import). "
-                "Upgrade to Pro ($3.99/mo) to run it — call "
-                "totalreclaw_upgrade for a checkout link. Nothing was "
-                "extracted or stored."
-            ),
-        })
-    return None
+        tier: Optional[str] = getattr(billing, "tier", None)
+    except Exception as exc:
+        logger.warning("import tier gate: billing check failed: %s", exc)
+        tier = None
+    decision = import_tier_gate(True, tier)
+    if decision["allowed"]:
+        return None
+
+    estimate = estimate or {}
+    if decision["reason"] == REASON_TIER_UNKNOWN:
+        message = (
+            "TotalReclaw could not check your plan right now, so the import "
+            "did not start. Import is a Pro feature. Try again in a minute. "
+            "Nothing was extracted or stored."
+        )
+    else:
+        size = ""
+        if estimate.get("estimated_facts") is not None:
+            size = (
+                f"Your archive looks like ~{estimate.get('estimated_facts')} "
+                f"memories (~{estimate.get('estimated_minutes', '?')} min to "
+                "import). "
+            )
+        message = (
+            "Importing your AI memory history is a Pro feature. "
+            f"{size}Upgrade to Pro to run it: call totalreclaw_upgrade for a "
+            "checkout link. Nothing was extracted or stored."
+        )
+    payload: dict = {
+        "blocked": True,
+        "reason": decision["reason"],
+        "import_id": import_id,
+        "message": message,
+    }
+    if decision.get("tier"):
+        payload["tier"] = decision["tier"]
+    if estimate:
+        payload["estimated_facts"] = estimate.get("estimated_facts")
+        payload["estimated_minutes"] = estimate.get("estimated_minutes")
+    return json.dumps(payload)
 
 
 async def _run_small_import(engine, source, file_path, content, import_id, estimate) -> str:
@@ -1162,28 +1184,6 @@ async def import_batch(args: dict, state: "PluginState", **kwargs) -> str:
     if not _tools._disclosure_consent_ok(source, args):
         return _disclosure_required_response(source, args.get("import_id") or "")
 
-    # ── Tier gate (PRD-IMP §6) — same gate as import_from (rc12 QA showed
-    # the batch path running a full import on a Free account with no wall).
-    # Fails OPEN when billing is unreachable (self-hosted / offline).
-    if client is not None:
-        try:
-            billing = await client.status()
-            tier = (getattr(billing, "tier", "") or "").strip().lower()
-        except Exception:
-            tier = ""
-        if tier and tier != "pro":
-            return json.dumps({
-                "blocked": True,
-                "reason": "import_is_pro_only",
-                "tier": tier,
-                "message": (
-                    "Importing your AI memory history is a Pro feature. "
-                    "Upgrade to Pro ($3.99/mo) to run it — call "
-                    "totalreclaw_upgrade for a checkout link. Nothing was "
-                    "extracted or stored."
-                ),
-            })
-
     # ── F4 (#424): batch-driven imports are tracked in ImportState so
     # totalreclaw_import_status can answer for them — rc12 QA got
     # "no_import_found" right after a completed batch import.
@@ -1194,6 +1194,12 @@ async def import_batch(args: dict, state: "PluginState", **kwargs) -> str:
     import_id = args.get("import_id") or str(
         uuid.uuid5(uuid.NAMESPACE_URL, key_material)
     )
+
+    # ── Tier gate (#911) — same gate as import_from (rc12 QA showed the
+    # batch path running a full import on a Free account with no wall).
+    blocked = await _tools._check_import_tier_gate(client, import_id)
+    if blocked is not None:
+        return blocked
 
     try:
         engine = _get_or_create_import_engine(state, source, file_path)

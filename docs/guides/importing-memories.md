@@ -140,15 +140,14 @@ There is no distinction between "imported" and "native" memories after import. T
 
 ## Availability
 
-The `totalreclaw_import_from` tool is available in:
-
 | Platform | Available | Notes |
 |----------|-----------|-------|
-| **OpenClaw plugin** | Yes | Ask your agent or use the tool directly |
-| **MCP server** | Yes | Tool is registered and callable by any MCP client |
-| **Hermes Agent** | Yes | Native Python adapters + import engine |
+| **OpenClaw plugin** | Yes | Terminal command `openclaw totalreclaw import from <source>` (also `import status` / `import abort`); not an agent tool |
+| **MCP server** (Claude Desktop, Codex, Claude Code, Cursor, Windsurf) | Self-hosted server only | `totalreclaw_import_from` refuses on the managed service |
+| **Hermes Agent** | Yes | `totalreclaw_import_from` tool; native Python adapters + import engine |
+| **ZeroClaw** | No | Not implemented |
 
-**Storage mode support:** Import works in both **self-hosted (HTTP) mode** and **managed service mode**. In managed service mode, each imported memory is submitted on-chain via the relay. Large imports (1,000+ memories) may take longer in managed service mode due to per-transaction gas sponsorship.
+**Storage mode support:** On the **managed service**, import works in OpenClaw and Hermes and is a Pro feature; each imported memory is written on-chain via the relay and counts toward your monthly allowance. On a **self-hosted server**, import works through the MCP server with no tier limits.
 
 ---
 

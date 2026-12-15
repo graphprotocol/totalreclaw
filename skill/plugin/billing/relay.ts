@@ -151,7 +151,15 @@ export async function rpcWithRetry(opts: {
           await new Promise(r => setTimeout(r, delay));
           continue;
         }
-        throw new Error(`RPC ${opts.method}: ${json.error.message}`);
+        const rpcErr = new Error(`RPC ${opts.method}: ${json.error.message}`) as Error & {
+          rpcCode?: number;
+          rpcData?: unknown;
+        };
+        // Keep the JSON-RPC `code` / `data` (e.g. `data.reason`) for callers
+        // that branch on them; the message is unchanged.
+        rpcErr.rpcCode = json.error.code;
+        rpcErr.rpcData = json.error.data;
+        throw rpcErr;
       }
       return json.result;
     }

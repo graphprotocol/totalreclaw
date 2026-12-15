@@ -345,6 +345,87 @@
       ]
     }
   ],
+  "query_stem_vectors": [
+    {
+      "name": "stop_words_dropped",
+      "query": "what is my favourite colour",
+      "kept_tokens": [
+        "favourite",
+        "colour"
+      ],
+      "stem_inputs": [
+        "colour",
+        "favourit"
+      ],
+      "tags": [
+        "61ad453a4cda95c10b7e1731b856167562bb2c039e97da8b9561b6dda6074e87",
+        "a1ae19118cefce369670625ec226e89398e28a00ee822f48a64bbe42371f3e36"
+      ]
+    },
+    {
+      "name": "all_stop_words_falls_back",
+      "query": "who am I",
+      "kept_tokens": [],
+      "stem_inputs": [
+        "am",
+        "who"
+      ],
+      "tags": [
+        "6896c63db79c81fddbd9e53247b9bd788ac5757bed93f70037b79f91fa39315d",
+        "b09017b74b61374c9d2aa21aa5cb264b8d567e0b7f20875e19682784d15e6b69"
+      ]
+    },
+    {
+      "name": "capital_stop_word",
+      "query": "The Lisbon office",
+      "kept_tokens": [
+        "lisbon",
+        "office"
+      ],
+      "stem_inputs": [
+        "lisbon",
+        "offic"
+      ],
+      "tags": [
+        "6d89d75651b92747411eff0daec4f65cb82ef3717ec82db39b083b1968c090bb",
+        "d28c8d74ca51dd0fb6d188a779c36f580c69832ec52d8207fc45de8c0c1343b4"
+      ]
+    },
+    {
+      "name": "stop_word_next_to_punctuation",
+      "query": "it's the end",
+      "kept_tokens": [
+        "end"
+      ],
+      "stem_inputs": [
+        "end"
+      ],
+      "tags": [
+        "0e2683d9339e5071ef97e8839f0e154f19542087d4e27eef309fb1bbb1cf7c2c"
+      ]
+    },
+    {
+      "name": "repeated_word",
+      "query": "did you plan the plan",
+      "kept_tokens": [
+        "plan",
+        "plan"
+      ],
+      "stem_inputs": [
+        "plan"
+      ],
+      "tags": [
+        "4200bc1d9438a7ce2a24075da88a299e125565687eb964edd8881896fcce60ee"
+      ]
+    },
+    {
+      "name": "empty",
+      "query": "",
+      "kept_tokens": [],
+      "stem_inputs": [],
+      "tags": []
+    }
+  ],
   "entity_vectors": [
     {
       "name": "PostgreSQL",

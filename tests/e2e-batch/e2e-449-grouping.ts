@@ -30,6 +30,7 @@ import { createHash, randomBytes } from 'crypto';
 import {
   encodeFactProtobuf,
   submitFactBatchOnChain,
+  deriveSmartAccountAddress,
   PROTOBUF_VERSION_V4,
   type FactPayload,
   type SubgraphStoreConfig,
@@ -245,17 +246,22 @@ async function main() {
   // 6. Subgraph: poll until all FACT_COUNT facts index for this owner.
   //    Owner = the SA the plugin derived; recover it from any receipt via the
   //    subgraph facts query on our unique agent-run source ids.
-  const query = `query($ids: [String!]) { facts(where: { id_in: $ids }) { id } }`;
+  //    DataEdge V2 keys a fact by `<owner lowercase>:<payload id>` (V1: the bare payload id), so ask for
+  //    both forms, scoped to the Smart Account that sent the UserOps.
+  const owner = (await deriveSmartAccountAddress(mnemonic, chainId)).toLowerCase();
+  const lookupIds = ids.flatMap((id) => [id, `${owner}:${id}`]);
+  const query = `query($ids: [ID!]!, $owner: Bytes!) { facts(where: { id_in: $ids, owner: $owner }, first: 1000) { id } }`;
   let indexed = 0;
   for (let i = 0; i < 30 && indexed < FACT_COUNT; i++) {
     await new Promise((r) => setTimeout(r, 10_000));
     const res = await fetch(`${RELAY_URL}/v1/subgraph`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authKeyHex}`, ...TEST_HEADERS },
-      body: JSON.stringify({ query, variables: { ids } }),
+      body: JSON.stringify({ query, variables: { ids: lookupIds, owner } }),
     });
     const json = (await res.json().catch(() => ({}))) as { data?: { facts?: Array<{ id: string }> } };
-    indexed = json.data?.facts?.length ?? 0;
+    // Count each payload id once, whichever row id form (bare or `<owner>:<id>`) the subgraph returned.
+    indexed = new Set((json.data?.facts ?? []).map((f) => (f.id.startsWith(`${owner}:`) ? f.id.slice(owner.length + 1) : f.id))).size;
     console.log(`# poll ${i + 1}: ${indexed}/${FACT_COUNT} indexed`);
   }
   check(indexed === FACT_COUNT, `staging subgraph indexed ${indexed}/${FACT_COUNT}`);

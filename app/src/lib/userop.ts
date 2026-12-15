@@ -14,6 +14,7 @@
 import { SessionKeys } from "./types";
 import { bytesToHex } from "./crypto";
 import { loadCore } from "./wasm";
+import { toWriteId } from "./factId";
 import {
   getUserOperationGasPrice,
   estimateUserOperationGas,
@@ -161,8 +162,9 @@ export async function submitUserOp(
 }
 
 /**
- * Tombstone (soft-delete) N facts in a single UserOp. `factId` == `VaultItem.id`
- * (subgraph Fact.id / protobuf field 1) — directly usable, no canonicalization.
+ * Tombstone (soft-delete) N facts in a single UserOp. Ids are payload ids
+ * (`VaultItem.id`); either form is accepted and normalised, and an id of
+ * another account throws before anything is encoded.
  */
 export async function submitTombstones(
   factIds: string[],
@@ -171,7 +173,8 @@ export async function submitTombstones(
   if (factIds.length === 0) throw new Error("submitTombstones: no fact ids");
   const core = await loadCore();
   const owner = ctx.keys.walletAddress.toLowerCase();
-  const payloads = factIds.map((id) =>
+  const writeIds = factIds.map((id) => toWriteId(owner, id));
+  const payloads = writeIds.map((id) =>
     core.encodeTombstoneProtobuf(id, owner, PROTOBUF_VERSION_V4),
   );
   return submitUserOp(payloads, ctx);
@@ -210,7 +213,7 @@ export async function submitSupersession(
 ): Promise<SubmitResult> {
   const core = await loadCore();
   const owner = ctx.keys.walletAddress.toLowerCase();
-  const tombstone = core.encodeTombstoneProtobuf(oldFactId, owner, PROTOBUF_VERSION_V4);
+  const tombstone = core.encodeTombstoneProtobuf(toWriteId(owner, oldFactId), owner, PROTOBUF_VERSION_V4);
   const claim = core.encodeFactProtobuf(
     JSON.stringify({
       id: newFact.id,

@@ -248,9 +248,9 @@ Do NOT use for:
 
 #### totalreclaw_forget
 
-Use when:
-- The user explicitly asks to forget something
-- Information is outdated or incorrect and should be removed
+You MUST use it ONLY when the user asks to forget, delete or remove a memory.
+
+Do NOT use when the user corrects or contradicts a stored memory (a new car, a new city). NEVER forget the old one: store the new fact with `totalreclaw_remember` (with `replaces=<old fact id>` if the tool accepts it). If you are unsure whether the user wants a memory removed, ask.
 
 #### totalreclaw_upgrade
 

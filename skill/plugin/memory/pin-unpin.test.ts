@@ -48,17 +48,21 @@ import type { ConfirmIndexedOptions } from '../subgraph/confirm-indexed.js';
 // status, trapdoors, supersession, decision-log) — none of them touch the
 // confirm `partial` flag — so stubbing the poster to resolve "indexed" on the
 // first poll is the correct happy-path shape and weakens no assertion. The
-// response matches the `{"data":{"fact":{...,"isActive":true}}}` shape
+// response matches the `{"data":{"facts":[{id, owner, isActive:true}]}}` shape
 // confirm.rs parses as active.
 const FAST_CONFIRM_OPTS: ConfirmIndexedOptions = {
   pollIntervalMs: 0,
   timeoutMs: 1_000, // backstop only — poster resolves on attempt #1
-  poster: async () => ({
-    ok: true,
-    status: 200,
-    text: async () =>
-      JSON.stringify({ data: { fact: { id: 'stub', isActive: true, blockNumber: '1' } } }),
-  }),
+  poster: async (_url, body) => {
+    // Answer like the owner-scoped `id_in` query: the first requested id, active.
+    const v = JSON.parse(body).variables as { ids: string[]; owner: string };
+    return {
+      ok: true,
+      status: 200,
+      text: async () =>
+        JSON.stringify({ data: { facts: [{ id: v.ids[0], owner: v.owner, isActive: true }] } }),
+    };
+  },
 };
 
 // Wrapper so every call site gets the fast confirm opts without repeating the
@@ -120,7 +124,7 @@ interface MockState {
  */
 function makeDeps(state: MockState, overrides: Partial<PinOpDeps> = {}): PinOpDeps {
   const deps: PinOpDeps = {
-    owner: '0xowner',
+    owner: '0x1111111111111111111111111111111111111111',
     sourceAgent: 'openclaw-plugin',
     fetchFactById: async (id: string) => {
       const entry = state.facts.get(id);

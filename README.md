@@ -109,7 +109,7 @@ Already using another AI assistant with memory? Tell your agent:
 
 Supported sources: **ChatGPT** (memories or conversations.json), **Claude** (memory export), **Gemini** (Google Takeout), **Mem0** (API or file), **MCP Memory Server** (JSONL). All imports are encrypted client-side before storage. See the [import guide](docs/guides/importing-memories.md).
 
-On the managed service, the free tier includes one lifetime import; re-importing from additional sources is a Pro feature. See [pricing](https://totalreclaw.xyz/pricing).
+On the managed service, import is a Pro feature, and every imported memory counts toward your monthly allowance. Import runs in OpenClaw and Hermes, and in the MCP server only with a self-hosted server. See [pricing](https://totalreclaw.xyz/pricing) and the [feature comparison](docs/guides/feature-comparison.md).
 
 ## Your vault in the browser
 

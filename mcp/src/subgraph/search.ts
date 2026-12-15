@@ -42,6 +42,7 @@ import {
   getReadBlock,
   setReadBlock,
 } from './read-block.js';
+import { lookupIds, rowsByPayloadId, selectFactRow } from './fact-ids.js';
 
 export {
   RelayReadBlocked,
@@ -283,6 +284,7 @@ async function fetchFactPayloads(
   );
   // Some batches failing keeps the rest; every batch failing is an error, not "no facts".
   if (failures.length === batches.length) throw failures[0];
+  // `ids` and the rows are raw subgraph ids (V1 bare, V2 `<owner>:<id>`); callers get payload ids.
   const payloads = new Map<string, SubgraphSearchFact>();
   for (const page of pages) {
     for (const fact of page?.facts ?? []) {
@@ -294,7 +296,7 @@ async function fetchFactPayloads(
     const fact = payloads.get(id);
     if (fact) out.push(fact);
   }
-  return out;
+  return rowsByPayloadId(owner, out);
 }
 
 /**
@@ -445,7 +447,7 @@ export async function searchSubgraphBroadened(
     authKeyHex,
   );
 
-  return (factsJson?.facts ?? []).filter(f => f.isActive !== false);
+  return rowsByPayloadId(owner, (factsJson?.facts ?? []).filter(f => f.isActive !== false));
 }
 
 /**
@@ -554,9 +556,37 @@ export type FactLookup =
   | { state: 'absent' };
 
 /**
- * Look a fact up by its ID (the client-generated UUID). `absent` covers "not
- * indexed yet", another owner's fact and every relay error except a read
- * denial (a `RelayReadBlocked` propagates); `inactive` means the owner's fact exists and was forgotten/replaced.
+ * One by-id query for both DataEdge versions: `id_in` the payload id and the
+ * V2 subgraph id, scoped by owner (core `lookupIds`). The row is chosen by core
+ * (`selectFactRow`); the payload id row wins when both come back.
+ */
+const FACTS_BY_LOOKUP_IDS_QUERY = `
+  query GetFactByLookupIds($ids: [ID!]!, $owner: Bytes!) {
+    facts(where: { id_in: $ids, owner: $owner }, first: 5) {
+      id
+      owner
+      encryptedBlob
+      encryptedEmbedding
+      decayScore
+      timestamp
+      createdAt
+      isActive
+      contentFp
+      sequenceId
+      version
+    }
+  }
+`;
+
+type FactRow = SubgraphSearchFact & { owner: string };
+
+/**
+ * Look a fact up by its payload id, or the V2 `<owner>:<payload id>` form in
+ * any case. `absent` covers "not indexed yet", another owner's fact and every
+ * relay error except a read denial (a `RelayReadBlocked` propagates);
+ * `inactive` means the owner's fact exists and was forgotten/replaced. The
+ * returned fact carries the payload id. Throws `FactIdError` for an empty id
+ * or another account's id (callers refuse those before this).
  */
 export async function lookupFactById(
   owner: string,
@@ -566,44 +596,29 @@ export async function lookupFactById(
 ): Promise<FactLookup> {
   const effectiveRelayUrl = relayUrl ?? getSubgraphConfig().relayUrl;
   const subgraphUrl = process.env.TOTALRECLAW_SUBGRAPH_URL || `${effectiveRelayUrl}/v1/subgraph`;
+  const ids = lookupIds(owner, factId);
 
-  const query = `
-    query GetFactById($id: ID!) {
-      fact(id: $id) {
-        id
-        owner
-        encryptedBlob
-        encryptedEmbedding
-        decayScore
-        timestamp
-        createdAt
-        isActive
-        contentFp
-        sequenceId
-        version
-      }
-    }
-  `;
-
-  const factByIdJson = await nullUnlessBlocked(gqlQuery<{ fact?: (SubgraphSearchFact & { owner: string }) | null }>(
+  const data = await nullUnlessBlocked(gqlQuery<{ facts?: FactRow[] }>(
     subgraphUrl,
-    query,
-    { id: factId },
+    FACTS_BY_LOOKUP_IDS_QUERY,
+    { ids, owner: owner.toLowerCase() },
     owner,
     authKeyHex,
   ));
-
-  const fact = factByIdJson?.fact;
-  if (!fact) return { state: 'absent' };
-  // Owner check (lowercase compare — subgraph stores bytes lowercase)
-  if (typeof fact.owner === 'string' && fact.owner.toLowerCase() !== owner.toLowerCase()) {
+  if (!data) return { state: 'absent' };
+  let row: FactRow | null;
+  try {
+    row = selectFactRow<FactRow>(owner, factId, { data });
+  } catch (err) {
+    console.error(`[search] fact lookup answer unreadable: ${err instanceof Error ? err.message : String(err)}`);
     return { state: 'absent' };
   }
-  if (fact.isActive === false) return { state: 'inactive' };
-  return { state: 'active', fact };
+  if (!row) return { state: 'absent' };
+  if (row.isActive === false) return { state: 'inactive' };
+  return { state: 'active', fact: rowsByPayloadId(owner, [row])[0] };
 }
 
-/** Fetch a single fact by its ID (the client-generated UUID). Returns null if not found or inactive. */
+/** Fetch a single fact by its payload id. Returns null if not found or inactive. */
 export async function fetchFactById(
   owner: string,
   factId: string,
@@ -623,7 +638,9 @@ export async function fetchFactById(
  *   - resolves with the fact (check `isActive`): it exists (active or already forgotten);
  *   - resolves with null: the subgraph answered and there is no such fact for this owner;
  *   - throws: the lookup itself failed (HTTP error, network error, GraphQL
- *     error, malformed answer) — the caller must not treat that as "missing".
+ *     error, malformed or unreadable answer) — the caller must not treat that as "missing".
+ * The fact carries the payload id. Throws `FactIdError` for an empty id or
+ * another account's id.
  */
 export async function fetchFactForForget(
   owner: string,
@@ -633,9 +650,10 @@ export async function fetchFactForForget(
 ): Promise<(SubgraphSearchFact & { owner?: string }) | null> {
   const effectiveRelayUrl = relayUrl ?? getSubgraphConfig().relayUrl;
   const subgraphUrl = process.env.TOTALRECLAW_SUBGRAPH_URL || `${effectiveRelayUrl}/v1/subgraph`;
+  const ids = lookupIds(owner, factId);
   const query = `
-    query GetFactForForget($id: ID!) {
-      fact(id: $id) { id owner isActive encryptedBlob }
+    query GetFactForForget($ids: [ID!]!, $owner: Bytes!) {
+      facts(where: { id_in: $ids, owner: $owner }, first: 5) { id owner isActive encryptedBlob }
     }
   `;
   const paused = getReadBlock(owner);
@@ -644,23 +662,27 @@ export async function fetchFactForForget(
   const response = await fetch(subgraphUrl, {
     method: 'POST',
     headers,
-    body: JSON.stringify({ query, variables: { id: factId } }),
+    body: JSON.stringify({ query, variables: { ids, owner: owner.toLowerCase() } }),
   });
   if (!response.ok) {
     throw new Error(`fact lookup failed: HTTP ${response.status}`);
   }
   const json = (await response.json()) as {
-    data?: { fact?: (SubgraphSearchFact & { owner?: string }) | null };
+    data?: { facts?: Array<SubgraphSearchFact & { owner?: string }> } | null;
     errors?: unknown[];
   };
   if (json.errors && json.errors.length > 0) {
     throw new Error('fact lookup failed: GraphQL error');
   }
-  if (!json.data || !('fact' in json.data)) {
+  if (!json.data || !Array.isArray(json.data.facts)) {
     throw new Error('fact lookup failed: malformed response');
   }
-  const fact = json.data.fact;
-  if (!fact) return null;
-  if (typeof fact.owner === 'string' && fact.owner.toLowerCase() !== owner.toLowerCase()) return null;
-  return fact;
+  let row: (SubgraphSearchFact & { owner?: string }) | null;
+  try {
+    row = selectFactRow<SubgraphSearchFact & { owner?: string }>(owner, factId, { data: json.data });
+  } catch {
+    throw new Error('fact lookup failed: unreadable response');
+  }
+  if (!row) return null;
+  return rowsByPayloadId(owner, [row])[0];
 }

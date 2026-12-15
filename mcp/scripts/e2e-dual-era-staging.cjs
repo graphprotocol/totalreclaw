@@ -42,7 +42,9 @@ const { generateMnemonic } = require('@scure/bip39');
 const { wordlist } = require('@scure/bip39/wordlists/english.js');
 
 const STAGING_URL = 'https://api-staging.totalreclaw.xyz';
-const STAGING_DATA_EDGE = '0xE7a4D2677B686e13775Ba9092631089e35F0BB91';
+// The staging V2 DataEdge (contracts/deployed-addresses.json `stagingGnosisV2`); the staging subgraph indexes only it since 2026-12-03.
+// Fact ids the tools return and take are payload ids, so nothing else in this script depends on the V2 row id.
+const STAGING_DATA_EDGE = '0xd3Dce61eDBCFc76c781a617BEd722bBDC23a57C6';
 const DIST_DIR = path.join(__dirname, '..', 'dist');
 const DIST_ENTRY = path.join(DIST_DIR, 'index.js');
 const MODERN_META = {

@@ -1,40 +1,25 @@
 /**
- * Read-after-write primitive for the MCP server — confirm a fact id has been
- * indexed by the subgraph after an on-chain mutation.
+ * Read-after-write primitive for the MCP server: confirm a fact has reached
+ * the state a mutation should leave it in, on the subgraph.
  *
- * Wraps the pure-compute halves exported by `@totalreclaw/core`
- * (`wasmConfirmIndexedQuery`, `wasmConfirmIndexedParse`) in a host-side
- * polling loop. The subgraph indexer typically lags 5-30s behind L1 inclusion
- * on Gnosis production; without this wait, mutation tools (set_scope,
- * retype, pin, unpin, forget) can return success before a follow-up
- * recall/export sees the new state.
+ * Works on DataEdge V1 (bare payload ids) and V2 (`<owner>:<payload id>`): one
+ * owner-scoped `id_in` query, and core's `confirmLookupParse` picks the row.
+ * A missing row never confirms anything, not even a forget: "no row" means not
+ * indexed yet or not on the deployment that answered, so a forget is confirmed
+ * only by a row with `isActive == false`. The subgraph indexer typically lags
+ * 5-30s behind L1 inclusion on Gnosis production; without this wait, mutation
+ * tools (set_scope, retype, pin, unpin, forget) can return success before a
+ * follow-up recall sees the new state.
  *
  * Mnemonic isolation: this helper never touches the mnemonic, encryption
  * key, or any decrypted blob.
  */
 
 import { buildSubgraphHeaders } from './headers.js';
+import { confirmLookupParse, confirmLookupQuery, lookupIds } from './fact-ids.js';
 
-/**
- * `wasmConfirmIndexed*` exports ship in `@totalreclaw/core@2.3.x`. Cast to
- * unblock the build until the published `.d.ts` is regenerated.
- */
-type ConfirmIndexedCore = typeof import('@totalreclaw/core') & {
-  wasmConfirmIndexedQuery(): string;
-  wasmConfirmIndexedParse(responseJson: string): boolean;
-  wasmConfirmIndexedDefaultPollMs(): number;
-  wasmConfirmIndexedDefaultTimeoutMs(): number;
-};
-
-// Loaded lazily so the server doesn't bind to the WASM module unless an
-// on-chain mutation is actually exercised.
-let _wasm: ConfirmIndexedCore | null = null;
-async function getWasm(): Promise<ConfirmIndexedCore> {
-  if (!_wasm) {
-    _wasm = (await import('@totalreclaw/core')) as unknown as ConfirmIndexedCore;
-  }
-  return _wasm!;
-}
+const DEFAULT_POLL_MS = 1000;
+const DEFAULT_TIMEOUT_MS = 30000;
 
 export interface ConfirmIndexedResult {
   indexed: boolean;
@@ -65,26 +50,22 @@ export async function confirmIndexed(
   factId: string,
   options: ConfirmIndexedOptions,
 ): Promise<ConfirmIndexedResult> {
-  // WASM bindings may be unavailable (core@<2.3.0 not yet published).
-  // Confirm step is observational; chain write has already succeeded.
+  // Confirm step is observational; the chain write has already succeeded.
   // Return `indexed: false` so callers surface partial=true rather than fail.
-  let wasm: ConfirmIndexedCore;
+  const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_MS;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const owner = options.walletAddress;
   let query: string;
-  let pollIntervalMs: number;
-  let timeoutMs: number;
+  let ids: string[];
   try {
-    wasm = await getWasm();
-    pollIntervalMs =
-      options.pollIntervalMs ?? Number(wasm.wasmConfirmIndexedDefaultPollMs?.() ?? 1000);
-    timeoutMs =
-      options.timeoutMs ?? Number(wasm.wasmConfirmIndexedDefaultTimeoutMs?.() ?? 30000);
-    query = wasm.wasmConfirmIndexedQuery();
+    query = confirmLookupQuery();
+    ids = lookupIds(owner, factId);
   } catch (err) {
     return {
       indexed: false,
       attempts: 0,
       elapsedMs: 0,
-      lastError: `confirm-indexed wasm bindings unavailable: ${err instanceof Error ? err.message : String(err)}`,
+      lastError: `confirm-indexed unavailable: ${err instanceof Error ? err.message : String(err)}`,
     };
   }
 
@@ -93,7 +74,7 @@ export async function confirmIndexed(
     authKeyHex: options.authKeyHex,
   });
 
-  const body = JSON.stringify({ query, variables: { id: factId } });
+  const body = JSON.stringify({ query, variables: { ids, owner: owner.toLowerCase() } });
 
   const poster =
     options.poster ??
@@ -114,9 +95,8 @@ export async function confirmIndexed(
       if (r.ok) {
         const txt = await r.text();
         try {
-          const isActive = wasm.wasmConfirmIndexedParse(txt);
-          const resolved = expect === 'active' ? isActive : !isActive;
-          if (resolved) {
+          // "missing" resolves neither direction.
+          if (confirmLookupParse(owner, factId, txt) === expect) {
             return { indexed: true, attempts, elapsedMs: Date.now() - start };
           }
         } catch (parseErr) {

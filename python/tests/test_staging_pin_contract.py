@@ -21,7 +21,7 @@ from totalreclaw.client import TotalReclaw
 
 MNEMONIC = os.environ.get("TOTALRECLAW_RECOVERY_PHRASE", "")
 STAGING_URL = "https://api-staging.totalreclaw.xyz"
-STAGING_DATA_EDGE = "0xe7a4d2677b686e13775ba9092631089e35f0bb91"
+STAGING_DATA_EDGE = "0xd3dce61edbcfc76c781a617bed722bbdc23a57c6"
 PROD_DATA_EDGE = "0xc445af1d4eb9fce4e1e61fe96ea7b8febf03c5ca"
 INDEX_WAIT_S = 30
 

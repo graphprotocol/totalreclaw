@@ -32,7 +32,7 @@ function makeFact(id: string, blob: string): SubgraphSearchFact {
 function makeDeps(overrides: Partial<PinOpDeps> & { _submitted?: Buffer[][] } = {}): PinOpDeps & { _submitted: Buffer[][] } {
   const _submitted: Buffer[][] = [];
   return {
-    owner: '0xtest',
+    owner: '0x1234567890abcdef1234567890abcdef12345678',
     sourceAgent: 'mcp-server-pin',
     async fetchFactById() { return null; },
     decryptBlob(hex: string) {

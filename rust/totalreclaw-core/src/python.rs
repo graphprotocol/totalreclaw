@@ -258,6 +258,9 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Import format parsers (Gemini JSON / saved-info)
     crate::import_parsers::register_python_functions(m)?;
 
+    // Import plan gate (Pro-only on the managed service, #911)
+    crate::import_gate::register_python_functions(m)?;
+
     // Memory Taxonomy v1 constants + guard
     crate::memory_types::register_python_functions(m)?;
 

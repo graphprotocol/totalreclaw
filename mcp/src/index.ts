@@ -99,6 +99,8 @@ import { liveDecayScore } from './subgraph/decay.js';
 import { RecentWrites, recordSubmittedPayloads, TOMBSTONE_BLOB_HEX } from './subgraph/recent-writes.js';
 import { createRewriteLookup, createForgetLookup } from './subgraph/fact-lookup.js';
 import { confirmIndexed } from './subgraph/confirm-indexed.js';
+import { ownPayloadIdOrRefusal } from './subgraph/fact-ids.js';
+import { submitWithDataEdgeRefresh } from './subgraph/dataedge-refresh.js';
 import {
   decodeEmbeddingUniversal,
   encodeEmbeddingPayload,
@@ -486,6 +488,35 @@ async function writeConfigFor(state: SubgraphState): Promise<SubgraphStoreConfig
     state.serverUrl,
   );
   return getSubgraphConfig(stateWriteOverrides(state));
+}
+
+/** One uncached billing lookup, no retries: the DataEdge re-read after a sponsorship rejection (internal#871). */
+const DATA_EDGE_REFRESH_RETRY = { attempts: 1, timeoutMs: 8000, backoffMs: [] as number[] };
+
+/**
+ * Send a batch (one payload goes the single-fact path inside the store). If the
+ * relay rejects it as `sponsorship_call_not_allowed` (the DataEdge changed
+ * since startup), re-read the address once and retry the same payloads on it.
+ */
+function submitBatchForState(state: SubgraphState, payloads: Buffer[]) {
+  return submitWithDataEdgeRefresh({
+    state,
+    buildConfig: () => writeConfigFor(state),
+    submit: (config) => submitFactBatchOnChain(payloads, config),
+    refetch: () => lookupChainConfig(state, 'DataEdge re-read: ', DATA_EDGE_REFRESH_RETRY),
+    envOverride: () => process.env.TOTALRECLAW_DATA_EDGE_ADDRESS,
+  });
+}
+
+/** Single-fact twin of `submitBatchForState`. */
+function submitFactForState(state: SubgraphState, payload: Buffer) {
+  return submitWithDataEdgeRefresh({
+    state,
+    buildConfig: () => writeConfigFor(state),
+    submit: (config) => submitFactOnChain(payload, config),
+    refetch: () => lookupChainConfig(state, 'DataEdge re-read: ', DATA_EDGE_REFRESH_RETRY),
+    envOverride: () => process.env.TOTALRECLAW_DATA_EDGE_ADDRESS,
+  });
 }
 
 let subgraphState: SubgraphState | null = null;
@@ -1124,8 +1155,25 @@ async function handleRememberSubgraph(
       // silent replace.
       let replaceId: string | undefined;
       if (!internalAuto) {
-        if (!STORE_DEDUP_ENABLED && item.replaces) {
-          results.push(replacesNotFoundResult(item.replaces, 'missing') as unknown as typeof results[number]);
+        // `replaces` as a payload id, from either form (DataEdge V1 and V2).
+        // Another account's id is refused before anything is read or written.
+        let itemReplaces = item.replaces;
+        if (itemReplaces) {
+          const own = ownPayloadIdOrRefusal(state.smartAccountAddress, itemReplaces);
+          if (own.error) {
+            results.push({
+              success: false,
+              fact_id: '',
+              action: 'skipped',
+              replaces: itemReplaces,
+              error: own.error,
+            } as unknown as typeof results[number]);
+            continue;
+          }
+          itemReplaces = own.id;
+        }
+        if (!STORE_DEDUP_ENABLED && itemReplaces) {
+          results.push(replacesNotFoundResult(itemReplaces, 'missing') as unknown as typeof results[number]);
           continue;
         }
         const outcome: ExplicitItemOutcome = STORE_DEDUP_ENABLED
@@ -1135,7 +1183,7 @@ async function handleRememberSubgraph(
                 text: item.text,
                 embedding,
                 force: item.force,
-                replaces: item.replaces,
+                replaces: itemReplaces,
                 logLabel: itemLogText.get(item),
               },
               input?.confirm_token,
@@ -1356,8 +1404,7 @@ async function handleRememberSubgraph(
   // Batch-submit all payloads (tombstones + facts) in a single UserOp
   if (pendingPayloads.length > 0) {
     try {
-      const batchConfig = await writeConfigFor(state);
-      const batchResult = await submitFactBatchOnChain(pendingPayloads, batchConfig);
+      const batchResult = await submitBatchForState(state, pendingPayloads);
       recordSubmittedPayloads(recentWrites, state.smartAccountAddress, pendingRecords, batchResult);
       for (const meta of pendingFactMeta) {
         results.push({
@@ -1471,8 +1518,7 @@ async function handleDebriefSubgraph(
         encryptedEmbedding: encryptedEmb,
       };
 
-      const batchConfig = await writeConfigFor(state);
-      const batchResult = await submitFactBatchOnChain([encodeFactProtobuf(factPayload)], batchConfig);
+      const batchResult = await submitBatchForState(state, [encodeFactProtobuf(factPayload)]);
       recordSubmittedPayloads(recentWrites, state.smartAccountAddress, [factPayload], batchResult);
       console.error(`Crystal debrief stored (tx=${batchResult.txHash.slice(0, 10)}...)`);
       return {
@@ -1552,8 +1598,7 @@ async function handleDebriefSubgraph(
 
   if (pendingPayloads.length > 0) {
     try {
-      const batchConfig = await writeConfigFor(state);
-      const batchResult = await submitFactBatchOnChain(pendingPayloads, batchConfig);
+      const batchResult = await submitBatchForState(state, pendingPayloads);
       recordSubmittedPayloads(recentWrites, state.smartAccountAddress, pendingRecords, batchResult);
       for (const meta of pendingFactMeta) {
         results.push({ success: batchResult.success, fact_id: meta.factId, tx_hash: batchResult.txHash });
@@ -1831,9 +1876,9 @@ async function handleForgetSubgraph(
   args: unknown,
 ): Promise<{ content: Array<{ type: string; text: string }> }> {
   const input = args as Record<string, unknown>;
-  const factId = pickMemoryId(input);
+  const givenId = pickMemoryId(input);
 
-  if (!factId) {
+  if (!givenId) {
     return {
       content: [{
         type: 'text',
@@ -1845,6 +1890,19 @@ async function handleForgetSubgraph(
       }],
     };
   }
+
+  // The payload id, from either form (DataEdge V1 and V2). Another account's
+  // id is refused here, before any lookup or write.
+  const own = ownPayloadIdOrRefusal(state.smartAccountAddress, givenId);
+  if (own.error) {
+    return {
+      content: [{
+        type: 'text',
+        text: JSON.stringify({ deleted_count: 0, fact_ids: [], error: own.error, mode: 'subgraph' }),
+      }],
+    };
+  }
+  const factId = own.id;
 
   try {
     // Existence check first: never tombstone (or report deleted_count: 1 for)
@@ -1900,9 +1958,7 @@ async function handleForgetSubgraph(
     };
 
     const protobuf = encodeFactProtobuf(tombstonePayload);
-    const config = await writeConfigFor(state);
-
-    const { txHash, success } = await submitFactOnChain(protobuf, config);
+    const { txHash, success } = await submitFactForState(state, protobuf);
     if (success) recentWrites.recordTombstone(state.smartAccountAddress, factId);
 
     // Read-after-write: poll the subgraph until the fact is no longer
@@ -1985,8 +2041,7 @@ function buildPinDepsFromState(state: SubgraphState): PinOpDeps {
       return Buffer.from(base64, 'base64').toString('hex');
     },
     submitBatch: async (payloads: Buffer[]) => {
-      const config = await writeConfigFor(state);
-      const batchResult = await submitFactBatchOnChain(payloads, config);
+      const batchResult = await submitBatchForState(state, payloads);
       return { txHash: batchResult.txHash, success: batchResult.success };
     },
     generateIndices: async (text: string, entityNames: string[]) => {

@@ -39,7 +39,7 @@ beforeEach(() => {
     return new Response(JSON.stringify({
       data: {
         blindIndexes: isSearch ? [{ id: 'bi-1', fact: { id: 'f1' } }] : [],
-        facts: isByIds ? [{ id: 'f1', isActive: true }] : [],
+        facts: isByIds ? [{ id: 'f1', owner: SA.toLowerCase(), isActive: true }] : [],
         fact: null,
         globalStates: [],
       },

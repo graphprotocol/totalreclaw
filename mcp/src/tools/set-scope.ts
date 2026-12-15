@@ -8,6 +8,7 @@
  * Spec: `docs/specs/totalreclaw/memory-taxonomy-v1.md` §3-new-MCP-tools.
  */
 
+import { ownPayloadIdOrRefusal } from '../subgraph/fact-ids.js';
 import {
   VALID_MEMORY_SCOPES,
   type MemoryScope,
@@ -105,11 +106,14 @@ export function validateSetScopeArgs(args: unknown): ValidatedArgs {
 }
 
 export async function executeSetScope(
-  memoryId: string,
+  inputMemoryId: string,
   newScope: MemoryScope,
   deps: MetadataOpDeps,
   confirm?: PinConfirmInput,
 ): Promise<MetadataOpResult> {
+  const own = ownPayloadIdOrRefusal(deps.owner, inputMemoryId);
+  if (own.error) return { success: false, memory_id: inputMemoryId, error: own.error };
+  const memoryId = own.id;
   return executeMetadataOp<MemoryScope>(
     memoryId,
     deps,

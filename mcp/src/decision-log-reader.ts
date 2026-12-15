@@ -20,6 +20,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { lookupIds } from './subgraph/fact-ids.js';
 
 // Lazy-load WASM core (same pattern as tools/pin.ts + claims-helper.ts)
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -65,7 +66,23 @@ export function decisionsLogPath(): string {
  * Mirrors `findLoserClaimInDecisionLog` in
  * `skill/plugin/contradiction-sync.ts:1090`.
  */
-export function findLoserClaimInDecisionLog(factId: string): string | null {
+export function findLoserClaimInDecisionLog(factId: string, owner?: string): string | null {
+  const direct = findLoserClaimForId(factId);
+  if (direct !== null || !owner) return direct;
+  // A V2 row written before the payload-id rule carries `<owner>:<id>`.
+  try {
+    for (const id of lookupIds(owner, factId)) {
+      if (id === factId) continue;
+      const found = findLoserClaimForId(id);
+      if (found !== null) return found;
+    }
+  } catch {
+    /* an id that cannot be looked up has no row */
+  }
+  return null;
+}
+
+function findLoserClaimForId(factId: string): string | null {
   let logContent = '';
   try {
     logContent = fs.readFileSync(decisionsLogPath(), 'utf-8');

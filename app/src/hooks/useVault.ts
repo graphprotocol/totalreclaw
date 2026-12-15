@@ -16,6 +16,7 @@ import {
   setFactScope,
   type CurationWriteResult,
 } from "../lib/api";
+import { toPayloadId } from "../lib/factId";
 import { useCrypto } from "../contexts/CryptoContext";
 import { bytesToHex } from "../lib/crypto";
 
@@ -83,12 +84,15 @@ export function useDeleteFact(keys: SessionKeys | null) {
       return deleteFact(factId, keys, sign);
     },
     onSuccess: (_data, factId) => {
+      // The cache holds payload ids; the input may be either form.
+      const payloadId = keys ? toPayloadId(keys.walletAddress, factId) : factId;
       // The vault cache holds VaultData ({items, fetched}), not VaultItem[].
       qc.setQueryData<VaultData>(VAULT_QUERY_KEY, (prev) =>
         prev
-          ? { ...prev, items: prev.items.filter((it) => it.id !== factId) }
+          ? { ...prev, items: prev.items.filter((it) => it.id !== payloadId) }
           : prev,
       );
+      void qc.invalidateQueries({ queryKey: VAULT_HISTORY_QUERY_KEY });
     },
   });
 }
@@ -102,12 +106,15 @@ export function useBatchDelete(keys: SessionKeys | null) {
       return batchDeleteFacts(ids, keys, sign);
     },
     onSuccess: (_data, ids) => {
-      const idSet = new Set(ids);
+      const idSet = new Set(
+        ids.map((id) => (keys ? toPayloadId(keys.walletAddress, id) : id)),
+      );
       qc.setQueryData<VaultData>(VAULT_QUERY_KEY, (prev) =>
         prev
           ? { ...prev, items: prev.items.filter((it) => !idSet.has(it.id)) }
           : prev,
       );
+      void qc.invalidateQueries({ queryKey: VAULT_HISTORY_QUERY_KEY });
     },
   });
 }
@@ -162,6 +169,8 @@ function reconcileSupersession(
         }
       : prev,
   );
+  // History keeps the superseded + tombstoned rows; refetch it.
+  void qc.invalidateQueries({ queryKey: VAULT_HISTORY_QUERY_KEY });
 }
 
 /**
