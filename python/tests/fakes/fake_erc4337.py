@@ -162,6 +162,10 @@ class World:
         self.malformed_eth_call = 0      # next N eth_call replies carry no result
         self.send_faults: list[str] = []  # popped one per eth_sendUserOperation
         self.sponsor_faults: list[str] = []
+        # internal#871: when set, the paymaster sponsors only calls to this
+        # DataEdge (the address must appear in the callData), like the relay.
+        self.allowed_data_edge: Optional[str] = None
+        self.sponsor_targets_rejected = 0
         self.revert_next = 0             # next N accepted ops revert on execution
         self.drop_next = 0               # next N accepted ops are dropped at bundle time
         self.status_overrides: dict[str, str] = {}
@@ -338,6 +342,17 @@ class World:
                 if fault == "timeout":
                     raise TransportFault()
                 return {"error": {"code": -32500, "message": fault}}
+            if self.allowed_data_edge is not None and (
+                self.allowed_data_edge.lower().removeprefix("0x")
+                not in str(params[0].get("callData", "")).lower()
+            ):
+                self.sponsor_targets_rejected += 1
+                return {"error": {
+                    "code": -32602,
+                    "message": "UserOperation not sponsored: only execute/executeBatch calls with value 0 "
+                               "to the TotalReclaw DataEdge are supported (call target is not the DataEdge).",
+                    "data": {"reason": "sponsorship_call_not_allowed"},
+                }}
             try:
                 self.simulate(params[0])
             except RpcError as e:
