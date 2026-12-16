@@ -237,16 +237,19 @@ encrypted on both versions.
   subgraph must switch **together**: otherwise new writes land where the relay does not read.
 - **Some running clients keep the old DataEdge address.** The Python client (Hermes) resolves it
   on first use and keeps it for the life of the process (its fix ships in 2.7.0, not yet in a
-  stable). The OpenClaw plugin reads it at process start and again whenever its 2-hour billing
-  cache expires, so a running plugin recovers within 2 hours without a restart. The MCP server
-  (3.8.0 and later) reads the address once at startup, then reads it again from billing after a
-  `sponsorship_call_not_allowed` rejection and retries the write once. It does not do this when
-  `TOTALRECLAW_DATA_EDGE_ADDRESS` is set or when the chain also changed, and it re-reads at most
-  once per 60 seconds (`mcp/src/subgraph/dataedge-refresh.ts`). MCP 3.7.0 and earlier, and
-  Hermes, do not refresh the address after a write error. The same happens after a rollback.
+  stable). The OpenClaw plugin 3.4.5 and earlier read it at process start and again whenever
+  their 2-hour billing cache expires, so a running plugin recovers within 2 hours without a
+  restart. The unreleased plugin 3.5.0 also re-reads it after a rejected write. The MCP server
+  (3.8.0 and later) reads the address once at startup. After a `sponsorship_call_not_allowed`
+  rejection it reads billing once more, at most once per 60 seconds, and retries the write once
+  only if the address changed. It does not re-read when `TOTALRECLAW_DATA_EDGE_ADDRESS` is set,
+  and it does not retry when the chain also changed, the address is the same or the re-read
+  fails (`mcp/src/subgraph/dataedge-refresh.ts`). MCP 3.7.0 and earlier, the plugin 3.4.5 and
+  earlier, and Hermes 2.6.0 do not refresh the address after a write error. The same happens
+  after a rollback.
 - **A stale client's writes fail; they do not land on the old contract.** The relay paymaster
   rejects them (`sponsorship_call_not_allowed`), and nothing is stored. Restart Hermes or an MCP
-  server older than 3.8.0 to fix it at once; the plugin also recovers when its cache expires. Staging, 2026-12-03: a Hermes gateway that started before the switch failed every
+  server older than 3.8.0 to fix it at once; the plugin 3.4.5 also recovers when its cache expires. Staging, 2026-12-03: a Hermes gateway that started before the switch failed every
   write until it restarted. On staging, test with a fresh client. Before production, the
   maintainer decides how to handle that window.
 
