@@ -2,7 +2,7 @@
 
 TotalReclaw works across several AI agent platforms. Encryption, storage, search and the v1 memory taxonomy are the same everywhere. The differences are in automation (lifecycle hooks), which actions are available, and which storage modes each client supports.
 
-Current stable versions (2026-12-04): OpenClaw plugin `@totalreclaw/totalreclaw` 3.4.5, MCP server `@totalreclaw/mcp-server` 3.7.0, Hermes `totalreclaw` 2.6.0 (PyPI), ZeroClaw `totalreclaw-memory` 2.0.1 (crates.io), core 2.8.0 (npm; 2.7.0 on PyPI and crates.io).
+Current stable versions (2026-12-16): OpenClaw plugin `@totalreclaw/totalreclaw` 3.4.5, MCP server `@totalreclaw/mcp-server` 3.8.0, Hermes `totalreclaw` 2.6.0 (PyPI), ZeroClaw `totalreclaw-memory` 2.0.1 (crates.io), core 2.8.0 (npm; 2.7.0 on PyPI and crates.io).
 
 > **Using Claude Code?** The Claude Code integration is being revamped (hooks plus a skill, so recall and capture happen automatically). Until the new version ships, Claude Code uses the MCP server column below; follow [`claude-code-setup.md`](claude-code-setup.md), not the Claude Desktop guide.
 
