@@ -108,6 +108,7 @@ from ..write_gate import (
     merge_candidates,
     record_write,
     results_to_candidates,
+    update_view,
     view_cache_for,
 )
 
@@ -393,7 +394,7 @@ def _fetch_recent_memories(
     ledger = _tag(ledger_for(client).candidates(), "ledger")
     recent = _tag(_best_effort("recent fetch", _recent, blocked), "recent")
     try:  # keep the gate's cached vault view fresh (best effort)
-        view_cache_for(client).update([*topical, *recent])
+        update_view(client, [*topical, *recent])
     except Exception:  # noqa: BLE001
         pass
     # The 6 h vault view holds every explicit write and every recalled fact.
@@ -1641,14 +1642,14 @@ def _apply_judged_write(
         return "skip"
     if action == "supersede":
         target_text = _candidate_text(candidates, match_id)
-        reason = _protected_target_reason(fact, match_id, target_text, relation, source_at=source_at)
-        if reason == "assistant_source" and relation == "SUPERSET":
+        if _is_assistant_echo(fact, relation, cosine):
             budget.protected_skipped += 1
             logger.info(
                 "Judge: assistant-sourced SUPERSET of %s skipped as an echo (relation=%s, cosine=%s)",
                 match_id, relation, sim,
             )
             return "skip"
+        reason = _protected_target_reason(fact, match_id, target_text, relation, source_at=source_at)
         if reason:
             budget.protected_skipped += 1
             logger.info(
@@ -1694,17 +1695,27 @@ def _apply_judged_write(
             inherited = str(removed.existing_fact_id)
             # Not in ``candidates``: the inherited id is in claimed_old_ids, so
             # merge_candidates excluded it; its text can only come from existing_memories.
+            inherited_cos = None
+            if embedding:
+                for c in existing_memories or []:
+                    if isinstance(c, dict) and str(c.get("id") or "") == inherited and c.get("embedding"):
+                        from totalreclaw.reranker import cosine_similarity
+                        try:
+                            inherited_cos = cosine_similarity(embedding, c["embedding"])
+                        except Exception:  # noqa: BLE001
+                            inherited_cos = None
+                        break
+            if _is_assistant_echo(fact, relation, inherited_cos):
+                budget.protected_skipped += 1
+                logger.info(
+                    "Judge: assistant-sourced SUPERSET of %s skipped as an echo (relation=%s, cosine=%.2f)",
+                    inherited, relation, inherited_cos,
+                )
+                return "skip"
             reason = _protected_target_reason(
                 fact, inherited, _candidate_text(existing_memories, inherited),
                 source_at=source_at,
             )
-            if reason == "assistant_source" and relation == "SUPERSET":
-                budget.protected_skipped += 1
-                logger.info(
-                    "Judge: assistant-sourced SUPERSET of %s skipped as an echo (relation=%s, cosine=%s)",
-                    inherited, relation, sim,
-                )
-                return "skip"
             if reason:
                 budget.protected_skipped += 1
                 logger.info(
@@ -1727,6 +1738,24 @@ def _apply_judged_write(
 _NEWER_VERDICTS = frozenset({"UPDATE", "NEGATION", "SUPERSET"})
 
 _DIGIT_RUN_RE = re.compile(r"\d{3,}")
+
+
+#: An assistant-sourced SUPERSET at or above this cosine to the stored fact is
+#: an echo of what the assistant just recalled, not new information. The QA
+#: copies were at 1.00; lower similarity keeps the old behaviour (store).
+ASSISTANT_ECHO_COSINE = 0.95
+
+
+def _is_assistant_echo(fact, relation, cosine) -> bool:
+    """True for an assistant-sourced SUPERSET that is a near copy of its target.
+    Checked before ``_protected_target_reason`` so an echo of a curated or
+    sensitive fact is skipped too, and never tombstones or replaces it."""
+    return (
+        relation == "SUPERSET"
+        and isinstance(cosine, (int, float))
+        and cosine >= ASSISTANT_ECHO_COSINE
+        and str(getattr(fact, "source", "") or "").lower() == "assistant"
+    )
 
 
 def _candidate_text(candidates, fact_id: str) -> Optional[str]:

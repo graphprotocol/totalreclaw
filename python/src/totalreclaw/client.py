@@ -65,7 +65,7 @@ from .operations import (
     MAX_BATCH_GROUP_COUNT,
 )
 from .retype_setscope import execute_retype, execute_set_scope
-from .write_gate import ledger_for, view_cache_for
+from .write_gate import ledger_for, update_view, view_cache_for
 from .userop import DATA_EDGE_ADDRESS as _PROD_DATA_EDGE_ADDRESS_DEFAULT
 from .userop import (
     NothingSentError,
@@ -1694,17 +1694,16 @@ class TotalReclaw:
         (an echo of a recalled fact is skipped). Best effort; entries without
         an embedding are skipped by the cache; forgotten ids are never added."""
         try:
-            forgotten = ledger_for(self).forgotten_ids()
             items = [
                 {
                     "id": r.id, "text": r.text, "embedding": r.embedding,
                     "pinned": bool(r.pinned), "created_at": r.created_at,
                 }
                 for r in results or []
-                if r.id and r.text and r.embedding and str(r.id) not in forgotten
+                if r.id and r.text and r.embedding
             ]
             if items:
-                view_cache_for(self).update(items)
+                update_view(self, items)
         except Exception:  # noqa: BLE001 - never fail a recall over the cache
             pass
 

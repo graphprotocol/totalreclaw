@@ -14,9 +14,12 @@ from totalreclaw.client import TotalReclaw
 from totalreclaw.reranker import RerankerResult
 from totalreclaw.write_gate import decide_write, ledger_for, view_cache_for
 
-from tests.test_auto_supersede_guards_rc3 import (
-    CFG, FLIGHT, MOVED, PLAIN, _forced_supersede, _fact, fake_embedding,
+from tests.test_auto_supersede_guards_rc3 import (  # noqa: F401  (_env / judge are fixtures)
+    CFG, FLIGHT, MOVED, NEAR_COPY, PLAIN, PinClient, _env, _extract, _fact, _forced_supersede,
+    _plugin_state, fake_embedding, judge,
 )
+from totalreclaw import curated_ledger
+from totalreclaw.agent.extraction import ExtractedFact
 from tests.test_dedup_context_fetch import _Client, _State, _msgs  # noqa: F401
 
 CAT = "User has a cat."
@@ -99,7 +102,7 @@ def test_prompt_block_is_unchanged_by_the_view_cache():
 # ------------------------------------------- assistant-sourced SUPERSET
 
 
-def _judged(target_text, new_text, relation, source):
+def _judged(target_text, new_text, relation, source, cosine=0.99):
     fact = _fact(new_text, source=source)
     cands = [{"id": "t1", "text": target_text, "embedding": fake_embedding(new_text), "pinned": False}]
     budget = runner.JudgeBudget()
@@ -108,7 +111,7 @@ def _judged(target_text, new_text, relation, source):
         async def get_fact_pin_status(self, fid):
             return False
 
-    with _forced_supersede("t1", relation):
+    with _forced_supersede("t1", relation, cosine):
         action = lifecycle._apply_judged_write(
             Vault(), fact, fake_embedding(new_text), cands, [], [], set(), CFG, budget, source_at="",
         )
@@ -133,3 +136,121 @@ def test_user_superset_unchanged():
     # a user-source SUPERSET that drops digit runs is still stored as new
     action, _ = _judged(FLIGHT, "User travels often by plane", "SUPERSET", "user")
     assert action == "store"
+
+
+def test_assistant_superset_below_the_near_copy_threshold_still_stores():
+    # real new detail (cosine 0.90) is stored as before; 0.99 is an echo
+    assert _judged(PLAIN, MOVED, "SUPERSET", "assistant", cosine=0.90)[0] == "store"
+    assert _judged(PLAIN, MOVED, "SUPERSET", "assistant", cosine=0.99)[0] == "skip"
+    assert _judged(PLAIN, MOVED, "SUPERSET", "assistant", cosine=lifecycle.ASSISTANT_ECHO_COSINE)[0] == "skip"
+
+
+def test_user_curated_target_echo_is_skipped_and_original_intact(judge, caplog):
+    client = PinClient()
+    old = client.seed(PLAIN, pinned=False)
+    curated_ledger.record(old, "pin")
+    state = _plugin_state(client)
+    judge.script = {(PLAIN, NEAR_COPY): "SUPERSET"}
+    assert _extract(state, [_fact(NEAR_COPY, source="assistant")]) == []
+    assert client.forgotten == [] and client.writes == [] and old in client.facts
+
+
+def test_curated_target_update_and_negation_still_store(judge):
+    for relation in ("UPDATE", "NEGATION"):
+        client = PinClient()
+        old = client.seed(PLAIN)
+        curated_ledger.record(old, "pin")
+        state = _plugin_state(client)
+        judge.script = {(PLAIN, NEAR_COPY): relation}
+        assert _extract(state, [_fact(NEAR_COPY, source="assistant")]) == [NEAR_COPY]
+        assert client.forgotten == [] and old in client.facts
+
+
+def test_replace_pending_assistant_superset_keeps_the_earlier_batch_fact():
+    pending_fact = _fact("User moved to Porto and works at Revolut", "UPDATE", "old1")
+    pending = [(pending_fact, fake_embedding(pending_fact.text), {})]
+    in_batch = [{"id": "pending-0", "text": pending_fact.text, "embedding": fake_embedding(pending_fact.text),
+                 "pending": True}]
+    mem = [{"id": "old1", "text": PLAIN, "embedding": fake_embedding(PLAIN), "pinned": False}]
+    fact = _fact(NEAR_COPY, source="assistant")
+    budget = runner.JudgeBudget()
+
+    async def decide(llm_config, text, embedding, candidates, budget):
+        return {
+            "action": "replace_pending",
+            "match": {"fact_id": "pending-0", "text": pending_fact.text, "kind": "judged",
+                      "similarity": 0.8, "pinned": False},
+            "relation": "SUPERSET", "judged": True, "pairs": [],
+        }
+
+    class Vault:
+        async def get_fact_pin_status(self, fid):
+            return False
+
+    with patch.object(lifecycle, "judge_write_decision", new=decide):
+        action = lifecycle._apply_judged_write(
+            Vault(), fact, fake_embedding(NEAR_COPY), mem, in_batch, pending, set(), CFG, budget, source_at="",
+        )
+    assert action == "skip"
+    assert pending == [(pending_fact, fake_embedding(pending_fact.text), {})] or len(pending) == 1
+    assert pending[0][0] is pending_fact
+
+
+# ------------------------------------------------ recall feeds the view
+
+
+def test_client_recall_feeds_the_view_cache():
+    """Goes through the real ``TotalReclaw.recall`` (search_facts stubbed)."""
+    client = TotalReclaw.__new__(TotalReclaw)
+
+    async def noop():
+        return None
+
+    client._ensure_address = noop
+    client._ensure_registered = noop
+    client._get_lsh_hasher = lambda: None
+    client._keys = None
+    client._wallet_address = "0xabc"
+    client._relay = None
+    hit = RerankerResult(id="r1", text="User plays the cello", embedding=CAT_EMB)
+
+    async def fake_search(**kw):
+        return [hit]
+
+    import asyncio
+    with patch("totalreclaw.client.search_facts", new=fake_search):
+        out = asyncio.run(client.recall("cello", query_embedding=CAT_EMB))
+    assert out == [hit]
+    assert [c["id"] for c in view_cache_for(client).candidates()] == ["r1"]
+    assert not decide_write("User plays the cello", CAT_EMB, view_cache_for(client).candidates(), mode="auto").store
+
+
+# --------------------------------------------- stale relist after forget
+
+
+def test_relisted_forgotten_fact_does_not_block_a_restatement_after_the_ledger_ttl():
+    from totalreclaw.write_gate import update_view
+
+    client = _Client()
+    now = [0.0]
+    ledger_for(client)._clock = lambda: now[0]
+    ledger_for(client).forget("old1")  # an UPDATE tombstoned it here
+    # the subgraph relists it inside the indexing lag; both gate insert sites use update_view
+    update_view(client, [{"id": "old1", "text": "User lives in Lisbon", "embedding": CAT_EMB}])
+    now[0] = write_gate.LEDGER_TTL_SECONDS + 60  # the ledger forgets that it forgot
+    assert view_cache_for(client).candidates() == []
+    mems = _fetch(client)
+    assert decide_write("User lives in Lisbon", CAT_EMB, mems, mode="auto").store
+
+
+# ------------------------------------------------------- end to end
+
+
+def test_auto_extract_skips_a_duplicate_whose_original_is_only_in_the_view(judge):
+    client = PinClient()
+    old = client.seed(PLAIN, indexed=False)  # the subgraph does not return it
+    facts = client.facts[old]
+    view_cache_for(client).update([{"id": old, "text": PLAIN, "embedding": facts["embedding"]}])
+    state = _plugin_state(client)
+    assert _extract(state, [_fact(PLAIN)]) == []
+    assert client.writes == []
