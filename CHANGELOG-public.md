@@ -2,22 +2,21 @@
 
 > **Note:** This file lists releases promoted to the public registries' stable tags. Active release-candidate work (`@rc` dist-tag on npm, `rcN` on PyPI, etc.) is tracked in the internal release-pipeline tracker, not here.
 
+## TotalReclaw MCP server 3.8.0 (2026-12-16)
+
+**What's new since 3.7.0**
+- Memory ids work with the new storage contract. Pin, unpin, retype, set scope, forget and "replaces" now find your memories on both the old and the new contract.
+- When the relay rejects a write because the storage contract address changed, the server now reads the new address and sends the write again, once. A running server no longer needs a restart for this.
+- The server now tells your agent to forget a memory only when you ask it to forget, delete or remove one.
+- For a correction (a new car, a new city), the server now tells your agent to save the new fact with `replaces`, not to forget the old one.
+
+Full list: [`mcp/CHANGELOG.md`](https://github.com/graphprotocol/totalreclaw/blob/main/mcp/CHANGELOG.md).
+
 ## @totalreclaw/core 2.8.0 — library release (npm, 2026-12-03)
 
 No setup change for you. Core is the shared engine inside the TotalReclaw clients. This release adds the search and fact-id building blocks that the next client releases use: it skips common words such as "the" and "my" when it searches, and it handles memory ids on the new on-chain storage contract. npm only for now.
 
 Full list: [`rust/totalreclaw-core/CHANGELOG.md`](https://github.com/graphprotocol/totalreclaw/blob/main/rust/totalreclaw-core/CHANGELOG.md).
-
-## TotalReclaw MCP server 3.8.0 (2026-12-16)
-
-**What's new since 3.7.0**
-- Memory ids work with the new storage contract. Pin, unpin, retype, set scope, forget and "replaces" now find your memories on both the old and the new contract.
-- Forgetting an id that does not exist no longer reports success. It says the memory was not found.
-- A write that the relay rejects because the storage contract address changed is retried once with the new address. A running server no longer needs a restart for this.
-- Your agent forgets a memory only when you ask it to forget, delete or remove one.
-- When you correct a memory (a new car, a new city), your agent saves the new fact and replaces the old one. The history stays.
-
-Full list: [`mcp/CHANGELOG.md`](https://github.com/graphprotocol/totalreclaw/blob/main/mcp/CHANGELOG.md).
 
 ## TotalReclaw MCP server 3.7.0 (2026-12-03)
 
