@@ -16,8 +16,13 @@ test that clears it accidentally gets it back.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
+
+# The developer's real home, read at import time, before any fixture re-points
+# HOME. ``tests/test_no_real_home_touch.py`` checks no fixture path is under it.
+REAL_HOME = Path.home()
 
 # Force staging for every test, always. Individual tests that need a
 # different URL can override locally, but the default is never production.
@@ -88,13 +93,14 @@ def _no_real_credentials(monkeypatch, tmp_path_factory):
         "TOTALRECLAW_EXTERNAL_CREDENTIALS_PATH",
         "XDG_CONFIG_HOME",
         "HERMES_HOME",
+        "TOTALRECLAW_STATE_DIR",
     ):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.delenv("TOTALRECLAW_RECOVERY_PHRASE", raising=False)
 
 
 @pytest.fixture(autouse=True)
-def _fresh_curated_ledger():
+def _fresh_curated_ledger(_no_real_credentials):
     """internal#847: the curated-facts ledger lives in the state dir (the fake
     HOME here), so fact ids a test curates would protect the same ids in later
     tests (fakes reuse ``fact-1`` / ``n1``). Start and end each test without it."""
