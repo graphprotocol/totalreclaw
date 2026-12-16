@@ -4,7 +4,7 @@ Covers:
     * PNG encoding emits a valid PNG (magic-header bytes) and round-trips
       through a decoder (``pyzbar`` when installed; soft-skip otherwise).
     * Unicode encoding emits a non-empty block-character string that
-      matches a stable golden snapshot.
+      is a valid QR for the URL (checked structurally, not as a byte snapshot).
     * Oversized payloads raise ``QREncodeError``.
     * Non-string / empty payloads raise ``QREncodeError``.
 
@@ -13,7 +13,6 @@ Run with: ``pytest python/tests/test_pair_qr.py``
 from __future__ import annotations
 
 import io
-from pathlib import Path
 
 import pytest
 
@@ -28,8 +27,6 @@ SAMPLE_URL = (
     "abc123def456abc123def456abc123de"
     "#pk=Nq7v3pQ8kL_wY1rZ-aXmPqT9yCvB6jH2kLgFeRzK"
 )
-
-FIXTURE_DIR = Path(__file__).parent / "fixtures" / "qr_snapshots"
 
 
 # ---------------------------------------------------------------------------
@@ -82,24 +79,98 @@ def test_encode_unicode_uses_block_chars():
     assert s.count("\n") >= 10, f"expected >=10 newlines, got {s.count(chr(10))}"
 
 
-def test_encode_unicode_matches_golden_snapshot():
-    """Regression guard — if the qrcode library changes its ASCII
-    rendering, we want to see it diff instead of silently drifting."""
-    golden_path = FIXTURE_DIR / "sample_pair_url.txt"
-    actual = encode_unicode(SAMPLE_URL)
+def _glyphs_to_modules(text: str):
+    """Parse the half-block rendering back into a grid of modules
+    (True = dark). ``print_ascii(invert=False)`` draws a dark module as
+    a filled block (``█``) and a light module as a blank."""
+    rows = []
+    for line in text.rstrip("\n").split("\n"):
+        top, bot = [], []
+        for ch in line:
+            dark_top, dark_bot = {
+                "█": (True, True),
+                "▀": (True, False),
+                "▄": (False, True),
+                " ": (False, False),
+                "\xa0": (False, False),  # NBSP is the light module in qrcode's output; plain space kept for safety
+            }[ch]
+            top.append(dark_top)
+            bot.append(dark_bot)
+        rows.append(top)
+        rows.append(bot)
+    return rows
 
-    if not golden_path.exists():
-        # First-run materialisation. Writing the fixture here keeps the
-        # test authoritative without asking contributors to run an
-        # out-of-band snapshot script.
-        golden_path.parent.mkdir(parents=True, exist_ok=True)
-        golden_path.write_text(actual, encoding="utf-8")
 
-    expected = golden_path.read_text(encoding="utf-8")
-    assert actual == expected, (
-        "QR unicode snapshot drifted. If this is intentional, delete "
-        f"{golden_path} and re-run."
+def test_encode_unicode_is_a_valid_qr_for_the_url():
+    """The terminal QR must carry the URL, with a quiet zone, whatever
+    mask pattern the installed ``qrcode`` picks. Do NOT pin a byte
+    snapshot: qrcode 8.3 changed mask selection (same data, different
+    but equally valid pattern), which broke the old golden file."""
+    import qrcode
+
+    border = 2
+    rows = _glyphs_to_modules(encode_unicode(SAMPLE_URL, border=border))
+    # Production (hermes/pair_tool.py) calls encode_unicode(url) with no
+    # arguments: pin the default quiet zone to the 2 checked here.
+    assert encode_unicode(SAMPLE_URL) == encode_unicode(SAMPLE_URL, border=border)
+
+    # Reference matrix from the library with the same settings. An odd
+    # module count is padded with one light row by print_ascii.
+    qr = qrcode.QRCode(
+        version=None,
+        error_correction=qrcode.ERROR_CORRECT_M,
+        box_size=1,
+        border=border,
     )
+    qr.add_data(SAMPLE_URL)
+    qr.make(fit=True)
+    ref = qr.get_matrix()
+    assert len(rows) in (len(ref), len(ref) + 1)
+    for r_actual, r_ref in zip(rows, ref):
+        assert r_actual == [bool(v) for v in r_ref]
+    if len(rows) > len(ref):
+        assert not any(rows[-1])
+
+    # Quiet zone: `border` light modules on every side.
+    grid = rows[: len(ref)]  # drop the padding half-row
+    n = len(grid[0])
+    for r in grid[:border] + grid[-border:]:
+        assert not any(r)
+    for r in grid:
+        assert not any(r[:border]) and not any(r[n - border:])
+
+    # Finder patterns: 7x7 dark ring + 3x3 dark core at three corners.
+    size = len(ref) - 2 * border
+    for r0, c0 in ((0, 0), (0, size - 7), (size - 7, 0)):
+        for dr in range(7):
+            for dc in range(7):
+                ring = dr in (0, 6) or dc in (0, 6)
+                core = 2 <= dr <= 4 and 2 <= dc <= 4
+                assert rows[border + r0 + dr][border + c0 + dc] == (ring or core)
+
+
+def test_encode_unicode_round_trips_via_pyzbar():
+    """Rasterise the glyph grid and decode it (soft-skips without
+    pyzbar/libzbar/Pillow, like the PNG round-trip test)."""
+    try:
+        from pyzbar.pyzbar import decode as zbar_decode
+        from PIL import Image
+    except (ImportError, OSError) as err:  # pragma: no cover — env-dependent
+        pytest.skip(f"pyzbar/Pillow not available: {err}")
+
+    rows = _glyphs_to_modules(encode_unicode(SAMPLE_URL, border=4))
+    scale = 8
+    img = Image.new("L", (len(rows[0]) * scale, len(rows) * scale), 255)
+    px = img.load()
+    for y, row in enumerate(rows):
+        for x, dark in enumerate(row):
+            if dark:
+                for dy in range(scale):
+                    for dx in range(scale):
+                        px[x * scale + dx, y * scale + dy] = 0
+    decoded = zbar_decode(img)
+    assert decoded, "pyzbar returned no decode results"
+    assert decoded[0].data.decode("utf-8") == SAMPLE_URL
 
 
 # ---------------------------------------------------------------------------
