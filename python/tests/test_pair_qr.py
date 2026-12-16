@@ -92,7 +92,7 @@ def _glyphs_to_modules(text: str):
                 "▀": (True, False),
                 "▄": (False, True),
                 " ": (False, False),
-                "\xa0": (False, False),  # qrcode may pad with NBSP
+                "\xa0": (False, False),  # NBSP is the light module in qrcode's output; plain space kept for safety
             }[ch]
             top.append(dark_top)
             bot.append(dark_bot)
@@ -110,6 +110,9 @@ def test_encode_unicode_is_a_valid_qr_for_the_url():
 
     border = 2
     rows = _glyphs_to_modules(encode_unicode(SAMPLE_URL, border=border))
+    # Production (hermes/pair_tool.py) calls encode_unicode(url) with no
+    # arguments: pin the default quiet zone to the 2 checked here.
+    assert encode_unicode(SAMPLE_URL) == encode_unicode(SAMPLE_URL, border=border)
 
     # Reference matrix from the library with the same settings. An odd
     # module count is padded with one light row by print_ascii.
@@ -129,10 +132,11 @@ def test_encode_unicode_is_a_valid_qr_for_the_url():
         assert not any(rows[-1])
 
     # Quiet zone: `border` light modules on every side.
-    n = len(rows[0])
-    for r in rows[:border] + rows[-border:]:
+    grid = rows[: len(ref)]  # drop the padding half-row
+    n = len(grid[0])
+    for r in grid[:border] + grid[-border:]:
         assert not any(r)
-    for r in rows:
+    for r in grid:
         assert not any(r[:border]) and not any(r[n - border:])
 
     # Finder patterns: 7x7 dark ring + 3x3 dark core at three corners.
