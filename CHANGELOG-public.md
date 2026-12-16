@@ -5,7 +5,7 @@
 ## TotalReclaw MCP server 3.8.0 (2026-12-16)
 
 **What's new since 3.7.0**
-- Memory ids work with the new storage contract. Pin, unpin, retype, set scope, forget and "replaces" now find your memories on both the old and the new contract.
+- Memory ids work with the new storage contract. Pin, unpin, retype, set scope, forget and `replaces` now find your memories on both the old and the new contract.
 - When the relay rejects a write because the storage contract address changed, the server now reads the new address and sends the write again, once. A running server no longer needs a restart for this.
 - The server now tells your agent to forget a memory only when you ask it to forget, delete or remove one.
 - For a correction (a new car, a new city), the server now tells your agent to save the new fact with `replaces`, not to forget the old one.
