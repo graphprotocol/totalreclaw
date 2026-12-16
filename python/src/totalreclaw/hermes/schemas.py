@@ -172,8 +172,14 @@ RECALL = {
 FORGET = {
     "name": "totalreclaw_forget",
     "description": (
-        "Delete a specific memory from TotalReclaw by its ID. A pinned "
-        "memory is not deleted until the user confirms: see confirm_token."
+        "Delete a specific memory from TotalReclaw by its ID. You MUST call "
+        "this ONLY when the user asks to forget, delete or remove a memory. "
+        "NEVER call it because the user corrected or contradicted a stored "
+        "memory (a new car, a new city): store the new fact with "
+        "totalreclaw_remember and replaces=<old fact id> instead, or leave "
+        "it to automatic extraction. If you are unsure whether the user "
+        "wants a memory removed, ask. A pinned memory is not deleted until "
+        "the user confirms: see confirm_token."
     ),
     "parameters": {
         "type": "object",
