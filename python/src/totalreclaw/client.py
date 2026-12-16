@@ -1674,7 +1674,7 @@ class TotalReclaw:
         await self._ensure_address()
         await self._ensure_registered()
         lsh = self._get_lsh_hasher() if query_embedding else None
-        return await search_facts(
+        results = await search_facts(
             query=query,
             keys=self._keys,
             owner=self._wallet_address,
@@ -1685,6 +1685,28 @@ class TotalReclaw:
             top_k=top_k,
             include_embeddings=include_embeddings,
         )
+        self._remember_recalled(results)
+        return results
+
+    def _remember_recalled(self, results: list[RerankerResult]) -> None:
+        """Feed what a recall returned into the write gate's vault view, so
+        the auto-extraction duplicate check sees facts the user just heard
+        (an echo of a recalled fact is skipped). Best effort; entries without
+        an embedding are skipped by the cache; forgotten ids are never added."""
+        try:
+            forgotten = ledger_for(self).forgotten_ids()
+            items = [
+                {
+                    "id": r.id, "text": r.text, "embedding": r.embedding,
+                    "pinned": bool(r.pinned), "created_at": r.created_at,
+                }
+                for r in results or []
+                if r.id and r.text and r.embedding and str(r.id) not in forgotten
+            ]
+            if items:
+                view_cache_for(self).update(items)
+        except Exception:  # noqa: BLE001 - never fail a recall over the cache
+            pass
 
     @property
     def forget_ledger(self) -> ForgetLedger:

@@ -396,7 +396,14 @@ def _fetch_recent_memories(
         view_cache_for(client).update([*topical, *recent])
     except Exception:  # noqa: BLE001
         pass
-    memories = merge_candidates(client, topical, ledger, recent)
+    # The 6 h vault view holds every explicit write and every recalled fact.
+    # Section "cached" feeds the exact-duplicate / judge checks only; it never
+    # reaches the prompt block (see ``_dedup_context_block``).
+    try:
+        cached = _tag(view_cache_for(client).candidates(), "cached")
+    except Exception:  # noqa: BLE001
+        cached = []
+    memories = merge_candidates(client, topical, ledger, recent, cached)
     logger.info(
         "dedup_context topical=%d ledger=%d recent=%d union=%d pinned=%d",
         len(topical), len(ledger), len(recent), len(memories),
@@ -410,6 +417,7 @@ def _dedup_context_block(memories: list[dict]) -> str:
     ``build_dedup_context``): pinned facts first and marked read-only, then
     topical, then just-written and newest; at most ``DEDUP_CONTEXT_CAP``
     lines; ``""`` when empty."""
+    memories = [m for m in memories if m.get("section") != "cached"]
     pinned = [m for m in memories if m.get("pinned")]
     topical = [m for m in memories if not m.get("pinned") and m.get("section", "topical") == "topical"]
     recent = [m for m in memories if not m.get("pinned") and m.get("section") in ("ledger", "recent")]
@@ -1634,6 +1642,13 @@ def _apply_judged_write(
     if action == "supersede":
         target_text = _candidate_text(candidates, match_id)
         reason = _protected_target_reason(fact, match_id, target_text, relation, source_at=source_at)
+        if reason == "assistant_source" and relation == "SUPERSET":
+            budget.protected_skipped += 1
+            logger.info(
+                "Judge: assistant-sourced SUPERSET of %s skipped as an echo (relation=%s, cosine=%s)",
+                match_id, relation, sim,
+            )
+            return "skip"
         if reason:
             budget.protected_skipped += 1
             logger.info(
@@ -1683,6 +1698,13 @@ def _apply_judged_write(
                 fact, inherited, _candidate_text(existing_memories, inherited),
                 source_at=source_at,
             )
+            if reason == "assistant_source" and relation == "SUPERSET":
+                budget.protected_skipped += 1
+                logger.info(
+                    "Judge: assistant-sourced SUPERSET of %s skipped as an echo (relation=%s, cosine=%s)",
+                    inherited, relation, sim,
+                )
+                return "skip"
             if reason:
                 budget.protected_skipped += 1
                 logger.info(
