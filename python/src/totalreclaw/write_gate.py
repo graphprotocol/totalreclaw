@@ -395,7 +395,8 @@ def ledger_for(client: Any) -> RecentWriteLedger:
 
 
 # ---------------------------------------------------------------------------
-# Cached vault view (used when relay reads are paused)
+# Cached vault view (every gate check; the auto path always adds it; also
+# stands in for the fetch while relay reads are paused)
 # ---------------------------------------------------------------------------
 
 VIEW_CACHE_TTL_SECONDS = 6 * 3600

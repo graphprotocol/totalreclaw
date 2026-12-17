@@ -20,6 +20,7 @@ from tests.test_auto_supersede_guards_rc3 import (  # noqa: F401  (_env / judge 
 )
 from totalreclaw import curated_ledger
 from totalreclaw.agent.extraction import ExtractedFact
+from tests.test_same_fact_judge_p1 import _v
 from tests.test_dedup_context_fetch import _Client, _State, _msgs  # noqa: F401
 
 CAT = "User has a cat."
@@ -145,7 +146,7 @@ def test_assistant_superset_below_the_near_copy_threshold_still_stores():
     assert _judged(PLAIN, MOVED, "SUPERSET", "assistant", cosine=lifecycle.ASSISTANT_ECHO_COSINE)[0] == "skip"
 
 
-def test_user_curated_target_echo_is_skipped_and_original_intact(judge, caplog):
+def test_user_curated_target_echo_is_skipped_and_original_intact(judge):
     client = PinClient()
     old = client.seed(PLAIN, pinned=False)
     curated_ledger.record(old, "pin")
@@ -166,14 +167,15 @@ def test_curated_target_update_and_negation_still_store(judge):
         assert client.forgotten == [] and old in client.facts
 
 
-def test_replace_pending_assistant_superset_keeps_the_earlier_batch_fact():
+def _replace_pending(fact_vec, *, stored_vec, pending_vec, curated=False, source="assistant", stored_len=None):
     pending_fact = _fact("User moved to Porto and works at Revolut", "UPDATE", "old1")
-    pending = [(pending_fact, fake_embedding(pending_fact.text), {})]
-    in_batch = [{"id": "pending-0", "text": pending_fact.text, "embedding": fake_embedding(pending_fact.text),
-                 "pending": True}]
-    mem = [{"id": "old1", "text": PLAIN, "embedding": fake_embedding(PLAIN), "pinned": False}]
-    fact = _fact(NEAR_COPY, source="assistant")
+    pending = [(pending_fact, list(pending_vec), {})]
+    in_batch = [{"id": "pending-0", "text": pending_fact.text, "embedding": list(pending_vec), "pending": True}]
+    mem = [{"id": "old1", "text": PLAIN, "embedding": list(stored_vec), "pinned": False}]
+    fact = _fact(NEAR_COPY, source=source)
     budget = runner.JudgeBudget()
+    if curated:
+        curated_ledger.record("old1", "retype")
 
     async def decide(llm_config, text, embedding, candidates, budget):
         return {
@@ -189,11 +191,61 @@ def test_replace_pending_assistant_superset_keeps_the_earlier_batch_fact():
 
     with patch.object(lifecycle, "judge_write_decision", new=decide):
         action = lifecycle._apply_judged_write(
-            Vault(), fact, fake_embedding(NEAR_COPY), mem, in_batch, pending, set(), CFG, budget, source_at="",
+            Vault(), fact, None if fact_vec is None else list(fact_vec), mem, in_batch, pending, set(), CFG,
+            budget, source_at="",
         )
+    return action, pending, pending_fact, fact
+
+
+STORED_V = _v(1)
+PENDING_V = _v(2)
+NEAR_STORED = _v(1, 3, 0.99, 0.141)   # cosine 0.99 with the stored fact, 0 with the pending one
+NEAR_PENDING = _v(2, 3, 0.99, 0.141)  # cosine 0.99 with the pending fact, 0 with the stored one
+FAR = _v(4)
+
+
+@pytest.mark.parametrize("vec", [NEAR_STORED, NEAR_PENDING], ids=["near-stored-target", "near-pending-user-fact"])
+def test_replace_pending_assistant_near_copy_keeps_the_earlier_batch_fact(vec):
+    action, pending, pending_fact, fact = _replace_pending(vec, stored_vec=STORED_V, pending_vec=PENDING_V)
     assert action == "skip"
-    assert pending == [(pending_fact, fake_embedding(pending_fact.text), {})] or len(pending) == 1
-    assert pending[0][0] is pending_fact
+    assert len(pending) == 1 and pending[0][0] is pending_fact
+    assert fact.action == "ADD" and fact.existing_fact_id is None
+
+
+def test_replace_pending_far_assistant_fact_still_replaces():
+    action, pending, _, _ = _replace_pending(FAR, stored_vec=STORED_V, pending_vec=PENDING_V)
+    assert action == "replace_pending" and pending == []
+
+
+def test_replace_pending_without_an_embedding_is_not_an_echo():
+    action, pending, _, _ = _replace_pending(None, stored_vec=STORED_V, pending_vec=PENDING_V)
+    assert action == "replace_pending" and pending == []
+
+
+def test_replace_pending_mismatched_embedding_lengths_are_not_an_echo():
+    action, _, _, _ = _replace_pending(NEAR_STORED, stored_vec=STORED_V[:4], pending_vec=PENDING_V[:4])
+    assert action == "replace_pending"
+
+
+def test_replace_pending_user_near_copy_is_not_an_echo():
+    action, _, _, _ = _replace_pending(NEAR_STORED, stored_vec=STORED_V, pending_vec=PENDING_V, source="user")
+    assert action == "replace_pending"
+
+
+def test_replace_pending_curated_target_echo_is_skipped_before_protection(caplog):
+    with caplog.at_level(logging.INFO):
+        action, pending, pending_fact, _ = _replace_pending(
+            NEAR_STORED, stored_vec=STORED_V, pending_vec=PENDING_V, curated=True,
+        )
+    assert action == "skip" and pending[0][0] is pending_fact
+    assert "user_curated" not in caplog.text and "skipped as an echo" in caplog.text
+
+
+def test_echo_check_rejects_bool_and_missing_cosine():
+    fact = _fact(NEAR_COPY, source="assistant")
+    assert lifecycle._is_assistant_echo(fact, "SUPERSET", 0.99)
+    assert not lifecycle._is_assistant_echo(fact, "SUPERSET", True)
+    assert not lifecycle._is_assistant_echo(fact, "SUPERSET", None)
 
 
 # ------------------------------------------------ recall feeds the view
@@ -254,3 +306,28 @@ def test_auto_extract_skips_a_duplicate_whose_original_is_only_in_the_view(judge
     state = _plugin_state(client)
     assert _extract(state, [_fact(PLAIN)]) == []
     assert client.writes == []
+
+
+def _forgotten_then_relisted(client):
+    now = [0.0]
+    ledger_for(client)._clock = lambda: now[0]
+    ledger_for(client).forget("old1")
+    return now
+
+
+def test_auto_fetch_does_not_cache_a_relisted_forgotten_fact():
+    client = _Client(topical=[RerankerResult(id="old1", text="User lives in Lisbon", embedding=CAT_EMB)])
+    now = _forgotten_then_relisted(client)
+    _fetch(client)
+    now[0] = write_gate.LEDGER_TTL_SECONDS + 60
+    assert view_cache_for(client).candidates() == []
+
+
+def test_check_store_does_not_cache_a_relisted_forgotten_fact():
+    import asyncio
+
+    client = _Client(topical=[RerankerResult(id="old1", text="User lives in Lisbon", embedding=CAT_EMB)])
+    now = _forgotten_then_relisted(client)
+    asyncio.run(write_gate.check_store(client, "User lives in Porto", [0.0, 1.0, 0.0, 0.0], mode="auto"))
+    now[0] = write_gate.LEDGER_TTL_SECONDS + 60
+    assert view_cache_for(client).candidates() == []

@@ -1691,27 +1691,28 @@ def _apply_judged_write(
             logger.warning("Judge: replace_pending target %s not in the batch; storing as new", match_id)
             return "store"
         removed = pending_store[idx][0]
+        # An assistant near-copy must not replace a pending fact (nor its
+        # stored target): compare with the pending fact and the inherited target.
+        pending_cos = _cosine_or_none(embedding, pending_store[idx][1])
+        inherited = ""
+        inherited_cos = None
         if removed.action == "UPDATE" and removed.existing_fact_id:
             inherited = str(removed.existing_fact_id)
             # Not in ``candidates``: the inherited id is in claimed_old_ids, so
             # merge_candidates excluded it; its text can only come from existing_memories.
-            inherited_cos = None
-            if embedding:
-                for c in existing_memories or []:
-                    if isinstance(c, dict) and str(c.get("id") or "") == inherited and c.get("embedding"):
-                        from totalreclaw.reranker import cosine_similarity
-                        try:
-                            inherited_cos = cosine_similarity(embedding, c["embedding"])
-                        except Exception:  # noqa: BLE001
-                            inherited_cos = None
-                        break
-            if _is_assistant_echo(fact, relation, inherited_cos):
-                budget.protected_skipped += 1
-                logger.info(
-                    "Judge: assistant-sourced SUPERSET of %s skipped as an echo (relation=%s, cosine=%.2f)",
-                    inherited, relation, inherited_cos,
-                )
-                return "skip"
+            for c in existing_memories or []:
+                if isinstance(c, dict) and str(c.get("id") or "") == inherited:
+                    inherited_cos = _cosine_or_none(embedding, c.get("embedding"))
+                    break
+        echo_cos = max((x for x in (pending_cos, inherited_cos) if x is not None), default=None)
+        if _is_assistant_echo(fact, relation, echo_cos):
+            budget.protected_skipped += 1
+            logger.info(
+                "Judge: assistant-sourced SUPERSET of %s skipped as an echo (relation=%s, cosine=%.2f)",
+                inherited or match_id, relation, echo_cos,
+            )
+            return "skip"
+        if inherited:
             reason = _protected_target_reason(
                 fact, inherited, _candidate_text(existing_memories, inherited),
                 source_at=source_at,
@@ -1746,6 +1747,18 @@ _DIGIT_RUN_RE = re.compile(r"\d{3,}")
 ASSISTANT_ECHO_COSINE = 0.95
 
 
+def _cosine_or_none(a, b) -> Optional[float]:
+    """Cosine of two embeddings, or None when either is missing or the
+    lengths differ (the judge planner refuses such pairs too)."""
+    try:
+        if a is None or b is None or len(a) == 0 or len(b) == 0 or len(a) != len(b):
+            return None
+        from totalreclaw.reranker import cosine_similarity
+        return float(cosine_similarity(a, b))
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _is_assistant_echo(fact, relation, cosine) -> bool:
     """True for an assistant-sourced SUPERSET that is a near copy of its target.
     Checked before ``_protected_target_reason`` so an echo of a curated or
@@ -1753,6 +1766,7 @@ def _is_assistant_echo(fact, relation, cosine) -> bool:
     return (
         relation == "SUPERSET"
         and isinstance(cosine, (int, float))
+        and not isinstance(cosine, bool)
         and cosine >= ASSISTANT_ECHO_COSINE
         and str(getattr(fact, "source", "") or "").lower() == "assistant"
     )

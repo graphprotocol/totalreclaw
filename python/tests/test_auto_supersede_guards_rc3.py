@@ -23,9 +23,12 @@ from tests.test_same_fact_judge_p1 import CFG, FakeJudge, PinClient as _P1Client
 IBAN = "User's IBAN for invoices: GB82 WEST 1234 5698 7654 32"
 ECHO = ("User's stored IBAN used for invoices is suspected to be a placeholder documentation sample "
         "from a public banking example, probably not a real account")
-# A longer restatement that sits at cosine 0.99 from the stored facts: what an
-# assistant "what do you remember" answer looks like (QA copies were at 1.00).
+# Test vectors: ECHO and NEAR_COPY are placed at cosine 0.99 from the stored
+# facts to exercise the near-copy path (QA copies were at 1.00; real Harrier
+# cosines for such pairs are 0.79-0.97, so only verbatim copies reach 0.95).
+# ECHO_LOW is the same echo at the rc3 log value, 0.73 (below the threshold).
 NEAR_COPY = "User lives in Lisbon, Portugal, in the Alfama neighbourhood near the river"
+ECHO_LOW = ECHO + " today"
 PLAIN = "User lives in Lisbon"
 MOVED = "User moved to Porto"
 FLIGHT = "User flies LH1234 in 2026"
@@ -47,6 +50,8 @@ def fake_embedding(text):
     so the judge (not the duplicate rule) decides each pair."""
     if text == ECHO:  # a near copy (cosine 0.99) of the stored IBAN, as in the rc4 QA echoes
         return list(_v(0, 1, 0.99, 0.141))
+    if text == ECHO_LOW:  # cosine 0.73, as in the rc3 log
+        return list(_v(0, 1, 0.73, 0.6834))
     if text == NEAR_COPY:
         return list(_v(0, 1, 0.99, 0.141))
     return list(_v(0) if text in _STORED else _v(0, 1, 0.8, 0.6))
@@ -134,6 +139,20 @@ def test_iban_regression_assistant_echo_does_not_tombstone(judge, caplog):
     assert old in client.facts and client.writes == []
     assert "protected=1" in _summary(caplog)
     assert "skipped as an echo" in caplog.text
+    assert "GB82" not in caplog.text
+
+
+def test_low_similarity_assistant_superset_of_sensitive_target_is_stored_original_intact(judge, caplog):
+    client = PinClient()
+    old = client.seed(IBAN)
+    state = _plugin_state(client)
+    assert _ntok(ECHO_LOW) > _ntok(IBAN)
+    judge.script = {(IBAN, ECHO_LOW): "SUPERSET"}
+    with caplog.at_level(logging.INFO):
+        stored = _extract(state, [_fact(ECHO_LOW, source="assistant")])
+    assert stored == [ECHO_LOW]
+    assert client.forgotten == [] and old in client.facts
+    assert "supersede of %s not applied (reason=sensitive_target" % old in caplog.text
     assert "GB82" not in caplog.text
 
 
