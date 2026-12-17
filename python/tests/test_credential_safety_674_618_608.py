@@ -55,10 +55,9 @@ def test_simulated_crash_leaves_valid_old_file(creds_path, monkeypatch, fail_at)
     def boom(*a, **k):
         raise OSError("simulated crash")
 
-    monkeypatch.setattr(cp.os, fail_at, boom)
-    assert provider.save({"mnemonic": "new"}) is False
-    monkeypatch.undo()
-    monkeypatch.setenv("TOTALRECLAW_CREDENTIALS_PATH", str(creds_path))
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(cp.os, fail_at, boom)
+        assert provider.save({"mnemonic": "new"}) is False
     # Old file intact and parseable; temp cleaned up.
     assert json.loads(creds_path.read_text()) == {"mnemonic": "old"}
     assert [f.name for f in creds_path.parent.iterdir()] == ["credentials.json"]
@@ -127,13 +126,11 @@ def test_failed_configure_leaves_everything_in_place(creds_path, monkeypatch):
     creds_path.write_text(json.dumps({"mnemonic": M2}))
     bak = creds_path.parent / "credentials.json.bak"
     bak.write_text('{"mnemonic": "older"}')
-    monkeypatch.setattr(cp.os, "replace", lambda *a, **k: (_ for _ in ()).throw(OSError("crash")))
-
-    kept = am.preserve_credentials_before_replace()
-    state = AgentState()
-    state.configure(M1)  # provider.save fails softly (returns False)
-    monkeypatch.undo()
-    monkeypatch.setenv("TOTALRECLAW_CREDENTIALS_PATH", str(creds_path))
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(cp.os, "replace", lambda *a, **k: (_ for _ in ()).throw(OSError("crash")))
+        kept = am.preserve_credentials_before_replace()
+        state = AgentState()
+        state.configure(M1)  # provider.save fails softly (returns False)
     am.abort_credentials_replace(kept)
 
     assert json.loads(creds_path.read_text()) == {"mnemonic": M2}
@@ -284,11 +281,10 @@ def test_replace_with_failed_save_does_not_switch_account(creds_path, monkeypatc
     before = creds_path.read_text()
 
     kept = am.preserve_credentials_before_replace()
-    _break_replace(monkeypatch)
-    with pytest.raises(RuntimeError):
-        state.configure(M1, require_save=True)
-    monkeypatch.undo()
-    monkeypatch.setenv("TOTALRECLAW_CREDENTIALS_PATH", str(creds_path))
+    with pytest.MonkeyPatch.context() as mp:
+        _break_replace(mp)
+        with pytest.raises(RuntimeError):
+            state.configure(M1, require_save=True)
     am.abort_credentials_replace(kept)
 
     assert state.get_client().eoa_address == old_eoa

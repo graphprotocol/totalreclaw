@@ -99,6 +99,49 @@ def _no_real_credentials(monkeypatch, tmp_path_factory):
     monkeypatch.delenv("TOTALRECLAW_RECOVERY_PHRASE", raising=False)
 
 
+#: ``(HOME at the call, path)`` for every ``curated_ledger._state_dir()`` call
+#: of the session; ``tests/test_no_real_home_touch.py`` reads it.
+STATE_DIR_CALLS: list[tuple] = []
+
+
+def _real_state_root() -> Path:
+    return (REAL_HOME / ".totalreclaw").resolve()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _record_curated_state_dir():
+    """Record where the curated-facts ledger resolves its state dir, so a
+    fixture-order or ``monkeypatch.undo()`` slip that points it at the real
+    ``~/.totalreclaw`` fails loudly (here at session end, and in
+    ``test_no_real_home_touch``)."""
+    from totalreclaw import curated_ledger
+
+    original = curated_ledger._state_dir
+
+    def recording():
+        path = original()
+        STATE_DIR_CALLS.append((os.environ.get("HOME"), str(path)))
+        return path
+
+    curated_ledger._state_dir = recording
+    try:
+        yield
+    finally:
+        curated_ledger._state_dir = original
+    real = _real_state_root()
+    bad = [p for _, p in STATE_DIR_CALLS if Path(p).resolve().is_relative_to(real)]
+    assert not bad, f"curated ledger resolved under the real home: {sorted(set(bad))[:3]}"
+
+
+@pytest.fixture(autouse=True)
+def _fake_import_state_dir(_no_real_credentials, monkeypatch):
+    """``imports.state.IMPORT_STATE_DIR`` is bound at import (real home).
+    Point it at the fake HOME; tests that need their own dir override it."""
+    from totalreclaw.imports import state as ist
+
+    monkeypatch.setattr(ist, "IMPORT_STATE_DIR", Path(os.environ["HOME"]) / ".totalreclaw" / "import-state")
+
+
 @pytest.fixture(autouse=True)
 def _fresh_curated_ledger(_no_real_credentials):
     """internal#847: the curated-facts ledger lives in the state dir (the fake
