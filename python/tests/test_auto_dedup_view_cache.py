@@ -167,7 +167,7 @@ def test_curated_target_update_and_negation_still_store(judge):
         assert client.forgotten == [] and old in client.facts
 
 
-def _replace_pending(fact_vec, *, stored_vec, pending_vec, curated=False, source="assistant", stored_len=None):
+def _replace_pending(fact_vec, *, stored_vec, pending_vec, curated=False, source="assistant", relation="SUPERSET"):
     pending_fact = _fact("User moved to Porto and works at Revolut", "UPDATE", "old1")
     pending = [(pending_fact, list(pending_vec), {})]
     in_batch = [{"id": "pending-0", "text": pending_fact.text, "embedding": list(pending_vec), "pending": True}]
@@ -182,7 +182,7 @@ def _replace_pending(fact_vec, *, stored_vec, pending_vec, curated=False, source
             "action": "replace_pending",
             "match": {"fact_id": "pending-0", "text": pending_fact.text, "kind": "judged",
                       "similarity": 0.8, "pinned": False},
-            "relation": "SUPERSET", "judged": True, "pairs": [],
+            "relation": relation, "judged": True, "pairs": [],
         }
 
     class Vault:
@@ -210,6 +210,14 @@ def test_replace_pending_assistant_near_copy_keeps_the_earlier_batch_fact(vec):
     assert action == "skip"
     assert len(pending) == 1 and pending[0][0] is pending_fact
     assert fact.action == "ADD" and fact.existing_fact_id is None
+
+
+@pytest.mark.parametrize("relation", ["UPDATE", "NEGATION"])
+def test_replace_pending_update_and_negation_are_not_echoes(relation):
+    action, pending, _, _ = _replace_pending(
+        NEAR_PENDING, stored_vec=STORED_V, pending_vec=PENDING_V, relation=relation,
+    )
+    assert action == "replace_pending" and pending == []
 
 
 def test_replace_pending_far_assistant_fact_still_replaces():

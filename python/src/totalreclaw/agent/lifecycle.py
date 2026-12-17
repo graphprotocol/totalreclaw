@@ -1706,10 +1706,12 @@ def _apply_judged_write(
                     break
         echo_cos = max((x for x in (pending_cos, inherited_cos) if x is not None), default=None)
         if _is_assistant_echo(fact, relation, echo_cos):
+            # Log the id of the fact whose cosine matched (ids only).
+            echo_id = match_id if pending_cos is not None and pending_cos == echo_cos else inherited
             budget.protected_skipped += 1
             logger.info(
                 "Judge: assistant-sourced SUPERSET of %s skipped as an echo (relation=%s, cosine=%.2f)",
-                inherited or match_id, relation, echo_cos,
+                echo_id or match_id, relation, echo_cos,
             )
             return "skip"
         if inherited:
@@ -1741,7 +1743,8 @@ _NEWER_VERDICTS = frozenset({"UPDATE", "NEGATION", "SUPERSET"})
 _DIGIT_RUN_RE = re.compile(r"\d{3,}")
 
 
-#: An assistant-sourced SUPERSET at or above this cosine to the stored fact is
+#: An assistant-sourced SUPERSET at or above this cosine to its target (the
+#: stored fact, the pending batch fact or the inherited stored target) is
 #: an echo of what the assistant just recalled, not new information. The QA
 #: copies were at 1.00; lower similarity keeps the old behaviour (store).
 ASSISTANT_ECHO_COSINE = 0.95

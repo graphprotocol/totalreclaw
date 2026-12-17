@@ -128,6 +128,12 @@ def _record_curated_state_dir():
         yield
     finally:
         curated_ledger._state_dir = original
+        try:  # the exit hook must not look under the real import-state dir
+            from totalreclaw.hermes import import_tools
+
+            import_tools._SPAWNED_IMPORT_IDS.clear()
+        except Exception:  # noqa: BLE001
+            pass
     real = _real_state_root()
     bad = [p for _, p in STATE_DIR_CALLS if Path(p).resolve().is_relative_to(real)]
     assert not bad, f"curated ledger resolved under the real home: {sorted(set(bad))[:3]}"
