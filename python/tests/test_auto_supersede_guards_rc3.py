@@ -23,6 +23,12 @@ from tests.test_same_fact_judge_p1 import CFG, FakeJudge, PinClient as _P1Client
 IBAN = "User's IBAN for invoices: GB82 WEST 1234 5698 7654 32"
 ECHO = ("User's stored IBAN used for invoices is suspected to be a placeholder documentation sample "
         "from a public banking example, probably not a real account")
+# Test vectors: ECHO and NEAR_COPY are placed at cosine 0.99 from the stored
+# facts to exercise the near-copy path (QA copies were at 1.00; real Harrier
+# cosines for such pairs are 0.79-0.97, so only verbatim copies reach 0.95).
+# ECHO_LOW is the same echo at the rc3 log value, 0.73 (below the threshold).
+NEAR_COPY = "User lives in Lisbon, Portugal, in the Alfama neighbourhood near the river"
+ECHO_LOW = ECHO + " today"
 PLAIN = "User lives in Lisbon"
 MOVED = "User moved to Porto"
 FLIGHT = "User flies LH1234 in 2026"
@@ -42,8 +48,12 @@ _STORED = {IBAN, PLAIN, FLIGHT, "User flew LH 1234 in 2026", "User flies LH1234 
 def fake_embedding(text):
     """Stored texts share one axis; every other text sits at cosine 0.8 from it,
     so the judge (not the duplicate rule) decides each pair."""
-    if text == ECHO:  # cosine 0.73 with the stored IBAN, as in the rc3 log
+    if text == ECHO:  # a near copy (cosine 0.99) of the stored IBAN, as in the rc4 QA echoes
+        return list(_v(0, 1, 0.99, 0.141))
+    if text == ECHO_LOW:  # cosine 0.73, as in the rc3 log
         return list(_v(0, 1, 0.73, 0.6834))
+    if text == NEAR_COPY:
+        return list(_v(0, 1, 0.99, 0.141))
     return list(_v(0) if text in _STORED else _v(0, 1, 0.8, 0.6))
 
 
@@ -122,10 +132,26 @@ def test_iban_regression_assistant_echo_does_not_tombstone(judge, caplog):
     with caplog.at_level(logging.INFO):
         stored = _extract(state, [_fact(ECHO, source="assistant")])
     assert judge.calls == [(IBAN, ECHO)]
-    assert stored == [ECHO]
+    # internal#842: an assistant echo never tombstones or replaces the original,
+    # and (near copy of a sensitive target) is not stored next to it either.
+    assert stored == []
     assert client.forgotten == []
-    assert old in client.facts
+    assert old in client.facts and client.writes == []
     assert "protected=1" in _summary(caplog)
+    assert "skipped as an echo" in caplog.text
+    assert "GB82" not in caplog.text
+
+
+def test_low_similarity_assistant_superset_of_sensitive_target_is_stored_original_intact(judge, caplog):
+    client = PinClient()
+    old = client.seed(IBAN)
+    state = _plugin_state(client)
+    assert _ntok(ECHO_LOW) > _ntok(IBAN)
+    judge.script = {(IBAN, ECHO_LOW): "SUPERSET"}
+    with caplog.at_level(logging.INFO):
+        stored = _extract(state, [_fact(ECHO_LOW, source="assistant")])
+    assert stored == [ECHO_LOW]
+    assert client.forgotten == [] and old in client.facts
     assert "supersede of %s not applied (reason=sensitive_target" % old in caplog.text
     assert "GB82" not in caplog.text
 
@@ -187,7 +213,7 @@ def test_real_judge_longer_superset_dropping_digits_is_stored_as_new(judge, capl
 
 
 
-def _judged(target_text, new_text, relation, source="user"):
+def _judged(target_text, new_text, relation, source="user", cosine=0.73):
     fact = _fact(new_text, source=source)
     cands = [{"id": "t1", "text": target_text, "embedding": fake_embedding(new_text), "pinned": False}]
     budget = runner.JudgeBudget()
@@ -196,7 +222,7 @@ def _judged(target_text, new_text, relation, source="user"):
         async def get_fact_pin_status(self, fid):
             return False
 
-    with _forced_supersede("t1", relation):
+    with _forced_supersede("t1", relation, cosine):
         action = lifecycle._apply_judged_write(
             Vault(), fact, fake_embedding(new_text), cands, [], [], set(), CFG, budget, source_at="",
         )

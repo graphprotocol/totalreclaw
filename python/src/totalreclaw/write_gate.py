@@ -395,7 +395,8 @@ def ledger_for(client: Any) -> RecentWriteLedger:
 
 
 # ---------------------------------------------------------------------------
-# Cached vault view (used when relay reads are paused)
+# Cached vault view (every gate check; the auto path always adds it; also
+# stands in for the fetch while relay reads are paused)
 # ---------------------------------------------------------------------------
 
 VIEW_CACHE_TTL_SECONDS = 6 * 3600
@@ -412,10 +413,14 @@ class VaultViewCache:
     list costs about 8x more memory), so they round-trip with float32
     precision.
 
+    Used by every gate check (explicit remember and auto-extraction): during a
+    read pause it stands in for the failed fetch, and the auto path always
+    adds it to its candidates, so an original that is outside the topical,
+    ledger and newest sets is still found. Recalled facts are added too.
+
     Limits: blind auto-extraction (past the deferral cap) still decides on the
     ledger only, not on this cache. A forget or edit made on another device
-    cannot be seen, so a stale entry can stay for up to the TTL during a
-    pause.
+    cannot be seen, so a stale entry can stay for up to the TTL.
     """
 
     def __init__(
@@ -507,6 +512,16 @@ def view_cache_for(client: Any) -> VaultViewCache:
             return cache
         except TypeError:  # unhashable / not weak-referenceable: no memory
             return VaultViewCache()
+
+
+def update_view(client: Any, items: Iterable[dict]) -> None:
+    """Add ``items`` to the cached vault view, minus ids the ledger saw
+    forgotten (the subgraph can relist a tombstoned fact inside the indexing
+    lag; once the ledger TTL passes it would otherwise block a restatement)."""
+    forgotten = ledger_for(client).forgotten_ids()
+    view_cache_for(client).update(
+        c for c in items or [] if not (isinstance(c, dict) and str(c.get("id") or "") in forgotten)
+    )
 
 
 def record_write(
@@ -614,7 +629,7 @@ async def check_store(
     try:
         topical = await fetch_topical_candidates(client, text, embedding)
         try:
-            view_cache_for(client).update(topical)
+            update_view(client, topical)
         except Exception:  # noqa: BLE001 - the cache must never break a write
             pass
     except InterpreterShutdownError:

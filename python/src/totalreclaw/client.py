@@ -65,7 +65,7 @@ from .operations import (
     MAX_BATCH_GROUP_COUNT,
 )
 from .retype_setscope import execute_retype, execute_set_scope
-from .write_gate import ledger_for, view_cache_for
+from .write_gate import ledger_for, update_view, view_cache_for
 from .userop import DATA_EDGE_ADDRESS as _PROD_DATA_EDGE_ADDRESS_DEFAULT
 from .userop import (
     NothingSentError,
@@ -1674,7 +1674,7 @@ class TotalReclaw:
         await self._ensure_address()
         await self._ensure_registered()
         lsh = self._get_lsh_hasher() if query_embedding else None
-        return await search_facts(
+        results = await search_facts(
             query=query,
             keys=self._keys,
             owner=self._wallet_address,
@@ -1685,6 +1685,27 @@ class TotalReclaw:
             top_k=top_k,
             include_embeddings=include_embeddings,
         )
+        self._remember_recalled(results)
+        return results
+
+    def _remember_recalled(self, results: list[RerankerResult]) -> None:
+        """Feed what a recall returned into the write gate's vault view, so
+        the auto-extraction duplicate check sees facts the user just heard
+        (an echo of a recalled fact is skipped). Best effort; entries without
+        an embedding are skipped by the cache; forgotten ids are never added."""
+        try:
+            items = [
+                {
+                    "id": r.id, "text": r.text, "embedding": r.embedding,
+                    "pinned": bool(r.pinned), "created_at": r.created_at,
+                }
+                for r in results or []
+                if r.id and r.text and r.embedding
+            ]
+            if items:
+                update_view(self, items)
+        except Exception:  # noqa: BLE001 - never fail a recall over the cache
+            pass
 
     @property
     def forget_ledger(self) -> ForgetLedger:

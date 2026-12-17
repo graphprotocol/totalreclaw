@@ -108,6 +108,7 @@ from ..write_gate import (
     merge_candidates,
     record_write,
     results_to_candidates,
+    update_view,
     view_cache_for,
 )
 
@@ -393,10 +394,17 @@ def _fetch_recent_memories(
     ledger = _tag(ledger_for(client).candidates(), "ledger")
     recent = _tag(_best_effort("recent fetch", _recent, blocked), "recent")
     try:  # keep the gate's cached vault view fresh (best effort)
-        view_cache_for(client).update([*topical, *recent])
+        update_view(client, [*topical, *recent])
     except Exception:  # noqa: BLE001
         pass
-    memories = merge_candidates(client, topical, ledger, recent)
+    # The 6 h vault view holds every explicit write and every recalled fact.
+    # Section "cached" feeds the exact-duplicate / judge checks only; it never
+    # reaches the prompt block (see ``_dedup_context_block``).
+    try:
+        cached = _tag(view_cache_for(client).candidates(), "cached")
+    except Exception:  # noqa: BLE001
+        cached = []
+    memories = merge_candidates(client, topical, ledger, recent, cached)
     logger.info(
         "dedup_context topical=%d ledger=%d recent=%d union=%d pinned=%d",
         len(topical), len(ledger), len(recent), len(memories),
@@ -410,6 +418,7 @@ def _dedup_context_block(memories: list[dict]) -> str:
     ``build_dedup_context``): pinned facts first and marked read-only, then
     topical, then just-written and newest; at most ``DEDUP_CONTEXT_CAP``
     lines; ``""`` when empty."""
+    memories = [m for m in memories if m.get("section") != "cached"]
     pinned = [m for m in memories if m.get("pinned")]
     topical = [m for m in memories if not m.get("pinned") and m.get("section", "topical") == "topical"]
     recent = [m for m in memories if not m.get("pinned") and m.get("section") in ("ledger", "recent")]
@@ -1633,6 +1642,13 @@ def _apply_judged_write(
         return "skip"
     if action == "supersede":
         target_text = _candidate_text(candidates, match_id)
+        if _is_assistant_echo(fact, relation, cosine):
+            budget.protected_skipped += 1
+            logger.info(
+                "Judge: assistant-sourced SUPERSET of %s skipped as an echo (relation=%s, cosine=%s)",
+                match_id, relation, sim,
+            )
+            return "skip"
         reason = _protected_target_reason(fact, match_id, target_text, relation, source_at=source_at)
         if reason:
             budget.protected_skipped += 1
@@ -1675,10 +1691,30 @@ def _apply_judged_write(
             logger.warning("Judge: replace_pending target %s not in the batch; storing as new", match_id)
             return "store"
         removed = pending_store[idx][0]
+        # An assistant near-copy must not replace a pending fact (nor its
+        # stored target): compare with the pending fact and the inherited target.
+        pending_cos = _cosine_or_none(embedding, pending_store[idx][1])
+        inherited = ""
+        inherited_cos = None
         if removed.action == "UPDATE" and removed.existing_fact_id:
             inherited = str(removed.existing_fact_id)
             # Not in ``candidates``: the inherited id is in claimed_old_ids, so
             # merge_candidates excluded it; its text can only come from existing_memories.
+            for c in existing_memories or []:
+                if isinstance(c, dict) and str(c.get("id") or "") == inherited:
+                    inherited_cos = _cosine_or_none(embedding, c.get("embedding"))
+                    break
+        echo_cos = max((x for x in (pending_cos, inherited_cos) if x is not None), default=None)
+        if _is_assistant_echo(fact, relation, echo_cos):
+            # Log the id of the fact whose cosine matched (ids only).
+            echo_id = match_id if pending_cos is not None and pending_cos == echo_cos else inherited
+            budget.protected_skipped += 1
+            logger.info(
+                "Judge: assistant-sourced SUPERSET of %s skipped as an echo (relation=%s, cosine=%.2f)",
+                echo_id or match_id, relation, echo_cos,
+            )
+            return "skip"
+        if inherited:
             reason = _protected_target_reason(
                 fact, inherited, _candidate_text(existing_memories, inherited),
                 source_at=source_at,
@@ -1705,6 +1741,38 @@ def _apply_judged_write(
 _NEWER_VERDICTS = frozenset({"UPDATE", "NEGATION", "SUPERSET"})
 
 _DIGIT_RUN_RE = re.compile(r"\d{3,}")
+
+
+#: An assistant-sourced SUPERSET at or above this cosine to its target (the
+#: stored fact, the pending batch fact or the inherited stored target) is
+#: an echo of what the assistant just recalled, not new information. The QA
+#: copies were at 1.00; lower similarity keeps the old behaviour (store).
+ASSISTANT_ECHO_COSINE = 0.95
+
+
+def _cosine_or_none(a, b) -> Optional[float]:
+    """Cosine of two embeddings, or None when either is missing or the
+    lengths differ (the judge planner refuses such pairs too)."""
+    try:
+        if a is None or b is None or len(a) == 0 or len(b) == 0 or len(a) != len(b):
+            return None
+        from totalreclaw.reranker import cosine_similarity
+        return float(cosine_similarity(a, b))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _is_assistant_echo(fact, relation, cosine) -> bool:
+    """True for an assistant-sourced SUPERSET that is a near copy of its target.
+    Checked before ``_protected_target_reason`` so an echo of a curated or
+    sensitive fact is skipped too, and never tombstones or replaces it."""
+    return (
+        relation == "SUPERSET"
+        and isinstance(cosine, (int, float))
+        and not isinstance(cosine, bool)
+        and cosine >= ASSISTANT_ECHO_COSINE
+        and str(getattr(fact, "source", "") or "").lower() == "assistant"
+    )
 
 
 def _candidate_text(candidates, fact_id: str) -> Optional[str]:
