@@ -32,12 +32,14 @@ Estimates; measure before deciding.
 | Vault size | Approach |
 |---|---|
 | Small and typical (≤ 50k facts) | Full sync into a local encrypted cache. Exact search: BM25 over decrypted text plus brute-force cosine over embeddings. 10k × 640 multiply-adds is a few milliseconds. |
-| Very large (≥ 1M facts) | 1M embeddings take about 1.3 GB of RAM, which is too much for many agent hosts, and brute-force cosine is near the latency budget. Needs an approximate index (HNSW) or a fallback: keep a small number of **coarse keyed tags** on chain (for example, keyed LSH buckets truncated to a few bits) to prefilter. That is a bounded, documented leak. |
+| Very large (≥ 1M facts) | 1M embeddings take about 1.3 GB of RAM, which is too much for many agent hosts, and brute-force cosine is near the latency budget. Needs an approximate index (HNSW) or a fallback: keep a small number of **coarse keyed tags** on chain (for example, keyed LSH buckets truncated to a few bits) to prefilter. That is a bounded, documented leak, and a **permanent** one: tags published on chain cannot be retracted, even if a later release stops writing them. |
 
 ### 3.3 Sync and cache
 
 - **Sync:** an incremental subgraph query by owner with a cursor (`createdAt` or block number, plus tombstones). The chain is the source of truth. Each agent host syncs on its own, so there is no index sharing between agents and no new trust relationship.
-- **Cache at rest:** XChaCha20-Poly1305 under `HKDF(encryptionKey, "", "totalreclaw-local-index-v1")`, a new label. It is stored in the client's state directory with the same permissions as `credentials.json`.
+- **Cache at rest:** XChaCha20-Poly1305 under `HKDF(encryptionKey, "", "totalreclaw-local-index-v1")`, a new label. Never the raw `encryptionKey`: two existing local files make that mistake and are being fixed ([#945](https://github.com/graphprotocol/totalreclaw/issues/945)). It is stored in the client's state directory with the same permissions as `credentials.json`.
+- **AAD and integrity.** Every encrypted record uses AAD = `"totalreclaw-local-index" || u8(format_version) || owner (20-byte Smart Account address) || u8(record_role)`, where `record_role` separates the fact records from the sync metadata. The sync cursor (last block or `createdAt`, last tombstone seen) and the record count are themselves an encrypted, authenticated record with the same AAD rule. So a cache file cannot be moved to another account, a record cannot change role, and a cursor cannot be rolled back or edited without the key. A record whose AAD does not match is a decryption failure.
+- **Rollback.** An attacker with write access to the state directory can still replace the whole cache with an older, valid copy. The effect is bounded: the next sync re-reads from the older cursor and the chain repairs it. Tombstones are applied before results are served, so an old copy cannot bring a forgotten fact back after one sync. Record this limit; do not try to solve it locally.
 - Rebuild the cache from chain on any decryption failure or version change.
 
 ### 3.4 Migration
@@ -54,5 +56,5 @@ Estimates; measure before deciding.
 ## 4. Open questions for the maintainer
 
 1. Is a bounded coarse-tag leak acceptable for very large vaults, or should large vaults wait for an approximate index?
-2. Should the local encrypted cache also serve as the offline mode for agents?
+2. Should the local encrypted cache also serve as the offline mode for agents? If yes, the rollback limit in §3.3 matters more, because there is no sync to repair it.
 3. Benchmark owner: who measures full-sync time and the memory footprint at 10k, 100k and 1M facts?

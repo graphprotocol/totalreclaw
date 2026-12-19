@@ -12,6 +12,10 @@ This is the "post-AI" half of PQAI for an agent memory vault. The threat is not 
    - The agent runs as the same user. An agent with a shell or file-read tool can read the file if injected text tells it to.
    - Desktop Hermes wraps the phrase or bundle in the OS keychain (`python/src/totalreclaw/credentials_wrap.py`). The plaintext fallback remains on headless hosts (CLAUDE.md, Known Gaps "Mnemonic at-rest").
 2. **Recalled memories are a lasting injection channel.** Recall puts stored text into the prompt on every turn. A poisoned memory acts again in every later session.
+3. **Other plaintext and key reuse on the host** ([#945](https://github.com/graphprotocol/totalreclaw/issues/945)):
+   - `python/src/totalreclaw/agent/pending_drain.py` keeps unprocessed conversation turns in `~/.totalreclaw/.pending_extract.jsonl`, in plaintext (`:24,87,197`). Raw conversation text sits on disk outside the vault's encryption.
+   - `forget_guard.py` (`forgotten-<eoa>.enc`, `:461-524`) and `agent/pending_store.py` (`pending-store-<eoa>.enc`, `:117-167`) encrypt with the raw vault `encryptionKey`: no HKDF subkey of their own, no AAD.
+   - Fix: encrypt the queue under its own HKDF subkey, with AAD (owner, file role, format version); give the forget ledger and the pending store their own subkeys and AAD; read the old format once and rewrite it.
 
 ## 2. Options
 
@@ -23,15 +27,17 @@ This is the "post-AI" half of PQAI for an agent memory vault. The threat is not 
 | D. Key daemon: keys live in a separate process (the pair sidecar or a small daemon) that signs and decrypts on request, behind a socket the agent's tools cannot reach | Stops reading of keys by a same-user tool, **if** the daemon runs as another OS user or in a sandbox. Running as the same user stops nothing: the tool can read the daemon's memory or socket. | Large. A new process model, OS-user separation, and an IPC protocol to audit. | After launch |
 | E. Scoped, revocable session keys (`TotalReclawAccount`, Phase 3) | Limits a stolen **signing** key to DataEdge writes, and lets the owner cut it off. Vault keys still leak with the file. | Already built. Needs an audit and deployment (plan §5e). | After launch (audit-gated) |
 | F. Keep the PII filter (core `pii.rs`) | Stops phrases and private keys from being **stored** as memories. | Exists. | Ongoing |
+| G. Encrypt the pending-extraction queue; separate keys for local files ([#945](https://github.com/graphprotocol/totalreclaw/issues/945)) | Takes raw conversation text off disk, and stops one key encrypting three different file types with no binding. Does not help against a same-user agent that holds the vault key. | Small to medium (one migration per file). | Before the external audit (the independent review recommends before launch) |
 
 ## 3. Recommendation
 
-- **Before launch: A and B.** Both are small and lower real risk. A also removes a client inconsistency: one client marks recalls as data, the others do not.
+- **Recommended before launch: A, B and G.** All are small and lower real risk. A also removes a client inconsistency: one client marks recalls as data, the others do not. G removes findings an external auditor would raise at once.
+- **Open decision (maintainer): launch scope.** Whether A, B and G are in the launch scope is not decided. See §4.
 - **After launch:** E (audit and deploy), then C on the TS clients, then D only if a host model with OS-user separation is realistic for our users. On a typical single-user VPS it is not.
 
 **Honest limit.** Only a key that the agent's OS user cannot reach is safe from that agent. None of these options makes a same-user agent with full shell access safe. The docs must say so.
 
 ## 4. Open questions for the maintainer
 
-1. Pull A and B into the launch scope?
+1. **Open decision:** pull A, B and G into the launch scope?
 2. For D: is a separate OS user for a key daemon acceptable for headless users, or too much setup friction?

@@ -8,7 +8,7 @@ Parent: [`../pqai-crypto-plan.md`](../pqai-crypto-plan.md) (P22–P24, T1).
 Python clients (the `totalreclaw` package, which Hermes runs) should negotiate the hybrid TLS group `X25519MLKEM768` with the relay. Where they cannot, the user should be able to see that and know the fix.
 
 **What classical TLS exposes to a later quantum attacker** (harvest now, decrypt later):
-- the `authKey` bearer value (relay access, not decryption);
+- the `authKey` bearer value. It gives relay access, not decryption. But it is also a way to test a guessed phrase offline (`docs/SECURITY.md`, "Third ceiling"). For a generated 12-word phrase that test is useless. For a made-up phrase it is not, which is one more reason for [#926](926-bip39-checksum.md);
 - query trapdoors, which reveal words while search tags are unkeyed;
 - ciphertext that is public on chain anyway.
 
@@ -68,18 +68,22 @@ def tls_pq_status() -> TlsPqStatus: ...
 
 ### 4.2 `totalreclaw doctor`
 
-Add one check to `run_doctor` (`python/src/totalreclaw/cli.py:130`), after the existing checks.
+Add one check to `run_doctor` (`python/src/totalreclaw/cli.py:130`) as the **first** check, before "credentials.json exists". `run_doctor` returns `2` early when `credentials.json` is missing (`cli.py:139-161`), and an operator who has not set up yet should still see the TLS status.
 
 - If `hybrid_capable`:
   `✓ TLS: OpenSSL 3.5.9 supports post-quantum key exchange (X25519MLKEM768)`
 - Otherwise:
   `! TLS: OpenSSL 3.0.13 has no post-quantum key exchange. Connections to the relay use classical TLS. Fix: run TotalReclaw on Python linked to OpenSSL 3.5 or newer (see docs/guides/hermes-setup.md#post-quantum-tls).`
 
-The second case is a **warning**. It counts toward the "warnings" exit code (1), not toward failure. It never blocks setup.
+The second case is an **advisory**: printed with `_warn`, but it does **not** increment `issues`. `run_doctor` has one counter and returns `1` for any issue (`cli.py:414-419`); there is no separate "warnings" exit code. So an outdated OpenSSL never changes the exit code (`0`, `1` or `2` stay as today) and never blocks setup. This matches how doctor already prints non-fatal notes with `_warn` without counting them (for example `cli.py:408`).
 
 ### 4.3 Runtime notice
 
-- At client start (the first `RelayClient` construction per process, `python/src/totalreclaw/relay.py:672`), log one `INFO` line when `hybrid_capable` is false. Use the same text as doctor, without the fix link.
+- One shared helper, `tls_info.log_tls_notice_once()`, logs one `INFO` line per process when `hybrid_capable` is false. Use the same text as doctor, without the fix link. A module-level flag makes it once per process.
+- Call it from every place that opens a connection to the relay before or without a `RelayClient`:
+  - `RelayClient.__init__` (`python/src/totalreclaw/relay.py:672`);
+  - `open_remote_pair_session` (`python/src/totalreclaw/pair/remote_client.py`), which opens the pairing WebSocket before any `RelayClient` exists;
+  - any other `httpx` client the setup path builds directly (check `client.py` and `userop.py` when implementing, and add the call where a relay connection is opened).
 - No user-facing chat notice. This is a host-configuration issue for the operator, not for the end user in a chat.
 - Kill switch: `TOTALRECLAW_TLS_NOTICE=0` silences the log line. Doctor still reports.
 
@@ -114,7 +118,7 @@ Also update `docs/guides/env-vars-reference.md` (`TOTALRECLAW_TLS_NOTICE`).
 
 | Level | What |
 |---|---|
-| Unit | `tls_pq_status` with `ssl.OPENSSL_VERSION_INFO` / `ssl.OPENSSL_VERSION` monkeypatched: OpenSSL 3.0.13 → false; 3.5.0 → true; 3.6.x → true; LibreSSL 4.x → false. Doctor output for both branches; exit code 1 on the warning only. |
+| Unit | `tls_pq_status` with `ssl.OPENSSL_VERSION_INFO` / `ssl.OPENSSL_VERSION` monkeypatched: OpenSSL 3.0.13 → false; 3.5.0 → true; 3.6.x → true; LibreSSL 4.x → false. Doctor output for both branches: the TLS line is printed even when `credentials.json` is missing (exit code stays `2`), and an outdated OpenSSL alone gives exit code `0`. `log_tls_notice_once` logs once per process across `RelayClient` and `open_remote_pair_session`. |
 | Runtime notice | One log line per process, silenced by `TOTALRECLAW_TLS_NOTICE=0`. |
 | CI matrix | The existing Python CI job prints `tls_pq_status()` for each interpreter it uses. Informational, so the build log shows which interpreters are hybrid-capable. |
 | Manual E2E (staging) | Run `totalreclaw doctor` and a remember → recall round trip against `api-staging.totalreclaw.xyz` on (a) system Python 3.12 / OpenSSL 3.0 and (b) uv Python 3.13 / OpenSSL 3.5. Both must work. Doctor must report classical for (a) and hybrid-capable for (b). The negotiated group can be confirmed externally with a `pq.cloudflareresearch.com` check from the same interpreter (method in §3). |

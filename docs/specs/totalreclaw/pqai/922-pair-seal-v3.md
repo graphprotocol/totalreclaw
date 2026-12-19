@@ -15,7 +15,10 @@ The seal carries the recovery phrase today and the `derived-bundle-v1` bundle af
 ## 2. Non-goals
 
 - **Not** a signature or authentication change. Who may pair is still decided by the PIN, the session token and its TTL. Those do not change.
-- **Not** the local-mode pairing pages. `python/src/totalreclaw/pair/http_server.py` and `skill/plugin/pairing/pair-http.ts` stay on v2. Their traffic stays on the host or the local network, and their inline-JS pages cannot load the core WASM module under the current CSP. Revisit if local mode is kept after launch.
+- **Not** the local-mode pairing pages. `python/src/totalreclaw/pair/http_server.py` and `skill/plugin/pairing/pair-http.ts` stay on v2 in this spec. Their inline-JS pages cannot load the core WASM module under the current CSP.
+  - **Exposure.** v2 is only safe from recording when the page is reached over loopback or through a tunnel that is already post-quantum (for example SSH to `127.0.0.1`). It is **not** safe on a LAN. `pair-http.ts` registers on the OpenClaw gateway HTTP server, which may be exposed on a LAN or behind a reverse proxy. `http_server.py` documents LAN and SSH-forwarded use. A passive observer who records a plain-HTTP local pairing gets the same harvest-now-decrypt-later exposure as v2 over the relay.
+  - The pairing docs must say this: use local mode only over loopback or an SSH tunnel.
+  - **Open decision (maintainer): local-mode v2 policy.** Keep local mode on v2 with the loopback-only rule above, move it to v3 (the page must then load core WASM), or retire it after launch. See §10 item 4.
 - **Not** a change to how the relay authorises sessions.
 
 ## 3. Construction
@@ -26,7 +29,7 @@ The seal carries the recovery phrase today and the `derived-bundle-v1` bundle af
 |---|---|---|
 | KEM | **X-Wing**: ML-KEM-768 + X25519, SHA3-256 combiner, SHAKE256 key expansion. Decapsulation key = 32-byte seed. Encapsulation key 1,216 bytes. Ciphertext 1,120 bytes. Shared secret 32 bytes. | draft-connolly-cfrg-xwing-kem |
 | Non-contributory X25519 | **Reject** (all-zero X25519 output fails decapsulation) | RFC 7748 §6.1. Matches v2 (WebCrypto, OpenSSL and `cryptography` all reject) |
-| KDF | HKDF-SHA256, concatenation combiner over (X-Wing shared secret ‖ PSK) | RFC 5869; draft-ietf-tls-hybrid-design §3.2 |
+| KDF | HKDF-SHA256 in the TLS 1.3 shape: the PSK is the Extract salt, the X-Wing shared secret is the Extract input, and the transcript hash goes into Expand's `info` (§3.5 step 6) | RFC 5869 §2; RFC 8446 §7.1 |
 | Commitment and transcript hash | SHA3-256 with domain-separation prefixes | FIPS 202 |
 | AEAD | XChaCha20-Poly1305, 24-byte random nonce | draft-irtf-cfrg-xchacha; already in core (`crypto.rs:221-298`) |
 
@@ -48,6 +51,10 @@ Every string is new. None collides with an existing label: the full list of HKDF
 
 ### 3.3 Gateway: session setup
 
+Setup has two steps, because the gateway must send `ek` in the open frame **before** the relay returns the session token `sid` in `opened` (`remote_client.py:276-318`, `pair-remote-client.ts:276-341`).
+
+Step 1, **prepare** (before the open frame):
+
 ```
 dk     = 32 random bytes                        # X-Wing decapsulation key (seed)
 ek     = XWing.PublicKey(dk)                    # 1216 bytes
@@ -55,7 +62,18 @@ psk    = 32 random bytes                        # never sent to the relay
 c      = SHA3-256(DS_EK_COMMIT || ek)           # 32 bytes
 ```
 
-The gateway keeps `dk`, `psk`, `c` and the session token in its session record, under the same protection as the v2 private key today. It zeroizes them when the session ends: success, failure or expiry.
+The gateway sends `ek` in the open frame (§4.1).
+
+Step 2, **bind** (when `opened` arrives): check `sid` (§3.5 step 5) and store it with `dk`, `psk` and `c`. Only a bound session can open a forward.
+
+The gateway keeps `dk`, `psk`, `c` and `sid` in its session record, under the same protection as the v2 private key today. It zeroizes them when the session ends: success, failure or expiry.
+
+**Key lifecycle in `auto` mode.** The gateway does not know yet which seal the relay supports. So it prepares **both** a v3 pending session and a v2 X25519 key pair before the open frame, and offers both (§4.1). When `opened` arrives:
+- if v3 is selected (§4.2), it binds the v3 session and drops the v2 private key at once;
+- otherwise, it drops the v3 pending session (`dk`, `psk`) at once and continues with v2;
+- if `opened` never arrives (timeout, socket error), it drops both.
+
+"Drop" means: the v3 handle is dropped, and core zeroizes it (§3.7); the v2 secret is adapter-held bytes, so the adapter drops every reference to it (best effort in Python and JavaScript, as today). The adapter keeps no other copy of either. In mode `v3` the gateway prepares only v3. In mode `v2` it prepares only v2.
 
 ### 3.4 Pair link
 
@@ -64,6 +82,8 @@ https://<pair host>/pair/p/<token>#v=3&c=<b64url(c)>&s=<b64url(psk)>
 ```
 
 - The fragment holds three parameters in this order. `c` and `s` are each exactly 43 characters of unpadded base64url. The sealer rejects a v3 fragment with any other parameter, a missing parameter or a wrong length.
+- **The `#` character.** `link_fragment()` returns the fragment **without** `#` (`v=3&c=...&s=...`); the adapter adds `#` when it builds the URL. `pair_v3_parse_fragment` accepts the input with or without **one** leading `#`, because browsers return `window.location.hash` with it. It strips that one `#` and then requires the exact form above. A second `#` is an error.
+- No percent-decoding. The base64url alphabet needs none, so any `%` is an error.
 - The fragment never reaches the relay. Browsers do not send fragments. The page must not send it either: no analytics, no `Referer` that includes it. Today the relay-served page reads `#pk=` the same way.
 - The link is about 150 characters, the same order as today's v2 link with `#pk=`. QR codes stay small. This is why the 1,216-byte key travels through the relay with a commitment, rather than in the link.
 - The pair host is the relay today, and may be the vault app after passkey-first pairing. The fragment format is the same for both.
@@ -75,20 +95,35 @@ Input: the fragment, the session token, the payload type and the payload. Steps:
 1. Parse the fragment as in §3.4. If `v=3`, use v3 only. **Never fall back to v2 on a v3 link** (§5.2).
 2. Get `ek` for this token from the pair host (§4.2). Treat the bytes as untrusted.
 3. Check `len(ek) == 1216` and `SHA3-256(DS_EK_COMMIT || ek) == c`. On mismatch, stop and show: "This pairing link does not match the session. Ask your agent for a new link." Send nothing.
-4. `(kem_ct, ss) = XWing.Encapsulate(ek, eseed)`, with `eseed` = 64 bytes from the platform CSPRNG.
-5. `th = SHA3-256(DS_TRANSCRIPT || u16be(len(sid)) || sid || ek || kem_ct)`. Here `sid` is the session token as UTF-8 bytes, 16–64 bytes (`python/src/totalreclaw/pair/pair_page.py:71`).
-6. `k = HKDF-SHA256(salt = th, ikm = ss || psk, info = HKDF_INFO, L = 32)`.
+4. `(kem_ct, ss) = XWing.EncapsulateDerand(ek, eseed)`, with `eseed` = 64 fresh bytes from the platform CSPRNG (§3.7, "Randomness").
+5. `th = SHA3-256(DS_TRANSCRIPT || u8(len(sid)) || sid || ek || kem_ct)`. Here `sid` is the session token as ASCII bytes. Core checks it before any other step, in the sealer and in the gateway's bind step: 16 to 64 bytes, every byte in `[A-Za-z0-9_-]`. This is the pattern the pair page already uses (`python/src/totalreclaw/pair/pair_page.py:71`). Any other `sid` is an error, so the one-byte length prefix cannot overflow.
+6. Key derivation, in the TLS 1.3 shape:
+   ```
+   prk = HKDF-Extract(salt = psk, ikm = ss)                    # HMAC-SHA256(key = psk, msg = ss)
+   k   = HKDF-Expand(prk, info = HKDF_INFO || th, L = 32)
+   ```
+   `HKDF_INFO` (28 bytes) and `th` (32 bytes) both have a fixed length, so `info` is unambiguous.
+
+   **Why this shape.** Each of the three conditions in §1 then rests on a standard assumption:
+   - X-Wing broken, `psk` secret: `prk` is HMAC keyed by a uniform secret, a standard PRF.
+   - `psk` known (for example from the chat), X-Wing secret: `prk` is HKDF-Extract with a known salt over a secret input. This is the normal use of HKDF (RFC 5869 §3.1), and the same step TLS 1.3 uses for its (EC)DHE input (RFC 8446 §7.1: the PSK-derived secret is the salt, the (EC)DHE secret is the input).
+   - The transcript is bound in Expand's `info`, which an attacker may know or choose. It is not used as an HMAC key. TLS 1.3 also binds its transcript hash in the Expand step, not in the Extract salt (RFC 8446 §7.1, `Derive-Secret`).
+
+   An earlier draft put `th` in the Extract salt and `ss || psk` in the input. That made the HMAC key depend on `kem_ct`, which the attacker chooses, so the "X-Wing broken, `psk` secret" case rested on a non-standard assumption. The independent review flagged it.
 7. `envelope = ENVELOPE_VERSION || payload_type_byte || payload`.
 8. `nonce` = 24 random bytes. `ct = XChaCha20-Poly1305.Seal(k, nonce, aad = th, envelope)`. The tag is appended (core's internal `ciphertext || tag` order; see §3.7).
 9. Send the forward body (§4.3). Zeroize `ss`, `k`, `psk`, `eseed` and the envelope.
 
 ### 3.6 Gateway: open
 
-1. Accept a forward only if the session was opened with seal `pair-v3` **and** the frame says `"seal": "pair-v3"`. Anything else: nack `seal_mismatch`, end the session.
-2. Decode with `pair_b64url_decode` (#923): `kem_ct` exactly 1,120 bytes, `nonce` exactly 24 bytes, `ciphertext` at least 16 + 2 bytes and at most 64 KiB.
+1. Accept a forward only if the session was opened with seal `pair-v3` **and** the frame says `"seal": "pair-v3"`. Anything else: nack `seal_mismatch`, end the session. **Do not run today's cleartext `payload_type` check before opening** (`remote_client.py:484-495`, `pair-remote-client.ts:426-431`). On v3 the cleartext field is checked only after step 6 (see below).
+2. Size checks, twice:
+   - **Adapter, before any decoding:** the string lengths must be exact for `kem_ct` (1,494 characters) and `nonce` (32 characters). `ciphertext` must be 24 to 87,382 characters (`ceil(65,536 × 4 / 3)`). A longer frame is rejected without allocating a decode buffer.
+   - **Core, after decoding** with the strict v3 decoder `pair_b64url_decode_unpadded` (#923 §4.1): `kem_ct` exactly 1,120 bytes, `nonce` exactly 24 bytes, `ciphertext` 18 to 65,536 bytes (16-byte tag + 2-byte envelope header, at least). Core checks this whatever the adapter did.
 3. `ss = XWing.Decapsulate(dk, kem_ct)`, using the reject-non-contributory variant. On failure: nack `decrypt_failed`.
 4. Recompute `th` from the gateway's own `sid` and `ek`. Do not use any `th` sent on the wire.
-5. Derive `k` (§3.5 step 6). Open with `aad = th`. On failure: nack `decrypt_failed`. The message is the same as for step 3.
+5. Derive `k` (§3.5 step 6). Open with `aad = th`. On failure: nack `decrypt_failed`.
+   - **One error for steps 3 and 5.** Core returns the same error value and the same string, `"pair: decrypt failed"`, for a non-contributory X25519 component, any other decapsulation failure and an AEAD failure. Only the pre-crypto checks (step 2 sizes, `sid`, frame fields) have their own errors.
 6. Parse the envelope:
    - byte 0 must be `0x03`;
    - byte 1 must be a known payload type;
@@ -99,7 +134,19 @@ Input: the fragment, the session token, the payload type and the payload. Steps:
    - `derived-bundle-v1`: `parse_bundle_v1` / `validate_bundle_v1`.
 8. **One attempt per session.** Any failure ends the session (v2 behaviour today). Zeroize `dk`, `psk`, `ss`, `k` and the envelope.
 
-The payload type now travels **inside** the sealed envelope. A v3 pairing therefore does not depend on the relay forwarding a cleartext `payload_type` field (the P2-11 gap in CLAUDE.md, "Pair-time bundle provisioning"). If a cleartext `payload_type` is present, it is informational. A mismatch with the envelope is a nack (`payload_type_mismatch`).
+The payload type now travels **inside** the sealed envelope. A v3 pairing therefore does not depend on the relay forwarding a cleartext `payload_type` field (the P2-11 gap in CLAUDE.md, "Pair-time bundle provisioning").
+
+Cleartext `payload_type` on a v3 forward, checked after step 6:
+
+| Cleartext `payload_type` | Envelope byte 1 | Result |
+|---|---|---|
+| absent | any known type | accept; the envelope decides |
+| `"legacy-mnemonic"` | `0x01` | accept |
+| `"derived-bundle-v1"` | `0x02` | accept |
+| `"legacy-mnemonic"` or `"derived-bundle-v1"` | the other known type | nack `payload_type_mismatch` |
+| any other string, or not a string | any | nack `payload_type_mismatch` |
+
+The string names are the ones today's clients use (`_KNOWN_PAYLOAD_TYPES`, `KNOWN_PAYLOAD_TYPES`).
 
 ### 3.7 Core API
 
@@ -109,16 +156,24 @@ In `rust/totalreclaw-core/src/pair_seal.rs`, next to v2 (#923):
 pub const PAIR_V3_EK_LEN: usize = 1216;
 pub const PAIR_V3_CT_LEN: usize = 1120;
 pub const PAIR_V3_NONCE_LEN: usize = 24;
+pub const PAIR_V3_MAX_CIPHERTEXT: usize = 65_536;
 
+#[repr(u8)]
 pub enum PairPayloadType { LegacyMnemonic = 0x01, DerivedBundleV1 = 0x02 }
 
-/// Gateway. All randomness from the caller (dk_seed, psk).
-pub struct PairV3GatewaySession { /* dk, ek, psk, c, sid — Zeroize on drop */ }
-pub fn pair_v3_gateway_new(dk_seed: [u8; 32], psk: [u8; 32], sid: &str) -> Result<PairV3GatewaySession>;
-impl PairV3GatewaySession {
+/// Gateway, step 1 (before the open frame). All randomness from the caller.
+pub struct PairV3PendingGateway { /* dk, ek, psk, c — Zeroize on drop */ }
+pub fn pair_v3_gateway_prepare(dk_seed: [u8; 32], psk: [u8; 32]) -> PairV3PendingGateway;
+impl PairV3PendingGateway {
     pub fn encapsulation_key(&self) -> &[u8; 1216];
     pub fn commitment(&self) -> [u8; 32];
-    pub fn link_fragment(&self) -> String;               // "v=3&c=...&s=..."
+    pub fn link_fragment(&self) -> String;               // "v=3&c=...&s=..." (no '#')
+    /// Gateway, step 2 (when `opened` delivers the token). Checks sid (§3.5 step 5).
+    pub fn bind_session(self, sid: &str) -> Result<PairV3GatewaySession>;
+}
+
+pub struct PairV3GatewaySession { /* dk, ek, psk, c, sid — Zeroize on drop */ }
+impl PairV3GatewaySession {
     pub fn open(self, kem_ct: &[u8], nonce: &[u8], ct: &[u8])
         -> Result<(PairPayloadType, Zeroizing<Vec<u8>>)>; // consumes: one attempt
 }
@@ -129,30 +184,46 @@ pub fn pair_v3_seal(
     fragment: &str, sid: &str, ek: &[u8],
     payload_type: PairPayloadType, payload: &[u8],
     eseed: &[u8; 64], nonce: &[u8; 24],
-) -> Result<PairV3Sealed /* kem_ct, nonce, ct */>;
+) -> Result<PairV3Sealed /* kem_ct: [u8; 1120], nonce: [u8; 24], ct: Vec<u8> */>;
 ```
+
+`bind_session` consumes the pending gateway, so the same `dk` cannot be bound to two tokens. An error from `bind_session` (bad `sid`) drops and zeroizes the pending gateway.
 
 Implementation notes:
 - **Crates.**
-  - `x-wing = "0.1.1"` with default features off and `zeroize` on. It pulls in `ml-kem` ^0.3 (0.3.8 at the time of writing), `sha3` ^0.12, `x25519-dalek` ^3 and `kem` ^0.3.
+  - `x-wing = "=0.1.1"`, an exact pin, with default features off and `zeroize` on. It pulls in `ml-kem` ^0.3 (0.3.8 at the time of writing), `sha3` ^0.12, `x25519-dalek` ^3 and `kem` ^0.3. A version bump is a reviewed change that must keep the KAT below green.
   - Add `sha3 = "0.12"` directly, for the commitment and the transcript.
   - Use the existing `chacha20poly1305` 0.10 and `hkdf` 0.12 for the AEAD and the KDF.
-- **Randomness without `getrandom` 0.4.** `x-wing` takes a `rand_core` 0.10 RNG. Do not enable its `getrandom` feature: that pulls `getrandom` 0.4 and a second WASM randomness backend. Instead:
+- **Randomness.** Core takes all randomness from the caller and does not use an RNG trait for X-Wing:
   - build the key with `DecapsulationKeyRejectNonContrib::from(dk_seed)`;
-  - encapsulate with a one-shot RNG over the caller's 64 bytes, implementing `rand_core::TryRng + TryCryptoRng` the way the crate's own KAT harness does (`x-wing` `tests/kats.rs` `SeedRng`);
-  - if the encapsulation asks for more than 64 bytes, fail;
-  - add `rand_core = "0.10"` as a direct dependency for the trait.
-  - Do **not** use `encapsulate_deterministic`: it is behind the `hazmat` feature.
+  - encapsulate with `EncapsulationKey::encapsulate_deterministic(&eseed)`. In `x-wing` 0.1.1 this is the draft's `EncapsulateDerand`: the first 32 bytes go to ML-KEM, the last 32 bytes are the X25519 ephemeral secret (`x-wing` 0.1.1 `src/lib.rs:101-131`). The crate's own `encapsulate_with_rng` draws exactly 64 bytes and calls this same function.
+  - The function is `pub` but `#[doc(hidden)]`, and its docs warn to call it only with 64 uniform random bytes. That is why the crate is pinned exactly, and why every `eseed` comes fresh from a CSPRNG in the adapter (or from the fixture in tests). Never derive `eseed` from other data.
+  - **Mandatory CI gate:** a Rust unit test runs the X-Wing draft test vector (`seed`, `eseed` → `ek`, `kem_ct`, `ss`) through `pair_v3_gateway_prepare` and `encapsulate_deterministic`. It must pass on every core CI run. If a dependency update changes the split or the order, this test fails the build.
+  - This keeps core free of a second RNG source for X-Wing. (Core's lockfile already carries `getrandom` 0.4.2 through `uuid` 1.23.0, so this is about one randomness path for pairing, not about the lockfile.)
 - **AEAD byte order.** Core's `encrypt_with_nonce` reorders the output to `nonce || tag || ct` (`crypto.rs:247-261`). The pairing wire sends `nonce` separately and `ct || tag` as `ciphertext`, which is the crate's native order. Write a small internal helper. Do not reuse `encrypt_with_nonce`, and do not accept the vault-blob layout.
+- **Errors.** `pair_v3_parse_fragment`, `bind_session` and the size checks have their own error strings, because they run before any cryptography. Every failure in decapsulation or AEAD opening returns `"pair: decrypt failed"` (§3.6 step 5).
 - Where WASM and PyO3 expose randomness parameters, they do so only through a `*_with_randomness` function marked "tests only" in its doc comment. The normal binding functions draw randomness inside the adapter: `crypto.getRandomValues` in WASM through core's existing `getrandom` 0.2 `js` source, and `secrets.token_bytes` in Python.
 
 ### 3.8 Bindings
 
-- **WASM:**
-  - `pairV3GatewayNew(sid) -> handle`, with `encapsulationKey()`, `linkFragment()` and `open(kemCt, nonce, ct) -> { payloadType, payload }`;
-  - `pairV3Seal(fragment, sid, ekB64url, payloadType, payload: Uint8Array) -> { kemCt, nonce, ciphertext }`.
-- **PyO3:** the same names in snake_case. The gateway handle is a Python class whose `open` consumes it (a second call raises).
-- Base64url in and out follows #923 §4.1. Only the strict decoder is used.
+All wire fields cross the binding as **unpadded base64url strings**, because that is how the adapters send and receive them. Payloads cross as raw bytes. The payload type crosses as its string name: `"legacy-mnemonic"` or `"derived-bundle-v1"`.
+
+**WASM** (plain JS objects built with `js_sys::Object`, as `keys_to_js` does in `wasm.rs`):
+
+| Function or method | Arguments | Returns |
+|---|---|---|
+| `pairV3GatewayPrepare()` | none | `PairV3PendingGateway` handle |
+| `pending.encapsulationKey()` | none | `string` (b64url, 1,622 characters) |
+| `pending.linkFragment()` | none | `string` (no `#`) |
+| `pending.bindSession(sid)` | `string` | `PairV3GatewaySession` handle; the pending handle is consumed |
+| `session.open(kemCt, nonce, ciphertext)` | three `string` (b64url) | `{ payloadType: string, payload: Uint8Array }`; the handle is consumed |
+| `pairV3Seal(fragment, sid, ek, payloadType, payload)` | `string`, `string`, `string` (b64url), `string`, `Uint8Array` | `{ kemCt: string, nonce: string, ciphertext: string }` (b64url) |
+
+A consumed handle throws on any later call. Errors are `Error` objects with the core error string.
+
+**PyO3:** the same names in snake_case. Wire fields are `str` (b64url), payloads are `bytes`, `payload_type` is `str`. `open` returns a `(str, bytes)` tuple. The handles are Python classes; a consumed handle raises `ValueError` on any later call. Errors are `ValueError` with the core error string.
+
+Base64url: v3 uses only the strict unpadded decoder (#923 §4.1, `pair_b64url_decode_unpadded`) for every field: `ek`, `c`, `s`, `kem_ct`, `nonce`, `ciphertext`. The lenient decoder is for v2 only.
 
 ## 4. Wire changes
 
@@ -172,6 +243,7 @@ Add to `{type: "open", ...}` (today at `python/src/totalreclaw/pair/remote_clien
 
 - `seal_versions` lists what this gateway will accept, most preferred first: `["pair-v3"]`, or `["pair-v3", "pair-v2"]` during the transition (§6).
 - `gateway_pubkey` is sent only when `pair-v2` is in the list.
+- The gateway builds this frame from `pair_v3_gateway_prepare` (and, in `auto` mode, a v2 key pair too). It has no `sid` yet. See §3.3 for when each key is dropped.
 
 ### 4.2 Opened reply and key delivery (relay → gateway, relay → sealer)
 
@@ -221,7 +293,7 @@ Environment variable, read by every gateway: `TOTALRECLAW_PAIR_SEAL` = `auto` | 
 - `v2`: emergency rollback; never offer v3.
 Unknown values: treat as the default and log a warning.
 
-1. Core minor with v3. Gateway releases (Hermes, MCP) with the default **`auto`**.
+1. Core minor with v3. Gateway releases (Hermes, MCP) with the default **`auto`**. Whether step 3 happens before launch is an open decision (§10 item 1).
 2. Relay and sealer changes deploy to staging, then production. Run the §7 staging E2E.
 3. Next gateway releases change the default to **`v3`**. Pair docs say pairing is post-quantum.
 4. Core 3.0 removes `pair_v2_open` from the default gateway path. v2 stays only for the local-mode pages, if they are kept.
@@ -251,18 +323,23 @@ Reject cases (each names the expected error):
 - a substituted `ek` (commitment mismatch, sealer side);
 - an all-zero X25519 component of `kem_ct` (non-contributory);
 - an unknown envelope version and an unknown payload type;
-- fragments that are truncated, padded, use the wrong alphabet, have an extra parameter or have parameters out of order;
+- fragments that are truncated, padded, use the wrong alphabet, have an extra parameter, have parameters out of order, have two leading `#`, or contain `%`;
+- a fragment with one leading `#` is an **accept** case (same result as without it);
+- padded base64url in `ek`, `kem_ct`, `nonce` or `ciphertext`;
+- `sid` of 15 and 65 bytes, and a `sid` with a character outside `[A-Za-z0-9_-]` (in `bind_session` and in `pair_v3_seal`);
+- `ciphertext` of 17 bytes and of 65,537 bytes;
+- a cleartext `payload_type` that differs from the envelope, and one that is unknown (§3.6 table);
 - `seal` = `pair-v2` on a v3 session.
 
 ### 7.2 Test levels
 
 | Level | What |
 |---|---|
-| Rust unit | Every fixture case. The X-Wing KAT. Property test: random payloads round-trip; any single-bit flip in `kem_ct`, `nonce` or `ciphertext` fails. `open` consumes the session (compile-time). |
+| Rust unit | Every fixture case. The X-Wing KAT (mandatory, §3.7). One test checks that a non-contributory `kem_ct` and a tag failure return the identical error. Property test: random payloads round-trip; any single-bit flip in `kem_ct`, `nonce` or `ciphertext` fails. `open` and `bind_session` consume their value (compile-time). |
 | Cross-library check | A Node test that runs `@noble/post-quantum` 0.8.0 `ml_kem768_x25519` (X-Wing per its README) on the fixture's `dk_seed` and `eseed` and gets the same `ek`, `kem_ct` and `ss`. This guards against a fault in the KEM crate. The check was run by hand on 2026-12-18 and matched. |
 | WASM / PyO3 parity | Every fixture case through the bindings (`tests/wasm_parity.mjs`, `tests/python_parity_test.py`). |
 | Cross-client | `tests/parity/pair-seal-v3-parity.test.ts` and `test_pair_seal_v3_parity.py`: seal with WASM, open with Python, and the reverse. |
-| Adapter unit | Python `remote_client.py` and MCP `pair-remote-client.ts`, with a mock relay: negotiation table §5.1 (all five rows); `TOTALRECLAW_PAIR_SEAL` values; the `seal_mismatch` and `payload_type_mismatch` nacks; no secret in any log line (capture logs, search for the `psk` and the payload). |
+| Adapter unit | Python `remote_client.py` and MCP `pair-remote-client.ts`, with a mock relay: negotiation table §5.1 (all five rows); in `auto` mode the unused key is dropped after `opened` and both are dropped on timeout; oversized `ciphertext` strings are refused before decoding; `TOTALRECLAW_PAIR_SEAL` values; the `seal_mismatch` and `payload_type_mismatch` nacks; no secret in any log line (capture logs, search for the `psk` and the payload). |
 | Fuzz | `pair_v3_parse_fragment`, `PairV3GatewaySession::open` (add to the #923 fuzz set). |
 | Local cross-repo E2E | Gateway, relay branch and the sealer page in a real browser. Tamper tests that staging cannot run: the relay substitutes `ek` (the sealer must refuse); the relay drops `seal_versions` (`auto` falls back, `v3` refuses). |
 | Staging E2E | Hermes and MCP pair through `api-staging.totalreclaw.xyz` with `TOTALRECLAW_PAIR_SEAL=v3`: a new account (phrase payload), an existing account, and a bundle payload once the bundle pairing path is live. After pairing: remember → recall round trip; the ack carries `wallet_address`. Repeat with `auto` against a relay build without v3 to confirm the v2 fallback. |
@@ -282,10 +359,14 @@ Reject cases (each names the expected error):
 
 Add a Known Gaps row while the default is `auto`: "Pairing seal not yet post-quantum by default".
 
-## 10. Open questions for the maintainer
+## 10. Open decisions for the maintainer
 
-1. **PSK in the link.** It adds a hash-only third component (plan §5c), but it puts a secret into the chat and the agent's context. Keep it (recommended), or ship X-Wing alone?
-2. **Sealer at launch.** The relay-served page or the vault app? Either must run core WASM. A JS re-implementation (`@noble/post-quantum`) is the fallback only. It is self-audited and makes no constant-time claim.
-3. **Default at launch:** `auto` (recommended until the relay and sealer are verified in production) or `v3`?
-4. **Local-mode pairing:** keep it on v2 and document that, or retire it?
+These are **open decisions**. The spec does not settle them.
+
+1. **Open decision: launch scope and default.** Is v3 in the launch scope, and is its launch default `auto` or `v3`?
+   - `auto` is safer to operate until the relay and sealer are verified in production.
+   - But in `auto` mode, every user who pairs before the default flips to `v3` pairs on v2, and launch day is the largest wave of new pairings. The independent review recommends shipping v3 as the default at launch, or, if the relay work cannot make it, shipping the core and gateway work before launch, the relay change right after, and making no post-quantum claim for pairing until `v3` is the default (plan §8).
+2. **Open decision: the PSK in the link.** It adds a hash-only third component (plan §5c), but it puts a secret into the chat and the agent's context. Keep it (recommended), or ship X-Wing alone?
+3. **Sealer at launch.** The relay-served page or the vault app? Either must run core WASM. A JS re-implementation (`@noble/post-quantum`) is the fallback only. It is self-audited and makes no constant-time claim.
+4. **Open decision: local-mode v2 policy.** Keep local mode on v2 with the loopback-or-SSH rule (§2), move it to v3, or retire it?
 5. **X-Wing RFC.** CFRG has not finished choosing the non-contributory behaviour. If the final RFC chooses "accept", keep "reject" (safer, and consistent with v2) or follow the RFC?

@@ -78,18 +78,23 @@ pub fn pair_v2_seal(
     plaintext: &[u8],
 ) -> Result<([u8; 32], Vec<u8>)>;
 
-/// Strict base64url decoding for pairing fields: unpadded or correctly
-/// padded base64url alphabet only, canonical trailing bits, exact length.
+/// v2 only. Base64url alphabet, canonical trailing bits, exact length.
+/// Accepts unpadded input, or input with exactly the correct padding,
+/// because today's Python decoder accepts both (`pair/crypto.py:112-117`).
 pub fn pair_b64url_decode(s: &str, expected_len: Option<usize>) -> Result<Vec<u8>>;
+/// v3 (#922) and every new field. The same checks, but any '=' is an error.
+pub fn pair_b64url_decode_unpadded(s: &str, expected_len: Option<usize>) -> Result<Vec<u8>>;
 pub fn pair_b64url_encode(bytes: &[u8]) -> String;   // no padding
 ```
+
+Core exposes **no** raw primitive for pairing: no bare X25519, HKDF or AES-GCM function. Only the three high-level functions above plus the encoders. Raw primitives in the bindings would widen the misuse surface.
 
 Rules:
 - `sid` must be non-empty. Otherwise `Error::Crypto("pair: sid is required")`.
 - **Reject an all-zero X25519 output**: compare with `[0u8; 32]` in constant time (`subtle` or `x25519_dalek::SharedSecret::was_contributory`). Python `cryptography`, OpenSSL and WebCrypto already reject it, so honest peers never send it.
 - **Randomness.** Callers pass the 32-byte secrets and 12-byte nonces. Core draws nothing in this module. Adapters draw from their platform CSPRNG: Python `secrets.token_bytes`, Node `crypto.randomBytes`.
 - **Zeroize** the shared secret, `k_enc` and the plaintext buffer on drop (`zeroize::Zeroizing`).
-- **Error text** names the failing step (`"pair: decrypt failed"`) and never includes key, nonce or ciphertext bytes. One error string for every AEAD failure, so the error cannot act as an oracle.
+- **Error text** never includes key, nonce or ciphertext bytes. `pair_v2_open` returns the **same** error value and string, `"pair: decrypt failed"`, for an all-zero (non-contributory) shared secret and for every AEAD failure, so the error cannot act as an oracle. Only checks that run before any secret is used have their own errors: field lengths, base64url form, an empty `sid`.
 
 ### 4.2 Dependencies
 
@@ -108,32 +113,49 @@ zeroize      = "1.8"
 
 ### 4.3 Bindings
 
-- **WASM**, `src/wasm/bind_pair_seal.rs`:
-  - `pairV2PublicKey(secretB64url) -> string`
-  - `pairV2Open(gatewaySecretB64url, devicePublicB64url, sid, nonceB64url, ciphertextB64url) -> Uint8Array`
-  - `pairV2Seal(deviceSecretB64url, gatewayPublicB64url, sid, nonceB64url, plaintext: Uint8Array) -> { devicePublic, ciphertext }`
-  - Inputs are base64url strings and are decoded with `pair_b64url_decode`.
+- **WASM**, `src/wasm/bind_pair_seal.rs`. Keys, nonces and ciphertexts cross as **unpadded base64url `string`s**, the same form the adapters already send and receive. Plaintexts cross as `Uint8Array`. Objects are plain JS objects built with `js_sys::Object`, as `keys_to_js` does in `wasm.rs`.
+
+  | Function | Arguments | Returns |
+  |---|---|---|
+  | `pairV2PublicKey(secret)` | `string` | `string` |
+  | `pairV2Open(gatewaySecret, devicePublic, sid, nonce, ciphertext)` | five `string` | `Uint8Array` |
+  | `pairV2Seal(deviceSecret, gatewayPublic, sid, nonce, plaintext)` | four `string`, `Uint8Array` | `{ devicePublic: string, ciphertext: string }` |
+  | `pairB64urlDecode(s, expectedLen?)` | `string`, `number \| undefined` | `Uint8Array` |
+  | `pairB64urlDecodeUnpadded(s, expectedLen?)` | `string`, `number \| undefined` | `Uint8Array` |
+  | `pairB64urlEncode(bytes)` | `Uint8Array` | `string` |
+
+  Inputs to the `pairV2*` functions are decoded with `pair_b64url_decode` (v2). Errors are `Error` objects with the core string.
 - **PyO3**, `src/python/bind_pair_seal.rs`:
   - `pair_v2_public_key(secret: bytes) -> bytes`
   - `pair_v2_open(gateway_secret, device_public, sid, nonce, ciphertext) -> bytes`
   - `pair_v2_seal(...) -> tuple[bytes, bytes]`
-  - `pair_b64url_decode(s: str, expected_len: int | None) -> bytes`
+  - `pair_b64url_decode(s: str, expected_len: int | None) -> bytes`, `pair_b64url_decode_unpadded(...)`, `pair_b64url_encode(b: bytes) -> str`
+  - PyO3 takes raw `bytes` for keys, nonces and ciphertexts, because the Python adapter already decodes before it calls (`decrypt_pairing_payload`).
   - Errors raise `ValueError` with the core message.
 - Register both in `wasm.rs` and `python.rs`, following the existing `bind_*` files.
 
 ### 4.4 Adapters
 
-Keep each adapter's **public function names and signatures**, so callers and existing tests do not change. Replace the bodies.
+**Decision: adapters keep only the high-level functions.** Core exposes no raw primitive (§4.1), so the adapters cannot keep their intermediate helpers once their crypto library goes. No production code calls those helpers (checked: the only users are the three test files and the Python package re-export in `python/src/totalreclaw/pair/__init__.py:40-43,91-97`).
+
+| Kept (body replaced) | Removed |
+|---|---|
+| Python: `generate_gateway_keypair`, `derive_public_from_private`, `encrypt_pairing_payload`, `decrypt_pairing_payload`, `compare_secondary_codes_ct`, `GatewayKeypair`, the constants (`HKDF_INFO`, `AEAD_*`, `X25519_KEY_BYTES`) | `_b64url_decode`, `_b64url_encode` (replaced by core's), `_hkdf_sha256`, `compute_shared_secret`, `derive_session_keys`, `derive_aead_key_from_ecdh`, `aead_decrypt`, `aead_encrypt_with_session_key`; and their re-exports in `pair/__init__.py` |
+| MCP `mcp/src/pair-crypto.ts`: `generateGatewayKeypair`, `derivePublicFromPrivate`, `encryptPairingPayload`, `decryptPairingPayload`, `compareSecondaryCodesCT`, the constants | `computeSharedSecret`, and every other ECDH, HKDF or AEAD step helper in the file |
+| Plugin `skill/plugin/crypto/vault-crypto.ts` (re-exported by `pairing/pair-crypto.ts`): the same five functions and the constants | `computeSharedSecret`, `deriveSessionKeys`, `deriveAeadKeyFromEcdh`, `aeadDecrypt`, `aeadEncryptWithSessionKey` |
+
+Removing the Python re-exports is a public-API change of the `totalreclaw.pair` package. Record it in the Python changelog.
 
 - **Python, `python/src/totalreclaw/pair/crypto.py`:**
   - `generate_gateway_keypair`: `secrets.token_bytes(32)` plus `totalreclaw_core.pair_v2_public_key`.
   - `decrypt_pairing_payload`: `pair_b64url_decode` plus `pair_v2_open`.
-  - `encrypt_pairing_payload`: `pair_v2_seal`.
-  - Keep `compare_secondary_codes_ct`.
-  - Delete `_hkdf_sha256`.
+  - `encrypt_pairing_payload`: keep the optional `nonce` argument. **When it is not given, the adapter draws 12 bytes with `secrets.token_bytes`** and passes them to `pair_v2_seal`, which takes a mandatory nonce. Same in TypeScript with `crypto.randomBytes(12)`.
   - The `cryptography` import leaves this module. Check other users before touching `pyproject.toml`.
-  - **Error types change.** Today `InvalidTag` and `ValueError` are both caught (`remote_client.py:518`). After the change only `ValueError` is raised. Update the except clauses and keep the nack codes unchanged (`decrypt_failed`).
-- **MCP, `mcp/src/pair-crypto.ts`:** the same, through `@totalreclaw/core`. Keep the exports listed at `mcp/src/pair-crypto.ts:48-52,97,146-292`.
+  - **Error types change.** Today two places import `cryptography.exceptions.InvalidTag` and catch `(InvalidTag, ValueError)`:
+    - `python/src/totalreclaw/pair/remote_client.py:45` (import) and `:518` (except);
+    - `python/src/totalreclaw/pair/http_server.py:45` (import) and `:368` (except).
+    After the change only `ValueError` is raised. Update both except clauses and remove both imports, or `http_server.py` fails at import time once `cryptography` is removed. Keep the nack and HTTP error codes unchanged (`decrypt_failed`).
+- **MCP, `mcp/src/pair-crypto.ts`:** the same, through `@totalreclaw/core`.
 - **Plugin, `skill/plugin/crypto/vault-crypto.ts`:** the same change. The plugin is parked. Land the change if its tests run green; otherwise record it as a known gap until it is un-parked.
 - **Base64url tightening.** Node's `Buffer.from(s, 'base64url')` silently skips invalid characters. Core rejects them. Every honest encoder emits canonical unpadded base64url, so nothing legitimate breaks. Record the change in the MCP and Python changelogs.
 
@@ -177,6 +199,7 @@ Required cases:
   - an all-zero device public key and a low-order device public key (all-zero shared secret);
   - a truncated ciphertext (< 16 bytes);
   - a 31-byte and a 33-byte key;
+  - an empty sid;
   - base64url with `+` or `/`;
   - base64url with non-canonical trailing bits.
 - Test plaintexts only: the BIP-39 test phrase and synthetic bundles. Never a real phrase.
@@ -189,9 +212,19 @@ Required cases:
 | WASM parity (`rust/totalreclaw-core/tests/wasm_parity.mjs`) | Every fixture case through `pairV2Open` / `pairV2Seal`. |
 | PyO3 parity (`rust/totalreclaw-core/tests/python_parity_test.py`) | The same. |
 | Cross-client (`tests/parity/pair-seal-v2-parity.test.ts`, `tests/parity/test_pair_seal_v2_parity.py`) | MCP adapter and Python adapter against the fixture. Seal in one, open in the other. |
-| Existing tests | `python/tests/test_pair_crypto.py`, `mcp/tests/pair-crypto.test.ts`, `skill/plugin/pairing/pair-crypto.test.ts` pass unchanged, apart from the error-type change. |
+| Existing tests | Changed as listed in §4.6.1. |
 | Browser seal vs core | Node 22 ships WebCrypto X25519. Add a Node test that runs the same WebCrypto calls as `pair-page.ts:457-509` and opens the result with core. The Python page's inline JS has no JS test harness; record that as a known gap. |
 | Staging E2E | Pair Hermes and the MCP server through the staging relay (new account and existing account) with the new adapters. Confirm `credentials.json` is written, the ack carries `wallet_address`, and a remember→recall round trip works. |
+
+#### 4.6.1 Existing adapter tests: what stays, what the fixture replaces
+
+| File | Keep (rewritten against the kept API) | Delete; covered by the fixture or Rust unit tests |
+|---|---|---|
+| `python/tests/test_pair_crypto.py` | `TestConstants`; `TestBase64url` (now testing core's encoder and both decoders); `TestKeypairGeneration` (3 tests); `TestRoundTrip` (4 tests, through `encrypt_pairing_payload` / `decrypt_pairing_payload`; expect `ValueError` where they expect `InvalidTag`); `TestPinCompare` (4 tests) | `TestECDH` (2 tests: RFC 7748 vectors move to the Rust unit tests; symmetry is covered by every fixture round trip); `TestHKDF.test_rfc5869_vector` (HKDF is no longer adapter code); `TestSessionKeys` (4 tests: sid binding and empty-sid rejection become fixture reject cases "wrong sid" and "empty sid") |
+| `mcp/tests/pair-crypto.test.ts` | "RFC 7748 vectors": `derivePublicFromPrivate gives Alice and Bob public keys`; "keypair" (1); "encrypt/decrypt" (4) | "RFC 7748 vectors": `computeSharedSecret gives the known secret in both directions` (moves to the Rust unit tests) |
+| `skill/plugin/pairing/pair-crypto.test.ts` | sections 1, 2, 7–16, rewritten against `encryptPairingPayload` / `decryptPairingPayload` where they called step helpers | sections 3 (ECDH symmetry), the shared-secret half of section 4 (its public-key half stays), 5 (HKDF determinism and sid binding) and 6 (`deriveAeadKeyFromEcdh`) |
+
+Add the fixture reject case **"empty sid"** (§4.5) so `test_reject_empty_sid` keeps a home.
 
 ### 4.7 Rollout and kill switch
 
@@ -216,6 +249,7 @@ Required cases:
 | Credentials | `rust/totalreclaw-core/src/bundle.rs` (`parse_bundle_v1`, `validate_bundle_v1`); `mcp/src/subgraph/credentials.ts`; `python/src/totalreclaw/credentials_wrap.py`, `credential_provider.py`; `skill/plugin/keychain-marker.ts` |
 | Encodings | `rust/totalreclaw-core/src/embedding_codec.rs` and the TS/Python fallbacks; fact ids (`fact_id.rs`, `app/src/lib/factId.ts`); hex and base64 helpers in every adapter |
 | Key derivation glue | `mcp/src/subgraph/crypto.ts`; `skill/plugin/crypto/vault-crypto.ts:59-140`; `app/src/lib/crypto.ts`; `app/src/lib/auth/wrap.ts`, `passkey.ts` |
+| Key reuse in local stores | `python/src/totalreclaw/forget_guard.py:472-545` (`forgotten-<eoa>.enc`) and `python/src/totalreclaw/agent/pending_store.py:113-179` (`pending-store-<eoa>.enc`): both encrypt with the raw vault `encryptionKey`, no HKDF subkey, no AAD ([#945](https://github.com/graphprotocol/totalreclaw/issues/945)). `app/src/lib/auth/wrap.ts:30-47` with `app/src/contexts/CryptoContext.tsx:179-184`: the raw WebAuthn PRF output is the XChaCha20-Poly1305 key for `wrapped_vault_key` and `wrapped_auth_key`, and is also the HKDF input for `wrapped_master_key`; no AAD binds a wrapped value to its field name or Smart Account, so the two wrapped values can be swapped by anyone who can write IndexedDB. |
 
 ### 5.2 Method
 
@@ -237,7 +271,7 @@ Required cases:
    - [ ] Cross-implementation divergence: the same input accepted by one client and rejected by another.
 3. **Fuzzing** (CI only, not on low-memory hosts). Add `cargo-fuzz` targets for:
    - `pair_v2_open`, and `pair_v3_open` once #922 lands;
-   - `pair_b64url_decode`;
+   - `pair_b64url_decode` and `pair_b64url_decode_unpadded`;
    - `parse_bundle_v1`;
    - `decode_embedding_universal`;
    - `to_subgraph_id` / `to_payload_id`.
@@ -262,4 +296,4 @@ Add under "Credential Material" or a new "Pairing" group:
 
 1. Port the plugin adapter now, or when the plugin is un-parked?
 2. The Python local-mode page has no JS test harness. Accept the gap, or add a small Node-based harness?
-3. Which two model families run Part B, and who triages?
+3. **Open decision: Part B reviewers.** Which two model families run Part B, and who triages?
