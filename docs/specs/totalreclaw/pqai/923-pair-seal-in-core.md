@@ -90,7 +90,14 @@ pub fn pair_b64url_encode(bytes: &[u8]) -> String;   // no padding
 Core exposes **no** raw primitive for pairing: no bare X25519, HKDF or AES-GCM function. Only the three high-level functions above plus the encoders. Raw primitives in the bindings would widen the misuse surface.
 
 Rules:
-- `sid` must be non-empty. Otherwise `Error::Crypto("pair: sid is required")`.
+- **Error type.** Add a verbatim variant to `crate::Error` (`lib.rs:90-115`), next to `Parse` (`:113-114`):
+  ```rust
+  /// Pairing errors. Surfaced verbatim (no prefix): adapters match on "pair: ".
+  #[error("{0}")]
+  Pair(String),
+  ```
+  Every error in `pair_seal.rs` is `Error::Pair("pair: …".into())`. Not `Error::Crypto`: its `#[error("crypto error: {0}")]` would turn `pair: decrypt failed` into `crypto error: pair: decrypt failed` in Rust, WASM (`to_js_error`, `wasm.rs:119-121`) and Python (`to_pyerr`, `python.rs:40-42`), and the fixture's `error` strings (§4.5) would not match.
+- `sid` must be non-empty. Otherwise `Error::Pair("pair: sid is required")`.
 - **Reject an all-zero X25519 output**: compare with `[0u8; 32]` in constant time (`subtle` or `x25519_dalek::SharedSecret::was_contributory`). Python `cryptography`, OpenSSL and WebCrypto already reject it, so honest peers never send it.
 - **Randomness.** Callers pass the 32-byte secrets and 12-byte nonces. Core draws nothing in this module. Adapters draw from their platform CSPRNG: Python `secrets.token_bytes`, Node `crypto.randomBytes`.
 - **Zeroize** the shared secret, `k_enc` and the plaintext buffer on drop (`zeroize::Zeroizing`).
@@ -129,7 +136,7 @@ zeroize      = "1.8"
   - `pair_v2_public_key(secret: bytes) -> bytes`
   - `pair_v2_open(gateway_secret, device_public, sid, nonce, ciphertext) -> bytes`
   - `pair_v2_seal(...) -> tuple[bytes, bytes]`
-  - `pair_b64url_decode(s: str, expected_len: int | None) -> bytes`, `pair_b64url_decode_unpadded(...)`, `pair_b64url_encode(b: bytes) -> str`
+  - `pair_b64url_decode(s: str, expected_len: int | None = None) -> bytes` and `pair_b64url_decode_unpadded(s: str, expected_len: int | None = None) -> bytes`, each with `#[pyo3(signature = (s, expected_len = None))]` so a one-argument call works (`test_pair_http.py:294` makes one); `pair_b64url_encode(b: bytes) -> str`
   - PyO3 takes raw `bytes` for keys, nonces and ciphertexts, because the Python adapter already decodes before it calls (`decrypt_pairing_payload`).
   - Errors raise `ValueError` with the core message.
 - Register both in `wasm.rs` and `python.rs`, following the existing `bind_*` files.
