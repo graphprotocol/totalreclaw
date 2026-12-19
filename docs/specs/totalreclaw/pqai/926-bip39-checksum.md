@@ -78,29 +78,37 @@ The fix in §4.2 removes the branch, so all three cases are covered.
 
 ### 4.0 Core: canonical phrase form ([#944](https://github.com/graphprotocol/totalreclaw/issues/944))
 
-**The bug.** `mnemonic_to_seed` (`crypto.rs:59-69`) and `mnemonic_to_seed_lenient` (`:71-101`) only trim the phrase. `bip39::Mnemonic::parse` splits on any whitespace, so a double space or a tab parses. But `pbkdf2_seed` (`:103-109`) then hashes the trimmed string **as is**. The same 12 words with different whitespace give a different seed, so different vault keys and a different EOA.
+**The bug.** `mnemonic_to_seed` (`crypto.rs:61-69`) and `mnemonic_to_seed_lenient` (`:76-101`) only trim the phrase. `bip39::Mnemonic::parse` (bip39 2.2.2) normalizes to NFKD and splits on any Unicode whitespace, so a double space, a tab or a no-break space (U+00A0) parses. But `pbkdf2_seed` (`:104-109`) then hashes the trimmed string **as is**, without NFKD. The libraries some clients use instead do something else again: `@scure/bip39` `mnemonicToSeedSync` (behind viem `mnemonicToAccount`) and `eth_account` 0.14.0 apply NFKD, then split on `" "` only, and refuse a phrase that does not split into a valid word count (so they refuse a double space, a tab and, for `@scure`, leading or trailing spaces). So today there are **two derivation transforms** for a stored phrase:
+
+- **T-core:** trim, then PBKDF2 over the raw text. Used by core everywhere: vault keys and LSH seed in every client, and the EOA in the plugin, ZeroClaw, NanoClaw's auth key and the derived bundle.
+- **T-nfkd:** NFKD, then PBKDF2. Used by the EOA in Hermes (`eth_account`) and MCP (viem), by `@totalreclaw/client` (`@scure/bip39`), and by every key the vault app derives (`@scure/bip39`).
+
+For a canonical phrase (lower-case ASCII words, single spaces) the two are equal. They differ for a phrase that parses but is not canonical. One such class works today: words separated by U+00A0 or another whitespace that NFKD maps to a space. T-core and T-nfkd then give different seeds, so in Hermes and MCP the vault keys and the EOA come from different seeds, and the plugin computes a different Smart Account from the same phrase.
 
 **The rule: canonicalize what comes in; never change how a stored phrase derives.**
 
 1. **Core adds one function** and uses it in `phrase_status`:
    ```
-   canonical_phrase(input) = NFKD(input).split_whitespace().join(" ")
+   canonical_phrase(input) = NFKD(input).split(char::is_whitespace).filter(non-empty).join(" ")
    ```
-   NFKD is what BIP-39 specifies for the mnemonic. Core already depends on `unicode-normalization` 0.1. No case folding: clients keep lower-casing where they do today. Bindings: WASM `canonicalPhrase(s) -> string`, PyO3 `canonical_phrase(s) -> str`.
-2. **Every input boundary canonicalizes before it checks or stores.** An input boundary is any place where a person types, pastes or generates a phrase: CLI setup and restore, onboarding, both pair pages (local mode), the relay pairing completion, the vault app's phrase entry. The order is always: `canonical_phrase` → `phrase_status == Valid` → store or use the canonical form. So every phrase stored from now on is canonical.
-3. **Derivation from a stored phrase is unchanged.** `derive_keys_from_mnemonic`, `derive_lsh_seed`, `derive_eoa` and the lenient function keep today's exact behaviour: trim only, then PBKDF2 over the trimmed text. A phrase that is already canonical derives exactly as before (nothing changes). A stored phrase with odd whitespace also derives exactly as before, so no existing vault moves. No new derivation function, no network check and no rewrite of any credential store.
-4. **Non-core derivation paths move onto core**, so that a stored phrase derives the same in every client:
-   - Python `client.py:221-229` (`_get_eoa_account`) and `cli.py:209` call `eth_account` `Account.from_mnemonic`. Replace with core `derive_eoa` (already bound: `python/bind_wallet.rs:17-19`).
-   - MCP `smart-account-address.ts:18-20` calls viem `mnemonicToAccount`. Replace with core `deriveEoa` (WASM, `wasm/bind_wallet.rs:17-18`), as the plugin already does (`skill/plugin/subgraph/subgraph-store.ts:148-149`).
-   - The vault app keeps `@scure/bip39`, because it only takes a phrase at an input boundary: `isMnemonicValid` and `deriveEoaPrivateKey` (`app/src/lib/crypto.ts:67-69,87-91`) call `canonical_phrase` logic first (NFKD plus whitespace collapse, written in the app with the same rule, or through core WASM if the app's core pin carries it).
-   For canonical input, core and these libraries agree byte for byte (the §5 parity vector proves it). They differ only for non-canonical text, and there core is the reference.
-5. **Report, do not fix.** `phrase_status` returns `NonCanonicalWhitespace` for a phrase whose canonical form is valid but whose trimmed text is not canonical (§4.1). `totalreclaw doctor`, MCP `totalreclaw_status` and the plugin status print a warning: "Your recovery phrase is stored with extra spaces or tabs between the words. It still opens your vault on this machine. Other TotalReclaw apps that read the phrase with single spaces will open a different, empty vault. To use the standard form, export your memories, pair again with the phrase written with single spaces, and import them." ZeroClaw logs the same warning once at start. The user decides; nothing is rewritten automatically.
+   - NFKD is what BIP-39 specifies. Core already depends on `unicode-normalization` 0.1.
+   - "Whitespace" is exactly Rust's `char::is_whitespace` (the Unicode `White_Space` property). After NFKD most of these are already U+0020; the split handles the rest (tab, newline, U+0085, U+2028, U+2029).
+   - No case folding and no removal of zero-width characters: adapters keep doing both **before** calling it where they do today (`hermes/cli.py:143-147`, `onboarding-cli.ts:336-337`), and every input boundary lower-cases.
+   - Bindings: WASM `canonicalPhrase(s) -> string`, PyO3 `canonical_phrase(s) -> str`.
+2. **Every input boundary canonicalizes before it checks or stores.** An input boundary is a place where a person types, pastes, receives or generates a phrase: CLI setup and restore, onboarding, both pair pages, the relay and local pairing completions, and the vault app's phrase entry. The order is always: (strip zero-width, where the adapter does today) → lower-case → `canonical_phrase` → `phrase_status == Valid` → store or use the result. Every phrase stored from now on is therefore canonical. The env var `TOTALRECLAW_RECOVERY_PHRASE` and an existing `credentials.json` are **stored phrases**, not input boundaries: the operator wrote them, and a client reads them on every start.
+3. **Every stored-phrase derivation site keeps its transform. No call site changes.** Core's derivation functions are unchanged (T-core). The T-nfkd sites stay on their libraries (`eth_account`, viem, `@scure/bip39`), so no EOA, Smart Account, keychain entry or bundle moves. In particular, do **not** move the Hermes or MCP EOA onto core `derive_eoa`: for a stored U+00A0 phrase that would change the EOA, and so the Smart Account, of a vault that works today. MCP's two viem sites (`smart-account-address.ts:20` and `subgraph/store.ts:89`) must stay on the same transform, or the client registers one Smart Account and signs for another. §4.5 lists every site and its transform.
+4. **Why this is enough for parity.** Canonical input reaches every site in canonical form, and on canonical text T-core equals T-nfkd. The §5 vector proves both halves: canonical input derives the same everywhere, and each stored-phrase site derives exactly what it derives today.
+5. **Report, do not fix.** `phrase_status` returns `NonCanonicalWhitespace` for a phrase whose canonical form is valid but whose trimmed text is not canonical (§4.1). Where it is shown:
+   - `totalreclaw doctor` (Hermes, `cli.py` Check 2; see §4.5), the plugin status, and MCP `totalreclaw_status` print a warning;
+   - ZeroClaw logs it once at start.
+   The warning text is fixed and contains nothing from the phrase: "Your recovery phrase is stored with extra spaces, tabs or other unusual spacing between the words. It still opens your vault in this app. Other TotalReclaw apps may read it differently and open a different, empty vault. To use the standard form, export your memories, pair again with the phrase written with single spaces, and import them." The user decides; nothing is rewritten automatically.
+   - MCP: `resolveManagedCredential` returns `{ kind: 'mnemonic', mnemonic, phraseWarning?: 'non_canonical_whitespace' }`. Add `phraseWarnings?: string[]` to `ToolContext` (`mcp/src/tools/types.ts:17-34`); `handleStatus` (`mcp/src/tools/status.ts`) adds a `warnings: string[]` field to its JSON and appends the warning text to the formatted output. The field carries only the fixed code, never anything derived from the words. It is one bit about formatting. It is still derived from the phrase, which `credentialStatus` must never be (`types.ts:27-30`, #670), so it lives in its own field, and the phrase-safety review signs it off (§9).
+6. **Hermes auto-migration guard.** `hermes/auto_migrate.py` derives the bundle with core (T-core: signing key and EOA) but takes the Smart Account from `creds["scope_address"]`, which came from `eth_account` (T-nfkd) (`auto_migrate.py:247-263,576-578`). For a stored U+00A0 phrase the bundle's signing key would not own its Smart Account. The existing guard at `:594-600` (Smart Account equals EOA) does not catch this. Add one check before step 4: migrate only when `phrase_status(mnemonic) == "valid"`; otherwise log a fixed message and stay on the phrase path. This changes nothing for a canonical phrase.
 
-**Who can have a stored non-canonical phrase today** (checked on `f6fe3594`):
-- **Hermes: nobody with a working vault.** Every Python input path canonicalizes (`remote_client.py:610-612`, `http_server.py:384`, `hermes/cli.py:133-141` restore). A phrase set by hand in `TOTALRECLAW_RECOVERY_PHRASE` or `credentials.json` reaches `eth_account` 0.14.0, whose `is_mnemonic_valid` splits on `" "` and rejects the empty word or the tab-joined word, so `TotalReclaw.__init__` fails at `client.py:612`. Step 4 changes this case from "fails to start" to "derives like the plugin and ZeroClaw"; no working vault is affected.
-- **MCP managed: nobody with a readable vault.** Such a phrase takes the random-salt branch today (§3.2), so its facts are already unreadable after a restart. After §4.2 it derives through core like every other client.
-- **OpenClaw plugin and ZeroClaw: possible**, from a hand-set `TOTALRECLAW_RECOVERY_PHRASE` (`skill/plugin/config.ts:79`) or ZeroClaw config. Both derive keys and the EOA through core (`vault-crypto.ts:95-101`, `subgraph-store.ts:148-149`, `rust/totalreclaw-memory/src/backend.rs:419-428`), trim only. These vaults keep working unchanged under this rule, and get the warning.
-- **Vault app:** cannot open such a vault today either (`@scure/bip39` rejects a double space). Unchanged.
+**Who can have a stored non-canonical phrase today** (checked on `f6fe3594`; `eth_account` 0.14.0 and `@scure/bip39` behaviour checked by running them):
+- **Double space, tab, newline between words.** Hermes: `eth_account` refuses it, so `TotalReclaw.__init__` fails at `client.py:612`; no working vault. MCP managed: `@scure/bip39` `validateMnemonic` in `isBip39Mnemonic` refuses it, so it takes the random-salt branch (§3.2); no readable vault. Plugin and ZeroClaw: works (core, T-core). Vault app: refused.
+- **U+00A0 or other NFKD-to-space whitespace between words.** Works in every client today, with T-core keys everywhere and a T-nfkd EOA in Hermes and MCP. Under step 3 all of these keep working exactly as they do.
+- **Where it can come from.** A hand-set `TOTALRECLAW_RECOVERY_PHRASE`, a hand-edited `credentials.json`, or MCP `npx … setup` (`cli/setup.ts:222-228`), which checks the typed phrase with `@scure/bip39` (NFKD, so a U+00A0 passes) and saves the typed text as is (`:298`). Python also saves the env value verbatim on first configure (`agent/state.py:351-361` → `configure()`, `:472-560`). Every other interactive input path already collapses whitespace (the pairing completions, Hermes restore, plugin onboarding).
 
 ### 4.1 Core: phrase status
 
@@ -126,8 +134,9 @@ pub fn canonical_phrase(phrase: &str) -> String;
 How callers treat each value:
 - **Input boundaries** call `canonical_phrase` first, so they only ever see `Valid`, `BadChecksum` or `Invalid`.
 - **Stored phrases:** `Valid` → use. `NonCanonicalWhitespace` → use as stored (derivation unchanged, §4.0 step 3) and warn (§4.0 step 5). `BadChecksum` → §4.2 and §4.3. `Invalid` → today's behaviour for that path.
+- **One case the T-nfkd clients cannot derive.** Hermes and MCP derive the EOA with T-nfkd, which refuses a phrase whose NFKD form is not already canonical (a double space, a tab, a newline). That fails today, and no vault depends on it (§4.0, "Who can have…"). Keep failing, but with a clear message: if `phrase_status` is `NonCanonicalWhitespace` **and** `NFKD(trimmed) != canonical_phrase(trimmed)`, MCP throws `UnsupportedCredentialsError('non_canonical_whitespace', …, source)` (handled like `bad_checksum` in §4.2, including the credential-source rule), and Hermes `doctor` fails Check 2 with: "Your recovery phrase is stored with extra spaces, tabs or line breaks between the words, and this app cannot read it in that form. Write it with single spaces between the words, or pair again." The plugin and ZeroClaw derive it (T-core) and only warn.
 
-**One word-count policy.** `phrase_status` is the only phrase check. It accepts the five BIP-39 lengths, the same set the strict core derivation (`bip39::Mnemonic::parse`) already accepts. Callers do **not** add their own word-count check: the 12-or-24 checks in MCP's `isBip39Mnemonic`, `isValidBip39Mnemonic` and `detectServerMode`, the plugin's `isBip39Mnemonic` (`vault-crypto.ts:69-72`) and the default pairing validators all go. The deprecated lenient core function keeps its own 12-or-24 check, because it only serves existing installs (§4.3). Generators keep producing 12 words. The pair pages' 12-word input grids (`pair_page.py:637,672-677`, `pair-page.ts:435-450`) stay as a UI limit; a user with a longer valid phrase uses another setup path.
+**One word-count policy.** `phrase_status` is the only phrase check. It accepts the five BIP-39 lengths, the same set the strict core derivation (`bip39::Mnemonic::parse`) already accepts. Callers do **not** add their own word-count check. §4.5 lists every word-count check in the repository and says which go (on stored or entered phrases) and which stay (on generator output, and in UI input grids). The deprecated lenient core function keeps its own 12-or-24 check, because it only serves existing installs (§4.3). Generators keep producing 12 words. The pair pages' 12-word input grids (`pair_page.py:637,672-677`, `pair-page.ts:435-450`) stay as a UI limit; a user with a longer valid phrase uses another setup path.
 
 Bindings:
 - WASM `phraseStatus(phrase) -> "valid" | "non_canonical_whitespace" | "bad_checksum" | "invalid"`; `canonicalPhrase(phrase) -> string`.
@@ -149,14 +158,14 @@ Required changes:
 
 | Client | Change |
 |---|---|
-| MCP, managed | Classify in **`resolveManagedCredential`** (`credentials.ts:113-152`), for both sources: the `TOTALRECLAW_RECOVERY_PHRASE` branch (today unchecked) and the `credentials.json` mnemonic branch (today `isValidBip39Mnemonic`). Call `phraseStatus` on the candidate. `valid`: return it. `non_canonical_whitespace`: return it **as stored** (trimmed, not canonicalized; §4.0 step 3) and record a warning for `totalreclaw_status`. `bad_checksum`: throw `UnsupportedCredentialsError('bad_checksum', <error text below>, source)`. `invalid`: same as today for that source. Add `'bad_checksum'` to `UnsupportedCredentialsError['reason']` (`credentials.ts:58`) and to `UnusableCredentials['reason']` (`dispatch.ts:174`). Delete `isValidBip39Mnemonic`. |
-| MCP, managed: **credential source** | Add `source: 'env' \| 'file'` to `UnsupportedCredentialsError` and to `UnusableCredentials`. Today this error can only come from `credentials.json`, and `tryReload` (`credential-activation.ts:237-251`) clears the unusable reason whenever the file is absent. A bad env-var phrase with no file would therefore lose its `bad_checksum` reason on the first tool call (`dispatch.ts:257-268`) and turn into a plain `not_configured` that says "call totalreclaw_pair". Rules: (1) `tryReload` never clears an unusable reason whose `source` is `'env'`; (2) `handlePair` (`tools/pair.ts:772`) checks `getUnusableCredentials()` **first**, before the existing-file guard: if `reason === 'bad_checksum'` and `source === 'env'`, it refuses with "TOTALRECLAW_RECOVERY_PHRASE is set to a phrase TotalReclaw cannot use, and it takes precedence over any pairing. Remove that variable from the MCP server's configuration and restart it, then pair." and opens no session. Otherwise pairing would write a `credentials.json` that the env var keeps shadowing. |
-| MCP, managed | `notConfiguredResponse` (`dispatch.ts:186-196`) tells the agent "Do not call totalreclaw_pair (it would refuse)". For `reason === 'bad_checksum'` it must instead say: the user can pair a valid phrase; call `totalreclaw_pair` with `replace=true` only if the user asks, and the pair page makes the user confirm. `handlePair` already allows this (`tools/pair.ts:784-808`). For `source === 'env'` the message says to remove `TOTALRECLAW_RECOVERY_PHRASE` and restart, and not to pair until then (see the credential-source row). |
+| MCP, managed | Classify in **`resolveManagedCredential`** (`credentials.ts:113-152`), for both sources: the `TOTALRECLAW_RECOVERY_PHRASE` branch (today unchecked) and the `credentials.json` mnemonic branch (today `isValidBip39Mnemonic`). Call `phraseStatus` on the candidate. `valid`: return it. `non_canonical_whitespace`: return it **as stored** (trimmed, not canonicalized; §4.0 step 3) with `phraseWarning: 'non_canonical_whitespace'` (§4.0 step 5), unless viem cannot derive it (§4.1, last bullet), in which case throw `UnsupportedCredentialsError('non_canonical_whitespace', …, source)`. `bad_checksum`: throw `UnsupportedCredentialsError('bad_checksum', <error text below>, source)`. `invalid`: same as today for that source. Add `'bad_checksum'` and `'non_canonical_whitespace'` to `UnsupportedCredentialsError['reason']` (`credentials.ts:58`) and to `UnusableCredentials['reason']` (`dispatch.ts:174`). Delete `isValidBip39Mnemonic`. |
+| MCP, managed: **credential source** | Add `source: 'env' \| 'file'` to `UnsupportedCredentialsError` and to `UnusableCredentials`. Today this error can only come from `credentials.json`, and `tryReload` (`credential-activation.ts:237-251`) clears the unusable reason whenever the file is absent. A bad env-var phrase with no file would therefore lose its `bad_checksum` reason on the first tool call (`dispatch.ts:257-268`) and turn into a plain `not_configured` that says "call totalreclaw_pair". Rules: (1) `tryReload` never clears an unusable reason whose `source` is `'env'`; (2) `handlePair` (`tools/pair.ts:772`) checks `getUnusableCredentials()` **first**, before the existing-file guard: if `reason` is `'bad_checksum'` or `'non_canonical_whitespace'` and `source === 'env'`, it refuses with "TOTALRECLAW_RECOVERY_PHRASE is set to a phrase TotalReclaw cannot use, and it takes precedence over any pairing. Remove that variable from the MCP server's configuration and restart it, then pair." and opens no session. Otherwise pairing would write a `credentials.json` that the env var keeps shadowing. |
+| MCP, managed | `notConfiguredResponse` (`dispatch.ts:186-196`) tells the agent "Do not call totalreclaw_pair (it would refuse)". For `reason` `'bad_checksum'` or `'non_canonical_whitespace'` it must instead say: the user can pair a valid phrase; call `totalreclaw_pair` with `replace=true` only if the user asks, and the pair page makes the user confirm. `handlePair` already allows this (`tools/pair.ts:784-808`). For `source === 'env'` the message says to remove `TOTALRECLAW_RECOVERY_PHRASE` and restart, and not to pair until then (see the credential-source row). |
 | MCP, managed | `deriveKeys` and `deriveLshSeed` (`subgraph/crypto.ts:93-155`): **delete the Argon2id branch** and `isBip39Mnemonic`. The managed path is the only importer (`index.ts:53-54,548-551`); the self-hosted path uses `@totalreclaw/client`. `deriveKeys` throws on `bad_checksum` and `invalid`; it accepts `valid` and `non_canonical_whitespace` (derivation unchanged, §4.0). `detectServerMode` uses `phraseStatus` the same way. `initSubgraphState` therefore throws **before** `/v1/register` and before any write. |
 | MCP, self-hosted | **No change** to `resolveMnemonic` (`index.ts:246-262`). Self-hosted mode accepts arbitrary passwords by design. Its own key problem is [#943](https://github.com/graphprotocol/totalreclaw/issues/943) (#927 §7). |
 | Plugin | `deriveKeys` (`vault-crypto.ts:91-110`): strict only for new setups. `isBip39Mnemonic` (`:69-72`): check the checksum, not only the word count. The lenient call moves to the legacy path (§4.3). |
 | All pairing modules | Replace **all five** default validators (§3.1 table) with `phrase_status(canonical_phrase(p)) == Valid` through the core bindings, and hand the canonical form to the completion handler: `remote_client.py:418-422`, `http_server.py:106-110`, `mcp/src/pair-remote-client.ts:190-194`, `skill/plugin/pairing/pair-remote-client.ts:132-136`, `skill/plugin/pairing/pair-http.ts:221`. The two Python ones are live in production today. A failed check nacks `invalid_mnemonic` (relay) or returns the local page's existing invalid-phrase error, with the error text below. |
-| Hermes, MCP, app | The §4.0 step 4 moves: Python `eth_account` EOA → core `derive_eoa`; MCP viem `mnemonicToAccount` → core `deriveEoa`; the app canonicalizes before `@scure/bip39`. Add regression tests that pin the strict behaviour. |
+| Hermes, MCP, app, NanoClaw, `@totalreclaw/client` | Input boundaries and checks only, as listed in §4.5. No derivation call changes (§4.0 step 3). Add regression tests that pin the strict behaviour. |
 | ZeroClaw | No change beyond the §4.0 step 5 warning. |
 | v3 pairing ([#922](922-pair-seal-v3.md)) | The gateway's phrase check after open uses `phrase_status(canonical_phrase(p)) == Valid`. |
 
@@ -188,6 +197,113 @@ This applies only where §3.3 says a working vault can exist: **self-hosted plug
 
 **Escape hatch:** `TOTALRECLAW_ALLOW_LEGACY_WEAK_PHRASE=1` lifts the write block in legacy-weak-phrase mode for one release. It never allows a new setup. Log a warning on every start while it is set. Remove it in the release after.
 
+### 4.5 Every phrase call site
+
+This table is the implementation checklist. It comes from one search of the whole repository at `f6fe3594`, outside `node_modules`, `dist`, `pkg`, `target` and `docs`:
+
+```
+git grep -nE 'mnemonicToAccount|mnemonicToSeed|validateMnemonic|from_mnemonic|Mnemonic::parse|Mnemonic::from|derive_eoa|deriveEoa|deriveKeysFromMnemonic|derive_keys_from_mnemonic|mnemonic_to_seed|NFKC|NFKD|_MNEMONIC_WORD_COUNT|=== 12|== 12|12 \|\| |!== 12|!= 12|\(12, 24\)|\{12, ?24\}|is_mnemonic_valid|isBip39Mnemonic|isValidBip39Mnemonic|_validate_mnemonic|create_with_mnemonic|generateMnemonic|deriveLshSeed|derive_lsh_seed|isMnemonicValid|validate_mnemonic|phrase_validator|phraseValidator|to_seed|HDKey.fromMasterSeed|mnemonicToEntropy|entropyToMnemonic|account_for_mnemonic|seed_from_mnemonic|deriveSessionKeys|_get_eoa_account'
+```
+
+It matched 81 non-test files. 117 test files also match; they are not listed here, and §6 says which tests change. Matches that are not about a recovery phrase are left out: text normalization for PII and pin matching (`mcp/src/pii.ts:142`, `python/src/totalreclaw/pii.py:141`, `skill/plugin/memory/pin-confirm.ts:32`, `python/src/totalreclaw/agent/lifecycle.py:1824-1827`), the forget guard's tokenizer (`python/src/totalreclaw/forget_guard.py`, `rust/totalreclaw-core/src/forget_guard.rs`), number comparisons (`subgraph/src/mapping.ts:68`, `subgraph/src/protobuf.ts:109`, `python/src/totalreclaw/agent/write_quota.py:37`, `rust/totalreclaw-core/src/embedding_codec.rs:274,299`, the nonce length at `skill/plugin/pairing/pair-http.ts:671`), the pairing `deriveSessionKeys` HKDF helpers (`mcp/src/pair-crypto.ts:171-196`, `skill/plugin/crypto/vault-crypto.ts:531-560`, `skill/plugin/pairing/pair-crypto.ts:35`; removed by #923), and comments.
+
+Roles:
+- **IB**: input boundary (§4.0 step 2). Canonicalize, then check, then use.
+- **SD (T-core / T-nfkd)**: derivation from a stored phrase, with its transform (§4.0). No change to the call.
+- **V**: a check only; it derives nothing.
+- **G**: generates a new phrase. The output is canonical already.
+
+| # | Site | Role | Today | Change |
+|---|---|---|---|---|
+| **Core** | | | | |
+| 1 | `rust/totalreclaw-core/src/crypto.rs:61-69` `mnemonic_to_seed` | SD (T-core) | strict parse, PBKDF2 over trimmed text | none |
+| 2 | `crypto.rs:76-101` `mnemonic_to_seed_lenient` (12-or-24 check `:81`) | SD (T-core) | word list only, no checksum | none; `#[deprecated]` on the public wrapper (§4.1) |
+| 3 | `crypto.rs:114,123,147,154` `derive_keys_from_mnemonic`, `_lenient`, `mnemonic_to_seed_bytes`, `derive_lsh_seed` | SD (T-core) | | none |
+| 4 | `rust/totalreclaw-core/src/wallet.rs:57-101` `derive_eoa`, `derive_eoa_address` | SD (T-core) | lower-case address | none |
+| 5 | `rust/totalreclaw-core/src/bundle.rs:310-323` `derive_bundle_from_mnemonic` | SD (T-core) | | none |
+| 6 | `rust/totalreclaw-core/src/pii.rs:345` `Mnemonic::parse` | V (PII filter detects a phrase in text) | | none |
+| 7 | WASM bindings `wasm/bind_crypto.rs:18,27,37`, `wasm/bind_wallet.rs:18,27`, `wasm/bind_bundle.rs:38`; PyO3 `python/bind_crypto.rs:17,27,47`, `python/bind_wallet.rs:18,28`, `python/bind_bundle.rs:30`, registered at `python.rs:94-101,176-177` | SD (pass-through) | | none; add `canonicalPhrase` / `canonical_phrase` and `phraseStatus` / `phrase_status` (§4.0, §4.1) |
+| **Python / Hermes** | | | | |
+| 8 | `python/src/totalreclaw/crypto.py:34-55` | SD (T-core) | | none |
+| 9 | `client.py:597-598` keys and LSH seed | SD (T-core) | | none |
+| 10 | `client.py:221-229` `_get_eoa_account` (`eth_account`), used at `:234`, `:318` (`is_eoa_address`), `:435`, `:612` | SD (T-nfkd) | EIP-55 address | none (§4.0 step 3) |
+| 11 | `credentials_wrap.py:261-273` `account_for_mnemonic` (`eth_account`), used at `:477` | SD (T-nfkd), keychain account name | EIP-55 address; the keychain lookup is case-sensitive | none: moving it to core would change the account name's case (core returns lower case, `wallet.rs:88`) and lose existing keychain entries. For a phrase `eth_account` refuses, wrapping already falls back to plaintext (`:475-479`); unchanged |
+| 12 | `cli.py:198-217` doctor Check 2 (`eth_account` at `:209`; text "12-word" at `:210`) | V | pass or fail | call `phrase_status` first: `valid` → ok, "Recovery phrase is a valid BIP-39 phrase" (no word count); `non_canonical_whitespace` → warning (§4.0 step 5), or fail with the §4.1 message when `eth_account` cannot derive it; `bad_checksum` → fail with the §4.2 error text; `invalid` → today's fail. Keep the `eth_account` call after it, so doctor still proves the client's own EOA path works |
+| 13 | `hermes/cli.py:133-147` `_normalize_phrase` (NFKC, zero-width strip, lower, `split()`) | IB | | keep the zero-width strip and lower-case; replace NFKC and `split()` with `canonical_phrase` |
+| 14 | `hermes/cli.py:149-169` `_validate_mnemonic` (`_MNEMONIC_WORD_COUNT` at `:60`, check `:159`, `eth_account` `:165`) | V (IB) | 12 words only | `phrase_status(p) == "valid"`; drop the word-count check |
+| 15 | `hermes/cli.py:326` stop reading after 12 words | IB (UI) | | read until a blank line or end of input instead, so a 24-word phrase is not cut |
+| 16 | `hermes/cli.py:182` `_generate_mnemonic`; check `:384` | G | `create_with_mnemonic`; then a 12-word check | keep the generator; replace the check with `phrase_status == "valid"`; remove `_MNEMONIC_WORD_COUNT` |
+| 17 | `hermes/tools.py:1455` `create_with_mnemonic` | G | | none |
+| 18 | `agent/state.py:351-361` `TOTALRECLAW_RECOVERY_PHRASE` → `configure()` | SD source | saved verbatim on first configure | none (a stored phrase, §4.0 step 2); `bad_checksum` refused per §4.2 |
+| 19 | `hermes/auto_migrate.py:577` `derive_bundle_from_mnemonic`; Smart Account from `:247-263` | SD (T-core signing key, T-nfkd Smart Account) | | migrate only when `phrase_status == "valid"` (§4.0 step 6) |
+| 20 | `bundle.py:117-131` | SD (T-core) | | none |
+| 21 | `pair/remote_client.py:419-425` default validator (`(12, 24)` at `:421`) | V | 12 or 24 words | `phrase_status(p) == "valid"` (§4.2) |
+| 22 | `pair/remote_client.py:610-613` completion normalization (NFKC, lower, `split()`) | IB | | `canonical_phrase(phrase.lower())` |
+| 23 | `pair/http_server.py:106-110` default validator (`(12, 24)` at `:108`), used at `:191` | V | 12 or 24 words | `phrase_status(p) == "valid"` |
+| 24 | `pair/http_server.py:383-384` completion normalization | IB | | `canonical_phrase(phrase.lower())` |
+| 25 | `pair/pair_page.py:463-480` browser generator; `:709`, `:792` 12-word checks | G, IB (UI) | | none: browser code, a UI limit; the gateway re-checks after decrypt (rows 22, 24) |
+| **MCP** | | | | |
+| 26 | `mcp/src/subgraph/credentials.ts:87-92` `isValidBip39Mnemonic` (12-or-24 `:89`), used at `:211`; env branch `:125-149` | V, SD source | | `phraseStatus` per §4.2; delete the function |
+| 27 | `mcp/src/subgraph/crypto.ts:29,35-36` re-export of `@scure/bip39` `validateMnemonic` | V | no importer in `mcp/src` | delete the import and the re-export |
+| 28 | `subgraph/crypto.ts:59-63` `isBip39Mnemonic` (12-or-24 `:61`); `:93-155` `deriveKeys` / `deriveLshSeed` with the Argon2id branch | V, SD (T-core) | | per §4.2: delete the Argon2id branch and `isBip39Mnemonic`; `deriveKeysFromMnemonic` (`:75-78`) unchanged |
+| 29 | `mcp/src/smart-account-address.ts:20` viem `mnemonicToAccount`, called from `index.ts:558` | SD (T-nfkd) | | none (§4.0 step 3) |
+| 30 | `mcp/src/subgraph/store.ts:86-89` `resolveOwnerAccount` viem `mnemonicToAccount`, used at `:182`, `:299`, `:380` | SD (T-nfkd) | the signer | none. Must stay on the same transform as row 29: add a test that both give the same address for every §5 part 2 case viem accepts |
+| 31 | `mcp/src/subgraph/bundle.ts:268-275` `deriveBundleFromMnemonic` | SD (T-core) | no caller in `mcp/src` | none |
+| 32 | `mcp/src/index.ts:246-262` `resolveMnemonic` (12 words `:257`, `validateMnemonic` `:258`) | V (self-hosted) | | none (self-hosted accepts passwords, §4.2) |
+| 33 | `mcp/src/index.ts:533-545` `detectServerMode` (12-or-24 `:537`, `:539`); `:547-551` `initSubgraphState` | V, SD (T-core) | | `phraseStatus` per §4.2 |
+| 34 | `mcp/src/cli/setup.ts:222-228` typed phrase (`validateMnemonic` `:228`); saved at `:298`; keys `:62` | IB | not lower-cased, not collapsed, saved as typed | lower-case → `canonicalPhrase` → `phraseStatus == "valid"`; save the canonical form. Prompt text "12-word" (`:225`) → "recovery phrase" |
+| 35 | `mcp/src/cli/setup.ts:240` `generateMnemonic` | G | | none |
+| 36 | `mcp/src/tools/pair.ts:549` `phraseValidator` = `@scure/bip39` `validateMnemonic` | V | | `phraseStatus(p) === "valid"` |
+| 37 | `mcp/src/pair-remote-client.ts:191-195` default validator (12-or-24 `:193`), used at `:378` | V | | `phraseStatus(p) === "valid"` |
+| 38 | `mcp/src/pair-remote-client.ts:515-521` completion normalization (NFKC) | IB | | `canonicalPhrase(text.toLowerCase())` |
+| **OpenClaw plugin** | | | | |
+| 39 | `skill/plugin/config.ts:79` `TOTALRECLAW_RECOVERY_PHRASE` | SD source | | none |
+| 40 | `skill/plugin/crypto/vault-crypto.ts:69-75` `isBip39Mnemonic` (12-or-24 `:71`) and its alias `validateMnemonic`; re-exported at `crypto/crypto.ts:19-20`; no other production importer | V | word count only | `phraseStatus(p) === "valid"` (§4.2) |
+| 41 | `vault-crypto.ts:91-110` `deriveKeys` (strict, then lenient) | SD (T-core) | | per §4.2 / §4.3 |
+| 42 | `vault-crypto.ts:122-126` `deriveLshSeed`; callers `index.ts:1026`, `cli/tr-cli.ts:279` | SD (T-core) | | none |
+| 43 | `skill/plugin/subgraph/subgraph-store.ts:149`, `:550`, `:794` `deriveEoa` | SD (T-core) | | none |
+| 44 | `skill/plugin/index.ts:3301` pair-http `validateMnemonic` = `@scure/bip39` | V | | `phraseStatus(p) === "valid"` |
+| 45 | `skill/plugin/pairing/onboarding-cli.ts:330-340` `normaliseMnemonic` (NFKC, zero-width strip, lower, collapse) | IB | | keep the zero-width strip and lower-case; replace NFKC and the collapse with `canonicalPhrase` |
+| 46 | `onboarding-cli.ts:470-473` interactive import (12 words only `:473`); `:621-625` restore (12-or-24 `:625`); validators `:385`, `:588` (`@scure/bip39`) | IB, V | | `phraseStatus(normalised) === "valid"`; drop both word-count checks |
+| 47 | `onboarding-cli.ts:384`, `:587` generators; checks on the generated phrase `:432`, `:605` | G | 12-word checks | keep the generators; replace the checks with `phraseStatus === "valid"` |
+| 48 | `skill/plugin/pairing/pair-cli-relay.ts:313` `phraseValidator` = `@scure/bip39` | V | | `phraseStatus(p) === "valid"` |
+| 49 | `skill/plugin/pairing/pair-http.ts:700-704` default validator (12-or-24 `:702`), used at `:221`, `:549` | V | | `phraseStatus(p) === "valid"` |
+| 50 | `skill/plugin/pairing/pair-http.ts:400` completion normalization (NFKC) | IB | | `canonicalPhrase(text.toLowerCase())` |
+| 51 | `skill/plugin/pairing/pair-remote-client.ts:136-139` default validator (12-or-24 `:138`), used at `:347` | V | | `phraseStatus(p) === "valid"` |
+| 52 | `skill/plugin/pairing/pair-remote-client.ts:409-417` completion normalization (NFKC) | IB | | `canonicalPhrase(text.toLowerCase())` |
+| 53 | `skill/plugin/pairing/pair-page.ts:410-437` browser generator and 12-word check; `:695` NFKC | G, IB (UI) | | none: browser code, a UI limit; the gateway re-checks (rows 50, 52) |
+| 54 | `skill/plugin/pairing/generate-mnemonic.ts:10`; `skill/plugin/fs-helpers.ts:825` | G | | none |
+| **NanoClaw** | | | | |
+| 55 | `skill-nanoclaw/src/billing.ts:67`, `:365` core `deriveKeysFromMnemonic`; `:127` `@totalreclaw/client` `mnemonicToSmartAccountAddress`; env at `:346` | SD (T-core keys, T-nfkd address) | | none |
+| 56 | `skill-nanoclaw/src/onboarding/first-run.ts:108-109`; `skill-nanoclaw/mcp/nanoclaw-agent-runner.ts:270-271` | V (only decides whether to show the welcome text) | 12-or-24 word count | count words with `split(/\s+/)` as today but accept 12, 15, 18, 21 and 24. NanoClaw loads no core here; the real check is the MCP server it spawns |
+| **`@totalreclaw/client` (self-hosted)** | | | | |
+| 57 | `client/src/crypto/seed.ts:91-97` `isMnemonicValid` (`@scure/bip39`); `:105-130` core keys and LSH seed; `:155-168`, `:220-229` EOA through `mnemonicToSeedSync`; `client/src/index.ts:131` | V, SD (T-core keys, T-nfkd EOA) | | none |
+| 58 | `client/src/crypto/seed.ts:80-81` `generateMnemonic` | G | | none |
+| **ZeroClaw** | | | | |
+| 59 | `rust/totalreclaw-memory/src/backend.rs:419-428` keys, LSH seed, EOA | SD (T-core) | | none; log the §4.0 step 5 warning once at start |
+| 60 | `rust/totalreclaw-memory/src/setup.rs:171` `Mnemonic::from_entropy` | G | | none |
+| **Vault app** | | | | |
+| 61 | `app/src/lib/crypto.ts:69-70` `isMnemonicValid` (`@scure/bip39`, trim + lower) | IB | | use `canonicalAppPhrase` (below) |
+| 62 | `app/src/lib/crypto.ts:87-92` `deriveEoaPrivateKey` | IB (T-nfkd) | trim + lower, then `mnemonicToSeed` | derive from `canonicalAppPhrase(mnemonic)` |
+| 63 | `app/src/lib/crypto.ts:167-182` `deriveSessionKeys` (keys and EOA from one `@scure/bip39` seed) | IB (T-nfkd) | trim + lower, then `mnemonicToSeed` | derive from `canonicalAppPhrase(mnemonic)`. It must use the same helper as row 62: `CryptoContext.tsx:164-166` and `:236-242` derive keys with this function and wrap the private key from row 62, so a mismatch would wrap a key that does not own the Smart Account |
+| 64 | `app/src/lib/crypto.ts:78` `generateRecoveryPhrase`; callers of row 61 at `pages/BootstrapPage.tsx:383`, `pages/UnlockPage.tsx:161` | G, IB (UI) | | none beyond row 61 |
+| **Build and CI** | | | | |
+| 65 | `scripts/check-phrase-safety-dist.sh:114` allowed-context pattern | V (release check) | | add `canonicalPhrase|phraseStatus` if the check flags them in `dist` |
+| 66 | `.github/workflows/publish-pypi.yml:323` smoke test | SD (T-core) | | none |
+
+**`canonicalAppPhrase`** (vault app). The app pins an older core than the one that adds `canonicalPhrase` (CLAUDE.md, fact-ids row), so it carries its own copy of the rule, checked against the §5 vector:
+
+```ts
+const WS = /[\t\n\v\f\r \u0085   -     　]+/;
+export function canonicalAppPhrase(raw: string): string {
+  return raw.normalize("NFKD").toLowerCase().split(WS).filter(Boolean).join(" ");
+}
+```
+
+`WS` is exactly Rust's `char::is_whitespace`. JavaScript's `\s` is not: it also matches U+FEFF and does not match U+0085. When the app moves to a core with `canonicalPhrase`, replace this copy with the core call.
+
+**Summary.** 66 rows. 34 change. 32 keep their code; four of those only gain something around it (row 2 an attribute, row 7 new bindings, row 30 a test, row 59 a log line). No derivation call changes: rows 19, 28 and 41 change only the checks around an unchanged call. A later review can check this table line by line against the search above.
+
 ## 5. Test vectors
 
 `tests/parity/fixtures/phrase-status-v1.json`, written by `tests/parity/fixtures/generate-phrase-status-v1.py`. The generator uses the `mnemonic` package's independent BIP-39 implementation, not core.
@@ -202,6 +318,8 @@ This applies only where §3.3 says a working vault can exist: **self-hosted plug
 | wrong count | `abandon` ×11 | `invalid` |
 | 15 words, valid | a BIP-39 15-word test vector | `valid` |
 | extra whitespace | valid 12 with a tab and a double space | `non_canonical_whitespace`; `canonical_phrase` of it equals the single-space phrase |
+| no-break space | valid 12 with U+00A0 between words 4 and 5 | `non_canonical_whitespace`; `canonical_phrase` of it equals the single-space phrase |
+| next-line character | valid 12 with U+0085 between words 4 and 5 | `non_canonical_whitespace` (U+0085 is whitespace in Rust and in `canonicalAppPhrase`, not in JavaScript `\s`) |
 | leading and trailing whitespace only | valid 12 with a leading space and a trailing newline | `valid` (trim only, so derivation is unaffected) |
 | bad checksum, extra whitespace | `abandon` ×12 with a double space | `bad_checksum` (the checksum is checked on the canonical form) |
 | 15 words, bad checksum | the 15-word test vector with its last word changed to another wordlist word that breaks the checksum | `bad_checksum` |
@@ -211,8 +329,11 @@ Only public BIP-39 test vectors. Never a real phrase.
 
 **Derivation parity vector (#944).** A second fixture, `tests/parity/fixtures/phrase-canonical-v1.json`, with two parts:
 
-1. **Canonical input derives the same everywhere.** The phrase `abandon` ×11 + `about` with single spaces. Expected seed, `auth_key`, `encryption_key`, `dedup_key`, LSH seed and EOA come from the independent `mnemonic` package and `eth_account`, not from core. Core (native, WASM, PyO3), the Python and MCP EOA paths after §4.0 step 4, the plugin, and the vault app's `@scure/bip39` path must all match. Also: `canonical_phrase` applied to the double-space-and-tab form, then derived, gives the same values.
-2. **A stored phrase derives exactly as before.** The same words with a double space after word 3 and a tab after word 7. Expected values are core's output **before** this change (generated once from the core release before #926 and committed). Core and every adapter that derives a stored phrase must still produce them after the change. This proves no existing vault moves.
+1. **Canonical input derives the same everywhere.** The phrase `abandon` ×11 + `about` with single spaces. Expected seed, `auth_key`, `encryption_key`, `dedup_key`, LSH seed and EOA come from the independent `mnemonic` package and `eth_account`, not from core. Every derivation site in §4.5 (both transforms) and the vault app must match. Also: each input-boundary helper (`canonical_phrase`, `canonicalPhrase`, `canonicalAppPhrase`) applied to the forms in part 2 gives the single-space phrase, so they derive the same values.
+2. **A stored phrase derives exactly as before.** Three stored forms of the same words: (a) a double space after word 3 and a tab after word 7; (b) U+00A0 between every pair of words; (c) U+00A0 between words 4 and 5 only. For each form the fixture holds two expected sets:
+   - `t_core`: core's output before this change (generated once from the last core release before #926, and committed);
+   - `t_nfkd`: the EOA from `eth_account` 0.14.0, or `null` where it refuses the phrase (form a).
+   Every SD row in §4.5 must produce its transform's set, or refuse where the set is `null`, after the change. MCP rows 29 and 30 must give the same address as each other for forms b and c. This proves no existing vault, Smart Account or keychain entry moves.
 
 ## 6. Tests
 
@@ -220,10 +341,10 @@ Only public BIP-39 test vectors. Never a real phrase.
 |---|---|
 | Core unit | Every fixture case. The lenient function still matches the strict one for valid phrases (`crypto.rs:434-442` keeps passing). Both parts of the §5 derivation parity vector. `canonical_phrase` cases: tabs, newlines, double spaces, a no-break space (U+00A0, which NFKD maps to a space), leading and trailing whitespace. |
 | WASM / PyO3 parity | Every fixture case through `phraseStatus` / `phrase_status`. |
-| MCP unit | **First, a failing test for §3.2 (#942):** with a `bad_checksum` phrase, start twice and show that `deriveKeys` returns different encryption keys. Then the fix: `resolveManagedCredential` throws `UnsupportedCredentialsError('bad_checksum')` for the env var and for `credentials.json`; the server starts unconfigured with that reason; for `source: 'file'`, `notConfiguredResponse` does not forbid `totalreclaw_pair`, and `totalreclaw_pair` with `replace=true` opens a session; for `source: 'env'` with no `credentials.json`, the `bad_checksum` reason survives `tryReload` across several tool calls, and `totalreclaw_pair` refuses with the unset-the-variable message and opens no session; a `non_canonical_whitespace` phrase starts the server, derives the §5 part 2 values and `totalreclaw_status` carries the warning; no call to `/v1/register` or `/v1/bundler` (mock `fetch`); `subgraph/crypto.ts` has no Argon2id code (a grep test). Self-hosted: `resolveMnemonic` still accepts a non-BIP-39 password (regression test). |
-| Python unit | `remote_client` and `http_server` with no validator argument refuse a `bad_checksum` phrase with `invalid_mnemonic`. The restore and pairing paths store the canonical form. `client.py` and `cli.py` derive the EOA through core and match the §5 vector (both parts). `totalreclaw doctor` warns on a `non_canonical_whitespace` stored phrase and does not change the file. |
+| MCP unit | **First, a failing test for §3.2 (#942):** with a `bad_checksum` phrase, start twice and show that `deriveKeys` returns different encryption keys. Then the fix: `resolveManagedCredential` throws `UnsupportedCredentialsError('bad_checksum')` for the env var and for `credentials.json`; the server starts unconfigured with that reason; for `source: 'file'`, `notConfiguredResponse` does not forbid `totalreclaw_pair`, and `totalreclaw_pair` with `replace=true` opens a session; for `source: 'env'` with no `credentials.json`, the `bad_checksum` reason survives `tryReload` across several tool calls, and `totalreclaw_pair` refuses with the unset-the-variable message and opens no session; a form-b or form-c phrase (§5 part 2) starts the server, derives `t_core` keys and the `t_nfkd` address in both rows 29 and 30, and `totalreclaw_status` carries the warning; a form-a phrase leaves the server unconfigured with `non_canonical_whitespace`; `cli/setup.ts` saves the canonical, lower-cased form; no call to `/v1/register` or `/v1/bundler` (mock `fetch`); `subgraph/crypto.ts` has no Argon2id code (a grep test). Self-hosted: `resolveMnemonic` still accepts a non-BIP-39 password (regression test). |
+| Python unit | `remote_client` and `http_server` with no validator argument refuse a `bad_checksum` phrase with `invalid_mnemonic`. The restore and pairing paths store the canonical form. `_get_eoa_account` and `account_for_mnemonic` are unchanged and match `t_nfkd` (§5 part 2). `totalreclaw doctor` Check 2: each `phrase_status` value gives the §4.5 row 12 output, a `non_canonical_whitespace` phrase is not changed on disk, and no output names a word count. `hermes/cli.py` accepts a 24-word phrase on restore. `auto_migrate` leaves a form-b phrase on the phrase path. |
 | Plugin unit | New setup with `bad_checksum` is refused (onboarding, both pair default validators, `deriveKeys`). Self-hosted state with `bad_checksum` → legacy-weak-phrase mode: recall and export work; remember and auto-extract return the migration message; the escape hatch lifts the block. |
-| Hermes, ZeroClaw, app | Regression: `bad_checksum` is refused. |
+| Hermes, ZeroClaw, app | Regression: `bad_checksum` is refused. App: `deriveSessionKeys` and `deriveEoaPrivateKey` give the same EOA for a phrase pasted with a double space and a tab, equal to the single-space result; `canonicalAppPhrase` matches `canonical_phrase` on every §5 case. |
 | Staging E2E | MCP with a `bad_checksum` phrase against staging: starts unconfigured, makes no `/v1/register` call and no UserOp, and every tool returns the error text. MCP with a valid phrase: unchanged remember → recall. Plugin self-hosted legacy mode: run against a local `server/` instance (staging has no self-hosted server). |
 
 ## 7. Rollout
@@ -231,7 +352,7 @@ Only public BIP-39 test vectors. Never a real phrase.
 1. Core minor: `canonical_phrase`, `phrase_status` (with `non_canonical_whitespace`) and the deprecation. No change to any derivation function.
 2. MCP release: refusal and the §3.2 fix. Changelog: "A recovery phrase with a wrong BIP-39 checksum is now refused. Such phrases used to produce keys that changed on every restart."
 3. Plugin release, if the plugin is released before launch: refusal and legacy-weak-phrase mode. Otherwise record a known gap until it un-parks.
-4. Every client's next release: canonicalize at its input boundaries (§4.0 step 2), move the Python and MCP EOA derivation onto core (step 4), and print the `non_canonical_whitespace` warning (step 5). The §5 parity vector gates each one.
+4. Every client's next release: work through its rows in §4.5 (input boundaries, checks, the warning). No derivation call changes. The §5 parity vector gates each one.
 5. Docs: `docs/guides/beta-tester-guide.md` and the setup guides say the phrase must be generated, never invented.
 
 ## 8. Feature-matrix rows (CLAUDE.md)
@@ -250,3 +371,4 @@ Known Gaps: remove the gap once both releases ship. Until then add "MCP accepts 
 1. Block writes in legacy-weak-phrase mode (recommended), or warn only?
 2. Keep the escape hatch for one release, or ship without one?
 3. Should the relay-served pair page and the vault app's phrase entry use core `phraseStatus`, so every surface gives the same answer? Their current validators are already strict.
+4. Phrase-safety sign-off: MCP `totalreclaw_status` reports one fixed `non_canonical_whitespace` warning code derived from the phrase (§4.0 step 5). Accept, or show the warning only in the server log?
