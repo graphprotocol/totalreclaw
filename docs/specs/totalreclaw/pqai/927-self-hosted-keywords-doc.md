@@ -54,7 +54,7 @@ The self-hosted path is the MCP server in HTTP mode → `@totalreclaw/client` �
 | `docs/guides/feature-comparison.md:50` (self-hosted row) | — | Add a note: "The server can read keywords (unkeyed tags)." |
 | `README.md:82` | "blind indices and LSH let the server find relevant memories without reading them" | Narrow it: "…without decrypting them. Search tags are being moved to keyed tags; until then a server operator can recover keywords from them." |
 | `server/src/main.py:171-176` (OpenAPI description, "Server-Blind Design") | "Server only stores encrypted blobs and blind indices" | Rename the heading to "What the server sees". Keep the three "NEVER" lines (phrase, encryption key, plaintext memories: all true). Replace the last line with "Server stores encrypted blobs and search tags. The tags are unkeyed today, so the server can recover keywords from them." |
-| `docs/guides/feature-comparison.md:3` | "TotalReclaw can't read your data by design" | "TotalReclaw can't read your memories by design." Add a footnote on keywords in search tags until the keyed cutover. |
+| `README.md:40` | "TotalReclaw can't read your data by design" | "TotalReclaw can't read your memories by design." Add a footnote on keywords in search tags until the keyed cutover. |
 
 ### 4.3 The same claim in managed-mode docs (recommended in the same PR)
 

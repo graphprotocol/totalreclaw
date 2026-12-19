@@ -70,7 +70,8 @@ The gateway keeps `dk`, `psk`, `c` and `sid` in its session record, under the sa
 
 **Key lifecycle in `auto` mode.** The gateway does not know yet which seal the relay supports. So it prepares **both** a v3 pending session and a v2 X25519 key pair before the open frame, and offers both (§4.1). When `opened` arrives:
 - if v3 is selected (§4.2), it binds the v3 session and drops the v2 private key at once;
-- otherwise, it drops the v3 pending session (`dk`, `psk`) at once and continues with v2;
+- if v2 is selected, it drops the v3 pending session (`dk`, `psk`) at once and continues with v2;
+- if nothing it offered is selected (§4.2), it drops both and closes the session;
 - if `opened` never arrives (timeout, socket error), it drops both.
 
 "Drop" means: the v3 handle is dropped, and core zeroizes it (§3.7); the v2 secret is adapter-held bytes, so the adapter drops every reference to it (best effort in Python and JavaScript, as today). The adapter keeps no other copy of either. In mode `v3` the gateway prepares only v3. In mode `v2` it prepares only v2.
@@ -94,7 +95,7 @@ Input: the fragment, the session token, the payload type and the payload. Steps:
 
 1. Parse the fragment as in §3.4. If `v=3`, use v3 only. **Never fall back to v2 on a v3 link** (§5.2).
 2. Get `ek` for this token from the pair host (§4.2). Treat the bytes as untrusted.
-3. Check `len(ek) == 1216` and `SHA3-256(DS_EK_COMMIT || ek) == c`. On mismatch, stop and show: "This pairing link does not match the session. Ask your agent for a new link." Send nothing.
+3. Check `len(ek) == 1216` and `SHA3-256(DS_EK_COMMIT || ek) == c`, with `pair_v3_verify_ek` **when the page loads**, before it asks for or generates a phrase. `pair_v3_seal` repeats the check. On mismatch, stop and show: "This pairing link does not match the session. Ask your agent for a new link." Send nothing.
 4. `(kem_ct, ss) = XWing.EncapsulateDerand(ek, eseed)`, with `eseed` = 64 fresh bytes from the platform CSPRNG (§3.7, "Randomness").
 5. `th = SHA3-256(DS_TRANSCRIPT || u8(len(sid)) || sid || ek || kem_ct)`. Here `sid` is the session token as ASCII bytes. Core checks it before any other step, in the sealer and in the gateway's bind step: 16 to 64 bytes, every byte in `[A-Za-z0-9_-]`. This is the pattern the pair page already uses (`python/src/totalreclaw/pair/pair_page.py:71`). Any other `sid` is an error, so the one-byte length prefix cannot overflow.
 6. Key derivation, in the TLS 1.3 shape:
@@ -118,6 +119,7 @@ Input: the fragment, the session token, the payload type and the payload. Steps:
 
 1. Accept a forward only if the session was opened with seal `pair-v3` **and** the frame says `"seal": "pair-v3"`. Anything else: nack `seal_mismatch`, end the session. **Do not run today's cleartext `payload_type` check before opening** (`remote_client.py:484-495`, `pair-remote-client.ts:426-431`). On v3 the cleartext field is checked only after step 6 (see below).
 2. Size checks, twice:
+   - Any failure in this step, or a missing or non-string field: nack `bad_forward_body`, end the session.
    - **Adapter, before any decoding:** the string lengths must be exact for `kem_ct` (1,494 characters) and `nonce` (32 characters). `ciphertext` must be 24 to 87,382 characters (`ceil(65,536 × 4 / 3)`). A longer frame is rejected without allocating a decode buffer.
    - **Core, after decoding** with the strict v3 decoder `pair_b64url_decode_unpadded` (#923 §4.1): `kem_ct` exactly 1,120 bytes, `nonce` exactly 24 bytes, `ciphertext` 18 to 65,536 bytes (16-byte tag + 2-byte envelope header, at least). Core checks this whatever the adapter did.
 3. `ss = XWing.Decapsulate(dk, kem_ct)`, using the reject-non-contributory variant. On failure: nack `decrypt_failed`.
@@ -125,7 +127,7 @@ Input: the fragment, the session token, the payload type and the payload. Steps:
 5. Derive `k` (§3.5 step 6). Open with `aad = th`. On failure: nack `decrypt_failed`.
    - **One error for steps 3 and 5.** Core returns the same error value and the same string, `"pair: decrypt failed"`, for a non-contributory X25519 component, any other decapsulation failure and an AEAD failure. Only the pre-crypto checks (step 2 sizes, `sid`, frame fields) have their own errors.
 6. Parse the envelope:
-   - byte 0 must be `0x03`;
+   - byte 0 must be `0x03`; otherwise nack `unknown_envelope_version`;
    - byte 1 must be a known payload type;
    - the rest is the payload.
    An unknown type: nack `unknown_payload_type`.
@@ -166,17 +168,23 @@ pub struct PairV3PendingGateway { /* dk, ek, psk, c — Zeroize on drop */ }
 pub fn pair_v3_gateway_prepare(dk_seed: [u8; 32], psk: [u8; 32]) -> PairV3PendingGateway;
 impl PairV3PendingGateway {
     pub fn encapsulation_key(&self) -> &[u8; 1216];
-    pub fn commitment(&self) -> [u8; 32];
-    pub fn link_fragment(&self) -> String;               // "v=3&c=...&s=..." (no '#')
+    pub fn commitment(&self) -> [u8; 32];                // Rust tests only; not bound
     /// Gateway, step 2 (when `opened` delivers the token). Checks sid (§3.5 step 5).
     pub fn bind_session(self, sid: &str) -> Result<PairV3GatewaySession>;
 }
 
 pub struct PairV3GatewaySession { /* dk, ek, psk, c, sid — Zeroize on drop */ }
 impl PairV3GatewaySession {
+    /// Only after bind: the link needs the token anyway, and the PSK must not
+    /// leave core before v3 is selected and sid has passed its check.
+    pub fn link_fragment(&self) -> Zeroizing<String>;    // "v=3&c=...&s=..." (no '#')
     pub fn open(self, kem_ct: &[u8], nonce: &[u8], ct: &[u8])
         -> Result<(PairPayloadType, Zeroizing<Vec<u8>>)>; // consumes: one attempt
 }
+
+/// Sealer pre-check, for the page before it asks for a phrase. Checks the
+/// fragment form, the ek length and the commitment. Never returns the PSK.
+pub fn pair_v3_verify_ek(fragment: &str, ek: &[u8]) -> Result<()>;
 
 /// Sealer. eseed (64) and nonce (24) from the caller.
 pub fn pair_v3_parse_fragment(fragment: &str) -> Result<([u8; 32] /*c*/, Zeroizing<[u8; 32]> /*psk*/)>;
@@ -187,7 +195,7 @@ pub fn pair_v3_seal(
 ) -> Result<PairV3Sealed /* kem_ct: [u8; 1120], nonce: [u8; 24], ct: Vec<u8> */>;
 ```
 
-`bind_session` consumes the pending gateway, so the same `dk` cannot be bound to two tokens. An error from `bind_session` (bad `sid`) drops and zeroizes the pending gateway.
+`bind_session` consumes the pending gateway, so the same `dk` cannot be bound to two tokens. An error from `bind_session` (bad `sid`) drops and zeroizes the pending gateway. `link_fragment` exists only on the bound session: the link is built after `opened` (it contains the token), so the PSK never crosses into the adapter before v3 is selected and `sid` is checked. The adapter drops its copy of the fragment string once the link is shown.
 
 Implementation notes:
 - **Crates.**
@@ -202,7 +210,7 @@ Implementation notes:
   - This keeps core free of a second RNG source for X-Wing. (Core's lockfile already carries `getrandom` 0.4.2 through `uuid` 1.23.0, so this is about one randomness path for pairing, not about the lockfile.)
 - **AEAD byte order.** Core's `encrypt_with_nonce` reorders the output to `nonce || tag || ct` (`crypto.rs:247-261`). The pairing wire sends `nonce` separately and `ct || tag` as `ciphertext`, which is the crate's native order. Write a small internal helper. Do not reuse `encrypt_with_nonce`, and do not accept the vault-blob layout.
 - **Errors.** `pair_v3_parse_fragment`, `bind_session` and the size checks have their own error strings, because they run before any cryptography. Every failure in decapsulation or AEAD opening returns `"pair: decrypt failed"` (§3.6 step 5).
-- Where WASM and PyO3 expose randomness parameters, they do so only through a `*_with_randomness` function marked "tests only" in its doc comment. The normal binding functions draw randomness inside the adapter: `crypto.getRandomValues` in WASM through core's existing `getrandom` 0.2 `js` source, and `secrets.token_bytes` in Python.
+- **Randomness in the bindings** (§3.8). WASM draws it inside the binding through core's existing `getrandom` 0.2 `js` source (`crypto.getRandomValues`); its `*WithRandomness` variants are marked "tests only". PyO3 takes it as arguments, which the Python adapter fills from `secrets.token_bytes`, because core's `python` feature does not enable `getrandom`.
 
 ### 3.8 Bindings
 
@@ -212,16 +220,28 @@ All wire fields cross the binding as **unpadded base64url strings**, because tha
 
 | Function or method | Arguments | Returns |
 |---|---|---|
-| `pairV3GatewayPrepare()` | none | `PairV3PendingGateway` handle |
+| `pairV3GatewayPrepare()` | none (randomness from `crypto.getRandomValues` through core's `getrandom` `js` source) | `PairV3PendingGateway` handle |
 | `pending.encapsulationKey()` | none | `string` (b64url, 1,622 characters) |
-| `pending.linkFragment()` | none | `string` (no `#`) |
 | `pending.bindSession(sid)` | `string` | `PairV3GatewaySession` handle; the pending handle is consumed |
+| `session.linkFragment()` | none | `string` (no `#`) |
 | `session.open(kemCt, nonce, ciphertext)` | three `string` (b64url) | `{ payloadType: string, payload: Uint8Array }`; the handle is consumed |
+| `pending.free()`, `session.free()` | none | `undefined`; zeroizes and releases the handle |
+| `pairV3VerifyEk(fragment, ek)` | `string`, `string` (b64url) | `undefined`; throws on a bad fragment, a wrong `ek` length or a commitment mismatch |
 | `pairV3Seal(fragment, sid, ek, payloadType, payload)` | `string`, `string`, `string` (b64url), `string`, `Uint8Array` | `{ kemCt: string, nonce: string, ciphertext: string }` (b64url) |
+| `pairV3GatewayPrepareWithRandomness(dkSeed, psk)` *(tests only)* | `Uint8Array` (32), `Uint8Array` (32) | `PairV3PendingGateway` handle |
+| `pairV3SealWithRandomness(fragment, sid, ek, payloadType, payload, eseed, nonce)` *(tests only)* | as `pairV3Seal`, plus `Uint8Array` (64), `Uint8Array` (24) | as `pairV3Seal` |
 
-A consumed handle throws on any later call. Errors are `Error` objects with the core error string.
+**PyO3:** the same names in snake_case, with one difference: **Python supplies the randomness** as `bytes` from `secrets.token_bytes`, as in #923 §4.3. Core's `python` feature does not enable `getrandom`. So there is no `*_with_randomness` variant in PyO3; the normal functions take it:
+- `pair_v3_gateway_prepare(dk_seed: bytes, psk: bytes) -> PairV3PendingGateway` (32 bytes each);
+- `pair_v3_seal(fragment: str, sid: str, ek: str, payload_type: str, payload: bytes, eseed: bytes, nonce: bytes) -> tuple[str, str, str]` (`kem_ct`, `nonce`, `ciphertext`, b64url);
+- `pair_v3_verify_ek(fragment: str, ek: str) -> None`;
+- `session.open(...)` returns a `(str, bytes)` tuple.
+Wire fields are `str` (b64url), payloads are `bytes`, `payload_type` is `str`. Errors are `ValueError` with the core error string.
 
-**PyO3:** the same names in snake_case. Wire fields are `str` (b64url), payloads are `bytes`, `payload_type` is `str`. `open` returns a `(str, bytes)` tuple. The handles are Python classes; a consumed handle raises `ValueError` on any later call. Errors are `ValueError` with the core error string.
+**Handle lifecycle (both bindings).**
+- Each handle holds its core value in an `Option`. `bind_session`, `open` and `free` / `close` **take** the value at entry, before any argument check. So a call with a bad argument still consumes and zeroizes the handle, and any later call raises "pair: handle already used".
+- WASM: `wasm-bindgen` does not free an exported struct when JavaScript drops its last reference. The adapter must call `.free()` on every path that does not end in `bindSession` or `open`: the `auto` fallback to v2, a timeout, a socket error, `seal_mismatch`, any other early end of the session. Use `try { … } finally { handle.free() }` (calling `free` on a consumed handle is a no-op).
+- PyO3: each handle class has `close()`, also called from `__del__`. The adapter calls `close()` in a `finally` on the same paths. It does not rely on `__del__`, because a traceback can keep the object alive.
 
 Base64url: v3 uses only the strict unpadded decoder (#923 §4.1, `pair_b64url_decode_unpadded`) for every field: `ek`, `c`, `s`, `kem_ct`, `nonce`, `ciphertext`. The lenient decoder is for v2 only.
 
@@ -243,12 +263,13 @@ Add to `{type: "open", ...}` (today at `python/src/totalreclaw/pair/remote_clien
 
 - `seal_versions` lists what this gateway will accept, most preferred first: `["pair-v3"]`, or `["pair-v3", "pair-v2"]` during the transition (§6).
 - `gateway_pubkey` is sent only when `pair-v2` is in the list.
+- In mode `v2`, the open frame is exactly today's frame: no `seal_versions` and no `gateway_kem_pk`. Older relays then see nothing new.
 - The gateway builds this frame from `pair_v3_gateway_prepare` (and, in `auto` mode, a v2 key pair too). It has no `sid` yet. See §3.3 for when each key is dropped.
 
 ### 4.2 Opened reply and key delivery (relay → gateway, relay → sealer)
 
 - `opened` must echo `seal_versions`: the subset the relay's page or the vault app can seal. A relay that predates v3 sends no `seal_versions`, which the gateway treats as `["pair-v2"]`.
-- The gateway uses v3 only if `pair-v3` is in **both** lists. It then builds the v3 link (§3.4).
+- **Selection:** the gateway takes the first entry of its own offered list that is also in the relay's `seal_versions`. An absent `seal_versions` counts as `["pair-v2"]`. If the intersection is empty (for example `[]`, or only a future `pair-v4`), the gateway closes the session and tells the user to update. It never picks a seal it did not offer. With v3 selected it binds the session and builds the v3 link (§3.4).
 - **Relay change, described by interface:** the relay stores `gateway_kem_pk` with the session and gives it to the sealer for that token: in the served page, or through a token-scoped `GET`. The exact endpoint is a relay decision.
 - The key is public. Its integrity comes from the commitment `c` in the fragment, not from the relay.
 
@@ -304,7 +325,7 @@ Unknown values: treat as the default and log a warning.
 
 ### 7.1 Fixture
 
-`tests/parity/fixtures/pair-seal-v3.json`, written by a Rust example `rust/totalreclaw-core/examples/gen_pair_seal_v3_fixture.rs`. The example uses the tests-only `*_with_randomness` functions.
+`tests/parity/fixtures/pair-seal-v3.json`, written by a Rust example `rust/totalreclaw-core/examples/gen_pair_seal_v3_fixture.rs`. The example calls the core functions directly; they already take explicit randomness. The WASM parity test uses the tests-only `*WithRandomness` functions; the PyO3 parity test passes the fixture's bytes to the normal functions.
 
 Accept cases:
 - the X-Wing draft test vector (the same `seed` and `eseed` as the `x-wing` crate's `tests/test-vectors.json`), so the KEM layer is pinned to the draft;
@@ -339,8 +360,8 @@ Reject cases (each names the expected error):
 | Cross-library check | A Node test that runs `@noble/post-quantum` 0.8.0 `ml_kem768_x25519` (X-Wing per its README) on the fixture's `dk_seed` and `eseed` and gets the same `ek`, `kem_ct` and `ss`. This guards against a fault in the KEM crate. The check was run by hand on 2026-12-18 and matched. |
 | WASM / PyO3 parity | Every fixture case through the bindings (`tests/wasm_parity.mjs`, `tests/python_parity_test.py`). |
 | Cross-client | `tests/parity/pair-seal-v3-parity.test.ts` and `test_pair_seal_v3_parity.py`: seal with WASM, open with Python, and the reverse. |
-| Adapter unit | Python `remote_client.py` and MCP `pair-remote-client.ts`, with a mock relay: negotiation table §5.1 (all five rows); in `auto` mode the unused key is dropped after `opened` and both are dropped on timeout; oversized `ciphertext` strings are refused before decoding; `TOTALRECLAW_PAIR_SEAL` values; the `seal_mismatch` and `payload_type_mismatch` nacks; no secret in any log line (capture logs, search for the `psk` and the payload). |
-| Fuzz | `pair_v3_parse_fragment`, `PairV3GatewaySession::open` (add to the #923 fuzz set). |
+| Adapter unit | Python `remote_client.py` and MCP `pair-remote-client.ts`, with a mock relay: negotiation table §5.1 (all five rows); in `auto` mode the unused key is dropped after `opened` and both are dropped on timeout; an empty seal intersection closes the session; every early exit calls `free()` / `close()` on any live v3 handle (spy on it); a handle used twice raises; oversized `ciphertext` strings are refused before decoding; `TOTALRECLAW_PAIR_SEAL` values; the `seal_mismatch` and `payload_type_mismatch` nacks; no secret in any log line (capture logs, search for the `psk` and the payload). |
+| Fuzz | `pair_v3_parse_fragment`, `pair_v3_verify_ek`, `PairV3GatewaySession::open` (add to the #923 fuzz set). |
 | Local cross-repo E2E | Gateway, relay branch and the sealer page in a real browser. Tamper tests that staging cannot run: the relay substitutes `ek` (the sealer must refuse); the relay drops `seal_versions` (`auto` falls back, `v3` refuses). |
 | Staging E2E | Hermes and MCP pair through `api-staging.totalreclaw.xyz` with `TOTALRECLAW_PAIR_SEAL=v3`: a new account (phrase payload), an existing account, and a bundle payload once the bundle pairing path is live. After pairing: remember → recall round trip; the ack carries `wallet_address`. Repeat with `auto` against a relay build without v3 to confirm the v2 fallback. |
 
