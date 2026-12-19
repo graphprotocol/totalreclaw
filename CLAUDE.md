@@ -128,6 +128,7 @@ Specs are organized by product area under `docs/specs/`:
 | Conflict Resolution v0.3.2 | `conflict-resolution.md` | Design complete, not implemented (+ §12 Layer 5: persist unresolved contradictions — Review dependency) |
 | Retrieval Improvements v3 | `retrieval-improvements-v3.md` | Implemented (superseded by retrieval-v2 in v1) |
 | **Memory Review Surface (Watchtower) + Lineage** | `memory-review-surface.md` | **Spec — Phase 3.1.1; prototype validated. Conflict card gated on conflict-resolution §12** |
+| PQAI crypto plan (post-quantum + post-AI) | `pqai-crypto-plan.md` + `pqai/` (#921–#927) | Draft specs, under review (2026-12-18) |
 
 ### Subgraph (Decentralized) -- `docs/specs/subgraph/`
 | Spec | File | Status |
