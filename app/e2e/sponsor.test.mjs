@@ -8,7 +8,11 @@ const built = () => ({
   sender: "0x1111111111111111111111111111111111111111",
   nonce: "0x0",
   callData: "0x01",
+  callGasLimit: "0x0",
+  verificationGasLimit: "0x0",
+  preVerificationGas: "0x0",
   maxFeePerGas: "0x2",
+  maxPriorityFeePerGas: "0x2",
 });
 
 describe("applySponsorship", () => {
@@ -42,6 +46,34 @@ describe("sponsor numbers", () => {
     const op = built();
     applySponsorship(op, { paymaster: PAYMASTER, maxFeePerGas: `0x${"f".repeat(32)}` });
     expect(op.maxFeePerGas).toBe(`0x${"f".repeat(32)}`);
+  });
+});
+
+describe("the finished operation", () => {
+  const fields = ["callGasLimit", "verificationGasLimit", "preVerificationGas", "maxFeePerGas", "maxPriorityFeePerGas"];
+  const refused = "The relay did not sponsor this write. Nothing was signed.";
+  const padded = (value) => `0x${value.padStart(64, "0")}`;
+
+  // A value from the gas price or the batch estimate, which the sponsor answer leaves alone.
+  it.each(fields)("refuses a bad %s that was set before the sponsor answer", (field) => {
+    for (const bad of ["1000", `0x1${"0".repeat(32)}`, null, undefined]) {
+      for (const sponsor of [{ paymaster: PAYMASTER }, { paymaster: PAYMASTER, [field]: null }]) {
+        expect(() => applySponsorship({ ...built(), [field]: bad }, sponsor)).toThrow(refused);
+      }
+    }
+  });
+
+  it("refuses a padded number above 128 bits and paymasterData that is not whole bytes", () => {
+    expect(() => applySponsorship(built(), { paymaster: PAYMASTER, maxFeePerGas: padded(`1${"0".repeat(32)}`) })).toThrow(refused);
+    for (const paymasterData of ["0x1", "01", "0xzz", 5]) {
+      expect(() => applySponsorship(built(), { paymaster: PAYMASTER, paymasterData })).toThrow(refused);
+    }
+  });
+
+  it("accepts a zero-padded number and empty paymasterData", () => {
+    const op = built();
+    applySponsorship(op, { paymaster: PAYMASTER, paymasterData: "0x", maxFeePerGas: padded("3") });
+    expect(op.maxFeePerGas).toBe(padded("3"));
   });
 });
 
