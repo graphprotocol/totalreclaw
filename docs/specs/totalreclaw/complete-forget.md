@@ -1,8 +1,8 @@
 # Complete forget
 
 **Status:** Draft, not implemented. Launch blocker for privacy.
-**Issues:** [#934](https://github.com/graphprotocol/totalreclaw/issues/934) (a forgotten fact survives), [#946](https://github.com/graphprotocol/totalreclaw/issues/946) (a changed fact keeps the old value, section 8).
-**Depends on:** [#945](https://github.com/graphprotocol/totalreclaw/issues/945) (plugin ledger only), [#930](https://github.com/graphprotocol/totalreclaw/issues/930) (section 8 only).
+**Issue:** [#934](https://github.com/graphprotocol/totalreclaw/issues/934) (a forgotten fact survives).
+**Depends on:** [#945](https://github.com/graphprotocol/totalreclaw/issues/945) (plugin ledger only).
 **Scope:** managed service, on Hermes (`python/`), the OpenClaw plugin (`skill/plugin/`) and the MCP server (`mcp/`).
 Code references are to `main` at `c577df7b`.
 
@@ -164,7 +164,7 @@ Both use `~/.totalreclaw/forgotten-<eoa>.enc`, with the EOA in lowercase, so cli
 - **Lock:** a `<file>.lock` sentinel around read, change and write, as in `pairing/pair-session-store.ts:262` and `pair/session_store.py:253`. Write a temporary file with a unique name, then rename.
 - **Generation:** modification time in milliseconds, file size, and a counter that this process raises on each own write.
 - **500 entries:** today the oldest is lost silently. Instead, entries beyond the newest 500 lose only their embedding. No expiry.
-- **Unreadable file:** log a warning and store as usual. A forget then returns `reason: "ledger"`.
+- **Unreadable file:** never overwrite it, and never treat it as empty. Log a warning and store as usual, so that a damaged ledger does not stop all saving. A forget then returns `reason: "ledger"`.
 - In the plugin, file access stays in a module without network code (scanner rule).
 
 ## 6. Core (`rust/totalreclaw-core`)
@@ -268,30 +268,9 @@ Each rule in sections 4 and 5 gets a unit test per client, with fake I/O. Do not
 
 Steps 2 to 4 prove the QA invariant "forgotten fact not in vault", step 5 "forgotten fact not in chat". The simulated-user QA ([#920](https://github.com/graphprotocol/totalreclaw/issues/920)) must then pass both.
 
-## 8. Changed facts (#946): separate, built last
+## 8. Changed facts
 
-No active fact, other than a summary, may still give the old value as current. History ("previously at Northwind") is fine.
-
-**Explicit save.** The texts in #946 were too far apart for a similarity threshold, so ask. After the duplicate gate allows the store, if core `is_change_statement(text)` is true and the call has neither `replaces` nor `force`, store nothing and return `possible_update: true` with up to 5 candidates (`id`, `text`, `pinned`) and:
-
-> This looks like a change. If it makes one of these out of date, call again with replaces=<id>. That removes the whole old memory, so keep what is still true in the new text. If none is out of date, call again with force=true.
-
-Candidates are the rows the gate already loaded, without summaries and digests, by cosine; rows without an embedding come last. Rows carry no type today: add an `is_summary` flag, set from `row_kind` when a row is loaded. No candidates: store.
-
-`is_change_statement`, in `write_gate.rs`, ignoring case:
-
-```
-\b(?:no longer|any ?more|used to (?:work|live|be|have)|previously|formerly|changed|switched|swapped|moved (?:to|from)|quit|gave up|replaced)\b
-\binstead\s*(?:[.,;!?]|$)
-```
-
-Vectors, yes: "User changed jobs: now works at Saffron Works (previously Northwind)", "User dropped birdwatching and took up cello instead". No: "User prefers tea instead of coffee", "User is working on the Q4 report right now", "User is used to cold weather".
-
-**Extraction.** Add to Rule 1: "One topic per memory: a drink, a hobby and a work schedule are three memories." Six places: core `src/prompts/extraction.md` and `compaction.md`, and both prompts in `skill/plugin/extraction/extractor.ts` and `mcp/src/extraction/extractor.ts`.
-
-**#930** must land with this: today the plugin drops an update pair that the judge did not answer.
-
-**E2E:** save the job change without `replaces`: `possible_update`. Save with `replaces`: the old job is inactive.
+A changed fact that keeps its old value is a separate problem: see the [design on #946](https://github.com/graphprotocol/totalreclaw/issues/946#issuecomment-7949959441).
 
 ## 9. PRs
 
@@ -299,9 +278,8 @@ Vectors, yes: "User changed jobs: now works at Saffron Works (previously Northwi
 2. Write guards and ledger (section 5), per client. Needs PR 1 in a core release candidate, and #945 for the plugin.
 3. Forget (section 4), per client.
 4. Staging E2E (section 7).
-5. Changed facts (section 8). Needs #930. It does not block the launch; PRs 1 to 4 do.
 
-Each PR updates its changelog and the CLAUDE.md matrix or Known Gaps. PR 3 updates "Forget a memory" in `docs/guides/memory-types-guide.md`.
+All four block the launch. Each PR updates its changelog and the CLAUDE.md matrix or Known Gaps. PR 3 updates "Forget a memory" in `docs/guides/memory-types-guide.md`.
 
 Not covered: the vault app's delete, which still removes one row.
 
@@ -312,6 +290,7 @@ Not covered: the vault app's delete, which still removes one row.
 - Another device that is running can write the content again. The ledger is local.
 - The rules compare words of 3 or more letters and do not fold word forms ("work" / "works"). A short fact with one common word gives false alarms. The relation words and the note rule are English only.
 - Content that exists only inside a fact with several topics cannot be forgotten by id. The agent saves that fact again without it, with `replaces`: no ledger entry, no sweep, no `complete`.
+- After a summary is forgotten, OpenClaw can still use the old digest for a short time, until the subgraph has indexed the removal.
 
 ## 11. Self-hosted mode
 
@@ -319,7 +298,7 @@ It does not work today ([#951](https://github.com/graphprotocol/totalreclaw/issu
 
 ## 12. Decisions that change what users see
 
-I recommend "yes" for all.
+I recommend "yes" for D1 to D8.
 
 - **D1:** A forget can say "some other memories still mention it" and need a second step.
 - **D2:** Session summaries are cleaned automatically.
@@ -329,4 +308,4 @@ I recommend "yes" for all.
 - **D6:** OpenClaw gets `memory_forget`, with confirmation for pinned memories.
 - **D7:** A pure "user asked to forget X" note is refused; a note that quotes the content needs the user's yes.
 - **D8:** One unreadable row makes every forget "not fully checked" (QA counts them).
-- **D9:** Saving a change without `replaces` asks which memory it replaces (section 8).
+- **D10:** A user whose monthly allowance is used up cannot forget anything, because the relay counts deletions. [#963](https://github.com/graphprotocol/totalreclaw/issues/963) lists the options. I recommend that deletions do not count. This spec works without a change there.
