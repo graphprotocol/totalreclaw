@@ -50,7 +50,7 @@ from .loop_runner import (
     InterpreterShutdownError,
     is_interpreter_shutdown_error,
 )
-from .pending_drain import enqueue_messages
+from .pending_drain import enqueue_messages, is_durable
 from .pending_store import PendingStoreQueue
 from .write_quota import (
     fill_write_quota_details,
@@ -59,6 +59,7 @@ from .write_quota import (
     lookup_write_quota_details,
 )
 from ..forget_guard import ForgetLedger, check_units, is_forget_request, match_forgotten_units
+from ..local_files import LocalVault
 from ..pii import check as pii_check, drop_sensitive_facts
 
 
@@ -118,7 +119,7 @@ logger = logging.getLogger(__name__)
 _INTERPRETER_SHUTDOWN_QUOTA_NOTE = (
     "TotalReclaw: auto-extraction was deferred because the chat process "
     "was already shutting down (CLI one-shot race). {n} message(s) were "
-    "queued to ~/.totalreclaw/.pending_extract.jsonl and will be processed "
+    "queued, encrypted, in ~/.totalreclaw and will be processed "
     "on your next session. No data was lost."
 )
 
@@ -190,6 +191,14 @@ def _owner_addresses(state: "AgentState") -> list[str]:
             seen.add(addr)
             out.append(addr)
     return out
+
+
+def _local_vault(state) -> Optional[LocalVault]:
+    """What seals this account's pending queue (#945); ``None`` keeps queued
+    messages in memory."""
+    client = state.get_client()
+    vault = getattr(client, "local_vault", None) if client else None
+    return vault if isinstance(vault, LocalVault) else None
 
 
 STORE_DEDUP_THRESHOLD = 0.85  # Cosine similarity for near-duplicate detection
@@ -708,7 +717,7 @@ def _enqueue_unprocessed(
         return bool(
             enqueue_messages(
                 owner, list(messages), session_id=session_id, attempts=attempts, crystal=bool(crystal),
-                source_at=_FACT_TIME_STAMP.get(),
+                source_at=_FACT_TIME_STAMP.get(), vault=_local_vault(state),
             )
         )
     except Exception as exc:
@@ -807,7 +816,7 @@ def requeue_batch_after_outage(
         return False
     ok = enqueue_messages(
         owner, list(messages), session_id=session_id, attempts=attempt, crystal=crystal,
-        source_at=source_at,
+        source_at=source_at, vault=_local_vault(state),
     )
     if not ok:
         logger.warning(
@@ -1091,6 +1100,7 @@ def auto_extract(
             persisted = enqueue_messages(
                 owner, list(messages), session_id=source_session_id,
                 attempts=_outage_streak(state), source_at=source_at,
+                vault=_local_vault(state),
             )
         else:
             persisted = False
@@ -1098,6 +1108,14 @@ def auto_extract(
             # The drain tells "queued again" from "landed" by this flag, so a
             # worker does not count the batch as landed (#835 review).
             _set_flag(state, "_extraction_requeued", True)
+            if not is_durable(_local_vault(state)):
+                logger.warning(
+                    "TotalReclaw: auto-extract deferred — interpreter shutdown "
+                    "race; %d msg(s) held in memory only (the encrypted queue is "
+                    "unavailable) and lost if this process exits.",
+                    len(messages),
+                )
+                return []
             logger.warning(
                 "TotalReclaw: auto-extract deferred — interpreter shutdown "
                 "race; %d msg(s) queued for next-session drain.",

@@ -223,7 +223,7 @@ class DrainWorker:
         """Drain batches one at a time until the queue is empty, a batch did
         not land (outage / reads paused again) or :meth:`stop` was called.
         Returns the number of messages that landed."""
-        from totalreclaw.agent.lifecycle import _owner_addresses
+        from totalreclaw.agent.lifecycle import _local_vault, _owner_addresses
 
         gap = _env_gap() if self._gap_s is None else self._gap_s
         window = (
@@ -241,7 +241,7 @@ class DrainWorker:
             while not self._stop.is_set():
                 client = live_state.get_client()
                 owners = _owner_addresses(live_state) if client is not None else []
-                if not owners or not has_pending(owners):
+                if not owners or not has_pending(owners, vault=_local_vault(live_state)):
                     break
                 wait = _blocked_for(client)
                 if wait is not None:
@@ -282,9 +282,11 @@ class DrainWorker:
         """Take the oldest batch and extract it on a dedicated state.
         ``None`` when the queue was empty; else ``(landed, ok)`` where ``ok``
         is False when the batch was queued again (reads paused, LLM outage)."""
+        from totalreclaw.agent.lifecycle import _local_vault
         from totalreclaw.hermes import hooks
 
-        batches = drain_pending(owners, with_meta=True, limit=1)
+        vault = _local_vault(live_state)
+        batches = drain_pending(owners, with_meta=True, limit=1, vault=vault)
         if not batches:
             return None
         wstate = make_worker_state(live_state)
@@ -299,7 +301,7 @@ class DrainWorker:
             getattr(wstate, "_extraction_requeued", False) is True
             or getattr(wstate, "_extraction_llm_outage", False) is True
         )
-        left, oldest = pending_summary(owners)
+        left, oldest = pending_summary(owners, vault=vault)
         logger.info(
             "pending-extract: drained 1, %d left, oldest %dm", left, _oldest_minutes(oldest),
         )

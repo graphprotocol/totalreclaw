@@ -336,3 +336,46 @@ def _same_fact_judge_off_by_default(monkeypatch):
     and the rules decide, as before the judge. Judge tests set the variable to
     ``on`` themselves."""
     monkeypatch.setenv("TOTALRECLAW_SAME_FACT_JUDGE", "off")
+
+
+# -- the pending-extraction queue (#945) --------------------------------------
+
+from totalreclaw.local_files import LocalVault  # noqa: E402
+
+QUEUE_VAULT = LocalVault(eoa="0x" + "5e" * 20, key=bytes(range(32)))
+
+
+@pytest.fixture(autouse=True)
+def _reset_memory_queue():
+    """Batches held in memory are process-level state."""
+    from totalreclaw.agent.pending_drain import clear_memory_queue
+
+    clear_memory_queue()
+    yield
+    clear_memory_queue()
+
+
+@pytest.fixture
+def queue_vault(monkeypatch):
+    """Fake clients have no key: give the hooks a test vault, so their batches
+    go to the sealed queue file as a real client's do."""
+    from totalreclaw.agent import lifecycle
+    from totalreclaw.hermes import hooks
+
+    monkeypatch.setattr(lifecycle, "_local_vault", lambda _state: QUEUE_VAULT)
+    monkeypatch.setattr(hooks, "_local_vault", lambda _state: QUEUE_VAULT)
+    return QUEUE_VAULT
+
+
+def queue_file(pending: Path) -> Path:
+    """The sealed queue file beside the old queue path *pending*."""
+    return pending.parent / f"pending-extract-{QUEUE_VAULT.eoa}.enc"
+
+
+def queue_text(pending: Path) -> str:
+    """What the sealed queue holds."""
+    import totalreclaw_core
+
+    return bytes(totalreclaw_core.open_local_file(
+        QUEUE_VAULT.key, "pending-extract", QUEUE_VAULT.eoa, queue_file(pending).read_bytes()
+    )).decode("utf-8")

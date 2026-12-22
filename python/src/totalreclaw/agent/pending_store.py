@@ -14,8 +14,9 @@ gated; draining them needs no LLM call.
 File layout
 -----------
 One file per account: ``<state_dir>/pending-store-<eoa>.enc`` (the EOA is
-public). The body is the base64 XChaCha20-Poly1305 ciphertext, under the
-vault encryption key, of::
+public). The file is a sealed local file (core ``seal_local_file``, role
+``pending-store``, #945); a file in the older format (raw vault key, base64) is
+rewritten on first read. It holds::
 
     {"v": 1, "entries": [{"queued_at": "<iso8601>", "reason": "write_quota",
                           "attempts": 0, "fact": {<remember_batch fact dict>},
@@ -38,14 +39,13 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
-import os
 import re
-import threading
 import time
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from ..forget_guard import _state_dir
+from ..local_files import SealedFile, file_lock, set_aside
 
 logger = logging.getLogger(__name__)
 
@@ -90,22 +90,6 @@ def _queueable(fact: dict) -> Optional[dict]:
     return {k: _jsonable(fact[k]) for k in _FACT_KEYS if fact.get(k) is not None}
 
 
-# One lock per queue file, shared by every ``PendingStoreQueue`` instance in
-# the process: auto-extraction can run on the sync-loop thread and on the
-# host's thread at once, and add/take/put_back are read-modify-write.
-_LOCKS: dict[str, threading.Lock] = {}
-_LOCKS_GUARD = threading.Lock()
-
-
-def _lock_for(path: Path) -> threading.Lock:
-    key = str(path)
-    with _LOCKS_GUARD:
-        lock = _LOCKS.get(key)
-        if lock is None:
-            lock = _LOCKS[key] = threading.Lock()
-        return lock
-
-
 class PendingStoreQueue:
     """Encrypted, machine-local list of facts waiting to be stored."""
 
@@ -114,15 +98,15 @@ class PendingStoreQueue:
     #: auto-extraction fits; beyond that the oldest facts are dropped.
     MAX_ENTRIES = 500
 
-    def __init__(self, path: Path, encryption_key: bytes) -> None:
+    def __init__(self, path: Path, encryption_key: bytes, owner: Optional[str] = None) -> None:
         self._path = Path(path)
-        self._key = encryption_key
-        self._lock = _lock_for(self._path)
+        self._file = SealedFile(self._path, encryption_key, "pending-store", owner, legacy_text=True)
+        self._lock_path = self._path.with_name(self._path.name + ".lock")
 
     @classmethod
     def for_owner(cls, owner: str, encryption_key: bytes) -> "PendingStoreQueue":
         name = re.sub(r"[^0-9a-z]", "", (owner or "default").lower()) or "default"
-        return cls(_state_dir() / f"pending-store-{name}.enc", encryption_key)
+        return cls(_state_dir() / f"pending-store-{name}.enc", encryption_key, owner)
 
     @property
     def path(self) -> Path:
@@ -131,22 +115,16 @@ class PendingStoreQueue:
     # -- persistence --------------------------------------------------------
 
     def _load(self) -> list[dict]:
-        if not self._path.exists():
-            return []
-        try:
-            from ..crypto import decrypt
-
-            doc = json.loads(decrypt(self._path.read_text(encoding="ascii").strip(), self._key))
-        except Exception as e:
-            # A corrupt file (the name is the EOA and the key comes from the
-            # same credentials, so it is not another account's). Nobody can
-            # decrypt it, so treat it as empty; the next write replaces it.
-            # Never crash the write path over it.
-            logger.warning(
-                "pending store: %s is unreadable; ignoring it (%s)",
-                self._path, type(e).__name__,
-            )
-            return []
+        with file_lock(self._lock_path):
+            status, plaintext = self._file.read()
+            if status != "ok":
+                return []
+            try:
+                doc = json.loads(plaintext)
+            except ValueError:
+                # Kept aside; never crash the write path over it.
+                set_aside(self._path)
+                return []
         raw = doc.get("entries") if isinstance(doc, dict) else None
         if not isinstance(raw, list):
             return []
@@ -162,19 +140,9 @@ class PendingStoreQueue:
                 logger.warning("pending store: cannot remove %s: %s", self._path, e)
                 return False
             return True
-        from ..crypto import encrypt
-
-        body = encrypt(
-            json.dumps({"v": self.VERSION, "entries": entries}, separators=(",", ":"), ensure_ascii=False),
-            self._key,
-        )
+        body = json.dumps({"v": self.VERSION, "entries": entries}, separators=(",", ":"), ensure_ascii=False)
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self._path.with_name(self._path.name + ".tmp")
-            fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w", encoding="ascii") as fh:
-                fh.write(body)
-            os.replace(tmp, self._path)
+            self._file.write(body.encode("utf-8"))
             return True
         except OSError as e:
             logger.warning("pending store: cannot write %s: %s", self._path, e)
@@ -218,7 +186,7 @@ class PendingStoreQueue:
                 new.append(entry)
         if not new:
             return 0
-        with self._lock:
+        with file_lock(self._lock_path):
             entries = self._load() + new
             overflow = len(entries) - self.MAX_ENTRIES
             if overflow > 0:
@@ -232,7 +200,7 @@ class PendingStoreQueue:
     def take(self, limit: int) -> list[dict]:
         """Remove and return up to *limit* entries, oldest first. Hand back
         any that were not stored with :meth:`put_back`."""
-        with self._lock:
+        with file_lock(self._lock_path):
             entries = self._load()
             if not entries or limit <= 0:
                 return []
@@ -244,5 +212,5 @@ class PendingStoreQueue:
     def put_back(self, entries: list[dict]) -> None:
         """Return *entries* to the front of the queue, in order."""
         if entries:
-            with self._lock:
+            with file_lock(self._lock_path):
                 self._save((list(entries) + self._load())[: self.MAX_ENTRIES])

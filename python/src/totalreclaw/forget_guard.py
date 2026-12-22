@@ -10,7 +10,7 @@ the write path that the user deleted this, and the fact came back.
 This module holds two pieces:
 
 * :class:`ForgetLedger`: the facts the user explicitly forgot, kept on this
-  machine in one file encrypted with the vault's encryption key
+  machine in one file sealed under a key derived from the vault key
   (XChaCha20-Poly1305, the same cipher as the on-chain blobs). Nothing is
   stored in plaintext and nothing new goes on-chain.
 * :func:`match_forgotten` / :func:`forget_release_ids` /
@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
 
 from .fact_ids import to_payload_id
+from .local_files import SealedFile, file_lock, set_aside
 
 logger = logging.getLogger(__name__)
 
@@ -445,9 +446,11 @@ class ForgetLedger:
     """Facts the user explicitly forgot, encrypted at rest on this machine.
 
     One file per account: ``<state_dir>/forgotten-<eoa>.enc`` (the EOA address
-    is public). The file body is the base64 XChaCha20-Poly1305 ciphertext of
-    ``{"v": 1, "entries": [{"id", "text", "embedding", "at"}]}`` under the
-    vault encryption key. The decrypted list lives only in process memory.
+    is public). The file is a sealed local file (core ``seal_local_file``, role
+    ``forget-ledger``, #945) holding
+    ``{"v": 1, "entries": [{"id", "text", "embedding", "at"}]}``. A file in the
+    older format (raw vault key, base64) is rewritten on first read. The
+    decrypted list lives only in process memory.
 
     Every method is best-effort: an unreadable or undecryptable file reads as
     empty, and a failed write is logged, never raised. Losing the ledger only
@@ -458,11 +461,12 @@ class ForgetLedger:
     VERSION = 1
     MAX_ENTRIES = 500
 
-    def __init__(self, path: Path, encryption_key: bytes) -> None:
+    def __init__(self, path: Path, encryption_key: bytes, owner: Optional[str] = None) -> None:
         self._path = Path(path)
-        self._key = encryption_key
+        self._file = SealedFile(self._path, encryption_key, "forget-ledger", owner, legacy_text=True)
+        self._lock_path = self._path.with_name(self._path.name + ".lock")
         self._entries: Optional[list[dict]] = None
-        self._mtime: Optional[float] = None
+        self._stamp: Optional[tuple] = None
         self._account: Optional[str] = None
 
     def set_account(self, account: Optional[str]) -> None:
@@ -482,7 +486,7 @@ class ForgetLedger:
     @classmethod
     def for_owner(cls, owner: str, encryption_key: bytes) -> "ForgetLedger":
         name = re.sub(r"[^0-9a-z]", "", (owner or "default").lower()) or "default"
-        return cls(_state_dir() / f"forgotten-{name}.enc", encryption_key)
+        return cls(_state_dir() / f"forgotten-{name}.enc", encryption_key, owner)
 
     @property
     def path(self) -> Path:
@@ -490,50 +494,52 @@ class ForgetLedger:
 
     # -- persistence --------------------------------------------------------
 
+    def _file_stamp(self) -> Optional[tuple]:
+        try:
+            st = self._path.stat()
+        except FileNotFoundError:
+            return None
+        return (st.st_mtime_ns, st.st_size, st.st_ino)
+
     def _load(self) -> list[dict]:
         try:
-            mtime = self._path.stat().st_mtime
-        except FileNotFoundError:
-            self._entries, self._mtime = [], None
-            return self._entries
+            stamp = self._file_stamp()
         except OSError as e:
             logger.debug("forget ledger: cannot stat %s: %s", self._path, e)
             return self._entries or []
-        if self._entries is not None and self._mtime == mtime:
+        if stamp is None:
+            self._entries, self._stamp = [], None
+            return self._entries
+        if self._entries is not None and self._stamp == stamp:
             return self._entries
         entries: list[dict] = []
-        try:
-            from .crypto import decrypt
-
-            doc = json.loads(decrypt(self._path.read_text(encoding="ascii").strip(), self._key))
-            raw = doc.get("entries") if isinstance(doc, dict) else None
-            if isinstance(raw, list):
-                entries = [
-                    {**e, "id": self._payload_id(e["id"])}
-                    for e in raw if isinstance(e, dict) and e.get("id")
-                ]
-        except Exception as e:
-            logger.warning("forget ledger: %s is unreadable; treating it as empty (%s)", self._path, type(e).__name__)
-        self._entries, self._mtime = entries, mtime
+        with file_lock(self._lock_path):
+            status, plaintext = self._file.read()
+            if status == "ok":
+                try:
+                    doc = json.loads(plaintext)
+                    raw = doc.get("entries") if isinstance(doc, dict) else None
+                    if isinstance(raw, list):
+                        entries = [
+                            {**e, "id": self._payload_id(e["id"])}
+                            for e in raw if isinstance(e, dict) and e.get("id")
+                        ]
+                except ValueError:
+                    set_aside(self._path)
+            try:
+                stamp = self._file_stamp()
+            except OSError:
+                stamp = None
+        self._entries, self._stamp = entries, stamp
         return entries
 
     def _save(self, entries: list[dict]) -> None:
-        from .crypto import encrypt
-
         entries = entries[-self.MAX_ENTRIES:]
-        body = encrypt(json.dumps({"v": self.VERSION, "entries": entries}, separators=(",", ":")), self._key)
+        body = json.dumps({"v": self.VERSION, "entries": entries}, separators=(",", ":"))
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self._path.with_name(self._path.name + ".tmp")
-            fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w", encoding="ascii") as fh:
-                fh.write(body)
-            os.replace(tmp, self._path)
+            self._file.write(body.encode("utf-8"))
             self._entries = entries
-            try:
-                self._mtime = self._path.stat().st_mtime
-            except OSError:
-                self._mtime = None
+            self._stamp = self._file_stamp()
         except OSError as e:
             logger.warning("forget ledger: cannot write %s: %s", self._path, e)
 
@@ -549,12 +555,13 @@ class ForgetLedger:
         """Remember that the user forgot *fact_id* (whose content is *text*)."""
         if not fact_id or not text or not text.strip():
             return
-        entries = [e for e in self._load() if e.get("id") != fact_id]
         entry: dict[str, Any] = {"id": fact_id, "text": text, "at": int(time.time())}
         if embedding:
             entry["embedding"] = [round(float(x), 6) for x in embedding]
-        entries.append(entry)
-        self._save(entries)
+        with file_lock(self._lock_path):
+            entries = [e for e in self._load() if e.get("id") != fact_id]
+            entries.append(entry)
+            self._save(entries)
 
     def match(self, text: str, embedding: Optional[Sequence[float]] = None) -> Optional[dict]:
         """The forgotten entry *text* restates, or ``None``."""
@@ -568,16 +575,17 @@ class ForgetLedger:
         the fact back; see :func:`forget_release_ids`). Returns
         ``(dropped, total)``: how many entries were dropped and how many the
         ledger held before."""
-        entries = self._load()
-        if not entries:
-            return 0, 0
-        total = len(entries)
-        gone = set(forget_release_ids(text, embedding, entries))
-        kept = [e for e in entries if e.get("id") not in gone]
-        dropped = total - len(kept)
-        if dropped:
-            self._save(kept)
-        return dropped, total
+        with file_lock(self._lock_path):
+            entries = self._load()
+            if not entries:
+                return 0, 0
+            total = len(entries)
+            gone = set(forget_release_ids(text, embedding, entries))
+            kept = [e for e in entries if e.get("id") not in gone]
+            dropped = total - len(kept)
+            if dropped:
+                self._save(kept)
+            return dropped, total
 
     def release(self, text: str, embedding: Optional[Sequence[float]] = None) -> int:
         """Like :meth:`release_counts`, returning only how many entries were
@@ -591,9 +599,10 @@ class ForgetLedger:
         wanted = {i for i in ids if i}
         if not wanted:
             return 0
-        entries = self._load()
-        kept = [e for e in entries if e.get("id") not in wanted]
-        dropped = len(entries) - len(kept)
-        if dropped:
-            self._save(kept)
-        return dropped
+        with file_lock(self._lock_path):
+            entries = self._load()
+            kept = [e for e in entries if e.get("id") not in wanted]
+            dropped = len(entries) - len(kept)
+            if dropped:
+                self._save(kept)
+            return dropped

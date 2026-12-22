@@ -25,6 +25,10 @@ from totalreclaw.agent import lifecycle, pending_drain
 from totalreclaw.agent.same_fact_judge_runner import JudgeBudget, judge_pairs
 from totalreclaw.relay import RelayClient, RelayReadError
 
+from tests.conftest import QUEUE_VAULT, queue_file, queue_text  # noqa: F401
+
+pytestmark = pytest.mark.usefixtures("queue_vault")
+
 
 class Clock:
     def __init__(self) -> None:
@@ -191,7 +195,7 @@ def test_queueing_policy_persists_the_buffer_instead_of_reading(tmp_path, monkey
          caplog.at_level(logging.INFO, logger="totalreclaw"):
         hooks._auto_extract_queueing(env.state, mode="full", llm_config=object())
     env.client.recall.assert_not_called()
-    assert p.exists() and "relay reads failing (HTTP 502)" in caplog.text
+    assert queue_file(p).exists() and "relay reads failing (HTTP 502)" in caplog.text
 
 
 class _Q:
@@ -230,7 +234,7 @@ def test_session_start_drain_leaves_batches_queued(tmp_path, monkeypatch, caplog
     p = tmp_path / "pending.jsonl"
     monkeypatch.setattr(pending_drain, "_pending_path", lambda: p)
     for i in range(3):
-        pending_drain.enqueue_messages(owner, [{"role": "user", "content": f"m{i}"}])
+        pending_drain.enqueue_messages(owner, [{"role": "user", "content": f"m{i}"}], vault=QUEUE_VAULT)
     with patch.dict(os.environ, {}, clear=True):
         with patch.object(Path, "exists", return_value=False):
             state = PluginState()
@@ -248,7 +252,7 @@ def test_session_start_drain_leaves_batches_queued(tmp_path, monkeypatch, caplog
         except Exception:
             pass  # later start-up steps are not under test
     drain.assert_not_called()
-    assert pending_drain.count_pending([owner]) == 3
+    assert pending_drain.count_pending([owner], vault=QUEUE_VAULT) == 3
     assert "relay reads failing (HTTP 502); deferring session-start drain, backoff 60s, 3 batch(es) queued" in caplog.text
 
 
@@ -270,7 +274,7 @@ def test_finalize_defers_the_conversation_at_once(tmp_path, monkeypatch, caplog)
         hooks.on_session_finalize(st, session_id="s1", reason="cli_close")
     extract.assert_not_called()
     debrief.assert_not_called()
-    (batch,) = pending_drain.drain_pending([OWNER], with_meta=True)
+    (batch,) = pending_drain.drain_pending([OWNER], with_meta=True, vault=QUEUE_VAULT)
     assert len(batch["messages"]) == 10 and batch["crystal"] is True
     assert "relay reads failing (HTTP 502); deferring extraction" in caplog.text
     assert "budget left to extract" not in caplog.text

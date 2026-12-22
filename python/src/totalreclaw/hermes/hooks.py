@@ -28,6 +28,7 @@ from totalreclaw.agent.lifecycle import (
     _is_near_duplicate,
     _fetch_recent_memories,
     _owner_address,
+    _local_vault,
     _owner_addresses,
     _enqueue_unprocessed,
     requeue_batch_after_outage,
@@ -614,15 +615,16 @@ def on_session_start(state: "PluginState", **kwargs) -> None:
     try:
         owners = _owner_addresses(state)
         outage = read_backoff.current() if owners else None
-        if owners and has_pending(owners):
+        vault = _local_vault(state)
+        if owners and has_pending(owners, vault=vault):
             if outage is not None:
                 # Relay reads are failing (5xx / network): the worker leaves the
                 # batches queued until the backoff ends.
-                logger.info(read_backoff.describe(outage, "session-start drain", count_pending(owners)))
+                logger.info(read_backoff.describe(outage, "session-start drain", count_pending(owners, vault=vault)))
             if not _start_drain_worker(state) and outage is None:
                 # The worker cannot start (disabled, interpreter shutting down):
                 # drain inline, as before.
-                batches = drain_pending(owners, with_meta=True)
+                batches = drain_pending(owners, with_meta=True, vault=vault)
                 recovered_count = _drain_into_state(state, batches)
                 if recovered_count > 0:
                     logger.info(
@@ -905,7 +907,7 @@ def _drain_batches(state: "PluginState", batches: list) -> int:
                 added += 1
 
         if added == 0:
-            _discard_journal(tokens[idx])
+            _discard_journal(state, tokens[idx])
             continue
 
         try:
@@ -953,7 +955,7 @@ def _drain_batches(state: "PluginState", batches: list) -> int:
 
         # Done: landed, queued again (its own record carries attempts + the
         # Crystal flag), or failed and consumed as before.
-        _discard_journal(tokens[idx])
+        _discard_journal(state, tokens[idx])
 
         # A batch that was queued again (reads still paused, LLM outage) has not landed.
         if not requeued and not outage:
@@ -971,7 +973,7 @@ def _drain_batches(state: "PluginState", batches: list) -> int:
                     requeue_batch_after_outage(
                         state, r_msgs, r_sid, r_att, crystal=r_crystal, source_at=r_src,
                     )
-                _discard_journal(tokens[ridx])
+                _discard_journal(state, tokens[ridx])
             break
 
     return total
@@ -1566,7 +1568,7 @@ def _journal_messages(
     try:
         ok = _enqueue_messages(
             owner, list(messages), session_id=session_id, token=token, crystal=crystal,
-            attempts=attempts, source_at=source_at,
+            attempts=attempts, source_at=source_at, vault=_local_vault(state),
         )
     except Exception as exc:
         logger.warning("TotalReclaw: pending-queue journal failed: %s", exc)
@@ -1574,10 +1576,10 @@ def _journal_messages(
     return token if ok else None
 
 
-def _discard_journal(token: Optional[str]) -> None:
+def _discard_journal(state: "PluginState", token: Optional[str]) -> None:
     if token:
         try:
-            _discard_pending_record(token)
+            _discard_pending_record(token, vault=_local_vault(state))
         except Exception as exc:  # pragma: no cover - never raises
             logger.debug("journal discard failed: %s", exc)
 
@@ -1654,7 +1656,7 @@ def _finalize_one_conversation(state: "PluginState", deadline: Optional[float] =
             # paused/shutdown path, or an empty answer): finalize drops the
             # buffer next, so the journal record has nothing left to protect.
             # An exception above keeps it for the next session's drain.
-            _discard_journal(token)
+            _discard_journal(state, token)
 
     eligible = crystal_gate_passes(len(all_messages), len(stored_fact_texts))
     if eligible and deadline - _clock() < _stage_estimate("crystal"):
@@ -1732,7 +1734,7 @@ def on_session_finalize(state: "PluginState", **kwargs) -> None:
     # it now instead of waiting for the next session start (#835).
     try:
         owners = _owner_addresses(state)
-        if owners and has_pending(owners):
+        if owners and has_pending(owners, vault=_local_vault(state)):
             _start_drain_worker(state)
     except Exception as exc:  # noqa: BLE001
         logger.debug("pending-extract: post-finalize worker start skipped: %s", exc)

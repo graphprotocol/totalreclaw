@@ -58,6 +58,10 @@ from totalreclaw.agent.pending_drain import (
     has_pending,
 )
 
+from tests.conftest import QUEUE_VAULT, queue_file, queue_text  # noqa: F401
+
+pytestmark = pytest.mark.usefixtures("queue_vault")
+
 
 # ---------------------------------------------------------------------------
 # 1. Error detection
@@ -99,43 +103,43 @@ def test_enqueue_then_drain_round_trips(pending_path):
         {"role": "user", "content": "hello"},
         {"role": "assistant", "content": "hi"},
     ]
-    assert enqueue_messages(owner, messages) is True
-    assert pending_path.exists()
-    assert has_pending(owner) is True
+    assert enqueue_messages(owner, messages, vault=QUEUE_VAULT) is True
+    assert queue_file(pending_path).exists()
+    assert has_pending(owner, vault=QUEUE_VAULT) is True
 
-    batches = drain_pending(owner)
+    batches = drain_pending(owner, vault=QUEUE_VAULT)
     assert len(batches) == 1
     assert batches[0] == messages
     # File removed after full drain.
-    assert not pending_path.exists()
-    assert has_pending(owner) is False
+    assert not queue_file(pending_path).exists()
+    assert has_pending(owner, vault=QUEUE_VAULT) is False
 
 
 def test_drain_filters_by_owner(pending_path):
-    enqueue_messages("0xa", [{"role": "user", "content": "a-1"}])
-    enqueue_messages("0xb", [{"role": "user", "content": "b-1"}])
-    enqueue_messages("0xa", [{"role": "user", "content": "a-2"}])
+    enqueue_messages("0xa", [{"role": "user", "content": "a-1"}], vault=QUEUE_VAULT)
+    enqueue_messages("0xb", [{"role": "user", "content": "b-1"}], vault=QUEUE_VAULT)
+    enqueue_messages("0xa", [{"role": "user", "content": "a-2"}], vault=QUEUE_VAULT)
 
-    drained_a = drain_pending("0xa")
+    drained_a = drain_pending("0xa", vault=QUEUE_VAULT)
     assert len(drained_a) == 2
     assert drained_a[0][0]["content"] == "a-1"
     assert drained_a[1][0]["content"] == "a-2"
 
     # 0xb's batch survives.
-    assert has_pending("0xb") is True
-    drained_b = drain_pending("0xb")
+    assert has_pending("0xb", vault=QUEUE_VAULT) is True
+    drained_b = drain_pending("0xb", vault=QUEUE_VAULT)
     assert len(drained_b) == 1
     assert drained_b[0][0]["content"] == "b-1"
 
 
 def test_enqueue_empty_messages_is_noop(pending_path):
-    assert enqueue_messages("0xowner", []) is True
-    assert not pending_path.exists()
+    assert enqueue_messages("0xowner", [], vault=QUEUE_VAULT) is True
+    assert not queue_file(pending_path).exists()
 
 
 def test_drain_on_missing_file_is_empty(pending_path):
-    assert pending_path.exists() is False
-    assert drain_pending("0xowner") == []
+    assert queue_file(pending_path).exists() is False
+    assert drain_pending("0xowner", vault=QUEUE_VAULT) == []
 
 
 def test_drain_skips_malformed_lines(pending_path, caplog):
@@ -149,7 +153,7 @@ def test_drain_skips_malformed_lines(pending_path, caplog):
         encoding="utf-8",
     )
     with caplog.at_level(logging.DEBUG, logger="totalreclaw.agent.pending_drain"):
-        batches = drain_pending("0xowner")
+        batches = drain_pending("0xowner", vault=QUEUE_VAULT)
     assert len(batches) == 2
     assert batches[0][0]["content"] == "ok"
     assert batches[1][0]["content"] == "ok2"
@@ -238,8 +242,8 @@ def test_auto_extract_catches_recall_shutdown_and_enqueues(pending_path):
 
     assert result == []
     # Queue file should hold the buffer.
-    assert pending_path.exists()
-    drained = drain_pending(state._client._eoa_address.lower())
+    assert queue_file(pending_path).exists()
+    drained = drain_pending(state._client._eoa_address.lower(), vault=QUEUE_VAULT)
     assert len(drained) == 1
     assert drained[0] == msgs
     # Quota warning surfaced for next-session display.
@@ -262,7 +266,7 @@ def test_auto_extract_with_clean_recall_does_not_touch_queue(pending_path):
     # the queue stays empty and no quota warning fires for the shutdown
     # path. Other warnings (e.g. LLM-config-missing) are unrelated.
     auto_extract(state, mode="turn")
-    assert not pending_path.exists()
+    assert not queue_file(pending_path).exists()
     assert state.quota_warning is None or "deferred" not in state.quota_warning
 
 
@@ -291,7 +295,7 @@ def test_on_session_start_drains_pending_into_state(pending_path, monkeypatch):
         [
             {"role": "user", "content": "queued from prior session"},
             {"role": "assistant", "content": "queued reply"},
-        ],
+        ], vault=QUEUE_VAULT
     )
 
     state = _FakeState(_FakeClient(raise_on="never"), [])
@@ -316,6 +320,6 @@ def test_on_session_start_drains_pending_into_state(pending_path, monkeypatch):
     assert drained_calls[0]["mode"] == "full"
     assert drained_calls[0]["msg_count"] == 2
     # Queue consumed.
-    assert not pending_path.exists()
+    assert not queue_file(pending_path).exists()
     # Quota warning announces the catch-up.
     assert state.quota_warning and "caught up" in state.quota_warning

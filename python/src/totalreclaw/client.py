@@ -43,6 +43,7 @@ from .relay import (
 )
 from .reranker import RerankerResult
 from .forget_guard import ForgetLedger
+from .local_files import LocalVault
 from .operations import (
     ForgetResult,
     WalletContext,
@@ -1706,6 +1707,11 @@ class TotalReclaw:
                 update_view(self, items)
         except Exception:  # noqa: BLE001 - never fail a recall over the cache
             pass
+
+    @property
+    def local_vault(self) -> LocalVault:
+        """What seals this account's local state files (#945)."""
+        return LocalVault(eoa=self._eoa_address, key=self._keys.encryption_key)
 
     @property
     def forget_ledger(self) -> ForgetLedger:
