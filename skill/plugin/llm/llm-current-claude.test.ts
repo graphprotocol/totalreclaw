@@ -49,6 +49,7 @@ await ok('Anthropic: a cut-off reply is an error, logged with model and limit, w
   for (const json of [
     { content: [{ type: 'thinking', thinking: '' }], stop_reason: 'max_tokens' },
     text('{"facts":[{"text":"SECRET-MEMORY', 'max_tokens'),
+    text('{"facts":[{"text":"SECRET-MEMORY', 'model_context_window_exceeded'),
   ]) {
     reply(json);
     const warns: string[] = [];
@@ -72,7 +73,7 @@ await ok('Anthropic: a cut-off reply is logged even when the caller passes no lo
   assert.match(warns.join('\n'), /claude-sonnet-5-6.*16000/);
 });
 await ok('OpenAI format: no temperature for anthropic/ and reasoning models', () => {
-  for (const model of ['anthropic/claude-sonnet-5.6', 'openai/gpt-5-mini', 'o4-mini', 'gpt-5']) {
+  for (const model of ['anthropic/claude-sonnet-5.6', 'openai/gpt-5-mini', 'o4-mini', 'gpt-5', 'OpenAI/GPT-5-mini', 'O4-mini']) {
     const b = buildOpenAIRequestBody({ apiKey: 'k', baseUrl: 'https://openrouter.ai/api/v1', model, apiFormat: 'openai' }, msgs, 2048, 0);
     assert.equal('temperature' in b, false, model);
   }
@@ -92,6 +93,14 @@ await ok('anthropic/ via OpenAI format: finish_reason "length" is a failed call'
   assert.ok(err instanceof LLMTruncatedError);
   assert.equal(sent.length, 1);
   assert.equal(`${warns.join('\n')}\n${(err as Error).message}`.includes('SECRET-MEMORY'), false);
+});
+await ok('any model name that contains "claude" gets the Claude rules', async () => {
+  for (const model of ['claude-sonnet-5-6', 'vertex_ai/claude-haiku-4-5', 'us.anthropic.Claude-Sonnet-5-6-v1:0']) {
+    reply(choice('partial', 'length'));
+    await assert.rejects(chatCompletion({ ...claude, model }, msgs, { maxTokens: 2000, logger: { warn: () => {} } }), LLMTruncatedError, model);
+    assert.equal(sent[0]!.max_completion_tokens, 16_000, model);
+    assert.equal('temperature' in sent[0]!, false, model);
+  }
 });
 await ok('other models keep their limit and their "length" answers', async () => {
   reply(choice('partial', 'length'));
@@ -140,30 +149,47 @@ await ok('no fallback for another model, another status, or a limit that was not
 let timeouts: number[] = [];
 const realTimeout = AbortSignal.timeout.bind(AbortSignal);
 AbortSignal.timeout = (ms: number) => { timeouts.push(ms); return realTimeout(ms); };
-async function timeOut(config: LLMClientConfig, timeoutMs?: number): Promise<unknown> {
+let now = 0;
+let calls = 0;
+/** Every request fails after `waitMs` on a fake clock: a client timeout, or an HTTP `status`. */
+async function fail(config: LLMClientConfig, waitMs: number, status?: number, timeoutMs?: number, body = 'upstream'): Promise<unknown> {
   timeouts = [];
+  calls = 0;
   globalThis.fetch = (async () => {
-    throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    calls++;
+    now += waitMs;
+    if (status === undefined) throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    return { ok: false, status, text: async () => body, headers: new Headers() } as unknown as Response;
   }) as typeof fetch;
   return chatCompletion(config, msgs, {
-    retry: { attempts: 4, baseDelayMs: 100, random: () => 0 },
+    retry: { attempts: 4, baseDelayMs: 100, random: () => 0, now: () => now },
     ...(timeoutMs ? { timeoutMs } : {}),
   }).catch((e) => e);
 }
 await ok('Anthropic format waits 120 s and repeats a timed-out call once', async () => {
-  assert.ok((await timeOut(anthropic)) instanceof LLMUpstreamOutageError);
+  assert.ok((await fail(anthropic, 120_000)) instanceof LLMUpstreamOutageError);
   assert.deepEqual(timeouts, [120_000, 120_000]);
 });
 await ok('Claude through an OpenAI-format API gets the same 120 s and one repeat', async () => {
-  await timeOut(claude);
+  await fail(claude, 120_000);
   assert.deepEqual(timeouts, [120_000, 120_000]);
 });
+await ok('a slow 429, 502, 503 or 504 is repeated once at most', async () => {
+  for (const status of [429, 502, 503, 504]) {
+    assert.ok((await fail(anthropic, 31_000, status)) instanceof LLMUpstreamOutageError);
+    assert.equal(calls, 2, String(status));
+  }
+});
+await ok('a fast API error that says "timeout" keeps the full retry count', async () => {
+  await fail(anthropic, 200, 504, undefined, 'upstream request timeout, the operation was aborted');
+  assert.equal(calls, 4);
+});
 await ok('OpenAI format keeps 30 s and the full retry count', async () => {
-  await timeOut({ ...claude, model: 'x/y' });
+  await fail({ ...claude, model: 'x/y' }, 30_500);
   assert.deepEqual(timeouts, [30_000, 30_000, 30_000, 30_000]);
 });
 await ok('an explicit short timeout is kept, with the full retry count', async () => {
-  await timeOut(anthropic, 8_000);
+  await fail(anthropic, 8_000, undefined, 8_000);
   assert.deepEqual(timeouts, [8_000, 8_000, 8_000, 8_000]);
 });
 await ok('the extractor leaves the timeout to chatCompletion', async () => {

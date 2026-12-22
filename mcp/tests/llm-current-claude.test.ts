@@ -77,7 +77,8 @@ describe('Anthropic format', () => {
   test.each([
     ['no text block', { content: [{ type: 'thinking', thinking: '' }], stop_reason: 'max_tokens' }],
     ['a partial text block', text('{"facts":[{"text":"SECRET-MEMORY', 'max_tokens')],
-  ])('a reply cut off at max_tokens with %s is an error, logged with model and limit', async (_n, json) => {
+    ['a full context window', text('{"facts":[{"text":"SECRET-MEMORY', 'model_context_window_exceeded')],
+  ])('a cut-off reply with %s is an error, logged with model and limit', async (_n, json) => {
     reply(json);
     const warns: string[] = [];
     const err = await chatCompletion(anthropic, MSGS, { logger: { warn: (m) => warns.push(m) } }).catch((e) => e);
@@ -91,7 +92,7 @@ describe('Anthropic format', () => {
 });
 
 describe('OpenAI format', () => {
-  test.each(['anthropic/claude-sonnet-5.6', 'openai/gpt-5-mini', 'o4-mini', 'gpt-5'])(
+  test.each(['anthropic/claude-sonnet-5.6', 'openai/gpt-5-mini', 'o4-mini', 'gpt-5', 'OpenAI/GPT-5-mini', 'O4-mini'])(
     '%s: no temperature',
     async (model) => {
       reply({ choices: [{ message: { content: 'ok' } }] });
@@ -104,6 +105,20 @@ describe('OpenAI format', () => {
     reply({ choices: [{ message: { content: 'ok' } }] });
     await chatCompletion(openai(model), MSGS);
     expect(sent[0].temperature).toBe(0);
+  });
+});
+
+describe.each([
+  'claude-sonnet-5-6',
+  'vertex_ai/claude-haiku-4-5',
+  'us.anthropic.Claude-Sonnet-5-6-v1:0',
+])('a Claude name without the anthropic/ prefix: %s', (model) => {
+  test('gets the Claude rules', async () => {
+    reply({ choices: [{ message: { content: 'partial' }, finish_reason: 'length' }] });
+    const err = await chatCompletion(openai(model), MSGS, { maxTokens: 2000, logger: { warn: () => {} } }).catch((e) => e);
+    expect(err).toBeInstanceOf(LLMTruncatedError);
+    expect(sent[0].max_completion_tokens).toBe(16_000);
+    expect('temperature' in sent[0]).toBe(false);
   });
 });
 
@@ -137,43 +152,84 @@ describe('Claude behind an OpenAI-format API (anthropic/...)', () => {
   });
 });
 
-describe('timeouts', () => {
-  const calls: number[] = [];
-  let spy: jest.SpyInstance;
+describe('long waits', () => {
+  let now = 0;
+  let calls = 0;
+  let timeout: jest.SpyInstance;
+  let clock: jest.SpyInstance;
   beforeEach(() => {
-    calls.length = 0;
-    spy = jest.spyOn(AbortSignal, 'timeout');
-    global.fetch = jest.fn(async () => {
-      calls.push(1);
-      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
-    }) as unknown as typeof fetch;
+    now = 1_000_000;
+    calls = 0;
+    timeout = jest.spyOn(AbortSignal, 'timeout');
+    clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
   });
-  afterEach(() => spy.mockRestore());
+  afterEach(() => {
+    timeout.mockRestore();
+    clock.mockRestore();
+  });
+  /** Every request fails after `waitMs` on the fake clock. */
+  function fail(waitMs: number, status?: number, body = 'upstream'): void {
+    global.fetch = jest.fn(async () => {
+      calls++;
+      now += waitMs;
+      if (status === undefined) throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+      return { ok: false, status, text: async () => body } as unknown as Response;
+    }) as unknown as typeof fetch;
+  }
   const run = (config: LLMClientConfig, timeoutMs?: number) =>
     chatCompletion(config, MSGS, {
       retry: { attempts: 4, baseDelayMs: 100 },
       ...(timeoutMs ? { timeoutMs } : {}),
     }).catch((e) => e);
+  const waits = () => timeout.mock.calls.map((c) => c[0]);
 
   test('Anthropic format waits 120 s by default and repeats a timed-out call once', async () => {
+    fail(120_000);
     expect(await run(anthropic)).toBeInstanceOf(LLMUpstreamOutageError);
-    expect(spy.mock.calls.map((c) => c[0])).toEqual([120_000, 120_000]);
-    expect(calls).toHaveLength(2);
+    expect(waits()).toEqual([120_000, 120_000]);
+    expect(calls).toBe(2);
   });
 
   test('Claude through an OpenAI-format API gets the same 120 s and one repeat', async () => {
+    fail(120_000);
     await run(openai('anthropic/claude-sonnet-5.6'));
-    expect(spy.mock.calls.map((c) => c[0])).toEqual([120_000, 120_000]);
+    expect(waits()).toEqual([120_000, 120_000]);
+  });
+
+  test.each([429, 502, 503, 504])('a slow %i is repeated once at most', async (status) => {
+    fail(31_000, status);
+    expect(await run(anthropic)).toBeInstanceOf(LLMUpstreamOutageError);
+    expect(calls).toBe(2);
+  });
+
+  test('a slow 504 and a timeout count together', async () => {
+    const answers = [504, undefined];
+    global.fetch = jest.fn(async () => {
+      const status = answers[Math.min(calls++, 1)];
+      now += status ? 45_000 : 120_000;
+      if (!status) throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+      return { ok: false, status, text: async () => 'upstream' } as unknown as Response;
+    }) as unknown as typeof fetch;
+    await run(anthropic);
+    expect(calls).toBe(2);
+  });
+
+  test('a fast API error that says "timeout" keeps the full retry count', async () => {
+    fail(200, 504, 'upstream request timeout, the operation was aborted');
+    await run(anthropic);
+    expect(calls).toBe(4);
   });
 
   test('OpenAI format keeps 30 s and the full retry count', async () => {
+    fail(30_500);
     await run(openai('gpt-4.1-mini'));
-    expect(spy.mock.calls.map((c) => c[0])).toEqual([30_000, 30_000, 30_000, 30_000]);
+    expect(waits()).toEqual([30_000, 30_000, 30_000, 30_000]);
   });
 
   test('an explicit short timeout is kept, with the full retry count', async () => {
+    fail(8_000);
     await run(anthropic, 8_000);
-    expect(spy.mock.calls.map((c) => c[0])).toEqual([8_000, 8_000, 8_000, 8_000]);
+    expect(waits()).toEqual([8_000, 8_000, 8_000, 8_000]);
   });
 });
 

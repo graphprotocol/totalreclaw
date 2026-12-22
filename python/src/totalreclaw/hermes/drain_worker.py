@@ -98,6 +98,7 @@ def make_worker_state(live):
     st._extraction_outage_streak = 0
     st._extraction_requeued = False
     st._extraction_llm_outage = False
+    st._extraction_llm_cut_off = False
     return st
 
 

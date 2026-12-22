@@ -83,6 +83,7 @@ def test_anthropic_returns_the_text_block_after_a_thinking_block():
     [
         {"content": [{"type": "thinking", "thinking": ""}], "stop_reason": "max_tokens"},
         _text('{"facts":[{"text":"SECRET-MEMORY', "max_tokens"),
+        _text('{"facts":[{"text":"SECRET-MEMORY', "model_context_window_exceeded"),
     ],
 )
 def test_anthropic_cut_off_reply_raises_and_logs_model_and_limit(reply, caplog):
@@ -93,9 +94,9 @@ def test_anthropic_cut_off_reply_raises_and_logs_model_and_limit(reply, caplog):
     assert "SECRET-MEMORY" not in caplog.text + str(err.value)
 
 
-def test_cut_off_extraction_keeps_the_window():
-    """A cut-off reply is reported as a failed call, like an outage, so the
-    caller does not count the messages as looked at."""
+def test_cut_off_extraction_has_its_own_outcome():
+    """A cut-off reply is a failed call, so the messages do not count as looked
+    at. It is not an outage: the LLM answered."""
     outcome: dict = {}
 
     async def cut_off(*args, **kwargs):
@@ -110,11 +111,12 @@ def test_cut_off_extraction_keeps_the_window():
             extract_facts_llm(messages, "turn", llm_config=ANTHROPIC, outcome=outcome)
         )
     assert facts == []
-    assert outcome["llm"] == "outage"
+    assert outcome["llm"] == "truncated"
 
 
 @pytest.mark.parametrize(
-    "model", ["anthropic/claude-sonnet-5.6", "openai/gpt-5-mini", "o4-mini", "gpt-5"]
+    "model",
+    ["anthropic/claude-sonnet-5.6", "openai/gpt-5-mini", "o4-mini", "gpt-5", "OpenAI/GPT-5-mini", "O4-mini"],
 )
 def test_openai_format_omits_temperature(model):
     _, sent = _run({"choices": [{"message": {"content": "ok"}}]}, _openai(model))
@@ -145,6 +147,18 @@ def test_claude_via_openai_format_length_is_a_failed_call(caplog):
         _run(reply, _openai("anthropic/claude-sonnet-5.6"))
     assert "anthropic/claude-sonnet-5.6" in caplog.text
     assert "SECRET-MEMORY" not in caplog.text + str(err.value)
+
+
+@pytest.mark.parametrize(
+    "model",
+    ["claude-sonnet-5-6", "vertex_ai/claude-haiku-4-5", "us.anthropic.Claude-Sonnet-5-6-v1:0"],
+)
+def test_any_claude_name_gets_the_claude_rules(model):
+    """Not only the ``anthropic/`` prefix."""
+    result, sent = _scripted([(200, _choice("partial", "length"))], _openai(model), max_tokens=2000)
+    assert isinstance(result, LLMTruncatedError)
+    assert sent[0]["max_completion_tokens"] == 16_000
+    assert "temperature" not in sent[0]
 
 
 def test_other_models_keep_their_limit_and_their_length_answers():

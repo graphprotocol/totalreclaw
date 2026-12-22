@@ -1254,11 +1254,11 @@ ANTHROPIC_MIN_MAX_TOKENS = 16_000
 
 
 class LLMTruncatedError(RuntimeError):
-    """The reply was cut off at ``max_tokens``: a failed call, not an empty answer."""
+    """The reply was cut off at a token limit: a failed call, not an empty answer."""
 
     def __init__(self, model: str, max_tokens: int):
         super().__init__(
-            f"LLM reply cut off at max_tokens (model={model}, max_tokens={max_tokens}); "
+            f"LLM reply cut off at a token limit (model={model}, max_tokens={max_tokens}); "
             "nothing was taken from it"
         )
 
@@ -1676,15 +1676,16 @@ _JSON_OBJECT_PROVIDER_HINTS: tuple[str, ...] = (
 
 
 def _is_claude_via_openai_format(model: str) -> bool:
-    """Claude behind an OpenAI-format API such as OpenRouter (``anthropic/...``):
-    it thinks, rejects ``temperature`` and needs the higher limit (#917)."""
-    return model.lower().startswith("anthropic/")
+    """Claude behind an OpenAI-format API such as OpenRouter, recognised by
+    "claude" anywhere in the model name: it thinks, rejects ``temperature`` and
+    needs the higher limit (#917)."""
+    return "claude" in model.lower()
 
 
 def _rejects_temperature(model: str) -> bool:
     """OpenAI-format models that answer 400 to a ``temperature``.
 
-    Claude behind OpenRouter (``anthropic/...``, #917) and OpenAI reasoning
+    Claude behind OpenRouter (#917) and OpenAI reasoning
     models (``o*``, ``gpt-5*``, unprefixed or ``openai/``), the same rule as
     the TypeScript clients.
     """
@@ -1965,7 +1966,7 @@ async def _call_anthropic(
         )
         resp.raise_for_status()
         data = resp.json()
-        if data.get("stop_reason") == "max_tokens":
+        if data.get("stop_reason") in ("max_tokens", "model_context_window_exceeded"):
             error = LLMTruncatedError(config.model, limit)
             logger.warning("%s", error)
             raise error

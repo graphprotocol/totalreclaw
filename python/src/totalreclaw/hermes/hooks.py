@@ -911,6 +911,7 @@ def _drain_batches(state: "PluginState", batches: list) -> int:
         try:
             state._extraction_requeued = False
             state._extraction_llm_outage = False
+            state._extraction_llm_cut_off = False
             state._extraction_outage_streak = attempts
             state._requeue_crystal = want_crystal
         except Exception:
@@ -929,6 +930,10 @@ def _drain_batches(state: "PluginState", batches: list) -> int:
 
         outage = getattr(state, "_extraction_llm_outage", False) is True
         requeued = getattr(state, "_extraction_requeued", False) is True
+        # A cut-off reply (#917): this batch has not landed even when it was
+        # given up, and the LLM is up, so the other batches are not touched.
+        if getattr(state, "_extraction_llm_cut_off", False) is True:
+            requeued = True
 
         # A finalize that ran out of time deferred this segment's Crystal too.
         # Its length gate was decided then, so do not re-run it on this
