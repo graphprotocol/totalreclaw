@@ -115,7 +115,7 @@
 //! its original first character is uppercase or any character is numeric.
 
 use std::cell::OnceCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 use regex::Regex;
@@ -816,7 +816,7 @@ pub fn split_units(text: &str) -> Vec<&str> {
 /// "takes", "plan" and "planning". Removes one of `ing`, `ed`, `es`, `s`, then
 /// a final `e`, then halves a double end consonant. A step applies only when at
 /// least 3 letters with a vowel stay. A token with a digit is not folded. For
-/// the overlap test only: unrelated words can meet ("car", "care").
+/// [`found_in`] only: unrelated words can meet ("new", "news").
 fn fold_word(token: &str) -> &str {
     if token.chars().any(char::is_numeric) {
         return token;
@@ -838,8 +838,27 @@ fn fold_word(token: &str) -> &str {
     }
 }
 
-fn folded(tokens: &BTreeSet<String>) -> BTreeSet<String> {
-    tokens.iter().map(|t| fold_word(t).to_string()).collect()
+/// Words grouped by their folded form.
+type Forms = BTreeMap<String, Vec<String>>;
+
+fn forms(tokens: &BTreeSet<String>) -> Forms {
+    let mut out = Forms::new();
+    for t in tokens {
+        out.entry(fold_word(t).to_string())
+            .or_default()
+            .push(t.clone());
+    }
+    out
+}
+
+/// The one comparison of words, used by the mention test and the tag rule:
+/// `word` meets a word of `others` with the same folded form, unless one of the
+/// two is exactly the other plus "e" ("car" / "care").
+fn found_in(word: &str, others: &Forms) -> bool {
+    others.get(fold_word(word)).is_some_and(|same| {
+        same.iter()
+            .any(|o| o.strip_suffix('e') != Some(word) && word.strip_suffix('e') != Some(o.as_str()))
+    })
 }
 
 /// The tokens of one forgotten entry, computed once.
@@ -847,7 +866,7 @@ pub(crate) struct Needle<'a> {
     pub id: &'a str,
     pub tokens: BTreeSet<String>,
     pub anchors: BTreeSet<String>,
-    folded: BTreeSet<String>,
+    forms: Forms,
     /// [`normalize_fact_text`] of the forgotten text.
     norm: String,
 }
@@ -859,7 +878,7 @@ pub(crate) fn needles(entries: &[ForgottenEntry]) -> Vec<Needle<'_>> {
             let (tokens, anchors) = guard_tokens_with_anchors(&e.text);
             Needle {
                 id: &e.id,
-                folded: folded(&tokens),
+                forms: forms(&tokens),
                 tokens,
                 anchors,
                 norm: normalize_fact_text(&e.text),
@@ -868,12 +887,23 @@ pub(crate) fn needles(entries: &[ForgottenEntry]) -> Vec<Needle<'_>> {
         .collect()
 }
 
-/// `a` is the forgotten text's folded token set, `b` the other text's.
-fn overlaps(a: &BTreeSet<String>, b: &BTreeSet<String>) -> bool {
+impl Needle<'_> {
+    /// True when `words` is not empty and each of them is in the forgotten fact.
+    pub(crate) fn holds_all(&self, words: &BTreeSet<String>) -> bool {
+        !words.is_empty() && words.iter().all(|w| found_in(w, &self.forms))
+    }
+}
+
+/// `a` is the forgotten text's words, `b` the other text's. Forms of one word
+/// count once.
+fn overlaps(a: &Forms, b: &Forms) -> bool {
     if a.is_empty() {
         return false;
     }
-    let shared = a.intersection(b).count();
+    let shared = a
+        .values()
+        .filter(|words| words.iter().any(|w| found_in(w, b)))
+        .count();
     shared == a.len() || (shared >= 2 && shared * 2 >= a.len())
 }
 
@@ -881,7 +911,7 @@ fn overlaps(a: &BTreeSet<String>, b: &BTreeSet<String>) -> bool {
 pub(crate) struct Haystack<'a> {
     text: &'a str,
     tokens: BTreeSet<String>,
-    folded: BTreeSet<String>,
+    forms: Forms,
     clauses: OnceCell<Vec<(BTreeSet<String>, usize)>>,
 }
 
@@ -890,14 +920,14 @@ impl<'a> Haystack<'a> {
         let tokens = guard_tokens(text);
         Self {
             text,
-            folded: folded(&tokens),
+            forms: forms(&tokens),
             tokens,
             clauses: OnceCell::new(),
         }
     }
 
     fn mentions(&self, needle: &Needle<'_>) -> bool {
-        if !overlaps(&needle.folded, &self.folded) {
+        if !overlaps(&needle.forms, &self.forms) {
             return false;
         }
         if !adds_relation_word(&needle.tokens, &self.tokens) {
@@ -909,7 +939,7 @@ impl<'a> Haystack<'a> {
             .get_or_init(|| candidate_clauses(self.text))
             .iter()
             .any(|(tokens, _)| {
-                overlaps(&needle.folded, &folded(tokens))
+                overlaps(&needle.forms, &forms(tokens))
                     && !adds_relation_word(&needle.tokens, tokens)
             })
     }

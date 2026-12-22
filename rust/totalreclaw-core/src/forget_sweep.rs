@@ -298,7 +298,7 @@ impl Cleaner<'_> {
             return true;
         }
         let words = guard::guard_tokens(item);
-        self.hit && !words.is_empty() && self.needles.iter().any(|n| words.is_subset(&n.tokens))
+        self.hit && self.needles.iter().any(|n| n.holds_all(&words))
     }
 
     /// `value` without its hit units, or `None` when no unit hits. Each kept

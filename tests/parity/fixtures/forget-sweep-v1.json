@@ -1363,6 +1363,39 @@
    }
   },
   {
+   "name": "tags_are_compared_like_words_in_a_mention",
+   "entries": [
+    {
+     "id": "f1",
+     "text": "User likes scuba diving"
+    },
+    {
+     "id": "f2",
+     "text": "User has a car"
+    }
+   ],
+   "blob": "{\"id\":\"old\",\"text\":\"We talked. They went scuba diving. The car is new.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"embedding_model_id\":\"m\",\"metadata\":{\"subtype\":\"session_crystal\",\"topics_discussed\":[\"dive\",\"cars\",\"care\",\"budget\"]}}",
+   "expected": {
+    "dropped": 4,
+    "blob": {
+     "id": "old",
+     "text": "We talked.",
+     "type": "summary",
+     "source": "derived",
+     "created_at": "2026-01-01T00:00:00Z",
+     "schema_version": "1.0",
+     "embedding_model_id": "m",
+     "metadata": {
+      "subtype": "session_crystal",
+      "topics_discussed": [
+       "care",
+       "budget"
+      ]
+     }
+    }
+   }
+  },
+  {
    "name": "tags_alone_do_not_make_a_hit",
    "entries": [
     {
