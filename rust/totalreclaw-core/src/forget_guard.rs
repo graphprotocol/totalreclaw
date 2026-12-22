@@ -931,10 +931,13 @@ fn fold_word(token: &str) -> String {
         return word;
     }
     let strip = |word, ending: &str| str::strip_suffix(word, ending).filter(|s| keeps(s));
-    let mut word = strip(token, "s").unwrap_or(token);
-    word = strip(word, "ing")
-        .or_else(|| strip(word, "ed"))
-        .unwrap_or(word);
+    // "-eds" is not a plural of an "-ed" form: "speeds" is "speed".
+    let mut word = match strip(token, "s") {
+        Some(one) => strip(one, "ing").unwrap_or(one),
+        None => strip(token, "ing")
+            .or_else(|| strip(token, "ed"))
+            .unwrap_or(token),
+    };
     word = strip(word, "e").unwrap_or(word);
     let vowel = |c: char| "aeiouy".contains(c);
     let mut end = word.chars().rev();

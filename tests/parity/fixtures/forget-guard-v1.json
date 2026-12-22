@@ -1775,6 +1775,17 @@
       "expected": null
     },
     {
+      "name": "a_plural_ending_in_eds_is_not_a_past_form",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has speeding tickets"
+        }
+      ],
+      "text": "User speeds past a ticket",
+      "expected": "f1"
+    },
+    {
       "name": "plural_of_an_ing_word",
       "entries": [
         {
