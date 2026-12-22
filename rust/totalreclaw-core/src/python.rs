@@ -145,6 +145,7 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_plan_forget_sweep, m)?)?;
     m.add_function(wrap_pyfunction!(py_row_kind, m)?)?;
     m.add_function(wrap_pyfunction!(py_row_hits, m)?)?;
+    m.add_function(wrap_pyfunction!(py_rows_hits, m)?)?;
     m.add_function(wrap_pyfunction!(py_clean_summary, m)?)?;
     m.add_function(wrap_pyfunction!(py_forget_user_note, m)?)?;
     m.add_function(wrap_pyfunction!(py_forget_next_step, m)?)?;

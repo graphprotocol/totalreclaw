@@ -90,6 +90,8 @@ fn summarize(plan: &Value) -> Value {
             .collect()
     };
     json!({
+        "unreadable": plan["unreadable"],
+        "weak_target": plan["weak_target"],
         "tombstone": plan["tombstone"],
         "rewrite": pick("rewrite", &["id", "dropped"]),
         "remaining": pick("remaining", &["id", "kind", "pinned"]),
@@ -126,6 +128,10 @@ fn clean_kind_hit_and_message_vectors() {
     for c in cases(&f, "row_hits_cases") {
         let got = fs::row_hits(s(&c["blob"]), &entries(&c["entries"]));
         assert_eq!(json!(got), c["expected"], "hits {}", c["name"]);
+    }
+    for c in cases(&f, "rows_hits_cases") {
+        let out = fs::rows_hits_json(&c["rows"].to_string(), &c["entries"].to_string()).unwrap();
+        assert_eq!(parse(out), c["expected"], "rows {}", c["name"]);
     }
     for c in cases(&f, "user_note_cases") {
         let got = fs::forget_user_note(c["deleted"].as_bool().unwrap(), c["reason"].as_str());
@@ -164,7 +170,7 @@ fn clean_summary_keeps_unknown_keys_and_large_numbers_byte_for_byte() {
         kept.join(",")
     );
     let cleaned = fs::clean_summary(&blob, &secret_entries()).unwrap();
-    assert_eq!(cleaned.dropped, 2);
+    assert_eq!(cleaned.dropped.len(), 2);
     for part in kept {
         assert!(cleaned.blob.contains(part), "lost {part}: {}", cleaned.blob);
     }
@@ -211,10 +217,11 @@ fn errors_and_debug_output_hold_no_memory_text() {
             cosine: None,
         },
     ];
-    let plan = fs::plan_forget_sweep(&entry, true, &rows);
+    let plan = fs::plan_forget_sweep(&entry, true, &rows).unwrap();
     assert_eq!((plan.rewrite.len(), plan.remaining.len()), (1, 1));
     let cleaned = fs::clean_summary(&crystal.to_string(), &[]).unwrap();
     let debug = format!("{entry:?} {row:?} {plan:?} {cleaned:?}");
+    assert_eq!(plan.rewrite[0].dropped.len(), 1);
     assert!(!debug.contains(SECRET) && !debug.contains("Kept"), "{debug}");
 }
 
@@ -255,6 +262,33 @@ fn bad_empty_and_huge_input_does_not_panic() {
 }
 
 #[test]
+fn a_target_without_text_is_an_error() {
+    for target in [r#"{"id":"t"}"#, r#"{"id":"t","text":"  "}"#] {
+        assert!(fs::plan_forget_sweep_json(target, true, "[]").is_err());
+    }
+}
+
+/// The dropped sentences are memory content: they reach the plan, not `Debug`.
+#[test]
+fn many_rows_and_a_full_ledger_stay_fast() {
+    let ledger: Vec<fg::ForgottenEntry> = entries(&Value::Array(
+        (0..500)
+            .map(|n| json!({"id": format!("f{n}"), "text": format!("User keeps item{n} in the shed{n} near Porto")}))
+            .collect(),
+    ));
+    let rows: Vec<fs::SweepRow> = (0..200)
+        .map(|n| fs::SweepRow {
+            id: format!("r{n}"),
+            blob: json!({"text": format!("User planned a long weekend walk number {n} with good food")}).to_string(),
+            cosine: None,
+        })
+        .collect();
+    let start = std::time::Instant::now();
+    assert!(fs::rows_hits(&rows, &ledger).is_empty());
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}
+
+#[test]
 fn a_duplicate_row_is_planned_once() {
     let e = secret_entries().remove(0);
     let row = fs::SweepRow {
@@ -262,6 +296,6 @@ fn a_duplicate_row_is_planned_once() {
         blob: format!("User is {SECRET}"),
         cosine: None,
     };
-    let plan = fs::plan_forget_sweep(&e, false, &[row.clone(), row]);
+    let plan = fs::plan_forget_sweep(&e, false, &[row.clone(), row]).unwrap();
     assert_eq!(plan.tombstone, vec!["c"]);
 }

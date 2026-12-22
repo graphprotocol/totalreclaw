@@ -53,11 +53,13 @@ for (const c of guard.write_cases) {
   check(JSON.parse(out), c.expected, `write:${c.name}`);
 }
 
-type Item = { id: string; dropped?: number; kind?: string; pinned?: boolean };
+type Item = { id: string; dropped?: string[]; kind?: string; pinned?: boolean };
 for (const c of sweep.sweep_cases) {
   const plan = JSON.parse(wasm.planForgetSweep(J(c.target), c.target_active, J(c.rows)));
   check(
     {
+      unreadable: plan.unreadable,
+      weak_target: plan.weak_target,
       tombstone: plan.tombstone,
       rewrite: plan.rewrite.map((r: Item) => ({ id: r.id, dropped: r.dropped })),
       remaining: plan.remaining.map((r: Item) => ({ id: r.id, kind: r.kind, pinned: r.pinned })),
@@ -76,6 +78,9 @@ for (const c of sweep.row_kind_cases) {
 }
 for (const c of sweep.row_hits_cases) {
   check(wasm.rowHits(c.blob, J(c.entries)), c.expected, `hits:${c.name}`);
+}
+for (const c of sweep.rows_hits_cases) {
+  check(JSON.parse(wasm.rowsHits(J(c.rows), J(c.entries))), c.expected, `rows:${c.name}`);
 }
 for (const c of sweep.user_note_cases) {
   check(wasm.forgetUserNote(c.deleted, c.reason ?? undefined), c.expected, `user_note:${c.reason}`);
