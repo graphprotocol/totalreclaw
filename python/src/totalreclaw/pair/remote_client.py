@@ -512,7 +512,7 @@ async def await_phrase_upload(
                 await ws.close()
             except Exception:
                 pass
-        raise RuntimeError(f"pair.relay: unrecognised payload_type '{str(payload_type)[:16]}'")
+        raise RuntimeError("pair.relay: unrecognised payload_type")
 
     if not isinstance(client_pubkey, str) or not isinstance(nonce, str) or not isinstance(
         ciphertext, str
@@ -574,7 +574,7 @@ async def await_phrase_upload(
             logger.warning(
                 "pair.remote_client: bundle validation failed for token=%s…: %s",
                 session.token[:8],
-                err,
+                type(err).__name__,
             )
             try:
                 await ws.send(json.dumps({"type": "nack", "error": "invalid_bundle"}))
@@ -608,7 +608,9 @@ async def await_phrase_upload(
         try:
             result = await complete_pairing_bundle(bundle)
         except Exception as err:
-            logger.error("pair.remote_client: complete_pairing_bundle raised: %r", err)
+            logger.error(
+                "pair.remote_client: complete_pairing_bundle raised: %s", type(err).__name__
+            )
             try:
                 await ws.send(json.dumps({"type": "nack", "error": "completion_failed"}))
             finally:
@@ -649,7 +651,9 @@ async def await_phrase_upload(
         try:
             result = await complete_pairing(phrase)
         except Exception as err:
-            logger.error("pair.remote_client: complete_pairing raised: %r", err)
+            logger.error(
+                "pair.remote_client: complete_pairing raised: %s", type(err).__name__
+            )
             if wallet_task is not None:
                 wallet_task.cancel()
             try:

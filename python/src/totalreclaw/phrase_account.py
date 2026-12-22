@@ -12,8 +12,8 @@ from typing import Any, Callable, Tuple, TypeVar
 DERIVATION_PATH = "m/44'/60'/0'/0/0"
 
 INVALID_PHRASE_MESSAGE = (
-    "This recovery phrase cannot be read. It must be BIP-39 words with single "
-    "spaces between them."
+    "This recovery phrase cannot be read. Check for a wrong word or a wrong "
+    "checksum. The words need single spaces between them."
 )
 GENERATION_FAILED_MESSAGE = "Could not generate a recovery phrase."
 

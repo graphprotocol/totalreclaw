@@ -47,7 +47,7 @@ import json
 import logging
 import os
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Optional, Protocol
 
@@ -255,7 +255,7 @@ class ExternalCredentialProvider:
     would create two competing sources of truth.
     """
 
-    inline_json: Optional[str]
+    inline_json: Optional[str] = field(repr=False)
     file_path: Optional[Path]
 
     @property

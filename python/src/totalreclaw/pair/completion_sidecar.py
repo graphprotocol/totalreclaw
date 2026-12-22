@@ -564,9 +564,9 @@ async def _drive_full_pair_session(
 
                 abort_credentials_replace(kept)
             logger.error(
-                "pair.sidecar: state.configure failed token=%s… err=%r",
+                "pair.sidecar: state.configure failed token=%s… err=%s",
                 token_tag,
-                err,
+                type(err).__name__,
             )
             return {"state": "error", "error": str(err)}
 
@@ -807,7 +807,7 @@ def _main(argv: Optional[list[str]] = None) -> int:
         logger.info("pair.sidecar: SIGINT — aborting")
         return 130
     except Exception as err:
-        logger.exception("pair.sidecar: unhandled error: %r", err)
+        logger.error("pair.sidecar: unhandled error: %s", type(err).__name__)
         return 1
     return 0
 

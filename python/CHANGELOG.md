@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Error messages never contain any part of the recovery phrase (#926).** Every call that receives the phrase now raises a fixed message in place of the library's own. The same phrases are accepted and give the same addresses. Error messages, logs, printed text and object printouts also leave out the contents of credential files and pairing payloads; a file that is not UTF-8 is reported as corrupt.
+- **Error messages never contain any part of the recovery phrase (#926).** Every call that receives the phrase now raises a fixed message in place of the library's own. The same phrases are accepted and give the same addresses. Error messages, logs, printed text and object printouts also leave out the contents of credential files and pairing payloads; a file that is not UTF-8 is reported as corrupt. Logs name only the error class where an error could carry such contents, and the local pair page gets a fixed `completion_failed`.
 
 - **The pairing-QR test checks structure instead of a byte snapshot.** `tests/test_pair_qr.py` no longer pins one `qrcode` version's output, so qrcode 8.3's new mask choice (same URL, different but valid pattern) no longer fails CI. No package change.
 

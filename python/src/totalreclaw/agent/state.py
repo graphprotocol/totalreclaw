@@ -380,9 +380,11 @@ class AgentState:
             self._configure_from_v2_credentials(creds)
             return
         if version is not None:
+            # A number as it is; for anything else only its type (#926).
+            shown = version if type(version) is int else type(version).__name__
             raise ValueError(
                 f"credentials.json (or the credential-provider payload) has "
-                f"an unrecognised version={repr(version)[:16]}. Expected 2 (a "
+                f"an unrecognised version={shown}. Expected 2 (a "
                 f"derived-bundle-v1 bundle) or no version key at all "
                 f"(legacy plaintext/keychain-wrapped mnemonic). Refusing to "
                 f"guess — an unknown version is never silently treated as "
@@ -448,7 +450,14 @@ class AgentState:
             except credentials_wrap.KeychainEntryMissing as err:
                 logger.warning("%s", str(err))
                 return
-            secret = _json.loads(secret_json)
+            try:
+                secret = _json.loads(secret_json)
+            except ValueError:
+                secret = None
+            if not isinstance(secret, dict):
+                # Raised outside the except block: the decode error holds
+                # the whole keychain entry.
+                raise ValueError("The keychain entry for this bundle is not a JSON object.")
             # Build a CLEAN bundle dict containing only the canonical
             # BundleWire fields — core's parse_bundle_v1 rejects any extra
             # field (deny_unknown_fields, #587 review), so the discovery
