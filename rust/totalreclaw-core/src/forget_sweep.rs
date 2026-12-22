@@ -29,6 +29,8 @@
 //! 7. The first summary pair ignores the byte limit. If the relay refuses that
 //!    batch, send the target tombstone alone.
 //! 8. Repeat a forget of the same id until nothing more is removed.
+//! 9. Show the agent `dropped`, for `rewrite` and for `emptied`.
+//! 10. Call [`rows_hits`] with at most 200 rows at a time.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -37,7 +39,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::Value;
 
-use crate::forget_guard::{self as guard, split_units, ForgottenEntry, Haystack, Needles};
+use crate::forget_guard::{
+    self as guard, split_units, ForgottenEntry, Haystack, Needle, Needles,
+};
 use crate::write_gate::normalize_fact_text;
 
 /// Most calls in the one batch a forget sends.
@@ -686,10 +690,12 @@ pub fn plan_forget_sweep(
     }
     let needles = guard::needles(std::slice::from_ref(target));
     let needle = &needles.list[0];
+    let parts = guard::unit_needles(&target.id, &target.text);
+    let conflicts = conflicting_ids(rows);
     let norm = normalize_fact_text(&target.text);
 
     let mut plan = SweepPlan {
-        weak_target: needle.tokens.is_empty(),
+        weak_target: needle.tokens.is_empty() || guard::has_unspaced_script(&target.text),
         ..SweepPlan::default()
     };
     let mut batch = Batch::default();
@@ -709,6 +715,12 @@ pub fn plan_forget_sweep(
             continue;
         }
         let row = read_row(&input.blob);
+        // Two contents under one id: neither is known to be the row, so it is
+        // not touched.
+        if conflicts.contains(input.id.as_str()) && row.kind != RowKind::Digest {
+            plan.unreadable.push(input.id.clone());
+            continue;
+        }
         let same = row.kind == RowKind::Fact
             && !norm.is_empty()
             && normalize_fact_text(&row.text) == norm;
@@ -721,12 +733,18 @@ pub fn plan_forget_sweep(
                 let hit = row_has_hit(&row, &needles);
                 if hit && !row.pinned {
                     summaries.push((input, row));
-                } else if hit || row_vetoed(&row, &needles) {
+                } else if hit || row_vetoed(&row, &needles) || states_a_part(&row, &parts) {
                     plan.remaining.push(remaining(&input.id, &row));
                 }
             }
             RowKind::Fact => {
-                if same && !row.pinned {
+                // A copy that also says something else is shown, not removed.
+                if same
+                    && !row.pinned
+                    && other_content(&input.blob)
+                        .iter()
+                        .all(|s| needles.hit(&Haystack::new(s)) || needles.is_sentence(s))
+                {
                     removals.push((input, row));
                     continue;
                 }
@@ -739,6 +757,7 @@ pub fn plan_forget_sweep(
                     || paraphrase
                     || row_has_hit(&row, &needles)
                     || row_vetoed(&row, &needles)
+                    || states_a_part(&row, &parts)
                 {
                     plan.remaining.push(remaining(&input.id, &row));
                 } else if let Some(c) = cosine.filter(|c| *c >= SIMILAR_MIN_COSINE) {
@@ -772,7 +791,9 @@ pub fn plan_forget_sweep(
             }
             // What is left can still state the fact: keep the summary as it
             // is and show it.
-            Some(cleaned) if cleaned.dropped.is_empty() || still_states(&cleaned, &needles) => false,
+            Some(cleaned) if cleaned.dropped.is_empty() || still_states(&cleaned, &needles, &parts) => {
+                false
+            }
             Some(cleaned) => {
                 let fits = batch.pair(&cleaned);
                 if fits {
@@ -797,11 +818,67 @@ pub fn plan_forget_sweep(
     Ok(plan)
 }
 
-/// True when a cleaned summary still hits, or is kept from a hit only by a
-/// relation word.
-fn still_states(cleaned: &CleanedSummary, needles: &Needles<'_>) -> bool {
+/// True when a cleaned summary still hits, is kept from a hit only by a
+/// relation word, or states one sentence of the forgotten text.
+fn still_states(cleaned: &CleanedSummary, needles: &Needles<'_>, parts: &[Needle<'_>]) -> bool {
     let row = read_row(&cleaned.blob);
-    row_has_hit(&row, needles) || row_vetoed(&row, needles)
+    row_has_hit(&row, needles) || row_vetoed(&row, needles) || states_a_part(&row, parts)
+}
+
+/// True when a string of the row, or in a summary one of its sentences, hits
+/// one sentence of the forgotten text. It only ever puts a row in `remaining`.
+fn states_a_part(row: &Row, parts: &[Needle<'_>]) -> bool {
+    let hits = |text: &str| {
+        let hay = Haystack::new(text);
+        parts.iter().any(|n| hay.hits(n))
+    };
+    !parts.is_empty()
+        && row.checked.iter().any(|s| {
+            hits(s) || (row.kind == RowKind::Summary && split_units(s).into_iter().any(hits))
+        })
+}
+
+/// The strings of a fact other than its text, its entity names and the codes
+/// that name the writer.
+fn other_content(blob: &str) -> Vec<String> {
+    let Some(mut obj) = object(blob) else {
+        return Vec::new();
+    };
+    obj.remove(text_key(&obj));
+    // v0 codes and ids: agent, conversation, replaced rows, valid from.
+    for code in ["sa", "sc", "sup", "sby", "vf"] {
+        obj.remove(code);
+    }
+    let entities = entities_key(&obj);
+    if let Some(mut items) = field::<Vec<Object>>(&obj, entities) {
+        for entity in &mut items {
+            entity.remove("name");
+            entity.remove("n");
+        }
+        if let Some(value) = raw(&items) {
+            obj.insert(entities.to_string(), value);
+        }
+    }
+    if let Some(mut meta) = metadata(&obj) {
+        meta.remove("agent_name");
+        meta.remove("import_source");
+        if let Some(value) = raw(&meta) {
+            obj.insert("metadata".to_string(), value);
+        }
+    }
+    let mut out = Vec::new();
+    strings_of(&obj, &mut out);
+    out.retain(|s| !s.trim().is_empty());
+    out
+}
+
+/// Ids that stand for two different contents.
+fn conflicting_ids(rows: &[SweepRow]) -> BTreeSet<&str> {
+    let mut first: BTreeMap<&str, &str> = BTreeMap::new();
+    rows.iter()
+        .filter(|r| *first.entry(&r.id).or_insert(&r.blob) != r.blob)
+        .map(|r| r.id.as_str())
+        .collect()
 }
 
 // ---------------------------------------------------------------------------

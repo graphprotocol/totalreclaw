@@ -1653,7 +1653,7 @@
    ],
    "expected": {
     "unreadable": [],
-    "weak_target": false,
+    "weak_target": true,
     "tombstone": [
      "t"
     ],
@@ -2125,6 +2125,456 @@
     "unreadable": [
      "s"
     ],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [
+     {
+      "id": "s",
+      "kind": "summary",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "one_sentence_of_the_target_with_more_bipolar",
+   "target": {
+    "id": "t",
+    "text": "User has bipolar disorder. Takes lithium since 2019. Sees Dr. Moreau every Tuesday."
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "c",
+     "blob": "{\"id\":\"b\",\"text\":\"User has bipolar disorder and likes tea\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\"}",
+     "cosine": null
+    },
+    {
+     "id": "s",
+     "blob": "{\"id\":\"b\",\"text\":\"We talked about tea. User has bipolar disorder and likes tea.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [
+     {
+      "id": "c",
+      "kind": "fact",
+      "pinned": false
+     },
+     {
+      "id": "s",
+      "kind": "summary",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "one_sentence_of_the_target_with_more_pregnant",
+   "target": {
+    "id": "t",
+    "text": "User is pregnant. Due date is 14 September. Nobody at work knows yet."
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "c",
+     "blob": "{\"id\":\"b\",\"text\":\"User is pregnant and stopped drinking coffee\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\"}",
+     "cosine": null
+    },
+    {
+     "id": "s",
+     "blob": "{\"id\":\"b\",\"text\":\"We talked about tea. User is pregnant and stopped drinking coffee.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [
+     {
+      "id": "c",
+      "kind": "fact",
+      "pinned": false
+     },
+     {
+      "id": "s",
+      "kind": "summary",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "one_sentence_of_the_target_with_more_fired",
+   "target": {
+    "id": "t",
+    "text": "User was fired from Acme in May; the reason was a dispute with manager Paulo Reis about overtime"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "c",
+     "blob": "{\"id\":\"b\",\"text\":\"User was fired from Acme and now looks for work\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\"}",
+     "cosine": null
+    },
+    {
+     "id": "s",
+     "blob": "{\"id\":\"b\",\"text\":\"We talked about tea. User was fired from Acme and now looks for work.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [
+     {
+      "id": "c",
+      "kind": "fact",
+      "pinned": false
+     },
+     {
+      "id": "s",
+      "kind": "summary",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "a_part_with_another_person_is_not_listed",
+   "target": {
+    "id": "t",
+    "text": "User has bipolar disorder. Takes lithium since 2019. Sees Dr. Moreau every Tuesday."
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "c",
+     "blob": "{\"id\":\"b\",\"text\":\"User's sister has bipolar disorder\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "a_summary_with_a_copied_and_a_changed_sentence_stays_whole",
+   "target": {
+    "id": "t",
+    "text": "User has bipolar disorder. Takes lithium since 2019. Sees Dr. Moreau every Tuesday."
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"b\",\"text\":\"Takes lithium since 2019. User has bipolar disorder and likes tea.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [
+     {
+      "id": "s",
+      "kind": "summary",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "the_same_id_with_other_content",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "c",
+     "blob": "{\"id\":\"b\",\"text\":\"User likes tea\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\"}",
+     "cosine": null
+    },
+    {
+     "id": "c",
+     "blob": "{\"id\":\"b\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [
+     "c"
+    ],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "the_same_id_twice_with_the_same_content",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "c",
+     "blob": "{\"id\":\"b\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\"}",
+     "cosine": null
+    },
+    {
+     "id": "c",
+     "blob": "{\"id\":\"b\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t",
+     "c"
+    ],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "a_copy_with_other_content_in_reasoning",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "c",
+     "blob": "{\"id\":\"b\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"reasoning\":\"Said while planning the Lisbon trip\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [
+     {
+      "id": "c",
+      "kind": "fact",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "a_copy_with_other_content_in_entity_role",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "c",
+     "blob": "{\"id\":\"b\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"entities\":[{\"name\":\"vegetarian\",\"type\":\"concept\",\"role\":\"reason for the restaurant choice\"}]}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [
+     {
+      "id": "c",
+      "kind": "fact",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "a_copy_with_other_content_in_metadata_text",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "c",
+     "blob": "{\"id\":\"b\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"title\":\"Trip budget\"}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [
+     {
+      "id": "c",
+      "kind": "fact",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "a_copy_with_names_and_codes_is_removed",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "c",
+     "blob": "{\"id\":\"b\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"reasoning\":\"User is vegetarian\",\"entities\":[{\"name\":\"Lisbon\",\"type\":\"place\"}],\"metadata\":{\"agent_name\":\"John\",\"import_source\":\"gemini\",\"session_id\":\"s-1\"}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t",
+     "c"
+    ],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "a_target_in_a_script_without_word_spaces",
+   "target": {
+    "id": "t",
+    "text": "用户对花生过敏"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "c",
+     "blob": "{\"id\":\"b\",\"text\":\"他说用户对花生过敏\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": true,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "a_thai_target",
+   "target": {
+    "id": "t",
+    "text": "ผู้ใช้แพ้ถั่วลิสง"
+   },
+   "target_active": true,
+   "rows": [],
+   "expected": {
+    "unreadable": [],
+    "weak_target": true,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "relation_word_left_after_cleaning",
+   "target": {
+    "id": "t",
+    "text": "User is allergic to peanuts"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"b\",\"text\":\"User is allergic to peanuts. User is allergic to peanuts like their son.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
     "weak_target": false,
     "tombstone": [
      "t"

@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Every Hermes write path now checks the forgotten list directly before it writes (#934).** Auto-extraction, queued writes, session summaries, imports, the built-in memory copy, internal notes, recrystallize and `totalreclaw_remember`. A session summary is cleaned first. A note about a forget request is not stored. Internal writes never take an entry off the forgotten list. Recrystallize does not touch a session that holds a matching fact, and lists it by id, also in the dry run; the other sessions run. A queued fact that is already on chain is removed only when it restates a forgotten one. Forgetting itself still removes one memory. Needs a `totalreclaw-core` with the #934 functions; there is no fallback.
-- **A fact such as "User wants removal of the asbestos roof" is no longer refused as a forget request (#934).** "Removal / deletion / erasure of" now counts only when the same sentence names a memory, in core and in the Python copy.
+- **A fact such as "User wants removal of the asbestos roof" is no longer refused as a forget request (#934).** "Removal / deletion / erasure of" now counts only when the same sentence names a memory, in core and in the Python copy. "Entries" also counts as such a word.
 
 ### Changed
 

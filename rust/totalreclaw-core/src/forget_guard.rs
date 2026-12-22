@@ -703,7 +703,7 @@ const FORGET_REQUEST_PATTERNS: &[&str] = &[
 const REMOVAL_PATTERN: &str =
     r"\b(?:asked|requested|wants|wanted)\b[^.;]{0,30}?\b(?:removal|deletion|erasure)\s+of\b";
 const REMOVAL_MEMORY_WORD: &str =
-    r"\b(?:memory|memories|record|records|entry|fact|facts|vault|remembered|stored)\b";
+    r"\b(?:memory|memories|record|records|entry|entries|fact|facts|vault|remembered|stored)\b";
 
 fn removal_regexes() -> &'static [Regex; 2] {
     static RES: OnceLock<[Regex; 2]> = OnceLock::new();
@@ -723,6 +723,33 @@ fn forget_request_regexes() -> &'static Vec<Regex> {
     })
 }
 
+/// The form the request patterns are matched on.
+fn fold_for_patterns(text: &str) -> String {
+    text.nfkd()
+        .filter(|c| !is_combining_mark(*c))
+        .collect::<String>()
+        .to_lowercase()
+}
+
+/// Id of the first entry mentioned by a sentence that asks for a "removal of"
+/// it. No memory word is needed: the ledger says what was forgotten.
+fn removal_of_entry(units: &[&str], entries: &[ForgottenEntry]) -> Option<String> {
+    let [removal, _] = removal_regexes();
+    let units: Vec<Haystack<'_>> = units
+        .iter()
+        .filter(|u| removal.is_match(&fold_for_patterns(u)))
+        .map(|u| Haystack::new(u))
+        .collect();
+    if units.is_empty() {
+        return None;
+    }
+    entries
+        .iter()
+        .map(needle)
+        .find(|n| units.iter().any(|u| u.mentions(n)))
+        .map(|n| n.id.to_string())
+}
+
 /// True when `text` is a note about deleting a memory ("User asked to forget
 /// that Inês proposed PgBouncer"), not a fact about the user.
 ///
@@ -734,11 +761,7 @@ pub fn is_forget_request(text: &str) -> bool {
     if text.trim().is_empty() {
         return false;
     }
-    let folded: String = text
-        .nfkd()
-        .filter(|c| !is_combining_mark(*c))
-        .collect::<String>()
-        .to_lowercase();
+    let folded = fold_for_patterns(text);
     let [removal, memory] = removal_regexes();
     forget_request_regexes()
         .iter()
@@ -956,6 +979,40 @@ fn needle(e: &ForgottenEntry) -> Needle<'_> {
     }
 }
 
+/// One needle for each sentence unit, with a content word, of a text of more
+/// than one unit. A row that states one of them holds a part of the fact.
+pub(crate) fn unit_needles<'a>(id: &'a str, text: &str) -> Vec<Needle<'a>> {
+    let units = split_units(text);
+    if units.len() < 2 {
+        return Vec::new();
+    }
+    units
+        .into_iter()
+        .map(|unit| {
+            let (tokens, anchors) = guard_tokens_with_anchors(unit);
+            Needle {
+                id,
+                forms: forms(&tokens),
+                tokens,
+                anchors,
+                norm: normalize_fact_text(unit),
+            }
+        })
+        .filter(|n| !n.tokens.is_empty())
+        .collect()
+}
+
+/// True when `text` has letters of a script written without spaces between
+/// words, where the word rules cannot find a fact inside a sentence.
+pub(crate) fn has_unspaced_script(text: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"[\p{Han}\p{Hiragana}\p{Katakana}\p{Thai}\p{Lao}\p{Khmer}\p{Myanmar}]")
+            .expect("script pattern compiles")
+    })
+    .is_match(text)
+}
+
 /// Every forgotten entry, prepared once for any number of texts.
 pub(crate) struct Needles<'a> {
     pub list: Vec<Needle<'a>>,
@@ -1163,7 +1220,7 @@ pub fn check_forgotten_write(
             id: None,
         });
     }
-    if let Some(id) = noted_entry(text, entries) {
+    if let Some(id) = noted_entry(text, entries).or_else(|| removal_of_entry(&units, entries)) {
         return Some(ForgottenWrite {
             decision: ForgottenWriteKind::Note,
             id: Some(id),
