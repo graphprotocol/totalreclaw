@@ -138,6 +138,9 @@ describe.each([
     ["too short", { ...SPONSOR, paymaster: "0x1234" }],
     ["not hex", { ...SPONSOR, paymaster: `0x${"zz".repeat(20)}` }],
     ["not a string", { ...SPONSOR, paymaster: 5 }],
+    ["the zero address", { ...SPONSOR, paymaster: `0x${"0".repeat(40)}` }],
+    ["too long", { ...SPONSOR, paymaster: `0x${"22".repeat(21)}` }],
+    ["with text before it", { ...SPONSOR, paymaster: `junk0x${"22".repeat(20)}` }],
   ])("paymaster %s: nothing is signed or sent", async (_label, sponsor) => {
     const sent: Record<string, string>[] = [];
     await expect(write(payloads, { sponsor, sent })).rejects.toMatchObject({
@@ -169,6 +172,26 @@ describe.each([
   ])("nonce %s: used", async (_label, nonce, expected) => {
     const { sent } = await write(payloads, { nonce });
     expect(sent[0].nonce).toBe(expected);
+  });
+
+  it.each([
+    ...Object.keys(SPONSOR)
+      .filter((k) => k !== "paymaster" && k !== "paymasterData")
+      .map((field) => [`${field} without 0x`, field, "1000"] as const),
+    ["a fee empty", "maxFeePerGas", ""],
+    ["a fee 0x only", "maxFeePerGas", "0x"],
+    ["a fee not hex", "maxFeePerGas", "0xzz"],
+    ["a fee too long", "maxFeePerGas", `0x${"1".repeat(65)}`],
+    ["a fee with text after it", "maxFeePerGas", "0x10 "],
+    ["a fee not a string", "maxFeePerGas", 5],
+    ["a fee as a list", "maxFeePerGas", ["0x10"]],
+  ])("%s: nothing is signed or sent", async (_label, field, value) => {
+    const sent: Record<string, string>[] = [];
+    await expect(write(payloads, { sponsor: { ...SPONSOR, [field]: value }, sent })).rejects.toMatchObject({
+      message: "The relay did not sponsor this write. Nothing was signed.",
+      signed: 0,
+    });
+    expect(sent).toEqual([]);
   });
 
   it("a null field leaves the client's own value", async () => {

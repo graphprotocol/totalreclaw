@@ -68,7 +68,10 @@ const SPONSOR_FIELDS = [
   "paymasterPostOpGasLimit",
 ] as const;
 
-const PAYMASTER_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+/** A 20-byte address. All zeros means "no paymaster" to the EntryPoint. */
+const PAYMASTER_ADDRESS = /^0x(?!0{40})[0-9a-fA-F]{40}$/;
+const HEX_NUMBER = /^0x[0-9a-fA-F]{1,64}$/;
+const NOT_SPONSORED = "The relay did not sponsor this write. Nothing was signed.";
 
 /** A nonce answer must be a hex value of nonce key 0 (below 2^64). Empty means 0. */
 function checkedNonce(answer: unknown): string {
@@ -158,10 +161,14 @@ export async function submitUserOp(
   // The client signs only the call that it built itself: nothing but these
   // fields of the answer goes into the op.
   for (const field of SPONSOR_FIELDS) {
-    if (sponsor?.[field] != null) unsignedOp[field] = sponsor[field];
+    const value = sponsor?.[field];
+    if (value == null) continue;
+    const isNumber = field !== "paymaster" && field !== "paymasterData";
+    if (isNumber && (typeof value !== "string" || !HEX_NUMBER.test(value))) throw new Error(NOT_SPONSORED);
+    unsignedOp[field] = value;
   }
   if (typeof unsignedOp.paymaster !== "string" || !PAYMASTER_ADDRESS.test(unsignedOp.paymaster)) {
-    throw new Error("The relay did not sponsor this write. Nothing was signed.");
+    throw new Error(NOT_SPONSORED);
   }
 
   // 8. Hash (WASM) → sign (withMasterKey → WASM signUserOp) → attach.
