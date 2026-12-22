@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- **Pin and unpin keep the original `created_at` (#954).** They stamped the memory with the time of the change. Retype and set-scope now also keep the date of memories in a pre-v1 format.
+
 ## [3.8.0] - 2026-12-16
 
 ### Fixed

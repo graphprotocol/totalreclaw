@@ -369,3 +369,11 @@ describe('handleRetypeWithDeps (subgraph mode)', () => {
     expect(body.new_value).toBe('episode');
   });
 });
+
+describe('extractV1Fields — created_at of pre-v1 blobs (#954)', () => {
+  const ORIGINAL = '2025-03-04T00:00:00.000Z';
+  test('v0 short-key and legacy blobs keep their date', () => {
+    expect(extractV1Fields(JSON.stringify({ t: 'x', c: 'pref', ea: ORIGINAL })).createdAt).toBe(ORIGINAL);
+    expect(extractV1Fields(JSON.stringify({ text: 'x', metadata: { created_at: ORIGINAL } })).createdAt).toBe(ORIGINAL);
+  });
+});

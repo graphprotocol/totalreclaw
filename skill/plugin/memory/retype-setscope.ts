@@ -32,6 +32,7 @@ import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import {
   buildV1ClaimBlob,
+  readCarriedFields,
   mapTypeToCategory,
   readV1Blob,
   type PinStatus,
@@ -307,7 +308,8 @@ async function rewriteWithMutation(
       entities: next.entities,
       importance: next.importance,
       confidence: next.confidence,
-      createdAt: new Date().toISOString(),
+      // Keep the original date, expiry, metadata and agent_name (#954).
+      ...readCarriedFields(plaintext),
       supersededBy: factId,
       // Issue #117 follow-up: preserve pin_status so that retype / set_scope
       // on a pinned fact does NOT silently un-pin it. Without this, a pinned

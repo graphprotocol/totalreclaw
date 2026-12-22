@@ -196,6 +196,27 @@ def compose_provenance_label(client: str, agent_name: Optional[str]) -> str:
     return client
 
 
+def original_created_at(decrypted: str) -> Optional[str]:
+    """The creation date stored in a decrypted blob, or ``None``.
+
+    A rewrite of an existing fact (pin, unpin, retype, set_scope) keeps this
+    date (#954). Covers v1 (``created_at``), v0 short-key (``ea``) and legacy
+    ``{text, metadata}`` blobs.
+    """
+    try:
+        obj = json.loads(decrypted)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(obj, dict):
+        return None
+    metadata = obj.get("metadata")
+    legacy = metadata.get("created_at") if isinstance(metadata, dict) else None
+    for value in (obj.get("created_at"), obj.get("ea"), legacy):
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
 def build_canonical_claim_v1(
     fact: Any,
     importance: int,

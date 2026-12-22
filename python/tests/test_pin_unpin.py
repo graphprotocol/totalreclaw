@@ -977,3 +977,48 @@ def _extract_protobuf_bytes_field(payload: bytes, field_number: int) -> bytes | 
         else:
             raise ValueError(f"Unsupported wire type {wt}")
     return None
+
+
+# ---------------------------------------------------------------------------
+# #954: the original created_at survives pin
+# ---------------------------------------------------------------------------
+
+
+class TestPinKeepsCreatedAt:
+    ORIGINAL = "2025-03-04T00:00:00.000Z"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "blob",
+        [
+            {"id": "a", "text": "prefers PostgreSQL", "type": "preference", "source": "user",
+             "created_at": ORIGINAL, "schema_version": "1.0"},
+            {"t": "Uses Vim", "c": "pref", "cf": 0.9, "i": 8, "sa": "oc", "ea": ORIGINAL},
+            {"text": "Uses Vim", "metadata": {"created_at": ORIGINAL}},
+        ],
+        ids=["v1", "v0", "legacy"],
+    )
+    async def test_pin_keeps_date(self, blob):
+        keys = derive_keys_from_mnemonic(TEST_MNEMONIC)
+        relay = _build_relay_mock(keys, fact_id="old", text="x")
+        original_query = relay.query_subgraph.side_effect
+
+        async def query(query_str, variables, chain=None):
+            res = await original_query(query_str, variables, chain)
+            for fact in res.get("data", {}).get("facts", []):
+                fact["encryptedBlob"] = _encrypted_hex(json.dumps(blob), keys.encryption_key)
+            return res
+
+        relay.query_subgraph.side_effect = query
+        with patch(
+            "totalreclaw.operations.build_and_send_userop_batch", new_callable=AsyncMock
+        ) as send, patch(
+            "totalreclaw.operations.build_canonical_claim_v1", wraps=build_canonical_claim_v1
+        ) as build:
+            send.return_value = "0xabc"
+            result = await pin_fact(
+                fact_id="old", keys=keys, owner=OWNER, relay=relay,
+                eoa_private_key=EOA_PRIVATE_KEY, eoa_address=EOA_ADDRESS, sender=OWNER,
+            )
+        assert result["success"] is True
+        assert build.call_args.kwargs["created_at"] == self.ORIGINAL

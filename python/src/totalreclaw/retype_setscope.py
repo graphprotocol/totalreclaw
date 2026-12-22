@@ -65,6 +65,7 @@ from .claims_helper import (
     PROTOBUF_VERSION_V4,
     VALID_PIN_STATUSES,
     build_canonical_claim_v1,
+    original_created_at,
     compute_entity_trapdoors,
 )
 from .crypto import (
@@ -425,7 +426,7 @@ async def _rewrite_with_mutation(
         new_blob_plaintext = build_canonical_claim_v1(
             projected,
             importance=next_state["importance"],
-            created_at=timestamp,
+            created_at=original_created_at(plaintext) or timestamp,
             superseded_by=fact_id,
             claim_id=new_fact_id,
             pin_status=next_state.get("pin_status"),

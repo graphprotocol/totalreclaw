@@ -740,7 +740,8 @@ export async function executePinOperation(
       entities: v1View.entities,
       importance: v1View.importance,
       confidence: v1View.confidence,
-      createdAt: new Date().toISOString(),
+      // The original date, whatever the old blob's shape (#954).
+      createdAt: (typeof parsed.claim.ea === 'string' && parsed.claim.ea) || undefined,
       supersededBy: factId,
       // Keep expiry, provenance metadata and agent_name across the rewrite (same as retype / set_scope).
       ...(({ expiresAt, metadata, agentName }) => ({ expiresAt, metadata, agentName }))(

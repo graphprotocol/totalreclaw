@@ -1057,3 +1057,40 @@ class TestNaturalLanguageSurface:
         assert "work" in desc
         # "File that under" or "put that under" — the canonical NL hooks.
         assert "under" in desc
+
+
+# ---------------------------------------------------------------------------
+# #954: the original created_at survives retype / set_scope
+# ---------------------------------------------------------------------------
+
+
+class TestRewriteKeepsCreatedAt:
+    ORIGINAL = "2025-03-04T00:00:00.000Z"
+
+    @pytest.fixture
+    def keys(self):
+        return derive_keys_from_mnemonic(TEST_MNEMONIC)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("op", ["retype", "set_scope"])
+    async def test_keeps_date(self, keys, op):
+        blob = json.dumps({
+            "id": "old", "text": "Morning runs", "type": "commitment", "source": "user",
+            "created_at": self.ORIGINAL, "schema_version": "1.0",
+        })
+        relay = _build_relay_mock(keys, fact_id="old", blob=blob)
+        run = execute_retype if op == "retype" else execute_set_scope
+        arg = {"new_type": "preference"} if op == "retype" else {"new_scope": "health"}
+        with patch(
+            "totalreclaw.retype_setscope.build_and_send_userop_batch", new_callable=AsyncMock
+        ) as send:
+            send.return_value = "0xabc"
+            result = await run(
+                fact_id="old", keys=keys, owner=OWNER, relay=relay,
+                eoa_private_key=EOA_PRIVATE_KEY, eoa_address=EOA_ADDRESS, sender=OWNER, **arg,
+            )
+        assert result["success"] is True
+        payload = send.await_args.kwargs["protobuf_payloads"][1]
+        raw = _extract_protobuf_bytes_field(payload, field_number=4)
+        out = json.loads(decrypt(base64.b64encode(raw).decode("ascii"), keys.encryption_key))
+        assert out["created_at"] == self.ORIGINAL

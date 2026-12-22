@@ -269,6 +269,7 @@ export function extractV1Fields(decrypted: string): {
           typeof decodedClaim.i === 'number' ? Math.max(1, Math.min(10, Math.round(decodedClaim.i))) : undefined,
         // v0 canonical blobs mark a pin with st === 'p' (same as the pin tool's reader).
         pinStatus: decodedClaim.st === 'p' ? 'pinned' : undefined,
+        createdAt: typeof decodedClaim.ea === 'string' ? decodedClaim.ea : undefined,
       };
     }
 
@@ -292,6 +293,7 @@ export function extractV1Fields(decrypted: string): {
         type: typeLegacyToV1[legacyType] ?? 'claim',
         source: 'user-inferred',
         importance: Math.max(1, Math.min(10, Math.round(impFloat * 10))),
+        createdAt: typeof meta.created_at === 'string' ? meta.created_at : undefined,
       };
     }
   } catch {

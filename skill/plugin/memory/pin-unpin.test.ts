@@ -772,9 +772,9 @@ async function runTests(): Promise<void> {
     assert(capturedPlaintext!.includes('"superseded_by":"sup-link-1"'), 'sup-link: v1 superseded_by set to old id');
     assert(capturedPlaintext!.includes('"pin_status":"pinned"'), 'sup-link: v1 pin_status=pinned');
     assert(capturedPlaintext!.includes('"schema_version":"1.0"'), 'sup-link: output is v1');
-    // created_at must be refreshed (non-empty, different from source ea)
+    // The rewrite keeps the original date (#954).
     const match = capturedPlaintext!.match(/"created_at":"([^"]+)"/);
-    assert(match !== null && match![1] !== '2026-04-12T10:00:00.000Z', 'sup-link: created_at refreshed to a new timestamp');
+    assert(match !== null && match![1] === '2026-04-12T10:00:00.000Z', 'sup-link: created_at kept from the source');
   }
 
   // ── Slice 2f: pin → feedback.jsonl wiring ────────────────────────────────
@@ -1332,6 +1332,52 @@ async function runTests(): Promise<void> {
     assert(!Object.prototype.hasOwnProperty.call(parsed, 'c'), 'parity: no v0 c field');
     assert(!Object.prototype.hasOwnProperty.call(parsed, 'st'), 'parity: no v0 st field');
     assert(!Object.prototype.hasOwnProperty.call(parsed, 'sup'), 'parity: no v0 sup field');
+  }
+
+  // ── #954: pin / unpin keep metadata, expiry, agent_name and created_at ──────
+  {
+    const metadata = {
+      session_id: 'sess-954',
+      import_source: 'gemini',
+      subtype: 'session_crystal',
+      open_questions: ['q1'],
+    };
+    const source = JSON.stringify({
+      id: 'src-954', text: 'Session summary about the roadmap', type: 'summary', source: 'derived',
+      created_at: '2025-01-02T03:04:05.000Z', schema_version: '1.0',
+      expires_at: '2030-01-01T00:00:00.000Z', agent_name: 'John', metadata,
+    });
+    for (const [target, pinStatus] of [['pinned', undefined], ['active', 'pinned']] as const) {
+      const state: MockState = { facts: new Map(), submittedBatches: [] };
+      let written = '';
+      seedFact(state, 'src-954', pinStatus
+        ? JSON.stringify({ ...JSON.parse(source), pin_status: pinStatus })
+        : source);
+      const deps = makeDeps(state, {
+        encryptBlob: (p: string) => { written = p; return Buffer.from(p, 'utf8').toString('hex'); },
+      });
+      const r = await pin('src-954', target, deps);
+      assert(r.success, `#954 ${target}: success`);
+      const out = JSON.parse(written);
+      assertEq(out.metadata, metadata, `#954 ${target}: metadata kept`);
+      assertEq(out.expires_at, '2030-01-01T00:00:00.000Z', `#954 ${target}: expires_at kept`);
+      assertEq(out.agent_name, 'John', `#954 ${target}: agent_name kept`);
+      assertEq(out.created_at, '2025-01-02T03:04:05.000Z', `#954 ${target}: created_at kept`);
+    }
+    // v0 short-key and legacy blobs keep their original date too.
+    for (const [name, blob] of [
+      ['v0', JSON.stringify({ t: 'Uses Vim', c: 'pref', cf: 0.9, i: 8, sa: 'oc', ea: '2025-03-04T00:00:00.000Z' })],
+      ['legacy', JSON.stringify({ text: 'Uses Vim', metadata: { created_at: '2025-03-04T00:00:00.000Z' } })],
+    ] as const) {
+      const state: MockState = { facts: new Map(), submittedBatches: [] };
+      let written = '';
+      seedFact(state, name, blob);
+      const deps = makeDeps(state, {
+        encryptBlob: (p: string) => { written = p; return Buffer.from(p, 'utf8').toString('hex'); },
+      });
+      await pin(name, 'pinned', deps);
+      assertEq(JSON.parse(written).created_at, '2025-03-04T00:00:00.000Z', `#954 ${name}: created_at kept`);
+    }
   }
 
   // Cleanup: remove the temp state dir.

@@ -228,6 +228,14 @@ Every client must:
 
 Python/Hermes is the reference implementation (#747, #749, #753): `relay.RelayWriteQuotaExceeded` / `raise_for_bundler_status`, `TotalReclaw.remember_batch` (`batch_results` on `BatchIds`, `RelayWriteQuotaExceeded` and `BatchStoreError`; `client.per_fact_results`), `agent/pending_store.py`, `agent/write_quota.py`, `agent/lifecycle.py::drain_pending_stores`. MCP returns a structured tool error and has no auto-extraction to queue. The OpenClaw plugin misreports it (#550). ZeroClaw maps it to `QuotaExceeded`.
 
+### Rewriting an existing memory (pin, unpin, retype, set-scope)
+
+A rewrite makes a new claim that supersedes the old one. Only the requested field changes.
+
+- Keep the blob's `created_at` (pre-v1 blobs: `ea`, or `metadata.created_at`).
+- Keep `metadata`. The plugin and MCP also keep `expires_at` and `agent_name`; Hermes does not yet.
+- The outer protobuf timestamp is the time of the write, so the date that recall, export and the vault app show is still the time of the change.
+
 ### Session Debrief
 
 | Parameter | Value | Notes |

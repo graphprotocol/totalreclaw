@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Pin, unpin, retype and set-scope keep the original `created_at` (#954).** They stamped the memory with the time of the change.
+
 - **The pairing-QR test checks structure instead of a byte snapshot.** `tests/test_pair_qr.py` no longer pins one `qrcode` version's output, so qrcode 8.3's new mask choice (same URL, different but valid pattern) no longer fails CI. No package change.
 
 - **The agent forgets a memory only when the user asks (internal#866).** In the Hermes 2.7.0rc5 QA the model forgot a user-stated fact on its own ("stale record") after the user named a different car. The `totalreclaw_forget` schema description and the Hermes SKILL.md now say, with MUST / NEVER wording: call forget only when the user asks to forget, delete or remove a memory; when the user corrects or contradicts a stored memory, never forget the old one, call `totalreclaw_remember` with `replaces=<old fact id>` (history is kept) or leave it to auto-extraction; if unsure, ask. The pinned-memory confirmation text is unchanged. Agent-facing text only, no behaviour change in code. Tests: `tests/test_skill_md_pin_semantics.py`.

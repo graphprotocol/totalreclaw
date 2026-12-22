@@ -13,6 +13,7 @@ import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import {
   buildV1ClaimBlob,
+  readCarriedFields,
   mapTypeToCategory,
   readV1Blob,
   type PinStatus,
@@ -603,7 +604,8 @@ export async function executePinOperation(
       entities: v1View.entities,
       importance: v1View.importance,
       confidence: v1View.confidence,
-      createdAt: new Date().toISOString(),
+      // Keep the original date, expiry, metadata and agent_name (#954).
+      ...readCarriedFields(plaintext),
       supersededBy: factId,
       pinStatus,
       // 3.3.1-rc.22 — preserve the source claim's embedder tag through

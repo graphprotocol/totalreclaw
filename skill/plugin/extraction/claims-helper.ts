@@ -345,6 +345,40 @@ export interface BuildV1ClaimBlobInput {
    * distillation forward-compat. See `BuildClaimV1Input.embeddingModelId`.
    */
   embeddingModelId?: string;
+  /** Extra blob metadata (session_id, import source, Crystal fields); attached after validation. */
+  metadata?: Record<string, unknown>;
+  /** Top-level `agent_name` provenance label; attached after validation. */
+  agentName?: string;
+}
+
+/**
+ * What a rewrite of an existing fact (pin, unpin, retype, set_scope) must keep
+ * from the old blob (#954): the original date, expiry, metadata and agent name.
+ * Pre-v1 blobs have only a date (`ea`, or `metadata.created_at` on legacy rows).
+ */
+export function readCarriedFields(
+  decrypted: string,
+): Pick<BuildV1ClaimBlobInput, 'createdAt' | 'expiresAt' | 'metadata' | 'agentName'> {
+  let blob: Record<string, unknown>;
+  try {
+    blob = JSON.parse(decrypted) as Record<string, unknown>;
+  } catch {
+    return {};
+  }
+  const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined);
+  const metadata =
+    blob?.metadata && typeof blob.metadata === 'object' && !Array.isArray(blob.metadata)
+      ? (blob.metadata as Record<string, unknown>)
+      : undefined;
+  if (str(blob?.schema_version)?.startsWith('1.')) {
+    return {
+      createdAt: str(blob.created_at),
+      expiresAt: str(blob.expires_at),
+      metadata,
+      agentName: str(blob.agent_name),
+    };
+  }
+  return { createdAt: str(blob?.ea) ?? str(metadata?.created_at) };
 }
 
 /**
@@ -410,6 +444,8 @@ export function buildV1ClaimBlob(input: BuildV1ClaimBlobInput): string {
   if (typeof input.embeddingModelId === 'string' && input.embeddingModelId.length > 0) {
     canonical.embedding_model_id = input.embeddingModelId;
   }
+  if (input.agentName) canonical.agent_name = input.agentName;
+  if (input.metadata && Object.keys(input.metadata).length > 0) canonical.metadata = input.metadata;
   return JSON.stringify(canonical);
 }
 

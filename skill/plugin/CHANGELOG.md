@@ -32,6 +32,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **Pin, unpin, retype and set-scope keep what the memory already had (#954).** They rebuilt the memory without its `metadata` (session id, import source, session summary fields), `agent_name` and `expires_at` (retype and set-scope also lost these), and gave it a new `created_at`. All of these are now carried over. Memories already rewritten this way cannot be repaired.
+
 - **An UPDATE with an id no longer loses the old fact.** Its tombstone used to be queued before the replacement was checked; a near-duplicate skip or an entity-contradiction `skip_new` then dropped the replacement and the old fact was gone with nothing stored. The tombstone is now queued only after the replacement passed every check, an UPDATE with an id skips the near-duplicate gate, and a contradiction `skip_new` drops every tombstone of that fact (earlier ones used to stay queued).
 - **An explicit `memory_save` with `replaces` is no longer dropped by the entity contradiction resolver.** The host (and, for a pinned fact, the user) already decided that replace; the resolver's decisions about the named fact are ignored. Auto UPDATEs keep the veto.
 - **The pinned-replace `confirm_token` is bound to the fact id and the new text.** A token issued for one text is refused for another. `replaces` also tells a forgotten fact ("already forgotten or replaced") from an unknown one, and a digest id reads as not found.

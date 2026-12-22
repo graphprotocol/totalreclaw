@@ -800,3 +800,28 @@ describe('executePinOperation — v1.1 pin_status', () => {
     expect(parsed.entities[0].role).toBe('chosen');
   });
 });
+
+// ─── #954: the original created_at survives pin ──────────────────────────────
+
+describe('executePinOperation — created_at (#954)', () => {
+  const ORIGINAL = '2025-03-04T00:00:00.000Z';
+  const cases: Array<[string, string]> = [
+    ['v1', JSON.stringify({ id: 'v1', text: 'prefers PostgreSQL', type: 'preference', source: 'user', created_at: ORIGINAL, schema_version: '1.0' })],
+    ['v0', JSON.stringify({ t: 'Uses Vim', c: 'pref', cf: 0.9, i: 8, sa: 'oc', ea: ORIGINAL })],
+    ['legacy', JSON.stringify({ text: 'Uses Vim', metadata: { created_at: ORIGINAL } })],
+  ];
+
+  test.each(cases)('%s blob keeps its date', async (name, blob) => {
+    let captured = '';
+    const deps = makeDeps({
+      async fetchFactById(id) { return makeFact(id, blob); },
+      encryptBlob(plaintext: string) {
+        captured = plaintext;
+        return Buffer.from(plaintext, 'utf-8').toString('hex');
+      },
+    });
+    const result = await executePinOperation(name, 'pinned', deps);
+    expect(result.success).toBe(true);
+    expect(JSON.parse(captured).created_at).toBe(ORIGINAL);
+  });
+});

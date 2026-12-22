@@ -603,6 +603,28 @@ function decodePayload(payload: Buffer): string {
   );
 }
 
+// ── #954: retype / set_scope keep metadata, expiry, agent_name and created_at ──
+{
+  const metadata = { session_id: 'sess-954', import_source: 'gemini' };
+  const source = JSON.stringify({
+    id: 'src-954', text: 'I prefer PostgreSQL over MySQL', type: 'claim', source: 'user',
+    created_at: '2025-01-02T03:04:05.000Z', schema_version: '1.0',
+    expires_at: '2030-01-01T00:00:00.000Z', agent_name: 'John', metadata,
+  });
+  for (const op of ['retype', 'set_scope'] as const) {
+    const deps = buildMockDeps({ existingV1Blob: source });
+    const r = op === 'retype'
+      ? await retype('src-954', 'preference', deps)
+      : await setScope('src-954', 'work', deps);
+    assert(r.success === true, `#954 ${op}: success`);
+    const out = JSON.parse(decodePayload(deps._captured.payloads![1]));
+    assert(JSON.stringify(out.metadata) === JSON.stringify(metadata), `#954 ${op}: metadata kept`);
+    assert(out.expires_at === '2030-01-01T00:00:00.000Z', `#954 ${op}: expires_at kept`);
+    assert(out.agent_name === 'John', `#954 ${op}: agent_name kept`);
+    assert(out.created_at === '2025-01-02T03:04:05.000Z', `#954 ${op}: created_at kept`);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------

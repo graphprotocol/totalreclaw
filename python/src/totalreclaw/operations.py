@@ -65,6 +65,7 @@ from .claims_helper import (
     is_digest_blob,
     is_stub_blob_hex,
     read_blob_unified,
+    original_created_at,
     read_claim_from_blob,
 )
 from .entity_extract import extract_query_entities
@@ -1938,7 +1939,7 @@ async def _change_claim_status(
     new_blob_plaintext = build_canonical_claim_v1(
         projected_fact,
         importance=v1_view["importance"],
-        created_at=timestamp,
+        created_at=original_created_at(decrypted_plaintext) or timestamp,
         superseded_by=fact_id,
         claim_id=new_fact_id,
         pin_status=pin_status_wire,
