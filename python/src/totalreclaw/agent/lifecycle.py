@@ -21,6 +21,7 @@ import os
 import re
 import threading
 import time
+import uuid
 import types
 import unicodedata
 from typing import Optional, TYPE_CHECKING
@@ -50,7 +51,7 @@ from .loop_runner import (
     InterpreterShutdownError,
     is_interpreter_shutdown_error,
 )
-from .pending_drain import discard_record, enqueue_messages, is_durable, release_record
+from .pending_drain import discard_record, enqueue_messages, release_record
 from .pending_store import PendingStoreQueue
 from .write_quota import (
     fill_write_quota_details,
@@ -116,6 +117,10 @@ from ..write_gate import (
 logger = logging.getLogger(__name__)
 
 
+_INTERPRETER_SHUTDOWN_LOST_NOTE = (
+    "TotalReclaw could not save {n} message(s) before shutdown: the local queue could not be "
+    "written. They will not be added to memory."
+)
 _INTERPRETER_SHUTDOWN_QUOTA_NOTE = (
     "TotalReclaw: auto-extraction was deferred because the chat process "
     "was already shutting down (CLI one-shot race). {n} message(s) were "
@@ -695,9 +700,12 @@ def _paused_until_text(client, errors: Optional[list] = None) -> str:
 
 def _enqueue_unprocessed(
     state: "AgentState", client, messages: list[dict], attempts: int = 0,
-    crystal: Optional[bool] = None,
-) -> bool:
-    """Persist ``messages`` to the #148 pending queue. ``False`` on failure.
+    crystal: Optional[bool] = None, last_resort: bool = False,
+) -> Optional[str]:
+    """Persist ``messages`` to the #148 pending queue. Returns ``"disk"``, or
+    ``None`` when they are not saved and the caller still has to deal with them.
+    With ``last_resort`` (the caller cannot extract them now) a copy held in
+    memory only is kept and ``"memory"`` returned.
 
     ``attempts`` is the count of LLM-outage extraction cycles the window has
     already failed (internal #604); it travels with the queued batch.
@@ -708,21 +716,25 @@ def _enqueue_unprocessed(
         crystal = getattr(state, "_requeue_crystal", False) is True
     owner = _owner_address(state)
     if not owner:
-        return False
+        return None
     relay = getattr(client, "_relay", None)
     session_id = getattr(relay, "_session_id", None) if relay is not None else None
     if not isinstance(session_id, str):
         session_id = None
+    token = uuid.uuid4().hex
     try:
-        return bool(
-            enqueue_messages(
-                owner, list(messages), session_id=session_id, attempts=attempts, crystal=bool(crystal),
-                source_at=_FACT_TIME_STAMP.get(), vault=_local_vault(state),
-            )
+        where = enqueue_messages(
+            owner, list(messages), session_id=session_id, attempts=attempts, crystal=bool(crystal),
+            source_at=_FACT_TIME_STAMP.get(), vault=_local_vault(state), token=token,
         )
+        if where == "memory" and not last_resort:
+            # The caller goes on with these messages itself; no second copy.
+            discard_record(token, vault=_local_vault(state))
+            return None
+        return where
     except Exception as exc:
         logger.warning("TotalReclaw: enqueue of deferred messages failed: %s", exc)
-        return False
+        return None
 
 
 def _outage_streak(state) -> int:
@@ -771,10 +783,13 @@ def _requeue_after_llm_outage(
         )
         streak = attempt
         _set_flag(state, "_extraction_deferred", True)  # next cycle reads the whole buffer
-    elif _enqueue_unprocessed(state, client, messages, attempts=attempt):
+    elif where := _enqueue_unprocessed(state, client, messages, attempts=attempt, last_resort=True):
+        if where == "memory":
+            _set_flag(state, "_requeue_in_memory", True)
         logger.info(
             "auto-extraction deferred: LLM upstream outage (attempt %d/%d, %d messages queued "
-            "for the next session)", attempt, LLM_OUTAGE_MAX_ATTEMPTS, n,
+            "%s)", attempt, LLM_OUTAGE_MAX_ATTEMPTS, n,
+            "for the next session" if where == "disk" else "in memory only, lost if this process exits",
         )
         state.mark_messages_processed()
         streak = 0
@@ -821,7 +836,7 @@ def requeue_batch_after_outage(
             "auto-extraction gave up: LLM upstream outage and no owner to queue %d messages for", n,
         )
         return False
-    ok = enqueue_messages(
+    ok = "disk" == enqueue_messages(
         owner, list(messages), session_id=session_id, attempts=attempt, crystal=crystal,
         source_at=source_at, vault=_local_vault(state),
     )
@@ -870,7 +885,7 @@ def _defer_for_paused_reads(
         return True
     if on_paused == ON_PAUSED_QUEUE and _enqueue_unprocessed(
         state, client, messages, attempts=_outage_streak(state),
-    ):
+    ) == "disk":
         if backoff is not None:
             logger.info(read_backoff.describe(backoff, "extraction", n, "message(s)"))
         else:
@@ -933,7 +948,7 @@ def _defer_for_busy_lock(state, client, messages: list[dict], on_paused: str) ->
         return True
     if on_paused == ON_PAUSED_QUEUE and _enqueue_unprocessed(
         state, client, messages, attempts=_outage_streak(state),
-    ):
+    ) == "disk":
         logger.info(
             "auto-extraction deferred: a background extraction is running (%d messages queued "
             "for the next session)", n,
@@ -1104,25 +1119,30 @@ def auto_extract(
         else:
             source_session_id = getattr(relay, "_session_id", None) if relay is not None else None
         if owner:
-            persisted = enqueue_messages(
+            where = enqueue_messages(
                 owner, list(messages), session_id=source_session_id,
                 attempts=_outage_streak(state), source_at=source_at,
                 vault=_local_vault(state),
             )
         else:
-            persisted = False
-        if persisted:
+            where = None
+        if where == "memory":
+            # A drain must keep its record of these messages.
+            _set_flag(state, "_extraction_requeued", True)
+            _set_flag(state, "_requeue_in_memory", True)
+            logger.warning(
+                "TotalReclaw: auto-extract deferred — interpreter shutdown race; the pending "
+                "queue cannot be written, %d msg(s) held in memory only and lost if this "
+                "process exits.", len(messages),
+            )
+            try:
+                state.set_quota_warning(_INTERPRETER_SHUTDOWN_LOST_NOTE.format(n=len(messages)))
+            except Exception:
+                pass
+        elif where == "disk":
             # The drain tells "queued again" from "landed" by this flag, so a
             # worker does not count the batch as landed (#835 review).
             _set_flag(state, "_extraction_requeued", True)
-            if not is_durable(_local_vault(state)):
-                logger.warning(
-                    "TotalReclaw: auto-extract deferred — interpreter shutdown "
-                    "race; %d msg(s) held in memory only (the encrypted queue is "
-                    "unavailable) and lost if this process exits.",
-                    len(messages),
-                )
-                return []
             logger.warning(
                 "TotalReclaw: auto-extract deferred — interpreter shutdown "
                 "race; %d msg(s) queued for next-session drain.",

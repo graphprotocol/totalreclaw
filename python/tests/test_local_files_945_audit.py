@@ -142,7 +142,8 @@ def test_a_read_error_leaves_every_file_alone(state, monkeypatch):
         assert live.record("f2", "another") is False
     assert {p.name: p.read_bytes() for p in state.glob("*.sealed")} == before
     assert aside(state) == []
-    assert [e["id"] for e in live.entries()] == ["f1"]  # read again, not cached empty
+    # read again, not cached empty; the forget that could not be written counts
+    assert [e["id"] for e in live.entries()] == ["f1", "f2"] and live.unsaved
     assert store().count() == 1 and len(claim()) == 1
 
 
@@ -263,8 +264,8 @@ def test_a_busy_lock_blocks_the_file_and_never_the_chat(state, monkeypatch, capl
         release.set()
         for proc in holders:
             proc.join(30)
-    assert [e["id"] for e in lg.entries()] == ["f1"]
-    assert store().count() == 1
+    assert [e["id"] for e in lg.entries()] == ["f1", "f2"]  # f2 from memory
+    assert store().count() == 2
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
@@ -326,8 +327,17 @@ def test_links_are_never_followed(state, tmp_path):
 def test_a_fifo_at_a_file_name_does_not_block(state):
     state.mkdir(parents=True)
     os.mkfifo(state / f"forget-ledger-{EOA}.sealed")
-    lg = ledger()
-    assert lg.entries() == [] and lg.unreadable
+    out: list = []
+
+    def read():
+        lg = ledger()
+        out.append((lg.entries(), lg.unreadable))
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    reader.join(10)
+    assert not reader.is_alive(), "a read of a FIFO blocks"
+    assert out == [([], True)]
 
 
 def test_an_existing_folder_keeps_its_mode(state):
@@ -383,26 +393,6 @@ def test_finish_keeps_entries_whose_put_back_was_not_stored(state, monkeypatch, 
         assert queue.put_back(taken[1:]) is False
     queue.finish(taken)  # "a" was stored; "b" was to be released
     assert [e["fact"]["text"] for e in store()._load()] == ["b"]
-
-
-def test_a_requeue_that_reached_memory_only_keeps_the_record_on_disk(state, monkeypatch):
-    from totalreclaw.hermes import hooks
-
-    add()
-    (batch,) = claim()
-    holder = type("S", (), {})()
-    monkeypatch.setattr(hooks, "_local_vault", lambda s: VAULT)
-    before = pd.write_fallbacks()
-
-    def busy(path, *a, **kw):
-        raise local_files.LockBusy("busy")
-
-    with monkeypatch.context() as m:
-        m.setattr(pd, "file_lock", busy)
-        add("requeued")
-    hooks._discard_journal(holder, batch["token"], since=before)
-    (record,) = records(state)
-    assert record["messages"] == msgs() and "claim" not in record
 
 
 # -- an old ledger entry whose "at" is not a number ----------------------------

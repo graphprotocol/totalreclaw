@@ -117,6 +117,8 @@ OwnerSpec = Union[str, Iterable[str]]
 MAX_RECORDS = 500
 MAX_BYTES = 8 * 1024 * 1024
 
+#: Claims without an end after which a batch is not taken again.
+MAX_CLAIMS = 5
 #: A claim older than this is void. A batch that takes long refreshes it.
 CLAIM_TTL_S = 600.0
 CLAIM_REFRESH_S = 200.0
@@ -183,6 +185,30 @@ def _claimed(record: dict, now: float) -> bool:
     return isinstance(at, (int, float)) and abs(now - at) < CLAIM_TTL_S
 
 
+def _claims(record: dict) -> int:
+    """Claims of this batch that did not end (the process was killed)."""
+    n = record.get("claims")
+    return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0
+
+
+_warned_stuck: set[str] = set()
+
+
+def _stuck(record: dict) -> bool:
+    """A batch that was claimed :data:`MAX_CLAIMS` times without an end. It
+    stays in the file and is not taken again."""
+    if _claims(record) < MAX_CLAIMS or _claimed(record, time.time()):
+        return False
+    key = str(record.get("token"))
+    if key not in _warned_stuck:
+        _warned_stuck.add(key)
+        logger.warning(
+            "TotalReclaw: a queued batch was started %d times and never finished. It is kept "
+            "in the pending queue file and is not tried again.", MAX_CLAIMS,
+        )
+    return True
+
+
 def _sealed(vault: LocalVault, pending: Path) -> SealedFile:
     eoa = vault.eoa.lower()
     return SealedFile(
@@ -237,11 +263,12 @@ def _importable(record: dict) -> Optional[dict]:
         )
     out = {**record, "messages": usable}
     out.pop("claim", None)
+    out.pop("claims", None)
     return out
 
 
 def _identity(record: dict) -> str:
-    return json.dumps({k: v for k, v in record.items() if k not in ("claim", "token")}, sort_keys=True)
+    return json.dumps({k: v for k, v in record.items() if k not in ("claim", "claims", "token")}, sort_keys=True)
 
 
 def _cap(records: list[dict]) -> list[dict]:
@@ -406,24 +433,8 @@ def _matching(
     now = time.time()
     return [
         r for r in records
-        if str(r.get("owner") or "").lower() in accept and not _claimed(r, now)
+        if str(r.get("owner") or "").lower() in accept and not _claimed(r, now) and not _stuck(r)
     ]
-
-
-_fallbacks = 0
-
-
-def write_fallbacks() -> int:
-    """How often a batch that should be on disk went to memory only. A caller
-    that replaces a queued record with a new one keeps the old one when this
-    changed meanwhile."""
-    return _fallbacks
-
-
-def _note_fallback() -> None:
-    global _fallbacks
-    with _MEMORY_LOCK:
-        _fallbacks += 1
 
 
 def enqueue_messages(
@@ -436,7 +447,7 @@ def enqueue_messages(
     crystal: bool = False,
     source_at: Optional[str] = None,
     vault: Optional[LocalVault] = None,
-) -> bool:
+) -> Optional[str]:
     """Append a batch of unprocessed messages to the pending queue.
 
     ``vault`` seals the queue file (#945). Without it, or when core cannot
@@ -448,9 +459,9 @@ def enqueue_messages(
     one (issue #494). ``None``/empty is stored as ``""`` and treated by the
     reader as "no session override".
 
-    Returns ``True`` on success, ``False`` if the disk write fails. A
-    ``False`` return is logged at WARNING; callers may use it to decide
-    whether to surface a more aggressive user-visible warning.
+    Returns where the batch is: ``"disk"``, ``"memory"`` (the disk write
+    failed or is not possible; the batch is lost when this process exits) or
+    ``None`` (not kept at all). Only ``"disk"`` means saved.
 
     ``attempts`` is the number of failed extraction cycles so far (LLM
     outage retries, issue #604). Written only when > 0.
@@ -464,10 +475,10 @@ def enqueue_messages(
     default is now, which is right for a first journal write; a caller that
     queues a batch again passes the original value so it is never reset.
 
-    Empty ``messages`` is a no-op (returns ``True``).
+    Empty ``messages`` is a no-op (returns ``"disk"``: nothing to save).
     """
     if not messages:
-        return True
+        return "disk"
 
     try:
         record = {
@@ -493,22 +504,21 @@ def enqueue_messages(
                     if records is not None:
                         _save(vault, pending, _cap(records + [record]))
                         _note_write(True)
-                        return True
+                        return "disk"
             except OSError as exc:
                 logger.warning(
                     "TotalReclaw: cannot write the pending queue (%s); %d message(s) are kept in "
                     "memory only and lost when this process exits.", type(exc).__name__, len(messages),
                 )
-            _note_fallback()  # a blocked read or a failed write
         with _MEMORY_LOCK:
             _MEMORY[:] = _cap(_MEMORY + [record])
-        return True
+        return "memory"
     except Exception as exc:
         logger.warning(
             "TotalReclaw: failed to enqueue pending extraction batch (%d msgs): %s",
             len(messages), type(exc).__name__,
         )
-        return False
+        return None
 
 
 def _as_batch(record: dict) -> dict:
@@ -539,7 +549,10 @@ def _take(
         found = [
             r for r in records
             if str(r.get("owner") or "").lower() in accept and not _claimed(r, now)
+            and not _stuck(r)
         ]
+        # A batch that may have killed a process goes behind the others.
+        found.sort(key=_claims)
         return found if room is None else found[: max(room, 0)]
 
     def mark(chosen: list[dict]) -> list[dict]:
@@ -547,8 +560,12 @@ def _take(
         for r in chosen:
             batch = _as_batch(r)
             if not remove:
+                # A void claim is taken over under a new token: its first
+                # owner can no longer finish or release it.
+                if "claim" in r or "token" not in r:
+                    r["token"] = uuid.uuid4().hex
                 r["claim"] = now
-                r.setdefault("token", uuid.uuid4().hex)
+                r["claims"] = _claims(r) + 1
                 batch["token"] = r["token"]
             batches.append(batch)
         return batches
@@ -679,6 +696,8 @@ def release_record(
 ) -> bool:
     """Give up the claim on ``token`` without doing the work, in place."""
     def edit(r: dict) -> dict:
+        if "claim" in r:  # given back on purpose: that claim ended
+            r = {**r, "claims": _claims(r) - 1}
         r = {k: v for k, v in r.items() if k != "claim"}
         if attempts is not None:
             r["attempts"] = attempts

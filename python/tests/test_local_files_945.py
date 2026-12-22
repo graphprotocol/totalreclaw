@@ -89,7 +89,7 @@ def texts(batches) -> list[str]:
 
 
 def test_queue_is_sealed_private_and_round_trips(home):
-    assert pd.enqueue_messages(EOA, msgs(), vault=VAULT) is True
+    assert pd.enqueue_messages(EOA, msgs(), vault=VAULT) == "disk"
     path = sealed_queue(home)
     assert path.read_bytes().startswith(b"TRLF\x01")
     assert mode(path) == 0o600 and mode(path.parent) == 0o700
@@ -102,7 +102,7 @@ def test_queue_is_sealed_private_and_round_trips(home):
 
 
 def test_no_vault_keeps_the_batch_in_memory_only(home):
-    assert pd.enqueue_messages(EOA, msgs(), token="t") is True
+    assert pd.enqueue_messages(EOA, msgs(), token="t") == "memory"
     assert not pd.is_durable(None)
     assert files(home) == []
     assert pd.count_pending(EOA) == 1
@@ -115,7 +115,7 @@ def test_no_vault_keeps_the_batch_in_memory_only(home):
 def test_core_without_the_functions_writes_no_queue(home, monkeypatch):
     monkeypatch.setattr(local_files, "_core", lambda: None)
     assert not pd.is_durable(VAULT)
-    assert pd.enqueue_messages(EOA, msgs(), vault=VAULT) is True
+    assert pd.enqueue_messages(EOA, msgs(), vault=VAULT) == "memory"
     assert files(home) == []
     assert texts(pd.drain_pending(EOA, vault=VAULT)) == [SECRET]
 
@@ -159,7 +159,7 @@ def test_queue_from_a_newer_format_is_not_touched(home):
     path.parent.mkdir(parents=True)
     path.write_bytes(b"TRLF\x02something newer")
     assert not pd.is_durable(VAULT)
-    assert pd.enqueue_messages(EOA, msgs(), vault=VAULT) is True
+    assert pd.enqueue_messages(EOA, msgs(), vault=VAULT) == "memory"
     assert path.read_bytes() == b"TRLF\x02something newer"
     assert_no_text_on_disk(home)
     assert texts(pd.drain_pending(EOA, vault=VAULT)) == [SECRET]  # held in memory

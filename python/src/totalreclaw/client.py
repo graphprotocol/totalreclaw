@@ -1812,8 +1812,10 @@ class TotalReclaw:
             view_cache_for(self).forget(fact_id)
         if success and snapshot:
             try:
-                self.forget_ledger.record(
-                    fact_id, snapshot["text"], snapshot.get("embedding")
+                # In a thread: there it can wait for another process's lock.
+                await asyncio.to_thread(
+                    self.forget_ledger.record,
+                    fact_id, snapshot["text"], snapshot.get("embedding"),
                 )
             except Exception as e:  # never fail a forget over the ledger
                 logger.warning("forget ledger: record failed: %s", type(e).__name__)

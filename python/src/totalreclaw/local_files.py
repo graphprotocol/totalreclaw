@@ -25,7 +25,9 @@ sealed one.
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import errno
 import hashlib
 import json
 import logging
@@ -52,6 +54,28 @@ _ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}")
 
 #: How long a caller waits for a state file's lock before the file is blocked.
 LOCK_TIMEOUT_S = 5.0
+#: On an event loop a wait would stall every task, so it is this short.
+LOOP_LOCK_TIMEOUT_S = 0.1
+#: After a lock stayed busy for the full limit, do not wait for it for this long.
+BUSY_PAUSE_S = 60.0
+_NO_LOCKS = {errno.ENOLCK, errno.ENOSYS, errno.EOPNOTSUPP, errno.ENOTSUP}
+_busy_until: dict[str, float] = {}
+_warned_no_locks = False
+
+
+def _lock_wait(name: str) -> float:
+    if time.monotonic() < _busy_until.get(name, 0.0):
+        return 0.0
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return LOCK_TIMEOUT_S
+    return min(LOCK_TIMEOUT_S, LOOP_LOCK_TIMEOUT_S)
+
+
+def _note_busy(name: str, waited: float) -> None:
+    if waited >= LOCK_TIMEOUT_S:
+        _busy_until[name] = time.monotonic() + BUSY_PAUSE_S
 #: Temp files of a write that was killed are removed after this long.
 STALE_TEMP_S = 3600.0
 
@@ -124,8 +148,10 @@ def file_lock(lock_path: Path) -> Iterator[None]:
     name = str(lock_path)
     with _LOCKS_GUARD:
         lock = _LOCKS.setdefault(name, threading.RLock())
-    deadline = time.monotonic() + LOCK_TIMEOUT_S
-    if not lock.acquire(timeout=LOCK_TIMEOUT_S):
+    wait = _lock_wait(name)
+    deadline = time.monotonic() + wait
+    if not lock.acquire(timeout=wait):
+        _note_busy(name, wait)
         raise LockBusy(f"{lock_path.name} is busy")
     try:
         held = getattr(_HELD, "names", None)
@@ -145,12 +171,23 @@ def file_lock(lock_path: Path) -> Iterator[None]:
                         break
                     except BlockingIOError:
                         if time.monotonic() >= deadline:
+                            _note_busy(name, wait)
                             raise
                         time.sleep(0.02)
+                _busy_until.pop(name, None)
             except OSError as e:
                 if fd is not None:
                     os.close(fd)
-                raise LockBusy(f"cannot lock {lock_path.name} ({type(e).__name__})") from e
+                    fd = None
+                if e.errno not in _NO_LOCKS:
+                    raise LockBusy(f"cannot lock {lock_path.name} ({type(e).__name__})") from e
+                global _warned_no_locks
+                if not _warned_no_locks:
+                    _warned_no_locks = True
+                    logger.warning(
+                        "local files: this file system has no file locks; do not run two "
+                        "processes on the same TotalReclaw directory"
+                    )
         held.add(name)
         try:
             yield
@@ -438,6 +475,14 @@ class EntryFile:
             logger.warning("local files: %s is not in the expected shape; left as it is", path.name)
         return entries
 
+    def peek(self) -> list[dict]:
+        """The sealed entries, read without the lock and without importing.
+        Writes replace the file, so a read never sees half of one."""
+        if not self._sealed.sealable:
+            return []
+        status, plaintext = self._sealed.read()
+        return (self._parse(plaintext) or []) if status == "ok" else []
+
     def load(self) -> list[dict]:
         """Every readable entry. Imports the old file when this install can seal."""
         try:
@@ -484,6 +529,10 @@ class EntryFile:
         Returns ``(entries, status of the sealed file, finished)``."""
         old = self._read_old(self._staged)
         if old is None:
+            # Not this file's shape: it must not stand in the way of the real
+            # old file.
+            if self._bad_legacy_shape:
+                set_aside(self._staged, name_as=self._legacy)
             return entries, status, not lexists(self._staged)
         known = {self._identity(e) for e in entries}
         added = [self._repair(e) for e in old if self._identity(e) not in known]

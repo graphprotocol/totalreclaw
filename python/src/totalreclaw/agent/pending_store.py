@@ -113,6 +113,12 @@ def _queueable(fact: dict) -> Optional[dict]:
     return {k: _jsonable(fact[k]) for k in _FACT_KEYS if fact.get(k) is not None}
 
 
+#: Entries that could not be written, per queue file, and how many of them the
+#: user has not been told about.
+_UNWRITTEN: dict[str, list[dict]] = {}
+_UNTOLD: dict[str, int] = {}
+
+
 class PendingStoreQueue:
     """Encrypted, machine-local list of facts waiting to be stored."""
 
@@ -161,8 +167,30 @@ class PendingStoreQueue:
     # -- public API ---------------------------------------------------------
 
     def count(self) -> int:
-        """Entries waiting, claimed ones included."""
-        return len(self._load())
+        """Entries waiting, claimed ones and unwritten ones included."""
+        return len(self._load()) + len(self._unwritten())
+
+    def _unwritten(self) -> list[dict]:
+        return list(_UNWRITTEN.get(str(self.path)) or [])
+
+    def _written(self) -> None:
+        _UNWRITTEN.pop(str(self.path), None)
+        _UNTOLD.pop(str(self.path), None)
+
+    def _keep(self, held: list[dict], new: list[dict]) -> None:
+        _UNWRITTEN[str(self.path)] = (held + new)[-self.MAX_ENTRIES:]
+        _UNTOLD[str(self.path)] = _UNTOLD.get(str(self.path), 0) + len(new)
+
+    def take_unsaved_notice(self) -> Optional[str]:
+        """One plain sentence about facts held in memory only, or ``None``.
+        Each fact is reported once."""
+        n = _UNTOLD.pop(str(self.path), 0)
+        if not n:
+            return None
+        return (
+            f"TotalReclaw: {n} memory fact(s) could not be saved on this computer. They are kept "
+            "in memory only and are lost if Hermes stops before they can be written."
+        )
 
     def add(
         self,
@@ -197,9 +225,10 @@ class PendingStoreQueue:
                 new.append(entry)
         if not new:
             return 0
+        held = self._unwritten()
         try:
             with self._file.lock():
-                entries = self._load() + new
+                entries = self._load() + held + new
                 overflow = len(entries) - self.MAX_ENTRIES
                 if overflow > 0:
                     logger.warning(
@@ -207,10 +236,13 @@ class PendingStoreQueue:
                         self.MAX_ENTRIES, overflow,
                     )
                     entries = entries[overflow:]
-                return len(new) if self._save(entries) else 0
+                if self._save(entries):
+                    self._written()
+                    return len(new)
         except LockBusy as e:
-            logger.warning("pending store: %s; %d fact(s) not queued", e, len(new))
-            return 0
+            logger.warning("pending store: %s; %d fact(s) kept in memory", e, len(new))
+        self._keep(held, new)
+        return 0
 
     def take(self, limit: int) -> list[dict]:
         """Claim and return up to *limit* entries, oldest first. They stay in
@@ -219,7 +251,7 @@ class PendingStoreQueue:
         is taken again after :data:`CLAIM_TTL_S`."""
         try:
             with self._file.lock():
-                entries = self._load()
+                entries = self._load() + self._unwritten()
                 now = time.time()
                 token = uuid.uuid4().hex
                 taken = [e for e in entries if not _claimed(e, now)][: max(limit, 0)]
@@ -227,6 +259,7 @@ class PendingStoreQueue:
                     entry["claim"] = {"token": token, "at": now}
                 if not taken or not self._save(entries):
                     return []
+                self._written()
                 return [dict(e) for e in taken]
         except LockBusy as e:
             logger.warning("pending store: %s; nothing taken", e)

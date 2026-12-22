@@ -151,7 +151,7 @@ def test_enqueue_persists_session_id_and_drain_with_meta_returns_it(pending_path
     owner = "0xabc0000000000000000000000000000000000001"
     msgs = [{"role": "user", "content": "Hi I'm Pedro from Porto."}]
 
-    assert enqueue_messages(owner, msgs, session_id="sess-original-123", vault=QUEUE_VAULT) is True
+    assert enqueue_messages(owner, msgs, session_id="sess-original-123", vault=QUEUE_VAULT) == "disk"
 
     batches = drain_pending(owner, with_meta=True, vault=QUEUE_VAULT)
     assert len(batches) == 1

@@ -15,7 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A file that does not open is never overwritten or treated as empty: it is renamed aside (`*.unreadable-*`, mode 0600) and logged. A damaged forget ledger is reported on every check; saving continues.
   - With an older core, the ledger and the pending store keep the old names and format, sealed files are left untouched, and queued turns are held in memory only (lost when the process exits). Without a vault key nothing is written either.
   - A queued batch or fact is no longer removed before its work is done: it stays in the file with a claim. A killed process costs a repeat, not a loss. A batch whose process was killed is taken again after 10 minutes.
-  - A read error never moves or replaces a file. A lock is waited for at most 5 seconds. State and lock files are never followed through links.
+  - A read error never moves or replaces a file. A lock is waited for at most 5 seconds (0.1 s on the event loop), and not again for 60 s after a full wait. Forgets are written off the event loop, so two processes can forget at the same time. On a file system without file locks the client saves without them and warns once. State and lock files are never followed through links.
+  - A write that fails is not only logged. A queued batch that reached memory only does not count as saved (a session end extracts it at once, and the shutdown note says when messages are lost). A forget, a release or a queued fact that could not be written counts in the running process, is written at the next call, and the user is told.
+  - A queued batch whose process was killed 5 times is kept in the file and not tried again (one warning).
   - If the disk is full, a new batch is kept in memory and the queue is not rewritten again for 1, 5, then 15 minutes.
   - The import of the old plaintext queue will be removed in Hermes 2.9.0. Lines it cannot use are kept sealed.
   - The queue is now bounded: 500 batches and 8 MiB; the oldest are dropped with a warning. Before, it had no limit.

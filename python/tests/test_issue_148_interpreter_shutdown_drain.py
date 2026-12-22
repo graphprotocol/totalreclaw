@@ -103,7 +103,7 @@ def test_enqueue_then_drain_round_trips(pending_path):
         {"role": "user", "content": "hello"},
         {"role": "assistant", "content": "hi"},
     ]
-    assert enqueue_messages(owner, messages, vault=QUEUE_VAULT) is True
+    assert enqueue_messages(owner, messages, vault=QUEUE_VAULT) == "disk"
     assert queue_file(pending_path).exists()
     assert has_pending(owner, vault=QUEUE_VAULT) is True
 
@@ -133,7 +133,7 @@ def test_drain_filters_by_owner(pending_path):
 
 
 def test_enqueue_empty_messages_is_noop(pending_path):
-    assert enqueue_messages("0xowner", [], vault=QUEUE_VAULT) is True
+    assert enqueue_messages("0xowner", [], vault=QUEUE_VAULT) == "disk"
     assert not queue_file(pending_path).exists()
 
 

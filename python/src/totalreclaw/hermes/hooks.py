@@ -39,9 +39,9 @@ from totalreclaw.agent.lifecycle import (
 )
 from totalreclaw import read_backoff
 from totalreclaw.agent.loop_runner import run_sync
+from totalreclaw.agent.pending_store import PendingStoreQueue
 from totalreclaw.agent.pending_drain import (
     claim_pending,
-    write_fallbacks,
     discard_record as _discard_pending_record,
     enqueue_messages as _enqueue_messages,
     count_pending,
@@ -824,7 +824,7 @@ def _drain_into_state(state: "PluginState", batches: list, more=None) -> int:
     if live:
         if _enqueue_unprocessed(
             state, state.get_client(), live, attempts=_outage_streak(state),
-        ):
+        ) == "disk":
             state.mark_messages_processed()
         else:
             logger.warning(
@@ -950,10 +950,10 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
             state._extraction_llm_outage = False
             state._extraction_outage_streak = attempts
             state._requeue_crystal = want_crystal
+            state._requeue_in_memory = False
         except Exception:
             pass
         drained_texts: list[str] = []
-        fallbacks = write_fallbacks()
         try:
             with _releasing_on_interrupt(state, tokens[idx]), _holding_claim(
                 tokens[idx], vault=_local_vault(state),
@@ -993,8 +993,10 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
                     logger.warning("TotalReclaw: drain-side Crystal failed: %s", exc)
 
         # Done: landed, queued again (its own record carries attempts + the
-        # Crystal flag), or failed and consumed as before.
-        _discard_journal(state, tokens[idx], since=fallbacks)
+        # Crystal flag), or failed and consumed as before. When the new copy is
+        # in memory only, the old record stays; its claim ends by itself.
+        if getattr(state, "_requeue_in_memory", False) is not True:
+            _discard_journal(state, tokens[idx])
 
         # A batch that was queued again (reads still paused, LLM outage) has not landed.
         if not requeued and not outage:
@@ -1165,6 +1167,14 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
             )
 
     # Inject quota warning (once per session)
+    try:
+        queue = getattr(state.get_client(), "pending_store", None)
+        if isinstance(queue, PendingStoreQueue):
+            unsaved = queue.take_unsaved_notice()
+            if unsaved:
+                state.push_quota_notice(unsaved)
+    except Exception:
+        pass
     quota_warning = state.get_quota_warning()
     if quota_warning:
         context_parts.append(quota_warning)
@@ -1591,9 +1601,11 @@ def _journal_messages(
     attempts: int = 0,
     fallback_sid: bool = True,
     source_at: Optional[str] = None,
+    saved_only: bool = False,
 ) -> Optional[str]:
     """Persist ``messages`` to the pending queue under a fresh token.
-    ``None`` when there was nothing to write or the write failed.
+    ``None`` when there was nothing to write or the write failed. With
+    ``saved_only`` also ``None`` when they could not be put on disk.
 
     ``source_at`` is the time the messages were said (#834): a batch journaled
     again keeps its original value. ``None`` means now (a first write)."""
@@ -1611,24 +1623,22 @@ def _journal_messages(
         session_id = sid if isinstance(sid, str) else None
     token = uuid.uuid4().hex
     try:
-        ok = _enqueue_messages(
+        where = _enqueue_messages(
             owner, list(messages), session_id=session_id, token=token, crystal=crystal,
             attempts=attempts, source_at=source_at, vault=_local_vault(state),
         )
     except Exception as exc:
         logger.warning("TotalReclaw: pending-queue journal failed: %s", exc)
         return None
-    return token if ok else None
+    if where == "memory" and saved_only:
+        _discard_journal(state, token)  # the caller extracts them now
+        return None
+    return token if where else None
 
 
-def _discard_journal(state: "PluginState", token: Optional[str], since: Optional[int] = None) -> None:
-    """Remove the journal record: its work is done. With ``since`` (a
-    :func:`write_fallbacks` count from before the work), a record that was
-    queued again in memory only meanwhile keeps the one on disk: a repeat
-    rather than a loss when this process exits."""
-    if token and since is not None and write_fallbacks() != since:
-        release_record(token, vault=_local_vault(state))
-    elif token:
+def _discard_journal(state: "PluginState", token: Optional[str]) -> None:
+    """Remove the journal record: its work is done."""
+    if token:
         try:
             _discard_pending_record(token, vault=_local_vault(state))
         except Exception as exc:  # pragma: no cover - never raises
@@ -1638,7 +1648,7 @@ def _discard_journal(state: "PluginState", token: Optional[str], since: Optional
 def _defer_conversation(state: "PluginState", messages: list, with_crystal: bool) -> bool:
     """Queue ``messages`` for the next session. ``False`` when the write
     failed (the caller then keeps them in the live buffer)."""
-    if _journal_messages(state, messages, crystal=with_crystal) is None:
+    if _journal_messages(state, messages, crystal=with_crystal, saved_only=True) is None:
         return False
     state.mark_messages_processed()
     return True
@@ -1694,7 +1704,10 @@ def _finalize_one_conversation(state: "PluginState", deadline: Optional[float] =
                 return eligible
             # Queue write failed: fall through and try inline rather than drop.
         token = _journal_messages(state, unprocessed)
-        fallbacks = write_fallbacks()
+        try:
+            state._requeue_in_memory = False
+        except Exception:
+            pass
         started = _clock()
         try:
             stored_fact_texts = _auto_extract_queueing(
@@ -1708,13 +1721,14 @@ def _finalize_one_conversation(state: "PluginState", deadline: Optional[float] =
             # paused/shutdown path, or an empty answer): finalize drops the
             # buffer next, so the journal record has nothing left to protect.
             # An exception above keeps it for the next session's drain.
-            _discard_journal(state, token, since=fallbacks)
+            if getattr(state, "_requeue_in_memory", False) is not True:
+                _discard_journal(state, token)
 
     eligible = crystal_gate_passes(len(all_messages), len(stored_fact_texts))
     if eligible and deadline - _clock() < _stage_estimate("crystal"):
         # Facts are in; only the summary is outstanding. Queue the conversation
         # with the Crystal flag (the drain re-extracts, deduped, then writes it).
-        if _journal_messages(state, all_messages, crystal=True) is not None:
+        if _journal_messages(state, all_messages, crystal=True, saved_only=True) is not None:
             logger.info("TotalReclaw finalize: Crystal queued for the next session (budget).")
             return eligible
     started = _clock()
