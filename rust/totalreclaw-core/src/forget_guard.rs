@@ -709,18 +709,36 @@ const ABBREVIATIONS: &[&str] = &[
     "i.e.",
 ];
 
+/// Quotes and brackets that can stand between a full stop and the space.
+const CLOSERS: &[char] = &[
+    '"', '\'', ')', ']', '}', '\u{2019}', '\u{201D}', '\u{00BB}', '\u{203A}',
+];
+const OPENERS: &[char] = &['"', '\'', '(', '[', '{', '\u{2018}', '\u{201C}', '\u{00AB}', '\u{2039}'];
+const LINE_BREAKS: [char; 2] = ['\n', '\r'];
+
 /// True when `part` ends in a common abbreviation or an initial ("J.").
 fn ends_in_abbreviation(part: &str) -> bool {
     let Some(last) = part.split_whitespace().next_back() else {
         return false;
     };
+    let last = last.trim_start_matches(OPENERS).trim_end_matches(CLOSERS);
     let initial = last.len() == 2 && last.ends_with('.') && last.as_bytes()[0].is_ascii_uppercase();
     initial || ABBREVIATIONS.contains(&last.to_lowercase().as_str())
 }
 
-/// Byte ranges of the sentence units of `text`, in order. A unit ends at
-/// `. ! ? ;` followed by whitespace, or at a spaced em dash. The bytes between
-/// two units are the separator. One pass, linear in the length of `text`.
+/// True when `part` is only a list number ("2.", "- 10."), whose full stop
+/// ends no sentence.
+fn is_list_number(part: &str) -> bool {
+    part.trim_start_matches(['-', '*', '\u{2022}', ' ', '\t'])
+        .strip_suffix('.')
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Byte ranges of the sentence units of `text`, in order. A unit ends at a
+/// line break, at `. ! ? ;` (with any closing quotes or brackets) followed by
+/// whitespace, or at a spaced em dash. A list marker at the start of a line
+/// stays with its unit. The bytes between two units are the separator. One
+/// pass, linear in the length of `text`.
 pub(crate) fn unit_spans(text: &str) -> Vec<(usize, usize)> {
     let start = text.len() - text.trim_start().len();
     let end = text.trim_end().len();
@@ -732,18 +750,25 @@ pub(crate) fn unit_spans(text: &str) -> Vec<(usize, usize)> {
 
     let mut parts: Vec<(usize, usize)> = Vec::new();
     let mut part_start = start;
+    let mut line_start = true;
     let mut previous = ' ';
     let mut i = start;
     while i < end {
         let c = text[i..].chars().next().expect("index is on a char boundary");
         if !c.is_whitespace() {
-            previous = c;
+            if !(CLOSERS.contains(&c) && matches!(previous, '.' | '!' | '?' | ';')) {
+                previous = c;
+            }
             i += c.len_utf8();
             continue;
         }
         let run_end = skip_ws(i);
         let mut next = None;
-        if matches!(previous, '.' | '!' | '?' | ';') {
+        if text[i..run_end].contains(LINE_BREAKS) {
+            next = Some(run_end);
+        } else if matches!(previous, '.' | '!' | '?' | ';')
+            && !(line_start && is_list_number(&text[part_start..i]))
+        {
             next = Some(run_end);
         } else if text[run_end..end].starts_with('\u{2014}') {
             let after = run_end + '\u{2014}'.len_utf8();
@@ -755,6 +780,7 @@ pub(crate) fn unit_spans(text: &str) -> Vec<(usize, usize)> {
         match next {
             Some(n) => {
                 parts.push((part_start, i));
+                line_start = text[i..n].contains(LINE_BREAKS);
                 part_start = n;
                 previous = ' ';
                 i = n;
@@ -769,7 +795,7 @@ pub(crate) fn unit_spans(text: &str) -> Vec<(usize, usize)> {
     let mut joining = false;
     for (from, to) in parts {
         match units.last_mut() {
-            Some(last) if joining => last.1 = to,
+            Some(last) if joining && !text[last.1..from].contains(LINE_BREAKS) => last.1 = to,
             _ => units.push((from, to)),
         }
         joining = ends_in_abbreviation(&text[from..to]);
@@ -786,11 +812,42 @@ pub fn split_units(text: &str) -> Vec<&str> {
         .collect()
 }
 
+/// A word without its ending, so that the forms of a word meet: "take" and
+/// "takes", "plan" and "planning". Removes one of `ing`, `ed`, `es`, `s`, then
+/// a final `e`, then halves a double end consonant. A step applies only when at
+/// least 3 letters with a vowel stay. A token with a digit is not folded. For
+/// the overlap test only: unrelated words can meet ("car", "care").
+fn fold_word(token: &str) -> &str {
+    if token.chars().any(char::is_numeric) {
+        return token;
+    }
+    let vowel = |c: char| "aeiouy".contains(c);
+    let keeps = |s: &&str| s.chars().count() >= 3 && s.contains(vowel);
+    let mut word = ["ing", "ed", "es", "s"]
+        .iter()
+        .filter_map(|ending| token.strip_suffix(ending))
+        .find(keeps)
+        .unwrap_or(token);
+    word = word.strip_suffix('e').filter(keeps).unwrap_or(word);
+    let mut end = word.chars().rev();
+    match (end.next(), end.next()) {
+        (Some(a), Some(b)) if a == b && a.is_ascii_alphabetic() && !vowel(a) => {
+            Some(&word[..word.len() - 1]).filter(keeps).unwrap_or(word)
+        }
+        _ => word,
+    }
+}
+
+fn folded(tokens: &BTreeSet<String>) -> BTreeSet<String> {
+    tokens.iter().map(|t| fold_word(t).to_string()).collect()
+}
+
 /// The tokens of one forgotten entry, computed once.
 pub(crate) struct Needle<'a> {
     pub id: &'a str,
     pub tokens: BTreeSet<String>,
     pub anchors: BTreeSet<String>,
+    folded: BTreeSet<String>,
     /// [`normalize_fact_text`] of the forgotten text.
     norm: String,
 }
@@ -802,6 +859,7 @@ pub(crate) fn needles(entries: &[ForgottenEntry]) -> Vec<Needle<'_>> {
             let (tokens, anchors) = guard_tokens_with_anchors(&e.text);
             Needle {
                 id: &e.id,
+                folded: folded(&tokens),
                 tokens,
                 anchors,
                 norm: normalize_fact_text(&e.text),
@@ -810,7 +868,7 @@ pub(crate) fn needles(entries: &[ForgottenEntry]) -> Vec<Needle<'_>> {
         .collect()
 }
 
-/// `a` is the forgotten text's token set, `b` the other text's.
+/// `a` is the forgotten text's folded token set, `b` the other text's.
 fn overlaps(a: &BTreeSet<String>, b: &BTreeSet<String>) -> bool {
     if a.is_empty() {
         return false;
@@ -823,20 +881,23 @@ fn overlaps(a: &BTreeSet<String>, b: &BTreeSet<String>) -> bool {
 pub(crate) struct Haystack<'a> {
     text: &'a str,
     tokens: BTreeSet<String>,
+    folded: BTreeSet<String>,
     clauses: OnceCell<Vec<(BTreeSet<String>, usize)>>,
 }
 
 impl<'a> Haystack<'a> {
     pub(crate) fn new(text: &'a str) -> Self {
+        let tokens = guard_tokens(text);
         Self {
             text,
-            tokens: guard_tokens(text),
+            folded: folded(&tokens),
+            tokens,
             clauses: OnceCell::new(),
         }
     }
 
     fn mentions(&self, needle: &Needle<'_>) -> bool {
-        if !overlaps(&needle.tokens, &self.tokens) {
+        if !overlaps(&needle.folded, &self.folded) {
             return false;
         }
         if !adds_relation_word(&needle.tokens, &self.tokens) {
@@ -848,7 +909,8 @@ impl<'a> Haystack<'a> {
             .get_or_init(|| candidate_clauses(self.text))
             .iter()
             .any(|(tokens, _)| {
-                overlaps(&needle.tokens, tokens) && !adds_relation_word(&needle.tokens, tokens)
+                overlaps(&needle.folded, &folded(tokens))
+                    && !adds_relation_word(&needle.tokens, tokens)
             })
     }
 
@@ -861,7 +923,8 @@ impl<'a> Haystack<'a> {
 
 /// Id of the first forgotten entry that `text` mentions.
 ///
-/// Let `A` be the entry's content tokens and `B` the text's. They overlap when
+/// Let `A` be the entry's content tokens and `B` the text's, both with word
+/// endings folded for this test only. They overlap when
 /// `A` is not empty and either `A ⊆ B`, or they share at least 2 tokens that
 /// are at least half of `A`. A text that overlaps and adds a relation word
 /// counts only when one of its clauses overlaps without adding one.

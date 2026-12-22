@@ -1198,6 +1198,205 @@
    }
   },
   {
+   "name": "list_without_full_stops",
+   "entries": [
+    {
+     "id": "f1",
+     "text": "User is allergic to peanuts"
+    }
+   ],
+   "blob": "{\"id\":\"old\",\"text\":\"Topics covered:\\n- Weekly meal plan\\n- User is allergic to peanuts\\n- Grocery budget of 80 euros\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"embedding_model_id\":\"m\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+   "expected": {
+    "dropped": 1,
+    "blob": {
+     "id": "old",
+     "text": "Topics covered:\n- Weekly meal plan\n- Grocery budget of 80 euros",
+     "type": "summary",
+     "source": "derived",
+     "created_at": "2026-01-01T00:00:00Z",
+     "schema_version": "1.0",
+     "embedding_model_id": "m",
+     "metadata": {
+      "subtype": "session_crystal"
+     }
+    }
+   }
+  },
+  {
+   "name": "numbered_list",
+   "entries": [
+    {
+     "id": "f1",
+     "text": "User is allergic to peanuts"
+    }
+   ],
+   "blob": "{\"id\":\"old\",\"text\":\"1. Meal plan\\n2. Peanuts allergic\\n3. Budget\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"embedding_model_id\":\"m\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+   "expected": {
+    "dropped": 1,
+    "blob": {
+     "id": "old",
+     "text": "1. Meal plan\n3. Budget",
+     "type": "summary",
+     "source": "derived",
+     "created_at": "2026-01-01T00:00:00Z",
+     "schema_version": "1.0",
+     "embedding_model_id": "m",
+     "metadata": {
+      "subtype": "session_crystal"
+     }
+    }
+   }
+  },
+  {
+   "name": "another_word_form",
+   "entries": [
+    {
+     "id": "f1",
+     "text": "User takes 20 mg of citalopram"
+    }
+   ],
+   "blob": "{\"id\":\"old\",\"text\":\"They talked about sleep. They take 20 mg of citalopram each morning. The next visit is in March.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"embedding_model_id\":\"m\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+   "expected": {
+    "dropped": 1,
+    "blob": {
+     "id": "old",
+     "text": "They talked about sleep. The next visit is in March.",
+     "type": "summary",
+     "source": "derived",
+     "created_at": "2026-01-01T00:00:00Z",
+     "schema_version": "1.0",
+     "embedding_model_id": "m",
+     "metadata": {
+      "subtype": "session_crystal"
+     }
+    }
+   }
+  },
+  {
+   "name": "closing_quote",
+   "entries": [
+    {
+     "id": "f1",
+     "text": "User is going to resign from Acme"
+    }
+   ],
+   "blob": "{\"id\":\"old\",\"text\":\"They rehearsed the talk. They said \\\"I am going to resign from Acme.\\\" Then we drafted the letter.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"embedding_model_id\":\"m\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+   "expected": {
+    "dropped": 1,
+    "blob": {
+     "id": "old",
+     "text": "They rehearsed the talk. Then we drafted the letter.",
+     "type": "summary",
+     "source": "derived",
+     "created_at": "2026-01-01T00:00:00Z",
+     "schema_version": "1.0",
+     "embedding_model_id": "m",
+     "metadata": {
+      "subtype": "session_crystal"
+     }
+    }
+   }
+  },
+  {
+   "name": "a_line_break_survives_a_dropped_unit",
+   "entries": [
+    {
+     "id": "f1",
+     "text": "User is allergic to peanuts"
+    }
+   ],
+   "blob": "{\"id\":\"old\",\"text\":\"Notes:\\nUser is allergic to peanuts. Also tea.\\nCake\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"embedding_model_id\":\"m\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+   "expected": {
+    "dropped": 1,
+    "blob": {
+     "id": "old",
+     "text": "Notes:\nAlso tea.\nCake",
+     "type": "summary",
+     "source": "derived",
+     "created_at": "2026-01-01T00:00:00Z",
+     "schema_version": "1.0",
+     "embedding_model_id": "m",
+     "metadata": {
+      "subtype": "session_crystal"
+     }
+    }
+   }
+  },
+  {
+   "name": "a_hit_summary_loses_tags_made_of_the_facts_words",
+   "entries": [
+    {
+     "id": "f1",
+     "text": "User takes 20 mg of citalopram"
+    },
+    {
+     "id": "f2",
+     "text": "User has a cat named Miso"
+    }
+   ],
+   "blob": "{\"id\":\"old\",\"text\":\"We talked. They take citalopram.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"embedding_model_id\":\"m\",\"metadata\":{\"subtype\":\"session_crystal\",\"topics_discussed\":[\"citalopram\",\"Miso\",\"sleep\",\"cat food\",\"the\"]},\"entities\":[{\"name\":\"Miso\",\"type\":\"concept\"},{\"name\":\"Dr. Alves\",\"type\":\"person\"}]}",
+   "expected": {
+    "dropped": 4,
+    "blob": {
+     "id": "old",
+     "text": "We talked.",
+     "type": "summary",
+     "source": "derived",
+     "created_at": "2026-01-01T00:00:00Z",
+     "schema_version": "1.0",
+     "embedding_model_id": "m",
+     "metadata": {
+      "subtype": "session_crystal",
+      "topics_discussed": [
+       "sleep",
+       "cat food",
+       "the"
+      ]
+     },
+     "entities": [
+      {
+       "name": "Dr. Alves",
+       "type": "person"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "tags_alone_do_not_make_a_hit",
+   "entries": [
+    {
+     "id": "f1",
+     "text": "User takes 20 mg of citalopram"
+    }
+   ],
+   "blob": "{\"id\":\"old\",\"text\":\"We talked.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"embedding_model_id\":\"m\",\"metadata\":{\"subtype\":\"session_crystal\",\"topics_discussed\":[\"citalopram\"]},\"entities\":[{\"name\":\"citalopram\",\"type\":\"concept\"}]}",
+   "expected": {
+    "dropped": 0,
+    "blob": {
+     "id": "old",
+     "text": "We talked.",
+     "type": "summary",
+     "source": "derived",
+     "created_at": "2026-01-01T00:00:00Z",
+     "schema_version": "1.0",
+     "embedding_model_id": "m",
+     "metadata": {
+      "subtype": "session_crystal",
+      "topics_discussed": [
+       "citalopram"
+      ]
+     },
+     "entities": [
+      {
+       "name": "citalopram",
+       "type": "concept"
+      }
+     ]
+    }
+   }
+  },
+  {
    "name": "nothing_left",
    "entries": [
     {

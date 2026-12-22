@@ -1159,7 +1159,7 @@
         }
       ],
       "text": "User asked to forget that they work as a vet assistant",
-      "expected": null
+      "expected": "f1"
     },
     {
       "name": "near_the_vet_school",
@@ -1228,6 +1228,501 @@
         }
       ],
       "text": "",
+      "expected": null
+    },
+    {
+      "name": "word_form_takes_take",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User takes"
+        }
+      ],
+      "text": "User take",
+      "expected": "f1"
+    },
+    {
+      "name": "word_form_smokes_smoke",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User smokes"
+        }
+      ],
+      "text": "User smoke",
+      "expected": "f1"
+    },
+    {
+      "name": "word_form_smoking_smokes",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User smoking"
+        }
+      ],
+      "text": "User smokes",
+      "expected": "f1"
+    },
+    {
+      "name": "word_form_planning_plan",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User planning"
+        }
+      ],
+      "text": "User plan",
+      "expected": "f1"
+    },
+    {
+      "name": "word_form_plans_planning",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User plans"
+        }
+      ],
+      "text": "User planning",
+      "expected": "f1"
+    },
+    {
+      "name": "word_form_works_working",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User works"
+        }
+      ],
+      "text": "User working",
+      "expected": "f1"
+    },
+    {
+      "name": "word_form_diving_dives",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User diving"
+        }
+      ],
+      "text": "User dives",
+      "expected": "f1"
+    },
+    {
+      "name": "word_form_classes_class",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User classes"
+        }
+      ],
+      "text": "User class",
+      "expected": "f1"
+    },
+    {
+      "name": "word_form_moved_moves",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User moved"
+        }
+      ],
+      "text": "User moves",
+      "expected": "f1"
+    },
+    {
+      "name": "word_form_bees_bee",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User bees"
+        }
+      ],
+      "text": "User bee",
+      "expected": "f1"
+    },
+    {
+      "name": "not_the_same_word_work_word",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User work"
+        }
+      ],
+      "text": "User word",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_car_card",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User car"
+        }
+      ],
+      "text": "User card",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_bus_busy",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User bus"
+        }
+      ],
+      "text": "User busy",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_red_reading",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User red"
+        }
+      ],
+      "text": "User reading",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_need_neat",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User need"
+        }
+      ],
+      "text": "User neat",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_feed_fee",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User feed"
+        }
+      ],
+      "text": "User fee",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_string_strip",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User string"
+        }
+      ],
+      "text": "User strip",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_sing_sin",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User sing"
+        }
+      ],
+      "text": "User sin",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_king_kin",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User king"
+        }
+      ],
+      "text": "User kin",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_bee_beer",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User bee"
+        }
+      ],
+      "text": "User beer",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_pass_past",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User pass"
+        }
+      ],
+      "text": "User past",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_cat_cart",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User cat"
+        }
+      ],
+      "text": "User cart",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_ring_rink",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User ring"
+        }
+      ],
+      "text": "User rink",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_plan_plant",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User plan"
+        }
+      ],
+      "text": "User plant",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_test_text",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User test"
+        }
+      ],
+      "text": "User text",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_live_life",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User live"
+        }
+      ],
+      "text": "User life",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_house_horse",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User house"
+        }
+      ],
+      "text": "User horse",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_sale_salt",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User sale"
+        }
+      ],
+      "text": "User salt",
+      "expected": null
+    },
+    {
+      "name": "known_false_hit_car_care",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User car"
+        }
+      ],
+      "text": "User care",
+      "expected": "f1"
+    },
+    {
+      "name": "known_false_hit_hat_hate",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User hat"
+        }
+      ],
+      "text": "User hate",
+      "expected": "f1"
+    },
+    {
+      "name": "known_false_hit_plan_plane",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User plan"
+        }
+      ],
+      "text": "User plane",
+      "expected": "f1"
+    },
+    {
+      "name": "known_false_hit_win_wine",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User win"
+        }
+      ],
+      "text": "User wine",
+      "expected": "f1"
+    },
+    {
+      "name": "known_false_hit_hop_hope",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User hop"
+        }
+      ],
+      "text": "User hope",
+      "expected": "f1"
+    },
+    {
+      "name": "known_false_hit_cap_cape",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User cap"
+        }
+      ],
+      "text": "User cape",
+      "expected": "f1"
+    },
+    {
+      "name": "known_false_hit_rat_rate",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User rat"
+        }
+      ],
+      "text": "User rate",
+      "expected": "f1"
+    },
+    {
+      "name": "known_false_hit_kit_kite",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User kit"
+        }
+      ],
+      "text": "User kite",
+      "expected": "f1"
+    },
+    {
+      "name": "known_false_hit_pin_pine",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User pin"
+        }
+      ],
+      "text": "User pine",
+      "expected": "f1"
+    },
+    {
+      "name": "known_false_hit_star_stare",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User star"
+        }
+      ],
+      "text": "User stare",
+      "expected": "f1"
+    },
+    {
+      "name": "known_false_hit_new_news",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User new"
+        }
+      ],
+      "text": "User news",
+      "expected": "f1"
+    },
+    {
+      "name": "known_false_hit_even_evening",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User even"
+        }
+      ],
+      "text": "User evening",
+      "expected": "f1"
+    },
+    {
+      "name": "known_false_hit_wall_wales",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User wall"
+        }
+      ],
+      "text": "User wales",
+      "expected": "f1"
+    },
+    {
+      "name": "known_false_hit_jam_james",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User jam"
+        }
+      ],
+      "text": "User james",
+      "expected": "f1"
+    },
+    {
+      "name": "known_false_hit_ross_rose",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User ross"
+        }
+      ],
+      "text": "User rose",
+      "expected": "f1"
+    },
+    {
+      "name": "known_false_hit_wed_wedding",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User wed"
+        }
+      ],
+      "text": "User wedding",
+      "expected": "f1"
+    },
+    {
+      "name": "a_digit_token_is_not_folded",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User mp3s"
+        }
+      ],
+      "text": "User mp3",
       "expected": null
     }
   ],
@@ -1430,10 +1925,52 @@
       ]
     },
     {
-      "name": "newline_without_punctuation_does_not_split",
-      "text": "- tea\n- coffee",
+      "name": "newline_ends_a_unit",
+      "text": "Topics:\n- tea\r\n* coffee\n\n• cake",
       "expected": [
-        "- tea\n- coffee"
+        "Topics:",
+        "- tea",
+        "* coffee",
+        "• cake"
+      ]
+    },
+    {
+      "name": "a_list_marker_stays_with_its_unit",
+      "text": "1. Tea\n2) Coffee\n  10. Cake. Then left.\n- 3. Pie",
+      "expected": [
+        "1. Tea",
+        "2) Coffee",
+        "10. Cake.",
+        "Then left.",
+        "- 3. Pie"
+      ]
+    },
+    {
+      "name": "an_abbreviation_does_not_join_lines",
+      "text": "- tools, e.g.\n- grade B.\n- tea",
+      "expected": [
+        "- tools, e.g.",
+        "- grade B.",
+        "- tea"
+      ]
+    },
+    {
+      "name": "closing_quote_or_bracket",
+      "text": "They said \"I quit.\" Then left (for good.) 'Really?' she asked; “Yes!” Done.",
+      "expected": [
+        "They said \"I quit.\"",
+        "Then left (for good.)",
+        "'Really?'",
+        "she asked;",
+        "“Yes!”",
+        "Done."
+      ]
+    },
+    {
+      "name": "abbreviation_in_brackets",
+      "text": "Design tools (e.g. Figma) and others (e.g.) were compared.",
+      "expected": [
+        "Design tools (e.g. Figma) and others (e.g.) were compared."
       ]
     },
     {

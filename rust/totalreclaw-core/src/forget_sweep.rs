@@ -281,12 +281,24 @@ pub fn row_hits(blob: &str, entries: &[ForgottenEntry]) -> bool {
 
 struct Cleaner<'a> {
     needles: Vec<Needle<'a>>,
+    /// The summary hits somewhere, so bare tags of a forgotten fact go too.
+    hit: bool,
     dropped: usize,
 }
 
 impl Cleaner<'_> {
     fn drops(&self, unit: &str) -> bool {
         is_forget_request(unit) || hits_any(unit, &self.needles)
+    }
+
+    /// A list item or entity name: it hits, or the summary hits and all its
+    /// content words are in one forgotten fact.
+    fn drops_item(&self, item: &str) -> bool {
+        if split_units(item).iter().any(|u| self.drops(u)) {
+            return true;
+        }
+        let words = guard::guard_tokens(item);
+        self.hit && !words.is_empty() && self.needles.iter().any(|n| words.is_subset(&n.tokens))
     }
 
     /// `value` without its hit units, or `None` when no unit hits. Each kept
@@ -297,22 +309,28 @@ impl Cleaner<'_> {
         let mut removed = 0;
         let mut previous_end = 0;
         let mut dropped_previous = false;
+        let mut line_break = None;
         for (from, to) in guard::unit_spans(value) {
             let unit = &value[from..to];
             let drop = self.drops(unit);
+            let before = &value[previous_end..from];
+            if before.contains('\n') {
+                line_break = Some(before);
+            }
             if drop {
                 removed += 1;
             } else {
                 if !out.is_empty() {
-                    // A dash joins two units. It goes with a dropped one.
-                    let separator = &value[previous_end..from];
-                    if dropped_previous && separator.contains('\u{2014}') {
-                        out.push(' ');
-                    } else {
-                        out.push_str(separator);
+                    // Lines stay apart. A dash joins two units and goes
+                    // with a dropped one.
+                    match line_break {
+                        Some(separator) => out.push_str(separator),
+                        None if dropped_previous && before.contains('\u{2014}') => out.push(' '),
+                        None => out.push_str(before),
                     }
                 }
                 out.push_str(unit);
+                line_break = None;
             }
             previous_end = to;
             dropped_previous = drop;
@@ -359,14 +377,18 @@ impl Cleaner<'_> {
 }
 
 /// A summary without the sentences, list items and entities that hit a
-/// forgotten entry or ask to forget something. Keys left empty are removed.
+/// forgotten entry or ask to forget something. In a summary with a hit, list
+/// items and entity names made only of a forgotten fact's words go too. Keys
+/// left empty are removed.
 ///
 /// `None` when no text is left: the summary is only removed, and no other
 /// field takes the text's place. Also `None` for a blob that is not a JSON
 /// object and hits. When nothing is removed, `blob` is returned unchanged.
 pub fn clean_summary(blob: &str, entries: &[ForgottenEntry]) -> Option<CleanedSummary> {
+    let needles = guard::needles(entries);
     let mut cleaner = Cleaner {
-        needles: guard::needles(entries),
+        hit: row_has_hit(&read_row(blob), &needles),
+        needles,
         dropped: 0,
     };
     let unchanged = || CleanedSummary {
@@ -388,7 +410,7 @@ pub fn clean_summary(blob: &str, entries: &[ForgottenEntry]) -> Option<CleanedSu
         object(item.get())
             .as_ref()
             .and_then(entity_name)
-            .is_some_and(|name| c.drops(&name))
+            .is_some_and(|name| c.drops_item(&name))
     });
 
     if let Some(mut meta) = metadata(&obj) {
@@ -400,8 +422,7 @@ pub fn clean_summary(blob: &str, entries: &[ForgottenEntry]) -> Option<CleanedSu
             }
             meta_changed |= cleaner.string_key(&mut meta, &key);
             meta_changed |= cleaner.list_key(&mut meta, &key, |c, item| {
-                serde_json::from_str::<String>(item.get())
-                    .is_ok_and(|s| split_units(&s).iter().any(|u| c.drops(u)))
+                serde_json::from_str::<String>(item.get()).is_ok_and(|s| c.drops_item(&s))
             });
         }
         if meta_changed {
@@ -527,12 +548,13 @@ pub fn plan_forget_sweep(
                 let hit = row_has_hit(&row, &needles);
                 let same = !norm.is_empty() && normalize_fact_text(&row.text) == norm;
                 let cosine = input.cosine.filter(|c| c.is_finite());
-                if !(hit && row.pinned) && (same || (hit && is_forget_request(&row.text))) {
-                    if row.pinned {
-                        plan.remaining.push(remaining(&input.id, &row));
-                    } else {
-                        removals.push((input, row));
-                    }
+                if hit && row.pinned {
+                    plan.remaining.push(remaining(&input.id, &row));
+                    continue;
+                }
+                // `same` implies `hit`, so neither removes a pinned row.
+                if same || (hit && is_forget_request(&row.text)) {
+                    removals.push((input, row));
                     continue;
                 }
                 let paraphrase = cosine.is_some_and(|c| {
