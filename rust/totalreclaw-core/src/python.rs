@@ -45,7 +45,7 @@ fn to_pyerr(e: crate::Error) -> PyErr {
 /// surrogate, and PyO3's `&str` extraction then raises a `UnicodeEncodeError`
 /// that carries the whole string. Refuse with a fixed text instead, so nothing
 /// is ever read from replaced text.
-fn secret_str<'a>(text: &'a Bound<'_, PyString>, refusal: &'static str) -> PyResult<&'a str> {
+pub(crate) fn secret_str<'a>(text: &'a Bound<'_, PyString>, refusal: &'static str) -> PyResult<&'a str> {
     text.to_str().map_err(|_| PyValueError::new_err(refusal))
 }
 

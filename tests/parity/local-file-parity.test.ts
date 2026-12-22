@@ -29,8 +29,9 @@ function check(cond: boolean, name: string): void {
   const n = passed + failed + 1;
   if (cond) { console.log(`ok ${n} - ${name}`); passed++; } else { console.log(`not ok ${n} - ${name}`); failed++; }
 }
+// A refusal is a thrown Error. A trap (a panic inside the module) is not.
 function throws(fn: () => unknown): boolean {
-  try { fn(); return false; } catch { return true; }
+  try { fn(); return false; } catch (e) { return e instanceof Error && !(e instanceof WebAssembly.RuntimeError); }
 }
 const hex = (b: Uint8Array) => Buffer.from(b).toString('hex');
 const bytes = (h: string) => new Uint8Array(Buffer.from(h, 'hex'));
@@ -71,7 +72,7 @@ for (const bad of fx.invalid_roles) {
 }
 check(throws(() => wasm.sealLocalFile('00', 'pending-store', owner, new Uint8Array(1))), 'short key');
 check(wasm.localFileVersion(new Uint8Array(Buffer.from('c29tZQ=='))) === undefined, 'base64 text has no header');
-check(wasm.localFileVersion(new Uint8Array(Buffer.from('TRLF\x02'))) === 2, 'a newer version is reported');
+check(wasm.localFileVersion(new Uint8Array(Buffer.from('\x89TRL\x02', 'latin1'))) === 2, 'a newer version is reported');
 
 // Only a Uint8Array is bytes. A string or array must not be sealed as zeros.
 for (const bad of ['{"v":1}', [1, 2, 3], new ArrayBuffer(4), undefined, null]) {
@@ -80,7 +81,7 @@ for (const bad of ['{"v":1}', [1, 2, 3], new ArrayBuffer(4), undefined, null]) {
   check(throws(() => wasm.openLocalFile(key, 'pending-store', owner, bad)), `open refuses ${name}`);
   check(throws(() => wasm.localFileVersion(bad)), `version refuses ${name}`);
 }
-check(wasm.localFileVersion(Buffer.from('TRLF\x01')) === 1, 'a Node Buffer is accepted');
+check(wasm.localFileVersion(Buffer.from('\x89TRL\x01', 'latin1')) === 1, 'a Node Buffer is accepted');
 
 console.log(`\n1..${passed + failed}\n# pass ${passed}\n# fail ${failed}`);
 process.exit(failed === 0 ? 0 : 1);
