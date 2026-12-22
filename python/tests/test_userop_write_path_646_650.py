@@ -980,3 +980,16 @@ async def test_batch_record_gets_no_release_on_bare_not_found(monkeypatch):
     await userop.settle_pending_writes(
         sender=S, relay_url="http://relay.test", auth_key_hex=AUTH, wallet_address=S, chain_id=100)
     assert lost == [] and len(userop.pending_records(S)) == 1
+
+
+@pytest.mark.asyncio
+async def test_u40c_executed_mode_deadline_exit_raises_ambiguous(monkeypatch):
+    """#887: a caller that removes a fact next must not get a pending hash back."""
+    w = make(monkeypatch, mine_delay=100_000)
+    deploy(w)
+    with pytest.raises(UserOpAmbiguousError) as ei:
+        await one(b"u40c", confirm="executed", profile="interactive")
+    assert ei.value.fact_ids == ["u40c"]
+    (rec,) = userop.pending_records(S)
+    assert rec.resend_ok, "still re-sent if it is proven lost"
+    assert w.send_count == 1

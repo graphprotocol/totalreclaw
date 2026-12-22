@@ -41,6 +41,9 @@ logger = logging.getLogger(__name__)
 #: ``"accept"`` to restore the fast return. Background writers (mirror,
 #: reconcile, auto-extraction, import) always use ``"accept"`` plus the gate.
 REMEMBER_TOOL_CONFIRM = "receipt"
+#: A write that replaces an old fact: the old one is removed only after this one
+#: executed on chain (#887).
+REPLACEMENT_CONFIRM = "executed"
 
 
 def _real_read_block(client) -> Optional[ReadBlockState]:
@@ -479,6 +482,10 @@ async def remember(
             if kwargs.get("_from_mirror")
             else {"confirm": REMEMBER_TOOL_CONFIRM, "profile": "interactive"}
         )
+        # ``replaces``, or a mirrored edit (its old facts are excluded from
+        # the gate): an old fact is removed after this write, so wait for it.
+        if replaces_id is not None or (kwargs.get("_from_mirror") and gate_exclude_ids):
+            write_kw["confirm"] = REPLACEMENT_CONFIRM
         collect = kwargs.get("_collect")
         if collect is not None:
             # Batched mirror (see ``remember_many``): everything above ran for
@@ -572,6 +579,7 @@ async def remember(
                 "reason": (
                     "The write was sent but is not confirmed on-chain yet. It may "
                     "already be stored: do not repeat it."
+                    + (" The old memory was kept." if args.get("replaces") else "")
                 ),
             })
         logger.error("totalreclaw_remember failed: %s", e)
@@ -822,6 +830,21 @@ async def forget(args: dict, state: "PluginState", **kwargs) -> str:
             notice = await pinned_change_notice(client, "forget", fact_id, args, kwargs)
             if notice is not None:
                 return json.dumps(notice)
+        # #886: a pin wins over an edit of Hermes' built-in memory. No agent can
+        # ask the user here, and an unreadable pin state counts as pinned.
+        if kwargs.get("_from_mirror"):
+            try:
+                pinned = await client.get_fact_pin_status(fact_id)
+                reason = "existing_pinned"
+            except Exception as e:  # noqa: BLE001
+                logger.debug("forget: pin-state lookup failed (%s)", type(e).__name__)
+                pinned, reason = True, "pin_state_unknown"
+            if pinned:
+                logger.info(
+                    "memory mirror: kept fact %s, the new entry is a separate fact (reason=%s)",
+                    fact_id, reason,
+                )
+                return json.dumps({"deleted": False, "fact_id": fact_id, "kept_pinned": True})
         # A user-asked forget also goes into the encrypted forget ledger, so
         # later auto-extraction doesn't re-create it (#605). The memory
         # mirror's forget (a USER.md line was edited, i.e. replaced) passes

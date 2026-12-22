@@ -67,7 +67,7 @@ import queue
 import threading
 import time
 import uuid
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
 if TYPE_CHECKING:
     from .state import PluginState
@@ -333,6 +333,18 @@ def _mirror_remember(
             or ("unconfirmed" if result.get("unconfirmed") else "other"),
         )
         return False
+    if exclude_ids and result.get("already_stored") and result.get("fact_id"):
+        # The match may be a recent write that has not landed. Before a replace
+        # removes the old fact, the vault must show the new one (#887).
+        try:
+            client = state.get_client()
+            active = run_sync(client.get_fact_state(result["fact_id"])).get("active")
+        except Exception as exc:
+            logger.debug("memory mirror: new-entry lookup failed (%s)", type(exc).__name__)
+            active = False
+        if not active:
+            logger.info("memory mirror: new entry not confirmed yet; keeping the old entry")
+            return False
     return True
 
 
@@ -351,23 +363,27 @@ def _mirror_remember_many(state: "PluginState", texts: List[str]) -> List[Any]:
         return [False] * len(texts)
 
 
-def _mirror_forget(state: "PluginState", fact_ids: List[str]) -> int:
+def _mirror_forget(state: "PluginState", fact_ids: List[str]) -> Tuple[int, int]:
     """Forget *fact_ids* through ``tools.forget``, one at a time. Returns
-    how many were forgotten."""
+    ``(forgotten, failed)``. A fact kept because it is pinned (#886) is in
+    neither count: there is nothing to retry."""
     from .tools import forget as _forget
     from totalreclaw.agent.loop_runner import run_sync
 
-    forgotten = 0
+    forgotten = failed = 0
     for fact_id in fact_ids:
         result = _parse_tool_result(run_sync(_forget({"fact_id": fact_id}, state, _from_mirror=True)))
+        if result.get("kept_pinned"):
+            continue
         if result.get("error") or not result.get("deleted", True):
+            failed += 1
             logger.warning(
                 "memory mirror: forget %s failed: %s",
                 fact_id, result.get("error", "not deleted"),
             )
         else:
             forgotten += 1
-    return forgotten
+    return forgotten, failed
 
 
 def _queue_reconcile(state: "PluginState") -> None:
@@ -939,8 +955,8 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
             # Keep the old fact rather than lose both.
             logger.info("memory mirror: replace target=%s stored=0 forgotten=0", target)
             return
-        forgotten = _mirror_forget(self._state, old_ids) if old_ids else 0
-        if forgotten < len(old_ids):
+        forgotten, failed = _mirror_forget(self._state, old_ids) if old_ids else (0, 0)
+        if failed:
             # The old fact is still active: leave the snapshot alone so the next
             # pass sees the pair again, finds the new text already stored and
             # retries the forget.

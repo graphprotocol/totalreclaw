@@ -1440,10 +1440,14 @@ class TotalReclaw:
             (Hermes)". ``None`` (default) → resolved from
             ``TOTALRECLAW_AGENT_NAME``; unset there too → key omitted
             (behaves exactly as before).
-        confirm : {"accept", "receipt"}
+        confirm : {"accept", "receipt", "executed"}
             ``"accept"`` (default) returns when the bundler accepts the op;
             the next write resolves it by hash first. ``"receipt"`` waits for
-            this write's own fate (interactive tools, #646/#650).
+            this write's own fate (interactive tools, #646/#650). It still
+            returns the id if the op is pending at the deadline.
+            ``"executed"`` returns only once the op executed, and raises
+            :class:`~totalreclaw.userop.UserOpAmbiguousError` otherwise. Use it
+            before removing a fact this one replaces (#887).
         profile : {"interactive", "background"}
             Deadline profile (see ``userop.PROFILES``).
         deadline_s : float, optional

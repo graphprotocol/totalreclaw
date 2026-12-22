@@ -328,9 +328,9 @@ def reconcile(
             if not stored:
                 counts["deferred"] += 1
                 continue
-            forgot = _mirror_forget(state, old_ids)
+            forgot, failed = _mirror_forget(state, old_ids)
             counts["forgotten"] += forgot
-            if forgot < len(old_ids):
+            if failed:
                 # Old fact still active: keep the pair in the snapshot so the next
                 # pass finds the new text already stored and retries the forget.
                 counts["deferred"] += 1

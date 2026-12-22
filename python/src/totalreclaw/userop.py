@@ -1732,8 +1732,8 @@ async def _submit_userop_once(
     """Shared writer behind :func:`build_and_send_userop` (``kind="single"``)
     and :func:`build_and_send_userop_batch` (``kind="batch"``)."""
     batch = kind == "batch"
-    if confirm not in ("accept", "receipt"):
-        raise ValueError(f"confirm must be 'accept' or 'receipt', got {confirm!r}")
+    if confirm not in ("accept", "receipt", "executed"):
+        raise ValueError(f"confirm must be 'accept', 'receipt' or 'executed', got {confirm!r}")
     deadline = _Deadline(profile, deadline_s, batch=batch)
     relay_url = relay_url.rstrip("/")
     ctx = _make_ctx(sender, relay_url, auth_key_hex, wallet_address, chain_id, client_id, session_id)
@@ -2006,12 +2006,21 @@ async def _submit_userop_once(
                     continue
                 # timeout: fate still unknown at the deadline
                 if kind == "single":
-                    _park(sender, in_flight, facts, on_lost, payloads=payloads,
-                          kind=kind, resend_ok=True, resends=resends)
+                    rec = _park(sender, in_flight, facts, on_lost, payloads=payloads,
+                                kind=kind, resend_ok=True, resends=resends)
                     logger.warning(
                         "write %s not yet confirmed at the deadline; it stays tracked as pending",
                         in_flight[-1].hash,
                     )
+                    if confirm == "executed":
+                        # Still parked for a re-send if it is proven lost, but
+                        # the caller must not treat it as stored (#887).
+                        raise UserOpAmbiguousError(
+                            f"UserOp {in_flight[-1].hash} was sent but is not confirmed "
+                            f"within the deadline; it may still be stored.",
+                            fact_ids=facts, hashes=rec.hashes,
+                            nonce=rec.nonce, sent_block=rec.sent_block,
+                        )
                     return in_flight[-1].hash
                 raise _ambiguous(
                     f"Batch UserOp {in_flight[-1].hash} was sent but is not confirmed "
@@ -2074,11 +2083,14 @@ async def build_and_send_userop(
         Client identifier for X-TotalReclaw-Client header.
     session_id : str, optional
         QA-scoped session tag forwarded as ``X-TotalReclaw-Session``.
-    confirm : {"accept", "receipt"}
+    confirm : {"accept", "receipt", "executed"}
         ``"accept"`` (default) returns as soon as the bundler accepts the op
         and records it as pending; the NEXT write resolves it by hash before
         building (the predecessor gate). ``"receipt"`` waits for the op's own
-        fate inside the call, up to the deadline.
+        fate inside the call, up to the deadline, and still returns the hash
+        of a pending op. ``"executed"`` does the same but raises
+        :class:`UserOpAmbiguousError` instead: it returns only for an op that
+        executed.
     profile : {"interactive", "background"}
         Deadline profile (see :data:`PROFILES`).
     deadline_s : float, optional
