@@ -304,9 +304,19 @@ class RecentWriteLedger:
         self._lock = threading.Lock()
         self._entries: "OrderedDict[str, tuple[float, dict]]" = OrderedDict()
         self._forgotten: "OrderedDict[str, float]" = OrderedDict()
+        # The plaintext blobs this process wrote, for a forget (#934): the
+        # subgraph does not list them yet. ``id -> (time, order, blob, outer
+        # timestamp)``.
+        self._blobs: "OrderedDict[str, tuple[float, int, str, str]]" = OrderedDict()
+        self._blob_order = 0
+        self._forgetting: set[str] = set()
 
     def _prune(self, now: float) -> None:
         cutoff = now - self._ttl
+        for key in list(self._blobs):
+            if self._blobs[key][0] > cutoff and len(self._blobs) <= self._max:
+                break
+            del self._blobs[key]
         for store in (self._entries, self._forgotten):
             for key in list(store):
                 ts = store[key][0] if store is self._entries else store[key]
@@ -345,9 +355,53 @@ class RecentWriteLedger:
         now = self._clock()
         with self._lock:
             self._entries.pop(fact_id, None)
+            self._blobs.pop(fact_id, None)
             self._forgotten.pop(fact_id, None)
             self._forgotten[fact_id] = now
             self._prune(now)
+
+    def record_blob(self, fact_id: str, blob: Optional[str], timestamp: str = "") -> None:
+        """Keep the plaintext blob of a write, from just before it is sent.
+        ``blob=None`` drops it again (the write certainly did not happen)."""
+        if not fact_id:
+            return
+        now = self._clock()
+        with self._lock:
+            self._blobs.pop(fact_id, None)
+            if blob:
+                self._blob_order += 1
+                self._blobs[fact_id] = (now, self._blob_order, blob, timestamp)
+            self._prune(now)
+
+    def blobs(self, after: int = 0) -> list[tuple[str, str, str]]:
+        """``(id, blob, outer timestamp)`` of the recent writes, oldest first;
+        only those recorded after order number ``after``."""
+        now = self._clock()
+        with self._lock:
+            self._prune(now)
+            return [(i, v[2], v[3]) for i, v in self._blobs.items() if v[1] > after]
+
+    def blob_order(self) -> int:
+        with self._lock:
+            return self._blob_order
+
+    # -- a forget in progress (#934) ----------------------------------------
+
+    def start_forgetting(self, ids: Iterable[str]) -> None:
+        """A forget is about to remove ``ids``: no rewrite may copy them."""
+        with self._lock:
+            self._forgetting.update(ids)
+
+    def stop_forgetting(self, ids: Iterable[str]) -> None:
+        with self._lock:
+            self._forgetting.difference_update(ids)
+
+    def is_forgetting(self, fact_id: str) -> bool:
+        """A forget is removing ``fact_id``, or removed it recently."""
+        now = self._clock()
+        with self._lock:
+            self._prune(now)
+            return fact_id in self._forgetting or fact_id in self._forgotten
 
     def rename(self, old_id: str, new_id: str, pinned: Optional[bool] = None) -> None:
         """A rewrite (pin / unpin / retype / set_scope) tombstoned ``old_id``

@@ -172,6 +172,36 @@ Say: *"forget what I said about the old project"* or *"delete my diet notes from
 
 The agent calls `totalreclaw_forget`. On the managed service this writes a tombstone on-chain; on self-hosted it deletes the row.
 
+#### What a forget removes on Hermes
+
+A forget reads your whole vault once and, in one step that happens completely or not at all:
+
+- removes the memory you named, and exact copies of it;
+- cleans session summaries: the sentences, list items and names that state it are removed, and the rest of the summary stays;
+- remembers that you asked, so that later conversations and imports on this machine do not store it again.
+
+Then the agent tells you the result. "Removed from your memories" means that no memory it could read still states it. Otherwise it says what is left:
+
+- **Some other memories still mention it.** For example a memory that holds this fact and two other things, or a copy you pinned. The agent reads them, saves them again without that part, or asks you. Forgetting the same memory again continues where it stopped.
+- **Some memories could not be checked.** A memory could not be decrypted, or the forgotten text is in a language written without spaces between words.
+- **Nothing was removed.** Your vault could not be read, or your monthly allowance is used up. Try again later.
+
+It also shows the sentences it removed from summaries. If one of them holds something that is still true, ask the agent to save it again. A pinned memory is only forgotten after you say yes.
+
+Forgetting a session summary removes that summary only. The facts from that session stay.
+
+Each memory removed or cleaned uses one unit of your monthly allowance, up to 15 in one forget.
+
+#### What a forget cannot do
+
+- An encrypted copy stays on the public blockchain, and some of its words may still be recoverable. See [SECURITY.md](../SECURITY.md).
+- It does not change the current chat, the transcripts your agent keeps, or its own memory files (`USER.md`, `MEMORY.md`).
+- Another device or program that is running can write the content again: the list of what you forgot is kept on this machine.
+- It compares words of three or more letters. The same thing in other words ("vegetarian" / "avoids meat") is not found automatically, and similar words can match by mistake.
+- In a language written without spaces between words, a fact inside a longer sentence is not found. Such a forget is never reported as complete.
+- One long sentence that holds two statements is not split, so it can be missed.
+- Something that exists only inside a memory with several topics cannot be forgotten by itself: the agent saves that memory again without it.
+
 ---
 
 ## Explicit remember — optional

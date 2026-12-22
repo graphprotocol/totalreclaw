@@ -65,6 +65,7 @@ from .operations import (
     MAX_BATCH_GROUP_COUNT,
 )
 from .retype_setscope import execute_retype, execute_set_scope
+from .forget_op import forget_memory
 from .write_gate import ledger_for, update_view, view_cache_for
 from .userop import DATA_EDGE_ADDRESS as _PROD_DATA_EDGE_ADDRESS_DEFAULT
 from .userop import (
@@ -1484,6 +1485,7 @@ class TotalReclaw:
             profile=profile,
             deadline_s=deadline_s,
             on_lost=on_lost,
+            on_blob=ledger_for(self).record_blob,
         )
 
     async def remember_batch(
@@ -1620,6 +1622,7 @@ class TotalReclaw:
                     profile=profile,
                     deadline_s=deadline_s,
                     on_lost=on_lost,
+                    on_blob=ledger_for(self).record_blob,
                 )
             except RelayWriteQuotaExceeded as e:
                 quota_refusals.append(e)
@@ -1824,6 +1827,19 @@ class TotalReclaw:
             result["pinned"] = bool(snapshot["pinned"])
         return result
 
+    async def complete_forget(
+        self,
+        fact_id: str,
+        *,
+        confirm_pinned: Optional[Callable[[str], Optional[dict]]] = None,
+    ) -> dict:
+        """The forget the user asks for (#934): the memory, its exact copies
+        and the parts of session summaries that state it, in one batch. The
+        result says what is left. See :mod:`totalreclaw.forget_op`.
+
+        :meth:`forget` removes one row and is for internal replacements."""
+        return await forget_memory(self, fact_id, confirm_pinned=confirm_pinned)
+
     async def pin_fact(
         self, fact_id: str, *, profile: str = "background", deadline_s: Optional[float] = None
     ) -> dict:
@@ -1855,6 +1871,7 @@ class TotalReclaw:
             data_edge_address=self._data_edge_address,
             profile=profile,
             deadline_s=deadline_s,
+            recent=ledger_for(self),
         )
         _ledger_rename(self, fact_id, result, pinned=True)
         return result
@@ -1882,6 +1899,7 @@ class TotalReclaw:
             data_edge_address=self._data_edge_address,
             profile=profile,
             deadline_s=deadline_s,
+            recent=ledger_for(self),
         )
         _ledger_rename(self, fact_id, result, pinned=False)
         return result
@@ -1947,6 +1965,7 @@ class TotalReclaw:
             data_edge_address=self._data_edge_address,
             profile=profile,
             deadline_s=deadline_s,
+            recent=ledger_for(self),
         )
         _ledger_rename(self, fact_id, result, pinned=None)
         return result
@@ -1976,6 +1995,7 @@ class TotalReclaw:
             data_edge_address=self._data_edge_address,
             profile=profile,
             deadline_s=deadline_s,
+            recent=ledger_for(self),
         )
         _ledger_rename(self, fact_id, result, pinned=None)
         return result

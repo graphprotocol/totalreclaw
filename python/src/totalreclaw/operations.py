@@ -327,6 +327,7 @@ async def store_fact(
     profile: str = "background",
     deadline_s: Optional[float] = None,
     on_lost: Optional[Callable[[list[str]], Any]] = None,
+    on_blob: Optional[Callable[[str, Optional[str], str], None]] = None,
 ) -> str:
     """Encrypt and store a fact on-chain via relay.
 
@@ -438,25 +439,34 @@ async def store_fact(
 
     protobuf_bytes = encode_fact_protobuf(payload)
 
+    if on_blob:  # before the send, so that a forget running now sees it (#934)
+        on_blob(fact_id, blob_plaintext, timestamp)
     # Build and submit a proper ERC-4337 UserOperation
-    await build_and_send_userop(
-        sender=smart_account,
-        eoa_address=wallet.eoa_address,
-        eoa_private_key=wallet.eoa_private_key,
-        protobuf_payload=protobuf_bytes,
-        relay_url=relay.relay_url,
-        auth_key_hex=relay.auth_key_hex or "",
-        wallet_address=smart_account,
-        chain_id=wallet.chain_id,
-        client_id=relay.client_id,
-        session_id=relay.session_id,
-        data_edge_address=data_edge_address,
-        confirm=confirm,
-        profile=profile,
-        deadline_s=deadline_s,
-        fact_ids=[fact_id],
-        on_lost=on_lost,
-    )
+    try:
+        await build_and_send_userop(
+            sender=smart_account,
+            eoa_address=wallet.eoa_address,
+            eoa_private_key=wallet.eoa_private_key,
+            protobuf_payload=protobuf_bytes,
+            relay_url=relay.relay_url,
+            auth_key_hex=relay.auth_key_hex or "",
+            wallet_address=smart_account,
+            chain_id=wallet.chain_id,
+            client_id=relay.client_id,
+            session_id=relay.session_id,
+            data_edge_address=data_edge_address,
+            confirm=confirm,
+            profile=profile,
+            deadline_s=deadline_s,
+            fact_ids=[fact_id],
+            on_lost=on_lost,
+        )
+    except UserOpAmbiguousError:
+        raise  # may be stored
+    except BaseException:
+        if on_blob:
+            on_blob(fact_id, None, "")
+        raise
 
     return fact_id
 
@@ -713,6 +723,7 @@ async def store_fact_batch(
     profile: str = "background",
     deadline_s: Optional[float] = None,
     on_lost: Optional[Callable[[list[str]], Any]] = None,
+    on_blob: Optional[Callable[[str, Optional[str], str], None]] = None,
 ) -> list[str]:
     """Encrypt and store N facts in a single batched on-chain UserOp.
 
@@ -887,26 +898,36 @@ async def store_fact_batch(
         )
 
         protobuf_payloads.append(encode_fact_protobuf(payload))
+        if on_blob:  # before the send, so that a forget running now sees it (#934)
+            on_blob(fact_id, blob_plaintext, shared_timestamp)
 
     # One UserOp for all N facts — ~8s regardless of N, vs 15 × ~4s
     # sequential = 60s for the single-fact path.
-    await build_and_send_userop_batch(
-        sender=smart_account,
-        eoa_address=wallet.eoa_address,
-        eoa_private_key=wallet.eoa_private_key,
-        protobuf_payloads=protobuf_payloads,
-        relay_url=relay.relay_url,
-        auth_key_hex=relay.auth_key_hex or "",
-        wallet_address=smart_account,
-        chain_id=wallet.chain_id,
-        client_id=relay.client_id,
-        session_id=relay.session_id,
-        data_edge_address=data_edge_address,
-        profile=profile,
-        deadline_s=deadline_s,
-        fact_ids=list(fact_ids),
-        on_lost=on_lost,
-    )
+    try:
+        await build_and_send_userop_batch(
+            sender=smart_account,
+            eoa_address=wallet.eoa_address,
+            eoa_private_key=wallet.eoa_private_key,
+            protobuf_payloads=protobuf_payloads,
+            relay_url=relay.relay_url,
+            auth_key_hex=relay.auth_key_hex or "",
+            wallet_address=smart_account,
+            chain_id=wallet.chain_id,
+            client_id=relay.client_id,
+            session_id=relay.session_id,
+            data_edge_address=data_edge_address,
+            profile=profile,
+            deadline_s=deadline_s,
+            fact_ids=list(fact_ids),
+            on_lost=on_lost,
+        )
+    except UserOpAmbiguousError:
+        raise  # may be stored
+    except BaseException:
+        if on_blob:
+            for fact_id in fact_ids:
+                on_blob(fact_id, None, "")
+        raise
 
     return fact_ids
 
@@ -1759,6 +1780,26 @@ class _ProjectedFact:
             setattr(self, k, kwargs.get(k))
 
 
+def refuse_if_forgotten(
+    recent: Any, old_id: str, new_id: str, blob: str, timestamp: str
+) -> Optional[dict]:
+    """A rewrite (pin / unpin / retype / set_scope) copies ``old_id`` to
+    ``new_id``. Register the copy first, then refuse when a forget is removing
+    the old row, so that one of the two always sees the other (#934).
+    ``recent`` is the client's ``RecentWriteLedger``."""
+    if recent is None:
+        return None
+    recent.record_blob(new_id, blob, timestamp)
+    if not recent.is_forgetting(old_id):
+        return None
+    recent.record_blob(new_id, None)
+    return {
+        "success": False,
+        "fact_id": old_id,
+        "error": "This memory was forgotten or replaced. Nothing was changed.",
+    }
+
+
 async def _change_claim_status(
     fact_id: str,
     target_status: str,
@@ -1773,6 +1814,7 @@ async def _change_claim_status(
     data_edge_address: Optional[str] = None,
     profile: str = "background",
     deadline_s: Optional[float] = None,
+    recent: Any = None,
 ) -> dict:
     """Shared implementation for ``pin_fact`` / ``unpin_fact``.
 
@@ -2047,21 +2089,32 @@ async def _change_claim_status(
     tombstone_bytes = encode_tombstone_protobuf(fact_id, owner)
     new_protobuf = encode_fact_protobuf(payload)
 
-    await build_and_send_userop_batch(
-        sender=smart_account,
-        eoa_address=eoa_address,
-        eoa_private_key=eoa_private_key,
-        protobuf_payloads=[tombstone_bytes, new_protobuf],
-        relay_url=relay.relay_url,
-        auth_key_hex=relay.auth_key_hex or "",
-        wallet_address=smart_account,
-        chain_id=chain_id,
-        client_id=relay.client_id,
-        session_id=relay.session_id,
-        data_edge_address=data_edge_address,
-        profile=profile,
-        deadline_s=deadline_s,
-    )
+    refused = refuse_if_forgotten(recent, fact_id, new_fact_id, new_blob_plaintext, timestamp)
+    if refused:
+        return refused
+
+    try:
+        await build_and_send_userop_batch(
+            sender=smart_account,
+            eoa_address=eoa_address,
+            eoa_private_key=eoa_private_key,
+            protobuf_payloads=[tombstone_bytes, new_protobuf],
+            relay_url=relay.relay_url,
+            auth_key_hex=relay.auth_key_hex or "",
+            wallet_address=smart_account,
+            chain_id=chain_id,
+            client_id=relay.client_id,
+            session_id=relay.session_id,
+            data_edge_address=data_edge_address,
+            profile=profile,
+            deadline_s=deadline_s,
+        )
+    except UserOpAmbiguousError:
+        raise  # may be stored
+    except BaseException:
+        if recent is not None:
+            recent.record_blob(new_fact_id, None)
+        raise
 
     # Read-after-write: poll the subgraph until the new (pinned/unpinned)
     # fact id is indexed and active. On timeout we still report success
@@ -2099,6 +2152,7 @@ async def pin_fact(
     data_edge_address: Optional[str] = None,
     profile: str = "background",
     deadline_s: Optional[float] = None,
+    recent: Any = None,
 ) -> dict:
     """Pin a claim so auto-resolution cannot supersede it.
 
@@ -2155,6 +2209,7 @@ async def pin_fact(
         data_edge_address=data_edge_address,
         profile=profile,
         deadline_s=deadline_s,
+        recent=recent,
     )
 
 
@@ -2171,6 +2226,7 @@ async def unpin_fact(
     data_edge_address: Optional[str] = None,
     profile: str = "background",
     deadline_s: Optional[float] = None,
+    recent: Any = None,
 ) -> dict:
     """Inverse of :func:`pin_fact` — move a pinned claim back to ``active``.
 
@@ -2192,6 +2248,7 @@ async def unpin_fact(
         data_edge_address=data_edge_address,
         profile=profile,
         deadline_s=deadline_s,
+        recent=recent,
     )
 
 

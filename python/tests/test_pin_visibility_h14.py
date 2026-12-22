@@ -51,19 +51,19 @@ def _forget_client(result):
 async def test_forget_reports_was_pinned(caplog) -> None:
     client = _forget_client(ForgetResult(success=True, fact_id=PINNED_ID, pinned=True))
     caplog.set_level(logging.INFO, logger="totalreclaw.hermes.tools")
-    out = json.loads(await tools.forget({"fact_id": PINNED_ID}, _state(client)))
+    out = json.loads(await tools.forget({"fact_id": PINNED_ID}, _state(client), _from_mirror=True))
     assert out == {"deleted": True, "fact_id": PINNED_ID, "was_pinned": True}
     client.forget.assert_awaited_once()
-    assert "forget: tombstoned (pinned=true, via=tool)" in caplog.text
+    assert "forget: tombstoned (pinned=true, via=mirror)" in caplog.text
     assert PINNED_ID not in caplog.text
 
 
 async def test_forget_unpinned_has_no_was_pinned(caplog) -> None:
     client = _forget_client(ForgetResult(success=True, fact_id="x1", pinned=False))
     caplog.set_level(logging.INFO, logger="totalreclaw.hermes.tools")
-    out = json.loads(await tools.forget({"fact_id": "x1"}, _state(client)))
+    out = json.loads(await tools.forget({"fact_id": "x1"}, _state(client), _from_mirror=True))
     assert out == {"deleted": True, "fact_id": "x1"}
-    assert "forget: tombstoned (pinned=false, via=tool)" in caplog.text
+    assert "forget: tombstoned (pinned=false, via=mirror)" in caplog.text
 
 
 async def test_forget_unknown_pin_state_and_mirror(caplog) -> None:
@@ -77,7 +77,7 @@ async def test_forget_unknown_pin_state_and_mirror(caplog) -> None:
 async def test_forget_failure_has_no_was_pinned(caplog) -> None:
     client = _forget_client(ForgetResult(success=False, fact_id=PINNED_ID, pinned=True))
     caplog.set_level(logging.INFO, logger="totalreclaw.hermes.tools")
-    out = json.loads(await tools.forget({"fact_id": PINNED_ID}, _state(client)))
+    out = json.loads(await tools.forget({"fact_id": PINNED_ID}, _state(client), _from_mirror=True))
     assert out == {"deleted": False, "fact_id": PINNED_ID}
     assert "forget: tombstoned" not in caplog.text
 

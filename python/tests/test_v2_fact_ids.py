@@ -77,6 +77,7 @@ def make_client(edge, tmp_path, monkeypatch) -> TotalReclaw:
     monkeypatch.setattr(operations, "build_and_send_userop", edge.send)
     monkeypatch.setattr(operations, "build_and_send_userop_batch", edge.send_batch)
     monkeypatch.setattr(retype_setscope, "build_and_send_userop_batch", edge.send_batch)
+    monkeypatch.setattr("totalreclaw.forget_op.build_and_send_userop_batch", edge.send_batch)
     monkeypatch.setattr("totalreclaw.embedding.get_embedding", fake_embedding)
     monkeypatch.setattr(operations, "get_embedding", fake_embedding)
     monkeypatch.setattr(retype_setscope, "get_embedding", fake_embedding)

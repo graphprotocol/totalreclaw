@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **`totalreclaw_forget` removes more than one row (#934).** It reads the whole vault once and, in one atomic batch, removes the memory, its exact copies and the parts of session summaries that state it. The result says what is left (`complete`, `reason`, `remaining`, `similar`, `rewritten`, `writes_used`, `user_note`, `next_step`) instead of only `deleted`. A forget can use up to 15 units of the monthly allowance. If the vault cannot be read, nothing is removed. An unknown id now answers "Memory not found" instead of writing a tombstone. New `TotalReclaw.complete_forget()`; `TotalReclaw.forget()` still removes one row and is what a replacement uses. pin, unpin, retype and set_scope refuse a memory that is being forgotten. An edit of Hermes' built-in memory still removes one row.
+
 ### Fixed
 
 - **Every Hermes write path now checks the forgotten list directly before it writes (#934).** Auto-extraction, queued writes, session summaries, imports, the built-in memory copy, internal notes, recrystallize and `totalreclaw_remember`. A session summary is cleaned first. A note about a forget request is not stored. Internal writes never take an entry off the forgotten list. Recrystallize does not touch a session that holds a matching fact, and lists it by id, also in the dry run; the other sessions run. A queued fact that is already on chain is removed only when it restates a forgotten one. Forgetting itself still removes one memory. Needs a `totalreclaw-core` with the #934 functions: with an older one the client does not load. The import summary counts these facts with the ones already stored.
