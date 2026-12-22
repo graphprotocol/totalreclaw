@@ -59,7 +59,7 @@ const OTHER_VALUES = {
   paymasterAndData: "0x1234",
 };
 
-type Opts = { extra?: Record<string, string>; sponsor?: unknown; nonce?: unknown; sent?: Record<string, string>[] };
+type Opts = { extra?: Record<string, string>; sponsor?: unknown; nonce?: unknown; sent?: Record<string, string>[]; price?: Record<string, unknown>; estimate?: Record<string, unknown> };
 
 async function write(payloads: Uint8Array[], opts: Opts = {}) {
   const extra = opts.extra ?? {};
@@ -67,11 +67,11 @@ async function write(payloads: Uint8Array[], opts: Opts = {}) {
   const hashed: string[] = [];
   const price = { maxFeePerGas: "0x3b9aca00", maxPriorityFeePerGas: "0x3b9aca00" };
   const answers: Record<string, unknown> = {
-    pimlico_getUserOperationGasPrice: { fast: { ...price, ...extra }, ...extra },
+    pimlico_getUserOperationGasPrice: { fast: { ...price, ...extra, ...opts.price }, ...extra },
     eth_getCode: "0x6001",
     eth_call: "nonce" in opts ? opts.nonce : "0x0",
     eth_estimateUserOperationGas: {
-      callGasLimit: "0x10000", verificationGasLimit: "0x10000", preVerificationGas: "0x10000", ...extra,
+      callGasLimit: "0x10000", verificationGasLimit: "0x10000", preVerificationGas: "0x10000", ...extra, ...opts.estimate,
     },
     pm_sponsorUserOperation: opts.sponsor ?? { ...SPONSOR, ...extra },
     eth_sendUserOperation: `0x${"e".repeat(64)}`,
@@ -198,6 +198,56 @@ describe.each([
     const widest = `0x${"f".repeat(32)}`;
     const { sent } = await write(payloads, { sponsor: { ...SPONSOR, maxFeePerGas: widest } });
     expect(sent[0].maxFeePerGas).toBe(widest);
+  });
+
+  // The finished operation is checked, so a value from the gas price or the batch
+  // estimate is refused too when the sponsor answer does not set that field.
+  const without = (field: string) => Object.fromEntries(Object.entries(SPONSOR).filter(([k]) => k !== field));
+  const absent = (field: string) => [without(field), { ...SPONSOR, [field]: null }];
+  const padded = (value: string) => `0x${value.padStart(64, "0")}`;
+  const refusedWith = async (opts: Opts) => {
+    const sent: Record<string, string>[] = [];
+    await expect(write(payloads, { ...opts, sent })).rejects.toMatchObject({
+      message: "The relay did not sponsor this write. Nothing was signed.",
+      signed: 0,
+    });
+    expect(sent).toEqual([]);
+  };
+
+  it.each(["maxFeePerGas", "maxPriorityFeePerGas"])("a bad gas price %s", async (field) => {
+    for (const sponsor of absent(field)) {
+      for (const value of ["1000", `0x1${"0".repeat(32)}`, null]) {
+        await refusedWith({ sponsor, price: { [field]: value } });
+      }
+    }
+  });
+
+  it.each(payloads.length > 1 ? ["callGasLimit", "verificationGasLimit", "preVerificationGas"] : [])(
+    "a bad batch estimate %s",
+    async (field) => {
+      for (const sponsor of absent(field)) await refusedWith({ sponsor, estimate: { [field]: "1000" } });
+    },
+  );
+
+  it("a padded number above 128 bits, and paymasterData that is not whole bytes", async () => {
+    await refusedWith({ sponsor: { ...SPONSOR, maxFeePerGas: padded(`1${"0".repeat(32)}`) } });
+    for (const paymasterData of ["0x1", "01", "0xzz", 5]) {
+      await refusedWith({ sponsor: { ...SPONSOR, paymasterData } });
+    }
+  });
+
+  it("a fee from the gas price is used", async () => {
+    const { sent } = await write(payloads, { sponsor: without("maxFeePerGas") });
+    expect(sent[0].maxFeePerGas).toBe("0x3b9aca00");
+  });
+
+  it("a zero-padded number is signed and sent as it is", async () => {
+    const { sent } = await write(payloads, {
+      sponsor: { ...SPONSOR, maxFeePerGas: padded("3b9aca01"), paymasterData: "0x" },
+    });
+    expect(sent[0].maxFeePerGas).toBe(padded("3b9aca01"));
+    const hash = core.hashUserOp(JSON.stringify(sent[0]), core.getEntryPointAddress(), 100n);
+    expect(sent[0].signature).toBe(`0x${core.signUserOp(hash, TEST_KEY)}`);
   });
 
   it("a null field leaves the client's own value", async () => {
