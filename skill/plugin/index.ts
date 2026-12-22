@@ -1679,9 +1679,9 @@ async function storeExtractedFacts(
     } else if (apiClient && authKeyHex) {
       try {
         await apiClient.deleteFact(id, authKeyHex);
-        logger.info(`${why}: removed ${id}`);
+        logger.info(`${why}: removed one fact`);
       } catch (delErr) {
-        logger.warn(`${why}: delete failed for ${id}: ${delErr instanceof Error ? delErr.message : String(delErr)}`);
+        logger.warn(`${why}: delete failed: ${delErr instanceof Error ? delErr.name : typeof delErr}`);
       }
     }
   };

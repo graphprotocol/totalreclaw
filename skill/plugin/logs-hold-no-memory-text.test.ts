@@ -140,6 +140,21 @@ await check('an unreadable target id written by the model', 'target could not be
     { loadCandidates: async () => [], lookupTargetPin: async () => 'unknown', log: take } as never,
   ));
 
+// Self-hosted: no lookupTargetPin, so the model's id reaches the delete call
+// unchecked. The delete runs inside index.ts, so its log lines are source-checked.
+await check('self-hosted: the delete lines carry no target id', 'kind=delete', async () => {
+  const plan = await planFactWrite(
+    { text: 'x', type: 'claim', importance: 7, action: 'DELETE', existingFactId: `their ${SECRET} project` } as never,
+    null,
+    { loadCandidates: async () => [], log: take } as never,
+  );
+  take(`kind=${plan.kind}`);
+  const src = fs.readFileSync(path.join(import.meta.dirname, 'index.ts'), 'utf-8');
+  const at = src.indexOf('await apiClient.deleteFact(id, authKeyHex);');
+  const lines = src.slice(at, src.indexOf('\n    }\n  };', at));
+  if (at < 0 || /\$\{id\b|delErr\.message/.test(lines)) take(`index.ts logs the target id (${SECRET})`);
+});
+
 await check('invalid menu input is not logged', 'Invalid choice', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-logs-cli-'));
   const result = await runOnboardingWizard({
