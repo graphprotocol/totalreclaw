@@ -112,7 +112,7 @@ All encryption happens **client-side** inside the MCP server process on your mac
 
 1. Facts are encrypted with XChaCha20-Poly1305 before leaving your device
 2. Search uses hashed tags (SHA-256). The server does not receive your query text, but the tags are not keyed yet, so it can recover keywords from them
-3. Your recovery phrase derives all keys via BIP-39 + HKDF (managed service) or Argon2id + HKDF (self-hosted)
+3. Your recovery phrase derives the keys: BIP-39 + HKDF on the managed service; self-hosted uses Argon2id + HKDF for login and encryption
 4. Encrypted facts are stored on-chain (Gnosis Chain) and indexed by The Graph
 
 The server receives ciphertext and hashed search tags, and cannot decrypt your memories.

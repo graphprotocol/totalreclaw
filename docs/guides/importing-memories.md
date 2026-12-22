@@ -32,7 +32,7 @@ Source System (e.g., Mem0)
 |  5. Store         |
 +-------------------+
         |
-        v  (encrypted blobs only)
+        v  (encrypted blobs + search tags)
    TotalReclaw Server
 ```
 

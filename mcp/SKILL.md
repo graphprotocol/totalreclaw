@@ -36,7 +36,7 @@ Forbidden vocabulary — these claims are WRONG:
 - "stored on a relay server", "stored on TotalReclaw's server", "single server owned by", "TotalReclaw stores your", "company server" — wrong direction (implies centralized custody).
 - "without an account" — wrong (an account is required to derive the encryption key).
 
-Canonical line: **"Memories are encrypted with a key derived from your recovery phrase, submitted on-chain via Account Abstraction, and stored across a decentralized network. The relay forwards encrypted bundles and cannot decrypt them. Decrypting them needs your recovery phrase."**
+Canonical line: **"Memories are encrypted with a key derived from your recovery phrase, submitted on-chain via Account Abstraction, and stored across a decentralized network. The relay forwards encrypted bundles and cannot decrypt them. Decrypting them needs your recovery phrase. Search tags are not keyed yet, so keywords can be recovered from them."**
 
 ## User-facing vocabulary
 

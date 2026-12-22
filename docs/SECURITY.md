@@ -79,8 +79,8 @@ contract this ceiling applies to.
 Memory text is encrypted. To search it, each memory is stored with hashed search tags, and each search sends the same kind of tags.
 
 - **Words.** The word, word-stem and entity tags are unkeyed SHA-256. A word list reverses them. So the relay can recover many of the words in your memories and searches. Tags of stored memories are public on chain, so anyone reading the chain can do the same for them.
-- **Similarity.** Other tags depend on a secret seed. They do not reveal words, but they show which memories are alike.
-- **Metadata.** Your account address, the number and size of memories, when they are written and deleted, and which memories are exact copies are visible. Some older memories also carry their importance score in clear.
+- **Similarity.** Other tags depend on a secret seed. They do not reveal words, but they show which memories are alike, and roughly how much.
+- **Metadata.** Your account address, the number and size of memories, when they are written and deleted, and which memories are exact copies are visible. Older memories, and those written by some current client releases, also carry their importance score in clear.
 
 Keyed word tags are planned. They will protect new writes. Tags already on chain stay there.
 

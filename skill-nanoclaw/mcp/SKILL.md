@@ -71,6 +71,8 @@ Call `mcp__totalreclaw__totalreclaw_export` when:
 Your memories are end-to-end encrypted with XChaCha20-Poly1305. The TotalReclaw server only sees:
 - Encrypted blobs (ciphertext)
 - Search tags (unkeyed SHA-256 hashes of words; keywords can be recovered from them)
-- Content fingerprints (HMAC-SHA256 for dedup, not the content itself)
+- Similarity tags (they show which memories are alike, and roughly how much)
+- Content fingerprints on the managed service (HMAC-SHA256 for dedup, not the content itself)
+- Account details, sizes and timestamps
 
 The server operator cannot decrypt your memories, but can work out keywords in them and in your searches.

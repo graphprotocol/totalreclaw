@@ -90,7 +90,7 @@ The import runs in the **background** on OpenClaw + Hermes — you can keep chat
 
 ### Privacy disclosure
 
-LLM extraction sends your conversation content **in cleartext** to your LLM provider. Before the import starts, your agent will show an explicit privacy disclosure naming the provider (e.g., "Anthropic via Claude on Hermes", "OpenAI via your OpenClaw gateway") and ask for explicit confirmation. TotalReclaw itself never sees plaintext — but the LLM doing the extraction does.
+LLM extraction sends your conversation content **in cleartext** to your LLM provider. Before the import starts, your agent will show an explicit privacy disclosure naming the provider (e.g., "Anthropic via Claude on Hermes", "OpenAI via your OpenClaw gateway") and ask for explicit confirmation. TotalReclaw cannot decrypt your stored memories (search tags are [a limit](../SECURITY.md#what-the-search-tags-reveal)) — but the LLM doing the extraction reads the conversations in clear.
 
 If you don't want to expose conversation content to your LLM, use **Method 1 (ChatGPT memories)** — the memories are already pre-curated short facts, and while they still go through LLM normalisation, the surface area is far smaller than full conversations.
 

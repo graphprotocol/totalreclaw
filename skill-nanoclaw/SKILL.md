@@ -40,7 +40,7 @@ All encryption happens inside the MCP server process -- the TotalReclaw server r
 
 - Facts encrypted with XChaCha20-Poly1305 before leaving the container
 - Search uses hashed tags (SHA-256). They are not keyed yet, so the server can recover keywords from them
-- Recovery phrase derives all keys via BIP-39 seed + HKDF (managed service) or Argon2id + HKDF (self-hosted)
+- Recovery phrase derives the keys: BIP-39 + HKDF on the managed service; self-hosted uses Argon2id + HKDF for login and encryption
 - With the managed service, encrypted facts are stored on-chain (Gnosis Chain) and indexed by The Graph
 
 ---

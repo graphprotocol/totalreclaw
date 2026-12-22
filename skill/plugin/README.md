@@ -2,9 +2,9 @@
 
 > **End-to-end encrypted memory + knowledge graph for AI agents -- portable, yours forever.**
 >
-> Your AI remembers everything. Your server sees nothing.
+> Your AI remembers everything. Your server cannot decrypt it.
 
-TotalReclaw gives any [OpenClaw](https://github.com/openclaw/openclaw) agent persistent, encrypted long-term memory. Preferences, decisions, commitments, rules, and context carry across every conversation -- fully end-to-end encrypted so the server **never** sees plaintext.
+TotalReclaw gives any [OpenClaw](https://github.com/openclaw/openclaw) agent persistent, encrypted long-term memory. Preferences, decisions, commitments, rules, and context carry across every conversation -- end-to-end encrypted, so the server cannot decrypt memory text ([search tags are a limit](https://github.com/graphprotocol/totalreclaw/blob/main/docs/SECURITY.md#what-the-search-tags-reveal)).
 
 **Memory Taxonomy v1**: every memory is typed (`claim` / `preference` / `directive` / `commitment` / `episode` / `summary`) and tagged with source, scope, and volatility. Recall uses source-weighted reranking so user-authored claims consistently rank above assistant-regurgitated noise. See [`docs/guides/memory-types-guide.md`](../../docs/guides/memory-types-guide.md).
 
@@ -109,7 +109,7 @@ You'll see a QR code, a 6-digit secondary code, and a URL. Scan the QR with your
 
 The phrase never enters the LLM, the chat transcript, or the relay server in plaintext. The pairing URL embeds the gateway's ephemeral public key in the URL fragment -- browsers do not send the fragment in requests. See `CHANGELOG.md` §3.3.0 for the full threat model.
 
-Browser support: Safari 17+, Chrome 123+, Firefox 130+ (these ship WebCrypto X25519 + AES-GCM).
+Browser support: Safari 17.2+, Chrome 133+, Firefox 130+ (these ship WebCrypto X25519 + AES-GCM).
 
 **Legacy / self-hosted:** set the env var directly (useful for containers / CI):
 

@@ -2,7 +2,7 @@
     "openapi": "3.1.0",
     "info": {
         "title": "TotalReclaw Server",
-        "description": "\n    End-to-end encrypted memory vault API.\n\n    ## Authentication\n\n    All endpoints (except /register and /health) require authentication using\n    a Bearer token in the Authorization header:\n\n    ```\n    Authorization: Bearer <hex-encoded-auth-key>\n    ```\n\n    The auth_key is derived from the user's recovery phrase using HKDF-SHA256:\n    ```\n    auth_key = HKDF-SHA256(recovery_phrase, salt, \"totalreclaw-auth-v1\")\n    ```\n\n    ## What the server sees\n\n    - Server NEVER sees the recovery phrase\n    - Server NEVER sees the encryption key\n    - Server NEVER sees plaintext memories\n    - Server stores encrypted blobs and search tags. The tags are unkeyed today, so the server can recover keywords from them.\n    ",
+        "description": "\n    End-to-end encrypted memory vault API.\n\n    ## Authentication\n\n    All endpoints (except /register and /health) require authentication using\n    a Bearer token in the Authorization header:\n\n    ```\n    Authorization: Bearer <hex-encoded-auth-key>\n    ```\n\n    The auth_key is derived from the user's recovery phrase with Argon2id, then HKDF-SHA256:\n    ```\n    auth_key = HKDF-SHA256(Argon2id(recovery_phrase, salt), salt, \"totalreclaw-auth-key-v1\")\n    ```\n\n    ## What the server sees\n\n    - Server NEVER sees the recovery phrase\n    - Server NEVER sees the encryption key\n    - Server NEVER sees plaintext memories\n    - Server stores encrypted blobs and search tags. The tags are unkeyed today, so the server can recover keywords from them.\n    ",
         "version": "0.3.1"
     },
     "paths": {

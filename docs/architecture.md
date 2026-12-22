@@ -109,8 +109,8 @@ The 128-bit authentication tag ensures both confidentiality and integrity — an
 
 ### What the relay can infer today
 
-- **Words in your memories and searches.** Word, stem and entity tags are unkeyed SHA-256, so a word list reverses them. Keyed tags will replace them. See [What the search tags reveal](SECURITY.md#what-the-search-tags-reveal).
-- **Which memories are similar**, from shared LSH bucket hashes.
+- **Words in your memories and searches.** Word, stem and entity tags are unkeyed SHA-256, so a word list reverses them (summary records also carry an unkeyed type tag that marks them as summaries). Keyed tags will replace them. See [What the search tags reveal](SECURITY.md#what-the-search-tags-reveal).
+- **Which memories are similar, and roughly how much**, from the LSH bucket hashes.
 - **Metadata:** account, number and size of memories, write and delete times, and exact duplicates.
 
 ---
@@ -154,7 +154,7 @@ Agents tend to store the same information repeatedly. Over weeks, a vault accumu
 
 ## Semantic Search over Encrypted Data
 
-The core challenge: how do you search data the server can't read?
+The core challenge: how do you search data the server cannot decrypt?
 
 TotalReclaw splits search into a server-side candidate retrieval step (using blind indices) and a client-side re-ranking step (using decrypted plaintext).
 
@@ -227,7 +227,7 @@ LSH is the bridge that makes search over encrypted data possible. Rather than st
 
 Each of the 20 hash tables uses random hyperplanes generated deterministically from the user's HKDF seed. For a given embedding vector, each hyperplane produces a single bit: which side of the plane does the vector fall on? 32 hyperplanes produce a 32-bit signature — a bucket ID. Two similar embeddings will share bucket IDs across multiple tables with high probability.
 
-The bucket IDs are then SHA-256 hashed. The server stores these hashed IDs and can match them (via GIN array overlap) without the hyperplanes, so a bucket ID does not name a concept. It does show which memories share a bucket.
+The bucket IDs are then SHA-256 hashed. The server stores these hashed IDs and can match them (via GIN array overlap) without the hyperplanes, so a bucket ID does not name a concept. It does show which memories are alike, and roughly how much: the hashes are unkeyed SHA-256 over 32-bit bucket ids, which are few enough to try them all.
 
 **Why not just download everything?** At 50,000 memories, downloading and decrypting the entire vault for every search is impractical. LSH lets the server do the cheap, fast filtering (narrowing to a few hundred candidates) while the client does the expensive, accurate re-ranking — and neither side has the complete picture.
 

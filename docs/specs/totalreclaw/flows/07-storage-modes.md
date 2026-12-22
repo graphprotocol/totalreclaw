@@ -8,7 +8,7 @@
 
 ## What this covers
 
-TotalReclaw supports two storage backends that sit behind an identical client-side pipeline: **managed service** (the default, on-chain via Pimlico + Graph Studio) and **self-hosted** (PostgreSQL + FastAPI that you run yourself). The encryption, blind-indexing, and reranking stages are byte-identical on both paths — the difference is only in where the encrypted payloads end up and how the client talks to that backend. Both paths currently use unkeyed tags; see [#927](https://github.com/graphprotocol/totalreclaw/issues/927).
+TotalReclaw supports two storage backends that sit behind an identical client-side pipeline: **managed service** (the default, on-chain via Pimlico + Graph Studio) and **self-hosted** (PostgreSQL + FastAPI that you run yourself). Both encrypt on the device; they differ in where the encrypted payloads end up, how the client talks to that backend, and details of key derivation and reranking. Both currently use unkeyed tags, so in both the operator can recover keywords; see [#927](https://github.com/graphprotocol/totalreclaw/issues/927).
 
 This file is a short orientation for picking between the two and understanding what you lose or gain by switching.
 

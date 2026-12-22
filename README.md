@@ -115,7 +115,7 @@ On the managed service, import is a Pro feature, and every imported memory count
 
 ## Your vault in the browser
 
-View and curate your memories at [app.totalreclaw.xyz](https://app.totalreclaw.xyz) — no install required. Your recovery phrase is entered locally and never leaves your device; decryption happens entirely in the browser, so the server only ever serves ciphertext.
+View and curate your memories at [app.totalreclaw.xyz](https://app.totalreclaw.xyz) — no install required. Your recovery phrase is entered locally and never leaves your device; decryption happens entirely in the browser, so the server cannot decrypt your memories ([search tags are a limit](docs/SECURITY.md#what-the-search-tags-reveal)).
 
 ## Packages
 

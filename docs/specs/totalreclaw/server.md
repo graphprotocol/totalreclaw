@@ -27,7 +27,7 @@ It has exactly four jobs:
 3. **Broker the pair-flow handshake** via ephemeral WebSocket sessions during onboarding.
 4. **Shim ERC-4337 bundler calls** so clients can submit UserOps without running their own bundler.
 
-Everything plaintext — extraction, embedding, dedup decisions, reranking, claim schema validation — happens on the client. The relay can be fully compromised without exposing user memories.
+Everything plaintext — extraction, embedding, dedup decisions, reranking, claim schema validation — happens on the client. A compromised relay cannot decrypt user memories, but it can recover keywords from unkeyed search tags.
 
 For the trust split that justifies this design, see [`architecture.md`](./architecture.md) §1.
 
@@ -305,8 +305,8 @@ The relay is single-tenant per deployment in PoC and small-scale, multi-tenant p
 | Rate limiting | Per-endpoint per-user (auth-keyed) sliding windows; protects against scraping but cannot prevent legitimate-looking traffic from a stolen `authKey` |
 | Replay protection | Timestamp + sequence-id checks on signed payloads; bearer auth alone is not a replay defense |
 | MITM | HTTPS everywhere; auth happens over TLS, never plain HTTP |
-| DB leak | Recovers ciphertext + trapdoors + sequenced fingerprints; no plaintext, no keys |
-| Relay compromise | Same blast radius as DB leak — the relay does not hold keys, so compromise yields ciphertext only |
+| DB leak | Recovers ciphertext + trapdoors + sequenced fingerprints; no full memory text, no keys. Unkeyed tags expose keywords |
+| Relay compromise | Same blast radius as DB leak — the relay does not hold keys, so compromise yields ciphertext, unkeyed search tags (which expose keywords) and metadata |
 
 Concrete thresholds, deploy topology, monitoring dashboards, and runbooks live in the relay repo. They evolve faster than this spec.
 

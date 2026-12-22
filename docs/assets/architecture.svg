@@ -38,7 +38,7 @@
   <rect x="28" y="164" width="784" height="28" rx="7" fill="#8b5cf6"/>
   <rect x="28" y="184" width="784" height="8" fill="#8b5cf6"/>
   <text x="46" y="183" fill="#f5f3ff" font-size="11" font-weight="700" font-family="'Segoe UI', system-ui, sans-serif">CLIENT-SIDE <tspan font-size="9.5" font-weight="500">(runs locally)</tspan></text>
-  <text x="780" y="183" fill="#e9d5ff" font-size="8.5" font-weight="600" text-anchor="end">all plaintext stays here ✓</text>
+  <text x="780" y="183" fill="#e9d5ff" font-size="8.5" font-weight="600" text-anchor="end">memory text is encrypted here ✓</text>
 
   <text x="46" y="207" fill="#d1d5db" font-size="10">Encrypts memories, builds hashed search tags, extracts facts, re-ranks results</text>
   <text x="46" y="224" fill="#7d8590" font-size="9">Keys derived from a 12-word recovery phrase — reads own encrypted data directly from The Graph</text>
@@ -83,7 +83,7 @@
   <rect x="28" y="370" width="784" height="28" rx="7" fill="#059669"/>
   <rect x="28" y="390" width="784" height="8" fill="#059669"/>
   <text x="46" y="389" fill="#ecfdf5" font-size="11" font-weight="700" font-family="'Segoe UI', system-ui, sans-serif">OPEN AUDITABLE NETWORK <tspan font-size="9.5" font-weight="500">(Storage Layer)</tspan></text>
-  <text x="780" y="389" fill="#a7f3d0" font-size="8.5" font-weight="600" text-anchor="end">full privacy and data sovereignty</text>
+  <text x="780" y="389" fill="#a7f3d0" font-size="8.5" font-weight="600" text-anchor="end">encrypted storage you control</text>
 
   <!-- Gnosis Chain -->
   <rect x="46" y="408" width="230" height="46" rx="5" fill="#0a1f16" stroke="#047857" stroke-width="0.7"/>

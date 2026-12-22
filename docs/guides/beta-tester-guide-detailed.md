@@ -91,10 +91,10 @@ The relay receives memory text only as ciphertext and never holds an encryption 
 
 ### Privacy guarantees
 
-- **Hashed search, with a limit.** The relay and the subgraph see search tag hashes, not the memory text. But the word, stem and entity hashes are unkeyed SHA-256, so they aren't secret: anyone can hash a wordlist and test which words a stored fact or a query contains, and stored hashes are public on-chain. LSH bucket hashes depend on a per-user seed and can't be tested that way. Keyed word indices are planned.
+- **Hashed search, with a limit.** The relay and the subgraph see search tag hashes, not the memory text. But the word, stem and entity hashes are unkeyed SHA-256, so they aren't secret: anyone can hash a wordlist and test which words a stored fact or a query contains, and stored hashes are public on-chain. LSH bucket hashes do not reveal words, but they show which memories are alike, and roughly how much. Keyed word indices are planned.
 - **End-to-end encryption.** All fact bytes are XChaCha20-Poly1305 ciphertext when they leave your device.
 - **No phrase ever leaves your device** as long as you follow the canonical setup. Browser setup flow encrypts the phrase locally with a fresh x25519/AES-GCM key derived against the gateway's ephemeral pubkey before posting; the relay only ever sees ciphertext.
-- **Decay is local.** Importance decay and eviction run client-side from the decrypted set. New memories carry no importance score outside the encrypted blob. Some older memories do.
+- **Decay is local.** Importance decay and eviction run client-side from the decrypted set. Older memories, and those written by some current client releases, carry an importance score outside the encrypted blob.
 
 ---
 

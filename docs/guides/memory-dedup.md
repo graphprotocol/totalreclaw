@@ -234,7 +234,7 @@ The server participates only in two ways:
 
 1. **Exact fingerprint dedup** -- The server checks HMAC-SHA256 content fingerprints. These are cryptographic hashes derived from the plaintext, but the server cannot reverse them to the content. They do show when two facts are identical. This catches exact duplicates without any decryption.
 
-2. **Blind index search** -- When store-time dedup needs candidates to compare against, it queries the server using blind trapdoors (derived from the new fact's LSH buckets). The server returns matching encrypted blobs. It knows which tags matched. LSH bucket tags do not name words. The word tags that normal search sends are unkeyed, so the server can recover keywords from them: see [what the search tags reveal](../SECURITY.md#what-the-search-tags-reveal).
+2. **Blind index search** -- When store-time dedup needs candidates to compare against, it queries the server using blind trapdoors (word tags and LSH bucket tags from the new fact). The server returns matching encrypted blobs. The word tags are unkeyed, so these lookups expose keywords, just as a normal search does: see [what the search tags reveal](../SECURITY.md#what-the-search-tags-reveal).
 
 All semantic analysis -- embedding comparison, cosine similarity calculation, importance comparison, supersede/skip decisions -- happens client-side after decryption.
 

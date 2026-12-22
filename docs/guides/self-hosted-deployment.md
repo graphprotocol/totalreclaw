@@ -104,9 +104,9 @@ Your server cannot decrypt memory text. It can learn this:
 |---|---|
 | Word and word-stem tags of every memory (unkeyed SHA-256) | **Most of the words in each memory.** A word list reverses them. |
 | The same tags in each search | **Most of the words in each search.** |
-| Similarity tags (LSH buckets) | Which memories are alike. Not their content. |
+| Similarity tags (LSH buckets) | Which memories are alike, and roughly how much. Not their words. |
 | Importance score | How important each memory is, in clear. |
-| Source and agent id | Which capture path and which agent wrote each memory. |
+| Source and agent id | Nothing today: the client does not send them. |
 | Version, active flag, timestamps, sequence number | When memories are written, changed and deleted. |
 | Content fingerprint | Nothing today: the client does not send it. If a later release does, the server learns which memories are exact copies. |
 | Encrypted memory and embedding | Only the length. |
@@ -152,7 +152,7 @@ Additionally, self-hosted search accepts a per-request `max_candidates` paramete
 - Quota warnings, Pro features delivered via billing flags, Stripe upgrade flow — all absent; clients skip them silently.
 - Hermes and ZeroClaw as clients (see the support matrix above).
 
-**Identical in both modes:** the E2EE pipeline — XChaCha20-Poly1305 encryption, LSH bucketing, SHA-256 search tags, client-side embedding (Harrier ONNX 640d) and reranking. The server cannot decrypt memories in either mode. In self-hosted mode it can read keywords from the search tags; see [What your server can see](#what-your-server-can-see).
+**Shared by both modes:** encryption on your device (XChaCha20-Poly1305), local embeddings (Harrier ONNX 640d) and unkeyed search tags. Neither server can decrypt memory text. In **both** modes the server operator can currently recover keywords from the search tags; see [What your server can see](#what-your-server-can-see).
 
 ---
 
