@@ -15,8 +15,8 @@ use super::*;
 /// Returns a JSON string: ``{"private_key": "hex...", "address": "0x..."}``.
 #[pyfunction]
 #[pyo3(name = "derive_eoa")]
-pub(crate) fn py_derive_eoa(mnemonic: &str) -> PyResult<String> {
-    let w = crate::wallet::derive_eoa(mnemonic).map_err(to_pyerr)?;
+pub(crate) fn py_derive_eoa(mnemonic: &Bound<'_, PyString>) -> PyResult<String> {
+    let w = crate::wallet::derive_eoa(phrase_str(mnemonic)?).map_err(to_pyerr)?;
     serde_json::to_string(&w).map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))
 }
 
@@ -25,7 +25,7 @@ pub(crate) fn py_derive_eoa(mnemonic: &str) -> PyResult<String> {
 /// Returns: ``"0x..."`` (lowercase hex).
 #[pyfunction]
 #[pyo3(name = "derive_eoa_address")]
-pub(crate) fn py_derive_eoa_address(mnemonic: &str) -> PyResult<String> {
-    crate::wallet::derive_eoa_address(mnemonic).map_err(to_pyerr)
+pub(crate) fn py_derive_eoa_address(mnemonic: &Bound<'_, PyString>) -> PyResult<String> {
+    crate::wallet::derive_eoa_address(phrase_str(mnemonic)?).map_err(to_pyerr)
 }
 
