@@ -4,6 +4,9 @@
 //! Siblings: `tests/parity/phrase-error-text.test.ts` (WASM),
 //! `tests/parity/test_phrase_error_text.py` (PyO3).
 
+// The lenient function is deprecated; its errors are still tested here.
+#![allow(deprecated)]
+
 use serde_json::{json, Value};
 use totalreclaw_core::bundle::{bundle_to_json, derive_bundle_from_mnemonic, parse_bundle_v1};
 use totalreclaw_core::crypto::{

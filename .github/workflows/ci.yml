@@ -404,6 +404,14 @@ jobs:
         run: cd python && python -m pytest ../tests/parity/test_query_blind_indices_parity.py -v -p no:cacheprovider
       - name: Phrase errors hold no part of the phrase — PyO3 (#926)
         run: cd python && python -m pytest ../tests/parity/test_phrase_error_text.py -v -p no:cacheprovider
+      - name: Phrase status and unchanged derivation — PyO3 parity (#926, #944)
+        run: cd python && python -m pytest ../tests/parity/test_phrase_status_parity.py -v -p no:cacheprovider
+      - name: Phrase status fixtures are reproducible from the independent generator (#926)
+        run: |
+          python -m venv /tmp/phrase-generator
+          /tmp/phrase-generator/bin/pip install --only-binary :all: -r tests/parity/fixtures/requirements-phrase-generator.txt
+          /tmp/phrase-generator/bin/python tests/parity/fixtures/generate-phrase-status-v1.py
+          git diff --exit-code -- tests/parity/fixtures/phrase-status-v1.json tests/parity/fixtures/phrase-canonical-v1.json
       # Hermes runs its own bundled Python 3.14. Install the client there with
       # --only-binary :all:, reusing the abi3 core wheel built above, so any
       # dependency (core included) that would need a compiler on 3.14 fails
@@ -492,6 +500,8 @@ jobs:
         run: cd tests/parity && npx tsx query-blind-indices-parity.test.ts
       - name: Phrase errors hold no part of the phrase — WASM (#926)
         run: cd tests/parity && npx tsx phrase-error-text.test.ts
+      - name: Phrase status and unchanged derivation — WASM parity (#926, #944)
+        run: cd tests/parity && npx tsx phrase-status-parity.test.ts
       - name: Forget-guard parity (TS/WASM side, internal#605)
         run: cd tests/parity && npx tsx forget-guard-parity.test.ts
       - name: Topical dedup-context parity (TS/WASM side, PRD-04 DEP-3)

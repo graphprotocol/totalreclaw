@@ -25,14 +25,41 @@ pub(crate) fn py_derive_keys_from_mnemonic(
 /// Derive all crypto keys from a BIP-39 mnemonic (lenient -- skips checksum).
 ///
 /// Returns a dict with keys: salt, auth_key, encryption_key, dedup_key (all bytes).
+///
+/// Deprecated: bad-checksum phrases are refused for new setups (#926); use
+/// only for legacy read and export.
 #[pyfunction]
 #[pyo3(name = "derive_keys_from_mnemonic_lenient")]
+#[allow(deprecated)]
 pub(crate) fn py_derive_keys_from_mnemonic_lenient(
     py: Python<'_>,
     mnemonic: &Bound<'_, PyString>,
 ) -> PyResult<PyObject> {
     let keys = crypto::derive_keys_from_mnemonic_lenient(phrase_str(mnemonic)?).map_err(to_pyerr)?;
     keys_to_dict(py, &keys)
+}
+
+/// Classify a recovery phrase (#926).
+///
+/// Returns ``"valid"``, ``"non_canonical_whitespace"``, ``"bad_checksum"`` or
+/// ``"invalid"``. Never raises for a ``str``: a lone surrogate (``os.environ``
+/// yields them for non-UTF-8 bytes) is read as U+FFFD, because the
+/// ``UnicodeEncodeError`` it would otherwise raise carries the whole string.
+/// ``"valid"`` still allows ordinary whitespace at the ends: classify the
+/// string you derive from, after your own trim.
+#[pyfunction]
+#[pyo3(name = "phrase_status")]
+pub(crate) fn py_phrase_status(phrase: &Bound<'_, PyString>) -> &'static str {
+    crypto::phrase_status(&phrase.to_string_lossy()).as_str()
+}
+
+/// The canonical form of a phrase: NFKD, whitespace collapsed to single
+/// spaces, ends trimmed. No case folding. Use it where a phrase is entered,
+/// not on a phrase that is already stored (#944).
+#[pyfunction]
+#[pyo3(name = "canonical_phrase")]
+pub(crate) fn py_canonical_phrase(phrase: &Bound<'_, PyString>) -> String {
+    crypto::canonical_phrase(&phrase.to_string_lossy())
 }
 
 /// Build a Python dict from DerivedKeys.

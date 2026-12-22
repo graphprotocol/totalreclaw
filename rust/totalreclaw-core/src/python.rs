@@ -110,6 +110,9 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_derive_keys_from_mnemonic_lenient, m)?)?;
     m.add_function(wrap_pyfunction!(py_derive_lsh_seed, m)?)?;
     m.add_function(wrap_pyfunction!(py_compute_auth_key_hash, m)?)?;
+    // Phrase status and canonical form (#926, #944)
+    m.add_function(wrap_pyfunction!(py_phrase_status, m)?)?;
+    m.add_function(wrap_pyfunction!(py_canonical_phrase, m)?)?;
 
     // Encryption
     m.add_function(wrap_pyfunction!(py_encrypt, m)?)?;
