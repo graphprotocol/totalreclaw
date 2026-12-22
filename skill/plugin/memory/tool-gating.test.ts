@@ -101,7 +101,7 @@ for (const t of EXPECTED_GATED) {
   const d = decideToolGate(t, FRESH);
   assert(d.block === true, `fresh + ${t} → blocked`);
   assert(typeof d.blockReason === 'string' && d.blockReason.length > 0, `fresh + ${t} → blockReason present`);
-  assert(d.blockReason!.includes('tr pair --url-pin'), `fresh + ${t} → blockReason references the CLI pair surface (tr pair --url-pin)`);
+  assert(d.blockReason!.includes('openclaw totalreclaw pair --url-pin-only'), `fresh + ${t} → blockReason references the CLI pair surface`);
   // Defensive: the blockReason must NEVER leak a mnemonic (there's no mnemonic
   // to leak in this predicate, but guard against future regressions).
   assert(!d.blockReason!.match(/[a-z]+\s+[a-z]+\s+[a-z]+\s+[a-z]+\s+[a-z]+\s+[a-z]+\s+[a-z]+\s+[a-z]+\s+[a-z]+\s+[a-z]+\s+[a-z]+\s+[a-z]+/),

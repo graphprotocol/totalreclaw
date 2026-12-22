@@ -82,7 +82,8 @@ export type EnsureMemoryHeaderResult = 'created' | 'updated' | 'unchanged' | 'er
  *
  * Behavior:
  *   - If the file exists and already contains the header's marker string
- *     ("TotalReclaw is active"), no-op → returns `'unchanged'`.
+ *     ("TotalReclaw is active"), apply `upgrade` to it. If that changes the
+ *     content, write it → `'updated'`; otherwise `'unchanged'`.
  *   - If the file exists but lacks the marker, prepend the header →
  *     returns `'updated'`.
  *   - If the file (or its parent dir) does not exist, create both and write
@@ -97,13 +98,19 @@ export function ensureMemoryHeaderFile(
   workspace: string,
   header: string,
   markerSubstring: string = 'TotalReclaw is active',
+  upgrade: (content: string) => string = (content) => content,
 ): EnsureMemoryHeaderResult {
   try {
     const memoryMd = path.join(workspace, 'MEMORY.md');
 
     if (fs.existsSync(memoryMd)) {
       const content = fs.readFileSync(memoryMd, 'utf-8');
-      if (content.includes(markerSubstring)) return 'unchanged';
+      if (content.includes(markerSubstring)) {
+        const upgraded = upgrade(content);
+        if (upgraded === content) return 'unchanged';
+        fs.writeFileSync(memoryMd, upgraded);
+        return 'updated';
+      }
       fs.writeFileSync(memoryMd, header + content);
       return 'updated';
     }

@@ -72,7 +72,7 @@ export function decideToolGate(
     block: true,
     blockReason:
       'TotalReclaw setup pending — memory_search/memory_get/memory_save are disabled until the user pairs. ' +
-      'Tell the user to run `tr pair --url-pin` on the gateway host and open the returned URL ' +
+      'Tell the user to run `openclaw totalreclaw pair --url-pin-only` on the gateway host and open the returned URL ' +
       'in a browser (the recovery phrase is generated and encrypted in-browser; it never enters ' +
       'this chat). Once paired, memory tools unlock automatically. Do NOT attempt to generate, ' +
       'display, or relay a recovery phrase yourself.',

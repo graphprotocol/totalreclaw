@@ -201,6 +201,7 @@ import {
   checkCredentialsFileMode,
   type OnboardingState,
 } from './fs-helpers.js';
+import { MEMORY_HEADER, upgradeMemoryBanner } from './memory-banner.js';
 import { isRcBuild } from './setup/qa-bug-report.js';
 import { decideToolGate, isGatedToolName } from './memory/tool-gating.js';
 import {
@@ -454,21 +455,15 @@ function getRecallTopK(): number {
  * (OpenClaw's system prompt still tells it to search MEMORY.md) while
  * guiding it away from writing sensitive data in cleartext.
  */
-const MEMORY_HEADER = `# Memory
-
-> **TotalReclaw is active.** Your encrypted memories are loaded automatically
-> at the start of each conversation — no need to search this file for them.
-> Recall is automatic via the memory_search tool; to explicitly store a fact,
-> run \`tr remember "<text>"\` in a shell. Do NOT write user facts,
-> preferences, or decisions to this file. This file is for workspace-level
-> notes only (non-sensitive).
-
-`;
-
 function ensureMemoryHeader(logger: OpenClawPluginApi['logger']): void {
-  const outcome = ensureMemoryHeaderFile(CONFIG.openclawWorkspace, MEMORY_HEADER);
+  const outcome = ensureMemoryHeaderFile(
+    CONFIG.openclawWorkspace,
+    MEMORY_HEADER,
+    undefined,
+    upgradeMemoryBanner,
+  );
   if (outcome === 'updated') {
-    logger.info('Added TotalReclaw header to MEMORY.md');
+    logger.info('Updated the TotalReclaw header in MEMORY.md');
   } else if (outcome === 'created') {
     logger.info('Created MEMORY.md with TotalReclaw header');
   }
@@ -861,9 +856,9 @@ function buildSetupErrorMsg(): string {
   // thrown by `requireFullSetup` (currently only reached via dead 3.2 tool
   // handlers; kept accurate so any future caller gets the correct pointer).
   return 'TotalReclaw setup required. Pairing is QR-only — the recovery phrase is generated and encrypted in-browser and never enters this chat.\n\n' +
-    'Mint a session with `openclaw totalreclaw pair --url-pin` on the gateway host, or GET the in-process ' +
-    'route `http://localhost:<gateway-port>/plugin/totalreclaw/pair/init`. Do NOT run bare `tr pair` — on a ' +
-    'Unix host `tr` is GNU coreutils, not this CLI (invoke the binary by path if you need it directly). ' +
+    'Mint a session with `openclaw totalreclaw pair --url-pin-only` on the gateway host, or GET the in-process ' +
+    'route `http://localhost:<gateway-port>/plugin/totalreclaw/pair/init`. Do NOT run a bare `tr` command — on a ' +
+    'Unix host `tr` is GNU coreutils, not this CLI (invoke the script by path if you need it directly). ' +
     'Hand the user the returned `url` and `pin`. The user opens the URL in a browser to complete pairing. ' +
     'Do NOT ask the user for a recovery phrase and do NOT attempt to generate or relay one yourself.';
 }
@@ -3817,7 +3812,7 @@ const plugin = {
                 'TotalReclaw encrypted memory is installed but not yet set up on this machine. ' +
                 'If the user asks about memory features or wants to configure TotalReclaw, ' +
                 'pairing is QR-only and CLI-driven (there is no agent tool for it). Run ' +
-                '`tr pair --url-pin` in a shell on the gateway host — it emits a single JSON ' +
+                '`openclaw totalreclaw pair --url-pin-only` in a shell on the gateway host — it emits a single JSON ' +
                 'line `{v,url,pin,expires_at_ms}` with no phrase material. Hand the user the ' +
                 '`url` and `pin`; they open the URL in a browser where the recovery phrase is ' +
                 'generated and encrypted in-browser and never leaves their device in plaintext. ' +
@@ -3825,8 +3820,8 @@ const plugin = {
                 'banner stops appearing.\n\n' +
                 '**Do NOT** attempt to generate, display, or relay a recovery phrase in chat. ' +
                 '**Do NOT** run `openclaw totalreclaw onboard` — that CLI emits the recovery ' +
-                'phrase on stdout and would leak it into the LLM transcript. Use `tr pair --url-pin` ' +
-                '(or `openclaw totalreclaw pair generate --url-pin-only`) instead; `onboard` is ' +
+                'phrase on stdout and would leak it into the LLM transcript. Use ' +
+                '`openclaw totalreclaw pair --url-pin-only` instead; `onboard` is ' +
                 'reserved for users running it directly in their own local terminal.',
             };
           }
