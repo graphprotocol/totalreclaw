@@ -131,6 +131,7 @@ import {
   STORE_DEDUP_MAX_CANDIDATES,
   type DecryptedCandidate,
 } from './extraction/consolidation.js';
+import { importRoutingPlan } from './billing/routing.js';
 import { isSubgraphMode, getSubgraphConfig, encodeFactProtobuf, submitFactOnChain, submitFactBatchOnChain, deriveSmartAccountAddress, PROTOBUF_VERSION_V4, type FactPayload } from './subgraph/subgraph-store.js';
 import { liveDecayScore } from './subgraph/decay-score.js';
 import { confirmIndexed } from './subgraph/confirm-indexed.js';
@@ -177,9 +178,10 @@ import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.j
 import { buildRelayHeaders } from './billing/relay-headers.js';
 import {
   readBillingCache,
+  setBillingCacheReadOnly,
+  invalidateBillingCache,
   writeBillingCache,
   resolveRecallTopK,
-  BILLING_CACHE_PATH,
   type BillingCache,
 } from './billing/billing-cache.js';
 import { formatQuotaWarning } from './billing/quota-warning.js';
@@ -192,7 +194,6 @@ import {
   writeCredentialsJson,
   deleteCredentialsFile,
   isRunningInDocker,
-  deleteFileIfExists,
   resolveOnboardingState,
   writeOnboardingState,
   readPluginVersion,
@@ -1959,7 +1960,7 @@ async function storeExtractedFacts(
       // before_agent_start re-fetches and warns the user.
       const factErrMsg = err instanceof Error ? err.message : String(err);
       if (factErrMsg.includes('403') || factErrMsg.toLowerCase().includes('quota')) {
-        deleteFileIfExists(BILLING_CACHE_PATH);
+        invalidateBillingCache();
         logger.warn(`Quota exceeded — billing cache invalidated. ${factErrMsg}`);
         break; // Stop trying to store remaining facts — they'll all fail too
       }
@@ -2002,13 +2003,13 @@ async function storeExtractedFacts(
         // cache here too so the next session re-fetches and warns, matching
         // the old per-fact loop's behavior (#531 review follow-up).
         if (submitResult.errors.some((e) => e.includes('403') || e.toLowerCase().includes('quota'))) {
-          deleteFileIfExists(BILLING_CACHE_PATH);
+          invalidateBillingCache();
         }
       }
     } catch (err: unknown) {
       const errMsg = err instanceof Error ? err.message : String(err);
       if (errMsg.includes('403') || errMsg.toLowerCase().includes('quota')) {
-        deleteFileIfExists(BILLING_CACHE_PATH);
+        invalidateBillingCache();
         batchError = `Quota exceeded — billing cache invalidated. ${errMsg}`;
         logger.warn(batchError);
       } else {
@@ -2052,28 +2053,19 @@ async function storeExtractedFacts(
  * current tier (a user who just upgraded must not be blocked by a stale
  * cache). If the relay cannot be reached, a cached tier from the last two
  * hours is used; with neither, tier is null and the gate blocks (fail closed).
+ * Without a valid routing answer the import is blocked too (#642).
  */
-async function getImportPlan(): Promise<{ managed: boolean; tier: string | null }> {
+async function getImportPlan(): Promise<{ managed: boolean; tier: string | null; routingProblem?: string }> {
   if (!isSubgraphMode()) return { managed: false, tier: null };
-  const walletAddr = subgraphOwner || userId || '';
-  if (authKeyHex && walletAddr) {
-    try {
-      const resp = await fetch(
-        `${CONFIG.serverUrl}/v1/billing/status?wallet_address=${encodeURIComponent(walletAddr)}`,
-        {
-          method: 'GET',
-          headers: buildRelayHeaders({ 'Authorization': `Bearer ${authKeyHex}`, 'Accept': 'application/json' }),
-        },
-      );
-      if (resp.ok) {
-        const data = await resp.json() as Record<string, unknown>;
-        return { managed: true, tier: typeof data.tier === 'string' ? data.tier : null };
-      }
-    } catch {
-      // Relay unreachable: fall back to the cached tier below.
-    }
-  }
-  return { managed: true, tier: readBillingCache()?.tier ?? null };
+  // One billing answer gives the tier and the contract + chain to write to
+  // (#642). The cached tier is a fallback for the gate only, never for routing.
+  const plan = await importRoutingPlan({
+    relayUrl: CONFIG.serverUrl,
+    walletAddress: authKeyHex ? subgraphOwner || userId || '' : '',
+    authKeyHex: authKeyHex ?? undefined,
+    warn: (message) => process.stderr.write(`${message}\n`),
+  });
+  return { managed: true, tier: plan.tier ?? readBillingCache()?.tier ?? null, routingProblem: plan.routingProblem };
 }
 
 configureImportRuntime({ storeExtractedFacts, getImportPlan });
@@ -3015,8 +3007,8 @@ const plugin = {
           // (tr-cli.ts) is a standalone Node script that does NOT import
           // the plugin runtime; importing index.ts from it would pull in
           // the entire gateway runtime. The registerCli subcommand runs
-          // INSIDE the gateway process, so the handlers are directly in
-          // scope — same pattern as `onboard` / `status` / `pair`.
+          // in the `openclaw` CLI process, which loads this module, so the
+          // handlers are in scope. That process is not the gateway (#642).
           //
           // JSON output: every subcommand accepts --json and emits a single
           // machine-parseable JSON line on stdout (agent-driven use). Plain
@@ -3075,6 +3067,8 @@ const plugin = {
               json?: boolean;
             }) => {
               try {
+                // This process may point at another relay than the gateway (#642).
+                setBillingCacheReadOnly();
                 await requireFullSetup(api.logger);
                 const importResult = await handlePluginImportFrom({
                   source,
@@ -3141,6 +3135,8 @@ const plugin = {
             .option('--json', 'Emit machine-parseable JSON (required for agent shell calls)')
             .action(async (opts: { id?: string; json?: boolean }) => {
               try {
+                // This process may point at another relay than the gateway (#642).
+                setBillingCacheReadOnly();
                 await requireFullSetup(api.logger);
                 const statusResult = await handleImportStatus({ import_id: opts.id }, api.logger);
                 if (opts.json) {
@@ -3182,6 +3178,8 @@ const plugin = {
             .option('--json', 'Emit machine-parseable JSON (required for agent shell calls)')
             .action(async (importId: string, opts: { json?: boolean }) => {
               try {
+                // This process may point at another relay than the gateway (#642).
+                setBillingCacheReadOnly();
                 await requireFullSetup(api.logger);
                 const abortResult = await handleImportAbort({ import_id: importId }, api.logger);
                 if (opts.json) {
@@ -3216,6 +3214,8 @@ const plugin = {
             .option('--json', 'Emit machine-parseable JSON (required for agent shell calls)')
             .action(async (opts: { json?: boolean }) => {
               try {
+                // This process may point at another relay than the gateway (#642).
+                setBillingCacheReadOnly();
                 await requireFullSetup(api.logger);
 
                 if (!authKeyHex) {

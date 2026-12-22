@@ -47,7 +47,8 @@ let _storeExtractedFacts: StoreExtractedFacts | null = null;
 
 // The account's plan for the import gate (#911), injected from index.ts (it
 // needs the relay URL + auth key). `tier` is null when the billing check failed.
-export type GetImportPlan = () => Promise<{ managed: boolean; tier: string | null }>;
+// `routingProblem` set means the contract or chain to write to is unknown (#642).
+export type GetImportPlan = () => Promise<{ managed: boolean; tier: string | null; routingProblem?: string }>;
 let _getImportPlan: GetImportPlan | null = null;
 
 export function configureImportRuntime(deps: {
@@ -185,7 +186,7 @@ export async function handlePluginImportFrom(
     // service. Runs after the dry run (free users can still preview) and
     // before any extraction or write. No plan source configured → plan
     // unknown → blocked (fail closed).
-    let plan: { managed: boolean; tier: string | null } = { managed: true, tier: null };
+    let plan: Awaited<ReturnType<GetImportPlan>> = { managed: true, tier: null };
     if (_getImportPlan) {
       try {
         plan = await _getImportPlan();
@@ -204,6 +205,16 @@ export async function handlePluginImportFrom(
         ...(gate.tier ? { tier: gate.tier } : {}),
         import_id: importId,
         error: importGateBlockedMessage(gate),
+      };
+    }
+    if (plan.routingProblem) {
+      _importInProgress = priorInProgress;
+      return {
+        success: false,
+        blocked: true,
+        reason: 'routing_unknown',
+        import_id: importId,
+        error: plan.routingProblem,
       };
     }
 
