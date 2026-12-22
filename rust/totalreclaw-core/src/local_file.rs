@@ -1,0 +1,443 @@
+//! Sealed local state files (graphprotocol/totalreclaw#945).
+//!
+//! The one format for the files a client keeps next to the vault: the forget
+//! ledger, the pending-store queue and the pending-extraction queue. Each file
+//! role has its own subkey, and every file is bound to its role, its owner and
+//! its format version, so one file cannot be read in place of another.
+//!
+//! ```text
+//! file = "TRLF" || 0x01 || nonce(24) || ciphertext || tag(16)
+//! key  = HKDF-SHA256(ikm = encryptionKey, salt = empty,
+//!                    info = "totalreclaw-local-file-v1:" + role, 32 bytes)
+//! aad  = "totalreclaw-local-file-v1" 0x00 role 0x00 owner 0x00 version
+//! AEAD = XChaCha20-Poly1305
+//! ```
+//!
+//! `owner` is the vault's 0x address (42 characters), lowercased here.
+//!
+//! What this does not do: it does not stop a process that holds the vault key,
+//! and it does not detect an older copy of the same file being put back.
+//!
+//! Parity fixture: `tests/parity/fixtures/local-file-v1.json`, written by the
+//! independent generator `generate-local-file-v1.py`.
+
+use chacha20poly1305::{
+    aead::{Aead, KeyInit, Payload},
+    Key, XChaCha20Poly1305, XNonce,
+};
+use hkdf::Hkdf;
+use sha2::Sha256;
+
+use crate::{Error, Result};
+
+const MAGIC: &[u8; 4] = b"TRLF";
+const VERSION: u8 = 1;
+const DOMAIN: &str = "totalreclaw-local-file-v1";
+const NONCE_LENGTH: usize = 24;
+const TAG_LENGTH: usize = 16;
+const HEADER_LENGTH: usize = MAGIC.len() + 1 + NONCE_LENGTH;
+
+/// Which local file a sealed blob is. The wire string goes into the key
+/// derivation and the associated data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalFileRole {
+    /// The forget ledger (`forgotten-<owner>.enc`).
+    ForgetLedger,
+    /// Writes waiting to be stored (`pending-store-<owner>.enc`).
+    PendingStore,
+    /// Conversation turns waiting for extraction.
+    PendingExtract,
+}
+
+impl LocalFileRole {
+    /// Stable wire string.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LocalFileRole::ForgetLedger => "forget-ledger",
+            LocalFileRole::PendingStore => "pending-store",
+            LocalFileRole::PendingExtract => "pending-extract",
+        }
+    }
+
+    /// Parse the wire string. Exact match only.
+    pub fn from_wire(role: &str) -> Result<Self> {
+        match role {
+            "forget-ledger" => Ok(LocalFileRole::ForgetLedger),
+            "pending-store" => Ok(LocalFileRole::PendingStore),
+            "pending-extract" => Ok(LocalFileRole::PendingExtract),
+            _ => Err(Error::InvalidInput("unknown local file role".into())),
+        }
+    }
+}
+
+fn normalize_owner(owner: &str) -> Result<String> {
+    let lower = owner.to_ascii_lowercase();
+    let valid = lower.len() == 42
+        && lower.starts_with("0x")
+        && lower.as_bytes()[2..].iter().all(u8::is_ascii_hexdigit);
+    if valid {
+        Ok(lower)
+    } else {
+        Err(Error::InvalidInput(
+            "owner must be a 0x address of 42 characters".into(),
+        ))
+    }
+}
+
+fn cipher(encryption_key: &[u8; 32], role: LocalFileRole) -> Result<XChaCha20Poly1305> {
+    let info = format!("{}:{}", DOMAIN, role.as_str());
+    let mut subkey = [0u8; 32];
+    Hkdf::<Sha256>::new(Some(&[]), encryption_key)
+        .expand(info.as_bytes(), &mut subkey)
+        .map_err(|_| Error::Crypto("local file key derivation failed".into()))?;
+    Ok(XChaCha20Poly1305::new(Key::from_slice(&subkey)))
+}
+
+fn associated_data(role: LocalFileRole, owner: &str) -> Vec<u8> {
+    let mut aad = Vec::new();
+    for part in [DOMAIN, role.as_str(), owner] {
+        aad.extend_from_slice(part.as_bytes());
+        aad.push(0);
+    }
+    aad.push(VERSION);
+    aad
+}
+
+/// Seal `plaintext` as a local file of `role` for `owner`, with a random nonce.
+///
+/// Fails only on an invalid `owner` (or a plaintext too large for the cipher).
+pub fn seal_local_file(
+    encryption_key: &[u8; 32],
+    role: LocalFileRole,
+    owner: &str,
+    plaintext: &[u8],
+) -> Result<Vec<u8>> {
+    let nonce: [u8; NONCE_LENGTH] = rand::random();
+    seal_with_nonce(encryption_key, role, owner, plaintext, &nonce)
+}
+
+/// Deterministic sealing for the parity fixture. Never exported to bindings:
+/// a repeated nonce breaks the cipher.
+fn seal_with_nonce(
+    encryption_key: &[u8; 32],
+    role: LocalFileRole,
+    owner: &str,
+    plaintext: &[u8],
+    nonce: &[u8; NONCE_LENGTH],
+) -> Result<Vec<u8>> {
+    let owner = normalize_owner(owner)?;
+    let body = cipher(encryption_key, role)?
+        .encrypt(
+            XNonce::from_slice(nonce),
+            Payload { msg: plaintext, aad: &associated_data(role, &owner) },
+        )
+        .map_err(|_| Error::Crypto("local file encryption failed".into()))?;
+    let mut file = Vec::with_capacity(HEADER_LENGTH + body.len());
+    file.extend_from_slice(MAGIC);
+    file.push(VERSION);
+    file.extend_from_slice(nonce);
+    file.extend_from_slice(&body);
+    Ok(file)
+}
+
+/// `true` when `data` starts with the v1 header. A header check only: it says
+/// which format to expect, not that the file opens.
+pub fn is_local_file_v1(data: &[u8]) -> bool {
+    data.len() > MAGIC.len() && &data[..MAGIC.len()] == MAGIC && data[MAGIC.len()] == VERSION
+}
+
+/// Open a sealed local file. Fails on the wrong key, role, owner or version,
+/// and on any changed, missing or added byte. Errors carry no file content,
+/// key or owner.
+pub fn open_local_file(
+    encryption_key: &[u8; 32],
+    role: LocalFileRole,
+    owner: &str,
+    data: &[u8],
+) -> Result<Vec<u8>> {
+    let owner = normalize_owner(owner)?;
+    if !is_local_file_v1(data) || data.len() < HEADER_LENGTH + TAG_LENGTH {
+        return Err(Error::Crypto("not a sealed local file of a known version".into()));
+    }
+    cipher(encryption_key, role)?
+        .decrypt(
+            XNonce::from_slice(&data[MAGIC.len() + 1..HEADER_LENGTH]),
+            Payload { msg: &data[HEADER_LENGTH..], aad: &associated_data(role, &owner) },
+        )
+        .map_err(|_| Error::Crypto("local file did not open".into()))
+}
+
+// ---------------------------------------------------------------------------
+// WASM bindings
+// ---------------------------------------------------------------------------
+
+#[cfg(feature = "wasm")]
+mod wasm_bindings {
+    use super::LocalFileRole;
+    use wasm_bindgen::prelude::*;
+
+    fn key(encryption_key_hex: &str) -> Result<[u8; 32], JsError> {
+        hex::decode(encryption_key_hex)
+            .ok()
+            .and_then(|b| <[u8; 32]>::try_from(b).ok())
+            .ok_or_else(|| JsError::new("encryption key must be 64 hex characters"))
+    }
+
+    fn js(e: crate::Error) -> JsError {
+        JsError::new(&e.to_string())
+    }
+
+    /// Seal a local state file. `role`: `forget-ledger`, `pending-store` or
+    /// `pending-extract`. `owner`: the vault's 0x address.
+    #[wasm_bindgen(js_name = "sealLocalFile")]
+    pub fn wasm_seal_local_file(
+        encryption_key_hex: &str,
+        role: &str,
+        owner: &str,
+        plaintext: &[u8],
+    ) -> Result<Vec<u8>, JsError> {
+        let role = LocalFileRole::from_wire(role).map_err(js)?;
+        super::seal_local_file(&key(encryption_key_hex)?, role, owner, plaintext).map_err(js)
+    }
+
+    /// Open a local state file sealed by `sealLocalFile`.
+    #[wasm_bindgen(js_name = "openLocalFile")]
+    pub fn wasm_open_local_file(
+        encryption_key_hex: &str,
+        role: &str,
+        owner: &str,
+        data: &[u8],
+    ) -> Result<Vec<u8>, JsError> {
+        let role = LocalFileRole::from_wire(role).map_err(js)?;
+        super::open_local_file(&key(encryption_key_hex)?, role, owner, data).map_err(js)
+    }
+
+    /// `true` when `data` starts with the v1 sealed-file header.
+    #[wasm_bindgen(js_name = "isLocalFileV1")]
+    pub fn wasm_is_local_file_v1(data: &[u8]) -> bool {
+        super::is_local_file_v1(data)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// PyO3 bindings
+// ---------------------------------------------------------------------------
+
+#[cfg(feature = "python")]
+mod python_bindings {
+    use super::LocalFileRole;
+    use pyo3::exceptions::PyValueError;
+    use pyo3::prelude::*;
+    use pyo3::types::PyBytes;
+
+    fn key(encryption_key: &[u8]) -> PyResult<[u8; 32]> {
+        encryption_key
+            .try_into()
+            .map_err(|_| PyValueError::new_err("encryption key must be 32 bytes"))
+    }
+
+    fn py_err(e: crate::Error) -> PyErr {
+        PyValueError::new_err(e.to_string())
+    }
+
+    /// Seal a local state file. `role`: `forget-ledger`, `pending-store` or
+    /// `pending-extract`. `owner`: the vault's 0x address.
+    #[pyfunction]
+    #[pyo3(name = "seal_local_file")]
+    fn py_seal_local_file<'py>(
+        py: Python<'py>,
+        encryption_key: &[u8],
+        role: &str,
+        owner: &str,
+        plaintext: &[u8],
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let role = LocalFileRole::from_wire(role).map_err(py_err)?;
+        let file = super::seal_local_file(&key(encryption_key)?, role, owner, plaintext)
+            .map_err(py_err)?;
+        Ok(PyBytes::new(py, &file))
+    }
+
+    /// Open a local state file sealed by `seal_local_file`.
+    #[pyfunction]
+    #[pyo3(name = "open_local_file")]
+    fn py_open_local_file<'py>(
+        py: Python<'py>,
+        encryption_key: &[u8],
+        role: &str,
+        owner: &str,
+        data: &[u8],
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let role = LocalFileRole::from_wire(role).map_err(py_err)?;
+        let plaintext = super::open_local_file(&key(encryption_key)?, role, owner, data)
+            .map_err(py_err)?;
+        Ok(PyBytes::new(py, &plaintext))
+    }
+
+    /// `True` when `data` starts with the v1 sealed-file header.
+    #[pyfunction]
+    #[pyo3(name = "is_local_file_v1")]
+    fn py_is_local_file_v1(data: &[u8]) -> bool {
+        super::is_local_file_v1(data)
+    }
+
+    pub fn register_python_functions(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        m.add_function(wrap_pyfunction!(py_seal_local_file, m)?)?;
+        m.add_function(wrap_pyfunction!(py_open_local_file, m)?)?;
+        m.add_function(wrap_pyfunction!(py_is_local_file_v1, m)?)?;
+        Ok(())
+    }
+}
+
+#[cfg(feature = "python")]
+pub use python_bindings::register_python_functions;
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEY: [u8; 32] = [7u8; 32];
+    const OWNER: &str = "0x00000000000000000000000000000000000000aa";
+    const ROLES: [LocalFileRole; 3] = [
+        LocalFileRole::ForgetLedger,
+        LocalFileRole::PendingStore,
+        LocalFileRole::PendingExtract,
+    ];
+
+    #[derive(serde::Deserialize)]
+    struct Fixture {
+        version: u8,
+        encryption_key_hex: String,
+        subkeys_hex: std::collections::BTreeMap<String, String>,
+        cases: Vec<Case>,
+        invalid_owners: Vec<String>,
+        invalid_roles: Vec<String>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Case {
+        name: String,
+        role: String,
+        owner: String,
+        nonce_hex: String,
+        plaintext_hex: String,
+        file_hex: String,
+    }
+
+    fn fixture() -> Fixture {
+        serde_json::from_str(include_str!(
+            "../../../tests/parity/fixtures/local-file-v1.json"
+        ))
+        .expect("local-file-v1.json parses")
+    }
+
+    #[test]
+    fn matches_parity_fixture() {
+        let fx = fixture();
+        assert_eq!(fx.version, VERSION);
+        assert_eq!(fx.subkeys_hex.len(), ROLES.len());
+        assert!(!fx.cases.is_empty());
+        let key: [u8; 32] = hex::decode(&fx.encryption_key_hex).unwrap().try_into().unwrap();
+        for c in &fx.cases {
+            let role = LocalFileRole::from_wire(&c.role).unwrap();
+            assert_eq!(role.as_str(), c.role);
+            let nonce: [u8; NONCE_LENGTH] =
+                hex::decode(&c.nonce_hex).unwrap().try_into().unwrap();
+            let plaintext = hex::decode(&c.plaintext_hex).unwrap();
+            let file = seal_with_nonce(&key, role, &c.owner, &plaintext, &nonce).unwrap();
+            assert_eq!(hex::encode(&file), c.file_hex, "{}", c.name);
+            assert_eq!(
+                open_local_file(&key, role, &c.owner, &file).unwrap(),
+                plaintext,
+                "{}",
+                c.name
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_fixture_invalid_owners_and_roles() {
+        let fx = fixture();
+        let good = seal_local_file(&KEY, LocalFileRole::ForgetLedger, OWNER, b"x").unwrap();
+        for owner in &fx.invalid_owners {
+            assert!(seal_local_file(&KEY, LocalFileRole::ForgetLedger, owner, b"x").is_err());
+            assert!(open_local_file(&KEY, LocalFileRole::ForgetLedger, owner, &good).is_err());
+        }
+        for role in &fx.invalid_roles {
+            assert!(LocalFileRole::from_wire(role).is_err(), "{role}");
+        }
+    }
+
+    #[test]
+    fn owner_case_does_not_matter() {
+        let upper = "0x00000000000000000000000000000000000000AA";
+        let file = seal_local_file(&KEY, LocalFileRole::PendingStore, upper, b"abc").unwrap();
+        assert_eq!(
+            open_local_file(&KEY, LocalFileRole::PendingStore, OWNER, &file).unwrap(),
+            b"abc"
+        );
+    }
+
+    #[test]
+    fn nonce_is_fresh_per_seal() {
+        let a = seal_local_file(&KEY, LocalFileRole::PendingStore, OWNER, b"abc").unwrap();
+        let b = seal_local_file(&KEY, LocalFileRole::PendingStore, OWNER, b"abc").unwrap();
+        assert_ne!(a[5..HEADER_LENGTH], b[5..HEADER_LENGTH]);
+    }
+
+    #[test]
+    fn wrong_role_owner_or_key_does_not_open() {
+        for role in ROLES {
+            let file = seal_local_file(&KEY, role, OWNER, b"abc").unwrap();
+            for other in ROLES.into_iter().filter(|r| *r != role) {
+                assert!(open_local_file(&KEY, other, OWNER, &file).is_err());
+            }
+            let other_owner = "0x00000000000000000000000000000000000000ab";
+            assert!(open_local_file(&KEY, role, other_owner, &file).is_err());
+            assert!(open_local_file(&[8u8; 32], role, OWNER, &file).is_err());
+        }
+    }
+
+    #[test]
+    fn any_changed_missing_or_added_byte_fails() {
+        let role = LocalFileRole::PendingExtract;
+        let file = seal_local_file(&KEY, role, OWNER, b"some plaintext").unwrap();
+        for i in 0..file.len() {
+            let mut bad = file.clone();
+            bad[i] ^= 1;
+            assert!(open_local_file(&KEY, role, OWNER, &bad).is_err(), "byte {i}");
+        }
+        for len in 0..file.len() {
+            assert!(open_local_file(&KEY, role, OWNER, &file[..len]).is_err(), "len {len}");
+        }
+        let mut longer = file.clone();
+        longer.push(0);
+        assert!(open_local_file(&KEY, role, OWNER, &longer).is_err());
+    }
+
+    #[test]
+    fn header_check() {
+        assert!(is_local_file_v1(b"TRLF\x01"));
+        for data in [&b""[..], b"TRLF", b"TRLF\x02", b"TRLE\x01", b"c29tZQ==", b"{\"a\":1}"] {
+            assert!(!is_local_file_v1(data));
+        }
+    }
+
+    #[test]
+    fn errors_carry_no_content_key_or_owner() {
+        let file = seal_local_file(&KEY, LocalFileRole::ForgetLedger, OWNER, b"SECRET").unwrap();
+        let err = open_local_file(&[8u8; 32], LocalFileRole::ForgetLedger, OWNER, &file)
+            .unwrap_err()
+            .to_string();
+        let bad_owner = seal_local_file(&KEY, LocalFileRole::ForgetLedger, "SECRET", b"x")
+            .unwrap_err()
+            .to_string();
+        let bad_role = LocalFileRole::from_wire("SECRET").unwrap_err().to_string();
+        for msg in [err, bad_owner, bad_role] {
+            assert!(!msg.contains("SECRET") && !msg.contains("aa") && !msg.contains("07"), "{msg}");
+        }
+    }
+}
