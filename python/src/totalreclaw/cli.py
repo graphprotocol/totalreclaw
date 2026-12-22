@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Optional
 
 from totalreclaw.onboarding import CANONICAL_CREDENTIALS_PATH, detect_first_run
+from totalreclaw.phrase_account import account_from_phrase
 
 
 # ---------------------------------------------------------------------------
@@ -204,15 +205,9 @@ def run_doctor(credentials_path: Optional[Path] = None, relay_url: Optional[str]
             issues += 1
         else:
             try:
-                from eth_account import Account
-                Account.enable_unaudited_hdwallet_features()
-                Account.from_mnemonic(mnemonic.strip(), account_path="m/44'/60'/0'/0/0")
+                account_from_phrase(mnemonic.strip())
                 print(_ok("Recovery phrase is a valid BIP-39 12-word mnemonic"))
-            except Exception as err:
-                # eth_account's ValidationError embeds raw phrase words verbatim
-                # ("Language not detected for word(s): ..."); never echo it
-                # (#262 review finding 4). Static message only.
-                del err
+            except Exception:
                 print(_fail("Recovery phrase validation failed (not a valid BIP-39 mnemonic)"))
                 issues += 1
 

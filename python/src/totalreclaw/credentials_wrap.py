@@ -122,6 +122,8 @@ import subprocess
 import sys
 from typing import Optional
 
+from .phrase_account import account_from_phrase
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -266,11 +268,7 @@ def account_for_mnemonic(mnemonic: str) -> str:
     BIP-44 path ``m/44'/60'/0'/0/0`` already used across the codebase
     (``client._get_eoa_account``, ``cli`` doctor, ``hermes`` validator).
     """
-    from eth_account import Account
-
-    Account.enable_unaudited_hdwallet_features()
-    acct = Account.from_mnemonic(mnemonic.strip(), account_path="m/44'/60'/0'/0/0")
-    return acct.address
+    return account_from_phrase(mnemonic.strip()).address
 
 
 # ---------------------------------------------------------------------------

@@ -41,6 +41,7 @@ import sys
 from pathlib import Path
 from typing import Optional, TextIO
 
+from totalreclaw.phrase_account import account_from_phrase, new_phrase_account
 from totalreclaw.onboarding import (
     CANONICAL_CREDENTIALS_PATH,
     GENERATED_CONFIRMATION,
@@ -149,20 +150,16 @@ def _normalize_phrase(raw: str) -> str:
 def _validate_mnemonic(phrase: str) -> bool:
     """True iff the phrase is a 12-word BIP-39 mnemonic with a valid checksum.
 
-    Uses :meth:`eth_account.Account.from_mnemonic` for the checksum check
-    — it raises ``eth_account.hdaccount.ValidationError`` on bad
-    checksums / unknown words. No new prod dependency needed; the
-    ``eth-account`` package is already in ``pyproject.toml`` for EOA
-    derivation.
+    Uses ``eth_account`` (through :func:`account_from_phrase`) for the
+    checksum check: it refuses bad checksums and unknown words. No new prod
+    dependency needed; the ``eth-account`` package is already in
+    ``pyproject.toml`` for EOA derivation.
     """
     words = phrase.split()
     if len(words) != _MNEMONIC_WORD_COUNT:
         return False
     try:
-        from eth_account import Account
-
-        Account.enable_unaudited_hdwallet_features()
-        Account.from_mnemonic(phrase, account_path="m/44'/60'/0'/0/0")
+        account_from_phrase(phrase)
     except Exception:
         return False
     return True
@@ -176,10 +173,7 @@ def _generate_mnemonic() -> str:
     regardless of whether the user onboards via the CLI or via the
     plugin tool call.
     """
-    from eth_account import Account
-
-    Account.enable_unaudited_hdwallet_features()
-    _acct, mnemonic = Account.create_with_mnemonic()
+    _acct, mnemonic = new_phrase_account()
     return mnemonic.strip()
 
 
