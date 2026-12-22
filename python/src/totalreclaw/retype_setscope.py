@@ -516,6 +516,7 @@ async def _rewrite_with_mutation(
             data_edge_address=data_edge_address,
             profile=profile,
             deadline_s=deadline_s,
+            fact_ids=[new_fact_id],
         )
     except Exception as exc:
         if recent is not None and not isinstance(exc, UserOpAmbiguousError):
@@ -525,6 +526,8 @@ async def _rewrite_with_mutation(
             "fact_id": fact_id,
             "error": f"Failed to submit retype/rescope batch: {exc}",
         }
+    if recent is not None:
+        recent.record_blob(new_fact_id, new_blob_plaintext, timestamp)
 
     # 7. Read-after-write — best-effort; missing PyO3 bindings or timeout
     # surface as ``partial: True``, never as a hard failure.

@@ -24,6 +24,7 @@ from totalreclaw.agent.loop_runner import run_sync
 from totalreclaw.crypto import decrypt, decrypt_embedding, encrypt, encrypt_embedding
 from totalreclaw.pii import note_turn_completed
 from totalreclaw.relay import RelayWriteQuotaExceeded
+from totalreclaw import userop
 from totalreclaw.userop import UserOpAmbiguousError, UserOpRevertedError
 
 from .fakes.fake_dataedge import _decode
@@ -59,6 +60,8 @@ class Vault:
         self.reads = 0
         self.profiles: list = []
         self.fail_read = None  # exception or error body for the next sweep read
+        self.fail_states = False
+        self.unlisted: set = set()  # rows the paged read misses
         self.send_errors: list = []  # one per send; None = the write lands
         self.after_read = None  # async hook, once, after the first sweep page
         self.before_apply = None  # async hook, once, inside the first send
@@ -107,6 +110,8 @@ class Vault:
         }
 
     async def query_subgraph(self, query, variables, chain=None):
+        if "ForgetStates" in query and self.fail_states:
+            raise httpx.ConnectError("down")
         if "ids" in variables:
             return {"data": {"facts": [self._row(i) for i in variables["ids"] if i in self.rows]}}
         assert "id_gt" in query and "errors" not in variables
@@ -115,7 +120,8 @@ class Vault:
             if isinstance(self.fail_read, Exception):
                 raise self.fail_read
             return self.fail_read
-        ids = sorted(i for i, r in self.rows.items() if r["active"] and i > variables["lastId"])
+        ids = sorted(i for i, r in self.rows.items() if r["active"] and i > variables["lastId"]
+                     and i not in self.unlisted)
         page = {"data": {"facts": [self._row(i) for i in ids[: variables["first"]]]}}
         hook, self.after_read = self.after_read, None
         if hook:
@@ -405,6 +411,7 @@ def test_an_unreadable_target_changes_nothing(seeded):
     vault.rows[ids["scuba"]]["blob"] = "0x" + "ab" * 40
     out = _forget(state, ids["scuba"])
     assert out["deleted"] is False and out["reason"] == "unreadable" and not vault.sends
+    assert out["user_note"] == "This memory cannot be read here and was not removed."
 
 
 def test_a_ledger_that_cannot_be_written_is_never_complete(seeded, monkeypatch):
@@ -526,6 +533,7 @@ def test_a_retype_that_starts_during_the_batch_is_refused(env):
     out = _forget(state, target)
 
     assert retyped["success"] is False
+    assert retyped["error"] == "This memory is being forgotten."
     assert out["complete"] is True and vault.active_texts() == []
 
 
@@ -551,6 +559,222 @@ def test_a_write_the_subgraph_does_not_list_yet_is_swept(env):
 
 async def _accept(**kw):
     return "0x" + "ee" * 32
+
+
+async def _cancelled(**kw):
+    """Cancelled after the send went out."""
+    assert userop.may_send(kw.get("fact_ids"))
+    raise asyncio.CancelledError
+
+
+async def _refused(**kw):
+    raise RuntimeError("refused")
+
+
+def _write_once(client, how, send):
+    """One write through the given path, with ``send`` in place of the relay."""
+    from totalreclaw.client import TotalReclaw
+
+    name = "build_and_send_userop" if how == "single" else "build_and_send_userop_batch"
+    with patch(f"totalreclaw.operations.{name}", new=send):
+        if how == "single":
+            call = client.remember(SCUBA)
+        else:
+            call = client.remember_batch([{"text": SCUBA}])
+        try:
+            run_sync(call)
+        except BaseException:  # CancelledError is not an Exception
+            pass
+
+
+def _pending_texts(client):
+    from totalreclaw.write_gate import ledger_for
+
+    return [json.loads(blob)["text"] for _, blob, _ in ledger_for(client).blobs()]
+
+
+@pytest.mark.parametrize("how", ["single", "batch"])
+@pytest.mark.parametrize("send,kept", [(_cancelled, [SCUBA]), (_refused, [])])
+def test_a_cancelled_write_keeps_its_blob(env, how, send, kept):
+    """It may be stored; a write that was refused certainly is not."""
+    state, client, vault = env
+    _write_once(client, how, send)
+    assert _pending_texts(client) == kept
+
+
+def test_a_cancelled_pin_keeps_the_blob_of_its_copy(env):
+    state, client, vault = env
+    target = vault.add(SCUBA)
+    with patch("totalreclaw.operations.build_and_send_userop_batch", new=_cancelled):
+        with pytest.raises(BaseException):
+            run_sync(client.pin_fact(target))
+    assert _pending_texts(client) == [SCUBA]
+
+
+@pytest.mark.parametrize("how", ["single", "batch"])
+def test_a_write_of_unknown_fate_is_never_proof_of_complete(env, how):
+    state, client, vault = env
+    target = vault.add(SCUBA)
+    _write_once(client, how, _cancelled)
+
+    out = _forget(state, target)
+
+    assert out["deleted"] is True and out["complete"] is False, out
+    assert out["reason"] == "write_unknown"
+    assert out["also_removed"] == [], "nothing is removed for a row that may not exist"
+    assert len(out["remaining"]) == 1
+    # it lands after all: the next forget sees it
+    late = out["remaining"][0]["id"]
+    vault.rows[late] = dict(vault.rows[target], active=True)
+    again = _forget(state, target)
+    assert again["also_removed"] == [late] and again["complete"] is True, again
+
+
+def test_a_forget_during_a_running_remember_batch_stops_what_is_not_sent(env):
+    """Fifteen facts in several groups; the forget runs while the first group is
+    being sent. No group sent after it may hold the content."""
+    state, client, vault = env
+    target = vault.add(SCUBA)
+    facts = [{"text": f"{PIZZA} number {i}"} for i in range(14)] + [{"text": SCUBA}]
+    forgot: dict = {}
+    sent_texts: list[str] = []
+
+    async def send(**kw):
+        if not forgot:
+            worker = threading.Thread(target=lambda: forgot.update(_forget(state, target)))
+            worker.start()
+            worker.join()
+        if not userop.may_send(kw["fact_ids"]):
+            raise userop.NothingSentError("stopped")
+        for payload in kw["protobuf_payloads"]:
+            f = _decode(payload)
+            raw = f[4][0]
+            sent_texts.append(json.loads(decrypt(
+                base64.b64encode(raw).decode(), client.keys.encryption_key
+            ))["text"])
+        return "0x" + "ab" * 32
+
+    with patch("totalreclaw.operations.build_and_send_userop_batch", new=send), \
+         patch("totalreclaw.client.MAX_BATCH_GROUP_COUNT", 5):
+        with pytest.raises(Exception):
+            run_sync(client.remember_batch(facts))
+
+    assert forgot["complete"] is True, forgot
+    assert SCUBA not in sent_texts and len(sent_texts) == 10
+
+
+def test_a_forget_of_a_forgotten_summary_is_not_found(seeded):
+    state, client, vault, ids = seeded
+    _forget(state, ids["crystal"])
+    sends = len(vault.sends)
+    out = _forget(state, ids["crystal"])
+    assert out == {"deleted": False, "fact_id": ids["crystal"], "error": "Memory not found"}
+    assert len(vault.sends) == sends
+
+
+def test_two_forgets_of_one_account_run_one_after_the_other(seeded):
+    state, client, vault, ids = seeded
+    second: dict = {}
+    workers: list = []
+
+    async def start_second():
+        workers.append(threading.Thread(
+            target=lambda: second.update(_forget(state, ids["scuba"]))
+        ))
+        workers[0].start()
+        await asyncio.sleep(0.3)
+        assert not second, "the second forget ran during the first"
+
+    vault.before_apply = start_second
+    first = _forget(state, ids["scuba"])
+    workers[0].join()
+    assert first["rewritten"] and second["rewritten"] == [] and second["writes_used"] == 0, second
+
+
+@pytest.mark.parametrize("active", [True, False])
+def test_an_unlisted_recent_write_is_asked_for_by_id(env, active):
+    state, client, vault = env
+    target = vault.add(SCUBA)
+    with patch("totalreclaw.operations.build_and_send_userop", new=_accept):
+        fresh = run_sync(client.remember(SCUBA))
+    # a row the paged read misses, known to the by-id read
+    vault.rows[fresh] = dict(vault.rows[target], active=active)
+    vault.unlisted = {fresh}
+
+    out = _forget(state, target)
+
+    assert out["complete"] is True, out
+    assert out["also_removed"] == ([fresh] if active else [])
+
+
+def test_a_failed_state_read_cleans_no_unlisted_summary_and_is_not_complete(env):
+    state, client, vault = env
+    target = vault.add(SCUBA)
+    with patch("totalreclaw.operations.build_and_send_userop", new=_accept):
+        fresh = run_sync(client.remember(
+            f"Planned a trip budget. {SCUBA}.", fact_type="summary", provenance="derived",
+            extra_metadata={"subtype": "session_crystal"},
+        ))
+    vault.fail_states = True
+
+    out = _forget(state, target)
+
+    assert out["complete"] is False and out["reason"] == "unreadable", out
+    assert out["rewritten"] == [] and [r["id"] for r in out["remaining"]] == [fresh]
+
+
+def test_a_repeat_after_an_unknown_outcome_writes_no_second_summary(seeded):
+    state, client, vault, ids = seeded
+
+    async def lands_without_an_answer(**kw):
+        await vault.send_batch(**kw)
+        raise UserOpAmbiguousError("no answer")
+
+    with patch("totalreclaw.forget_op.build_and_send_userop_batch", new=lands_without_an_answer):
+        assert _forget(state, ids["scuba"])["reason"] == "write_unknown"
+    vault.rows[ids["crystal"]]["active"] = True  # the subgraph still lists the old one
+
+    out = _forget(state, ids["scuba"])
+
+    assert out["rewritten"] == [] and ids["crystal"] in out["also_removed"], out
+
+
+def test_a_target_with_a_stub_blob_cannot_be_read(seeded):
+    state, client, vault, ids = seeded
+    vault.rows[ids["scuba"]]["blob"] = "0x00"
+    out = _forget(state, ids["scuba"])
+    assert out["deleted"] is False and out["reason"] == "unreadable" and not vault.sends
+    assert out["user_note"] == "This memory cannot be read here and was not removed."
+
+
+class _Boom(Exception):
+    pass
+
+
+@pytest.mark.parametrize("error,reason", [
+    (_Boom("connection lost"), "write_unknown"),
+    (RuntimeError("something else"), "write_unknown"),
+    (userop.NothingSentError("busy"), "write_failed"),
+])
+def test_only_a_known_refusal_says_nothing_was_written(env, error, reason):
+    state, client, vault = env
+    target = vault.add(SCUBA)
+    vault.send_errors = [error]
+    out = _forget(state, target)
+    assert out["deleted"] is False and out["reason"] == reason, out
+    assert _ledger_ids(client) == ([target] if reason == "write_unknown" else [])
+
+
+def test_a_cleaned_summary_is_remembered_with_the_old_public_date(seeded):
+    state, client, vault, ids = seeded
+    from totalreclaw.write_gate import ledger_for
+
+    out = _forget(state, ids["scuba"])
+
+    new_id = out["rewritten"][0]["new_id"]
+    sent = next(op for op in vault.sends[0] if op["id"] == new_id)
+    recorded = {i: ts for i, _, ts in ledger_for(client).blobs()}
+    assert recorded[new_id] == sent["timestamp"]
 
 
 # -- it does not come back -----------------------------------------------------

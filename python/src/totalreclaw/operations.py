@@ -328,6 +328,7 @@ async def store_fact(
     deadline_s: Optional[float] = None,
     on_lost: Optional[Callable[[list[str]], Any]] = None,
     on_blob: Optional[Callable[[str, Optional[str], str], None]] = None,
+    write_id: Optional[str] = None,
 ) -> str:
     """Encrypt and store a fact on-chain via relay.
 
@@ -371,7 +372,7 @@ async def store_fact(
         )
 
     smart_account = wallet.smart_account
-    fact_id = str(uuid.uuid4())
+    fact_id = write_id or str(uuid.uuid4())
     timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
     # int -> 1-10 scale; float in (0, 1) -> legacy 0-1 scale (see
@@ -440,7 +441,7 @@ async def store_fact(
     protobuf_bytes = encode_fact_protobuf(payload)
 
     if on_blob:  # before the send, so that a forget running now sees it (#934)
-        on_blob(fact_id, blob_plaintext, timestamp)
+        on_blob(fact_id, blob_plaintext, timestamp, pending=True)
     # Build and submit a proper ERC-4337 UserOperation
     try:
         await build_and_send_userop(
@@ -461,12 +462,14 @@ async def store_fact(
             fact_ids=[fact_id],
             on_lost=on_lost,
         )
-    except UserOpAmbiguousError:
+    except (UserOpAmbiguousError, asyncio.CancelledError):
         raise  # may be stored
     except BaseException:
         if on_blob:
             on_blob(fact_id, None, "")
         raise
+    if on_blob:
+        on_blob(fact_id, blob_plaintext, timestamp)
 
     return fact_id
 
@@ -804,6 +807,7 @@ async def store_fact_batch(
 
     fact_ids: list[str] = []
     protobuf_payloads: list[bytes] = []
+    written: list[tuple[str, str]] = []  # (id, blob) handed to on_blob
 
     for idx, raw in enumerate(facts):
         if not isinstance(raw, dict):
@@ -821,7 +825,7 @@ async def store_fact_batch(
         # ``store_fact``'s coercion logic.
         importance_int = normalize_importance(importance_raw)
 
-        fact_id = str(uuid.uuid4())
+        fact_id = raw.get("_write_id") or str(uuid.uuid4())
         fact_ids.append(fact_id)
 
         embedding = raw.get("embedding")
@@ -899,7 +903,8 @@ async def store_fact_batch(
 
         protobuf_payloads.append(encode_fact_protobuf(payload))
         if on_blob:  # before the send, so that a forget running now sees it (#934)
-            on_blob(fact_id, blob_plaintext, shared_timestamp)
+            on_blob(fact_id, blob_plaintext, shared_timestamp, pending=True)
+            written.append((fact_id, blob_plaintext))
 
     # One UserOp for all N facts — ~8s regardless of N, vs 15 × ~4s
     # sequential = 60s for the single-fact path.
@@ -921,13 +926,15 @@ async def store_fact_batch(
             fact_ids=list(fact_ids),
             on_lost=on_lost,
         )
-    except UserOpAmbiguousError:
+    except (UserOpAmbiguousError, asyncio.CancelledError):
         raise  # may be stored
     except BaseException:
         if on_blob:
             for fact_id in fact_ids:
                 on_blob(fact_id, None, "")
         raise
+    for fact_id, blob_plaintext in written:
+        on_blob(fact_id, blob_plaintext, shared_timestamp)
 
     return fact_ids
 
@@ -1789,14 +1796,14 @@ def refuse_if_forgotten(
     ``recent`` is the client's ``RecentWriteLedger``."""
     if recent is None:
         return None
-    recent.record_blob(new_id, blob, timestamp)
+    recent.record_blob(new_id, blob, timestamp, pending=True)
     if not recent.is_forgetting(old_id):
         return None
     recent.record_blob(new_id, None)
     return {
         "success": False,
         "fact_id": old_id,
-        "error": "This memory was forgotten or replaced. Nothing was changed.",
+        "error": "This memory is being forgotten.",
     }
 
 
@@ -2108,13 +2115,16 @@ async def _change_claim_status(
             data_edge_address=data_edge_address,
             profile=profile,
             deadline_s=deadline_s,
+            fact_ids=[new_fact_id],
         )
-    except UserOpAmbiguousError:
+    except (UserOpAmbiguousError, asyncio.CancelledError):
         raise  # may be stored
     except BaseException:
         if recent is not None:
             recent.record_blob(new_fact_id, None)
         raise
+    if recent is not None:
+        recent.record_blob(new_fact_id, new_blob_plaintext, timestamp)
 
     # Read-after-write: poll the subgraph until the new (pinned/unpinned)
     # fact id is indexed and active. On timeout we still report success

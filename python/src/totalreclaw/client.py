@@ -66,7 +66,7 @@ from .operations import (
 )
 from .retype_setscope import execute_retype, execute_set_scope
 from .forget_op import forget_memory
-from .write_gate import ledger_for, update_view, view_cache_for
+from .write_gate import ledger_for, register_writes, update_view, view_cache_for
 from .userop import DATA_EDGE_ADDRESS as _PROD_DATA_EDGE_ADDRESS_DEFAULT
 from .userop import (
     NothingSentError,
@@ -1317,7 +1317,7 @@ class TotalReclaw:
         ledger so the write gate lets them be stored again."""
         led = ledger_for(self)
         for fact_id in fact_ids:
-            led.forget(fact_id)
+            led.lost(fact_id)
 
     async def settle_pending_writes(
         self, *, profile: str = "background", deadline_s: Optional[float] = None
@@ -1463,6 +1463,10 @@ class TotalReclaw:
         lsh = self._get_lsh_hasher() if embedding else None
         if on_lost is None:
             on_lost = self._release_lost_writes
+        write = register_writes(ledger_for(self), [{
+            "text": text, "fact_type": fact_type, "provenance": provenance,
+            "extra_metadata": extra_metadata,
+        }])[0]
         return await store_fact(
             text=text,
             wallet=self._wallet_context(chain_id),
@@ -1486,6 +1490,7 @@ class TotalReclaw:
             deadline_s=deadline_s,
             on_lost=on_lost,
             on_blob=ledger_for(self).record_blob,
+            write_id=write["_write_id"],
         )
 
     async def remember_batch(
@@ -1584,6 +1589,9 @@ class TotalReclaw:
         """
         if not facts:
             raise ValueError("remember_batch requires at least one fact")
+        # Before the first await: the callers screened these facts just now.
+        if all(isinstance(f, dict) for f in facts):  # else refused below
+            facts = register_writes(ledger_for(self), facts)
         await self._ensure_address()
         await self._ensure_registered()
         chain_id = await self._ensure_chain_id()

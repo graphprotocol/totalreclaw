@@ -45,10 +45,13 @@ import struct
 import threading
 import time
 import unicodedata
+import uuid
 import weakref
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Optional
+
+from .userop import register_send_check
 
 logger = logging.getLogger(__name__)
 
@@ -287,6 +290,25 @@ def decide_write(
 # Recent-write ledger
 # ---------------------------------------------------------------------------
 
+#: How long the blob of a write that was never sent stays.
+UNSENT_TTL_SECONDS = 24 * 3600
+
+
+def register_writes(ledger: "RecentWriteLedger", facts: Iterable[dict]) -> list[dict]:
+    """Give every fact of one write call its id, and record it as not yet sent,
+    before the first send: a forget that runs during the call can then stop
+    the ones it hits (#934). Returns copies that carry ``_write_id``."""
+    out = [dict(f, _write_id=str(uuid.uuid4())) for f in facts]
+    for f in out:
+        ledger.record_blob(f["_write_id"], json.dumps({
+            "text": f.get("text") or "",
+            "type": f.get("fact_type") or "claim",
+            "source": f.get("provenance") or "user",
+            "metadata": f.get("extra_metadata") or {},
+        }, ensure_ascii=False), pending=True)
+    return out
+
+
 class RecentWriteLedger:
     """Facts this process wrote in the last ``ttl_seconds``, plus ids it
     recently forgot. In memory only; thread-safe (the Hermes mirror worker and
@@ -310,12 +332,19 @@ class RecentWriteLedger:
         self._blobs: "OrderedDict[str, tuple[float, int, str, str]]" = OrderedDict()
         self._blob_order = 0
         self._forgetting: set[str] = set()
+        self._unsent: set[str] = set()  # blobs whose write has not succeeded
+        self._claimed: set[str] = set()  # ids a send was started for
+        self._blocked: set[str] = set()  # ids a forget stopped before a send
 
     def _prune(self, now: float) -> None:
         cutoff = now - self._ttl
         for key in list(self._blobs):
-            if self._blobs[key][0] > cutoff and len(self._blobs) <= self._max:
-                break
+            unsent = key in self._unsent and key not in self._claimed
+            if unsent:  # kept long: a re-send can follow, and must be blockable
+                if self._blobs[key][0] > now - UNSENT_TTL_SECONDS:
+                    continue
+            elif self._blobs[key][0] > cutoff and len(self._blobs) <= self._max:
+                continue
             del self._blobs[key]
         for store in (self._entries, self._forgotten):
             for key in list(store):
@@ -356,19 +385,28 @@ class RecentWriteLedger:
         with self._lock:
             self._entries.pop(fact_id, None)
             self._blobs.pop(fact_id, None)
+            self._unsent.discard(fact_id)
             self._forgotten.pop(fact_id, None)
             self._forgotten[fact_id] = now
             self._prune(now)
 
-    def record_blob(self, fact_id: str, blob: Optional[str], timestamp: str = "") -> None:
+    def record_blob(
+        self, fact_id: str, blob: Optional[str], timestamp: str = "", pending: bool = False,
+    ) -> None:
         """Keep the plaintext blob of a write, from just before it is sent.
-        ``blob=None`` drops it again (the write certainly did not happen)."""
+        ``pending`` marks a write that has not succeeded yet; record it again
+        without it once it has. ``blob=None`` drops it again (the write
+        certainly did not happen)."""
         if not fact_id:
             return
         now = self._clock()
         with self._lock:
             self._blobs.pop(fact_id, None)
+            self._unsent.discard(fact_id)
             if blob:
+                self._forgotten.pop(fact_id, None)  # written again
+                if pending:
+                    self._unsent.add(fact_id)
                 self._blob_order += 1
                 self._blobs[fact_id] = (now, self._blob_order, blob, timestamp)
             self._prune(now)
@@ -380,6 +418,41 @@ class RecentWriteLedger:
         with self._lock:
             self._prune(now)
             return [(i, v[2], v[3]) for i, v in self._blobs.items() if v[1] > after]
+
+    def claim_send(self, fact_ids: list[str]) -> bool:
+        """Asked immediately before a send. ``False``: a forget blocked one."""
+        with self._lock:
+            if self._blocked.intersection(fact_ids):
+                return False
+            self._claimed.update(i for i in fact_ids if i in self._blobs)
+            return True
+
+    def block(self, fact_ids: Iterable[str]) -> set[str]:
+        """Stop ``fact_ids`` from being sent. Returns those already sent."""
+        with self._lock:
+            sent = {i for i in fact_ids if i in self._claimed}
+            self._blocked.update(i for i in fact_ids if i not in sent)
+            return sent
+
+    def lost(self, fact_id: str) -> None:
+        """An accepted write is proven not stored: the write gate may store it
+        again. The blob stays, unsent, because the same write can be sent once
+        more and a forget must be able to stop that."""
+        now = self._clock()
+        with self._lock:
+            self._entries.pop(fact_id, None)
+            self._claimed.discard(fact_id)
+            if fact_id in self._blobs:
+                self._unsent.add(fact_id)
+            self._prune(now)
+
+    def pending_ids(self) -> set[str]:
+        """Writes that are under way, or whose outcome is unknown."""
+        now = self._clock()
+        with self._lock:
+            self._prune(now)
+            self._unsent.intersection_update(self._blobs)
+            return set(self._unsent)
 
     def blob_order(self) -> int:
         with self._lock:
@@ -443,6 +516,7 @@ def ledger_for(client: Any) -> RecentWriteLedger:
             if led is None:
                 led = RecentWriteLedger()
                 _LEDGERS[client] = led
+                register_send_check(led.claim_send)
             return led
         except TypeError:  # unhashable / not weak-referenceable: no memory
             return RecentWriteLedger()

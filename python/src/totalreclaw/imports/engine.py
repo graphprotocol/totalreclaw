@@ -93,6 +93,7 @@ def _import_concurrency() -> int:
 # _MAX_BATCH_BYTES,IMPORT_MAX_BATCH_SIZE}`` keep working unchanged. The values
 # and the est>=real logic are byte-identical to the rc4 (internal#435) originals.
 from totalreclaw import forget_write  # noqa: E402
+from totalreclaw.write_gate import ledger_for, register_writes  # noqa: E402
 from totalreclaw.operations import (  # noqa: E402,F401  (re-exports used by tests)
     estimate_payload_bytes as _estimate_payload_bytes,
     group_payloads_by_size as _group_payloads_by_size,
@@ -1863,7 +1864,10 @@ class ImportEngine:
             # the Smart Account address) above; both calls are idempotent.
             await client._ensure_address()
             await client._ensure_registered()
-            all_payloads = [self._prepare_fact_payload(f) for f in facts]
+            # All of them registered before the first send (#934).
+            all_payloads = register_writes(
+                ledger_for(client), [self._prepare_fact_payload(f) for f in facts]
+            )
             needs_lsh = any(
                 isinstance(p, dict) and p.get("embedding") for p in all_payloads
             )
@@ -1887,6 +1891,7 @@ class ImportEngine:
                     lsh_hasher=lsh,
                     source="import",
                     data_edge_address=client._data_edge_address,
+                    on_blob=ledger_for(client).record_blob,
                 )
                 # internal#473: store_fact_batch returns (one id per input
                 # fact, in order) only on full success — a raise propagates

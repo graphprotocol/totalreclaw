@@ -7,9 +7,11 @@ here logs memory text.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
+import threading
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
@@ -48,7 +50,13 @@ from .protobuf import (
 from .relay import RelayWriteQuotaExceeded, parse_subgraph_data
 from .reranker import cosine_similarity
 from .subgraph_time import parse_subgraph_timestamp
-from .userop import UserOpAmbiguousError, build_and_send_userop_batch
+from .userop import (
+    NothingSentError,
+    UserOpAmbiguousError,
+    UserOpDroppedError,
+    UserOpRevertedError,
+    build_and_send_userop_batch,
+)
 from .write_gate import ledger_for, record_write, view_cache_for
 import totalreclaw_core as _core
 
@@ -76,6 +84,19 @@ _ROWS_QUERY = """
     }
   }
 """
+
+_STATE_QUERY = """
+  query ForgetStates($ids: [ID!]!, $owner: Bytes!) {
+    facts(where: { id_in: $ids, owner: $owner }, first: 1000) {
+      id
+      isActive
+    }
+  }
+"""
+_STATE_CHUNK = 400  # two subgraph id forms per id
+
+#: One forget at a time per account, across threads and event loops.
+_ACCOUNT_LOCKS: dict[str, threading.Lock] = {}
 
 _DROPPED_NOTE = (
     " These sentences were removed from session summaries. If one holds "
@@ -293,16 +314,16 @@ async def _send(client: Any, payloads: list[bytes]) -> Optional[str]:
         )
     except UserOpAmbiguousError:
         return "write_unknown"
-    except RelayWriteQuotaExceeded:
+    except RelayWriteQuotaExceeded:  # nothing was in flight (userop.py)
         return "quota"
+    except (NothingSentError, UserOpRevertedError, UserOpDroppedError) as e:
+        logger.warning("forget: batch of %d calls not written (%s)", len(payloads), type(e).__name__)
+        return "write_failed"
     except Exception as e:
         logger.warning("forget: batch of %d calls failed (%s)", len(payloads), type(e).__name__)
-        # A refusal or a revert says nothing was written. Anything else, such
-        # as a lost connection, leaves that open.
-        certain = isinstance(e, (RuntimeError, ValueError)) or (
-            type(e).__name__ == "HTTPStatusError"
-        )
-        return "write_failed" if certain else "write_unknown"
+        # The writer says when it gave up before any send. Anything else
+        # leaves it open.
+        return "write_failed" if getattr(e, "nothing_sent", False) else "write_unknown"
     return None
 
 
@@ -314,12 +335,24 @@ def _superseded_by(blob: str) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _hits(rows: dict[str, _Row], entry: dict) -> set[str]:
+    """The ids of ``rows`` that hold the forgotten content."""
+    items = [{"id": i, "blob": row.blob} for i, row in rows.items()]
+    found: set[str] = set()
+    for start in range(0, len(items), _ROWS_HITS_CHUNK):
+        found.update(json.loads(rows_hits(
+            json.dumps(items[start:start + _ROWS_HITS_CHUNK]), json.dumps([entry])
+        )))
+    return found
+
+
 def _written_meanwhile(
     client: Any, after: int, seen: set[str], removed: set[str], entry: Optional[dict]
-) -> dict[str, _Row]:
+) -> tuple[dict[str, _Row], set[str]]:
     """Rows this process wrote since the vault was read that still hold the
     content: a copy of a removed row (pin, unpin, retype, set_scope), or a new
-    write that hits."""
+    write that hits. One not yet sent is stopped and left out. Also returns the
+    ids among them whose write is under way or of unknown fate."""
     fresh = {
         fact_id: _Row(blob, None, timestamp)
         for fact_id, blob, timestamp in ledger_for(client).blobs(after)
@@ -327,15 +360,32 @@ def _written_meanwhile(
     }
     held = {i for i, row in fresh.items() if _superseded_by(row.blob) in removed}
     if entry is not None:
-        others = [{"id": i, "blob": row.blob} for i, row in fresh.items() if i not in held]
-        for start in range(0, len(others), _ROWS_HITS_CHUNK):
-            held.update(json.loads(rows_hits(
-                json.dumps(others[start:start + _ROWS_HITS_CHUNK]), json.dumps([entry])
-            )))
-    return {i: row for i, row in fresh.items() if i in held}
+        held |= _hits({i: row for i, row in fresh.items() if i not in held}, entry)
+    writes = ledger_for(client)
+    pending = held & writes.pending_ids()
+    sent = writes.block(pending)
+    held -= pending - sent
+    return {i: row for i, row in fresh.items() if i in held}, sent
 
 
 async def forget_memory(
+    client: Any,
+    fact_id: str,
+    *,
+    confirm_pinned: Optional[Callable[[str], Optional[dict]]] = None,
+) -> dict:
+    """:func:`_forget`, one at a time per account."""
+    await client._ensure_address()
+    lock = _ACCOUNT_LOCKS.setdefault(client._wallet_address.lower(), threading.Lock())
+    while not lock.acquire(blocking=False):
+        await asyncio.sleep(0.05)
+    try:
+        return await _forget(client, fact_id, confirm_pinned=confirm_pinned)
+    finally:
+        lock.release()
+
+
+async def _forget(
     client: Any,
     fact_id: str,
     *,
@@ -354,7 +404,7 @@ async def forget_memory(
     order = writes.blob_order()
 
     try:
-        rows, unreadable, _ = await _read_vault(client)
+        rows, unreadable, raw = await _read_vault(client)
     except Exception as e:
         logger.warning("forget: vault read failed (%s)", type(e).__name__)
         retry_after = getattr(e, "retry_after_s", None)
@@ -367,6 +417,12 @@ async def forget_memory(
     rows = {i: r for i, r in rows.items() if i not in gone}
     unreadable -= gone
     listed_ids = set(rows)
+    # A target with a stub blob has no text and no known pin state.
+    owner = client._wallet_address.lower()
+    if fact_id not in gone and fact_id not in rows and any(
+        _fact_ids.to_payload_id(owner, r["id"]) == fact_id for r in raw
+    ):
+        unreadable.add(fact_id)
     for new_id, blob, timestamp in writes.blobs():
         if new_id not in rows and new_id not in gone:
             rows[new_id] = _Row(blob, None, timestamp)
@@ -374,6 +430,25 @@ async def forget_memory(
     for new_id, item in own.items():
         if new_id in rows and rows[new_id].embedding is None:
             rows[new_id].embedding = item.get("embedding")
+
+    # What only this process's writes say is there: ask by id, active or not.
+    recent_only = sorted(set(rows) - listed_ids)
+    unchecked: set[str] = set()
+    try:
+        states = await _states_by_id(client, recent_only) if recent_only else {}
+    except Exception as e:
+        logger.warning("forget: state read failed (%s)", type(e).__name__)
+        states, unchecked = {}, set(recent_only)
+    for new_id, active in states.items():
+        if active:
+            listed_ids.add(new_id)
+        else:
+            rows.pop(new_id, None)
+            own.pop(new_id, None)
+    #: Writes not known to be stored: nothing is removed or cleaned for them.
+    pending = {
+        i: rows.pop(i) for i in writes.pending_ids() - listed_ids if i in rows
+    }
 
     ledger = _ledger(client)
     # A target the vault does not list counts only when a confirmed write of
@@ -384,11 +459,6 @@ async def forget_memory(
     if fact_id in unreadable:
         return _nothing_removed(fact_id, "unreadable", unreadable=len(unreadable))
     if target is None and known is None:
-        if fact_id in gone:  # a summary forgotten a moment ago
-            return _result(
-                fact_id, deleted=True, reason=None,
-                next_step=forget_next_step(False, False, False),
-            )
         return {"deleted": False, "fact_id": fact_id, "error": "Memory not found"}
 
     pinned = bool(target) and target.pinned
@@ -438,6 +508,27 @@ async def forget_memory(
                 ledger.release_ids([fact_id])
             return _nothing_removed(fact_id, "write_failed")
 
+    # Stop the writes that hold the content and are not sent yet. One that was
+    # sent, with no answer, may be stored: it is listed.
+    sent_hits: dict[str, _Row] = {}
+    if entry is not None and pending:
+        hits = _hits(pending, entry)
+        sent_hits = {i: pending[i] for i in writes.block(hits)}
+    if unchecked:  # no state for these: remove only, clean nothing
+        for item in [i for i in plan["rewrite"] if i["id"] in unchecked]:
+            plan["rewrite"].remove(item)
+            row = rows[item["id"]]
+            plan["remaining"].append({
+                "id": item["id"], "text": row.text, "kind": row_kind(row.blob), "pinned": row.pinned,
+            })
+
+    # An earlier attempt may have written a summary's replacement already:
+    # then only the old row goes, and no second copy is written.
+    replaced_ids = {_superseded_by(r.blob) for r in rows.values()}
+    for item in [i for i in plan["rewrite"] if i["id"] in replaced_ids]:
+        plan["rewrite"].remove(item)
+        plan["tombstone"].append(item["id"])
+
     tombstones: list[str] = plan["tombstone"]
     payloads = [encode_tombstone_protobuf(i, client._wallet_address) for i in tombstones]
     replaced: dict[str, tuple] = {}
@@ -481,10 +572,16 @@ async def forget_memory(
     for removed_id in gone_now:
         writes.forget(removed_id)
         view_cache_for(client).forget(removed_id)
+    rows_timestamp = {value[0]: rows[old].timestamp for old, value in done_rewrites.items()}
     for new_id, blob, emb, _ in done_rewrites.values():
         claim = read_claim_from_blob(blob)
-        writes.record_blob(new_id, blob, _iso(int(datetime.now(timezone.utc).timestamp())))
+        writes.record_blob(new_id, blob, rows_timestamp[new_id])
         record_write(client, new_id, claim.get("text") or "", emb)
+
+    if failure == "write_unknown":  # the replacements may be stored
+        for new_id, blob, _, _ in replaced.values():
+            writes.record_blob(new_id, blob, pending=True)
+            writes.claim_send([new_id])
 
     if not deleted and added and failure != "write_unknown":
         ledger.release_ids([fact_id])
@@ -503,8 +600,18 @@ async def forget_memory(
                 "kind": kind, "pinned": row.pinned,
             })
             listed.add(other)
+    for other, row in sent_hits.items():
+        if other not in listed:
+            remaining.append({
+                "id": other, "text": row.text, "kind": row_kind(row.blob), "pinned": row.pinned,
+            })
+            listed.add(other)
+    unconfirmed = set(sent_hits)
     if deleted:
-        meanwhile = _written_meanwhile(client, order, set(rows), set(gone_now) | {fact_id}, entry)
+        meanwhile, still_open = _written_meanwhile(
+            client, order, set(rows) | set(pending), set(gone_now) | {fact_id}, entry
+        )
+        unconfirmed |= still_open
         new_ids = {v[0] for v in done_rewrites.values()}
         for other, row in meanwhile.items():
             if other not in new_ids and other not in listed:
@@ -515,7 +622,9 @@ async def forget_memory(
     unread = (set(plan["unreadable"]) | unreadable) - set(gone_now)
     if failure is not None:
         reason: Optional[str] = failure
-    elif unread or plan["weak_target"]:
+    elif unconfirmed:
+        reason = "write_unknown"
+    elif unread or unchecked or plan["weak_target"]:
         reason = "unreadable"
     elif remaining:
         reason = "remaining"
@@ -552,6 +661,22 @@ async def forget_memory(
         deleted, reason or "-", sent, len(out["also_removed"]), len(rewritten),
         len(remaining), len(unread),
     )
+    return out
+
+
+async def _states_by_id(client: Any, ids: list[str]) -> dict[str, bool]:
+    """``id -> still active`` for the ids the subgraph has a row for, active or
+    not. Any failed read raises."""
+    owner = client._wallet_address.lower()
+    out: dict[str, bool] = {}
+    for start in range(0, len(ids), _STATE_CHUNK):
+        wanted = [
+            form for i in ids[start:start + _STATE_CHUNK]
+            for form in _fact_ids.lookup_ids(owner, i)
+        ]
+        body = await client._relay.query_subgraph(_STATE_QUERY, {"ids": wanted, "owner": owner})
+        found = _fact_ids.by_payload_id(owner, parse_subgraph_data(body)["facts"])
+        out.update({i: row.get("isActive") is not False for i, row in found.items()})
     return out
 
 
