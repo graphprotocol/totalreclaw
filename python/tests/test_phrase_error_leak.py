@@ -62,6 +62,15 @@ def assert_clean(error: BaseException, *more: str) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_stored_credential(monkeypatch, tmp_path):
+    """``AgentState()`` configures itself from a stored credential. The suite's
+    fake HOME is shared, so an earlier test can leave one there."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("TOTALRECLAW_CREDENTIALS_PATH", str(tmp_path / "none.json"))
+    monkeypatch.delenv("TOTALRECLAW_RECOVERY_PHRASE", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _debug_logs(caplog):
     caplog.set_level(logging.DEBUG)
 
@@ -79,12 +88,10 @@ def test_refused_phrase_is_in_no_error_or_log(entry, form, caplog, capsys):
 @pytest.mark.parametrize("form", REFUSED)
 def test_env_var_phrase_is_in_no_error_or_log(form, monkeypatch, caplog, capsys):
     monkeypatch.setenv("TOTALRECLAW_RECOVERY_PHRASE", REFUSED[form])
-    try:
+    with pytest.raises(ValueError) as caught:
         AgentState()
-    except ValueError as error:
-        assert_clean(error)
     output = capsys.readouterr()
-    assert not leaked(caplog.text, output.out, output.err)
+    assert_clean(caught.value, caplog.text, output.out, output.err)
 
 
 @pytest.mark.parametrize("form", REFUSED)
