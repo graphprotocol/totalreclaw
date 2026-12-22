@@ -180,7 +180,7 @@ def detect_first_run(credentials_path: Optional[Path] = None) -> bool:
 
     try:
         raw = path.read_text()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return True
 
     if not raw.strip():
