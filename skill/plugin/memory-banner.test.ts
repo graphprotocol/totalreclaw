@@ -97,7 +97,7 @@ for (const [i, stale] of STALE_BANNERS.entries()) {
   assert(load(bom + USER).content === bom + MEMORY_HEADER + USER, 'BOM stays first when the banner is prepended');
 }
 
-// ── Atomic write ───────────────────────────────────────────────────────────
+// ── Written in place ───────────────────────────────────────────────────────
 const old = `# Memory\n\n${STALE_BANNERS[0].join('\n')}\n\n${USER}`;
 function workspace(): { dir: string; file: string } {
   const dir = path.join(TMP, `ws-${ws++}`);
@@ -106,24 +106,38 @@ function workspace(): { dir: string; file: string } {
 }
 const ensure = (dir: string, upgrade = upgradeMemoryBanner) =>
   ensureMemoryHeaderFile(dir, MEMORY_HEADER, undefined, upgrade);
+const root = process.getuid?.() === 0;
 {
   const { dir, file } = workspace();
   fs.writeFileSync(file, old);
   fs.chmodSync(file, 0o640);
-  const inode = fs.statSync(file).ino;
+  if (root) fs.chownSync(file, 1000, 1000);
+  const before = fs.statSync(file);
   ensure(dir);
-  assert((fs.statSync(file).mode & 0o777) === 0o640, 'the file mode is kept');
-  assert(fs.statSync(file).ino !== inode, 'the file is replaced by rename, not truncated');
-  assert(fs.readdirSync(dir).join() === 'MEMORY.md', 'no temp file is left');
+  const after = fs.statSync(file);
+  assert((after.mode & 0o777) === 0o640, 'the file mode is kept');
+  assert(after.uid === before.uid && after.gid === before.gid && after.ino === before.ino, 'the same file, with the same owner');
+  assert(fs.readdirSync(dir).join() === 'MEMORY.md', 'no other file is written');
 }
-for (const dangling of [false, true]) {
+{
+  // The workspace is itself a link, and MEMORY.md is a relative link in it.
+  const base = path.join(TMP, `ws-${ws++}`);
+  fs.mkdirSync(path.join(base, 'data', 'ws'), { recursive: true });
+  fs.mkdirSync(path.join(base, 'data', 'shared'));
+  const target = path.join(base, 'data', 'shared', 'MEMORY.md');
+  fs.writeFileSync(target, old);
+  fs.symlinkSync('../shared/MEMORY.md', path.join(base, 'data', 'ws', 'MEMORY.md'));
+  fs.symlinkSync(path.join(base, 'data', 'ws'), path.join(base, 'workspace'));
+  const result = ensure(path.join(base, 'workspace'));
+  assert(result === 'updated' && fs.readFileSync(target, 'utf-8').includes('memory_save'), 'relative link in a linked workspace: the real file is upgraded');
+  assert(!fs.existsSync(path.join(base, 'shared')), 'relative link in a linked workspace: nothing is created elsewhere');
+  assert(fs.lstatSync(path.join(base, 'data', 'ws', 'MEMORY.md')).isSymbolicLink(), 'the link stays a link');
+}
+{
   const { dir, file } = workspace();
   const target = path.join(TMP, `target-${ws}.md`);
-  if (!dangling) fs.writeFileSync(target, old);
   fs.symlinkSync(target, file);
-  ensure(dir);
-  assert(fs.lstatSync(file).isSymbolicLink(), `symlink${dangling ? ' (dangling)' : ''}: the link stays a link`);
-  assert(fs.readFileSync(target, 'utf-8').includes('memory_save'), `symlink${dangling ? ' (dangling)' : ''}: the target gets the banner`);
+  assert(ensure(dir) === 'created' && fs.readFileSync(target, 'utf-8') === MEMORY_HEADER, 'a dangling link: its target is created');
 }
 {
   const { dir, file } = workspace();
@@ -133,14 +147,21 @@ for (const dangling of [false, true]) {
     fs.writeFileSync(file, edited);
     return upgradeMemoryBanner(content);
   });
-  assert(result === 'unchanged' && fs.readFileSync(file, 'utf-8') === edited, 'changed between read and rename: this turn is skipped');
-  assert(fs.readdirSync(dir).join() === 'MEMORY.md', 'skipped turn leaves no temp file');
+  assert(result === 'unchanged' && fs.readFileSync(file, 'utf-8') === edited, 'changed since the read: this turn is skipped');
 }
-if (process.getuid?.() !== 0) {
+if (!root) {
   const { dir, file } = workspace();
   fs.writeFileSync(file, old);
+  fs.chmodSync(dir, 0o555);
+  const result = ensure(dir);
+  fs.chmodSync(dir, 0o755);
+  assert(result === 'updated' && fs.readFileSync(file, 'utf-8').includes('memory_save'), 'a folder that is not writable: the file is still updated');
   fs.chmodSync(file, 0o444);
-  assert(ensure(dir) === 'error' && fs.readFileSync(file, 'utf-8') === old, 'a read-only file is not replaced');
+  fs.writeFileSync(path.join(dir, 'other'), '');
+  const ro = workspace();
+  fs.writeFileSync(ro.file, old);
+  fs.chmodSync(ro.file, 0o444);
+  assert(ensure(ro.dir) === 'error' && fs.readFileSync(ro.file, 'utf-8') === old, 'a read-only file is not replaced');
 }
 
 // ── index.ts wiring ────────────────────────────────────────────────────────
@@ -157,6 +178,35 @@ for (const [name, from, to] of [
   const text = index.slice(index.indexOf(from), index.indexOf(to, index.indexOf(from)));
   assert(text.includes('/plugin/totalreclaw/pair/init'), `${name}: names the in-process route for the agent`);
   assert(!text.includes('--url-pin') && text.includes('openclaw totalreclaw pair'), `${name}: the CLI pair command is for the user's terminal only`);
+}
+
+// ── The phrase rule in every setup and pairing text ────────────────────────
+// Each sentence that speaks of the phrase either forbids it in chat or places
+// it in the user's browser or terminal. A text that asks for it in chat, or
+// lets the agent make one, fails here.
+const gate = fs.readFileSync(new URL('./memory/tool-gating.ts', import.meta.url), 'utf-8');
+const slice = (source: string, from: string, to: string): string => {
+  const a = source.indexOf(from);
+  const b = source.indexOf(to, a + from.length);
+  assert(a !== -1 && b !== -1, `found the text from "${from}"`);
+  return source.slice(a, b);
+};
+/** The string literals of a piece of source, joined. Comments are dropped. */
+const literals = (code: string): string =>
+  [...code.replace(/^\s*\/\/.*$/gm, '').matchAll(/'((?:[^'\\\n]|\\.)*)'/g)].map((m) => m[1].replace(/\\n/g, '\n')).join('');
+const TEXTS: Array<[string, string]> = [
+  ['setup error message', literals(slice(index, 'function buildSetupErrorMsg()', 'const SETUP_ERROR_MSG'))],
+  ['setup-pending banner', literals(slice(index, "'## TotalReclaw setup pending", '// One-time welcome message'))],
+  ['tool gate message', literals(slice(gate, "'TotalReclaw setup pending", '};'))],
+  ['slash command: setup and pair', literals(slice(index, "if (sub === 'onboard' || sub === 'setup'", "if (sub === 'status')"))],
+];
+for (const [name, text] of TEXTS) {
+  const sentences = text.split(/(?<=[.?!])\s+|\n\n/).filter((t) => /phrase|mnemonic|seed words/i.test(t));
+  const bad = sentences.filter((t) => !/never|do not|don't|browser|terminal|why not|no phrase/i.test(t));
+  assert(sentences.length > 0 && bad.length === 0, `${name}: no sentence asks for the phrase in chat or lets the agent make one${bad.length ? `: ${bad[0]}` : ''}`);
+  if (!name.startsWith('slash')) {
+    assert(sentences.some((t) => /do not\b.*\b(generate|relay)/i.test(t)), `${name}: forbids the agent to generate or relay a phrase`);
+  }
 }
 
 fs.rmSync(TMP, { recursive: true, force: true });

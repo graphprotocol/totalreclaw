@@ -855,16 +855,15 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
 function buildSetupErrorMsg(): string {
   // NOTE: the legacy `totalreclaw_setup` agent tool was retired in 3.2.0
   // (phrase-safety: the agent must never accept or relay a recovery phrase).
-  // The ONLY setup surface is the QR-pair flow: the agent cannot mint a
-  // pair URL itself, so it must direct the user to the CLI. This message is
-  // thrown by `requireFullSetup` (currently only reached via dead 3.2 tool
-  // handlers; kept accurate so any future caller gets the correct pointer).
+  // The ONLY setup surface is the QR-pair flow: the agent gets a pair URL from
+  // the in-process route, or the user runs the CLI command. Thrown by
+  // `requireFullSetup`, which the `openclaw totalreclaw` commands call.
   return 'TotalReclaw setup required. Pairing is QR-only — the recovery phrase is generated and encrypted in-browser and never enters this chat.\n\n' +
-    'Agent: GET the in-process route `http://localhost:<gateway-port>/plugin/totalreclaw/pair/init`. Do NOT run ' +
-    'a CLI pair command from your shell: it is killed after about 30 seconds and pairing fails. ' +
+    'Agent: GET the in-process route `http://localhost:<gateway-port>/plugin/totalreclaw/pair/init`. ' +
+    'Hand the user the returned `url` and `pin`. The user opens the URL in a browser to complete pairing. Do NOT run ' +
+    'a CLI pair command from your shell: it can be stopped before pairing ends. ' +
     'User: run `openclaw totalreclaw pair` in your own terminal. Do NOT run a bare `tr` command — on a ' +
     'Unix host `tr` is GNU coreutils, not this CLI (invoke the script by path if you need it directly). ' +
-    'Hand the user the returned `url` and `pin`. The user opens the URL in a browser to complete pairing. ' +
     'Do NOT ask the user for a recovery phrase and do NOT attempt to generate or relay one yourself.';
 }
 
@@ -3826,7 +3825,7 @@ const plugin = {
                 '**Do NOT** attempt to generate, display, or relay a recovery phrase in chat. ' +
                 '**Do NOT** run `openclaw totalreclaw onboard` — that CLI emits the recovery ' +
                 'phrase on stdout and would leak it into the LLM transcript. Do NOT run a CLI pair ' +
-                'command from your shell either: it is killed after about 30 seconds. A user who prefers ' +
+                'command from your shell either: it can be stopped before pairing ends. A user who prefers ' +
                 'the terminal can run `openclaw totalreclaw pair` in their own local terminal.',
             };
           }

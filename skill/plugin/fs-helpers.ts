@@ -77,54 +77,6 @@ export type EnsureMemoryHeaderResult = 'created' | 'updated' | 'unchanged' | 'er
 // MEMORY.md header ensure
 // ---------------------------------------------------------------------------
 
-/** Follow symlinks by hand: the last target does not have to exist. */
-function resolveLink(file: string): string {
-  let current = file;
-  for (let hops = 0; hops < 40; hops++) {
-    let link: string;
-    try {
-      link = fs.readlinkSync(current);
-    } catch {
-      return current; // not a symlink, or nothing there
-    }
-    current = path.resolve(path.dirname(current), link);
-  }
-  throw new Error('too many symlinks');
-}
-
-/**
- * Atomically replace `target`. `expected` is the content the new one was built
- * from (null: the file did not exist). Returns false when the file no longer
- * matches it. Throws for a read-only file and on I/O errors.
- */
-function replaceFile(target: string, content: string, expected: string | null): boolean {
-  let mode: number | null = null;
-  if (expected !== null) {
-    fs.accessSync(target, fs.constants.W_OK);
-    mode = fs.statSync(target).mode & 0o7777;
-  }
-  const tmp = path.join(
-    path.dirname(target),
-    `.${path.basename(target)}.${process.pid}.${Math.random().toString(16).slice(2, 10)}.tmp`,
-  );
-  const fd = fs.openSync(tmp, 'wx', 0o666);
-  try {
-    try {
-      if (mode !== null) fs.fchmodSync(fd, mode);
-      fs.writeFileSync(fd, content);
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
-    }
-    const now = fs.existsSync(target) ? fs.readFileSync(target, 'utf-8') : null;
-    if (now !== expected) return false;
-    fs.renameSync(tmp, target);
-    return true;
-  } finally {
-    fs.rmSync(tmp, { force: true });
-  }
-}
-
 /**
  * Ensure `<workspace>/MEMORY.md` contains the TotalReclaw header.
  *
@@ -136,9 +88,9 @@ function replaceFile(target: string, content: string, expected: string | null): 
  *     returns `'updated'`.
  *   - If the file (or its parent dir) does not exist, create both and write
  *     just the header → returns `'created'`.
- *   - Writes are atomic (temp file, fsync, rename) and keep the file mode. A
- *     symlink stays; its target is replaced. If the file changed after it was
- *     read, nothing is written → `'unchanged'`, and the next call tries again.
+ *   - Writes are in place, so a symlink, the owner and the mode stay. If the
+ *     file changed after it was read, nothing is written → `'unchanged'`, and
+ *     the next call tries again.
  *   - Any thrown error is swallowed (best-effort hook) → returns `'error'`.
  *
  * The "TotalReclaw is active" marker string is what the caller passed as
@@ -152,7 +104,7 @@ export function ensureMemoryHeaderFile(
   upgrade: (content: string) => string = (content) => content,
 ): EnsureMemoryHeaderResult {
   try {
-    const memoryMd = resolveLink(path.join(workspace, 'MEMORY.md'));
+    const memoryMd = path.join(workspace, 'MEMORY.md');
 
     if (fs.existsSync(memoryMd)) {
       const content = fs.readFileSync(memoryMd, 'utf-8');
@@ -164,12 +116,16 @@ export function ensureMemoryHeaderFile(
         const bom = content.startsWith('\uFEFF') ? '\uFEFF' : '';
         next = bom + header + content.slice(bom.length);
       }
-      return replaceFile(memoryMd, next, content) ? 'updated' : 'unchanged';
+      // Read again just before the write: the user or the agent may have saved.
+      if (fs.readFileSync(memoryMd, 'utf-8') !== content) return 'unchanged';
+      fs.writeFileSync(memoryMd, next);
+      return 'updated';
     }
 
     const dir = path.dirname(memoryMd);
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    return replaceFile(memoryMd, header, null) ? 'created' : 'unchanged';
+    fs.writeFileSync(memoryMd, header);
+    return 'created';
   } catch {
     return 'error';
   }
