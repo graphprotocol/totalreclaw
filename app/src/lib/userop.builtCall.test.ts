@@ -181,7 +181,7 @@ describe.each([
     ["a fee empty", "maxFeePerGas", ""],
     ["a fee 0x only", "maxFeePerGas", "0x"],
     ["a fee not hex", "maxFeePerGas", "0xzz"],
-    ["a fee too long", "maxFeePerGas", `0x${"1".repeat(65)}`],
+    ["a fee of 33 digits", "maxFeePerGas", `0x${"1".repeat(33)}`],
     ["a fee with text after it", "maxFeePerGas", "0x10 "],
     ["a fee not a string", "maxFeePerGas", 5],
     ["a fee as a list", "maxFeePerGas", ["0x10"]],
@@ -192,6 +192,12 @@ describe.each([
       signed: 0,
     });
     expect(sent).toEqual([]);
+  });
+
+  it("a fee of 32 hex digits is used", async () => {
+    const widest = `0x${"f".repeat(32)}`;
+    const { sent } = await write(payloads, { sponsor: { ...SPONSOR, maxFeePerGas: widest } });
+    expect(sent[0].maxFeePerGas).toBe(widest);
   });
 
   it("a null field leaves the client's own value", async () => {
