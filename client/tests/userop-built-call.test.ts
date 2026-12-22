@@ -44,6 +44,8 @@ interface Relay {
   estimate?: boolean;
   /** Paymaster stub marked final, so no second paymaster call follows. */
   final?: boolean;
+  /** Replaces the paymaster fields of the paymaster answers. */
+  paymaster?: Record<string, unknown>;
   methods: string[];
   sent: any[];
 }
@@ -56,7 +58,7 @@ function relayFetch(relay: Relay) {
     paymasterVerificationGasLimit: '0x20000',
     paymasterPostOpGasLimit: '0x1000',
   };
-  const paymaster = { paymaster: PAYMASTER, paymasterData: '0x01' };
+  const paymaster = relay.paymaster ?? { paymaster: PAYMASTER, paymasterData: '0x01' };
   const price = { maxFeePerGas: '0x3b9aca00', maxPriorityFeePerGas: '0x3b9aca00' };
 
   const result = (method: string, params: any[]): unknown => {
@@ -104,8 +106,8 @@ const EXECUTE = parseAbi([
 const realFetch = global.fetch;
 afterAll(() => { global.fetch = realFetch; });
 
-async function write(payloads: Buffer[], opts: { deployed: boolean; extra: boolean; estimate?: boolean; final?: boolean }) {
-  const relay: Relay = { ...opts, methods: [], sent: [] };
+async function write(payloads: Buffer[], opts: { deployed: boolean; extra: boolean; estimate?: boolean; final?: boolean; paymaster?: Record<string, unknown>; sent?: any[] }) {
+  const relay: Relay = { ...opts, methods: [], sent: opts.sent ?? [] };
   global.fetch = relayFetch(relay) as unknown as typeof fetch;
   const config = {
     privateKey: Buffer.from(mnemonicToAccount(PHRASE).getHdKey().privateKey!),
@@ -119,7 +121,7 @@ async function write(payloads: Buffer[], opts: { deployed: boolean; extra: boole
   return { op: relay.sent[0], relay };
 }
 
-async function expectOwnCall(op: any, payloads: Buffer[], deployed: boolean, extra: boolean) {
+async function expectOwnCall(op: any, payloads: Buffer[], deployed: boolean) {
   expect(op.sender.toLowerCase()).toBe(SENDER);
   expect(BigInt(op.nonce)).toBe(0n);
   const decoded = decodeFunctionData({ abi: EXECUTE, data: op.callData });
@@ -134,8 +136,6 @@ async function expectOwnCall(op: any, payloads: Buffer[], deployed: boolean, ext
     'callGasLimit', 'verificationGasLimit', 'preVerificationGas', 'maxFeePerGas', 'maxPriorityFeePerGas',
     'paymaster', 'paymasterData', 'paymasterVerificationGasLimit', 'paymasterPostOpGasLimit',
     ...(deployed ? [] : ['factory', 'factoryData']),
-    // viem passes this paymaster field on; a v0.7 operation hash does not use it.
-    ...(extra ? ['paymasterAndData'] : []),
   ];
   expect(Object.keys(op).sort()).toEqual(keys.sort());
   if (!deployed) {
@@ -183,7 +183,7 @@ describe.each([
     '%s: the signed operation is the one the client built',
     async (_label, extra) => {
       const { op, relay } = await write(payloads as Buffer[], { deployed: deployed as boolean, extra: extra as boolean });
-      await expectOwnCall(op, payloads as Buffer[], deployed as boolean, extra as boolean);
+      await expectOwnCall(op, payloads as Buffer[], deployed as boolean);
       expect(relay.methods).toContain('pm_getPaymasterStubData');
       expect(op.paymaster.toLowerCase()).toBe(PAYMASTER);
     },
@@ -194,11 +194,38 @@ test('the signed operation is as built when gas comes from an estimate', async (
   const { op, relay } = await write(ONE, { deployed: false, extra: true, estimate: true });
   expect(relay.methods).toContain('eth_estimateUserOperationGas');
   expect(relay.methods).toContain('pm_getPaymasterData');
-  await expectOwnCall(op, ONE, false, true);
+  await expectOwnCall(op, ONE, false);
 });
 
 test('the signed operation is as built when the paymaster stub is final', async () => {
   const { op, relay } = await write(ONE, { deployed: false, extra: true, final: true });
   expect(relay.methods).not.toContain('pm_getPaymasterData');
-  await expectOwnCall(op, ONE, false, true);
+  await expectOwnCall(op, ONE, false);
+});
+
+const NOT_SPONSORED = 'The relay did not sponsor this write. Nothing was signed.';
+
+describe.each([
+  ['single, first write', ONE, false],
+  ['single, deployed account', ONE, true],
+  ['batch, first write', TWO, false],
+  ['batch, deployed account', TWO, true],
+])('%s without a paymaster', (_name, payloads, deployed) => {
+  test.each([
+    ['missing', { paymasterData: '0x01' }],
+    ['null', { paymaster: null }],
+    ['too short', { paymaster: '0x1234' }],
+    ['not hex', { paymaster: `0x${'zz'.repeat(20)}` }],
+    ['the zero address', { paymaster: `0x${'0'.repeat(40)}` }],
+    ['too long', { paymaster: `0x${'22'.repeat(21)}` }],
+    ['with text before it', { paymaster: `junk0x${'22'.repeat(20)}` }],
+  ])('paymaster %s: nothing is signed or sent', async (_label, paymaster) => {
+    for (const stub of [{}, { estimate: true }, { final: true }]) {
+      const sent: any[] = [];
+      await expect(
+        write(payloads as Buffer[], { deployed: deployed as boolean, extra: false, paymaster, sent, ...stub }),
+      ).rejects.toThrow(NOT_SPONSORED);
+      expect(sent).toEqual([]);
+    }
+  });
 });
