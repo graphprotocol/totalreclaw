@@ -193,13 +193,15 @@ for (const [path, payloads] of [['single', ONE], ['batch', TWO]] as const) {
     ['empty', ''],
     ['0x only', '0x'],
     ['not hex', '0xzz'],
-    ['too long', `0x${'1'.repeat(65)}`],
+    ['of 33 digits', `0x${'1'.repeat(33)}`],
     ['with text after it', '0x10 '],
     ['not a string', 5],
     ['a list', ['0x10']],
   ] as const) {
     await refused(`${path}, a fee ${label}`, [...payloads], { sponsor: { ...SPONSOR, maxFeePerGas: value } }, NOT_SPONSORED);
   }
+  const widest = await write([...payloads], true, false, { sponsor: { ...SPONSOR, maxFeePerGas: `0x${'f'.repeat(32)}` } });
+  check(widest[0]?.maxFeePerGas === `0x${'f'.repeat(32)}`, `${path}, a fee of 32 digits: used`);
   // A null field of a sponsor answer leaves the client's own value in place.
   const kept = await write([...payloads], true, false, { sponsor: { ...SPONSOR, maxFeePerGas: null } });
   check(kept[0]?.maxFeePerGas === '0x3b9aca00', `${path}, null fee field: own value kept`);
