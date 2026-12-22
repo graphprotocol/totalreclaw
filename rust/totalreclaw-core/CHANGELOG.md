@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The forget sweep reports more rows it cannot clear (#934).** A row that states one sentence of a longer forgotten text goes to `remaining`. So does an exact copy that also says something else. An id with two contents goes to `unreadable`. `weak_target` is also true for a script without spaces between words.
+- **The write check stops "requested deletion of" a forgotten fact without a memory word (#934).** `is_forget_request` counts "entries" as a memory word.
 - **A summary that the forget sweep removes whole is listed in `emptied` with what it held (#934).** A summary without a readable `text` is no longer removed: it stays, in `remaining` and `unreadable`.
 - **Complete forget, core part (#934).** Pure functions for a forget that also reaches summaries, copies and old notes. No client calls them yet. One existing function changes behaviour: `is_forget_request` (below).
   - `forget_guard`: `mentions_forgotten`, `is_forgotten_note`, `split_units`, `check_forgotten_write` (`request` / `note` / `restates`). Words only, no new embedding.

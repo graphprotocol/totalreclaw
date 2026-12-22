@@ -2247,6 +2247,56 @@
       "text": "",
       "embedding": null,
       "expected": null
+    },
+    {
+      "name": "removal_wording_that_quotes_a_forgotten_fact",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User wants to get a scuba diving certification"
+        }
+      ],
+      "text": "User requested deletion of the scuba diving certification plan",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "removal_wording_with_nothing_forgotten",
+      "entries": [],
+      "text": "User requested deletion of the scuba diving certification plan",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "removal_of_entries_is_a_request",
+      "entries": [],
+      "text": "User requested deletion of the entries about Lisbon",
+      "embedding": null,
+      "expected": {
+        "decision": "request"
+      }
+    },
+    {
+      "name": "removal_of_their_data_is_a_fact",
+      "entries": [],
+      "text": "User requested deletion of their Facebook data",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "removal_wording_about_something_else",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User wants to get a scuba diving certification"
+        }
+      ],
+      "text": "User wants removal of the asbestos roof",
+      "embedding": null,
+      "expected": null
     }
   ]
 }

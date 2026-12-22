@@ -104,7 +104,7 @@ _REMOVAL_RE = re.compile(
     re.IGNORECASE,
 )
 _REMOVAL_MEMORY_WORD_RE = re.compile(
-    r"\b(?:memory|memories|record|records|entry|fact|facts|vault|remembered|stored)\b",
+    r"\b(?:memory|memories|record|records|entry|entries|fact|facts|vault|remembered|stored)\b",
     re.IGNORECASE,
 )
 
