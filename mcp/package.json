@@ -47,11 +47,6 @@
     "viem": "^2.47.0",
     "ws": "^8.18.3"
   },
-  "overrides": {
-    "permissionless": {
-      "ox": "^0.14.17"
-    }
-  },
   "devDependencies": {
     "@modelcontextprotocol/client": "^2.1.0",
     "@types/jest": "^29.5.0",
