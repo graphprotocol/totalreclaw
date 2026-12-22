@@ -159,6 +159,7 @@ const FAKE_MARKER = '__keychain__:v1:0x' + 'b'.repeat(40);
     !stderr.includes(KEYCHAIN_MARKER_SETUP_MSG),
     'missing credentials: marker message is NOT shown when there is no credentials.json at all',
   );
+  assert(stderr.includes('/plugin/totalreclaw/pair/init') && !stderr.includes('tr-cli.js'), 'no creds: names the pairing route, no script path');
 }
 
 // ---------------------------------------------------------------------------

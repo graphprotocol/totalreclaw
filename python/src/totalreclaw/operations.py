@@ -1358,7 +1358,12 @@ async def forget_fact(
         if not indexed:
             result["partial"] = True
         return result
-    except Exception:
+    except Exception as e:
+        # Not raised: callers read ``success``. The class only, no message.
+        logger.warning(
+            "forget_fact: tombstone for %s not written (%s); the fact stays active",
+            fact_id, type(e).__name__,
+        )
         return ForgetResult(success=False, fact_id=fact_id)
 
 
