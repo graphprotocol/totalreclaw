@@ -393,34 +393,28 @@ async function getInitCode(
   return { factory, factoryData };
 }
 
+/** The only fields of a sponsor answer that go into the operation. */
+const SPONSOR_FIELDS = [
+  'callGasLimit',
+  'verificationGasLimit',
+  'preVerificationGas',
+  'maxFeePerGas',
+  'maxPriorityFeePerGas',
+  'paymaster',
+  'paymasterData',
+  'paymasterVerificationGasLimit',
+  'paymasterPostOpGasLimit',
+] as const;
+
 /**
- * Re-assert the initCode decision after sponsorship (#391, AA24 guard).
- *
- * ERC-4337 v0.7 `pm_sponsorUserOperation` is documented (Pimlico) to return
- * ONLY gas-limit + paymaster fields — it does not echo `factory`/`factoryData`
- * back. But the response is merged with a bare `Object.assign`, so a relay
- * proxy or paymaster change that echoes `factory: null` (or junk) would
- * silently strip the initCode from a counterfactual UserOp — the bytes that
- * get hashed + signed would then omit the fields the EntryPoint validates,
- * reproducing the AA24 signature-error ship-stopper (first write from a fresh
- * pair stores 0 facts). Rather than trust every sponsor response forever,
- * re-apply the deployment decision `getInitCode` made for THIS attempt:
- * an undeployed sender gets its computed initCode restored; a deployed (or
- * AA10 force-deployed) sender gets any sponsor-added factory fields removed
- * (a stray `factory: null` key would otherwise change the hashed JSON and
- * trip bundler serde).
+ * The client signs only the call that it built itself: sender, nonce, callData,
+ * factory and factoryData stay as built. This also keeps the initCode of a
+ * first write through sponsorship (#391, AA24).
  */
-function reassertInitCodeAfterSponsorship(
-  op: Record<string, any>,
-  factory: string | null,
-  factoryData: string | null,
-): void {
-  if (factory) {
-    if (op.factory !== factory) op.factory = factory;
-    if (op.factoryData !== factoryData) op.factoryData = factoryData;
-  } else {
-    delete op.factory;
-    delete op.factoryData;
+function applySponsorship(op: Record<string, any>, sponsorResult: Record<string, any> | null): void {
+  for (const field of SPONSOR_FIELDS) {
+    const value = sponsorResult?.[field];
+    if (value != null) op[field] = value;
   }
 }
 
@@ -673,9 +667,7 @@ async function submitFactOnChainLocked(
       // This is where AA10 "sender already constructed" can occur if initCode
       // is present but the sender is already deployed.
       const sponsorResult = await rpc('pm_sponsorUserOperation', [unsignedOp, entryPoint]);
-      Object.assign(unsignedOp, sponsorResult);
-      // #391 AA24 guard: the sponsor response must not strip (or add) initCode.
-      reassertInitCodeAfterSponsorship(unsignedOp, factory, factoryData);
+      applySponsorship(unsignedOp, sponsorResult);
 
       // 8. Hash and sign the UserOp via WASM
       const opJson = JSON.stringify(unsignedOp);
@@ -979,9 +971,7 @@ async function submitFactBatchOnChainLocked(
       // This is where AA10 "sender already constructed" can occur if initCode
       // is present but the sender is already deployed.
       const sponsorResult = await rpc('pm_sponsorUserOperation', [unsignedOp, entryPoint]);
-      Object.assign(unsignedOp, sponsorResult);
-      // #391 AA24 guard: the sponsor response must not strip (or add) initCode.
-      reassertInitCodeAfterSponsorship(unsignedOp, factory, factoryData);
+      applySponsorship(unsignedOp, sponsorResult);
 
       // Hash and sign via WASM
       const opJson = JSON.stringify(unsignedOp);

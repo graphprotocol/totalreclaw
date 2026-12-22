@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [3.5.0] - unreleased
 
+### Security
+
+- **The client signs only the call that it built itself.** From a sponsor answer the plugin now copies only the gas, fee and paymaster fields into the operation. Test: `subgraph/userop-built-call.test.ts`.
+
 ### Added
 
 - **Import is Pro-only on the managed service (#911).** `openclaw totalreclaw import from <source>` (and the auto-resume of an interrupted import) now asks the import plan gate before it extracts or stores anything. The gate is core `importTierGate`, with a local copy of the same rules until the pinned `@totalreclaw/core` ships it. Free accounts get `blocked: true`, `reason: "import_is_pro_only"` and a pointer to `openclaw totalreclaw upgrade`. If neither the relay nor a recent billing cache can say which plan the account is on, the import is blocked with `reason: "tier_unknown"`. A dry run (`--dry-run`) still works on every plan. Self-hosted mode is not gated. A blocked auto-resume logs a warning; when the account is not Pro, the saved import is marked `failed`, so it is not retried on every gateway start (an unknown plan stays resumable).
