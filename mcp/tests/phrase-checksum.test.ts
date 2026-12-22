@@ -129,6 +129,13 @@ describe('#942: a phrase with a bad checksum', () => {
     expect(err.message).toBe(`${PHRASE_CHECKSUM_MESSAGE} ${PHRASE_LOST_MEMORIES_MESSAGE}`);
   });
 
+  it('the message asks the user to keep the old phrase', () => {
+    expect(PHRASE_LOST_MEMORIES_MESSAGE).toBe(
+      'Memories written with this phrase on this machine cannot be read after a restart. ' +
+        'Create a new phrase. Keep a copy of the old one.',
+    );
+  });
+
   it('never derives keys (it used to take a random salt on every call)', () => {
     for (let call = 0; call < 2; call++) {
       expect(() => deriveKeys(BAD_CHECKSUM)).toThrow(PHRASE_CHECKSUM_MESSAGE);

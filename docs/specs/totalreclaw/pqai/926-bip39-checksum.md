@@ -58,7 +58,7 @@ Filed as [#942](https://github.com/graphprotocol/totalreclaw/issues/942).
 4. `deriveLshSeed` takes the same Argon2id branch with that salt.
 5. The Smart Account address is stable: `deriveSmartAccountAddress` uses viem `mnemonicToAccount`, which calls `@scure/bip39` `mnemonicToSeedSync` without a checksum check. Verified in viem 2.47.6 (`accounts/mnemonicToAccount.js`) and @scure/bip39 2.2.0 (`index.js:196-201`).
 
-Result: facts are written to a stable on-chain owner under an encryption key that changes on every start. They cannot be decrypted after a restart, by anyone.
+Result: facts are written to a stable on-chain owner under an encryption key that changes on every start. They cannot be read after a restart.
 
 The same branch is reached by two inputs with a **valid** checksum, because `isBip39Mnemonic` is narrower than the gates before it:
 - a valid phrase with a double space or a tab, from `TOTALRECLAW_RECOVERY_PHRASE` (no check on that path; `@scure/bip39` `validateMnemonic` rejects the empty word);
@@ -209,8 +209,8 @@ This applies only where §3.3 says a working vault can exist: **self-hosted plug
    3. Run setup, which generates a valid phrase.
    4. Import the export. **This step needs an importer first.** `openclaw totalreclaw import` cannot read this file: its sources are mem0, mcp-memory, chatgpt, claude and gemini. The MCP server's self-hosted `totalreclaw_import` parses a JSON list of objects with a `text` field, which is this file's shape, but nobody has tested it for this recipe. Until an importer is built or that path is proven, keep the old phrase and the old `credentials.json`. Self-hosted imports are not Pro-gated (CLAUDE.md, #911).
    A dedicated tool is not worth it for the expected population. Revisit if users report it.
-4. **MCP managed** (§3.2): no legacy mode. The facts are already undecryptable. The error says so plainly:
-   > Memories written with this phrase on this machine cannot be decrypted after a restart. Create a new phrase; earlier memories from this setup cannot be recovered.
+4. **MCP managed** (§3.2): no legacy mode. The facts cannot be read after a restart. The error says so plainly and asks the user to keep the old phrase:
+   > Memories written with this phrase on this machine cannot be read after a restart. Create a new phrase. Keep a copy of the old one.
 
 **Escape hatch:** `TOTALRECLAW_ALLOW_LEGACY_WEAK_PHRASE=1` lifts the write block in legacy-weak-phrase mode for one release. It never allows a new setup. Log a warning on every start while it is set. Remove it in the release after.
 

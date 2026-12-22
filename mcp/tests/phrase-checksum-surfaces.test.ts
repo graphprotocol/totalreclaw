@@ -245,16 +245,11 @@ describe('setup wizard, existing phrase', () => {
 
 const DIST_ENTRY = path.join(__dirname, '..', 'dist', 'index.js');
 
-/** Start the server with `phrase`, call two tools, and stop it. */
-async function oneStart(phrase: string, serverUrl: string) {
+/** A running server, initialised, in a throwaway HOME. */
+async function startServer(env: Record<string, string>) {
   const home = fs.mkdtempSync(path.join(mockHome, 'start-'));
   const child = spawn(process.execPath, [DIST_ENTRY], {
-    env: {
-      PATH: process.env.PATH ?? '',
-      HOME: home,
-      TOTALRECLAW_RECOVERY_PHRASE: phrase,
-      TOTALRECLAW_SERVER_URL: serverUrl,
-    },
+    env: { PATH: process.env.PATH ?? '', HOME: home, ...env },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let stderr = '';
@@ -270,30 +265,44 @@ async function oneStart(phrase: string, serverUrl: string) {
       waiters.get(msg.id)?.(msg);
     }
   });
-  const request = (id: number, method: string, params: unknown) =>
+  let id = 0;
+  const request = (method: string, params: unknown) =>
     new Promise<any>((resolve, reject) => {
+      const own = ++id;
       const timer = setTimeout(() => reject(new Error(`no response to ${method}`)), 30_000);
-      waiters.set(id, (m) => {
+      waiters.set(own, (m) => {
         clearTimeout(timer);
         resolve(m);
       });
-      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: own, method, params })}\n`);
     });
+  await request('initialize', {
+    protocolVersion: '2025-11-25',
+    capabilities: {},
+    clientInfo: { name: 'phrase-test', version: '0.0.0' },
+  });
+  return {
+    call: async (name: string, args: unknown): Promise<string> => {
+      const res = await request('tools/call', { name, arguments: args });
+      return res.result.content[0].text;
+    },
+    stderr: () => stderr,
+    stop: () => child.kill('SIGKILL'),
+  };
+}
+
+
+async function oneStart(phrase: string, serverUrl: string) {
+  const server = await startServer({
+    TOTALRECLAW_RECOVERY_PHRASE: phrase,
+    TOTALRECLAW_SERVER_URL: serverUrl,
+  });
   try {
-    await request(1, 'initialize', {
-      protocolVersion: '2025-11-25',
-      capabilities: {},
-      clientInfo: { name: 'phrase-test', version: '0.0.0' },
-    });
-    const call = async (id: number, name: string, args: unknown) => {
-      const res = await request(id, 'tools/call', { name, arguments: args });
-      return JSON.parse(res.result.content[0].text);
-    };
-    const recall = await call(2, 'totalreclaw_recall', { query: 'anything' });
-    const pair = await call(3, 'totalreclaw_pair', { replace: true });
-    return { recall, pair, stderr };
+    const recall = JSON.parse(await server.call('totalreclaw_recall', { query: 'anything' }));
+    const pair = JSON.parse(await server.call('totalreclaw_pair', { replace: true }));
+    return { recall, pair, stderr: server.stderr() };
   } finally {
-    child.kill('SIGKILL');
+    server.stop();
   }
 }
 
@@ -318,6 +327,27 @@ describe('built server with a bad-checksum env phrase (dist/index.js)', () => {
       expect(requests).toEqual([]);
     } finally {
       server.close();
+    }
+  }, 120_000);
+});
+
+describe('built self-hosted server with a credentials file that is not JSON', () => {
+  it('returns a fixed message with no part of the file', async () => {
+    const credentialsPath = path.join(mockHome, 'self-hosted.json');
+    fs.writeFileSync(credentialsPath, 'MARKERVALUE not json');
+    const server = await startServer({
+      TOTALRECLAW_SELF_HOSTED: 'true',
+      TOTALRECLAW_RECOVERY_PHRASE: VALID,
+      TOTALRECLAW_CREDENTIALS_PATH: credentialsPath,
+      TOTALRECLAW_SERVER_URL: 'http://127.0.0.1:9',
+    });
+    try {
+      const text = await server.call('totalreclaw_recall', { query: 'anything' });
+      expect(text).toContain('is not valid JSON.');
+      expect(text).not.toContain('MARKER');
+      expect(server.stderr()).not.toContain('MARKER');
+    } finally {
+      server.stop();
     }
   }, 120_000);
 });

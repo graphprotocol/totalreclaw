@@ -819,7 +819,13 @@ interface StoredCredentials {
 async function loadCredentials(path: string): Promise<{ userId: string; salt: Buffer }> {
   const fs = await import('fs/promises');
   const fileContents = await fs.readFile(path, 'utf-8');
-  const parsed = JSON.parse(fileContents) as StoredCredentials;
+  let parsed: StoredCredentials;
+  try {
+    parsed = JSON.parse(fileContents) as StoredCredentials;
+  } catch {
+    // A fixed message: no part of the file goes into an error (#926).
+    throw new Error(`The credentials file at ${path} is not valid JSON.`);
+  }
   return {
     userId: parsed.userId,
     salt: Buffer.from(parsed.salt, 'hex'),

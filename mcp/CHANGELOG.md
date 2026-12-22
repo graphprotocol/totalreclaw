@@ -4,6 +4,7 @@
 
 ### Security
 - **A recovery phrase with a wrong BIP-39 checksum is now refused ([#942](https://github.com/graphprotocol/totalreclaw/issues/942), [#926](https://github.com/graphprotocol/totalreclaw/issues/926)).** Such phrases used to produce keys that changed on every restart. The server now starts unconfigured, says why on every tool call, and does not register or write. A phrase in `credentials.json` can be replaced with `totalreclaw_pair` (`replace=true`, confirmed on the pairing page). A phrase in `TOTALRECLAW_RECOVERY_PHRASE` must be removed from the MCP configuration first.
+- **Error messages carry no text from the credentials file.** A file that is not valid JSON gets a fixed message, and an unknown `version` is shown only when it is a number.
 - **The server no longer derives keys from a password in managed mode.** The Argon2id branch in `subgraph/crypto.ts` is gone. Self-hosted mode is unchanged.
 
 ### Changed

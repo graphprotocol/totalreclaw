@@ -229,9 +229,8 @@ export function resolveManagedCredential(
     return { kind: 'bundle', bundle };
   }
   if (version !== undefined) {
-    // `version` is a number or short string in every real file; cap it so a
-    // hostile file can't stuff arbitrary content into the message.
-    const shown = JSON.stringify(version).slice(0, 16);
+    // Only a number is shown: anything else is text from the file.
+    const shown = typeof version === 'number' ? String(version) : 'unknown';
     throw new UnsupportedCredentialsError(
       'unknown_version',
       `credentials.json has an unrecognised version=${shown}. This MCP server reads ` +

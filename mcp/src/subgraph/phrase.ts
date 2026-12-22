@@ -25,8 +25,8 @@ export const PHRASE_CHECKSUM_MESSAGE =
 
 /** Added for a stored phrase: earlier runs used a new random salt each time (#942). */
 export const PHRASE_LOST_MEMORIES_MESSAGE =
-  'Memories written with this phrase on this machine cannot be decrypted after a restart. ' +
-  'Create a new phrase; earlier memories from this setup cannot be recovered.';
+  'Memories written with this phrase on this machine cannot be read after a restart. ' +
+  'Create a new phrase. Keep a copy of the old one.';
 
 export const NON_CANONICAL_MESSAGE =
   'Your recovery phrase is stored with extra spaces, tabs or line breaks between the words, ' +
