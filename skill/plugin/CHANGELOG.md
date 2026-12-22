@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- **The standalone CLI no longer writes to the built-in DataEdge contract (#642).** `tr-cli.js` never asked billing, so its writes went to the address compiled into the core, which is the production one. It now asks the relay for `data_edge_address` and `chain_id` on every run, without using the billing cache. If there is no valid answer it stops before it writes, unless `TOTALRECLAW_DATA_EDGE_ADDRESS` is set. This also applies to `export`, which now needs the billing endpoint to answer.
+- **The standalone CLI no longer writes to the built-in DataEdge contract (#642).** `tr-cli.js` never asked billing, so its writes went to the address compiled into the core, which is the production one. It now asks the relay for `data_edge_address` and `chain_id` on every run (5 s limit). If there is no valid answer it stops before it writes, unless `TOTALRECLAW_DATA_EDGE_ADDRESS` is set. A zero or malformed address (from billing or the variable) and a `chain_id` other than 100 or 84532 are refused. `openclaw totalreclaw import` follows the same rule and is blocked with `reason: "routing_unknown"`. Neither of them writes or deletes the gateway's billing cache. `export` needs no write routing and works when billing is down. With `--json`, a failure also prints `{"ok":false,"error":"..."}` on stdout.
 
 ### Added
 
@@ -61,7 +61,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Tests
 
-- QA pins now name the staging DataEdge V2 (`0xd3Dc...57C6`) in `tests/e2e-batch/e2e-dep6-mcp-outer-fields.ts`, `tests/e2e-relay/docker-compose.yml` (also `PIMLICO_CHAIN_ID` 100) and `docs/guides/openclaw-setup.md`; the retired staging V1 rejects writes. `batch-e2e.ts` and `gnosis-batch-cycle.test.ts` no longer default to a DataEdge: they fail when staging billing omits `data_edge_address`.
+- QA pins now name the staging DataEdge V2 (`0xd3Dc...57C6`) in `tests/e2e-batch/e2e-dep6-mcp-outer-fields.ts`, `tests/e2e-relay/docker-compose.yml` (also `PIMLICO_CHAIN_ID` 100); the retired staging V1 rejects writes. `batch-e2e.ts` and `gnosis-batch-cycle.test.ts` no longer default to a DataEdge: they fail when staging billing omits `data_edge_address`.
 
 ## [3.4.5] — 2026-09-06
 

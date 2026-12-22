@@ -228,7 +228,7 @@ These are for deployment operators, not end users. They live in the server or re
 - Monitoring setup for observability env vars (internal runbook).
 - [Relay configuration](https://github.com/graphprotocol/totalreclaw-relay) (private repo) for tier tuning, Pimlico, Stripe.
 
-Self-hosted deployments can still set the following as env-var fallbacks — on managed service, the relay billing response delivers these and env vars are ignored:
+Self-hosted deployments can still set the following as env-var fallbacks — on managed service, the relay billing response delivers these and env vars are ignored (except `TOTALRECLAW_DATA_EDGE_ADDRESS`, see its row):
 
 | Env var | Purpose | Default |
 |---|---|---|

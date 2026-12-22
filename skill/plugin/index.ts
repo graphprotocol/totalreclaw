@@ -129,6 +129,7 @@ import {
   STORE_DEDUP_MAX_CANDIDATES,
   type DecryptedCandidate,
 } from './extraction/consolidation.js';
+import { importRoutingPlan } from './billing/routing.js';
 import { isSubgraphMode, getSubgraphConfig, encodeFactProtobuf, submitFactOnChain, submitFactBatchOnChain, deriveSmartAccountAddress, PROTOBUF_VERSION_V4, type FactPayload } from './subgraph/subgraph-store.js';
 import { liveDecayScore } from './subgraph/decay-score.js';
 import { confirmIndexed } from './subgraph/confirm-indexed.js';
@@ -175,6 +176,7 @@ import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.j
 import { buildRelayHeaders } from './billing/relay-headers.js';
 import {
   readBillingCache,
+  setBillingCacheReadOnly,
   writeBillingCache,
   resolveRecallTopK,
   BILLING_CACHE_PATH,
@@ -2039,28 +2041,19 @@ async function storeExtractedFacts(
  * current tier (a user who just upgraded must not be blocked by a stale
  * cache). If the relay cannot be reached, a cached tier from the last two
  * hours is used; with neither, tier is null and the gate blocks (fail closed).
+ * Without a valid routing answer the import is blocked too (#642).
  */
-async function getImportPlan(): Promise<{ managed: boolean; tier: string | null }> {
+async function getImportPlan(): Promise<{ managed: boolean; tier: string | null; routingProblem?: string }> {
   if (!isSubgraphMode()) return { managed: false, tier: null };
-  const walletAddr = subgraphOwner || userId || '';
-  if (authKeyHex && walletAddr) {
-    try {
-      const resp = await fetch(
-        `${CONFIG.serverUrl}/v1/billing/status?wallet_address=${encodeURIComponent(walletAddr)}`,
-        {
-          method: 'GET',
-          headers: buildRelayHeaders({ 'Authorization': `Bearer ${authKeyHex}`, 'Accept': 'application/json' }),
-        },
-      );
-      if (resp.ok) {
-        const data = await resp.json() as Record<string, unknown>;
-        return { managed: true, tier: typeof data.tier === 'string' ? data.tier : null };
-      }
-    } catch {
-      // Relay unreachable: fall back to the cached tier below.
-    }
-  }
-  return { managed: true, tier: readBillingCache()?.tier ?? null };
+  // One billing answer gives the tier and the contract + chain to write to
+  // (#642). The cached tier is a fallback for the gate only, never for routing.
+  const plan = await importRoutingPlan({
+    relayUrl: CONFIG.serverUrl,
+    walletAddress: authKeyHex ? subgraphOwner || userId || '' : '',
+    authKeyHex: authKeyHex ?? undefined,
+    warn: (message) => process.stderr.write(`${message}\n`),
+  });
+  return { managed: true, tier: plan.tier ?? readBillingCache()?.tier ?? null, routingProblem: plan.routingProblem };
 }
 
 configureImportRuntime({ storeExtractedFacts, getImportPlan });
@@ -3062,6 +3055,8 @@ const plugin = {
               json?: boolean;
             }) => {
               try {
+                // This process may point at another relay than the gateway (#642).
+                setBillingCacheReadOnly();
                 await requireFullSetup(api.logger);
                 const importResult = await handlePluginImportFrom({
                   source,

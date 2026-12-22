@@ -28,9 +28,23 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { CONFIG, setChainIdOverride, setDataEdgeAddressOverride } from '../config.js';
+import { isDataEdgeAddress, isSupportedChainId } from './routing.js';
 
-/** A plausible EVM address — anything else from billing is ignored (#460). */
-const DATA_EDGE_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
+/**
+ * Set by processes that are not the gateway (`tr`, `openclaw totalreclaw
+ * import`): they may run against another relay, so they must not write or
+ * delete the cache the gateway shares, and a cached value must not replace the
+ * routing they got from their own billing request (#642).
+ */
+let readOnly = false;
+
+export function setBillingCacheReadOnly(): void {
+  readOnly = true;
+}
+
+export function resetBillingCacheReadOnlyForTests(): void {
+  readOnly = false;
+}
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -93,7 +107,7 @@ export interface BillingCache {
  * every cache read or write keeps the override in sync. Idempotent.
  */
 export function syncChainIdFromBilling(chainId: number | undefined): void {
-  setChainIdOverride(typeof chainId === 'number' && Number.isFinite(chainId) ? chainId : 100);
+  setChainIdOverride(isSupportedChainId(chainId) ? chainId : 100);
 }
 
 // ---------------------------------------------------------------------------
@@ -119,9 +133,7 @@ export function syncChainIdFromBilling(chainId: number | undefined): void {
  * still wins — it is the first term in `getSubgraphConfig`.
  */
 export function syncDataEdgeAddressFromBilling(address: string | undefined): void {
-  setDataEdgeAddressOverride(
-    typeof address === 'string' && DATA_EDGE_ADDRESS_RE.test(address) ? address : null,
-  );
+  setDataEdgeAddressOverride(isDataEdgeAddress(address) ? address : null);
 }
 
 // ---------------------------------------------------------------------------
@@ -174,8 +186,10 @@ export function readBillingCache(): BillingCache | null {
     if (!raw.checked_at || Date.now() - raw.checked_at > BILLING_CACHE_TTL) return null;
     // Keep chain + DataEdge overrides in sync with the persisted authoritative
     // values across process restarts.
-    syncChainIdFromBilling(raw.chain_id);
-    syncDataEdgeAddressFromBilling(raw.data_edge_address);
+    if (!readOnly) {
+      syncChainIdFromBilling(raw.chain_id);
+      syncDataEdgeAddressFromBilling(raw.data_edge_address);
+    }
     return raw;
   } catch {
     return null;
@@ -189,6 +203,7 @@ export function readBillingCache(): BillingCache | null {
  * response is applied with `writeBillingCache`.
  */
 export function invalidateBillingCache(): void {
+  if (readOnly) return;
   try {
     fs.unlinkSync(BILLING_CACHE_PATH);
   } catch {
@@ -202,12 +217,14 @@ export function invalidateBillingCache(): void {
  * UserOp signing must pick up the new chain immediately.
  */
 export function writeBillingCache(cache: BillingCache): void {
-  try {
-    const dir = path.dirname(BILLING_CACHE_PATH);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(BILLING_CACHE_PATH, JSON.stringify(cache));
-  } catch {
-    // Best-effort — don't block on cache write failure.
+  if (!readOnly) {
+    try {
+      const dir = path.dirname(BILLING_CACHE_PATH);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(BILLING_CACHE_PATH, JSON.stringify(cache));
+    } catch {
+      // Best-effort — don't block on cache write failure.
+    }
   }
   // Sync chain + DataEdge overrides AFTER the write so in-process UserOp
   // signing + subgraph reads pick up the correct chain and contract
