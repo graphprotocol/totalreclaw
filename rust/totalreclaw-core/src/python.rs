@@ -159,6 +159,19 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_forget_release_ids, m)?)?;
     m.add_function(wrap_pyfunction!(py_is_forget_request, m)?)?;
 
+    // Complete forget (#934).
+    m.add_function(wrap_pyfunction!(py_mentions_forgotten, m)?)?;
+    m.add_function(wrap_pyfunction!(py_is_forgotten_note, m)?)?;
+    m.add_function(wrap_pyfunction!(py_split_units, m)?)?;
+    m.add_function(wrap_pyfunction!(py_check_forgotten_write, m)?)?;
+    m.add_function(wrap_pyfunction!(py_plan_forget_sweep, m)?)?;
+    m.add_function(wrap_pyfunction!(py_row_kind, m)?)?;
+    m.add_function(wrap_pyfunction!(py_row_hits, m)?)?;
+    m.add_function(wrap_pyfunction!(py_rows_hits, m)?)?;
+    m.add_function(wrap_pyfunction!(py_clean_summary, m)?)?;
+    m.add_function(wrap_pyfunction!(py_forget_user_note, m)?)?;
+    m.add_function(wrap_pyfunction!(py_forget_next_step, m)?)?;
+
     // Canonical extraction + compaction system prompts (core 2.2.0 hoist).
     m.add_function(wrap_pyfunction!(py_get_extraction_system_prompt, m)?)?;
     m.add_function(wrap_pyfunction!(py_get_compaction_system_prompt, m)?)?;
