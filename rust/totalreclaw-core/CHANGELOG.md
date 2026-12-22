@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A summary that the forget sweep removes whole is listed in `emptied` with what it held (#934).** A summary without a readable `text` is no longer removed: it stays, in `remaining` and `unreadable`.
 - **Complete forget, core part (#934).** Pure functions for a forget that also reaches summaries, copies and old notes. No client calls them yet. One existing function changes behaviour: `is_forget_request` (below).
   - `forget_guard`: `mentions_forgotten`, `is_forgotten_note`, `split_units`, `check_forgotten_write` (`request` / `note` / `restates`). Words only, no new embedding.
   - New module `forget_sweep`: `plan_forget_sweep` (what one batch removes and rewrites, what stays for the agent), `row_kind`, `row_hits`, `rows_hits` (the ids of many rows, with the entries prepared once), `clean_summary` (edits the decrypted JSON; every value it does not edit stays byte for byte), `forget_user_note`, `forget_next_step`.

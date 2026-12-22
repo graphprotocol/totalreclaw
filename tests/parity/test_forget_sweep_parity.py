@@ -66,6 +66,7 @@ def test_sweep(case):
         "weak_target": plan["weak_target"],
         "tombstone": plan["tombstone"],
         "rewrite": [{k: r[k] for k in ("id", "dropped")} for r in plan["rewrite"]],
+        "emptied": plan["emptied"],
         "remaining": [{k: r[k] for k in ("id", "kind", "pinned")} for r in plan["remaining"]],
         "similar": [r["id"] for r in plan["similar"]],
     }

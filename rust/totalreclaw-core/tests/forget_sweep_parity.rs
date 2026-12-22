@@ -94,6 +94,7 @@ fn summarize(plan: &Value) -> Value {
         "weak_target": plan["weak_target"],
         "tombstone": plan["tombstone"],
         "rewrite": pick("rewrite", &["id", "dropped"]),
+        "emptied": pick("emptied", &["id", "dropped"]),
         "remaining": pick("remaining", &["id", "kind", "pinned"]),
         "similar": pick("similar", &["id"]).iter().map(|v| v["id"].clone()).collect::<Vec<_>>(),
     })

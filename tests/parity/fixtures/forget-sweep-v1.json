@@ -16,6 +16,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [],
     "similar": []
    }
@@ -41,6 +42,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [],
     "similar": []
    }
@@ -66,6 +68,7 @@
      "c"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [],
     "similar": []
    }
@@ -91,6 +94,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [
      {
       "id": "n",
@@ -122,6 +126,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [
      {
       "id": "n",
@@ -154,6 +159,7 @@
      "c"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [],
     "similar": []
    }
@@ -180,6 +186,7 @@
      "c"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [],
     "similar": []
    }
@@ -206,6 +213,7 @@
      "c"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [],
     "similar": []
    }
@@ -231,6 +239,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [
      {
       "id": "c",
@@ -262,6 +271,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [
      {
       "id": "c",
@@ -293,6 +303,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [
      {
       "id": "o",
@@ -324,6 +335,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [
      {
       "id": "o",
@@ -355,6 +367,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [],
     "similar": []
    }
@@ -380,6 +393,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [
      {
       "id": "r",
@@ -411,6 +425,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [
      {
       "id": "r",
@@ -442,6 +457,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [],
     "similar": []
    }
@@ -467,6 +483,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [
      {
       "id": "p",
@@ -518,6 +535,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [],
     "similar": [
      "d",
@@ -548,6 +566,7 @@
      "d"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [],
     "similar": []
    }
@@ -580,6 +599,7 @@
       ]
      }
     ],
+    "emptied": [],
     "remaining": [],
     "similar": []
    }
@@ -605,6 +625,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [],
     "similar": []
    }
@@ -630,6 +651,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [
      {
       "id": "s",
@@ -662,6 +684,14 @@
      "s"
     ],
     "rewrite": [],
+    "emptied": [
+     {
+      "id": "s",
+      "dropped": [
+       "User is vegetarian."
+      ]
+     }
+    ],
     "remaining": [],
     "similar": []
    }
@@ -694,6 +724,7 @@
       ]
      }
     ],
+    "emptied": [],
     "remaining": [],
     "similar": []
    }
@@ -726,6 +757,7 @@
       ]
      }
     ],
+    "emptied": [],
     "remaining": [],
     "similar": []
    }
@@ -758,6 +790,7 @@
       ]
      }
     ],
+    "emptied": [],
     "remaining": [],
     "similar": []
    }
@@ -790,6 +823,7 @@
       ]
      }
     ],
+    "emptied": [],
     "remaining": [],
     "similar": []
    }
@@ -815,6 +849,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [
      {
       "id": "s",
@@ -955,6 +990,7 @@
      "c13"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [
      {
       "id": "c14",
@@ -1030,6 +1066,20 @@
      "old"
     ],
     "rewrite": [],
+    "emptied": [
+     {
+      "id": "new",
+      "dropped": [
+       "User is vegetarian."
+      ]
+     },
+     {
+      "id": "old",
+      "dropped": [
+       "User is vegetarian."
+      ]
+     }
+    ],
     "remaining": [],
     "similar": []
    }
@@ -1062,6 +1112,7 @@
       ]
      }
     ],
+    "emptied": [],
     "remaining": [],
     "similar": []
    }
@@ -1135,6 +1186,7 @@
       ]
      }
     ],
+    "emptied": [],
     "remaining": [
      {
       "id": "s6",
@@ -1197,6 +1249,7 @@
      "c"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [],
     "similar": []
    }
@@ -1222,6 +1275,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [],
     "similar": []
    }
@@ -1247,6 +1301,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [
      {
       "id": "r",
@@ -1278,6 +1333,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [
      {
       "id": "r",
@@ -1309,6 +1365,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [
      {
       "id": "r",
@@ -1340,6 +1397,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [
      {
       "id": "r",
@@ -1371,6 +1429,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [
      {
       "id": "r",
@@ -1402,6 +1461,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [
      {
       "id": "s",
@@ -1433,6 +1493,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [
      {
       "id": "r",
@@ -1473,6 +1534,7 @@
       ]
      }
     ],
+    "emptied": [],
     "remaining": [],
     "similar": []
    }
@@ -1506,6 +1568,7 @@
       ]
      }
     ],
+    "emptied": [],
     "remaining": [],
     "similar": []
    }
@@ -1531,6 +1594,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [
      {
       "id": "s",
@@ -1562,6 +1626,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [
      {
       "id": "s",
@@ -1600,6 +1665,7 @@
       ]
      }
     ],
+    "emptied": [],
     "remaining": [],
     "similar": []
    }
@@ -1625,6 +1691,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [
      {
       "id": "r",
@@ -1656,6 +1723,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [
      {
       "id": "r",
@@ -1687,6 +1755,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [
      {
       "id": "r",
@@ -1718,6 +1787,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [
      {
       "id": "r",
@@ -1749,6 +1819,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [
      {
       "id": "r",
@@ -1780,6 +1851,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [
      {
       "id": "s",
@@ -1813,6 +1885,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [],
     "similar": []
    }
@@ -1840,6 +1913,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [
      {
       "id": "x",
@@ -1873,6 +1947,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [],
     "similar": []
    }
@@ -1900,6 +1975,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [],
     "similar": []
    }
@@ -1927,6 +2003,7 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [],
     "similar": []
    }
@@ -1952,7 +2029,115 @@
      "t"
     ],
     "rewrite": [],
+    "emptied": [],
     "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "an_emptied_summary_lists_what_it_held",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"b\",\"text\":\"User is vegetarian.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"reasoning\":\"We also booked a hotel.\",\"entities\":[{\"name\":\"Lisbon\",\"type\":\"place\"}],\"metadata\":{\"subtype\":\"session_crystal\",\"session_id\":\"s-1\",\"agent_name\":\"John\",\"import_source\":\"gemini\",\"title\":\"Week plan\",\"key_outcomes\":[\"Booked the hotel\"],\"topics_discussed\":[\"travel\"]}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t",
+     "s"
+    ],
+    "rewrite": [],
+    "emptied": [
+     {
+      "id": "s",
+      "dropped": [
+       "User is vegetarian.",
+       "We also booked a hotel.",
+       "Lisbon",
+       "Booked the hotel",
+       "Week plan",
+       "travel"
+      ]
+     }
+    ],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "a_summary_without_text_stays",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"b\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\",\"key_outcomes\":[\"User is vegetarian\"]}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [
+     "s"
+    ],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [
+     {
+      "id": "s",
+      "kind": "summary",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "a_summary_whose_text_is_not_a_string_stays",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"b\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\",\"key_outcomes\":[\"User is vegetarian\"]},\"text\":7}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [
+     "s"
+    ],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [
+     {
+      "id": "s",
+      "kind": "summary",
+      "pinned": false
+     }
+    ],
     "similar": []
    }
   }
@@ -2331,6 +2516,57 @@
      "metadata": {
       "title": "Week plan"
      }
+    }
+   }
+  },
+  {
+   "name": "a_summary_without_text_stays",
+   "entries": [
+    {
+     "id": "t",
+     "text": "User is vegetarian"
+    }
+   ],
+   "blob": "{\"id\":\"b\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\",\"key_outcomes\":[\"User is vegetarian\"]}}",
+   "expected": {
+    "dropped": [],
+    "blob": {
+     "id": "b",
+     "type": "summary",
+     "source": "derived",
+     "created_at": "2026-01-01T00:00:00Z",
+     "metadata": {
+      "subtype": "session_crystal",
+      "key_outcomes": [
+       "User is vegetarian"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "name": "a_summary_whose_text_is_not_a_string_stays",
+   "entries": [
+    {
+     "id": "t",
+     "text": "User is vegetarian"
+    }
+   ],
+   "blob": "{\"id\":\"b\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\",\"key_outcomes\":[\"User is vegetarian\"]},\"text\":7}",
+   "expected": {
+    "dropped": [],
+    "blob": {
+     "id": "b",
+     "type": "summary",
+     "source": "derived",
+     "created_at": "2026-01-01T00:00:00Z",
+     "metadata": {
+      "subtype": "session_crystal",
+      "key_outcomes": [
+       "User is vegetarian"
+      ]
+     },
+     "text": 7
     }
    }
   }
