@@ -367,6 +367,7 @@ async def test_unconfirmed_replaces_names_the_old_id_and_a_repeat_finishes_it(st
     args = {"text": NEW_LINE, "replaces": OLD_ID}
     first = json.loads(await tools.remember(args, state))
     assert first["unconfirmed"] is True and OLD_ID in first["reason"]
+    assert "totalreclaw_remember again" in first["reason"] and "totalreclaw_forget" not in first["reason"]
     new_id = first["fact_id"]
     w.advance(200_000)
     client.get_fact_state = AsyncMock(return_value={"active": True, "pinned": False})
@@ -382,6 +383,19 @@ async def test_already_stored_with_replaces_keeps_the_old_fact_until_the_vault_s
     ledger_for(client).record("landing-id", NEW_LINE, None)
     out = json.loads(await tools.remember({"text": NEW_LINE, "replaces": OLD_ID}, state))
     assert out["already_stored"] is True and "replaced_fact_id" not in out
+    client.forget.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_already_stored_with_replaces_and_a_failed_vault_read_removes_nothing(stack):
+    w, client, state = stack
+    ledger_for(client).record("landed-id", NEW_LINE, None)
+    client.get_fact_state = AsyncMock(
+        side_effect=[{"active": True, "pinned": False}, RuntimeError("reads down")]
+    )
+    out = json.loads(await tools.remember({"text": NEW_LINE, "replaces": OLD_ID}, state))
+    assert out["already_stored"] is True and "replaced_fact_id" not in out
+    assert client.get_fact_state.await_count == 2
     client.forget.assert_not_awaited()
 
 

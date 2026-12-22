@@ -575,12 +575,13 @@ async def remember(
                 "fact_id": e.fact_ids[0] if e.fact_ids else None,
                 "reason": (
                     "The write was sent but is not confirmed on-chain yet. It may "
-                    "already be stored: do not repeat it."
+                    "already be stored: "
                     + (
-                        f" The old memory {args['replaces']} was kept: once the new "
-                        "one shows up in totalreclaw_recall, call totalreclaw_forget "
-                        "with that fact_id."
-                        if args.get("replaces") else ""
+                        "do not repeat it yet, an earlier repeat can write it twice. "
+                        f"The old memory {args['replaces']} was kept. Once the new one "
+                        "shows up in totalreclaw_recall, call totalreclaw_remember "
+                        "again with the same text and the same replaces."
+                        if args.get("replaces") else "do not repeat it."
                     )
                 ),
             })
