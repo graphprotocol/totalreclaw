@@ -15,7 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { ToolContext } from './types.js';
 import { resolveMemoryId } from './helpers.js';
-import { buildV1ClaimBlob, originalDate, readBlobUnified, type PinStatus } from '../claims-helper.js';
+import { buildV1ClaimBlob, publicDate, readBlobUnified, storedCreatedAt, type PinStatus } from '../claims-helper.js';
 import { findLoserClaimInDecisionLog } from '../decision-log-reader.js';
 import { ownPayloadIdOrRefusal, toPayloadId } from '../subgraph/fact-ids.js';
 import type {
@@ -259,7 +259,7 @@ export const pinToolDefinition = {
         type: 'string',
         description:
           'Optional ISO 8601 timestamp at which the pin should lapse. ' +
-          'Recorded on the new claim; enforcement (auto-unpin after expiry) lives in a future revision.',
+          'Not used yet: enforcement (auto-unpin after expiry) lives in a future revision.',
       },
     },
     // No `required`: the handler accepts either `memory_id` or its `fact_id`
@@ -727,11 +727,7 @@ export async function executePinOperation(
 
   const v1View = projectToV1(plaintext, parsed, deps.sourceAgent);
 
-  // The original date, whatever the old blob's shape (#954).
-  const at = originalDate(
-    typeof parsed.claim.ea === 'string' ? parsed.claim.ea : undefined,
-    new Date().toISOString(),
-  );
+  const timestamp = publicDate(existing.createdAt, new Date().toISOString());
 
   let canonicalJson: string;
   try {
@@ -746,7 +742,8 @@ export async function executePinOperation(
       entities: v1View.entities,
       importance: v1View.importance,
       confidence: v1View.confidence,
-      createdAt: at.createdAt,
+      // The blob keeps its own date, whatever its shape (#954).
+      createdAt: storedCreatedAt(plaintext) ?? timestamp,
       supersededBy: factId,
       // Keep expiry, provenance metadata and agent_name across the rewrite (same as retype / set_scope).
       ...(({ expiresAt, metadata, agentName }) => ({ expiresAt, metadata, agentName }))(
@@ -807,8 +804,8 @@ export async function executePinOperation(
 
   const newPayload: FactPayloadMinimal = {
     id: newFactId,
-    // The original date: the subgraph's createdAt is "originally created" (#954).
-    timestamp: at.timestamp,
+    // The old row's public createdAt: the subgraph's "originally created" (#954).
+    timestamp,
     owner: deps.owner,
     encryptedBlob: newBlobHex,
     blindIndices: regenerated.blindIndices,

@@ -1008,6 +1008,8 @@ class TestPinKeepsCreatedAt:
             res = await original_query(query_str, variables, chain)
             for fact in res.get("data", {}).get("facts", []):
                 fact["encryptedBlob"] = _encrypted_hex(json.dumps(blob), keys.encryption_key)
+                # 2025-03-07: later than the blob's date, as for a queued fact.
+                fact["createdAt"] = "1741305600"
             return res
 
         relay.query_subgraph.side_effect = query
@@ -1027,5 +1029,6 @@ class TestPinKeepsCreatedAt:
         assert build.call_args.kwargs.get("agent_name") == blob.get("agent_name")
         assert build.call_args.kwargs.get("expires_at") == blob.get("expires_at")
         payloads = send.await_args.kwargs["protobuf_payloads"]
-        assert self.ORIGINAL.encode() in payloads[1][:120]
-        assert self.ORIGINAL.encode() not in payloads[0]
+        assert b"2025-03-07T00:00:00.000Z" in payloads[1][:120]
+        assert self.ORIGINAL.encode() not in payloads[1]
+        assert b"2025-03-07" not in payloads[0]

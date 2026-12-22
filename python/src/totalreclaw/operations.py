@@ -66,7 +66,7 @@ from .claims_helper import (
     is_stub_blob_hex,
     read_blob_unified,
     original_created_at,
-    original_date,
+    public_date,
     carried_identity,
     read_claim_from_blob,
 )
@@ -1938,14 +1938,13 @@ async def _change_claim_status(
         volatility=v1_view["volatility"],
     )
 
-    created_at, original_timestamp = original_date(
-        original_created_at(decrypted_plaintext), timestamp
-    )
+    original_timestamp = public_date(fact.get("createdAt"), timestamp)
     new_blob_plaintext = build_canonical_claim_v1(
         projected_fact,
         **carried_identity(decrypted_plaintext),
+            env_agent_name=False,
         importance=v1_view["importance"],
-        created_at=created_at,
+        created_at=original_created_at(decrypted_plaintext) or original_timestamp,
         superseded_by=fact_id,
         claim_id=new_fact_id,
         pin_status=pin_status_wire,
@@ -1980,7 +1979,7 @@ async def _change_claim_status(
 
     payload = FactPayload(
         id=new_fact_id,
-        # The original date: the subgraph's createdAt is "originally created" (#954).
+        # The old row's public createdAt: the subgraph's "originally created" (#954).
         timestamp=original_timestamp,
         owner=owner,
         encrypted_blob=encrypted_hex,

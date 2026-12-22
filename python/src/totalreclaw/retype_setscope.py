@@ -66,7 +66,7 @@ from .claims_helper import (
     VALID_PIN_STATUSES,
     build_canonical_claim_v1,
     original_created_at,
-    original_date,
+    public_date,
     carried_identity,
     compute_entity_trapdoors,
 )
@@ -425,14 +425,13 @@ async def _rewrite_with_mutation(
         volatility=next_state.get("volatility"),
     )
     try:
-        created_at, original_timestamp = original_date(
-            original_created_at(plaintext), timestamp
-        )
+        original_timestamp = public_date(fact.get("createdAt"), timestamp)
         new_blob_plaintext = build_canonical_claim_v1(
             projected,
             **carried_identity(plaintext),
+            env_agent_name=False,
             importance=next_state["importance"],
-            created_at=created_at,
+            created_at=original_created_at(plaintext) or original_timestamp,
             superseded_by=fact_id,
             claim_id=new_fact_id,
             pin_status=next_state.get("pin_status"),
@@ -485,7 +484,7 @@ async def _rewrite_with_mutation(
 
     new_payload = FactPayload(
         id=new_fact_id,
-        # The original date: the subgraph's createdAt is "originally created" (#954).
+        # The old row's public createdAt: the subgraph's "originally created" (#954).
         timestamp=original_timestamp,
         owner=owner,
         encrypted_blob=new_encrypted_hex,

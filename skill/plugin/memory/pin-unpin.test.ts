@@ -175,6 +175,7 @@ function seedFact(
     encryptedEmbedding: null,
     decayScore: '0.8',
     timestamp: '1700000000',
+    createdAt: '1741305600', // 2025-03-07: the row's public date
     isActive: true,
   };
   state.facts.set(id, { blobPlain: plaintext, hexBlob: hex, fact });
@@ -1367,7 +1368,7 @@ async function runTests(): Promise<void> {
       assertEq(out.agent_name, 'John', `#954 ${target}: agent_name kept`);
       assertEq(out.created_at, '2025-01-02T03:04:05.000Z', `#954 ${target}: created_at kept`);
       const [tombstone, fresh] = state.submittedBatches[0];
-      assertEq(outerTimestamp(fresh), '2025-01-02T03:04:05.000Z', `#954 ${target}: outer timestamp is the original date`);
+      assertEq(outerTimestamp(fresh), '2025-03-07T00:00:00.000Z', `#954 ${target}: outer timestamp is the row's createdAt, not the blob date`);
       assert(outerTimestamp(tombstone) > '2026-01-01', `#954 ${target}: the tombstone keeps the time of the write`);
     }
     // v0 short-key and legacy blobs keep their original date too.
@@ -1383,28 +1384,23 @@ async function runTests(): Promise<void> {
       });
       await pin(name, 'pinned', deps);
       assertEq(JSON.parse(written).created_at, '2025-03-04T00:00:00.000Z', `#954 ${name}: created_at kept`);
-      assertEq(outerTimestamp(state.submittedBatches[0][1]), '2025-03-04T00:00:00.000Z', `#954 ${name}: outer timestamp`);
+      assertEq(outerTimestamp(state.submittedBatches[0][1]), '2025-03-07T00:00:00.000Z', `#954 ${name}: outer timestamp`);
     }
-    // An offset date is written in UTC outside; a date that cannot be used becomes now.
-    for (const [name, date, outer] of [
-      ['offset', '2025-01-02T05:04:05+02:00', '2025-01-02T03:04:05.000Z'],
-      ['future', '2099-01-01T00:00:00.000Z', null],
-      ['unreadable', 'last tuesday', null],
-    ] as const) {
+    // The blob date is not judged; the row without createdAt gets now.
+    {
       const state: MockState = { facts: new Map(), submittedBatches: [] };
       let written = '';
-      seedFact(state, name, JSON.stringify({ id: name, text: 'x y z', type: 'claim', source: 'user', created_at: date, schema_version: '1.0' }));
+      seedFact(state, 'future', JSON.stringify({ id: 'future', text: 'x y z', type: 'claim', source: 'user', created_at: '2099-01-01T00:00:00.000Z', schema_version: '1.0' }));
       const deps = makeDeps(state, {
         encryptBlob: (p: string) => { written = p; return Buffer.from(p, 'utf8').toString('hex'); },
       });
+      const lookup = deps.fetchFactById;
+      deps.fetchFactById = async (id) => ({ ...(await lookup(id))!, createdAt: undefined });
       const before = new Date(Date.now() - 1000).toISOString();
-      await pin(name, 'pinned', deps);
+      await pin('future', 'pinned', deps);
       const stamp = outerTimestamp(state.submittedBatches[0][1]);
-      if (outer) {
-        assertEq([JSON.parse(written).created_at, stamp], [date, outer], `#954 ${name}: blob keeps the string, outer is UTC`);
-      } else {
-        assert(stamp >= before && JSON.parse(written).created_at >= before, `#954 ${name}: now is used`);
-      }
+      assertEq(JSON.parse(written).created_at, '2099-01-01T00:00:00.000Z', '#954: the blob date stays as stored');
+      assert(stamp >= before && stamp < '2099', '#954: without createdAt the public date is now');
     }
   }
 

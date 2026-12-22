@@ -27,12 +27,13 @@ import hashlib
 import json
 import math
 import os
-import re
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence
 
 import totalreclaw_core as _core
+
+from .subgraph_time import parse_subgraph_timestamp
 
 from .memory_types import (
     LEGACY_V0_MEMORY_TYPES,
@@ -218,23 +219,17 @@ def original_created_at(decrypted: str) -> Optional[str]:
     return None
 
 
-def original_date(value: Optional[str], now: str) -> Tuple[str, str]:
-    """``(created_at, outer timestamp)`` for a rewrite of an existing fact (#954).
+def public_date(created_at: Any, now: str) -> str:
+    """The public outer timestamp of a rewrite (#954).
 
-    The blob keeps the stored string; the outer protobuf takes it in UTC,
-    because the subgraph ignores offsets. A missing, unreadable or future date
-    becomes ``now``.
+    The old row's ``createdAt`` from the subgraph (Unix seconds), which is
+    already public. Never a date from the encrypted blob, which may be older
+    (a queued or imported fact). Without one: ``now``.
     """
-    if value:
-        try:
-            parsed = datetime.fromisoformat(re.sub(r"[Zz]$", "+00:00", value))
-        except ValueError:
-            return now, now
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        if parsed <= datetime.fromisoformat(now.replace("Z", "+00:00")):
-            return value, parsed.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
-    return now, now
+    seconds = parse_subgraph_timestamp(created_at)
+    if seconds <= 0:
+        return now
+    return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
 def carried_identity(decrypted: str) -> Dict[str, Optional[str]]:
@@ -262,6 +257,7 @@ def build_canonical_claim_v1(
     pin_status: Optional[str] = None,
     extra_metadata: Optional[Dict[str, Any]] = None,
     agent_name: Optional[str] = None,
+    env_agent_name: bool = True,
 ) -> str:
     """Build a v1 ``MemoryClaimV1`` JSON blob.
 
@@ -402,7 +398,9 @@ def build_canonical_claim_v1(
     # re-attach is forward-compatible (a future core that models the field
     # would simply preserve it through validation). Absent → key omitted →
     # byte-identical to the pre-#317 blob (backward-compat).
-    resolved_agent_name = resolve_agent_name(agent_name)
+    # A rewrite passes ``env_agent_name=False``: a memory without a name stays
+    # without one (#954).
+    resolved_agent_name = resolve_agent_name(agent_name) if env_agent_name else agent_name
     if resolved_agent_name:
         canonical["agent_name"] = resolved_agent_name
     # am-1: Crystal-shaped debrief — re-attach structured metadata dict.

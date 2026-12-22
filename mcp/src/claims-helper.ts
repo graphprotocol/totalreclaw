@@ -371,19 +371,26 @@ export interface BuildV1ClaimInput {
 }
 
 /**
- * The date a rewrite writes (#954): the original one, in the blob as it was
- * stored and in the outer protobuf in UTC (the subgraph ignores offsets). A
- * missing, unreadable or future date becomes `now`.
+ * The public outer timestamp of a rewrite (#954): the old row's `createdAt`
+ * from the subgraph (Unix seconds), which is already public. Never a date from
+ * the encrypted blob, which may be older (a queued or imported fact). Without
+ * one (a row that is not indexed yet): now.
  */
-export function originalDate(value: string | undefined, now: string): { createdAt: string; timestamp: string } {
-  if (value && /^\d{4}-\d{2}-\d{2}($|[T ])/.test(value)) {
-    const utc = value.length > 10 && !/(Z|[+-]\d{2}:?\d{2})$/i.test(value) ? `${value}Z` : value;
-    const ms = Date.parse(utc);
-    if (Number.isFinite(ms) && ms <= Date.parse(now)) {
-      return { createdAt: value, timestamp: new Date(ms).toISOString() };
-    }
+export function publicDate(createdAt: string | undefined, now: string): string {
+  const seconds = Number(createdAt);
+  return Number.isFinite(seconds) && seconds > 0 ? new Date(seconds * 1000).toISOString() : now;
+}
+
+/** The date stored in a decrypted blob (`created_at`, `ea` or `metadata.created_at`), unchanged. */
+export function storedCreatedAt(decrypted: string): string | undefined {
+  try {
+    const blob = JSON.parse(decrypted) as { created_at?: unknown; ea?: unknown; metadata?: { created_at?: unknown } };
+    return [blob?.created_at, blob?.ea, blob?.metadata?.created_at].find(
+      (v): v is string => typeof v === 'string' && v !== '',
+    );
+  } catch {
+    return undefined;
   }
-  return { createdAt: now, timestamp: now };
 }
 
 /**

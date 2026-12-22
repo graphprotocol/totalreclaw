@@ -337,6 +337,8 @@ export async function loadLatestDigest(
 export interface DigestRecencyProbe {
   maxCreatedAt: number;
   countNewerThan(digestVersion: number): number;
+  /** The same probe without one row: the digest's own is not a new memory. */
+  excluding(id: string): DigestRecencyProbe;
 }
 
 export interface GetDigestRecencyProbeDeps {
@@ -348,6 +350,9 @@ export interface GetDigestRecencyProbeDeps {
   ) => Promise<Array<any>>;
 }
 
+/** How long after `compiled_at` a fact may still be missing from the digest. */
+export const DIGEST_INDEXING_MARGIN_SECONDS = 300;
+
 /** How many recent facts we fetch to drive the recompile guard. */
 export const DIGEST_RECENCY_PROBE_LIMIT = 10;
 
@@ -356,30 +361,29 @@ export async function getDigestRecencyProbe(
   authKeyHex: string,
   deps: GetDigestRecencyProbeDeps,
 ): Promise<DigestRecencyProbe> {
-  let results: Array<{ createdAt?: string; timestamp?: string }> = [];
+  let results: Array<{ id?: string; createdAt?: string; timestamp?: string }> = [];
   try {
     results = await deps.searchSubgraphBroadened(owner, DIGEST_RECENCY_PROBE_LIMIT, authKeyHex);
   } catch {
-    return { maxCreatedAt: 0, countNewerThan: () => 0 };
+    results = [];
   }
-  if (!results || results.length === 0) {
-    return { maxCreatedAt: 0, countNewerThan: () => 0 };
-  }
+  return recencyProbe(results ?? []);
+}
 
-  const createdAts: number[] = [];
-  for (const r of results) {
+function recencyProbe(rows: Array<{ id?: string; createdAt?: string; timestamp?: string }>): DigestRecencyProbe {
+  const times: number[] = [];
+  for (const r of rows) {
     const ts = parseInt(r.timestamp ?? r.createdAt ?? '0', 10);
-    if (!Number.isNaN(ts) && ts > 0) createdAts.push(ts);
+    if (!Number.isNaN(ts) && ts > 0) times.push(ts);
   }
-  const maxCreatedAt = createdAts.length > 0 ? Math.max(...createdAts) : 0;
-
   return {
-    maxCreatedAt,
+    maxCreatedAt: times.length > 0 ? Math.max(...times) : 0,
     countNewerThan(digestVersion: number): number {
       let n = 0;
-      for (const ca of createdAts) if (ca > digestVersion) n++;
+      for (const t of times) if (t > digestVersion) n++;
       return n;
     },
+    excluding: (id) => recencyProbe(rows.filter((r) => r.id !== id)),
   };
 }
 
@@ -570,15 +574,21 @@ export async function maybeInjectDigest(
     return { promptText: null, state: 'first-compile' };
   }
 
-  // "Newer than the digest" goes by block time. The digest's own `version` is
-  // the newest original date in it, which a pin or retype does not move (#954).
-  const writtenAt = loaded.createdAt;
+  // A memory is new when its block time is later than the digest's compile.
+  // The digest reads the facts and is mined afterwards, so go by `compiled_at`,
+  // minus time for indexing. `digest.version` is no use: a pin or retype keeps
+  // the old date (#954).
   const compiledAt = typeof loaded.digest.compiled_at === 'string' ? loaded.digest.compiled_at : '';
+  const compiledMs = Date.parse(compiledAt);
+  const since = Number.isFinite(compiledMs)
+    ? Math.floor(compiledMs / 1000) - DIGEST_INDEXING_MARGIN_SECONDS
+    : loaded.createdAt;
+  const others = probe.excluding(loaded.claimId);
 
   const state = evaluateDigestState({
-    digestVersion: writtenAt,
-    currentMaxCreatedAt: probe.maxCreatedAt,
-    countNewClaims: probe.countNewerThan(writtenAt),
+    digestVersion: since,
+    currentMaxCreatedAt: others.maxCreatedAt,
+    countNewClaims: others.countNewerThan(since),
     hoursSinceCompilation: hoursSince(compiledAt, nowMs),
   });
 
@@ -587,8 +597,8 @@ export async function maybeInjectDigest(
     // moved since the last recompile we scheduled. Otherwise we're re-firing
     // for the same content while the previous write is still propagating
     // through subgraph indexing — see `_lastRecompileSignature` above.
-    if (probe.maxCreatedAt !== _lastRecompileSignature) {
-      _lastRecompileSignature = probe.maxCreatedAt;
+    if (others.maxCreatedAt !== _lastRecompileSignature) {
+      _lastRecompileSignature = others.maxCreatedAt;
       recompileFn(loaded.claimId);
     } else {
       logger.info('Digest: skip recompile — claim set unchanged');

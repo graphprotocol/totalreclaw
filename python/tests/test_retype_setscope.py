@@ -1085,6 +1085,15 @@ class TestRewriteKeepsCreatedAt:
             "expires_at": "2030-01-01T00:00:00.000Z", "agent_name": "John",
         })
         relay = _build_relay_mock(keys, fact_id="old", blob=blob)
+        original_query = relay.query_subgraph.side_effect
+
+        async def query(query_str, variables, chain=None):
+            res = await original_query(query_str, variables, chain)
+            for fact in res.get("data", {}).get("facts", []):
+                fact["createdAt"] = "1741305600"
+            return res
+
+        relay.query_subgraph.side_effect = query
         run = execute_retype if op == "retype" else execute_set_scope
         arg = {"new_type": "preference"} if op == "retype" else {"new_scope": "health"}
         with patch(
@@ -1102,28 +1111,36 @@ class TestRewriteKeepsCreatedAt:
         assert out["created_at"] == self.ORIGINAL
         assert out["expires_at"] == "2030-01-01T00:00:00.000Z"
         assert out["agent_name"] == "John"
-        assert _extract_protobuf_bytes_field(payload, field_number=2).decode() == self.ORIGINAL
+        assert (
+            _extract_protobuf_bytes_field(payload, field_number=2).decode()
+            == "2025-03-07T00:00:00.000Z"
+        )
         tombstone = send.await_args.kwargs["protobuf_payloads"][0]
         assert _extract_protobuf_bytes_field(tombstone, field_number=2).decode() > "2026-01-01"
 
 
 # ---------------------------------------------------------------------------
-# #954: which date a rewrite writes
+# #954: the public date and the environment name
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
-    "value,expected",
-    [
-        ("2025-03-04T00:00:00.000Z", ("2025-03-04T00:00:00.000Z", "2025-03-04T00:00:00.000Z")),
-        ("2025-01-02T05:04:05+02:00", ("2025-01-02T05:04:05+02:00", "2025-01-02T03:04:05.000Z")),
-        ("2099-01-01T00:00:00.000Z", None),
-        ("last tuesday", None),
-        (None, None),
-    ],
+    "created_at,expected",
+    [("1741305600", "2025-03-07T00:00:00.000Z"), (None, None), ("0", None), ("junk", None)],
 )
-def test_original_date(value, expected):
-    from totalreclaw.claims_helper import original_date
+def test_public_date(created_at, expected):
+    from totalreclaw.claims_helper import public_date
 
     now = "2026-06-01T00:00:00.000Z"
-    assert original_date(value, now) == (expected or (now, now))
+    assert public_date(created_at, now) == (expected or now)
+
+
+def test_rewrite_takes_no_agent_name_from_the_environment(monkeypatch):
+    from totalreclaw.claims_helper import build_canonical_claim_v1
+
+    monkeypatch.setenv("TOTALRECLAW_AGENT_NAME", "Env")
+    fact = {"text": "x y z", "type": "claim", "source": "user"}
+    assert json.loads(build_canonical_claim_v1(fact, importance=5))["agent_name"] == "Env"
+    assert "agent_name" not in json.loads(
+        build_canonical_claim_v1(fact, importance=5, env_agent_name=False)
+    )

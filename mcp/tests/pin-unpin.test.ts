@@ -808,6 +808,9 @@ const outerTimestamp = (p: Buffer): string => p.subarray(4 + p[1], 4 + p[1] + p[
 
 describe('executePinOperation — created_at (#954)', () => {
   const ORIGINAL = '2025-03-04T00:00:00.000Z';
+  // The row's public date: later than the date in the blob, as for a queued fact.
+  const PUBLIC = '2025-03-07T00:00:00.000Z';
+  const PUBLIC_SECONDS = String(Date.parse(PUBLIC) / 1000);
   const cases: Array<[string, string]> = [
     ['v1', JSON.stringify({ id: 'v1', text: 'prefers PostgreSQL', type: 'preference', source: 'user', created_at: ORIGINAL, schema_version: '1.0' })],
     ['v0', JSON.stringify({ t: 'Uses Vim', c: 'pref', cf: 0.9, i: 8, sa: 'oc', ea: ORIGINAL })],
@@ -817,7 +820,7 @@ describe('executePinOperation — created_at (#954)', () => {
   test.each(cases)('%s blob keeps its date', async (name, blob) => {
     let captured = '';
     const deps = makeDeps({
-      async fetchFactById(id) { return makeFact(id, blob); },
+      async fetchFactById(id) { return { ...makeFact(id, blob), createdAt: PUBLIC_SECONDS }; },
       encryptBlob(plaintext: string) {
         captured = plaintext;
         return Buffer.from(plaintext, 'utf-8').toString('hex');
@@ -827,19 +830,15 @@ describe('executePinOperation — created_at (#954)', () => {
     expect(result.success).toBe(true);
     expect(JSON.parse(captured).created_at).toBe(ORIGINAL);
     const [tombstone, fresh] = deps._submitted[0];
-    expect(outerTimestamp(fresh)).toBe(ORIGINAL);
+    expect(outerTimestamp(fresh)).toBe(PUBLIC);
     expect(outerTimestamp(tombstone) > '2026-01-01').toBe(true);
   });
 
-  test.each([
-    ['offset', '2025-01-02T05:04:05+02:00', '2025-01-02T03:04:05.000Z'],
-    ['future', '2099-01-01T00:00:00.000Z', null],
-    ['unreadable', 'last tuesday', null],
-  ] as const)('%s date', async (name, date, outer) => {
+  test('the blob date is not judged; a row without createdAt gets now', async () => {
     let captured = '';
     const deps = makeDeps({
       async fetchFactById(id) {
-        return makeFact(id, JSON.stringify({ id: name, text: 'x y z', type: 'claim', source: 'user', created_at: date, schema_version: '1.0' }));
+        return makeFact(id, JSON.stringify({ id: 'x', text: 'x y z', type: 'claim', source: 'user', created_at: '2099-01-01T00:00:00.000Z', schema_version: '1.0' }));
       },
       encryptBlob(plaintext: string) {
         captured = plaintext;
@@ -847,12 +846,9 @@ describe('executePinOperation — created_at (#954)', () => {
       },
     });
     const before = new Date(Date.now() - 1000).toISOString();
-    await executePinOperation(name, 'pinned', deps);
+    await executePinOperation('x', 'pinned', deps);
+    expect(JSON.parse(captured).created_at).toBe('2099-01-01T00:00:00.000Z');
     const stamp = outerTimestamp(deps._submitted[0][1]);
-    if (outer) {
-      expect([JSON.parse(captured).created_at, stamp]).toEqual([date, outer]);
-    } else {
-      expect(stamp >= before && JSON.parse(captured).created_at >= before).toBe(true);
-    }
+    expect(stamp >= before && stamp < '2099').toBe(true);
   });
 });

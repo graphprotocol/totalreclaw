@@ -33,7 +33,7 @@ import { createRequire } from 'node:module';
 import {
   buildV1ClaimBlob,
   readCarriedFields,
-  originalDate,
+  publicDate,
   mapTypeToCategory,
   readV1Blob,
   type PinStatus,
@@ -298,7 +298,7 @@ async function rewriteWithMutation(
 
   let canonicalJson: string;
   const carried = readCarriedFields(plaintext);
-  const at = originalDate(carried.createdAt, new Date().toISOString());
+  const timestamp = publicDate(existing.createdAt, new Date().toISOString());
   try {
     canonicalJson = buildV1ClaimBlob({
       id: newFactId,
@@ -313,7 +313,7 @@ async function rewriteWithMutation(
       confidence: next.confidence,
       // Keep the original date, expiry, metadata and agent_name (#954).
       ...carried,
-      createdAt: at.createdAt,
+      createdAt: carried.createdAt ?? timestamp,
       supersededBy: factId,
       // Issue #117 follow-up: preserve pin_status so that retype / set_scope
       // on a pinned fact does NOT silently un-pin it. Without this, a pinned
@@ -367,8 +367,8 @@ async function rewriteWithMutation(
   };
   const newPayload: FactPayload = {
     id: newFactId,
-    // The original date: the subgraph's createdAt is "originally created" (#954).
-    timestamp: at.timestamp,
+    // The old row's public createdAt: the subgraph's "originally created" (#954).
+    timestamp,
     owner: deps.owner,
     encryptedBlob: newBlobHex,
     blindIndices: regenerated.blindIndices,

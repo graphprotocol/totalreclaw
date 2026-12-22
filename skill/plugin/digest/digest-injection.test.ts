@@ -833,7 +833,7 @@ function fakeDigestBlob(digestVersion: number, compiledAt: string): string {
     },
     probeDeps: {
       searchSubgraphBroadened: async () => [
-        { createdAt: String(digestVersion + 1) },
+        { createdAt: String(Math.floor(Date.now() / 1000) - 60) }, // mined after the compile
       ],
     },
     recompileFn: () => { recompileCalls++; },
@@ -1045,33 +1045,50 @@ function fakeDigestBlob(digestVersion: number, compiledAt: string): string {
   assert(recompileCalls === 1, 'maybeInjectDigest: subgraph error → schedule first compile');
 }
 
-// ── #954: a rewrite keeps createdAt, so staleness goes by the block timestamp ──
+// ── #954: "new" goes by block time against the compile time ─────────────────
 {
   const { maybeInjectDigest, __resetDigestSyncState } = await import('./digest-sync.js');
-  const version = 1_700_000_000; // newest original date in the digest
-  const written = 1_800_000_000; // block time of the digest row
-  
-  for (const [name, factRow, state] of [
-    ['facts written before the digest', { createdAt: String(version), timestamp: String(written - 60) }, 'fresh'],
-    ['a fact rewritten after the digest', { createdAt: String(version - 60), timestamp: String(written + 60) }, 'stale'],
-  ] as const) {
+  const compiled = 1_800_000_000;
+  const mined = compiled + 40; // block time of the digest row
+  const own = { id: 'd', createdAt: String(mined), timestamp: String(mined) };
+  const run = async (facts: Array<Record<string, string>>, digestRows = [own]) => {
     __resetDigestSyncState();
+    let compiles = 0;
+    let decrypted = '';
     const result = await maybeInjectDigest({
       owner: '0xowner',
       authKeyHex: 'ab',
       encryptionKey: Buffer.alloc(32),
       mode: 'on',
-      nowMs: Date.now(),
+      nowMs: (compiled + 90_000) * 1000, // over 24 h later
       loadDeps: {
-        searchSubgraph: async () => [{ id: 'd', encryptedBlob: 'dummy', createdAt: String(written), timestamp: String(written) }],
-        decryptFromHex: () => fakeDigestBlob(version, new Date(0).toISOString()),
+        searchSubgraph: async () => digestRows.map((r) => ({ ...r, encryptedBlob: `blob-${r.id}` })),
+        decryptFromHex: (hex: string) => {
+          decrypted = hex;
+          return fakeDigestBlob(1_700_000_000, new Date(compiled * 1000).toISOString());
+        },
       },
-      probeDeps: { searchSubgraphBroadened: async () => [factRow] },
-      recompileFn: () => {},
+      probeDeps: { searchSubgraphBroadened: async () => facts },
+      recompileFn: () => { compiles++; },
       logger: { info: () => {}, warn: () => {} },
     });
-    assert(result.state === state, `#954 digest: ${name} → ${state} (got ${result.state})`);
-  }
+    return { state: result.state, compiles, decrypted };
+  };
+
+  const old = await run([own, { id: 'a', createdAt: '1', timestamp: String(compiled - 600) }]);
+  assert(old.state === 'fresh' && old.compiles === 0, `#954 digest: nothing new, no compile (${old.state})`);
+  const during = await run([own, { id: 'a', createdAt: '1', timestamp: String(compiled + 10) }]);
+  assert(during.compiles === 1, '#954 digest: a fact mined while the digest compiled is new');
+  const rewritten = await run([own, { id: 'a', createdAt: '1', timestamp: String(compiled + 4000) }]);
+  assert(rewritten.compiles === 1, '#954 digest: a rewrite after the digest is new');
+  const newest = await run(
+    [own],
+    [
+      { id: 'earlier', createdAt: String(mined + 100), timestamp: String(mined - 100) },
+      { id: 'later', createdAt: String(mined - 100), timestamp: String(mined + 100) },
+    ],
+  );
+  assert(newest.decrypted === 'blob-later', `#954 digest: the latest digest is picked by block time (${newest.decrypted})`);
 }
 
 // ---------------------------------------------------------------------------

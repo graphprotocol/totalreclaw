@@ -371,18 +371,18 @@ describe('handleRetypeWithDeps (subgraph mode)', () => {
 });
 
 describe('outer timestamp (#954)', () => {
-  test('retype writes the original date, the tombstone does not', async () => {
+  test('retype writes the public createdAt of the old row, the tombstone does not', async () => {
     const ORIGINAL = '2025-03-04T00:00:00.000Z';
     const blob = JSON.stringify({ id: 'old-id', text: 'always check nil first', type: 'claim', source: 'user', created_at: ORIGINAL, schema_version: '1.0' });
     const deps = makeDeps({
       async fetchFactById(id) {
-        return { id, encryptedBlob: blob, encryptedEmbedding: null, decayScore: '0.8', timestamp: '1700000000', isActive: true };
+        return { id, encryptedBlob: blob, encryptedEmbedding: null, decayScore: '0.8', timestamp: '1700000000', createdAt: '1741305600', isActive: true };
       },
     });
     await executeRetype('old-id', 'directive', deps);
     const [tombstone, fresh] = deps._submitted[0];
     const outer = (p: Buffer) => p.subarray(4 + p[1], 4 + p[1] + p[3 + p[1]]).toString('utf8');
-    expect(outer(fresh)).toBe(ORIGINAL);
+    expect(outer(fresh)).toBe('2025-03-07T00:00:00.000Z');
     expect(outer(tombstone) > '2026-01-01').toBe(true);
   });
 });

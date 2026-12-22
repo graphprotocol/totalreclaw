@@ -23,7 +23,7 @@ import {
   type MemoryScope,
   type MemoryVolatility,
 } from '../v1-types.js';
-import { buildV1ClaimBlob, originalDate, type PinStatus } from '../claims-helper.js';
+import { buildV1ClaimBlob, publicDate, type PinStatus } from '../claims-helper.js';
 import type { MemoryEntityV1 } from '../v1-types.js';
 import { rethrowIfQuota, shortErrorMessage, logWriteError } from './write-errors.js';
 import { pinConfirmation, pinConfirmTokenSchema, type PinConfirmInput, type PinConfirmationFields } from '../pin-confirm.js';
@@ -405,11 +405,10 @@ export async function executeMetadataOp<T>(
 
   // 4. Build new v1 blob with the override
   let newBlobPlain: string;
-  let at: { createdAt: string; timestamp: string };
+  const timestamp = publicDate(existing.createdAt, new Date().toISOString());
   try {
     const input = buildOverride(extracted, nextValue);
-    at = originalDate(input.createdAt, new Date().toISOString());
-    newBlobPlain = buildV1ClaimBlob({ ...input, createdAt: at.createdAt });
+    newBlobPlain = buildV1ClaimBlob({ ...input, createdAt: input.createdAt ?? timestamp });
   } catch (err) {
     return {
       success: false,
@@ -455,8 +454,8 @@ export async function executeMetadataOp<T>(
   const newFactId = crypto.randomUUID();
   const newPayload: FactPayloadMinimal = {
     id: newFactId,
-    // The original date: the subgraph's createdAt is "originally created" (#954).
-    timestamp: at.timestamp,
+    // The old row's public createdAt: the subgraph's "originally created" (#954).
+    timestamp,
     owner: deps.owner,
     encryptedBlob: newBlobHex,
     blindIndices: trapdoors.blindIndices,

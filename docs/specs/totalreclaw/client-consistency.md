@@ -232,10 +232,11 @@ Python/Hermes is the reference implementation (#747, #749, #753): `relay.RelayWr
 
 A rewrite makes a new claim that supersedes the old one. Only the requested field changes.
 
-- Keep the blob's `created_at` (pre-v1 blobs: `ea`, or `metadata.created_at`).
-- Keep `metadata`, `expires_at` and `agent_name`. A stored `agent_name` wins over the environment.
-- The new row's outer protobuf timestamp is the original date as well, in UTC: the subgraph's `createdAt` means "originally created". The tombstone keeps the time of the write. The block `timestamp` says when the change happened; use it for "what is new" questions such as digest staleness.
-- A missing, unreadable or future original date becomes now. The subgraph itself uses block time for dates before 2024.
+- Keep the blob's `created_at` (pre-v1 blobs: `ea`, or `metadata.created_at`) as it is stored. A rewrite does not parse or judge it. If the blob has none, use the new row's outer date.
+- Keep `metadata`, `expires_at` and `agent_name`. A memory without `agent_name` stays without one.
+- The new row's outer protobuf timestamp is the old row's `createdAt` from the subgraph, or now if it has none. Never the date from the encrypted blob: the outer field is plaintext on chain, and the blob date can be an older one (a queued or imported fact).
+- The tombstone keeps the time of the write. The block `timestamp` says when the change happened; use it for "what is new" questions such as digest staleness.
+- Readers ignore `expires_at` while a memory is pinned.
 
 ### Session Debrief
 
