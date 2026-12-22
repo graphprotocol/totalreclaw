@@ -6,10 +6,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [3.5.0] - unreleased
 
-### Security
-
-- **The client signs only the call that it built itself.** From a sponsor answer the plugin now copies only the gas, fee and paymaster fields into the operation. Test: `subgraph/userop-built-call.test.ts`.
-
 ### Added
 
 - **Import is Pro-only on the managed service (#911).** `openclaw totalreclaw import from <source>` (and the auto-resume of an interrupted import) now asks the import plan gate before it extracts or stores anything. The gate is core `importTierGate`, with a local copy of the same rules until the pinned `@totalreclaw/core` ships it. Free accounts get `blocked: true`, `reason: "import_is_pro_only"` and a pointer to `openclaw totalreclaw upgrade`. If neither the relay nor a recent billing cache can say which plan the account is on, the import is blocked with `reason: "tier_unknown"`. A dry run (`--dry-run`) still works on every plan. Self-hosted mode is not gated. A blocked auto-resume logs a warning; when the account is not Pro, the saved import is marked `failed`, so it is not retried on every gateway start (an unknown plan stays resumable).
@@ -56,6 +52,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Tier and upgrade copy no longer states quota numbers, and the quota warning is tier-aware (#742, #788).** The `totalreclaw_upgrade` tool description said "Pro (1,500 memories/month on Gnosis mainnet)"; it now says "Pro (higher monthly memory cap; exact figures via totalreclaw_status)". The `tr upgrade` description and the first-run tier lines no longer call Pro "unlimited memories" or say Free memories are "stored on testnet". The >80% quota warning comes from `billing/quota-warning.ts`: a Pro user gets a reset notice with no upgrade pitch, and no warning is shown when the relay sent no limit. The caps come from `/v1/billing/status`, which the relay sources from Stripe (Free 250/month, Pro 3,000/month). `copy-guard.test.ts` pins `index.ts` and `skill.json` against "1,500", "3,000 memories", "unlimited memories" and "stored on testnet".
 
 ### Security
+
+- **The client signs only the call that it built itself.** From a sponsor answer the plugin now copies only the gas, fee and paymaster fields into the operation. Test: `subgraph/userop-built-call.test.ts`.
 
 - **The local pair page now sends a strict `script-src` (and `style-src`) pinned by hash.** The page that takes the recovery phrase used `script-src 'unsafe-inline'`, so any future HTML or script injection bug would have run script next to the phrase. The page script and stylesheet are now constants (per-request values travel as HTML-escaped `data-*` attributes on `<body>` and are validated on boot), the response carries `script-src 'sha256-...'; style-src 'sha256-...'` computed from the exact served text, and the three inline `style=` attributes (one set from JS) moved into classes or the CSSOM. The page also gets `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy`, a `Permissions-Policy` and `no-transform`. `img-src` is dropped (the page loads no images). Trusted Types are not enabled on this page yet: its renderer still builds screens through `innerHTML` and stays as is until the planned page port. The page's phrase inputs also gained `autocomplete="off"`, and the script rejects an `apiBase` containing `//`. No crypto, key exchange or network call changed. Tests: `pairing/pair-page.test.ts`, `pairing/pair-http.test.ts`, `pairing/pair-page-csp-browser.test.ts` (headless Chromium walk of both modes with zero CSP violations; skipped when no Chromium is installed).
 
