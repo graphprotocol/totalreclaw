@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Import privacy notice corrected (#927).** The notice no longer says TotalReclaw never sees plaintext. It says that the conversations go in cleartext to the LLM provider set up for extraction, and that this provider can read them. Text only.
 - **Import plan gate uses core `import_tier_gate` and fails closed (#911).** `totalreclaw_import_from` and `totalreclaw_import_batch` now share one check (`totalreclaw.import_gate`). It calls core `import_tier_gate` when the installed `totalreclaw-core` has it, and otherwise runs a local copy with the same rules (pinned by `tests/parity/fixtures/import-gate-v1.json`). Behaviour change: if the billing check fails, the import is now **blocked** with `reason: "tier_unknown"` and a "try again" message. Before, it was let through. Import is Pro-only on the managed service, and Hermes always uses the managed service. The block message no longer hard-codes a price (prices come from Stripe).
 
 ### Fixed
