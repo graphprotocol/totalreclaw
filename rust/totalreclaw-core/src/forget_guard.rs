@@ -53,7 +53,7 @@
 //!      meat) and always orders the lentil curry near Bolhão" against "User is
 //!      vegetarian." (internal Hermes QA of 2.6.0rc1, H13). A clause is the
 //!      stretch of the candidate between `( ) [ ] { } , ; : . ! ? — –`, the
-//!      a line break, the literal ` - ` (space, hyphen, space) and the whole words `and`, `but`,
+//!      line breaks, the literal ` - ` (space, hyphen, space) and the whole words `and`, `but`,
 //!      `so`, `because`, `while`, `which`, `who` (case-insensitive). A clause
 //!      matches when its content-token set EQUALS the forgotten text's
 //!      non-empty token set AND the clause has more words than that set. Words
@@ -914,20 +914,21 @@ fn keeps(word: &str) -> bool {
 
 /// A word without its ending, so that the forms of a word meet: "take" and
 /// "takes", "meeting" and "meetings", "allergy" and "allergies". `-ies`,
-/// `-ied` and `-ie` become `y`. Else a plural `s` goes first, then `ing` or
-/// `ed`, then a final `e`, then half of a double end consonant. A step applies
-/// only when at least 3 letters with a vowel stay. A token with a digit is not
-/// folded. For [`found_in`] only: unrelated words can meet ("new", "news").
+/// `-ied`, `-ie` and a final `y` become `i`. Else a plural `s` goes first, then
+/// `ing` or `ed` (`-eed` stays), then a final `e`, then half of a double end
+/// consonant. A step applies only when at least 3 letters with a vowel stay. A
+/// token with a digit is not folded. For [`found_in`] only: unrelated words can
+/// meet ("new", "news").
 fn fold_word(token: &str) -> String {
     if token.chars().any(char::is_numeric) {
         return token.to_string();
     }
-    let with_y = ["ies", "ied", "ie"]
+    let with_i = ["ies", "ied", "ie"]
         .iter()
         .filter_map(|ending| token.strip_suffix(ending))
-        .map(|stem| format!("{stem}y"))
+        .map(|stem| format!("{stem}i"))
         .find(|w| keeps(w));
-    if let Some(word) = with_y {
+    if let Some(word) = with_i {
         return word;
     }
     let strip = |word, ending: &str| str::strip_suffix(word, ending).filter(|s| keeps(s));
@@ -935,19 +936,21 @@ fn fold_word(token: &str) -> String {
     let mut word = match strip(token, "s") {
         Some(one) => strip(one, "ing").unwrap_or(one),
         None => strip(token, "ing")
-            .or_else(|| strip(token, "ed"))
+            .or_else(|| strip(token, "ed").filter(|_| !token.ends_with("eed")))
             .unwrap_or(token),
     };
     word = strip(word, "e").unwrap_or(word);
     let vowel = |c: char| "aeiouy".contains(c);
     let mut end = word.chars().rev();
-    match (end.next(), end.next()) {
-        (Some(a), Some(b)) if a == b && a.is_ascii_alphabetic() && !vowel(a) => {
-            strip(word, &word[word.len() - 1..]).unwrap_or(word)
+    if let (Some(a), Some(b)) = (end.next(), end.next()) {
+        if a == b && a.is_ascii_alphabetic() && !vowel(a) {
+            word = strip(word, &word[word.len() - 1..]).unwrap_or(word);
         }
-        _ => word,
     }
-    .to_string()
+    match strip(word, "y") {
+        Some(stem) => format!("{stem}i"),
+        None => word.to_string(),
+    }
 }
 
 /// The words `word` can be the plural of, or `word` itself. "cares" is "care",
@@ -958,7 +961,7 @@ fn singulars(word: &str) -> Vec<&str> {
     };
     let mut out = vec![one];
     if let Some(stem) = one.strip_suffix('e') {
-        if keeps(stem) && (["s", "x", "z", "ch", "sh", "o"].iter()).any(|e| stem.ends_with(e)) {
+        if keeps(stem) && (["s", "x", "z", "ch", "sh", "th", "o", "i"].iter()).any(|e| stem.ends_with(e)) {
             out.push(stem);
         }
     }
@@ -978,7 +981,9 @@ fn forms(tokens: &BTreeSet<String>) -> Forms {
 
 /// The one comparison of words, used by the mention test and the tag rule:
 /// `word` meets a word of `others` with the same folded form, unless one of the
-/// two is exactly the other plus "e", plural or not ("cars" / "care").
+/// two is exactly the other plus "e", plural or not ("cars" / "care"), one is
+/// on `ie` or `i` where the other is on `y` ("julie" / "july"), or one is on
+/// `-ings` and the other not on `-ing` or `-ings` ("evenings" / "even").
 fn found_in(word: &str, others: &Forms) -> bool {
     others
         .get(&fold_word(word))
@@ -987,7 +992,19 @@ fn found_in(word: &str, others: &Forms) -> bool {
 
 fn meets(word: &str, same: &[String]) -> bool {
     let ones = singulars(word);
+    let ie_y = |a: &str, b: &str| {
+        a.strip_suffix('y').is_some_and(|stem| {
+            b.strip_prefix(stem)
+                .is_some_and(|end| end == "ie" || end == "i")
+        })
+    };
+    let ings = |a: &str, b: &str| {
+        a.strip_suffix("ings").is_some_and(keeps) && !(b.ends_with("ing") || b.ends_with("ings"))
+    };
     same.iter().any(|o| {
+        if ie_y(word, o) || ie_y(o, word) || ings(word, o) || ings(o, word) {
+            return false;
+        }
         singulars(o).iter().any(|b| {
             ones.iter()
                 .any(|a| b.strip_suffix('e') != Some(*a) && a.strip_suffix('e') != Some(*b))
@@ -1098,22 +1115,29 @@ impl Needle<'_> {
 
 /// `a` is the forgotten text's words, `b` the other text's. Forms of one word
 /// count once: "plan" and "planning" are one word, "cap" and "cape" are two.
+/// A word of `b` counts once too: "caring" is not both "car" and "care".
 fn overlaps(a: &Forms, b: &Forms) -> bool {
     let (mut total, mut shared) = (0, 0);
     for (form, words) in a {
-        // One word of each set of forms that meet each other.
-        let mut distinct: Vec<&String> = Vec::new();
-        for word in words {
-            if !distinct.iter().any(|d| meets(word, std::slice::from_ref(*d))) {
-                distinct.push(word);
-            }
-        }
-        total += distinct.len();
+        let words = distinct(words);
+        total += words.len();
         if let Some(same) = b.get(form) {
-            shared += distinct.iter().filter(|w| meets(w, same)).count();
+            let matched = words.iter().filter(|w| meets(w, same)).count();
+            shared += matched.min(distinct(same).len());
         }
     }
     total > 0 && (shared == total || (shared >= 2 && shared * 2 >= total))
+}
+
+/// One word of each set of forms that meet each other.
+fn distinct(words: &[String]) -> Vec<&String> {
+    let mut out: Vec<&String> = Vec::new();
+    for word in words {
+        if !out.iter().any(|d| meets(word, std::slice::from_ref(*d))) {
+            out.push(word);
+        }
+    }
+    out
 }
 
 /// One text, prepared to be compared with several needles.
