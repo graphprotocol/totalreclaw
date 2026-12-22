@@ -93,7 +93,7 @@ def _import_concurrency() -> int:
 # _MAX_BATCH_BYTES,IMPORT_MAX_BATCH_SIZE}`` keep working unchanged. The values
 # and the est>=real logic are byte-identical to the rc4 (internal#435) originals.
 from totalreclaw import forget_write  # noqa: E402
-from totalreclaw.write_gate import ledger_for, register_writes  # noqa: E402
+from totalreclaw.write_gate import ledger_for, register_writes, store_unblocked  # noqa: E402
 from totalreclaw.operations import (  # noqa: E402,F401  (re-exports used by tests)
     estimate_payload_bytes as _estimate_payload_bytes,
     group_payloads_by_size as _group_payloads_by_size,
@@ -1884,15 +1884,16 @@ class ImportEngine:
                 group = [p for _, p in kept]
                 if not group:
                     return []
-                ids = await store_fact_batch(
-                    facts=group,
+                stored, ids = await store_unblocked(ledger_for(client), group, lambda g: store_fact_batch(
+                    facts=g,
                     wallet=wallet,
                     relay=client._relay,
                     lsh_hasher=lsh,
                     source="import",
                     data_edge_address=client._data_edge_address,
                     on_blob=ledger_for(client).record_blob,
-                )
+                ))
+                forgotten.update(id(p) for p in group if p not in stored)
                 # internal#473: store_fact_batch returns (one id per input
                 # fact, in order) only on full success — a raise propagates
                 # out of this closure before we reach here, so reaching this
@@ -1901,7 +1902,7 @@ class ImportEngine:
                 # closure once per (sub)group that ultimately succeeds, so
                 # recording per-success-group is correct even under partial
                 # failure (failed sub-groups raise and never record).
-                for p in group:
+                for p in stored:
                     _record_stored_conv(stored_conv_ids, p)
                 return ids
 

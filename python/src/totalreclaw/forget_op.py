@@ -98,6 +98,11 @@ _STATE_CHUNK = 400  # two subgraph id forms per id
 #: One forget at a time per account, across threads and event loops.
 _ACCOUNT_LOCKS: dict[str, threading.Lock] = {}
 
+_SUMMARY_NOTE = (
+    " A session summary in `remaining` was not changed. If the user wants, forget "
+    "that summary as a whole by its id."
+)
+
 _DROPPED_NOTE = (
     " These sentences were removed from session summaries. If one holds "
     "something else that is still true, save it again."
@@ -154,6 +159,17 @@ def _decode_row(raw: dict, key: bytes) -> _Row:
         raw.get("timestamp")
     )
     return _Row(blob, embedding, _iso(seconds) if seconds else "")
+
+
+def _conflicts(owner: str, raw: list[dict]) -> set[str]:
+    """Payload ids that came back with two different contents."""
+    seen: dict[str, str] = {}
+    out: set[str] = set()
+    for row in raw:
+        payload_id = _fact_ids.to_payload_id(owner, row["id"])
+        if seen.setdefault(payload_id, row.get("encryptedBlob")) != row.get("encryptedBlob"):
+            out.add(payload_id)
+    return out
 
 
 async def _read_vault(client: Any) -> tuple[dict[str, _Row], set[str], list[dict]]:
@@ -450,12 +466,14 @@ async def _forget(
         i: rows.pop(i) for i in writes.pending_ids() - listed_ids if i in rows
     }
 
+    conflicts = _conflicts(owner, raw)  # one of the two stays unseen
     ledger = _ledger(client)
     # A target the vault does not list counts only when a confirmed write of
     # this process put it in the write ledger (as before #934): after a switch
     # of subgraph, a row that is merely not listed must not be removed.
     target = rows.get(fact_id) if fact_id in listed_ids or fact_id in own else None
-    known = _ledger_entry(ledger, fact_id)
+    saved = _ledger_entry(ledger, fact_id)
+    known = saved or writes.kept_target(fact_id)
     if fact_id in unreadable:
         return _nothing_removed(fact_id, "unreadable", unreadable=len(unreadable))
     if target is None and known is None:
@@ -488,11 +506,12 @@ async def _forget(
         embedding = embedding or (known or {}).get("embedding")
         if not text.strip():
             return _nothing_removed(fact_id, "unreadable")
-        added = known is None
+        added = saved is None
         ledger_ok = _ledger_add(ledger, fact_id, text, embedding)
         entry = {"id": fact_id, "text": text}
         if embedding:
             entry["embedding"] = list(embedding)
+        writes.keep_target(fact_id, entry)
         try:
             plan = json.loads(plan_forget_sweep(
                 json.dumps(entry),
@@ -511,9 +530,21 @@ async def _forget(
     # Stop the writes that hold the content and are not sent yet. One that was
     # sent, with no answer, may be stored: it is listed.
     sent_hits: dict[str, _Row] = {}
-    if entry is not None and pending:
-        hits = _hits(pending, entry)
+    if pending:
+        hits = {i for i, r in pending.items() if _superseded_by(r.blob) in (fact_id, *plan["tombstone"])}
+        if entry is not None:
+            hits |= _hits(pending, entry)
         sent_hits = {i: pending[i] for i in writes.block(hits)}
+    # A summary whose replacement may still land: neither removed nor written
+    # again, or it could end up twice, or not at all.
+    may_replace = {_superseded_by(r.blob) for r in pending.values()}
+    waiting = {i["id"] for i in plan["rewrite"] if i["id"] in may_replace}
+    for item in [i for i in plan["rewrite"] if i["id"] in waiting]:
+        plan["rewrite"].remove(item)
+        row = rows[item["id"]]
+        plan["remaining"].append({
+            "id": item["id"], "text": row.text, "kind": row_kind(row.blob), "pinned": row.pinned,
+        })
     if unchecked:  # no state for these: remove only, clean nothing
         for item in [i for i in plan["rewrite"] if i["id"] in unchecked]:
             plan["rewrite"].remove(item)
@@ -569,6 +600,8 @@ async def _forget(
     else:
         done, done_rewrites, emptied = [], {}, []
     gone_now = list(dict.fromkeys(done + list(done_rewrites)))
+    # Never sent again, however late a dropped write is retried.
+    writes.block(removed if failure == "write_unknown" else gone_now)
     for removed_id in gone_now:
         writes.forget(removed_id)
         view_cache_for(client).forget(removed_id)
@@ -606,7 +639,7 @@ async def _forget(
                 "id": other, "text": row.text, "kind": row_kind(row.blob), "pinned": row.pinned,
             })
             listed.add(other)
-    unconfirmed = set(sent_hits)
+    unconfirmed = set(sent_hits) | waiting
     if deleted:
         meanwhile, still_open = _written_meanwhile(
             client, order, set(rows) | set(pending), set(gone_now) | {fact_id}, entry
@@ -624,7 +657,7 @@ async def _forget(
         reason: Optional[str] = failure
     elif unconfirmed:
         reason = "write_unknown"
-    elif unread or unchecked or plan["weak_target"]:
+    elif unread or unchecked or conflicts or plan["weak_target"]:
         reason = "unreadable"
     elif remaining:
         reason = "remaining"
@@ -640,6 +673,8 @@ async def _forget(
     next_step = forget_next_step(bool(remaining), bool(similar), summary)
     if rewritten:
         next_step += _DROPPED_NOTE
+    if any(r["kind"] == "summary" for r in remaining):
+        next_step += _SUMMARY_NOTE
     emptied_ids = {e["id"] for e in emptied}
     out = _result(
         fact_id, deleted=deleted, reason=reason, next_step=next_step,

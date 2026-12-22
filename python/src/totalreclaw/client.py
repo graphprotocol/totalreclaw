@@ -66,7 +66,7 @@ from .operations import (
 )
 from .retype_setscope import execute_retype, execute_set_scope
 from .forget_op import forget_memory
-from .write_gate import ledger_for, register_writes, update_view, view_cache_for
+from .write_gate import ledger_for, register_writes, store_unblocked, update_view, view_cache_for
 from .userop import DATA_EDGE_ADDRESS as _PROD_DATA_EDGE_ADDRESS_DEFAULT
 from .userop import (
     NothingSentError,
@@ -1620,8 +1620,8 @@ class TotalReclaw:
 
         async def _store_group(group: list[dict]) -> list[str]:
             try:
-                group_ids = await store_fact_batch(
-                    facts=group,
+                stored, group_ids = await store_unblocked(ledger_for(self), group, lambda g: store_fact_batch(
+                    facts=g,
                     wallet=wallet,
                     relay=self._relay,
                     lsh_hasher=lsh,
@@ -1631,7 +1631,7 @@ class TotalReclaw:
                     deadline_s=deadline_s,
                     on_lost=on_lost,
                     on_blob=ledger_for(self).record_blob,
-                )
+                ))
             except RelayWriteQuotaExceeded as e:
                 quota_refusals.append(e)
                 raise
@@ -1645,7 +1645,7 @@ class TotalReclaw:
                     "indices": [position[id(f)] for f in group if id(f) in position],
                 })
                 raise
-            for fact, fact_id in zip(group, group_ids):
+            for fact, fact_id in zip(stored, group_ids):
                 if id(fact) in position:
                     stored_at[position[id(fact)]] = fact_id
             return group_ids

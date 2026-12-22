@@ -41,6 +41,13 @@ BLOB_DATE = "2026-03-01T10:00:00.000Z"
 PUBLIC_SECONDS = 1_780_000_000
 
 
+def _refusal(message):
+    """A refusal as ``userop`` raises it: it gave up before any send."""
+    error = RuntimeError(message)
+    error.nothing_sent = True
+    return error
+
+
 def fake_embedding(text: str) -> list[float]:
     """640-d stand-in for Harrier: one axis per word of the text, so texts that
     share few words are far apart."""
@@ -425,7 +432,7 @@ def test_a_ledger_that_cannot_be_written_is_never_complete(seeded, monkeypatch):
 
 
 @pytest.mark.parametrize("error,reason", [
-    (RuntimeError("Batch UserOp submission failed: -32500"), "write_failed"),
+    (_refusal("Batch UserOp submission failed: -32500"), "write_failed"),
     (UserOpRevertedError("reverted"), "write_failed"),
     (RelayWriteQuotaExceeded(
         httpx.Response(403, request=httpx.Request("POST", "https://x"))), "quota"),
@@ -446,7 +453,7 @@ def test_a_refused_batch_gives_one_more_send_with_the_target_alone(seeded, error
 
 def test_nothing_removed_when_the_target_alone_is_refused(seeded):
     state, client, vault, ids = seeded
-    vault.send_errors = [RuntimeError("no"), RuntimeError("no")]
+    vault.send_errors = [_refusal("no"), _refusal("no")]
     out = _forget(state, ids["scuba"])
     assert len(vault.sends) == 2 and out["deleted"] is False and out["reason"] == "write_failed"
     assert out["user_note"] == "Nothing was removed." and _ledger_ids(client) == []
@@ -455,7 +462,7 @@ def test_nothing_removed_when_the_target_alone_is_refused(seeded):
 def test_a_refused_target_only_batch_is_not_sent_twice(env):
     state, client, vault = env
     target = vault.add(SCUBA)
-    vault.send_errors = [RuntimeError("no")]
+    vault.send_errors = [_refusal("no")]
     out = _forget(state, target)
     assert len(vault.sends) == 1 and out["deleted"] is False and _ledger_ids(client) == []
 
@@ -641,7 +648,7 @@ def test_a_forget_during_a_running_remember_batch_stops_what_is_not_sent(env):
 
     async def send(**kw):
         if not forgot:
-            worker = threading.Thread(target=lambda: forgot.update(_forget(state, target)))
+            worker = threading.Thread(target=lambda: forgot.update(asyncio.run(client.complete_forget(target))))
             worker.start()
             worker.join()
         if not userop.may_send(kw["fact_ids"]):
@@ -656,11 +663,11 @@ def test_a_forget_during_a_running_remember_batch_stops_what_is_not_sent(env):
 
     with patch("totalreclaw.operations.build_and_send_userop_batch", new=send), \
          patch("totalreclaw.client.MAX_BATCH_GROUP_COUNT", 5):
-        with pytest.raises(Exception):
-            run_sync(client.remember_batch(facts))
+        ids = run_sync(client.remember_batch(facts))
+    assert len(ids) == 14 and ids.batch_results[-1] is None
 
     assert forgot["complete"] is True, forgot
-    assert SCUBA not in sent_texts and len(sent_texts) == 10
+    assert SCUBA not in sent_texts and len(sent_texts) == 14, "its neighbours are stored"
 
 
 def test_a_forget_of_a_forgotten_summary_is_not_found(seeded):
@@ -679,7 +686,7 @@ def test_two_forgets_of_one_account_run_one_after_the_other(seeded):
 
     async def start_second():
         workers.append(threading.Thread(
-            target=lambda: second.update(_forget(state, ids["scuba"]))
+            target=lambda: second.update(asyncio.run(client.complete_forget(ids["scuba"])))
         ))
         workers[0].start()
         await asyncio.sleep(0.3)
@@ -747,6 +754,98 @@ def test_a_target_with_a_stub_blob_cannot_be_read(seeded):
     assert out["user_note"] == "This memory cannot be read here and was not removed."
 
 
+@pytest.mark.parametrize("how", ["forgetting", "forgotten", "blocked_when_sent"])
+def test_a_removed_write_is_never_sent_again(how):
+    """A write the bundler dropped is sent again later: not after its forget."""
+    from totalreclaw.write_gate import RecentWriteLedger
+
+    ledger = RecentWriteLedger()
+    ledger.record_blob("a", '{"text": "x"}', pending=True)
+    assert ledger.claim_send(["a"])
+    ledger.lost("a")
+    if how == "forgetting":
+        ledger.start_forgetting(["a"])
+    elif how == "forgotten":
+        ledger.forget("a")
+    else:
+        ledger.claim_send(["a"])
+        assert ledger.block(["a"]) == {"a"}  # sent already
+    assert ledger.claim_send(["a"]) is False
+
+
+@pytest.mark.parametrize("change", ["pin", "retype"])
+def test_a_summary_forgotten_while_it_is_rewritten_is_not_complete(env, change):
+    state, client, vault = env
+    target = vault.crystal(f"Planned a trip. {SCUBA}.")
+    lock = asyncio.Lock()
+
+    async def serial(**kw):
+        async with lock:
+            if kw.get("fact_ids"):
+                assert userop.may_send(kw["fact_ids"])
+            await asyncio.sleep(0.3)
+            return await vault.send_batch(**kw)
+
+    async def both():
+        call = client.pin_fact(target) if change == "pin" else client.retype(target, "episode")
+        task = asyncio.create_task(call)
+        await asyncio.sleep(0.1)
+        out = await client.complete_forget(target)
+        await task
+        return out
+
+    module = "operations" if change == "pin" else "retype_setscope"
+    with patch("totalreclaw.forget_op.build_and_send_userop_batch", new=serial), \
+         patch(f"totalreclaw.{module}.build_and_send_userop_batch", new=serial):
+        out = run_sync(both())
+
+    assert out["complete"] is False and out["remaining"], out
+
+
+def test_a_repeat_keeps_the_old_summary_while_its_replacement_may_still_land(seeded):
+    state, client, vault, ids = seeded
+
+    async def no_answer(**kw):
+        raise UserOpAmbiguousError("no answer")
+
+    with patch("totalreclaw.forget_op.build_and_send_userop_batch", new=no_answer):
+        _forget(state, ids["scuba"])
+
+    out = _forget(state, ids["scuba"])
+
+    assert out["complete"] is False and out["reason"] == "write_unknown", out
+    assert out["rewritten"] == [] and vault.rows[ids["crystal"]]["active"] is True
+    assert ids["crystal"] in [r["id"] for r in out["remaining"]]
+
+
+def test_a_repeat_after_a_ledger_failure_still_sweeps(seeded, monkeypatch):
+    state, client, vault, ids = seeded
+    monkeypatch.setattr("totalreclaw.forget_guard.ForgetLedger.record", lambda *a, **k: False)
+    assert _forget(state, ids["scuba"])["reason"] == "ledger"
+    out = _forget(state, ids["scuba"])
+    assert out["deleted"] is True and out["reason"] == "ledger", out
+
+
+def test_one_id_with_two_contents_is_never_complete(seeded):
+    state, client, vault, ids = seeded
+    other = vault.add(BIRDS)
+    vault.rows[f"{SA.lower()}:{ids['scuba']}"] = vault.rows.pop(other)
+
+    out = _forget(state, ids["scuba"])
+
+    assert out["complete"] is False and out["reason"] == "unreadable", out
+
+
+def test_a_summary_left_in_remaining_can_be_forgotten_as_a_whole(env):
+    state, client, vault = env
+    target = vault.add(SCUBA)
+    summary = vault.crystal(f"Planned a trip. {SCUBA}.")
+    vault.rows[summary]["blob"] = vault._seal(json.dumps(dict(vault.open(summary), pin_status="pinned")))
+    out = _forget(state, target)
+    assert [r["id"] for r in out["remaining"]] == [summary]
+    assert "as a whole" in out["next_step"]
+
+
 class _Boom(Exception):
     pass
 
@@ -808,7 +907,7 @@ def test_logs_carry_no_memory_text(seeded, caplog):
     state, client, vault, ids = seeded
     with caplog.at_level(logging.DEBUG):
         _forget(state, ids["scuba"])
-        vault.send_errors = [RuntimeError("no")]
+        vault.send_errors = [_refusal("no")]
         _forget(state, ids["birds"])
     for word in SECRET_WORDS:
         assert word not in caplog.text.lower()
@@ -826,3 +925,111 @@ def test_the_built_in_memory_mirror_forget_stays_single_row(seeded):
 
 async def _forget_ok(*a, **kw):
     return True
+
+
+# -- one test for each behaviour a mutation could remove unnoticed -------------
+
+def test_a_second_send_of_unknown_outcome_is_reported(seeded):
+    state, client, vault, ids = seeded
+    vault.send_errors = [_refusal("no"), UserOpAmbiguousError("unknown")]
+    out = _forget(state, ids["scuba"])
+    assert out["reason"] == "write_unknown" and _ledger_ids(client) == [ids["scuba"]], out
+
+
+def test_a_repeat_that_fails_keeps_the_earlier_ledger_entry(env):
+    state, client, vault = env
+    target = vault.add(SCUBA)
+    _forget(state, target)
+    vault.rows[target]["active"] = True
+    vault.add(SCUBA)  # a copy from another device: the repeat has something to do
+    vault.send_errors = [_refusal("no"), _refusal("no")]
+    from totalreclaw.write_gate import ledger_for
+
+    ledger_for(client)._forgotten.clear()  # as after a restart
+    out = _forget(state, target)
+
+    assert out["deleted"] is False and _ledger_ids(client) == [target], out
+
+
+def test_a_planning_error_leaves_no_ledger_entry(env):
+    state, client, vault = env
+    target = vault.add(SCUBA)
+    with patch("totalreclaw.forget_op.plan_forget_sweep", side_effect=ValueError("x")):
+        out = _forget(state, target)
+    assert out["reason"] == "write_failed" and _ledger_ids(client) == [] and not vault.sends
+
+
+def test_a_new_write_during_the_batch_that_states_it_is_listed(env):
+    state, client, vault = env
+    target = vault.add(SCUBA)
+    fresh: list = []
+
+    async def remember():
+        with patch("totalreclaw.operations.build_and_send_userop", new=_accept):
+            fresh.append(await client.remember(f"{SCUBA} next summer"))
+
+    vault.before_apply = remember
+    out = _forget(state, target)
+
+    assert out["complete"] is False and [r["id"] for r in out["remaining"]] == fresh, out
+
+
+def test_a_cleaned_summary_is_searchable_and_can_be_forgotten_again(seeded):
+    state, client, vault, ids = seeded
+    from totalreclaw.write_gate import ledger_for
+
+    old_vector = vault.rows[ids["crystal"]]["emb"]
+    out = _forget(state, ids["scuba"])
+
+    new_id = out["rewritten"][0]["new_id"]
+    sent = next(op for op in vault.sends[0] if op["id"] == new_id)
+    assert sent["tags"] and sent["fp"] and sent["emb"] and sent["emb"] != old_vector
+    plain = decrypt(sent["emb"], client.keys.encryption_key)
+    old_plain = decrypt(old_vector, client.keys.encryption_key)
+    assert plain != old_plain, "the vector still carries the removed words"
+    assert new_id in [i for i, _, _ in ledger_for(client).blobs()]
+
+
+def test_a_target_with_no_content_word_is_not_complete(env):
+    state, client, vault = env
+    target = vault.add("User is 36.")
+    out = _forget(state, target)
+    assert out["deleted"] is True and out["complete"] is False, out
+
+
+def test_the_old_pin_form_needs_the_users_yes(env):
+    state, client, vault = env
+    target = vault.add(SCUBA, extra={"st": "p"})
+    out = _forget(state, target)
+    assert out["deleted"] is False and not vault.sends, out
+
+
+@pytest.mark.parametrize("change", ["pin", "retype"])
+def test_a_refused_change_keeps_no_text_in_memory(env, change):
+    state, client, vault = env
+    target = vault.add(SCUBA)
+    module = "operations" if change == "pin" else "retype_setscope"
+    with patch(f"totalreclaw.{module}.build_and_send_userop_batch", new=_refused):
+        call = client.pin_fact(target) if change == "pin" else client.retype(target, "episode")
+        try:
+            run_sync(call)
+        except Exception:
+            pass
+    assert _pending_texts(client) == []
+
+
+def test_similar_facts_are_listed_by_their_vector(env):
+    state, client, vault = env
+    target = vault.add(SCUBA)
+    other = vault.add("Deep sea breathing course next spring")
+    vault.rows[other]["emb"] = vault.rows[target]["emb"]
+    out = _forget(state, target)
+    assert [r["id"] for r in out["similar"]] + [r["id"] for r in out["remaining"]] == [other], out
+
+
+def test_a_failed_forget_does_not_block_a_later_pin(env):
+    state, client, vault = env
+    target = vault.add(SCUBA)
+    vault.send_errors = [_refusal("no")]
+    _forget(state, target)
+    assert run_sync(client.pin_fact(target))["success"] is True
