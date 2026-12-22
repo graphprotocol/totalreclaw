@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- **No more false "Saved" from the `MEMORY.md` banner (#928).** The banner told the agent to store facts with a bare `tr` command. On the host that is coreutils `tr`, so nothing was stored. The banner now names the `memory_save` tool. An existing banner is upgraded on the next turn; the rest of `MEMORY.md` is not touched. Setup messages, tool descriptions, CLI output, `SKILL.md` and the guides no longer name a bare `tr` command either, and the setup messages now pass the real flag (`--url-pin-only`) to `openclaw totalreclaw pair`. `no-bare-tr.test.ts` fails if such a string comes back.
+- **No more false "Saved" from the `MEMORY.md` banner (#928).** The banner told the agent to store facts with a bare `tr` command. On the host that is coreutils `tr`, so nothing was stored. The banner now names the `memory_save` tool. An existing banner is upgraded on the next turn; only the banner block changes, line endings and a BOM are kept, the write is atomic and a symlink stays a link. A warning is logged once if the file cannot be written. Setup messages, tool descriptions, CLI output, `SKILL.md` and the guides no longer name a bare `tr` command either, Setup messages send the agent to the in-process route `/plugin/totalreclaw/pair/init` and keep `openclaw totalreclaw pair` for the user's own terminal. The lists of retired `totalreclaw_*` tools are removed from `skill.json`. `no-bare-tr.test.ts` fails if such a string comes back.
 
 ### Added
 

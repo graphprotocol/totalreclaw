@@ -7,9 +7,10 @@
  * `memory_get` tools (backed by the MemoryPluginCapability + TrMemorySearchManager
  * adapter registered in `index.ts`). This CLI no longer ships a recall path.
  *
- * What's still CLI-only (no native agent-facing surface):
- *   - explicit write (`tr remember`) — the conventional memory contract has no
- *     agent-facing write tool; auto-extraction stores facts via hooks.
+ * What the CLI offers (run as `node <plugin dir>/dist/cli/tr-cli.js <command>`;
+ * in the list below `tr` stands for that, never for the coreutils binary):
+ *   - explicit write (`tr remember`), for manual use. The agent uses the
+ *     `memory_save` tool.
  *   - curation (`tr pin` / `tr unpin` / `tr retype` / `tr set_scope`) + lifecycle
  *     (`tr forget`, `tr export`). Curation landed in #563 — the pure operations
  *     already existed in memory/, this CLI is the wiring that calls them.
@@ -197,7 +198,7 @@ export function resolveCliMnemonicOrDie(creds: Record<string, unknown> | null): 
     '';
 
   if (!mnemonic) {
-    die('No recovery phrase in credentials.json. Run: openclaw totalreclaw pair --json');
+    die('No recovery phrase in credentials.json. Run: openclaw totalreclaw pair');
   }
 
   if (isKeychainMarker(mnemonic)) {
@@ -357,7 +358,7 @@ async function cmdRemember(rawArgs: string[]): Promise<void> {
   const [jsonMode, args] = popFlag(rawArgs, '--json');
   const text = args.join(' ').trim();
   if (!text) {
-    die('Usage: node tr-cli.js remember [--json] <text>');
+    die('Usage: node <plugin dir>/dist/cli/tr-cli.js remember [--json] <text>');
   }
 
   const ctx = await buildContext();
@@ -443,7 +444,7 @@ async function cmdForget(rawArgs: string[]): Promise<void> {
   const [jsonMode, args] = popFlag(rawArgs, '--json');
   const inputId = (args[0] ?? '').trim();
   if (!inputId) {
-    die('Usage: node tr-cli.js forget [--json] <factId>');
+    die('Usage: node <plugin dir>/dist/cli/tr-cli.js forget [--json] <factId>');
   }
 
   const ctx = await buildContext();
@@ -457,7 +458,7 @@ async function cmdForget(rawArgs: string[]): Promise<void> {
   } catch {
     die(
       `forget failed: "${inputId.slice(0, 60)}" is not one of this account's memory ids. ` +
-        `Ask the agent to look it up via memory_search (or node tr-cli.js export) and pass a result's id.`,
+        `Ask the agent to look it up via memory_search (or node <plugin dir>/dist/cli/tr-cli.js export) and pass a result's id.`,
     );
   }
   // UUID-v4-ish shape check — same validation the old totalreclaw_forget
@@ -466,7 +467,7 @@ async function cmdForget(rawArgs: string[]): Promise<void> {
   if (!/^[0-9a-f-]{8,}$/i.test(factId)) {
     die(
       `forget failed: "${inputId.slice(0, 60)}" doesn't look like a memory ID. ` +
-        `Ask the agent to look it up via memory_search (or node tr-cli.js export) and pass a result's id.`,
+        `Ask the agent to look it up via memory_search (or node <plugin dir>/dist/cli/tr-cli.js export) and pass a result's id.`,
     );
   }
 
@@ -544,7 +545,7 @@ async function cmdExport(rawArgs: string[]): Promise<void> {
   const [format, _argsAfterFormat] = popOptionFlag(argsAfterJson, '--format', 'json');
 
   if (format !== 'json' && format !== 'markdown') {
-    die('Usage: node tr-cli.js export [--json] [--format json|markdown]');
+    die('Usage: node <plugin dir>/dist/cli/tr-cli.js export [--json] [--format json|markdown]');
   }
 
   const ctx = await buildContext();
@@ -618,7 +619,7 @@ function curationUsage(op: CurationOp): string {
     : op === 'retype' ? '<factId> <type>'
     : op === 'set_scope' ? '<factId> <scope>'
     : '<factId>';
-  return `Usage: node tr-cli.js ${op} [--json] ${tail}`;
+  return `Usage: node <plugin dir>/dist/cli/tr-cli.js ${op} [--json] ${tail}`;
 }
 
 /**
@@ -650,7 +651,7 @@ export function parseCurationCliArgs(op: CurationOp, argv: string[]): CurationPa
       ok: false,
       error:
         `"${factId.slice(0, 60)}" doesn't look like a memory ID. ` +
-        `Ask the agent to look it up via memory_search (or node tr-cli.js export) and pass a result's id.`,
+        `Ask the agent to look it up via memory_search (or node <plugin dir>/dist/cli/tr-cli.js export) and pass a result's id.`,
     };
   }
 
@@ -831,7 +832,7 @@ async function main(): Promise<void> {
       die(
         'The recall subcommand was retired — recall is now native. ' +
           'The agent reads memories via the memory_search tool automatically; ' +
-          'use `node tr-cli.js export` to dump every memory outside the agent.',
+          'use `node <plugin dir>/dist/cli/tr-cli.js export` to dump every memory outside the agent.',
       );
 
     case 'forget':
@@ -922,7 +923,7 @@ async function main(): Promise<void> {
       break;
 
     default:
-      die(`Unknown command: ${cmd}. Run \`node tr-cli.js --help\` for usage.`);
+      die(`Unknown command: ${cmd}. Run \`node <plugin dir>/dist/cli/tr-cli.js --help\` for usage.`);
   }
 }
 

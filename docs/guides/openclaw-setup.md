@@ -378,7 +378,7 @@ See [Importing Memories](importing-memories.md).
 ## Billing
 
 - **Free tier** — 250 memories/month on Gnosis mainnet. Permanent storage. Cosine dedup (paraphrase detection). E2E encrypted. No credit card required.
-- **Pro tier** — 3,000 memories/month on Gnosis mainnet. Permanent. LLM-guided dedup (catches contradictions). Custom extraction interval. Pay via `openclaw totalreclaw upgrade` or visit <https://totalreclaw.xyz/pricing>. See `openclaw totalreclaw status` for current pricing.
+- **Pro tier** — 3,000 memories/month on Gnosis mainnet. Permanent. LLM-guided dedup (catches contradictions). Custom extraction interval. Pay via `openclaw totalreclaw upgrade` or visit <https://totalreclaw.xyz/pricing>.
 
 The plugin warns you automatically when you cross 80% of the monthly free-tier memory limit (injected at conversation start). Check anytime by asking *"what's my TotalReclaw status?"* — that surfaces tier, memories used, memory limit, reset date, and upgrade URL.
 
@@ -399,10 +399,10 @@ Upgrade: *"Upgrade my TotalReclaw subscription."*
 - **"Not authenticated" / 401**: check your phrase — exact words, exact order, lowercase, single spaces.
 - **Agent narrating internals during install** ("Let me check that…", "Plugin loaded. Let me verify…", "I'll now…", "Quick fix…", "However, I don't see…", "I need to use…", "let me find…", "in parallel…", "manifest detected…"): the agent missed the silence rule in §"Agent instructions". Reply *"Don't narrate the install internals — just tell me when it's installed and when to set up my account."* and the next session should silence. On transports like Telegram, these intermediate lines visibly edit the bot's message live as tool calls progress, which is what makes them disruptive.
 - **Agent says "Should I /totalreclaw-restart?" or stalls instead of restarting**: the agent missed the restart-imperative rule in §"Restart is agent-driven, never user-manual". Reply *"Issue /totalreclaw-restart yourself — don't ask"* and the next session should act autonomously. If it persists across sessions, the published RC's SKILL.md is stale — file an issue.
-- **`openclaw` CLI hangs / exits 124 inside the gateway agent shell** (internal issue #184): on some Docker setups the agent's shell-execution of `openclaw plugins list` / `openclaw plugins install` etc. deadlocks (every subcommand exits 124). The bundled CLI's pair path is independent of the `openclaw` wrapper — the agent resolves the installed path directly and invokes it via `node`, so `node "$TR_CLI" pair --json` / `node "$TR_CLI" status --json` keep working even when the `openclaw` CLI itself deadlocks:
+- **`openclaw` CLI hangs / exits 124 inside the gateway agent shell** (internal issue #184): on some Docker setups the agent's shell-execution of `openclaw plugins list` / `openclaw plugins install` etc. deadlocks (every subcommand exits 124). The bundled CLI's pair path is independent of the `openclaw` wrapper — the agent resolves the installed path directly and invokes it via `node`, so `node "$TR_CLI" pair --json` / `node "$TR_CLI" status --json` keep working even when the `openclaw` CLI itself deadlocks. Detach the pair command, or your shell tool kills it before pairing finishes:
   ```bash
   TR_CLI="$(ls -d ~/.openclaw/npm/node_modules/@totalreclaw/totalreclaw/dist/cli/tr-cli.js ~/.openclaw/extensions/totalreclaw/dist/cli/tr-cli.js 2>/dev/null | head -1)"
-  node "$TR_CLI" pair --json
+  setsid -f node "$TR_CLI" pair --json > /tmp/tr-pair-out.json 2>&1 < /dev/null
   node "$TR_CLI" status --json
   ```
   - **Restart fallback** — `/totalreclaw-restart` slash command is the autonomous path; manual fallbacks (`openclaw gateway restart`, `docker restart`) require user-side terminal access and are documented above.

@@ -19,19 +19,19 @@
  * / import_abort / upgrade / migrate / onboarding_start / setup /
  * report_qa_bug) were RETIRED in Task 3.2. Their capabilities now live on:
  *   - read (recall):        native `memory_search` / `memory_get`.
- *   - explicit write:       CLI `tr remember` (the conventional memory
- *                            contract ships no agent-facing write tool;
- *                            auto-extraction handles implicit writes).
- *   - curation/lifecycle:   CLI `tr forget` / `tr export` + the
+ *   - explicit write:       native `memory_save`; auto-extraction handles
+ *                            implicit writes.
+ *   - curation/lifecycle:   `memory_pin` and its siblings, the standalone
+ *                            CLI's `forget` / `export`, and the
  *                            registerCli `openclaw totalreclaw ...` surface.
  *   - import/upgrade:       registerCli `openclaw totalreclaw import from ...`
  *                            / `import status` / `import abort` / `upgrade`
  *                            (3.3.13 — restored as CLI surfaces; the handlers
  *                            stayed in this file post-3.2 but had no entry
- *                            point). NOT on the standalone `tr` binary —
+ *                            point). NOT on the standalone CLI —
  *                            import needs the full extraction pipeline that
  *                            only loads inside the gateway runtime.
- *   - onboarding/pair:      CLI `tr pair` + the 4 `/plugin/totalreclaw/pair/*`
+ *   - onboarding/pair:      `openclaw totalreclaw pair` + the `/plugin/totalreclaw/pair/*`
  *                            HTTP routes (registerHttpRoute bundle).
  *
  * Hooks registered here:
@@ -40,7 +40,7 @@
  *     non-secret onboarding hint when the user has not paired yet.
  *   - `before_tool_call` — gates the native `memory_search` / `memory_get`
  *     tools behind onboarding state `active` so an unpaired agent gets an
- *     actionable pointer to `tr pair --url-pin` instead of the adapter's
+ *     actionable pointer to the pair route instead of the adapter's
  *     silent fail-soft empty result (see `tool-gating.ts`).
  *   - `agent_end`, `message_received`, `before_reset` — auto-extraction
  *     + digest bookkeeping (unchanged).
@@ -455,6 +455,8 @@ function getRecallTopK(): number {
  * (OpenClaw's system prompt still tells it to search MEMORY.md) while
  * guiding it away from writing sensitive data in cleartext.
  */
+let memoryHeaderWarned = false;
+
 function ensureMemoryHeader(logger: OpenClawPluginApi['logger']): void {
   const outcome = ensureMemoryHeaderFile(
     CONFIG.openclawWorkspace,
@@ -466,8 +468,10 @@ function ensureMemoryHeader(logger: OpenClawPluginApi['logger']): void {
     logger.info('Updated the TotalReclaw header in MEMORY.md');
   } else if (outcome === 'created') {
     logger.info('Created MEMORY.md with TotalReclaw header');
+  } else if (outcome === 'error' && !memoryHeaderWarned) {
+    memoryHeaderWarned = true;
+    logger.warn('TotalReclaw: cannot write the header in MEMORY.md; an old instruction in it may stay. Check the file permissions.');
   }
-  // 'unchanged' and 'error' are silent — preserves 3.0.7 best-effort semantics.
 }
 
 // ---------------------------------------------------------------------------
@@ -637,7 +641,7 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
 
   if (!masterPassword) {
     needsSetup = true;
-    // No credentials yet — pairing is user-initiated via `tr pair` or the
+    // No credentials yet — pairing is user-initiated via the CLI pair command or the
     // `/plugin/totalreclaw/pair/*` HTTP route (QR scan flow). The plugin
     // does not auto-open a pair session on load (the 3.3.13 auto-pair-on-
     // load state machine was retired in Phase 3.4 — pairing is now
@@ -856,8 +860,9 @@ function buildSetupErrorMsg(): string {
   // thrown by `requireFullSetup` (currently only reached via dead 3.2 tool
   // handlers; kept accurate so any future caller gets the correct pointer).
   return 'TotalReclaw setup required. Pairing is QR-only — the recovery phrase is generated and encrypted in-browser and never enters this chat.\n\n' +
-    'Mint a session with `openclaw totalreclaw pair --url-pin-only` on the gateway host, or GET the in-process ' +
-    'route `http://localhost:<gateway-port>/plugin/totalreclaw/pair/init`. Do NOT run a bare `tr` command — on a ' +
+    'Agent: GET the in-process route `http://localhost:<gateway-port>/plugin/totalreclaw/pair/init`. Do NOT run ' +
+    'a CLI pair command from your shell: it is killed after about 30 seconds and pairing fails. ' +
+    'User: run `openclaw totalreclaw pair` in your own terminal. Do NOT run a bare `tr` command — on a ' +
     'Unix host `tr` is GNU coreutils, not this CLI (invoke the script by path if you need it directly). ' +
     'Hand the user the returned `url` and `pin`. The user opens the URL in a browser to complete pairing. ' +
     'Do NOT ask the user for a recovery phrase and do NOT attempt to generate or relay one yourself.';
@@ -3641,7 +3646,7 @@ const plugin = {
     // Phase 3.3: gates the bundled NATIVE memory tools (memory_search,
     // memory_get) until onboarding state is `active`. The blockReason string
     // is LLM-visible but carries no secret — it's a pointer to the CLI pair
-    // surface (`tr pair --url-pin`). Without this gate, an unpaired agent
+    // surface (the in-process pair route). Without this gate, an unpaired agent
     // would hit the adapter's fail-soft empty-result path and surface
     // "no memories found" with no actionable guidance.
     //
@@ -3811,18 +3816,18 @@ const plugin = {
                 '## TotalReclaw setup pending\n\n' +
                 'TotalReclaw encrypted memory is installed but not yet set up on this machine. ' +
                 'If the user asks about memory features or wants to configure TotalReclaw, ' +
-                'pairing is QR-only and CLI-driven (there is no agent tool for it). Run ' +
-                '`openclaw totalreclaw pair --url-pin-only` in a shell on the gateway host — it emits a single JSON ' +
-                'line `{v,url,pin,expires_at_ms}` with no phrase material. Hand the user the ' +
+                'pairing is QR-only (there is no agent tool for it). GET the in-process route ' +
+                '`http://localhost:<gateway-port>/plugin/totalreclaw/pair/init` — it returns ' +
+                '`{url,pin,expires_at_ms}` with no phrase material. Hand the user the ' +
                 '`url` and `pin`; they open the URL in a browser where the recovery phrase is ' +
                 'generated and encrypted in-browser and never leaves their device in plaintext. ' +
                 'Once pairing completes, memory_search/memory_get unlock automatically and this ' +
                 'banner stops appearing.\n\n' +
                 '**Do NOT** attempt to generate, display, or relay a recovery phrase in chat. ' +
                 '**Do NOT** run `openclaw totalreclaw onboard` — that CLI emits the recovery ' +
-                'phrase on stdout and would leak it into the LLM transcript. Use ' +
-                '`openclaw totalreclaw pair --url-pin-only` instead; `onboard` is ' +
-                'reserved for users running it directly in their own local terminal.',
+                'phrase on stdout and would leak it into the LLM transcript. Do NOT run a CLI pair ' +
+                'command from your shell either: it is killed after about 30 seconds. A user who prefers ' +
+                'the terminal can run `openclaw totalreclaw pair` in their own local terminal.',
             };
           }
 

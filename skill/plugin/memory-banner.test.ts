@@ -73,6 +73,92 @@ for (const [i, stale] of STALE_BANNERS.entries()) {
   assert(r.result === 'unchanged' && r.content === current, 'current banner: left alone');
 }
 
+// ── Only the banner block changes ──────────────────────────────────────────
+{
+  const stale = STALE_BANNERS[0].join('\n');
+  const note = '## Notes\n- the old plugin ran `tr remember "x"` in a shell\n\n' + stale + '\n';
+  const { content } = load(`# Memory\n\n${stale}\n\n${note}`);
+  assert(content === MEMORY_HEADER + note, 'a note below the banner that quotes the old text stays as it is');
+}
+
+// ── Line endings and BOM ───────────────────────────────────────────────────
+for (const [i, stale] of STALE_BANNERS.entries()) {
+  const mixed = stale.map((l, j) => l + (j % 2 ? '\r\n' : '\n')).join('');
+  const { content } = load(`# Memory\n\n${mixed}\n${USER}`);
+  assert(
+    !content.includes('tr remember') && !content.includes('totalreclaw_remember') && content.includes('memory_save') && content.endsWith(USER),
+    `old banner ${i}: mixed LF and CRLF is upgraded`,
+  );
+}
+{
+  const bom = '\uFEFF';
+  const old = `${bom}# Memory\n\n${STALE_BANNERS[0].join('\n')}\n\n${USER}`;
+  assert(load(old).content === bom + MEMORY_HEADER + USER, 'BOM stays first after an upgrade');
+  assert(load(bom + USER).content === bom + MEMORY_HEADER + USER, 'BOM stays first when the banner is prepended');
+}
+
+// ── Atomic write ───────────────────────────────────────────────────────────
+const old = `# Memory\n\n${STALE_BANNERS[0].join('\n')}\n\n${USER}`;
+function workspace(): { dir: string; file: string } {
+  const dir = path.join(TMP, `ws-${ws++}`);
+  fs.mkdirSync(dir);
+  return { dir, file: path.join(dir, 'MEMORY.md') };
+}
+const ensure = (dir: string, upgrade = upgradeMemoryBanner) =>
+  ensureMemoryHeaderFile(dir, MEMORY_HEADER, undefined, upgrade);
+{
+  const { dir, file } = workspace();
+  fs.writeFileSync(file, old);
+  fs.chmodSync(file, 0o640);
+  const inode = fs.statSync(file).ino;
+  ensure(dir);
+  assert((fs.statSync(file).mode & 0o777) === 0o640, 'the file mode is kept');
+  assert(fs.statSync(file).ino !== inode, 'the file is replaced by rename, not truncated');
+  assert(fs.readdirSync(dir).join() === 'MEMORY.md', 'no temp file is left');
+}
+for (const dangling of [false, true]) {
+  const { dir, file } = workspace();
+  const target = path.join(TMP, `target-${ws}.md`);
+  if (!dangling) fs.writeFileSync(target, old);
+  fs.symlinkSync(target, file);
+  ensure(dir);
+  assert(fs.lstatSync(file).isSymbolicLink(), `symlink${dangling ? ' (dangling)' : ''}: the link stays a link`);
+  assert(fs.readFileSync(target, 'utf-8').includes('memory_save'), `symlink${dangling ? ' (dangling)' : ''}: the target gets the banner`);
+}
+{
+  const { dir, file } = workspace();
+  fs.writeFileSync(file, old);
+  const edited = old + 'a line the user saved meanwhile\n';
+  const result = ensure(dir, (content) => {
+    fs.writeFileSync(file, edited);
+    return upgradeMemoryBanner(content);
+  });
+  assert(result === 'unchanged' && fs.readFileSync(file, 'utf-8') === edited, 'changed between read and rename: this turn is skipped');
+  assert(fs.readdirSync(dir).join() === 'MEMORY.md', 'skipped turn leaves no temp file');
+}
+if (process.getuid?.() !== 0) {
+  const { dir, file } = workspace();
+  fs.writeFileSync(file, old);
+  fs.chmodSync(file, 0o444);
+  assert(ensure(dir) === 'error' && fs.readFileSync(file, 'utf-8') === old, 'a read-only file is not replaced');
+}
+
+// ── index.ts wiring ────────────────────────────────────────────────────────
+const index = fs.readFileSync(new URL('./index.ts', import.meta.url), 'utf-8');
+const wiring = index.slice(index.indexOf('function ensureMemoryHeader('), index.indexOf('// Dynamic candidate pool sizing'));
+assert(/ensureMemoryHeaderFile\([\s\S]*upgradeMemoryBanner/.test(wiring), 'index.ts passes the upgrade function');
+assert(wiring.includes('logger.warn(') && wiring.includes('memoryHeaderWarned'), 'index.ts warns once when the banner cannot be written');
+
+// ── Pairing text for the agent ─────────────────────────────────────────────
+for (const [name, from, to] of [
+  ['setup error message', 'function buildSetupErrorMsg()', 'const SETUP_ERROR_MSG'],
+  ['setup-pending banner', '## TotalReclaw setup pending', 'reserved for users running it'],
+]) {
+  const text = index.slice(index.indexOf(from), index.indexOf(to, index.indexOf(from)));
+  assert(text.includes('/plugin/totalreclaw/pair/init'), `${name}: names the in-process route for the agent`);
+  assert(!text.includes('--url-pin') && text.includes('openclaw totalreclaw pair'), `${name}: the CLI pair command is for the user's terminal only`);
+}
+
 fs.rmSync(TMP, { recursive: true, force: true });
 console.log(`# ${n - failures}/${n} passed`);
 if (failures > 0) process.exit(1);

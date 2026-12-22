@@ -19,17 +19,37 @@ export const MEMORY_HEADER = `# Memory
 /** The banner lines alone, without the `# Memory` title. */
 const BANNER = MEMORY_HEADER.slice(MEMORY_HEADER.indexOf('>')).trimEnd();
 
+/** A line without its line ending. */
+const bare = (line: string): string => line.replace(/\r?\n$/, '');
+
 /**
- * Replace a stale banner in `content`. Text outside the banner is not touched.
- * Returns `content` unchanged when there is nothing stale in it.
+ * Replace a stale banner in `content`. Only the banner block changes: the
+ * first blockquote that says "TotalReclaw is active". Line endings are matched
+ * line by line, and a leading BOM stays. Returns `content` unchanged when the
+ * block holds nothing stale.
  */
 export function upgradeMemoryBanner(content: string): string {
-  const eol = content.includes('\r\n') ? '\r\n' : '\n';
-  let out = content;
+  const bom = content.startsWith('\uFEFF') ? '\uFEFF' : '';
+  const lines = content.slice(bom.length).split(/(?<=\n)/);
+  const quoted = (i: number): boolean => i >= 0 && i < lines.length && lines[i].startsWith('>');
+
+  let start = lines.findIndex((l) => l.startsWith('>') && l.includes('TotalReclaw is active'));
+  if (start === -1) return content;
+  let end = start + 1;
+  while (quoted(start - 1)) start--;
+  while (quoted(end)) end++;
+
+  const block = lines.slice(start, end);
   for (const stale of STALE_BANNERS) {
-    out = out.split(stale.join(eol)).join(BANNER.split('\n').join(eol));
+    const at = block.findIndex((_, i) => stale.every((line, j) => block[i + j] !== undefined && bare(block[i + j]) === line));
+    if (at === -1) continue;
+    const eol = block[at].slice(bare(block[at]).length) || '\n';
+    const last = block[at + stale.length - 1];
+    block.splice(at, stale.length, BANNER.split('\n').join(eol) + last.slice(bare(last).length));
   }
   // A banner that was edited or re-wrapped no longer matches line for line.
   // Replace only the stale instruction in it.
-  return out.replace(STALE_BANNER_INSTRUCTION, 'call the `memory_save` tool');
+  const banner = block.join('').replace(STALE_BANNER_INSTRUCTION, 'call the `memory_save` tool');
+
+  return bom + lines.slice(0, start).join('') + banner + lines.slice(end).join('');
 }

@@ -19,32 +19,53 @@ import ts from 'typescript';
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 
 const BARE_TR =
-  /(?<![\w./-])tr\s+(?:status|pair|remember|recall|forget|pin|unpin|retype|set[_-]scope|export|import|upgrade|onboard|--?[a-z]|<)/g;
+  /(?<![\w./<-])tr\s+(?:status|pair|remember|recall|forget|pin|unpin|retype|set[_-]scope|export|import|upgrade|onboard|--(?:json|url-pin|help|format|reason|local|replace|version)|-[hV]\b|<)/g;
 
 /** The text of every string literal; `+` chains and template holes are joined. */
-function stringsOf(file: string): string[] {
-  const src = ts.createSourceFile(file, fs.readFileSync(file, 'utf-8'), ts.ScriptTarget.Latest, true);
+function stringsIn(name: string, code: string): string[] {
+  const src = ts.createSourceFile(name, code, ts.ScriptTarget.Latest, true);
   const out: string[] = [];
-  const textOf = (node: ts.Node): string | null => {
+  // A part that is not a literal becomes NUL; `inner` collects it for its own visit.
+  const textOf = (node: ts.Node, inner: ts.Node[]): string | null => {
     if (ts.isStringLiteralLike(node)) return node.text;
+    if (ts.isParenthesizedExpression(node)) return textOf(node.expression, inner);
+    const part = (n: ts.Node): string => {
+      const text = textOf(n, inner);
+      if (text !== null) return text;
+      inner.push(n);
+      return '\0';
+    };
     if (ts.isTemplateExpression(node)) {
-      return node.head.text + node.templateSpans.map((s) => (textOf(s.expression) ?? '<x>') + s.literal.text).join('');
+      return node.head.text + node.templateSpans.map((s) => part(s.expression) + s.literal.text).join('');
     }
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-      const left = textOf(node.left);
-      const right = textOf(node.right);
-      return left === null && right === null ? null : (left ?? '<x>') + (right ?? '<x>');
+      const mark = inner.length;
+      const left = textOf(node.left, inner);
+      const right = textOf(node.right, inner);
+      if (left === null && right === null) {
+        inner.length = mark;
+        return null;
+      }
+      if (left === null) inner.push(node.left);
+      if (right === null) inner.push(node.right);
+      return (left ?? '\0') + (right ?? '\0');
     }
     return null;
   };
   const visit = (node: ts.Node): void => {
-    const text = textOf(node);
-    if (text !== null) out.push(text);
-    else ts.forEachChild(node, visit);
+    const inner: ts.Node[] = [];
+    const text = textOf(node, inner);
+    if (text === null) ts.forEachChild(node, visit);
+    else {
+      out.push(text);
+      inner.forEach(visit);
+    }
   };
   visit(src);
   return out;
 }
+
+const stringsOf = (file: string): string[] => stringsIn(file, fs.readFileSync(file, 'utf-8'));
 
 function walk(dir: string, keep: (name: string) => boolean): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
@@ -83,7 +104,25 @@ const selfTest =
   catches('tr <command>') &&
   !catches('node "$TR_CLI" pair --json') &&
   !catches('node tr-cli.js forget <factId>') &&
-  !catches('a bare `tr` command runs coreutils');
+  !catches('a bare `tr` command runs coreutils') &&
+  !catches('<tr class="row">') &&
+  !catches("cat x | tr -d '\\n' | tr -s ' '") &&
+  catches('tr --json status') &&
+  catches('tr -h');
+
+// And it must see literals inside ternaries, calls and parentheses.
+const found = (code: string): number => stringsIn('t.ts', code).filter(catches).length;
+for (const [code, want] of [
+  ["const a = 'Err: ' + (x ? 'run tr pair' : 'run tr status');", 2],
+  ["const a = `Err: ${f('tr remember x')}`;", 1],
+  ["const a = 'x ' + ('tr ' + 'pair');", 1],
+  ["const a = `<tr ${attrs}>` + 'tr ' + n;", 0],
+] as const) {
+  if (found(code) !== want) {
+    console.log(`not ok - ${found(code)} finding(s), expected ${want}: ${code}`);
+    process.exitCode = 1;
+  }
+}
 
 if (!selfTest) console.log('not ok - the pattern does not match what it should');
 for (const o of offenders) console.log(`  ${o}`);

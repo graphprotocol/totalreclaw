@@ -158,8 +158,8 @@ export function buildPairingUrl(
         api.logger.warn(
           `TotalReclaw: Docker container detected — pairing URL falling back to ` +
             `http://localhost:${port}, which is unreachable from the host browser. ` +
-            `Run \`openclaw totalreclaw pair --url-pin-only\` ` +
-            `on the gateway host to mint a relay-brokered pair URL that reaches the host browser, ` +
+            `Run \`openclaw totalreclaw pair\` ` +
+            `in your own terminal on the gateway host to mint a relay-brokered pair URL that reaches the host browser, ` +
             `OR set plugins.entries.totalreclaw.config.publicUrl ` +
             `to your gateway's host-reachable URL (e.g. http://<host-ip>:${port} when the ` +
             `Docker port is published). Setting TOTALRECLAW_PAIR_MODE=relay is the default; ` +
