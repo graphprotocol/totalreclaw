@@ -31,7 +31,9 @@ const bare = (line: string): string => line.replace(/\r?\n$/, '');
 export function upgradeMemoryBanner(content: string): string {
   const bom = content.startsWith('\uFEFF') ? '\uFEFF' : '';
   const lines = content.slice(bom.length).split(/(?<=\n)/);
-  const quoted = (i: number): boolean => i >= 0 && i < lines.length && lines[i].startsWith('>');
+  // An empty ">" line ends the block: what follows it may be the user's own note.
+  const quoted = (i: number): boolean =>
+    i >= 0 && i < lines.length && lines[i].startsWith('>') && bare(lines[i]).trim() !== '>';
 
   let start = lines.findIndex((l) => l.startsWith('>') && l.includes('TotalReclaw is active'));
   if (start === -1) return content;
@@ -40,6 +42,7 @@ export function upgradeMemoryBanner(content: string): string {
   while (quoted(end)) end++;
 
   const block = lines.slice(start, end);
+  if (block.join('').replace(/\r\n/g, '\n').includes(BANNER)) return content;
   for (const stale of STALE_BANNERS) {
     const at = block.findIndex((_, i) => stale.every((line, j) => block[i + j] !== undefined && bare(block[i + j]) === line));
     if (at === -1) continue;

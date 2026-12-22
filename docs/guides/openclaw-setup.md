@@ -55,7 +55,7 @@ This guide is the playbook your agent follows; you can read along to see what ea
 
 ## Agent instructions (read this if you are an OpenClaw agent that just fetched this URL)
 
-You have been asked to install TotalReclaw. TotalReclaw is OpenClaw's **native `kind:"memory"` provider**: recall runs through the conventional `memory_search` / `memory_get` tools, and facts are captured automatically in the background — you do **not** call a remember tool per fact. The only tools you drive during setup are the `tr` CLI (for pair / status) and `/totalreclaw-restart` (autonomous reload if memory tools don't bind).
+You have been asked to install TotalReclaw. TotalReclaw is OpenClaw's **native `kind:"memory"` provider**: recall runs through the conventional `memory_search` / `memory_get` tools, and facts are captured automatically in the background — you do **not** call a remember tool per fact. The only things you drive during setup are `openclaw totalreclaw status`, the pairing route `GET /plugin/totalreclaw/pair/init` and `/totalreclaw-restart` (autonomous reload if memory tools don't bind).
 
 **Run all install / verify steps silently** except for the user-visible lines explicitly listed below — those are the ONLY things you should write in chat. Tool calls happen; narration of those tool calls does not.
 
@@ -208,7 +208,7 @@ A successful run (exit `0`, human-readable status printed) is your verification.
 
 If `openclaw totalreclaw status` exits non-zero or reports `unknown command`, wait 5s and retry once (the install / SIGUSR1 reload may still be completing). If it still fails, tell the user the install didn't land and retry the install command you originally ran (stable: `openclaw plugins install @totalreclaw/totalreclaw`; RC: append `@rc`).
 
-> ⛔ **DO NOT use `npx` to run TotalReclaw commands.** `npx` fails inside OpenClaw's sandbox (no network egress for the package fetch, and the resolved binary path is wrong for a plugin that's already installed). Always use the **registered subcommand** `openclaw totalreclaw <command>` (e.g. `openclaw totalreclaw status`, `openclaw totalreclaw onboard --pair-only`) or the **native tool** `memory_search`. The only place a raw `node .../dist/cli/tr-cli.js` invocation is acceptable is the explicit fallback blocks below (the pair CLI fallback and the issue-#184 deadlock workaround), which define the path inline — never invent a resolver of your own and never reach for `npx`.
+> ⛔ **DO NOT use `npx` to run TotalReclaw commands.** `npx` fails inside OpenClaw's sandbox (no network egress for the package fetch, and the resolved binary path is wrong for a plugin that's already installed). Always use the **registered subcommand** `openclaw totalreclaw <command>` (e.g. `openclaw totalreclaw status`) or the **native tool** `memory_search`. The only place a raw `node .../dist/cli/tr-cli.js` invocation is acceptable is the explicit fallback blocks below (the pair CLI fallback and the issue-#184 deadlock workaround), which define the path inline — never invent a resolver of your own and never reach for `npx`.
 
 ### Step 3 — Check for existing credentials (silent unless found)
 
@@ -261,8 +261,9 @@ NEVER echo, generate, or ask the user to paste a recovery phrase in chat. NEVER 
    ```
    TotalReclaw: no credentials found. Run `openclaw totalreclaw pair` (or ask the agent to) to complete setup.
    ```
-   The agent then completes setup via one of the registered `openclaw totalreclaw` subcommands (bound during `register()` via `api.registerCli`) or the bundled script (`node .../dist/cli/tr-cli.js`, never a bare `tr`) — all equivalent:
-   - `openclaw totalreclaw pair` (remote/browser QR + PIN flow — the agent-facing path) or the in-process HTTP route `GET /plugin/totalreclaw/pair/init` above.
+   The agent then completes setup via one of the registered `openclaw totalreclaw` subcommands (bound during `register()` via `api.registerCli`) or the bundled script (`node .../dist/cli/tr-cli.js`, never a bare `tr`):
+   - The in-process HTTP route `GET /plugin/totalreclaw/pair/init` above: the agent-facing path.
+   - `openclaw totalreclaw pair` (remote/browser QR + PIN flow, in the user's own terminal).
    - `openclaw totalreclaw onboard` (local, at your own terminal — never driven by the agent; see "Phrase safety").
    - `openclaw totalreclaw status` to verify.
 

@@ -195,7 +195,10 @@ interface CliContext {
  */
 export function resolveCliMnemonicOrDie(creds: Record<string, unknown> | null): string {
   if (!creds) {
-    die('TotalReclaw is not set up. Run: node ~/.openclaw/extensions/totalreclaw/dist/cli/tr-cli.js pair --json');
+    die(
+      'TotalReclaw is not set up. Agent: GET http://localhost:<gateway-port>/plugin/totalreclaw/pair/init and give the user the url and pin. ' +
+        'User: run `openclaw totalreclaw pair` in your own terminal.',
+    );
   }
 
   const mnemonic =

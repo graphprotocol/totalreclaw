@@ -81,6 +81,15 @@ for (const [i, stale] of STALE_BANNERS.entries()) {
   assert(content === MEMORY_HEADER + note, 'a note below the banner that quotes the old text stays as it is');
 }
 
+{
+  const note = '> note: the old plugin said to run `tr remember "x"` in a shell\n';
+  const beside = MEMORY_HEADER.trimEnd() + '\n' + note + USER;
+  const r = load(beside);
+  assert(r.result === 'unchanged' && r.content === beside, 'current banner: a quoted note beside it stays as it is');
+  const after = load(`# Memory\n\n${STALE_BANNERS[0].join('\n')}\n>\n${note}`);
+  assert(after.content.endsWith(`>\n${note}`) && after.content.includes('memory_save'), 'a note after an empty ">" line stays as it is');
+}
+
 // ── Line endings and BOM ───────────────────────────────────────────────────
 for (const [i, stale] of STALE_BANNERS.entries()) {
   const mixed = stale.map((l, j) => l + (j % 2 ? '\r\n' : '\n')).join('');
@@ -171,15 +180,6 @@ assert(/ensureMemoryHeaderFile\([\s\S]*upgradeMemoryBanner/.test(wiring), 'index
 assert(wiring.includes('logger.warn(') && wiring.includes('memoryHeaderWarned'), 'index.ts warns once when the banner cannot be written');
 
 // ── Pairing text for the agent ─────────────────────────────────────────────
-for (const [name, from, to] of [
-  ['setup error message', 'function buildSetupErrorMsg()', 'const SETUP_ERROR_MSG'],
-  ['setup-pending banner', '## TotalReclaw setup pending', 'reserved for users running it'],
-]) {
-  const text = index.slice(index.indexOf(from), index.indexOf(to, index.indexOf(from)));
-  assert(text.includes('/plugin/totalreclaw/pair/init'), `${name}: names the in-process route for the agent`);
-  assert(!text.includes('--url-pin') && text.includes('openclaw totalreclaw pair'), `${name}: the CLI pair command is for the user's terminal only`);
-}
-
 // ── The phrase rule in every setup and pairing text ────────────────────────
 // Each sentence that speaks of the phrase either forbids it in chat or places
 // it in the user's browser or terminal. A text that asks for it in chat, or
@@ -191,6 +191,15 @@ const slice = (source: string, from: string, to: string): string => {
   assert(a !== -1 && b !== -1, `found the text from "${from}"`);
   return source.slice(a, b);
 };
+for (const [name, from, to] of [
+  ['setup error message', 'function buildSetupErrorMsg()', 'const SETUP_ERROR_MSG'],
+  ['setup-pending banner', '## TotalReclaw setup pending', '// One-time welcome message'],
+]) {
+  const text = slice(index, from, to);
+  assert(text.includes('/plugin/totalreclaw/pair/init'), `${name}: names the in-process route for the agent`);
+  assert(!text.includes('--url-pin') && text.includes('openclaw totalreclaw pair'), `${name}: the CLI pair command is for the user's terminal only`);
+}
+
 /** The string literals of a piece of source, joined. Comments are dropped. */
 const literals = (code: string): string =>
   [...code.replace(/^\s*\/\/.*$/gm, '').matchAll(/'((?:[^'\\\n]|\\.)*)'/g)].map((m) => m[1].replace(/\\n/g, '\n')).join('');
