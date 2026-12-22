@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Random values now come straight from the operating system.
+
 ### Added
 
 - **Import plan gate (#911): import is a Pro feature on the managed service.** New module `import_gate` with `import_tier_gate(managed, tier)`. Self-hosted: allowed (`self_hosted`). Managed service: allowed only when the tier, trimmed and lowercased, is exactly `pro` (`pro`). Any other tier is blocked (`import_is_pro_only`, normalized tier echoed). An unknown tier is also blocked (`tier_unknown`): the billing check failed, or the tier is empty. Fail closed. Clients word the message themselves, because the upgrade action differs per client.
