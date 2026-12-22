@@ -64,5 +64,12 @@ for (const [name, call] of Object.entries(ALL)) {
   check(messages.size === 1, `${name}: one message for every position`);
 }
 
+// A lone surrogate reaches Rust as U+FFFD. It is refused, never derived from.
+for (const [name, call] of Object.entries(ALL)) {
+  for (const phrase of [VECTOR.replace('winner', 'win\udcffner'), `${VECTOR}\udcff`, VECTOR.replace(' ', '\udcff')]) {
+    check(thrown(() => call(phrase)) instanceof Error, `${name}: a lone surrogate is refused`);
+  }
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

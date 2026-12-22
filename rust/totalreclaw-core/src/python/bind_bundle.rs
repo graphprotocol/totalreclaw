@@ -28,14 +28,18 @@ use crate::bundle;
 #[pyfunction]
 #[pyo3(name = "derive_bundle_from_mnemonic")]
 pub(crate) fn py_derive_bundle_from_mnemonic(
-    mnemonic: &str,
+    mnemonic: &Bound<'_, PyString>,
     chain_id: u64,
     provisioned_by: &str,
     smart_account: &str,
 ) -> PyResult<String> {
-    let derived =
-        bundle::derive_bundle_from_mnemonic(mnemonic, chain_id, provisioned_by, smart_account)
-            .map_err(to_pyerr)?;
+    let derived = bundle::derive_bundle_from_mnemonic(
+        phrase_str(mnemonic)?,
+        chain_id,
+        provisioned_by,
+        smart_account,
+    )
+    .map_err(to_pyerr)?;
     bundle::bundle_to_json(&derived).map_err(to_pyerr)
 }
 

@@ -17,7 +17,7 @@
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList};
+use pyo3::types::{PyBytes, PyDict, PyList, PyString};
 
 #[cfg(feature = "managed")]
 use crate::search;
@@ -39,6 +39,16 @@ use crate::kg_ffi::*;
 /// Convert our crate Error to a Python ValueError.
 fn to_pyerr(e: crate::Error) -> PyErr {
     PyValueError::new_err(e.to_string())
+}
+
+/// Read a recovery phrase. A Python `str` can hold a lone surrogate, and PyO3's
+/// `&str` extraction then raises a `UnicodeEncodeError` that carries the whole
+/// string. Refuse with a fixed text instead. Every function that derives from a
+/// phrase takes it through here, so none derives from replaced text.
+fn phrase_str<'a>(phrase: &'a Bound<'_, PyString>) -> PyResult<&'a str> {
+    phrase.to_str().map_err(|_| {
+        PyValueError::new_err("invalid BIP-39 mnemonic: the phrase is not valid Unicode")
+    })
 }
 
 /// Extract a `[u8; 32]` from a Python `bytes` object.

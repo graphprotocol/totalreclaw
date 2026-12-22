@@ -56,3 +56,26 @@ def test_no_word_of_the_phrase_in_the_exception(name):
 @pytest.mark.parametrize("name", CALLS)
 def test_one_message_for_every_position(name):
     assert len({str(refusal(name, with_wrong_word(i))) for i in range(12)}) == 1
+
+
+SURROGATE_PHRASES = {
+    "inside_a_word": VECTOR.replace("winner", "win\udcffner", 1),
+    "as_an_extra_word": VECTOR + " \udcff",
+    "at_the_end": VECTOR + "\udcff",
+    "as_a_separator": VECTOR.replace(" ", "\udcff", 1),
+}
+
+
+@pytest.mark.parametrize("form", SURROGATE_PHRASES)
+@pytest.mark.parametrize("name", CALLS)
+def test_lone_surrogate_is_refused_without_the_phrase(name, form):
+    """Refused by every entry point, the lenient one too.
+
+    Never a ``UnicodeEncodeError``: that exception object holds the whole input.
+    """
+    error = refusal(name, SURROGATE_PHRASES[form])
+    assert type(error) is ValueError
+    assert str(error) == "invalid BIP-39 mnemonic: the phrase is not valid Unicode"
+    assert error.args == (str(error),)
+    assert error.__context__ is None and error.__cause__ is None
+    assert not [w for w in WORDS if w in "".join(traceback.format_exception(error))]
