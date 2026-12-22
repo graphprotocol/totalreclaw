@@ -177,9 +177,9 @@ import { buildRelayHeaders } from './billing/relay-headers.js';
 import {
   readBillingCache,
   setBillingCacheReadOnly,
+  invalidateBillingCache,
   writeBillingCache,
   resolveRecallTopK,
-  BILLING_CACHE_PATH,
   type BillingCache,
 } from './billing/billing-cache.js';
 import { formatQuotaWarning } from './billing/quota-warning.js';
@@ -192,7 +192,6 @@ import {
   writeCredentialsJson,
   deleteCredentialsFile,
   isRunningInDocker,
-  deleteFileIfExists,
   resolveOnboardingState,
   writeOnboardingState,
   readPluginVersion,
@@ -1948,7 +1947,7 @@ async function storeExtractedFacts(
       // before_agent_start re-fetches and warns the user.
       const factErrMsg = err instanceof Error ? err.message : String(err);
       if (factErrMsg.includes('403') || factErrMsg.toLowerCase().includes('quota')) {
-        deleteFileIfExists(BILLING_CACHE_PATH);
+        invalidateBillingCache();
         logger.warn(`Quota exceeded — billing cache invalidated. ${factErrMsg}`);
         break; // Stop trying to store remaining facts — they'll all fail too
       }
@@ -1991,13 +1990,13 @@ async function storeExtractedFacts(
         // cache here too so the next session re-fetches and warns, matching
         // the old per-fact loop's behavior (#531 review follow-up).
         if (submitResult.errors.some((e) => e.includes('403') || e.toLowerCase().includes('quota'))) {
-          deleteFileIfExists(BILLING_CACHE_PATH);
+          invalidateBillingCache();
         }
       }
     } catch (err: unknown) {
       const errMsg = err instanceof Error ? err.message : String(err);
       if (errMsg.includes('403') || errMsg.toLowerCase().includes('quota')) {
-        deleteFileIfExists(BILLING_CACHE_PATH);
+        invalidateBillingCache();
         batchError = `Quota exceeded — billing cache invalidated. ${errMsg}`;
         logger.warn(batchError);
       } else {
@@ -2995,8 +2994,8 @@ const plugin = {
           // (tr-cli.ts) is a standalone Node script that does NOT import
           // the plugin runtime; importing index.ts from it would pull in
           // the entire gateway runtime. The registerCli subcommand runs
-          // INSIDE the gateway process, so the handlers are directly in
-          // scope — same pattern as `onboard` / `status` / `pair`.
+          // in the `openclaw` CLI process, which loads this module, so the
+          // handlers are in scope. That process is not the gateway (#642).
           //
           // JSON output: every subcommand accepts --json and emits a single
           // machine-parseable JSON line on stdout (agent-driven use). Plain
@@ -3123,6 +3122,8 @@ const plugin = {
             .option('--json', 'Emit machine-parseable JSON (required for agent shell calls)')
             .action(async (opts: { id?: string; json?: boolean }) => {
               try {
+                // This process may point at another relay than the gateway (#642).
+                setBillingCacheReadOnly();
                 await requireFullSetup(api.logger);
                 const statusResult = await handleImportStatus({ import_id: opts.id }, api.logger);
                 if (opts.json) {
@@ -3164,6 +3165,8 @@ const plugin = {
             .option('--json', 'Emit machine-parseable JSON (required for agent shell calls)')
             .action(async (importId: string, opts: { json?: boolean }) => {
               try {
+                // This process may point at another relay than the gateway (#642).
+                setBillingCacheReadOnly();
                 await requireFullSetup(api.logger);
                 const abortResult = await handleImportAbort({ import_id: importId }, api.logger);
                 if (opts.json) {
@@ -3198,6 +3201,8 @@ const plugin = {
             .option('--json', 'Emit machine-parseable JSON (required for agent shell calls)')
             .action(async (opts: { json?: boolean }) => {
               try {
+                // This process may point at another relay than the gateway (#642).
+                setBillingCacheReadOnly();
                 await requireFullSetup(api.logger);
 
                 if (!authKeyHex) {

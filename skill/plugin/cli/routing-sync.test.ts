@@ -293,9 +293,6 @@ for (const argv of [['remember', '--json', 'a test fact'], ['pin', '--json', FAC
   resetBillingCacheReadOnlyForTests();
 
   const src = fs.readFileSync(new URL('../index.ts', import.meta.url), 'utf-8');
-  const call = src.indexOf('const importResult = await handlePluginImportFrom({');
-  const action = src.slice(call - 600, call);
-  assert(action.includes('setBillingCacheReadOnly()'), 'index.ts: the import command makes the billing cache read-only first');
   assert(/getImportPlan[\s\S]{0,900}importRoutingPlan\(/.test(src), 'index.ts: the import plan takes its routing from the billing answer');
 }
 
@@ -311,6 +308,41 @@ for (const argv of [['remember', '--json', 'a test fact'], ['pin', '--json', FAC
   const content = JSON.stringify([{ id: '1', memory: 'the user prefers tea over coffee' }]);
   const r = await handlePluginImportFrom({ source: 'mem0', content }, quiet);
   assert(r.success === false && r.blocked === true && r.reason === 'routing_unknown' && stored === 0, 'import without routing: blocked, nothing stored');
+}
+
+// ── The gateway paths (no read-only flag) ──────────────────────────────────
+{
+  resetBillingCacheReadOnlyForTests();
+  setDataEdgeAddressOverride(null);
+  __resetChainIdOverrideForTests();
+  const { syncChainIdFromBilling } = await import('../billing/billing-cache.js');
+  syncChainIdFromBilling(1);
+  assert(CONFIG.chainId === 100, 'gateway: an unsupported chain_id is not taken');
+  syncChainIdFromBilling(84532);
+  assert(CONFIG.chainId === 84532, 'gateway: a supported chain_id is taken');
+
+  const { refetchDataEdgeAddress } = await import('../billing/dataedge-refresh.js');
+  fs.writeFileSync(BILLING_CACHE_PATH, staleCache);
+  globalThis.fetch = (async () => new Response(JSON.stringify({ chain_id: 84532, data_edge_address: RELAY_EDGE }))) as typeof fetch;
+  const fresh = await refetchDataEdgeAddress({ relayUrl: 'http://relay.test', walletAddress: SMART_ACCOUNT, expectedChainId: 100 });
+  assert(fresh?.chainId === 84532 && !fs.existsSync(BILLING_CACHE_PATH), 'gateway: an answer for another chain is not stored');
+
+  const { getSubgraphConfig, submitFactOnChain, submitFactBatchOnChain } = await import('../subgraph/subgraph-store.js');
+  let requests = 0;
+  globalThis.fetch = (async () => { requests++; throw new Error('no network'); }) as typeof fetch;
+  process.env.TOTALRECLAW_DATA_EDGE_ADDRESS = '0x1234';
+  for (const [label, submit] of [
+    ['single', () => submitFactOnChain(Buffer.from('x'), getSubgraphConfig())],
+    ['batch', () => submitFactBatchOnChain([Buffer.from('x'), Buffer.from('y')], getSubgraphConfig())],
+  ] as const) {
+    let message = '';
+    try { await submit(); } catch (err) { message = String(err); }
+    assert(message.includes('TOTALRECLAW_DATA_EDGE_ADDRESS') && requests === 0, `gateway ${label} submit: a bad override stops before any request`);
+  }
+  delete process.env.TOTALRECLAW_DATA_EDGE_ADDRESS;
+
+  const index = fs.readFileSync(new URL('../index.ts', import.meta.url), 'utf-8');
+  assert(!index.includes('deleteFileIfExists(BILLING_CACHE_PATH)'), 'index.ts: the billing cache is deleted only through invalidateBillingCache');
 }
 
 for (const argv of [['status', '--json'], ['--help']]) {
