@@ -65,7 +65,7 @@ def test_dropped_facts(logs, drop, text):
 async def test_extraction_with_a_lexical_bump(logs, extract):
     text = f"User will always prefer {SECRET} for holidays."
     reply = json.dumps({
-        "topics": [],
+        "topics": [f"holidays in {SECRET}"],
         "facts": [{"text": text, "type": "preference", "importance": 7, "action": "ADD",
                    "source": "user"}],
     })

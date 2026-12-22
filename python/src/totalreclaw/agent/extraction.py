@@ -1292,7 +1292,7 @@ async def extract_facts_llm(
     )
     topics, raw_facts = parse_merged_response_v1(response)
     if topics:
-        logger.info("extract_facts_llm: topics = %s", topics)
+        logger.info("extract_facts_llm: %d topics", len(topics))
 
     # Provenance filter (tag-don't-drop).
     facts = apply_provenance_filter_lax(raw_facts, conversation_text)
