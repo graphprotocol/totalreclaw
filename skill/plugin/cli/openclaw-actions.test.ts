@@ -17,27 +17,78 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const ACTIONS: Record<string, unknown[]> = {
-  'import from': ['mem0', { content: '[{"id":"1","memory":"the user likes tea"}]', dryRun: true, json: true }],
-  'import status': [{ json: true }],
-  'import abort': ['no-such-import', { json: true }],
-  upgrade: [{ json: true }],
+const ANSWERED_EDGE = '0x' + '2'.repeat(40);
+const CACHED_EDGE = '0x' + '9'.repeat(40);
+const TEA = '[{"id":"1","memory":"the user likes tea"}]';
+
+interface Scenario {
+  action: string;
+  args: unknown[];
+  /** The billing answer; 'stall' never answers, 'down' fails. */
+  billing?: 'stall' | 'down' | Record<string, unknown>;
+  cacheTier?: string;
+  env?: Record<string, string>;
+}
+
+const ANSWER = { tier: 'pro', chain_id: 100, data_edge_address: ANSWERED_EDGE };
+const REAL_IMPORT: Scenario = { action: 'import from', args: ['mem0', { content: TEA, json: true }] };
+const SCENARIOS: Record<string, Scenario> = {
+  'import from': { action: 'import from', args: ['mem0', { content: TEA, dryRun: true, json: true }] },
+  'import status': { action: 'import status', args: [{ json: true }] },
+  'import abort': { action: 'import abort', args: ['no-such-import', { json: true }] },
+  upgrade: { action: 'upgrade', args: [{ json: true }] },
+  'real import': REAL_IMPORT,
+  'real import, cache of another relay': { ...REAL_IMPORT, cacheTier: 'free' },
+  'real import, no contract in the answer': { ...REAL_IMPORT, billing: { tier: 'pro', chain_id: 100 } },
+  'real import, billing down, cached pro': { ...REAL_IMPORT, billing: 'down', cacheTier: 'pro', env: { TOTALRECLAW_DATA_EDGE_ADDRESS: ANSWERED_EDGE } },
+  'import status, stalled billing': { action: 'import status', args: [{ json: true }], billing: 'stall' },
 };
 
+interface Report {
+  billing: number;
+  sponsored: string[];
+  stdout: string;
+  ms: number;
+}
+
 async function child(name: string): Promise<void> {
-  let billing = 0;
+  const scenario = SCENARIOS[name];
+  const report: Report = { billing: 0, sponsored: [], stdout: '', ms: 0 };
   const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.includes('/v1/billing/status')) {
-      billing++;
-      return json({ tier: 'pro', chain_id: 100, data_edge_address: '0x' + '2'.repeat(40) });
+      report.billing++;
+      const answer = scenario.billing ?? ANSWER;
+      if (answer === 'down') throw new Error('network down');
+      if (answer === 'stall') {
+        // A real request holds a socket open; the timeout signal alone does not keep the process alive.
+        const socket = setInterval(() => {}, 1_000);
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            clearInterval(socket);
+            reject(init.signal!.reason);
+          });
+        });
+      }
+      return json(answer);
     }
     if (url.includes('/v1/billing/checkout')) return json({ checkout_url: 'http://checkout.test' });
     if (url.includes('/v1/register')) return json({ user_id: 'u-test', success: true });
+    if (!url.startsWith('http://relay.test') && init?.method !== 'POST') throw new Error('no network');
     const req = JSON.parse(String(init?.body ?? '{}'));
-    if (req.params?.[0]?.data?.startsWith('0x8cb84e18')) {
-      return json({ jsonrpc: '2.0', id: req.id ?? 1, result: '0x' + '0'.repeat(24) + 'a1'.repeat(20) });
+    const reply = (result: unknown) => json({ jsonrpc: '2.0', id: req.id ?? 1, result });
+    if (req.params?.[0]?.data?.startsWith('0x8cb84e18')) return reply('0x' + '0'.repeat(24) + 'a1'.repeat(20));
+    if (req.method === 'pimlico_getUserOperationGasPrice') return reply({ fast: { maxFeePerGas: '0x1', maxPriorityFeePerGas: '0x1' } });
+    if (req.method === 'eth_getCode') return reply('0x1234');
+    if (req.method === 'eth_call') return reply('0x0');
+    if (req.method === 'eth_estimateUserOperationGas') {
+      return reply({ callGasLimit: '0x10000', verificationGasLimit: '0x10000', preVerificationGas: '0x10000' });
+    }
+    if (req.method) {
+      // The write stops here; its callData names the contract.
+      if (req.params?.[0]?.callData) report.sponsored.push(String(req.params[0].callData).toLowerCase());
+      return json({ jsonrpc: '2.0', id: req.id ?? 1, error: { message: 'stop here' } });
     }
     return json({ data: { facts: [] } });
   }) as typeof fetch;
@@ -68,8 +119,13 @@ async function child(name: string): Promise<void> {
     registerCli: (cb: (ctx: { program: unknown }) => unknown) => { cli = cb; },
   } as unknown as Parameters<typeof plugin.register>[0]);
   await cli!({ program: new Cmd('') });
-  await actions.get(name)!(...ACTIONS[name]);
-  process.stderr.write(`\nbilling-requests=${billing}\n`);
+  const write = process.stdout.write;
+  process.stdout.write = ((chunk: string) => { report.stdout += chunk; return true; }) as typeof process.stdout.write;
+  const started = Date.now();
+  await actions.get(scenario.action)!(...scenario.args);
+  report.ms = Date.now() - started;
+  process.stdout.write = write;
+  process.stderr.write(`\nreport=${JSON.stringify(report)}\n`);
   process.exit(0);
 }
 
@@ -82,7 +138,7 @@ function parent(): void {
     console.log(`${cond ? 'ok' : 'not ok'} ${n} - ${name}`);
   };
   const self = fileURLToPath(import.meta.url);
-  for (const name of Object.keys(ACTIONS)) {
+  for (const [name, scenario] of Object.entries(SCENARIOS)) {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-actions-'));
     const dir = path.join(home, '.totalreclaw');
     fs.mkdirSync(dir);
@@ -94,7 +150,7 @@ function parent(): void {
     }));
     fs.chmodSync(path.join(dir, 'credentials.json'), 0o600);
     const cache = path.join(dir, 'billing-cache.json');
-    const before = JSON.stringify({ tier: 'free', chain_id: 100, data_edge_address: '0x' + '9'.repeat(40), checked_at: Date.now() });
+    const before = JSON.stringify({ tier: scenario.cacheTier ?? 'free', chain_id: 100, data_edge_address: CACHED_EDGE, checked_at: Date.now() });
     fs.writeFileSync(cache, before);
     const r = spawnSync(process.execPath, [...process.execArgv, self, name], {
       encoding: 'utf-8',
@@ -105,10 +161,27 @@ function parent(): void {
         TOTALRECLAW_SERVER_URL: 'http://relay.test',
         TOTALRECLAW_CREDENTIALS_PATH: path.join(dir, 'credentials.json'),
         TOTALRECLAW_DISABLE_EMBEDDER_PREFETCH: '1',
+        ...scenario.env,
       },
     });
-    const setUp = /billing-requests=[1-9]/.test(r.stderr);
+    const line = r.stderr.split('\n').find((l) => l.startsWith('report='));
+    const report: Report = line ? JSON.parse(line.slice(7)) : { billing: 0, sponsored: [], stdout: '', ms: 0 };
+    const setUp = report.billing > 0;
     assert(setUp, `${name}: setup ran${setUp ? '' : ` — ${r.stdout} ${r.stderr.slice(-600)}`}`);
+    const got = `${report.stdout.slice(0, 300)} sponsored=${report.sponsored.length} ms=${report.ms}`;
+    if (name === 'real import' || name === 'real import, cache of another relay') {
+      const data = report.sponsored.join();
+      assert(data.includes(ANSWERED_EDGE.slice(2)) && !data.includes(CACHED_EDGE.slice(2)), `${name}: writes to the answered contract (${got})`);
+    }
+    if (name === 'real import, no contract in the answer') {
+      assert(report.stdout.includes('routing_unknown') && report.sponsored.length === 0, `${name}: routing_unknown, nothing written (${got})`);
+    }
+    if (name === 'real import, billing down, cached pro') {
+      assert(report.stdout.includes('tier_unknown') && report.sponsored.length === 0, `${name}: tier_unknown, nothing written (${got})`);
+    }
+    if (name === 'import status, stalled billing') {
+      assert(setUp && report.ms < 20_000, `${name}: does not hang (${got})`);
+    }
     assert(fs.existsSync(cache) && fs.readFileSync(cache, 'utf-8') === before, `${name}: the billing cache is as it was`);
     fs.rmSync(home, { recursive: true, force: true });
   }

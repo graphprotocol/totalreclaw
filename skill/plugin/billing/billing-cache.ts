@@ -11,12 +11,9 @@
  * This module:
  *   - reads/writes `~/.totalreclaw/billing-cache.json` (path from CONFIG)
  *   - exports `BillingCache`, `BILLING_CACHE_PATH`, `BILLING_CACHE_TTL`
- *   - keeps the chain-id override in sync with the relay's authoritative
- *     `chain_id` (after ops-1 both tiers are on Gnosis 100; the client consumes
- *     the relay value verbatim — see `syncChainIdFromBilling`)
- *   - keeps the DataEdge-address override in sync with the relay's
- *     authoritative `data_edge_address` (staging vs prod contract; consumed
- *     verbatim — see `syncDataEdgeAddressFromBilling`, #460)
+ *   - keeps the chain-id and DataEdge-address overrides in sync with the
+ *     relay's authoritative `chain_id` and `data_edge_address`, as one pair
+ *     (see `applyBillingRouting`)
  *   - does NOT import anything that performs outbound I/O
  *
  * Do NOT add any outbound-request call to this file — a single match for
@@ -28,7 +25,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { CONFIG, setChainIdOverride, setDataEdgeAddressOverride } from '../config.js';
-import { isDataEdgeAddress, isSupportedChainId } from './routing.js';
+import { readRouting } from './routing.js';
 
 /**
  * Set by processes that are not the gateway (`tr`, `openclaw totalreclaw
@@ -89,51 +86,31 @@ export interface BillingCache {
 }
 
 // ---------------------------------------------------------------------------
-// Chain-id sync
+// Routing sync
 // ---------------------------------------------------------------------------
 
 /**
- * Apply the relay's authoritative `chain_id` to the runtime chain override.
- *
- * After ops-1 (2026-06-05) both tiers run on Gnosis (chain 100) and the relay
- * returns an authoritative `chain_id` in `/v1/billing/status`. The client MUST
- * consume that verbatim — the old tier→chain derivation (Free ⇒ 84532 Base
- * Sepolia) was retired two-tier logic that mis-signed FREE-tier UserOps
- * against the wrong chain and queried a Base-Sepolia RPC for a Gnosis-deployed
- * sender, producing deterministic AA10 (#402).
- *
- * A missing / non-finite `chain_id` (older relay, partial payload) defaults to
- * 100 — never 84532. Called from `readBillingCache` and `writeBillingCache` so
- * every cache read or write keeps the override in sync. Idempotent.
+ * Apply the relay's routing from a billing answer: `chain_id` (#402) and
+ * `data_edge_address` (#460), consumed verbatim. Only a whole valid pair is
+ * applied (`readRouting`). Anything else leaves the current overrides as they
+ * are, so one bad answer never sends writes back to the contract built into
+ * the core, or signs for one chain with another chain's contract (#642).
+ * `TOTALRECLAW_DATA_EDGE_ADDRESS` still wins over the override.
  */
-export function syncChainIdFromBilling(chainId: number | undefined): void {
-  setChainIdOverride(isSupportedChainId(chainId) ? chainId : 100);
+function applyBillingRouting(cache: BillingCache): void {
+  const routing = readRouting({ ...cache });
+  if (!('address' in routing)) return;
+  setChainIdOverride(routing.chainId);
+  setDataEdgeAddressOverride(routing.address);
 }
 
-// ---------------------------------------------------------------------------
-// DataEdge-address sync
-// ---------------------------------------------------------------------------
-
-/**
- * Apply the relay's authoritative `data_edge_address` to the runtime DataEdge
- * override. Mirrors `syncChainIdFromBilling`.
- *
- * The relay routes each environment to its own DataEdge (staging is on-chain
- * isolated). If the client ignores this and uses the WASM-baked default (the
- * PROD DataEdge), writes against the staging relay mine on the prod contract
- * while reads come from the staging subgraph → empty recall + phantom
- * "stored=N" success (#460).
- *
- * A missing / malformed `data_edge_address` (older relay, partial payload,
- * junk) clears the override (`null`) so resolution falls through to the WASM
- * default — never a stale value. Only a plausible address
- * (`0x` + 40 hex) is honored. Called from `readBillingCache` and
- * `writeBillingCache` so every cache read or write keeps the override in sync.
- * Idempotent. The explicit env override (`TOTALRECLAW_DATA_EDGE_ADDRESS`)
- * still wins — it is the first term in `getSubgraphConfig`.
- */
-export function syncDataEdgeAddressFromBilling(address: string | undefined): void {
-  setDataEdgeAddressOverride(isDataEdgeAddress(address) ? address : null);
+/** `next` with its routing fields only if they are a valid pair; else the pair saved before, if any. */
+function withValidRouting(next: BillingCache): BillingCache {
+  if ('address' in readRouting({ ...next })) return next;
+  const { chain_id: _chain, data_edge_address: _address, ...rest } = next;
+  const before = readCacheFile();
+  const saved = before ? readRouting({ ...before }) : null;
+  return saved && 'address' in saved ? { ...rest, chain_id: saved.chainId, data_edge_address: saved.address } : rest;
 }
 
 // ---------------------------------------------------------------------------
@@ -171,29 +148,42 @@ export function resolveRecallTopK(
 // Read / write
 // ---------------------------------------------------------------------------
 
+/** The cache file as it is, whatever its age. */
+function readCacheFile(): BillingCache | null {
+  try {
+    if (!fs.existsSync(BILLING_CACHE_PATH)) return null;
+    return JSON.parse(fs.readFileSync(BILLING_CACHE_PATH, 'utf-8')) as BillingCache;
+  } catch {
+    return null;
+  }
+}
+
+function readFreshCache(): BillingCache | null {
+  const raw = readCacheFile();
+  if (!raw?.checked_at || Date.now() - raw.checked_at > BILLING_CACHE_TTL) return null;
+  return raw;
+}
+
 /**
  * Read the on-disk billing cache. Returns `null` if the file is missing,
  * corrupt, or older than `BILLING_CACHE_TTL`.
  *
- * On a successful read, the chain-id override is synced from the cached
- * tier so subsequent UserOp signing picks the right chain even after a
- * process restart.
+ * On a successful read in the gateway, the routing overrides are synced from
+ * the cached pair, so they survive a process restart.
  */
 export function readBillingCache(): BillingCache | null {
-  try {
-    if (!fs.existsSync(BILLING_CACHE_PATH)) return null;
-    const raw = JSON.parse(fs.readFileSync(BILLING_CACHE_PATH, 'utf-8')) as BillingCache;
-    if (!raw.checked_at || Date.now() - raw.checked_at > BILLING_CACHE_TTL) return null;
-    // Keep chain + DataEdge overrides in sync with the persisted authoritative
-    // values across process restarts.
-    if (!readOnly) {
-      syncChainIdFromBilling(raw.chain_id);
-      syncDataEdgeAddressFromBilling(raw.data_edge_address);
-    }
-    return raw;
-  } catch {
-    return null;
-  }
+  const raw = readFreshCache();
+  if (raw && !readOnly) applyBillingRouting(raw);
+  return raw;
+}
+
+/**
+ * The cached plan, for the import gate when billing did not answer. Applies no
+ * routing. `null` in a process that is not the gateway: the cache may be from
+ * another relay (#642).
+ */
+export function cachedPlanTier(): string | null {
+  return readOnly ? null : (readFreshCache()?.tier ?? null);
 }
 
 /**
@@ -212,23 +202,20 @@ export function invalidateBillingCache(): void {
 }
 
 /**
- * Persist a billing response to disk (best-effort) and sync the chain-id
- * override. A disk-write failure does NOT block chain sync — in-process
- * UserOp signing must pick up the new chain immediately.
+ * Persist a billing response to disk (best-effort) and apply its routing. A
+ * disk-write failure does NOT block the routing — in-process UserOp signing
+ * must pick up a new chain immediately. Invalid routing fields are not saved.
  */
 export function writeBillingCache(cache: BillingCache): void {
+  const next = withValidRouting(cache);
   if (!readOnly) {
     try {
       const dir = path.dirname(BILLING_CACHE_PATH);
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(BILLING_CACHE_PATH, JSON.stringify(cache));
+      fs.writeFileSync(BILLING_CACHE_PATH, JSON.stringify(next));
     } catch {
       // Best-effort — don't block on cache write failure.
     }
   }
-  // Sync chain + DataEdge overrides AFTER the write so in-process UserOp
-  // signing + subgraph reads pick up the correct chain and contract
-  // immediately, even if the disk write failed.
-  syncChainIdFromBilling(cache.chain_id);
-  syncDataEdgeAddressFromBilling(cache.data_edge_address);
+  applyBillingRouting(next);
 }
