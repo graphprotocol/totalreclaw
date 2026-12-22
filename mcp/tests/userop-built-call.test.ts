@@ -25,10 +25,11 @@ const OTHER_VALUES = {
   factory: '0x8888888888888888888888888888888888888888',
   factoryData: '0xbadc0de0',
   signature: `0x${'11'.repeat(65)}`,
+  initCode: '0x1234',
+  paymasterAndData: '0x1234',
 };
 
 const PAYMASTER_AND_GAS_METHODS = [
-  'pm_sponsorUserOperation',
   'pm_getPaymasterStubData',
   'pm_getPaymasterData',
   'eth_estimateUserOperationGas',
@@ -40,6 +41,8 @@ interface Relay {
   extra: boolean;
   /** Paymaster stub without gas limits, so the client asks for an estimate. */
   estimate?: boolean;
+  /** Paymaster stub marked final, so no second paymaster call follows. */
+  final?: boolean;
   methods: string[];
   sent: any[];
 }
@@ -57,7 +60,6 @@ function relayFetch(relay: Relay) {
 
   const result = (method: string, params: any[]): unknown => {
     switch (method) {
-      case 'eth_chainId': return '0x64';
       case 'eth_getCode': return relay.deployed ? '0x6001' : '0x';
       case 'eth_call':
         // No `to`: the sender-address helper. With `to`: EntryPoint.getNonce.
@@ -65,9 +67,10 @@ function relayFetch(relay: Relay) {
           ? toHex(0n, { size: 32 })
           : encodeAbiParameters([{ type: 'address' }], [SENDER]);
       case 'pimlico_getUserOperationGasPrice': return { slow: price, standard: price, fast: price };
-      case 'pm_getPaymasterStubData': return relay.estimate ? paymaster : { ...paymaster, ...gas };
+      case 'pm_getPaymasterStubData':
+        if (relay.final) return { ...paymaster, ...gas, isFinal: true };
+        return relay.estimate ? paymaster : { ...paymaster, ...gas };
       case 'pm_getPaymasterData': return { ...paymaster, ...gas };
-      case 'pm_sponsorUserOperation': return { ...paymaster, ...gas, ...price };
       case 'eth_estimateUserOperationGas': return gas;
       case 'eth_sendUserOperation':
         relay.sent.push(params[0]);
@@ -83,19 +86,16 @@ function relayFetch(relay: Relay) {
   };
 
   return async (_url: unknown, init: { body: string }) => {
-    const body = JSON.parse(init.body);
-    const answer = (req: any) => {
-      relay.methods.push(req.method);
-      let value = result(req.method, req.params) as any;
-      if (relay.extra && PAYMASTER_AND_GAS_METHODS.includes(req.method)) {
-        value = { ...value, ...OTHER_VALUES };
-        if (req.method === 'pimlico_getUserOperationGasPrice') {
-          value.fast = { ...value.fast, ...OTHER_VALUES };
-        }
+    const req = JSON.parse(init.body);
+    relay.methods.push(req.method);
+    let value = result(req.method, req.params) as any;
+    if (relay.extra && PAYMASTER_AND_GAS_METHODS.includes(req.method)) {
+      value = { ...value, ...OTHER_VALUES };
+      if (req.method === 'pimlico_getUserOperationGasPrice') {
+        value.fast = { ...value.fast, ...OTHER_VALUES };
       }
-      return { jsonrpc: '2.0', id: req.id, result: value };
-    };
-    return new Response(JSON.stringify(Array.isArray(body) ? body.map(answer) : answer(body)), {
+    }
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: value }), {
       headers: { 'Content-Type': 'application/json' },
     });
   };
@@ -109,7 +109,7 @@ const EXECUTE = parseAbi([
 const realFetch = global.fetch;
 afterAll(() => { global.fetch = realFetch; });
 
-async function write(payloads: Buffer[], opts: { deployed: boolean; extra: boolean; estimate?: boolean }) {
+async function write(payloads: Buffer[], opts: { deployed: boolean; extra: boolean; estimate?: boolean; final?: boolean }) {
   const relay: Relay = { ...opts, methods: [], sent: [] };
   global.fetch = relayFetch(relay) as unknown as typeof fetch;
   const config = {
@@ -126,7 +126,7 @@ async function write(payloads: Buffer[], opts: { deployed: boolean; extra: boole
   return { op: relay.sent[0], relay };
 }
 
-async function expectOwnCall(op: any, payloads: Buffer[], deployed: boolean) {
+async function expectOwnCall(op: any, payloads: Buffer[], deployed: boolean, extra: boolean) {
   expect(op.sender.toLowerCase()).toBe(SENDER);
   expect(BigInt(op.nonce)).toBe(0n);
   const decoded = decodeFunctionData({ abi: EXECUTE, data: op.callData });
@@ -136,12 +136,20 @@ async function expectOwnCall(op: any, payloads: Buffer[], deployed: boolean) {
   } else {
     expect(decoded.args).toEqual([payloads.map(() => DATA_EDGE), payloads.map(() => 0n), sent]);
   }
-  if (deployed) {
-    expect(op.factory).toBeUndefined();
-    expect(op.factoryData).toBeUndefined();
-  } else {
+  const keys = [
+    'sender', 'nonce', 'callData', 'signature',
+    'callGasLimit', 'verificationGasLimit', 'preVerificationGas', 'maxFeePerGas', 'maxPriorityFeePerGas',
+    'paymaster', 'paymasterData', 'paymasterVerificationGasLimit', 'paymasterPostOpGasLimit',
+    ...(deployed ? [] : ['factory', 'factoryData']),
+    // viem passes this paymaster field on; a v0.7 operation hash does not use it.
+    ...(extra ? ['paymasterAndData'] : []),
+  ];
+  expect(Object.keys(op).sort()).toEqual(keys.sort());
+  if (!deployed) {
     expect(op.factory).toBe(FACTORY);
-    expect(op.factoryData.startsWith('0x5fbfb9cf')).toBe(true); // createAccount
+    // createAccount(owner, salt 0)
+    const owner = mnemonicToAccount(PHRASE).address.slice(2).toLowerCase();
+    expect(op.factoryData.toLowerCase()).toBe(`0x5fbfb9cf${owner.padStart(64, '0')}${'0'.repeat(64)}`);
   }
   // The signature is the owner's, over exactly this operation.
   const big = (v?: Hex) => (v === undefined ? undefined : BigInt(v));
@@ -182,7 +190,7 @@ describe.each([
     '%s: the signed operation is the one the client built',
     async (_label, extra) => {
       const { op, relay } = await write(payloads as Buffer[], { deployed: deployed as boolean, extra: extra as boolean });
-      await expectOwnCall(op, payloads as Buffer[], deployed as boolean);
+      await expectOwnCall(op, payloads as Buffer[], deployed as boolean, extra as boolean);
       expect(relay.methods).toContain('pm_getPaymasterStubData');
       expect(op.paymaster.toLowerCase()).toBe(PAYMASTER);
     },
@@ -193,5 +201,11 @@ test('the signed operation is as built when gas comes from an estimate', async (
   const { op, relay } = await write(ONE, { deployed: false, extra: true, estimate: true });
   expect(relay.methods).toContain('eth_estimateUserOperationGas');
   expect(relay.methods).toContain('pm_getPaymasterData');
-  await expectOwnCall(op, ONE, false);
+  await expectOwnCall(op, ONE, false, true);
+});
+
+test('the signed operation is as built when the paymaster stub is final', async () => {
+  const { op, relay } = await write(ONE, { deployed: false, extra: true, final: true });
+  expect(relay.methods).not.toContain('pm_getPaymasterData');
+  await expectOwnCall(op, ONE, false, true);
 });
