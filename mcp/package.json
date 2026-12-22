@@ -44,13 +44,8 @@
     "@totalreclaw/core": "^2.8.0",
     "permissionless": "^0.3.4",
     "tslib": "^2.8.1",
-    "viem": "^2.47.0",
+    "viem": "^2.57.18",
     "ws": "^8.18.3"
-  },
-  "overrides": {
-    "permissionless": {
-      "ox": "^0.14.17"
-    }
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "^2.1.0",
