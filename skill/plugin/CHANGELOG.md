@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [3.5.0] - unreleased
 
+### Fixed
+
+- **The standalone CLI no longer writes to the built-in DataEdge contract (#642).** `tr-cli.js` never asked billing, so its writes went to the address compiled into the core, which is the production one. It now asks the relay for `data_edge_address` and `chain_id` on every run, without using the billing cache. If there is no valid answer it stops before it writes, unless `TOTALRECLAW_DATA_EDGE_ADDRESS` is set. This also applies to `export`, which now needs the billing endpoint to answer.
+
 ### Added
 
 - **Import is Pro-only on the managed service (#911).** `openclaw totalreclaw import from <source>` (and the auto-resume of an interrupted import) now asks the import plan gate before it extracts or stores anything. The gate is core `importTierGate`, with a local copy of the same rules until the pinned `@totalreclaw/core` ships it. Free accounts get `blocked: true`, `reason: "import_is_pro_only"` and a pointer to `openclaw totalreclaw upgrade`. If neither the relay nor a recent billing cache can say which plan the account is on, the import is blocked with `reason: "tier_unknown"`. A dry run (`--dry-run`) still works on every plan. Self-hosted mode is not gated. A blocked auto-resume logs a warning; when the account is not Pro, the saved import is marked `failed`, so it is not retried on every gateway start (an unknown plan stays resumable).

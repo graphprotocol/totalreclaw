@@ -244,7 +244,7 @@ Self-hosted deployments can still set the following as env-var fallbacks — on 
 | `TOTALRECLAW_RECALL_TOP_K` | Results returned per recall (after reranking) | `16` |
 | `CANDIDATE_POOL_MAX_FREE` | Search candidate-pool size (free / unknown tier) | `250` (Hermes) / `100` (ZeroClaw) |
 | `CANDIDATE_POOL_MAX_PRO` | Search candidate-pool size (pro tier) | `250` |
-| `TOTALRECLAW_DATA_EDGE_ADDRESS` | DataEdge contract address (self-hosted chain only) | Built-in |
+| `TOTALRECLAW_DATA_EDGE_ADDRESS` | DataEdge contract address. Overrides the relay's billing answer. For a self-hosted chain, or when the OpenClaw plugin CLI cannot get the address from the relay | From the relay |
 | `TOTALRECLAW_ENTRYPOINT_ADDRESS` | ERC-4337 EntryPoint (self-hosted chain only) | v0.7 address |
 | `TOTALRECLAW_RPC_URL` | Alternative RPC URL (self-hosted chain only) | Relay bundler |
 

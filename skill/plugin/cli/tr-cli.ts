@@ -67,6 +67,7 @@ import {
   type FactPayload,
 } from '../subgraph/subgraph-store.js';
 import { exportAllFacts } from './tr-cli-export-helper.js';
+import { syncRoutingFromBilling } from './routing-sync.js';
 
 // Curation (#563): pin / unpin / retype / set_scope. The pure operations +
 // their tests already existed in memory/ — this CLI surface is the WIRING that
@@ -266,6 +267,18 @@ async function buildContext(): Promise<CliContext> {
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     die(`Failed to derive Smart Account address: ${msg}`);
+  }
+
+  // Which contract and chain to write to (#642). Fails closed.
+  try {
+    await syncRoutingFromBilling({
+      relayUrl: SERVER_URL,
+      walletAddress,
+      authKeyHex,
+      warn: (message) => process.stderr.write(`tr: ${message}\n`),
+    });
+  } catch (err) {
+    die(err instanceof Error ? err.message : String(err));
   }
 
   return {
@@ -804,7 +817,7 @@ async function cmdSetScope(rawArgs: string[]): Promise<void> {
 // Dispatch
 // ---------------------------------------------------------------------------
 
-async function main(): Promise<void> {
+export async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const cmd = args[0];
 
