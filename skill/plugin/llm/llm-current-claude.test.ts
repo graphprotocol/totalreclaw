@@ -154,6 +154,10 @@ await ok('Anthropic format waits 120 s and repeats a timed-out call once', async
   assert.ok((await timeOut(anthropic)) instanceof LLMUpstreamOutageError);
   assert.deepEqual(timeouts, [120_000, 120_000]);
 });
+await ok('Claude through an OpenAI-format API gets the same 120 s and one repeat', async () => {
+  await timeOut(claude);
+  assert.deepEqual(timeouts, [120_000, 120_000]);
+});
 await ok('OpenAI format keeps 30 s and the full retry count', async () => {
   await timeOut({ ...claude, model: 'x/y' });
   assert.deepEqual(timeouts, [30_000, 30_000, 30_000, 30_000]);

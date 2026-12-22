@@ -768,7 +768,7 @@ export interface ChatCompletionOptions {
     warn?: (msg: string) => void;
     debug?: (msg: string) => void;
   };
-  /** Timeout per attempt in ms (default 120_000 for the Anthropic format, else 30_000). */
+  /** Timeout per attempt in ms (default 120_000 for Claude in either API format, else 30_000). */
   timeoutMs?: number;
   /**
    * Ask for structured output. OpenAI-format providers that take it get a
@@ -944,7 +944,7 @@ export function zaiFallbackBaseUrl(currentBaseUrl: string): string | null {
 export const ANTHROPIC_MIN_MAX_TOKENS = 16_000;
 
 /**
- * Default wait per attempt for the Anthropic format (#917): a model that thinks
+ * Default wait per attempt for Claude, in either API format (#917): a model that thinks
  * takes longer than 30 s. An attempt that waits this long is repeated once at most.
  */
 export const ANTHROPIC_TIMEOUT_MS = 120_000;
@@ -989,7 +989,8 @@ export async function chatCompletion(
   const capMs = Math.max(1000, options?.retry?.capMs ?? DEFAULT_RETRY_CAP_MS);
   const randomFn = options?.retry?.random ?? Math.random;
   const nowFn = options?.retry?.now ?? Date.now;
-  const timeoutMs = options?.timeoutMs ?? (config.apiFormat === 'anthropic' ? ANTHROPIC_TIMEOUT_MS : 30_000);
+  const claude = config.apiFormat === 'anthropic' || isClaudeViaOpenAIFormat(config.model);
+  const timeoutMs = options?.timeoutMs ?? (claude ? ANTHROPIC_TIMEOUT_MS : 30_000);
   let timeouts = 0;
   const logger = options?.logger;
 

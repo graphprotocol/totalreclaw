@@ -161,6 +161,11 @@ describe('timeouts', () => {
     expect(calls).toHaveLength(2);
   });
 
+  test('Claude through an OpenAI-format API gets the same 120 s and one repeat', async () => {
+    await run(openai('anthropic/claude-sonnet-5.6'));
+    expect(spy.mock.calls.map((c) => c[0])).toEqual([120_000, 120_000]);
+  });
+
   test('OpenAI format keeps 30 s and the full retry count', async () => {
     await run(openai('gpt-4.1-mini'));
     expect(spy.mock.calls.map((c) => c[0])).toEqual([30_000, 30_000, 30_000, 30_000]);

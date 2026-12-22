@@ -570,7 +570,7 @@ export interface ChatCompletionOptions {
     warn?: (msg: string) => void;
     debug?: (msg: string) => void;
   };
-  /** Timeout per attempt in ms (default 120_000 for the Anthropic format, else 30_000). */
+  /** Timeout per attempt in ms (default 120_000 for Claude in either API format, else 30_000). */
   timeoutMs?: number;
   /** OpenAI-format only: `response_format` body field (JSON mode or a strict JSON schema). Ignored for Anthropic. */
   responseFormat?: Record<string, unknown>;
@@ -624,7 +624,7 @@ export class LLMUpstreamOutageError extends Error {
 export const ANTHROPIC_MIN_MAX_TOKENS = 16_000;
 
 /**
- * Default wait per attempt for the Anthropic format (#917): a model that thinks
+ * Default wait per attempt for Claude, in either API format (#917): a model that thinks
  * takes longer than 30 s. An attempt that waits this long is repeated once at most.
  */
 export const ANTHROPIC_TIMEOUT_MS = 120_000;
@@ -689,7 +689,8 @@ export async function chatCompletion(
   const attempts = Math.max(1, options?.retry?.attempts ?? 5);
   const baseDelayMs = Math.max(100, options?.retry?.baseDelayMs ?? 2000);
   const budgetMs = Math.max(100, options?.retry?.budgetMs ?? DEFAULT_RETRY_BUDGET_MS);
-  const timeoutMs = options?.timeoutMs ?? (config.apiFormat === 'anthropic' ? ANTHROPIC_TIMEOUT_MS : 30_000);
+  const claude = config.apiFormat === 'anthropic' || isClaudeViaOpenAIFormat(config.model);
+  const timeoutMs = options?.timeoutMs ?? (claude ? ANTHROPIC_TIMEOUT_MS : 30_000);
   let timeouts = 0;
   const logger = options?.logger;
 
