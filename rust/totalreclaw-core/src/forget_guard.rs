@@ -89,6 +89,12 @@
 //!
 //! The first matching entry, in list order, wins.
 //!
+//! ## Complete forget (#934)
+//!
+//! [`mentions_forgotten`], [`is_forgotten_note`], [`split_units`] and
+//! [`check_forgotten_write`] compare words only and need no embedding. The
+//! vault sweep that uses them is in [`crate::forget_sweep`].
+//!
 //! ## Release
 //!
 //! An explicit remember of a forgotten fact brings it back, so the client
@@ -108,6 +114,7 @@
 //! "outdated", "memory", "named", "called"). A kept token is an anchor when
 //! its original first character is uppercase or any character is numeric.
 
+use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
@@ -117,6 +124,7 @@ use unicode_normalization::char::is_combining_mark;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::fingerprint::normalize_text;
+use crate::write_gate::normalize_fact_text;
 
 /// Minimum cosine for a `subset` match (candidate adds no content word).
 pub const SUBSET_MIN_COSINE: f64 = 0.70;
@@ -341,7 +349,7 @@ pub const RELATION_WORDS: &[&str] = &[
 ];
 
 /// A fact the user explicitly forgot, as the client's ledger holds it.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct ForgottenEntry {
     /// On-chain id of the tombstoned fact.
     pub id: String,
@@ -351,6 +359,15 @@ pub struct ForgottenEntry {
     /// Decrypted embedding of the forgotten fact, if known.
     #[serde(default)]
     pub embedding: Option<Vec<f64>>,
+}
+
+/// Ids only: the text and the embedding are memory content.
+impl std::fmt::Debug for ForgottenEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ForgottenEntry")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Why a candidate was matched to a forgotten entry.
@@ -448,6 +465,24 @@ fn candidate_clauses(text: &str) -> Vec<(BTreeSet<String>, usize)> {
     out
 }
 
+/// The `paraphrase` rule (see the module docs). Each side is its content
+/// tokens and anchor tokens.
+pub(crate) fn is_paraphrase(
+    entry: (&BTreeSet<String>, &BTreeSet<String>),
+    cand: (&BTreeSet<String>, &BTreeSet<String>),
+    cos: f64,
+) -> bool {
+    let ((entry_tokens, entry_anchors), (cand_tokens, cand_anchors)) = (entry, cand);
+    !entry_tokens.is_empty()
+        && !cand_tokens.is_empty()
+        && entry_tokens.is_disjoint(cand_tokens)
+        && entry_anchors.is_empty()
+        && cand_anchors.is_empty()
+        && !adds_relation_word(entry_tokens, cand_tokens)
+        && entry_tokens.len() != cand_tokens.len()
+        && cos >= PARAPHRASE_MIN_COSINE
+}
+
 /// Return the first forgotten entry that `text` restates, or `None`.
 ///
 /// `embedding` is the candidate's embedding; pass `None` when it could not be
@@ -487,12 +522,11 @@ pub fn match_forgotten(
             // Anchors (names, places, numbers) on either side mean the candidate
             // names something else or changed the value; equal token counts are a one-for-one swap
             // ("vegetarian" -> "vegan"); a new relation word is a new subject.
-            if entry_anchors.is_empty()
-                && cand_anchors.is_empty()
-                && !adds_relation
-                && entry_tokens.len() != cand_tokens.len()
-                && cos >= PARAPHRASE_MIN_COSINE
-            {
+            if is_paraphrase(
+                (&entry_tokens, &entry_anchors),
+                (&cand_tokens, &cand_anchors),
+                cos,
+            ) {
                 return Some(ForgottenMatch {
                     id: entry.id.clone(),
                     reason: "paraphrase".to_string(),
@@ -661,6 +695,309 @@ pub fn is_forget_request(text: &str) -> bool {
     forget_request_regexes()
         .iter()
         .any(|re| re.is_match(&folded))
+}
+
+// ---------------------------------------------------------------------------
+// Complete forget (#934): mentions, notes, sentence units, the write check
+// ---------------------------------------------------------------------------
+//
+// Spec: `docs/specs/totalreclaw/complete-forget.md` section 6.
+
+/// Words (lowercase, with the dot) after which a sentence split is not a split.
+const ABBREVIATIONS: &[&str] = &[
+    "dr.", "mr.", "mrs.", "ms.", "st.", "prof.", "sr.", "jr.", "vs.", "p.m.", "a.m.", "e.g.",
+    "i.e.",
+];
+
+/// True when `part` ends in a common abbreviation or an initial ("J.").
+fn ends_in_abbreviation(part: &str) -> bool {
+    let Some(last) = part.split_whitespace().next_back() else {
+        return false;
+    };
+    let initial = last.len() == 2 && last.ends_with('.') && last.as_bytes()[0].is_ascii_uppercase();
+    initial || ABBREVIATIONS.contains(&last.to_lowercase().as_str())
+}
+
+/// Byte ranges of the sentence units of `text`, in order. A unit ends at
+/// `. ! ? ;` followed by whitespace, or at a spaced em dash. The bytes between
+/// two units are the separator. One pass, linear in the length of `text`.
+pub(crate) fn unit_spans(text: &str) -> Vec<(usize, usize)> {
+    let start = text.len() - text.trim_start().len();
+    let end = text.trim_end().len();
+    if start >= end {
+        return Vec::new();
+    }
+    // `end` of the run of whitespace that starts at `from`.
+    let skip_ws = |from: usize| end - text[from..end].trim_start().len();
+
+    let mut parts: Vec<(usize, usize)> = Vec::new();
+    let mut part_start = start;
+    let mut previous = ' ';
+    let mut i = start;
+    while i < end {
+        let c = text[i..].chars().next().expect("index is on a char boundary");
+        if !c.is_whitespace() {
+            previous = c;
+            i += c.len_utf8();
+            continue;
+        }
+        let run_end = skip_ws(i);
+        let mut next = None;
+        if matches!(previous, '.' | '!' | '?' | ';') {
+            next = Some(run_end);
+        } else if text[run_end..end].starts_with('\u{2014}') {
+            let after = run_end + '\u{2014}'.len_utf8();
+            let after_end = skip_ws(after);
+            if after_end > after {
+                next = Some(after_end);
+            }
+        }
+        match next {
+            Some(n) => {
+                parts.push((part_start, i));
+                part_start = n;
+                previous = ' ';
+                i = n;
+            }
+            None => i = run_end,
+        }
+    }
+    parts.push((part_start, end));
+
+    // Join a part that ends mid-abbreviation to the next one.
+    let mut units: Vec<(usize, usize)> = Vec::new();
+    let mut joining = false;
+    for (from, to) in parts {
+        match units.last_mut() {
+            Some(last) if joining => last.1 = to,
+            _ => units.push((from, to)),
+        }
+        joining = ends_in_abbreviation(&text[from..to]);
+    }
+    units
+}
+
+/// The sentence units of `text`: the splitter of the Python `check_units`,
+/// without its limit of 4. Units without a content token are kept.
+pub fn split_units(text: &str) -> Vec<&str> {
+    unit_spans(text)
+        .into_iter()
+        .map(|(from, to)| &text[from..to])
+        .collect()
+}
+
+/// The tokens of one forgotten entry, computed once.
+pub(crate) struct Needle<'a> {
+    pub id: &'a str,
+    pub tokens: BTreeSet<String>,
+    pub anchors: BTreeSet<String>,
+    /// [`normalize_fact_text`] of the forgotten text.
+    norm: String,
+}
+
+pub(crate) fn needles(entries: &[ForgottenEntry]) -> Vec<Needle<'_>> {
+    entries
+        .iter()
+        .map(|e| {
+            let (tokens, anchors) = guard_tokens_with_anchors(&e.text);
+            Needle {
+                id: &e.id,
+                tokens,
+                anchors,
+                norm: normalize_fact_text(&e.text),
+            }
+        })
+        .collect()
+}
+
+/// `a` is the forgotten text's token set, `b` the other text's.
+fn overlaps(a: &BTreeSet<String>, b: &BTreeSet<String>) -> bool {
+    if a.is_empty() {
+        return false;
+    }
+    let shared = a.intersection(b).count();
+    shared == a.len() || (shared >= 2 && shared * 2 >= a.len())
+}
+
+/// One text, prepared to be compared with several needles.
+pub(crate) struct Haystack<'a> {
+    text: &'a str,
+    tokens: BTreeSet<String>,
+    clauses: OnceCell<Vec<(BTreeSet<String>, usize)>>,
+}
+
+impl<'a> Haystack<'a> {
+    pub(crate) fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            tokens: guard_tokens(text),
+            clauses: OnceCell::new(),
+        }
+    }
+
+    fn mentions(&self, needle: &Needle<'_>) -> bool {
+        if !overlaps(&needle.tokens, &self.tokens) {
+            return false;
+        }
+        if !adds_relation_word(&needle.tokens, &self.tokens) {
+            return true;
+        }
+        // The text also names someone else. It is still a mention when one
+        // clause speaks of the forgotten content and names nobody new.
+        self.clauses
+            .get_or_init(|| candidate_clauses(self.text))
+            .iter()
+            .any(|(tokens, _)| {
+                overlaps(&needle.tokens, tokens) && !adds_relation_word(&needle.tokens, tokens)
+            })
+    }
+
+    /// A hit: a mention, or the same [`normalize_fact_text`].
+    pub(crate) fn hits(&self, needle: &Needle<'_>) -> bool {
+        self.mentions(needle)
+            || (!needle.norm.is_empty() && normalize_fact_text(self.text) == needle.norm)
+    }
+}
+
+/// Id of the first forgotten entry that `text` mentions.
+///
+/// Let `A` be the entry's content tokens and `B` the text's. They overlap when
+/// `A` is not empty and either `A ⊆ B`, or they share at least 2 tokens that
+/// are at least half of `A`. A text that overlaps and adds a relation word
+/// counts only when one of its clauses overlaps without adding one.
+pub fn mentions_forgotten(text: &str, entries: &[ForgottenEntry]) -> Option<String> {
+    let hay = Haystack::new(text);
+    needles(entries)
+        .iter()
+        .find(|n| hay.mentions(n))
+        .map(|n| n.id.to_string())
+}
+
+const NOTE_PATTERNS: [&str; 2] = [
+    r"(?i)\b(?:forget|forgot|forgotten|delete[ds]?|deleting|deletion|remove[ds]?|removing|removal|erase[ds]?|erasing|erasure|purge[ds]?|wipe[ds]?)\b",
+    r"(?i)\b(?:memory|memories|facts?|remembered|vault|stored information)\b",
+];
+
+fn note_regexes() -> &'static [Regex; 2] {
+    static RES: OnceLock<[Regex; 2]> = OnceLock::new();
+    RES.get_or_init(|| NOTE_PATTERNS.map(|p| Regex::new(p).expect("note pattern compiles")))
+}
+
+/// Id of the first entry that a note about a deletion quotes.
+fn noted_entry(text: &str, entries: &[ForgottenEntry]) -> Option<String> {
+    let [deletion, memory] = note_regexes();
+    let units: Vec<Haystack<'_>> = split_units(text)
+        .into_iter()
+        .filter(|u| deletion.is_match(u) && memory.is_match(u))
+        .map(Haystack::new)
+        .collect();
+    needles(entries)
+        .iter()
+        .find(|n| units.iter().any(|u| u.mentions(n)))
+        .map(|n| n.id.to_string())
+}
+
+/// True when one sentence unit of `text` mentions a forgotten entry and also
+/// has both a deletion word and a memory word: a note that quotes the content.
+pub fn is_forgotten_note(text: &str, entries: &[ForgottenEntry]) -> bool {
+    noted_entry(text, entries).is_some()
+}
+
+/// Why a new write would bring forgotten content back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForgottenWriteKind {
+    /// A request to forget, whatever the ledger holds.
+    Request,
+    /// A note about a deletion that quotes the forgotten content.
+    Note,
+    /// A restatement ([`match_forgotten`]).
+    Restates,
+}
+
+/// Result of [`check_forgotten_write`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ForgottenWrite {
+    pub decision: ForgottenWriteKind,
+    /// The ledger entry concerned. `None` for [`ForgottenWriteKind::Request`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+}
+
+/// The check every write path runs, or `None` when the write is fine.
+///
+/// Order: `request`, `note`, `restates`. Each looks at the whole text, then at
+/// each sentence unit. `embedding` belongs to the whole text, so a unit can
+/// only restate by equal text. A mention alone blocks nothing.
+pub fn check_forgotten_write(
+    text: &str,
+    embedding: Option<&[f64]>,
+    entries: &[ForgottenEntry],
+) -> Option<ForgottenWrite> {
+    let units = split_units(text);
+    if is_forget_request(text) || units.iter().any(|u| is_forget_request(u)) {
+        return Some(ForgottenWrite {
+            decision: ForgottenWriteKind::Request,
+            id: None,
+        });
+    }
+    if let Some(id) = noted_entry(text, entries) {
+        return Some(ForgottenWrite {
+            decision: ForgottenWriteKind::Note,
+            id: Some(id),
+        });
+    }
+    match_forgotten(text, embedding, entries)
+        .or_else(|| units.iter().find_map(|u| match_forgotten(u, None, entries)))
+        .map(|m| ForgottenWrite {
+            decision: ForgottenWriteKind::Restates,
+            id: Some(m.id),
+        })
+}
+
+/// Parse JSON that holds memory content. serde's messages quote the input, so
+/// the error names only the field and the position.
+pub(crate) fn parse_private<T: serde::de::DeserializeOwned>(
+    what: &str,
+    json: &str,
+) -> Result<T, String> {
+    serde_json::from_str(json).map_err(|e| {
+        format!(
+            "bad {what} JSON: {:?} error at line {} column {}",
+            e.classify(),
+            e.line(),
+            e.column()
+        )
+    })
+}
+
+/// JSON wrapper of [`mentions_forgotten`]: `"null"` or the entry id.
+pub fn mentions_forgotten_json(text: &str, entries_json: &str) -> Result<String, String> {
+    let entries: Vec<ForgottenEntry> = parse_private("entries", entries_json)?;
+    serde_json::to_string(&mentions_forgotten(text, &entries)).map_err(|e| e.to_string())
+}
+
+/// JSON wrapper of [`is_forgotten_note`].
+pub fn is_forgotten_note_json(text: &str, entries_json: &str) -> Result<bool, String> {
+    let entries: Vec<ForgottenEntry> = parse_private("entries", entries_json)?;
+    Ok(is_forgotten_note(text, &entries))
+}
+
+/// JSON wrapper of [`split_units`]: a JSON array of strings.
+pub fn split_units_json(text: &str) -> String {
+    serde_json::to_string(&split_units(text)).unwrap_or_else(|_| "[]".to_string())
+}
+
+/// JSON wrapper of [`check_forgotten_write`]: `"null"` or `{ decision, id? }`.
+pub fn check_forgotten_write_json(
+    text: &str,
+    embedding_json: &str,
+    entries_json: &str,
+) -> Result<String, String> {
+    let embedding: Option<Vec<f64>> = parse_private("embedding", embedding_json)?;
+    let entries: Vec<ForgottenEntry> = parse_private("entries", entries_json)?;
+    let found = check_forgotten_write(text, embedding.as_deref(), &entries);
+    serde_json::to_string(&found).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

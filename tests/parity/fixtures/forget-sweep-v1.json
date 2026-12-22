@@ -1,0 +1,1421 @@
+{
+ "description": "Cross-language fixture for totalreclaw-core forget_sweep (#934). Hand-written expectations from docs/specs/totalreclaw/complete-forget.md section 6; checked by rust/totalreclaw-core/tests/forget_sweep_parity.rs, python/tests/test_forget_sweep_parity.py (PyO3) and tests/parity/forget-sweep-parity.test.ts (WASM). blob is the decrypted JSON as a string.",
+ "sweep_cases": [
+  {
+   "name": "target_alone",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [],
+   "expected": {
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "target_row_is_skipped",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "t",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "target_not_active",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": false,
+   "rows": [
+    {
+     "id": "c",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "tombstone": [
+     "c"
+    ],
+    "rewrite": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "negation_remains",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "n",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is not vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [
+     {
+      "id": "n",
+      "kind": "fact",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "changed_value_remains",
+   "target": {
+    "id": "t",
+    "text": "User has 3 kids"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "n",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User has 4 kids\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [
+     {
+      "id": "n",
+      "kind": "fact",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "copy_with_full_stop",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "c",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"user is vegetarian.\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "tombstone": [
+     "t",
+     "c"
+    ],
+    "rewrite": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "v0_copy",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "c",
+     "blob": "{\"t\":\"User is vegetarian\",\"c\":\"claim\",\"cf\":0.9,\"i\":5,\"sa\":\"x\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "tombstone": [
+     "t",
+     "c"
+    ],
+    "rewrite": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "plain_text_blob_copy",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "c",
+     "blob": "User is vegetarian",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "tombstone": [
+     "t",
+     "c"
+    ],
+    "rewrite": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "pinned_copy",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "c",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"pin_status\":\"pinned\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [
+     {
+      "id": "c",
+      "kind": "fact",
+      "pinned": true
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "pinned_copy_v0",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "c",
+     "blob": "{\"t\":\"User is vegetarian\",\"c\":\"claim\",\"st\":\"p\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [
+     {
+      "id": "c",
+      "kind": "fact",
+      "pinned": true
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "old_forget_note",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "o",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User asked to forget that they are vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "tombstone": [
+     "t",
+     "o"
+    ],
+    "rewrite": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "quoting_note_without_request_wording",
+   "target": {
+    "id": "t",
+    "text": "User wants to get a scuba diving certification"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "o",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User explicitly requested that memories about wanting a scuba diving certification be permanently deleted and never stored again.\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [
+     {
+      "id": "o",
+      "kind": "fact",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "unrelated_fact",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "u",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User plays chess on Sundays\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "hit_only_in_reasoning",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "r",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User picked the lentil place\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"reasoning\":\"User is vegetarian\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [
+     {
+      "id": "r",
+      "kind": "fact",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "hit_only_in_entity",
+   "target": {
+    "id": "t",
+    "text": "User visits Bolhão market"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "r",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"Saturday plans\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"entities\":[{\"name\":\"Bolhão market\",\"type\":\"place\"}]}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [
+     {
+      "id": "r",
+      "kind": "fact",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "ignored_metadata_keys",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "r",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User plays chess\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"session_id\":\"vegetarian\",\"import_source\":\"vegetarian\",\"source_message_ids\":[\"vegetarian\"],\"subtype\":\"vegetarian\"}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "paraphrase_by_cosine_remains",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "p",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User doesn't eat meat\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": 0.85
+    }
+   ],
+   "expected": {
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [
+     {
+      "id": "p",
+      "kind": "fact",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "similar_best_three",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "a",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User enjoys lentil curry a times\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": 0.64
+    },
+    {
+     "id": "b",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User enjoys lentil curry b times\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": 0.7
+    },
+    {
+     "id": "c",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User enjoys lentil curry c times\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": 0.66
+    },
+    {
+     "id": "d",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User enjoys lentil curry d times\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": 0.72
+    },
+    {
+     "id": "e",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User enjoys lentil curry e times\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": 0.62
+    }
+   ],
+   "expected": {
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [],
+    "similar": [
+     "d",
+     "b",
+     "c"
+    ]
+   }
+  },
+  {
+   "name": "digest_removed",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "d",
+     "blob": "{\"t\":\"{\\\"top\\\":[\\\"User is vegetarian\\\"]}\",\"c\":\"dig\",\"cf\":1.0,\"i\":10,\"sa\":\"digest\",\"ea\":\"2026-01-01T00:00:00Z\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "tombstone": [
+     "t",
+     "d"
+    ],
+    "rewrite": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "crystal_cleaned",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"We planned a trip. User is vegetarian. We booked a hotel.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [
+     {
+      "id": "s",
+      "dropped": 1
+     }
+    ],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "crystal_without_hit",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"We planned a trip. We booked a hotel.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "pinned_crystal",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian. We booked a hotel.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\"},\"pin_status\":\"pinned\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [
+     {
+      "id": "s",
+      "kind": "summary",
+      "pinned": true
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "emptied_crystal",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "tombstone": [
+     "t",
+     "s"
+    ],
+    "rewrite": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "imported_crystal_title_hits",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"We talked about food.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\",\"title\":\"Vegetarian recipes\",\"import_source\":\"chatgpt\"}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [
+     {
+      "id": "s",
+      "dropped": 1
+     }
+    ],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "hit_only_in_topics",
+   "target": {
+    "id": "t",
+    "text": "User wants to get a scuba diving certification"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"We planned the week.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\",\"topics_discussed\":[\"scuba diving certification\",\"budget\"]}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [
+     {
+      "id": "s",
+      "dropped": 1
+     }
+    ],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "hit_only_in_file_path",
+   "target": {
+    "id": "t",
+    "text": "User wants to get a scuba diving certification"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"We edited notes.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\",\"files_affected\":[\"notes/scuba-diving-certification.md\",\"notes/budget.md\"]}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [
+     {
+      "id": "s",
+      "dropped": 1
+     }
+    ],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "summary_of_type_without_subtype",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"Chess night. User is vegetarian.\",\"type\":\"summary\",\"source\":\"assistant\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [
+     {
+      "id": "s",
+      "dropped": 1
+     }
+    ],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "user_written_summary_is_a_fact",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"Chess night. User is vegetarian.\",\"type\":\"summary\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [
+     {
+      "id": "s",
+      "kind": "fact",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "twenty_copies",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "c00",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    },
+    {
+     "id": "c01",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    },
+    {
+     "id": "c02",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    },
+    {
+     "id": "c03",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    },
+    {
+     "id": "c04",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    },
+    {
+     "id": "c05",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    },
+    {
+     "id": "c06",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    },
+    {
+     "id": "c07",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    },
+    {
+     "id": "c08",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    },
+    {
+     "id": "c09",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    },
+    {
+     "id": "c10",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    },
+    {
+     "id": "c11",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    },
+    {
+     "id": "c12",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    },
+    {
+     "id": "c13",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    },
+    {
+     "id": "c14",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    },
+    {
+     "id": "c15",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    },
+    {
+     "id": "c16",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    },
+    {
+     "id": "c17",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    },
+    {
+     "id": "c18",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    },
+    {
+     "id": "c19",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "tombstone": [
+     "t",
+     "c00",
+     "c01",
+     "c02",
+     "c03",
+     "c04",
+     "c05",
+     "c06",
+     "c07",
+     "c08",
+     "c09",
+     "c10",
+     "c11",
+     "c12",
+     "c13"
+    ],
+    "rewrite": [],
+    "remaining": [
+     {
+      "id": "c14",
+      "kind": "fact",
+      "pinned": false
+     },
+     {
+      "id": "c15",
+      "kind": "fact",
+      "pinned": false
+     },
+     {
+      "id": "c16",
+      "kind": "fact",
+      "pinned": false
+     },
+     {
+      "id": "c17",
+      "kind": "fact",
+      "pinned": false
+     },
+     {
+      "id": "c18",
+      "kind": "fact",
+      "pinned": false
+     },
+     {
+      "id": "c19",
+      "kind": "fact",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "copies_before_summaries_newest_first",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "old",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-02T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": null
+    },
+    {
+     "id": "c",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    },
+    {
+     "id": "d",
+     "blob": "{\"t\":\"{\\\"top\\\":[\\\"User is vegetarian\\\"]}\",\"c\":\"dig\",\"cf\":1.0,\"i\":10,\"sa\":\"digest\",\"ea\":\"2026-01-01T00:00:00Z\"}",
+     "cosine": null
+    },
+    {
+     "id": "new",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-03T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "tombstone": [
+     "t",
+     "d",
+     "c",
+     "new",
+     "old"
+    ],
+    "rewrite": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "one_crystal_over_byte_limit",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. \",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [
+     {
+      "id": "s",
+      "dropped": 1
+     }
+    ],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "eight_crystals_bytes",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s1",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. \",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": null
+    },
+    {
+     "id": "s2",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. \",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-02T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": null
+    },
+    {
+     "id": "s3",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. \",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-03T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": null
+    },
+    {
+     "id": "s4",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. \",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-04T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": null
+    },
+    {
+     "id": "s5",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. \",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-05T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": null
+    },
+    {
+     "id": "s6",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. \",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-06T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": null
+    },
+    {
+     "id": "s7",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. \",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-07T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": null
+    },
+    {
+     "id": "s8",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. We discussed the garden layout. \",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-08T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [
+     {
+      "id": "s8",
+      "dropped": 1
+     },
+     {
+      "id": "s7",
+      "dropped": 1
+     }
+    ],
+    "remaining": [
+     {
+      "id": "s6",
+      "kind": "summary",
+      "pinned": false
+     },
+     {
+      "id": "s5",
+      "kind": "summary",
+      "pinned": false
+     },
+     {
+      "id": "s4",
+      "kind": "summary",
+      "pinned": false
+     },
+     {
+      "id": "s3",
+      "kind": "summary",
+      "pinned": false
+     },
+     {
+      "id": "s2",
+      "kind": "summary",
+      "pinned": false
+     },
+     {
+      "id": "s1",
+      "kind": "summary",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "target_without_tokens",
+   "target": {
+    "id": "t",
+    "text": "User is 36"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "c",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is 36.\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    },
+    {
+     "id": "o",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is 37\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "tombstone": [
+     "t",
+     "c"
+    ],
+    "rewrite": [],
+    "remaining": [],
+    "similar": []
+   }
+  }
+ ],
+ "clean_cases": [
+  {
+   "name": "drops_units_items_entities_and_empty_keys",
+   "entries": [
+    {
+     "id": "f1",
+     "text": "User is vegetarian"
+    }
+   ],
+   "blob": "{\"id\":\"old\",\"text\":\"We planned a trip.\\nUser is vegetarian.\\nWe booked a hotel.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"embedding_model_id\":\"m\",\"metadata\":{\"session_id\":\"s-1\",\"title\":\"Week plan\",\"key_outcomes\":[\"Booked the hotel\",\"Menu is vegetarian\"],\"open_threads\":[\"Vegetarian restaurant list\"]},\"reasoning\":\"User is vegetarian\",\"entities\":[{\"name\":\"vegetarian\",\"type\":\"concept\"}],\"unknown_key\":{\"keep\":[\"vegetarian\"]},\"importance\":8,\"agent_name\":\"vegetarian-bot\"}",
+   "expected": {
+    "dropped": 5,
+    "blob": {
+     "id": "old",
+     "text": "We planned a trip.\nWe booked a hotel.",
+     "type": "summary",
+     "source": "derived",
+     "created_at": "2026-01-01T00:00:00Z",
+     "schema_version": "1.0",
+     "embedding_model_id": "m",
+     "metadata": {
+      "session_id": "s-1",
+      "title": "Week plan",
+      "key_outcomes": [
+       "Booked the hotel"
+      ]
+     },
+     "unknown_key": {
+      "keep": [
+       "vegetarian"
+      ]
+     },
+     "importance": 8,
+     "agent_name": "vegetarian-bot"
+    }
+   }
+  },
+  {
+   "name": "drops_forget_requests",
+   "entries": [],
+   "blob": "{\"id\":\"old\",\"text\":\"We planned a trip. User asked to forget their address.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"embedding_model_id\":\"m\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+   "expected": {
+    "dropped": 1,
+    "blob": {
+     "id": "old",
+     "text": "We planned a trip.",
+     "type": "summary",
+     "source": "derived",
+     "created_at": "2026-01-01T00:00:00Z",
+     "schema_version": "1.0",
+     "embedding_model_id": "m",
+     "metadata": {
+      "subtype": "session_crystal"
+     }
+    }
+   }
+  },
+  {
+   "name": "dash_before_a_kept_unit_goes_with_the_dropped_one",
+   "entries": [
+    {
+     "id": "f1",
+     "text": "User hates cilantro"
+    }
+   ],
+   "blob": "{\"id\":\"old\",\"text\":\"Dinner is set; User hates cilantro — so no salsa.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"embedding_model_id\":\"m\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+   "expected": {
+    "dropped": 1,
+    "blob": {
+     "id": "old",
+     "text": "Dinner is set; so no salsa.",
+     "type": "summary",
+     "source": "derived",
+     "created_at": "2026-01-01T00:00:00Z",
+     "schema_version": "1.0",
+     "embedding_model_id": "m",
+     "metadata": {
+      "subtype": "session_crystal"
+     }
+    }
+   }
+  },
+  {
+   "name": "nothing_left",
+   "entries": [
+    {
+     "id": "f1",
+     "text": "User is vegetarian"
+    }
+   ],
+   "blob": "{\"id\":\"old\",\"text\":\"User is vegetarian.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"embedding_model_id\":\"m\",\"metadata\":{\"title\":\"Week plan\"}}",
+   "expected": null
+  },
+  {
+   "name": "nothing_hits",
+   "entries": [
+    {
+     "id": "f1",
+     "text": "User is vegetarian"
+    }
+   ],
+   "blob": "{\"id\":\"old\",\"text\":\"We planned a trip.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"embedding_model_id\":\"m\",\"metadata\":{\"title\":\"Week plan\"}}",
+   "expected": {
+    "dropped": 0,
+    "blob": {
+     "id": "old",
+     "text": "We planned a trip.",
+     "type": "summary",
+     "source": "derived",
+     "created_at": "2026-01-01T00:00:00Z",
+     "schema_version": "1.0",
+     "embedding_model_id": "m",
+     "metadata": {
+      "title": "Week plan"
+     }
+    }
+   }
+  }
+ ],
+ "row_kind_cases": [
+  {
+   "blob": "{\"t\":\"{\\\"top\\\":[\\\"User is vegetarian\\\"]}\",\"c\":\"dig\",\"cf\":1.0,\"i\":10,\"sa\":\"digest\",\"ea\":\"2026-01-01T00:00:00Z\"}",
+   "expected": "digest"
+  },
+  {
+   "blob": "{\"id\":\"blob-id\",\"text\":\"x\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+   "expected": "summary"
+  },
+  {
+   "blob": "{\"id\":\"blob-id\",\"text\":\"x\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+   "expected": "summary"
+  },
+  {
+   "blob": "{\"id\":\"blob-id\",\"text\":\"x\",\"type\":\"summary\",\"source\":\"assistant\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+   "expected": "summary"
+  },
+  {
+   "blob": "{\"id\":\"blob-id\",\"text\":\"x\",\"type\":\"summary\",\"source\":\"user-inferred\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+   "expected": "fact"
+  },
+  {
+   "blob": "{\"id\":\"blob-id\",\"text\":\"x\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+   "expected": "fact"
+  },
+  {
+   "blob": "not json",
+   "expected": "fact"
+  },
+  {
+   "blob": "[1]",
+   "expected": "fact"
+  },
+  {
+   "blob": "",
+   "expected": "fact"
+  }
+ ],
+ "row_hits_cases": [
+  {
+   "name": "text",
+   "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+   "entries": [
+    {
+     "id": "f1",
+     "text": "User is vegetarian"
+    }
+   ],
+   "expected": true
+  },
+  {
+   "name": "exact_without_tokens",
+   "blob": "{\"id\":\"blob-id\",\"text\":\"User is 36.\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+   "entries": [
+    {
+     "id": "f1",
+     "text": "User is 36"
+    }
+   ],
+   "expected": true
+  },
+  {
+   "name": "summary_unit",
+   "blob": "{\"id\":\"blob-id\",\"text\":\"Chess. User is vegetarian.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+   "entries": [
+    {
+     "id": "f1",
+     "text": "User is vegetarian"
+    }
+   ],
+   "expected": true
+  },
+  {
+   "name": "no_hit",
+   "blob": "{\"id\":\"blob-id\",\"text\":\"User plays chess\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+   "entries": [
+    {
+     "id": "f1",
+     "text": "User is vegetarian"
+    }
+   ],
+   "expected": false
+  },
+  {
+   "name": "no_entries",
+   "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+   "entries": [],
+   "expected": false
+  }
+ ],
+ "user_note_cases": [
+  {
+   "deleted": false,
+   "reason": "reads_unavailable",
+   "expected": "Nothing was removed."
+  },
+  {
+   "deleted": false,
+   "reason": "write_unknown",
+   "expected": "I could not confirm the removal. Ask me again in a minute."
+  },
+  {
+   "deleted": true,
+   "reason": "quota",
+   "expected": "Removed, but some other memories still mention it. An encrypted copy stays on the public blockchain, and some of its words may still be recoverable."
+  },
+  {
+   "deleted": false,
+   "reason": "quota",
+   "expected": "Nothing was removed."
+  },
+  {
+   "deleted": true,
+   "reason": "write_failed",
+   "expected": "Removed, but some other memories still mention it. An encrypted copy stays on the public blockchain, and some of its words may still be recoverable."
+  },
+  {
+   "deleted": false,
+   "reason": "write_failed",
+   "expected": "Nothing was removed."
+  },
+  {
+   "deleted": true,
+   "reason": "unreadable",
+   "expected": "Removed, but some memories could not be checked. An encrypted copy stays on the public blockchain, and some of its words may still be recoverable."
+  },
+  {
+   "deleted": true,
+   "reason": "remaining",
+   "expected": "Removed, but some other memories still mention it. An encrypted copy stays on the public blockchain, and some of its words may still be recoverable."
+  },
+  {
+   "deleted": true,
+   "reason": "ledger",
+   "expected": "Removed, but it could come back from a later conversation. An encrypted copy stays on the public blockchain, and some of its words may still be recoverable."
+  },
+  {
+   "deleted": true,
+   "reason": null,
+   "expected": "Removed from your memories. An encrypted copy stays on the public blockchain, and some of its words may still be recoverable."
+  },
+  {
+   "deleted": false,
+   "reason": null,
+   "expected": "Nothing was removed."
+  },
+  {
+   "deleted": true,
+   "reason": "something_new",
+   "expected": "Removed, but some memories could not be checked. An encrypted copy stays on the public blockchain, and some of its words may still be recoverable."
+  }
+ ],
+ "next_step_cases": [
+  {
+   "has_remaining": false,
+   "has_similar": false,
+   "is_summary": false,
+   "expected": "Tell the user `user_note`. Do not save a note about this request, and do not repeat what was removed."
+  },
+  {
+   "has_remaining": true,
+   "has_similar": false,
+   "is_summary": false,
+   "expected": "Tell the user `user_note`. Do not save a note about this request, and do not repeat what was removed. Forget the same id again; it may remove more. Then read what is still in `remaining`. If one says the same thing, forget it. If it also holds other things, save it again without that part, with replaces. Ask the user if you are not sure."
+  },
+  {
+   "has_remaining": false,
+   "has_similar": true,
+   "is_summary": false,
+   "expected": "Tell the user `user_note`. Do not save a note about this request, and do not repeat what was removed. Read `similar`. If one says the same thing in other words, forget it."
+  },
+  {
+   "has_remaining": false,
+   "has_similar": false,
+   "is_summary": true,
+   "expected": "Tell the user `user_note`. Do not save a note about this request, and do not repeat what was removed. Only this summary was removed. Facts from that session are still stored."
+  },
+  {
+   "has_remaining": true,
+   "has_similar": true,
+   "is_summary": false,
+   "expected": "Tell the user `user_note`. Do not save a note about this request, and do not repeat what was removed. Forget the same id again; it may remove more. Then read what is still in `remaining`. If one says the same thing, forget it. If it also holds other things, save it again without that part, with replaces. Ask the user if you are not sure. Read `similar`. If one says the same thing in other words, forget it."
+  }
+ ]
+}

@@ -402,6 +402,8 @@ jobs:
         run: cd python && python -m pytest ../tests/parity/test_fact_ids_parity.py -v -p no:cacheprovider
       - name: Query stop-word filter — PyO3 parity
         run: cd python && python -m pytest ../tests/parity/test_query_blind_indices_parity.py -v -p no:cacheprovider
+      - name: Complete-forget vectors — PyO3 parity (#934)
+        run: cd python && python -m pytest ../tests/parity/test_forget_sweep_parity.py -v -p no:cacheprovider
       # Hermes runs its own bundled Python 3.14. Install the client there with
       # --only-binary :all:, reusing the abi3 core wheel built above, so any
       # dependency (core included) that would need a compiler on 3.14 fails
@@ -490,6 +492,8 @@ jobs:
         run: cd tests/parity && npx tsx query-blind-indices-parity.test.ts
       - name: Forget-guard parity (TS/WASM side, internal#605)
         run: cd tests/parity && npx tsx forget-guard-parity.test.ts
+      - name: Complete-forget vectors — WASM parity (#934)
+        run: cd tests/parity && npx tsx forget-sweep-parity.test.ts
       - name: Topical dedup-context parity (TS/WASM side, PRD-04 DEP-3)
         run: cd tests/parity && npx tsx dedup-context-parity.test.ts
       - name: Store-time write gate parity (TS/WASM side)

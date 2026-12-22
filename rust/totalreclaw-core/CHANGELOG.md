@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Complete forget, core part (#934).** Pure functions for a forget that also reaches summaries, copies and old notes. No client calls them yet, and no existing function changes behaviour.
+  - `forget_guard`: `mentions_forgotten`, `is_forgotten_note`, `split_units`, `check_forgotten_write` (`request` / `note` / `restates`). Words only, no new embedding.
+  - New module `forget_sweep`: `plan_forget_sweep` (what one batch removes and rewrites, what stays for the agent), `row_kind`, `row_hits`, `clean_summary` (edits the decrypted JSON; every value it does not edit stays byte for byte), `forget_user_note`, `forget_next_step`.
+  - WASM and PyO3 bindings, JSON in and out. Errors from these functions name a position, never the input. `Debug` of `ForgottenEntry` and of the new types holds ids only.
+  - Vectors: `mention_cases`, `note_cases`, `unit_cases` and `write_cases` in `forget-guard-v1.json`, and the new `forget-sweep-v1.json`, read by the Rust, PyO3 and WASM tests.
+  - Known limits of the word rules: word forms are not folded ("takes" / "take"), a sentence ends only at punctuation or a spaced em dash (a list without full stops is one sentence), and a single-word tag does not count as a mention of a longer fact.
+
 - **Import plan gate (#911): import is a Pro feature on the managed service.** New module `import_gate` with `import_tier_gate(managed, tier)`. Self-hosted: allowed (`self_hosted`). Managed service: allowed only when the tier, trimmed and lowercased, is exactly `pro` (`pro`). Any other tier is blocked (`import_is_pro_only`, normalized tier echoed). An unknown tier is also blocked (`tier_unknown`): the billing check failed, or the tier is empty. Fail closed. Clients word the message themselves, because the upgrade action differs per client.
   - Bindings: WASM `importTierGate(managed, tier?)`, PyO3 `import_tier_gate(managed, tier=None)`. Both return the same canonical JSON, e.g. `{"allowed":false,"reason":"import_is_pro_only","tier":"free"}`.
   - Parity fixture: `tests/parity/fixtures/import-gate-v1.json`, used by the Rust unit tests, the Python adapter tests and the OpenClaw plugin tests.

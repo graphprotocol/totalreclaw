@@ -244,3 +244,85 @@ pub fn wasm_forget_release_ids(
 pub fn wasm_is_forget_request(text: &str) -> bool {
     crate::forget_guard::is_forget_request(text)
 }
+
+// ---------------------------------------------------------------------------
+// Complete forget (#934). Errors never quote the input.
+// ---------------------------------------------------------------------------
+
+/// Id of the first forgotten entry `text` mentions, as JSON (`"null"` if none).
+#[wasm_bindgen(js_name = "mentionsForgotten")]
+pub fn wasm_mentions_forgotten(text: &str, entries_json: &str) -> Result<String, JsError> {
+    crate::forget_guard::mentions_forgotten_json(text, entries_json).map_err(|e| JsError::new(&e))
+}
+
+/// True when a sentence of `text` is a note that quotes a forgotten entry.
+#[wasm_bindgen(js_name = "isForgottenNote")]
+pub fn wasm_is_forgotten_note(text: &str, entries_json: &str) -> Result<bool, JsError> {
+    crate::forget_guard::is_forgotten_note_json(text, entries_json).map_err(|e| JsError::new(&e))
+}
+
+/// The sentence units of `text` as a JSON array of strings.
+#[wasm_bindgen(js_name = "splitUnits")]
+pub fn wasm_split_units(text: &str) -> String {
+    crate::forget_guard::split_units_json(text)
+}
+
+/// Would storing `text` bring forgotten content back? `"null"` or
+/// `{ decision: "request" | "note" | "restates", id? }` as JSON.
+#[wasm_bindgen(js_name = "checkForgottenWrite")]
+pub fn wasm_check_forgotten_write(
+    text: &str,
+    embedding_json: &str,
+    entries_json: &str,
+) -> Result<String, JsError> {
+    crate::forget_guard::check_forgotten_write_json(text, embedding_json, entries_json)
+        .map_err(|e| JsError::new(&e))
+}
+
+/// Plan one forget over the whole vault. `targetJson` is one ledger entry,
+/// `rowsJson` an array of `{ id, blob, cosine? }`. Returns
+/// `{ tombstone, rewrite, remaining, similar }` as JSON.
+#[wasm_bindgen(js_name = "planForgetSweep")]
+pub fn wasm_plan_forget_sweep(
+    target_json: &str,
+    target_active: bool,
+    rows_json: &str,
+) -> Result<String, JsError> {
+    crate::forget_sweep::plan_forget_sweep_json(target_json, target_active, rows_json)
+        .map_err(|e| JsError::new(&e))
+}
+
+/// `"digest"`, `"summary"` or `"fact"`.
+#[wasm_bindgen(js_name = "rowKind")]
+pub fn wasm_row_kind(blob: &str) -> String {
+    crate::forget_sweep::row_kind_name(blob).to_string()
+}
+
+/// True when a decrypted row still holds a forgotten entry.
+#[wasm_bindgen(js_name = "rowHits")]
+pub fn wasm_row_hits(blob: &str, entries_json: &str) -> Result<bool, JsError> {
+    crate::forget_sweep::row_hits_json(blob, entries_json).map_err(|e| JsError::new(&e))
+}
+
+/// A summary without its forgotten parts: `{ blob, dropped }` as JSON, or
+/// `"null"` when nothing is left.
+#[wasm_bindgen(js_name = "cleanSummary")]
+pub fn wasm_clean_summary(blob: &str, entries_json: &str) -> Result<String, JsError> {
+    crate::forget_sweep::clean_summary_json(blob, entries_json).map_err(|e| JsError::new(&e))
+}
+
+/// What the agent tells the user after a forget.
+#[wasm_bindgen(js_name = "forgetUserNote")]
+pub fn wasm_forget_user_note(deleted: bool, reason: Option<String>) -> String {
+    crate::forget_sweep::forget_user_note(deleted, reason.as_deref())
+}
+
+/// What the agent does next after a forget.
+#[wasm_bindgen(js_name = "forgetNextStep")]
+pub fn wasm_forget_next_step(
+    has_remaining: bool,
+    has_similar: bool,
+    is_summary: bool,
+) -> String {
+    crate::forget_sweep::forget_next_step(has_remaining, has_similar, is_summary)
+}

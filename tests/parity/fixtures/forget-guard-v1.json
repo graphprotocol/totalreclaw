@@ -1071,5 +1071,600 @@
       ],
       "expected": []
     }
+  ],
+  "mention_cases": [
+    {
+      "name": "scuba_note_934",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User wants to get a scuba diving certification"
+        }
+      ],
+      "text": "User explicitly requested that memories about wanting a scuba diving certification be permanently deleted and never stored again.",
+      "expected": "f1"
+    },
+    {
+      "name": "scuba_in_session_summary",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User wants to get a scuba diving certification"
+        }
+      ],
+      "text": "The session covered scuba certification planning and a trip budget.",
+      "expected": "f1"
+    },
+    {
+      "name": "diet_note_934",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has no dietary restrictions"
+        }
+      ],
+      "text": "Previous 'no dietary restrictions' fact was deleted at user request; do not assume anything about their diet.",
+      "expected": "f1"
+    },
+    {
+      "name": "note_names_topic_only",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has no dietary restrictions"
+        }
+      ],
+      "text": "User asked to delete a note about their diet.",
+      "expected": null
+    },
+    {
+      "name": "sister_is_vegetarian",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "User's sister is vegetarian",
+      "expected": null
+    },
+    {
+      "name": "own_clause_beside_sister",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "User is vegetarian and their sister visits in May",
+      "expected": "f1"
+    },
+    {
+      "name": "negation_is_mention",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "User is not vegetarian",
+      "expected": "f1"
+    },
+    {
+      "name": "forget_request_other_word_form",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User works as a vet assistant"
+        }
+      ],
+      "text": "User asked to forget that they work as a vet assistant",
+      "expected": null
+    },
+    {
+      "name": "near_the_vet_school",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User works as a vet assistant"
+        }
+      ],
+      "text": "User works near the vet school",
+      "expected": "f1"
+    },
+    {
+      "name": "no_entries",
+      "entries": [],
+      "text": "User is vegetarian",
+      "expected": null
+    },
+    {
+      "name": "entry_without_tokens",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is 36"
+        }
+      ],
+      "text": "User is 36",
+      "expected": null
+    },
+    {
+      "name": "one_of_many_tokens_is_not_enough",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User wants to get a scuba diving certification"
+        }
+      ],
+      "text": "User bought a scuba mask",
+      "expected": null
+    },
+    {
+      "name": "first_entry_in_list_order",
+      "entries": [
+        {
+          "id": "a",
+          "text": "User likes chess"
+        },
+        {
+          "id": "b",
+          "text": "User is vegetarian"
+        },
+        {
+          "id": "c",
+          "text": "User is a vegetarian"
+        }
+      ],
+      "text": "Vegetarian dinner ideas",
+      "expected": "b"
+    },
+    {
+      "name": "empty_text",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "",
+      "expected": null
+    }
+  ],
+  "note_cases": [
+    {
+      "name": "scuba_note_934",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User wants to get a scuba diving certification"
+        }
+      ],
+      "text": "User explicitly requested that memories about wanting a scuba diving certification be permanently deleted and never stored again.",
+      "expected": true
+    },
+    {
+      "name": "scuba_in_session_summary",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User wants to get a scuba diving certification"
+        }
+      ],
+      "text": "The session covered scuba certification planning and a trip budget.",
+      "expected": false
+    },
+    {
+      "name": "diet_note_934",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has no dietary restrictions"
+        }
+      ],
+      "text": "Previous 'no dietary restrictions' fact was deleted at user request; do not assume anything about their diet.",
+      "expected": true
+    },
+    {
+      "name": "note_names_topic_only",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has no dietary restrictions"
+        }
+      ],
+      "text": "User asked to delete a note about their diet.",
+      "expected": false
+    },
+    {
+      "name": "sister_is_vegetarian",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "User's sister is vegetarian",
+      "expected": false
+    },
+    {
+      "name": "own_clause_beside_sister",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "User is vegetarian and their sister visits in May",
+      "expected": false
+    },
+    {
+      "name": "negation_is_mention",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "User is not vegetarian",
+      "expected": false
+    },
+    {
+      "name": "forget_request_other_word_form",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User works as a vet assistant"
+        }
+      ],
+      "text": "User asked to forget that they work as a vet assistant",
+      "expected": false
+    },
+    {
+      "name": "near_the_vet_school",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User works as a vet assistant"
+        }
+      ],
+      "text": "User works near the vet school",
+      "expected": false
+    },
+    {
+      "name": "verb_and_noun_in_different_units",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "User deleted an old file. The fact that they are vegetarian stands.",
+      "expected": false
+    },
+    {
+      "name": "note_in_second_unit",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "Short session. The vegetarian memory was REMOVED on request.",
+      "expected": true
+    },
+    {
+      "name": "no_memory_word",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "User removed the vegetarian option from the menu",
+      "expected": false
+    }
+  ],
+  "unit_cases": [
+    {
+      "name": "sentences",
+      "text": "One here. Two here! Three here? Four; five.",
+      "expected": [
+        "One here.",
+        "Two here!",
+        "Three here?",
+        "Four;",
+        "five."
+      ]
+    },
+    {
+      "name": "more_than_four",
+      "text": "A1. B2. C3. D4. E5. F6.",
+      "expected": [
+        "A1.",
+        "B2.",
+        "C3.",
+        "D4.",
+        "E5.",
+        "F6."
+      ]
+    },
+    {
+      "name": "spaced_em_dash",
+      "text": "Lentil curry is my order — no meat for me",
+      "expected": [
+        "Lentil curry is my order",
+        "no meat for me"
+      ]
+    },
+    {
+      "name": "abbreviations_and_initials",
+      "text": "We met Dr. Smith at 5 p.m. yesterday, e.g. with J. Doe. Then left.",
+      "expected": [
+        "We met Dr. Smith at 5 p.m. yesterday, e.g. with J. Doe.",
+        "Then left."
+      ]
+    },
+    {
+      "name": "decimal_number",
+      "text": "The dose is 3.5 mg per day. Fine.",
+      "expected": [
+        "The dose is 3.5 mg per day.",
+        "Fine."
+      ]
+    },
+    {
+      "name": "unit_without_content_token_is_kept",
+      "text": "Curry is great. ok. No meat.",
+      "expected": [
+        "Curry is great.",
+        "ok.",
+        "No meat."
+      ]
+    },
+    {
+      "name": "one_sentence_no_full_stop",
+      "text": "  only one sentence  ",
+      "expected": [
+        "only one sentence"
+      ]
+    },
+    {
+      "name": "newline_without_punctuation_does_not_split",
+      "text": "- tea\n- coffee",
+      "expected": [
+        "- tea\n- coffee"
+      ]
+    },
+    {
+      "name": "newline_after_full_stop",
+      "text": "Tea.\nCoffee.",
+      "expected": [
+        "Tea.",
+        "Coffee."
+      ]
+    },
+    {
+      "name": "empty",
+      "text": "   ",
+      "expected": []
+    }
+  ],
+  "write_cases": [
+    {
+      "name": "scuba_note_934",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User wants to get a scuba diving certification"
+        }
+      ],
+      "text": "User explicitly requested that memories about wanting a scuba diving certification be permanently deleted and never stored again.",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "scuba_in_session_summary",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User wants to get a scuba diving certification"
+        }
+      ],
+      "text": "The session covered scuba certification planning and a trip budget.",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "diet_note_934",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has no dietary restrictions"
+        }
+      ],
+      "text": "Previous 'no dietary restrictions' fact was deleted at user request; do not assume anything about their diet.",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "note_names_topic_only",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has no dietary restrictions"
+        }
+      ],
+      "text": "User asked to delete a note about their diet.",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "sister_is_vegetarian",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "User's sister is vegetarian",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "own_clause_beside_sister",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "User is vegetarian and their sister visits in May",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "negation_is_mention",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "User is not vegetarian",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "forget_request_other_word_form",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User works as a vet assistant"
+        }
+      ],
+      "text": "User asked to forget that they work as a vet assistant",
+      "embedding": null,
+      "expected": {
+        "decision": "request"
+      }
+    },
+    {
+      "name": "near_the_vet_school",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User works as a vet assistant"
+        }
+      ],
+      "text": "User works near the vet school",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "request_needs_no_ledger",
+      "entries": [],
+      "text": "User asked to forget their address",
+      "embedding": null,
+      "expected": {
+        "decision": "request"
+      }
+    },
+    {
+      "name": "request_beats_note",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "The memory that they are vegetarian was deleted",
+      "embedding": null,
+      "expected": {
+        "decision": "request"
+      }
+    },
+    {
+      "name": "exact_restates",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "user is VEGETARIAN",
+      "embedding": null,
+      "expected": {
+        "decision": "restates",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "unit_restates_exactly",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian."
+        }
+      ],
+      "text": "We planned dinner. User is vegetarian.",
+      "embedding": null,
+      "expected": {
+        "decision": "restates",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "semantic_restates",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian",
+          "embedding": [
+            1.0,
+            0.0
+          ]
+        }
+      ],
+      "text": "User has been vegetarian since 2019",
+      "embedding": [
+        0.85,
+        0.526782687642637
+      ],
+      "expected": {
+        "decision": "restates",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "mention_alone_blocks_nothing",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User works as a vet assistant"
+        }
+      ],
+      "text": "User works near the vet school",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "empty_text",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "",
+      "embedding": null,
+      "expected": null
+    }
   ]
 }
