@@ -381,9 +381,9 @@ Related issues: [#942](https://github.com/graphprotocol/totalreclaw/issues/942) 
 
 Known Gaps: remove the gap once both releases ship. Until then add "MCP accepts bad-checksum phrases (keys change on every restart)" as HIGH.
 
-## 9. Open questions for the maintainer
+## 9. Decisions (maintainer, 2026-12-22)
 
-1. Block writes in legacy-weak-phrase mode (recommended), or warn only?
-2. Keep the escape hatch for one release, or ship without one?
-3. Should the relay-served pair page and the vault app's phrase entry use core `phraseStatus`, so every surface gives the same answer? Their current validators are already strict.
-4. Phrase-safety sign-off: MCP `totalreclaw_status` reports one fixed `non_canonical_whitespace` warning code derived from the phrase (§4.0 step 5). Accept, or show the warning only in the server log?
+1. Block writes in legacy-weak-phrase mode.
+2. Keep the escape hatch for one release.
+3. The relay-served pair page and the vault app's phrase entry move to core `phraseStatus` when each next changes. Their current validators are already strict, so this does not block launch.
+4. MCP `totalreclaw_status` may report the one fixed `non_canonical_whitespace` code. It reveals nothing else about the phrase.

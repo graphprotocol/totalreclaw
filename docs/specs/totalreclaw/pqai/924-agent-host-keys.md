@@ -32,12 +32,13 @@ This is the "post-AI" half of PQAI for an agent memory vault. The threat is not 
 ## 3. Recommendation
 
 - **Recommended before launch: A, B and G.** All are small and lower real risk. A also removes a client inconsistency: one client marks recalls as data, the others do not. G removes findings an external auditor would raise at once.
-- **Open decision (maintainer): launch scope.** Whether A, B and G are in the launch scope is not decided. See §4.
+- **Launch scope (decided):** A, B and G. See §4.
 - **After launch:** E (audit and deploy), then C on the TS clients, then D only if a host model with OS-user separation is realistic for our users. On a typical single-user VPS it is not.
 
 **Honest limit.** Only a key that the agent's OS user cannot reach is safe from that agent. None of these options makes a same-user agent with full shell access safe. The docs must say so.
 
-## 4. Open questions for the maintainer
+## 4. Decisions (maintainer, 2026-12-22)
 
-1. **Open decision:** pull A, B and G into the launch scope?
-2. For D: is a separate OS user for a key daemon acceptable for headless users, or too much setup friction?
+1. Options A, B and G are in the launch scope.
+
+Open, for after launch: for D, is a separate OS user for a key daemon acceptable for headless users, or too much setup friction?

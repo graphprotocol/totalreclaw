@@ -18,7 +18,7 @@ The seal carries the recovery phrase today and the `derived-bundle-v1` bundle af
 - **Not** the local-mode pairing pages. `python/src/totalreclaw/pair/http_server.py` and `skill/plugin/pairing/pair-http.ts` stay on v2 in this spec. Their inline-JS pages cannot load the core WASM module under the current CSP.
   - **Exposure.** v2 is only safe from recording when the page is reached over loopback or through a tunnel that is already post-quantum (for example SSH to `127.0.0.1`). It is **not** safe on a LAN. `pair-http.ts` registers on the OpenClaw gateway HTTP server, which may be exposed on a LAN or behind a reverse proxy. `http_server.py` documents LAN and SSH-forwarded use. A passive observer who records a plain-HTTP local pairing gets the same harvest-now-decrypt-later exposure as v2 over the relay.
   - The pairing docs must say this: use local mode only over loopback or an SSH tunnel.
-  - **Open decision (maintainer): local-mode v2 policy.** Keep local mode on v2 with the loopback-only rule above, move it to v3 (the page must then load core WASM), or retire it after launch. See §10 item 4.
+  - **Local-mode v2 policy (decided).** Keep local mode on v2 with the loopback-only rule above, and retire it after launch. See §10 item 3.
 - **Not** a change to how the relay authorises sessions.
 
 ## 3. Construction
@@ -335,7 +335,7 @@ Environment variable, read by every gateway: `TOTALRECLAW_PAIR_SEAL` = `auto` | 
 - `v2`: emergency rollback; never offer v3.
 Unknown values: treat as the default and log a warning.
 
-1. Core minor with v3. Gateway releases (Hermes, MCP) with the default **`auto`**. Whether step 3 happens before launch is an open decision (§10 item 1).
+1. Core minor with v3. Gateway releases (Hermes, MCP) with the default **`auto`**. Step 3 happens as soon as the relay and the sealer support v3 (§10 item 1).
 2. Relay and sealer changes deploy to staging, then production. Run the §7 staging E2E.
 3. Next gateway releases change the default to **`v3`**. Pair docs say pairing is post-quantum.
 4. Core 3.0 removes `pair_v2_open` from the default gateway path. v2 stays only for the local-mode pages, if they are kept.
@@ -401,14 +401,11 @@ Reject cases (each names the expected error):
 
 Add a Known Gaps row while the default is `auto`: "Pairing seal not yet post-quantum by default".
 
-## 10. Open decisions for the maintainer
+## 10. Decisions (maintainer, 2026-12-22)
 
-These are **open decisions**. The spec does not settle them.
+1. **Launch scope and default.** The core and gateway parts ship before launch, with the gateway default `auto`. The default flips to `v3` as soon as the relay forwards v3 and the sealer runs core WASM. Until `v3` is the default, we make no post-quantum claim about pairing (plan §8).
+2. **PSK in the link:** keep it.
+3. **Local-mode v2:** loopback or an SSH tunnel only (§2). Retire local mode on v2 after launch.
+4. **X-Wing RFC:** keep "reject" for non-contributory X25519 output, whatever default the final RFC chooses.
 
-1. **Open decision: launch scope and default.** Is v3 in the launch scope, and is its launch default `auto` or `v3`?
-   - `auto` is safer to operate until the relay and sealer are verified in production.
-   - But in `auto` mode, every user who pairs before the default flips to `v3` pairs on v2, and launch day is the largest wave of new pairings. The independent review recommends shipping v3 as the default at launch, or, if the relay work cannot make it, shipping the core and gateway work before launch, the relay change right after, and making no post-quantum claim for pairing until `v3` is the default (plan §8).
-2. **Open decision: the PSK in the link.** It adds a hash-only third component (plan §5c), but it puts a secret into the chat and the agent's context. Keep it (recommended), or ship X-Wing alone?
-3. **Sealer at launch.** The relay-served page or the vault app? Either must run core WASM. A JS re-implementation (`@noble/post-quantum`) is the fallback only. It is self-audited and makes no constant-time claim.
-4. **Open decision: local-mode v2 policy.** Keep local mode on v2 with the loopback-or-SSH rule (§2), move it to v3, or retire it?
-5. **X-Wing RFC.** CFRG has not finished choosing the non-contributory behaviour. If the final RFC chooses "accept", keep "reject" (safer, and consistent with v2) or follow the RFC?
+Still open: **the sealer at launch.** The relay-served page or the vault app; either must run core WASM. A JS re-implementation (`@noble/post-quantum`) is the fallback only. It is self-audited and makes no constant-time claim. This is settled with the relay change, not in this repository.

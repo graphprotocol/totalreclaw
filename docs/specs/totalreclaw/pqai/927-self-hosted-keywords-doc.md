@@ -111,7 +111,6 @@ Fix direction (for #943):
 - Add a test that fails today.
 - Users who are already affected need a re-key: export under the default password, re-register with a real secret, import.
 
-## 8. Open questions for the maintainer
+## 8. Decisions (maintainer, 2026-12-22)
 
-1. Correct the managed-mode claims (§4.3) now, before the keyed cutover? Recommended: yes. They are inaccurate today.
-2. ~~File §7 as its own issue now?~~ Done: [#943](https://github.com/graphprotocol/totalreclaw/issues/943).
+1. Correct the managed-mode claims (§4.3) now, before the keyed cutover.

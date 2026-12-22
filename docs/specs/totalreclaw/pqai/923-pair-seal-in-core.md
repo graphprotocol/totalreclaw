@@ -302,8 +302,8 @@ Add under "Credential Material" or a new "Pairing" group:
 |---|---|---|---|---|---|---|---|
 | Pairing seal from core (`pair_v2_*`) | Pending (parked client) | Yes | n/a | Yes | n/a | n/a | One implementation; fixture `tests/parity/fixtures/pair-seal-v2.json`. Browser sealers keep WebCrypto for v2. |
 
-## 7. Open questions for the maintainer
+## 7. Decisions (maintainer, 2026-12-22)
 
-1. Port the plugin adapter now, or when the plugin is un-parked?
-2. The Python local-mode page has no JS test harness. Accept the gap, or add a small Node-based harness?
-3. **Open decision: Part B reviewers.** Which two model families run Part B, and who triages?
+1. Port the OpenClaw plugin adapter now, with the other clients.
+2. The Python local-mode page has no JS test harness. Accept the gap: local mode on v2 is retired after launch.
+3. Part B reviewers: GLM and Gemini Neon, run independently. The launch coordinator triages; every accepted finding gets a regression test first.

@@ -1,6 +1,6 @@
 # PQAI crypto plan: post-quantum and post-AI readiness
 
-Status: draft for review, 2026-12-18. Code references are to `main` at `f6fe3594`.
+Status: approved for implementation, 2026-12-22 (written 2026-12-18). Code references are to `main` at `f6fe3594`.
 Scope: the client-side cryptography in this repository (Rust core, the TypeScript clients, the Python client, the vault app, the contracts). The relay is described only by the interface that the clients in this repository use.
 
 Implementation specs for the pre-launch items are in [`pqai/`](pqai/README.md).
@@ -268,9 +268,9 @@ All four are filed. Each needs a failing test before the fix. None is a post-qua
 | 3b | **Fix the self-hosted default password (#943).** Blocking: a classical break of memory confidentiality, and a small fix. | [`927`](pqai/927-self-hosted-keywords-doc.md) §7 | < 1 day plus a migration note | — |
 | 4 | Python hybrid TLS: doctor check, docs | [`925`](pqai/925-python-hybrid-tls.md) | 1–2 days | — |
 | 5 | Pairing seal into core (v2, no wire change), adapters, then the AI review of crypto glue | [`923`](pqai/923-pair-seal-in-core.md) | 1 week | — |
-| 6 | Hybrid pairing seal v3. **Open decision:** launch scope, and whether the launch default is `auto` or `v3` ([`922`](pqai/922-pair-seal-v3.md) §10) | [`922`](pqai/922-pair-seal-v3.md) | 1–2 weeks | 5; relay and sealer changes; passkey-first pairing |
+| 6 | Hybrid pairing seal v3. Core and gateway before launch; `v3` becomes the default once the relay supports it ([`922`](pqai/922-pair-seal-v3.md) §10) | [`922`](pqai/922-pair-seal-v3.md) | 1–2 weeks | 5; relay and sealer changes; passkey-first pairing |
 | 7 | `TotalReclawAccount` upgrade-path invariants and fork test (§5e rules 1–3) | this document | 1 day | before its audit |
-| 8 | **Open decision:** agent-host items A (recalled memories marked as data), B (doctor warning for plaintext credentials) and G (#945: encrypt the pending queue, separate keys for local files) | [`924`](pqai/924-agent-host-keys.md) | 3–5 days | — |
+| 8 | Agent-host items A (recalled memories marked as data), B (doctor warning for plaintext credentials) and G (#945: encrypt the pending queue, separate keys for local files) | [`924`](pqai/924-agent-host-keys.md) | 3–5 days | — |
 
 **Honest risk.** Item 6 needs relay and sealer work outside this repository. Launch day is the largest wave of new pairings, and every pairing on v2 stays exposed to recording. If the relay work cannot make launch, ship the core and gateway parts before launch, the relay change right after, and make no post-quantum claim about pairing until `v3` is the default. Items 2–5 do not depend on it.
 
@@ -310,7 +310,7 @@ An independent model reviewed this plan and the seven specs. Every finding was c
 3. **"Every remaining default validator is live in production" (finding 13): only two of five.** All five default validators are weak, and all five are replaced. But the MCP and plugin callers pass a strict `validateMnemonic` today (`mcp/src/tools/pair.ts:549`, `skill/plugin/index.ts:3301`, `skill/plugin/pairing/pair-cli-relay.ts:313`). The two Python defaults are live: `completion_sidecar.py:667-674` (as the review says) and also `hermes/pair_tool.py:177-183`, which the review did not list.
 4. **Local-mode v2 (finding 17): agreed, recorded as an open decision.** The spec no longer says local traffic "stays on the host or the local network" as if both were safe. It says v2 is acceptable only over loopback or an SSH tunnel.
 5. **The KDF (finding 1): agreed, with a narrower reason.** The old shape did not make the "X-Wing secret" case worse: that case was standard HKDF with a public salt either way. It made the "X-Wing broken, PSK secret" case rest on a non-standard assumption, because the HMAC key depended on the attacker's `kem_ct`. The new shape follows RFC 8446 §7.1, so each case rests on a standard assumption. We chose it over a SHA3-256 combiner because the HKDF form has a published analysis in TLS 1.3 and reuses code core already has.
-6. **Priorities (review question 5).** Agreed on #943 as a launch blocker (§7 item 3b). The v3 launch default and the #924 A/B/G launch scope are recorded as open decisions (§7 items 6 and 8), not decided here.
+6. **Priorities (review question 5).** Agreed on #943 as a launch blocker (§7 item 3b). The v3 launch default and the #924 A/B/G launch scope were left to the maintainer (now decided, §7 items 6 and 8).
 
 **Round 2.** The reviewer accepted the push-backs above on the KDF, the schema lines and the default validators, and found no flaw in the new KDF. On `x-wing` it could not see the crate source; the claim rests on `x-wing` 0.1.1 `src/lib.rs:101-131` (`#[doc(hidden)]` and `#[cfg_attr(not(feature = "hazmat"), doc(hidden))]` on a `pub fn`). Its eleven new findings are fixed in place. One design changed rather than being patched: the #926 whitespace rule no longer migrates anything (`926` §4.0). Stored phrases keep deriving exactly as today; only new input is canonicalized, and clients warn. The evidence that this moves no working vault is in that section: Hermes cannot run on such a phrase today (`eth_account` rejects it), MCP's vaults from it are already unreadable (#942), and the plugin and ZeroClaw derive through core, which is unchanged.
 
@@ -318,4 +318,4 @@ An independent model reviewed this plan and the seven specs. Every finding was c
 
 **Round 4.** The reviewer accepted the two-transform argument and sample-checked 28 rows of the #926 §4.5 table. Its nine findings are fixed in place. Two corrections it made to this text: core's `Error::Crypto` adds a `crypto error: ` prefix, so pairing errors get a verbatim `Error::Pair`; and `@scure/bip39` `mnemonicToSeedSync` checks only the word count, not the word list, so the stored-phrase refusal test sits at the client's credential check, not at the raw viem call. One of its line references was itself off (`client/src/crypto/seed.ts` calls `mnemonicToSeedSync` at `:166`, not `:169`); the table keeps `:166`.
 
-Open decisions from this round, for the maintainer: the launch scope and default of pair v3 (`922` §10 item 1); the PSK in the link (`922` §10 item 2); the #924 A, B and G launch scope (`924` §4 item 1); the local-mode v2 policy (`922` §10 item 4); the #923 Part B reviewers (`923` §7 item 3).
+**Decisions.** The maintainer settled the open points on 2026-12-22. Each spec records its own (`922` §10, `923` §7, `924` §4, `926` §9, `927` §8). The `TotalReclawAccount` upgrade-path invariants (§5e) go into the scope of its separate audit, before any deploy.

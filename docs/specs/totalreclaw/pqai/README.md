@@ -1,6 +1,6 @@
 # PQAI implementation specs
 
-Status: draft for review, 2026-12-18. Parent document: [`../pqai-crypto-plan.md`](../pqai-crypto-plan.md).
+Status: approved for implementation, 2026-12-22. Parent document: [`../pqai-crypto-plan.md`](../pqai-crypto-plan.md).
 
 Implementation specs are written to be built without guessing. Design notes record a direction and the reasons for the timing; they are not build specs.
 
@@ -10,8 +10,8 @@ Implementation specs are written to be built without guessing. Design notes reco
 | [#927](https://github.com/graphprotocol/totalreclaw/issues/927) | [927-self-hosted-keywords-doc.md](927-self-hosted-keywords-doc.md) | Implementation spec (docs only); §7 is code ([#943](https://github.com/graphprotocol/totalreclaw/issues/943)) | Yes; #943 is a launch blocker |
 | [#925](https://github.com/graphprotocol/totalreclaw/issues/925) | [925-python-hybrid-tls.md](925-python-hybrid-tls.md) | Implementation spec | Yes |
 | [#923](https://github.com/graphprotocol/totalreclaw/issues/923) | [923-pair-seal-in-core.md](923-pair-seal-in-core.md) | Implementation spec | Yes |
-| [#922](https://github.com/graphprotocol/totalreclaw/issues/922) | [922-pair-seal-v3.md](922-pair-seal-v3.md) | Implementation spec | Open decision: launch scope and default (spec §10) |
-| [#924](https://github.com/graphprotocol/totalreclaw/issues/924) | [924-agent-host-keys.md](924-agent-host-keys.md) | Design note | Open decision: options A, B and G (#945) before launch, the rest after |
+| [#922](https://github.com/graphprotocol/totalreclaw/issues/922) | [922-pair-seal-v3.md](922-pair-seal-v3.md) | Implementation spec | Core and gateway: yes. `v3` becomes the default once the relay supports it (spec §10) |
+| [#924](https://github.com/graphprotocol/totalreclaw/issues/924) | [924-agent-host-keys.md](924-agent-host-keys.md) | Design note | Options A, B and G (#945): yes. The rest: after launch |
 | [#921](https://github.com/graphprotocol/totalreclaw/issues/921) | [921-client-side-index.md](921-client-side-index.md) | Design note | No |
 
 Build order: 926, 927, 925 (independent, small) → 923 → 922.
