@@ -41,14 +41,23 @@ fn to_pyerr(e: crate::Error) -> PyErr {
     PyValueError::new_err(e.to_string())
 }
 
-/// Read a recovery phrase. A Python `str` can hold a lone surrogate, and PyO3's
-/// `&str` extraction then raises a `UnicodeEncodeError` that carries the whole
-/// string. Refuse with a fixed text instead. Every function that derives from a
-/// phrase takes it through here, so none derives from replaced text.
+/// Read an argument that holds secrets. A Python `str` can hold a lone
+/// surrogate, and PyO3's `&str` extraction then raises a `UnicodeEncodeError`
+/// that carries the whole string. Refuse with a fixed text instead, so nothing
+/// is ever read from replaced text.
+fn secret_str<'a>(text: &'a Bound<'_, PyString>, refusal: &'static str) -> PyResult<&'a str> {
+    text.to_str().map_err(|_| PyValueError::new_err(refusal))
+}
+
+/// [`secret_str`] for a recovery phrase. Every function that derives from a
+/// phrase takes it through here.
 fn phrase_str<'a>(phrase: &'a Bound<'_, PyString>) -> PyResult<&'a str> {
-    phrase.to_str().map_err(|_| {
-        PyValueError::new_err("invalid BIP-39 mnemonic: the phrase is not valid Unicode")
-    })
+    secret_str(phrase, "invalid BIP-39 mnemonic: the phrase is not valid Unicode")
+}
+
+/// [`secret_str`] for a bundle's JSON, which holds private keys.
+fn bundle_str<'a>(json: &'a Bound<'_, PyString>) -> PyResult<&'a str> {
+    secret_str(json, "invalid input: the bundle JSON is not valid Unicode")
 }
 
 /// Extract a `[u8; 32]` from a Python `bytes` object.

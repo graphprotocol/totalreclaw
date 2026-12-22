@@ -29,7 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Errors for a refused recovery phrase hold no part of the phrase (#926).** No word of it and no position: an unknown word is reported as such, and the word count is the only detail. The same inputs are refused with the same error type (`Error::InvalidMnemonic`, a JS `Error`, a Python `ValueError`); only these two texts changed.
 - **Bundle errors repeat no input value (#926).** `derive_bundle_from_mnemonic`, `parse_bundle_v1` and `validate_bundle_v1` name the field, the problem and the length instead of the value, so a phrase pasted into the wrong field does not come back. This also covers serde's parse errors (wrong type, unknown key, unknown `signing.kind`). An EIP-55 casing error still shows the address: it is already a valid 20-byte hex value. The same inputs are refused with the same error type.
-- **PyO3: a phrase with a lone surrogate raises a plain `ValueError` (#926).** The `UnicodeEncodeError` raised before carried the whole phrase. It is still refused, by every function that takes a phrase, including the lenient one. `UnicodeEncodeError` is a subclass of `ValueError`, so `except ValueError` handlers keep working.
+- **PyO3: a phrase or a bundle with a lone surrogate raises a plain `ValueError` (#926).** The `UnicodeEncodeError` raised before carried the whole phrase. It is still refused, by every function that takes a phrase, including the lenient one. `parse_bundle_v1` and `validate_bundle_v1` refuse one in the same way, because their input holds private keys. `UnicodeEncodeError` is a subclass of `ValueError`, so `except ValueError` handlers keep working.
 
 ### Deprecated
 

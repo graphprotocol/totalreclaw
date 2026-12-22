@@ -9,6 +9,7 @@ Run (CI ``python-tests`` job, local core wheel installed)::
 """
 from __future__ import annotations
 
+import json
 import traceback
 
 import pytest
@@ -79,3 +80,27 @@ def test_lone_surrogate_is_refused_without_the_phrase(name, form):
     assert error.args == (str(error),)
     assert error.__context__ is None and error.__cause__ is None
     assert not [w for w in WORDS if w in "".join(traceback.format_exception(error))]
+
+
+BUNDLE_CALLS = {
+    "parse_bundle_v1": core.parse_bundle_v1,
+    "validate_bundle_v1": core.validate_bundle_v1,
+}
+
+
+@pytest.mark.parametrize("name", BUNDLE_CALLS)
+def test_lone_surrogate_in_a_bundle_is_refused_without_the_bundle(name):
+    """The bundle JSON holds private keys, and a ``UnicodeEncodeError`` holds
+    its whole input. The surrogate sits where a lossy conversion would pass."""
+    bundle = json.loads(core.derive_bundle_from_mnemonic(VECTOR, 100, "test", ACCOUNT))
+    text = json.dumps(bundle).replace('"test"', '"test\udcff"')
+    with pytest.raises(ValueError) as caught:
+        BUNDLE_CALLS[name](text)
+    error = caught.value
+    assert type(error) is ValueError
+    assert str(error) == "invalid input: the bundle JSON is not valid Unicode"
+    assert error.args == (str(error),)
+    assert error.__context__ is None and error.__cause__ is None
+    printed = "".join(traceback.format_exception(error))
+    assert bundle["signing"]["private_key"] not in printed
+    assert bundle["vault"]["encryption_key"] not in printed
