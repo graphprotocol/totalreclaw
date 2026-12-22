@@ -1390,7 +1390,7 @@ def _auto_extract_inner(
                     from totalreclaw.embedding import get_embedding
                     embedding = get_embedding(fact.text)
                 except Exception as e:
-                    logger.debug("embed failed for fact %r: %s", fact.text[:40], e)
+                    logger.debug("embed failed for a fact: %s", type(e).__name__)
                     # degrade: store without embedding, skip near-dup detection below
 
             # Never re-create what the user asked to forget (#605 / #640).
@@ -1545,7 +1545,8 @@ def _auto_extract_inner(
             for i, ((fact, _, _), fact_id) in enumerate(zip(chunk, results)):
                 if not fact_id and i not in handled:
                     logger.warning(
-                        "Fact not stored (batch failure): %s", fact.text[:80]
+                        "Fact not stored (batch failure): fact %d of %d in the batch",
+                        i + 1, len(chunk),
                     )
             if any(results):
                 wrote_ok = True
@@ -1967,8 +1968,8 @@ def _process_batch_results(
             elif log_missing:
                 # remember_batch returned a short list — treat as failure.
                 logger.warning(
-                    "Fact not stored (no id returned by batch): %s",
-                    fact.text[:80],
+                    "Fact not stored (no id returned by batch): fact %d of %d",
+                    i + 1, len(chunk),
                 )
         except InterpreterShutdownError:
             raise

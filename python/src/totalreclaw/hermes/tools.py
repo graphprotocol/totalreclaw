@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Iterable, Optional
 
 from .. import forget_write
-from ..fact_ids import payload_id_for
+from ..fact_ids import FactNotFoundError, FactUnreadableError, payload_id_for
 from ..relay import ReadBlockState, RelayReadBlocked, RelayWriteQuotaExceeded
 from ..agent.read_block import read_block_tool_payload
 from ..agent.write_quota import (
@@ -42,6 +42,9 @@ logger = logging.getLogger(__name__)
 #: ``"accept"`` to restore the fast return. Background writers (mirror,
 #: reconcile, auto-extraction, import) always use ``"accept"`` plus the gate.
 REMEMBER_TOOL_CONFIRM = "receipt"
+#: A write that replaces an old fact: the old one is removed only after this one
+#: executed on chain (#887).
+REPLACEMENT_CONFIRM = "executed"
 
 
 def _real_read_block(client) -> Optional[ReadBlockState]:
@@ -459,6 +462,19 @@ async def remember(
                 "totalreclaw_remember not written (%s duplicate of %s)",
                 decision.match.kind, decision.match.fact_id,
             )
+            # A repeat of an unconfirmed ``replaces``: once the vault shows the
+            # new fact, this call removes the old one.
+            if replaces_id is not None and decision.action == "skip":
+                try:
+                    landed = (await client.get_fact_state(decision.match.fact_id)).get("active")
+                except Exception as e:  # noqa: BLE001
+                    logger.debug("remember: new-entry lookup failed (%s)", type(e).__name__)
+                    landed = False
+                if landed:
+                    out = json.loads(stopped)
+                    out["reason"] = "This memory is already stored."
+                    await _forget_replaced(client, replaces_id, out)
+                    return json.dumps(out)
             return stopped
 
         if kwargs.get("_from_mirror"):
@@ -492,6 +508,10 @@ async def remember(
             if kwargs.get("_from_mirror")
             else {"confirm": REMEMBER_TOOL_CONFIRM, "profile": "interactive"}
         )
+        # ``replaces``, or a mirrored edit (its old facts are excluded from
+        # the gate): an old fact is removed after this write, so wait for it.
+        if replaces_id is not None or (kwargs.get("_from_mirror") and gate_exclude_ids):
+            write_kw["confirm"] = REPLACEMENT_CONFIRM
         collect = kwargs.get("_collect")
         if collect is not None:
             # Batched mirror (see ``remember_many``): everything above ran for
@@ -531,24 +551,8 @@ async def remember(
             "importance": importance_val,
         }
         if replaces_id is not None:
-            # Store first, then tombstone the old fact. An update is not a user
-            # forget: the forget ledger does not get the old text.
-            try:
-                forgotten = await client.forget(
-                    replaces_id, suppress_reextraction=False, profile="interactive",
-                )
-                done = bool(forgotten["success"]) if forgotten is not None else False
-            except Exception as fe:
-                logger.warning("totalreclaw_remember: replaced memory not forgotten (%s)", type(fe).__name__)
-                done = False
-            if done:
-                result["replaced_fact_id"] = replaces_id
-            else:
-                result["replaced"] = False
-                result["replace_error"] = (
-                    "The new memory is stored, but the old one could not be removed. "
-                    "Call totalreclaw_forget with its fact_id if it should go."
-                )
+            # Store first, then tombstone the old fact.
+            await _forget_replaced(client, replaces_id, result)
         return json.dumps(result)
     except RelayWriteQuotaExceeded as e:
         # #747: a structured refusal, not the raw httpx string.
@@ -584,7 +588,14 @@ async def remember(
                 "fact_id": e.fact_ids[0] if e.fact_ids else None,
                 "reason": (
                     "The write was sent but is not confirmed on-chain yet. It may "
-                    "already be stored: do not repeat it."
+                    "already be stored: "
+                    + (
+                        "do not repeat it yet, an earlier repeat can write it twice. "
+                        f"The old memory {args['replaces']} was kept. Once the new one "
+                        "shows up in totalreclaw_recall, call totalreclaw_remember "
+                        "again with the same text and the same replaces."
+                        if args.get("replaces") else "do not repeat it."
+                    )
                 ),
             })
         logger.error("totalreclaw_remember failed: %s", e)
@@ -613,6 +624,27 @@ def mirror_write_outcome(out: dict) -> object:
     if out.get("blocked") in ("sensitive", "agent_self_directive"):
         return "skipped"
     return False
+
+
+async def _forget_replaced(client, replaces_id: str, result: dict) -> None:
+    """Remove the fact a stored one replaces and say in ``result`` how it went.
+    An update is not a user forget: the forget ledger does not get the old text."""
+    try:
+        forgotten = await client.forget(
+            replaces_id, suppress_reextraction=False, profile="interactive",
+        )
+        done = bool(forgotten["success"]) if forgotten is not None else False
+    except Exception as fe:
+        logger.warning("totalreclaw_remember: replaced memory not forgotten (%s)", type(fe).__name__)
+        done = False
+    if done:
+        result["replaced_fact_id"] = replaces_id
+    else:
+        result["replaced"] = False
+        result["replace_error"] = (
+            "The new memory is stored, but the old one could not be removed. "
+            "Call totalreclaw_forget with its fact_id if it should go."
+        )
 
 
 def _record_curated(new_id, via: str) -> None:
@@ -835,6 +867,32 @@ async def forget(args: dict, state: "PluginState", **kwargs) -> str:
             notice = await pinned_change_notice(client, "forget", fact_id, args, kwargs)
             if notice is not None:
                 return json.dumps(notice)
+        # #886: a pin wins over an edit of Hermes' built-in memory. No agent can
+        # ask the user here, so a pinned fact is kept for good, and so is one
+        # that cannot be decrypted. A state that is unknown for now (not
+        # indexed yet, a failed read) deletes nothing and is tried again.
+        if kwargs.get("_from_mirror"):
+            try:
+                pinned = await client.get_fact_pin_status(fact_id)
+                reason = "existing_pinned"
+            except FactUnreadableError:
+                pinned, reason = True, "unreadable_row"
+            except FactNotFoundError:
+                return json.dumps({
+                    "deleted": False, "fact_id": fact_id, "not_found": True,
+                    "error": "pin state unknown: not indexed",
+                })
+            except Exception as e:  # noqa: BLE001
+                return json.dumps({
+                    "deleted": False, "fact_id": fact_id,
+                    "error": f"pin state unknown: read failed ({type(e).__name__})",
+                })
+            if pinned:
+                logger.info(
+                    "memory mirror: kept fact %s, the new entry is a separate fact (reason=%s)",
+                    fact_id, reason,
+                )
+                return json.dumps({"deleted": False, "fact_id": fact_id, "kept_pinned": True})
         # A user-asked forget also goes into the encrypted forget ledger, so
         # later auto-extraction doesn't re-create it (#605). The memory
         # mirror's forget (a USER.md line was edited, i.e. replaced) passes

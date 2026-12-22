@@ -258,6 +258,7 @@ def reconcile(
     """Run one reconcile pass. Returns the summary it logs. Never raises
     for vault errors (those entries are retried next pass)."""
     from .memory_provider import (
+        KEEP_OLD,
         _find_mirrored_facts,
         _mirror_forget,
         _mirror_remember,
@@ -328,9 +329,15 @@ def reconcile(
             if not stored:
                 counts["deferred"] += 1
                 continue
-            forgot = _mirror_forget(state, old_ids)
+            if stored == KEEP_OLD:
+                counts["skipped"] += 1
+                snap.discard(target, old)
+                snap.add(target, new)
+                snap.save()
+                continue
+            forgot, failed = _mirror_forget(state, old_ids)
             counts["forgotten"] += forgot
-            if forgot < len(old_ids):
+            if failed:
                 # Old fact still active: keep the pair in the snapshot so the next
                 # pass finds the new text already stored and retries the forget.
                 counts["deferred"] += 1
