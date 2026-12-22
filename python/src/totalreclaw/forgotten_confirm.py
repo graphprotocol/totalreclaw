@@ -31,6 +31,31 @@ NEXT_STEP = (
 )
 
 
+#: Why a text that reads as a forget request was not stored, and the way on.
+REQUEST_REASON = (
+    "This reads as a request to forget something, so nothing was stored. To forget "
+    "a memory, call totalreclaw_forget. If it is a fact about the user, tell them "
+    "and ask whether to save it anyway."
+)
+
+
+def request_notice(
+    text: str, confirm_token: Optional[str] = None, conversation_id: Optional[str] = None,
+) -> Optional[dict]:
+    """``None`` when the user confirmed that *text*, which reads as a forget
+    request, is a memory to keep; else the refusal. Same token and turn rule as
+    :func:`forgotten_notice`."""
+    notice = {"stored": False, "skipped": "forget_note", "reason": REQUEST_REASON}
+    try:
+        if confirm_token and confirmations.redeem(confirm_token, CATEGORY, text, conversation_id) is None:
+            return None
+        notice["confirm_token"] = confirmations.issue(CATEGORY, text, conversation_id)
+        notice["next_step"] = NEXT_STEP
+    except Exception as exc:  # noqa: BLE001 - fail closed
+        logger.warning("forgotten confirm: confirmation store error (%s)", type(exc).__name__)
+    return notice
+
+
 #: Most LLM calls the judge may make for one explicit remember (whole text + one unit).
 JUDGE_MAX_CALLS = 2
 
@@ -88,6 +113,7 @@ async def forgotten_notice(
     llm_config: Any = None,
     confirmed_ids: Optional[list] = None,
     note_of: Optional[str] = None,
+    restates_id: Optional[str] = None,
 ) -> Optional[dict]:
     """``None`` when the write may proceed, else the confirmation-required
     tool result. Fails open when the ledger is absent or unreadable (the
@@ -101,7 +127,10 @@ async def forgotten_notice(
     """
     # ``note_of``: core found a note quoting that entry (#934); ask the same
     # question, and never report it as confirmed for release.
-    match = {"id": note_of} if note_of else None
+    # ``restates_id``: core found that entry's text in this one; it counts as
+    # confirmed when the user says yes.
+    found = note_of or restates_id
+    match = {"id": found} if found else None
     if note_of:
         confirmed_ids = None
     try:

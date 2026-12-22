@@ -333,7 +333,15 @@ async def remember(
             # checked before the submit below, and they never release (#934).
             pass
         elif decision == "request":
-            return json.dumps({"stored": False, "skipped": "forget_note"})
+            from totalreclaw.forgotten_confirm import request_notice
+
+            refused = request_notice(
+                text,
+                _confirm_token if isinstance(_confirm_token, str) else None,
+                kwargs.get("session_id") if isinstance(kwargs.get("session_id"), str) else None,
+            )
+            if refused is not None:
+                return json.dumps(refused)
         else:
             from totalreclaw.forgotten_confirm import forgotten_notice
 
@@ -353,6 +361,7 @@ async def remember(
                 llm_config=_forget_llm_config,
                 confirmed_ids=confirmed_forgotten_ids,
                 note_of=hit["id"] if decision == "note" else None,
+                restates_id=hit.get("id") if decision == "restates" else None,
             )
             if forgotten is not None:
                 return json.dumps(forgotten)

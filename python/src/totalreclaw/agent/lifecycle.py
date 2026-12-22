@@ -543,9 +543,10 @@ def _judged_restates_forgotten(
     Any failure of the judge machinery falls back to the rules.
     """
     entries = _entries(ledger)
-    # A forget request or a note about one is never the judge's call (#934).
+    # What core finds is never the judge's call (#934): a forget request, a
+    # note about one, or a forgotten text inside this one.
     hit = forget_write.core_check(text, None, entries)
-    if hit and hit["decision"] != "restates":
+    if hit:
         return forget_write.describe(hit)
     try:
         match = run_sync(judge_forget_decision(llm_config, text, embedding, entries, budget))
@@ -2334,7 +2335,15 @@ def _tombstone_forgotten_queued(client, fact_id: str, fact: dict) -> bool:
     is logged and also returns ``False``."""
     entries = _entries(_forget_ledger(client))
     text = fact.get("text") or ""
-    hit = forget_write.write_hit(text, None, entries) if entries else None
+    embedding = None
+    if entries and text:  # the rule that would have dropped it before the write
+        try:
+            from totalreclaw.embedding import get_embedding
+
+            embedding = get_embedding(text)
+        except Exception as e:  # noqa: BLE001
+            logger.debug("embed failed for a queued fact: %s", type(e).__name__)
+    hit = forget_write.write_hit(text, embedding, entries) if entries else None
     if not hit or hit["decision"] != "restates":
         return False
     try:
