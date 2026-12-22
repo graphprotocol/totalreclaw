@@ -8,6 +8,8 @@ import logging
 import multiprocessing
 import os
 import stat
+import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -76,7 +78,7 @@ def record(owner: str, text: str, at: str = "2026-12-01T00:00:00Z") -> dict:
 
 
 def sealed_queue(home: Path) -> Path:
-    return state_dir(home) / f"pending-extract-{EOA}.enc"
+    return state_dir(home) / f"pending-extract-{EOA}.sealed"
 
 
 def texts(batches) -> list[str]:
@@ -248,6 +250,55 @@ def test_migration_crash_loses_nothing(home, monkeypatch, crash_at):
     assert_no_text_on_disk(home)
 
 
+def test_an_old_queue_written_again_is_imported_again(home, caplog):
+    pd.enqueue_messages(EOA, msgs("sealed"), vault=VAULT)
+    legacy = legacy_queue(home, record(EOA, "from the old client " + SECRET, "2099-01-01T00:00:00Z"))
+    with caplog.at_level(logging.WARNING):
+        assert texts(pd.drain_pending(EOA, vault=VAULT)) == ["sealed", "from the old client " + SECRET]
+    assert not legacy.exists()
+    assert "imported 1 of 1" in caplog.text and SECRET not in caplog.text
+
+
+@pytest.mark.parametrize("bad", [
+    {"owner": EOA, "messages": "text"},
+    {"owner": EOA, "messages": [{"role": "user", "content": 5}]},
+    {"owner": EOA, "messages": [{"content": "no role"}]},
+    {"owner": EOA},
+    {"messages": [{"role": "user", "content": "no owner"}]},
+])
+def test_old_records_with_another_shape_are_not_imported(home, bad):
+    legacy_queue(home, bad, record(EOA, "good"))
+    assert texts(pd.drain_pending(EOA, vault=VAULT)) == ["good"]
+    (aside,) = state_dir(home).glob(".pending_extract.jsonl.unreadable-*")
+    assert json.loads(aside.read_text()) == bad
+
+
+def test_old_queue_stays_until_the_new_file_reads_back(home, monkeypatch):
+    legacy = legacy_queue(home, record(EOA, SECRET))
+
+    def garbled(path, data):
+        path.write_bytes(data[:-1])
+
+    monkeypatch.setattr(local_files, "write_atomic", garbled)
+    assert pd.drain_pending(EOA, vault=VAULT) == []
+    assert legacy.exists()
+
+
+def test_batches_queued_while_the_interpreter_shuts_down_are_sealed(home):
+    script = (
+        "import atexit\n"
+        "from totalreclaw.agent import pending_drain as pd\n"
+        "from totalreclaw.local_files import LocalVault\n"
+        f"vault = LocalVault(eoa={EOA!r}, key=bytes(range(32)))\n"
+        f"atexit.register(lambda: pd.enqueue_messages({EOA!r}, "
+        f"[{{'role': 'user', 'content': {SECRET!r}}}], vault=vault))\n"
+    )
+    subprocess.run([sys.executable, "-c", script], check=True, timeout=60)
+    assert sealed_queue(home).exists()
+    assert_no_text_on_disk(home)
+    assert texts(pd.drain_pending(EOA, vault=VAULT)) == [SECRET]
+
+
 def test_queue_is_bounded_and_keeps_the_newest(home, monkeypatch, caplog):
     monkeypatch.setattr(pd, "MAX_RECORDS", 3)
     with caplog.at_level(logging.WARNING):
@@ -281,19 +332,68 @@ def test_two_processes_share_the_queue_and_migrate_once(home):
     assert sorted(got) == sorted(expected)
 
 
-# -- forget ledger and pending store ------------------------------------------
-
-
-def old_format(path: Path, doc: dict) -> str:
+def old_format(path: Path, doc) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     body = encrypt(json.dumps(doc), KEY)
     path.write_text(body)
     return body
 
 
+def _forgetter(home: str, tag: str) -> None:
+    os.environ["HOME"] = home
+    os.environ["TOTALRECLAW_STATE_DIR"] = str(Path(home) / ".totalreclaw")
+    lg = ForgetLedger.for_owner(EOA, KEY)
+    for i in range(15):
+        assert lg.record(f"{tag}-{i}", f"fact {tag} {i}")
+
+
+def test_two_processes_share_the_ledger_and_import_once(home):
+    old = state_dir(home) / f"forgotten-{EOA}.enc"
+    old_format(old, {"v": 1, "entries": [{"id": f"old-{i}", "text": "x", "at": i} for i in range(10)]})
+    ctx = multiprocessing.get_context("spawn")
+    procs = [ctx.Process(target=_forgetter, args=(str(home), t)) for t in ("a", "b")]
+    for p in procs:
+        p.start()
+    for p in procs:
+        p.join(60)
+        assert p.exitcode == 0
+    expected = [f"old-{i}" for i in range(10)] + [f"{t}-{i}" for t in "ab" for i in range(15)]
+    assert sorted(e["id"] for e in ledger().entries()) == sorted(expected)
+    assert not old.exists()
+
+
+def test_the_binding_gets_bytes(home, monkeypatch):
+    seen = []
+
+    class Spy:
+        @staticmethod
+        def seal_local_file(key, role, owner, plaintext):
+            seen.extend([type(key), type(plaintext)])
+            return totalreclaw_core.seal_local_file(key, role, owner, plaintext)
+
+        @staticmethod
+        def open_local_file(key, role, owner, data):
+            seen.extend([type(key), type(data)])
+            return totalreclaw_core.open_local_file(key, role, owner, data)
+
+        local_file_version = staticmethod(totalreclaw_core.local_file_version)
+
+    monkeypatch.setattr(local_files, "_core", lambda: Spy)
+    path = state_dir(home) / "x.sealed"
+    sealed = local_files.SealedFile(path, bytearray(KEY), "forget-ledger", EOA)
+    sealed.write_verified(bytearray(b"data"))
+    assert seen and set(seen) == {bytes}
+
+
+# -- forget ledger and pending store ------------------------------------------
+
+
+def fact_entry(text: str, at: str = "2026-12-01T00:00:00Z") -> dict:
+    return {"queued_at": at, "reason": "write_quota", "attempts": 0, "fact": {"text": text}}
+
+
 LEDGER_DOC = {"v": 1, "entries": [{"id": "f1", "text": SECRET, "at": 1}]}
-STORE_DOC = {"v": 1, "entries": [{"queued_at": "x", "reason": "write_quota", "attempts": 0,
-                                  "fact": {"text": SECRET}}]}
+STORE_DOC = {"v": 1, "entries": [fact_entry(SECRET)]}
 
 
 def ledger() -> ForgetLedger:
@@ -304,51 +404,133 @@ def store() -> PendingStoreQueue:
     return PendingStoreQueue.for_owner(EOA, KEY)
 
 
+# role -> (factory, document, read, expected, old name, new name)
 KINDS = {
-    "forget-ledger": (ledger, LEDGER_DOC, lambda o: [e["id"] for e in o.entries()], ["f1"]),
-    "pending-store": (store, STORE_DOC, lambda o: o.count(), 1),
+    "forget-ledger": (
+        ledger, LEDGER_DOC, lambda o: [e["id"] for e in o.entries()], ["f1"],
+        f"forgotten-{EOA}.enc", f"forget-ledger-{EOA}.sealed",
+    ),
+    "pending-store": (
+        store, STORE_DOC, lambda o: o.count(), 1,
+        f"pending-store-{EOA}.enc", f"pending-store-{EOA}.sealed",
+    ),
 }
 
 
+def paths(home: Path, role: str) -> tuple[Path, Path]:
+    return state_dir(home) / KINDS[role][4], state_dir(home) / KINDS[role][5]
+
+
+def opened(role: str, path: Path) -> dict:
+    return json.loads(totalreclaw_core.open_local_file(KEY, role, EOA, path.read_bytes()))
+
+
+def test_file_names_use_the_lowercase_eoa(home):
+    mixed = "0x" + "AbCd" * 10
+    assert ForgetLedger.for_owner(mixed, KEY).path.name == f"forget-ledger-{mixed.lower()}.sealed"
+    assert PendingStoreQueue.for_owner(mixed, KEY).path.name == f"pending-store-{mixed.lower()}.sealed"
+
+
 @pytest.mark.parametrize("role", KINDS)
-def test_old_format_is_migrated_on_first_read(home, role):
-    make, doc, read, expected = KINDS[role]
-    obj = make()
-    old_format(obj.path, doc)
-    assert read(obj) == expected
-    data = obj.path.read_bytes()
-    assert data.startswith(b"TRLF\x01") and mode(obj.path) == 0o600
-    assert json.loads(totalreclaw_core.open_local_file(KEY, role, EOA, data)) == doc
+def test_old_file_is_imported_and_removed(home, role, caplog):
+    make, doc, read, expected, _, _ = KINDS[role]
+    old, new = paths(home, role)
+    old_format(old, doc)
+    with caplog.at_level(logging.WARNING):
+        assert read(make()) == expected
+    assert not old.exists() and new.read_bytes().startswith(b"TRLF\x01") and mode(new) == 0o600
+    assert opened(role, new) == doc
+    assert "imported 1 of 1" in caplog.text and SECRET not in caplog.text
     assert read(make()) == expected
 
 
+def test_an_old_ledger_written_again_is_merged_and_never_replaces(home):
+    lg = ledger()
+    lg.record("f1", "kept from the new file")
+    old, new = paths(home, "forget-ledger")
+    # An older client, which does not see the new file, writes its own.
+    old_format(old, {"v": 1, "entries": [
+        {"id": "f1", "text": "stale copy", "at": 1}, {"id": "f2", "text": "forgotten later", "at": 2},
+    ]})
+    got = {e["id"]: e["text"] for e in lg.entries()}
+    assert got == {"f1": "kept from the new file", "f2": "forgotten later"}
+    assert not old.exists() and len(opened("forget-ledger", new)["entries"]) == 2
+
+
+def test_an_old_pending_store_written_again_is_appended_without_duplicates(home):
+    st = store()
+    st.add([{"text": "new one"}], reason="write_quota")
+    old, new = paths(home, "pending-store")
+    (mine,) = opened("pending-store", new)["entries"]
+    old_format(old, {"v": 1, "entries": [{**mine, "attempts": 3}, fact_entry("from the old client")]})
+    taken = store().take(10)
+    assert sorted(e["fact"]["text"] for e in taken) == ["from the old client", "new one"]
+    assert [e["attempts"] for e in taken if e["fact"]["text"] == "new one"] == [0]
+
+
 @pytest.mark.parametrize("role", KINDS)
-def test_crash_during_migration_keeps_the_old_file(home, monkeypatch, role):
-    make, doc, read, expected = KINDS[role]
-    path = make().path
-    body = old_format(path, doc)
+def test_old_file_with_another_shape_is_left_alone(home, role):
+    make, _, read, _, _, _ = KINDS[role]
+    old, new = paths(home, role)
+    body = old_format(old, {"type": "claim", "text": SECRET})
+    obj = make()
+    assert read(obj) in ([], 0)
+    assert old.read_text() == body
+    if role == "forget-ledger":
+        assert obj.unreadable
+
+
+@pytest.mark.parametrize("role", KINDS)
+@pytest.mark.parametrize("crash_at", ["before_new_file", "before_old_removed"])
+def test_crash_during_import_loses_nothing(home, monkeypatch, role, crash_at):
+    make, doc, read, expected, _, _ = KINDS[role]
+    old, new = paths(home, role)
+    old_format(old, doc)
 
     class Crash(BaseException):
         pass
 
-    def crash(*_a, **_kw):
-        raise Crash()
-
     with monkeypatch.context() as m:
-        m.setattr(os, "replace", crash)
+        real = Path.unlink
+
+        def crash(*args, **kwargs):
+            if crash_at == "before_new_file" or args[0] == old:
+                raise Crash()
+            return real(*args, **kwargs)
+
+        if crash_at == "before_new_file":
+            m.setattr(os, "replace", crash)
+        else:
+            m.setattr(Path, "unlink", crash)
         with pytest.raises(Crash):
             read(make())
-    assert path.read_text() == body
+    assert old.exists()
     assert read(make()) == expected
+    assert not old.exists() and opened(role, new) == doc
 
 
 @pytest.mark.parametrize("role", KINDS)
-@pytest.mark.parametrize("swap", ["role", "owner", "flip", "garbage"])
-def test_unreadable_file_is_kept_aside(home, role, swap, caplog):
-    make, doc, read, expected = KINDS[role]
-    obj = make()
+def test_old_file_stays_until_the_new_one_reads_back(home, monkeypatch, role):
+    make, doc, read, expected, _, _ = KINDS[role]
+    old, _ = paths(home, role)
+    old_format(old, doc)
+
+    def garbled(path, data):
+        path.write_bytes(data[:-1])
+
+    monkeypatch.setattr(local_files, "write_atomic", garbled)
+    assert read(make()) == expected
+    assert old.exists()
+
+
+@pytest.mark.parametrize("role", KINDS)
+@pytest.mark.parametrize("swap", ["role", "owner", "flip", "garbage", "old_garbage"])
+def test_a_file_that_does_not_open_is_kept_aside(home, role, swap, caplog):
+    make, doc, read, _, _, _ = KINDS[role]
+    old, new = paths(home, role)
     plaintext = json.dumps(doc).encode()
-    obj.path.parent.mkdir(parents=True)
+    new.parent.mkdir(parents=True)
+    path = new
     if swap == "role":
         other = "pending-store" if role == "forget-ledger" else "forget-ledger"
         data = totalreclaw_core.seal_local_file(KEY, other, EOA, plaintext)
@@ -359,35 +541,99 @@ def test_unreadable_file_is_kept_aside(home, role, swap, caplog):
         data = good[:40] + bytes([good[40] ^ 1]) + good[41:]
     else:
         data = b"not base64 at all"
-    obj.path.write_bytes(data)
+        path = old if swap == "old_garbage" else new
+    path.write_bytes(data)
+    obj = make()
     with caplog.at_level(logging.WARNING):
         assert read(obj) in ([], 0)
-    (aside,) = obj.path.parent.glob(obj.path.name + ".unreadable-*")
+    (aside,) = path.parent.glob(path.name + ".unreadable-*")
     assert aside.read_bytes() == data and mode(aside) == 0o600
     assert SECRET not in caplog.text
 
 
+def test_an_unreadable_ledger_says_so_on_every_check(home, caplog):
+    _, new = paths(home, "forget-ledger")
+    new.parent.mkdir(parents=True)
+    new.write_bytes(b"TRLF\x01damaged")
+    lg = ledger()
+    for _ in range(2):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            assert lg.match(SECRET) is None
+        assert "cannot be read" in caplog.text and lg.unreadable
+    # A new process still knows, and new forgets are still recorded.
+    assert ledger().unreadable
+    assert ledger().record("f9", "forgotten after the damage") is True
+    again = ledger()
+    assert [e["id"] for e in again.entries()] == ["f9"] and again.unreadable
+
+
+def test_a_ledger_from_a_newer_version_is_not_touched(home, caplog):
+    _, new = paths(home, "forget-ledger")
+    new.parent.mkdir(parents=True)
+    new.write_bytes(b"TRLF\x02newer")
+    lg = ledger()
+    with caplog.at_level(logging.WARNING):
+        assert lg.record("f1", SECRET) is False
+    assert new.read_bytes() == b"TRLF\x02newer" and lg.unreadable and "cannot be read" in caplog.text
+
+
+def test_a_file_that_cannot_be_read_or_renamed_is_never_overwritten(home, monkeypatch):
+    lg = ledger()
+    lg.record("f1", SECRET)
+    new = lg.path
+    before = new.read_bytes()
+    real = Path.read_bytes
+    real_replace = os.replace
+
+    def no_read(self):
+        if self == new:
+            raise PermissionError("no")
+        return real(self)
+
+    def no_rename(src, dst):
+        if Path(src) == new:
+            raise PermissionError("no")
+        return real_replace(src, dst)
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "read_bytes", no_read)
+        m.setattr(os, "replace", no_rename)
+        other = ledger()
+        assert other.record("f2", "another") is False and other.unreadable
+    assert new.read_bytes() == before
+
+
 def test_ledger_and_store_on_core_without_the_functions_keep_the_old_format(home, monkeypatch):
-    monkeypatch.setattr(local_files, "_core", lambda: None)
-    lg, st = ledger(), store()
-    lg.record("f1", SECRET)
-    assert st.add([{"text": SECRET}], reason="write_quota") == 1
-    for path in (lg.path, st.path):
-        assert not path.read_bytes().startswith(b"TRLF") and mode(path) == 0o600
-    assert [e["id"] for e in ledger().entries()] == ["f1"] and store().count() == 1
+    with monkeypatch.context() as m:
+        m.setattr(local_files, "_core", lambda: None)
+        lg, st = ledger(), store()
+        assert lg.record("f1", SECRET) is True
+        assert st.add([{"text": SECRET}], reason="write_quota") == 1
+        for role, path in (("forget-ledger", lg.path), ("pending-store", st.path)):
+            assert path == paths(home, role)[0] and mode(path) == 0o600
+            assert not path.read_bytes().startswith(b"TRLF")
+        assert [e["id"] for e in ledger().entries()] == ["f1"] and store().count() == 1
     assert_no_text_on_disk(home)
+    # The core is upgraded: both are imported.
+    assert [e["id"] for e in ledger().entries()] == ["f1"] and store().count() == 1
+    assert not any(p.suffix == ".enc" for p in files(home))
 
 
-def test_core_downgrade_never_overwrites_a_sealed_file(home, monkeypatch):
-    lg, st = ledger(), store()
-    lg.record("f1", SECRET)
-    st.add([{"text": SECRET}], reason="write_quota")
-    before = lg.path.read_bytes(), st.path.read_bytes()
-    monkeypatch.setattr(local_files, "_core", lambda: None)
-    ledger().record("f2", "something else")
-    assert store().add([{"text": "something else"}], reason="write_quota") == 0
-    assert store().take(5) == []
-    assert (lg.path.read_bytes(), st.path.read_bytes()) == before
+def test_core_downgrade_never_touches_a_sealed_file(home, monkeypatch):
+    ledger().record("f1", SECRET)
+    store().add([{"text": SECRET}], reason="write_quota")
+    sealed = [paths(home, role)[1] for role in KINDS]
+    before = [p.read_bytes() for p in sealed]
+    with monkeypatch.context() as m:
+        m.setattr(local_files, "_core", lambda: None)
+        lg = ledger()
+        assert lg.entries() == [] and lg.unreadable
+        assert lg.record("f2", "something else") is True  # in the old file
+        assert store().add([{"text": "something else"}], reason="write_quota") == 1
+        store().take(5)
+    assert [p.read_bytes() for p in sealed] == before
+    assert sorted(e["id"] for e in ledger().entries()) == ["f1", "f2"]
 
 
 # -- a Hermes run -------------------------------------------------------------
@@ -437,7 +683,7 @@ def test_a_real_client_seals_all_three_files(home):
     client.forget_ledger.record("f1", SECRET)
     assert client.pending_store.add([{"text": SECRET}], reason="write_quota") == 1
 
-    written = [p for p in files(home) if p.suffix == ".enc"]
+    written = [p for p in files(home) if p.suffix == ".sealed"]
     assert len(written) == 3
     assert all(p.read_bytes().startswith(b"TRLF\x01") for p in written)
     assert_no_text_on_disk(home)

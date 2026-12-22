@@ -10,12 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **Conversation text is no longer written to disk in plaintext, and each local file has its own key (#945).** The queue of turns waiting for extraction was `~/.totalreclaw/.pending_extract.jsonl`, in plaintext. It is now one sealed file per account, `pending-extract-<eoa>.enc`. The forget ledger (`forgotten-<eoa>.enc`) and the pending store (`pending-store-<eoa>.enc`) used the raw vault encryption key; all three now use core `seal_local_file`: a subkey per file role, bound to the account and the format version. **Needs a `totalreclaw-core` release with these functions.**
-  - Migration is automatic, on first use. The new file is written and fsynced before anything old is removed. Queued turns of another account stay in the old file until that account is configured. A file or line that cannot be read is renamed aside (`*.unreadable-*`, mode 0600).
-  - With an older core, the ledger and the pending store keep the old format, and queued turns are held in memory only (lost when the process exits). Without a vault key nothing is written either.
+- **Conversation text is no longer written to disk in plaintext, and each local file has its own key (#945).** The queue of turns waiting for extraction was `~/.totalreclaw/.pending_extract.jsonl`, in plaintext. The forget ledger and the pending store used the raw vault encryption key. All three now use core `seal_local_file` (a subkey per file role, bound to the account and the format version) under new names, one per account: `pending-extract-<eoa>.sealed`, `forget-ledger-<eoa>.sealed`, `pending-store-<eoa>.sealed`. **Needs a `totalreclaw-core` release with these functions.**
+  - Old files are imported automatically, and again if an older client writes them again. Entries are merged; an old file never replaces the sealed one. The new file is written, fsynced and read back before the old one is removed. An old file with an unexpected shape is left alone or kept aside. Queued turns of another account stay until that account is configured.
+  - A file that does not open is never overwritten or treated as empty: it is renamed aside (`*.unreadable-*`, mode 0600) and logged. A damaged forget ledger is reported on every check; saving continues.
+  - With an older core, the ledger and the pending store keep the old names and format, sealed files are left untouched, and queued turns are held in memory only (lost when the process exits). Without a vault key nothing is written either.
   - The queue is now bounded: 500 batches and 8 MiB; the oldest are dropped with a warning. Before, it had no limit.
   - State files are 0600 in a 0700 directory.
-  - **After upgrading, restart every running Hermes process.** An older process cannot read a sealed ledger or pending store and would overwrite it.
 
 ### Changed
 

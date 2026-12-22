@@ -369,7 +369,7 @@ def queue_vault(monkeypatch):
 
 def queue_file(pending: Path) -> Path:
     """The sealed queue file beside the old queue path *pending*."""
-    return pending.parent / f"pending-extract-{QUEUE_VAULT.eoa}.enc"
+    return pending.parent / f"pending-extract-{QUEUE_VAULT.eoa}.sealed"
 
 
 def queue_text(pending: Path) -> str:

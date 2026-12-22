@@ -41,6 +41,6 @@ This is the "post-AI" half of PQAI for an agent memory vault. The threat is not 
 
 1. Options A, B and G are in the launch scope.
 
-**Status of G (#945).** Built in core (`local_file.rs`) and Hermes. Item 3 of section 1 describes the code before that change. The queue is now `pending-extract-<eoa>.enc`; the forget ledger and the pending store keep their names. The sealed format does not detect an older copy of a file being put back.
+**Status of G (#945).** Built in core (`local_file.rs`) and Hermes. Item 3 of section 1 describes the code before that change. The files are now `pending-extract-<eoa>.sealed`, `forget-ledger-<eoa>.sealed` and `pending-store-<eoa>.sealed`. The sealed format does not detect an older copy of a file being put back.
 
 Open, for after launch: for D, is a separate OS user for a key daemon acceptable for headless users, or too much setup friction?

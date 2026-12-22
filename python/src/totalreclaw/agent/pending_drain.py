@@ -21,7 +21,7 @@ messages so no facts are lost.
 
 File layout
 -----------
-``~/.totalreclaw/pending-extract-<eoa>.enc`` — one sealed local file per vault
+``~/.totalreclaw/pending-extract-<eoa>.sealed`` — one sealed local file per vault
 (core ``seal_local_file``, role ``pending-extract``, #945). Inside it, JSONL,
 one record per queued batch::
 
@@ -36,11 +36,12 @@ Conversation text is never written to disk in the clear. Without a vault key,
 or with a ``totalreclaw-core`` that cannot seal, batches are held in this
 process's memory only and are lost when it exits.
 
-Older versions wrote ``.pending_extract.jsonl`` in plaintext. Every access
-moves this account's records from it into the sealed file (written and fsynced
-before anything is removed). Records of another account stay in it until that
-account is configured. A file or line that cannot be read is kept, renamed
-aside with mode 0600.
+Older versions wrote ``.pending_extract.jsonl`` in plaintext. Whenever it
+appears, this account's records are moved from it into the sealed file (written,
+fsynced and read back before anything is removed). A record must have the
+expected shape. Records of another account stay until that account is
+configured. A file or line that cannot be read is kept, renamed aside with mode
+0600.
 
 The queue holds at most :data:`MAX_RECORDS` batches and :data:`MAX_BYTES` of
 JSON; the oldest are dropped, with a WARNING.
@@ -144,8 +145,8 @@ def clear_memory_queue() -> None:
 def _sealed(vault: LocalVault, pending: Path) -> SealedFile:
     eoa = vault.eoa.lower()
     return SealedFile(
-        pending.parent / f"pending-extract-{eoa}.enc",
-        vault.key, "pending-extract", eoa, legacy_text=False,
+        pending.parent / f"pending-extract-{eoa}.sealed",
+        vault.key, "pending-extract", eoa,
     )
 
 
@@ -174,6 +175,20 @@ def _parse(raw: bytes) -> tuple[list[tuple[dict, bytes]], list[bytes]]:
         else:
             bad.append(line)
     return good, bad
+
+
+def _importable(record: dict) -> bool:
+    """The shape of a record in the old plaintext queue. Nothing vouches for
+    that file, so anything else is kept aside, not imported."""
+    messages = record.get("messages")
+    return (
+        isinstance(record.get("owner"), str)
+        and isinstance(messages, list)
+        and all(
+            isinstance(m, dict) and isinstance(m.get("role"), str) and isinstance(m.get("content"), str)
+            for m in messages
+        )
+    )
 
 
 def _cap(records: list[dict]) -> list[dict]:
@@ -214,7 +229,9 @@ def _load(vault: LocalVault, pending: Path, accept: frozenset) -> Optional[list[
     accept = accept | {vault.eoa.lower()}
     mine, others = [], []
     for record, line in good:
-        if str(record.get("owner") or "").lower() in accept:
+        if not _importable(record):
+            bad.append(line)
+        elif record["owner"].lower() in accept:
             mine.append(record)
         else:
             others.append(line)
@@ -227,7 +244,12 @@ def _load(vault: LocalVault, pending: Path, accept: frozenset) -> Optional[list[
     added = [r for r in mine if json.dumps(r, sort_keys=True) not in moved]
     if added:
         records = sorted(records + added, key=lambda r: str(r.get("queued_at") or ""))
-        sealed.write(_dump(records))
+        sealed.write_verified(_dump(records))
+    if mine:
+        logger.warning(
+            "TotalReclaw: imported %d of %d batch(es) from the old plaintext queue. After the "
+            "upgrade itself, this means an older client still writes it.", len(added), len(mine),
+        )
     if bad:
         content = b"\n".join(bad) + b"\n"
         target = aside_path(pending, content)
