@@ -39,10 +39,12 @@ Not covered: the same thing in other words ("vegetarian" / "avoids meat"), and t
 
 A forget reads the whole vault once, removes what is certain in **one atomic batch**, and shows the agent the rest. No LLM call. Input: one memory id, as today, plus `confirm_token`.
 
+This is the forget tool. In Hermes, the removal that mirrors the host's built-in memory tool and the library call `client.forget()` stay single-row: they remove the named row, change nothing else and report no `complete`.
+
 1. **Resolve** the payload id. Refuse another account's id, as today.
 2. **Read all active rows:** `id`, `encryptedBlob`, `encryptedEmbedding`; 1,000 per page, ordered by `id`, next page by `id_gt`. Remove duplicates by payload id over all pages. Skip stub blobs before decryption (`isStubBlob`, `digest/digest-sync.ts`); they are not unreadable. Add recent writes (4.4).
    - If a page fails, change nothing: `reason: "reads_unavailable"`, with `retry_after` if the relay sent it. HTTP errors, network errors and GraphQL `errors` all count. Write a query function that throws on all three: the plugin's `gqlQuery` returns `null`, and MCP's throws only on HTTP errors.
-3. **Find the target.** If it is not active but its text is in the ledger, go on with that text and no target tombstone. This continues an earlier forget. Otherwise return "not found", as today.
+3. **Find the target.** If it is not active but its text is in the ledger, go on with that text and no target tombstone. This continues an earlier forget. Otherwise return `{"deleted": false, "fact_id": "…", "error": "Memory not found"}` and write nothing. Active means listed by the vault read of step 2, or held by this process's recent writes (4.4); no other source counts, so that a view which misses rows cannot lead to a lone tombstone. An active target that cannot be decrypted or has no readable text: change nothing, `deleted: false`, `reason: "unreadable"`, and tell the user that this memory cannot be read here and was not removed.
 4. **Pinned target:** ask first (4.5).
 5. **Summary target** (core `row_kind`): the batch is the target and the digest. Go to step 8. No ledger entry, because a summary is not one statement.
 6. **Ledger** (MCP: its in-memory list, section 5): add the entry before the write. Remember whether this call added it.
@@ -96,7 +98,7 @@ This table is the requirement. Core `clean_summary` edits the decrypted JSON and
 }
 ```
 
-- MCP keeps `deleted_count` and `fact_ids` instead of `deleted` and `fact_id`. `partial`, `was_pinned` and `tx_hash` stay as today.
+- MCP keeps `deleted_count` and `fact_ids` instead of `deleted` and `fact_id`. `partial`, `was_pinned` and `tx_hash` stay as today, except in Hermes: its forget returns no `tx_hash`, and `partial: true` means that the target is not yet shown as inactive.
 - A repeated forget with nothing left to write: `deleted: true`, `writes_used: 0`, `complete` from the plan.
 - `dropped` lists the sentences, list items and names removed from a summary. The tool gives them to the agent with: "These sentences were removed from session summaries. If one holds something else that is still true, save it again."
 - A summary that is removed whole is not silent either. The plan lists it in `emptied`, and the result shows it as an item of `rewritten` with `new_id: null`, with the same sentence for the agent.
@@ -111,7 +113,7 @@ This table is the requirement. Core `clean_summary` edits the decrypted JSON and
 | `write_unknown` | 4.1 | false | I could not confirm the removal. Ask me again in a minute. |
 | `quota` | batch refused for the allowance | true if the target is gone | true: Removed, but some other memories still mention it. false: Nothing was removed. |
 | `write_failed` | batch refused or reverted for another cause | same | same |
-| `unreadable` | a row could not be read, or `weak_target` | true | Removed, but some memories could not be checked. |
+| `unreadable` | a row could not be read, or `weak_target` | true; false if the target itself cannot be read | true: Removed, but some memories could not be checked. false: this memory cannot be read here and was not removed. |
 | `remaining` | rows are left in `remaining` | true | Removed, but some other memories still mention it. |
 | `ledger` | the ledger could not be written | true | Removed, but it could come back from a later conversation. |
 | none (complete) | | true | Removed from your memories. |
@@ -128,7 +130,8 @@ When `deleted` is true, add: **"An encrypted copy stays on the public blockchain
 ### 4.4 Races and caches
 
 - **Digest:** usable only if its `compiled_at` (the start of the compile, as today) is later than the ledger file's modification time. An unusable digest is not injected and not stored; recompile it, at most once per ledger change. The compile leaves out rows for which core `row_hits` is true, because the subgraph can still list a removed row.
-- **Recent writes:** Hermes: `ledger_for(client)`; keep the plaintext blob in each entry, and record Crystals too. MCP: add `entries(owner)` to `RecentWrites`; its rows get no cosine. Plugin: a new in-memory list of the blobs stored in the last 15 minutes.
+- **Recent writes:** Hermes: `ledger_for(client)`; keep the plaintext blob in each entry, and record Crystals too. MCP: add `entries(owner)` to `RecentWrites`; its rows get no cosine. Plugin: a new in-memory list of the blobs stored in the last 15 minutes. A write of unknown fate (it was sent, or the send was cancelled, and no answer came) is kept like a stored one: the forget sweeps it, but it is never proof for `complete`.
+- **Rewrites during a forget** (pin, unpin, retype, set_scope): the forget marks the ids before it removes them, and clears the marks in a `finally` block, also when it fails. A rewrite registers its new row as a pending write, then, if its old id is marked or was removed, stops with "This memory is being forgotten." and writes nothing. After its batch the forget checks the writes that appeared since its read, and lists a copy of a removed row, or a row for which `rows_hits` is true, in `remaining`. No second vault read.
 - **Hermes:** call `.forget(id)` for each removed id on `ledger_for(client)` and `view_cache_for(client)`. Never clear the first: it hides removed rows that the subgraph still lists.
 - **MCP:** call `invalidateMemoryContextCache()`.
 - **Plugin hot cache:** add `clear()`, which empties memory, deletes the file and resets `lastSearchTimestamp` and `lastQueryEmbedding` (`index.ts:318`). `tr forget` runs in another process: it deletes the file, and the gateway clears its cache when the ledger generation (5.1) has changed.
@@ -157,7 +160,7 @@ A mention alone blocks nothing: "User works near the vet school" is a new fact. 
 
 | Client | Paths to guard |
 |---|---|
-| Hermes | Extraction, before `remember_batch` (`lifecycle.py:1492`). Retry queue (`:2474`); a queued item that is already on chain is tombstoned only when the decision is `restates`, the standard that would have dropped it before the write. For `request` and `note` the stored row stays, and the next forget lists it. Session Crystal (`:2769`). Import facts and Crystals (`imports/engine.py`, batch and single path). Mirror (`hermes/tools.py:663`). Explicit remember: no `_release_forgotten` (`tools.py:346`) after a `note`. Recrystallize, facts and new Crystals (`crystals/recrystallize.py`): automatic writes. A session with a fact that hits is stopped: nothing of it is written or tombstoned. The run goes on with the other sessions, and the end report (also of the dry run) lists each stopped session with the reason and the fact ids, no text, and says that the user can forget or keep that fact and run the tool again. The import tools' bookkeeping memory (`hermes/import_tools.py`): an automatic write. `_release_forgotten` runs only for a real explicit remember, never for an internal caller (`_skip_confirm` or `_from_mirror`). `replaces`: the same rule; if the check refuses or asks, the old memory stays. pin, unpin, retype and set_scope are not guarded and never release an entry; a row retyped while a forget runs must not give `complete: true`. The present embedding and judge checks stay. |
+| Hermes | Extraction, before `remember_batch` (`lifecycle.py:1492`). Retry queue (`:2474`); a queued item that is already on chain is tombstoned only when the decision is `restates`, the standard that would have dropped it before the write. For `request` and `note` the stored row stays, and the next forget lists it. Session Crystal (`:2769`). Import facts and Crystals (`imports/engine.py`, batch and single path). Mirror (`hermes/tools.py:663`). Explicit remember: no `_release_forgotten` (`tools.py:346`) after a `note`. Recrystallize, facts and new Crystals (`crystals/recrystallize.py`): automatic writes. A session with a fact that hits is stopped: nothing of it is written or tombstoned. Its old summaries are kept as they are: no summary goes before its replacement exists, and a forget cleans old Crystals on its own. The run goes on with the other sessions, and the end report (also of the dry run) lists each stopped session with the reason and the fact ids, no text, and says that the user can forget or keep that fact and run the tool again. The import tools' bookkeeping memory (`hermes/import_tools.py`): an automatic write. `_release_forgotten` runs only for a real explicit remember, never for an internal caller (`_skip_confirm` or `_from_mirror`). `replaces`: the same rule; if the check refuses or asks, the old memory stays. pin, unpin, retype and set_scope are not guarded and never release an entry; a row retyped while a forget runs must not give `complete: true`. The present embedding and judge checks stay. |
 | Plugin | `storeExtractedFacts` (`index.ts:1582`): extraction, poller, imports, Crystals. It keeps the plaintext until the submit. `gateExplicitSave` (`memory/explicit-gate.ts:58`), before the `force` and duplicate logic; when it approves, `native-store.ts:111` passes a new option `forgetChecked: true` and the sink skips its check. `tr remember` (`tr-cli.ts:356`): no embedding, so the word check only; refuse all three decisions. |
 | MCP | `remember`, both `totalreclaw_debrief` branches (`index.ts:1458`) and the poller, against a list of what this process forgot. In memory only: after a restart only `request` works. Known gap. |
 
@@ -240,7 +243,7 @@ pub fn forget_next_step(has_remaining: bool, has_similar: bool, is_summary: bool
 
 **Not checked:** the names of metadata keys, numbers, fixed codes, and values under id keys.
 
-**Parts of a longer target.** When the forgotten text has more than one sentence unit, each unit with a content word is also compared on its own, with the mention test (relation words included in that test). A row that hits this way only goes to `remaining`: a fact, a summary (not changed), and a cleaned summary that still hits this way stays as it was. Nothing is removed or cleaned by this comparison, and `row_hits` / `rows_hits` do not use it.
+**Parts of a longer target.** When the forgotten text has more than one sentence unit, each unit with a content word is also compared on its own, with the mention test. A row that only a relation word keeps from that test counts too ("User told their brother about the bipolar disorder"), as it does for a target of one sentence. A row that hits this way only goes to `remaining`: a fact, a summary (not changed), and a cleaned summary that still hits this way stays as it was. Nothing is removed or cleaned by this comparison, and `row_hits` / `rows_hits` do not use it.
 
 **`weak_target`** is true when the target has no content word, or has letters of a script without spaces between words (Han, Hiragana, Katakana, Thai, Lao, Khmer, Burmese).
 
@@ -252,7 +255,7 @@ First match wins. The target is skipped; if it is still in `rows`, it is removed
 | Summary | no hit, not vetoed, no part | nothing |
 | Summary | hit | clean. Pinned, or nothing to remove, or the cleaned text still hits or is vetoed: remaining, not changed |
 | Summary | vetoed only, or a hit on one part only | remaining |
-| Fact | exact copy (text equal by `normalize_fact_text`), not pinned, and no other content that does not hit (reasoning, entity role, metadata text) | remove |
+| Fact | exact copy (text equal by `normalize_fact_text`), not pinned, and no other content that does not hit (reasoning, entity role, metadata text). The writer's name (`agent_name`, `import_source`, at the top level or in `metadata`) and the v0 codes `sa`, `sc`, `sup`, `sby`, `vf` are not other content | remove |
 | Fact | any other hit, a hit on one part of the target, a pinned copy, a copy that also says something else, vetoed, or the `paraphrase` rule of `match_forgotten` (it needs only the cosine) | remaining |
 | Fact | cosine >= 0.63, best 3 | similar |
 
