@@ -1048,6 +1048,14 @@ async def search_facts(
         _raise_if_fatal(results)
         return results
 
+    broadened_query = (
+        BROADENED_SEARCH_QUERY
+        if include_embeddings
+        else BROADENED_SEARCH_QUERY_NO_EMBEDDING
+    )
+    broadened_vars = {"owner": owner, "first": min(max_candidates, 1000)}
+    broadened_task: Optional[asyncio.Future] = None
+
     def _page_error(page) -> Optional[Exception]:
         return page if isinstance(page, Exception) else _recall_rows(page, "blindIndexes")[1]
 
@@ -1055,7 +1063,7 @@ async def search_facts(
         """One body or exception per chunk of ``group``, asked in one request.
         A failed or partial answer is thrown away whole and the chunks are
         asked one by one, once. A read refusal is raised: no second try."""
-        nonlocal group_failed, fell_back
+        nonlocal group_failed, fell_back, broadened_task
         if len(group) == 1 or group_failed:
             return await _single_pages(group)
         variables: dict = {"owner": owner, "first": DEFAULT_PAGE_SIZE}
@@ -1081,7 +1089,19 @@ async def search_facts(
                 type(e).__name__, len(group),
             )
             fell_back = True
-            return await _single_pages(group)
+            if group is groups[0]:
+                # The broadened query goes out with the first fallback: it may
+                # answer when the index queries don't. Outside ``sem``, so it
+                # does not wait behind the chunks.
+                broadened_task = asyncio.ensure_future(
+                    relay.query_subgraph(broadened_query, broadened_vars)
+                )
+            try:
+                return await _single_pages(group)
+            except BaseException:
+                if group is groups[0]:
+                    broadened_task.cancel()
+                raise
         except Exception as e:  # noqa: BLE001 - a failed group, not a fatal one
             group_failed = True
             return [e] * len(group)
@@ -1097,24 +1117,27 @@ async def search_facts(
     # The first request goes alone, so a read denial stops the fan-out (#662).
     first_pages: list = await _group_pages(groups[0])
     _raise_if_fatal(first_pages)
+    other_groups = groups[1:]
     if fell_back:
-        # Neither the group nor any of its chunks answered: stop here.
         errors = [_page_error(p) for p in first_pages]
         if all(errors):
-            logger.warning("Search stopped, no query answered: %s", type(errors[-1]).__name__)
-            raise errors[-1]
+            # Neither the group nor any of its chunks answered: ask no other
+            # chunk. The broadened query alone may still give recent memories.
+            (answer,) = await asyncio.gather(broadened_task, return_exceptions=True)
+            _raise_if_fatal([answer])
+            if isinstance(answer, Exception) or _recall_rows(answer, "facts")[1]:
+                logger.warning("Search stopped, no query answered: %s", type(errors[-1]).__name__)
+                raise errors[-1]
+            other_groups = []
     *group_results, broadened_result = await asyncio.gather(
-        *map(_group_pages, groups[1:]),
-        _bounded(
-            BROADENED_SEARCH_QUERY
-            if include_embeddings
-            else BROADENED_SEARCH_QUERY_NO_EMBEDDING,
-            {"owner": owner, "first": min(max_candidates, 1000)},
-        ),
+        *map(_group_pages, other_groups),
+        broadened_task
+        if broadened_task is not None
+        else _bounded(broadened_query, broadened_vars),
         return_exceptions=True,
     )
     _raise_if_fatal([*group_results, broadened_result])
-    for group, result in zip(groups[1:], group_results):
+    for group, result in zip(other_groups, group_results):
         first_pages += [result] * len(group) if isinstance(result, Exception) else result
     _raise_if_fatal(first_pages)
     broadened = broadened_result

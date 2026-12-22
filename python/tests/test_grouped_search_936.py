@@ -250,13 +250,30 @@ def _record(vault, monkeypatch, fail):
     return run, calls
 
 
-def test_a_relay_that_always_times_out_gets_one_group_and_its_chunks(vault, monkeypatch):
+def _is_index_query(gql: str) -> bool:
+    return "SearchByBlindIndex" in gql or "blindIndexes" in gql
+
+
+def _is_broadened(gql: str) -> bool:
+    return gql in (operations.BROADENED_SEARCH_QUERY, operations.BROADENED_SEARCH_QUERY_NO_EMBEDDING)
+
+
+def test_a_relay_that_always_times_out_gets_one_group_its_chunks_and_the_broadened_query(vault, monkeypatch):
     run, calls = _record(vault, monkeypatch, lambda gql: True)
     with pytest.raises(RelayReadError):
         run()
-    assert ["SearchByBlindIndexGroup" in g for g, _ in calls] == [True] + [False] * 6
-    group = _chunks_of(*calls[0])
-    assert [v["trapdoors"] for _, v in calls[1:]] == group
+    assert len(calls) == 8
+    assert "SearchByBlindIndexGroup" in calls[0][0]
+    assert sum(_is_broadened(g) for g, _ in calls) == 1
+    assert [v["trapdoors"] for _, v in calls[1:] if "trapdoors" in v] == _chunks_of(*calls[0])
+
+
+def test_index_queries_that_time_out_still_give_recent_memories(vault, monkeypatch):
+    run, calls = _record(vault, monkeypatch, _is_index_query)
+    assert run()
+    assert len(calls) == 8
+    assert sum(_is_broadened(g) for g, _ in calls) == 1
+    assert sum("SearchByBlindIndexGroup" in g for g, _ in calls) == 1
 
 
 def test_after_a_failed_group_the_other_chunks_are_asked_one_by_one(vault, monkeypatch):
@@ -268,5 +285,6 @@ def test_after_a_failed_group_the_other_chunks_are_asked_one_by_one(vault, monke
     run, calls = _record(vault, monkeypatch, lambda gql: "SearchByBlindIndexGroup" in gql)
     assert [r.id for r in run()] == healthy
     assert sum("SearchByBlindIndexGroup" in g for g, _ in calls) == 1
+    assert sum(_is_broadened(g) for g, _ in calls) == 1
     singles = [v["trapdoors"] for _, v in calls if "trapdoors" in v]
     assert singles == every_chunk
