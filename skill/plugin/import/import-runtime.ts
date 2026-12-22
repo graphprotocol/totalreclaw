@@ -587,14 +587,14 @@ async function handleBatchImport(
     if (smartCtx) {
       const { skipped, reason } = isChunkSkipped(globalIndex, smartCtx.decisions);
       if (skipped) {
-        logger.info(`Import: skipping chunk ${globalIndex + 1}/${totalChunks}: "${chunk.title}" (${reason})`);
+        logger.info(`Import: skipping chunk ${globalIndex + 1}/${totalChunks} (${reason})`);
         chunksSkipped++;
         chunksProcessed++;
         continue;
       }
     }
 
-    logger.info(`Import: extracting facts from chunk ${globalIndex + 1}/${totalChunks}: "${chunk.title}"`);
+    logger.info(`Import: extracting facts from chunk ${globalIndex + 1}/${totalChunks}`);
 
     const messages = chunk.messages.map((m) => ({ role: m.role, content: m.text }));
     const facts = await extractFacts(
@@ -690,7 +690,7 @@ async function handleChunkImport(
       const { skipped, reason } = isChunkSkipped(i, smartCtx.decisions);
       if (skipped) {
         logger.info(
-          `Import: skipping chunk ${chunksProcessed}/${chunks.length}: "${chunk.title}" (${reason})`,
+          `Import: skipping chunk ${chunksProcessed}/${chunks.length} (${reason})`,
         );
         chunksSkipped++;
         continue;
@@ -698,7 +698,7 @@ async function handleChunkImport(
     }
 
     logger.info(
-      `Import: extracting facts from chunk ${chunksProcessed}/${chunks.length}: "${chunk.title}"`,
+      `Import: extracting facts from chunk ${chunksProcessed}/${chunks.length}`,
     );
 
     // Convert chunk messages to the format extractFacts() expects.

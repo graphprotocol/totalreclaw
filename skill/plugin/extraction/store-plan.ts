@@ -97,7 +97,7 @@ export async function planFactWrite(
     if (!cached) {
       cached = deps.loadCandidates().catch((err) => {
         // Fail open for the gate: a read failure must not prevent storing.
-        log(`Store-time candidate load failed (proceeding): ${err instanceof Error ? err.message : String(err)}`);
+        log(`Store-time candidate load failed (proceeding): ${err instanceof Error ? err.name : typeof err}`);
         return null;
       });
     }

@@ -1536,7 +1536,7 @@ async function fetchExistingMemoriesForExtraction(
 
     return results;
   } catch (err) {
-    logger.warn(`Failed to fetch existing memories for extraction context: ${err instanceof Error ? err.message : String(err)}`);
+    logger.warn(`Failed to fetch existing memories for extraction context: ${err instanceof Error ? err.name : typeof err}`);
     return [];
   }
 }
@@ -1855,8 +1855,8 @@ async function storeExtractedFacts(
         } catch (crErr) {
           // detectAndResolveContradictions is supposed to never throw — if
           // it does, we log and continue with Phase 1 behaviour.
-          const msg = crErr instanceof Error ? crErr.message : String(crErr);
-          logger.warn(`Contradiction detection failed (proceeding with store): ${msg}`);
+          const name = crErr instanceof Error ? crErr.name : typeof crErr;
+          logger.warn(`Contradiction detection failed (proceeding with store): ${name}`);
           decisions = [];
         }
 
@@ -3924,8 +3924,8 @@ const plugin = {
                 }
               } catch (err) {
                 // Never block session start on digest failure.
-                const msg = err instanceof Error ? err.message : String(err);
-                api.logger.warn(`Digest fast path failed: ${msg}`);
+                const name = err instanceof Error ? err.name : typeof err;
+                api.logger.warn(`Digest fast path failed: ${name}`);
               }
             }
 

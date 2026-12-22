@@ -1,0 +1,153 @@
+/**
+ * No memory text in log lines: a marker word, every level, every output.
+ * Run with: npx tsx logs-hold-no-memory-text.test.ts
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+// Import state must not land in the real home folder.
+process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-logs-'));
+
+const SECRET = 'zanzibar';
+const TEXT = `User will always prefer ${SECRET} for holidays.`;
+
+let out: string[] = [];
+const take = (...a: unknown[]) => void out.push(a.map(String).join(' '));
+const logger = { debug: take, info: take, warn: take, error: take };
+const report = process.stdout.write.bind(process.stdout);
+console.log = console.info = console.warn = console.error = console.debug = take;
+process.stdout.write = ((c: unknown) => (take(c), true)) as typeof process.stdout.write;
+process.stderr.write = ((c: unknown) => (take(c), true)) as typeof process.stderr.write;
+
+let answer = '';
+globalThis.fetch = (async () =>
+  new Response(JSON.stringify({ choices: [{ message: { content: answer } }] }), { status: 200 })) as typeof fetch;
+
+const { initLLMClient } = await import('./llm/llm-client.js');
+const { extractFacts, extractFactsForCompaction } = await import('./extraction/extractor.js');
+const { deduplicateBatch } = await import('./extraction/semantic-dedup.js');
+const { collectCandidatesForEntities } = await import('./contradiction/contradiction-sync.js');
+const { loadLatestDigest } = await import('./digest/digest-sync.js');
+const { configureImportRuntime, handlePluginImportFrom } = await import('./import/import-runtime.js');
+const { runOnboardingWizard } = await import('./pairing/onboarding-cli.js');
+
+initLLMClient({
+  primaryModel: 'zai/test-model',
+  openclawProviders: { zai: { baseUrl: 'https://llm.invalid/v1', apiKey: 'k' } },
+});
+
+let failed = 0;
+let n = 0;
+async function check(name: string, mustSee: string, run: () => unknown): Promise<void> {
+  out = [];
+  await run();
+  const all = out.join('\n');
+  const ok = all.includes(mustSee) && !all.toLowerCase().includes(SECRET);
+  if (!ok) failed++;
+  report(`${ok ? 'ok' : 'not ok'} ${++n} - ${name}\n`);
+}
+
+const MSGS = [
+  { role: 'user', content: `Remember, this is important: ${TEXT}` },
+  { role: 'assistant', content: 'Noted.' },
+];
+const runs = [
+  ['extractFacts', () => extractFacts(MSGS, 'full', undefined, undefined, logger)],
+  ['extractFactsForCompaction', () => extractFactsForCompaction(MSGS, undefined, logger)],
+] as const;
+
+for (const [name, run] of runs) {
+  await check(`${name}: an answer that is not JSON`, 'not JSON', () => {
+    answer = `${TEXT} {broken`;
+    return run();
+  });
+  await check(`${name}: topics and an importance bump`, 'lexical bump', () => {
+    answer = JSON.stringify({
+      topics: [`holidays in ${SECRET}`],
+      facts: [{ text: TEXT, type: 'preference', importance: 7, action: 'ADD', source: 'user' }],
+    });
+    return run();
+  });
+}
+
+await check('semantic dedup skip', 'Semantic dedup: skipping', () =>
+  deduplicateBatch(
+    [
+      { text: TEXT, type: 'preference', importance: 7 },
+      { text: `${TEXT} Again.`, type: 'preference', importance: 7 },
+    ],
+    new Map([[TEXT, [1, 0]], [`${TEXT} Again.`, [1, 0]]]),
+    logger,
+  ));
+
+await check('a failed entity query', 'query failed for one entity', () =>
+  collectCandidatesForEntities(
+    { t: TEXT, c: 'pref', cf: 0.9, i: 7, sa: 'x', e: [{ n: SECRET, tp: 'place' }] } as never,
+    'new-id',
+    'owner',
+    'auth',
+    Buffer.alloc(32),
+    { searchSubgraph: async () => { throw new Error('relay down'); }, decryptFromHex: () => '' },
+    logger,
+  ));
+
+await check('a digest that does not parse', 'Digest: decrypt failed', () =>
+  loadLatestDigest(
+    'owner',
+    'auth',
+    Buffer.alloc(32),
+    {
+      searchSubgraph: async () => [{ id: 'fact-id-1', encryptedBlob: 'ab', createdAt: '1' }],
+      decryptFromHex: () => { throw new SyntaxError(`Unexpected token in "${TEXT}"`); },
+    } as never,
+    logger,
+  ));
+
+await check('import of a titled conversation', 'extracting facts from chunk', async () => {
+  answer = '{}';
+  configureImportRuntime({
+    storeExtractedFacts: (async () => 0) as never,
+    getImportPlan: (async () => ({ managed: false, tier: null })) as never,
+  });
+  const node = (id: string, role: string, t: string, parent: string | null) => ({
+    id, parent, children: [], message: { author: { role }, content: { content_type: 'text', parts: [t] }, create_time: 1 },
+  });
+  await handlePluginImportFrom(
+    {
+      source: 'chatgpt',
+      content: JSON.stringify([
+        { title: `Trip to ${SECRET}`, create_time: 1, mapping: { a: node('a', 'user', TEXT, null), b: node('b', 'assistant', 'Noted.', 'a') } },
+      ]),
+    },
+    logger,
+  );
+  for (let i = 0; i < 100 && !out.join('\n').includes('extracting facts from chunk'); i++) {
+    await new Promise((r) => setTimeout(r, 50));
+  }
+});
+
+await check('invalid menu input is not logged', 'Invalid choice', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-logs-cli-'));
+  const result = await runOnboardingWizard({
+    credentialsPath: path.join(dir, 'credentials.json'),
+    statePath: path.join(dir, 'state.json'),
+    io: { stdout: process.stdout, stderr: process.stderr, ask: async () => SECRET, askHidden: async () => '', close: () => {} },
+  });
+  logger.warn(`onboarding wizard exited with error: ${result.error}`);
+});
+
+await check('no log call prints a slice of a text, a title or an entity name', 'scanned', () => {
+  const bad = /(console|logger\??)\.\w+[^;]*\$\{[^}]*(\.text\b|\btext\.slice|\.title\b|\$\{name\}|originalPreview|topics\))/;
+  const files = (fs.readdirSync(import.meta.dirname, { recursive: true }) as string[]).filter(
+    (f) => f.endsWith('.ts') && !f.endsWith('.test.ts') && !/node_modules|dist|e2e/.test(f),
+  );
+  take(`scanned ${files.length} files`);
+  for (const f of files) {
+    const hit = bad.exec(fs.readFileSync(path.join(import.meta.dirname, f), 'utf-8'));
+    if (hit) take(`${f}: log line with memory text (${SECRET})`);
+  }
+});
+
+report(`# ${n - failed}/${n} passed\n`);
+process.exit(failed ? 1 : 0);

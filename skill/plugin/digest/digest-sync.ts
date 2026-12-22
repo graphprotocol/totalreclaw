@@ -228,8 +228,8 @@ export async function compileDigestCore(input: CompileDigestCoreInput): Promise<
       const parsedResponse = core.parseDigestResponse(raw);
       return core.assembleDigestFromLlm(parsedResponse, claimsJson, nowBig);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      logger.warn(`Digest LLM compilation failed, falling back to template: ${msg}`);
+      const name = err instanceof Error ? err.name : typeof err;
+      logger.warn(`Digest LLM compilation failed, falling back to template: ${name}`);
       // fall through to template path
     }
   }
@@ -311,8 +311,8 @@ export async function loadLatestDigest(
     }
     return { digest, claimId: best.id, createdAt: best.createdAt };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    logger.warn(`Digest: decrypt failed for ${best.id.slice(0, 10)}…: ${msg}`);
+    const name = err instanceof Error ? err.name : typeof err;
+    logger.warn(`Digest: decrypt failed for ${best.id.slice(0, 10)}…: ${name}`);
     return null;
   }
 }
