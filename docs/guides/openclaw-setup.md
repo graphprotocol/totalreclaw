@@ -231,7 +231,7 @@ Parse the JSON `{"v":1,"sid":"...","url":"...","pin":"...","mode":"...","expires
 ```bash
 PAIR_OUT="/tmp/tr-pair-out-$(date +%s).json"
 # Resolve the installed plugin's standalone CLI directly (this fallback only).
-TR_CLI="$(ls -d ~/.openclaw/npm/node_modules/@totalreclaw/totalreclaw/dist/cli/tr-cli.js ~/.openclaw/extensions/totalreclaw/dist/cli/tr-cli.js 2>/dev/null | head -1)"
+TR_CLI="$(ls -d ~/.openclaw/npm/projects/*totalreclaw*/node_modules/@totalreclaw/totalreclaw/dist/cli/tr-cli.js ~/.openclaw/npm/node_modules/@totalreclaw/totalreclaw/dist/cli/tr-cli.js ~/.openclaw/extensions/totalreclaw/dist/cli/tr-cli.js 2>/dev/null | head -1)"
 setsid -f node "$TR_CLI" pair --json > "$PAIR_OUT" 2>&1 < /dev/null
 sleep 2
 cat "$PAIR_OUT"
@@ -256,7 +256,7 @@ NEVER echo, generate, or ask the user to paste a recovery phrase in chat. NEVER 
 ## What's happening (for the human reader)
 
 1. `openclaw plugins install @totalreclaw/totalreclaw` — installs the plugin from npm (the `latest` dist-tag is always current stable; use `@rc` for the latest release candidate). The tarball ships `SKILL.md` + `skill.json`, so the agent-facing descriptor arrives with the plugin — no separate skill install, and nothing is fetched from ClawHub.
-3. The plugin's `register()` patches `~/.openclaw/openclaw.json` with the memory slot + hook keys OpenClaw looks for, then signals `SIGUSR1` to its own PID so the gateway picks up the new keys in-process — no manual restart.
+3. The plugin's `register()` patches `~/.openclaw/openclaw.json` with the hook key OpenClaw looks for (and turns Telegram streaming off if it is unset), then signals `SIGUSR1` to its own PID so the gateway picks up the change in-process, with no manual restart. It does not set the memory slot: OpenClaw does that on install and `openclaw plugins enable totalreclaw`.
 4. When no credentials exist, the plugin does **not** auto-open a pair session — pairing is user-triggered. On load with no `~/.totalreclaw/credentials.json`, the plugin logs a single hint and waits:
    ```
    TotalReclaw: no credentials found. Run `tr pair` (or ask the agent to) to complete setup.
@@ -401,7 +401,7 @@ Upgrade: *"Upgrade my TotalReclaw subscription."*
 - **Agent says "Should I /totalreclaw-restart?" or stalls instead of restarting**: the agent missed the restart-imperative rule in §"Restart is agent-driven, never user-manual". Reply *"Issue /totalreclaw-restart yourself — don't ask"* and the next session should act autonomously. If it persists across sessions, the published RC's SKILL.md is stale — file an issue.
 - **`openclaw` CLI hangs / exits 124 inside the gateway agent shell** (internal issue #184): on some Docker setups the agent's shell-execution of `openclaw plugins list` / `openclaw plugins install` etc. deadlocks (every subcommand exits 124). The `tr` CLI pair path is independent of the `openclaw` wrapper — the agent resolves the installed path directly and invokes it via `node`, so `tr pair --json` / `tr status --json` keep working even when the `openclaw` CLI itself deadlocks:
   ```bash
-  TR_CLI="$(ls -d ~/.openclaw/npm/node_modules/@totalreclaw/totalreclaw/dist/cli/tr-cli.js ~/.openclaw/extensions/totalreclaw/dist/cli/tr-cli.js 2>/dev/null | head -1)"
+  TR_CLI="$(ls -d ~/.openclaw/npm/projects/*totalreclaw*/node_modules/@totalreclaw/totalreclaw/dist/cli/tr-cli.js ~/.openclaw/npm/node_modules/@totalreclaw/totalreclaw/dist/cli/tr-cli.js ~/.openclaw/extensions/totalreclaw/dist/cli/tr-cli.js 2>/dev/null | head -1)"
   node "$TR_CLI" pair --json
   node "$TR_CLI" status --json
   ```
