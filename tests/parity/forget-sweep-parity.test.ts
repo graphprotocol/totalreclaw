@@ -74,6 +74,10 @@ for (const c of sweep.clean_cases) {
   const out = JSON.parse(wasm.cleanSummary(c.blob, J(c.entries)));
   check(out && { dropped: out.dropped, blob: JSON.parse(out.blob) }, c.expected, `clean:${c.name}`);
 }
+for (const c of sweep.unchanged_clean_cases) {
+  const out = JSON.parse(wasm.cleanSummary(c.blob, J(c.entries)));
+  check(out, { blob: c.blob, dropped: [] }, `clean_unchanged:${c.name}`);
+}
 for (const c of sweep.row_kind_cases) {
   check(wasm.rowKind(c.blob), c.expected, `kind:${c.blob}`);
 }

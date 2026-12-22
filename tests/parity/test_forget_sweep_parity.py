@@ -97,6 +97,12 @@ def test_clean_keeps_unknown_keys_and_large_integers():
     assert cleaned["text"] == "We met."
 
 
+@cases(SWEEP, "unchanged_clean_cases")
+def test_clean_unchanged(case):
+    out = json.loads(core.clean_summary(case["blob"], _dumps(case["entries"])))
+    assert out == {"blob": case["blob"], "dropped": []}
+
+
 @cases(SWEEP, "row_kind_cases")
 def test_row_kind(case):
     assert core.row_kind(case["blob"]) == case["expected"]
