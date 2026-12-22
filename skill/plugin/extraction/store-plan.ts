@@ -134,7 +134,7 @@ export async function planFactWrite(
     if (state === 'pinned') {
       log(`UPDATE target ${fact.existingFactId.slice(0, 10)}… is pinned: not replacing it, treating as ADD`);
     } else if (state === 'unknown') {
-      log(`UPDATE target ${fact.existingFactId.slice(0, 10)}… could not be read: not replacing it, treating as ADD`);
+      log(`An UPDATE target could not be read: not replacing it, treating as ADD`);
     } else {
       updateTarget = fact.existingFactId;
     }

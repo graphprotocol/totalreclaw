@@ -1749,7 +1749,7 @@ async function storeExtractedFacts(
         } else if (plan.reason === 'pinned_target') {
           logger.info(`LLM dedup: DELETE target ${plan.matchId} is pinned — not deleted`);
         } else if (plan.reason === 'target_unreadable') {
-          logger.info(`LLM dedup: DELETE target ${plan.matchId} could not be read (no row, inactive or unreadable) — not deleted`);
+          logger.info(`LLM dedup: a DELETE target could not be read (no row, inactive or unreadable) — not deleted`);
         } else {
           logger.info(
             `Store-time dedup: skipping a fact (sim=${(plan.similarity ?? 0).toFixed(3)}, existing ID=${plan.matchId})`,

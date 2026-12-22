@@ -31,6 +31,7 @@ const { deduplicateBatch } = await import('./extraction/semantic-dedup.js');
 const { collectCandidatesForEntities } = await import('./contradiction/contradiction-sync.js');
 const { loadLatestDigest } = await import('./digest/digest-sync.js');
 const { configureImportRuntime, handlePluginImportFrom } = await import('./import/import-runtime.js');
+const { planFactWrite } = await import('./extraction/store-plan.js');
 const { runOnboardingWizard } = await import('./pairing/onboarding-cli.js');
 
 initLLMClient({
@@ -105,6 +106,11 @@ await check('a digest that does not parse', 'Digest: decrypt failed', () =>
     logger,
   ));
 
+const waitFor = async (mark: string) => {
+  for (let i = 0; i < 100 && !out.join('\n').includes(mark); i++) await new Promise((r) => setTimeout(r, 50));
+};
+let chat = '';
+
 await check('import of a titled conversation', 'extracting facts from chunk', async () => {
   answer = '{}';
   configureImportRuntime({
@@ -114,19 +120,25 @@ await check('import of a titled conversation', 'extracting facts from chunk', as
   const node = (id: string, role: string, t: string, parent: string | null) => ({
     id, parent, children: [], message: { author: { role }, content: { content_type: 'text', parts: [t] }, create_time: 1 },
   });
-  await handlePluginImportFrom(
-    {
-      source: 'chatgpt',
-      content: JSON.stringify([
-        { title: `Trip to ${SECRET}`, create_time: 1, mapping: { a: node('a', 'user', TEXT, null), b: node('b', 'assistant', 'Noted.', 'a') } },
-      ]),
-    },
-    logger,
-  );
-  for (let i = 0; i < 100 && !out.join('\n').includes('extracting facts from chunk'); i++) {
-    await new Promise((r) => setTimeout(r, 50));
-  }
+  chat = JSON.stringify([
+    { title: `Trip to ${SECRET}`, create_time: 1, mapping: { a: node('a', 'user', TEXT, null), b: node('b', 'assistant', 'Noted.', 'a') } },
+  ]);
+  await handlePluginImportFrom({ source: 'chatgpt', content: chat }, logger);
+  await waitFor('extracting facts from chunk');
 });
+
+await check('a skip reason written by the triage model', 'triage: skip', async () => {
+  answer = JSON.stringify([{ chunk_index: 0, decision: 'SKIP', reason: `about their ${SECRET} project` }]);
+  await handlePluginImportFrom({ source: 'chatgpt', content: chat }, logger);
+  await waitFor('skipping chunk');
+});
+
+await check('an unreadable target id written by the model', 'target could not be read', () =>
+  planFactWrite(
+    { text: 'x', type: 'claim', importance: 7, action: 'UPDATE', existingFactId: `their ${SECRET} project` } as never,
+    null,
+    { loadCandidates: async () => [], lookupTargetPin: async () => 'unknown', log: take } as never,
+  ));
 
 await check('invalid menu input is not logged', 'Invalid choice', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-logs-cli-'));

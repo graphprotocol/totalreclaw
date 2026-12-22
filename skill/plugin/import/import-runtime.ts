@@ -585,9 +585,9 @@ async function handleBatchImport(
 
     // Smart import: skip chunks triaged as SKIP
     if (smartCtx) {
-      const { skipped, reason } = isChunkSkipped(globalIndex, smartCtx.decisions);
+      const { skipped } = isChunkSkipped(globalIndex, smartCtx.decisions);
       if (skipped) {
-        logger.info(`Import: skipping chunk ${globalIndex + 1}/${totalChunks} (${reason})`);
+        logger.info(`Import: skipping chunk ${globalIndex + 1}/${totalChunks} (triage: skip)`);
         chunksSkipped++;
         chunksProcessed++;
         continue;
@@ -687,10 +687,10 @@ async function handleChunkImport(
 
     // Smart import: skip chunks triaged as SKIP
     if (smartCtx) {
-      const { skipped, reason } = isChunkSkipped(i, smartCtx.decisions);
+      const { skipped } = isChunkSkipped(i, smartCtx.decisions);
       if (skipped) {
         logger.info(
-          `Import: skipping chunk ${chunksProcessed}/${chunks.length} (${reason})`,
+          `Import: skipping chunk ${chunksProcessed}/${chunks.length} (triage: skip)`,
         );
         chunksSkipped++;
         continue;
