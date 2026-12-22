@@ -502,6 +502,13 @@ jobs:
         run: cd tests/parity && npx tsx phrase-error-text.test.ts
       - name: Phrase status and unchanged derivation — WASM parity (#926, #944)
         run: cd tests/parity && npx tsx phrase-status-parity.test.ts
+      # Without this, a PR could change a derivation and the frozen fixture
+      # together and stay green. The script checks the tarball's npm integrity.
+      - name: Frozen derivation fixture comes from the published core 2.8.0 (#926)
+        run: |
+          npm pack @totalreclaw/core@2.8.0 --pack-destination "$RUNNER_TEMP"
+          node tests/parity/fixtures/capture-phrase-derivation-frozen-v1.mjs "$RUNNER_TEMP/totalreclaw-core-2.8.0.tgz"
+          git diff --exit-code -- tests/parity/fixtures/phrase-derivation-frozen-v1.json
       - name: Forget-guard parity (TS/WASM side, internal#605)
         run: cd tests/parity && npx tsx forget-guard-parity.test.ts
       - name: Topical dedup-context parity (TS/WASM side, PRD-04 DEP-3)
