@@ -229,6 +229,15 @@ describe('long waits', () => {
     expect(calls).toBe(2);
   });
 
+  test('the wait is measured per attempt: one long wait, then quick errors, keeps the full retry count', async () => {
+    global.fetch = jest.fn(async () => {
+      now += calls++ === 0 ? 31_000 : 200;
+      return { ok: false, status: 503, text: async () => 'upstream' } as unknown as Response;
+    }) as unknown as typeof fetch;
+    await run(anthropic);
+    expect(calls).toBe(4);
+  });
+
   test('a fast API error that says "timeout" keeps the full retry count', async () => {
     fail(200, 504, 'upstream request timeout, the operation was aborted');
     await run(anthropic);

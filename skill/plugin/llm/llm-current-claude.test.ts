@@ -198,6 +198,15 @@ await ok('a slow 429, 502, 503 or 504 is repeated once at most', async () => {
     assert.equal(calls, 2, String(status));
   }
 });
+await ok('the wait is measured per attempt: one long wait, then quick errors, keeps the full retry count', async () => {
+  calls = 0;
+  globalThis.fetch = (async () => {
+    now += calls++ === 0 ? 31_000 : 200;
+    return { ok: false, status: 503, text: async () => 'upstream', headers: new Headers() } as unknown as Response;
+  }) as typeof fetch;
+  await chatCompletion(anthropic, msgs, { retry: { attempts: 4, baseDelayMs: 100, random: () => 0, now: () => now } }).catch((e) => e);
+  assert.equal(calls, 4);
+});
 await ok('a fast API error that says "timeout" keeps the full retry count', async () => {
   await fail(anthropic, 200, 504, undefined, 'upstream request timeout, the operation was aborted');
   assert.equal(calls, 4);
