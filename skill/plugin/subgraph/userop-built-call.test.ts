@@ -58,7 +58,7 @@ async function write(
   payloads: Buffer[],
   deployed: boolean,
   more: boolean,
-  opts: { sponsor?: Record<string, unknown>; nonce?: unknown; sent?: any[]; aa25Once?: boolean; nextNonces?: unknown[] } = {},
+  opts: { sponsor?: Record<string, unknown>; nonce?: unknown; sent?: any[]; aa25Once?: boolean; nextNonces?: unknown[]; price?: Record<string, unknown>; estimate?: Record<string, unknown> } = {},
 ) {
   const sent: any[] = opts.sent ?? [];
   const extra = more ? OTHER_VALUES : {};
@@ -66,9 +66,9 @@ async function write(
   const answers: Record<string, () => unknown> = {
     eth_getCode: () => (deployed ? '0x6001' : '0x'),
     eth_call: () => (opts.nextNonces?.length ? opts.nextNonces.shift() : 'nonce' in opts ? opts.nonce : '0x0'),
-    pimlico_getUserOperationGasPrice: () => ({ fast: { ...price, ...extra }, ...extra }),
+    pimlico_getUserOperationGasPrice: () => ({ fast: { ...price, ...extra, ...opts.price }, ...extra }),
     eth_estimateUserOperationGas: () => ({
-      callGasLimit: '0x10000', verificationGasLimit: '0x10000', preVerificationGas: '0x10000', ...extra,
+      callGasLimit: '0x10000', verificationGasLimit: '0x10000', preVerificationGas: '0x10000', ...extra, ...opts.estimate,
     }),
     pm_sponsorUserOperation: () => opts.sponsor ?? { ...SPONSOR, ...extra },
     eth_getUserOperationReceipt: () => ({ success: true, receipt: { transactionHash: '0xabc' } }),
@@ -147,7 +147,7 @@ for (const [path, payloads] of [['single', ONE], ['batch', TWO]] as const) {
 }
 
 /** A write that must be refused: the fixed error, and nothing sent. */
-async function refused(name: string, payloads: Buffer[], opts: { sponsor?: Record<string, unknown>; nonce?: unknown }, message: string) {
+async function refused(name: string, payloads: Buffer[], opts: { sponsor?: Record<string, unknown>; nonce?: unknown; price?: Record<string, unknown>; estimate?: Record<string, unknown> }, message: string) {
   const sent: any[] = [];
   let error = '';
   try {
@@ -213,6 +213,39 @@ for (const [path, payloads] of [['single', ONE], ['batch', TWO]] as const) {
   ] as const) {
     const sent = await write([...payloads], true, false, { nonce });
     check(sent[0]?.nonce === expected, `${path}, nonce ${label}: used`);
+  }
+}
+
+// The finished operation is checked, so a value from the gas price or the batch
+// estimate is refused too when the sponsor answer does not set that field.
+const without = (field: string) => Object.fromEntries(Object.entries(SPONSOR).filter(([k]) => k !== field));
+const padded = (value: string) => `0x${value.padStart(64, '0')}`;
+
+for (const [path, payloads] of [['single', ONE], ['batch', TWO]] as const) {
+  for (const field of ['maxFeePerGas', 'maxPriorityFeePerGas']) {
+    for (const [label, sponsor] of [['missing', without(field)], ['null', { ...SPONSOR, [field]: null }]] as const) {
+      for (const [bad, value] of [['without 0x', '1000'], ['above 128 bits', `0x1${'0'.repeat(32)}`], ['null', null]] as const) {
+        await refused(`${path}, gas price ${field} ${bad}, sponsor field ${label}`, [...payloads], { sponsor, price: { [field]: value } }, NOT_SPONSORED);
+      }
+    }
+  }
+  await refused(`${path}, padded fee above 128 bits`, [...payloads], { sponsor: { ...SPONSOR, maxFeePerGas: padded(`1${'0'.repeat(32)}`) } }, NOT_SPONSORED);
+  for (const [label, value] of [['of odd length', '0x1'], ['without 0x', '01'], ['not hex', '0xzz'], ['not a string', 5]] as const) {
+    await refused(`${path}, paymasterData ${label}`, [...payloads], { sponsor: { ...SPONSOR, paymasterData: value } }, NOT_SPONSORED);
+  }
+  const fromPrice = await write([...payloads], true, false, { sponsor: without('maxFeePerGas') });
+  check(fromPrice[0]?.maxFeePerGas === '0x3b9aca00', `${path}, fee from the gas price: used`);
+  const fromSponsor = await write([...payloads], true, false, { sponsor: { ...SPONSOR, maxFeePerGas: padded('3b9aca01'), paymasterData: '0x' } });
+  check(fromSponsor[0]?.maxFeePerGas === padded('3b9aca01'), `${path}, zero-padded number: used`);
+  check(
+    fromSponsor[0]?.signature === `0x${signUserOp(core.hashUserOp(JSON.stringify(fromSponsor[0]), ENTRY_POINT, BigInt(100)), eoa.private_key)}`,
+    `${path}, zero-padded number: signed over what is sent`,
+  );
+}
+
+for (const field of ['callGasLimit', 'verificationGasLimit', 'preVerificationGas']) {
+  for (const [label, sponsor] of [['missing', without(field)], ['null', { ...SPONSOR, [field]: null }]] as const) {
+    await refused(`batch, estimate ${field} without 0x, sponsor field ${label}`, [...TWO], { sponsor, estimate: { [field]: '1000' } }, NOT_SPONSORED);
   }
 }
 
