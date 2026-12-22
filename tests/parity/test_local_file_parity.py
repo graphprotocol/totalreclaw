@@ -66,4 +66,14 @@ def test_invalid_input():
 def test_test_only_sealing_is_not_exported():
     assert not hasattr(core, "seal_with_nonce")
     assert core.local_file_version(b"c29tZQ==") is None
-    assert core.local_file_version(b"TRLF\x02") == 2
+    assert core.local_file_version(b"\x89TRL\x02") == 2
+
+
+def test_a_lone_surrogate_is_refused_without_the_text():
+    owner = FX["cases"][0]["owner"]
+    for role, bad_owner in (("pending-store", owner + "\udcff"), ("pending-store\udcff", owner)):
+        for call in (core.seal_local_file, core.open_local_file):
+            with pytest.raises(ValueError) as err:
+                call(KEY, role, bad_owner, b"x")
+            assert type(err.value) is ValueError
+            assert owner not in repr(err.value) and "pending-store" not in repr(err.value)

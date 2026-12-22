@@ -6,7 +6,7 @@ published vectors (RFC 8439, draft-irtf-cfrg-xchacha) before use. The Rust,
 WASM and PyO3 legs must reproduce or open every value.
 
 Format:
-    file = "TRLF" || 0x01 || nonce(24) || ciphertext || tag(16)
+    file = 0x89 "TRL" || 0x01 || nonce(24) || ciphertext || tag(16)
     key  = HKDF-SHA256(ikm = encryption_key, salt = empty,
                        info = "totalreclaw-local-file-v1:" + role, 32 bytes)
     aad  = "totalreclaw-local-file-v1" 0x00 role 0x00 owner 0x00 0x01
@@ -26,7 +26,7 @@ from pathlib import Path
 
 OUT = Path(__file__).with_name("local-file-v1.json")
 
-MAGIC = b"TRLF"
+MAGIC = b"\x89TRL"
 VERSION = 1
 DOMAIN = b"totalreclaw-local-file-v1"
 ROLES = ("forget-ledger", "pending-store", "pending-extract")
@@ -117,6 +117,10 @@ def xchacha_open(key: bytes, nonce24: bytes, aad: bytes, sealed: bytes) -> bytes
 
 
 def self_test() -> None:
+    # RFC 5869 appendix A.3 (empty salt and info), first 32 bytes
+    assert hkdf32(b"\x0b" * 22, b"").hex() == (
+        "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d"
+    )
     # draft-irtf-cfrg-xchacha-03 section 2.2.1
     key = bytes(range(32))
     nonce = bytes.fromhex("000000090000004a0000000031415927")
@@ -138,10 +142,14 @@ def self_test() -> None:
     assert sealed[-16:].hex() == "c0875924c1c7987947deafd8780acf49"
 
 
-def local_file_key(encryption_key: bytes, role: str) -> bytes:
-    prk = hmac.new(b"\x00" * 32, encryption_key, hashlib.sha256).digest()
-    info = DOMAIN + b":" + role.encode()
+def hkdf32(ikm: bytes, info: bytes) -> bytes:
+    """HKDF-SHA256 with an empty salt, first block."""
+    prk = hmac.new(b"\x00" * 32, ikm, hashlib.sha256).digest()
     return hmac.new(prk, info + b"\x01", hashlib.sha256).digest()
+
+
+def local_file_key(encryption_key: bytes, role: str) -> bytes:
+    return hkdf32(encryption_key, DOMAIN + b":" + role.encode())
 
 
 def aad(role: str, owner: str) -> bytes:

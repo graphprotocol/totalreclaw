@@ -6,7 +6,7 @@
 //! its format version, so one file cannot be read in place of another.
 //!
 //! ```text
-//! file = "TRLF" || 0x01 || nonce(24) || ciphertext || tag(16)
+//! file = 0x89 "TRL" || 0x01 || nonce(24) || ciphertext || tag(16)
 //! key  = HKDF-SHA256(ikm = encryptionKey, salt = empty,
 //!                    info = "totalreclaw-local-file-v1:" + role, 32 bytes)
 //! aad  = "totalreclaw-local-file-v1" 0x00 role 0x00 owner 0x00 version
@@ -37,7 +37,9 @@ use sha2::Sha256;
 
 use crate::{Error, Result};
 
-const MAGIC: &[u8; 4] = b"TRLF";
+/// 0x89 can start neither base64, JSON nor UTF-8 text, so no older local file
+/// is taken for a sealed one.
+const MAGIC: &[u8; 4] = b"\x89TRL";
 const VERSION: u8 = 1;
 const DOMAIN: &str = "totalreclaw-local-file-v1";
 const NONCE_LENGTH: usize = 24;
@@ -113,15 +115,19 @@ fn associated_data(role: LocalFileRole, owner: &str) -> Vec<u8> {
 
 /// Seal `plaintext` as a local file of `role` for `owner`, with a random nonce.
 ///
-/// Fails only on an invalid `owner` (or a plaintext too large for the cipher).
+/// Fails on an invalid `owner`, a plaintext too large for the cipher, or when
+/// the operating system gives no random bytes.
 pub fn seal_local_file(
     encryption_key: &[u8; 32],
     role: LocalFileRole,
     owner: &str,
     plaintext: &[u8],
 ) -> Result<Vec<u8>> {
+    normalize_owner(owner)?;
     let mut nonce = [0u8; NONCE_LENGTH];
-    OsRng.fill_bytes(&mut nonce);
+    OsRng
+        .try_fill_bytes(&mut nonce)
+        .map_err(|_| Error::Crypto("local file nonce generation failed".into()))?;
     seal_with_nonce(encryption_key, role, owner, plaintext, &nonce)
 }
 
@@ -240,7 +246,12 @@ mod wasm_bindings {
     pub fn wasm_local_file_version(
         #[wasm_bindgen(unchecked_param_type = "Uint8Array")] data: &JsValue,
     ) -> Result<Option<u8>, JsError> {
-        Ok(super::local_file_version(&bytes(data)?))
+        // Only the header is copied, however large the file is.
+        let data = data
+            .dyn_ref::<js_sys::Uint8Array>()
+            .ok_or_else(|| JsError::new("expected a Uint8Array"))?;
+        let header = data.subarray(0, data.length().min(super::MAGIC.len() as u32 + 1));
+        Ok(super::local_file_version(&header.to_vec()))
     }
 }
 
@@ -253,7 +264,9 @@ mod python_bindings {
     use super::LocalFileRole;
     use pyo3::exceptions::PyValueError;
     use pyo3::prelude::*;
-    use pyo3::types::PyBytes;
+    use pyo3::types::{PyBytes, PyString};
+
+    use crate::python::secret_str;
 
     fn key(encryption_key: &[u8]) -> PyResult<[u8; 32]> {
         encryption_key
@@ -265,6 +278,15 @@ mod python_bindings {
         PyValueError::new_err(e.to_string())
     }
 
+    fn role_and_owner<'a>(
+        role: &'a Bound<'_, PyString>,
+        owner: &'a Bound<'_, PyString>,
+    ) -> PyResult<(LocalFileRole, &'a str)> {
+        let role = secret_str(role, "invalid input: the role is not valid Unicode")?;
+        let owner = secret_str(owner, "invalid input: the owner is not valid Unicode")?;
+        Ok((LocalFileRole::from_wire(role).map_err(py_err)?, owner))
+    }
+
     /// Seal a local state file. `role`: `forget-ledger`, `pending-store` or
     /// `pending-extract`. `owner`: the vault's EOA address, for every role.
     #[pyfunction]
@@ -272,11 +294,11 @@ mod python_bindings {
     fn py_seal_local_file<'py>(
         py: Python<'py>,
         encryption_key: &[u8],
-        role: &str,
-        owner: &str,
+        role: &Bound<'_, PyString>,
+        owner: &Bound<'_, PyString>,
         plaintext: &[u8],
     ) -> PyResult<Bound<'py, PyBytes>> {
-        let role = LocalFileRole::from_wire(role).map_err(py_err)?;
+        let (role, owner) = role_and_owner(role, owner)?;
         let file = super::seal_local_file(&key(encryption_key)?, role, owner, plaintext)
             .map_err(py_err)?;
         Ok(PyBytes::new(py, &file))
@@ -288,11 +310,11 @@ mod python_bindings {
     fn py_open_local_file<'py>(
         py: Python<'py>,
         encryption_key: &[u8],
-        role: &str,
-        owner: &str,
+        role: &Bound<'_, PyString>,
+        owner: &Bound<'_, PyString>,
         data: &[u8],
     ) -> PyResult<Bound<'py, PyBytes>> {
-        let role = LocalFileRole::from_wire(role).map_err(py_err)?;
+        let (role, owner) = role_and_owner(role, owner)?;
         let plaintext = super::open_local_file(&key(encryption_key)?, role, owner, data)
             .map_err(py_err)?;
         Ok(PyBytes::new(py, &plaintext))
@@ -458,11 +480,21 @@ mod tests {
 
     #[test]
     fn header_version() {
-        assert_eq!(local_file_version(b"TRLF\x01"), Some(1));
-        assert_eq!(local_file_version(b"TRLF\x02 newer"), Some(2));
-        for data in [&b""[..], b"TRLF", b"TRLE\x01", b"c29tZQ==", b"{\"a\":1}"] {
+        assert_eq!(local_file_version(b"\x89TRL\x01"), Some(1));
+        assert_eq!(local_file_version(b"\x89TRL\x02 newer"), Some(2));
+        for data in [&b""[..], b"\x89TRL", b"\x89TRK\x01", b"TRLF\x01", b"c29tZQ==", b"{\"a\":1}"] {
             assert_eq!(local_file_version(data), None);
         }
+    }
+
+    #[test]
+    fn an_old_base64_file_is_never_a_sealed_one() {
+        // This nonce makes the old file start with the letters "TRLF".
+        let mut nonce = [0u8; 24];
+        nonce[..3].copy_from_slice(&[0x4d, 0x12, 0xc5]);
+        let old = crate::crypto::encrypt_with_nonce(r#"{"v":1,"entries":[]}"#, &KEY, &nonce).unwrap();
+        assert!(old.starts_with("TRLF"), "{old}");
+        assert_eq!(local_file_version(old.as_bytes()), None);
     }
 
     #[test]

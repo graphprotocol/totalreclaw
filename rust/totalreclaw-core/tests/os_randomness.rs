@@ -1,7 +1,8 @@
 //! Random values in the Rust crates come from the operating system.
 //!
-//! An allow-list over every crate folder under `rust/`: in non-test code, the
-//! `rand` crate may only be imported with the line in [`ALLOWED_IMPORT`].
+//! An allow-list over every crate folder under `rust/`: in `src/` (test blocks
+//! included) and `build.rs`, the `rand` crate may only be imported with the line
+//! in [`ALLOWED_IMPORT`].
 
 use std::fs;
 use std::path::{Path, PathBuf};
