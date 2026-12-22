@@ -66,6 +66,8 @@ export interface SubgraphStoreConfig {
   entryPointAddress: string;  // ERC-4337 EntryPoint v0.7
   authKeyHex?: string;        // HKDF auth key hex for relay Authorization header
   walletAddress?: string;     // Smart Account address for X-Wallet-Address header
+  /** Called before a UserOp is sent again (lost answer); throws to stop it (#934). */
+  beforeResend?: () => void;
 }
 
 /**
@@ -174,7 +176,7 @@ export async function submitFactOnChain(
   if (config.authKeyHex) headers['Authorization'] = `Bearer ${config.authKeyHex}`;
   if (config.walletAddress) headers['X-Wallet-Address'] = config.walletAddress;
 
-  const sends = userOpSends();
+  const sends = userOpSends(config.beforeResend);
   const authTransport = Object.keys(headers).length > 0
     ? http(bundlerRpcUrl, { fetchOptions: { headers }, onFetchRequest: sends.onFetchRequest })
     : http(bundlerRpcUrl, { onFetchRequest: sends.onFetchRequest });
@@ -300,7 +302,7 @@ export async function submitFactBatchOnChain(
   if (config.authKeyHex) headers['Authorization'] = `Bearer ${config.authKeyHex}`;
   if (config.walletAddress) headers['X-Wallet-Address'] = config.walletAddress;
 
-  const sends = userOpSends();
+  const sends = userOpSends(config.beforeResend);
   const authTransport = Object.keys(headers).length > 0
     ? http(bundlerRpcUrl, { fetchOptions: { headers }, onFetchRequest: sends.onFetchRequest })
     : http(bundlerRpcUrl, { onFetchRequest: sends.onFetchRequest });

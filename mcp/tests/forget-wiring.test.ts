@@ -38,13 +38,15 @@ describe('write guards (spec section 5)', () => {
   });
 
   test('remember checks again right before the submit', () => {
-    rightBefore(remember, 'mustDrop(', 'await sendTracked(state, keptRecords, keptPayloads');
+    // Each send, also a second one, first drops what is forgotten by then.
+    rightBefore(remember, 'forgotten: nowForgotten', 'sendTracked(');
+    rightBefore(remember, 'mustDrop(', 'await sendUnblocked({');
   });
 
   test('both debrief branches clean the summary and check again before the submit', () => {
     expect(debrief.match(/cleanNewSummary\(/g)).toHaveLength(2);
     rightBefore(debrief, 'mustDrop(', 'await sendTracked(state, [factPayload]');
-    rightBefore(debrief, 'mustDrop(', 'await sendTracked(state, pendingRecords, pendingPayloads');
+    rightBefore(debrief, 'mustDrop(', 'sendTracked(state, kept.map(');
   });
 
   test('an account swap clears what was forgotten', () => {

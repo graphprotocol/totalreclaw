@@ -296,7 +296,7 @@ describe('index.ts wiring (it boots a server on import, so checked as source)', 
     const calls = src.match(/\bsubmitFact(Batch)?OnChain\(/g) ?? [];
     // Only the wrapper (submitBatchForState) calls them.
     expect(calls).toHaveLength(1);
-    expect(src).toContain('submit: (config) => submitFactBatchOnChain(payloads, config)');
+    expect(src).toContain('submit: (config) => submitFactBatchOnChain(payloads, { ...config, beforeResend: beforeSend })');
   });
   test('the re-read is one billing attempt, with the env override passed through', () => {
     expect(src).toContain('const DATA_EDGE_REFRESH_RETRY = { attempts: 1');

@@ -198,6 +198,36 @@ export class MemoryBeingForgottenError extends Error {
 }
 
 /**
+ * Send the items that are not forgotten. When a forget runs between the check
+ * and the send, the forgotten ones are dropped and the rest is sent. `send`
+ * hands `blocked` to {@link submitTracked}, so that nothing has left when it
+ * stops. Returns null when nothing is left to send.
+ */
+export async function sendUnblocked<T, R>(opts: {
+  items: T[];
+  forgotten: (item: T) => boolean;
+  dropped: (item: T) => void;
+  send: (kept: T[], blocked: () => boolean) => Promise<R>;
+}): Promise<{ sent: T[]; result: R } | null> {
+  let items = opts.items;
+  for (;;) {
+    const kept: T[] = [];
+    for (const item of items) {
+      if (opts.forgotten(item)) opts.dropped(item);
+      else kept.push(item);
+    }
+    if (kept.length === 0) return null;
+    try {
+      return { sent: kept, result: await opts.send(kept, () => kept.some(opts.forgotten)) };
+    } catch (err) {
+      // Stopped for another reason (the old row of a rewrite): nothing to drop.
+      if (!(err instanceof MemoryBeingForgottenError) || !kept.some(opts.forgotten)) throw err;
+      items = kept;
+    }
+  }
+}
+
+/**
  * Send a batch that writes new rows. The rows are pending while it is sent,
  * and stay pending when the outcome is unknown. `submit` must call
  * `beforeSend` right before each send: it stops a rewrite (`replaces`: the id

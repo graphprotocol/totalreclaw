@@ -278,6 +278,55 @@ async function main() {
   check('S4', 'no log line of the forget or the write check holds fact text',
     !stderr.split('\n').some((l) => /^\[forget/.test(l) && /scuba|birdwatching|dietary/i.test(l)));
 
+  // ── S6: a forget during a running remember of 15 facts ────────────────────
+  const SAIL = 'User is learning to sail a dinghy on weekends';
+  const SAIL_COPY = 'The user is learning to sail a dinghy on weekends';
+  const NEIGHBOURS = [
+    "User's favourite bread is sourdough rye",
+    'User cycles to the office on Tuesdays',
+    'User is reading a history of the Ottoman empire',
+    'User keeps two beehives in the garden',
+    "User's sister lives in Porto",
+    'User prefers aisle seats on long flights',
+    'User is renovating the kitchen this autumn',
+    'User plays the cello in an amateur orchestra',
+    'User wants to visit the Azores next summer',
+    'User drinks green tea after lunch',
+    "User's car is a ten year old estate",
+    'User volunteers at the local library',
+    'User bakes a lemon cake for birthdays',
+    'User is allergic to cat hair',
+  ];
+  const sail = await call(client, 'totalreclaw_remember', { fact: SAIL });
+  const sailId = sail.results?.[0]?.fact_id;
+  check('S6', 'remember the sailing fact', sail.success === true && !!sailId, sail);
+  await waitFor(async () => has(await vault(), sailId));
+  const facts = NEIGHBOURS.map((text) => ({ text }));
+  facts.splice(7, 0, { text: SAIL_COPY, force: true });
+  const running = call(client, 'totalreclaw_remember', { facts });
+  const f5 = await call(client, 'totalreclaw_forget', { memory_id: sailId });
+  const batch = await running;
+  const stored15 = await waitFor(async () => {
+    const v = await vault();
+    return NEIGHBOURS.every((t) => v.rows.some((r) => r.obj.text === t)) && !has(v, sailId) ? v : false;
+  });
+  check('S6', 'the 14 neighbours are stored and the sailing fact is gone', !!stored15, batch);
+  await sleep(30_000);
+  const left = mentions(await vault(), 'dinghy');
+  const skipped = (batch.results ?? []).filter((r) => r.success !== true);
+  if (left.length === 0) {
+    check('S6', `the copy is not active; a result says so (remember skipped ${skipped.map((r) => r.action).join() || 'none'}, forget removed ${f5.also_removed?.length ?? 0} more)`,
+      f5.complete === true && (skipped.length === 1 || f5.also_removed?.length > 0), { batch, f5 });
+  } else {
+    check('S6', 'the copy landed, and the forget lists it and is not complete',
+      f5.complete === false && left.every((i) => f5.remaining?.some((r) => r.id === i)), { left, f5 });
+    const again = await call(client, 'totalreclaw_forget', { memory_id: sailId });
+    check('S6', 'forget the same id again', again.deleted_count !== undefined && again.error === undefined, again);
+    await sleep(30_000);
+  }
+  check('S6', 'no active row mentions the dinghy at the end', mentions(await vault(), 'dinghy').length === 0, mentions(await vault(), 'dinghy'));
+  check('S6', 'no forget log line holds fact text', !stderr.split('\n').some((l) => /^\[forget/.test(l) && /dinghy/i.test(l)));
+
   // ── S5 ────────────────────────────────────────────────────────────────────
   await client.close();
   client = await startServer();

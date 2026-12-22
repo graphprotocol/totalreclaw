@@ -9,6 +9,7 @@ import {
   MemoryBeingForgottenError,
   RecentWrites,
   TOMBSTONE_BLOB_HEX,
+  sendUnblocked,
   submitTracked,
 } from '../src/subgraph/recent-writes';
 import { forgetNotFoundResponse } from '../src/tools/forget';
@@ -127,6 +128,57 @@ describe('submitTracked', () => {
     expect(sent).toBe(1);
   });
 
+  test('a forget between the check and the send: the neighbours are sent, the forgotten one is not', async () => {
+    const forgotten = new Set<string>();
+    const dropped: string[] = [];
+    const sends: string[][] = [];
+    const out = await sendUnblocked({
+      items: ['one', 'two', 'three'],
+      forgotten: (t: string) => forgotten.has(t),
+      dropped: (t) => dropped.push(t),
+      send: async (kept, blocked) => {
+        // The forget runs while the first batch is prepared.
+        forgotten.add('two');
+        if (blocked()) throw new MemoryBeingForgottenError();
+        sends.push(kept);
+        return 'tx';
+      },
+    });
+    expect(sends).toEqual([['one', 'three']]);
+    expect(dropped).toEqual(['two']);
+    expect(out).toEqual({ sent: ['one', 'three'], result: 'tx' });
+  });
+
+  test('everything forgotten: nothing is sent', async () => {
+    const out = await sendUnblocked({
+      items: ['one'],
+      forgotten: () => true,
+      dropped: () => {},
+      send: async () => {
+        throw new Error('must not send');
+      },
+    });
+    expect(out).toBeNull();
+  });
+
+  test('another error is not retried', async () => {
+    let sends = 0;
+    const run = (error: Error) =>
+      sendUnblocked({
+        items: ['one'],
+        forgotten: () => false,
+        dropped: () => {},
+        send: async () => {
+          sends++;
+          throw error;
+        },
+      });
+    await expect(run(new Error('boom'))).rejects.toThrow('boom');
+    // A stopped rewrite (the old row, not the text): nothing to drop.
+    await expect(run(new MemoryBeingForgottenError())).rejects.toBeInstanceOf(MemoryBeingForgottenError);
+    expect(sends).toBe(2);
+  });
+
   test('marks are counted: two forgets of one id, then both release', async () => {
     const cache = new RecentWrites();
     const a = cache.markRemoving(OWNER, ['old']);
@@ -152,7 +204,8 @@ describe('every fact write of the server is tracked', () => {
   test('remember and debrief are checked again before each send; forgets run one at a time', () => {
     const src = read('index.ts');
     expect(src).toContain('beforeSend,');
-    expect(src.match(/blocked: \(\) =>/g)!.length).toBeGreaterThanOrEqual(3);
+    expect(src.match(/sendUnblocked\(/g)!.length).toBeGreaterThanOrEqual(2);
+    expect(src).toContain('beforeResend: beforeSend');
     expect(src).toContain('return oneForgetAtATime(() => ');
   });
 

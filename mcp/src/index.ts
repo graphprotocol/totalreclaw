@@ -95,7 +95,15 @@ import { bundleVaultToBuffers, redactedBundleSummary, type DerivedBundleV1 } fro
 import { searchSubgraph, searchSubgraphBroadened, getOwnerFactCount, lookupFactById, fetchFactForForget, readActiveRowsPage } from './subgraph/search.js';
 import { RelayReadBlocked, readBlockToolResult, withReadPauseNotice } from './subgraph/read-block.js';
 import { liveDecayScore } from './subgraph/decay.js';
-import { RecentWrites, recordSubmittedPayloads, submitTracked, TOMBSTONE_BLOB_HEX, type Rewrite } from './subgraph/recent-writes.js';
+import {
+  MemoryBeingForgottenError,
+  RecentWrites,
+  recordSubmittedPayloads,
+  sendUnblocked,
+  submitTracked,
+  TOMBSTONE_BLOB_HEX,
+  type Rewrite,
+} from './subgraph/recent-writes.js';
 import { createRewriteLookup, createForgetLookup } from './subgraph/fact-lookup.js';
 import { confirmIndexed } from './subgraph/confirm-indexed.js';
 import { ownPayloadIdOrRefusal } from './subgraph/fact-ids.js';
@@ -514,7 +522,7 @@ function submitBatchForState(state: SubgraphState, payloads: Buffer[], beforeSen
     state,
     beforeSend,
     buildConfig: () => writeConfigFor(state),
-    submit: (config) => submitFactBatchOnChain(payloads, config),
+    submit: (config) => submitFactBatchOnChain(payloads, { ...config, beforeResend: beforeSend }),
     refetch: () => lookupChainConfig(state, 'DataEdge re-read: ', DATA_EDGE_REFRESH_RETRY),
     envOverride: () => process.env.TOTALRECLAW_DATA_EDGE_ADDRESS,
   });
@@ -1478,34 +1486,42 @@ async function handleRememberSubgraph(
   // have run since). A dropped fact takes its tombstones with it, so the
   // memory it would have replaced stays. No `await` between here and submit.
   const droppedPayloads = new Set<number>();
-  const keptGroups: typeof factGroups = [];
-  const nowForgotten = (g: (typeof factGroups)[number]): boolean => {
+  type FactGroup = (typeof factGroups)[number];
+  const nowForgotten = (g: FactGroup | null): boolean => {
+    if (!g) return false;
     const exempt = forgetState.get(g.item)?.exemptIds;
     const entries = forgottenList.entries().filter((e) => !exempt?.has(e.id));
     return mustDrop(forgetCore(), { text: g.item.text, embedding: g.embedding }, entries);
   };
-  for (const g of factGroups) {
-    if (!nowForgotten(g)) {
-      keptGroups.push(g);
-      continue;
-    }
+  const drop = (g: FactGroup | null): void => {
+    if (!g) return;
     for (let i = g.start; i < g.end; i++) droppedPayloads.add(i);
     pendingFactMeta.splice(pendingFactMeta.findIndex((m) => m.factId === g.factId), 1);
     if (g.replaceId) replacedIds.delete(g.replaceId);
     if (g.superseded) dedupSuperseded--;
     results.push({ success: false, fact_id: '', action: 'skipped_forgotten' });
-  }
-  const keptPayloads = pendingPayloads.filter((_p, i) => !droppedPayloads.has(i));
-  const keptRecords = pendingRecords.filter((_p, i) => !droppedPayloads.has(i));
+  };
+  // Tombstones queued outside a group are sent also when every fact is dropped.
+  const loose = pendingPayloads.length > factGroups.reduce((n, g) => n + g.end - g.start, 0);
 
   // Batch-submit all payloads (tombstones + facts) in a single UserOp
-  if (keptPayloads.length > 0) {
-    try {
-      // Checked again before each send: a forget may run while it is prepared.
-      const batchResult = await sendTracked(state, keptRecords, keptPayloads, {
-        blocked: () => keptGroups.some(nowForgotten),
-      });
-      if (batchResult.success) keptGroups.forEach((g) => forgottenGate.stored(g.item.text));
+  try {
+    // Checked again before each send: a forget may run while it is prepared.
+    const out = await sendUnblocked({
+      items: loose ? [...factGroups, null] : factGroups,
+      forgotten: nowForgotten,
+      dropped: drop,
+      send: (_kept, blocked) =>
+        sendTracked(
+          state,
+          pendingRecords.filter((_p, i) => !droppedPayloads.has(i)),
+          pendingPayloads.filter((_p, i) => !droppedPayloads.has(i)),
+          { blocked },
+        ),
+    });
+    if (out) {
+      const batchResult = out.result;
+      if (batchResult.success) out.sent.forEach((g) => g && forgottenGate.stored(g.item.text));
       for (const meta of pendingFactMeta) {
         results.push({
           success: batchResult.success,
@@ -1516,15 +1532,15 @@ async function handleRememberSubgraph(
         });
       }
       console.error(`Batch submitted ${batchResult.batchSize} payloads in 1 UserOp (tx=${batchResult.txHash.slice(0, 10)}...)`);
-    } catch (error) {
-      rethrowIfQuota(error);
-      const message = shortErrorMessage(error);
-      batchError = message;
-      for (const meta of pendingFactMeta) {
-        results.push({ success: false, fact_id: meta.factId, tx_hash: undefined, error: message });
-      }
-      logWriteError('Batch submission failed', error);
     }
+  } catch (error) {
+    rethrowIfQuota(error);
+    const message = shortErrorMessage(error);
+    batchError = message;
+    for (const meta of pendingFactMeta) {
+      results.push({ success: false, fact_id: meta.factId, tx_hash: undefined, error: message });
+    }
+    logWriteError('Batch submission failed', error);
   }
 
   const created = results.filter(r => r.success && r.action !== 'skipped_dedup' && !isGateStopAction(r.action)).length;
@@ -1587,10 +1603,10 @@ async function handleDebriefSubgraph(
     if (filesAffected.length > 0) crystalMetadata.files_affected = filesAffected;
     if (typeof raw?.session_id === 'string' && raw.session_id) crystalMetadata.session_id = raw.session_id;
 
+    const forgottenReply = () => ({
+      content: [{ type: 'text', text: JSON.stringify({ success: true, stored: 0, skipped_forgotten: 1, crystal: true }) }],
+    });
     try {
-      const forgottenReply = () => ({
-        content: [{ type: 'text', text: JSON.stringify({ success: true, stored: 0, skipped_forgotten: 1, crystal: true }) }],
-      });
       // #934: a new summary loses the sentences about what was forgotten.
       const cleaned = cleanNewSummary(
         forgetCore(),
@@ -1642,6 +1658,8 @@ async function handleDebriefSubgraph(
         content: [{ type: 'text', text: JSON.stringify({ success: batchResult.success, stored: batchResult.success ? 1 : 0, fact_id: factId, tx_hash: batchResult.txHash, crystal: true }) }],
       };
     } catch (error) {
+      // Stopped right before the send: it was forgotten meanwhile.
+      if (error instanceof MemoryBeingForgottenError) return forgottenReply();
       rethrowIfQuota(error);
       const message = shortErrorMessage(error);
       logWriteError('Crystal debrief failed', error);
@@ -1726,37 +1744,35 @@ async function handleDebriefSubgraph(
   const results: Array<{ success: boolean; fact_id: string; tx_hash?: string; error?: string }> = [];
   let batchError: string | undefined;
 
-  // The check again, right before the submit.
-  for (let i = pendingFactMeta.length - 1; i >= 0; i--) {
-    const m = pendingFactMeta[i];
-    if (mustDrop(forgetCore(), { text: m.text, embedding: m.embedding, summaryBlob: m.blob }, forgottenList.entries())) {
-      pendingFactMeta.splice(i, 1);
-      pendingPayloads.splice(i, 1);
-      pendingRecords.splice(i, 1);
-      skippedForgotten++;
-    }
-  }
-
-  if (pendingPayloads.length > 0) {
-    try {
-      const batchResult = await sendTracked(state, pendingRecords, pendingPayloads, {
-        blocked: () =>
-          pendingFactMeta.some((m) =>
-            mustDrop(forgetCore(), { text: m.text, embedding: m.embedding, summaryBlob: m.blob }, forgottenList.entries()),
-          ),
-      });
-      for (const meta of pendingFactMeta) {
+  const items = pendingFactMeta.map((meta, i) => ({ meta, payload: pendingPayloads[i], record: pendingRecords[i] }));
+  const unsent = new Set(items);
+  try {
+    // Checked right before each send: a forget may run while it is prepared.
+    const out = await sendUnblocked({
+      items,
+      forgotten: ({ meta: m }) =>
+        mustDrop(forgetCore(), { text: m.text, embedding: m.embedding, summaryBlob: m.blob }, forgottenList.entries()),
+      dropped: (item) => {
+        unsent.delete(item);
+        skippedForgotten++;
+      },
+      send: (kept, blocked) =>
+        sendTracked(state, kept.map((k) => k.record), kept.map((k) => k.payload), { blocked }),
+    });
+    if (out) {
+      const batchResult = out.result;
+      for (const { meta } of out.sent) {
         results.push({ success: batchResult.success, fact_id: meta.factId, tx_hash: batchResult.txHash });
       }
       console.error(`Debrief: submitted ${batchResult.batchSize} items (tx=${batchResult.txHash.slice(0, 10)}...)`);
-    } catch (error) {
-      rethrowIfQuota(error);
-      batchError = shortErrorMessage(error);
-      for (const meta of pendingFactMeta) {
-        results.push({ success: false, fact_id: meta.factId, error: batchError });
-      }
-      logWriteError('Debrief batch submission failed', error);
     }
+  } catch (error) {
+    rethrowIfQuota(error);
+    batchError = shortErrorMessage(error);
+    for (const { meta } of unsent) {
+      results.push({ success: false, fact_id: meta.factId, error: batchError });
+    }
+    logWriteError('Debrief batch submission failed', error);
   }
 
   const stored = results.filter((r) => r.success).length;

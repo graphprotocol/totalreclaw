@@ -469,11 +469,50 @@ describe('gaps found in the Hermes audit (#986)', () => {
     expect(out.complete).toBe(true);
   });
 
-  test('a cleaned summary of unknown fate that the vault does not list does not count', async () => {
+  const maybeStored = () =>
+    row('n-maybe', crystalBlob('n-maybe', {
+      superseded_by: 'd-crystal',
+      text: 'They also booked a dentist visit in May.',
+      metadata: { subtype: 'session_crystal', topics_discussed: ['dentist'] },
+    }));
+
+  test('a cleaned summary of unknown fate: none is written again, the old one stays in remaining', async () => {
     const f = fake(vault());
-    f.pending = [row('n-maybe', crystalBlob('n-maybe', { superseded_by: 'd-crystal', text: 'They also booked a dentist visit in May.', metadata: { subtype: 'session_crystal' } }))];
-    await forget(f, { id: 'a-target' });
-    expect(written(f.submits[0])).toHaveLength(1);
+    f.pending = [maybeStored()];
+    const out = await forget(f, { id: 'a-target' });
+    expect(written(f.submits[0])).toEqual([]);
+    expect(tombstoned(f.submits[0])).not.toContain('d-crystal');
+    expect(out).toMatchObject({ deleted: true, complete: false, reason: 'remaining' });
+    expect(out.remaining.map((r) => r.id)).toEqual(['d-crystal']);
+  });
+
+  test('a summary target with a copy under way is not complete', async () => {
+    const f = fake(vault());
+    f.pending = [maybeStored()];
+    const out = await forget(f, { id: 'd-crystal' });
+    expect(tombstoned(f.submits[0])).toEqual(['d-crystal']);
+    expect(out).toMatchObject({ deleted: true, complete: false, reason: 'remaining' });
+    expect(out.remaining.map((r) => r.id)).toEqual(['n-maybe']);
+  });
+
+  test('more than 14 digests: one batch of 15 calls, the rest remains', async () => {
+    const digests = Array.from({ length: 20 }, (_v, i) =>
+      row(`z-digest-${String(i).padStart(2, '0')}`, factBlob(`g${i}`, 'digest', { type: 'digest' })),
+    );
+    const f = fake([row('d-crystal', crystalBlob('d-crystal')), ...digests], {
+      core: { ...core, rowKind: (b: string) => (b.includes('"digest"') ? 'digest' : core.rowKind(b)) } as SweepCore,
+    });
+    const out = await forget(f, { id: 'd-crystal' });
+    expect(f.submits[0]).toHaveLength(15);
+    expect(out).toMatchObject({ deleted: true, complete: false, reason: 'remaining', remaining_count: 6 });
+  });
+
+  test('a target this process forgot before and the vault no longer lists goes on, with no lone tombstone', async () => {
+    const f = fake([row('b-copy', factBlob('b-copy', SCUBA))]);
+    f.list.add({ id: 'a-target', text: SCUBA });
+    const out = await forget(f, { id: 'a-target', encryptedBlob: `0x${hex(factBlob('a-target', SCUBA))}` });
+    expect(tombstoned(f.submits[0])).toEqual(['b-copy']);
+    expect(out).toMatchObject({ deleted: true, complete: true });
   });
 
   test('every rewrite gets a new random id, never one derived from the old', async () => {

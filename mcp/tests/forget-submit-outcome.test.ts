@@ -27,8 +27,11 @@ test.each([
 });
 
 /** viem's own transport against a fake bundler that answers as scripted. */
-async function sendThrough(answers: Array<'lost' | 'refused'>): Promise<{ outcome: string; requests: number }> {
-  const sends = userOpSends();
+async function sendThrough(
+  answers: Array<'lost' | 'refused'>,
+  beforeResend?: () => void,
+): Promise<{ outcome: string; requests: number }> {
+  const sends = userOpSends(beforeResend);
   let requests = 0;
   const client = createClient({
     transport: viemHttp('http://bundler.invalid', {
@@ -58,11 +61,19 @@ test('a refusal that answers a resend is unknown: the first copy may still land'
   expect(await sendThrough(['lost', 'refused'])).toEqual({ outcome: 'unknown', requests: 2 });
 });
 
+test('a lost write is not sent again after its forget, and counts as unknown', async () => {
+  const stop = () => {
+    throw new Error('forgotten');
+  };
+  expect(await sendThrough(['lost', 'refused'], stop)).toEqual({ outcome: 'unknown', requests: 1 });
+});
+
 test('both submit paths count the sends of the UserOp', () => {
   const src = fs.readFileSync(path.join(__dirname, '../src/subgraph/store.ts'), 'utf-8');
   // Each path builds the bundler transport with or without headers.
   expect(src.match(/onFetchRequest: sends\.onFetchRequest/g)).toHaveLength(4);
   expect(src.match(/sends\.mark\(err\)/g)).toHaveLength(2);
+  expect(src.match(/userOpSends\(config\.beforeResend\)/g)).toHaveLength(2);
 });
 
 test('both submit paths mark an error raised while waiting for the receipt', () => {

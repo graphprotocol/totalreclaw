@@ -226,7 +226,7 @@ describe('index.ts write sites (#689 static guard)', () => {
     // The write sites call sendTracked, which goes through the one wrapper
     // (internal#871), which builds its config with writeConfigFor.
     expect((src.match(/buildConfig: \(\) => writeConfigFor\(state\)/g) ?? []).length).toBe(1);
-    expect((src.match(/\bsendTracked\(state, /g) ?? []).length).toBeGreaterThanOrEqual(5);
+    expect((src.match(/\bsendTracked\(\s*state,/g) ?? []).length).toBeGreaterThanOrEqual(5);
     expect((src.match(/\bsubmitBatchForState\(state, /g) ?? []).length).toBe(1);
   });
 
