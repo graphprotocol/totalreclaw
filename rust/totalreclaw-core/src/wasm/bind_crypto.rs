@@ -23,10 +23,31 @@ pub fn wasm_derive_keys_from_mnemonic(mnemonic: &str) -> Result<JsValue, JsError
 /// Derive encryption keys from a BIP-39 mnemonic (lenient -- skips checksum).
 ///
 /// Same return format as `deriveKeysFromMnemonic`.
+///
+/// Deprecated: bad-checksum phrases are refused for new setups (#926); use
+/// only for legacy read and export.
 #[wasm_bindgen(js_name = "deriveKeysFromMnemonicLenient")]
+#[allow(deprecated)]
 pub fn wasm_derive_keys_from_mnemonic_lenient(mnemonic: &str) -> Result<JsValue, JsError> {
     let keys = crypto::derive_keys_from_mnemonic_lenient(mnemonic).map_err(to_js_error)?;
     keys_to_js(&keys)
+}
+
+/// Classify a recovery phrase (#926).
+///
+/// Returns `"valid"`, `"non_canonical_whitespace"`, `"bad_checksum"` or
+/// `"invalid"`. Never throws for a string, and returns no part of the phrase.
+#[wasm_bindgen(js_name = "phraseStatus")]
+pub fn wasm_phrase_status(phrase: &str) -> String {
+    crypto::phrase_status(phrase).as_str().to_string()
+}
+
+/// The canonical form of a phrase: NFKD, whitespace collapsed to single
+/// spaces, ends trimmed. No case folding. Use it where a phrase is entered,
+/// not on a phrase that is already stored (#944).
+#[wasm_bindgen(js_name = "canonicalPhrase")]
+pub fn wasm_canonical_phrase(phrase: &str) -> String {
+    crypto::canonical_phrase(phrase)
 }
 
 /// Derive the 32-byte LSH seed from a BIP-39 mnemonic and salt.

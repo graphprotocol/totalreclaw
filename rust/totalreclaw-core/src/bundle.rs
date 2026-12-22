@@ -1135,6 +1135,7 @@ mod tests {
         // It must derive the same keyed tags as the phrase path (strict and lenient).
         let bundle = derive_test_bundle();
         let strict = crypto::derive_keys_from_mnemonic(TEST_MNEMONIC).unwrap();
+        #[allow(deprecated)]
         let lenient = crypto::derive_keys_from_mnemonic_lenient(TEST_MNEMONIC).unwrap();
         let from_bundle = crate::blind::BlindIndexer::new(&bundle.vault.encryption_key).unwrap();
         let from_strict = crate::blind::BlindIndexer::new(&strict.encryption_key).unwrap();

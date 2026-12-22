@@ -1,0 +1,907 @@
+{
+  "meta": {
+    "description": "Derivation outputs of the last core release before #926. Frozen: never regenerate from a newer core.",
+    "captured_from": "@totalreclaw/core@2.8.0 (npm)",
+    "captured_by": "capture-phrase-derivation-frozen-v1.mjs",
+    "lsh_salt_when_strict_refuses": "0000000000000000000000000000000000000000000000000000000000000000",
+    "bundle_inputs": {
+      "chain_id": 100,
+      "provisioned_by": "fixture",
+      "smart_account": "0x0000000000000000000000000000000000000001"
+    }
+  },
+  "cases": [
+    {
+      "name": "valid_12",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "strict": {
+        "salt": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc1",
+        "auth_key": "5580b82ac0a8763328600dd335b139d0915de9a591970207d6820306a2a36ae7",
+        "encryption_key": "a58fdc56e1d768461d95cd46b49e03727b2eb342ac558b9f3ebf1255b871f703",
+        "dedup_key": "63d19334b64c460a95c23c14c1bff018bc83807031451b23117ec0baf85dcf34"
+      },
+      "lenient": {
+        "salt": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc1",
+        "auth_key": "5580b82ac0a8763328600dd335b139d0915de9a591970207d6820306a2a36ae7",
+        "encryption_key": "a58fdc56e1d768461d95cd46b49e03727b2eb342ac558b9f3ebf1255b871f703",
+        "dedup_key": "63d19334b64c460a95c23c14c1bff018bc83807031451b23117ec0baf85dcf34"
+      },
+      "lsh_seed": "6f8b0d095090ecc480130490337485290344eed21235a4d5add0b3870bb0dcd8",
+      "eoa": {
+        "address": "0x9858effd232b4033e47d90003d41ec34ecaeda94",
+        "private_key": "1ab42cc412b618bdea3a599e3c9bae199ebf030895b039e9db1e30dafb12b727"
+      },
+      "bundle": {
+        "vault": {
+          "encryption_key": "a58fdc56e1d768461d95cd46b49e03727b2eb342ac558b9f3ebf1255b871f703",
+          "dedup_key": "63d19334b64c460a95c23c14c1bff018bc83807031451b23117ec0baf85dcf34",
+          "auth_key": "5580b82ac0a8763328600dd335b139d0915de9a591970207d6820306a2a36ae7",
+          "lsh_seed": "6f8b0d095090ecc480130490337485290344eed21235a4d5add0b3870bb0dcd8"
+        },
+        "signing": {
+          "kind": "owner-eoa",
+          "private_key": "1ab42cc412b618bdea3a599e3c9bae199ebf030895b039e9db1e30dafb12b727",
+          "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94"
+        }
+      }
+    },
+    {
+      "name": "valid_12_legal",
+      "phrase": "legal winner thank year wave sausage worth useful legal winner thank yellow",
+      "strict": {
+        "salt": "878386efb78845b3355bd15ea4d39ef97d179cb712b77d5c12b6be415fffeffe",
+        "auth_key": "ecfa8d0755db6c42c75a608514485f1f737b702c02e2c9b3b4c2fd9a95e745f2",
+        "encryption_key": "13bd464a8f77ac7da96a1200ec2c4212af93825272eb38985c89ec220ade6c6d",
+        "dedup_key": "521d41c093f636b3edfe629b52ae896d9e765f5b1993c28b588845f39fd37b4e"
+      },
+      "lenient": {
+        "salt": "878386efb78845b3355bd15ea4d39ef97d179cb712b77d5c12b6be415fffeffe",
+        "auth_key": "ecfa8d0755db6c42c75a608514485f1f737b702c02e2c9b3b4c2fd9a95e745f2",
+        "encryption_key": "13bd464a8f77ac7da96a1200ec2c4212af93825272eb38985c89ec220ade6c6d",
+        "dedup_key": "521d41c093f636b3edfe629b52ae896d9e765f5b1993c28b588845f39fd37b4e"
+      },
+      "lsh_seed": "47a6e14c1d1ac956ff245181bf96aad78cc02f3ea1f0989a580bc64b3ce212a8",
+      "eoa": {
+        "address": "0x58a57ed9d8d624cbd12e2c467d34787555bb1b25",
+        "private_key": "33fa40f84e854b941c2b0436dd4a256e1df1cb41b9c1c0ccc8446408c19b8bf9"
+      },
+      "bundle": {
+        "vault": {
+          "encryption_key": "13bd464a8f77ac7da96a1200ec2c4212af93825272eb38985c89ec220ade6c6d",
+          "dedup_key": "521d41c093f636b3edfe629b52ae896d9e765f5b1993c28b588845f39fd37b4e",
+          "auth_key": "ecfa8d0755db6c42c75a608514485f1f737b702c02e2c9b3b4c2fd9a95e745f2",
+          "lsh_seed": "47a6e14c1d1ac956ff245181bf96aad78cc02f3ea1f0989a580bc64b3ce212a8"
+        },
+        "signing": {
+          "kind": "owner-eoa",
+          "private_key": "33fa40f84e854b941c2b0436dd4a256e1df1cb41b9c1c0ccc8446408c19b8bf9",
+          "address": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25"
+        }
+      }
+    },
+    {
+      "name": "valid_15",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon address",
+      "strict": {
+        "salt": "6e9360e8d511f85adcda7bf6078207f0b2d12933845953bc766041cb71ac3bf6",
+        "auth_key": "9056fb3d414ccd798f45c031d40544fbd1783bcf22ab9e5367884d392c955b03",
+        "encryption_key": "63c7e77a437c26a77278ea9dc3d455c5c1f2b2ea55b3f84d1179aa36b35822a9",
+        "dedup_key": "39709cb355abec620960ed0670059505f05116b259eae96905b02f6f7cbc2995"
+      },
+      "lenient": null,
+      "lsh_seed": "2ae3bbc629fb0bc67569b2073a101fbdbd312c24a1596bb339b3a39f09396468",
+      "eoa": {
+        "address": "0x54be88525b024a20229fe7f6f62dc0884e4aaa0a",
+        "private_key": "89fe6cf31a686f718017d664b08f75a51b706edc85edd6c67b1d2b56da628964"
+      },
+      "bundle": {
+        "vault": {
+          "encryption_key": "63c7e77a437c26a77278ea9dc3d455c5c1f2b2ea55b3f84d1179aa36b35822a9",
+          "dedup_key": "39709cb355abec620960ed0670059505f05116b259eae96905b02f6f7cbc2995",
+          "auth_key": "9056fb3d414ccd798f45c031d40544fbd1783bcf22ab9e5367884d392c955b03",
+          "lsh_seed": "2ae3bbc629fb0bc67569b2073a101fbdbd312c24a1596bb339b3a39f09396468"
+        },
+        "signing": {
+          "kind": "owner-eoa",
+          "private_key": "89fe6cf31a686f718017d664b08f75a51b706edc85edd6c67b1d2b56da628964",
+          "address": "0x54bE88525B024a20229Fe7f6F62DC0884e4aAA0a"
+        }
+      }
+    },
+    {
+      "name": "valid_18",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon agent",
+      "strict": {
+        "salt": "4975bb3d1faf5308c86a30893ee903a976296609db223fd717e227da5a813a34",
+        "auth_key": "641e86233c8410c00ee1deebd09de43db367a67095407031f012eab66ec1753f",
+        "encryption_key": "c5b39b7546a28aa99f1d0c8eac79dd9834da9b984c202bb3d5540c4af20f4fd5",
+        "dedup_key": "b09c7a08838b93888265506f61dc227e30e1e94bf14abfa6d5a720c6a7bd462a"
+      },
+      "lenient": null,
+      "lsh_seed": "78ea9ca454c14c26532d3b503682197b40ad0d4f4ac7b81b9f131d001ab42048",
+      "eoa": {
+        "address": "0x197a1bee163923815ba58ead0f14b3fcd8c5926d",
+        "private_key": "7baa95e968e65395b2b4cc341885bcfbc0d820571af180c65cc9c5019551c669"
+      },
+      "bundle": {
+        "vault": {
+          "encryption_key": "c5b39b7546a28aa99f1d0c8eac79dd9834da9b984c202bb3d5540c4af20f4fd5",
+          "dedup_key": "b09c7a08838b93888265506f61dc227e30e1e94bf14abfa6d5a720c6a7bd462a",
+          "auth_key": "641e86233c8410c00ee1deebd09de43db367a67095407031f012eab66ec1753f",
+          "lsh_seed": "78ea9ca454c14c26532d3b503682197b40ad0d4f4ac7b81b9f131d001ab42048"
+        },
+        "signing": {
+          "kind": "owner-eoa",
+          "private_key": "7baa95e968e65395b2b4cc341885bcfbc0d820571af180c65cc9c5019551c669",
+          "address": "0x197A1bEE163923815Ba58EaD0F14B3Fcd8C5926d"
+        }
+      }
+    },
+    {
+      "name": "valid_21",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon admit",
+      "strict": {
+        "salt": "277fe8691c965d8a47439d1ff771d9bad603575b8e8d8cee6cb907a1359992c2",
+        "auth_key": "55743da14d3afd0397cdfcde19426883a2f5f3c408e6f6b433374c6c658760b3",
+        "encryption_key": "9764712e0ad308fabc78a0319647e38485c0b94e11b578813921428c99267834",
+        "dedup_key": "e5eecb08527ee3ef2215e7ba69fb0d41b856d32dd4847cc03980d352cfe9b846"
+      },
+      "lenient": null,
+      "lsh_seed": "0e8e35782f7d550d62aa329a47fc9e30038154f2a81e5eb4a6d41b34528ebcc4",
+      "eoa": {
+        "address": "0x15cc2210a0afbb1a2d80dd3d585aa94eba6c10e0",
+        "private_key": "01a17b608fed85bf7a3ce6ffc0f8f9edd862bda09d1395eb0335edb336d9acae"
+      },
+      "bundle": {
+        "vault": {
+          "encryption_key": "9764712e0ad308fabc78a0319647e38485c0b94e11b578813921428c99267834",
+          "dedup_key": "e5eecb08527ee3ef2215e7ba69fb0d41b856d32dd4847cc03980d352cfe9b846",
+          "auth_key": "55743da14d3afd0397cdfcde19426883a2f5f3c408e6f6b433374c6c658760b3",
+          "lsh_seed": "0e8e35782f7d550d62aa329a47fc9e30038154f2a81e5eb4a6d41b34528ebcc4"
+        },
+        "signing": {
+          "kind": "owner-eoa",
+          "private_key": "01a17b608fed85bf7a3ce6ffc0f8f9edd862bda09d1395eb0335edb336d9acae",
+          "address": "0x15cc2210a0AFbb1A2d80Dd3D585aA94eBa6c10E0"
+        }
+      }
+    },
+    {
+      "name": "valid_24",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art",
+      "strict": {
+        "salt": "408b285c123836004f4b8842c89324c1f01382450c0d439af345ba7fc49acf70",
+        "auth_key": "7eb0803964e67958469c10e47bc616a44bb8bb1eb2ba6ce53f5cf581698f26f6",
+        "encryption_key": "da7706e46587eb5c8f7bd30cfd2f2140ee50ca7a405af6658bbb0a6968f62c73",
+        "dedup_key": "d5c08c4d035a253896ec093fabc15e8115727eb9d2b53eb7d72863d0e8c64fb6"
+      },
+      "lenient": {
+        "salt": "408b285c123836004f4b8842c89324c1f01382450c0d439af345ba7fc49acf70",
+        "auth_key": "7eb0803964e67958469c10e47bc616a44bb8bb1eb2ba6ce53f5cf581698f26f6",
+        "encryption_key": "da7706e46587eb5c8f7bd30cfd2f2140ee50ca7a405af6658bbb0a6968f62c73",
+        "dedup_key": "d5c08c4d035a253896ec093fabc15e8115727eb9d2b53eb7d72863d0e8c64fb6"
+      },
+      "lsh_seed": "e090cb1700cf8826ad1c22be71b9be96c5619422c9b38f8fc694e5dda159d887",
+      "eoa": {
+        "address": "0xf278cf59f82edcf871d630f28ecc8056f25c1cdb",
+        "private_key": "1053fae1b3ac64f178bcc21026fd06a3f4544ec2f35338b001f02d1d8efa3d5f"
+      },
+      "bundle": {
+        "vault": {
+          "encryption_key": "da7706e46587eb5c8f7bd30cfd2f2140ee50ca7a405af6658bbb0a6968f62c73",
+          "dedup_key": "d5c08c4d035a253896ec093fabc15e8115727eb9d2b53eb7d72863d0e8c64fb6",
+          "auth_key": "7eb0803964e67958469c10e47bc616a44bb8bb1eb2ba6ce53f5cf581698f26f6",
+          "lsh_seed": "e090cb1700cf8826ad1c22be71b9be96c5619422c9b38f8fc694e5dda159d887"
+        },
+        "signing": {
+          "kind": "owner-eoa",
+          "private_key": "1053fae1b3ac64f178bcc21026fd06a3f4544ec2f35338b001f02d1d8efa3d5f",
+          "address": "0xF278cF59F82eDcf871d630F28EcC8056f25C1cdb"
+        }
+      }
+    },
+    {
+      "name": "bad_checksum_12",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon",
+      "strict": null,
+      "lenient": {
+        "salt": "94cfb81f135f8d85d787a84173cf1e9fc51792f3723e2b93a162fa57a03370fd",
+        "auth_key": "aeb3095a5340f4042887bfa3dac45ab4f8cf977d3ae21ede08c7db70c2afefe4",
+        "encryption_key": "f8eb14a61fd0c77e92e9dd7cae75e2371ec85be9cfa0d2c16ead17a8e1595d1a",
+        "dedup_key": "fefd138491612af854c3ba76f43e30f798a6ad470df18ea05d2e046239efc204"
+      },
+      "lsh_seed": null,
+      "eoa": null,
+      "bundle": null
+    },
+    {
+      "name": "bad_checksum_15",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "strict": null,
+      "lenient": null,
+      "lsh_seed": null,
+      "eoa": null,
+      "bundle": null
+    },
+    {
+      "name": "bad_checksum_24",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon",
+      "strict": null,
+      "lenient": {
+        "salt": "18a658d1a11ff936932889d6f0dd033ab9945b6669bdac6959f6a8ae9fe8c04d",
+        "auth_key": "a010d3e25c89ee7b8aafcea39979d8ed6e670fd27cfa8b61b545126433c6cab7",
+        "encryption_key": "c1df5d78eff6fd8feecfff5e0072e795c3af4da2d4a3896103f16d5477572b7b",
+        "dedup_key": "cc9c8a3ed7cfb8176380c8dce6754f1a2c6a21c04d1b9b4f07736ded46822fb6"
+      },
+      "lsh_seed": null,
+      "eoa": null,
+      "bundle": null
+    },
+    {
+      "name": "double_space",
+      "phrase": "abandon abandon abandon  abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "strict": {
+        "salt": "d7e811e4cd7c8479d6863527c2c0eef8b5f58597e16dcdd9394191327f164b73",
+        "auth_key": "cd347cc35866380af9b53c583e9d91eb2566e93c6e8850c75b8199b8a24ad39d",
+        "encryption_key": "82ec8452ac1c702fedae9ced84098794c7f976183a18ce0af0f5edaaecbc9d1e",
+        "dedup_key": "a38a37da5c5a67ecfc6cb0a73a4fc79c6d8b32d3373f7b5bc70f2b745ea2de21"
+      },
+      "lenient": {
+        "salt": "d7e811e4cd7c8479d6863527c2c0eef8b5f58597e16dcdd9394191327f164b73",
+        "auth_key": "cd347cc35866380af9b53c583e9d91eb2566e93c6e8850c75b8199b8a24ad39d",
+        "encryption_key": "82ec8452ac1c702fedae9ced84098794c7f976183a18ce0af0f5edaaecbc9d1e",
+        "dedup_key": "a38a37da5c5a67ecfc6cb0a73a4fc79c6d8b32d3373f7b5bc70f2b745ea2de21"
+      },
+      "lsh_seed": "79b102fcf44b8e26f9f9dd1a3253d6c25424be20fc8d866efb94ddb7ea43e3c4",
+      "eoa": {
+        "address": "0x20a42c11de90b03862659536d3e697b13b2ad406",
+        "private_key": "8fb2bc56b2af55139c63e7b3e9561da4eb151edbfba7e0a40588285beda4a063"
+      },
+      "bundle": {
+        "vault": {
+          "encryption_key": "82ec8452ac1c702fedae9ced84098794c7f976183a18ce0af0f5edaaecbc9d1e",
+          "dedup_key": "a38a37da5c5a67ecfc6cb0a73a4fc79c6d8b32d3373f7b5bc70f2b745ea2de21",
+          "auth_key": "cd347cc35866380af9b53c583e9d91eb2566e93c6e8850c75b8199b8a24ad39d",
+          "lsh_seed": "79b102fcf44b8e26f9f9dd1a3253d6c25424be20fc8d866efb94ddb7ea43e3c4"
+        },
+        "signing": {
+          "kind": "owner-eoa",
+          "private_key": "8fb2bc56b2af55139c63e7b3e9561da4eb151edbfba7e0a40588285beda4a063",
+          "address": "0x20A42c11de90b03862659536D3e697b13B2aD406"
+        }
+      }
+    },
+    {
+      "name": "tab",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon\tabandon abandon abandon abandon about",
+      "strict": {
+        "salt": "826e0472e74fb4af8c966e8a80c7caeb246c755af90875bfea055025fceed002",
+        "auth_key": "7aaecfa23bbff987e58d01dcdd6d95d405f670ec16d94595a486ba484cc43a00",
+        "encryption_key": "3a1fc5d6f6758eae53227c02287743c9dcf904c75c523d0f4109e20f82285279",
+        "dedup_key": "5935939bbc4456ca153d9616edc4e23f8ab9f93b19f412d3ce2267ddf5a5bec0"
+      },
+      "lenient": {
+        "salt": "826e0472e74fb4af8c966e8a80c7caeb246c755af90875bfea055025fceed002",
+        "auth_key": "7aaecfa23bbff987e58d01dcdd6d95d405f670ec16d94595a486ba484cc43a00",
+        "encryption_key": "3a1fc5d6f6758eae53227c02287743c9dcf904c75c523d0f4109e20f82285279",
+        "dedup_key": "5935939bbc4456ca153d9616edc4e23f8ab9f93b19f412d3ce2267ddf5a5bec0"
+      },
+      "lsh_seed": "586b716869e8d9486a64328af0dfe426c20118049ac069057cff1456d27f480b",
+      "eoa": {
+        "address": "0x44f8ed03bf3c08781290e88c11c216ce6425395f",
+        "private_key": "b0ea44ab02d08c58c613120a3847565e19101132f1119694209b891dc8474576"
+      },
+      "bundle": {
+        "vault": {
+          "encryption_key": "3a1fc5d6f6758eae53227c02287743c9dcf904c75c523d0f4109e20f82285279",
+          "dedup_key": "5935939bbc4456ca153d9616edc4e23f8ab9f93b19f412d3ce2267ddf5a5bec0",
+          "auth_key": "7aaecfa23bbff987e58d01dcdd6d95d405f670ec16d94595a486ba484cc43a00",
+          "lsh_seed": "586b716869e8d9486a64328af0dfe426c20118049ac069057cff1456d27f480b"
+        },
+        "signing": {
+          "kind": "owner-eoa",
+          "private_key": "b0ea44ab02d08c58c613120a3847565e19101132f1119694209b891dc8474576",
+          "address": "0x44f8eD03bf3c08781290E88c11c216Ce6425395f"
+        }
+      }
+    },
+    {
+      "name": "newline",
+      "phrase": "abandon abandon abandon abandon abandon abandon\nabandon abandon abandon abandon abandon about",
+      "strict": {
+        "salt": "01c5adcd84b4ba67bc0e22c31415c6a5e92b777c31180d57f3a1465158cdc315",
+        "auth_key": "e057494be196ab0f14fb392e7e086fcbb1c157b0a92e9cd7c7266ac0b6032338",
+        "encryption_key": "3ea19bc1039e083366e894b89c5633d0e1c2910c6020a1fd1f88d52e8a4bcb2b",
+        "dedup_key": "2f461be0017c9a933af0327b393a229c955f24d4e7c980ed47b60b62e5b4dff1"
+      },
+      "lenient": {
+        "salt": "01c5adcd84b4ba67bc0e22c31415c6a5e92b777c31180d57f3a1465158cdc315",
+        "auth_key": "e057494be196ab0f14fb392e7e086fcbb1c157b0a92e9cd7c7266ac0b6032338",
+        "encryption_key": "3ea19bc1039e083366e894b89c5633d0e1c2910c6020a1fd1f88d52e8a4bcb2b",
+        "dedup_key": "2f461be0017c9a933af0327b393a229c955f24d4e7c980ed47b60b62e5b4dff1"
+      },
+      "lsh_seed": "687a94cbc0d3657b1e075303ccf4db1a742343b6b8f8c70005ba3b6371d30008",
+      "eoa": {
+        "address": "0x9d81c793314cafd6821f09f3685bfcd605fe4433",
+        "private_key": "7cd973e5164616920554b9468e4bcc181f0072173697ccf07973cac1dbd45a94"
+      },
+      "bundle": {
+        "vault": {
+          "encryption_key": "3ea19bc1039e083366e894b89c5633d0e1c2910c6020a1fd1f88d52e8a4bcb2b",
+          "dedup_key": "2f461be0017c9a933af0327b393a229c955f24d4e7c980ed47b60b62e5b4dff1",
+          "auth_key": "e057494be196ab0f14fb392e7e086fcbb1c157b0a92e9cd7c7266ac0b6032338",
+          "lsh_seed": "687a94cbc0d3657b1e075303ccf4db1a742343b6b8f8c70005ba3b6371d30008"
+        },
+        "signing": {
+          "kind": "owner-eoa",
+          "private_key": "7cd973e5164616920554b9468e4bcc181f0072173697ccf07973cac1dbd45a94",
+          "address": "0x9D81C793314CafD6821f09F3685BFCd605FE4433"
+        }
+      }
+    },
+    {
+      "name": "crlf",
+      "phrase": "abandon abandon abandon abandon abandon abandon\r\nabandon abandon abandon abandon abandon about",
+      "strict": {
+        "salt": "ae2d388d197c96b6800b300cabc492a036cd32f5f259ebe841783d53bd76291c",
+        "auth_key": "00d5670f41e3a652c2be1cf8dff7e535581f80a77fab2cdc7c7500e57c4556e7",
+        "encryption_key": "b95a0a23d4a43828a093c0dd5f8b9e756fac87766820468720b1a8005e02aba4",
+        "dedup_key": "b40e434f18dd77166b6fba3c4dcadd3ffd1a1acca2da21559337cc31a9df0ebb"
+      },
+      "lenient": {
+        "salt": "ae2d388d197c96b6800b300cabc492a036cd32f5f259ebe841783d53bd76291c",
+        "auth_key": "00d5670f41e3a652c2be1cf8dff7e535581f80a77fab2cdc7c7500e57c4556e7",
+        "encryption_key": "b95a0a23d4a43828a093c0dd5f8b9e756fac87766820468720b1a8005e02aba4",
+        "dedup_key": "b40e434f18dd77166b6fba3c4dcadd3ffd1a1acca2da21559337cc31a9df0ebb"
+      },
+      "lsh_seed": "1c1772bb4d2de767f792ecb8ff245c5bbed837f089976fe68e3a7cf0442c2fb2",
+      "eoa": {
+        "address": "0x42cc258fbba7d43b53e9d6f024e71d44208a1674",
+        "private_key": "506db89d010eeb9a5f66af41f6e8833c1a1619702fa37af28c1e4c3ccc150a8f"
+      },
+      "bundle": {
+        "vault": {
+          "encryption_key": "b95a0a23d4a43828a093c0dd5f8b9e756fac87766820468720b1a8005e02aba4",
+          "dedup_key": "b40e434f18dd77166b6fba3c4dcadd3ffd1a1acca2da21559337cc31a9df0ebb",
+          "auth_key": "00d5670f41e3a652c2be1cf8dff7e535581f80a77fab2cdc7c7500e57c4556e7",
+          "lsh_seed": "1c1772bb4d2de767f792ecb8ff245c5bbed837f089976fe68e3a7cf0442c2fb2"
+        },
+        "signing": {
+          "kind": "owner-eoa",
+          "private_key": "506db89d010eeb9a5f66af41f6e8833c1a1619702fa37af28c1e4c3ccc150a8f",
+          "address": "0x42Cc258fbbA7d43b53E9D6f024E71D44208a1674"
+        }
+      }
+    },
+    {
+      "name": "form_a_double_space_and_tab",
+      "phrase": "abandon abandon abandon  abandon abandon abandon abandon\tabandon abandon abandon abandon about",
+      "strict": {
+        "salt": "911abd2018f22642995a83f0f91593da6a69d72bbf41b0a4edea76da8b385859",
+        "auth_key": "40d39cc3b15058fabb544d9fba0e40e1b42982607675264d903f410aae7c0dcc",
+        "encryption_key": "a7a0db1b73f244f1088e07ba80a6ad9a11898280ab7d79887b07d7fd1d70ff58",
+        "dedup_key": "c5697c94faa7f6d94b6d281b81b3cf57aabdb52d16effe5ed531240161216e90"
+      },
+      "lenient": {
+        "salt": "911abd2018f22642995a83f0f91593da6a69d72bbf41b0a4edea76da8b385859",
+        "auth_key": "40d39cc3b15058fabb544d9fba0e40e1b42982607675264d903f410aae7c0dcc",
+        "encryption_key": "a7a0db1b73f244f1088e07ba80a6ad9a11898280ab7d79887b07d7fd1d70ff58",
+        "dedup_key": "c5697c94faa7f6d94b6d281b81b3cf57aabdb52d16effe5ed531240161216e90"
+      },
+      "lsh_seed": "8a1505184fc9eda8f50bb46d31d09da620e965134c1ea914cfb3907c4419bc38",
+      "eoa": {
+        "address": "0xb35b51c084cc56c8b2a93d3ce3e873c480a4cc70",
+        "private_key": "ca3c279c071a1a9ea5228d7c1cf56702de8d1f252ba977551517b2e4cb182e70"
+      },
+      "bundle": {
+        "vault": {
+          "encryption_key": "a7a0db1b73f244f1088e07ba80a6ad9a11898280ab7d79887b07d7fd1d70ff58",
+          "dedup_key": "c5697c94faa7f6d94b6d281b81b3cf57aabdb52d16effe5ed531240161216e90",
+          "auth_key": "40d39cc3b15058fabb544d9fba0e40e1b42982607675264d903f410aae7c0dcc",
+          "lsh_seed": "8a1505184fc9eda8f50bb46d31d09da620e965134c1ea914cfb3907c4419bc38"
+        },
+        "signing": {
+          "kind": "owner-eoa",
+          "private_key": "ca3c279c071a1a9ea5228d7c1cf56702de8d1f252ba977551517b2e4cb182e70",
+          "address": "0xb35B51c084CC56c8B2a93D3cE3E873c480A4cc70"
+        }
+      }
+    },
+    {
+      "name": "form_b_nbsp_everywhere",
+      "phrase": "abandon\u00a0abandon\u00a0abandon\u00a0abandon\u00a0abandon\u00a0abandon\u00a0abandon\u00a0abandon\u00a0abandon\u00a0abandon\u00a0abandon\u00a0about",
+      "strict": {
+        "salt": "0fd81a35c63f5174f12f8ce2f1f833d0a9caa2007508dcfa46f7f68c5590f999",
+        "auth_key": "3c5f00cf6c9bd9ddef471fd976916c8d0afea2309bba3e87461e4309262f3f2f",
+        "encryption_key": "abd3e96fa0ae2bfb41aba7afb00e4e6786e743f463cd43c034853e802415771d",
+        "dedup_key": "9e6c0c374e87ffe6766d080fe3839a004bde4d55c98385c6d29113189f83f6c0"
+      },
+      "lenient": {
+        "salt": "0fd81a35c63f5174f12f8ce2f1f833d0a9caa2007508dcfa46f7f68c5590f999",
+        "auth_key": "3c5f00cf6c9bd9ddef471fd976916c8d0afea2309bba3e87461e4309262f3f2f",
+        "encryption_key": "abd3e96fa0ae2bfb41aba7afb00e4e6786e743f463cd43c034853e802415771d",
+        "dedup_key": "9e6c0c374e87ffe6766d080fe3839a004bde4d55c98385c6d29113189f83f6c0"
+      },
+      "lsh_seed": "a0a34b1e45414d365fc33f957e79afa7c16cbbe08cf037cc356a672e97c16a21",
+      "eoa": {
+        "address": "0x1841dc7d675df35bae05e5b90ce63642f32b3978",
+        "private_key": "cf60b4316a3163cd21dfc08ed2f79068489d400f2000f47e1e76a8405c6a0562"
+      },
+      "bundle": {
+        "vault": {
+          "encryption_key": "abd3e96fa0ae2bfb41aba7afb00e4e6786e743f463cd43c034853e802415771d",
+          "dedup_key": "9e6c0c374e87ffe6766d080fe3839a004bde4d55c98385c6d29113189f83f6c0",
+          "auth_key": "3c5f00cf6c9bd9ddef471fd976916c8d0afea2309bba3e87461e4309262f3f2f",
+          "lsh_seed": "a0a34b1e45414d365fc33f957e79afa7c16cbbe08cf037cc356a672e97c16a21"
+        },
+        "signing": {
+          "kind": "owner-eoa",
+          "private_key": "cf60b4316a3163cd21dfc08ed2f79068489d400f2000f47e1e76a8405c6a0562",
+          "address": "0x1841Dc7d675dF35bAE05e5b90ce63642F32b3978"
+        }
+      }
+    },
+    {
+      "name": "form_c_one_nbsp",
+      "phrase": "abandon abandon abandon abandon\u00a0abandon abandon abandon abandon abandon abandon abandon about",
+      "strict": {
+        "salt": "17f969fc3aebb5d91d9b1cb561169dd30474c35bafaf1029e9e0ed1cb1e0c7a5",
+        "auth_key": "8f290ce1a8a491731a1b1dd86ba2e637fb928218fd522a295679e123c0aa43c8",
+        "encryption_key": "74d3cff283addd747960c581d7ebb8648b92f52a3fca4fa38b9b326fe516ae76",
+        "dedup_key": "9896c3193f6825fd53b215a9843d79b64b4e74bb6b293a35e54fd25e9d4ae068"
+      },
+      "lenient": {
+        "salt": "17f969fc3aebb5d91d9b1cb561169dd30474c35bafaf1029e9e0ed1cb1e0c7a5",
+        "auth_key": "8f290ce1a8a491731a1b1dd86ba2e637fb928218fd522a295679e123c0aa43c8",
+        "encryption_key": "74d3cff283addd747960c581d7ebb8648b92f52a3fca4fa38b9b326fe516ae76",
+        "dedup_key": "9896c3193f6825fd53b215a9843d79b64b4e74bb6b293a35e54fd25e9d4ae068"
+      },
+      "lsh_seed": "6196278181581690edced4c3bd3bcc7a6dd185b8a540835c8b4ffd1af459a4fc",
+      "eoa": {
+        "address": "0xcabe3f00da480dd2c5287bacc6841acf8066b5f8",
+        "private_key": "367807538efa487a8683cfcac420e84d7c000e9e0e4a5d40496b962d3b20981e"
+      },
+      "bundle": {
+        "vault": {
+          "encryption_key": "74d3cff283addd747960c581d7ebb8648b92f52a3fca4fa38b9b326fe516ae76",
+          "dedup_key": "9896c3193f6825fd53b215a9843d79b64b4e74bb6b293a35e54fd25e9d4ae068",
+          "auth_key": "8f290ce1a8a491731a1b1dd86ba2e637fb928218fd522a295679e123c0aa43c8",
+          "lsh_seed": "6196278181581690edced4c3bd3bcc7a6dd185b8a540835c8b4ffd1af459a4fc"
+        },
+        "signing": {
+          "kind": "owner-eoa",
+          "private_key": "367807538efa487a8683cfcac420e84d7c000e9e0e4a5d40496b962d3b20981e",
+          "address": "0xCABE3F00da480dd2C5287BACC6841aCF8066b5f8"
+        }
+      }
+    },
+    {
+      "name": "form_d_leading_nel",
+      "phrase": "\u0085abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "strict": {
+        "salt": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc1",
+        "auth_key": "5580b82ac0a8763328600dd335b139d0915de9a591970207d6820306a2a36ae7",
+        "encryption_key": "a58fdc56e1d768461d95cd46b49e03727b2eb342ac558b9f3ebf1255b871f703",
+        "dedup_key": "63d19334b64c460a95c23c14c1bff018bc83807031451b23117ec0baf85dcf34"
+      },
+      "lenient": {
+        "salt": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc1",
+        "auth_key": "5580b82ac0a8763328600dd335b139d0915de9a591970207d6820306a2a36ae7",
+        "encryption_key": "a58fdc56e1d768461d95cd46b49e03727b2eb342ac558b9f3ebf1255b871f703",
+        "dedup_key": "63d19334b64c460a95c23c14c1bff018bc83807031451b23117ec0baf85dcf34"
+      },
+      "lsh_seed": "6f8b0d095090ecc480130490337485290344eed21235a4d5add0b3870bb0dcd8",
+      "eoa": {
+        "address": "0x9858effd232b4033e47d90003d41ec34ecaeda94",
+        "private_key": "1ab42cc412b618bdea3a599e3c9bae199ebf030895b039e9db1e30dafb12b727"
+      },
+      "bundle": {
+        "vault": {
+          "encryption_key": "a58fdc56e1d768461d95cd46b49e03727b2eb342ac558b9f3ebf1255b871f703",
+          "dedup_key": "63d19334b64c460a95c23c14c1bff018bc83807031451b23117ec0baf85dcf34",
+          "auth_key": "5580b82ac0a8763328600dd335b139d0915de9a591970207d6820306a2a36ae7",
+          "lsh_seed": "6f8b0d095090ecc480130490337485290344eed21235a4d5add0b3870bb0dcd8"
+        },
+        "signing": {
+          "kind": "owner-eoa",
+          "private_key": "1ab42cc412b618bdea3a599e3c9bae199ebf030895b039e9db1e30dafb12b727",
+          "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94"
+        }
+      }
+    },
+    {
+      "name": "nel_between",
+      "phrase": "abandon abandon abandon abandon\u0085abandon abandon abandon abandon abandon abandon abandon about",
+      "strict": {
+        "salt": "642af18108bd2d035336b2cd78c70e74d630f4284bb3a6d7c3d34b858404346d",
+        "auth_key": "8be001b50c01d6b648bfb47760e437558ea42c686eb4ea0ae1585135540d742e",
+        "encryption_key": "8e560e07152dd7e7eb43aa1b450ebaedc66838229d8084c183dfa4cdb87914f8",
+        "dedup_key": "8b689304ec20ae37d54f306ff07fb97706b5093795db4a0fd2a56363d582bbe5"
+      },
+      "lenient": {
+        "salt": "642af18108bd2d035336b2cd78c70e74d630f4284bb3a6d7c3d34b858404346d",
+        "auth_key": "8be001b50c01d6b648bfb47760e437558ea42c686eb4ea0ae1585135540d742e",
+        "encryption_key": "8e560e07152dd7e7eb43aa1b450ebaedc66838229d8084c183dfa4cdb87914f8",
+        "dedup_key": "8b689304ec20ae37d54f306ff07fb97706b5093795db4a0fd2a56363d582bbe5"
+      },
+      "lsh_seed": "eded844d6f55f50ed4c13ce342438b17a2b11d27b256b5ceae4ed6477eec4350",
+      "eoa": {
+        "address": "0x50562fba5d1fda86f12f88352f4dc48d0fce24f0",
+        "private_key": "782f9fa87acda2ec27b139c8c4dc04d3e4f4494d4a639be6a14738ca4a5d619f"
+      },
+      "bundle": {
+        "vault": {
+          "encryption_key": "8e560e07152dd7e7eb43aa1b450ebaedc66838229d8084c183dfa4cdb87914f8",
+          "dedup_key": "8b689304ec20ae37d54f306ff07fb97706b5093795db4a0fd2a56363d582bbe5",
+          "auth_key": "8be001b50c01d6b648bfb47760e437558ea42c686eb4ea0ae1585135540d742e",
+          "lsh_seed": "eded844d6f55f50ed4c13ce342438b17a2b11d27b256b5ceae4ed6477eec4350"
+        },
+        "signing": {
+          "kind": "owner-eoa",
+          "private_key": "782f9fa87acda2ec27b139c8c4dc04d3e4f4494d4a639be6a14738ca4a5d619f",
+          "address": "0x50562fBa5D1FDA86f12F88352f4DC48D0FcE24f0"
+        }
+      }
+    },
+    {
+      "name": "line_separator_between",
+      "phrase": "abandon abandon abandon abandon\u2028abandon abandon abandon abandon abandon abandon abandon about",
+      "strict": {
+        "salt": "6bde2345702e9fe9c9f94efb190e0fc29aae5d61b4ff542ef216441a3f37a795",
+        "auth_key": "c1ec847cc25ef7322724e204daa74869a0a8249296b30d0cd8615438c90ce836",
+        "encryption_key": "1842a47e1400f95cbdbfcbc16e8a5b3f8942b25d72d277adbbedc8f3f428c914",
+        "dedup_key": "18eda8705d20a6edc8447c7e45290f056bd01d28b314bcbd799ef98739279bda"
+      },
+      "lenient": {
+        "salt": "6bde2345702e9fe9c9f94efb190e0fc29aae5d61b4ff542ef216441a3f37a795",
+        "auth_key": "c1ec847cc25ef7322724e204daa74869a0a8249296b30d0cd8615438c90ce836",
+        "encryption_key": "1842a47e1400f95cbdbfcbc16e8a5b3f8942b25d72d277adbbedc8f3f428c914",
+        "dedup_key": "18eda8705d20a6edc8447c7e45290f056bd01d28b314bcbd799ef98739279bda"
+      },
+      "lsh_seed": "6892c274cf5fa1c84c1003912a373c137171147dca01c65e2c395938ef7b4e6b",
+      "eoa": {
+        "address": "0x579b6417e3e07561ed9baafdf14cce737ec9efb9",
+        "private_key": "9668c2c4e5c21165f47ca05722fbf245dd78a644bf1b469bf37ed07c3c48e39d"
+      },
+      "bundle": {
+        "vault": {
+          "encryption_key": "1842a47e1400f95cbdbfcbc16e8a5b3f8942b25d72d277adbbedc8f3f428c914",
+          "dedup_key": "18eda8705d20a6edc8447c7e45290f056bd01d28b314bcbd799ef98739279bda",
+          "auth_key": "c1ec847cc25ef7322724e204daa74869a0a8249296b30d0cd8615438c90ce836",
+          "lsh_seed": "6892c274cf5fa1c84c1003912a373c137171147dca01c65e2c395938ef7b4e6b"
+        },
+        "signing": {
+          "kind": "owner-eoa",
+          "private_key": "9668c2c4e5c21165f47ca05722fbf245dd78a644bf1b469bf37ed07c3c48e39d",
+          "address": "0x579B6417e3E07561Ed9baAFdF14CCE737EC9eFB9"
+        }
+      }
+    },
+    {
+      "name": "em_space_between",
+      "phrase": "abandon abandon abandon abandon\u2003abandon abandon abandon abandon abandon abandon abandon about",
+      "strict": {
+        "salt": "8759c8560d394ddbab18d62b6a183ceb71ec7d1a653bd38b77e2f2ed9934c0fb",
+        "auth_key": "7fd1b4764ea59edc66472fb81fcbc1f20f9e1ff98186de02e29eeb14dd7cc8be",
+        "encryption_key": "c11ed09e8e46541bb38b9e9774226bc1313e6a69e591fb28f4df7c8b0d2050e2",
+        "dedup_key": "b29409bd578986fe47dd2929e5e735b5580b5f694f695329166d44cfc4197dc9"
+      },
+      "lenient": {
+        "salt": "8759c8560d394ddbab18d62b6a183ceb71ec7d1a653bd38b77e2f2ed9934c0fb",
+        "auth_key": "7fd1b4764ea59edc66472fb81fcbc1f20f9e1ff98186de02e29eeb14dd7cc8be",
+        "encryption_key": "c11ed09e8e46541bb38b9e9774226bc1313e6a69e591fb28f4df7c8b0d2050e2",
+        "dedup_key": "b29409bd578986fe47dd2929e5e735b5580b5f694f695329166d44cfc4197dc9"
+      },
+      "lsh_seed": "f7843ee139b64ceed5b0858c79bbfd3e2dc6c77721d9185898f6adcc67490dab",
+      "eoa": {
+        "address": "0x4db6386b24b67e8867f0ca3f9ae49e833dfc280c",
+        "private_key": "2ea8a71af09469b51d04b92c772f0d7cb06ea65066071b91bbddec80e66e31ac"
+      },
+      "bundle": {
+        "vault": {
+          "encryption_key": "c11ed09e8e46541bb38b9e9774226bc1313e6a69e591fb28f4df7c8b0d2050e2",
+          "dedup_key": "b29409bd578986fe47dd2929e5e735b5580b5f694f695329166d44cfc4197dc9",
+          "auth_key": "7fd1b4764ea59edc66472fb81fcbc1f20f9e1ff98186de02e29eeb14dd7cc8be",
+          "lsh_seed": "f7843ee139b64ceed5b0858c79bbfd3e2dc6c77721d9185898f6adcc67490dab"
+        },
+        "signing": {
+          "kind": "owner-eoa",
+          "private_key": "2ea8a71af09469b51d04b92c772f0d7cb06ea65066071b91bbddec80e66e31ac",
+          "address": "0x4Db6386B24b67E8867f0Ca3F9aE49e833DfC280C"
+        }
+      }
+    },
+    {
+      "name": "ideographic_space_between",
+      "phrase": "abandon abandon abandon abandon\u3000abandon abandon abandon abandon abandon abandon abandon about",
+      "strict": {
+        "salt": "a6c81a553a0ec9620beac61d177561c416421b2da3d09f4de7d9da20b8fe8c56",
+        "auth_key": "7ecb416fd44e5bd9f4ea8fc28dc8be67be7643c1b486a58c4211a4d33ce05df3",
+        "encryption_key": "9ccd2de38e32eee0a423dedf60ca3b86bd166f7f341156783e450bdf7b25dbdc",
+        "dedup_key": "613a9ebf9755a4e7cdbf5c28f5d132c27bac2cd74c88c2db7cef652cfc54620f"
+      },
+      "lenient": {
+        "salt": "a6c81a553a0ec9620beac61d177561c416421b2da3d09f4de7d9da20b8fe8c56",
+        "auth_key": "7ecb416fd44e5bd9f4ea8fc28dc8be67be7643c1b486a58c4211a4d33ce05df3",
+        "encryption_key": "9ccd2de38e32eee0a423dedf60ca3b86bd166f7f341156783e450bdf7b25dbdc",
+        "dedup_key": "613a9ebf9755a4e7cdbf5c28f5d132c27bac2cd74c88c2db7cef652cfc54620f"
+      },
+      "lsh_seed": "0e9be9eaa47c6dcb6c7a35d1e5b38bf5f7932750761cfcce7ab15150b42e6211",
+      "eoa": {
+        "address": "0x64cc595bdcc7cddbea2dc1635dcce7a54b615357",
+        "private_key": "2aa674a3e6e66e15a58f4af38c9dae658926a54e8befa56c2f75a6f5bb81af2d"
+      },
+      "bundle": {
+        "vault": {
+          "encryption_key": "9ccd2de38e32eee0a423dedf60ca3b86bd166f7f341156783e450bdf7b25dbdc",
+          "dedup_key": "613a9ebf9755a4e7cdbf5c28f5d132c27bac2cd74c88c2db7cef652cfc54620f",
+          "auth_key": "7ecb416fd44e5bd9f4ea8fc28dc8be67be7643c1b486a58c4211a4d33ce05df3",
+          "lsh_seed": "0e9be9eaa47c6dcb6c7a35d1e5b38bf5f7932750761cfcce7ab15150b42e6211"
+        },
+        "signing": {
+          "kind": "owner-eoa",
+          "private_key": "2aa674a3e6e66e15a58f4af38c9dae658926a54e8befa56c2f75a6f5bb81af2d",
+          "address": "0x64cc595bdcC7CddBea2dC1635dcCE7A54b615357"
+        }
+      }
+    },
+    {
+      "name": "leading_and_trailing_ascii_space",
+      "phrase": " abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about\n",
+      "strict": {
+        "salt": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc1",
+        "auth_key": "5580b82ac0a8763328600dd335b139d0915de9a591970207d6820306a2a36ae7",
+        "encryption_key": "a58fdc56e1d768461d95cd46b49e03727b2eb342ac558b9f3ebf1255b871f703",
+        "dedup_key": "63d19334b64c460a95c23c14c1bff018bc83807031451b23117ec0baf85dcf34"
+      },
+      "lenient": {
+        "salt": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc1",
+        "auth_key": "5580b82ac0a8763328600dd335b139d0915de9a591970207d6820306a2a36ae7",
+        "encryption_key": "a58fdc56e1d768461d95cd46b49e03727b2eb342ac558b9f3ebf1255b871f703",
+        "dedup_key": "63d19334b64c460a95c23c14c1bff018bc83807031451b23117ec0baf85dcf34"
+      },
+      "lsh_seed": "6f8b0d095090ecc480130490337485290344eed21235a4d5add0b3870bb0dcd8",
+      "eoa": {
+        "address": "0x9858effd232b4033e47d90003d41ec34ecaeda94",
+        "private_key": "1ab42cc412b618bdea3a599e3c9bae199ebf030895b039e9db1e30dafb12b727"
+      },
+      "bundle": {
+        "vault": {
+          "encryption_key": "a58fdc56e1d768461d95cd46b49e03727b2eb342ac558b9f3ebf1255b871f703",
+          "dedup_key": "63d19334b64c460a95c23c14c1bff018bc83807031451b23117ec0baf85dcf34",
+          "auth_key": "5580b82ac0a8763328600dd335b139d0915de9a591970207d6820306a2a36ae7",
+          "lsh_seed": "6f8b0d095090ecc480130490337485290344eed21235a4d5add0b3870bb0dcd8"
+        },
+        "signing": {
+          "kind": "owner-eoa",
+          "private_key": "1ab42cc412b618bdea3a599e3c9bae199ebf030895b039e9db1e30dafb12b727",
+          "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94"
+        }
+      }
+    },
+    {
+      "name": "leading_nbsp",
+      "phrase": "\u00a0abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "strict": {
+        "salt": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc1",
+        "auth_key": "5580b82ac0a8763328600dd335b139d0915de9a591970207d6820306a2a36ae7",
+        "encryption_key": "a58fdc56e1d768461d95cd46b49e03727b2eb342ac558b9f3ebf1255b871f703",
+        "dedup_key": "63d19334b64c460a95c23c14c1bff018bc83807031451b23117ec0baf85dcf34"
+      },
+      "lenient": {
+        "salt": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc1",
+        "auth_key": "5580b82ac0a8763328600dd335b139d0915de9a591970207d6820306a2a36ae7",
+        "encryption_key": "a58fdc56e1d768461d95cd46b49e03727b2eb342ac558b9f3ebf1255b871f703",
+        "dedup_key": "63d19334b64c460a95c23c14c1bff018bc83807031451b23117ec0baf85dcf34"
+      },
+      "lsh_seed": "6f8b0d095090ecc480130490337485290344eed21235a4d5add0b3870bb0dcd8",
+      "eoa": {
+        "address": "0x9858effd232b4033e47d90003d41ec34ecaeda94",
+        "private_key": "1ab42cc412b618bdea3a599e3c9bae199ebf030895b039e9db1e30dafb12b727"
+      },
+      "bundle": {
+        "vault": {
+          "encryption_key": "a58fdc56e1d768461d95cd46b49e03727b2eb342ac558b9f3ebf1255b871f703",
+          "dedup_key": "63d19334b64c460a95c23c14c1bff018bc83807031451b23117ec0baf85dcf34",
+          "auth_key": "5580b82ac0a8763328600dd335b139d0915de9a591970207d6820306a2a36ae7",
+          "lsh_seed": "6f8b0d095090ecc480130490337485290344eed21235a4d5add0b3870bb0dcd8"
+        },
+        "signing": {
+          "kind": "owner-eoa",
+          "private_key": "1ab42cc412b618bdea3a599e3c9bae199ebf030895b039e9db1e30dafb12b727",
+          "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94"
+        }
+      }
+    },
+    {
+      "name": "trailing_nel",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about\u0085",
+      "strict": {
+        "salt": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc1",
+        "auth_key": "5580b82ac0a8763328600dd335b139d0915de9a591970207d6820306a2a36ae7",
+        "encryption_key": "a58fdc56e1d768461d95cd46b49e03727b2eb342ac558b9f3ebf1255b871f703",
+        "dedup_key": "63d19334b64c460a95c23c14c1bff018bc83807031451b23117ec0baf85dcf34"
+      },
+      "lenient": {
+        "salt": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc1",
+        "auth_key": "5580b82ac0a8763328600dd335b139d0915de9a591970207d6820306a2a36ae7",
+        "encryption_key": "a58fdc56e1d768461d95cd46b49e03727b2eb342ac558b9f3ebf1255b871f703",
+        "dedup_key": "63d19334b64c460a95c23c14c1bff018bc83807031451b23117ec0baf85dcf34"
+      },
+      "lsh_seed": "6f8b0d095090ecc480130490337485290344eed21235a4d5add0b3870bb0dcd8",
+      "eoa": {
+        "address": "0x9858effd232b4033e47d90003d41ec34ecaeda94",
+        "private_key": "1ab42cc412b618bdea3a599e3c9bae199ebf030895b039e9db1e30dafb12b727"
+      },
+      "bundle": {
+        "vault": {
+          "encryption_key": "a58fdc56e1d768461d95cd46b49e03727b2eb342ac558b9f3ebf1255b871f703",
+          "dedup_key": "63d19334b64c460a95c23c14c1bff018bc83807031451b23117ec0baf85dcf34",
+          "auth_key": "5580b82ac0a8763328600dd335b139d0915de9a591970207d6820306a2a36ae7",
+          "lsh_seed": "6f8b0d095090ecc480130490337485290344eed21235a4d5add0b3870bb0dcd8"
+        },
+        "signing": {
+          "kind": "owner-eoa",
+          "private_key": "1ab42cc412b618bdea3a599e3c9bae199ebf030895b039e9db1e30dafb12b727",
+          "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94"
+        }
+      }
+    },
+    {
+      "name": "leading_feff",
+      "phrase": "\ufeffabandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "strict": null,
+      "lenient": null,
+      "lsh_seed": null,
+      "eoa": null,
+      "bundle": null
+    },
+    {
+      "name": "feff_between",
+      "phrase": "abandon abandon abandon abandon\ufeffabandon abandon abandon abandon abandon abandon abandon about",
+      "strict": null,
+      "lenient": null,
+      "lsh_seed": null,
+      "eoa": null,
+      "bundle": null
+    },
+    {
+      "name": "zero_width_space",
+      "phrase": "abandon abandon abandon abandon\u200b abandon abandon abandon abandon abandon abandon abandon about",
+      "strict": null,
+      "lenient": null,
+      "lsh_seed": null,
+      "eoa": null,
+      "bundle": null
+    },
+    {
+      "name": "fullwidth_word",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon \uff41\uff42\uff4f\uff55\uff54",
+      "strict": {
+        "salt": "a175769a57b8d0bebb010d04e94e3db592b744cf838b8afe3b047faaa0982ba8",
+        "auth_key": "00cc009ae263e915376055213a36e380c13ef94cbc82369a7100bc4539a5ffc6",
+        "encryption_key": "4375d4c8dd8f6a68a71e88a9b8c8a86cccdb286b82c5608c4315eee661a3f876",
+        "dedup_key": "075a35f6a5c3d8a6c28b9ed8cf601c0e40170c6e3aabc91945906407c318ec52"
+      },
+      "lenient": null,
+      "lsh_seed": "af3a5cd4ad2b8c687323ae0413ddf53255299a2ede2e9e92bd409ce5b1f5914b",
+      "eoa": {
+        "address": "0x3955e45237171068f229359fb47ef54abe5d5c0f",
+        "private_key": "3b326ad9a00a8ad25292e74b0c5b5c274c4ba293a333a5f3f7ffbbfea6410838"
+      },
+      "bundle": {
+        "vault": {
+          "encryption_key": "4375d4c8dd8f6a68a71e88a9b8c8a86cccdb286b82c5608c4315eee661a3f876",
+          "dedup_key": "075a35f6a5c3d8a6c28b9ed8cf601c0e40170c6e3aabc91945906407c318ec52",
+          "auth_key": "00cc009ae263e915376055213a36e380c13ef94cbc82369a7100bc4539a5ffc6",
+          "lsh_seed": "af3a5cd4ad2b8c687323ae0413ddf53255299a2ede2e9e92bd409ce5b1f5914b"
+        },
+        "signing": {
+          "kind": "owner-eoa",
+          "private_key": "3b326ad9a00a8ad25292e74b0c5b5c274c4ba293a333a5f3f7ffbbfea6410838",
+          "address": "0x3955E45237171068F229359Fb47eF54ABe5d5c0f"
+        }
+      }
+    },
+    {
+      "name": "nfc_accented_word",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about\u00e9",
+      "strict": null,
+      "lenient": null,
+      "lsh_seed": null,
+      "eoa": null,
+      "bundle": null
+    },
+    {
+      "name": "nfd_accented_word",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon aboute\u0301",
+      "strict": null,
+      "lenient": null,
+      "lsh_seed": null,
+      "eoa": null,
+      "bundle": null
+    },
+    {
+      "name": "upper_case",
+      "phrase": "ABANDON ABANDON ABANDON ABANDON ABANDON ABANDON ABANDON ABANDON ABANDON ABANDON ABANDON ABOUT",
+      "strict": null,
+      "lenient": null,
+      "lsh_seed": null,
+      "eoa": null,
+      "bundle": null
+    },
+    {
+      "name": "bad_checksum_double_space",
+      "phrase": "abandon abandon abandon  abandon abandon abandon abandon abandon abandon abandon abandon abandon",
+      "strict": null,
+      "lenient": {
+        "salt": "1fba0226b2ded9b10261ddd6c19adc8320d7288dd6345a075b7dd57fd47d6d68",
+        "auth_key": "c222c4bcae96e0f68a23cbcc9a50c25da61f8b28565585d28ad74be3aebf24d5",
+        "encryption_key": "3052483fd77f43f800e8aa4e43c82fb12176fc6c1198f15db4d2e07479d5b972",
+        "dedup_key": "6310b0cf1e7bc437f153a2e4d15ceb45888bdc500b4c624a8cfd2860970da70d"
+      },
+      "lsh_seed": null,
+      "eoa": null,
+      "bundle": null
+    },
+    {
+      "name": "bad_checksum_nbsp",
+      "phrase": "abandon\u00a0abandon\u00a0abandon\u00a0abandon\u00a0abandon\u00a0abandon\u00a0abandon\u00a0abandon\u00a0abandon\u00a0abandon\u00a0abandon\u00a0abandon",
+      "strict": null,
+      "lenient": {
+        "salt": "82ae8481ddad4fb44f12ba36a221ce0eedca40a2d70de37d66270b329f183e12",
+        "auth_key": "a55827752d68f2e2e0d6b4c5e28ea887518613aa1df992c5fdd6c2bfc6524b75",
+        "encryption_key": "71f2e16400d7ea2ef627a3e42e54fa946aeae97ead7636f08c5a0d714f158abe",
+        "dedup_key": "cbc698e33e1e6c46a5ab2c30d6cd06566f229f9834a444e135ebae2d0cf39588"
+      },
+      "lsh_seed": null,
+      "eoa": null,
+      "bundle": null
+    },
+    {
+      "name": "wrong_count_11",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon",
+      "strict": null,
+      "lenient": null,
+      "lsh_seed": null,
+      "eoa": null,
+      "bundle": null
+    },
+    {
+      "name": "wrong_count_13",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "strict": null,
+      "lenient": null,
+      "lsh_seed": null,
+      "eoa": null,
+      "bundle": null
+    },
+    {
+      "name": "unknown_word",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon notaword",
+      "strict": null,
+      "lenient": null,
+      "lsh_seed": null,
+      "eoa": null,
+      "bundle": null
+    },
+    {
+      "name": "empty",
+      "phrase": "",
+      "strict": null,
+      "lenient": null,
+      "lsh_seed": null,
+      "eoa": null,
+      "bundle": null
+    },
+    {
+      "name": "whitespace_only",
+      "phrase": " \t\u00a0\n",
+      "strict": null,
+      "lenient": null,
+      "lsh_seed": null,
+      "eoa": null,
+      "bundle": null
+    }
+  ]
+}

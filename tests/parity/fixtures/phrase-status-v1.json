@@ -1,0 +1,206 @@
+{
+  "meta": {
+    "description": "phrase_status and canonical_phrase (#926 spec section 4.1).",
+    "generated_by": "generate-phrase-status-v1.py"
+  },
+  "cases": [
+    {
+      "name": "valid_12",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "status": "valid",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "valid_24",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art",
+      "status": "valid",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art"
+    },
+    {
+      "name": "bad_checksum_12",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon",
+      "status": "bad_checksum",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon"
+    },
+    {
+      "name": "bad_checksum_24",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon",
+      "status": "bad_checksum",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon"
+    },
+    {
+      "name": "unknown_word",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon notaword",
+      "status": "invalid",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon notaword"
+    },
+    {
+      "name": "wrong_count_11",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon",
+      "status": "invalid",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon"
+    },
+    {
+      "name": "valid_15",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon address",
+      "status": "valid",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon address"
+    },
+    {
+      "name": "extra_whitespace",
+      "phrase": "abandon abandon abandon  abandon abandon abandon abandon\tabandon abandon abandon abandon about",
+      "status": "non_canonical_whitespace",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "no_break_space",
+      "phrase": "abandon abandon abandon abandon\u00a0abandon abandon abandon abandon abandon abandon abandon about",
+      "status": "non_canonical_whitespace",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "next_line_character",
+      "phrase": "abandon abandon abandon abandon\u0085abandon abandon abandon abandon abandon abandon abandon about",
+      "status": "non_canonical_whitespace",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "leading_and_trailing_whitespace",
+      "phrase": " abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about\n",
+      "status": "valid",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "bad_checksum_extra_whitespace",
+      "phrase": "abandon abandon abandon  abandon abandon abandon abandon abandon abandon abandon abandon abandon",
+      "status": "bad_checksum",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon"
+    },
+    {
+      "name": "bad_checksum_15",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "status": "bad_checksum",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "upper_case",
+      "phrase": "ABANDON ABANDON ABANDON ABANDON ABANDON ABANDON ABANDON ABANDON ABANDON ABANDON ABANDON ABOUT",
+      "status": "invalid",
+      "canonical": "ABANDON ABANDON ABANDON ABANDON ABANDON ABANDON ABANDON ABANDON ABANDON ABANDON ABANDON ABOUT"
+    },
+    {
+      "name": "valid_18",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon agent",
+      "status": "valid",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon agent"
+    },
+    {
+      "name": "valid_21",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon admit",
+      "status": "valid",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon admit"
+    },
+    {
+      "name": "newline_between_words",
+      "phrase": "abandon abandon abandon abandon abandon abandon\nabandon abandon abandon abandon abandon about",
+      "status": "non_canonical_whitespace",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "crlf_between_words",
+      "phrase": "abandon abandon abandon abandon abandon abandon\r\nabandon abandon abandon abandon abandon about",
+      "status": "non_canonical_whitespace",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "no_break_space_everywhere",
+      "phrase": "abandon\u00a0abandon\u00a0abandon\u00a0abandon\u00a0abandon\u00a0abandon\u00a0abandon\u00a0abandon\u00a0abandon\u00a0abandon\u00a0abandon\u00a0about",
+      "status": "non_canonical_whitespace",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "line_separator",
+      "phrase": "abandon abandon abandon abandon\u2028abandon abandon abandon abandon abandon abandon abandon about",
+      "status": "non_canonical_whitespace",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "paragraph_separator",
+      "phrase": "abandon abandon abandon abandon\u2029abandon abandon abandon abandon abandon abandon abandon about",
+      "status": "non_canonical_whitespace",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "ideographic_space",
+      "phrase": "abandon abandon abandon abandon\u3000abandon abandon abandon abandon abandon abandon abandon about",
+      "status": "non_canonical_whitespace",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "leading_next_line",
+      "phrase": "\u0085abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "status": "valid",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "leading_no_break_space",
+      "phrase": "\u00a0abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "status": "valid",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "leading_byte_order_mark",
+      "phrase": "\ufeffabandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "status": "invalid",
+      "canonical": "\ufeffabandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "byte_order_mark_between_words",
+      "phrase": "abandon abandon abandon abandon\ufeffabandon abandon abandon abandon abandon abandon abandon about",
+      "status": "invalid",
+      "canonical": "abandon abandon abandon abandon\ufeffabandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "zero_width_space",
+      "phrase": "abandon abandon abandon abandon\u200b abandon abandon abandon abandon abandon abandon abandon about",
+      "status": "invalid",
+      "canonical": "abandon abandon abandon abandon\u200b abandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "fullwidth_word",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon \uff41\uff42\uff4f\uff55\uff54",
+      "status": "non_canonical_whitespace",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "nfc_accented_word",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about\u00e9",
+      "status": "invalid",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon aboute\u0301"
+    },
+    {
+      "name": "nfd_accented_word",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon aboute\u0301",
+      "status": "invalid",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon aboute\u0301"
+    },
+    {
+      "name": "too_many_words_27",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon",
+      "status": "invalid",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon"
+    },
+    {
+      "name": "empty",
+      "phrase": "",
+      "status": "invalid",
+      "canonical": ""
+    },
+    {
+      "name": "whitespace_only",
+      "phrase": " \t\u00a0\n",
+      "status": "invalid",
+      "canonical": ""
+    }
+  ]
+}
