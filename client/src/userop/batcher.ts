@@ -36,6 +36,7 @@ import {
   ENTRYPOINT_V07_ADDRESS,
 } from "./builder";
 import { TotalReclawError, TotalReclawErrorCode } from "../types";
+import { sponsoredOnly } from "./sponsored-only";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -338,7 +339,7 @@ export async function buildBatchUserOperation(
 
   // 5. Create SmartAccountClient with paymaster sponsorship
   const smartAccountClient = createSmartAccountClient({
-    account: smartAccount,
+    account: sponsoredOnly(smartAccount),
     chain,
     bundlerTransport: http(rpcUrl),
     paymaster: pimlicoClient,
