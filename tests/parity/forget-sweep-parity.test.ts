@@ -62,6 +62,7 @@ for (const c of sweep.sweep_cases) {
       weak_target: plan.weak_target,
       tombstone: plan.tombstone,
       rewrite: plan.rewrite.map((r: Item) => ({ id: r.id, dropped: r.dropped })),
+      emptied: plan.emptied.map((r: Item) => ({ id: r.id, dropped: r.dropped })),
       remaining: plan.remaining.map((r: Item) => ({ id: r.id, kind: r.kind, pinned: r.pinned })),
       similar: plan.similar.map((r: Item) => r.id),
     },

@@ -125,6 +125,16 @@ pub struct SummaryRewrite {
     pub dropped: Vec<String>,
 }
 
+/// A summary that is removed whole, with what it held, so that the agent can
+/// save a part that is still true. The id is also in `tombstone`.
+#[derive(Clone, Serialize)]
+pub struct EmptiedSummary {
+    pub id: String,
+    /// Sentence units of `text` and `reasoning`, entity names, and metadata
+    /// strings and list items. Memory content: never log.
+    pub dropped: Vec<String>,
+}
+
 /// A row the forget did not change, shown to the agent.
 #[derive(Clone, Serialize)]
 pub struct RemainingRow {
@@ -142,6 +152,8 @@ pub struct SweepPlan {
     pub tombstone: Vec<String>,
     /// Summaries to clean, newest first.
     pub rewrite: Vec<SummaryRewrite>,
+    /// The summaries in `tombstone` that are removed whole, newest first.
+    pub emptied: Vec<EmptiedSummary>,
     /// Rows that still hold the content, including any that did not fit.
     pub remaining: Vec<RemainingRow>,
     /// Facts close in meaning that no word rule caught.
@@ -168,6 +180,7 @@ redacted_debug! {
     SweepRow { id, cosine }
     CleanedSummary {}
     SummaryRewrite { id }
+    EmptiedSummary { id }
     RemainingRow { id, kind, pinned }
 }
 
@@ -393,12 +406,14 @@ struct Cleaner<'a> {
     needles: Needles<'a>,
     /// The summary hits somewhere, so bare tags of a forgotten fact go too.
     hit: bool,
+    /// Take everything: lists what an emptied summary held.
+    all: bool,
     dropped: Vec<String>,
 }
 
 impl Cleaner<'_> {
     fn drops(&self, unit: &str) -> bool {
-        unit_hits(unit, &self.needles)
+        self.all || unit_hits(unit, &self.needles)
     }
 
     fn record(&mut self, removed: &str) {
@@ -410,7 +425,7 @@ impl Cleaner<'_> {
     /// A list item or entity name: it hits, or the summary hits and all its
     /// content words are in one forgotten fact.
     fn drops_item(&self, item: &str) -> bool {
-        if split_units(item).iter().any(|u| self.drops(u)) {
+        if self.all || split_units(item).iter().any(|u| self.drops(u)) {
             return true;
         }
         let words = guard::guard_tokens(item);
@@ -453,6 +468,41 @@ impl Cleaner<'_> {
             dropped_previous = drop;
         }
         (removed > 0).then_some(out)
+    }
+
+    /// Clean every part of a summary that is cleaned. True when something went.
+    fn clean(&mut self, obj: &mut Object) -> bool {
+        let text = text_key(obj);
+        let mut changed = self.string_key(obj, text);
+        changed |= self.string_key(obj, "reasoning");
+        let entities = entities_key(obj);
+        changed |= self.list_key(obj, entities, |item| {
+            object(item.get()).as_ref().and_then(entity_name)
+        });
+
+        if let Some(mut meta) = metadata(obj) {
+            let keys: Vec<String> = meta.keys().cloned().collect();
+            let mut meta_changed = false;
+            for key in keys {
+                // Emptying lists content, not the codes that name the writer.
+                let code = self.all && matches!(key.as_str(), "agent_name" | "import_source");
+                if code || !Level::Metadata.holds_content(&key) {
+                    continue;
+                }
+                meta_changed |= self.string_key(&mut meta, &key);
+                meta_changed |= self.list_key(&mut meta, &key, |item| {
+                    serde_json::from_str(item.get()).ok()
+                });
+            }
+            if meta_changed {
+                changed = true;
+                match raw(&meta) {
+                    Some(value) if !meta.is_empty() => obj.insert("metadata".to_string(), value),
+                    _ => obj.remove("metadata"),
+                };
+            }
+        }
+        changed
     }
 
     /// Edit the string at `key`, removing the key when nothing is left.
@@ -501,6 +551,8 @@ impl Cleaner<'_> {
 /// items and entity names made only of a forgotten fact's words go too. Keys
 /// left empty are removed.
 ///
+/// A summary whose `text` is missing or not a string is returned unchanged.
+///
 /// `None` when no text is left: the summary is only removed, and no other
 /// field takes the text's place. Also `None` for a blob that is not a JSON
 /// object and hits. When nothing is removed, `blob` is returned unchanged.
@@ -511,6 +563,7 @@ pub fn clean_summary(blob: &str, entries: &[ForgottenEntry]) -> Option<CleanedSu
     let needles = guard::needles(entries);
     let mut cleaner = Cleaner {
         hit: row_has_hit(&read_row(blob), &needles),
+        all: false,
         needles,
         dropped: Vec::new(),
     };
@@ -523,35 +576,13 @@ pub fn clean_summary(blob: &str, entries: &[ForgottenEntry]) -> Option<CleanedSu
     };
 
     let text = text_key(&obj);
-    let mut changed = cleaner.string_key(&mut obj, text);
+    // Nobody could read it, so it is not removed either.
+    if string(&obj, text).is_none() {
+        return Some(unchanged());
+    }
+    let changed = cleaner.clean(&mut obj);
     if string(&obj, text).map_or(true, |t| t.trim().is_empty()) {
         return None;
-    }
-    changed |= cleaner.string_key(&mut obj, "reasoning");
-    let entities = entities_key(&obj);
-    changed |= cleaner.list_key(&mut obj, entities, |item| {
-        object(item.get()).as_ref().and_then(entity_name)
-    });
-
-    if let Some(mut meta) = metadata(&obj) {
-        let keys: Vec<String> = meta.keys().cloned().collect();
-        let mut meta_changed = false;
-        for key in keys {
-            if !Level::Metadata.holds_content(&key) {
-                continue;
-            }
-            meta_changed |= cleaner.string_key(&mut meta, &key);
-            meta_changed |= cleaner.list_key(&mut meta, &key, |item| {
-                serde_json::from_str(item.get()).ok()
-            });
-        }
-        if meta_changed {
-            changed = true;
-            match raw(&meta) {
-                Some(value) if !meta.is_empty() => obj.insert("metadata".to_string(), value),
-                _ => obj.remove("metadata"),
-            };
-        }
     }
 
     if !changed {
@@ -561,6 +592,20 @@ pub fn clean_summary(blob: &str, entries: &[ForgottenEntry]) -> Option<CleanedSu
         blob: serde_json::to_string(&obj).ok()?,
         dropped: cleaner.dropped,
     })
+}
+
+/// Everything [`clean_summary`] handles in a summary, for one that goes whole.
+fn contents(blob: &str) -> Vec<String> {
+    let mut cleaner = Cleaner {
+        needles: guard::needles(&[]),
+        hit: false,
+        all: true,
+        dropped: Vec::new(),
+    };
+    if let Some(mut obj) = object(blob) {
+        cleaner.clean(&mut obj);
+    }
+    cleaner.dropped
 }
 
 // ---------------------------------------------------------------------------
@@ -718,6 +763,10 @@ pub fn plan_forget_sweep(
                 let fits = batch.tombstone();
                 if fits {
                     plan.tombstone.push(input.id.clone());
+                    plan.emptied.push(EmptiedSummary {
+                        id: input.id.clone(),
+                        dropped: contents(&input.blob),
+                    });
                 }
                 fits
             }
