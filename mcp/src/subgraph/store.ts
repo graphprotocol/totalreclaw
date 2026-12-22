@@ -16,6 +16,7 @@
 
 import { createPublicClient, createWalletClient, http, type Hex, type Address, type Chain, type LocalAccount } from 'viem';
 import { getClientId } from '../client-id.js';
+import { markUserOpSent } from '../forget/submit-outcome.js';
 import { entryPoint07Address } from 'viem/account-abstraction';
 import { mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
 import { gnosis, baseSepolia, foundry } from 'viem/chains';
@@ -240,9 +241,11 @@ export async function submitFactOnChain(
   });
 
   // 7. Wait for the UserOp to be included in a transaction
-  const receipt = await pimlicoClient.waitForUserOperationReceipt({
-    hash: userOpHash,
-  });
+  const receipt = await pimlicoClient
+    .waitForUserOperationReceipt({ hash: userOpHash })
+    .catch((err: unknown) => {
+      throw markUserOpSent(err);
+    });
 
   return {
     txHash: receipt.receipt.transactionHash,
@@ -341,7 +344,11 @@ export async function submitFactBatchOnChain(
   }));
 
   const userOpHash = await (smartAccountClient as any).sendUserOperation({ calls });
-  const receipt = await pimlicoClient.waitForUserOperationReceipt({ hash: userOpHash });
+  const receipt = await pimlicoClient
+    .waitForUserOperationReceipt({ hash: userOpHash })
+    .catch((err: unknown) => {
+      throw markUserOpSent(err);
+    });
 
   return {
     txHash: receipt.receipt.transactionHash,

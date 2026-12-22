@@ -22,6 +22,12 @@ export interface RecentWriteInput {
   timestamp: string;
 }
 
+/** A batch that copies the content of `replaces` into a new row. */
+export interface Rewrite {
+  replaces: string;
+  records: RecentWriteInput[];
+}
+
 interface Stamped<T> {
   at: number;
   value: T;
@@ -33,6 +39,10 @@ export class RecentWrites {
   private readonly now: () => number;
   private entries = new Map<string, Stamped<SubgraphSearchFact>>();
   private tombstones = new Map<string, Stamped<true>>();
+  /** Rows being sent, or sent with an unknown outcome: they may be stored. */
+  private pending = new Map<string, Stamped<SubgraphSearchFact>>();
+  /** Ids a running forget is removing, with the number of forgets that hold each. */
+  private removing = new Map<string, number>();
 
   constructor(opts: { ttlMs?: number; maxEntries?: number; now?: () => number } = {}) {
     this.ttlMs = opts.ttlMs ?? RECENT_WRITES_TTL_MS;
@@ -46,7 +56,7 @@ export class RecentWrites {
 
   private prune(): void {
     const cutoff = this.now() - this.ttlMs;
-    for (const m of [this.entries, this.tombstones] as Array<Map<string, Stamped<unknown>>>) {
+    for (const m of [this.entries, this.tombstones, this.pending] as Array<Map<string, Stamped<unknown>>>) {
       for (const [k, v] of m) {
         if (v.at < cutoff) m.delete(k);
         else break; // insertion order == age order
@@ -58,25 +68,64 @@ export class RecentWrites {
     }
   }
 
+  private row(input: RecentWriteInput): SubgraphSearchFact {
+    const parsed = Math.floor(Date.parse(input.timestamp) / 1000);
+    const seconds = Number.isNaN(parsed) ? Math.floor(this.now() / 1000) : parsed;
+    return {
+      id: input.id,
+      encryptedBlob: input.encryptedBlob.startsWith('0x') ? input.encryptedBlob.slice(2) : input.encryptedBlob,
+      encryptedEmbedding: null,
+      decayScore: String(input.decayScore),
+      timestamp: String(seconds),
+      isActive: true,
+    };
+  }
+
   recordWrite(owner: string, input: RecentWriteInput): void {
     this.prune();
     const k = this.key(owner, input.id);
     this.tombstones.delete(k);
-    const parsed = Math.floor(Date.parse(input.timestamp) / 1000);
-    const seconds = Number.isNaN(parsed) ? Math.floor(this.now() / 1000) : parsed;
+    this.pending.delete(k);
     this.entries.delete(k);
-    this.entries.set(k, {
-      at: this.now(),
-      value: {
-        id: input.id,
-        encryptedBlob: input.encryptedBlob.startsWith('0x') ? input.encryptedBlob.slice(2) : input.encryptedBlob,
-        encryptedEmbedding: null,
-        decayScore: String(input.decayScore),
-        timestamp: String(seconds),
-        isActive: true,
-      },
-    });
+    this.entries.set(k, { at: this.now(), value: this.row(input) });
     this.prune();
+  }
+
+  /**
+   * A row that is about to be sent. It stays until it is recorded as written
+   * or the send is certainly refused. A later tombstone does not remove it:
+   * the first write may still land after the tombstone.
+   */
+  recordPending(owner: string, input: RecentWriteInput): void {
+    this.prune();
+    const k = this.key(owner, input.id);
+    this.pending.delete(k);
+    this.pending.set(k, { at: this.now(), value: this.row(input) });
+    this.prune();
+  }
+
+  dropPending(owner: string, factId: string): void {
+    this.pending.delete(this.key(owner, factId));
+  }
+
+  /** Mark ids a forget is about to remove. Call the result when it is done. */
+  markRemoving(owner: string, factIds: string[]): () => void {
+    const keys = factIds.map((id) => this.key(owner, id));
+    for (const k of keys) this.removing.set(k, (this.removing.get(k) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      for (const k of keys) {
+        const left = (this.removing.get(k) ?? 0) - 1;
+        if (left > 0) this.removing.set(k, left);
+        else this.removing.delete(k);
+      }
+    };
+  }
+
+  isRemoving(owner: string, factId: string): boolean {
+    return this.removing.has(this.key(owner, factId));
   }
 
   recordTombstone(owner: string, factId: string): void {
@@ -94,6 +143,26 @@ export class RecentWrites {
     return hit ? { ...hit.value } : null;
   }
 
+  private rowsOf(m: Map<string, Stamped<SubgraphSearchFact>>, owner: string): SubgraphSearchFact[] {
+    this.prune();
+    const prefix = this.key(owner, '');
+    const out: SubgraphSearchFact[] = [];
+    for (const [k, v] of m) {
+      if (k.startsWith(prefix)) out.push({ ...v.value });
+    }
+    return out;
+  }
+
+  /** Every live write of `owner`, oldest first. */
+  entriesFor(owner: string): SubgraphSearchFact[] {
+    return this.rowsOf(this.entries, owner);
+  }
+
+  /** Rows of `owner` that may be stored. Never proof that they are. */
+  pendingFor(owner: string): SubgraphSearchFact[] {
+    return this.rowsOf(this.pending, owner);
+  }
+
   isTombstoned(owner: string, factId: string): boolean {
     this.prune();
     return this.tombstones.has(this.key(owner, factId));
@@ -102,6 +171,8 @@ export class RecentWrites {
   clear(): void {
     this.entries.clear();
     this.tombstones.clear();
+    this.pending.clear();
+    this.removing.clear();
   }
 }
 
@@ -117,4 +188,45 @@ export function recordSubmittedPayloads(
     if (p.encryptedBlob === TOMBSTONE_BLOB_HEX) cache.recordTombstone(owner, p.id);
     else cache.recordWrite(owner, p);
   }
+}
+
+export class MemoryBeingForgottenError extends Error {
+  constructor() {
+    super('This memory is being forgotten.');
+    this.name = 'MemoryBeingForgottenError';
+  }
+}
+
+/**
+ * Send a batch that writes new rows. The rows are pending while it is sent,
+ * and stay pending when the outcome is unknown. A rewrite (`replaces`: the id
+ * whose content the new row copies) of a memory that is being forgotten, or
+ * was just removed, sends nothing.
+ */
+export async function submitTracked<R extends { success: boolean }>(opts: {
+  cache: RecentWrites;
+  owner: string;
+  records: RecentWriteInput[];
+  submit: () => Promise<R>;
+  /** Sorts a thrown error: was the batch certainly not written? */
+  outcome: (error: unknown) => 'refused' | 'unknown';
+  replaces?: string;
+}): Promise<R> {
+  const { cache, owner, records, replaces } = opts;
+  if (replaces && (cache.isRemoving(owner, replaces) || cache.isTombstoned(owner, replaces))) {
+    throw new MemoryBeingForgottenError();
+  }
+  const fresh = records.filter((p) => p.encryptedBlob !== TOMBSTONE_BLOB_HEX);
+  for (const p of fresh) cache.recordPending(owner, p);
+  const drop = () => fresh.forEach((p) => cache.dropPending(owner, p.id));
+  let result: R;
+  try {
+    result = await opts.submit();
+  } catch (err) {
+    if (opts.outcome(err) === 'refused') drop();
+    throw err;
+  }
+  if (result.success === true) recordSubmittedPayloads(cache, owner, records, result);
+  else drop();
+  return result;
 }
