@@ -161,6 +161,15 @@ jobs:
       - name: Install and test
         run: cd client && rm -f package-lock.json && npm install --legacy-peer-deps && npm test -- --forceExit --shard=${{ matrix.shard }}
 
+      - name: Call test on the lowest allowed viem
+        if: matrix.shard == '1/2'
+        working-directory: client
+        run: |
+          min="$(node -p "require('./package.json').dependencies.viem.replace('^', '')")"
+          npm install --no-save --legacy-peer-deps "viem@$min"
+          test "$(node -p "require('./node_modules/viem/package.json').version")" = "$min"
+          npx jest tests/userop-built-call.test.ts --forceExit
+
   app-tests:
     name: Web App Tests (Vitest)
     needs: changes
@@ -272,6 +281,14 @@ jobs:
           node-version: '22'
       - name: Install, build, and test
         run: cd mcp && rm -f package-lock.json && npm install --legacy-peer-deps && npm run build && npm test
+
+      - name: Call test on the lowest allowed viem
+        working-directory: mcp
+        run: |
+          min="$(node -p "require('./package.json').dependencies.viem.replace('^', '')")"
+          npm install --no-save --legacy-peer-deps "viem@$min"
+          test "$(node -p "require('./node_modules/viem/package.json').version")" = "$min"
+          npx jest tests/userop-built-call.test.ts --forceExit
 
   mcpb-bundle:
     # One-click install packaging: build the .mcpb bundle (one platform) from the

@@ -5,8 +5,8 @@
 ### Fixed
 - **A fresh `npm install` in `mcp/` loads again.** The `overrides.permissionless.ox` pin held `ox` at 0.14, and current `viem` releases need 0.16, so tests failed with `Cannot find module 'ox/MlDsa65'`. The override is removed. It only affected installs of this folder, not installs of the published package.
 
-### Added
-- **Tests: the client signs only the call that it built itself.** `tests/userop-built-call.test.ts` here and in `client/` checks the submitted operation against a fake relay. No behaviour change.
+### Changed
+- Raise the viem minimum to 2.57.18.
 
 ## [3.8.0] - 2026-12-16
 
