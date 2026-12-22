@@ -48,7 +48,7 @@ except ImportError:  # pragma: no cover - Windows
 
 logger = logging.getLogger(__name__)
 
-_MAGIC = b"TRLF"
+_MAGIC = b"\x89TRL"
 _VERSION = 1
 _ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}")
 

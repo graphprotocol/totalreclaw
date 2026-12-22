@@ -91,7 +91,7 @@ def texts(batches) -> list[str]:
 def test_queue_is_sealed_private_and_round_trips(home):
     assert pd.enqueue_messages(EOA, msgs(), vault=VAULT) == "disk"
     path = sealed_queue(home)
-    assert path.read_bytes().startswith(b"TRLF\x01")
+    assert path.read_bytes().startswith(b"\x89TRL\x01")
     assert mode(path) == 0o600 and mode(path.parent) == 0o700
     assert_no_text_on_disk(home)
     assert not (state_dir(home) / ".pending_extract.jsonl").exists()
@@ -157,10 +157,10 @@ def test_tampered_or_swapped_queue_is_kept_aside_not_read(home, tamper, caplog):
 def test_queue_from_a_newer_format_is_not_touched(home):
     path = sealed_queue(home)
     path.parent.mkdir(parents=True)
-    path.write_bytes(b"TRLF\x02something newer")
+    path.write_bytes(b"\x89TRL\x02something newer")
     assert not pd.is_durable(VAULT)
     assert pd.enqueue_messages(EOA, msgs(), vault=VAULT) == "memory"
-    assert path.read_bytes() == b"TRLF\x02something newer"
+    assert path.read_bytes() == b"\x89TRL\x02something newer"
     assert_no_text_on_disk(home)
     assert texts(pd.drain_pending(EOA, vault=VAULT)) == [SECRET]  # held in memory
 
@@ -445,7 +445,7 @@ def test_old_file_is_imported_and_removed(home, role, caplog):
     old_format(old, doc)
     with caplog.at_level(logging.WARNING):
         assert read(make()) == expected
-    assert not old.exists() and new.read_bytes().startswith(b"TRLF\x01") and mode(new) == 0o600
+    assert not old.exists() and new.read_bytes().startswith(b"\x89TRL\x01") and mode(new) == 0o600
     assert opened(role, new) == doc
     assert "imported 1 of 1" in caplog.text and SECRET not in caplog.text
     assert read(make()) == expected
@@ -561,7 +561,7 @@ def test_a_file_that_does_not_open_is_kept_aside(home, role, swap, caplog):
 def test_an_unreadable_ledger_says_so_on_every_check(home, caplog):
     _, new = paths(home, "forget-ledger")
     new.parent.mkdir(parents=True)
-    new.write_bytes(b"TRLF\x01damaged")
+    new.write_bytes(b"\x89TRL\x01damaged")
     lg = ledger()
     for _ in range(2):
         caplog.clear()
@@ -578,11 +578,11 @@ def test_an_unreadable_ledger_says_so_on_every_check(home, caplog):
 def test_a_ledger_from_a_newer_version_is_not_touched(home, caplog):
     _, new = paths(home, "forget-ledger")
     new.parent.mkdir(parents=True)
-    new.write_bytes(b"TRLF\x02newer")
+    new.write_bytes(b"\x89TRL\x02newer")
     lg = ledger()
     with caplog.at_level(logging.WARNING):
         assert lg.record("f1", SECRET) is False
-    assert new.read_bytes() == b"TRLF\x02newer" and lg.unreadable and "cannot be read" in caplog.text
+    assert new.read_bytes() == b"\x89TRL\x02newer" and lg.unreadable and "cannot be read" in caplog.text
 
 
 def test_a_file_that_cannot_be_read_is_never_overwritten(home, monkeypatch):
@@ -612,7 +612,7 @@ def test_ledger_and_store_on_core_without_the_functions_keep_the_old_format(home
         assert st.add([{"text": SECRET}], reason="write_quota") == 1
         for role, path in (("forget-ledger", lg.path), ("pending-store", st.path)):
             assert path == paths(home, role)[0] and mode(path) == 0o600
-            assert not path.read_bytes().startswith(b"TRLF")
+            assert not path.read_bytes().startswith(b"\x89TRL")
         assert [e["id"] for e in ledger().entries()] == ["f1"] and store().count() == 1
     assert_no_text_on_disk(home)
     # The core is upgraded: both are imported.
@@ -685,5 +685,5 @@ def test_a_real_client_seals_all_three_files(home):
 
     written = [p for p in files(home) if p.suffix == ".sealed"]
     assert len(written) == 3
-    assert all(p.read_bytes().startswith(b"TRLF\x01") for p in written)
+    assert all(p.read_bytes().startswith(b"\x89TRL\x01") for p in written)
     assert_no_text_on_disk(home)

@@ -363,10 +363,10 @@ def test_temp_files_of_killed_writes_are_removed(state):
 def test_write_itself_refuses_a_file_of_a_newer_version(state):
     state.mkdir(parents=True)
     path = state / "x.sealed"
-    path.write_bytes(b"TRLF\x02newer")
+    path.write_bytes(b"\x89TRL\x02newer")
     with pytest.raises(OSError):
         local_files.SealedFile(path, KEY, "forget-ledger", EOA).write(b"data")
-    assert path.read_bytes() == b"TRLF\x02newer"
+    assert path.read_bytes() == b"\x89TRL\x02newer"
 
 
 # -- a put_back that is not stored must not let finish() remove the entries ----
