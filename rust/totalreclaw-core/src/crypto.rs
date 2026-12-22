@@ -17,6 +17,7 @@ use chacha20poly1305::{
     XChaCha20Poly1305, Key, XNonce,
 };
 use hkdf::Hkdf;
+use rand::{rngs::OsRng, RngCore};
 use sha2::{Digest, Sha256, Sha512};
 use unicode_normalization::UnicodeNormalization;
 
@@ -330,7 +331,8 @@ fn hkdf_sha256(ikm: &[u8], salt: &[u8], info: &[u8]) -> Result<[u8; 32]> {
 ///
 /// Uses a random 24-byte nonce.
 pub fn encrypt(plaintext: &str, encryption_key: &[u8; 32]) -> Result<String> {
-    let nonce_bytes: [u8; NONCE_LENGTH] = rand::random();
+    let mut nonce_bytes = [0u8; NONCE_LENGTH];
+    OsRng.fill_bytes(&mut nonce_bytes);
     encrypt_with_nonce(plaintext, encryption_key, &nonce_bytes)
 }
 

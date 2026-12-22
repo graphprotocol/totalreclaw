@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Random values now come straight from the operating system.
+
 ### Added
 
 - **Recovery-phrase status and canonical form (#926, #944).** Core only; no client uses it yet.
