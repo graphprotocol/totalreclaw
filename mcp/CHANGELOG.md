@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- **Automatic extraction works with current Claude models ([#917](https://github.com/graphprotocol/totalreclaw/issues/917)).** With the Anthropic API, no `temperature` and no `thinking` field is sent, and `max_tokens` is at least 16,000, because current models think before they answer and thinking counts toward that limit. A reply that is cut off at the limit is now an error in the log (model and limit, no memory text), not an empty result. The trajectory poller keeps the messages and tries again with its usual backoff. With an OpenAI-format API, `temperature` is also left out for `anthropic/...` models (OpenRouter) and OpenAI reasoning models (`o*`, `gpt-5*`). Without `temperature: 0` the model's wording can differ more between runs; the store-time near-duplicate check covers this.
+
 ## [3.8.0] - 2026-12-16
 
 ### Fixed

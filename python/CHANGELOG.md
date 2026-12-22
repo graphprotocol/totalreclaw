@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Automatic extraction works with current Claude models ([#917](https://github.com/graphprotocol/totalreclaw/issues/917)).** With the Anthropic API, no `temperature` and no `thinking` field is sent, and `max_tokens` is at least 16,000, because current models think before they answer and thinking counts toward that limit. A reply that is cut off at the limit is now a warning in the log (model and limit, no memory text) and counts as a failed call, so the messages are kept for another try, as after an upstream outage (the log line for that retry says "outage"). With an OpenAI-format API, `temperature` is also left out for `anthropic/...` models (OpenRouter) and OpenAI reasoning models (`o*`, `gpt-5*`). Without `temperature: 0` the model's wording can differ more between runs; the store-time near-duplicate check covers this.
+
 ### Changed
 
 - **Import plan gate uses core `import_tier_gate` and fails closed (#911).** `totalreclaw_import_from` and `totalreclaw_import_batch` now share one check (`totalreclaw.import_gate`). It calls core `import_tier_gate` when the installed `totalreclaw-core` has it, and otherwise runs a local copy with the same rules (pinned by `tests/parity/fixtures/import-gate-v1.json`). Behaviour change: if the billing check fails, the import is now **blocked** with `reason: "tier_unknown"` and a "try again" message. Before, it was let through. Import is Pro-only on the managed service, and Hermes always uses the managed service. The block message no longer hard-codes a price (prices come from Stripe).

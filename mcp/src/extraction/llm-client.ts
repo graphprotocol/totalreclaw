@@ -41,6 +41,7 @@ interface AnthropicMessagesResponse {
     type: string;
     text?: string;
   }>;
+  stop_reason?: string | null;
 }
 
 export interface LLMClientConfig {
@@ -614,6 +615,22 @@ export class LLMUpstreamOutageError extends Error {
 }
 
 /**
+ * Floor for `max_tokens` on Anthropic's Messages API (#917). Current Claude
+ * models think before they answer and thinking counts toward the limit, so an
+ * answer-sized limit can be used up before any text. A limit costs nothing when
+ * it is not used; the smallest output limit of a current model is 64,000.
+ */
+export const ANTHROPIC_MIN_MAX_TOKENS = 16_000;
+
+/** The reply was cut off at `max_tokens`: a failed call, not an empty answer. */
+export class LLMTruncatedError extends Error {
+  constructor(model: string, maxTokens: number) {
+    super(`LLM reply cut off at max_tokens (model=${model}, max_tokens=${maxTokens}); nothing was taken from it`);
+    this.name = 'LLMTruncatedError';
+  }
+}
+
+/**
  * Detect the "Insufficient balance" error shape from zai. Matches both
  * the exact production wording ("Insufficient balance or no resource
  * package. Please recharge.") and the short "no resource package" variant
@@ -679,7 +696,7 @@ export async function chatCompletion(
 
   const callOnce = (): Promise<string | null> =>
     activeConfig.apiFormat === 'anthropic'
-      ? chatCompletionAnthropic(activeConfig, messages, maxTokens, temperature, timeoutMs, options?.signal)
+      ? chatCompletionAnthropic(activeConfig, messages, maxTokens, timeoutMs, options?.signal)
       : chatCompletionOpenAI(activeConfig, messages, maxTokens, temperature, timeoutMs, {
           responseFormat: options?.responseFormat,
           reasoningEffort: options?.reasoningEffort,
@@ -699,6 +716,14 @@ export async function chatCompletion(
       lastErr = err;
       const msg = err instanceof Error ? err.message : String(err);
       lastStatus = parseHttpStatus(msg) ?? lastStatus;
+
+      // Not retried: the same request would be cut off again. Logged here so
+      // that callers without a logger, or that swallow errors, still say why.
+      if (err instanceof LLMTruncatedError) {
+        if (logger?.warn) logger.warn(`chatCompletion: ${err.message}`);
+        else console.warn(`TotalReclaw: ${err.message}`);
+        throw err;
+      }
 
       // ── zai "Insufficient balance" auto-fallback ──
       // Fires BEFORE the normal retry accounting. If the error is a zai
@@ -824,6 +849,23 @@ export function isRetryable(errorMessage: string): boolean {
 // OpenAI-compatible chat completion
 // ---------------------------------------------------------------------------
 
+/**
+ * An OpenAI reasoning model (`o1`, `o3`, `gpt-5*`). Model ids on OpenRouter are vendor-prefixed
+ * (`openai/gpt-5-mini`): the part after the last `/` is matched, and only for `openai/` or no prefix,
+ * so `anthropic/...` or `meta/...` ids never match.
+ */
+export function isOpenAIReasoningModel(model: string): boolean {
+  const i = model.lastIndexOf('/');
+  const vendor = i >= 0 ? model.slice(0, i) : '';
+  const name = i >= 0 ? model.slice(i + 1) : model;
+  return (vendor === '' || vendor === 'openai') && /^(o\d|gpt-5)/.test(name);
+}
+
+/** OpenAI-format models that answer 400 to a `temperature`: Claude via OpenRouter (#917) and OpenAI reasoning models. */
+function rejectsTemperature(model: string): boolean {
+  return model.toLowerCase().startsWith('anthropic/') || isOpenAIReasoningModel(model);
+}
+
 /** The per-attempt timeout, plus the caller's abort signal when there is one. */
 function withAbort(timeoutMs: number, signal?: AbortSignal): AbortSignal {
   const timeout = AbortSignal.timeout(timeoutMs);
@@ -849,7 +891,7 @@ async function chatCompletionOpenAI(
   const body: Record<string, unknown> = {
     model: config.model,
     messages,
-    ...(extra.omitTemperature ? {} : { temperature }),
+    ...(extra.omitTemperature || rejectsTemperature(config.model) ? {} : { temperature }),
     max_completion_tokens: maxTokens,
   };
   if (extra.responseFormat) body.response_format = extra.responseFormat;
@@ -888,7 +930,6 @@ async function chatCompletionAnthropic(
   config: LLMClientConfig,
   messages: ChatMessage[],
   maxTokens: number,
-  temperature: number,
   timeoutMs: number,
   signal?: AbortSignal,
 ): Promise<string | null> {
@@ -906,10 +947,12 @@ async function chatCompletionAnthropic(
     }
   }
 
+  // No `temperature` and no `thinking`: current Claude models answer 400 to
+  // some values of each, and no value works on every model (#917).
+  const limit = Math.max(maxTokens, ANTHROPIC_MIN_MAX_TOKENS);
   const body: Record<string, unknown> = {
     model: config.model,
-    max_tokens: maxTokens,
-    temperature,
+    max_tokens: limit,
     messages: apiMessages,
   };
 
@@ -935,9 +978,11 @@ async function chatCompletionAnthropic(
     }
 
     const json = (await res.json()) as AnthropicMessagesResponse;
+    if (json.stop_reason === 'max_tokens') throw new LLMTruncatedError(config.model, limit);
     const textBlock = json.content?.find((block) => block.type === 'text');
     return textBlock?.text ?? null;
   } catch (err) {
+    if (err instanceof LLMTruncatedError) throw err;
     const msg = err instanceof Error ? err.message : String(err);
     throw new Error(`LLM call failed: ${msg}`);
   }

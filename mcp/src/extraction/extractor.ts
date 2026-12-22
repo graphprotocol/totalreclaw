@@ -18,7 +18,7 @@
  * `role` and `content` fields.
  */
 
-import { chatCompletion, resolveLLMConfig, LLMUpstreamOutageError } from './llm-client.js';
+import { chatCompletion, resolveLLMConfig, LLMTruncatedError, LLMUpstreamOutageError } from './llm-client.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -1407,8 +1407,9 @@ export async function comparativeRescoreV1(
  *
  * Resolves `[]` for a zero-facts answer and for non-retryable errors. An LLM
  * upstream outage (rate limit, 5xx or timeout that outlasted the client's own
- * retries) REJECTS with `LLMUpstreamOutageError`, so the caller can keep the
- * window and retry later instead of treating it as "nothing to extract". The
+ * retries) REJECTS with `LLMUpstreamOutageError`, and a reply cut off at
+ * `max_tokens` with `LLMTruncatedError`, so the caller can keep the window and
+ * retry later instead of treating it as "nothing to extract". The
  * only caller is the trajectory poller (via the dep in index.ts), which
  * handles the throw.
  */
@@ -1477,6 +1478,10 @@ export async function extractFacts(
     const msg = err instanceof Error ? err.message : String(err);
     if (err instanceof LLMUpstreamOutageError) {
       logger?.warn?.(`extractFacts: LLM upstream outage, window kept for retry: ${msg}`);
+      throw err;
+    }
+    if (err instanceof LLMTruncatedError) {
+      logger?.warn?.(`extractFacts: window kept for retry: ${msg}`);
       throw err;
     }
     logger?.warn?.(`extractFacts: chatCompletion threw: ${msg}`);

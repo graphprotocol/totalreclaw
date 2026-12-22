@@ -34,6 +34,7 @@ interface AnthropicMessagesResponse {
     type: string;
     text?: string;
   }>;
+  stop_reason?: string | null;
 }
 
 export interface LLMClientConfig {
@@ -934,6 +935,22 @@ export function zaiFallbackBaseUrl(currentBaseUrl: string): string | null {
 }
 
 /**
+ * Floor for `max_tokens` on Anthropic's Messages API (#917). Current Claude
+ * models think before they answer and thinking counts toward the limit, so an
+ * answer-sized limit can be used up before any text. A limit costs nothing when
+ * it is not used; the smallest output limit of a current model is 64,000.
+ */
+export const ANTHROPIC_MIN_MAX_TOKENS = 16_000;
+
+/** The reply was cut off at `max_tokens`: a failed call, not an empty answer. */
+export class LLMTruncatedError extends Error {
+  constructor(model: string, maxTokens: number) {
+    super(`LLM reply cut off at max_tokens (model=${model}, max_tokens=${maxTokens}); nothing was taken from it`);
+    this.name = 'LLMTruncatedError';
+  }
+}
+
+/**
  * Call the LLM chat completion endpoint.
  *
  * Supports both OpenAI-compatible format and Anthropic Messages API,
@@ -979,7 +996,7 @@ export async function chatCompletion(
 
   const callOnce = (): Promise<string | null> =>
     activeConfig.apiFormat === 'anthropic'
-      ? chatCompletionAnthropic(activeConfig, messages, maxTokens, temperature, timeoutMs)
+      ? chatCompletionAnthropic(activeConfig, messages, maxTokens, timeoutMs)
       : chatCompletionOpenAI(activeConfig, messages, maxTokens, temperature, timeoutMs, options);
 
   let lastErr: unknown;
@@ -993,6 +1010,14 @@ export async function chatCompletion(
       lastErr = err;
       const msg = err instanceof Error ? err.message : String(err);
       lastStatus = parseHttpStatus(msg) ?? lastStatus;
+
+      // Not retried: the same request would be cut off again. Logged here so
+      // that callers without a logger, or that swallow errors, still say why.
+      if (err instanceof LLMTruncatedError) {
+        if (logger?.warn) logger.warn(`chatCompletion: ${err.message}`);
+        else console.warn(`TotalReclaw: ${err.message}`);
+        throw err;
+      }
 
       // ── zai "Insufficient balance" auto-fallback ──
       // Fires BEFORE the normal retry accounting. If the error is a zai
@@ -1209,6 +1234,11 @@ export function isOpenAIReasoningModel(model: string): boolean {
   return /^(o\d|gpt-5)/i.test(slash >= 0 ? model.slice(slash + 1) : model);
 }
 
+/** OpenAI-format models that answer 400 to a `temperature`: Claude via OpenRouter (#917) and OpenAI reasoning models. */
+function rejectsTemperature(model: string): boolean {
+  return model.toLowerCase().startsWith('anthropic/') || isOpenAIReasoningModel(model);
+}
+
 export function supportsJsonObjectResponseFormat(baseUrl: string | undefined): boolean {
   if (!baseUrl) return false;
   const lower = baseUrl.toLowerCase();
@@ -1218,9 +1248,9 @@ export function supportsJsonObjectResponseFormat(baseUrl: string | undefined): b
 /**
  * Request body for an OpenAI-format chat completion. Exported for tests.
  *
- * OpenAI reasoning models (`o*`, `gpt-5*` on api.openai.com) reject a
- * non-default `temperature` with a 400, so `temperature` is left out when
- * `reasoning_effort` is sent to one. No retry ladder steps down on that 400.
+ * OpenAI reasoning models (`o*`, `gpt-5*`) and Claude models behind OpenRouter
+ * (`anthropic/...`, #917) answer 400 to a `temperature`, so it is left out for
+ * them. No retry ladder steps down on that 400.
  */
 export function buildOpenAIRequestBody(
   config: LLMClientConfig,
@@ -1232,7 +1262,7 @@ export function buildOpenAIRequestBody(
   const body: Record<string, unknown> = {
     model: config.model,
     messages,
-    temperature,
+    ...(rejectsTemperature(config.model) ? {} : { temperature }),
     max_completion_tokens: maxTokens,
   };
 
@@ -1250,11 +1280,8 @@ export function buildOpenAIRequestBody(
   if (extra?.reasoningEffort && supportsReasoningEffort(config.baseUrl, config.model)) {
     if (config.baseUrl.toLowerCase().includes('openrouter.ai')) {
       body.reasoning = { effort: extra.reasoningEffort };
-      // OpenAI reasoning models routed through OpenRouter reject temperature too.
-      if (isOpenAIReasoningModel(config.model)) delete body.temperature;
     } else {
       body.reasoning_effort = extra.reasoningEffort;
-      delete body.temperature; // reasoning models reject a non-default temperature
     }
   }
   return body;
@@ -1333,7 +1360,6 @@ async function chatCompletionAnthropic(
   config: LLMClientConfig,
   messages: ChatMessage[],
   maxTokens: number,
-  temperature: number,
   timeoutMs: number,
 ): Promise<string | null> {
   const url = `${config.baseUrl}/messages`;
@@ -1350,10 +1376,12 @@ async function chatCompletionAnthropic(
     }
   }
 
+  // No `temperature` and no `thinking`: current Claude models answer 400 to
+  // some values of each, and no value works on every model (#917).
+  const limit = Math.max(maxTokens, ANTHROPIC_MIN_MAX_TOKENS);
   const body: Record<string, unknown> = {
     model: config.model,
-    max_tokens: maxTokens,
-    temperature,
+    max_tokens: limit,
     messages: apiMessages,
   };
 
@@ -1385,10 +1413,12 @@ async function chatCompletionAnthropic(
     }
 
     const json = (await res.json()) as AnthropicMessagesResponse;
+    if (json.stop_reason === 'max_tokens') throw new LLMTruncatedError(config.model, limit);
     const textBlock = json.content?.find((block) => block.type === 'text');
     return textBlock?.text ?? null;
   } catch (err) {
     // Wrap preserving any httpStatus / retryAfterHeader stamped above.
+    if (err instanceof LLMTruncatedError) throw err;
     throw wrapLlmError(err);
   }
 }
