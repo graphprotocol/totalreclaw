@@ -19,8 +19,9 @@ Read from the plugin code and the `openclaw@2026.12.12` package docs. Not checke
 
 `agent_end`, `before_compaction` and `before_reset` build a job, queue it and return.
 
-- A job holds only what the extractor would read (the last 6 messages for a turn job; the
-  12,000-character truncated text for a full job), the mode, and whether a Crystal is due.
+- A job holds only what the extractor would read, the mode, and whether a Crystal is due.
+  For a turn job that is every message since the last one that was extracted or queued, not the
+  last 6. For both modes it is cut to 12,000 characters.
 - One worker per process, one job at a time. It is a module singleton, so a re-register does not
   start a second one.
 - Limits: 20 jobs. When full, drop the oldest and log it.
@@ -37,11 +38,19 @@ after `gateway_start` has fired. Without it, extraction stays inside the hook, a
 
 **Overlap.** One worker means one extraction at a time. Without the queue (one-shot process), only
 one extraction per session runs inside the hook. A second `agent_end` for that session does nothing
-and does not reset the turn counter, so the next turn covers the messages.
+and does not reset the turn counter.
+
+**Nothing is skipped.** After a skipped or failed extraction, the next run reads all messages since
+the last successful one, cut to 12,000 characters. Reading only the last 6 messages would lose the
+skipped turns. This holds from PR 1 on.
 
 **Gateway stop.** `gateway_stop` stops the worker. It makes no LLM call: 5 s is not enough. It first
 stores the facts that wait for a judge or for a store retry, if the 5 s allow it. Then it drops the
 rest and logs the count.
+
+**Forgotten while waiting.** A job can hold a fact for 24 hours, and the user can forget it in that
+time. Every store from the queue goes through `storeExtractedFacts`, where the forget guard sits
+(forget design, #949 section 5). PR 2 is not released before that guard.
 
 **Disk.** PR 2 is memory only. No conversation text is written to disk. PR 3, after the local-file
 seal is released: the queue is saved sealed after each failure and on stop, and loaded on
@@ -55,7 +64,8 @@ the user's config, then the table.
 Only a switch is new. When a model from the last three steps times out or returns a server error
 (5xx), the plugin changes to the primary model and stays on it for the rest of the process. A job
 does not spend five attempts on such a model: one attempt, then the switch, then the same job tries
-the primary model at once. An override is never replaced. Other errors (401, 402, 429) do not
+the primary model at once. The single retry after a timeout (#966) does not apply to such a model,
+so the two do not add up. An override is never replaced. Other errors (401, 402, 429) do not
 switch. A user whose cheap model works pays what they pay today.
 
 Why `glm-5.3-flash` timed out is not known. This design does not depend on the answer.
@@ -85,8 +95,10 @@ judge (core `planJudgedWrite`), so they never wait. After the last attempt the p
 fact, keeps both, and logs the ids. Core is not changed: the plugin sees the missing answer in the
 verdicts and does not apply the rules result.
 
-**Order.** A fact that waited must not replace a newer one. On a retry, UPDATE and NEGATION replace a
-stored fact only if that fact was created before the job was made. Otherwise both are kept.
+**Order.** A fact that waited must not replace a newer one. This holds for every attempt after the
+first, also when the extraction itself failed first. UPDATE and NEGATION (from the judge or from the
+extractor) replace a stored fact only if the block `timestamp` of its row is older than the job.
+`createdAt` is no use here: a pin or retype keeps it. Otherwise both are kept.
 
 ## Not in this design
 
@@ -107,6 +119,9 @@ Unit (fake clock, fake LLM):
 - The notice appears after 3 failures, once per day, and not after a success. The 402 sentence
   appears once.
 - One extraction per session without the queue.
+- After a skipped or failed extraction, the next one reads all messages since the last success.
+- A fact that is forgotten while its job waits is not stored.
+- A row rewritten after the job was made is not replaced.
 - Each `null` reason; no fact text in any log line.
 - A job with an unjudged fact retries the judge; an exact copy does not wait; after the last attempt
   both facts are kept. A retried UPDATE does not replace a fact created after the job.
