@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [3.5.0] - unreleased
 
+### Fixed
+
+- **A failed extraction no longer looks like "nothing to remember" (#929).** A timeout, an HTTP error or an unreadable answer from the extraction model is now logged with its reason. After `agent_end` fails, the turn counter is not reset, so the next turn tries again. The trajectory poller reads the same messages again, up to 5 times. There is still no retry queue.
+
+- **A slow or failing cheap model is replaced by your primary model (#929).** When the plugin picked the extraction model itself and that model times out or returns a server error, it changes to your primary model until the gateway restarts. A model that you set yourself is never replaced.
+
+- **One extraction at a time per session (#929).** An `agent_end` that arrives while the last one is still extracting does nothing; the next run covers its messages.
+
+- **The log says why the same-fact judge did not answer (#930)**, and which relation it gave for each pair it did. Ids and numbers only, never memory text.
+
 ### Added
 
 - **Import is Pro-only on the managed service (#911).** `openclaw totalreclaw import from <source>` (and the auto-resume of an interrupted import) now asks the import plan gate before it extracts or stores anything. The gate is core `importTierGate`, with a local copy of the same rules until the pinned `@totalreclaw/core` ships it. Free accounts get `blocked: true`, `reason: "import_is_pro_only"` and a pointer to `openclaw totalreclaw upgrade`. If neither the relay nor a recent billing cache can say which plan the account is on, the import is blocked with `reason: "tier_unknown"`. A dry run (`--dry-run`) still works on every plan. Self-hosted mode is not gated. A blocked auto-resume logs a warning; when the account is not Pro, the saved import is marked `failed`, so it is not retried on every gateway start (an unknown plan stays resumable).

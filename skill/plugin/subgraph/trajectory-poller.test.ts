@@ -359,6 +359,19 @@ function writeTrajectoryFile(home: string, sid: string, turns: Array<[string, st
 }
 
 async function runTests(): Promise<void> {
+  // 5a-pre. A failed extraction keeps the offset; after 5 tries the poller moves on (#929).
+  {
+    const home = path.join(TMP, 'home-fail');
+    writeTrajectoryFile(home, 'sess-fail', [['user 1', 'assistant 1'], ['user 2', 'assistant 2']]);
+    let tries = 0;
+    await withPoller(home, { runExtraction: async () => { tries++; throw new Error('extraction failed (reason=http_401)'); } }, async (h) => {
+      for (let i = 0; i < 4; i++) await h.pollOnce();
+      assertEq(tries, 4, 'failed extraction: the same messages are read again');
+      for (let i = 0; i < 3; i++) await h.pollOnce();
+      assertEq(tries, 5, 'failed extraction: the poller gives up after 5 tries');
+    });
+  }
+
   // 5a. Below threshold (1 turn, interval=2) → defer, no extraction.
   {
     const home = path.join(TMP, 'home-defer');

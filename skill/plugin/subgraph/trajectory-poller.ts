@@ -248,6 +248,8 @@ export function startTrajectoryPoller(
   deps: TrajectoryPollerDeps,
   opts: { pollIntervalMs?: number; stateFile?: string; sentinelPath?: string } = {},
 ): TrajectoryPollerHandle {
+  /** Failed tries per file for the messages at its current offset. */
+  const failures = new Map<string, number>();
   const pollIntervalMs = opts.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
   const stateFile = opts.stateFile ?? STATE_FILE;
   const sentinelPath = opts.sentinelPath ?? MODULE_SENTINEL;
@@ -323,6 +325,7 @@ export function startTrajectoryPoller(
       // polls so they don't lose progress.
       let extractionsThisPoll = 0;
       const MAX_EXTRACTIONS_PER_POLL = 1;
+      const MAX_TRIES_PER_WINDOW = 5;
 
       for (const file of files) {
         // Stale-file skip: trajectory files untouched for STALE_TRAJECTORY_AGE_MS
@@ -366,7 +369,21 @@ export function startTrajectoryPoller(
             `extractd: ${path.basename(file)} -> ${turnsAccum}/${extractInterval} turns; running extraction (${messages.length} messages)`,
           );
           const existing = deps.isDedupEnabled() ? await deps.getDedupCandidates(20, messages) : [];
-          const rawFacts = await deps.runExtraction(messages, 'turn', existing, undefined);
+          let rawFacts: ExtractedFactLike[];
+          try {
+            rawFacts = await deps.runExtraction(messages, 'turn', existing, undefined);
+          } catch (err) {
+            // Keep the offset: the same messages are read again next poll (#929).
+            const tries = (failures.get(file) ?? 0) + 1;
+            deps.logger.warn(`extractd: ${err instanceof Error ? err.message : String(err)} (try ${tries})`);
+            if (tries < MAX_TRIES_PER_WINDOW) {
+              failures.set(file, tries);
+              continue;
+            }
+            deps.logger.warn(`extractd: ${path.basename(file)} -> giving up on these messages`);
+            rawFacts = [];
+          }
+          failures.delete(file);
           deps.logger.info(`extractd: extraction returned ${rawFacts.length} raw facts`);
           const { kept, dropped } = deps.filterByImportance(rawFacts);
           deps.logger.info(`extractd: importance-filter kept=${kept.length} dropped=${dropped}`);

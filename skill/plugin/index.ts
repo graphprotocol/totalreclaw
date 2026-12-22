@@ -66,6 +66,7 @@
  * sees plaintext.
  */
 
+import { createSessionGate } from './extraction/session-gate.js';
 import {
   deriveKeys,
   deriveLshSeed,
@@ -79,6 +80,7 @@ import {
 import { createApiClient, type StoreFactPayload } from './billing/api-client.js';
 import {
   extractFacts,
+  ExtractionFailedError,
   extractCrystal,
   isValidMemoryType,
   parseEntity,
@@ -324,6 +326,17 @@ const SEMANTIC_SKIP_THRESHOLD = CONFIG.semanticSkipThreshold;
 
 // Auto-extract throttle (C3): only extract every N turns in agent_end hook
 let turnsSinceLastExtraction = 0;
+/** One `agent_end` extraction at a time per session (#929). */
+const extractionGate = createSessionGate();
+
+/** For the hooks whose messages are lost either way: log the reason and go on. */
+function noFactsOnFailure(hook: string, logger: OpenClawPluginApi['logger']) {
+  return (err: unknown): [] => {
+    if (!(err instanceof ExtractionFailedError)) throw err;
+    logger.warn(`${hook}: ${err.message}`);
+    return [];
+  };
+}
 
 const AUTO_EXTRACT_EVERY_TURNS_ENV = CONFIG.extractInterval;
 
@@ -4242,7 +4255,7 @@ const plugin = {
 
     api.on(
       'agent_end',
-      async (event: unknown) => {
+      async (event: unknown, ctx: unknown) => {
         // CRITICAL: Always return { memoryHandled: true } so OpenClaw's default
         // memory system does NOT fall back to writing plaintext MEMORY.md.
         // Losing facts on error is acceptable; leaking them in cleartext is not.
@@ -4290,43 +4303,49 @@ const plugin = {
             `agent_end: turn ${turnsSinceLastExtraction}/${extractInterval} (messages=${evt.messages.length})`,
           );
           if (turnsSinceLastExtraction >= extractInterval) {
-            const existingMemories = isLlmDedupEnabled()
-              ? await fetchExistingMemoriesForExtraction(api.logger, 20, evt.messages)
-              : [];
-            const rawFacts = await extractFacts(
-              evt.messages,
-              'turn',
-              existingMemories,
-              undefined,
-              api.logger,
-            );
-            api.logger.info(
-              `agent_end: extractFacts returned ${rawFacts.length} raw facts`,
-            );
-            const { kept: importanceFiltered, dropped } = filterByImportance(
-              rawFacts,
-              api.logger,
-            );
-            api.logger.info(
-              `agent_end: after importance filter: kept=${importanceFiltered.length}, dropped=${dropped}`,
-            );
-            const maxFacts = getMaxFactsPerExtraction();
-            if (importanceFiltered.length > maxFacts) {
-              api.logger.info(
-                `Capped extraction from ${importanceFiltered.length} to ${maxFacts} facts`,
+            const session = (ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default';
+            const ran = await extractionGate(session, async () => {
+              // Turns that arrive while this runs stay counted for the next run.
+              const turnsCovered = turnsSinceLastExtraction;
+              const existingMemories = isLlmDedupEnabled()
+                ? await fetchExistingMemoriesForExtraction(api.logger, 20, evt.messages)
+                : [];
+              const rawFacts = await extractFacts(
+                evt.messages,
+                'turn',
+                existingMemories,
+                undefined,
+                api.logger,
               );
-            }
-            const facts = importanceFiltered.slice(0, maxFacts);
-            if (facts.length > 0) {
-              await storeExtractedFacts(facts, api.logger);
-              api.logger.info(`agent_end: stored ${facts.length} facts to encrypted vault`);
-            } else {
-              // Phase 2.2.5: no longer silent when extraction produces nothing.
               api.logger.info(
-                `agent_end: extraction produced 0 storable facts (raw=${rawFacts.length}, after-importance=${importanceFiltered.length})`,
+                `agent_end: extractFacts returned ${rawFacts.length} raw facts`,
               );
-            }
-            turnsSinceLastExtraction = 0;
+              const { kept: importanceFiltered, dropped } = filterByImportance(
+                rawFacts,
+                api.logger,
+              );
+              api.logger.info(
+                `agent_end: after importance filter: kept=${importanceFiltered.length}, dropped=${dropped}`,
+              );
+              const maxFacts = getMaxFactsPerExtraction();
+              if (importanceFiltered.length > maxFacts) {
+                api.logger.info(
+                  `Capped extraction from ${importanceFiltered.length} to ${maxFacts} facts`,
+                );
+              }
+              const facts = importanceFiltered.slice(0, maxFacts);
+              if (facts.length > 0) {
+                await storeExtractedFacts(facts, api.logger);
+                api.logger.info(`agent_end: stored ${facts.length} facts to encrypted vault`);
+              } else {
+                // Phase 2.2.5: no longer silent when extraction produces nothing.
+                api.logger.info(
+                  `agent_end: extraction produced 0 storable facts (raw=${rawFacts.length}, after-importance=${importanceFiltered.length})`,
+                );
+              }
+              turnsSinceLastExtraction = Math.max(0, turnsSinceLastExtraction - turnsCovered);
+            });
+            if (!ran) api.logger.info('agent_end: an extraction for this session is still running');
           }
         } catch (err: unknown) {
           const message = err instanceof Error ? err.message : String(err);
@@ -4396,7 +4415,8 @@ const plugin = {
           const existingMemories = isLlmDedupEnabled()
             ? await fetchExistingMemoriesForExtraction(api.logger, 50, evt.messages)
             : [];
-          const rawCompactFacts = await extractFactsForCompaction(evt.messages, existingMemories, api.logger);
+          const rawCompactFacts = await extractFactsForCompaction(evt.messages, existingMemories, api.logger)
+            .catch(noFactsOnFailure('before_compaction', api.logger));
           const { kept: compactImportanceFiltered } = filterByImportance(rawCompactFacts, api.logger);
           const maxFactsCompact = getMaxFactsPerExtraction();
           if (compactImportanceFiltered.length > maxFactsCompact) {
@@ -4459,7 +4479,8 @@ const plugin = {
           const existingMemories = isLlmDedupEnabled()
             ? await fetchExistingMemoriesForExtraction(api.logger, 50, evt.messages)
             : [];
-          const rawResetFacts = await extractFacts(evt.messages, 'full', existingMemories);
+          const rawResetFacts = await extractFacts(evt.messages, 'full', existingMemories)
+            .catch(noFactsOnFailure('before_reset', api.logger));
           const { kept: resetImportanceFiltered } = filterByImportance(rawResetFacts, api.logger);
           const maxFactsReset = getMaxFactsPerExtraction();
           if (resetImportanceFiltered.length > maxFactsReset) {

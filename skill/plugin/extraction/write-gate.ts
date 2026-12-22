@@ -229,7 +229,7 @@ async function judgedDecision(
   const idsOf = pairs.map((p) => p.fact_id).join(',');
   judge.log(
     `Same-fact judge: action=${resolved.action} judged=${resolved.judged} ` +
-      `relation=${resolved.relation ?? 'none'} ids=${resolved.match?.fact_id ?? idsOf} ` +
+      `relation=${resolved.relation ?? 'none'} relations=${verdicts.map((v) => v ?? 'none').join(',')} ids=${resolved.match?.fact_id ?? idsOf} ` +
       `cos=${(resolved.match?.similarity ?? pairs[0]?.similarity ?? 0).toFixed(2)}`,
   );
 

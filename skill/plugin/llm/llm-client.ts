@@ -41,6 +41,11 @@ export interface LLMClientConfig {
   baseUrl: string;
   model: string;
   apiFormat: 'openai' | 'anthropic';
+  /**
+   * The user's primary model, set when `model` was picked from the configured
+   * list or the table. Extraction changes to it after a timeout or a 5xx (#929).
+   */
+  fallbackModel?: string;
 }
 
 /** Shape of an OpenClaw model provider config entry. */
@@ -350,6 +355,8 @@ export function resolveExtractionModel(
 let _cachedConfig: LLMClientConfig | null = null;
 let _initialized = false;
 let _logger: { warn: (msg: string) => void; info?: (msg: string) => void } | null = null;
+/** The user's primary model, for the switch after an outage (#929). */
+let _primary: { provider: string; model: string } | null = null;
 
 /** Harvested auth-profile key entry — same shape as llm-profile-reader. */
 export interface AuthProfileKeyInput {
@@ -409,7 +416,14 @@ function buildConfigForProvider(
   if (!model) return null;
   const apiFormat: 'openai' | 'anthropic' =
     opts.apiFormatOverride ?? (provider === 'anthropic' ? 'anthropic' : 'openai');
-  return { config: { apiKey, baseUrl, model, apiFormat }, reason };
+  const config: LLMClientConfig = { apiKey, baseUrl, model, apiFormat };
+  // Only a model this function picked is replaceable, and only by the primary
+  // model of the same provider (same key and endpoint).
+  const picked = reason.startsWith('cheapest') || reason.startsWith('hardcoded');
+  if (picked && _primary?.provider === provider && _primary.model !== model) {
+    config.fallbackModel = _primary.model;
+  }
+  return { config, reason };
 }
 
 /**
@@ -473,6 +487,9 @@ export function initLLMClient(options: {
       modelFromPrimary = primaryModel;
     }
   }
+
+  _primary =
+    providerFromPrimary && modelFromPrimary ? { provider: providerFromPrimary, model: modelFromPrimary } : null;
 
   // ---------------------------------------------------------------------
   // Tier 1 — explicit plugin-config override (highest priority)
@@ -776,6 +793,8 @@ export interface ChatCompletionOptions {
   structuredOutput?: { name: string; schema: Record<string, unknown> };
   /** `reasoning_effort` where the provider takes it (OpenAI reasoning models, OpenRouter). Ignored elsewhere. */
   reasoningEffort?: 'low';
+  /** Change to `config.fallbackModel` on a timeout or 5xx, and stay on it. */
+  switchOnOutage?: boolean;
 }
 
 /**
@@ -1013,6 +1032,21 @@ export async function chatCompletion(
           attempt--;
           continue;
         }
+      }
+
+      // ── Change to the primary model (#929) ──
+      // One try on a model that times out or answers 5xx, not five.
+      if (
+        options?.switchOnOutage &&
+        config.fallbackModel &&
+        (/timeout|abort/i.test(msg) || (lastStatus !== undefined && lastStatus >= 500))
+      ) {
+        logger?.warn?.(`chatCompletion: ${activeConfig.model} is not answering; using ${config.fallbackModel} from now on`);
+        // `config` is the cached object, so later calls use the new model too.
+        activeConfig.model = config.model = config.fallbackModel;
+        delete config.fallbackModel;
+        attempt--;
+        continue;
       }
 
       const retryable = isRetryable(msg);

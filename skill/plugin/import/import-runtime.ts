@@ -602,7 +602,11 @@ async function handleBatchImport(
       'full',
       undefined, // no existing memories for dedup during import
       smartCtx?.enrichedSystemPrompt, // profile-enriched extraction prompt
-    );
+    ).catch((err) => {
+      // As before #929: a failed chunk yields no facts and the import goes on.
+      logger.warn(`Import: ${err instanceof Error ? err.message : String(err)}`);
+      return [];
+    });
     chunksProcessed++;
 
     if (facts.length > 0) {
@@ -716,7 +720,11 @@ async function handleChunkImport(
       'full',
       undefined, // no existing memories for dedup during import
       smartCtx?.enrichedSystemPrompt, // profile-enriched extraction prompt
-    );
+    ).catch((err) => {
+      // As before #929: a failed chunk yields no facts and the import goes on.
+      logger.warn(`Import: ${err instanceof Error ? err.message : String(err)}`);
+      return [];
+    });
 
     if (facts.length > 0) {
       totalExtracted += facts.length;

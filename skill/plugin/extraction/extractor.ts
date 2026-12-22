@@ -578,6 +578,7 @@ If nothing worth extracting: {"topics": [], "facts": []}`;
 export function parseFactsResponseForCompaction(
   response: string,
   logger?: ExtractorLogger,
+  strict = false,
 ): ExtractedFact[] {
   const originalPreview = response.trim().slice(0, 200);
   let cleaned = response.trim();
@@ -627,6 +628,7 @@ export function parseFactsResponseForCompaction(
     logger?.warn?.(
       `parseFactsResponseForCompaction: could not parse LLM output as JSON object. Preview: ${JSON.stringify(originalPreview)}`,
     );
+    if (strict) throw new ExtractionFailedError('parse');
     return [];
   }
 
@@ -639,6 +641,7 @@ export function parseFactsResponseForCompaction(
     logger?.warn?.(
       `parseFactsResponseForCompaction: expected { facts: [...] } object, got ${typeof parsed}`,
     );
+    if (strict) throw new ExtractionFailedError('parse');
     return [];
   }
 
@@ -711,6 +714,24 @@ export function parseFactsResponseForCompaction(
 }
 
 /**
+ * The extraction call or its answer failed (#929). Not the same as an answer
+ * with no facts: the caller must not treat the messages as handled.
+ * `reason` is `timeout`, `http_<code>`, `parse` or `llm_error`; no text.
+ */
+export class ExtractionFailedError extends Error {
+  constructor(readonly reason: string) {
+    super(`extraction failed (reason=${reason})`);
+    this.name = 'ExtractionFailedError';
+  }
+}
+
+function failureReason(message: string): string {
+  if (/timeout|abort/i.test(message)) return 'timeout';
+  const status = message.match(/\b([45]\d\d)\b/);
+  return status ? `http_${status[1]}` : 'llm_error';
+}
+
+/**
  * Extract facts using the compaction-aware prompt.
  *
  * This is called from the `before_compaction` hook — the LAST CHANCE to
@@ -780,23 +801,24 @@ export async function extractFactsForCompaction(
       // a 60s ceiling) — the old {attempts:3, baseDelayMs:1000} override was a
       // stale rc.2 leftover that undercut the shared default.
       timeoutMs: 30_000,
+      switchOnOutage: true,
       logger,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     logger?.warn?.(`extractFactsForCompaction: chatCompletion threw: ${msg}`);
-    return [];
+    throw new ExtractionFailedError(failureReason(msg));
   }
 
   if (!response) {
     logger?.info?.('extractFactsForCompaction: chatCompletion returned null/empty response');
-    return [];
+    throw new ExtractionFailedError('parse');
   }
 
   logger?.debug?.(
     `extractFactsForCompaction: LLM returned ${response.length} chars; handing to parseFactsResponseForCompaction`,
   );
-  let facts = parseFactsResponseForCompaction(response, logger);
+  let facts = parseFactsResponseForCompaction(response, logger, true);
 
   // v1 provenance filter (tag-don't-drop). Uses importance >= 5 floor because
   // the filter's own floor is 5 in lax mode, matching compaction semantics.
@@ -1231,6 +1253,7 @@ export const EXTRACTION_SYSTEM_PROMPT_V1_MERGED = EXTRACTION_SYSTEM_PROMPT;
 export function parseMergedResponseV1(
   response: string,
   logger?: ExtractorLogger,
+  strict = false,
 ): { topics: string[]; facts: ExtractedFact[] } {
   const originalPreview = response.trim().slice(0, 200);
   let cleaned = response.trim();
@@ -1271,6 +1294,7 @@ export function parseMergedResponseV1(
     logger?.warn?.(
       `parseFactsResponse: could not parse LLM output as JSON. Preview: ${JSON.stringify(originalPreview)}`,
     );
+    if (strict) throw new ExtractionFailedError('parse');
     return { topics: [], facts: [] };
   }
 
@@ -1628,23 +1652,24 @@ export async function extractFacts(
       // stale rc.2 leftover that undercut the shared default and caused the
       // rc.1/rc.2 429 data loss.
       timeoutMs: 30_000,
+      switchOnOutage: true,
       logger,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     logger?.warn?.(`extractFacts: chatCompletion threw: ${msg}`);
-    return [];
+    throw new ExtractionFailedError(failureReason(msg));
   }
 
   if (!response) {
     logger?.info?.('extractFacts: chatCompletion returned null/empty response');
-    return [];
+    throw new ExtractionFailedError('parse');
   }
 
   logger?.debug?.(
     `extractFacts: LLM returned ${response.length} chars; parsing merged response`,
   );
-  const { topics, facts: rawFacts } = parseMergedResponseV1(response, logger);
+  const { topics, facts: rawFacts } = parseMergedResponseV1(response, logger, true);
   if (topics.length > 0) {
     logger?.debug?.(`extractFacts: topics = ${JSON.stringify(topics)}`);
   }
