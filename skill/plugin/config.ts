@@ -261,7 +261,7 @@ export const CONFIG = {
   // TOTALRECLAW_RPC_URL (undocumented; internal knobs).
   //
   // Reads the runtime override set from the relay's authoritative chain_id
-  // (syncChainIdFromBilling). Falls back to 100 (Gnosis) pre-billing-lookup —
+  // (applyBillingRouting). Falls back to 100 (Gnosis) pre-billing-lookup —
   // after ops-1 both tiers are on Gnosis, so 84532 is never the default (#402).
   // Must be a getter, not a literal — a literal would freeze UserOps to the
   // wrong chainId and fail signature validation at the bundler.
