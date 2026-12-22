@@ -134,6 +134,32 @@ def test_import_store_drops_and_cleans(forgot, chain_id):
     assert sorted(_stored(vault)) == sorted([OTHER, CLEANED])
 
 
+# A fact dropped in the middle of a group: the others are stored, and only
+# their conversations are marked. A halved group counts it once.
+@pytest.mark.parametrize("halve", [False, True])
+def test_import_group_with_a_dropped_fact_in_the_middle(forgot, halve):
+    from totalreclaw.imports.engine import _IMPORT_CONV_KEY, ImportEngine
+
+    client, state, vault = forgot
+    client._chain_id = 100
+    client._ensure_address = AsyncMock()
+
+    async def fake_batch(facts, **kwargs):
+        if halve and len(facts) > 1:
+            raise RuntimeError("-32500 reverted during simulation")
+        return await vault.remember_batch(facts)
+
+    facts = [
+        {"text": OTHER, "importance": 5, _IMPORT_CONV_KEY: "c1"},
+        {"text": SCUBA, "importance": 5, _IMPORT_CONV_KEY: "c2"},
+        {"text": "User planned the trip budget", "importance": 5, _IMPORT_CONV_KEY: "c3"},
+    ]
+    engine = ImportEngine(client=client, llm_extract=None)
+    with patch("totalreclaw.imports.engine.store_fact_batch", new=fake_batch):
+        stored, errors, skipped, convs = run_sync(engine._store_facts_chunked(facts))
+    assert (stored, errors, skipped, convs) == (2, [], 1, {"c1", "c3"})
+
+
 # 5. Built-in memory mirror and reconcile
 def test_mirror_batch_drops_the_note(forgot):
     from totalreclaw.hermes import tools
@@ -214,15 +240,24 @@ def test_queued_item_already_on_chain(forgot, text, tombstoned):
     assert vault.facts["q1"]["active"] is not tombstoned
 
 
-def test_a_core_without_the_check_stops_the_write(forgot, monkeypatch):
-    import totalreclaw_core
-
+def test_when_core_raises_a_fact_gets_the_older_rules_and_a_summary_is_not_stored(forgot, monkeypatch):
     from totalreclaw import forget_write
 
     client, state, vault = forgot
-    monkeypatch.delattr(totalreclaw_core, "check_forgotten_write")
-    with pytest.raises(AttributeError):
-        forget_write.screen_writes([{"text": OTHER}], forget_write.ledger_entries(client))
+    entries = forget_write.ledger_entries(client)
+
+    def boom(*a):
+        raise ValueError("bad input")
+
+    for name in ("check_forgotten_write", "clean_summary", "row_hits"):
+        monkeypatch.setattr(forget_write, name, boom)
+    crystal = {"text": OTHER, "extra_metadata": {"subtype": "session_crystal"}}
+    kept, dropped = forget_write.screen_writes(
+        [{"text": OTHER}, {"text": SCUBA}, {"text": "User asked to forget their address"}, crystal],
+        entries,
+    )
+    assert [i for i, _ in kept] == [0]
+    assert [d["decision"] for d in dropped] == ["restates", "request", "nothing_left"]
 
 
 # Extraction: a forget that lands between the first check and the submit

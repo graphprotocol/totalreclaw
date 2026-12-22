@@ -1870,11 +1870,13 @@ class ImportEngine:
             lsh = client._get_lsh_hasher() if needs_lsh else None
             wallet = client._wallet_context(chain_id)
 
+            # A halved group is screened again: count each fact once.
+            forgotten: set[int] = set()
+
             async def _store_group(group: list) -> list[str]:
-                nonlocal dups_skipped
                 # Just before submit: nothing the user forgot (#934).
                 kept, dropped = forget_write.screen_writes(group, forget_write.ledger_entries(client))
-                dups_skipped += len(dropped)
+                forgotten.update(id(group[d["index"]]) for d in dropped)
                 group = [p for _, p in kept]
                 if not group:
                     return []
@@ -1908,7 +1910,7 @@ class ImportEngine:
                     "Error limit reached (20). Remaining facts in this batch skipped."
                 ),
             )
-            return len(ids), errors, dups_skipped, stored_conv_ids
+            return len(ids), errors, dups_skipped + len(forgotten), stored_conv_ids
 
         # Per-fact fallback: free-tier / non-Gnosis / chain probe failed.
         for fact in facts:
