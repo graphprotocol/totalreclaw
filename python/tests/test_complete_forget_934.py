@@ -502,7 +502,8 @@ def test_a_row_retyped_during_the_read_is_swept_too(env):
 
 def test_a_retype_that_copies_a_row_while_the_forget_plans_is_listed(env):
     """The retype registers its copy after the forget has taken its rows and
-    before the forget marks them: only the final check can see it."""
+    before the forget marks them: only the final check can see it. The list
+    check, which would refuse it first, is switched off here."""
     state, client, vault = env
     target = vault.add(SCUBA)
     other = vault.add(SCUBA)
@@ -519,7 +520,8 @@ def test_a_retype_that_copies_a_row_while_the_forget_plans_is_listed(env):
         worker.join()
         return real_plan(*args)
 
-    with patch("totalreclaw.forget_op.plan_forget_sweep", new=plan_while_retyping):
+    with patch("totalreclaw.forget_op.plan_forget_sweep", new=plan_while_retyping), \
+            patch("totalreclaw.operations._on_forgotten_list", return_value=False):
         out = _forget(state, target)
 
     assert retyped["success"] is True
@@ -1033,3 +1035,72 @@ def test_a_failed_forget_does_not_block_a_later_pin(env):
     vault.send_errors = [_refusal("no")]
     _forget(state, target)
     assert run_sync(client.pin_fact(target))["success"] is True
+
+
+# -- the forgotten list, copies of a summary, earlier forgets -----------------
+
+REFUSED = "This memory was forgotten or replaced. Nothing was changed."
+
+
+@pytest.mark.parametrize("change", ["pin", "retype"])
+@pytest.mark.parametrize("text", [SCUBA, f"Planned a trip. {SCUBA}."])
+def test_a_row_that_holds_a_forgotten_fact_is_not_copied(env, change, text):
+    """Left on chain (another device, the write limit): no rewrite copies it."""
+    state, client, vault = env
+    client.forget_ledger.record("earlier", SCUBA, fake_embedding(SCUBA))
+    target = vault.add(text)
+    call = client.pin_fact(target) if change == "pin" else client.retype(target, "episode")
+    out = run_sync(call)
+    assert out == {"success": False, "fact_id": target, "error": REFUSED}
+    assert vault.sends == []
+
+
+def test_a_rewrite_that_starts_during_the_vault_read_is_refused(env):
+    state, client, vault = env
+    target = vault.add(SCUBA)
+    seen: list = []
+
+    async def pin_now():
+        seen.append(await client.pin_fact(target))
+
+    vault.after_read = pin_now
+    out = _forget(state, target)
+    assert seen[0]["success"] is False and out["complete"] is True, (seen, out)
+    assert vault.active_texts() == []
+
+
+@pytest.mark.parametrize("session,rewritten", [("s-2", True), ("s-1", False)])
+def test_only_a_copy_of_the_same_session_counts_as_the_cleaned_summary(env, session, rewritten):
+    state, client, vault = env
+    target = vault.add(SCUBA)
+    old = vault.crystal(f"Planned a trip budget. {SCUBA}.", session_id="s-1")
+    vault.add("Talked about gardening.", kind="summary", metadata={"session_id": session},
+              extra={"superseded_by": old})
+    out = _forget(state, target)
+    assert [r["id"] for r in out["rewritten"]] == ([old] if rewritten else []), out
+    assert vault.rows[old]["active"] is False
+    assert "Planned a trip budget." in vault.active_texts() or not rewritten
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+def test_forgetting_a_summary_covers_a_finished_copy_of_it(env, pinned):
+    state, client, vault = env
+    summary = vault.crystal("Planned a trip.")
+    copy = vault.add("Planned a trip.", kind="summary", pinned=pinned,
+                     extra={"superseded_by": summary})
+    out = _forget(state, summary)
+    assert vault.rows[summary]["active"] is False
+    assert vault.rows[copy]["active"] is pinned
+    assert [r["id"] for r in out["remaining"]] == ([copy] if pinned else []), out
+    assert out["complete"] is not pinned
+
+
+@pytest.mark.parametrize("rest,left", [("Planned a trip budget. ", ["Planned a trip budget."]), ("", [])])
+def test_a_cleaned_summary_loses_earlier_forgotten_facts_too(env, rest, left):
+    state, client, vault = env
+    client.forget_ledger.record("earlier", PIZZA, fake_embedding(PIZZA))
+    target = vault.add(SCUBA)
+    vault.crystal(f"{rest}{SCUBA}. {PIZZA}.")
+    out = _forget(state, target)
+    assert out["complete"] is True, out
+    assert vault.active_texts() == left

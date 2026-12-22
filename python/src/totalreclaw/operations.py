@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 import asyncio
 import base64
+import json
 import logging
 import re
 import uuid
@@ -1787,24 +1788,50 @@ class _ProjectedFact:
             setattr(self, k, kwargs.get(k))
 
 
+_FORGOTTEN_REFUSAL = "This memory was forgotten or replaced. Nothing was changed."
+
+
+def _on_forgotten_list(ledger: Any, old_id: str, blob: str) -> bool:
+    """``old_id``, or what its copy would hold, is on the forget list."""
+    from .forget_guard import ForgetLedger
+
+    if not isinstance(ledger, ForgetLedger):
+        return False
+    entries = ledger.entries()
+    if not entries:
+        return False
+    if any(e.get("id") == old_id for e in entries):
+        return True
+    try:
+        from totalreclaw_core import rows_hits
+
+        return bool(json.loads(rows_hits(
+            json.dumps([{"id": old_id, "blob": blob}]), json.dumps(entries)
+        )))
+    except Exception as e:  # not copied
+        logger.warning("forget check of a rewrite failed (%s)", type(e).__name__)
+        return True
+
+
 def refuse_if_forgotten(
     recent: Any, old_id: str, new_id: str, blob: str, timestamp: str
 ) -> Optional[dict]:
     """A rewrite (pin / unpin / retype / set_scope) copies ``old_id`` to
     ``new_id``. Register the copy first, then refuse when a forget is removing
-    the old row, so that one of the two always sees the other (#934).
+    the old row, so that one of the two always sees the other (#934). A row
+    that holds what is on the forget list is not copied either.
     ``recent`` is the client's ``RecentWriteLedger``."""
     if recent is None:
         return None
     recent.record_blob(new_id, blob, timestamp, pending=True)
-    if not recent.is_forgetting(old_id):
+    if recent.is_forgetting(old_id):
+        error = "This memory is being forgotten."
+    elif _on_forgotten_list(getattr(recent, "forget_list", None), old_id, blob):
+        error = _FORGOTTEN_REFUSAL
+    else:
         return None
     recent.record_blob(new_id, None)
-    return {
-        "success": False,
-        "fact_id": old_id,
-        "error": "This memory is being forgotten.",
-    }
+    return {"success": False, "fact_id": old_id, "error": error}
 
 
 async def _change_claim_status(

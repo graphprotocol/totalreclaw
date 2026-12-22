@@ -565,6 +565,8 @@ def ledger_for(client: Any) -> RecentWriteLedger:
                 from .userop import register_send_check  # heavy (#726)
 
                 register_send_check(led.claim_send)
+            # For the rewrites: what was forgotten is not copied (#934).
+            led.forget_list = getattr(client, "forget_ledger", None)
             return led
         except TypeError:  # unhashable / not weak-referenceable: no memory
             return RecentWriteLedger()

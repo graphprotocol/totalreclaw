@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
 from totalreclaw_core import (
+    clean_summary,
     forget_next_step,
     forget_user_note,
     plan_forget_sweep,
@@ -351,6 +352,50 @@ def _superseded_by(blob: str) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _session(blob: str) -> str:
+    try:
+        claim = json.loads(blob)
+        value = claim.get("session_id") or (claim.get("metadata") or {}).get("session_id")
+    except (ValueError, AttributeError):
+        return ""
+    return value if isinstance(value, str) else ""
+
+
+def _copies_of(rows: dict[str, _Row], fact_id: str) -> list[str]:
+    """``fact_id`` and every row that replaces it, directly or through another."""
+    found = [fact_id]
+    for old in found:  # grows while it is walked
+        found += [
+            i for i, r in rows.items() if i not in found and _superseded_by(r.blob) == old
+        ]
+    return found
+
+
+def _clean_older(plan: dict, rows: dict[str, _Row], entries: list[dict]) -> None:
+    """A summary that is written again loses every forgotten fact, not only the
+    one being forgotten now."""
+    for item in list(plan["rewrite"]):
+        row = rows[item["id"]]
+        if row_kind(row.blob) != "summary":
+            continue
+        try:
+            out = json.loads(clean_summary(item["blob"], json.dumps(entries)))
+        except Exception as e:  # not written again
+            logger.warning("forget: summary cleaning failed (%s)", type(e).__name__)
+            plan["rewrite"].remove(item)
+            plan["remaining"].append({
+                "id": item["id"], "text": row.text, "kind": "summary", "pinned": row.pinned,
+            })
+            continue
+        if out is None:
+            plan["rewrite"].remove(item)
+            plan["tombstone"].append(item["id"])
+            plan["emptied"].append({"id": item["id"], "dropped": item["dropped"]})
+        elif out.get("dropped"):
+            item["blob"] = out["blob"]
+            item["dropped"] += out["dropped"]
+
+
 def _hits(rows: dict[str, _Row], entry: dict) -> set[str]:
     """The ids of ``rows`` that hold the forgotten content."""
     items = [{"id": i, "blob": row.blob} for i, row in rows.items()]
@@ -396,7 +441,14 @@ async def forget_memory(
     while not lock.acquire(blocking=False):
         await asyncio.sleep(0.05)
     try:
-        return await _forget(client, fact_id, confirm_pinned=confirm_pinned)
+        # Marked before the first read: no rewrite may copy it from here on.
+        writes = ledger_for(client)
+        target = _fact_ids.own_payload_id(client._wallet_address, fact_id)
+        writes.start_forgetting([target])
+        try:
+            return await _forget(client, fact_id, confirm_pinned=confirm_pinned)
+        finally:
+            writes.stop_forgetting([target])
     finally:
         lock.release()
 
@@ -497,8 +549,18 @@ async def _forget(
     }
     if summary:
         # A summary is not one statement: no ledger entry and no sweep.
-        plan["tombstone"] = [fact_id] + [
-            i for i, r in rows.items() if i != fact_id and row_kind(r.blob) == "digest"
+        # With the copies a finished pin or retype made of it. A pinned one
+        # stays, and is listed.
+        for i in _copies_of(rows, fact_id):
+            if i != fact_id and rows[i].pinned:
+                plan["remaining"].append({
+                    "id": i, "text": rows[i].text, "kind": row_kind(rows[i].blob), "pinned": True,
+                })
+            else:
+                plan["tombstone"].append(i)
+        plan["tombstone"] += [
+            i for i, r in rows.items()
+            if i not in plan["tombstone"] and row_kind(r.blob) == "digest"
         ]
     else:
         text = target.text if target else known["text"]
@@ -555,10 +617,18 @@ async def _forget(
 
     # An earlier attempt may have written a summary's replacement already:
     # then only the old row goes, and no second copy is written.
-    replaced_ids = {_superseded_by(r.blob) for r in rows.values()}
+    # A copy counts only when it is of the same session and stays.
+    doomed = set(plan["tombstone"])
+    replaced_ids = {
+        old for i, r in rows.items()
+        if i not in doomed and (old := _superseded_by(r.blob)) in rows
+        and _session(r.blob) == _session(rows[old].blob)
+    }
     for item in [i for i in plan["rewrite"] if i["id"] in replaced_ids]:
         plan["rewrite"].remove(item)
         plan["tombstone"].append(item["id"])
+    if ledger is not None and plan["rewrite"]:
+        _clean_older(plan, rows, ledger.entries())
 
     tombstones: list[str] = plan["tombstone"]
     payloads = [encode_tombstone_protobuf(i, client._wallet_address) for i in tombstones]
