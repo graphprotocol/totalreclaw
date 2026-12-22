@@ -175,6 +175,8 @@ Pure functions with WASM and PyO3 bindings, JSON in and out, like `match_forgott
 
 **`mentions_forgotten(text, entries) -> Option<id>`.** Let `A` be `guard_tokens(entry)` and `B` be `guard_tokens(text)`. They *overlap* when `A` is not empty and (`A ⊆ B`, or `|A ∩ B| >= 2` and `2·|A ∩ B| >= |A|`).
 
+For this test only, both sets are folded: remove one ending (`ing`, `ed`, `es`, `s`), then a final `e`, then halve a double end consonant. A step applies only if at least 3 letters with a vowel stay. A token with a digit is not folded. `adds_relation_word`, `match_forgotten` and the other functions use the words as they are.
+
 - Overlap and not `adds_relation_word(A, B)`: a mention.
 - Overlap and a new relation word: a mention only if one clause from `candidate_clauses` overlaps with `A` and adds no relation word itself. Ignore the clause's word count.
 
@@ -187,7 +189,7 @@ Pure functions with WASM and PyO3 bindings, JSON in and out, like `match_forgott
 \b(?:memory|memories|facts?|remembered|vault|stored information)\b
 ```
 
-**`split_units(text)`.** The sentence splitter of `check_units` (`forget_guard.py:306-360`), without its 4-unit limit.
+**`split_units(text)`.** The sentence splitter of `check_units` (`forget_guard.py:306-360`), without its 4-unit limit, and with three changes: a line break ends a unit; closing quotes or brackets may stand between `. ! ? ;` and the space; a list marker at the start of a line stays with its unit. Units without a content token are kept.
 
 **`check_forgotten_write(text, embedding, entries)`.** Order: `request`, `note`, `restates`. Check the whole text, then each unit.
 
@@ -229,7 +231,7 @@ First match wins. The target is skipped. What does not fit in the batch becomes 
 | Fact | hit, or the `paraphrase` rule of `match_forgotten` (it needs only the cosine) | remaining |
 | Fact | cosine >= 0.63, best 3 | similar |
 
-**`clean_summary`.** Drop units, list items and entities that hit, or for which `is_forget_request` is true. Remove empty keys. If `text` is empty, return `None`: no other field takes its place.
+**`clean_summary`.** Drop units, list items and entities that hit, or for which `is_forget_request` is true. In a summary with a hit, also drop list items and entity names whose content words (at least one, not folded) are all in the forgotten fact. Remove empty keys. If `text` is empty, return `None`: no other field takes its place.
 
 ### 6.3 Vectors
 
@@ -244,7 +246,7 @@ Add `mention_cases`, `note_cases`, `unit_cases` and `write_cases` to `tests/pari
 | User is vegetarian | User's sister is vegetarian | no | no | no |
 | same | User is vegetarian and their sister visits in May | yes | no | no |
 | same | User is not vegetarian | yes | no | no |
-| User works as a vet assistant | User asked to forget that they work as a vet assistant | no | no | yes |
+| User works as a vet assistant | User asked to forget that they work as a vet assistant | yes | no | yes |
 | same | User works near the vet school | yes | no | no |
 
 Sweep vectors: "User is not vegetarian" and "User has 4 kids" (forgotten: 3 kids) go to remaining; a copy that differs only in the final full stop; a pinned copy; a hit only in `topics_discussed`, or in a file path; an imported Crystal whose title hits; an emptied Crystal; 8 Crystals; 20 copies; one Crystal over 32,000 bytes; a digest; a target without tokens ("User is 36").
@@ -288,7 +290,7 @@ Not covered: the vault app's delete, which still removes one row.
 - The chain keeps the encrypted copy and its search tags.
 - The current chat, the host's transcripts and its memory files (`USER.md`, `MEMORY.md`) are outside the vault.
 - Another device that is running can write the content again. The ledger is local.
-- The rules compare words of 3 or more letters and do not fold word forms ("work" / "works"). A short fact with one common word gives false alarms. The relation words and the note rule are English only.
+- The rules compare words of 3 or more letters. Folding word endings also joins some unrelated words ("car" / "care", "hat" / "hate"), and a short fact with one common word gives false alarms. A tag with only some of a fact's words stays in a summary that has no other hit. The folding, the relation words and the note rule are English only.
 - Content that exists only inside a fact with several topics cannot be forgotten by id. The agent saves that fact again without it, with `replaces`: no ledger entry, no sweep, no `complete`.
 - After a summary is forgotten, OpenClaw can still use the old digest for a short time, until the subgraph has indexed the removal.
 
