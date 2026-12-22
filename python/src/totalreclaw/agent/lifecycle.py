@@ -2409,7 +2409,7 @@ def _tombstone_replaced_fact(
         logger.info("pending store: queued UPDATE target is pinned; not tombstoned")
         return False
     try:
-        run_sync(client.forget(old_id))
+        written = run_sync(client.forget(old_id))
     except InterpreterShutdownError:
         raise
     except Exception as e:
@@ -2420,7 +2420,7 @@ def _tombstone_replaced_fact(
         # quota drain the forget is usually refused too. No retry queue yet.
         logger.warning("Failed to tombstone old fact %s after a queued UPDATE: %s", old_id, e)
         return False
-    return True
+    return bool(written)  # False: not written; ``forget_fact`` logged why
 
 
 def _drain_entries(state: "AgentState", client, queue: PendingStoreQueue, entries: list[dict]) -> int:
