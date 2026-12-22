@@ -80,6 +80,9 @@ interface Fake {
   recent: VaultRow[];
   pending: VaultRow[];
   marked: Set<string>;
+  /** Pending rows whose UserOp has not left yet. */
+  unsent: Set<string>;
+  blocked: Set<string>;
   removed: Set<string>;
   logs: string[];
 }
@@ -98,6 +101,8 @@ function fake(
     recent: [],
     pending: [],
     marked: new Set(),
+    unsent: new Set(),
+    blocked: new Set(),
     removed: new Set(),
     logs: [],
     deps: null as unknown as SweepDeps,
@@ -129,6 +134,12 @@ function fake(
     recentRows: () => f.recent,
     removedElsewhere: async () => false,
     pendingRows: () => f.pending,
+    block: (ids) => {
+      const out = new Set(ids.filter((id) => f.unsent.has(id)));
+      out.forEach((id) => f.blocked.add(id));
+      f.pending = f.pending.filter((r) => !out.has(r.id));
+      return out;
+    },
     markRemoving: (ids) => {
       ids.forEach((id) => f.marked.add(id));
       return () => ids.forEach((id) => f.marked.delete(id));
@@ -402,8 +413,31 @@ describe('writes that run beside the forget (#934)', () => {
     f.pending = [row('u-maybe', factBlob('u-maybe', SCUBA))];
     const out = await forget(f, { id: 'a-target' });
     expect(tombstoned(f.submits[0]).sort()).toEqual(['a-target', 'u-maybe']);
-    expect(out).toMatchObject({ deleted: true, complete: false, reason: 'remaining' });
+    expect(out).toMatchObject({ deleted: true, complete: false, reason: 'write_unknown' });
     expect(out.remaining.map((r) => r.id)).toEqual(['u-maybe']);
+    expect(out.user_note).toContain('could not confirm');
+  });
+
+  test('a write that has not left yet is stopped, not swept and not listed', async () => {
+    const f = fake([row('a-target', factBlob('a-target', SCUBA))]);
+    f.pending = [row('u-queued', factBlob('u-queued', SCUBA))];
+    f.unsent = new Set(['u-queued']);
+    const out = await forget(f, { id: 'a-target' });
+    expect(tombstoned(f.submits[0])).toEqual(['a-target']);
+    expect([...f.blocked]).toEqual(['u-queued']);
+    expect(out).toMatchObject({ deleted: true, complete: true, remaining_count: 0 });
+  });
+
+  test('a reworded rewrite of a removed row that has left is listed', async () => {
+    const f = fake(vault());
+    const submit = f.deps.submit;
+    f.deps.submit = async (payloads) => {
+      f.pending = [row('t-retype', factBlob('t-retype', 'Diving course booked', { superseded_by: 'b-copy' }))];
+      return submit(payloads);
+    };
+    const out = await forget(f, { id: 'a-target' });
+    expect(out.remaining.map((r) => r.id)).toEqual(['t-retype']);
+    expect(out).toMatchObject({ complete: false, reason: 'write_unknown' });
   });
 
   test('a write that starts during the batch is listed', async () => {
@@ -482,8 +516,18 @@ describe('gaps found in the Hermes audit (#986)', () => {
     const out = await forget(f, { id: 'a-target' });
     expect(written(f.submits[0])).toEqual([]);
     expect(tombstoned(f.submits[0])).not.toContain('d-crystal');
-    expect(out).toMatchObject({ deleted: true, complete: false, reason: 'remaining' });
+    expect(out).toMatchObject({ deleted: true, complete: false, reason: 'write_unknown' });
     expect(out.remaining.map((r) => r.id)).toEqual(['d-crystal']);
+  });
+
+  test('an earlier cleaned summary that never left is stopped, and a new one is written', async () => {
+    const f = fake(vault());
+    f.pending = [maybeStored()];
+    f.unsent = new Set(['n-maybe']);
+    const out = await forget(f, { id: 'a-target' });
+    expect([...f.blocked]).toEqual(['n-maybe']);
+    expect(written(f.submits[0]).map((p) => p.id)).toEqual(['new-1']);
+    expect(out).toMatchObject({ complete: true });
   });
 
   test('a summary target with a copy under way is not complete', async () => {
@@ -491,8 +535,17 @@ describe('gaps found in the Hermes audit (#986)', () => {
     f.pending = [maybeStored()];
     const out = await forget(f, { id: 'd-crystal' });
     expect(tombstoned(f.submits[0])).toEqual(['d-crystal']);
-    expect(out).toMatchObject({ deleted: true, complete: false, reason: 'remaining' });
+    expect(out).toMatchObject({ deleted: true, complete: false, reason: 'write_unknown' });
     expect(out.remaining.map((r) => r.id)).toEqual(['n-maybe']);
+  });
+
+  test('a summary target with a copy that has not left: it is stopped', async () => {
+    const f = fake(vault());
+    f.pending = [maybeStored()];
+    f.unsent = new Set(['n-maybe']);
+    const out = await forget(f, { id: 'd-crystal' });
+    expect([...f.blocked]).toEqual(['n-maybe']);
+    expect(out).toMatchObject({ deleted: true, complete: true, remaining_count: 0 });
   });
 
   test('more than 14 digests: one batch of 15 calls, the rest remains', async () => {

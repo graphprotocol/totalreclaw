@@ -23,30 +23,32 @@ export function markUserOpSent(err: unknown): unknown {
  * the sends of one UserOp: after a second send, even a refusal (for example
  * "invalid account nonce") may answer the copy while the first still lands.
  *
- * `beforeResend` throws to stop a later send (the content was forgotten since
- * the first one). The outcome is then unknown too.
+ * `beforeSend` runs right before each send and throws to stop it (the content
+ * was forgotten meanwhile). Stopped before the first send, nothing has left;
+ * stopped before a later one, the outcome is unknown.
  */
-export function userOpSends(beforeResend?: () => void): {
+export function userOpSends(beforeSend?: () => void): {
   onFetchRequest: (request: Request, init?: RequestInit) => Promise<void>;
   /** For an error thrown by the send. */
   mark: (err: unknown) => unknown;
 } {
   let sends = 0;
-  let stopped = false;
+  let stop: { error: unknown } | undefined;
   return {
     onFetchRequest: async (_request, init) => {
       if (typeof init?.body !== 'string' || !init.body.includes('"eth_sendUserOperation"')) return;
-      if (sends > 0 && beforeResend) {
-        try {
-          beforeResend();
-        } catch (err) {
-          stopped = true;
-          throw err;
-        }
+      try {
+        beforeSend?.();
+      } catch (error) {
+        stop = { error };
+        throw error;
       }
       sends++;
     },
-    mark: (err) => (sends > 1 || stopped ? markUserOpSent(err) : err),
+    mark: (err) => {
+      if (stop && sends === 0) return stop.error;
+      return sends > 1 || stop ? markUserOpSent(err) : err;
+    },
   };
 }
 

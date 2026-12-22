@@ -77,8 +77,6 @@ export interface DataEdgeRefreshOptions<C extends { dataEdgeAddress?: string }, 
   buildConfig: () => Promise<C>;
   /** Sends the write. Called with the same payloads on a retry. */
   submit: (config: C) => Promise<R>;
-  /** Called right before each send; throws to stop it (#934). */
-  beforeSend?: () => void;
   /** One uncached `/v1/billing/status` fetch, no retries. */
   refetch: () => Promise<FetchedChainConfig>;
   /** `process.env.TOTALRECLAW_DATA_EDGE_ADDRESS`. */
@@ -118,14 +116,9 @@ export async function submitWithDataEdgeRefresh<C extends { dataEdgeAddress?: st
   const now = opts.now ?? Date.now;
   const limiter = opts.limiter ?? processLimiter;
 
-  const send = (c: C): Promise<R> => {
-    opts.beforeSend?.();
-    return opts.submit(c);
-  };
-
   const config = await opts.buildConfig();
   try {
-    return await send(config);
+    return await opts.submit(config);
   } catch (err) {
     if (!isSponsorshipCallNotAllowed(err)) throw err;
 
@@ -172,6 +165,6 @@ export async function submitWithDataEdgeRefresh<C extends { dataEdgeAddress?: st
 
     // Same payloads, same ids, new target. One retry; its error is the answer.
     const retryConfig = await opts.buildConfig();
-    return send(retryConfig);
+    return opts.submit(retryConfig);
   }
 }

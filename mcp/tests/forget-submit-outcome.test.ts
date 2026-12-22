@@ -29,9 +29,9 @@ test.each([
 /** viem's own transport against a fake bundler that answers as scripted. */
 async function sendThrough(
   answers: Array<'lost' | 'refused'>,
-  beforeResend?: () => void,
+  beforeSend?: () => void,
 ): Promise<{ outcome: string; requests: number }> {
-  const sends = userOpSends(beforeResend);
+  const sends = userOpSends(beforeSend);
   let requests = 0;
   const client = createClient({
     transport: viemHttp('http://bundler.invalid', {
@@ -62,10 +62,33 @@ test('a refusal that answers a resend is unknown: the first copy may still land'
 });
 
 test('a lost write is not sent again after its forget, and counts as unknown', async () => {
+  let checks = 0;
   const stop = () => {
-    throw new Error('forgotten');
+    if (checks++ > 0) throw new Error('forgotten');
   };
   expect(await sendThrough(['lost', 'refused'], stop)).toEqual({ outcome: 'unknown', requests: 1 });
+});
+
+test('stopped right before the first send: nothing leaves, and the error is the one of the check', async () => {
+  const stopped = new Error('forgotten');
+  const sends = userOpSends(() => {
+    throw stopped;
+  });
+  let requests = 0;
+  const client = createClient({
+    transport: viemHttp('http://bundler.invalid', {
+      retryDelay: 0,
+      onFetchRequest: sends.onFetchRequest,
+      fetchFn: async () => {
+        requests++;
+        throw new TypeError('must not be reached');
+      },
+    }),
+  });
+  const request = (client as unknown as { request: (a: unknown) => Promise<unknown> }).request;
+  const err = await request({ method: 'eth_sendUserOperation', params: [] }).catch((e: unknown) => sends.mark(e));
+  expect(err).toBe(stopped);
+  expect(requests).toBe(0);
 });
 
 test('both submit paths count the sends of the UserOp', () => {
@@ -73,7 +96,7 @@ test('both submit paths count the sends of the UserOp', () => {
   // Each path builds the bundler transport with or without headers.
   expect(src.match(/onFetchRequest: sends\.onFetchRequest/g)).toHaveLength(4);
   expect(src.match(/sends\.mark\(err\)/g)).toHaveLength(2);
-  expect(src.match(/userOpSends\(config\.beforeResend\)/g)).toHaveLength(2);
+  expect(src.match(/userOpSends\(config\.beforeSend\)/g)).toHaveLength(2);
 });
 
 test('both submit paths mark an error raised while waiting for the receipt', () => {

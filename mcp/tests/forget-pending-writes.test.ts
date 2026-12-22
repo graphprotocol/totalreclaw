@@ -13,7 +13,6 @@ import {
   submitTracked,
 } from '../src/subgraph/recent-writes';
 import { forgetNotFoundResponse } from '../src/tools/forget';
-import { submitWithDataEdgeRefresh } from '../src/subgraph/dataedge-refresh';
 
 const OWNER = '0xabc';
 const rec = (id: string, blob = 'aa') => ({ id, encryptedBlob: blob, decayScore: 1, timestamp: '2026-01-02T03:04:05.000Z' });
@@ -103,29 +102,45 @@ describe('submitTracked', () => {
     expect(ids(cache.pendingFor(OWNER))).toEqual([]);
   });
 
-  test('a resend to a new DataEdge is checked again', async () => {
-    let forgotten = false;
+  test('a row not sent yet can be blocked; its batch is then never sent', async () => {
+    const cache = new RecentWrites();
     let sent = 0;
-    const state = { dataEdgeAddress: '0x01', chainId: 100 };
-    const done = submitWithDataEdgeRefresh({
-      state,
-      buildConfig: async () => ({ dataEdgeAddress: state.dataEdgeAddress }),
-      beforeSend: () => {
-        if (forgotten) throw new MemoryBeingForgottenError();
-      },
-      submit: async () => {
+    const done = submitTracked({
+      cache,
+      owner: OWNER,
+      records: [rec('new')],
+      outcome: () => 'unknown',
+      submit: async (beforeSend) => {
+        // Still being prepared: the forget stops it.
+        expect([...cache.blockUnsent(OWNER, ['new', 'other'])]).toEqual(['new']);
+        beforeSend();
         sent++;
-        // Refused before anything was sent; a forget runs before the resend.
-        forgotten = true;
-        throw Object.assign(new Error('rejected'), { data: { reason: 'sponsorship_call_not_allowed' } });
+        return { success: true };
       },
-      refetch: async () => ({ billingResolved: true, chainId: 100, dataEdgeAddress: '0x02' }),
-      envOverride: () => undefined,
-      limiter: { lastAt: null, inflight: null },
-      log: () => {},
     });
     await expect(done).rejects.toBeInstanceOf(MemoryBeingForgottenError);
-    expect(sent).toBe(1);
+    expect(sent).toBe(0);
+    expect(cache.isBlocked(OWNER, 'new')).toBe(true);
+    expect(ids(cache.pendingFor(OWNER))).toEqual([]);
+  });
+
+  test('a row that has left cannot be blocked', async () => {
+    const cache = new RecentWrites();
+    await expect(
+      submitTracked({
+        cache,
+        owner: OWNER,
+        records: [rec('new')],
+        outcome: () => 'unknown',
+        submit: async (beforeSend) => {
+          beforeSend();
+          expect([...cache.blockUnsent(OWNER, ['new'])]).toEqual([]);
+          throw new Error('no receipt');
+        },
+      }),
+    ).rejects.toThrow('no receipt');
+    expect(cache.isBlocked(OWNER, 'new')).toBe(false);
+    expect(ids(cache.pendingFor(OWNER))).toEqual(['new']);
   });
 
   test('a forget between the check and the send: the neighbours are sent, the forgotten one is not', async () => {
@@ -203,9 +218,10 @@ describe('every fact write of the server is tracked', () => {
 
   test('remember and debrief are checked again before each send; forgets run one at a time', () => {
     const src = read('index.ts');
-    expect(src).toContain('beforeSend,');
+    expect(src).toContain('block: (ids) => recentWrites.blockUnsent(');
     expect(src.match(/sendUnblocked\(/g)!.length).toBeGreaterThanOrEqual(2);
-    expect(src).toContain('beforeResend: beforeSend');
+    expect(src).toContain('{ ...config, beforeSend }');
+    expect(src.match(/recentWrites\.isBlocked\(/g)!.length).toBeGreaterThanOrEqual(2);
     expect(src).toContain('return oneForgetAtATime(() => ');
   });
 

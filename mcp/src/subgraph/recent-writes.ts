@@ -43,6 +43,10 @@ export class RecentWrites {
   private pending = new Map<string, Stamped<SubgraphSearchFact>>();
   /** Ids a running forget is removing, with the number of forgets that hold each. */
   private removing = new Map<string, number>();
+  /** Pending rows whose UserOp is going out: they can no longer be stopped. */
+  private sent = new Set<string>();
+  /** Rows a forget stopped before they left: they are never sent. */
+  private blocked = new Set<string>();
 
   constructor(opts: { ttlMs?: number; maxEntries?: number; now?: () => number } = {}) {
     this.ttlMs = opts.ttlMs ?? RECENT_WRITES_TTL_MS;
@@ -86,6 +90,7 @@ export class RecentWrites {
     const k = this.key(owner, input.id);
     this.tombstones.delete(k);
     this.pending.delete(k);
+    this.sent.delete(k);
     this.entries.delete(k);
     this.entries.set(k, { at: this.now(), value: this.row(input) });
     this.prune();
@@ -105,7 +110,32 @@ export class RecentWrites {
   }
 
   dropPending(owner: string, factId: string): void {
-    this.pending.delete(this.key(owner, factId));
+    const k = this.key(owner, factId);
+    this.pending.delete(k);
+    this.sent.delete(k);
+  }
+
+  /** The UserOp that writes these pending rows is being sent now. */
+  markSent(owner: string, factIds: string[]): void {
+    for (const id of factIds) this.sent.add(this.key(owner, id));
+  }
+
+  /** Stop the pending rows among `factIds` that have not left. Returns their ids. */
+  blockUnsent(owner: string, factIds: string[]): Set<string> {
+    this.prune();
+    const out = new Set<string>();
+    for (const id of factIds) {
+      const k = this.key(owner, id);
+      if (!this.pending.has(k) || this.sent.has(k)) continue;
+      this.pending.delete(k);
+      this.blocked.add(k);
+      out.add(id);
+    }
+    return out;
+  }
+
+  isBlocked(owner: string, factId: string): boolean {
+    return this.blocked.has(this.key(owner, factId));
   }
 
   /** Mark ids a forget is about to remove. Call the result when it is done. */
@@ -173,6 +203,8 @@ export class RecentWrites {
     this.tombstones.clear();
     this.pending.clear();
     this.removing.clear();
+    this.sent.clear();
+    this.blocked.clear();
   }
 }
 
@@ -230,9 +262,10 @@ export async function sendUnblocked<T, R>(opts: {
 /**
  * Send a batch that writes new rows. The rows are pending while it is sent,
  * and stay pending when the outcome is unknown. `submit` must call
- * `beforeSend` right before each send: it stops a rewrite (`replaces`: the id
- * whose content the new row copies) of a memory that is being forgotten or
- * was just removed, and a batch that `blocked` now refuses.
+ * `beforeSend` right before each send of the UserOp: it stops a rewrite
+ * (`replaces`: the id whose content the new row copies) of a memory that is
+ * being forgotten or was just removed, a row a forget blocked, and a batch
+ * that `blocked` now refuses.
  */
 export async function submitTracked<R extends { success: boolean }>(opts: {
   cache: RecentWrites;
@@ -246,15 +279,19 @@ export async function submitTracked<R extends { success: boolean }>(opts: {
   blocked?: () => boolean;
 }): Promise<R> {
   const { cache, owner, records, replaces, blocked } = opts;
-  const beforeSend = () => {
+  const fresh = records.filter((p) => p.encryptedBlob !== TOMBSTONE_BLOB_HEX);
+  const check = () => {
     if (replaces && (cache.isRemoving(owner, replaces) || cache.isTombstoned(owner, replaces))) {
       throw new MemoryBeingForgottenError();
     }
-    if (blocked?.()) throw new MemoryBeingForgottenError();
+    if (fresh.some((p) => cache.isBlocked(owner, p.id)) || blocked?.()) throw new MemoryBeingForgottenError();
   };
-  beforeSend();
-  const fresh = records.filter((p) => p.encryptedBlob !== TOMBSTONE_BLOB_HEX);
+  check();
   for (const p of fresh) cache.recordPending(owner, p);
+  const beforeSend = () => {
+    check();
+    cache.markSent(owner, fresh.map((p) => p.id));
+  };
   const drop = () => fresh.forEach((p) => cache.dropPending(owner, p.id));
   let result: R;
   try {

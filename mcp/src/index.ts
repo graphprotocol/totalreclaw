@@ -520,9 +520,8 @@ const DATA_EDGE_REFRESH_RETRY = { attempts: 1, timeoutMs: 8000, backoffMs: [] as
 function submitBatchForState(state: SubgraphState, payloads: Buffer[], beforeSend?: () => void) {
   return submitWithDataEdgeRefresh({
     state,
-    beforeSend,
     buildConfig: () => writeConfigFor(state),
-    submit: (config) => submitFactBatchOnChain(payloads, { ...config, beforeResend: beforeSend }),
+    submit: (config) => submitFactBatchOnChain(payloads, { ...config, beforeSend }),
     refetch: () => lookupChainConfig(state, 'DataEdge re-read: ', DATA_EDGE_REFRESH_RETRY),
     envOverride: () => process.env.TOTALRECLAW_DATA_EDGE_ADDRESS,
   });
@@ -1489,6 +1488,7 @@ async function handleRememberSubgraph(
   type FactGroup = (typeof factGroups)[number];
   const nowForgotten = (g: FactGroup | null): boolean => {
     if (!g) return false;
+    if (recentWrites.isBlocked(state.smartAccountAddress, g.factId)) return true;
     const exempt = forgetState.get(g.item)?.exemptIds;
     const entries = forgottenList.entries().filter((e) => !exempt?.has(e.id));
     return mustDrop(forgetCore(), { text: g.item.text, embedding: g.embedding }, entries);
@@ -1751,6 +1751,7 @@ async function handleDebriefSubgraph(
     const out = await sendUnblocked({
       items,
       forgotten: ({ meta: m }) =>
+        recentWrites.isBlocked(state.smartAccountAddress, m.factId) ||
         mustDrop(forgetCore(), { text: m.text, embedding: m.embedding, summaryBlob: m.blob }, forgottenList.entries()),
       dropped: (item) => {
         unsent.delete(item);
@@ -2126,6 +2127,7 @@ async function handleForgetSubgraph(
           },
           submit: (payloads) => sendTracked(state, payloads),
           pendingRows: () => recentWrites.pendingFor(state.smartAccountAddress),
+          block: (ids) => recentWrites.blockUnsent(state.smartAccountAddress, ids),
           markRemoving: (ids) => recentWrites.markRemoving(state.smartAccountAddress, ids),
           submitOutcome,
           isQuotaError: isQuotaExceededError,

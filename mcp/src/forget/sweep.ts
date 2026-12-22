@@ -77,6 +77,11 @@ export interface SweepDeps {
   removedElsewhere(id: string): Promise<boolean>;
   /** Rows this process is sending, or sent with an unknown outcome. */
   pendingRows(): VaultRow[];
+  /**
+   * Stop the pending writes among `ids` whose UserOp has not left yet, and
+   * return their ids. One that has left may still land.
+   */
+  block(ids: string[]): Set<string>;
   /** Mark ids before they are removed, so that no rewrite copies them. Returns the release. */
   markRemoving(ids: string[]): () => void;
   /** True for an id this process tombstoned recently (the subgraph may lag). */
@@ -364,11 +369,18 @@ function hitIds(core: SweepCore, rows: Row[], entry: ForgottenEntry): Set<string
   return out;
 }
 
+interface Late {
+  items: RemainingItem[];
+  /** True when one of them has left and its fate is unknown. */
+  underWay: boolean;
+}
+
 /**
  * Writes that appeared since the read (a retype, pin or running write of this
- * process), and writes of unknown outcome, that state the forgotten fact or
- * copy a removed row. A write of unknown outcome is listed even when the batch
- * removed it: it may still land afterwards.
+ * process), and writes of unknown outcome, that state the forgotten fact, copy
+ * a removed row or replaced one. A write that has not left is stopped instead.
+ * A write of unknown outcome is listed even when the batch removed it: it may
+ * still land afterwards.
  */
 function lateRows(
   deps: SweepDeps,
@@ -376,7 +388,8 @@ function lateRows(
   ours: Set<string>,
   entry: ForgottenEntry,
   removedTexts: Set<string>,
-): RemainingItem[] {
+  removedIds: Set<string>,
+): Late {
   const pending = deps.pendingRows();
   const unknown = new Set(pending.map((r) => toPayloadId(deps.owner, r.id)));
   const late = new Map<string, Row>();
@@ -391,15 +404,22 @@ function lateRows(
       // Our own write that we cannot read back: nothing to compare.
     }
   }
-  if (late.size === 0) return [];
+  if (late.size === 0) return { items: [], underWay: false };
   const rows = [...late.values()];
   const hits = hitIds(deps.core, rows, entry);
-  return rows
-    .filter((r) => {
-      const text = blobText(r.blob) ?? '';
-      return hits.has(r.id) || removedTexts.has(text) || checkWrite(deps.core, text, null, [entry]) !== null;
-    })
-    .map((r) => remainingItem(deps.core, r));
+  const found = rows.filter((r) => {
+    const text = blobText(r.blob) ?? '';
+    const old = replacedId(r);
+    return (
+      hits.has(r.id) ||
+      removedTexts.has(text) ||
+      (old !== null && removedIds.has(old)) ||
+      checkWrite(deps.core, text, null, [entry]) !== null
+    );
+  });
+  const stopped = deps.block(found.filter((r) => unknown.has(r.id)).map((r) => r.id));
+  const left = found.filter((r) => !stopped.has(r.id));
+  return { items: left.map((r) => remainingItem(deps.core, r)), underWay: left.some((r) => unknown.has(r.id)) };
 }
 
 function remainingItem(core: SweepCore, row: Row): RemainingItem {
@@ -459,24 +479,24 @@ async function removeAlone(
     isSummary?: boolean;
     wasPinned: boolean;
     /** Rows that replaced the target (a pin or retype under way): they stay. */
-    copies?: () => RemainingItem[];
+    copies?: () => Late;
   },
 ): Promise<SweepOutcome> {
   const all = [...(target.active ? [target.id] : []), ...opts.digests];
   const ids = all.slice(0, MAX_BATCH_CALLS);
   const base = { isSummary: opts.isSummary, unreadable: opts.unreadable, wasPinned: opts.wasPinned };
-  const left = (): RemainingItem[] => [
-    ...all.slice(MAX_BATCH_CALLS).map((id) => ({ id, text: '', kind: 'digest', pinned: false })),
-    ...(opts.copies?.() ?? []),
-  ];
   const removed = (extra: Omit<Report, 'deleted'>): SweepOutcome => {
-    const remaining = left();
+    const copies = opts.copies?.() ?? { items: [], underWay: false };
+    const remaining = [
+      ...all.slice(MAX_BATCH_CALLS).map((id) => ({ id, text: '', kind: 'digest', pinned: false })),
+      ...copies.items,
+    ];
     return outcome(deps.core, {
       ...base,
       deleted: true,
       remaining,
       ...extra,
-      reason: opts.reason ?? (remaining.length > 0 ? 'remaining' : undefined),
+      reason: copies.underWay ? 'write_unknown' : opts.reason ?? (remaining.length > 0 ? 'remaining' : undefined),
     });
   };
   if (ids.length === 0) return removed({});
@@ -561,11 +581,12 @@ export async function completeForget(
   const kind = targetBlob !== null ? core.rowKind(targetBlob) : null;
   if (kind === 'summary' || kind === 'digest') {
     const digests = vault.rows.filter((r) => r.id !== target.id && core.rowKind(r.blob) === 'digest').map((r) => r.id);
-    const copies = (): RemainingItem[] => {
+    const copies = (): Late => {
       const found = new Map<string, Row>();
       for (const r of vault.rows) if (replacedId(r) === target.id) found.set(r.id, r);
       // Also writes that started after the read.
-      for (const r of deps.pendingRows()) {
+      const pending = deps.pendingRows();
+      for (const r of pending) {
         const id = toPayloadId(deps.owner, r.id);
         try {
           const row = { id, hex: r.encryptedBlob, blob: crypto.decryptBlob(r.encryptedBlob) } as Row;
@@ -574,7 +595,10 @@ export async function completeForget(
           // Our own write that we cannot read back.
         }
       }
-      return [...found.values()].map((r) => remainingItem(core, r));
+      const unknown = new Set(pending.map((r) => toPayloadId(deps.owner, r.id)));
+      const stopped = deps.block([...found.keys()].filter((id) => unknown.has(id)));
+      const rows = [...found.values()].filter((r) => !stopped.has(r.id));
+      return { items: rows.map((r) => remainingItem(core, r)), underWay: rows.some((r) => unknown.has(r.id)) };
     };
     return removeAlone(deps, goal, { digests, isSummary: kind === 'summary', wasPinned, copies });
   }
@@ -613,7 +637,22 @@ export async function completeForget(
     return alone;
   }
 
-  const byId = new Map(vault.rows.map((r) => [r.id, r]));
+  // Writes of this process that have not left are stopped, not swept: those
+  // the plan names, and those that replaced the target or a row it changes.
+  const queued = new Set(vault.rows.filter((r) => r.source === 'pending').map((r) => r.id));
+  const changed = new Set([target.id, ...plan.tombstone, ...plan.rewrite.map((r) => r.id)]);
+  const planned = new Set([
+    ...changed,
+    ...plan.remaining.map((r) => r.id),
+    ...vault.rows.filter((r) => changed.has(replacedId(r) ?? '')).map((r) => r.id),
+  ]);
+  const stopped = deps.block([...planned].filter((id) => queued.has(id)));
+  plan.tombstone = plan.tombstone.filter((id) => !stopped.has(id));
+  plan.rewrite = plan.rewrite.filter((r) => !stopped.has(r.id));
+  plan.remaining = plan.remaining.filter((r) => !stopped.has(r.id));
+  const rows = vault.rows.filter((r) => !stopped.has(r.id));
+
+  const byId = new Map(rows.map((r) => [r.id, r]));
   const emptied = new Set(plan.emptied.map((e) => e.id));
   const remaining: RemainingItem[] = [...plan.remaining];
   const batch: FactPayload[] = plan.tombstone.map((id) => tombstonePayload(deps.owner, id));
@@ -623,7 +662,8 @@ export async function completeForget(
   // is written, so that there is never a second one.
   const stored = new Map<string, string>();
   const underWay = new Set<string>();
-  for (const row of vault.rows) {
+  let unconfirmed = false;
+  for (const row of rows) {
     const old = replacedId(row);
     if (old === null) continue;
     if (row.source === 'pending') underWay.add(old);
@@ -639,6 +679,7 @@ export async function completeForget(
       continue;
     }
     if (underWay.has(r.id)) {
+      unconfirmed = true;
       remaining.push(remainingItem(core, old));
       continue;
     }
@@ -714,13 +755,21 @@ export async function completeForget(
     [entry.text, ...plan.tombstone.map((id) => blobText(byId.get(id)?.blob ?? ''))].filter((t): t is string => !!t),
   );
   const listedIds = new Set(remaining.map((r) => r.id));
-  remaining.push(...lateRows(deps, vault, ours, entry, removedTexts).filter((r) => !listedIds.has(r.id)));
+  const late = lateRows(deps, vault, ours, entry, removedTexts, new Set([target.id, ...plan.tombstone]));
+  remaining.push(...late.items.filter((r) => !listedIds.has(r.id)));
 
   // An unreadable row that the batch removed is gone.
   const gone = new Set(written === 'all' ? plan.tombstone : written === 'target' ? [target.id] : []);
   const unreadable = [...new Set([...plan.unreadable, ...vault.unreadable])].filter((id) => !gone.has(id)).length;
   const reason: ForgetReason | undefined =
-    failure ?? (unreadable > 0 || plan.weak_target ? 'unreadable' : remaining.length > 0 ? 'remaining' : undefined);
+    failure ??
+    (unconfirmed || late.underWay
+      ? 'write_unknown'
+      : unreadable > 0 || plan.weak_target
+        ? 'unreadable'
+        : remaining.length > 0
+          ? 'remaining'
+          : undefined);
 
   const writesUsed = written === 'all' ? batch.length : written === 'target' ? 1 : 0;
   return outcome(core, {
