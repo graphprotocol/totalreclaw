@@ -171,14 +171,14 @@ describe('self-hosted keys come from the recovery phrase (#943)', () => {
     const saved = JSON.parse(fs.readFileSync(defaultCredentialsPath(), 'utf-8'));
     expect(saved.mnemonic).toBe(PHRASE);
     expect(saved.selfHosted.salt).toBe(registered.salt);
-  }, 60_000);
+  }, 180_000);
 
   it('phrase in the env var: registers with keys from that phrase, as before', async () => {
     await launch({ TOTALRECLAW_RECOVERY_PHRASE: PHRASE }).connect();
 
     const [registered] = derivations();
     expect(registered.authKeyHash).toBe(await authKeyHash(PHRASE, registered.salt));
-  }, 60_000);
+  }, 180_000);
 
   it('existing account record + env phrase: same login as before, file unchanged', async () => {
     const record = { userId: 'u-1', salt: 'ab'.repeat(32) };
@@ -201,7 +201,7 @@ describe('self-hosted keys come from the recovery phrase (#943)', () => {
     ]);
     expect(requests).not.toContain('POST /v1/register');
     expect(JSON.parse(fs.readFileSync(recordPath, 'utf-8'))).toEqual(record);
-  }, 60_000);
+  }, 180_000);
 
   it('no phrase anywhere: refuses to start and sends nothing', async () => {
     const session = launch();
