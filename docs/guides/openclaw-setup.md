@@ -36,7 +36,7 @@ Install TotalReclaw RC <version> against the staging relay (TOTALRECLAW_SERVER_U
 
 The agent exports `TOTALRECLAW_SERVER_URL=https://api-staging.totalreclaw.xyz` in the install / setup shell before any TotalReclaw command. Without this env var, both stable AND RC installs default to the production relay `api.totalreclaw.xyz`.
 
-> If QA drives the standalone `tr` CLI directly (`node .../dist/cli/tr-cli.js`, e.g. the pair fallback), also export `TOTALRECLAW_DATA_EDGE_ADDRESS=0xd3Dce61eDBCFc76c781a617BEd722bBDC23a57C6` — the CLI never fetches billing, so it silently defaults to the **production** DataEdge even with `TOTALRECLAW_SERVER_URL` on staging, and its writes land on production chain data.
+> The standalone CLI (`node .../dist/cli/tr-cli.js`) asks the relay at `TOTALRECLAW_SERVER_URL` which DataEdge contract to write to. No extra export is needed. If the relay does not answer with a valid address and chain, `remember`, `forget`, `pin`, `unpin`, `retype` and `set_scope` stop without writing. `export` only reads and still works.
 
 ## What this is and where it comes from
 
