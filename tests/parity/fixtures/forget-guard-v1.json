@@ -837,6 +837,22 @@
     {
       "text": "",
       "expected": false
+    },
+    {
+      "text": "User wants removal of the asbestos roof before June",
+      "expected": false
+    },
+    {
+      "text": "User requested removal of the old wallpaper. The memory of the house is happy.",
+      "expected": false
+    },
+    {
+      "text": "User wants the removal of that memory",
+      "expected": true
+    },
+    {
+      "text": "User requested removal of the peanut allergy from the vault",
+      "expected": true
     }
   ],
   "token_cases": [
@@ -1228,6 +1244,17 @@
         }
       ],
       "text": "",
+      "expected": null
+    },
+    {
+      "name": "two_of_five_words_is_not_half",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User grows tomatoes, basil, mint and parsley"
+        }
+      ],
+      "text": "User bought basil and mint",
       "expected": null
     },
     {
@@ -1985,6 +2012,24 @@
       "name": "empty",
       "text": "   ",
       "expected": []
+    },
+    {
+      "name": "chinese_and_japanese_stops_need_no_space",
+      "text": "用户对花生过敏。我们讨论了预算！好吗？完",
+      "expected": [
+        "用户对花生过敏。",
+        "我们讨论了预算！",
+        "好吗？",
+        "完"
+      ]
+    },
+    {
+      "name": "a_chinese_closing_bracket_stays_with_its_unit",
+      "text": "「好。」然后",
+      "expected": [
+        "「好。」",
+        "然后"
+      ]
     }
   ],
   "write_cases": [

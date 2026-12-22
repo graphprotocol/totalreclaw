@@ -304,6 +304,12 @@ pub fn wasm_row_hits(blob: &str, entries_json: &str) -> Result<bool, JsError> {
     crate::forget_sweep::row_hits_json(blob, entries_json).map_err(|e| JsError::new(&e))
 }
 
+/// The ids of the rows that hit a forgotten entry, as a JSON array.
+#[wasm_bindgen(js_name = "rowsHits")]
+pub fn wasm_rows_hits(rows_json: &str, entries_json: &str) -> Result<String, JsError> {
+    crate::forget_sweep::rows_hits_json(rows_json, entries_json).map_err(|e| JsError::new(&e))
+}
+
 /// A summary without its forgotten parts: `{ blob, dropped }` as JSON, or
 /// `"null"` when nothing is left.
 #[wasm_bindgen(js_name = "cleanSummary")]

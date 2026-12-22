@@ -10,6 +10,8 @@
    "target_active": true,
    "rows": [],
    "expected": {
+    "unreadable": [],
+    "weak_target": false,
     "tombstone": [
      "t"
     ],
@@ -33,6 +35,8 @@
     }
    ],
    "expected": {
+    "unreadable": [],
+    "weak_target": false,
     "tombstone": [
      "t"
     ],
@@ -56,6 +60,8 @@
     }
    ],
    "expected": {
+    "unreadable": [],
+    "weak_target": false,
     "tombstone": [
      "c"
     ],
@@ -79,6 +85,8 @@
     }
    ],
    "expected": {
+    "unreadable": [],
+    "weak_target": false,
     "tombstone": [
      "t"
     ],
@@ -108,6 +116,8 @@
     }
    ],
    "expected": {
+    "unreadable": [],
+    "weak_target": false,
     "tombstone": [
      "t"
     ],
@@ -137,6 +147,8 @@
     }
    ],
    "expected": {
+    "unreadable": [],
+    "weak_target": false,
     "tombstone": [
      "t",
      "c"
@@ -161,6 +173,8 @@
     }
    ],
    "expected": {
+    "unreadable": [],
+    "weak_target": false,
     "tombstone": [
      "t",
      "c"
@@ -185,6 +199,8 @@
     }
    ],
    "expected": {
+    "unreadable": [],
+    "weak_target": false,
     "tombstone": [
      "t",
      "c"
@@ -209,6 +225,8 @@
     }
    ],
    "expected": {
+    "unreadable": [],
+    "weak_target": false,
     "tombstone": [
      "t"
     ],
@@ -238,6 +256,8 @@
     }
    ],
    "expected": {
+    "unreadable": [],
+    "weak_target": false,
     "tombstone": [
      "t"
     ],
@@ -267,12 +287,19 @@
     }
    ],
    "expected": {
+    "unreadable": [],
+    "weak_target": false,
     "tombstone": [
-     "t",
-     "o"
+     "t"
     ],
     "rewrite": [],
-    "remaining": [],
+    "remaining": [
+     {
+      "id": "o",
+      "kind": "fact",
+      "pinned": false
+     }
+    ],
     "similar": []
    }
   },
@@ -291,6 +318,8 @@
     }
    ],
    "expected": {
+    "unreadable": [],
+    "weak_target": false,
     "tombstone": [
      "t"
     ],
@@ -320,6 +349,8 @@
     }
    ],
    "expected": {
+    "unreadable": [],
+    "weak_target": false,
     "tombstone": [
      "t"
     ],
@@ -343,6 +374,8 @@
     }
    ],
    "expected": {
+    "unreadable": [],
+    "weak_target": false,
     "tombstone": [
      "t"
     ],
@@ -372,6 +405,8 @@
     }
    ],
    "expected": {
+    "unreadable": [],
+    "weak_target": false,
     "tombstone": [
      "t"
     ],
@@ -387,7 +422,7 @@
    }
   },
   {
-   "name": "ignored_metadata_keys",
+   "name": "ignored_id_keys",
    "target": {
     "id": "t",
     "text": "User is vegetarian"
@@ -396,11 +431,13 @@
    "rows": [
     {
      "id": "r",
-     "blob": "{\"id\":\"blob-id\",\"text\":\"User plays chess\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"session_id\":\"vegetarian\",\"import_source\":\"vegetarian\",\"source_message_ids\":[\"vegetarian\"],\"subtype\":\"vegetarian\"}}",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User plays chess\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"superseded_by\":\"vegetarian\",\"metadata\":{\"session_id\":\"vegetarian\",\"source_message_ids\":[\"vegetarian\"],\"subtype\":\"vegetarian\"}}",
      "cosine": null
     }
    ],
    "expected": {
+    "unreadable": [],
+    "weak_target": false,
     "tombstone": [
      "t"
     ],
@@ -424,6 +461,8 @@
     }
    ],
    "expected": {
+    "unreadable": [],
+    "weak_target": false,
     "tombstone": [
      "t"
     ],
@@ -473,6 +512,8 @@
     }
    ],
    "expected": {
+    "unreadable": [],
+    "weak_target": false,
     "tombstone": [
      "t"
     ],
@@ -500,6 +541,8 @@
     }
    ],
    "expected": {
+    "unreadable": [],
+    "weak_target": false,
     "tombstone": [
      "t",
      "d"
@@ -524,13 +567,17 @@
     }
    ],
    "expected": {
+    "unreadable": [],
+    "weak_target": false,
     "tombstone": [
      "t"
     ],
     "rewrite": [
      {
       "id": "s",
-      "dropped": 1
+      "dropped": [
+       "User is vegetarian."
+      ]
      }
     ],
     "remaining": [],
@@ -552,6 +599,8 @@
     }
    ],
    "expected": {
+    "unreadable": [],
+    "weak_target": false,
     "tombstone": [
      "t"
     ],
@@ -575,6 +624,8 @@
     }
    ],
    "expected": {
+    "unreadable": [],
+    "weak_target": false,
     "tombstone": [
      "t"
     ],
@@ -604,6 +655,8 @@
     }
    ],
    "expected": {
+    "unreadable": [],
+    "weak_target": false,
     "tombstone": [
      "t",
      "s"
@@ -628,13 +681,17 @@
     }
    ],
    "expected": {
+    "unreadable": [],
+    "weak_target": false,
     "tombstone": [
      "t"
     ],
     "rewrite": [
      {
       "id": "s",
-      "dropped": 1
+      "dropped": [
+       "Vegetarian recipes"
+      ]
      }
     ],
     "remaining": [],
@@ -656,13 +713,17 @@
     }
    ],
    "expected": {
+    "unreadable": [],
+    "weak_target": false,
     "tombstone": [
      "t"
     ],
     "rewrite": [
      {
       "id": "s",
-      "dropped": 1
+      "dropped": [
+       "scuba diving certification"
+      ]
      }
     ],
     "remaining": [],
@@ -684,13 +745,17 @@
     }
    ],
    "expected": {
+    "unreadable": [],
+    "weak_target": false,
     "tombstone": [
      "t"
     ],
     "rewrite": [
      {
       "id": "s",
-      "dropped": 1
+      "dropped": [
+       "notes/scuba-diving-certification.md"
+      ]
      }
     ],
     "remaining": [],
@@ -712,13 +777,17 @@
     }
    ],
    "expected": {
+    "unreadable": [],
+    "weak_target": false,
     "tombstone": [
      "t"
     ],
     "rewrite": [
      {
       "id": "s",
-      "dropped": 1
+      "dropped": [
+       "User is vegetarian."
+      ]
      }
     ],
     "remaining": [],
@@ -740,6 +809,8 @@
     }
    ],
    "expected": {
+    "unreadable": [],
+    "weak_target": false,
     "tombstone": [
      "t"
     ],
@@ -864,6 +935,8 @@
     }
    ],
    "expected": {
+    "unreadable": [],
+    "weak_target": false,
     "tombstone": [
      "t",
      "c00",
@@ -947,6 +1020,8 @@
     }
    ],
    "expected": {
+    "unreadable": [],
+    "weak_target": false,
     "tombstone": [
      "t",
      "d",
@@ -974,13 +1049,17 @@
     }
    ],
    "expected": {
+    "unreadable": [],
+    "weak_target": false,
     "tombstone": [
      "t"
     ],
     "rewrite": [
      {
       "id": "s",
-      "dropped": 1
+      "dropped": [
+       "User is vegetarian."
+      ]
      }
     ],
     "remaining": [],
@@ -1037,17 +1116,23 @@
     }
    ],
    "expected": {
+    "unreadable": [],
+    "weak_target": false,
     "tombstone": [
      "t"
     ],
     "rewrite": [
      {
       "id": "s8",
-      "dropped": 1
+      "dropped": [
+       "User is vegetarian."
+      ]
      },
      {
       "id": "s7",
-      "dropped": 1
+      "dropped": [
+       "User is vegetarian."
+      ]
      }
     ],
     "remaining": [
@@ -1105,9 +1190,766 @@
     }
    ],
    "expected": {
+    "unreadable": [],
+    "weak_target": true,
     "tombstone": [
      "t",
      "c"
+    ],
+    "rewrite": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "target_with_short_words_only",
+   "target": {
+    "id": "t",
+    "text": "User uses Go"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "o",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User uses Go daily\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": true,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "removal_of_a_roof",
+   "target": {
+    "id": "t",
+    "text": "User lives in Lisbon"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "r",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User lives in Lisbon and wants removal of the asbestos roof before June\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [
+     {
+      "id": "r",
+      "kind": "fact",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "a_memory_foam_mattress",
+   "target": {
+    "id": "t",
+    "text": "User lives in Lisbon"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "r",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User lives in Lisbon and removed the memory foam mattress\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [
+     {
+      "id": "r",
+      "kind": "fact",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "forget_their_ex",
+   "target": {
+    "id": "t",
+    "text": "User lives in Lisbon"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "r",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User wants to forget their ex who lives in Lisbon and starts a new job at Acme on 3 May\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [
+     {
+      "id": "r",
+      "kind": "fact",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "relation_word_in_the_clause",
+   "target": {
+    "id": "t",
+    "text": "User is allergic to peanuts"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "r",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is allergic to peanuts like their son\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [
+     {
+      "id": "r",
+      "kind": "fact",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "relation_word_joined_subject",
+   "target": {
+    "id": "t",
+    "text": "User moved to Lisbon"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "r",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User and their wife moved to Lisbon\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [
+     {
+      "id": "r",
+      "kind": "fact",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "relation_word_in_a_summary",
+   "target": {
+    "id": "t",
+    "text": "User moved to Lisbon"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"Chess night. User and their wife moved to Lisbon.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [
+     {
+      "id": "s",
+      "kind": "summary",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "fact_with_one_sentence_of_the_target",
+   "target": {
+    "id": "t",
+    "text": "User has bipolar disorder. Takes lithium since 2019. Sees Dr. Moreau every Tuesday."
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "r",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"Takes lithium since 2019.\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [
+     {
+      "id": "r",
+      "kind": "fact",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "summary_copy_of_three_sentences",
+   "target": {
+    "id": "t",
+    "text": "User has bipolar disorder. Takes lithium since 2019. Sees Dr. Moreau every Tuesday."
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User talked about life. User has bipolar disorder. Takes lithium since 2019. Sees Dr. Moreau every Tuesday.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [
+     {
+      "id": "s",
+      "dropped": [
+       "User has bipolar disorder.",
+       "Takes lithium since 2019.",
+       "Sees Dr. Moreau every Tuesday."
+      ]
+     }
+    ],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "summary_copy_split_at_a_semicolon",
+   "target": {
+    "id": "t",
+    "text": "User was diagnosed with HIV in March 2024; takes Biktarvy daily at home every morning before work."
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"We talked. User was diagnosed with HIV in March 2024; takes Biktarvy daily at home every morning before work.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [
+     {
+      "id": "s",
+      "dropped": [
+       "User was diagnosed with HIV in March 2024;",
+       "takes Biktarvy daily at home every morning before work."
+      ]
+     }
+    ],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "summary_hits_only_as_a_whole",
+   "target": {
+    "id": "t",
+    "text": "User has bipolar disorder and takes lithium since 2019"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"We talked about bipolar. Then a disorder came up. Something on lithium. It was 2019.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [
+     {
+      "id": "s",
+      "kind": "summary",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "cleaned_summary_still_hits",
+   "target": {
+    "id": "t",
+    "text": "User is allergic to peanuts"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is allergic to peanuts. Allergic reactions were discussed. Peanuts came up.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [
+     {
+      "id": "s",
+      "kind": "summary",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "chinese_summary_loses_one_sentence",
+   "target": {
+    "id": "t",
+    "text": "用户对花生过敏。"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"我们讨论了预算。用户对花生过敏。然后我们去吃饭。\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [
+     {
+      "id": "s",
+      "dropped": [
+       "用户对花生过敏。"
+      ]
+     }
+    ],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "hit_only_in_entity_role",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "r",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"Saturday plans\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"entities\":[{\"name\":\"Ana\",\"type\":\"person\",\"role\":\"User is vegetarian\"}]}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [
+     {
+      "id": "r",
+      "kind": "fact",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "hit_only_in_agent_name",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "r",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"Saturday plans\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"agent_name\":\"vegetarian-bot\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [
+     {
+      "id": "r",
+      "kind": "fact",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "hit_only_in_import_source",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "r",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"Saturday plans\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"import_source\":\"vegetarian\"}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [
+     {
+      "id": "r",
+      "kind": "fact",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "hit_only_in_a_nested_value",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "r",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"Saturday plans\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"extra\":{\"list\":[[\"User is vegetarian\"]]}}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [
+     {
+      "id": "r",
+      "kind": "fact",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "hit_only_in_an_unknown_key",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "r",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"Saturday plans\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"future\":{\"note\":\"User is vegetarian\"}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [
+     {
+      "id": "r",
+      "kind": "fact",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "summary_with_a_hit_it_cannot_clean",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"We planned a trip.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\"},\"agent_name\":\"vegetarian-bot\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [
+     {
+      "id": "s",
+      "kind": "summary",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "hex_blob",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "x",
+     "blob": "0x8f3a9c",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [
+     "x"
+    ],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "text_under_another_key",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "x",
+     "blob": "{\"body\":\"User is vegetarian\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [
+     "x"
+    ],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [
+     {
+      "id": "x",
+      "kind": "fact",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "text_is_not_a_string",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "x",
+     "blob": "{\"text\":5}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [
+     "x"
+    ],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "half_an_emoji_in_the_text",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "x",
+     "blob": "{\"text\":\"hi \\ud83d there\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [
+     "x"
+    ],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "half_an_emoji_in_a_list",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "x",
+     "blob": "{\"text\":\"Saturday\",\"metadata\":{\"topics_discussed\":[\"a \\ud83d\"]}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [
+     "x"
+    ],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "target_row_still_there",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": false,
+   "rows": [
+    {
+     "id": "t",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
     ],
     "rewrite": [],
     "remaining": [],
@@ -1126,7 +1968,13 @@
    ],
    "blob": "{\"id\":\"old\",\"text\":\"We planned a trip.\\nUser is vegetarian.\\nWe booked a hotel.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"embedding_model_id\":\"m\",\"metadata\":{\"session_id\":\"s-1\",\"title\":\"Week plan\",\"key_outcomes\":[\"Booked the hotel\",\"Menu is vegetarian\"],\"open_threads\":[\"Vegetarian restaurant list\"]},\"reasoning\":\"User is vegetarian\",\"entities\":[{\"name\":\"vegetarian\",\"type\":\"concept\"}],\"unknown_key\":{\"keep\":[\"vegetarian\"]},\"importance\":8,\"agent_name\":\"vegetarian-bot\"}",
    "expected": {
-    "dropped": 5,
+    "dropped": [
+     "User is vegetarian.",
+     "User is vegetarian",
+     "vegetarian",
+     "Menu is vegetarian",
+     "Vegetarian restaurant list"
+    ],
     "blob": {
      "id": "old",
      "text": "We planned a trip.\nWe booked a hotel.",
@@ -1153,14 +2001,14 @@
    }
   },
   {
-   "name": "drops_forget_requests",
+   "name": "a_forget_request_that_does_not_hit_stays",
    "entries": [],
    "blob": "{\"id\":\"old\",\"text\":\"We planned a trip. User asked to forget their address.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"embedding_model_id\":\"m\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
    "expected": {
-    "dropped": 1,
+    "dropped": [],
     "blob": {
      "id": "old",
-     "text": "We planned a trip.",
+     "text": "We planned a trip. User asked to forget their address.",
      "type": "summary",
      "source": "derived",
      "created_at": "2026-01-01T00:00:00Z",
@@ -1182,7 +2030,9 @@
    ],
    "blob": "{\"id\":\"old\",\"text\":\"Dinner is set; User hates cilantro — so no salsa.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"embedding_model_id\":\"m\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
    "expected": {
-    "dropped": 1,
+    "dropped": [
+     "User hates cilantro"
+    ],
     "blob": {
      "id": "old",
      "text": "Dinner is set; so no salsa.",
@@ -1207,7 +2057,9 @@
    ],
    "blob": "{\"id\":\"old\",\"text\":\"Topics covered:\\n- Weekly meal plan\\n- User is allergic to peanuts\\n- Grocery budget of 80 euros\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"embedding_model_id\":\"m\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
    "expected": {
-    "dropped": 1,
+    "dropped": [
+     "- User is allergic to peanuts"
+    ],
     "blob": {
      "id": "old",
      "text": "Topics covered:\n- Weekly meal plan\n- Grocery budget of 80 euros",
@@ -1232,7 +2084,9 @@
    ],
    "blob": "{\"id\":\"old\",\"text\":\"1. Meal plan\\n2. Peanuts allergic\\n3. Budget\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"embedding_model_id\":\"m\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
    "expected": {
-    "dropped": 1,
+    "dropped": [
+     "2. Peanuts allergic"
+    ],
     "blob": {
      "id": "old",
      "text": "1. Meal plan\n3. Budget",
@@ -1257,7 +2111,9 @@
    ],
    "blob": "{\"id\":\"old\",\"text\":\"They talked about sleep. They take 20 mg of citalopram each morning. The next visit is in March.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"embedding_model_id\":\"m\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
    "expected": {
-    "dropped": 1,
+    "dropped": [
+     "They take 20 mg of citalopram each morning."
+    ],
     "blob": {
      "id": "old",
      "text": "They talked about sleep. The next visit is in March.",
@@ -1282,7 +2138,9 @@
    ],
    "blob": "{\"id\":\"old\",\"text\":\"They rehearsed the talk. They said \\\"I am going to resign from Acme.\\\" Then we drafted the letter.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"embedding_model_id\":\"m\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
    "expected": {
-    "dropped": 1,
+    "dropped": [
+     "They said \"I am going to resign from Acme.\""
+    ],
     "blob": {
      "id": "old",
      "text": "They rehearsed the talk. Then we drafted the letter.",
@@ -1307,7 +2165,9 @@
    ],
    "blob": "{\"id\":\"old\",\"text\":\"Notes:\\nUser is allergic to peanuts. Also tea.\\nCake\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"embedding_model_id\":\"m\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
    "expected": {
-    "dropped": 1,
+    "dropped": [
+     "User is allergic to peanuts."
+    ],
     "blob": {
      "id": "old",
      "text": "Notes:\nAlso tea.\nCake",
@@ -1336,7 +2196,11 @@
    ],
    "blob": "{\"id\":\"old\",\"text\":\"We talked. They take citalopram.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"embedding_model_id\":\"m\",\"metadata\":{\"subtype\":\"session_crystal\",\"topics_discussed\":[\"citalopram\",\"Miso\",\"sleep\",\"cat food\",\"the\"]},\"entities\":[{\"name\":\"Miso\",\"type\":\"concept\"},{\"name\":\"Dr. Alves\",\"type\":\"person\"}]}",
    "expected": {
-    "dropped": 4,
+    "dropped": [
+     "They take citalopram.",
+     "Miso",
+     "citalopram"
+    ],
     "blob": {
      "id": "old",
      "text": "We talked.",
@@ -1376,7 +2240,12 @@
    ],
    "blob": "{\"id\":\"old\",\"text\":\"We talked. They went scuba diving. The car is new.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"embedding_model_id\":\"m\",\"metadata\":{\"subtype\":\"session_crystal\",\"topics_discussed\":[\"dive\",\"cars\",\"care\",\"budget\"]}}",
    "expected": {
-    "dropped": 4,
+    "dropped": [
+     "They went scuba diving.",
+     "The car is new.",
+     "dive",
+     "cars"
+    ],
     "blob": {
      "id": "old",
      "text": "We talked.",
@@ -1405,7 +2274,7 @@
    ],
    "blob": "{\"id\":\"old\",\"text\":\"We talked.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"embedding_model_id\":\"m\",\"metadata\":{\"subtype\":\"session_crystal\",\"topics_discussed\":[\"citalopram\"]},\"entities\":[{\"name\":\"citalopram\",\"type\":\"concept\"}]}",
    "expected": {
-    "dropped": 0,
+    "dropped": [],
     "blob": {
      "id": "old",
      "text": "We talked.",
@@ -1450,7 +2319,7 @@
    ],
    "blob": "{\"id\":\"old\",\"text\":\"We planned a trip.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"embedding_model_id\":\"m\",\"metadata\":{\"title\":\"Week plan\"}}",
    "expected": {
-    "dropped": 0,
+    "dropped": [],
     "blob": {
      "id": "old",
      "text": "We planned a trip.",
@@ -1554,6 +2423,93 @@
    "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
    "entries": [],
    "expected": false
+  },
+  {
+   "name": "summary_as_a_whole",
+   "blob": "{\"id\":\"blob-id\",\"text\":\"Allergic reactions were discussed. Peanuts came up.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+   "entries": [
+    {
+     "id": "f1",
+     "text": "User is allergic to peanuts"
+    }
+   ],
+   "expected": true
+  },
+  {
+   "name": "one_sentence_of_the_entry",
+   "blob": "{\"id\":\"blob-id\",\"text\":\"Takes lithium since 2019.\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+   "entries": [
+    {
+     "id": "f1",
+     "text": "User has bipolar disorder. Takes lithium since 2019. Sees Dr. Moreau every Tuesday."
+    }
+   ],
+   "expected": true
+  },
+  {
+   "name": "relation_word_is_no_hit",
+   "blob": "{\"id\":\"blob-id\",\"text\":\"User and their wife moved to Lisbon\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+   "entries": [
+    {
+     "id": "f1",
+     "text": "User moved to Lisbon"
+    }
+   ],
+   "expected": false
+  },
+  {
+   "name": "role",
+   "blob": "{\"id\":\"blob-id\",\"text\":\"Saturday\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"entities\":[{\"name\":\"Ana\",\"type\":\"person\",\"role\":\"User is vegetarian\"}]}",
+   "entries": [
+    {
+     "id": "f1",
+     "text": "User is vegetarian"
+    }
+   ],
+   "expected": true
+  }
+ ],
+ "rows_hits_cases": [
+  {
+   "name": "ids_in_row_order",
+   "entries": [
+    {
+     "id": "f1",
+     "text": "User is vegetarian"
+    }
+   ],
+   "rows": [
+    {
+     "id": "a",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    },
+    {
+     "id": "b",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User plays chess\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    },
+    {
+     "id": "c",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"Chess. User is vegetarian.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": null
+    }
+   ],
+   "expected": [
+    "a",
+    "c"
+   ]
+  },
+  {
+   "name": "no_rows",
+   "entries": [
+    {
+     "id": "f1",
+     "text": "User is vegetarian"
+    }
+   ],
+   "rows": [],
+   "expected": []
   }
  ],
  "user_note_cases": [

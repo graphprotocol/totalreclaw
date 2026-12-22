@@ -10,6 +10,25 @@
 //! a blob or a text into an error or into `Debug` output.
 //!
 //! Spec: `docs/specs/totalreclaw/complete-forget.md` section 6.
+//!
+//! ## Rules for a client
+//!
+//! The types enforce none of these.
+//!
+//! 1. Give payload ids only, for the target and the rows.
+//! 2. A forget is complete only when `remaining` and `unreadable` are empty,
+//!    `weak_target` is false and the client itself read every row. Call
+//!    [`forget_user_note`] with no reason only then.
+//! 3. Core does not check whether the TARGET is pinned: ask the user first.
+//! 4. Do not call [`plan_forget_sweep`] with a summary as target; check
+//!    [`row_kind`] first.
+//! 5. Never pass ciphertext or a failed decryption as `blob`: count it as a
+//!    row that was not read.
+//! 6. An error from any of these functions stops the forget, or gives
+//!    `complete: false`.
+//! 7. The first summary pair ignores the byte limit. If the relay refuses that
+//!    batch, send the target tombstone alone.
+//! 8. Repeat a forget of the same id until nothing more is removed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -18,9 +37,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::Value;
 
-use crate::forget_guard::{
-    self as guard, is_forget_request, split_units, ForgottenEntry, Haystack, Needle,
-};
+use crate::forget_guard::{self as guard, split_units, ForgottenEntry, Haystack, Needles};
 use crate::write_gate::normalize_fact_text;
 
 /// Most calls in the one batch a forget sends.
@@ -38,13 +55,31 @@ pub const SIMILAR_MIN_COSINE: f64 = 0.63;
 /// Most similar facts listed.
 pub const MAX_SIMILAR: usize = 3;
 
-/// `metadata` keys that hold ids, not memory content.
-const UNCHECKED_METADATA: [&str; 4] = [
-    "subtype",
+/// Keys that hold ids, at any depth.
+const ID_KEYS: [&str; 5] = [
+    "id",
     "session_id",
     "source_message_ids",
-    "import_source",
+    "superseded_by",
+    "supersedes",
 ];
+/// Top-level keys whose value is a fixed code, a date or a model id.
+const CODE_KEYS: [&str; 12] = [
+    "type",
+    "source",
+    "scope",
+    "volatility",
+    "created_at",
+    "expires_at",
+    "schema_version",
+    "embedding_model_id",
+    "pin_status",
+    "st",
+    "c",
+    "ea",
+];
+/// Deeper than any client writes; more is reported as unreadable.
+const MAX_DEPTH: usize = 32;
 
 const CHAIN_NOTE: &str = "An encrypted copy stays on the public blockchain, and some of its words may still be recoverable.";
 
@@ -77,8 +112,9 @@ pub struct CleanedSummary {
     /// The edited JSON. Every value that was not edited is byte for byte the
     /// same. The client sets `id` and `superseded_by`.
     pub blob: String,
-    /// Sentence units, list items and entities removed.
-    pub dropped: usize,
+    /// The sentence units, list items and entity names removed, so that the
+    /// agent can save a wrongly removed one again. Memory content: never log.
+    pub dropped: Vec<String>,
 }
 
 /// A summary to replace: tombstone `id` and store `blob` in the same batch.
@@ -86,7 +122,7 @@ pub struct CleanedSummary {
 pub struct SummaryRewrite {
     pub id: String,
     pub blob: String,
-    pub dropped: usize,
+    pub dropped: Vec<String>,
 }
 
 /// A row the forget did not change, shown to the agent.
@@ -102,7 +138,7 @@ pub struct RemainingRow {
 /// What one forget does. `tombstone` and `rewrite` fit in one batch.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct SweepPlan {
-    /// Target, digest, copies and old notes, emptied summaries.
+    /// Target, digest, exact copies, emptied summaries.
     pub tombstone: Vec<String>,
     /// Summaries to clean, newest first.
     pub rewrite: Vec<SummaryRewrite>,
@@ -110,6 +146,10 @@ pub struct SweepPlan {
     pub remaining: Vec<RemainingRow>,
     /// Facts close in meaning that no word rule caught.
     pub similar: Vec<RemainingRow>,
+    /// Rows with a part that could not be read and so was not checked.
+    pub unreadable: Vec<String>,
+    /// The target has no content word: only equal text could be found.
+    pub weak_target: bool,
 }
 
 macro_rules! redacted_debug {
@@ -126,8 +166,8 @@ macro_rules! redacted_debug {
 
 redacted_debug! {
     SweepRow { id, cosine }
-    CleanedSummary { dropped }
-    SummaryRewrite { id, dropped }
+    CleanedSummary {}
+    SummaryRewrite { id }
     RemainingRow { id, kind, pinned }
 }
 
@@ -188,7 +228,74 @@ struct Row {
     text: String,
     /// Every string that can hold memory content, `text` first.
     checked: Vec<String>,
+    /// No text, or a string that could not be decoded.
+    unreadable: bool,
     created_at: i64,
+}
+
+/// Where an object sits in a row.
+#[derive(Clone, Copy, PartialEq)]
+enum Level {
+    Top,
+    Metadata,
+    Entity,
+    Deeper,
+}
+
+impl Level {
+    fn holds_content(self, key: &str) -> bool {
+        !ID_KEYS.contains(&key)
+            && match self {
+                Level::Top => !CODE_KEYS.contains(&key),
+                Level::Metadata => key != "subtype",
+                Level::Entity => !matches!(key, "type" | "tp"),
+                Level::Deeper => true,
+            }
+    }
+}
+
+/// Add every string under `obj` to `out`. False when something could not be
+/// read. A loop, not recursion, so that deep nesting cannot overflow.
+fn strings_of(obj: &Object, out: &mut Vec<String>) -> bool {
+    let mut readable = true;
+    let mut queue: Vec<(Box<RawValue>, Level, usize)> = Vec::new();
+    let push_object = |queue: &mut Vec<_>, obj: Object, level: Level, depth: usize| {
+        for (key, value) in obj {
+            if !level.holds_content(&key) {
+                continue;
+            }
+            let below = match (level, key.as_str()) {
+                (Level::Top, "metadata") => Level::Metadata,
+                (Level::Top, "entities" | "e") => Level::Entity,
+                _ => Level::Deeper,
+            };
+            queue.push((value, below, depth + 1));
+        }
+    };
+    push_object(&mut queue, obj.clone(), Level::Top, 0);
+    let mut next = 0;
+    while next < queue.len() {
+        let (value, level, depth) = (queue[next].0.clone(), queue[next].1, queue[next].2);
+        next += 1;
+        let json = value.get().trim_start();
+        match json.as_bytes().first() {
+            Some(b'"') => match serde_json::from_str::<String>(json) {
+                Ok(s) => out.push(s),
+                Err(_) => readable = false,
+            },
+            Some(b'{' | b'[') if depth > MAX_DEPTH => readable = false,
+            Some(b'{') => match object(json) {
+                Some(obj) => push_object(&mut queue, obj, level, depth),
+                None => readable = false,
+            },
+            Some(b'[') => match serde_json::from_str::<Vec<Box<RawValue>>>(json) {
+                Ok(items) => queue.extend(items.into_iter().map(|i| (i, level, depth + 1))),
+                Err(_) => readable = false,
+            },
+            _ => {}
+        }
+    }
+    readable
 }
 
 fn read_row(blob: &str) -> Row {
@@ -198,6 +305,7 @@ fn read_row(blob: &str) -> Row {
             pinned: false,
             text: blob.to_string(),
             checked: vec![blob.to_string()],
+            unreadable: true,
             created_at: i64::MIN,
         };
     };
@@ -213,25 +321,9 @@ fn read_row(blob: &str) -> Row {
         RowKind::Fact
     };
 
-    let text = string(&obj, text_key(&obj)).unwrap_or_default();
-    let mut checked = vec![text.clone()];
-    checked.extend(string(&obj, "reasoning"));
-    for entity in field::<Vec<Box<RawValue>>>(&obj, entities_key(&obj)).unwrap_or_default() {
-        checked.extend(object(entity.get()).as_ref().and_then(entity_name));
-    }
-    for (key, value) in &meta {
-        if UNCHECKED_METADATA.contains(&key.as_str()) {
-            continue;
-        }
-        match serde_json::from_str::<Value>(value.get()) {
-            Ok(Value::String(s)) => checked.push(s),
-            Ok(Value::Array(items)) => checked.extend(items.into_iter().filter_map(|i| match i {
-                Value::String(s) => Some(s),
-                _ => None,
-            })),
-            _ => {}
-        }
-    }
+    let text = string(&obj, text_key(&obj));
+    let mut checked: Vec<String> = text.iter().cloned().collect();
+    let readable = strings_of(&obj, &mut checked);
 
     let created_at = string(&obj, "created_at")
         .or_else(|| string(&obj, "ea"))
@@ -241,27 +333,36 @@ fn read_row(blob: &str) -> Row {
     Row {
         kind,
         pinned: is(&obj, "pin_status", "pinned") || is(&obj, "st", "p"),
-        text,
+        unreadable: !readable || text.is_none(),
+        text: text.unwrap_or_default(),
         checked,
         created_at,
     }
 }
 
-fn hits_any(text: &str, needles: &[Needle<'_>]) -> bool {
-    let hay = Haystack::new(text);
-    needles.iter().any(|n| hay.hits(n))
+/// True when a sentence unit goes from a summary: it hits, or it is a sentence
+/// of a forgotten text.
+fn unit_hits(unit: &str, needles: &Needles<'_>) -> bool {
+    needles.hit(&Haystack::new(unit)) || needles.is_sentence(unit)
 }
 
-/// A summary is checked one sentence unit at a time, so that cleaning always
-/// removes what was found. Anything else is checked string by string.
-fn row_has_hit(row: &Row, needles: &[Needle<'_>]) -> bool {
+/// A string of the row hits as a whole, or one of its sentences does in a
+/// summary, or one of its sentences is a sentence of a forgotten text.
+fn row_has_hit(row: &Row, needles: &Needles<'_>) -> bool {
     row.checked.iter().any(|s| {
-        if row.kind == RowKind::Summary {
-            split_units(s).iter().any(|u| hits_any(u, needles))
-        } else {
-            hits_any(s, needles)
-        }
+        needles.hit(&Haystack::new(s))
+            || split_units(s).iter().any(|u| {
+                needles.is_sentence(u)
+                    || (row.kind == RowKind::Summary && needles.hit(&Haystack::new(u)))
+            })
     })
+}
+
+/// A string of the row is kept from a hit only by a relation word.
+fn row_vetoed(row: &Row, needles: &Needles<'_>) -> bool {
+    row.checked
+        .iter()
+        .any(|s| needles.vetoed(&Haystack::new(s)))
 }
 
 /// Digest, summary or fact.
@@ -270,9 +371,18 @@ pub fn row_kind(blob: &str) -> RowKind {
 }
 
 /// True when any checked string of the row hits a forgotten entry. A digest
-/// compile leaves these rows out.
+/// compile leaves these rows out. For many rows use [`rows_hits`].
 pub fn row_hits(blob: &str, entries: &[ForgottenEntry]) -> bool {
     row_has_hit(&read_row(blob), &guard::needles(entries))
+}
+
+/// The ids of the rows that hit, in row order. The entries are prepared once.
+pub fn rows_hits(rows: &[SweepRow], entries: &[ForgottenEntry]) -> Vec<String> {
+    let needles = guard::needles(entries);
+    rows.iter()
+        .filter(|r| row_has_hit(&read_row(&r.blob), &needles))
+        .map(|r| r.id.clone())
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -280,15 +390,21 @@ pub fn row_hits(blob: &str, entries: &[ForgottenEntry]) -> bool {
 // ---------------------------------------------------------------------------
 
 struct Cleaner<'a> {
-    needles: Vec<Needle<'a>>,
+    needles: Needles<'a>,
     /// The summary hits somewhere, so bare tags of a forgotten fact go too.
     hit: bool,
-    dropped: usize,
+    dropped: Vec<String>,
 }
 
 impl Cleaner<'_> {
     fn drops(&self, unit: &str) -> bool {
-        is_forget_request(unit) || hits_any(unit, &self.needles)
+        unit_hits(unit, &self.needles)
+    }
+
+    fn record(&mut self, removed: &str) {
+        if !self.dropped.iter().any(|d| d == removed) {
+            self.dropped.push(removed.to_string());
+        }
     }
 
     /// A list item or entity name: it hits, or the summary hits and all its
@@ -298,7 +414,7 @@ impl Cleaner<'_> {
             return true;
         }
         let words = guard::guard_tokens(item);
-        self.hit && self.needles.iter().any(|n| n.holds_all(&words))
+        self.hit && self.needles.list.iter().any(|n| n.holds_all(&words))
     }
 
     /// `value` without its hit units, or `None` when no unit hits. Each kept
@@ -319,6 +435,7 @@ impl Cleaner<'_> {
             }
             if drop {
                 removed += 1;
+                self.record(unit);
             } else {
                 if !out.is_empty() {
                     // Lines stay apart. A dash joins two units and goes
@@ -335,7 +452,6 @@ impl Cleaner<'_> {
             previous_end = to;
             dropped_previous = drop;
         }
-        self.dropped += removed;
         (removed > 0).then_some(out)
     }
 
@@ -351,23 +467,27 @@ impl Cleaner<'_> {
         true
     }
 
-    /// Remove the items of the list at `key` for which `hit` is true.
+    /// Remove the items of the list at `key` whose label is forgotten.
     fn list_key(
         &mut self,
         obj: &mut Object,
         key: &str,
-        hit: impl Fn(&Self, &RawValue) -> bool,
+        label: impl Fn(&RawValue) -> Option<String>,
     ) -> bool {
         let Some(mut items) = field::<Vec<Box<RawValue>>>(obj, key) else {
             return false;
         };
         let before = items.len();
-        items.retain(|item| !hit(self, item));
-        let removed = before - items.len();
-        if removed == 0 {
+        items.retain(|item| match label(item) {
+            Some(label) if self.drops_item(&label) => {
+                self.record(&label);
+                false
+            }
+            _ => true,
+        });
+        if items.len() == before {
             return false;
         }
-        self.dropped += removed;
         match raw(&items) {
             Some(value) if !items.is_empty() => obj.insert(key.to_string(), value),
             _ => obj.remove(key),
@@ -377,23 +497,26 @@ impl Cleaner<'_> {
 }
 
 /// A summary without the sentences, list items and entities that hit a
-/// forgotten entry or ask to forget something. In a summary with a hit, list
+/// forgotten entry. In a summary with a hit, list
 /// items and entity names made only of a forgotten fact's words go too. Keys
 /// left empty are removed.
 ///
 /// `None` when no text is left: the summary is only removed, and no other
 /// field takes the text's place. Also `None` for a blob that is not a JSON
 /// object and hits. When nothing is removed, `blob` is returned unchanged.
+///
+/// The result can still hit as a whole, or in a place that is not cleaned:
+/// check it with [`row_hits`] before storing it.
 pub fn clean_summary(blob: &str, entries: &[ForgottenEntry]) -> Option<CleanedSummary> {
     let needles = guard::needles(entries);
     let mut cleaner = Cleaner {
         hit: row_has_hit(&read_row(blob), &needles),
         needles,
-        dropped: 0,
+        dropped: Vec::new(),
     };
     let unchanged = || CleanedSummary {
         blob: blob.to_string(),
-        dropped: 0,
+        dropped: Vec::new(),
     };
     let Some(mut obj) = object(blob) else {
         return (!split_units(blob).iter().any(|u| cleaner.drops(u))).then(unchanged);
@@ -406,23 +529,20 @@ pub fn clean_summary(blob: &str, entries: &[ForgottenEntry]) -> Option<CleanedSu
     }
     changed |= cleaner.string_key(&mut obj, "reasoning");
     let entities = entities_key(&obj);
-    changed |= cleaner.list_key(&mut obj, entities, |c, item| {
-        object(item.get())
-            .as_ref()
-            .and_then(entity_name)
-            .is_some_and(|name| c.drops_item(&name))
+    changed |= cleaner.list_key(&mut obj, entities, |item| {
+        object(item.get()).as_ref().and_then(entity_name)
     });
 
     if let Some(mut meta) = metadata(&obj) {
         let keys: Vec<String> = meta.keys().cloned().collect();
         let mut meta_changed = false;
         for key in keys {
-            if UNCHECKED_METADATA.contains(&key.as_str()) {
+            if !Level::Metadata.holds_content(&key) {
                 continue;
             }
             meta_changed |= cleaner.string_key(&mut meta, &key);
-            meta_changed |= cleaner.list_key(&mut meta, &key, |c, item| {
-                serde_json::from_str::<String>(item.get()).is_ok_and(|s| c.drops_item(&s))
+            meta_changed |= cleaner.list_key(&mut meta, &key, |item| {
+                serde_json::from_str(item.get()).ok()
             });
         }
         if meta_changed {
@@ -501,24 +621,35 @@ fn remaining(id: &str, row: &Row) -> RemainingRow {
     }
 }
 
-/// Plan one forget of `target` over every active row of the vault.
+/// Plan one forget of `target` over every active row of the vault. An error
+/// when the target has no text.
 ///
 /// `target_active` is false when an earlier forget already tombstoned the
-/// target. Order in the batch: target, digest, copies and old notes, then
-/// summaries, newest first. What does not fit goes to `remaining`, and a
-/// second forget of the same id continues. A pinned row is never changed.
+/// target; a target that is still in `rows` is removed anyway. A fact is
+/// removed only when it is an exact copy: every other hit goes to
+/// `remaining`. Order in the batch: target, digest, copies, then summaries,
+/// newest first. What does not fit goes to `remaining`, and a second forget of
+/// the same id continues. A pinned fact or summary is never changed; a digest
+/// is removed whether pinned or not, since it is compiled again.
 pub fn plan_forget_sweep(
     target: &ForgottenEntry,
     target_active: bool,
     rows: &[SweepRow],
-) -> SweepPlan {
+) -> Result<SweepPlan, String> {
+    if target.text.trim().is_empty() {
+        return Err("bad target: no text".to_string());
+    }
     let needles = guard::needles(std::slice::from_ref(target));
-    let needle = &needles[0];
+    let needle = &needles.list[0];
     let norm = normalize_fact_text(&target.text);
 
-    let mut plan = SweepPlan::default();
+    let mut plan = SweepPlan {
+        weak_target: needle.tokens.is_empty(),
+        ..SweepPlan::default()
+    };
     let mut batch = Batch::default();
-    if target_active && batch.tombstone() {
+    let still_there = rows.iter().any(|r| r.id == target.id);
+    if (target_active || still_there) && batch.tombstone() {
         plan.tombstone.push(target.id.clone());
     }
 
@@ -533,35 +664,37 @@ pub fn plan_forget_sweep(
             continue;
         }
         let row = read_row(&input.blob);
+        let same = row.kind == RowKind::Fact
+            && !norm.is_empty()
+            && normalize_fact_text(&row.text) == norm;
+        if row.unreadable && row.kind != RowKind::Digest {
+            plan.unreadable.push(input.id.clone());
+        }
         match row.kind {
             RowKind::Digest => digests.push((input, row)),
             RowKind::Summary => {
-                if row_has_hit(&row, &needles) {
-                    if row.pinned {
-                        plan.remaining.push(remaining(&input.id, &row));
-                    } else {
-                        summaries.push((input, row));
-                    }
+                let hit = row_has_hit(&row, &needles);
+                if hit && !row.pinned {
+                    summaries.push((input, row));
+                } else if hit || row_vetoed(&row, &needles) {
+                    plan.remaining.push(remaining(&input.id, &row));
                 }
             }
             RowKind::Fact => {
-                let hit = row_has_hit(&row, &needles);
-                let same = !norm.is_empty() && normalize_fact_text(&row.text) == norm;
-                let cosine = input.cosine.filter(|c| c.is_finite());
-                if hit && row.pinned {
-                    plan.remaining.push(remaining(&input.id, &row));
-                    continue;
-                }
-                // `same` implies `hit`, so neither removes a pinned row.
-                if same || (hit && is_forget_request(&row.text)) {
+                if same && !row.pinned {
                     removals.push((input, row));
                     continue;
                 }
+                let cosine = input.cosine.filter(|c| c.is_finite());
                 let paraphrase = cosine.is_some_and(|c| {
                     let (tokens, anchors) = guard::guard_tokens_with_anchors(&row.text);
                     guard::is_paraphrase((&needle.tokens, &needle.anchors), (&tokens, &anchors), c)
                 });
-                if hit || paraphrase {
+                if same
+                    || paraphrase
+                    || row_has_hit(&row, &needles)
+                    || row_vetoed(&row, &needles)
+                {
                     plan.remaining.push(remaining(&input.id, &row));
                 } else if let Some(c) = cosine.filter(|c| *c >= SIMILAR_MIN_COSINE) {
                     similar.push((c, remaining(&input.id, &row)));
@@ -588,6 +721,9 @@ pub fn plan_forget_sweep(
                 }
                 fits
             }
+            // What is left can still state the fact: keep the summary as it
+            // is and show it.
+            Some(cleaned) if cleaned.dropped.is_empty() || still_states(&cleaned, &needles) => false,
             Some(cleaned) => {
                 let fits = batch.pair(&cleaned);
                 if fits {
@@ -607,7 +743,16 @@ pub fn plan_forget_sweep(
 
     similar.sort_by(|a, b| b.0.total_cmp(&a.0));
     plan.similar = similar.into_iter().take(MAX_SIMILAR).map(|s| s.1).collect();
-    plan
+    let tombstone = &plan.tombstone;
+    plan.unreadable.retain(|id| !tombstone.contains(id));
+    Ok(plan)
+}
+
+/// True when a cleaned summary still hits, or is kept from a hit only by a
+/// relation word.
+fn still_states(cleaned: &CleanedSummary, needles: &Needles<'_>) -> bool {
+    let row = read_row(&cleaned.blob);
+    row_has_hit(&row, needles) || row_vetoed(&row, needles)
 }
 
 // ---------------------------------------------------------------------------
@@ -666,7 +811,7 @@ pub fn plan_forget_sweep_json(
 ) -> Result<String, String> {
     let target: ForgottenEntry = guard::parse_private("target", target_json)?;
     let rows: Vec<SweepRow> = guard::parse_private("rows", rows_json)?;
-    let plan = plan_forget_sweep(&target, target_active, &rows);
+    let plan = plan_forget_sweep(&target, target_active, &rows)?;
     serde_json::to_string(&plan).map_err(|e| e.to_string())
 }
 
@@ -683,6 +828,13 @@ pub fn row_kind_name(blob: &str) -> &'static str {
 pub fn row_hits_json(blob: &str, entries_json: &str) -> Result<bool, String> {
     let entries: Vec<ForgottenEntry> = guard::parse_private("entries", entries_json)?;
     Ok(row_hits(blob, &entries))
+}
+
+/// JSON wrapper of [`rows_hits`]: a JSON array of ids.
+pub fn rows_hits_json(rows_json: &str, entries_json: &str) -> Result<String, String> {
+    let rows: Vec<SweepRow> = guard::parse_private("rows", rows_json)?;
+    let entries: Vec<ForgottenEntry> = guard::parse_private("entries", entries_json)?;
+    serde_json::to_string(&rows_hits(&rows, &entries)).map_err(|e| e.to_string())
 }
 
 /// JSON wrapper of [`clean_summary`]: `"null"` or `{ blob, dropped }`.

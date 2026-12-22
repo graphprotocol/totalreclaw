@@ -62,6 +62,8 @@ def test_sweep(case):
         )
     )
     got = {
+        "unreadable": plan["unreadable"],
+        "weak_target": plan["weak_target"],
         "tombstone": plan["tombstone"],
         "rewrite": [{k: r[k] for k in ("id", "dropped")} for r in plan["rewrite"]],
         "remaining": [{k: r[k] for k in ("id", "kind", "pinned")} for r in plan["remaining"]],
@@ -102,6 +104,12 @@ def test_row_kind(case):
 @cases(SWEEP, "row_hits_cases")
 def test_row_hits(case):
     assert core.row_hits(case["blob"], _dumps(case["entries"])) is case["expected"]
+
+
+@cases(SWEEP, "rows_hits_cases")
+def test_rows_hits(case):
+    out = core.rows_hits(_dumps(case["rows"]), _dumps(case["entries"]))
+    assert json.loads(out) == case["expected"]
 
 
 @cases(SWEEP, "user_note_cases")

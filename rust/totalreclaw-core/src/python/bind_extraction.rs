@@ -173,6 +173,13 @@ pub(crate) fn py_row_hits(blob: &str, entries_json: &str) -> PyResult<bool> {
     crate::forget_sweep::row_hits_json(blob, entries_json).map_err(PyValueError::new_err)
 }
 
+/// The ids of the rows that hit a forgotten entry, as a JSON array.
+#[pyfunction]
+#[pyo3(name = "rows_hits")]
+pub(crate) fn py_rows_hits(rows_json: &str, entries_json: &str) -> PyResult<String> {
+    crate::forget_sweep::rows_hits_json(rows_json, entries_json).map_err(PyValueError::new_err)
+}
+
 /// A summary without its forgotten parts: ``{"blob", "dropped"}`` as JSON, or
 /// ``"null"`` when nothing is left.
 #[pyfunction]
