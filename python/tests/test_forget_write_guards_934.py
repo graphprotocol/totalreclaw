@@ -1,0 +1,178 @@
+"""Complete forget, write guards on every Hermes write path (#934, spec section 5).
+
+One test per path. The forgotten fact is the #934 scuba fact; the two texts
+that come back are ones the older rules miss: the note about the request
+(it drops and adds words, so no restatement rule matches), and a summary
+sentence that only mentions the fact.
+"""
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from totalreclaw.agent.debrief import Crystal
+from totalreclaw.agent.loop_runner import run_sync
+
+from .test_forget_sticks_605 import env, fake_embedding, _extract_returning  # noqa: F401
+
+SCUBA = "User wants to get a scuba diving certification"
+NOTE = (
+    "User explicitly requested that memories about wanting a scuba diving "
+    "certification be permanently deleted and never stored again."
+)
+MENTION = "The session covered scuba certification planning."
+OTHER = "User likes jazz"
+SUMMARY = f"We planned the trip budget. {MENTION}"
+CLEANED = "We planned the trip budget."
+
+
+@pytest.fixture
+def forgot(env):  # noqa: F811
+    state, client, vault = env
+    client.forget_ledger.record("s1", SCUBA, fake_embedding(SCUBA))
+    return client, state, vault
+
+
+def _stored(vault):
+    return [f["text"] for fid, f in vault.facts.items() if fid.startswith("new-")]
+
+
+def _ledger_ids(client):
+    return [e["id"] for e in client.forget_ledger.entries()]
+
+
+def _remember(state, text, **kwargs):
+    from totalreclaw.hermes import tools
+
+    return json.loads(run_sync(tools.remember({"text": text, **kwargs.pop("args", {})}, state, **kwargs)))
+
+
+# 1. Extraction
+def test_extraction_drops_the_note(forgot):
+    from totalreclaw.agent import lifecycle
+
+    client, state, vault = forgot
+    state.add_message("user", "please forget the diving thing")
+    state.add_message("assistant", "Done.")
+    with patch.object(lifecycle, "extract_facts_llm", new=_extract_returning([(NOTE, "claim"), (OTHER, "preference")])):
+        lifecycle.auto_extract(state, mode="turn")
+    assert _stored(vault) == [OTHER]
+
+
+# 2. Retry queue
+def test_queue_drops_the_note_and_cleans_a_crystal(forgot):
+    from totalreclaw.agent import lifecycle
+
+    client, state, vault = forgot
+    entries = [
+        {"fact": {"text": NOTE, "importance": 5}},
+        {"fact": {"text": OTHER, "importance": 5}},
+        {"fact": {"text": SUMMARY, "fact_type": "summary", "extra_metadata": {"subtype": "session_crystal"}}},
+    ]
+    queue = SimpleNamespace(put_back=lambda e: None)
+    client.fetch_recent_facts = None
+    lifecycle._drain_ready_entries(state, client, queue, entries)
+    assert sorted(_stored(vault)) == sorted([OTHER, CLEANED])
+
+
+# 3. Session Crystal (also the totalreclaw_debrief tool and the session hooks)
+def test_session_crystal_loses_the_mention(forgot):
+    from totalreclaw.agent import lifecycle
+
+    client, state, vault = forgot
+    for i in range(4):
+        state.add_message("user", f"turn {i}")
+        state.add_message("assistant", "ok")
+
+    crystal = Crystal(narrative=SUMMARY, topics_discussed=["scuba certification", "budget"])
+    with patch.object(lifecycle, "generate_crystal", return_value=crystal):
+        lifecycle.session_debrief(state)
+    assert _stored(vault) == [CLEANED]
+    assert crystal.topics_discussed == ["budget"]
+
+
+# 4. Imports: one funnel, batch path (Gnosis) and single path
+@pytest.mark.parametrize("chain_id", [100, 84532], ids=["batch", "single"])
+def test_import_store_drops_and_cleans(forgot, chain_id):
+    from totalreclaw.imports.engine import ImportEngine
+
+    client, state, vault = forgot
+    client._chain_id = chain_id
+
+    async def fake_batch(facts, **kwargs):
+        return await vault.remember_batch(facts)
+
+    facts = [
+        {"text": NOTE, "importance": 5},
+        {"text": OTHER, "importance": 5},
+        {"text": SUMMARY, "importance": 8, "fact_type": "summary", "provenance": "external",
+         "extra_metadata": {"subtype": "session_crystal", "topics_discussed": ["scuba certification"]}},
+    ]
+    engine = ImportEngine(client=client, llm_extract=None)
+    client._ensure_address = AsyncMock()
+    with patch("totalreclaw.imports.engine.store_fact_batch", new=fake_batch):
+        run_sync(engine._store_facts_chunked(facts))
+    assert sorted(_stored(vault)) == sorted([OTHER, CLEANED])
+
+
+# 5. Built-in memory mirror and reconcile
+def test_mirror_batch_drops_the_note(forgot):
+    from totalreclaw.hermes import tools
+
+    client, state, vault = forgot
+    run_sync(tools.remember_many([NOTE, OTHER], state, gate_mode="exact_only"))
+    assert _stored(vault) == [OTHER]
+
+
+# 6. Explicit remember
+def test_explicit_note_asks_and_keeps_the_entry(forgot):
+    client, state, vault = forgot
+    out = _remember(state, NOTE)
+    assert out["stored"] is False and out.get("confirm_token")
+    assert _stored(vault) == []
+
+    state.turn_count += 1
+    out = _remember(state, NOTE, args={"confirm_token": out["confirm_token"]})
+    assert out["stored"] is True
+    assert _ledger_ids(client) == ["s1"]
+
+
+def test_explicit_forget_request_is_refused(forgot):
+    client, state, vault = forgot
+    out = _remember(state, "User asked to forget their address")
+    assert out == {"stored": False, "skipped": "forget_note"}
+    assert _stored(vault) == []
+
+
+# A. Recrystallize: rewritten facts and the new Crystal
+def test_recrystallize_writes_nothing_forgotten(forgot):
+    from totalreclaw.crystals import recrystallize
+
+    client, state, vault = forgot
+
+    def _fact(fid, text):
+        return SimpleNamespace(
+            fact_id=fid, text=text, importance=5, embedding=None, fact_type="claim",
+            entities=None, provenance="user-inferred", metadata={},
+        )
+
+    session = SimpleNamespace(fresh_session_id="s", facts=[_fact("o1", NOTE), _fact("o2", OTHER)])
+    run_sync(recrystallize._rewrite_session_facts(client, session))
+    assert _stored(vault) == [OTHER]
+
+    with patch.object(recrystallize, "_build_crystal_text", new=AsyncMock(return_value=(SUMMARY, {"subtype": "session_crystal"}))):
+        run_sync(recrystallize._write_crystal(client, session, None))
+    assert _stored(vault) == [OTHER, CLEANED]
+
+
+# B. The import tools' own bookkeeping memory
+def test_import_bookkeeping_note_releases_nothing(forgot):
+    from totalreclaw.hermes import import_tools
+
+    client, state, vault = forgot
+    run_sync(import_tools._persist_import_memory(state, f"Imported a chat in which {SCUBA.lower()}"))
+    assert _ledger_ids(client) == ["s1"]
+    assert _stored(vault) == []
