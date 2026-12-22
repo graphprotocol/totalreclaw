@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Recovery-phrase status and canonical form (#926, #944).** Core only; no client uses it yet.
+  - `crypto::phrase_status(phrase)` returns `valid`, `non_canonical_whitespace`, `bad_checksum` or `invalid`. It accepts 12, 15, 18, 21 and 24 English words and carries no part of the phrase. `non_canonical_whitespace` means the canonical form is valid but the text differs from it by more than ordinary whitespace at its ends: unusual spacing, U+0085 (JavaScript `trim()` keeps it), or NFKD compatibility characters such as fullwidth letters.
+  - `crypto::canonical_phrase(phrase)`: NFKD, split on whitespace (`char::is_whitespace`), join with single spaces. No case folding; zero-width characters are kept. For phrases that are being entered. Do not apply it to a stored phrase before deriving.
+  - Bindings: WASM `phraseStatus`, `canonicalPhrase`; PyO3 `phrase_status`, `canonical_phrase`. They are new names, so a client can feature-detect them and an older client is unaffected. The PyO3 pair never raises for a `str` (a lone surrogate is read as U+FFFD).
+  - **No derivation output changes.** `tests/parity/fixtures/phrase-derivation-frozen-v1.json` holds what 2.8.0 from npm derives from 58 phrase forms (keys, LSH seed, EOA, bundle, and which inputs it refuses), and records that package's npm integrity. `phrase-status-v1.json` and `phrase-canonical-v1.json` come from an independent generator, `generate-phrase-status-v1.py`. The Rust, WASM and PyO3 legs check all three.
 - **Sealed local state files (#945).** New module `local_file`: the one format for the files a client keeps next to the vault (forget ledger, pending-store queue, pending-extraction queue). `seal_local_file(encryption_key, role, owner, plaintext)` and `open_local_file(encryption_key, role, owner, data)`, with `role` one of `forget-ledger`, `pending-store`, `pending-extract`. `owner` is the vault's EOA address for every role, never the Smart Account.
   - File: `TRLF`, version byte `0x01`, 24-byte random nonce, XChaCha20-Poly1305 ciphertext and tag. Key: HKDF-SHA256 of the vault encryption key, empty salt, info `totalreclaw-local-file-v1:<role>`. Associated data binds the domain string, role, lowercased owner address and version. Opening with another role, owner, key or version, or with any changed byte, fails.
   - Bindings: WASM `sealLocalFile`, `openLocalFile`, `localFileVersion`; PyO3 `seal_local_file`, `open_local_file`, `local_file_version`. `local_file_version` returns the version in the header, or nothing; a version the caller does not know means: do not touch the file. The WASM functions accept only a `Uint8Array`. No existing function changes. No client uses it yet.
@@ -28,7 +33,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - New bindings: WASM `WasmBlindIndexer.queryStemTags(query)`, PyO3 `BlindIndexer.query_stem_tags(query)`. Clients that call `generateSearchTrapdoorsKeyed` / `generate_search_trapdoors_keyed` get the filter with no code change.
   - Tests: unit tests in `blind.rs`, a search test, and the new fixture key `query_stem_vectors` in `tests/parity/fixtures/keyed-blind-indices-v1.json` (generator `generate-keyed-blind-indices-v1.py`, which reads the stop list from `query-blind-indices-v1.json`), checked by `tests/keyed_blind_indices.rs`, `tests/parity/keyed-blind-indices-parity.test.ts` (WASM) and `tests/parity/test_keyed_blind_indices_parity.py` (PyO3). No version bump here.
 
-## [2.8.0] - unreleased
+### Fixed
+
+- **Errors for a refused recovery phrase hold no part of the phrase (#926).** No word of it and no position: an unknown word is reported as such, and the word count is the only detail. The same inputs are refused with the same error type (`Error::InvalidMnemonic`, a JS `Error`, a Python `ValueError`); only these two texts changed.
+- **Bundle errors repeat no input value (#926).** `derive_bundle_from_mnemonic`, `parse_bundle_v1` and `validate_bundle_v1` name the field, the problem and the length instead of the value, so a phrase pasted into the wrong field does not come back. This also covers serde's parse errors (wrong type, unknown key, unknown `signing.kind`). An EIP-55 casing error still shows the address: it is already a valid 20-byte hex value. The same inputs are refused with the same error type.
+- **PyO3: a phrase or a bundle with a lone surrogate raises a plain `ValueError` (#926).** The `UnicodeEncodeError` raised before carried the whole phrase. It is still refused, by every function that takes a phrase, including the lenient one. `parse_bundle_v1` and `validate_bundle_v1` refuse one in the same way, because their input holds private keys. `UnicodeEncodeError` is a subclass of `ValueError`, so `except ValueError` handlers keep working.
+
+### Deprecated
+
+- `derive_keys_from_mnemonic_lenient` is deprecated (#926): a phrase with a wrong checksum is refused for new setups. Its output is unchanged, and it stays until core 3.0 so that an existing vault made from such a phrase can be read and exported. Same note on WASM `deriveKeysFromMnemonicLenient` and PyO3 `derive_keys_from_mnemonic_lenient`.
+
+## [2.8.0] - 2026-12-03 (npm)
 
 ### Added
 
