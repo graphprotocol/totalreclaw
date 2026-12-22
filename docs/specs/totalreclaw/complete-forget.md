@@ -52,7 +52,7 @@ A forget reads the whole vault once, removes what is certain in **one atomic bat
 
 ### 4.1 One batch, all or nothing
 
-Order: target, digest, copies and old notes, then summaries, newest first by `created_at`. A summary is a pair, old row out and cleaned row in, or only "old row out" if nothing is left of it. A pair goes in whole or not at all.
+Order: target, digest, exact copies, then summaries, newest first by `created_at`. A summary is a pair, old row out and cleaned row in, or only "old row out" if nothing is left of it. A pair goes in whole or not at all.
 
 Limits: 15 calls and 32,000 bytes. The first pair ignores the byte limit; otherwise a long summary could never be cleaned. What does not fit goes to `remaining`, and a second forget of the same id continues.
 
@@ -75,7 +75,9 @@ Every call uses one unit of the monthly allowance, tombstones too ([recrystalliz
 
 | Kept | Changed |
 |---|---|
-| `type`, `source`, `scope`, `volatility`, `importance`, `confidence`, `created_at` (also as the outer timestamp), `expires_at`, `agent_name`, `embedding_model_id`, `schema_version`, other metadata | `id` (new), `superseded_by` (old id), the parts of `text`, `reasoning`, `entities` and metadata that hit; search tags, fingerprint and embedding (if the old row had one) from the new text |
+| `type`, `source`, `scope`, `volatility`, `importance`, `confidence`, `created_at`, the outer timestamp, `expires_at`, `agent_name`, `embedding_model_id`, `schema_version`, other metadata | `id` (new), `superseded_by` (old id), the parts of `text`, `reasoning`, `entities` and metadata that hit; search tags, fingerprint and embedding (if the old row had one) from the new text |
+
+The blob keeps its `created_at` unchanged, and the outer timestamp is the old row's public `createdAt` from the subgraph, not the value in the blob: the two dates can differ, and the outer one is public forever. The client reads `createdAt` with each row.
 
 This table is the requirement. Core `clean_summary` edits the decrypted JSON and keeps all other keys. The client sets `id` and `superseded_by` and encrypts that JSON. Do not rebuild it with an existing helper, because none keeps every field: MCP `buildV1ClaimBlob` drops `embedding_model_id` (and retype writes an empty fingerprint), the plugin's drops `metadata` and `agent_name`, and Hermes `build_canonical_claim_v1` drops `embedding_model_id` and takes `agent_name` from the environment.
 
@@ -85,7 +87,7 @@ This table is the requirement. Core `clean_summary` edits the decrypted JSON and
 {
   "deleted": true, "fact_id": "…", "complete": false, "reason": "remaining",
   "also_removed": ["id"],
-  "rewritten": [{"id": "…", "new_id": "…", "dropped": 2}],
+  "rewritten": [{"id": "…", "new_id": "…", "dropped": ["…"]}],
   "remaining": [{"id": "…", "text": "…", "kind": "fact", "pinned": false}],
   "remaining_count": 1,
   "similar": [{"id": "…", "text": "…"}],
@@ -96,7 +98,9 @@ This table is the requirement. Core `clean_summary` edits the decrypted JSON and
 
 - MCP keeps `deleted_count` and `fact_ids` instead of `deleted` and `fact_id`. `partial`, `was_pinned` and `tx_hash` stay as today.
 - A repeated forget with nothing left to write: `deleted: true`, `writes_used: 0`, `complete` from the plan.
-- Text appears only in `remaining` (at most 20 rows; a digest has no text) and `similar`. **No fact text in logs** on the forget and guard paths, including `lifecycle.py:1543`.
+- `dropped` lists the sentences, list items and names removed from a summary. The tool gives them to the agent with: "These sentences were removed from session summaries. If one holds something else that is still true, save it again."
+- `complete` needs `remaining` and `unreadable` empty, and `weak_target` false. A row that the client could not read counts as unreadable.
+- Text appears only in `dropped`, `remaining` (at most 20 rows; a digest has no text) and `similar`. **No fact text in logs** on the forget and guard paths, including `lifecycle.py:1543`.
 
 `reason` is the first that applies. `user_note` comes from core:
 
@@ -106,7 +110,7 @@ This table is the requirement. Core `clean_summary` edits the decrypted JSON and
 | `write_unknown` | 4.1 | false | I could not confirm the removal. Ask me again in a minute. |
 | `quota` | batch refused for the allowance | true if the target is gone | true: Removed, but some other memories still mention it. false: Nothing was removed. |
 | `write_failed` | batch refused or reverted for another cause | same | same |
-| `unreadable` | a row could not be decrypted | true | Removed, but some memories could not be checked. |
+| `unreadable` | a row could not be read, or `weak_target` | true | Removed, but some memories could not be checked. |
 | `remaining` | rows are left in `remaining` | true | Removed, but some other memories still mention it. |
 | `ledger` | the ledger could not be written | true | Removed, but it could come back from a later conversation. |
 | none (complete) | | true | Removed from your memories. |
@@ -152,7 +156,7 @@ A mention alone blocks nothing: "User works near the vet school" is a new fact. 
 
 | Client | Paths to guard |
 |---|---|
-| Hermes | Extraction, before `remember_batch` (`lifecycle.py:1492`). Retry queue (`:2474`); a queued item that hits and is already on chain is tombstoned. Session Crystal (`:2769`). Import facts and Crystals (`imports/engine.py`, batch and single path). Mirror (`hermes/tools.py:663`). Explicit remember: no `_release_forgotten` (`tools.py:346`) after a `note`. The present embedding and judge checks stay. |
+| Hermes | Extraction, before `remember_batch` (`lifecycle.py:1492`). Retry queue (`:2474`); a queued item that hits and is already on chain is tombstoned. Session Crystal (`:2769`). Import facts and Crystals (`imports/engine.py`, batch and single path). Mirror (`hermes/tools.py:663`). Explicit remember: no `_release_forgotten` (`tools.py:346`) after a `note`. Recrystallize, facts and new Crystals (`crystals/recrystallize.py`): automatic writes; a fact that hits is dropped and counted, also in the dry run. The import tools' bookkeeping memory (`hermes/import_tools.py`): an automatic write. `_release_forgotten` runs only for a real explicit remember, never for an internal caller (`_skip_confirm` or `_from_mirror`). `replaces`: the same rule; if the check refuses or asks, the old memory stays. pin, unpin, retype and set_scope are not guarded and never release an entry; a row retyped while a forget runs must not give `complete: true`. The present embedding and judge checks stay. |
 | Plugin | `storeExtractedFacts` (`index.ts:1582`): extraction, poller, imports, Crystals. It keeps the plaintext until the submit. `gateExplicitSave` (`memory/explicit-gate.ts:58`), before the `force` and duplicate logic; when it approves, `native-store.ts:111` passes a new option `forgetChecked: true` and the sink skips its check. `tr remember` (`tr-cli.ts:356`): no embedding, so the word check only; refuse all three decisions. |
 | MCP | `remember`, both `totalreclaw_debrief` branches (`index.ts:1458`) and the poller, against a list of what this process forgot. In memory only: after a restart only `request` works. Known gap. |
 
@@ -189,23 +193,30 @@ For this test only, both sets are folded: remove one ending (`ing`, `ed`, `es`, 
 \b(?:memory|memories|facts?|remembered|vault|stored information)\b
 ```
 
-**`split_units(text)`.** The sentence splitter of `check_units` (`forget_guard.py:306-360`), without its 4-unit limit, and with three changes: a line break ends a unit; closing quotes or brackets may stand between `. ! ? ;` and the space; a list marker at the start of a line stays with its unit. Units without a content token are kept.
+**`is_forget_request`.** The pattern "asked / wants ... removal, deletion or erasure of" counts only when the same sentence has a memory word (memory, record, entry, fact, vault, remembered, stored): "User wants removal of the asbestos roof" is a fact. No other change to the functions that existed before.
 
-**`check_forgotten_write(text, embedding, entries)`.** Order: `request`, `note`, `restates`. Check the whole text, then each unit.
+**`split_units(text)`.** The sentence splitter of `check_units` (`forget_guard.py:306-360`), without its 4-unit limit, and with three changes: a line break ends a unit; closing quotes or brackets may stand between `. ! ? ;` and the space; a list marker at the start of a line stays with its unit; `。 ！ ？` end a unit with no space needed. Units without a content token are kept.
+
+**`check_forgotten_write(text, embedding, entries)`.** Order: `request`, `note`, `restates`. Check the whole text, then each unit. The entries are prepared once per call.
+
+`is_forgotten_note` and `is_forget_request` are for the write check only. The sweep does not use them.
 
 ### 6.2 New `forget_sweep.rs`
 
 ```rust
 pub struct SweepRow { pub id: String, pub blob: String, pub cosine: Option<f64> }
 pub struct SweepPlan {
-    pub tombstone: Vec<String>,          // target, digest, copies, old notes, emptied summaries
-    pub rewrite: Vec<SummaryRewrite>,    // id, blob, dropped
+    pub tombstone: Vec<String>,          // target, digest, exact copies, emptied summaries
+    pub rewrite: Vec<SummaryRewrite>,    // id, blob, dropped: Vec<String>
     pub remaining: Vec<RemainingRow>,    // id, text, kind, pinned
     pub similar: Vec<RemainingRow>,
+    pub unreadable: Vec<String>,         // rows with a part that was not checked
+    pub weak_target: bool,               // the target has no content word
 }
-pub fn plan_forget_sweep(target: &ForgottenEntry, target_active: bool, rows: &[SweepRow]) -> SweepPlan;
+pub fn plan_forget_sweep(target: &ForgottenEntry, target_active: bool, rows: &[SweepRow]) -> Result<SweepPlan, String>; // error: target without text
 pub fn row_kind(blob: &str) -> RowKind;  // Digest, Summary, Fact
 pub fn row_hits(blob: &str, entries: &[ForgottenEntry]) -> bool;
+pub fn rows_hits(rows: &[SweepRow], entries: &[ForgottenEntry]) -> Vec<String>; // entries prepared once
 pub fn clean_summary(blob: &str, entries: &[ForgottenEntry]) -> Option<CleanedSummary>; // blob, dropped
 pub fn forget_user_note(deleted: bool, reason: Option<&str>) -> String;
 pub fn forget_next_step(has_remaining: bool, has_similar: bool, is_summary: bool) -> String;
@@ -217,21 +228,25 @@ pub fn forget_next_step(has_remaining: bool, has_similar: bool, is_summary: bool
 
 **Kinds.** Digest: category `dig`. Summary: `metadata.subtype == "session_crystal"` with any source, or type `summary` with source `derived` or `assistant`. All else is a Fact. Pinned: `pin_status == "pinned"` or `st == "p"` in the raw JSON.
 
-**Texts checked.** `text`, `reasoning`, entity names, and every string and string list in `metadata`, except `subtype`, `session_id`, `source_message_ids` and `import_source`. In a Fact, check each text whole. In a Summary, check each unit, so that cleaning always removes the hit.
+**Texts checked.** Every string at any depth, except ids (`id`, `session_id`, `source_message_ids`, `superseded_by`, `supersedes`), fixed codes, dates and the model id at the top level, `metadata.subtype` and the entity `type`. So entity `role`, `agent_name`, `import_source`, unknown keys and nested values are checked. Each string is checked whole. In a Summary, each unit is checked too.
 
-First match wins. The target is skipped. What does not fit in the batch becomes `remaining`.
+**A string hits** when it is a hit (6.1), or one of its units equals (`normalize_fact_text`) a unit, with a content word, of the forgotten text. **Vetoed:** the words would overlap, and only a relation word prevents the mention ("User and their wife moved to Lisbon").
+
+**Unreadable:** a blob that is not a JSON object, a missing or non-string `text`, a string that cannot be decoded, or nesting deeper than 32. Such a row is listed in `unreadable`, unless the plan removes it.
+
+First match wins. The target is skipped; if it is still in `rows`, it is removed even when `target_active` is false. What does not fit in the batch becomes `remaining`.
 
 | Row | Condition | Result |
 |---|---|---|
 | Digest | always | remove |
-| Summary | no hit | nothing |
-| Summary | hit | clean; pinned: remaining |
-| Fact | hit and pinned | remaining |
-| Fact | text equal by `normalize_fact_text`, or hit and `is_forget_request` | remove |
-| Fact | hit, or the `paraphrase` rule of `match_forgotten` (it needs only the cosine) | remaining |
+| Summary | no hit, not vetoed | nothing |
+| Summary | hit | clean. Pinned, or nothing to remove, or the cleaned text still hits or is vetoed: remaining, not changed |
+| Summary | vetoed only | remaining |
+| Fact | exact copy (text equal by `normalize_fact_text`) and not pinned | remove |
+| Fact | any other hit, a pinned copy, vetoed, or the `paraphrase` rule of `match_forgotten` (it needs only the cosine) | remaining |
 | Fact | cosine >= 0.63, best 3 | similar |
 
-**`clean_summary`.** Drop units, list items and entities that hit, or for which `is_forget_request` is true. In a summary with a hit, also drop list items and entity names whose content words (at least one) are all in the forgotten fact, compared as in the mention test. Remove empty keys. If `text` is empty, return `None`: no other field takes its place.
+**`clean_summary`.** Drop units, list items and entities that hit. `dropped` lists them. In a summary with a hit, also drop list items and entity names whose content words (at least one) are all in the forgotten fact, compared as in the mention test. Remove empty keys. If `text` is empty, return `None`: no other field takes its place. The result can still hit as a whole, so a writer checks it with `row_hits` before storing.
 
 ### 6.3 Vectors
 
@@ -250,6 +265,8 @@ Add `mention_cases`, `note_cases`, `unit_cases` and `write_cases` to `tests/pari
 | same | User works near the vet school | yes | no | no |
 
 Sweep vectors: "User is not vegetarian" and "User has 4 kids" (forgotten: 3 kids) go to remaining; a copy that differs only in the final full stop; a pinned copy; a hit only in `topics_discussed`, or in a file path; an imported Crystal whose title hits; an emptied Crystal; 8 Crystals; 20 copies; one Crystal over 32,000 bytes; a digest; a target without tokens ("User is 36").
+
+Only an exact copy is removed. Forgotten "User lives in Lisbon": "… and wants removal of the asbestos roof before June", "… and removed the memory foam mattress" and "User wants to forget their ex who lives in Lisbon …" all go to remaining, and so does an old forget note. A summary copy of a three-sentence target loses all three; a summary that hits only as a whole goes to remaining. "User is allergic to peanuts like their son" goes to remaining. "User bought basil and mint" shares 2 of 5 words with the forgotten fact and is no mention.
 
 ## 7. Tests
 
@@ -282,6 +299,17 @@ A changed fact that keeps its old value is a separate problem: see the [design o
 4. Staging E2E (section 7).
 
 All four block the launch. Each PR updates its changelog and the CLAUDE.md matrix or Known Gaps. PR 3 updates "Forget a memory" in `docs/guides/memory-types-guide.md`.
+
+Rules for every client (core cannot enforce them), for PRs 2 to 4:
+
+1. Give payload ids only, for the target and the rows.
+2. `complete` needs `remaining` and `unreadable` empty, `weak_target` false and every row read. Call `forget_user_note(true, None)` only then.
+3. Core does not check whether the target is pinned: ask first.
+4. Never call `plan_forget_sweep` with a summary as target; check `row_kind` first.
+5. Never pass ciphertext or a failed decryption as `blob`: count it as unreadable.
+6. An error from a core function stops the forget or gives `complete: false`. On the write path, decide whether it means store or refuse.
+7. The first summary pair ignores the byte limit. If the relay refuses that batch, send the target alone.
+8. Repeated forgets finish; the user sees that other memories still mention it until then.
 
 Not covered: the vault app's delete, which still removes one row.
 
