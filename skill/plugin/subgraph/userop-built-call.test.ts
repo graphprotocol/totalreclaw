@@ -58,14 +58,14 @@ async function write(
   payloads: Buffer[],
   deployed: boolean,
   more: boolean,
-  opts: { sponsor?: Record<string, unknown>; nonce?: unknown; sent?: any[]; aa25Once?: boolean } = {},
+  opts: { sponsor?: Record<string, unknown>; nonce?: unknown; sent?: any[]; aa25Once?: boolean; nextNonces?: unknown[] } = {},
 ) {
   const sent: any[] = opts.sent ?? [];
   const extra = more ? OTHER_VALUES : {};
   const price = { maxFeePerGas: '0x3b9aca00', maxPriorityFeePerGas: '0x3b9aca00' };
   const answers: Record<string, () => unknown> = {
     eth_getCode: () => (deployed ? '0x6001' : '0x'),
-    eth_call: () => ('nonce' in opts ? opts.nonce : '0x0'),
+    eth_call: () => (opts.nextNonces?.length ? opts.nextNonces.shift() : 'nonce' in opts ? opts.nonce : '0x0'),
     pimlico_getUserOperationGasPrice: () => ({ fast: { ...price, ...extra }, ...extra }),
     eth_estimateUserOperationGas: () => ({
       callGasLimit: '0x10000', verificationGasLimit: '0x10000', preVerificationGas: '0x10000', ...extra,
@@ -162,6 +162,7 @@ async function refused(name: string, payloads: Buffer[], opts: { sponsor?: Recor
 const NOT_SPONSORED = 'The relay did not sponsor this write. Nothing was signed.';
 const BAD_NONCE = 'The account nonce is not usable. Nothing was signed.';
 const { paymaster: _paymaster, ...NO_PAYMASTER } = SPONSOR;
+const NUMBERS = Object.keys(SPONSOR).filter((k) => k !== 'paymaster' && k !== 'paymasterData');
 
 for (const [path, payloads] of [['single', ONE], ['batch', TWO]] as const) {
   for (const [label, sponsor] of [
@@ -170,6 +171,9 @@ for (const [path, payloads] of [['single', ONE], ['batch', TWO]] as const) {
     ['too short', { ...SPONSOR, paymaster: '0x1234' }],
     ['not hex', { ...SPONSOR, paymaster: `0x${'zz'.repeat(20)}` }],
     ['not a string', { ...SPONSOR, paymaster: 5 }],
+    ['the zero address', { ...SPONSOR, paymaster: `0x${'0'.repeat(40)}` }],
+    ['too long', { ...SPONSOR, paymaster: `0x${'22'.repeat(21)}` }],
+    ['with text before it', { ...SPONSOR, paymaster: `junk0x${'22'.repeat(20)}` }],
   ] as const) {
     await refused(`${path}, paymaster ${label}`, [...payloads], { sponsor }, NOT_SPONSORED);
   }
@@ -180,6 +184,21 @@ for (const [path, payloads] of [['single', ONE], ['batch', TWO]] as const) {
     ['not a string', 5],
   ] as const) {
     await refused(`${path}, nonce ${label}`, [...payloads], { nonce }, BAD_NONCE);
+  }
+  // The numbers of a sponsor answer must be hex values.
+  for (const field of NUMBERS) {
+    await refused(`${path}, ${field} without 0x`, [...payloads], { sponsor: { ...SPONSOR, [field]: '1000' } }, NOT_SPONSORED);
+  }
+  for (const [label, value] of [
+    ['empty', ''],
+    ['0x only', '0x'],
+    ['not hex', '0xzz'],
+    ['too long', `0x${'1'.repeat(65)}`],
+    ['with text after it', '0x10 '],
+    ['not a string', 5],
+    ['a list', ['0x10']],
+  ] as const) {
+    await refused(`${path}, a fee ${label}`, [...payloads], { sponsor: { ...SPONSOR, maxFeePerGas: value } }, NOT_SPONSORED);
   }
   // A null field of a sponsor answer leaves the client's own value in place.
   const kept = await write([...payloads], true, false, { sponsor: { ...SPONSOR, maxFeePerGas: null } });
@@ -197,5 +216,18 @@ for (const [path, payloads] of [['single', ONE], ['batch', TWO]] as const) {
 
 // AA25 is still retried with a fresh nonce.
 check((await write([...ONE], true, false, { aa25Once: true })).length === 2, 'AA25: sent again');
+
+// The second attempt after AA25 checks its own nonce.
+{
+  const sent: any[] = [];
+  let error = '';
+  try {
+    await write([...ONE], true, false, { sent, aa25Once: true, nextNonces: ['0x0', `0x1${'0'.repeat(16)}`] });
+  } catch (err) {
+    error = err instanceof Error ? err.message : String(err);
+  }
+  check(error.includes(BAD_NONCE), 'AA25 then a bad nonce: refused with the fixed text');
+  check(sent.length === 1, 'AA25 then a bad nonce: nothing more sent');
+}
 
 console.log(`# ${passed} passed, ${failed} failed`);

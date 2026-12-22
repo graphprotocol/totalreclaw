@@ -406,19 +406,25 @@ const SPONSOR_FIELDS = [
   'paymasterPostOpGasLimit',
 ] as const;
 
+/** A 20-byte address. All zeros means "no paymaster" to the EntryPoint. */
+const PAYMASTER_ADDRESS = /^0x(?!0{40})[0-9a-fA-F]{40}$/;
+const HEX_NUMBER = /^0x[0-9a-fA-F]{1,64}$/;
+
 /**
  * The client signs only the call that it built itself: sender, nonce, callData,
  * factory and factoryData stay as built. This also keeps the initCode of a
  * first write through sponsorship (#391, AA24).
  */
 function applySponsorship(op: Record<string, any>, sponsorResult: Record<string, any> | null): void {
+  const refused = () => new Error('The relay did not sponsor this write. Nothing was signed.');
   for (const field of SPONSOR_FIELDS) {
     const value = sponsorResult?.[field];
-    if (value != null) op[field] = value;
+    if (value == null) continue;
+    const isNumber = field !== 'paymaster' && field !== 'paymasterData';
+    if (isNumber && (typeof value !== 'string' || !HEX_NUMBER.test(value))) throw refused();
+    op[field] = value;
   }
-  if (typeof op.paymaster !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(op.paymaster)) {
-    throw new Error('The relay did not sponsor this write. Nothing was signed.');
-  }
+  if (typeof op.paymaster !== 'string' || !PAYMASTER_ADDRESS.test(op.paymaster)) throw refused();
 }
 
 /** A nonce answer must be a hex value of nonce key 0 (below 2^64). Empty means 0. */
