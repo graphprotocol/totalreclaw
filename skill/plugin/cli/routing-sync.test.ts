@@ -48,7 +48,9 @@ function assert(cond: boolean, name: string): void {
   console.log(`${cond ? 'ok' : 'not ok'} ${n} - ${name}`);
 }
 
-type Billing = 'throw' | 'stall' | { status: number; body: unknown };
+type Answer = 'throw' | 'stall' | { status: number; body: unknown };
+/** A list is answered in order; its last entry repeats. */
+type Billing = Answer | Answer[];
 interface Run {
   stderr: string;
   exited: boolean;
@@ -58,6 +60,8 @@ interface Run {
   bundler: string[];
   billing: Array<{ url: string; auth: string | undefined }>;
   callData: string;
+  /** The callData of every UserOp that asked for sponsorship. */
+  sponsored: string[];
 }
 
 // A stored fact the curation commands can read, encrypted with the test vector's key.
@@ -77,20 +81,21 @@ async function run(argv: string[], billing: Billing, opts: { refuse?: string } =
   __resetChainIdOverrideForTests();
   resetBillingCacheReadOnlyForTests();
   __resetDataEdgeRefetchForTests();
-  const r: Run = { stderr: '', stdout: '', exited: false, exitCode: undefined, bundler: [], billing: [], callData: '' };
+  const r: Run = { stderr: '', stdout: '', exited: false, exitCode: undefined, bundler: [], billing: [], callData: '', sponsored: [] };
   const json = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.includes('/v1/billing/status')) {
       r.billing.push({ url, auth: (init?.headers as Record<string, string>)?.Authorization });
-      if (billing === 'throw') throw new Error('network down');
-      if (billing === 'stall') {
+      const answer: Answer = Array.isArray(billing) ? billing[Math.min(r.billing.length, billing.length) - 1] : billing;
+      if (answer === 'throw') throw new Error('network down');
+      if (answer === 'stall') {
         return new Promise<Response>((_resolve, reject) => {
           init?.signal?.addEventListener('abort', () => reject(init.signal!.reason));
         });
       }
-      return json(billing.body, billing.status);
+      return json(answer.body, answer.status);
     }
     if (url.includes('/v1/subgraph')) {
       const { variables } = JSON.parse(String(init?.body ?? '{}'));
@@ -111,6 +116,7 @@ async function run(argv: string[], billing: Billing, opts: { refuse?: string } =
       return reply({ callGasLimit: '0x10000', verificationGasLimit: '0x10000', preVerificationGas: '0x10000' });
     }
     r.callData ||= String(req.params?.[0]?.callData ?? '').toLowerCase();
+    r.sponsored.push(String(req.params?.[0]?.callData ?? '').toLowerCase());
     if (opts.refuse) {
       return json({ jsonrpc: '2.0', id: req.id ?? 1, error: { message: opts.refuse, data: { reason: opts.refuse } } });
     }
@@ -238,6 +244,14 @@ delete process.env.TOTALRECLAW_DATA_EDGE_ADDRESS;
   assert(fs.existsSync(BILLING_CACHE_PATH) && fs.readFileSync(BILLING_CACHE_PATH, 'utf-8') === staleCache, 'sponsorship rejection: the billing cache is neither deleted nor written');
 }
 
+{
+  const NEW_EDGE = '0x' + '5555555555'.repeat(4);
+  fs.writeFileSync(BILLING_CACHE_PATH, staleCache);
+  const r = await run(['forget', FACT_ID], [ok(RELAY_EDGE), ok(NEW_EDGE)], { refuse: 'sponsorship_call_not_allowed' });
+  assert(r.sponsored.length === 2 && r.sponsored[0].includes(RELAY_EDGE.slice(2)) && r.sponsored[1].includes(NEW_EDGE.slice(2)), 'sponsorship rejection: retried once against the new address');
+  assert(fs.readFileSync(BILLING_CACHE_PATH, 'utf-8') === staleCache, 'new address in the CLI: the billing cache is as it was');
+}
+
 // ── Export needs no write routing ──────────────────────────────────────────
 {
   const r = await run(['export', '--json'], 'throw');
@@ -264,6 +278,10 @@ for (const argv of [['remember', '--json', 'a test fact'], ['pin', '--json', FAC
 
 // ── `openclaw totalreclaw import` routing ───────────────────────────────────
 {
+  // The CLI runs above left the cache read-only.
+  resetBillingCacheReadOnlyForTests();
+  const { setBillingCacheReadOnly, writeBillingCache, invalidateBillingCache } = await import('../billing/billing-cache.js');
+  setBillingCacheReadOnly();
   const plan = (billing: Billing) => {
     setDataEdgeAddressOverride(null);
     __resetChainIdOverrideForTests();
@@ -271,6 +289,7 @@ for (const argv of [['remember', '--json', 'a test fact'], ['pin', '--json', FAC
       if (billing === 'throw' || billing === 'stall') throw new Error('network down');
       return new Response(JSON.stringify(billing.body), { status: billing.status });
     }) as typeof fetch;
+    if (Array.isArray(billing)) throw new Error('one answer only');
     return importRoutingPlan({ relayUrl: 'http://relay.test', walletAddress: SMART_ACCOUNT, authKeyHex: 'ab'.repeat(32), warn: () => {} });
   };
   fs.writeFileSync(BILLING_CACHE_PATH, staleCache);
@@ -283,10 +302,6 @@ for (const argv of [['remember', '--json', 'a test fact'], ['pin', '--json', FAC
   assert(getSubgraphConfig().dataEdgeAddress === RELAY_EDGE, 'import: writes target the answered contract');
   readBillingCache();
   assert(getSubgraphConfig().dataEdgeAddress === RELAY_EDGE, 'import: a later cache read does not replace the routing');
-  resetBillingCacheReadOnlyForTests();
-  const { setBillingCacheReadOnly } = await import('../billing/billing-cache.js');
-  setBillingCacheReadOnly();
-  const { writeBillingCache, invalidateBillingCache } = await import('../billing/billing-cache.js');
   writeBillingCache({ tier: 'pro', free_writes_used: 0, free_writes_limit: 1, checked_at: Date.now() });
   invalidateBillingCache();
   assert(fs.readFileSync(BILLING_CACHE_PATH, 'utf-8') === staleCache, 'read-only cache: no write, no delete');
@@ -315,17 +330,68 @@ for (const argv of [['remember', '--json', 'a test fact'], ['pin', '--json', FAC
   resetBillingCacheReadOnlyForTests();
   setDataEdgeAddressOverride(null);
   __resetChainIdOverrideForTests();
-  const { syncChainIdFromBilling } = await import('../billing/billing-cache.js');
-  syncChainIdFromBilling(1);
-  assert(CONFIG.chainId === 100, 'gateway: an unsupported chain_id is not taken');
-  syncChainIdFromBilling(84532);
-  assert(CONFIG.chainId === 84532, 'gateway: a supported chain_id is taken');
+  const { writeBillingCache, cachedPlanTier, setBillingCacheReadOnly } = await import('../billing/billing-cache.js');
+  const answer = (chain_id?: number, data_edge_address?: string) =>
+    ({ tier: 'pro', free_writes_used: 0, free_writes_limit: 1, chain_id, data_edge_address, checked_at: Date.now() });
+  const saved = () => JSON.parse(fs.readFileSync(BILLING_CACHE_PATH, 'utf-8'));
+  fs.rmSync(BILLING_CACHE_PATH, { force: true });
+  writeBillingCache(answer(84532, RELAY_EDGE));
+  assert(CONFIG.chainId === 84532 && CONFIG.dataEdgeAddress === '' && saved().data_edge_address === RELAY_EDGE, 'gateway: a valid pair is taken and saved');
+  const { getSubgraphConfig: cfg } = await import('../subgraph/subgraph-store.js');
+  const kept = () => cfg().dataEdgeAddress === RELAY_EDGE && CONFIG.chainId === 84532;
+  for (const [label, chain, address] of [
+    ['zero address', 100, '0x' + '0'.repeat(40)],
+    ['no address', 100, undefined],
+    ['unsupported chain', 8453, CACHED_EDGE],
+    ['no chain', undefined, CACHED_EDGE],
+  ] as const) {
+    writeBillingCache(answer(chain, address));
+    assert(kept(), `gateway, ${label}: the pair from before stays`);
+    assert(saved().chain_id === 84532 && saved().data_edge_address === RELAY_EDGE, `gateway, ${label}: the invalid fields are not saved`);
+    fs.writeFileSync(BILLING_CACHE_PATH, JSON.stringify(answer(chain, address)));
+    readBillingCache();
+    assert(kept(), `gateway, ${label} in the cache file: the pair from before stays`);
+    fs.writeFileSync(BILLING_CACHE_PATH, JSON.stringify(answer(84532, RELAY_EDGE)));
+  }
+  // A restart: nothing in memory, the next answer is invalid.
+  setDataEdgeAddressOverride(null);
+  __resetChainIdOverrideForTests();
+  writeBillingCache(answer(100, undefined));
+  assert(kept(), 'gateway, invalid answer after a restart: the saved pair applies');
+  fs.writeFileSync(BILLING_CACHE_PATH, JSON.stringify(answer(100, CACHED_EDGE)));
+  assert(cachedPlanTier() === 'pro' && kept(), 'gateway: the cached plan is read without its routing');
+  setBillingCacheReadOnly();
+  assert(cachedPlanTier() === null, 'CLI: no plan from the gateway cache');
+  resetBillingCacheReadOnlyForTests();
+  setDataEdgeAddressOverride(null);
+  __resetChainIdOverrideForTests();
 
   const { refetchDataEdgeAddress } = await import('../billing/dataedge-refresh.js');
   fs.writeFileSync(BILLING_CACHE_PATH, staleCache);
   globalThis.fetch = (async () => new Response(JSON.stringify({ chain_id: 84532, data_edge_address: RELAY_EDGE }))) as typeof fetch;
   const fresh = await refetchDataEdgeAddress({ relayUrl: 'http://relay.test', walletAddress: SMART_ACCOUNT, expectedChainId: 100 });
   assert(fresh?.chainId === 84532 && !fs.existsSync(BILLING_CACHE_PATH), 'gateway: an answer for another chain is not stored');
+
+  for (const [label, bad] of [
+    ['null body', null],
+    ['zero address', { chain_id: 100, data_edge_address: '0x' + '0'.repeat(40) }],
+    ['no chain_id', { data_edge_address: RELAY_EDGE }],
+    ['unsupported chain_id', { chain_id: 1, data_edge_address: RELAY_EDGE }],
+  ] as const) {
+    globalThis.fetch = (async () => new Response(JSON.stringify(bad))) as typeof fetch;
+    const got = await refetchDataEdgeAddress({ relayUrl: 'http://relay.test', walletAddress: SMART_ACCOUNT, expectedChainId: 100 });
+    assert(got === null && !fs.existsSync(BILLING_CACHE_PATH), `re-read, ${label}: no address, nothing stored`);
+  }
+  {
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal!.reason)))) as typeof fetch;
+    const started = Date.now();
+    const got = await Promise.race([
+      refetchDataEdgeAddress({ relayUrl: 'http://relay.test', walletAddress: SMART_ACCOUNT, expectedChainId: 100 }),
+      new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), 8_000)),
+    ]);
+    assert(got === null && Date.now() - started < 7_000, 're-read, stalled relay: gives up after 5 s');
+  }
 
   const { getSubgraphConfig, submitFactOnChain, submitFactBatchOnChain } = await import('../subgraph/subgraph-store.js');
   let requests = 0;
@@ -342,6 +408,8 @@ for (const argv of [['remember', '--json', 'a test fact'], ['pin', '--json', FAC
   delete process.env.TOTALRECLAW_DATA_EDGE_ADDRESS;
 
   const index = fs.readFileSync(new URL('../index.ts', import.meta.url), 'utf-8');
+  const billingRequests = index.split('/v1/billing/status?wallet_address=').slice(1);
+  assert(billingRequests.length > 0 && billingRequests.every((s) => s.slice(0, 400).includes('AbortSignal.timeout(BILLING_TIMEOUT_MS)')), 'index.ts: every billing request has the 5 s limit');
   assert(!index.includes('deleteFileIfExists(BILLING_CACHE_PATH)'), 'index.ts: the billing cache is deleted only through invalidateBillingCache');
 }
 

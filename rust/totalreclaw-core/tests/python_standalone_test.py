@@ -76,7 +76,8 @@ def test_lenient_rejects_invalid_words():
         totalreclaw_core.derive_keys_from_mnemonic_lenient(bad_words)
         assert False, "Should have raised ValueError"
     except ValueError as e:
-        assert "xyzzy" in str(e)
+        assert "wordlist" in str(e)
+        assert "xyzzy" not in str(e)
 
 
 def test_compute_auth_key_hash():

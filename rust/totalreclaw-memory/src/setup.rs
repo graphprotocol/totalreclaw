@@ -165,9 +165,9 @@ pub fn config_to_mode(config: &EmbeddingConfig) -> EmbeddingMode {
 /// Generate a fresh BIP-39 mnemonic.
 pub fn generate_mnemonic() -> String {
     // Generate 128 bits of entropy for a 12-word mnemonic
-    use rand::RngCore;
+    use rand::{rngs::OsRng, RngCore};
     let mut entropy = [0u8; 16];
-    rand::thread_rng().fill_bytes(&mut entropy);
+    OsRng.fill_bytes(&mut entropy);
     let mnemonic = bip39::Mnemonic::from_entropy(&entropy)
         .expect("Failed to generate mnemonic from 16 bytes");
     mnemonic.to_string()
