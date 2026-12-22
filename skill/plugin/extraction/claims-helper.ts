@@ -352,6 +352,22 @@ export interface BuildV1ClaimBlobInput {
 }
 
 /**
+ * The date a rewrite writes (#954): the original one, in the blob as it was
+ * stored and in the outer protobuf in UTC (the subgraph ignores offsets). A
+ * missing, unreadable or future date becomes `now`.
+ */
+export function originalDate(value: string | undefined, now: string): { createdAt: string; timestamp: string } {
+  if (value && /^\d{4}-\d{2}-\d{2}($|[T ])/.test(value)) {
+    const utc = value.length > 10 && !/(Z|[+-]\d{2}:?\d{2})$/i.test(value) ? `${value}Z` : value;
+    const ms = Date.parse(utc);
+    if (Number.isFinite(ms) && ms <= Date.parse(now)) {
+      return { createdAt: value, timestamp: new Date(ms).toISOString() };
+    }
+  }
+  return { createdAt: now, timestamp: now };
+}
+
+/**
  * What a rewrite of an existing fact (pin, unpin, retype, set_scope) must keep
  * from the old blob (#954): the original date, expiry, metadata and agent name.
  * Pre-v1 blobs have only a date (`ea`, or `metadata.created_at` on legacy rows).

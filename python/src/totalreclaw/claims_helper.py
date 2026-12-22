@@ -27,9 +27,10 @@ import hashlib
 import json
 import math
 import os
+import re
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import totalreclaw_core as _core
 
@@ -215,6 +216,40 @@ def original_created_at(decrypted: str) -> Optional[str]:
         if isinstance(value, str) and value:
             return value
     return None
+
+
+def original_date(value: Optional[str], now: str) -> Tuple[str, str]:
+    """``(created_at, outer timestamp)`` for a rewrite of an existing fact (#954).
+
+    The blob keeps the stored string; the outer protobuf takes it in UTC,
+    because the subgraph ignores offsets. A missing, unreadable or future date
+    becomes ``now``.
+    """
+    if value:
+        try:
+            parsed = datetime.fromisoformat(re.sub(r"[Zz]$", "+00:00", value))
+        except ValueError:
+            return now, now
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        if parsed <= datetime.fromisoformat(now.replace("Z", "+00:00")):
+            return value, parsed.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    return now, now
+
+
+def carried_identity(decrypted: str) -> Dict[str, Optional[str]]:
+    """``expires_at`` and ``agent_name`` of a v1 blob, for a rewrite (#954)."""
+    try:
+        obj = json.loads(decrypted)
+    except (ValueError, TypeError):
+        return {}
+    if not isinstance(obj, dict) or not str(obj.get("schema_version", "")).startswith("1."):
+        return {}
+    return {
+        key: obj[key]
+        for key in ("expires_at", "agent_name")
+        if isinstance(obj.get(key), str) and obj[key]
+    }
 
 
 def build_canonical_claim_v1(

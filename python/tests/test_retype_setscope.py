@@ -1071,12 +1071,18 @@ class TestRewriteKeepsCreatedAt:
     def keys(self):
         return derive_keys_from_mnemonic(TEST_MNEMONIC)
 
+    @pytest.fixture(autouse=True)
+    def _env_name(self, monkeypatch):
+        # The name stored in the row wins over the environment.
+        monkeypatch.setenv("TOTALRECLAW_AGENT_NAME", "Env")
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize("op", ["retype", "set_scope"])
     async def test_keeps_date(self, keys, op):
         blob = json.dumps({
             "id": "old", "text": "Morning runs", "type": "commitment", "source": "user",
             "created_at": self.ORIGINAL, "schema_version": "1.0",
+            "expires_at": "2030-01-01T00:00:00.000Z", "agent_name": "John",
         })
         relay = _build_relay_mock(keys, fact_id="old", blob=blob)
         run = execute_retype if op == "retype" else execute_set_scope
@@ -1094,3 +1100,30 @@ class TestRewriteKeepsCreatedAt:
         raw = _extract_protobuf_bytes_field(payload, field_number=4)
         out = json.loads(decrypt(base64.b64encode(raw).decode("ascii"), keys.encryption_key))
         assert out["created_at"] == self.ORIGINAL
+        assert out["expires_at"] == "2030-01-01T00:00:00.000Z"
+        assert out["agent_name"] == "John"
+        assert _extract_protobuf_bytes_field(payload, field_number=2).decode() == self.ORIGINAL
+        tombstone = send.await_args.kwargs["protobuf_payloads"][0]
+        assert _extract_protobuf_bytes_field(tombstone, field_number=2).decode() > "2026-01-01"
+
+
+# ---------------------------------------------------------------------------
+# #954: which date a rewrite writes
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        ("2025-03-04T00:00:00.000Z", ("2025-03-04T00:00:00.000Z", "2025-03-04T00:00:00.000Z")),
+        ("2025-01-02T05:04:05+02:00", ("2025-01-02T05:04:05+02:00", "2025-01-02T03:04:05.000Z")),
+        ("2099-01-01T00:00:00.000Z", None),
+        ("last tuesday", None),
+        (None, None),
+    ],
+)
+def test_original_date(value, expected):
+    from totalreclaw.claims_helper import original_date
+
+    now = "2026-06-01T00:00:00.000Z"
+    assert original_date(value, now) == (expected or (now, now))

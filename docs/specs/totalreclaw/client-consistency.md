@@ -233,8 +233,9 @@ Python/Hermes is the reference implementation (#747, #749, #753): `relay.RelayWr
 A rewrite makes a new claim that supersedes the old one. Only the requested field changes.
 
 - Keep the blob's `created_at` (pre-v1 blobs: `ea`, or `metadata.created_at`).
-- Keep `metadata`. The plugin and MCP also keep `expires_at` and `agent_name`; Hermes does not yet.
-- The outer protobuf timestamp is the time of the write, so the date that recall, export and the vault app show is still the time of the change.
+- Keep `metadata`, `expires_at` and `agent_name`. A stored `agent_name` wins over the environment.
+- The new row's outer protobuf timestamp is the original date as well, in UTC: the subgraph's `createdAt` means "originally created". The tombstone keeps the time of the write. The block `timestamp` says when the change happened; use it for "what is new" questions such as digest staleness.
+- A missing, unreadable or future original date becomes now. The subgraph itself uses block time for dates before 2024.
 
 ### Session Debrief
 

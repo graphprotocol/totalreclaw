@@ -1045,6 +1045,35 @@ function fakeDigestBlob(digestVersion: number, compiledAt: string): string {
   assert(recompileCalls === 1, 'maybeInjectDigest: subgraph error → schedule first compile');
 }
 
+// ── #954: a rewrite keeps createdAt, so staleness goes by the block timestamp ──
+{
+  const { maybeInjectDigest, __resetDigestSyncState } = await import('./digest-sync.js');
+  const version = 1_700_000_000; // newest original date in the digest
+  const written = 1_800_000_000; // block time of the digest row
+  
+  for (const [name, factRow, state] of [
+    ['facts written before the digest', { createdAt: String(version), timestamp: String(written - 60) }, 'fresh'],
+    ['a fact rewritten after the digest', { createdAt: String(version - 60), timestamp: String(written + 60) }, 'stale'],
+  ] as const) {
+    __resetDigestSyncState();
+    const result = await maybeInjectDigest({
+      owner: '0xowner',
+      authKeyHex: 'ab',
+      encryptionKey: Buffer.alloc(32),
+      mode: 'on',
+      nowMs: Date.now(),
+      loadDeps: {
+        searchSubgraph: async () => [{ id: 'd', encryptedBlob: 'dummy', createdAt: String(written), timestamp: String(written) }],
+        decryptFromHex: () => fakeDigestBlob(version, new Date(0).toISOString()),
+      },
+      probeDeps: { searchSubgraphBroadened: async () => [factRow] },
+      recompileFn: () => {},
+      logger: { info: () => {}, warn: () => {} },
+    });
+    assert(result.state === state, `#954 digest: ${name} → ${state} (got ${result.state})`);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------

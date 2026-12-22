@@ -15,7 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { ToolContext } from './types.js';
 import { resolveMemoryId } from './helpers.js';
-import { buildV1ClaimBlob, readBlobUnified, type PinStatus } from '../claims-helper.js';
+import { buildV1ClaimBlob, originalDate, readBlobUnified, type PinStatus } from '../claims-helper.js';
 import { findLoserClaimInDecisionLog } from '../decision-log-reader.js';
 import { ownPayloadIdOrRefusal, toPayloadId } from '../subgraph/fact-ids.js';
 import type {
@@ -727,6 +727,12 @@ export async function executePinOperation(
 
   const v1View = projectToV1(plaintext, parsed, deps.sourceAgent);
 
+  // The original date, whatever the old blob's shape (#954).
+  const at = originalDate(
+    typeof parsed.claim.ea === 'string' ? parsed.claim.ea : undefined,
+    new Date().toISOString(),
+  );
+
   let canonicalJson: string;
   try {
     canonicalJson = buildV1ClaimBlob({
@@ -740,8 +746,7 @@ export async function executePinOperation(
       entities: v1View.entities,
       importance: v1View.importance,
       confidence: v1View.confidence,
-      // The original date, whatever the old blob's shape (#954).
-      createdAt: (typeof parsed.claim.ea === 'string' && parsed.claim.ea) || undefined,
+      createdAt: at.createdAt,
       supersededBy: factId,
       // Keep expiry, provenance metadata and agent_name across the rewrite (same as retype / set_scope).
       ...(({ expiresAt, metadata, agentName }) => ({ expiresAt, metadata, agentName }))(
@@ -802,7 +807,8 @@ export async function executePinOperation(
 
   const newPayload: FactPayloadMinimal = {
     id: newFactId,
-    timestamp: new Date().toISOString(),
+    // The original date: the subgraph's createdAt is "originally created" (#954).
+    timestamp: at.timestamp,
     owner: deps.owner,
     encryptedBlob: newBlobHex,
     blindIndices: regenerated.blindIndices,

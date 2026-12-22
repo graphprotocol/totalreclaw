@@ -276,7 +276,7 @@ export async function loadLatestDigest(
   }
   if (!results || results.length === 0) return null;
 
-  // Pick the highest createdAt (client-generated Unix seconds) among rows
+  // Pick the newest block `timestamp` (createdAt as a fallback) among rows
   // with a real (non-stub) blob. Stub blobs are supersede tombstones —
   // see `isStubBlob` above; attempting to decrypt one produces a noisy
   // `Digest: decrypt failed … Encrypted data too short` WARN. We filter
@@ -289,7 +289,7 @@ export async function loadLatestDigest(
       stubCount++;
       continue;
     }
-    const createdAt = parseInt(r.createdAt ?? r.timestamp ?? '0', 10) || 0;
+    const createdAt = parseInt(r.timestamp ?? r.createdAt ?? '0', 10) || 0;
     if (!best || createdAt > best.createdAt) {
       best = { id: r.id, encryptedBlob: r.encryptedBlob, createdAt };
     }
@@ -321,8 +321,8 @@ export async function loadLatestDigest(
  * Probe the subgraph for recency + new-claim signals in one query.
  *
  * Fetches the 10 most-recent active facts (sorted by timestamp DESC from the
- * broadened query), reads each row's `createdAt` (client-generated Unix
- * seconds), and returns:
+ * broadened query), reads each row's block `timestamp` (Unix seconds; a
+ * rewritten fact keeps its old `createdAt`, #954), and returns:
  *
  *   - `maxCreatedAt`: the largest createdAt across the 10 rows (or 0 if none)
  *   - `countNewerThan(digestVersion)`: how many of the 10 have createdAt
@@ -368,7 +368,7 @@ export async function getDigestRecencyProbe(
 
   const createdAts: number[] = [];
   for (const r of results) {
-    const ts = parseInt(r.createdAt ?? r.timestamp ?? '0', 10);
+    const ts = parseInt(r.timestamp ?? r.createdAt ?? '0', 10);
     if (!Number.isNaN(ts) && ts > 0) createdAts.push(ts);
   }
   const maxCreatedAt = createdAts.length > 0 ? Math.max(...createdAts) : 0;
@@ -570,15 +570,15 @@ export async function maybeInjectDigest(
     return { promptText: null, state: 'first-compile' };
   }
 
-  const digestVersion = typeof loaded.digest.version === 'number'
-    ? loaded.digest.version
-    : parseInt(String(loaded.digest.version ?? 0), 10) || 0;
+  // "Newer than the digest" goes by block time. The digest's own `version` is
+  // the newest original date in it, which a pin or retype does not move (#954).
+  const writtenAt = loaded.createdAt;
   const compiledAt = typeof loaded.digest.compiled_at === 'string' ? loaded.digest.compiled_at : '';
 
   const state = evaluateDigestState({
-    digestVersion,
+    digestVersion: writtenAt,
     currentMaxCreatedAt: probe.maxCreatedAt,
-    countNewClaims: probe.countNewerThan(digestVersion),
+    countNewClaims: probe.countNewerThan(writtenAt),
     hoursSinceCompilation: hoursSince(compiledAt, nowMs),
   });
 

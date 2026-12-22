@@ -371,6 +371,22 @@ export interface BuildV1ClaimInput {
 }
 
 /**
+ * The date a rewrite writes (#954): the original one, in the blob as it was
+ * stored and in the outer protobuf in UTC (the subgraph ignores offsets). A
+ * missing, unreadable or future date becomes `now`.
+ */
+export function originalDate(value: string | undefined, now: string): { createdAt: string; timestamp: string } {
+  if (value && /^\d{4}-\d{2}-\d{2}($|[T ])/.test(value)) {
+    const utc = value.length > 10 && !/(Z|[+-]\d{2}:?\d{2})$/i.test(value) ? `${value}Z` : value;
+    const ms = Date.parse(utc);
+    if (Number.isFinite(ms) && ms <= Date.parse(now)) {
+      return { createdAt: value, timestamp: new Date(ms).toISOString() };
+    }
+  }
+  return { createdAt: now, timestamp: now };
+}
+
+/**
  * Construct a v1 canonical claim JSON string, validated through the core
  * `validateMemoryClaimV1` WASM export. The output is UTF-8 JSON ready to be
  * encrypted as the inner blob of a protobuf-v4 fact (wrapper `version = 4`).

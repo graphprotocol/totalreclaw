@@ -14,6 +14,7 @@ import { createRequire } from 'node:module';
 import {
   buildV1ClaimBlob,
   readCarriedFields,
+  originalDate,
   mapTypeToCategory,
   readV1Blob,
   type PinStatus,
@@ -592,6 +593,8 @@ export async function executePinOperation(
   const v1View = projectToV1(parsed.source, deps.sourceAgent);
 
   let canonicalJson: string;
+  const carried = readCarriedFields(plaintext);
+  const at = originalDate(carried.createdAt, new Date().toISOString());
   try {
     canonicalJson = buildV1ClaimBlob({
       id: newFactId,
@@ -605,7 +608,8 @@ export async function executePinOperation(
       importance: v1View.importance,
       confidence: v1View.confidence,
       // Keep the original date, expiry, metadata and agent_name (#954).
-      ...readCarriedFields(plaintext),
+      ...carried,
+      createdAt: at.createdAt,
       supersededBy: factId,
       pinStatus,
       // 3.3.1-rc.22 — preserve the source claim's embedder tag through
@@ -665,7 +669,8 @@ export async function executePinOperation(
 
   const newPayload: FactPayload = {
     id: newFactId,
-    timestamp: new Date().toISOString(),
+    // The original date: the subgraph's createdAt is "originally created" (#954).
+    timestamp: at.timestamp,
     owner: deps.owner,
     encryptedBlob: newBlobHex,
     blindIndices: regenerated.blindIndices,

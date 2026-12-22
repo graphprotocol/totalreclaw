@@ -992,7 +992,8 @@ class TestPinKeepsCreatedAt:
         "blob",
         [
             {"id": "a", "text": "prefers PostgreSQL", "type": "preference", "source": "user",
-             "created_at": ORIGINAL, "schema_version": "1.0"},
+             "created_at": ORIGINAL, "schema_version": "1.0",
+             "expires_at": "2030-01-01T00:00:00.000Z", "agent_name": "John"},
             {"t": "Uses Vim", "c": "pref", "cf": 0.9, "i": 8, "sa": "oc", "ea": ORIGINAL},
             {"text": "Uses Vim", "metadata": {"created_at": ORIGINAL}},
         ],
@@ -1022,3 +1023,9 @@ class TestPinKeepsCreatedAt:
             )
         assert result["success"] is True
         assert build.call_args.kwargs["created_at"] == self.ORIGINAL
+        # v1 blobs only carry expiry and agent name.
+        assert build.call_args.kwargs.get("agent_name") == blob.get("agent_name")
+        assert build.call_args.kwargs.get("expires_at") == blob.get("expires_at")
+        payloads = send.await_args.kwargs["protobuf_payloads"]
+        assert self.ORIGINAL.encode() in payloads[1][:120]
+        assert self.ORIGINAL.encode() not in payloads[0]

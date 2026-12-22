@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Pin, unpin, retype and set-scope keep the original `created_at` (#954).** They stamped the memory with the time of the change.
+- **Pin, unpin, retype and set-scope keep the original `created_at` (#954).** They stamped the memory with the time of the change, and retype and set-scope dropped `expires_at` and `agent_name`. All three are kept, and a stored agent name wins over `TOTALRECLAW_AGENT_NAME`. The new row's outer timestamp is the original date too. A missing, unreadable or future date becomes now.
 
 - **The pairing-QR test checks structure instead of a byte snapshot.** `tests/test_pair_qr.py` no longer pins one `qrcode` version's output, so qrcode 8.3's new mask choice (same URL, different but valid pattern) no longer fails CI. No package change.
 

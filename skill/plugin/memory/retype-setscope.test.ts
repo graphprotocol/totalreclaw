@@ -603,6 +603,9 @@ function decodePayload(payload: Buffer): string {
   );
 }
 
+// Protobuf field 2 (outer timestamp): field 1 (id) comes first, both short strings.
+const outerTimestamp = (p: Buffer): string => p.subarray(4 + p[1], 4 + p[1] + p[3 + p[1]]).toString('utf8');
+
 // ── #954: retype / set_scope keep metadata, expiry, agent_name and created_at ──
 {
   const metadata = { session_id: 'sess-954', import_source: 'gemini' };
@@ -622,6 +625,7 @@ function decodePayload(payload: Buffer): string {
     assert(out.expires_at === '2030-01-01T00:00:00.000Z', `#954 ${op}: expires_at kept`);
     assert(out.agent_name === 'John', `#954 ${op}: agent_name kept`);
     assert(out.created_at === '2025-01-02T03:04:05.000Z', `#954 ${op}: created_at kept`);
+    assert(outerTimestamp(deps._captured.payloads![1]) === '2025-01-02T03:04:05.000Z', `#954 ${op}: outer timestamp is the original date`);
   }
 }
 

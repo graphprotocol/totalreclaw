@@ -801,6 +801,9 @@ describe('executePinOperation — v1.1 pin_status', () => {
   });
 });
 
+// Protobuf field 2 (outer timestamp) follows field 1 (id); both are short strings.
+const outerTimestamp = (p: Buffer): string => p.subarray(4 + p[1], 4 + p[1] + p[3 + p[1]]).toString('utf8');
+
 // ─── #954: the original created_at survives pin ──────────────────────────────
 
 describe('executePinOperation — created_at (#954)', () => {
@@ -823,5 +826,33 @@ describe('executePinOperation — created_at (#954)', () => {
     const result = await executePinOperation(name, 'pinned', deps);
     expect(result.success).toBe(true);
     expect(JSON.parse(captured).created_at).toBe(ORIGINAL);
+    const [tombstone, fresh] = deps._submitted[0];
+    expect(outerTimestamp(fresh)).toBe(ORIGINAL);
+    expect(outerTimestamp(tombstone) > '2026-01-01').toBe(true);
+  });
+
+  test.each([
+    ['offset', '2025-01-02T05:04:05+02:00', '2025-01-02T03:04:05.000Z'],
+    ['future', '2099-01-01T00:00:00.000Z', null],
+    ['unreadable', 'last tuesday', null],
+  ] as const)('%s date', async (name, date, outer) => {
+    let captured = '';
+    const deps = makeDeps({
+      async fetchFactById(id) {
+        return makeFact(id, JSON.stringify({ id: name, text: 'x y z', type: 'claim', source: 'user', created_at: date, schema_version: '1.0' }));
+      },
+      encryptBlob(plaintext: string) {
+        captured = plaintext;
+        return Buffer.from(plaintext, 'utf-8').toString('hex');
+      },
+    });
+    const before = new Date(Date.now() - 1000).toISOString();
+    await executePinOperation(name, 'pinned', deps);
+    const stamp = outerTimestamp(deps._submitted[0][1]);
+    if (outer) {
+      expect([JSON.parse(captured).created_at, stamp]).toEqual([date, outer]);
+    } else {
+      expect(stamp >= before && JSON.parse(captured).created_at >= before).toBe(true);
+    }
   });
 });

@@ -3,7 +3,7 @@
 ## [Unreleased]
 
 ### Fixed
-- **Pin and unpin keep the original `created_at` (#954).** They stamped the memory with the time of the change. Retype and set-scope now also keep the date of memories in a pre-v1 format.
+- **Pin and unpin keep the original `created_at` (#954).** They stamped the memory with the time of the change. Retype and set-scope now also keep the date of memories in a pre-v1 format. The new row's outer timestamp is that date too. A missing, unreadable or future date becomes now.
 
 ## [3.8.0] - 2026-12-16
 
