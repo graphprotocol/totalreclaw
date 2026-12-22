@@ -18,7 +18,7 @@ use totalreclaw_core::crypto::{
     canonical_phrase, derive_keys_from_mnemonic, derive_keys_from_mnemonic_lenient,
     derive_lsh_seed, mnemonic_to_seed_bytes, phrase_status, DerivedKeys, PhraseStatus,
 };
-use totalreclaw_core::wallet::derive_eoa;
+use totalreclaw_core::wallet::{derive_eoa, derive_eoa_address};
 
 const STATUS: &str = include_str!("../../../tests/parity/fixtures/phrase-status-v1.json");
 const CANONICAL: &str = include_str!("../../../tests/parity/fixtures/phrase-canonical-v1.json");
@@ -80,6 +80,30 @@ fn phrase_status_agrees_with_strict_derivation() {
             "{}",
             text(case, "name")
         );
+    }
+}
+
+/// `valid` may have ordinary whitespace at its ends, and nothing else.
+/// U+0085 is whitespace in Rust, but JavaScript `trim()` keeps it, so a phrase
+/// with it at an end would derive another vault there.
+#[test]
+fn only_ordinary_whitespace_at_the_ends_is_valid() {
+    let phrase = text(&parse(CANONICAL)["canonical_input"], "phrase").to_string();
+    let ends = |c: char| [format!("{c}{phrase}"), format!("{phrase}{c}")];
+    for p in ends('\u{0085}') {
+        assert_eq!(phrase_status(&p), PhraseStatus::NonCanonicalWhitespace);
+    }
+    // Trimmed by JavaScript (U+FEFF) or Python (U+001C..U+001F) but not by
+    // Rust, or by none of them.
+    for c in ['\u{FEFF}', '\u{001C}', '\u{001D}', '\u{001E}', '\u{001F}', '\u{180E}', '\u{200B}'] {
+        for p in ends(c) {
+            assert_eq!(phrase_status(&p), PhraseStatus::Invalid, "U+{:04X}", c as u32);
+        }
+    }
+    for c in ('\0'..=char::MAX).filter(|c| c.is_whitespace() && *c != '\u{0085}') {
+        for p in ends(c) {
+            assert_eq!(phrase_status(&p), PhraseStatus::Valid, "U+{:04X}", c as u32);
+        }
     }
 }
 
@@ -154,7 +178,7 @@ fn no_derivation_output_changed_since_the_last_release() {
         .try_into()
         .unwrap();
     let cases = fx["cases"].as_array().unwrap();
-    assert!(cases.len() >= 38);
+    assert!(cases.len() >= 58);
     for case in cases {
         let (name, phrase) = (text(case, "name"), text(case, "phrase"));
         let strict = derive_keys_from_mnemonic(phrase).ok();
@@ -165,6 +189,7 @@ fn no_derivation_output_changed_since_the_last_release() {
             "lenient": derive_keys_from_mnemonic_lenient(phrase).ok().map(|k| keys_json(&k)),
             "lsh_seed": derive_lsh_seed(phrase, &salt).ok().map(hex::encode),
             "eoa": eoa_json(phrase),
+            "eoa_address": derive_eoa_address(phrase).ok(),
             "bundle": derive_bundle_from_mnemonic(
                 phrase,
                 inputs["chain_id"].as_u64().unwrap(),
@@ -177,7 +202,7 @@ fn no_derivation_output_changed_since_the_last_release() {
                 json!({"vault": v["vault"], "signing": v["signing"]})
             }),
         });
-        for field in ["strict", "lenient", "lsh_seed", "eoa", "bundle"] {
+        for field in ["strict", "lenient", "lsh_seed", "eoa", "eoa_address", "bundle"] {
             // `null` in the fixture: the release refused it, and so must this.
             assert_eq!(got[field], case[field], "{field}: {name}");
         }

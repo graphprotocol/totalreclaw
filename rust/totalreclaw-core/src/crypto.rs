@@ -54,11 +54,13 @@ const TAG_LENGTH: usize = 16;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PhraseStatus {
-    /// Canonical; 12, 15, 18, 21 or 24 English words; checksum correct.
+    /// 12, 15, 18, 21 or 24 English words with a correct checksum, and the
+    /// text is canonical apart from ordinary whitespace at its ends (see
+    /// [`phrase_status`]).
     Valid,
-    /// The trimmed text differs from [`canonical_phrase`] of it, and the
-    /// canonical form is valid. Usually extra or unusual whitespace; NFKD also
-    /// folds compatibility characters such as fullwidth letters.
+    /// The canonical form is valid, but the text differs from it by more than
+    /// ordinary whitespace at its ends: extra or unusual spacing, U+0085, or
+    /// compatibility characters that NFKD folds, such as fullwidth letters.
     NonCanonicalWhitespace,
     /// Canonical form: 12, 15, 18, 21 or 24 English words; checksum wrong.
     BadChecksum,
@@ -89,16 +91,30 @@ pub fn canonical_phrase(phrase: &str) -> String {
     nfkd.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Whitespace that Rust, JavaScript and Python all trim from the ends.
+fn is_ordinary_whitespace(c: char) -> bool {
+    c.is_whitespace() && c != '\u{0085}'
+}
+
 /// Classify a phrase. The checks run on [`canonical_phrase`]; a valid result
-/// becomes `NonCanonicalWhitespace` when the trimmed input differs from the
-/// canonical form. No case folding.
+/// becomes `NonCanonicalWhitespace` when the input, with ordinary whitespace
+/// removed from its ends, differs from the canonical form. No case folding.
 ///
-/// This is the only phrase check a client needs: it accepts the five BIP-39
-/// lengths, the same set strict derivation accepts.
+/// "Ordinary" is `char::is_whitespace` except U+0085. Rust and Python trim
+/// U+0085, but JavaScript `trim()` keeps it, so a phrase with U+0085 at an end
+/// derives another vault there.
+///
+/// Word count, wordlist and checksum need no other check: it accepts the five
+/// BIP-39 lengths, the same set strict derivation accepts.
+///
+/// `Valid` still allows ordinary whitespace at the ends. A caller trims before
+/// it passes a stored phrase to a library that does not: untrimmed text can
+/// derive another vault. It classifies the string it derives from, after its
+/// own trim (#926 spec section 4.1).
 pub fn phrase_status(phrase: &str) -> PhraseStatus {
     let canonical = canonical_phrase(phrase);
     match bip39::Mnemonic::parse_in_normalized(bip39::Language::English, &canonical) {
-        Ok(_) if phrase.trim() == canonical => PhraseStatus::Valid,
+        Ok(_) if phrase.trim_matches(is_ordinary_whitespace) == canonical => PhraseStatus::Valid,
         Ok(_) => PhraseStatus::NonCanonicalWhitespace,
         Err(bip39::Error::InvalidChecksum) => PhraseStatus::BadChecksum,
         Err(_) => PhraseStatus::Invalid,

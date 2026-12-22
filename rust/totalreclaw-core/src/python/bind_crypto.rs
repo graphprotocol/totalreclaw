@@ -39,6 +39,8 @@ pub(crate) fn py_derive_keys_from_mnemonic_lenient(py: Python<'_>, mnemonic: &st
 /// ``"invalid"``. Never raises for a ``str``: a lone surrogate (``os.environ``
 /// yields them for non-UTF-8 bytes) is read as U+FFFD, because the
 /// ``UnicodeEncodeError`` it would otherwise raise carries the whole string.
+/// ``"valid"`` still allows ordinary whitespace at the ends: classify the
+/// string you derive from, after your own trim.
 #[pyfunction]
 #[pyo3(name = "phrase_status")]
 pub(crate) fn py_phrase_status(phrase: &Bound<'_, PyString>) -> &'static str {

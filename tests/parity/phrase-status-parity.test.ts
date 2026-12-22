@@ -13,6 +13,7 @@
  * `wasm-pack build --target nodejs --out-dir pkg --features wasm`):
  *   cd tests/parity && npx tsx phrase-status-parity.test.ts
  */
+import { pbkdf2Sync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,7 +37,9 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 const attempt = <T>(f: () => T): T | null => {
   try {
     return f();
-  } catch {
+  } catch (e) {
+    // A refusal is an Error from core. A TypeError is a broken call: never hide it.
+    if (!(e instanceof Error) || e instanceof TypeError) throw e;
     return null;
   }
 };
@@ -52,6 +55,8 @@ for (const c of status.cases) {
 }
 // A lone surrogate reaches core as U+FFFD: classified, never thrown.
 check(wasm.phraseStatus('abandon\udcff') === 'invalid', 'status: lone surrogate is invalid');
+check(wasm.canonicalPhrase('abandon\udcff') === 'abandon\ufffd', 'canonical: lone surrogate becomes U+FFFD');
+check(attempt(() => wasm.deriveKeysFromMnemonic('abandon\udcff')) === null, 'derivation refuses a lone surrogate');
 
 // 2. Canonical input derives the independent values.
 const want = canonical.canonical_input;
@@ -78,6 +83,7 @@ for (const c of frozen.cases) {
       wasm.deriveLshSeed(c.phrase, strict ? (strict as any).salt : frozen.meta.lsh_salt_when_strict_refuses),
     ),
     eoa: attempt(() => eoa(c.phrase)),
+    eoa_address: attempt(() => wasm.deriveEoaAddress(c.phrase)),
     bundle: attempt(() => {
       const b = JSON.parse(
         wasm.deriveBundleFromMnemonic(c.phrase, BigInt(inputs.chain_id), inputs.provisioned_by, inputs.smart_account),
@@ -88,6 +94,25 @@ for (const c of frozen.cases) {
   const changed = Object.keys(got).filter((k) => !same(got[k], c[k]));
   check(changed.length === 0, `unchanged: ${c.name}${changed.length ? ` (${changed.join(', ')})` : ''}`);
 }
+
+// 5. Every code point at either end: `valid` only if the core path (core trim +
+// PBKDF2) and the JavaScript path (trim() + NFKD + PBKDF2) both give the
+// canonical vault.
+const jsSeed = (p: string) =>
+  pbkdf2Sync(p.trim().normalize('NFKD'), 'mnemonic', 2048, 64, 'sha512').toString('hex');
+const validEnds = new Set<number>();
+const splits: string[] = [];
+for (let cp = 0; cp <= 0x10ffff; cp++) {
+  if (cp >= 0xd800 && cp <= 0xdfff) continue;
+  const ch = String.fromCodePoint(cp);
+  for (const p of [ch + want.phrase, want.phrase + ch]) {
+    if (wasm.phraseStatus(p) !== 'valid') continue;
+    validEnds.add(cp);
+    if (!same(keys(p), want.keys) || jsSeed(p) !== want.seed) splits.push(`U+${cp.toString(16)}`);
+  }
+}
+check(splits.length === 0, `every valid end gives one vault${splits.length ? ` (${splits.join(', ')})` : ''}`);
+check(validEnds.size === 24 && validEnds.has(0x20) && !validEnds.has(0x85), `24 valid end characters (got ${validEnds.size})`);
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

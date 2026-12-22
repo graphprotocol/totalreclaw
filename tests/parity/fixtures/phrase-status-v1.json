@@ -139,7 +139,13 @@
     {
       "name": "leading_next_line",
       "phrase": "\u0085abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-      "status": "valid",
+      "status": "non_canonical_whitespace",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "trailing_next_line",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about\u0085",
+      "status": "non_canonical_whitespace",
       "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
     },
     {
@@ -201,6 +207,126 @@
       "phrase": " \t\u00a0\n",
       "status": "invalid",
       "canonical": ""
+    },
+    {
+      "name": "vertical_tab",
+      "phrase": "abandon abandon abandon abandon\u000babandon abandon abandon abandon abandon abandon abandon about",
+      "status": "non_canonical_whitespace",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "form_feed",
+      "phrase": "abandon abandon abandon abandon\fabandon abandon abandon abandon abandon abandon abandon about",
+      "status": "non_canonical_whitespace",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "carriage_return",
+      "phrase": "abandon abandon abandon abandon\rabandon abandon abandon abandon abandon abandon abandon about",
+      "status": "non_canonical_whitespace",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "ogham_space",
+      "phrase": "abandon abandon abandon abandon\u1680abandon abandon abandon abandon abandon abandon abandon about",
+      "status": "non_canonical_whitespace",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "narrow_no_break_space",
+      "phrase": "abandon abandon abandon abandon\u202fabandon abandon abandon abandon abandon abandon abandon about",
+      "status": "non_canonical_whitespace",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "medium_mathematical_space",
+      "phrase": "abandon abandon abandon abandon\u205fabandon abandon abandon abandon abandon abandon abandon about",
+      "status": "non_canonical_whitespace",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "file_separator",
+      "phrase": "abandon abandon abandon abandon\u001cabandon abandon abandon abandon abandon abandon abandon about",
+      "status": "invalid",
+      "canonical": "abandon abandon abandon abandon\u001cabandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "group_separator",
+      "phrase": "abandon abandon abandon abandon\u001dabandon abandon abandon abandon abandon abandon abandon about",
+      "status": "invalid",
+      "canonical": "abandon abandon abandon abandon\u001dabandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "record_separator",
+      "phrase": "abandon abandon abandon abandon\u001eabandon abandon abandon abandon abandon abandon abandon about",
+      "status": "invalid",
+      "canonical": "abandon abandon abandon abandon\u001eabandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "unit_separator",
+      "phrase": "abandon abandon abandon abandon\u001fabandon abandon abandon abandon abandon abandon abandon about",
+      "status": "invalid",
+      "canonical": "abandon abandon abandon abandon\u001fabandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "leading_file_separator",
+      "phrase": "\u001cabandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "status": "invalid",
+      "canonical": "\u001cabandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "nul_between_words",
+      "phrase": "abandon abandon abandon abandon\u0000abandon abandon abandon abandon abandon abandon abandon about",
+      "status": "invalid",
+      "canonical": "abandon abandon abandon abandon\u0000abandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "zero_width_non_joiner",
+      "phrase": "abandon abandon abandon abandon\u200c abandon abandon abandon abandon abandon abandon abandon about",
+      "status": "invalid",
+      "canonical": "abandon abandon abandon abandon\u200c abandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "zero_width_joiner",
+      "phrase": "abandon abandon abandon abandon\u200d abandon abandon abandon abandon abandon abandon abandon about",
+      "status": "invalid",
+      "canonical": "abandon abandon abandon abandon\u200d abandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "mongolian_vowel_separator",
+      "phrase": "\u180eabandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "status": "invalid",
+      "canonical": "\u180eabandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "mixed_case",
+      "phrase": "Abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "status": "invalid",
+      "canonical": "Abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+    },
+    {
+      "name": "ligature",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon o\ufb00er abandon",
+      "status": "non_canonical_whitespace",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon offer abandon"
+    },
+    {
+      "name": "bad_checksum_18",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon",
+      "status": "bad_checksum",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon"
+    },
+    {
+      "name": "bad_checksum_21",
+      "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon",
+      "status": "bad_checksum",
+      "canonical": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon"
+    },
+    {
+      "name": "valid_spanish",
+      "phrase": "a\u0301baco a\u0301baco a\u0301baco a\u0301baco a\u0301baco a\u0301baco a\u0301baco a\u0301baco a\u0301baco a\u0301baco a\u0301baco abierto",
+      "status": "invalid",
+      "canonical": "a\u0301baco a\u0301baco a\u0301baco a\u0301baco a\u0301baco a\u0301baco a\u0301baco a\u0301baco a\u0301baco a\u0301baco a\u0301baco abierto"
     }
   ]
 }

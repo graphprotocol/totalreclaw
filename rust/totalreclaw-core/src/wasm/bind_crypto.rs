@@ -37,6 +37,8 @@ pub fn wasm_derive_keys_from_mnemonic_lenient(mnemonic: &str) -> Result<JsValue,
 ///
 /// Returns `"valid"`, `"non_canonical_whitespace"`, `"bad_checksum"` or
 /// `"invalid"`. Never throws for a string, and returns no part of the phrase.
+/// `"valid"` still allows ordinary whitespace at the ends: classify the string
+/// you derive from, after your own trim.
 #[wasm_bindgen(js_name = "phraseStatus")]
 pub fn wasm_phrase_status(phrase: &str) -> String {
     crypto::phrase_status(phrase).as_str().to_string()

@@ -111,7 +111,7 @@ For a canonical phrase (lower-case ASCII words, single spaces) the two are equal
 
 **Who can have a stored non-canonical phrase today** (checked on `f6fe3594`; `eth_account` 0.14.0 and `@scure/bip39` behaviour checked by running them):
 - **Double space, tab, newline between words.** Hermes: `eth_account` refuses it, so `TotalReclaw.__init__` fails at `client.py:612`; no working vault. MCP managed: `@scure/bip39` `validateMnemonic` in `isBip39Mnemonic` refuses it, so it takes the random-salt branch (§3.2); no readable vault. Plugin and ZeroClaw: works (core, T-core). Vault app: refused.
-- **A leading U+0085.** Hermes: works, because every path to `eth_account` calls `strip()` first and `strip()` removes U+0085 (`client.py` `_get_eoa_account`, `credentials_wrap.py` `account_for_mnemonic`, `cli.py` doctor). MCP managed: JavaScript `trim()` keeps it, so it takes the random-salt branch (§3.2). Plugin and ZeroClaw: works (core).
+- **A leading U+0085.** Plugin and ZeroClaw show the warning. Hermes: works, because every path to `eth_account` calls `strip()` first and `strip()` removes U+0085 (`client.py` `_get_eoa_account`, `credentials_wrap.py` `account_for_mnemonic`, `cli.py` doctor). MCP managed: JavaScript `trim()` keeps it, so it takes the random-salt branch (§3.2). Plugin and ZeroClaw: work (core).
 - **U+00A0 or other NFKD-to-space whitespace between words.** Works in every client today, with T-core keys everywhere and a T-nfkd EOA in Hermes and MCP. Under step 3 all of these keep working exactly as they do.
 - **Where it can come from.** A hand-set `TOTALRECLAW_RECOVERY_PHRASE`, a hand-edited `credentials.json`, or MCP `npx … setup` (`cli/setup.ts:222-228`), which checks the typed phrase with `@scure/bip39` (NFKD, so a U+00A0 passes) and saves the typed text as is (`:298`). Python also saves the env value verbatim on first configure (`agent/state.py:351-361` → `configure()`, `:472-560`). Every other interactive input path already collapses whitespace (the pairing completions, Hermes restore, plugin onboarding).
 
@@ -124,29 +124,31 @@ Add to `crypto.rs`:
 #[serde(rename_all = "snake_case")]
 pub enum PhraseStatus {
     Valid,                  // canonical; 12, 15, 18, 21 or 24 English words; checksum correct
-    NonCanonicalWhitespace, // trimmed text != canonical_phrase(text) (spacing or NFKD compatibility characters); the canonical form is Valid
+    NonCanonicalWhitespace, // trimmed text != canonical_phrase(text) (spacing, U+0085 at an end, or NFKD compatibility characters); the canonical form is Valid
     BadChecksum,            // canonical form: 12, 15, 18, 21 or 24 English words; checksum wrong
     Invalid,                // anything else
 }
 
 /// Classify a phrase. Checks run on canonical_phrase(phrase) (§4.0); then,
 /// if that is Valid, NonCanonicalWhitespace is returned when the trimmed
-/// input differs from it. No case folding.
+/// input differs from it. "Trimmed" here is Unicode White_Space except U+0085:
+/// JavaScript trim() keeps U+0085, so it is not safe at an end. No case folding.
 pub fn phrase_status(phrase: &str) -> PhraseStatus;
 pub fn canonical_phrase(phrase: &str) -> String;
 ```
 
 How callers treat each value:
 - **Input boundaries** call `canonical_phrase` first, so they only ever see `Valid`, `BadChecksum` or `Invalid`.
-- **Classify the string you derive from.** A client calls `phrase_status` on exactly the string it passes to core and to its library, after its own trim, never on the raw stored value. The trims differ from core's: JavaScript `trim()` removes U+FEFF, which core does not treat as whitespace. So an MCP phrase with a leading U+FEFF works today, and `phraseStatus` on the untrimmed text would say `invalid` and break it. The MCP server must call `phraseStatus` on the result of its own `trim()`, the string it gives to `deriveKeys` and to viem.
+- **`Valid` allows ordinary whitespace at the ends.** A client trims before it hands a stored phrase to a library that does not trim: untrimmed text can derive another vault. On `c577df7b` every library call gets trimmed text (MCP `resolveManagedCredential`, `@totalreclaw/client` `seed.ts`, Hermes `strip()`, the vault app). A call site that passes untrimmed text is that adapter's job to fix.
+- **Classify the string you derive from.** A client calls `phrase_status` on exactly the string it passes to core and to its library, after its own trim, never on the raw stored value. The trims differ from core's: JavaScript `trim()` removes U+FEFF, which core does not treat as whitespace. So an MCP phrase with a leading U+FEFF works today, and `phraseStatus` on the untrimmed text would say `invalid` and break it. The MCP server must call `phraseStatus` on the result of its own `trim()`, the string it gives to `deriveKeys` and to viem. Hermes classifies `mnemonic.strip()`, so a phrase with a leading U+0085 is `valid` there.
 - **Stored phrases:** `Valid` → use. `NonCanonicalWhitespace` → use as stored (derivation unchanged, §4.0 step 3) and warn (§4.0 step 5). `BadChecksum` → §4.2 and §4.3. `Invalid` → today's behaviour for that path.
 - **The T-nfkd clients need one extra check.** Hermes and MCP derive the vault keys with T-core but the EOA with T-nfkd. The two agree only when the text the library sees, after NFKD, is already canonical. So both clients check, for **every** stored phrase whose `phrase_status` is `Valid` or `NonCanonicalWhitespace`, that `NFKD(s) == canonical_phrase(s)`, where `s` is exactly the string they pass to the library (after their own trim: JavaScript `trim()` keeps U+0085, Python `strip()` removes it, Rust `trim()` removes it). If the check fails, the client refuses the phrase:
   - MCP: `resolveManagedCredential` throws `UnsupportedCredentialsError('non_canonical_whitespace', NON_CANONICAL_MESSAGE, source)`, handled like `bad_checksum` in §4.2, including the credential-source rule.
   - Hermes: where `eth_account` refuses the stripped string, `TotalReclaw.__init__` already fails and `doctor` fails Check 2; both give the same fixed message, not `eth_account`'s error.
   - `NON_CANONICAL_MESSAGE` (one string, both clients): "Your recovery phrase is stored with extra spaces, tabs or line breaks between the words, and this app cannot read it in that form. Write it with single spaces between the words, or pair again."
-  This fails only where the client cannot work today either: Hermes (`eth_account` refuses), MCP (`isBip39Mnemonic` uses `validateMnemonic`, which refuses, so these phrases take the random-salt branch, §3.2). The check depends on each client's own trim. Example: a phrase with a leading U+0085. MCP's JavaScript `trim()` keeps it, so viem would hash a different text than core: the check catches it. Hermes' `strip()` removes it, so the check passes and **Hermes must not refuse it**: it works today. The plugin and ZeroClaw derive everything with T-core and only warn.
+  This fails only where the client cannot work today either: Hermes (`eth_account` refuses), MCP (`isBip39Mnemonic` uses `validateMnemonic`, which refuses, so these phrases take the random-salt branch, §3.2). The check depends on each client's own trim. Example: a phrase with a leading U+0085. MCP's JavaScript `trim()` keeps it, so viem would hash a different text than core: `phraseStatus` returns `non_canonical_whitespace` for MCP's string and the check refuses it. Hermes' `strip()` removes it, so the check passes and **Hermes must not refuse it**: it works today. The plugin and ZeroClaw derive everything with T-core and only warn.
 
-**One word-count policy.** `phrase_status` is the only phrase check. It accepts the five BIP-39 lengths, the same set the strict core derivation (`bip39::Mnemonic::parse`) already accepts. Callers do **not** add their own word-count check. §4.5 lists every word-count check in the repository and says which go (on stored or entered phrases) and which stay (on generator output, and in UI input grids). The deprecated lenient core function keeps its own 12-or-24 check, because it only serves existing installs (§4.3). Generators keep producing 12 words. The pair pages' 12-word input grids (`pair_page.py:637,672-677`, `pair-page.ts:435-450`) stay as a UI limit; a user with a longer valid phrase uses another setup path.
+**One word-count policy.** `phrase_status` is the only check of words, word count and checksum. It accepts the five BIP-39 lengths, the same set the strict core derivation (`bip39::Mnemonic::parse`) already accepts. Callers do **not** add their own word-count check. §4.5 lists every word-count check in the repository and says which go (on stored or entered phrases) and which stay (on generator output, and in UI input grids). The deprecated lenient core function keeps its own 12-or-24 check, because it only serves existing installs (§4.3). Generators keep producing 12 words. The pair pages' 12-word input grids (`pair_page.py:637,672-677`, `pair-page.ts:435-450`) stay as a UI limit; a user with a longer valid phrase uses another setup path.
 
 Bindings:
 - WASM `phraseStatus(phrase) -> "valid" | "non_canonical_whitespace" | "bad_checksum" | "invalid"`; `canonicalPhrase(phrase) -> string`.
@@ -338,6 +340,7 @@ export function canonicalAppPhrase(raw: string): string {
 | no-break space | valid 12 with U+00A0 between words 4 and 5 | `non_canonical_whitespace`; `canonical_phrase` of it equals the single-space phrase |
 | next-line character | valid 12 with U+0085 between words 4 and 5 | `non_canonical_whitespace` (U+0085 is whitespace in Rust and in `canonicalAppPhrase`, not in JavaScript `\s`) |
 | leading and trailing whitespace only | valid 12 with a leading space and a trailing newline | `valid` (trim only, so derivation is unaffected) |
+| next-line character at an end | valid 12 with a leading, and separately a trailing, U+0085 | `non_canonical_whitespace` (JavaScript `trim()` keeps it) |
 | bad checksum, extra whitespace | `abandon` ×12 with a double space | `bad_checksum` (the checksum is checked on the canonical form) |
 | 15 words, bad checksum | the 15-word test vector with its last word changed to another wordlist word that breaks the checksum | `bad_checksum` |
 | upper case | valid 12 in upper case | pin what core returns today (expected `invalid`; clients lower-case before calling, e.g. `remote_client.py:609-611`) |

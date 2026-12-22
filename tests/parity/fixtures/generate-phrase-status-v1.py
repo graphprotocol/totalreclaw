@@ -37,6 +37,9 @@ WHITE_SPACE = (
     "\t\n\x0b\x0c\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
     "\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
 )
+# The ends that `valid` may have. Not U+0085: Rust and Python trim it, but
+# JavaScript trim() keeps it and would derive another vault.
+ORDINARY_ENDS = WHITE_SPACE.replace("\x85", "")
 
 
 def canonical_phrase(text: str) -> str:
@@ -51,7 +54,7 @@ def phrase_status(text: str) -> str:
         return "invalid"
     if not ENGLISH.check(canonical):
         return "bad_checksum"
-    return "valid" if text.strip(WHITE_SPACE) == canonical else "non_canonical_whitespace"
+    return "valid" if text.strip(ORDINARY_ENDS) == canonical else "non_canonical_whitespace"
 
 
 def zero_entropy(n_words: int) -> str:
@@ -71,6 +74,14 @@ def at(index: int, sep: str, words: list[str] = W12) -> str:
     """``words`` with ``sep`` instead of the space after word ``index``."""
     return " ".join(words[:index]) + sep + " ".join(words[index:])
 
+
+# Checksum-valid: the first word that completes ten times "abandon" and "offer".
+_OFFER = next(
+    p
+    for p in (" ".join(["abandon"] * 10 + ["offer", w]) for w in ENGLISH.wordlist)
+    if ENGLISH.check(p)
+)
+LIGATURE = _OFFER.replace("offer", "o\ufb00er")
 
 FORMS = {
     "a": " ".join(W12[:3]) + "  " + " ".join(W12[3:7]) + "\t" + " ".join(W12[7:]),
@@ -105,7 +116,8 @@ STATUS_CASES = [
     ("line_separator", at(4, "\u2028"), "non_canonical_whitespace"),
     ("paragraph_separator", at(4, "\u2029"), "non_canonical_whitespace"),
     ("ideographic_space", at(4, "\u3000"), "non_canonical_whitespace"),
-    ("leading_next_line", FORMS["d"], "valid"),
+    ("leading_next_line", FORMS["d"], "non_canonical_whitespace"),
+    ("trailing_next_line", P12 + "\x85", "non_canonical_whitespace"),
     ("leading_no_break_space", "\xa0" + P12, "valid"),
     # U+FEFF and U+200B are not White_Space: they stay part of a word.
     ("leading_byte_order_mark", "\ufeff" + P12, "invalid"),
@@ -118,6 +130,29 @@ STATUS_CASES = [
     ("too_many_words_27", abandon(27), "invalid"),
     ("empty", "", "invalid"),
     ("whitespace_only", " \t\xa0\n", "invalid"),
+    ("vertical_tab", at(4, "\x0b"), "non_canonical_whitespace"),
+    ("form_feed", at(4, "\x0c"), "non_canonical_whitespace"),
+    ("carriage_return", at(4, "\r"), "non_canonical_whitespace"),
+    ("ogham_space", at(4, "\u1680"), "non_canonical_whitespace"),
+    ("narrow_no_break_space", at(4, "\u202f"), "non_canonical_whitespace"),
+    ("medium_mathematical_space", at(4, "\u205f"), "non_canonical_whitespace"),
+    # Python's str.strip() removes U+001C to U+001F. Rust and JavaScript do not.
+    ("file_separator", at(4, "\x1c"), "invalid"),
+    ("group_separator", at(4, "\x1d"), "invalid"),
+    ("record_separator", at(4, "\x1e"), "invalid"),
+    ("unit_separator", at(4, "\x1f"), "invalid"),
+    ("leading_file_separator", "\x1c" + P12, "invalid"),
+    ("nul_between_words", at(4, "\x00"), "invalid"),
+    ("zero_width_non_joiner", at(4, "\u200c "), "invalid"),
+    ("zero_width_joiner", at(4, "\u200d "), "invalid"),
+    ("mongolian_vowel_separator", "\u180e" + P12, "invalid"),
+    ("mixed_case", "A" + P12[1:], "invalid"),
+    # "offer" typed with the ff ligature; NFKD folds it.
+    ("ligature", LIGATURE, "non_canonical_whitespace"),
+    ("bad_checksum_18", abandon(18), "bad_checksum"),
+    ("bad_checksum_21", abandon(21), "bad_checksum"),
+    # A valid phrase of another BIP-39 language (all-zero entropy, Spanish).
+    ("valid_spanish", Mnemonic("spanish").to_mnemonic(bytes(16)), "invalid"),
 ]
 
 

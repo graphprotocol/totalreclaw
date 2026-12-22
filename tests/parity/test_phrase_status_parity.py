@@ -13,7 +13,9 @@ Run (CI ``python-tests`` job, local core wheel installed)::
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -98,7 +100,31 @@ def test_no_derivation_output_changed(case):
         "lenient": attempt(lambda: keys(core.derive_keys_from_mnemonic_lenient(phrase))),
         "lsh_seed": attempt(lambda: core.derive_lsh_seed(phrase, salt).hex()),
         "eoa": attempt(lambda: eoa(phrase)),
+        "eoa_address": attempt(lambda: core.derive_eoa_address(phrase)),
         "bundle": attempt(bundle),
     }
     for field, value in got.items():
         assert value == case[field], field
+
+
+def test_every_valid_end_gives_one_vault():
+    """Every code point at either end of the phrase.
+
+    ``valid`` only if the core path (core trim + PBKDF2) and the Python path
+    (``str.strip()`` + NFKD + PBKDF2) both give the canonical vault.
+    """
+    want = CANONICAL["canonical_input"]
+    valid_ends, splits = set(), []
+    for cp in range(0x110000):
+        if 0xD800 <= cp <= 0xDFFF:
+            continue
+        for phrase in (chr(cp) + want["phrase"], want["phrase"] + chr(cp)):
+            if core.phrase_status(phrase) != "valid":
+                continue
+            valid_ends.add(cp)
+            text = unicodedata.normalize("NFKD", phrase.strip())
+            seed = hashlib.pbkdf2_hmac("sha512", text.encode(), b"mnemonic", 2048).hex()
+            if keys(core.derive_keys_from_mnemonic(phrase)) != want["keys"] or seed != want["seed"]:
+                splits.append(f"U+{cp:04X}")
+    assert not splits
+    assert len(valid_ends) == 24 and 0x20 in valid_ends and 0x85 not in valid_ends
