@@ -1,3 +1,4 @@
+// scanner-sim: allow — test fixture stubs fetch and reads source files; not shipped (see files allowlist in package.json).
 /**
  * No memory text in log lines: a marker word, every level, every output.
  * Run with: npx tsx logs-hold-no-memory-text.test.ts
