@@ -1,8 +1,8 @@
 """Complete forget: would this write bring a forgotten fact back? (#934, section 5).
 
-Core decides (``check_forgotten_write``, ``clean_summary``). A core without
-these functions keeps the older rules, so a write is never guarded less than
-before. Nothing here logs or returns memory text.
+Core decides (``check_forgotten_write``, ``clean_summary``, ``row_hits``).
+There is no Python fallback: with a core that lacks them, or on a core error,
+the write raises. Nothing here logs or returns memory text.
 """
 from __future__ import annotations
 
@@ -10,7 +10,9 @@ import json
 import logging
 from typing import Optional, Sequence
 
-from totalreclaw.forget_guard import ForgetLedger, is_forget_request, match_forgotten_units
+import totalreclaw_core
+
+from totalreclaw.forget_guard import ForgetLedger, match_forgotten_units
 
 logger = logging.getLogger(__name__)
 
@@ -25,14 +27,6 @@ def ledger_entries(client) -> list[dict]:
     except Exception as e:
         logger.debug("forget ledger read failed: %s", type(e).__name__)
         return []
-
-
-def _core_fn(name: str):
-    try:
-        import totalreclaw_core
-    except ImportError:  # pragma: no cover - core is a hard dependency
-        return None
-    return getattr(totalreclaw_core, name, None)
 
 
 def _embed(text: str) -> Optional[list]:
@@ -50,17 +44,11 @@ def core_check(
 ) -> Optional[dict]:
     """Core ``check_forgotten_write``: ``{"decision": "request" | "note" |
     "restates", "id"?}`` or ``None``."""
-    fn = _core_fn("check_forgotten_write")
-    if fn is not None:
-        try:
-            return json.loads(fn(
-                text or "",
-                json.dumps(list(embedding)) if embedding else "null",
-                json.dumps(list(entries)),
-            ))
-        except Exception as e:
-            logger.warning("forget check: core failed (%s); using the older rules", type(e).__name__)
-    return {"decision": "request"} if is_forget_request(text) else None
+    return json.loads(totalreclaw_core.check_forgotten_write(
+        text or "",
+        json.dumps(list(embedding)) if embedding else "null",
+        json.dumps(list(entries)),
+    ))
 
 
 def write_hit(
@@ -100,23 +88,17 @@ def clean_summary_parts(
 ) -> Optional[tuple[str, dict]]:
     """A new session Crystal without its forgotten parts: ``(text, metadata)``,
     or ``None`` when nothing is left."""
-    fn = _core_fn("clean_summary")
-    if fn is None or not entries:
+    if not entries:
         return text, metadata
-    try:
-        out = json.loads(fn(
-            json.dumps({"text": text, "metadata": metadata}), json.dumps(list(entries))
-        ))
-        if out is None:
-            return None
-        if not out.get("dropped"):
-            return text, metadata
-        blob = json.loads(out["blob"])
-        return blob["text"], blob.get("metadata") or {}
-    except Exception as e:
-        # Fail closed: an unreadable answer must not let the summary through.
-        logger.warning("forget check: summary cleaning failed (%s)", type(e).__name__)
+    out = json.loads(totalreclaw_core.clean_summary(
+        json.dumps({"text": text, "metadata": metadata}), json.dumps(list(entries))
+    ))
+    if out is None:
         return None
+    if not out.get("dropped"):
+        return text, metadata
+    blob = json.loads(out["blob"])
+    return blob["text"], blob.get("metadata") or {}
 
 
 def _screen(fact: dict, entries: Sequence[dict], clean: bool) -> tuple[Optional[dict], Optional[dict]]:
@@ -149,14 +131,11 @@ def _summary_still_hits(text: str, metadata: dict, entries: Sequence[dict]) -> b
     """Core ``row_hits``: a session summary states the content as a whole or in
     one of its parts (a summary is more than one statement, so the write check
     alone is not enough)."""
-    fn = _core_fn("row_hits")
-    if fn is None or not entries:
+    if not entries:
         return False
-    try:
-        return bool(fn(json.dumps({"text": text, "metadata": metadata}), json.dumps(list(entries))))
-    except Exception as e:  # fail closed
-        logger.warning("forget check: summary check failed (%s)", type(e).__name__)
-        return True
+    return bool(totalreclaw_core.row_hits(
+        json.dumps({"text": text, "metadata": metadata}), json.dumps(list(entries))
+    ))
 
 
 def screen_writes(

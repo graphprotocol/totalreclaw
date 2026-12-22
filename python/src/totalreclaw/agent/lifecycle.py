@@ -2328,12 +2328,14 @@ def _resolve_maybe_entries(client, queue: PendingStoreQueue, entries: list[dict]
 
 
 def _tombstone_forgotten_queued(client, fact_id: str, fact: dict) -> bool:
-    """A queued fact that reached the chain but the user has since forgotten:
-    tombstone it (#934). ``False`` when it does not hit; a failed tombstone
+    """A queued fact that reached the chain and restates one the user has
+    since forgotten: tombstone it (#934). A ``request`` or ``note`` row stays,
+    and the next forget lists it. ``False`` when it stays; a failed tombstone
     is logged and also returns ``False``."""
     entries = _entries(_forget_ledger(client))
     text = fact.get("text") or ""
-    if not entries or not forget_write.write_hit(text, None, entries):
+    hit = forget_write.write_hit(text, None, entries) if entries else None
+    if not hit or hit["decision"] != "restates":
         return False
     try:
         run_sync(client.forget(fact_id))

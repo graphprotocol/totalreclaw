@@ -199,6 +199,43 @@ class QuotaEstimate:
 
 
 @dataclass
+class StoppedSession:
+    """A session the run does not touch. Ids and core decisions only."""
+
+    facts: list[tuple[str, str]]  # (fact id, reason)
+
+
+def stopped_lines(stopped: list[StoppedSession]) -> list[str]:
+    """The part of the report about stopped sessions; no memory text."""
+    if not stopped:
+        return []
+    lines = [
+        "",
+        f"Stopped sessions: {len(stopped)} (nothing written or tombstoned; "
+        "old Crystals are kept)",
+    ]
+    for n, s in enumerate(stopped, start=1):
+        held = ", ".join(f"{fid} ({reason})" for fid, reason in s.facts)
+        lines.append(f"  - session {n}: holds content you asked to forget: {held}")
+    lines.append("Forget or keep each listed fact, then run the tool again.")
+    return lines
+
+
+class _ForgottenInSession(Exception):
+    def __init__(self, facts: list[tuple[str, str]]) -> None:
+        super().__init__("session holds forgotten content")
+        self.facts = facts
+
+
+def _forgotten_facts(client: Any, facts: list[tuple[str, dict]]) -> list[tuple[str, str]]:
+    """``(fact id, reason)`` for each ``(id, payload)`` that may not be written."""
+    _, refused = forget_write.screen_writes(
+        [d for _, d in facts], forget_write.ledger_entries(client)
+    )
+    return [(facts[d["index"]][0], d["decision"]) for d in refused]
+
+
+@dataclass
 class RecrystallizePlan:
     """The full dry-run plan: corrected sessions + quota estimate.
 
@@ -213,9 +250,9 @@ class RecrystallizePlan:
     estimate: QuotaEstimate
     #: Pinned facts / Crystals left untouched (not re-grouped, not forgotten).
     pinned_kept: list[DecryptedFact] = field(default_factory=list)
-    #: Ids of facts that match something the user forgot: not rewritten and
-    #: not tombstoned (#934).
-    forgotten_kept: list[str] = field(default_factory=list)
+    #: Sessions that hold something the user forgot: nothing of them is written
+    #: or tombstoned (#934).
+    stopped: list["StoppedSession"] = field(default_factory=list)
 
     def summary_lines(self) -> list[str]:
         """Human-readable dry-run report lines (printed by the CLI)."""
@@ -225,7 +262,6 @@ class RecrystallizePlan:
             f"Atomic facts (F):            {e.atomic_facts}",
             f"Old mixed Crystals (C_old):  {e.old_crystals}",
             f"Facts kept (pinned):         {len(self.pinned_kept)}  (left in place, never tombstoned)",
-            f"Facts not rewritten (match something you forgot): {len(self.forgotten_kept)}  (left in place)",
             f"Corrected sessions (total):  {len(self.corrected_sessions)}",
             f"  - multi-fact (S_multi):    {e.multi_fact_sessions}  (each gets a fresh Crystal)",
             f"  - singleton:               {e.singleton_sessions}  (re-keyed, no Crystal)",
@@ -234,6 +270,7 @@ class RecrystallizePlan:
             f"Tombstones (old facts + Crystals): {e.tombstones}",
             f"TOTAL QUOTA COST (2·F + S_multi + C_old): {e.total_quota_cost} memories",
             f"~UserOps (batched, Pimlico cost only): {e.userops_estimate()}",
+            *stopped_lines(self.stopped),
         ]
         return lines
 
@@ -699,19 +736,25 @@ async def plan_recrystallize(
     await client._ensure_registered()
     owner = client.wallet_address
     decrypted = await fetch_and_decrypt_vault(client)
-    entries = forget_write.ledger_entries(client)
-    atomic = [f for f in decrypted if not f.is_crystal and not f.pinned]
-    _, refused = forget_write.screen_writes(
-        [{"text": f.text, "embedding": f.embedding} for f in atomic], entries
-    )
-    forgotten = {atomic[d["index"]].fact_id for d in refused}
     plan = build_plan(
         owner,
-        [f for f in decrypted if f.fact_id not in forgotten],
+        decrypted,
         gap_seconds=gap_seconds,
         sim_threshold=sim_threshold,
     )
-    plan.forgotten_kept = sorted(forgotten)
+    sessions = []
+    for session in plan.corrected_sessions:
+        hits = _forgotten_facts(client, [
+            (f.fact_id, {"text": f.text, "embedding": f.embedding}) for f in session.facts
+        ])
+        if hits:
+            plan.stopped.append(StoppedSession(hits))
+        else:
+            sessions.append(session)
+    if plan.stopped:
+        # A summary is not tombstoned before its replacement exists.
+        plan.corrected_sessions, plan.old_crystals = sessions, []
+        plan.estimate = estimate_quota_cost(sessions, plan.old_crystals)
     return plan
 
 
@@ -732,7 +775,6 @@ async def _rewrite_session_facts(
     session: "CorrectedSession",
     written: Optional[dict[str, str]] = None,
     save: Optional[Callable[[], None]] = None,
-    dropped: Optional[list[str]] = None,
 ) -> list[str]:
     """Write the re-keyed facts for one session; return their new ids.
 
@@ -748,8 +790,9 @@ async def _rewrite_session_facts(
     (#753), and ``save`` runs after every batch that stored something, so the
     progress survives a failure or a hard kill.
 
-    A fact that would bring forgotten content back is not written (#934); its
-    old id is added to ``dropped``.
+    When a fact would bring forgotten content back, the session stops (#934):
+    :class:`_ForgottenInSession`, before anything when the whole session is
+    checked, or before the batch that holds it.
     """
     if written is None:
         written = {}
@@ -776,16 +819,15 @@ async def _rewrite_session_facts(
             )
         )
 
+    hits = _forgotten_facts(client, fact_dicts)
+    if hits:
+        raise _ForgottenInSession(hits)
     for start in range(0, len(fact_dicts), MAX_BATCH_SIZE):
         batch = fact_dicts[start : start + MAX_BATCH_SIZE]
-        kept, refused = forget_write.screen_writes(
-            [d for _, d in batch], forget_write.ledger_entries(client)
-        )
-        if dropped is not None:
-            dropped.extend(batch[d["index"]][0] for d in refused)
-        batch = [(batch[i][0], d) for i, d in kept]
-        if not batch:
-            continue
+        # Again directly before the submit.
+        hits = _forgotten_facts(client, batch)
+        if hits:
+            raise _ForgottenInSession(hits)
         try:
             ids = await client.remember_batch(
                 [d for _, d in batch], source="recrystallize"
@@ -955,6 +997,8 @@ async def execute_recrystallize(
         if sid != _OLD_CRYSTALS_KEY
     }
 
+    stopped = list(plan.stopped)
+
     try:
         total = len(plan.corrected_sessions)
         for i, session in enumerate(plan.corrected_sessions, start=1):
@@ -983,17 +1027,15 @@ async def execute_recrystallize(
                         f"[{i}/{total}] writing {len(session.facts)} facts → "
                         f"session {session.fresh_session_id}"
                     )
-                    refused: list[str] = []
-                    sc.new_fact_ids = await _rewrite_session_facts(
-                        client, session, sc.new_fact_ids_by_old_id, checkpoint.save,
-                        dropped=refused,
-                    )
-                    if refused:
-                        _emit(f"{len(refused)} fact(s) match something you forgot: left as they are")
-                        sc.old_fact_ids = [i for i in sc.old_fact_ids if i not in refused]
-                        # A new Crystal must not be built from them either.
-                        session.facts = [f for f in session.facts if f.fact_id not in refused]
-                    if len(sc.new_fact_ids) < len(session.facts) - len(refused):
+                    try:
+                        sc.new_fact_ids = await _rewrite_session_facts(
+                            client, session, sc.new_fact_ids_by_old_id, checkpoint.save,
+                        )
+                    except _ForgottenInSession as e:
+                        stopped.append(StoppedSession(e.facts))
+                        _emit(f"[{i}/{total}] session stopped")
+                        continue
+                    if len(sc.new_fact_ids) < len(session.facts):
                         raise RuntimeError(
                             "recrystallize stopped: some facts were not stored; a resume "
                             "writes the missing ones, no old fact was forgotten"
@@ -1052,7 +1094,10 @@ async def execute_recrystallize(
         # 3. Tombstone every old mixed Crystal (design §4.2). Tracked under a
         #    synthetic session key so a resume skips already-tombstoned ones.
         crystal_sc = checkpoint.sessions.get(_OLD_CRYSTALS_KEY)
-        if crystal_sc is None:
+        if stopped:
+            # Kept, and no checkpoint entry: a later run tombstones them.
+            crystal_sc = SessionCheckpoint(phase="done")
+        elif crystal_sc is None:
             crystal_sc = SessionCheckpoint(
                 phase="written",
                 old_fact_ids=[c.fact_id for c in plan.old_crystals],
@@ -1074,6 +1119,8 @@ async def execute_recrystallize(
 
         checkpoint.status = "completed"
         checkpoint.save()
+        for line in stopped_lines(stopped):
+            _emit(line)
         _emit("recrystallize complete")
         return checkpoint
 

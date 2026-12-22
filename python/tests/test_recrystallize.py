@@ -865,10 +865,10 @@ def test_pinned_blob_detection():
 
 
 @pytest.mark.asyncio
-async def test_execute_leaves_a_fact_forgotten_since_the_plan(
+async def test_execute_stops_a_session_with_a_fact_forgotten_since_the_plan(
     monkeypatch, tmp_path, _no_confirm
 ):
-    """#934: the fact is not rewritten, not tombstoned, and counted."""
+    """#934: nothing of that session is written or tombstoned, the others run."""
     import totalreclaw.recrystallize as rec
     from totalreclaw import forget_write
 
@@ -880,7 +880,7 @@ async def test_execute_leaves_a_fact_forgotten_since_the_plan(
         "screen_writes",
         lambda facts, entries, **kw: (
             [(i, f) for i, f in enumerate(facts) if f["text"] != gone],
-            [{"index": i, "decision": "request", "id": None}
+            [{"index": i, "decision": "restates", "id": None}
              for i, f in enumerate(facts) if f["text"] == gone],
         ),
     )
@@ -890,6 +890,11 @@ async def test_execute_leaves_a_fact_forgotten_since_the_plan(
         client, plan, write_side_fix_confirmed=True, confirm=True, progress=lines.append,
     )
     assert cp.status == "completed"
-    assert {c[1] for c in client.calls if c[0] == "forget"} == {"a1", "b1", "cry"}
-    assert all(gone not in c[1] for c in client.calls if c[0] == "remember_batch")
-    assert any("1 fact(s) match something you forgot" in line for line in lines)
+    # Only the other session ran; a1, a2 and the old Crystal stay.
+    assert [c[1] for c in client.calls if c[0] == "forget"] == ["b1"]
+    assert [len(c[1]) for c in client.calls if c[0] == "remember_batch"] == [1]
+    report = "\n".join(lines)
+    assert "Stopped sessions: 1" in report and "a2 (restates)" in report
+    assert "run the tool again" in report and gone not in report
+    # No checkpoint entry for the old Crystals: a later run tombstones them.
+    assert "__old_crystals__" not in cp.sessions

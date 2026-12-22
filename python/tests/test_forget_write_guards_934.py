@@ -176,13 +176,13 @@ def test_recrystallize_writes_nothing_forgotten(forgot):
         )
 
     session = SimpleNamespace(fresh_session_id="s", facts=[_fact("o1", NOTE), _fact("o2", OTHER)])
-    dropped: list = []
-    run_sync(recrystallize._rewrite_session_facts(client, session, dropped=dropped))
-    assert _stored(vault) == [OTHER] and dropped == ["o1"]
+    with pytest.raises(recrystallize._ForgottenInSession) as stopped:
+        run_sync(recrystallize._rewrite_session_facts(client, session))
+    assert stopped.value.facts == [("o1", "note")] and _stored(vault) == []
 
     with patch.object(recrystallize, "_build_crystal_text", new=AsyncMock(return_value=(SUMMARY, {"subtype": "session_crystal"}))):
         run_sync(recrystallize._write_crystal(client, session, None))
-    assert _stored(vault) == [OTHER, CLEANED]
+    assert _stored(vault) == [CLEANED]
 
 
 # B. The import tools' own bookkeeping memory
@@ -195,16 +195,34 @@ def test_import_bookkeeping_note_releases_nothing(forgot):
     assert _stored(vault) == []
 
 
-# Retry queue, an item that already reached the chain
-def test_queued_item_already_on_chain_is_tombstoned(forgot):
+# Retry queue, an item that already reached the chain: tombstoned only when it
+# restates (the standard that would have dropped it before the write). A
+# request or a note stays, and the next forget lists it.
+@pytest.mark.parametrize("text,tombstoned", [
+    (SCUBA, True),
+    (NOTE, False),
+    ("User asked to forget their address", False),
+])
+def test_queued_item_already_on_chain(forgot, text, tombstoned):
     from totalreclaw.agent import lifecycle
 
     client, state, vault = forgot
-    vault.facts["q1"] = {"text": NOTE, "active": True}
+    vault.facts["q1"] = {"text": text, "active": True}
     client.resolve_maybe_op = AsyncMock(return_value="stored")
-    entry = {"fact": {"text": NOTE}, "maybe_op": {"hashes": ["0x1"], "fact_id": "q1"}}
+    entry = {"fact": {"text": text}, "maybe_op": {"hashes": ["0x1"], "fact_id": "q1"}}
     lifecycle._resolve_maybe_entries(client, SimpleNamespace(put_back=lambda e: None), [entry])
-    assert vault.facts["q1"]["active"] is False
+    assert vault.facts["q1"]["active"] is not tombstoned
+
+
+def test_a_core_without_the_check_stops_the_write(forgot, monkeypatch):
+    import totalreclaw_core
+
+    from totalreclaw import forget_write
+
+    client, state, vault = forgot
+    monkeypatch.delattr(totalreclaw_core, "check_forgotten_write")
+    with pytest.raises(AttributeError):
+        forget_write.screen_writes([{"text": OTHER}], forget_write.ledger_entries(client))
 
 
 # Extraction: a forget that lands between the first check and the submit
@@ -227,7 +245,7 @@ def test_forget_during_extraction_is_not_undone(env):  # noqa: F811
     assert _stored(vault) == [OTHER]
 
 
-def test_recrystallize_dry_run_counts_forgotten_facts(forgot):
+def test_recrystallize_dry_run_lists_stopped_sessions(forgot):
     from totalreclaw.crystals import recrystallize
 
     client, state, vault = forgot
@@ -243,9 +261,12 @@ def test_recrystallize_dry_run_counts_forgotten_facts(forgot):
     rows = [_decrypted("o1", SCUBA), _decrypted("o2", OTHER)]
     with patch.object(recrystallize, "fetch_and_decrypt_vault", new=AsyncMock(return_value=rows)):
         plan = run_sync(recrystallize.plan_recrystallize(client))
-    assert plan.forgotten_kept == ["o1"]
-    assert [f.fact_id for s in plan.corrected_sessions for f in s.facts] == ["o2"]
-    assert any("you forgot): 1" in line for line in plan.summary_lines())
+    assert [s.facts for s in plan.stopped] == [[("o1", "restates")]]
+    assert [[f.fact_id for f in s.facts] for s in plan.corrected_sessions] == [["o2"]]
+    assert plan.estimate.atomic_facts == 1
+    report = "\n".join(plan.summary_lines())
+    assert "Stopped sessions: 1" in report and "o1 (restates)" in report
+    assert SCUBA not in report
 
 
 # B. Internal callers never release a ledger entry, confirmed or not
