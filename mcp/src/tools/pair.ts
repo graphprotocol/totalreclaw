@@ -80,6 +80,7 @@ import { resolvePairedSmartAccount } from '../smart-account-address.js';
 import { deriveAuthKey, computeAuthKeyHash } from '../cli/setup.js';
 import { redactedBundleSummary, type DerivedBundleV1 } from '../subgraph/bundle.js';
 import { isRefusedPhraseReason, phraseStatus } from '../subgraph/phrase.js';
+import { copyCredentialsAside, copyStamp } from '../subgraph/credentials-copy.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -266,11 +267,6 @@ function writeCredentialsFile(credentialsPath: string, body: string, replace: bo
   }
 }
 
-/** `20261103T010203.456Z-1a2b3c`: UTC to the millisecond plus a random suffix. */
-function replacedStamp(now: Date): string {
-  return `${now.toISOString().replace(/[-:]/g, '')}-${randomBytes(3).toString('hex')}`;
-}
-
 /**
  * Step 1 of a user-confirmed replacement, before anything is overwritten.
  * Mirrors Python's `hermes/auto_migrate.py::preserve_credentials_before_replace`.
@@ -287,31 +283,7 @@ export function preserveCredentialsBeforeReplace(
   now: Date = new Date(),
 ): string | undefined {
   if (!fs.existsSync(credentialsPath)) return undefined;
-  const dest = `${credentialsPath}.replaced-${replacedStamp(now)}`;
-  const data = fs.readFileSync(credentialsPath);
-  let created = false;
-  try {
-    const fd = fs.openSync(dest, 'wx', 0o600);
-    created = true;
-    try {
-      fs.writeSync(fd, data);
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
-    }
-  } catch (err) {
-    if (created) {
-      try {
-        fs.unlinkSync(dest);
-      } catch {
-        // Leave it; the caller fails the pairing either way.
-      }
-    }
-    throw err;
-  } finally {
-    data.fill(0);
-  }
-  return dest;
+  return copyCredentialsAside(credentialsPath, 'replaced', now);
 }
 
 /**
@@ -326,7 +298,7 @@ export function moveBackupAsideAfterReplace(
 ): string | undefined {
   const bakPath = `${credentialsPath}.bak`;
   if (!fs.existsSync(bakPath)) return undefined;
-  const dest = `${bakPath}.replaced-${replacedStamp(now)}`;
+  const dest = `${bakPath}.replaced-${copyStamp(now)}`;
   fs.renameSync(bakPath, dest);
   return dest;
 }
