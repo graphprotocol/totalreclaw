@@ -82,6 +82,10 @@ def _claim_token(entry: dict) -> Optional[str]:
     return claim.get("token") if isinstance(claim, dict) else None
 
 
+def _claim_key(entry: dict) -> tuple[str, str]:
+    return _claim_token(entry) or "", json.dumps(entry.get("fact"), sort_keys=True)
+
+
 def _claimed(entry: dict, now: float) -> bool:
     claim = entry.get("claim")
     at = claim.get("at") if isinstance(claim, dict) else None
@@ -126,6 +130,8 @@ class PendingStoreQueue:
             identity=lambda e: json.dumps([e.get("queued_at"), e.get("fact")], sort_keys=True),
             order=lambda e: str(e.get("queued_at") or ""),
         )
+        #: ``(claim token, fact)`` of entries whose put_back was not stored.
+        self._unreleased: set[tuple[str, str]] = set()
 
     @classmethod
     def for_owner(cls, owner: str, encryption_key: bytes) -> "PendingStoreQueue":
@@ -226,12 +232,17 @@ class PendingStoreQueue:
             logger.warning("pending store: %s; nothing taken", e)
             return []
 
-    def put_back(self, entries: list[dict]) -> None:
+    def put_back(self, entries: list[dict]) -> bool:
         """Release claimed *entries* where they are, with their changes. An
         entry already released or finished is ignored; one that was never taken
-        is added at the front."""
+        is added at the front.
+
+        ``False`` when that could not be written. :meth:`finish` then leaves
+        these entries in the file, and their claim ends after
+        :data:`CLAIM_TTL_S`."""
         if not entries:
-            return
+            return True
+        claimed = {_claim_key(e) for e in entries if _claim_token(e)}
         try:
             with self._file.lock():
                 stored = self._load()
@@ -246,19 +257,27 @@ class PendingStoreQueue:
                         if _claim_token(old) == token and old.get("fact") == entry.get("fact"):
                             stored[i] = back
                             break
-                self._save((new + stored)[: self.MAX_ENTRIES])
+                if self._save((new + stored)[: self.MAX_ENTRIES]):
+                    self._unreleased -= claimed
+                    return True
         except LockBusy as e:
             logger.warning("pending store: %s; the entries are tried again later", e)
+        self._unreleased |= claimed
+        return False
 
     def finish(self, entries: list[dict]) -> None:
-        """Remove the *entries* whose claim is still held: their work is done."""
+        """Remove the *entries* whose claim is still held: their work is done.
+        Not those a failed :meth:`put_back` was meant to release."""
         tokens = {_claim_token(e) for e in entries} - {None}
         if not tokens:
             return
         try:
             with self._file.lock():
                 stored = self._load()
-                kept = [e for e in stored if _claim_token(e) not in tokens]
+                kept = [
+                    e for e in stored
+                    if _claim_token(e) not in tokens or _claim_key(e) in self._unreleased
+                ]
                 if len(kept) != len(stored):
                     self._save(kept)
         except LockBusy as e:

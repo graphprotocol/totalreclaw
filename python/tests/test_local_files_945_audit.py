@@ -8,6 +8,7 @@ import logging
 import multiprocessing
 import os
 import stat
+import threading
 import time
 from pathlib import Path
 
@@ -356,3 +357,92 @@ def test_write_itself_refuses_a_file_of_a_newer_version(state):
     with pytest.raises(OSError):
         local_files.SealedFile(path, KEY, "forget-ledger", EOA).write(b"data")
     assert path.read_bytes() == b"TRLF\x02newer"
+
+
+# -- a put_back that is not stored must not let finish() remove the entries ----
+
+
+@pytest.mark.parametrize("fault", ["busy_lock", "failed_write"])
+def test_finish_keeps_entries_whose_put_back_was_not_stored(state, monkeypatch, fault):
+    queue = store()
+    assert queue.add([{"text": "a"}, {"text": "b"}], reason="not_sent") == 2
+    taken = queue.take(2)
+    with monkeypatch.context() as m:
+        if fault == "busy_lock":
+
+            def busy():
+                raise local_files.LockBusy("busy")
+
+            m.setattr(queue._file, "lock", busy)
+        else:
+
+            def full(path, data):
+                raise OSError(errno.ENOSPC, "No space left on device")
+
+            m.setattr(local_files, "write_atomic", full)
+        assert queue.put_back(taken[1:]) is False
+    queue.finish(taken)  # "a" was stored; "b" was to be released
+    assert [e["fact"]["text"] for e in store()._load()] == ["b"]
+
+
+def test_a_requeue_that_reached_memory_only_keeps_the_record_on_disk(state, monkeypatch):
+    from totalreclaw.hermes import hooks
+
+    add()
+    (batch,) = claim()
+    holder = type("S", (), {})()
+    monkeypatch.setattr(hooks, "_local_vault", lambda s: VAULT)
+    before = pd.write_fallbacks()
+
+    def busy(path, *a, **kw):
+        raise local_files.LockBusy("busy")
+
+    with monkeypatch.context() as m:
+        m.setattr(pd, "file_lock", busy)
+        add("requeued")
+    hooks._discard_journal(holder, batch["token"], since=before)
+    (record,) = records(state)
+    assert record["messages"] == msgs() and "claim" not in record
+
+
+# -- an old ledger entry whose "at" is not a number ----------------------------
+
+
+@pytest.mark.parametrize("at", ["yesterday", None, [1], True])
+def test_an_old_ledger_entry_with_another_at_is_imported(state, at):
+    assert ledger().record("new", "a newer fact")
+    state.joinpath(f"forgotten-{EOA}.enc").write_text(
+        encrypt(json.dumps({"v": 1, "entries": [{"id": "old", "text": SECRET, "at": at}]}), KEY)
+    )
+    before = int(time.time())
+    entries = {e["id"]: e for e in ledger().entries()}
+    assert set(entries) == {"new", "old"}
+    assert before <= entries["old"]["at"] <= int(time.time())
+
+
+# -- record() holds the lock across its read and write -------------------------
+
+
+def test_record_does_not_let_another_record_in_between(state, monkeypatch):
+    first, second = ledger(), ledger()
+    loaded, go = threading.Event(), threading.Event()
+    real_save = first._save
+
+    def paused_save(entries):
+        loaded.set()
+        assert go.wait(10)
+        return real_save(entries)
+
+    monkeypatch.setattr(first, "_save", paused_save)
+    a = threading.Thread(target=first.record, args=("a", "fact a"))
+    b = threading.Thread(target=second.record, args=("b", "fact b"))
+    a.start()
+    assert loaded.wait(10)
+    b.start()
+    b.join(0.5)
+    waited = b.is_alive()
+    go.set()
+    a.join(10)
+    b.join(10)
+    assert waited, "record() did not wait for the lock"
+    assert {e["id"] for e in ledger().entries()} == {"a", "b"}

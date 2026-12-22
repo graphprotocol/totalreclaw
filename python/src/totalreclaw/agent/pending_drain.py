@@ -297,7 +297,10 @@ def _split_old(raw: bytes, accept: frozenset) -> tuple[list[dict], list[bytes], 
 
 def _append_back(pending: Path, lines: list[bytes]) -> None:
     """Put other accounts' lines back in the old queue. Appended, never
-    rewritten: an older version may be writing the file."""
+    rewritten: an older version may be writing the file.
+
+    A narrow window remains, for other accounts' lines only: an older version
+    that rewrites the file at this exact moment can drop them."""
     present = set((_read_old(pending) or b"").split(b"\n"))
     data = b"".join(line + b"\n" for line in lines if line not in present)
     if not data:
@@ -407,6 +410,22 @@ def _matching(
     ]
 
 
+_fallbacks = 0
+
+
+def write_fallbacks() -> int:
+    """How often a batch that should be on disk went to memory only. A caller
+    that replaces a queued record with a new one keeps the old one when this
+    changed meanwhile."""
+    return _fallbacks
+
+
+def _note_fallback() -> None:
+    global _fallbacks
+    with _MEMORY_LOCK:
+        _fallbacks += 1
+
+
 def enqueue_messages(
     owner: str,
     messages: list[dict],
@@ -480,6 +499,7 @@ def enqueue_messages(
                     "TotalReclaw: cannot write the pending queue (%s); %d message(s) are kept in "
                     "memory only and lost when this process exits.", type(exc).__name__, len(messages),
                 )
+            _note_fallback()  # a blocked read or a failed write
         with _MEMORY_LOCK:
             _MEMORY[:] = _cap(_MEMORY + [record])
         return True

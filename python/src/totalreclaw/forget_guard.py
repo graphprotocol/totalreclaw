@@ -442,6 +442,14 @@ def _state_dir() -> Path:
     return Path(override) if override else Path.home() / ".totalreclaw"
 
 
+def _with_time(entry: dict) -> dict:
+    """An old entry whose ``at`` is not a number gets the time of the import."""
+    at = entry.get("at")
+    if isinstance(at, (int, float)) and not isinstance(at, bool):
+        return entry
+    return {**entry, "at": int(time.time())}
+
+
 class ForgetLedger:
     """Facts the user explicitly forgot, encrypted at rest on this machine.
 
@@ -469,6 +477,7 @@ class ForgetLedger:
         self._file = EntryFile(
             Path(path), Path(legacy_path or path), encryption_key, "forget-ledger", owner,
             identity=lambda e: str(e.get("id")), order=lambda e: e.get("at") or 0,
+            repair=_with_time,
         )
         self._entries: Optional[list[dict]] = None
         self._stamp: Optional[tuple] = None

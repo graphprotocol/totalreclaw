@@ -343,6 +343,7 @@ class EntryFile:
     def __init__(
         self, path: Path, legacy_path: Path, key: bytes, role: str, owner: Optional[str],
         identity: Callable[[dict], str], order: Callable[[dict], object],
+        repair: Callable[[dict], dict] = lambda e: e,
     ) -> None:
         self._sealed = SealedFile(path, key, role, owner)
         self._legacy = Path(legacy_path)
@@ -350,6 +351,7 @@ class EntryFile:
         self._key = key
         self._identity = identity
         self._order = order
+        self._repair = repair  # applied to imported entries
         self._lock_path = Path(path).with_name(Path(path).name + ".lock")
         self._bad_legacy_shape = False
         # A file that could neither be read nor renamed: never write over it.
@@ -484,7 +486,7 @@ class EntryFile:
         if old is None:
             return entries, status, not lexists(self._staged)
         known = {self._identity(e) for e in entries}
-        added = [e for e in old if self._identity(e) not in known]
+        added = [self._repair(e) for e in old if self._identity(e) not in known]
         merged = sorted(entries + added, key=self._order) if added else entries
         try:
             if added or status != "ok":
