@@ -1032,3 +1032,37 @@ class TestPinKeepsCreatedAt:
         assert b"2025-03-07T00:00:00.000Z" in payloads[1][:120]
         assert self.ORIGINAL.encode() not in payloads[1]
         assert b"2025-03-07" not in payloads[0]
+
+    @pytest.mark.asyncio
+    async def test_no_created_at_and_no_name_in_the_row(self, monkeypatch):
+        monkeypatch.setenv("TOTALRECLAW_AGENT_NAME", "Env")
+        keys = derive_keys_from_mnemonic(TEST_MNEMONIC)
+        relay = _build_relay_mock(keys, fact_id="old", text="x")
+        original_query = relay.query_subgraph.side_effect
+        blob = {"id": "a", "text": "prefers PostgreSQL", "type": "preference", "source": "user",
+                "created_at": self.ORIGINAL, "schema_version": "1.0"}
+
+        async def query(query_str, variables, chain=None):
+            res = await original_query(query_str, variables, chain)
+            for fact in res.get("data", {}).get("facts", []):
+                fact["encryptedBlob"] = _encrypted_hex(json.dumps(blob), keys.encryption_key)
+                fact.pop("createdAt", None)
+            return res
+
+        relay.query_subgraph.side_effect = query
+        built = []
+        with patch(
+            "totalreclaw.operations.build_and_send_userop_batch", new_callable=AsyncMock
+        ) as send, patch(
+            "totalreclaw.operations.build_canonical_claim_v1",
+            side_effect=lambda *a, **k: built.append(build_canonical_claim_v1(*a, **k)) or built[-1],
+        ):
+            send.return_value = "0xabc"
+            await pin_fact(
+                fact_id="old", keys=keys, owner=OWNER, relay=relay,
+                eoa_private_key=EOA_PRIVATE_KEY, eoa_address=EOA_ADDRESS, sender=OWNER,
+            )
+        assert "agent_name" not in json.loads(built[0])
+        fresh = send.await_args.kwargs["protobuf_payloads"][1]
+        assert self.ORIGINAL.encode() not in fresh
+        assert b"2025-03-07" not in fresh

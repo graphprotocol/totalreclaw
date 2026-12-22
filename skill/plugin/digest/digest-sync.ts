@@ -576,12 +576,13 @@ export async function maybeInjectDigest(
 
   // A memory is new when its block time is later than the digest's compile.
   // The digest reads the facts and is mined afterwards, so go by `compiled_at`,
-  // minus time for indexing. `digest.version` is no use: a pin or retype keeps
-  // the old date (#954).
+  // minus time for indexing. `compiled_at` is the host's clock: if that is
+  // ahead, the block of the digest row is the earlier and counts.
+  // `digest.version` is no use: a pin or retype keeps the old date (#954).
   const compiledAt = typeof loaded.digest.compiled_at === 'string' ? loaded.digest.compiled_at : '';
   const compiledMs = Date.parse(compiledAt);
   const since = Number.isFinite(compiledMs)
-    ? Math.floor(compiledMs / 1000) - DIGEST_INDEXING_MARGIN_SECONDS
+    ? Math.min(Math.floor(compiledMs / 1000), loaded.createdAt || Infinity) - DIGEST_INDEXING_MARGIN_SECONDS
     : loaded.createdAt;
   const others = probe.excluding(loaded.claimId);
 

@@ -1119,6 +1119,41 @@ class TestRewriteKeepsCreatedAt:
         assert _extract_protobuf_bytes_field(tombstone, field_number=2).decode() > "2026-01-01"
 
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("op", ["retype", "set_scope"])
+    async def test_no_created_at_and_no_name_in_the_row(self, keys, op):
+        blob = json.dumps({
+            "id": "old", "text": "Morning runs", "type": "commitment", "source": "user",
+            "created_at": self.ORIGINAL, "schema_version": "1.0",
+        })
+        relay = _build_relay_mock(keys, fact_id="old", blob=blob)
+        original_query = relay.query_subgraph.side_effect
+
+        async def query(query_str, variables, chain=None):
+            res = await original_query(query_str, variables, chain)
+            for fact in res.get("data", {}).get("facts", []):
+                del fact["createdAt"]
+            return res
+
+        relay.query_subgraph.side_effect = query
+        run = execute_retype if op == "retype" else execute_set_scope
+        arg = {"new_type": "preference"} if op == "retype" else {"new_scope": "health"}
+        with patch(
+            "totalreclaw.retype_setscope.build_and_send_userop_batch", new_callable=AsyncMock
+        ) as send:
+            send.return_value = "0xabc"
+            await run(
+                fact_id="old", keys=keys, owner=OWNER, relay=relay,
+                eoa_private_key=EOA_PRIVATE_KEY, eoa_address=EOA_ADDRESS, sender=OWNER, **arg,
+            )
+        payload = send.await_args.kwargs["protobuf_payloads"][1]
+        stamp = _extract_protobuf_bytes_field(payload, field_number=2).decode()
+        assert stamp > "2026-01-01"
+        raw = _extract_protobuf_bytes_field(payload, field_number=4)
+        out = json.loads(decrypt(base64.b64encode(raw).decode("ascii"), keys.encryption_key))
+        assert "agent_name" not in out
+
+
 # ---------------------------------------------------------------------------
 # #954: the public date and the environment name
 # ---------------------------------------------------------------------------

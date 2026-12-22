@@ -288,6 +288,7 @@ for (const mode of ['V1', 'V2'] as Mode[]) {
         const row = await fetchFactById(OWNER, input);
         check(row !== null && row.id === ID, tag(`fetchFactById finds the fact by a ${label} id (result carries the payload id)`));
       }
+      check(/\bcreatedAt\b/.test(sg.queries.at(-1)!.query), tag('the by-id query asks for createdAt (#954)'));
       const before = sg.queries.length;
       const foreign = await fetchFactById(OWNER, `${OTHER}:${ID}`);
       eq(foreign, null, tag("fetchFactById: another account's id reads as nothing"));

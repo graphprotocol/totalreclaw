@@ -12,6 +12,7 @@ import {
   type MetadataOpDeps,
 } from '../src/tools/retype';
 import { buildV1ClaimBlob } from '../src/claims-helper';
+import { executeSetScope } from '../src/tools/set-scope';
 
 // ── Tool definition ──────────────────────────────────────────────────────────
 
@@ -384,6 +385,24 @@ describe('outer timestamp (#954)', () => {
     const outer = (p: Buffer) => p.subarray(4 + p[1], 4 + p[1] + p[3 + p[1]]).toString('utf8');
     expect(outer(fresh)).toBe('2025-03-07T00:00:00.000Z');
     expect(outer(tombstone) > '2026-01-01').toBe(true);
+  });
+});
+
+describe('a row without createdAt (#954)', () => {
+  const blob = JSON.stringify({ id: 'old-id', text: 'always check nil first', type: 'claim', source: 'user', created_at: '2025-03-04T00:00:00.000Z', schema_version: '1.0' });
+  test.each([
+    ['retype', (deps: MetadataOpDeps) => executeRetype('old-id', 'directive', deps)],
+    ['set_scope', (deps: MetadataOpDeps) => executeSetScope('old-id', 'work', deps)],
+  ])('%s publishes now, never the blob date', async (_name, run) => {
+    const deps = makeDeps({
+      async fetchFactById(id) {
+        return { id, encryptedBlob: blob, encryptedEmbedding: null, decayScore: '0.8', timestamp: '1700000000', isActive: true };
+      },
+    });
+    const before = new Date(Date.now() - 1000).toISOString();
+    await run(deps);
+    const fresh = deps._submitted[0][1];
+    expect(fresh.subarray(4 + fresh[1], 4 + fresh[1] + fresh[3 + fresh[1]]).toString('utf8') >= before).toBe(true);
   });
 });
 

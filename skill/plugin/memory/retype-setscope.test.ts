@@ -630,6 +630,23 @@ const outerTimestamp = (p: Buffer): string => p.subarray(4 + p[1], 4 + p[1] + p[
   }
 }
 
+// ── #954: a row without createdAt publishes now, never the blob date ─────────
+{
+  const source = JSON.stringify({
+    id: 'src-954', text: 'I prefer PostgreSQL over MySQL', type: 'claim', source: 'user',
+    created_at: '2025-01-02T03:04:05.000Z', schema_version: '1.0',
+  });
+  for (const op of ['retype', 'set_scope'] as const) {
+    const deps = buildMockDeps({ existingV1Blob: source });
+    const lookup = deps.fetchFactById;
+    deps.fetchFactById = async (id: string) => ({ ...(await lookup(id))!, createdAt: undefined });
+    const before = new Date(Date.now() - 1000).toISOString();
+    if (op === 'retype') await retype('src-954', 'preference', deps);
+    else await setScope('src-954', 'work', deps);
+    assert(outerTimestamp(deps._captured.payloads![1]) >= before, `#954 ${op}: without createdAt the public date is now`);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------

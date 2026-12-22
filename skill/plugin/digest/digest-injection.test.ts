@@ -750,7 +750,8 @@ function fakeDigestBlob(digestVersion: number, compiledAt: string): string {
     nowMs: Date.now(),
     loadDeps: {
       searchSubgraph: async () => [
-        { id: '0xdeadbeef', encryptedBlob: 'dummy', createdAt: String(digestVersion) },
+        // The digest row is mined after it was compiled.
+        { id: '0xdeadbeef', encryptedBlob: 'dummy', createdAt: String(Math.floor(Date.now() / 1000) + 40) },
       ],
       decryptFromHex: () => blob,
     },
@@ -1081,6 +1082,16 @@ function fakeDigestBlob(digestVersion: number, compiledAt: string): string {
   assert(during.compiles === 1, '#954 digest: a fact mined while the digest compiled is new');
   const rewritten = await run([own, { id: 'a', createdAt: '1', timestamp: String(compiled + 4000) }]);
   assert(rewritten.compiles === 1, '#954 digest: a rewrite after the digest is new');
+  const margin = await run([own, { id: 'a', createdAt: '1', timestamp: String(compiled - 200) }]);
+  assert(margin.compiles === 1, '#954 digest: a fact mined shortly before the compile may be missing from it (5-minute margin)');
+  // A host clock one hour ahead: compiled_at is later than the block that holds the digest.
+  const skew = compiled - 3600;
+  const ahead = await run(
+    [{ id: 'a', createdAt: '1', timestamp: String(skew + 600) }],
+    [{ id: 'd', createdAt: String(skew), timestamp: String(skew) }],
+  );
+  assert(ahead.compiles === 1, '#954 digest: with the host clock ahead, the digest row time counts');
+
   const newest = await run(
     [own],
     [
