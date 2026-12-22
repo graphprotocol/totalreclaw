@@ -42,7 +42,13 @@ from pathlib import Path
 from typing import Optional, TextIO
 
 from totalreclaw.credential_provider import CredentialsNotKept
-from totalreclaw.phrase_account import account_from_phrase, new_phrase_account
+from totalreclaw.phrase_account import (
+    PHRASE_CHECKSUM_MESSAGE,
+    account_from_phrase,
+    entered_phrase,
+    new_phrase_account,
+    phrase_status,
+)
 from totalreclaw.onboarding import (
     CANONICAL_CREDENTIALS_PATH,
     GENERATED_CONFIRMATION,
@@ -54,12 +60,6 @@ from totalreclaw.onboarding import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-# BIP-39 word count for the onboarding flow. 12 words = 128 bits of
-# entropy. Matches plugin-side generateMnemonic(wordlist, 128) +
-# plugin-side validation.
-_MNEMONIC_WORD_COUNT = 12
 
 
 # ---------------------------------------------------------------------------
@@ -133,33 +133,23 @@ class _IO:
 
 
 def _normalize_phrase(raw: str) -> str:
-    """Collapse whitespace + lowercase a pasted BIP-39 phrase.
+    """A pasted phrase in its standard form (the entry order, #926).
 
-    Accepts space-separated OR newline-separated input (matches the
-    task requirement "space-separated or one-per-line"). Does NOT
-    validate the checksum — that's :func:`_validate_mnemonic`.
+    Accepts space-separated OR one-per-line input. Raises ``ValueError`` for
+    text that cannot be a phrase at all. Does NOT check the checksum — that's
+    :func:`_validate_mnemonic`.
     """
-    import unicodedata
-
-    # NFKC + strip zero-width chars the way the plugin does.
-    cleaned = unicodedata.normalize("NFKC", raw)
-    cleaned = "".join(ch for ch in cleaned if ch not in ("\u200b", "\u200c", "\u200d", "\ufeff"))
-    words = cleaned.strip().lower().split()
-    return " ".join(words)
+    # Zero-width characters go first, the way the plugin does.
+    cleaned = "".join(ch for ch in raw if ch not in ("\u200b", "\u200c", "\u200d", "\ufeff"))
+    return entered_phrase(cleaned)
 
 
 def _validate_mnemonic(phrase: str) -> bool:
-    """True iff the phrase is a 12-word BIP-39 mnemonic with a valid checksum.
-
-    Uses ``eth_account`` (through :func:`account_from_phrase`) for the
-    checksum check: it refuses bad checksums and unknown words. No new prod
-    dependency needed; the ``eth-account`` package is already in
-    ``pyproject.toml`` for EOA derivation.
-    """
-    words = phrase.split()
-    if len(words) != _MNEMONIC_WORD_COUNT:
-        return False
+    """True iff ``phrase`` is a valid BIP-39 phrase (12 to 24 words, checksum
+    correct) that ``eth_account``, the client's EOA path, can read."""
     try:
+        if phrase_status(phrase) != "valid":
+            return False
         account_from_phrase(phrase)
     except Exception:
         return False
@@ -310,22 +300,19 @@ def _run_restore(io: _IO, credentials_path: Path) -> int:
             "Warning: stdin is not a TTY. Your recovery phrase will be visible "
             "in this prompt. Consider running 'hermes setup' on a real terminal.\n"
         )
-    io.write("(12 words, space-separated or one per line — press Enter twice when done)\n> ")
+    io.write("(your recovery phrase, space-separated or one per line — press Enter twice when done)\n> ")
 
     lines: list[str] = []
     try:
         # Accept: one-liner, OR multi-line input terminated by blank line
-        # OR EOF. Consume at most 24 lines to bound memory.
+        # OR EOF. No stop at a word count: a 24-word phrase must not be cut.
+        # Consume at most 32 lines to bound memory.
         for _ in range(32):
             line = io.stdin.readline()
             if line == "":
                 break  # EOF
             stripped = line.rstrip("\r\n")
             lines.append(stripped)
-            # Early exit if we already have 12 words on the first non-empty line
-            joined_so_far = _normalize_phrase(" ".join(lines))
-            if len(joined_so_far.split()) >= _MNEMONIC_WORD_COUNT:
-                break
             # Blank line terminator (user hit enter twice)
             if stripped.strip() == "" and any(prev.strip() for prev in lines[:-1]):
                 break
@@ -333,12 +320,19 @@ def _run_restore(io: _IO, credentials_path: Path) -> int:
         io.write_err("Failed to read recovery phrase from stdin.\n")
         return 2
 
-    phrase = _normalize_phrase(" ".join(lines))
+    try:
+        phrase = _normalize_phrase(" ".join(lines))
+        bad_checksum = phrase_status(phrase) == "bad_checksum"
+    except ValueError:
+        phrase, bad_checksum = "", False
     if not _validate_mnemonic(phrase):
-        io.write_err(
-            "\nThat is not a valid 12-word BIP-39 recovery phrase. "
-            "Check the word list + spelling and try again.\n"
-        )
+        if bad_checksum:
+            io.write_err(f"\n{PHRASE_CHECKSUM_MESSAGE}\n")
+        else:
+            io.write_err(
+                "\nThat is not a valid BIP-39 recovery phrase. "
+                "Check the word list + spelling and try again.\n"
+            )
         return 1
 
     try:
@@ -384,10 +378,8 @@ def _run_generate(io: _IO, credentials_path: Path, emit_phrase: bool = False) ->
         io.write_err(f"\nCould not generate recovery phrase: {e}\n")
         return 2
     words = mnemonic.split()
-    if len(words) != _MNEMONIC_WORD_COUNT:
-        io.write_err(
-            f"\nInternal error: generated phrase has {len(words)} words (expected 12).\n"
-        )
+    if phrase_status(mnemonic) != "valid":
+        io.write_err("\nInternal error: the generated phrase did not pass validation.\n")
         return 2
 
     # STORAGE_GUIDANCE copy — print regardless of emit-phrase, so the

@@ -7,7 +7,10 @@ purpose: ``from None`` alone leaves the old error in ``__context__``.
 """
 from __future__ import annotations
 
-from typing import Any, Callable, Tuple, TypeVar
+import unicodedata
+from typing import Any, Callable, Optional, Tuple, TypeVar
+
+import totalreclaw_core
 
 DERIVATION_PATH = "m/44'/60'/0'/0/0"
 
@@ -17,7 +20,57 @@ INVALID_PHRASE_MESSAGE = (
 )
 GENERATION_FAILED_MESSAGE = "Could not generate a recovery phrase."
 
+# The texts of spec #926 §4.0 to §4.2, the same as in the MCP server.
+PHRASE_CHECKSUM_MESSAGE = (
+    "This recovery phrase is not a valid BIP-39 phrase: its checksum is wrong. It may "
+    "contain a typo, or it may have been made up rather than generated. TotalReclaw "
+    "cannot use it. Check the words against your written copy, or create a new phrase "
+    "with your app's setup or pairing step."
+)
+NON_CANONICAL_MESSAGE = (
+    "Your recovery phrase is stored with extra spaces, tabs or line breaks between the "
+    "words, and this app cannot read it in that form. Keep an exact copy of the old "
+    "text first. Write it with single spaces between the words, or pair again."
+)
+NON_CANONICAL_WARNING = (
+    "Your recovery phrase is not stored in its standard form: it has extra or unusual "
+    "spacing, or look-alike characters. It still opens your vault. Keep an exact copy "
+    "of this text, and do not replace it with a retyped version."
+)
+
 _T = TypeVar("_T")
+
+
+def phrase_status(phrase: str) -> str:
+    """Core's status of ``phrase``: ``valid``, ``non_canonical_whitespace``,
+    ``bad_checksum`` or ``invalid``. Pass exactly the string you derive from."""
+    return call_core(totalreclaw_core.phrase_status, phrase)
+
+
+def entered_phrase(text: str) -> str:
+    """The entry order, for a phrase a person types, pastes or sends now:
+    U+FEFF is a space, then NFKD, lower case and single spaces. Never use it on
+    a stored phrase: a stored phrase derives from its own text."""
+    lowered = unicodedata.normalize("NFKD", text.replace("\ufeff", " ")).lower()
+    return call_core(totalreclaw_core.canonical_phrase, lowered)
+
+
+def phrase_problem(phrase: str) -> Optional[str]:
+    """Why a stored phrase must be refused, as a fixed message, or ``None``.
+
+    ``phrase`` is the trimmed string the caller derives from. Besides a wrong
+    checksum, this refuses a form that ``eth_account`` cannot read: after NFKD
+    it must have single spaces between the words. ``None`` also for a phrase
+    that is invalid in another way; the caller fails on it as before.
+    """
+    status = phrase_status(phrase)
+    if status == "bad_checksum":
+        return PHRASE_CHECKSUM_MESSAGE
+    if status == "invalid":
+        return None
+    if unicodedata.normalize("NFKD", phrase) != call_core(totalreclaw_core.canonical_phrase, phrase):
+        return NON_CANONICAL_MESSAGE
+    return None
 
 
 def account_from_phrase(phrase: str) -> Any:
@@ -32,7 +85,7 @@ def account_from_phrase(phrase: str) -> Any:
         return Account.from_mnemonic(phrase, account_path=DERIVATION_PATH)
     except Exception:
         pass
-    raise ValueError(INVALID_PHRASE_MESSAGE) from None
+    raise ValueError(phrase_problem(phrase) or INVALID_PHRASE_MESSAGE) from None
 
 
 def new_phrase_account() -> Tuple[Any, str]:

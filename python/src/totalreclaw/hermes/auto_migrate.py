@@ -101,6 +101,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from totalreclaw.phrase_account import phrase_status
+
 logger = logging.getLogger(__name__)
 
 #: Opt-out — same truthy-value parsing as credentials_wrap.ENV_NO_KEYCHAIN
@@ -534,6 +536,19 @@ def _do_migrate(creds_path: Path) -> bool:
         # Nothing to migrate — e.g. an install running purely off
         # TOTALRECLAW_RECOVERY_PHRASE or an external-provider payload
         # never reaches this file-based path at all.
+        return False
+
+    # #926 §4.0 step 6: the bundle's signing key comes from core and the Smart
+    # Account from eth_account. They agree only for a standard-form phrase.
+    try:
+        standard = phrase_status(mnemonic) == "valid"
+    except ValueError:
+        standard = False
+    if not standard:
+        logger.warning(
+            "auto_migrate: the recovery phrase is not in its standard form or fails "
+            "the checksum — staying on the recovery-phrase path."
+        )
         return False
 
     # Step 4: derive the bundle.

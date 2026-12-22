@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The recovery phrase is checked with core's `phrase_status` (#926).** A stored phrase with a wrong checksum, or with spacing that cannot be read, is refused with a fixed message. A stored phrase that works today derives the same keys and address. `totalreclaw doctor` warns when a working phrase is not in its standard form. Phrases you type or pair are put into standard form first (lower case, single spaces), and 12, 15, 18, 21 and 24 words are accepted. The automatic move to a key bundle stays off for a phrase that is not in standard form. Needs a `totalreclaw-core` with `phrase_status` (the first release after 2.8.0rc3).
+
 ### Fixed
 
 - **A fact such as "User wants removal of the asbestos roof" is no longer refused as a forget request (#934).** "Removal / deletion / erasure of" now counts only when the same sentence names a memory, in core and in the Python copy. "Entries" also counts as such a word.

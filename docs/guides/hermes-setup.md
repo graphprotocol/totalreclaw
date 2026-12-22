@@ -263,6 +263,19 @@ The agent never generates the recovery phrase. Only the user's browser does, via
 
 ---
 
+### Recovery phrase checks
+
+A recovery phrase must be generated, never invented. TotalReclaw checks the
+BIP-39 checksum:
+
+| What it finds | What happens |
+|---|---|
+| Wrong checksum | The phrase is refused. Check it against your written copy, or create a new one. |
+| Extra spaces, tabs or line breaks between the words of a stored phrase | Refused. Keep an exact copy of the old text first, then write the words with single spaces, or pair again. |
+| Other unusual characters that still work (for example a no-break space) | The vault opens as before. `totalreclaw doctor` shows a warning. Keep the stored text as it is. |
+
+A phrase you type or pair is put into standard form before it is checked.
+
 ### A credentials file that cannot be read
 
 `credentials.json` can be the only copy of your recovery phrase. If it is not

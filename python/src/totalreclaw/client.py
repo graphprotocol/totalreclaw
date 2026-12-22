@@ -34,7 +34,7 @@ from .crypto import (
     DerivedKeys,
 )
 from .lsh import LSHHasher
-from .phrase_account import account_from_phrase
+from .phrase_account import account_from_phrase, phrase_problem
 from .relay import (
     RelayClient,
     BillingStatus,
@@ -593,6 +593,10 @@ class TotalReclaw:
                     pass
             raise ValueError("recovery_phrase is required")
         self._mnemonic = resolved_mnemonic.strip()
+        # #926: a wrong checksum, or a form the EOA library cannot read.
+        problem = phrase_problem(self._mnemonic)
+        if problem:
+            raise ValueError(problem)
         self._keys = derive_keys_from_mnemonic(self._mnemonic)
         self._lsh_seed = derive_lsh_seed(self._mnemonic, self._keys.salt)
         self._lsh_hasher: Optional[LSHHasher] = None

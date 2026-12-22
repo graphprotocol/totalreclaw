@@ -108,7 +108,9 @@ def test_env_var_phrase_is_in_no_error_or_log(form, monkeypatch, caplog, capsys)
 @pytest.mark.parametrize("form", REFUSED)
 def test_setup_tool_returns_and_logs_no_part_of_the_phrase(form, caplog):
     result = hermes_tools.setup({"recovery_phrase": REFUSED[form]}, AgentState())
-    assert "error" in json.loads(result)
+    # A phrase that is being entered gets standard spacing first (#926 §4.5 row 17).
+    spacing_only = form in ("double_space", "newline", "tab")
+    assert ("error" in json.loads(result)) is not spacing_only
     assert not leaked(result, caplog.text)
 
 

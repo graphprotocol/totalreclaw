@@ -26,7 +26,13 @@ from ..agent.write_quota import (
     lookup_write_quota_details,
     write_quota_tool_payload,
 )
-from ..phrase_account import new_phrase_account
+from ..phrase_account import (
+    INVALID_PHRASE_MESSAGE,
+    PHRASE_CHECKSUM_MESSAGE,
+    entered_phrase,
+    new_phrase_account,
+    phrase_status,
+)
 from ..pii import log_label, parse_allow_sensitive, screen_explicit
 
 if TYPE_CHECKING:
@@ -1458,6 +1464,14 @@ def setup(args: dict, state: "PluginState", **kwargs) -> str:
             return json.dumps({"error": f"Failed to generate recovery phrase: {e}"})
 
     try:
+        # A phrase that is being entered: standard form, then the check (#926).
+        recovery_phrase = entered_phrase(recovery_phrase)
+        status_of_phrase = phrase_status(recovery_phrase)
+        if status_of_phrase != "valid":
+            return json.dumps({"error": (
+                PHRASE_CHECKSUM_MESSAGE if status_of_phrase == "bad_checksum"
+                else INVALID_PHRASE_MESSAGE
+            )})
         state.configure(recovery_phrase)
         client = state.get_client()
         # The Smart Account address is resolved lazily on the first
