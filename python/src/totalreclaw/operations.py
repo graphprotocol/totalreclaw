@@ -1464,8 +1464,11 @@ async def get_fact_pin_status(
         return False
     if blob_hex.startswith(("0x", "0X")):
         blob_hex = blob_hex[2:]
-    blob_b64 = base64.b64encode(bytes.fromhex(blob_hex)).decode("ascii")
-    decrypted = decrypt(blob_b64, keys.encryption_key)
+    try:
+        blob_b64 = base64.b64encode(bytes.fromhex(blob_hex)).decode("ascii")
+        decrypted = decrypt(blob_b64, keys.encryption_key)
+    except Exception as e:
+        raise _fact_ids.FactUnreadableError() from e
     if _core.is_pinned_claim(decrypted):
         return True
     return _has_raw_pin_sentinel(decrypted)

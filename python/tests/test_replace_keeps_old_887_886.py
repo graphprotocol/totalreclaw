@@ -15,9 +15,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from totalreclaw.client import BatchStoreError, TotalReclaw
+from totalreclaw.fact_ids import FactNotFoundError, FactUnreadableError
 from totalreclaw.hermes import memory_provider as mp
+from totalreclaw.hermes import memory_reconcile as mr
 from totalreclaw.hermes import tools
 from totalreclaw.reranker import RerankerResult
+from totalreclaw.write_gate import ledger_for
 from tests.fakes.fake_erc4337 import VirtualClock, World
 from tests.test_callers_maybe_stored_646_650 import SA, TEST_MNEMONIC, _deploy
 from tests.test_lifecycle_pin_guard import OTHER_ID, _make_state_and_client, _run
@@ -142,7 +145,7 @@ def test_auto_update_keeps_the_old_fact_when_the_batch_is_not_confirmed():
 
 PIN_STATES = {
     "pinned": {"return_value": True},
-    "unreadable": {"side_effect": RuntimeError("subgraph unreadable")},
+    "undecryptable": {"side_effect": FactUnreadableError()},
 }
 
 
@@ -161,8 +164,6 @@ def test_mirror_replace_never_removes_a_pinned_fact(stack, caplog, pin):
 
 @pytest.mark.parametrize("pin", sorted(PIN_STATES))
 def test_reconcile_never_removes_a_pinned_fact_and_does_not_retry(stack, pin):
-    from totalreclaw.hermes import memory_reconcile as mr
-
     w, client, state = stack
     client.get_fact_pin_status = AsyncMock(**PIN_STATES[pin])
     client.find_duplicate_texts = AsyncMock(side_effect=lambda texts: [True for _ in texts])
@@ -184,3 +185,98 @@ def test_mirror_replace_retries_the_forget_once_the_vault_shows_the_new_one(stac
     _mirror_replace(state)
     assert w.op_count_executed(SA) == 1, "the new entry is not written twice"
     assert client.forget.await_count == 2
+
+
+# -- unknown pin state: not indexed or unread is retried, undecryptable is not -
+
+
+def _index(client, indexed: set) -> None:
+    """A subgraph that knows only the ids in ``indexed``."""
+
+    async def pin_status(fid):
+        if fid not in indexed:
+            raise FactNotFoundError()
+        return False
+
+    async def fact_state(fid):
+        return {"active": fid in indexed, "pinned": False}
+
+    client.get_fact_pin_status = AsyncMock(side_effect=pin_status)
+    client.get_fact_state = AsyncMock(side_effect=fact_state)
+
+
+def _user_file() -> Path:
+    return Path(mr._hermes_home()) / "memories" / "USER.md"
+
+
+def test_two_edits_within_the_indexing_time_remove_the_first_text_later(stack):
+    w, client, state = stack
+    client.recall = AsyncMock(return_value=[])  # nothing is indexed yet
+    indexed: set = set()
+    _index(client, indexed)
+    provider = mp.TotalReclawMemoryProvider(state)
+    _user_file().write_text("", encoding="utf-8")
+    mr.reconcile(state, force=True)
+
+    _user_file().write_text(OLD_LINE, encoding="utf-8")
+    provider.on_memory_write("add", "user", OLD_LINE)
+    assert mp._MIRROR_WORKER.drain(timeout=30.0)
+    (first,) = [c["id"] for c in ledger_for(client).candidates()]
+    _user_file().write_text(NEW_LINE, encoding="utf-8")
+    _mirror_replace(state)
+    client.forget.assert_not_awaited()
+
+    indexed.update(c["id"] for c in ledger_for(client).candidates())
+    summary = mr.reconcile(state, force=True)
+    client.forget.assert_awaited_once()
+    assert client.forget.await_args.args == (first,)
+    assert summary["changed"] == 1 and summary["deferred"] == 0
+
+
+def _reconciled_edit(state) -> None:
+    _user_file().write_text(OLD_LINE, encoding="utf-8")
+    mr.reconcile(state, force=True)
+    _user_file().write_text(NEW_LINE, encoding="utf-8")
+
+
+def test_a_fact_that_never_appears_stops_being_retried(stack, caplog):
+    w, client, state = stack
+    caplog.set_level(logging.INFO, logger="totalreclaw")
+    client.find_duplicate_texts = AsyncMock(side_effect=lambda t: [True for _ in t])
+    client.get_fact_state = AsyncMock(return_value={"active": True, "pinned": False})
+    client.get_fact_pin_status = AsyncMock(side_effect=FactNotFoundError())
+    _reconciled_edit(state)
+    for _ in range(mp.MIRROR_NOT_FOUND_LIMIT - 1):
+        assert mr.reconcile(state, force=True)["deferred"] == 1
+    assert mr.reconcile(state, force=True)["deferred"] == 0
+    assert mr.snapshot_for(state).has("user", NEW_LINE)
+    client.forget.assert_not_awaited()
+    assert any("giving up" in r.getMessage() and OLD_ID in r.getMessage() for r in caplog.records)
+
+
+def test_a_failed_read_is_retried_without_a_limit(stack):
+    w, client, state = stack
+    client.find_duplicate_texts = AsyncMock(side_effect=lambda t: [True for _ in t])
+    client.get_fact_state = AsyncMock(return_value={"active": True, "pinned": False})
+    client.get_fact_pin_status = AsyncMock(side_effect=RuntimeError("relay down"))
+    _reconciled_edit(state)
+    for _ in range(mp.MIRROR_NOT_FOUND_LIMIT + 2):
+        assert mr.reconcile(state, force=True)["deferred"] == 1
+    client.get_fact_pin_status = AsyncMock(return_value=False)
+    assert mr.reconcile(state, force=True)["changed"] == 1
+    client.forget.assert_awaited_once()
+
+
+def test_mirror_replace_with_a_failed_lookup_is_retried(stack):
+    w, client, state = stack
+    _user_file().write_text(OLD_LINE, encoding="utf-8")
+    mr.reconcile(state, force=True)
+    found = client.recall
+    client.recall = AsyncMock(side_effect=RuntimeError("reads down"))
+    _user_file().write_text(NEW_LINE, encoding="utf-8")
+    _mirror_replace(state)
+    assert not mr.snapshot_for(state).has("user", NEW_LINE), "left for the next pass"
+    client.recall = found
+    client.get_fact_state = AsyncMock(return_value={"active": True, "pinned": False})
+    mr.reconcile(state, force=True)
+    client.forget.assert_awaited_once()

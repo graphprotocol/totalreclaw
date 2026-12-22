@@ -67,6 +67,8 @@ import queue
 import threading
 import time
 import uuid
+import weakref
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
 if TYPE_CHECKING:
@@ -221,6 +223,23 @@ def _same_fact(old: str, new: str) -> bool:
     return difflib.SequenceMatcher(None, a, b).ratio() >= SAME_FACT_RATIO
 
 
+#: Passes that may find a fact the vault cannot return by id before the mirror
+#: stops trying to forget it (#886).
+MIRROR_NOT_FOUND_LIMIT = 5
+_NOT_FOUND: "weakref.WeakKeyDictionary[Any, Dict[str, int]]" = weakref.WeakKeyDictionary()
+
+
+def _recent_writes(client: Any) -> List[Any]:
+    """Facts this process wrote moments ago, in the shape of recall results:
+    the subgraph may not list them yet (#886)."""
+    from totalreclaw.write_gate import ledger_for
+
+    return [
+        SimpleNamespace(id=e["id"], text=e.get("text") or "", embedding=e.get("embedding"))
+        for e in ledger_for(client).candidates()
+    ]
+
+
 def _find_mirrored_facts(
     state: "PluginState", text: str, exclude_text: Optional[str] = None,
 ) -> List[str]:
@@ -267,6 +286,9 @@ def _find_mirrored_facts(
             max_candidates=state.get_max_candidate_pool(),
         )
     )
+
+    seen = {r.id for r in results}
+    results = list(results) + [r for r in _recent_writes(client) if r.id not in seen]
 
     if exclude_text:
         skip = _normalize_for_dedup(exclude_text)
@@ -375,6 +397,16 @@ def _mirror_forget(state: "PluginState", fact_ids: List[str]) -> Tuple[int, int]
         result = _parse_tool_result(run_sync(_forget({"fact_id": fact_id}, state, _from_mirror=True)))
         if result.get("kept_pinned"):
             continue
+        if result.get("not_found"):
+            tries = _NOT_FOUND.setdefault(state.get_client(), {})
+            tries[fact_id] = tries.get(fact_id, 0) + 1
+            if tries[fact_id] >= MIRROR_NOT_FOUND_LIMIT:
+                del tries[fact_id]
+                logger.warning(
+                    "memory mirror: giving up on forgetting %s, the vault does not return it",
+                    fact_id,
+                )
+                continue
         if result.get("error") or not result.get("deleted", True):
             failed += 1
             logger.warning(
@@ -946,10 +978,12 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         # Look the old fact up BEFORE storing the new one, so the new fact
         # can never be the one matched and forgotten.
         old_ids: List[str] = []
+        lookup_failed = False
         if supersede:
             try:
                 old_ids = _find_mirrored_facts(self._state, previous, exclude_text=text)
             except Exception as exc:  # e.g. reads paused: still store the new entry
+                lookup_failed = True
                 logger.info("memory mirror: old-entry lookup failed: %s", exc)
         if not _mirror_remember(self._state, {"text": text}, exclude_ids=old_ids):
             # Keep the old fact rather than lose both.
@@ -964,6 +998,10 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
                 "memory mirror: replace target=%s stored=1 forgotten=%d of %d; will retry the forget",
                 target, forgotten, len(old_ids),
             )
+            return
+        if lookup_failed:
+            # The old fact may still be active: the next pass looks it up again.
+            logger.info("memory mirror: replace target=%s stored=1 forgotten=0; will retry the forget", target)
             return
         _record()
         logger.info(

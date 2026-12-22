@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable, Optional
 
-from ..fact_ids import payload_id_for
+from ..fact_ids import FactNotFoundError, FactUnreadableError, payload_id_for
 from ..relay import ReadBlockState, RelayReadBlocked, RelayWriteQuotaExceeded
 from ..agent.read_block import read_block_tool_payload
 from ..agent.write_quota import (
@@ -831,14 +831,25 @@ async def forget(args: dict, state: "PluginState", **kwargs) -> str:
             if notice is not None:
                 return json.dumps(notice)
         # #886: a pin wins over an edit of Hermes' built-in memory. No agent can
-        # ask the user here, and an unreadable pin state counts as pinned.
+        # ask the user here, so a pinned fact is kept for good, and so is one
+        # that cannot be decrypted. A state that is unknown for now (not
+        # indexed yet, a failed read) deletes nothing and is tried again.
         if kwargs.get("_from_mirror"):
             try:
                 pinned = await client.get_fact_pin_status(fact_id)
                 reason = "existing_pinned"
+            except FactUnreadableError:
+                pinned, reason = True, "unreadable_row"
+            except FactNotFoundError:
+                return json.dumps({
+                    "deleted": False, "fact_id": fact_id, "not_found": True,
+                    "error": "pin state unknown: not indexed",
+                })
             except Exception as e:  # noqa: BLE001
-                logger.debug("forget: pin-state lookup failed (%s)", type(e).__name__)
-                pinned, reason = True, "pin_state_unknown"
+                return json.dumps({
+                    "deleted": False, "fact_id": fact_id,
+                    "error": f"pin state unknown: read failed ({type(e).__name__})",
+                })
             if pinned:
                 logger.info(
                     "memory mirror: kept fact %s, the new entry is a separate fact (reason=%s)",

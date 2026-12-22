@@ -26,6 +26,14 @@ class FactNotFoundError(LookupError):
         super().__init__("no memory with that id was found; nothing was changed")
 
 
+class FactUnreadableError(ValueError):
+    """The fact's row is there but cannot be decrypted. Reading it again gives
+    the same answer."""
+
+    def __init__(self) -> None:
+        super().__init__("that memory cannot be decrypted; nothing was changed")
+
+
 def _fn(name: str) -> Any:
     fn = getattr(_core, name, None)
     if fn is None:
