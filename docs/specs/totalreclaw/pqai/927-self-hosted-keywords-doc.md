@@ -1,6 +1,6 @@
 # #927 — Self-hosted mode: say that the server can read keywords
 
-Issue: [#927](https://github.com/graphprotocol/totalreclaw/issues/927). Status: implementation spec (documentation only), draft 2026-12-18.
+Issue: [#927](https://github.com/graphprotocol/totalreclaw/issues/927). Status: implemented (documentation, §3–§6 and §8) in [#948](https://github.com/graphprotocol/totalreclaw/pull/948), 2026-12-22. §7 is a code fix, tracked in [#943](https://github.com/graphprotocol/totalreclaw/issues/943).
 Decision (maintainer, 2026-12-15): document now that a self-hosted server can read keywords. Port keyed tags to self-hosted mode later.
 Parent: [`../pqai-crypto-plan.md`](../pqai-crypto-plan.md) (P10, P16, §6.2).
 
