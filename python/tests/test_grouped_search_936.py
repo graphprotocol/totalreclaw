@@ -288,3 +288,24 @@ def test_after_a_failed_group_the_other_chunks_are_asked_one_by_one(vault, monke
     assert sum(_is_broadened(g) for g, _ in calls) == 1
     singles = [v["trapdoors"] for _, v in calls if "trapdoors" in v]
     assert singles == every_chunk
+
+
+def test_one_answering_chunk_of_the_fallback_keeps_the_other_groups_asked(vault, monkeypatch):
+    run, calls = _record(vault, monkeypatch, lambda gql: False)
+    run()
+    every_chunk = [c for call in calls for c in _chunks_of(*call)]
+
+    first_single: list = []
+
+    def fail(gql):
+        if _is_broadened(gql):
+            return False
+        if "SearchByBlindIndexGroup" in gql:
+            return True
+        first_single.append(gql)
+        return 1 < len(first_single) <= 6  # only the first chunk of the fallback answers
+
+    run, calls = _record(vault, monkeypatch, fail)
+    assert run()
+    assert [v["trapdoors"] for _, v in calls if "trapdoors" in v] == every_chunk
+    assert sum(_is_broadened(g) for g, _ in calls) == 1
