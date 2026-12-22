@@ -1,6 +1,6 @@
 # OpenClaw plugin: extraction that does not lose memories (#929, #930)
 
-Status: draft design. Scope: the OpenClaw plugin. One small rule goes into core.
+Status: accepted design. Scope: the OpenClaw plugin. No core change.
 
 ## Facts this design rests on
 
@@ -24,7 +24,10 @@ Read from the plugin code and the `openclaw@2026.12.12` package docs. Not checke
 - One worker per process, one job at a time. It is a module singleton, so a re-register does not
   start a second one.
 - Limits: 20 jobs. When full, drop the oldest and log it.
-- Retry: a failed job waits 1, 5, 15, then 15 minutes. After 5 attempts it is dropped and logged.
+- Retry: a failed job waits 1, 5, 15, then 15 minutes. After 5 attempts, or 24 hours after it was
+  made, it is dropped and logged.
+- No credit (HTTP 402) counts as an outage: the job keeps its messages, with the same limits.
+- While it waits, a job does not block the jobs behind it.
 - A job that failed at the store step keeps its extracted facts and retries only the store.
 - `extractFacts` and `extractFactsForCompaction` report failure as an error, not as `[]`.
 - The poller does not advance its file offset when extraction fails.
@@ -32,31 +35,28 @@ Read from the plugin code and the `openclaw@2026.12.12` package docs. Not checke
 **Gateway only.** A one-shot CLI process can exit as soon as the hook returns. The queue is used only
 after `gateway_start` has fired. Without it, extraction stays inside the hook, as today.
 
-**Gateway stop.** `gateway_stop` stops the worker and logs how many jobs are lost. It does not try
-to finish them: 5 s is not enough for an LLM call.
+**Overlap.** One worker means one extraction at a time. Without the queue (one-shot process), only
+one extraction per session runs inside the hook. A second `agent_end` for that session does nothing
+and does not reset the turn counter, so the next turn covers the messages.
 
-**Disk.** Step 1 is memory only. No conversation text is written to disk. Step 2, after the local-file
-seal (#945) is released: the queue is saved sealed after each failure and on stop, and loaded on
+**Gateway stop.** `gateway_stop` stops the worker. It makes no LLM call: 5 s is not enough. It first
+stores the facts that wait for a judge or for a store retry, if the 5 s allow it. Then it drops the
+rest and logs the count.
+
+**Disk.** PR 2 is memory only. No conversation text is written to disk. PR 3, after the local-file
+seal is released: the queue is saved sealed after each failure and on stop, and loaded on
 start. Without the seal there is no file.
 
 ## 2. Which model (#929)
 
-Today: override, primary if it is cheap, cheapest model in the user's config, then a hardcoded table.
-The QA run got its model from the table, and that model timed out while the chat model answered.
+The order stays as it is: override, the primary model if it is cheap, the cheapest cheap model in
+the user's config, then the table.
 
-New order:
-
-1. `extraction.llm` override.
-2. The primary model, if it is a cheap one.
-3. The cheapest cheap model in the user's config.
-4. The primary model. The user's chat already proves it works.
-5. The table, only when no primary model is known.
-
-If a job fails with a timeout or a server error on a model from step 2, 3 or 5, the next attempt uses
-the primary model, and the process stays on it. An override is never replaced.
-
-Cost: a user with no cheap model configured now extracts on their chat model. This costs more than
-the table model and it works. The override stays the way to choose a cheaper one. No new setting.
+Only a switch is new. When a model from the last three steps times out or returns a server error
+(5xx), the plugin changes to the primary model and stays on it for the rest of the process. A job
+does not spend five attempts on such a model: one attempt, then the switch, then the same job tries
+the primary model at once. An override is never replaced. Other errors (401, 402, 429) do not
+switch. A user whose cheap model works pays what they pay today.
 
 Why `glm-5.3-flash` timed out is not known. This design does not depend on the answer.
 
@@ -66,6 +66,8 @@ Why `glm-5.3-flash` timed out is not known. This design does not depend on the a
 - After 3 failed attempts in a row, or any dropped job, add one sentence to the next prompt, at most
   once per day: "TotalReclaw could not save memories from recent messages because the extraction
   model is not answering. Tell the user." A success resets the count.
+- HTTP 402 has its own sentence, told once until a call succeeds again: "TotalReclaw cannot save
+  memories: the account of the extraction model has no credit. Tell the user."
 
 ## 4. Same-fact judge (#930)
 
@@ -74,31 +76,23 @@ Why `glm-5.3-flash` timed out is not known. This design does not depend on the a
 elapsed time. A judged store logs the relation. No fact text.
 
 **Budgets.** In the worker the hook budget no longer applies: 30 s per call, 90 s per cycle, 8 calls.
-When extraction runs inside the hook, the current 8 s and 20 s stay.
+When extraction runs inside the hook, the current 8 s and 20 s stay, and the rules decide as today.
 
-**Rule change (core).** `resolve_judged_write` gets an opt-in input, `recheck_unjudged`. With it, an
-unjudged pair is never skipped unless the new text is an exact copy (core's normalized match). The
-new fact is stored and the result names the old fact id to judge again. This covers both QA cases:
-the dropped update at 0.87, and the two contradicting facts at 0.66. Hermes and MCP are unchanged
-until they pass the input. This needs a core release before the plugin can use it.
+**Retry through the queue.** In the worker, a fact whose judge has no answer is not written and not
+skipped. The job is not finished: it keeps the extracted fact and judges it again after the job's
+waiting times, against candidates read again at that time. Exact copies are caught before the
+judge (core `planJudgedWrite`), so they never wait. After the last attempt the plugin stores the new
+fact, keeps both, and logs the ids. Core is not changed: the plugin sees the missing answer in the
+verdicts and does not apply the rules result.
 
-**Retry.** The plugin keeps `(new id, old id, attempts, created)` in a state file. Ids only, so it is
-safe to write and it survives a restart. When the queue is idle, the worker:
-
-1. Fetches both facts by id and decrypts them. A fact not indexed yet waits for the next pass.
-2. Drops the pair if either fact is inactive or pinned, or if the pin state cannot be read.
-3. Judges it. UPDATE or NEGATION: forget the old fact. SAME or SUBSET: forget the new one (what the
-   write path would have skipped). RELATED or UNRELATED: keep both.
-
-Limits: 50 pairs (oldest out first), 5 attempts, 7 days, 2 pairs per idle pass. A pair that runs out
-keeps both facts and logs it. Until then recall can return both, which is better than losing the
-new one.
+**Order.** A fact that waited must not replace a newer one. On a retry, UPDATE and NEGATION replace a
+stored fact only if that fact was created before the job was made. Otherwise both are kept.
 
 ## Not in this design
 
 - Quota refusals on the plugin (#550). The queue does not retry them.
 - Hermes and MCP behaviour.
-- A recovery path for jobs lost on a restart before step 2.
+- A recovery path for jobs lost on a restart before the sealed queue file (PR 3).
 
 ## Test plan
 
@@ -107,13 +101,15 @@ Unit (fake clock, fake LLM):
 - The hook returns before the LLM call resolves; one job runs at a time; size and attempt limits.
 - A failed call is retried; an empty answer is not.
 - Without `gateway_start`, extraction runs inside the hook.
-- `gateway_stop` leaves no file that holds message text.
-- Model order, and the switch to the primary model after a timeout.
-- The notice appears after 3 failures, once per day, and not after a success.
+- `gateway_stop` stores waiting facts when it can, and leaves no file that holds message text.
+- The model order is unchanged. The switch happens after one timeout or 5xx, not on 402 or 429, and
+  never for an override.
+- The notice appears after 3 failures, once per day, and not after a success. The 402 sentence
+  appears once.
+- One extraction per session without the queue.
 - Each `null` reason; no fact text in any log line.
-- Core: with `recheck_unjudged`, an unjudged pair is stored unless exact; without it, output is
-  unchanged. Parity fixture for WASM and PyO3.
-- Re-judge: each relation, pinned, inactive, not indexed, limits.
+- A job with an unjudged fact retries the judge; an exact copy does not wait; after the last attempt
+  both facts are kept. A retried UPDATE does not replace a fact created after the job.
 
 Staging E2E (fresh account, real gateway, an OpenAI-compatible stub in front of the model):
 
@@ -126,8 +122,12 @@ Staging E2E (fresh account, real gateway, an OpenAI-compatible stub in front of 
 
 ## PR split
 
-1. Plugin: judge reasons and relation in logs; model order. No new behaviour beyond the order.
-2. Plugin: the queue, failure reporting and the notice.
-3. Core: `recheck_unjudged` with WASM and PyO3 bindings. Then a core release.
-4. Plugin: the re-judge pairs.
-5. Plugin, after #945 ships: the sealed queue file.
+1. Plugin: judge reasons and relation in logs, a failed extraction as an error (not `[]`), one
+   extraction per session, the model switch.
+2. Plugin: the queue, the judge retry and the notices.
+3. Plugin: the sealed queue file. It belongs to the launch, because without it a restart loses
+   memories. It comes after the core release with the local-file seal (#958).
+
+## QA
+
+- Does the trajectory poller still read anything on current OpenClaw? If not, a later PR removes it.
