@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - New bindings: WASM `WasmBlindIndexer.queryStemTags(query)`, PyO3 `BlindIndexer.query_stem_tags(query)`. Clients that call `generateSearchTrapdoorsKeyed` / `generate_search_trapdoors_keyed` get the filter with no code change.
   - Tests: unit tests in `blind.rs`, a search test, and the new fixture key `query_stem_vectors` in `tests/parity/fixtures/keyed-blind-indices-v1.json` (generator `generate-keyed-blind-indices-v1.py`, which reads the stop list from `query-blind-indices-v1.json`), checked by `tests/keyed_blind_indices.rs`, `tests/parity/keyed-blind-indices-parity.test.ts` (WASM) and `tests/parity/test_keyed_blind_indices_parity.py` (PyO3). No version bump here.
 
+### Fixed
+
+- **Errors for a refused recovery phrase hold no part of the phrase (#926).** No word of it and no position: an unknown word is reported as such, and the word count is the only detail. The same inputs are refused with the same error type (`Error::InvalidMnemonic`, a JS `Error`, a Python `ValueError`); only these two texts changed.
+
+
 ## [2.8.0] - unreleased
 
 ### Added
