@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A blocked redirect during an import download names the host only, not the full address.
 - **Logs no longer contain memory text.** Extraction, import, pending-queue and `totalreclaw_remember` log lines printed the start of a memory, of the model's reply or of a chat title. They now log counts, reasons and ids.
 - **The pairing-QR test checks structure instead of a byte snapshot.** `tests/test_pair_qr.py` no longer pins one `qrcode` version's output, so qrcode 8.3's new mask choice (same URL, different but valid pattern) no longer fails CI. No package change.
 

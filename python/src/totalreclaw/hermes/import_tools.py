@@ -500,11 +500,11 @@ def _make_redirect_validator(require_allowlist: bool):
             if require_allowlist:
                 if not _is_allowlisted_export_host(newurl):
                     raise urllib.error.URLError(
-                        f"Redirect to non-allowlisted URL blocked: {newurl}"
+                        f"Redirect to non-allowlisted host blocked: {urlparse(newurl).hostname}"
                     )
             elif urlparse(newurl).scheme != "https":
                 raise urllib.error.URLError(
-                    f"Redirect off https blocked: {newurl}"
+                    f"Redirect off https blocked (host: {urlparse(newurl).hostname})"
                 )
             return super().redirect_request(req, fp, code, msg, headers, newurl)
 
