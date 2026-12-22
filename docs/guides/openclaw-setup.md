@@ -36,7 +36,7 @@ Install TotalReclaw RC <version> against the staging relay (TOTALRECLAW_SERVER_U
 
 The agent exports `TOTALRECLAW_SERVER_URL=https://api-staging.totalreclaw.xyz` in the install / setup shell before any TotalReclaw command. Without this env var, both stable AND RC installs default to the production relay `api.totalreclaw.xyz`.
 
-> If QA drives the standalone `tr` CLI directly (`node .../dist/cli/tr-cli.js`, e.g. the pair fallback), also export `TOTALRECLAW_DATA_EDGE_ADDRESS=0xd3Dce61eDBCFc76c781a617BEd722bBDC23a57C6` — the CLI never fetches billing, so it silently defaults to the **production** DataEdge even with `TOTALRECLAW_SERVER_URL` on staging, and its writes land on production chain data.
+> The standalone CLI (`node .../dist/cli/tr-cli.js`) asks the relay at `TOTALRECLAW_SERVER_URL` which DataEdge contract to write to. No extra export is needed. If the relay does not answer with a valid address and chain, `remember`, `forget`, `pin`, `unpin`, `retype` and `set_scope` stop without writing. `export` only reads and still works.
 
 ## What this is and where it comes from
 
@@ -231,7 +231,7 @@ Parse the JSON `{"v":1,"sid":"...","url":"...","pin":"...","mode":"...","expires
 ```bash
 PAIR_OUT="/tmp/tr-pair-out-$(date +%s).json"
 # Resolve the installed plugin's standalone CLI directly (this fallback only).
-TR_CLI="$(ls -d ~/.openclaw/npm/node_modules/@totalreclaw/totalreclaw/dist/cli/tr-cli.js ~/.openclaw/extensions/totalreclaw/dist/cli/tr-cli.js 2>/dev/null | head -1)"
+TR_CLI="$(ls -d ~/.openclaw/npm/projects/*totalreclaw*/node_modules/@totalreclaw/totalreclaw/dist/cli/tr-cli.js ~/.openclaw/npm/node_modules/@totalreclaw/totalreclaw/dist/cli/tr-cli.js ~/.openclaw/extensions/totalreclaw/dist/cli/tr-cli.js 2>/dev/null | head -1)"
 setsid -f node "$TR_CLI" pair --json > "$PAIR_OUT" 2>&1 < /dev/null
 sleep 2
 cat "$PAIR_OUT"
@@ -256,7 +256,7 @@ NEVER echo, generate, or ask the user to paste a recovery phrase in chat. NEVER 
 ## What's happening (for the human reader)
 
 1. `openclaw plugins install @totalreclaw/totalreclaw` — installs the plugin from npm (the `latest` dist-tag is always current stable; use `@rc` for the latest release candidate). The tarball ships `SKILL.md` + `skill.json`, so the agent-facing descriptor arrives with the plugin — no separate skill install, and nothing is fetched from ClawHub.
-3. The plugin's `register()` patches `~/.openclaw/openclaw.json` with the memory slot + hook keys OpenClaw looks for, then signals `SIGUSR1` to its own PID so the gateway picks up the new keys in-process — no manual restart.
+3. The plugin's `register()` patches `~/.openclaw/openclaw.json` with the hook key OpenClaw looks for (and turns Telegram streaming off if it is unset), then signals `SIGUSR1` to its own PID so the gateway picks up the change in-process, with no manual restart. It does not set the memory slot: OpenClaw does that on install and `openclaw plugins enable totalreclaw`.
 4. When no credentials exist, the plugin does **not** auto-open a pair session — pairing is user-triggered. On load with no `~/.totalreclaw/credentials.json`, the plugin logs a single hint and waits:
    ```
    TotalReclaw: no credentials found. Run `openclaw totalreclaw pair` (or ask the agent to) to complete setup.
@@ -401,7 +401,7 @@ Upgrade: *"Upgrade my TotalReclaw subscription."*
 - **Agent says "Should I /totalreclaw-restart?" or stalls instead of restarting**: the agent missed the restart-imperative rule in §"Restart is agent-driven, never user-manual". Reply *"Issue /totalreclaw-restart yourself — don't ask"* and the next session should act autonomously. If it persists across sessions, the published RC's SKILL.md is stale — file an issue.
 - **`openclaw` CLI hangs / exits 124 inside the gateway agent shell** (internal issue #184): on some Docker setups the agent's shell-execution of `openclaw plugins list` / `openclaw plugins install` etc. deadlocks (every subcommand exits 124). The bundled CLI's pair path is independent of the `openclaw` wrapper — the agent resolves the installed path directly and invokes it via `node`, so `node "$TR_CLI" pair --json` / `node "$TR_CLI" status --json` keep working even when the `openclaw` CLI itself deadlocks. To pair, run the fallback block in **Step 4** as written: it detaches the command, which can otherwise be stopped before pairing ends. The user needs the `url` and the `pin`; both appear in the output that the block prints with `cat "$PAIR_OUT"`. To check the state:
   ```bash
-  TR_CLI="$(ls -d ~/.openclaw/npm/node_modules/@totalreclaw/totalreclaw/dist/cli/tr-cli.js ~/.openclaw/extensions/totalreclaw/dist/cli/tr-cli.js 2>/dev/null | head -1)"
+  TR_CLI="$(ls -d ~/.openclaw/npm/projects/*totalreclaw*/node_modules/@totalreclaw/totalreclaw/dist/cli/tr-cli.js ~/.openclaw/npm/node_modules/@totalreclaw/totalreclaw/dist/cli/tr-cli.js ~/.openclaw/extensions/totalreclaw/dist/cli/tr-cli.js 2>/dev/null | head -1)"
   node "$TR_CLI" status --json
   ```
   - **Restart fallback** — `/totalreclaw-restart` slash command is the autonomous path; manual fallbacks (`openclaw gateway restart`, `docker restart`) require user-side terminal access and are documented above.

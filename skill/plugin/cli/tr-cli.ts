@@ -68,6 +68,8 @@ import {
   type FactPayload,
 } from '../subgraph/subgraph-store.js';
 import { exportAllFacts } from './tr-cli-export-helper.js';
+import { applyWriteRouting, fetchBillingStatus } from '../billing/routing.js';
+import { setBillingCacheReadOnly } from '../billing/billing-cache.js';
 
 // Curation (#563): pin / unpin / retype / set_scope. The pure operations +
 // their tests already existed in memory/ — this CLI surface is the WIRING that
@@ -107,7 +109,11 @@ const STATE_PATH = CONFIG.onboardingStatePath;
 // rewrites this constant at the start of every npm/ClawHub publish.
 const PLUGIN_VERSION = '3.5.0';
 
+/** Set by `main()` when the command line has `--json`. */
+let jsonErrors = false;
+
 function die(msg: string, code = 1): never {
+  if (jsonErrors) process.stdout.write(JSON.stringify({ ok: false, error: msg }) + '\n');
   process.stderr.write(`tr: ${msg}\n`);
   process.exit(code);
 }
@@ -208,7 +214,7 @@ export function resolveCliMnemonicOrDie(creds: Record<string, unknown> | null): 
   return mnemonic;
 }
 
-async function buildContext(): Promise<CliContext> {
+async function buildContext(opts: { writes: boolean } = { writes: true }): Promise<CliContext> {
   const creds = loadCredentialsJson(CREDENTIALS_PATH);
   const mnemonic = resolveCliMnemonicOrDie(creds);
 
@@ -267,6 +273,19 @@ async function buildContext(): Promise<CliContext> {
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     die(`Failed to derive Smart Account address: ${msg}`);
+  }
+
+  // Which contract and chain to write to (#642). Fails closed. Reading
+  // (`export`) needs neither.
+  if (opts.writes) {
+    try {
+      applyWriteRouting(
+        await fetchBillingStatus({ relayUrl: SERVER_URL, walletAddress, authKeyHex }),
+        (message) => process.stderr.write(`tr: ${message}\n`),
+      );
+    } catch (err) {
+      die(err instanceof Error ? err.message : String(err));
+    }
   }
 
   return {
@@ -548,7 +567,7 @@ async function cmdExport(rawArgs: string[]): Promise<void> {
     die('Usage: node <plugin dir>/dist/cli/tr-cli.js export [--json] [--format json|markdown]');
   }
 
-  const ctx = await buildContext();
+  const ctx = await buildContext({ writes: false });
 
   // Delegate the subgraph paginate + decrypt loop to a helper module —
   // tr-cli.ts already includes `fs.readFileSync` (status command), and
@@ -805,7 +824,10 @@ async function cmdSetScope(rawArgs: string[]): Promise<void> {
 // Dispatch
 // ---------------------------------------------------------------------------
 
-async function main(): Promise<void> {
+export async function main(): Promise<void> {
+  // The CLI may point at another relay than the gateway (#642).
+  setBillingCacheReadOnly();
+  jsonErrors = process.argv.includes('--json');
   const args = process.argv.slice(2);
   const cmd = args[0];
 
@@ -918,7 +940,8 @@ async function main(): Promise<void> {
         '  export:    {"count":N,"facts":[{"id":"...","text":"...","metadata":{...},"created_at":"..."}]}\n\n' +
         'Environment:\n' +
         '  TOTALRECLAW_SERVER_URL           — relay URL (default: api.totalreclaw.xyz; staging: api-staging.totalreclaw.xyz)\n' +
-        '  TOTALRECLAW_CREDENTIALS_PATH     — override credentials.json path\n',
+        '  TOTALRECLAW_CREDENTIALS_PATH     — override credentials.json path\n' +
+        '  TOTALRECLAW_DATA_EDGE_ADDRESS    — DataEdge contract to write to (default: from the relay)\n',
       );
       break;
 
