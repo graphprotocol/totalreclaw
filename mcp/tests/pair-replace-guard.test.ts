@@ -400,6 +400,30 @@ describe('runPairBackgroundTask — credentials on disk', () => {
     expect(fs.readdirSync(tmpDir)).toEqual(['credentials.json']);
   });
 
+  it.each([
+    ['not UTF-8', Buffer.from('old words', 'utf16le')],
+    ['not JSON', Buffer.from('{"mnemonic": "old')],
+  ])('keeps the bytes of a file that is %s', async (_label, content) => {
+    fs.writeFileSync(credsPath, content, { mode: 0o600 });
+    const kp = generateGatewayKeypair();
+    const ws = new FakeWebSocket();
+    await run(makeSession(ws, kp, true), ws, forwardFrame(kp, { replace_confirmed: true }));
+
+    const kept = fs.readdirSync(tmpDir).filter((f) => f.startsWith('credentials.json.replaced-'));
+    expect(kept).toHaveLength(1);
+    expect(fs.readFileSync(path.join(tmpDir, kept[0])).equals(content)).toBe(true);
+  });
+
+  it('without replace, never writes over a file that cannot be read', async () => {
+    fs.writeFileSync(credsPath, '{"mnemonic": "old', { mode: 0o600 });
+    const kp = generateGatewayKeypair();
+    const ws = new FakeWebSocket();
+    await run(makeSession(ws, kp, false), ws, forwardFrame(kp));
+
+    expect(ws.sent).toContainEqual({ type: 'nack', error: 'already_configured' });
+    expect(fs.readFileSync(credsPath, 'utf-8')).toBe('{"mnemonic": "old');
+  });
+
   it('a confirmed replacement keeps the old file (0600) and writes the new one', async () => {
     fs.writeFileSync(credsPath, OLD_CREDS, { mode: 0o600 });
     const kp = generateGatewayKeypair();

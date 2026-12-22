@@ -8,6 +8,7 @@
 - **The server no longer derives keys from a password in managed mode.** The Argon2id branch in `subgraph/crypto.ts` is gone. Self-hosted mode is unchanged.
 
 ### Fixed
+- **`setup` keeps a copy of a credentials file it cannot read ([#926](https://github.com/graphprotocol/totalreclaw/issues/926)).** A file that is not UTF-8 or not a JSON object is copied to `credentials.json.unreadable-<time>` (0600, never over an earlier copy) before it is written over. If the copy fails, nothing is written.
 - **A fresh `npm install` in `mcp/` loads again.** The `overrides.permissionless.ox` pin held `ox` at 0.14, and current `viem` releases need 0.16, so tests failed with `Cannot find module 'ox/MlDsa65'`. The override is removed. It only affected installs of this folder, not installs of the published package.
 
 ### Changed

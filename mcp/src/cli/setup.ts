@@ -31,6 +31,8 @@ import * as readline from 'node:readline';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
+import { randomBytes } from 'node:crypto';
+import { TextDecoder } from 'node:util';
 
 import { generateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
@@ -144,7 +146,53 @@ export interface SavedCredentials {
   mnemonic?: string;
 }
 
-export function saveCredentials(credentials: SavedCredentials, filePath?: string): void {
+function isJsonObject(data: Buffer): boolean {
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data);
+    const value: unknown = JSON.parse(text);
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Call before writing over `credentialsPath`. A file that is not UTF-8 or not a
+ * JSON object can be the only copy of a phrase, so its bytes are copied to a new
+ * file beside it (0600, never over an earlier copy). Returns that path, or
+ * undefined when there is nothing to keep: no file, an empty or a readable one.
+ * Throws when the copy cannot be made; nothing may be written then.
+ * Same rule as Python's `keep_unreadable_credentials`.
+ */
+function keepUnreadableCredentials(credentialsPath: string): string | undefined {
+  let created: string | undefined;
+  try {
+    if (!fs.statSync(credentialsPath, { throwIfNoEntry: false })?.isFile()) return undefined;
+    const data = fs.readFileSync(credentialsPath);
+    if (/^[\t\n\v\f\r ]*$/.test(data.toString('latin1')) || isJsonObject(data)) return undefined;
+    const stamp = new Date().toISOString().replace(/[-:]/g, '');
+    const dest = `${credentialsPath}.unreadable-${stamp}-${randomBytes(3).toString('hex')}`;
+    const fd = fs.openSync(dest, 'wx', 0o600);
+    created = dest;
+    try {
+      fs.fchmodSync(fd, 0o600);
+      fs.writeFileSync(fd, data);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    return dest;
+  } catch {
+    if (created) fs.rmSync(created, { force: true });
+    throw new Error(
+      `${credentialsPath} cannot be read, and no copy of it could be made, so nothing ` +
+        'was written. Move the file aside and try again.',
+    );
+  }
+}
+
+/** Returns where the old file was copied, if it could not be read. */
+export function saveCredentials(credentials: SavedCredentials, filePath?: string): string | undefined {
   const targetPath = filePath || CREDENTIALS_PATH;
   const dir = path.dirname(targetPath);
 
@@ -152,10 +200,12 @@ export function saveCredentials(credentials: SavedCredentials, filePath?: string
     fs.mkdirSync(dir, { recursive: true });
   }
 
+  const kept = keepUnreadableCredentials(targetPath);
   fs.writeFileSync(targetPath, JSON.stringify(credentials, null, 2) + '\n', {
     encoding: 'utf-8',
     mode: 0o600, // Owner read/write only
   });
+  return kept;
 }
 
 export function loadCredentials(filePath?: string): SavedCredentials {
@@ -305,7 +355,8 @@ export async function runSetup(): Promise<void> {
       mnemonic,
     };
 
-    saveCredentials(credentials);
+    const kept = saveCredentials(credentials);
+    if (kept) console.log(`\nThe old credentials file could not be read. A copy is at ${kept}`);
     console.log(`\nCredentials saved to ${CREDENTIALS_PATH}`);
     console.log('(Recovery phrase saved securely in credentials.json with owner-only permissions.)');
 
