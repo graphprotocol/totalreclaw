@@ -28,14 +28,18 @@ use crate::bundle;
 #[pyfunction]
 #[pyo3(name = "derive_bundle_from_mnemonic")]
 pub(crate) fn py_derive_bundle_from_mnemonic(
-    mnemonic: &str,
+    mnemonic: &Bound<'_, PyString>,
     chain_id: u64,
     provisioned_by: &str,
     smart_account: &str,
 ) -> PyResult<String> {
-    let derived =
-        bundle::derive_bundle_from_mnemonic(mnemonic, chain_id, provisioned_by, smart_account)
-            .map_err(to_pyerr)?;
+    let derived = bundle::derive_bundle_from_mnemonic(
+        phrase_str(mnemonic)?,
+        chain_id,
+        provisioned_by,
+        smart_account,
+    )
+    .map_err(to_pyerr)?;
     bundle::bundle_to_json(&derived).map_err(to_pyerr)
 }
 
@@ -71,8 +75,8 @@ pub(crate) fn py_derive_bundle_from_mnemonic(
 /// mismatch.
 #[pyfunction]
 #[pyo3(name = "parse_bundle_v1")]
-pub(crate) fn py_parse_bundle_v1(py: Python<'_>, json: &str) -> PyResult<PyObject> {
-    let parsed = bundle::parse_bundle_v1(json).map_err(to_pyerr)?;
+pub(crate) fn py_parse_bundle_v1(py: Python<'_>, json: &Bound<'_, PyString>) -> PyResult<PyObject> {
+    let parsed = bundle::parse_bundle_v1(bundle_str(json)?).map_err(to_pyerr)?;
 
     let vault = PyDict::new(py);
     vault.set_item("encryption_key", PyBytes::new(py, &parsed.vault.encryption_key))?;
@@ -120,7 +124,7 @@ pub(crate) fn py_parse_bundle_v1(py: Python<'_>, json: &str) -> PyResult<PyObjec
 /// same parse+validate pipeline `parse_bundle_v1` above exposes as a dict.
 #[pyfunction]
 #[pyo3(name = "validate_bundle_v1")]
-pub(crate) fn py_validate_bundle_v1(json: &str) -> PyResult<()> {
-    bundle::parse_bundle_v1(json).map_err(to_pyerr)?;
+pub(crate) fn py_validate_bundle_v1(json: &Bound<'_, PyString>) -> PyResult<()> {
+    bundle::parse_bundle_v1(bundle_str(json)?).map_err(to_pyerr)?;
     Ok(())
 }
