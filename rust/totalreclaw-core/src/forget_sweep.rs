@@ -826,11 +826,12 @@ fn still_states(cleaned: &CleanedSummary, needles: &Needles<'_>, parts: &[Needle
 }
 
 /// True when a string of the row, or in a summary one of its sentences, hits
-/// one sentence of the forgotten text. It only ever puts a row in `remaining`.
+/// one sentence of the forgotten text, or is kept from it only by a relation
+/// word. It only ever puts a row in `remaining`.
 fn states_a_part(row: &Row, parts: &[Needle<'_>]) -> bool {
     let hits = |text: &str| {
         let hay = Haystack::new(text);
-        parts.iter().any(|n| hay.hits(n))
+        parts.iter().any(|n| hay.states(n))
     };
     !parts.is_empty()
         && row.checked.iter().any(|s| {
@@ -845,8 +846,9 @@ fn other_content(blob: &str) -> Vec<String> {
         return Vec::new();
     };
     obj.remove(text_key(&obj));
-    // v0 codes and ids: agent, conversation, replaced rows, valid from.
-    for code in ["sa", "sc", "sup", "sby", "vf"] {
+    // The writer's name (clients put it at the top level and in the metadata)
+    // and v0 codes and ids: agent, conversation, replaced rows, valid from.
+    for code in ["agent_name", "import_source", "sa", "sc", "sup", "sby", "vf"] {
         obj.remove(code);
     }
     let entities = entities_key(&obj);
