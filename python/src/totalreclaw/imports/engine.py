@@ -647,11 +647,11 @@ class ImportEngine:
                 skipped_conv_ids.add(conv_id)
                 continue
             if smart_ctx is not None:
-                reason = chunk_skip_reason(global_index, smart_ctx.decisions)
-                if reason is not None:
+                if chunk_skip_reason(global_index, smart_ctx.decisions) is not None:
+                    # The reason is model text about the conversation: not logged.
                     logger.info(
-                        "import: skipping chunk %d/%d (%s)",
-                        global_index + 1, total_chunks, reason,
+                        "import: skipping chunk %d/%d (triage: skip)",
+                        global_index + 1, total_chunks,
                     )
                     chunks_skipped += 1
                     continue
