@@ -1483,7 +1483,8 @@ def _auto_extract_inner(
         # facts were first checked (#934).
         late = [e for e in _entries(forget_ledger) if e.get("id") not in checked_ids]
         if late:
-            chunk = [p for p in chunk if not forget_write.write_hit(p[0].text, p[1], late)]
+            kept, _ = forget_write.screen_writes([fd for (_, _, fd) in chunk], late)
+            chunk = [chunk[i] for i, _ in kept]
             if not chunk:
                 continue
         chunk_dicts = [fd for (_, _, fd) in chunk]
@@ -2467,10 +2468,6 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
             embedding = get_embedding(text)
         except Exception as e:
             logger.debug("embed failed for queued fact: %s", e)
-        why = _restates_forgotten(text, embedding, ledger)
-        if why:
-            logger.info("pending store: dropping queued fact: %s", why)
-            continue
         in_batch = [
             {"id": f"pending-{i}", "text": f["text"], "embedding": f.get("embedding")}
             for i, f in enumerate(to_store)
@@ -2494,6 +2491,12 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
         to_store_entries.append(entry)
         to_store_old.append(old_id)
 
+    # Directly before the submit: nothing the user forgot (#934). Queued
+    # Crystals were cleaned above.
+    kept, _ = forget_write.screen_writes(to_store, _entries(ledger), clean=False)
+    to_store = [fact for _, fact in kept]
+    to_store_entries = [to_store_entries[i] for i, _ in kept]
+    to_store_old = [to_store_old[i] for i, _ in kept]
     if not to_store:
         return 0
 
@@ -2804,6 +2807,13 @@ def session_debrief(
                 "scope": "unspecified",
                 "extra_metadata": crystal.to_metadata(),
             }
+            # Cleaned above; checked again directly before the submit (#934).
+            if not forget_write.screen_writes(
+                [{"text": crystal.narrative, "extra_metadata": fields["extra_metadata"]}],
+                _entries(_forget_ledger(client)),
+                clean=False,
+            )[0]:
+                return stored_fact_ids
             try:
                 fact_id = run_sync(
                     client.remember(crystal.narrative, source="hermes_debrief", **fields)

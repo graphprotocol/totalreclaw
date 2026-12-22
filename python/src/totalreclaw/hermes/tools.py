@@ -329,10 +329,9 @@ async def remember(
         hit = forget_write.core_check(text, None, forget_write.ledger_entries(client))
         decision = hit["decision"] if hit else None
         if kwargs.get("_skip_confirm"):
-            # Bookkeeping writes have no user behind them: treated as automatic
-            # writes, so they are dropped and never release an entry (#934).
-            if forget_write.write_hit(text, embedding, forget_write.ledger_entries(client)):
-                return json.dumps({"stored": False, "skipped": "forgotten"})
+            # Bookkeeping writes have no user behind them: automatic writes,
+            # checked before the submit below, and they never release (#934).
+            pass
         elif decision == "request":
             return json.dumps({"stored": False, "skipped": "forget_note"})
         else:
@@ -513,6 +512,14 @@ async def remember(
         if replaces_id is not None or (kwargs.get("_from_mirror") and gate_exclude_ids):
             write_kw["confirm"] = REPLACEMENT_CONFIRM
         collect = kwargs.get("_collect")
+        # Automatic writes (a copy of a Hermes built-in memory write, or an
+        # internal bookkeeping note) never re-create a forgotten fact (#605,
+        # #934). Directly before the submit; a batched mirror checks in
+        # ``remember_many``.
+        if collect is None and (kwargs.get("_from_mirror") or kwargs.get("_skip_confirm")):
+            entries = forget_write.ledger_entries(client)
+            if not forget_write.screen_writes([{"text": text, "embedding": embedding}], entries)[0]:
+                return json.dumps({"stored": False, "skipped": "forgotten"})
         if collect is not None:
             # Batched mirror (see ``remember_many``): everything above ran for
             # this entry; hand back the write instead of sending it alone.
@@ -701,6 +708,15 @@ async def remember_many(
         return ok
 
     client = state.get_client()
+    # Directly before the submit: nothing the user forgot (#605, #934).
+    kept, dropped = forget_write.screen_writes(
+        [p for _, p in plans], forget_write.ledger_entries(client)
+    )
+    for d in dropped:
+        ok[plans[d["index"]][0]] = "skipped"
+    plans = [plans[i] for i, _ in kept]
+    if not plans:
+        return ok
     facts = [p for _, p in plans]
     unsent: set = set()
     maybe: dict = {}

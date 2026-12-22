@@ -862,3 +862,34 @@ def test_pinned_blob_detection():
     assert _blob_is_pinned('{"st": "p"}')
     assert not _blob_is_pinned('{"pin_status": "unpinned"}')
     assert not _blob_is_pinned("not json")
+
+
+@pytest.mark.asyncio
+async def test_execute_leaves_a_fact_forgotten_since_the_plan(
+    monkeypatch, tmp_path, _no_confirm
+):
+    """#934: the fact is not rewritten, not tombstoned, and counted."""
+    import totalreclaw.recrystallize as rec
+    from totalreclaw import forget_write
+
+    monkeypatch.setattr(rec, "RECRYSTALLIZE_STATE_DIR", tmp_path)
+    plan = _sample_plan()
+    gone = next(f.text for s in plan.corrected_sessions for f in s.facts if f.fact_id == "a2")
+    monkeypatch.setattr(
+        forget_write,
+        "screen_writes",
+        lambda facts, entries, **kw: (
+            [(i, f) for i, f in enumerate(facts) if f["text"] != gone],
+            [{"index": i, "decision": "request", "id": None}
+             for i, f in enumerate(facts) if f["text"] == gone],
+        ),
+    )
+    client = _FakeClient()
+    lines: list[str] = []
+    cp = await execute_recrystallize(
+        client, plan, write_side_fix_confirmed=True, confirm=True, progress=lines.append,
+    )
+    assert cp.status == "completed"
+    assert {c[1] for c in client.calls if c[0] == "forget"} == {"a1", "b1", "cry"}
+    assert all(gone not in c[1] for c in client.calls if c[0] == "remember_batch")
+    assert any("1 fact(s) match something you forgot" in line for line in lines)

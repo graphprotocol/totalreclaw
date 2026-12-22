@@ -119,29 +119,65 @@ def clean_summary_parts(
         return None
 
 
-def screen_write(fact: dict, entries: Sequence[dict]) -> Optional[dict]:
-    """The fact dict to submit, or ``None`` when it must not be stored.
-
-    A session Crystal is cleaned first; a changed text loses its embedding.
-    """
+def _screen(fact: dict, entries: Sequence[dict], clean: bool) -> tuple[Optional[dict], Optional[dict]]:
+    """``(fact to submit, None)``, or ``(None, why)``; *why* is the core
+    decision and ledger id."""
     text = fact.get("text") or ""
     meta = fact.get("extra_metadata")
-    if isinstance(meta, dict) and meta.get("subtype") == _CRYSTAL_SUBTYPE:
+    crystal = isinstance(meta, dict) and meta.get("subtype") == _CRYSTAL_SUBTYPE
+    if crystal and clean:
         cleaned = clean_summary_parts(text, meta, entries)
         if cleaned is None:
-            logger.info("forget check: dropping a session Crystal with nothing left")
-            return None
+            return None, {"decision": "nothing_left"}
         new_text, new_meta = cleaned
         if new_text != text:
             fact = {**fact, "text": new_text, "embedding": _embed(new_text)}
             text = new_text
         if new_meta != meta:
             fact = {**fact, "extra_metadata": new_meta}
+            meta = new_meta
+    if crystal and _summary_still_hits(text, meta, entries):
+        return None, {"decision": "summary_hit"}
     embedding = fact.get("embedding")
     if embedding is None and entries:
         embedding = _embed(text)
     hit = write_hit(text, embedding, entries)
-    if hit:
-        logger.info("forget check: not storing: %s", describe(hit))
-        return None
-    return fact
+    return (None, hit) if hit else (fact, None)
+
+
+def _summary_still_hits(text: str, metadata: dict, entries: Sequence[dict]) -> bool:
+    """Core ``row_hits``: a session summary states the content as a whole or in
+    one of its parts (a summary is more than one statement, so the write check
+    alone is not enough)."""
+    fn = _core_fn("row_hits")
+    if fn is None or not entries:
+        return False
+    try:
+        return bool(fn(json.dumps({"text": text, "metadata": metadata}), json.dumps(list(entries))))
+    except Exception as e:  # fail closed
+        logger.warning("forget check: summary check failed (%s)", type(e).__name__)
+        return True
+
+
+def screen_writes(
+    facts: Sequence[dict], entries: Sequence[dict], *, clean: bool = True
+) -> tuple[list[tuple[int, dict]], list[dict]]:
+    """The one check every automatic write path runs directly before it submits.
+
+    Returns ``(kept, dropped)``: *kept* is ``(index, fact to submit)``;
+    *dropped* is ``{"index", "decision", "id"?}``, with no text. A session
+    Crystal is cleaned first, unless the caller already did (``clean=False``).
+    """
+    kept: list[tuple[int, dict]] = []
+    dropped: list[dict] = []
+    for index, fact in enumerate(facts):
+        out, why = _screen(fact, entries, clean)
+        if out is not None:
+            kept.append((index, out))
+            continue
+        dropped.append({"index": index, "decision": why["decision"], "id": why.get("id")})
+        logger.info(
+            "forget check: not storing fact %d (%s, ledger id %s)",
+            index, why["decision"], why.get("id") or "-",
+        )
+    return kept, dropped

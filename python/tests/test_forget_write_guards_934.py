@@ -176,13 +176,13 @@ def test_recrystallize_writes_nothing_forgotten(forgot):
         )
 
     session = SimpleNamespace(fresh_session_id="s", facts=[_fact("o1", NOTE), _fact("o2", OTHER)])
-    with pytest.raises(RuntimeError, match="asked to forget"):
-        run_sync(recrystallize._rewrite_session_facts(client, session))
-    assert _stored(vault) == []
+    dropped: list = []
+    run_sync(recrystallize._rewrite_session_facts(client, session, dropped=dropped))
+    assert _stored(vault) == [OTHER] and dropped == ["o1"]
 
     with patch.object(recrystallize, "_build_crystal_text", new=AsyncMock(return_value=(SUMMARY, {"subtype": "session_crystal"}))):
         run_sync(recrystallize._write_crystal(client, session, None))
-    assert _stored(vault) == [CLEANED]
+    assert _stored(vault) == [OTHER, CLEANED]
 
 
 # B. The import tools' own bookkeeping memory
@@ -225,3 +225,61 @@ def test_forget_during_extraction_is_not_undone(env):  # noqa: F811
             patch.object(lifecycle, "decide_write", new=forget_meanwhile):
         lifecycle.auto_extract(state, mode="turn")
     assert _stored(vault) == [OTHER]
+
+
+def test_recrystallize_dry_run_counts_forgotten_facts(forgot):
+    from totalreclaw.crystals import recrystallize
+
+    client, state, vault = forgot
+
+    def _decrypted(fid, text):
+        return recrystallize.DecryptedFact(
+            fact_id=fid, text=text, created_at=1.0, embedding=fake_embedding(text),
+            importance=5, fact_type="claim", provenance="user-inferred",
+        )
+
+    client._ensure_address = AsyncMock()
+    client._ensure_registered = AsyncMock()
+    rows = [_decrypted("o1", SCUBA), _decrypted("o2", OTHER)]
+    with patch.object(recrystallize, "fetch_and_decrypt_vault", new=AsyncMock(return_value=rows)):
+        plan = run_sync(recrystallize.plan_recrystallize(client))
+    assert plan.forgotten_kept == ["o1"]
+    assert [f.fact_id for s in plan.corrected_sessions for f in s.facts] == ["o2"]
+    assert any("you forgot): 1" in line for line in plan.summary_lines())
+
+
+# B. Internal callers never release a ledger entry, confirmed or not
+@pytest.mark.parametrize("flag", ["_skip_confirm", "_from_mirror"])
+def test_internal_remember_never_releases(forgot, flag):
+    client, state, vault = forgot
+    out = _remember(state, SCUBA, **{flag: True})
+    assert out == {"stored": False, "skipped": "forgotten"}
+    assert _ledger_ids(client) == ["s1"] and _stored(vault) == []
+    _remember(state, OTHER, **{flag: True})
+    assert _ledger_ids(client) == ["s1"]
+
+
+# C. replaces: refused or asked, the old memory stays and nothing is written
+@pytest.mark.parametrize("text", [NOTE, "User asked to forget their address", SCUBA])
+def test_replaces_keeps_the_old_memory_when_the_check_stops_it(forgot, text):
+    client, state, vault = forgot
+    client.get_fact_state = AsyncMock(return_value={"active": True, "pinned": False})
+    out = _remember(state, text, args={"replaces": "f1"})
+    assert out["stored"] is False
+    assert vault.facts["f1"]["active"] is True and _stored(vault) == []
+
+
+def test_the_shared_check_returns_no_text_and_stops_a_summary_that_still_hits(forgot):
+    from totalreclaw import forget_write
+
+    client, state, vault = forgot
+    entries = forget_write.ledger_entries(client)
+    crystal = {"text": SUMMARY, "extra_metadata": {"subtype": "session_crystal"}}
+    kept, dropped = forget_write.screen_writes(
+        [{"text": SCUBA}, {"text": OTHER}, crystal], entries, clean=False
+    )
+    assert [i for i, _ in kept] == [1]
+    assert [(d["index"], sorted(d)) for d in dropped] == [
+        (0, ["decision", "id", "index"]), (2, ["decision", "id", "index"]),
+    ]
+    assert dropped[1]["decision"] == "summary_hit"

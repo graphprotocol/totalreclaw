@@ -1873,10 +1873,9 @@ class ImportEngine:
             async def _store_group(group: list) -> list[str]:
                 nonlocal dups_skipped
                 # Just before submit: nothing the user forgot (#934).
-                entries = forget_write.ledger_entries(client)
-                screened = [p for p in (forget_write.screen_write(p, entries) for p in group) if p]
-                dups_skipped += len(group) - len(screened)
-                group = screened
+                kept, dropped = forget_write.screen_writes(group, forget_write.ledger_entries(client))
+                dups_skipped += len(dropped)
+                group = [p for _, p in kept]
                 if not group:
                     return []
                 ids = await store_fact_batch(
@@ -1913,10 +1912,11 @@ class ImportEngine:
 
         # Per-fact fallback: free-tier / non-Gnosis / chain probe failed.
         for fact in facts:
-            fact = forget_write.screen_write(fact, forget_write.ledger_entries(self._client))
-            if fact is None:
+            kept, _ = forget_write.screen_writes([fact], forget_write.ledger_entries(self._client))
+            if not kept:
                 dups_skipped += 1
                 continue
+            fact = kept[0][1]
             try:
                 await self._store_fact(fact)
                 facts_stored += 1
