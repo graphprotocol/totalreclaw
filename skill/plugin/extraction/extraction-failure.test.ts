@@ -11,7 +11,7 @@ import fs from 'node:fs';
 
 import { extractFacts, extractFactsForCompaction, ExtractionFailedError } from './extractor.js';
 import { initLLMClient, resolveLLMConfig } from '../llm/llm-client.js';
-import { createSessionGate } from './session-gate.js';
+import { createSessionGate, createSessionMarks } from './session-gate.js';
 
 let passed = 0;
 let failed = 0;
@@ -28,9 +28,12 @@ const CHEAP = 'glm-9-flash';
 type Reply = { status: number; content?: string; retryAfter?: string } | 'timeout';
 let reply: (model: string) => Reply;
 let models: string[] = [];
+let prompts: string[] = [];
+let timeouts: number[] = [];
 globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
-  const { model } = JSON.parse(String(init?.body));
+  const { model, messages } = JSON.parse(String(init?.body));
   models.push(model);
+  prompts.push(String(messages.at(-1)?.content ?? ''));
   const r = reply(model);
   if (r === 'timeout') throw new Error('The operation was aborted due to timeout');
   if (r.status !== 200) {
@@ -121,10 +124,57 @@ assert(models.every((m) => m === CHEAP), 'an override is never replaced');
   assert((await gate('c', async () => {})) === true, 'a failed run frees the session');
 }
 
+// ── Nothing is skipped ─────────────────────────────────────────────────────
+{
+  const marks = createSessionMarks((m) => (m as { role: string }).role !== 'tool');
+  const msg = (i: number, role = 'user') => ({ role, content: `message ${i}` });
+  const ids = (list: unknown[]) => list.map((m) => (m as { content: string }).content.split(' ')[1]).join();
+  let history = Array.from({ length: 10 }, (_, i) => msg(i, i === 6 ? 'tool' : 'user'));
+  assert(ids(marks.pending('a', history)) === '3,4,5,6,7,8,9', `first run: the last 6 that hold text (${ids(marks.pending('a', history))})`);
+  history = [...history, msg(10), msg(11)];
+  assert(ids(marks.pending('a', history)) === '3,4,5,6,7,8,9,10,11', 'after a failed run: the same messages and the new ones');
+  marks.done('a', history);
+  history = [...history, msg(12), msg(13)];
+  assert(ids(marks.pending('a', history)) === '12,13', 'after a success: only what is new');
+  const compacted = [msg(99), msg(12), msg(13)];
+  assert(ids(marks.pending('a', compacted)) === '99,12,13', 'a changed history is read in full');
+  assert(ids(marks.pending('b', history.slice(0, 2))) === '0,1', 'another session has its own mark');
+}
+{
+  init();
+  reply = () => ok;
+  const long = Array.from({ length: 20 }, (_, i) => ({ role: 'user', content: `turn-${i} ${'x'.repeat(1000)}` }));
+  prompts = [];
+  await extractFacts(long, 'turn', undefined, undefined, undefined, { allMessages: true });
+  assert(prompts[0].includes('turn-19') && prompts[0].includes('turn-9 ') && !prompts[0].includes('turn-7 '), 'all messages, cut to 12,000 characters from the old end');
+  prompts = [];
+  await extractFacts(long, 'turn');
+  assert(!prompts[0].includes('turn-13 ') && prompts[0].includes('turn-14 '), 'without the option: the last 6, as before');
+}
+
+// ── The switch and the #917 timeouts ───────────────────────────────────────
+{
+  const realTimeout = AbortSignal.timeout;
+  AbortSignal.timeout = (ms: number) => { timeouts.push(ms); return realTimeout.call(AbortSignal, ms); };
+  models = [];
+  timeouts = [];
+  initLLMClient({
+    primaryModel: 'openrouter/anthropic/claude-sonnet-9',
+    openclawProviders: { openrouter: { apiKey: 'test-key', models: [{ id: 'small-mini' }] } },
+  });
+  reply = (m) => (m === 'small-mini' ? 'timeout' : ok);
+  await extractFacts(MESSAGES, 'turn');
+  assert(models.join() === 'small-mini,anthropic/claude-sonnet-9', `no second try on the model that timed out (${models.join()})`);
+  assert(timeouts.join() === '30000,120000', `a Claude primary gets the Claude timeout (${timeouts.join()})`);
+  AbortSignal.timeout = realTimeout;
+}
+
 // ── index.ts and the poller wiring ─────────────────────────────────────────
 const index = fs.readFileSync(new URL('../index.ts', import.meta.url), 'utf-8');
 const agentEnd = index.slice(index.indexOf("'agent_end',"), index.indexOf('startTrajectoryPoller({'));
 assert(agentEnd.includes('extractionGate('), 'index.ts: agent_end goes through the session gate');
+assert(agentEnd.includes('sessionMarks.pending(') && agentEnd.includes('sessionMarks.done(') && agentEnd.includes('allMessages: true'), 'index.ts: agent_end reads everything since the last success');
+assert(/runExtraction:[\s\S]{0,200}allMessages: true/.test(index), 'index.ts: the poller does too');
 assert(agentEnd.includes('turnsSinceLastExtraction - turnsCovered'), 'index.ts: turns that arrive during a run are kept');
 
 console.log(`# ${passed}/${passed + failed} passed`);

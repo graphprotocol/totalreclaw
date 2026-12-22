@@ -260,7 +260,7 @@ interface ConversationMessage {
  *
  * We also handle the simpler { role, content: "string" } format.
  */
-function messageToText(msg: unknown): { role: string; content: string } | null {
+export function messageToText(msg: unknown): { role: string; content: string } | null {
   if (!msg || typeof msg !== 'object') return null;
 
   const m = msg as ConversationMessage;
@@ -307,6 +307,19 @@ function truncateMessages(messages: Array<{ role: string; content: string }>, ma
     totalChars += line.length;
   }
 
+  return lines.join('\n\n');
+}
+
+/** Like `truncateMessages`, but what does not fit is cut from the old end. */
+function newestMessages(messages: Array<{ role: string; content: string }>, maxChars: number): string {
+  const lines: string[] = [];
+  let totalChars = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const line = `[${messages[i].role}]: ${messages[i].content}`;
+    if (lines.length > 0 && totalChars + line.length > maxChars) break;
+    lines.unshift(line.slice(0, maxChars));
+    totalChars += line.length;
+  }
   return lines.join('\n\n');
 }
 
@@ -1594,6 +1607,8 @@ export async function extractFacts(
   existingMemories?: Array<{ id: string; text: string }>,
   profileContext?: string,
   logger?: ExtractorLogger,
+  /** `allMessages`: the caller passes only what is new, so read all of it (#929). */
+  opts?: { allMessages?: boolean },
 ): Promise<ExtractedFact[]> {
   const config = resolveLLMConfig();
   if (!config) {
@@ -1610,8 +1625,9 @@ export async function extractFacts(
     return [];
   }
 
-  const relevantMessages = mode === 'turn' ? parsed.slice(-6) : parsed;
-  const conversationText = truncateMessages(relevantMessages, 12_000);
+  const conversationText = opts?.allMessages
+    ? newestMessages(parsed, 12_000)
+    : truncateMessages(mode === 'turn' ? parsed.slice(-6) : parsed, 12_000);
 
   if (conversationText.length < 20) {
     logger?.info?.(

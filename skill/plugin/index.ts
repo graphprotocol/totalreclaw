@@ -66,7 +66,7 @@
  * sees plaintext.
  */
 
-import { createSessionGate } from './extraction/session-gate.js';
+import { createSessionGate, createSessionMarks } from './extraction/session-gate.js';
 import {
   deriveKeys,
   deriveLshSeed,
@@ -81,6 +81,7 @@ import { createApiClient, type StoreFactPayload } from './billing/api-client.js'
 import {
   extractFacts,
   ExtractionFailedError,
+  messageToText,
   extractCrystal,
   isValidMemoryType,
   parseEntity,
@@ -329,6 +330,8 @@ const SEMANTIC_SKIP_THRESHOLD = CONFIG.semanticSkipThreshold;
 let turnsSinceLastExtraction = 0;
 /** One `agent_end` extraction at a time per session (#929). */
 const extractionGate = createSessionGate();
+/** Where each session was last extracted (#929). */
+const sessionMarks = createSessionMarks((m) => messageToText(m) !== null);
 
 /** For the hooks whose messages are lost either way: log the reason and go on. */
 function noFactsOnFailure(hook: string, logger: OpenClawPluginApi['logger']) {
@@ -4310,12 +4313,14 @@ const plugin = {
               const existingMemories = isLlmDedupEnabled()
                 ? await fetchExistingMemoriesForExtraction(api.logger, 20, evt.messages)
                 : [];
+              // Everything since the last success, also after a skipped or failed run.
               const rawFacts = await extractFacts(
-                evt.messages,
+                sessionMarks.pending(session, evt.messages!),
                 'turn',
                 existingMemories,
                 undefined,
                 api.logger,
+                { allMessages: true },
               );
               api.logger.info(
                 `agent_end: extractFacts returned ${rawFacts.length} raw facts`,
@@ -4343,6 +4348,7 @@ const plugin = {
                   `agent_end: extraction produced 0 storable facts (raw=${rawFacts.length}, after-importance=${importanceFiltered.length})`,
                 );
               }
+              sessionMarks.done(session, evt.messages!);
               turnsSinceLastExtraction = Math.max(0, turnsSinceLastExtraction - turnsCovered);
             });
             if (!ran) api.logger.info('agent_end: an extraction for this session is still running');
@@ -4388,7 +4394,9 @@ const plugin = {
       isDedupEnabled: isLlmDedupEnabled,
       getDedupCandidates: (limit, messages) => fetchExistingMemoriesForExtraction(api.logger, limit, messages),
       runExtraction: (messages, mode, existing, extra) =>
-        extractFacts(messages, mode, existing as never[], extra as undefined, api.logger) as Promise<ExtractedFactLike[]>,
+        extractFacts(messages, mode, existing as never[], extra as undefined, api.logger, {
+          allMessages: true, // the poller passes only what is new
+        }) as Promise<ExtractedFactLike[]>,
       filterByImportance: (facts) => filterByImportance(facts as never, api.logger),
       persistFacts: (facts) => storeExtractedFacts(facts as never, api.logger),
     });

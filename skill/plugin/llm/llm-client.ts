@@ -1008,8 +1008,11 @@ export async function chatCompletion(
   const capMs = Math.max(1000, options?.retry?.capMs ?? DEFAULT_RETRY_CAP_MS);
   const randomFn = options?.retry?.random ?? Math.random;
   const nowFn = options?.retry?.now ?? Date.now;
-  const claude = config.apiFormat === 'anthropic' || isClaudeViaOpenAIFormat(config.model);
-  const timeoutMs = options?.timeoutMs ?? (claude ? ANTHROPIC_TIMEOUT_MS : 30_000);
+  // Read again after a change of model: Claude waits longer.
+  const timeoutFor = (model: string) =>
+    options?.timeoutMs ??
+    (config.apiFormat === 'anthropic' || isClaudeViaOpenAIFormat(model) ? ANTHROPIC_TIMEOUT_MS : 30_000);
+  let timeoutMs = timeoutFor(config.model);
   let timeouts = 0;
   const logger = options?.logger;
 
@@ -1068,24 +1071,29 @@ export async function chatCompletion(
         }
       }
 
+      const timedOut = !/\bAPI \d{3}:/.test(msg) && /timeout|aborted/i.test(msg);
+
       // ── Change to the primary model (#929) ──
-      // One try on a model that times out or answers 5xx, not five.
+      // One try on a model that times out or answers 5xx, not five: this comes
+      // before the retry below. Another call may have made the change already.
       if (
         options?.switchOnOutage &&
-        config.fallbackModel &&
-        (/timeout|abort/i.test(msg) || (lastStatus !== undefined && lastStatus >= 500))
+        (config.fallbackModel || activeConfig.model !== config.model) &&
+        (timedOut || (parseHttpStatus(msg) ?? 0) >= 500)
       ) {
-        logger?.warn?.(`chatCompletion: ${activeConfig.model} is not answering; using ${config.fallbackModel} from now on`);
+        const next = config.fallbackModel ?? config.model;
+        logger?.warn?.(`chatCompletion: ${activeConfig.model} is not answering; using ${next} from now on`);
         // `config` is the cached object, so later calls use the new model too.
-        activeConfig.model = config.model = config.fallbackModel;
+        activeConfig.model = config.model = next;
         delete config.fallbackModel;
+        timeoutMs = timeoutFor(next);
         attempt--;
         continue;
       }
 
       const retryable = isRetryable(msg);
       // A timed-out call can still be billed, so a long wait is repeated once at most (#917).
-      if (!/\bAPI \d{3}:/.test(msg) && /timeout|aborted/i.test(msg)) timeouts++;
+      if (timedOut) timeouts++;
       const isFinalAttempt = attempt >= attempts || (timeoutMs >= ANTHROPIC_TIMEOUT_MS && timeouts >= 2);
       if (!retryable || isFinalAttempt) {
         // Fail-fast OR last attempt — rethrow.
