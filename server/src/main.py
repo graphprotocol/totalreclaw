@@ -168,12 +168,12 @@ app = FastAPI(
     auth_key = HKDF-SHA256(recovery_phrase, salt, "totalreclaw-auth-key-v1")
     ```
 
-    ## Server-Blind Design
+    ## What the server sees
 
     - Server NEVER sees the recovery phrase
     - Server NEVER sees the encryption key
     - Server NEVER sees plaintext memories
-    - Server only stores encrypted blobs and blind indices
+    - Server stores encrypted blobs and search tags. The tags are unkeyed today, so the server can recover keywords from them.
     """,
     version=settings.api_version,
     lifespan=lifespan,

@@ -2,7 +2,7 @@
     "openapi": "3.1.0",
     "info": {
         "title": "TotalReclaw Server",
-        "description": "\n    End-to-end encrypted memory vault API.\n\n    ## Authentication\n\n    All endpoints (except /register and /health) require authentication using\n    a Bearer token in the Authorization header:\n\n    ```\n    Authorization: Bearer <hex-encoded-auth-key>\n    ```\n\n    The auth_key is derived from the user's recovery phrase using HKDF-SHA256:\n    ```\n    auth_key = HKDF-SHA256(recovery_phrase, salt, \"totalreclaw-auth-v1\")\n    ```\n\n    ## Server-Blind Design\n\n    - Server NEVER sees the recovery phrase\n    - Server NEVER sees the encryption key\n    - Server NEVER sees plaintext memories\n    - Server only stores encrypted blobs and blind indices\n    ",
+        "description": "\n    End-to-end encrypted memory vault API.\n\n    ## Authentication\n\n    All endpoints (except /register and /health) require authentication using\n    a Bearer token in the Authorization header:\n\n    ```\n    Authorization: Bearer <hex-encoded-auth-key>\n    ```\n\n    The auth_key is derived from the user's recovery phrase using HKDF-SHA256:\n    ```\n    auth_key = HKDF-SHA256(recovery_phrase, salt, \"totalreclaw-auth-v1\")\n    ```\n\n    ## What the server sees\n\n    - Server NEVER sees the recovery phrase\n    - Server NEVER sees the encryption key\n    - Server NEVER sees plaintext memories\n    - Server stores encrypted blobs and search tags. The tags are unkeyed today, so the server can recover keywords from them.\n    ",
         "version": "0.3.1"
     },
     "paths": {
@@ -156,7 +156,7 @@
                     "search"
                 ],
                 "summary": "Search",
-                "description": "Search for facts using blind indices.\n\nThe client sends:\n- user_id: User's UUID (must match authenticated user)\n- trapdoors: List of blind trapdoors (SHA-256 hashes of LSH buckets + keywords)\n- max_candidates: Maximum number of candidates to return\n- min_decay_score: Filter by minimum decay score\n\nThe server:\n1. Validates user_id matches authenticated user\n2. Queries facts where blind_indices overlap with trapdoors\n3. Returns encrypted blobs for client-side re-ranking\n\nThe server NEVER sees the plaintext or knows what the search terms are.\nThe blind indices are one-way SHA-256 hashes.",
+                "description": "Search for facts using blind indices.\n\nThe client sends:\n- user_id: User's UUID (must match authenticated user)\n- trapdoors: List of blind trapdoors (SHA-256 hashes of LSH buckets + keywords)\n- max_candidates: Maximum number of candidates to return\n- min_decay_score: Filter by minimum decay score\n\nThe server:\n1. Validates user_id matches authenticated user\n2. Queries facts where blind_indices overlap with trapdoors\n3. Returns encrypted blobs for client-side re-ranking\n\nThe server does not receive the plaintext. The word trapdoors are unkeyed, so it can recover search keywords from them.\nThe blind indices are one-way SHA-256 hashes.",
                 "operationId": "search_v1_search_post",
                 "parameters": [
                     {

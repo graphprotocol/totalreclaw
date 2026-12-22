@@ -8,7 +8,7 @@
 
 ## What this covers
 
-Everything that happens from the moment a user says something worth remembering to the moment a subgraph indexer picks up the resulting on-chain event. This is the longest flow in TotalReclaw because it walks through every one of the server-blindness primitives (encryption, blind indices, content fingerprint, LSH buckets, ERC-4337 wrapping) and exactly one phase of client-side work (store-time dedup / contradiction).
+Everything that happens from the moment a user says something worth remembering to the moment a subgraph indexer picks up the resulting on-chain event. This is the longest flow in TotalReclaw because it walks through every one of the privacy primitives (encryption, blind indices, content fingerprint, LSH buckets, ERC-4337 wrapping) and exactly one phase of client-side work (store-time dedup / contradiction).
 
 Source of truth:
 

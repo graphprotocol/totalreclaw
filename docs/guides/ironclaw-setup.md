@@ -152,7 +152,7 @@ TotalReclaw and IronClaw provide complementary security layers:
 | **Storage** | PostgreSQL (TEE-locked) | On-chain (Gnosis Chain) |
 | **Portability** | Machine-locked | Any agent, any device |
 
-IronClaw's TEE protects your data while it is being processed. TotalReclaw protects your data at rest and in transit -- even if the storage layer is fully compromised, only ciphertext is exposed.
+IronClaw's TEE protects your data while it is being processed. TotalReclaw protects your data at rest and in transit -- a copy of the storage layer does not let anyone decrypt a memory. It does expose hashed search tags, from which keywords can be recovered (see [what the search tags reveal](../SECURITY.md#what-the-search-tags-reveal)).
 
 ### LLM provider privacy
 

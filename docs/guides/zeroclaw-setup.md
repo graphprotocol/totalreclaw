@@ -69,7 +69,7 @@ Query → Hot cache check (cosine >= 0.85 → instant return)
   → BM25 + Cosine + RRF reranking → Top results → Cache result
 ```
 
-The relay never sees your plaintext. The subgraph stores only encrypted blobs and blind hashes.
+The relay cannot decrypt your memories. The subgraph stores encrypted blobs and hashed search tags; keywords can be recovered from the tags (see [what the search tags reveal](../SECURITY.md#what-the-search-tags-reveal)).
 
 ## What You Get Automatically
 

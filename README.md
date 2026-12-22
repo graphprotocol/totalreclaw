@@ -32,16 +32,18 @@
 
 Your AI remembers everything — without remembering it for Big Tech. And starting with v1, every memory is structured: 6 speech-act types, provenance, scope, and volatility on every entry.
 
-- **Private** — XChaCha20-Poly1305 encryption happens on-device. The server never sees plaintext, even if fully compromised.
+- **Private** — XChaCha20-Poly1305 encryption happens on-device. Your memory text is encrypted before it reaches the server, and the server does not hold the key to decrypt it. Search tags are a limit: see [what the server can learn](docs/SECURITY.md#what-the-search-tags-reveal).
 - **Structured** — every memory typed by speech act with source, scope, and volatility. [Learn more →](docs/guides/memory-types-guide.md)
 - **Portable** — one 12-word recovery phrase works across every supported agent. Switch platforms without losing a single memory. [Compare integrations →](docs/guides/feature-comparison.md)
 - **Yours forever** — memories are anchored to Gnosis Chain and indexed by The Graph. No vendor lock-in, no data hostage.
 
-Most AI memory products store your data unencrypted server-side, or leave encryption up to your deployment. TotalReclaw can't read your data by design — that's the difference between a privacy promise and a structural guarantee.
+Most AI memory products store your data unencrypted server-side, or leave encryption up to your deployment. TotalReclaw can't read your memories by design — that's the difference between a privacy promise and a structural guarantee.[^tags]
+
+[^tags]: This is about memory text. The search tags are not keyed yet, so many of the words in your memories and searches can be recovered from them. Keyed tags will replace them. [Details](docs/SECURITY.md#what-the-search-tags-reveal).
 
 | | TotalReclaw | Typical hosted memory |
 |---|---|---|
-| Server sees your memories in plaintext? | Never — E2E encrypted on-device | Yes |
+| Server can decrypt your memory text? | No — E2E encrypted on-device | Yes |
 | One-click plain-text export? | Yes | Varies |
 | Works across agents? | Yes — OpenClaw, Claude Desktop, Hermes, ZeroClaw, any MCP host | Usually SDK-locked |
 | Storage you control? | Yes — public chain or your own PostgreSQL | Vendor database |
@@ -77,12 +79,12 @@ If you don't have a phrase yet, the setup wizard generates one. See the [client 
 ## How It Works
 
 1. **Your agent extracts facts** from conversations — typed by speech act (claim, preference, directive, commitment, episode, summary) and tagged with source, scope, volatility.
-2. **Everything is encrypted on-device** — keys derived from your recovery phrase, never sent anywhere.
-3. **Encrypted data is stored on-chain** — the server only sees ciphertext and hashed search tokens.
-4. **Search works over encrypted data** — blind indices and LSH let the server find relevant memories without reading them.
+2. **Everything is encrypted on-device** — keys derived from your recovery phrase on your device. The server never receives your phrase or your encryption key.
+3. **Encrypted data is stored on-chain** — memory text is stored as ciphertext, next to hashed search tags.
+4. **Search works over encrypted data** — search tags and LSH let the server find relevant memories without decrypting them. The tags are being moved to keyed tags; until then many words can be recovered from them.
 5. **Results are decrypted and ranked locally** — BM25 + cosine + RRF with source-weighted reranking (v1 Tier 1).
 
-<p align="center"><img src="docs/assets/architecture.svg" width="720" alt="TotalReclaw architecture: encrypt on-device, store ciphertext on-chain, blind-index search, decrypt and rerank locally"/></p>
+<p align="center"><img src="docs/assets/architecture.svg" width="720" alt="TotalReclaw architecture: encrypt on-device, store ciphertext on-chain, hashed-tag search, decrypt and rerank locally"/></p>
 
 > Full technical deep dives: [Architecture](docs/architecture.md), [Memory Taxonomy v1](docs/specs/totalreclaw/memory-taxonomy-v1.md), [Tiered Retrieval](docs/specs/totalreclaw/tiered-retrieval.md).
 

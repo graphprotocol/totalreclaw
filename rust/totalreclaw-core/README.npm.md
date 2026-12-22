@@ -45,7 +45,7 @@ const blob = core.encrypt('prefers dark mode', key); // base64: nonce || tag || 
 console.log(core.decrypt(blob, key));                 // 'prefers dark mode'
 
 // Blind indices: hex SHA-256 hashes of the normalized tokens and their stems.
-// The server matches on these and never sees the words.
+// The server matches on these. They are unkeyed, so a word list reverses them.
 console.log(core.generateBlindIndices('prefers dark mode'));
 ```
 

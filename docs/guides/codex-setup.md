@@ -180,7 +180,7 @@ The user asked you to install TotalReclaw. You can run the install commands, but
 
 1. The plugin gives Codex a skill and starts the TotalReclaw MCP server with `npx`. The server is a small program on your computer. Codex talks to it over MCP, the standard way AI apps connect to tools. The plugin pins the server version it was tested with, and `codex plugin marketplace upgrade` brings a newer plugin when there is one.
 2. `totalreclaw_pair` opens a short setup session. Your browser creates or takes your recovery phrase, encrypts it to a one-time key held by that program, and sends only the encrypted version through the TotalReclaw relay. The program decrypts it on your computer and saves your account to `~/.totalreclaw/credentials.json`, readable only by you (mode `0600`).
-3. Every memory is encrypted on your computer before it leaves. The relay and the chain only ever see encrypted data.
+3. Every memory is encrypted on your computer before it leaves. The relay and the chain cannot decrypt it. They do see hashed search tags, from which keywords can be recovered: see [what the search tags reveal](../SECURITY.md#what-the-search-tags-reveal).
 4. The skill tells Codex to recall at the start of a conversation and when the topic changes, and to store things worth keeping. There are no automatic memory hooks in Codex yet, so Codex decides when to do this. If something matters, ask directly: *"Remember that ..."*.
 5. The first time you use memory, TotalReclaw downloads an embedding model of about 600 MB. This happens once and is cached on your computer.
 

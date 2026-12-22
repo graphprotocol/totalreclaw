@@ -51,6 +51,8 @@ Current stable versions (2026-12-16): OpenClaw plugin `@totalreclaw/totalreclaw`
 
 "CLI" means the action is a terminal command (`tr <command>` or `openclaw totalreclaw <command>`), not an agent tool.
 
+> **Search tags are not keyed yet.** On the managed and the self-hosted service, the server can recover keywords from them. It cannot decrypt memory text. See [self-hosted](self-hosted-deployment.md#what-your-server-can-see) and [security](../SECURITY.md#what-the-search-tags-reveal).
+
 > **Import is a Pro feature on the managed service.** Hermes and OpenClaw check your plan before an import starts; a dry run works on every plan. On the MCP server, import works only with a self-hosted server.
 
 ---

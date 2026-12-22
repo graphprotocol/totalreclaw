@@ -38,7 +38,7 @@ Source System (e.g., Mem0)
 
 Key properties:
 
-- **End-to-end encrypted** — Source data is fetched and processed entirely on your device. The TotalReclaw server never sees plaintext.
+- **End-to-end encrypted** — Source data is fetched and processed entirely on your device. The TotalReclaw server never receives the memory text unencrypted. See [what the search tags reveal](../SECURITY.md#what-the-search-tags-reveal).
 - **Idempotent** — Content fingerprint dedup means running the same import twice won't create duplicates, except imports through the MCP server in self-hosted mode, which currently store duplicates ([#784](https://github.com/graphprotocol/totalreclaw/issues/784)).
 - **Searchable immediately** — Imported memories get the same blind indices and embeddings as natively stored ones. They appear in recall results right away.
 

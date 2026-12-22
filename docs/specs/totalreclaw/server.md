@@ -8,7 +8,7 @@ Last updated: 2026-04-26
 
 > ⚠️ **Historical design doc** (predates the 2026-06 single-chain migration). All tiers now run on Gnosis mainnet (chain 100) and free-tier storage is permanent; `TOTALRECLAW_CHAIN_ID` no longer exists. See [docs/architecture.md](../../architecture.md) for current architecture.
 
-**Title:** TotalReclaw v1.0 — Relay (server-blind intermediary, AA bundler shim, pair-flow broker)
+**Title:** TotalReclaw v1.0 — Relay (intermediary that cannot decrypt, AA bundler shim, pair-flow broker)
 **Audience:** anyone reading, auditing, or operating the relay; integrators who need to understand what the relay can and cannot do for them.
 **Scope:** the relay's architectural responsibilities, surface, and invariants. Concrete schemas (memory claim, reranker, retrieval) live in sibling specs. The relay codebase lives in a separate repo (`totalreclaw-relay`); details specific to deployment, ops runbooks, and CI live there.
 
@@ -18,7 +18,7 @@ This document is the **architectural** spec for the relay. Update it when the re
 
 ## 1. Role of the relay
 
-The relay is **not** a memory backend in the traditional sense. It is a server-blind intermediary that makes day-to-day reads and writes fast — without ever decrypting anything, ever holding a key, or ever seeing a recovery phrase.
+The relay is **not** a memory backend in the traditional sense. It is an intermediary that makes day-to-day reads and writes fast — without ever decrypting anything, ever holding a key, or ever seeing a recovery phrase.
 
 It has exactly four jobs:
 
@@ -97,11 +97,11 @@ The architectural invariant. Everything else in this doc serves it.
 | `encryptionKey`-encrypted ciphertext blobs | `encryptionKey` |
 | `dedupKey`-derived `content_fp` | `dedupKey` |
 | `lshSeed`-derived bucket trapdoors | `lshSeed` (and therefore the LSH hyperplanes) |
-| Trapdoor sets at query time | the query text or query embedding |
+| Trapdoor sets at query time (word tags are unkeyed: keywords can be recovered) | the query text as sent, or the query embedding |
 | ERC-4337 UserOp bytes (signed) | the secp256k1 private key that signed them |
 | Pair-flow ECDH pubkeys + ciphertext | the ECDH session key or paired-phrase plaintext |
 
-If the relay's database leaks in full, an attacker recovers ciphertext + trapdoors + signed-UserOp history. They do not recover any plaintext, any embedding, any key, or any recovery phrase. This is by construction.
+If the relay's database leaks in full, an attacker recovers ciphertext + trapdoors + signed-UserOp history. Until the keyed cutover, they can recover the keywords of facts and queries from the unkeyed tags, but no full memory text, embedding, key or recovery phrase.
 
 ---
 

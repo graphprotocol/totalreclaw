@@ -2,6 +2,10 @@
 
 > **Note:** This file lists releases promoted to the public registries' stable tags. Active release-candidate work (`@rc` dist-tag on npm, `rcN` on PyPI, etc.) is tracked in the internal release-pipeline tracker, not here.
 
+## Documentation: what the server can learn (2026-12-22)
+
+We corrected our privacy wording. Your memory text is end-to-end encrypted, and the server cannot decrypt it. The search tags are not keyed yet, so many of the words in your memories and searches can be recovered from them, on both the managed and the self-hosted service. Keyed tags are planned for the managed service first. Details: [`docs/SECURITY.md`](https://github.com/graphprotocol/totalreclaw/blob/main/docs/SECURITY.md#what-the-search-tags-reveal).
+
 ## TotalReclaw MCP server 3.8.0 (2026-12-16)
 
 **What's new since 3.7.0**

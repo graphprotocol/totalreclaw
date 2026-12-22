@@ -34,18 +34,18 @@ That's it. TotalReclaw hooks into your agent automatically. The server URL defau
 
 Most AI memory solutions force a tradeoff: **good recall OR privacy**. TotalReclaw eliminates that tradeoff.
 
-| | Recall@8 | Privacy | Encryption | Portable Export |
+| | Recall@8 | Server can read memory text | Encryption | Portable Export |
 |---|:---:|:---:|:---:|:---:|
-| **TotalReclaw (E2EE)** | **98.1%** | **100%** | XChaCha20-Poly1305 | Yes |
-| Plaintext vector search | 99.2% | 0% | None | Varies |
-| Mem0 (hosted) | ~95% | 0% | At-rest only | No |
-| Native OpenClaw QMD | ~90% | 50% | Partial | No |
+| **TotalReclaw (E2EE)** | **98.1%** | **No** | XChaCha20-Poly1305 | Yes |
+| Plaintext vector search | 99.2% | Yes | None | Varies |
+| Mem0 (hosted) | ~95% | Yes | At-rest only | No |
+| Native OpenClaw QMD | ~90% | Partly | Partial | No |
 
-**98.1% recall with 100% privacy** -- tested against 8,727 real-world memories. The server never sees your data, yet search quality is within 1.1% of plaintext alternatives.
+**98.1% recall with encrypted memories** -- tested against 8,727 real-world memories. The server cannot decrypt your memory text, and search quality is within 1.1% of plaintext alternatives.
 
 ### Key Differentiators
 
-- **True end-to-end encryption**: XChaCha20-Poly1305 encryption, Argon2id key derivation, HKDF-SHA256 auth. The server is cryptographically unable to read your memories.
+- **True end-to-end encryption**: XChaCha20-Poly1305 encryption, BIP-39 + HKDF-SHA256 key derivation. The server cannot decrypt your memories. It can recover keywords from the search tags, which are not keyed yet ([details](https://github.com/graphprotocol/totalreclaw/blob/main/docs/SECURITY.md#what-the-search-tags-reveal)).
 - **Near-plaintext recall**: LSH blind indices with client-side BM25 + cosine + RRF reranking achieve 98.1% recall@8.
 - **No vendor lock-in**: One-click plaintext export in JSON or Markdown. Your data is always yours.
 - **Works everywhere**: Any MCP-compatible AI agent, not just OpenClaw.
@@ -54,7 +54,7 @@ Most AI memory solutions force a tradeoff: **good recall OR privacy**. TotalRecl
 
 ## Features
 
-- **End-to-End Encryption**: XChaCha20-Poly1305 ensures the server never sees plaintext memories
+- **End-to-End Encryption**: XChaCha20-Poly1305 means the server cannot decrypt your memories
 - **Memory Taxonomy v1**: 6 speech-act types + source / scope / volatility axes on every memory. [Learn more](../../docs/guides/memory-types-guide.md)
 - **Intelligent Extraction**: G-pipeline — single merged-topic LLM call, provenance filter, comparative rescoring, volatility heuristic. v1 is the only write path.
 - **Semantic Search**: LSH blind indices with client-side BM25 + cosine + RRF fusion reranking
@@ -105,11 +105,11 @@ You'll see a QR code, a 6-digit secondary code, and a URL. Scan the QR with your
 
 1. Asks you to enter the 6-digit code (prevents a bystander from hijacking the session).
 2. Generates or accepts your 12-word account key in-page.
-3. Encrypts it end-to-end (x25519 + ChaCha20-Poly1305, key derived from a DH shared secret the relay never sees) and delivers it to your gateway.
+3. Encrypts it end-to-end (X25519 + AES-256-GCM, key derived from a DH shared secret the relay never sees) and delivers it to your gateway.
 
-The phrase never enters the LLM, the chat transcript, or the relay server in plaintext. The pairing URL embeds the gateway's ephemeral public key in the URL fragment -- this is TLS-MITM resistant and invisible to any server on the path. See `CHANGELOG.md` §3.3.0 for the full threat model.
+The phrase never enters the LLM, the chat transcript, or the relay server in plaintext. The pairing URL embeds the gateway's ephemeral public key in the URL fragment -- browsers do not send the fragment in requests. See `CHANGELOG.md` §3.3.0 for the full threat model.
 
-Browser support: Safari 17+, Chrome 123+, Firefox 130+ (these ship WebCrypto x25519 + ChaCha20-Poly1305).
+Browser support: Safari 17+, Chrome 123+, Firefox 130+ (these ship WebCrypto X25519 + AES-GCM).
 
 **Legacy / self-hosted:** set the env var directly (useful for containers / CI):
 
@@ -245,13 +245,13 @@ All cryptographic operations are powered by [`@totalreclaw/core`](https://www.np
 
 TotalReclaw uses end-to-end encryption:
 
-1. **Key Derivation**: Recovery phrase is processed through Argon2id to derive encryption keys. The phrase is never sent to the server.
+1. **Key Derivation**: Encryption keys are derived from the recovery phrase (BIP-39 + HKDF-SHA256). The phrase is never sent to the server.
 2. **Encryption**: All memories are encrypted client-side using XChaCha20-Poly1305 before transmission.
-3. **Search**: LSH blind indices (SHA-256 hashed) enable server-side search without exposing plaintext.
+3. **Search**: LSH blind indices (SHA-256 hashed) enable server-side search without sending plaintext.
 4. **Decryption**: Memories are decrypted client-side after retrieval.
 5. **Authentication**: HKDF-SHA256 for authentication tokens.
 
-The server is cryptographically unable to read your memories, embeddings, or search queries.
+The server cannot decrypt your memories or embeddings. It does not receive your query text, but the word tags are not keyed yet, so it can recover keywords from your memories and searches ([details](https://github.com/graphprotocol/totalreclaw/blob/main/docs/SECURITY.md#what-the-search-tags-reveal)).
 
 ---
 

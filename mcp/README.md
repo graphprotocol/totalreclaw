@@ -22,7 +22,7 @@
 
 ---
 
-End-to-end encrypted memory vault as an MCP server. Your memories are encrypted on your device before leaving -- no one can read them, not even us.
+End-to-end encrypted memory vault as an MCP server. Your memories are encrypted on your device before leaving -- we cannot decrypt them. Search tags are not keyed yet, so keywords can be recovered from them ([details](https://github.com/graphprotocol/totalreclaw/blob/main/docs/SECURITY.md#what-the-search-tags-reveal)).
 
 **v3.0.0 ships Memory Taxonomy v1** — 6 speech-act types + source / scope / volatility axes on every memory. Four new tools (`totalreclaw_pin`, `totalreclaw_unpin`, `totalreclaw_retype`, `totalreclaw_set_scope`) let agents override categorization via natural language. Source-weighted reranking ranks user-authored claims above assistant-regurgitated noise. See [memory types guide](../docs/guides/memory-types-guide.md).
 
@@ -111,11 +111,11 @@ All cryptographic operations (XChaCha20-Poly1305, HKDF key derivation, LSH hashi
 All encryption happens **client-side** inside the MCP server process on your machine:
 
 1. Facts are encrypted with XChaCha20-Poly1305 before leaving your device
-2. Search uses blind indices (SHA-256 hashes) -- the server never sees your queries
-3. Your recovery phrase derives all keys via Argon2id + HKDF
+2. Search uses hashed tags (SHA-256). The server does not receive your query text, but the tags are not keyed yet, so it can recover keywords from them
+3. Your recovery phrase derives all keys via BIP-39 + HKDF (managed service) or Argon2id + HKDF (self-hosted)
 4. Encrypted facts are stored on-chain (Gnosis Chain) and indexed by The Graph
 
-The server only ever sees ciphertext and hashed tokens.
+The server receives ciphertext and hashed search tags, and cannot decrypt your memories.
 
 ## Available Tools
 

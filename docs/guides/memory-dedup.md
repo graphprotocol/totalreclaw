@@ -46,7 +46,7 @@ Deduplication happens at three levels, each catching duplicates the previous lay
                     +---------------------------+
 ```
 
-All semantic comparison (cosine similarity) happens on your device after decryption. The server only ever sees encrypted blobs and blind indices.
+All semantic comparison (cosine similarity) happens on your device after decryption. The server receives encrypted blobs and hashed search tags.
 
 ---
 
@@ -210,7 +210,7 @@ See [`docs/guides/env-vars-reference.md`](./env-vars-reference.md).
 
 ---
 
-## Server-Blind Constraint
+## What the server can and cannot see
 
 All semantic comparison happens on your device:
 
@@ -224,18 +224,17 @@ All semantic comparison happens on your device:
 | Dedup decisions     |                    |                     |
 +---------------------+                    +---------------------+
 
-The server NEVER sees:
+The server does not receive:
   - Plaintext fact text
   - Plaintext embeddings
   - Similarity scores
-  - Which facts are duplicates of which
 ```
 
 The server participates only in two ways:
 
-1. **Exact fingerprint dedup** -- The server checks HMAC-SHA256 content fingerprints. These are cryptographic hashes derived from the plaintext, but they reveal nothing about the content (the server cannot reverse HMAC-SHA256). This catches exact duplicates without any decryption.
+1. **Exact fingerprint dedup** -- The server checks HMAC-SHA256 content fingerprints. These are cryptographic hashes derived from the plaintext, but the server cannot reverse them to the content. They do show when two facts are identical. This catches exact duplicates without any decryption.
 
-2. **Blind index search** -- When store-time dedup needs candidates to compare against, it queries the server using blind trapdoors (derived from the new fact's LSH buckets). The server returns matching encrypted blobs. It knows which blind indices matched, but not what they represent.
+2. **Blind index search** -- When store-time dedup needs candidates to compare against, it queries the server using blind trapdoors (derived from the new fact's LSH buckets). The server returns matching encrypted blobs. It knows which tags matched. LSH bucket tags do not name words. The word tags that normal search sends are unkeyed, so the server can recover keywords from them: see [what the search tags reveal](../SECURITY.md#what-the-search-tags-reveal).
 
 All semantic analysis -- embedding comparison, cosine similarity calculation, importance comparison, supersede/skip decisions -- happens client-side after decryption.
 

@@ -1,9 +1,9 @@
 # Self-hosted deployment
 
 **Applies to:** TotalReclaw v1.
-**Last updated:** 2026-07-02.
+**Last updated:** 2026-12-22.
 
-TotalReclaw's default is the **managed service** (on-chain via Gnosis + The Graph, accessed through our relay). The alternative documented here is **self-hosted mode**: you run the open-source `server/` (FastAPI + PostgreSQL) yourself, and clients talk to it over plain HTTP. The client-side E2EE pipeline is identical in both modes — **your server only ever sees ciphertext and blind indices**, never plaintext.
+TotalReclaw's default is the **managed service** (on-chain via Gnosis + The Graph, accessed through our relay). The alternative documented here is **self-hosted mode**: you run the open-source `server/` (FastAPI + PostgreSQL) yourself, and clients talk to it over plain HTTP. Memory text is encrypted on the client in both modes, and your server cannot decrypt it. **Your server can, however, learn most of the words in your memories and in your searches.** Self-hosted mode still uses unkeyed search tags (SHA-256 of each word), and a word list reverses them. See [What your server can see](#what-your-server-can-see). The managed service is moving to keyed tags; self-hosted mode will follow.
 
 > **TL;DR:** run `server/` with Docker Compose, point a supported client at it with `TOTALRECLAW_SELF_HOSTED=true` + `TOTALRECLAW_SERVER_URL`, and tune knobs with client env vars. No relay, no blockchain, no billing, no quota.
 
@@ -54,8 +54,8 @@ Storage, search, and auth only — by design. Billing, relay, and on-chain proxy
 |---|---|
 | `GET /health`, `GET /ready` | Liveness / readiness |
 | `POST /v1/register` | Idempotent user registration (auth-key hash + salt) |
-| `POST /v1/store` | Store encrypted facts + blind indices |
-| `POST /v1/search` | Trapdoor search over blind indices (returns encrypted blobs; the **client** decrypts and reranks). Accepts a per-request `max_candidates` (cap 10,000) |
+| `POST /v1/store` | Store encrypted facts + search tags |
+| `POST /v1/search` | Trapdoor search over search tags (returns encrypted blobs; the **client** decrypts and reranks). Accepts a per-request `max_candidates` (cap 10,000) |
 | `DELETE /v1/facts/{id}` · `POST /v1/facts/batch-delete` | Delete facts (batch delete is what enables the consolidation tool) |
 | `GET /v1/export` | Export all facts for an owner |
 | `GET /v1/sync` | Full vault snapshot |
@@ -96,6 +96,26 @@ Registration is automatic on first use — no account creation step, no credit c
 
 ---
 
+## What your server can see
+
+Your server cannot decrypt memory text. It can learn this:
+
+| What the server gets | What it tells the operator |
+|---|---|
+| Word and word-stem tags of every memory (unkeyed SHA-256) | **Most of the words in each memory.** A word list reverses them. |
+| The same tags in each search | **Most of the words in each search.** |
+| Similarity tags (LSH buckets) | Which memories are alike. Not their content. |
+| Importance score | How important each memory is, in clear. |
+| Source and agent id | Which capture path and which agent wrote each memory. |
+| Version, active flag, timestamps, sequence number | When memories are written, changed and deleted. |
+| Content fingerprint | Nothing today: the client does not send it. If a later release does, the server learns which memories are exact copies. |
+| Encrypted memory and embedding | Only the length. |
+| User record (auth-key hash and salt) | No memory content. |
+
+If you run the server on hardware you control, this is your own data. If someone else operates it for you, they can read the keywords of your memories and searches.
+
+---
+
 ## 3. Configure tuning knobs (client env vars)
 
 On the managed service, tuning knobs (extraction interval, candidate pool, recall size, …) are delivered by the relay's billing response, so we can retune without shipping client releases. Your self-hosted server has no such endpoint — clients quietly fall back to **client-side env vars, then built-in defaults**. This degradation is graceful by design: no crash, no error, just defaults.
@@ -132,7 +152,7 @@ Additionally, self-hosted search accepts a per-request `max_candidates` paramete
 - Quota warnings, Pro features delivered via billing flags, Stripe upgrade flow — all absent; clients skip them silently.
 - Hermes and ZeroClaw as clients (see the support matrix above).
 
-**Identical in both modes:** the E2EE pipeline — XChaCha20-Poly1305 encryption, LSH bucketing, SHA-256 blind indices, client-side embedding (Harrier ONNX 640d) and reranking. The server is blind either way.
+**Identical in both modes:** the E2EE pipeline — XChaCha20-Poly1305 encryption, LSH bucketing, SHA-256 search tags, client-side embedding (Harrier ONNX 640d) and reranking. The server cannot decrypt memories in either mode. In self-hosted mode it can read keywords from the search tags; see [What your server can see](#what-your-server-can-see).
 
 ---
 
