@@ -25,6 +25,8 @@ from typing import Optional
 
 import totalreclaw_core
 
+from .phrase_account import call_core
+
 # ---------------------------------------------------------------------------
 # Types
 # ---------------------------------------------------------------------------
@@ -128,8 +130,12 @@ def derive_bundle_from_mnemonic(
     crate has no CREATE2 helper (the address comes from an ``eth_call`` RPC
     round-trip today; see ``client.py::_derive_smart_account_address``).
     """
-    json_str = totalreclaw_core.derive_bundle_from_mnemonic(
-        mnemonic, chain_id, provisioned_by, smart_account
+    json_str = call_core(
+        totalreclaw_core.derive_bundle_from_mnemonic,
+        mnemonic,
+        chain_id,
+        provisioned_by,
+        smart_account,
     )
     return parse_bundle_v1(json_str)
 

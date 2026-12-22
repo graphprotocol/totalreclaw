@@ -319,9 +319,9 @@ def _run_relay_pair_on_thread(
 
                 abort_credentials_replace(kept)
             logger.error(
-                "pair.relay_decrypt_failed token=%s… stage=configure err=%r",
+                "pair.relay_decrypt_failed token=%s… stage=configure err=%s",
                 token_tag,
-                err,
+                type(err).__name__,
             )
             return {"state": "error", "error": str(err)}
 
@@ -382,9 +382,9 @@ def _run_relay_pair_on_thread(
                     )
                 except Exception as err:
                     logger.warning(
-                        "pair.relay_completion_done token=%s… outcome=error err=%r",
+                        "pair.relay_completion_done token=%s… outcome=error err=%s",
                         token_tag_local,
-                        err,
+                        type(err).__name__,
                     )
                     return
 

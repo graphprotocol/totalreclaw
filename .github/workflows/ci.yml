@@ -429,6 +429,8 @@ jobs:
           /tmp/phrase-generator/bin/pip install --only-binary :all: -r tests/parity/fixtures/requirements-phrase-generator.txt
           /tmp/phrase-generator/bin/python tests/parity/fixtures/generate-phrase-status-v1.py
           git diff --exit-code -- tests/parity/fixtures/phrase-status-v1.json tests/parity/fixtures/phrase-canonical-v1.json
+      - name: Complete-forget vectors — PyO3 parity (#934)
+        run: cd python && python -m pytest ../tests/parity/test_forget_sweep_parity.py -v -p no:cacheprovider
       # Hermes runs its own bundled Python 3.14. Install the client there with
       # --only-binary :all:, reusing the abi3 core wheel built above, so any
       # dependency (core included) that would need a compiler on 3.14 fails
@@ -528,6 +530,8 @@ jobs:
           git diff --exit-code -- tests/parity/fixtures/phrase-derivation-frozen-v1.json
       - name: Forget-guard parity (TS/WASM side, internal#605)
         run: cd tests/parity && npx tsx forget-guard-parity.test.ts
+      - name: Complete-forget vectors — WASM parity (#934)
+        run: cd tests/parity && npx tsx forget-sweep-parity.test.ts
       - name: Topical dedup-context parity (TS/WASM side, PRD-04 DEP-3)
         run: cd tests/parity && npx tsx dedup-context-parity.test.ts
       - name: Store-time write gate parity (TS/WASM side)

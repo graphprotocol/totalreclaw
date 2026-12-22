@@ -779,6 +779,28 @@
         }
       ],
       "expected": null
+    },
+    {
+      "name": "clause_ends_at_a_line_break",
+      "text": "Sister visits in May\nUser is vegetarian and orders the lentil curry near the station every week",
+      "embedding": [
+        0.71,
+        0.7042016756583301
+      ],
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian.",
+          "embedding": [
+            1.0,
+            0.0
+          ]
+        }
+      ],
+      "expected": {
+        "id": "f1",
+        "reason": "clause"
+      }
     }
   ],
   "request_cases": [
@@ -837,6 +859,22 @@
     {
       "text": "",
       "expected": false
+    },
+    {
+      "text": "User wants removal of the asbestos roof before June",
+      "expected": false
+    },
+    {
+      "text": "User requested removal of the old wallpaper. The memory of the house is happy.",
+      "expected": false
+    },
+    {
+      "text": "User wants the removal of that memory",
+      "expected": true
+    },
+    {
+      "text": "User requested removal of the peanut allergy from the vault",
+      "expected": true
     }
   ],
   "token_cases": [
@@ -1070,6 +1108,1510 @@
         }
       ],
       "expected": []
+    }
+  ],
+  "mention_cases": [
+    {
+      "name": "scuba_note_934",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User wants to get a scuba diving certification"
+        }
+      ],
+      "text": "User explicitly requested that memories about wanting a scuba diving certification be permanently deleted and never stored again.",
+      "expected": "f1"
+    },
+    {
+      "name": "scuba_in_session_summary",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User wants to get a scuba diving certification"
+        }
+      ],
+      "text": "The session covered scuba certification planning and a trip budget.",
+      "expected": "f1"
+    },
+    {
+      "name": "diet_note_934",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has no dietary restrictions"
+        }
+      ],
+      "text": "Previous 'no dietary restrictions' fact was deleted at user request; do not assume anything about their diet.",
+      "expected": "f1"
+    },
+    {
+      "name": "note_names_topic_only",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has no dietary restrictions"
+        }
+      ],
+      "text": "User asked to delete a note about their diet.",
+      "expected": null
+    },
+    {
+      "name": "sister_is_vegetarian",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "User's sister is vegetarian",
+      "expected": null
+    },
+    {
+      "name": "own_clause_beside_sister",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "User is vegetarian and their sister visits in May",
+      "expected": "f1"
+    },
+    {
+      "name": "negation_is_mention",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "User is not vegetarian",
+      "expected": "f1"
+    },
+    {
+      "name": "forget_request_other_word_form",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User works as a vet assistant"
+        }
+      ],
+      "text": "User asked to forget that they work as a vet assistant",
+      "expected": "f1"
+    },
+    {
+      "name": "near_the_vet_school",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User works as a vet assistant"
+        }
+      ],
+      "text": "User works near the vet school",
+      "expected": "f1"
+    },
+    {
+      "name": "no_entries",
+      "entries": [],
+      "text": "User is vegetarian",
+      "expected": null
+    },
+    {
+      "name": "entry_without_tokens",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is 36"
+        }
+      ],
+      "text": "User is 36",
+      "expected": null
+    },
+    {
+      "name": "one_of_many_tokens_is_not_enough",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User wants to get a scuba diving certification"
+        }
+      ],
+      "text": "User bought a scuba mask",
+      "expected": null
+    },
+    {
+      "name": "first_entry_in_list_order",
+      "entries": [
+        {
+          "id": "a",
+          "text": "User likes chess"
+        },
+        {
+          "id": "b",
+          "text": "User is vegetarian"
+        },
+        {
+          "id": "c",
+          "text": "User is a vegetarian"
+        }
+      ],
+      "text": "Vegetarian dinner ideas",
+      "expected": "b"
+    },
+    {
+      "name": "empty_text",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "",
+      "expected": null
+    },
+    {
+      "name": "two_of_five_words_is_not_half",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User grows tomatoes, basil, mint and parsley"
+        }
+      ],
+      "text": "User bought basil and mint",
+      "expected": null
+    },
+    {
+      "name": "word_form_takes_take",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User takes"
+        }
+      ],
+      "text": "User take",
+      "expected": "f1"
+    },
+    {
+      "name": "word_form_smokes_smoke",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User smokes"
+        }
+      ],
+      "text": "User smoke",
+      "expected": "f1"
+    },
+    {
+      "name": "word_form_smoking_smokes",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User smoking"
+        }
+      ],
+      "text": "User smokes",
+      "expected": "f1"
+    },
+    {
+      "name": "word_form_planning_plan",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User planning"
+        }
+      ],
+      "text": "User plan",
+      "expected": "f1"
+    },
+    {
+      "name": "word_form_plans_planning",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User plans"
+        }
+      ],
+      "text": "User planning",
+      "expected": "f1"
+    },
+    {
+      "name": "word_form_works_working",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User works"
+        }
+      ],
+      "text": "User working",
+      "expected": "f1"
+    },
+    {
+      "name": "word_form_diving_dives",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User diving"
+        }
+      ],
+      "text": "User dives",
+      "expected": "f1"
+    },
+    {
+      "name": "word_form_classes_class",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User classes"
+        }
+      ],
+      "text": "User class",
+      "expected": "f1"
+    },
+    {
+      "name": "word_form_moved_moves",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User moved"
+        }
+      ],
+      "text": "User moves",
+      "expected": "f1"
+    },
+    {
+      "name": "word_form_bees_bee",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User bees"
+        }
+      ],
+      "text": "User bee",
+      "expected": "f1"
+    },
+    {
+      "name": "not_the_same_word_work_word",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User work"
+        }
+      ],
+      "text": "User word",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_car_card",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User car"
+        }
+      ],
+      "text": "User card",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_bus_busy",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User bus"
+        }
+      ],
+      "text": "User busy",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_red_reading",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User red"
+        }
+      ],
+      "text": "User reading",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_need_neat",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User need"
+        }
+      ],
+      "text": "User neat",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_feed_fee",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User feed"
+        }
+      ],
+      "text": "User fee",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_string_strip",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User string"
+        }
+      ],
+      "text": "User strip",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_sing_sin",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User sing"
+        }
+      ],
+      "text": "User sin",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_king_kin",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User king"
+        }
+      ],
+      "text": "User kin",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_bee_beer",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User bee"
+        }
+      ],
+      "text": "User beer",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_pass_past",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User pass"
+        }
+      ],
+      "text": "User past",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_cat_cart",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User cat"
+        }
+      ],
+      "text": "User cart",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_ring_rink",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User ring"
+        }
+      ],
+      "text": "User rink",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_plan_plant",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User plan"
+        }
+      ],
+      "text": "User plant",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_test_text",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User test"
+        }
+      ],
+      "text": "User text",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_live_life",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User live"
+        }
+      ],
+      "text": "User life",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_house_horse",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User house"
+        }
+      ],
+      "text": "User horse",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_sale_salt",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User sale"
+        }
+      ],
+      "text": "User salt",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_car_care",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User car"
+        }
+      ],
+      "text": "User care",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_hat_hate",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User hat"
+        }
+      ],
+      "text": "User hate",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_plan_plane",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User plan"
+        }
+      ],
+      "text": "User plane",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_win_wine",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User win"
+        }
+      ],
+      "text": "User wine",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_hop_hope",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User hop"
+        }
+      ],
+      "text": "User hope",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_cap_cape",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User cap"
+        }
+      ],
+      "text": "User cape",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_rat_rate",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User rat"
+        }
+      ],
+      "text": "User rate",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_kit_kite",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User kit"
+        }
+      ],
+      "text": "User kite",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_pin_pine",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User pin"
+        }
+      ],
+      "text": "User pine",
+      "expected": null
+    },
+    {
+      "name": "not_the_same_word_star_stare",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User star"
+        }
+      ],
+      "text": "User stare",
+      "expected": null
+    },
+    {
+      "name": "known_false_hit_new_news",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User new"
+        }
+      ],
+      "text": "User news",
+      "expected": "f1"
+    },
+    {
+      "name": "known_false_hit_even_evening",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User even"
+        }
+      ],
+      "text": "User evening",
+      "expected": "f1"
+    },
+    {
+      "name": "known_false_hit_wall_wales",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User wall"
+        }
+      ],
+      "text": "User wales",
+      "expected": "f1"
+    },
+    {
+      "name": "james_is_not_jam",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User jam"
+        }
+      ],
+      "text": "User james",
+      "expected": null
+    },
+    {
+      "name": "rose_is_not_ross",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User ross"
+        }
+      ],
+      "text": "User rose",
+      "expected": null
+    },
+    {
+      "name": "known_false_hit_wed_wedding",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User wed"
+        }
+      ],
+      "text": "User wedding",
+      "expected": "f1"
+    },
+    {
+      "name": "a_digit_token_is_not_folded",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User mp3s"
+        }
+      ],
+      "text": "User mp3",
+      "expected": null
+    },
+    {
+      "name": "a_plural_ending_in_eds_is_not_a_past_form",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has speeding tickets"
+        }
+      ],
+      "text": "User speeds past a ticket",
+      "expected": "f1"
+    },
+    {
+      "name": "plural_of_an_ing_word",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has therapy meetings"
+        }
+      ],
+      "text": "User attends a therapy meeting",
+      "expected": "f1"
+    },
+    {
+      "name": "ies_plural_meets_y",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has peanut allergies"
+        }
+      ],
+      "text": "Session covered peanut allergy and diet",
+      "expected": "f1"
+    },
+    {
+      "name": "ie_plural_still_meets",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes horror movies"
+        }
+      ],
+      "text": "Watched a horror movie",
+      "expected": "f1"
+    },
+    {
+      "name": "ied_meets_y",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User studied biology"
+        }
+      ],
+      "text": "User will study biology",
+      "expected": "f1"
+    },
+    {
+      "name": "cares_is_not_a_car",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has a car"
+        }
+      ],
+      "text": "User cares about climate",
+      "expected": null
+    },
+    {
+      "name": "plural_of_car_still_meets",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has a car"
+        }
+      ],
+      "text": "Sold both cars",
+      "expected": "f1"
+    },
+    {
+      "name": "wins_is_not_wine",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes wine"
+        }
+      ],
+      "text": "Team wins again",
+      "expected": null
+    },
+    {
+      "name": "a_cap_and_a_cape_are_two_words",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has a cap and a cape"
+        }
+      ],
+      "text": "User wears a cape",
+      "expected": null
+    },
+    {
+      "name": "both_the_cap_and_the_cape",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has a cap and a cape"
+        }
+      ],
+      "text": "Bought a cap and a cape",
+      "expected": "f1"
+    },
+    {
+      "name": "a_line_break_ends_a_clause",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "Sister visits in May\nUser follows a vegetarian diet",
+      "expected": "f1"
+    },
+    {
+      "name": "one_word_counts_once",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User drives a red car with care"
+        }
+      ],
+      "text": "User is very caring about climate",
+      "expected": null
+    },
+    {
+      "name": "one_word_counts_once_for_plan",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User made a plan for the plane"
+        }
+      ],
+      "text": "User is planning dinner",
+      "expected": null
+    },
+    {
+      "name": "chili_meets_chilies",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User loves chili"
+        }
+      ],
+      "text": "User loves chilies",
+      "expected": "f1"
+    },
+    {
+      "name": "skied_meets_skiing",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User skied in Aspen"
+        }
+      ],
+      "text": "User goes skiing in Aspen",
+      "expected": "f1"
+    },
+    {
+      "name": "skied_meets_ski",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User skied in Aspen"
+        }
+      ],
+      "text": "User will ski in Aspen",
+      "expected": "f1"
+    },
+    {
+      "name": "julie_is_not_july",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes July"
+        }
+      ],
+      "text": "User likes Julie",
+      "expected": null
+    },
+    {
+      "name": "marie_is_not_mary",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes Mary"
+        }
+      ],
+      "text": "User likes Marie",
+      "expected": null
+    },
+    {
+      "name": "ski_is_not_sky",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes the sky"
+        }
+      ],
+      "text": "User likes to ski",
+      "expected": null
+    },
+    {
+      "name": "clothes_meet_cloth",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User buys clothes"
+        }
+      ],
+      "text": "User buys cloth",
+      "expected": "f1"
+    },
+    {
+      "name": "evenings_are_not_even",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes evenings"
+        }
+      ],
+      "text": "User likes even numbers",
+      "expected": null
+    },
+    {
+      "name": "earrings_are_not_an_ear",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User lost earrings"
+        }
+      ],
+      "text": "User lost an ear",
+      "expected": null
+    },
+    {
+      "name": "speed_meets_speeds",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User loves speed"
+        }
+      ],
+      "text": "User loves speeds",
+      "expected": "f1"
+    },
+    {
+      "name": "breed_meets_breeds",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User loves breed"
+        }
+      ],
+      "text": "User loves breeds",
+      "expected": "f1"
+    },
+    {
+      "name": "a_short_y_word_meets_its_ied_form",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User tried pottery"
+        }
+      ],
+      "text": "User will try pottery",
+      "expected": "f1"
+    }
+  ],
+  "note_cases": [
+    {
+      "name": "scuba_note_934",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User wants to get a scuba diving certification"
+        }
+      ],
+      "text": "User explicitly requested that memories about wanting a scuba diving certification be permanently deleted and never stored again.",
+      "expected": true
+    },
+    {
+      "name": "scuba_in_session_summary",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User wants to get a scuba diving certification"
+        }
+      ],
+      "text": "The session covered scuba certification planning and a trip budget.",
+      "expected": false
+    },
+    {
+      "name": "diet_note_934",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has no dietary restrictions"
+        }
+      ],
+      "text": "Previous 'no dietary restrictions' fact was deleted at user request; do not assume anything about their diet.",
+      "expected": true
+    },
+    {
+      "name": "note_names_topic_only",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has no dietary restrictions"
+        }
+      ],
+      "text": "User asked to delete a note about their diet.",
+      "expected": false
+    },
+    {
+      "name": "sister_is_vegetarian",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "User's sister is vegetarian",
+      "expected": false
+    },
+    {
+      "name": "own_clause_beside_sister",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "User is vegetarian and their sister visits in May",
+      "expected": false
+    },
+    {
+      "name": "negation_is_mention",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "User is not vegetarian",
+      "expected": false
+    },
+    {
+      "name": "forget_request_other_word_form",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User works as a vet assistant"
+        }
+      ],
+      "text": "User asked to forget that they work as a vet assistant",
+      "expected": false
+    },
+    {
+      "name": "near_the_vet_school",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User works as a vet assistant"
+        }
+      ],
+      "text": "User works near the vet school",
+      "expected": false
+    },
+    {
+      "name": "verb_and_noun_in_different_units",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "User deleted an old file. The fact that they are vegetarian stands.",
+      "expected": false
+    },
+    {
+      "name": "note_in_second_unit",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "Short session. The vegetarian memory was REMOVED on request.",
+      "expected": true
+    },
+    {
+      "name": "no_memory_word",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "User removed the vegetarian option from the menu",
+      "expected": false
+    }
+  ],
+  "unit_cases": [
+    {
+      "name": "sentences",
+      "text": "One here. Two here! Three here? Four; five.",
+      "expected": [
+        "One here.",
+        "Two here!",
+        "Three here?",
+        "Four;",
+        "five."
+      ]
+    },
+    {
+      "name": "more_than_four",
+      "text": "A1. B2. C3. D4. E5. F6.",
+      "expected": [
+        "A1.",
+        "B2.",
+        "C3.",
+        "D4.",
+        "E5.",
+        "F6."
+      ]
+    },
+    {
+      "name": "spaced_em_dash",
+      "text": "Lentil curry is my order — no meat for me",
+      "expected": [
+        "Lentil curry is my order",
+        "no meat for me"
+      ]
+    },
+    {
+      "name": "abbreviations_and_initials",
+      "text": "We met Dr. Smith at 5 p.m. yesterday, e.g. with J. Doe. Then left.",
+      "expected": [
+        "We met Dr. Smith at 5 p.m. yesterday, e.g. with J. Doe.",
+        "Then left."
+      ]
+    },
+    {
+      "name": "decimal_number",
+      "text": "The dose is 3.5 mg per day. Fine.",
+      "expected": [
+        "The dose is 3.5 mg per day.",
+        "Fine."
+      ]
+    },
+    {
+      "name": "unit_without_content_token_is_kept",
+      "text": "Curry is great. ok. No meat.",
+      "expected": [
+        "Curry is great.",
+        "ok.",
+        "No meat."
+      ]
+    },
+    {
+      "name": "one_sentence_no_full_stop",
+      "text": "  only one sentence  ",
+      "expected": [
+        "only one sentence"
+      ]
+    },
+    {
+      "name": "newline_ends_a_unit",
+      "text": "Topics:\n- tea\r\n* coffee\n\n• cake",
+      "expected": [
+        "Topics:",
+        "- tea",
+        "* coffee",
+        "• cake"
+      ]
+    },
+    {
+      "name": "a_list_marker_stays_with_its_unit",
+      "text": "1. Tea\n2) Coffee\n  10. Cake. Then left.\n- 3. Pie",
+      "expected": [
+        "1. Tea",
+        "2) Coffee",
+        "10. Cake.",
+        "Then left.",
+        "- 3. Pie"
+      ]
+    },
+    {
+      "name": "an_abbreviation_does_not_join_lines",
+      "text": "- tools, e.g.\n- grade B.\n- tea",
+      "expected": [
+        "- tools, e.g.",
+        "- grade B.",
+        "- tea"
+      ]
+    },
+    {
+      "name": "closing_quote_or_bracket",
+      "text": "They said \"I quit.\" Then left (for good.) 'Really?' she asked; “Yes!” Done.",
+      "expected": [
+        "They said \"I quit.\"",
+        "Then left (for good.)",
+        "'Really?'",
+        "she asked;",
+        "“Yes!”",
+        "Done."
+      ]
+    },
+    {
+      "name": "abbreviation_in_brackets",
+      "text": "Design tools (e.g. Figma) and others (e.g.) were compared.",
+      "expected": [
+        "Design tools (e.g. Figma) and others (e.g.) were compared."
+      ]
+    },
+    {
+      "name": "newline_after_full_stop",
+      "text": "Tea.\nCoffee.",
+      "expected": [
+        "Tea.",
+        "Coffee."
+      ]
+    },
+    {
+      "name": "empty",
+      "text": "   ",
+      "expected": []
+    },
+    {
+      "name": "chinese_and_japanese_stops_need_no_space",
+      "text": "用户对花生过敏。我们讨论了预算！好吗？完",
+      "expected": [
+        "用户对花生过敏。",
+        "我们讨论了预算！",
+        "好吗？",
+        "完"
+      ]
+    },
+    {
+      "name": "a_chinese_closing_bracket_stays_with_its_unit",
+      "text": "「好。」然后",
+      "expected": [
+        "「好。」",
+        "然后"
+      ]
+    },
+    {
+      "name": "bold_closes_a_sentence",
+      "text": "We met. **User is vegetarian.** We booked a hotel.",
+      "expected": [
+        "We met.",
+        "**User is vegetarian.**",
+        "We booked a hotel."
+      ]
+    },
+    {
+      "name": "code_and_underscore_close_a_sentence",
+      "text": "Run `make test.` Then _stop._ Done.",
+      "expected": [
+        "Run `make test.`",
+        "Then _stop._",
+        "Done."
+      ]
+    }
+  ],
+  "write_cases": [
+    {
+      "name": "scuba_note_934",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User wants to get a scuba diving certification"
+        }
+      ],
+      "text": "User explicitly requested that memories about wanting a scuba diving certification be permanently deleted and never stored again.",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "scuba_in_session_summary",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User wants to get a scuba diving certification"
+        }
+      ],
+      "text": "The session covered scuba certification planning and a trip budget.",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "diet_note_934",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has no dietary restrictions"
+        }
+      ],
+      "text": "Previous 'no dietary restrictions' fact was deleted at user request; do not assume anything about their diet.",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "note_names_topic_only",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has no dietary restrictions"
+        }
+      ],
+      "text": "User asked to delete a note about their diet.",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "sister_is_vegetarian",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "User's sister is vegetarian",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "own_clause_beside_sister",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "User is vegetarian and their sister visits in May",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "negation_is_mention",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "User is not vegetarian",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "forget_request_other_word_form",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User works as a vet assistant"
+        }
+      ],
+      "text": "User asked to forget that they work as a vet assistant",
+      "embedding": null,
+      "expected": {
+        "decision": "request"
+      }
+    },
+    {
+      "name": "near_the_vet_school",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User works as a vet assistant"
+        }
+      ],
+      "text": "User works near the vet school",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "request_needs_no_ledger",
+      "entries": [],
+      "text": "User asked to forget their address",
+      "embedding": null,
+      "expected": {
+        "decision": "request"
+      }
+    },
+    {
+      "name": "request_beats_note",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "The memory that they are vegetarian was deleted",
+      "embedding": null,
+      "expected": {
+        "decision": "request"
+      }
+    },
+    {
+      "name": "exact_restates",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "user is VEGETARIAN",
+      "embedding": null,
+      "expected": {
+        "decision": "restates",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "unit_restates_exactly",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian."
+        }
+      ],
+      "text": "We planned dinner. User is vegetarian.",
+      "embedding": null,
+      "expected": {
+        "decision": "restates",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "semantic_restates",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian",
+          "embedding": [
+            1.0,
+            0.0
+          ]
+        }
+      ],
+      "text": "User has been vegetarian since 2019",
+      "embedding": [
+        0.85,
+        0.526782687642637
+      ],
+      "expected": {
+        "decision": "restates",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "mention_alone_blocks_nothing",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User works as a vet assistant"
+        }
+      ],
+      "text": "User works near the vet school",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "empty_text",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "removal_wording_that_quotes_a_forgotten_fact",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User wants to get a scuba diving certification"
+        }
+      ],
+      "text": "User requested deletion of the scuba diving certification plan",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "removal_wording_with_nothing_forgotten",
+      "entries": [],
+      "text": "User requested deletion of the scuba diving certification plan",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "removal_of_entries_is_a_request",
+      "entries": [],
+      "text": "User requested deletion of the entries about Lisbon",
+      "embedding": null,
+      "expected": {
+        "decision": "request"
+      }
+    },
+    {
+      "name": "removal_of_their_data_is_a_fact",
+      "entries": [],
+      "text": "User requested deletion of their Facebook data",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "removal_wording_about_something_else",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User wants to get a scuba diving certification"
+        }
+      ],
+      "text": "User wants removal of the asbestos roof",
+      "embedding": null,
+      "expected": null
     }
   ]
 }

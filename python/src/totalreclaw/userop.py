@@ -30,6 +30,7 @@ import json
 import logging
 import os
 import random
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, NamedTuple, Optional
@@ -187,27 +188,78 @@ class UserOpAmbiguousError(RuntimeError):
 # ---------------------------------------------------------------------------
 #
 # Concurrent UserOp submissions for the SAME Smart Account used to race
-# at the nonce fetch. The fix: serialize per-``sender`` with an
-# ``asyncio.Lock`` so call B does not even START its nonce fetch until call A
-# has settled. Per-sender dict lives in module scope; keys are lowercased
-# addresses. Entries are never removed (bounded by # unique accounts per
-# process, typically 1).
-_sender_submission_locks: dict[str, asyncio.Lock] = {}
-_sender_locks_map_lock = asyncio.Lock()
+# at the nonce fetch. The fix: serialize per-``sender`` so call B does not even
+# START its nonce fetch until call A has settled. Per-sender dict lives in
+# module scope; keys are lowercased addresses. Entries are never removed
+# (bounded by # unique accounts per process, typically 1).
+#
+# The lock must work across event loops (#989): Hermes runs tools on its own
+# loop and background writes on the plugin's loop. An ``asyncio.Lock`` belongs
+# to one loop, so this is a thread lock that is polled without blocking.
+class AccountLock:
+    """Per-account write lock for any number of event loops.
+
+    There is no strict queue order. A caller that finds others waiting stands
+    back for one poll first, so a long batch that takes the lock again for its
+    next group does not get ahead of a waiting write.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._count = threading.Lock()
+        self._waiting = 0
+
+    def locked(self) -> bool:
+        return self._lock.locked()
+
+    def release(self) -> None:
+        self._lock.release()
+
+    async def acquire(self, timeout: Optional[float] = None) -> bool:
+        """Take the lock. Returns False when ``timeout`` seconds passed first.
+
+        The time limit is kept here: a cancel around it (``asyncio.wait_for``)
+        could lose a lock that was just taken.
+        """
+        if not self._waiting and self._lock.acquire(blocking=False):
+            return True
+        end = None if timeout is None else _now() + timeout
+        with self._count:
+            self._waiting += 1
+        try:
+            while True:
+                left = 0.05 if end is None else end - _now()
+                if left <= 0:
+                    return self._lock.acquire(blocking=False)
+                await _sleep(min(0.05, left))
+                if self._lock.acquire(blocking=False):
+                    return True
+        finally:
+            with self._count:
+                self._waiting -= 1
+
+    async def __aenter__(self) -> None:
+        await self.acquire()
+
+    async def __aexit__(self, *exc: object) -> None:
+        self.release()
 
 
-async def _get_sender_lock(sender: str) -> asyncio.Lock:
-    """Return the asyncio.Lock for the given Smart Account address.
+_sender_submission_locks: dict[str, AccountLock] = {}
+_sender_locks_map_lock = threading.Lock()
+
+
+async def _get_sender_lock(sender: str) -> AccountLock:
+    """Return the :class:`AccountLock` for the given Smart Account address.
 
     Lazily creates the lock on first use. Locking the creation step itself
-    prevents two coroutines from simultaneously allocating separate locks
-    for the same sender.
+    prevents two callers from allocating separate locks for the same sender.
     """
     key = sender.lower()
-    async with _sender_locks_map_lock:
+    with _sender_locks_map_lock:
         lock = _sender_submission_locks.get(key)
         if lock is None:
-            lock = asyncio.Lock()
+            lock = AccountLock()
             _sender_submission_locks[key] = lock
         return lock
 
@@ -247,18 +299,13 @@ class _Deadline:
         return self.send_by - _now()
 
 
-async def _acquire_sender_lock(lock: asyncio.Lock, deadline: _Deadline) -> None:
+async def _acquire_sender_lock(lock: AccountLock, deadline: _Deadline) -> None:
     """Take the per-account lock, or raise :class:`AccountBusyError`."""
-    if not lock.locked():
-        await lock.acquire()
-        return
-    try:
-        await asyncio.wait_for(lock.acquire(), timeout=max(deadline.send_remaining(), 0.0))
-    except asyncio.TimeoutError:
+    if not await lock.acquire(max(deadline.send_remaining(), 0.0)):
         raise AccountBusyError(
             "Another write for this account is still running; nothing was "
             "sent. Try again shortly."
-        ) from None
+        )
 
 
 # ---------------------------------------------------------------------------
