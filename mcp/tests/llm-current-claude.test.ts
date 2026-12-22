@@ -87,8 +87,23 @@ describe('Anthropic format', () => {
     const logged = warns.join('\n');
     expect(logged).toContain('claude-sonnet-5-6');
     expect(logged).toContain('16000');
+    expect(warns).toHaveLength(1);
+    expect(logged).toContain(`reason=${(json as { stop_reason: string }).stop_reason}`);
     expect(`${logged}\n${(err as Error).message}`).not.toContain('SECRET-MEMORY');
   });
+});
+
+test('a refusal is one warning with the reason code, and the answer is handled as before', async () => {
+  reply(text('SECRET-MEMORY', 'refusal'));
+  const warns: string[] = [];
+  const logger = { warn: (m: string) => warns.push(m) };
+  await expect(chatCompletion(anthropic, MSGS, { logger })).resolves.toBe('SECRET-MEMORY');
+  expect(warns).toEqual(['chatCompletion: LLM reply ended with stop_reason=refusal']);
+  reply({ content: [], stop_reason: 'refusal' });
+  const spy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  await expect(chatCompletion(anthropic, MSGS)).resolves.toBeNull();
+  expect(spy.mock.calls).toEqual([['TotalReclaw: LLM reply ended with stop_reason=refusal']]);
+  spy.mockRestore();
 });
 
 describe('OpenAI format', () => {

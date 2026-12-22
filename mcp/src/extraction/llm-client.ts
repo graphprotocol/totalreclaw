@@ -632,8 +632,8 @@ const LONG_WAIT_MS = 30_000;
 
 /** The reply was cut off at a token limit: a failed call, not an empty answer. */
 export class LLMTruncatedError extends Error {
-  constructor(model: string, maxTokens: number) {
-    super(`LLM reply cut off at a token limit (model=${model}, max_tokens=${maxTokens}); nothing was taken from it`);
+  constructor(model: string, maxTokens: number, reason = 'max_tokens') {
+    super(`LLM reply cut off at a token limit (reason=${reason}, model=${model}, max_tokens=${maxTokens}); nothing was taken from it`);
     this.name = 'LLMTruncatedError';
   }
 }
@@ -694,6 +694,11 @@ export async function chatCompletion(
   const timeoutMs = options?.timeoutMs ?? (claude ? ANTHROPIC_TIMEOUT_MS : 30_000);
   let longWaits = 0;
   const logger = options?.logger;
+  // Also seen by callers that pass no logger.
+  const warn = (message: string): void => {
+    if (logger?.warn) logger.warn(`chatCompletion: ${message}`);
+    else console.warn(`TotalReclaw: ${message}`);
+  };
 
   // We mutate `activeConfig.baseUrl` in the zai fallback branch so the
   // retried call hits the other endpoint. Shallow-clone so the caller's
@@ -706,7 +711,7 @@ export async function chatCompletion(
 
   const callOnce = (): Promise<string | null> =>
     activeConfig.apiFormat === 'anthropic'
-      ? chatCompletionAnthropic(activeConfig, messages, maxTokens, timeoutMs, options?.signal)
+      ? chatCompletionAnthropic(activeConfig, messages, maxTokens, timeoutMs, warn, options?.signal)
       : chatCompletionOpenAI(activeConfig, messages, maxTokens, temperature, timeoutMs, {
           responseFormat: options?.responseFormat,
           reasoningEffort: options?.reasoningEffort,
@@ -731,8 +736,7 @@ export async function chatCompletion(
       // Not retried: the same request would be cut off again. Logged here so
       // that callers without a logger, or that swallow errors, still say why.
       if (err instanceof LLMTruncatedError) {
-        if (logger?.warn) logger.warn(`chatCompletion: ${err.message}`);
-        else console.warn(`TotalReclaw: ${err.message}`);
+        warn(err.message);
         throw err;
       }
 
@@ -946,7 +950,7 @@ async function chatCompletionOpenAI(
 
     const json = (await res.json()) as ChatCompletionResponse;
     if (isClaudeViaOpenAIFormat(config.model) && json.choices?.[0]?.finish_reason === 'length') {
-      throw new LLMTruncatedError(config.model, body.max_completion_tokens as number);
+      throw new LLMTruncatedError(config.model, body.max_completion_tokens as number, 'length');
     }
     return json.choices?.[0]?.message?.content ?? null;
   } catch (err) {
@@ -965,6 +969,7 @@ async function chatCompletionAnthropic(
   messages: ChatMessage[],
   maxTokens: number,
   timeoutMs: number,
+  warn: (message: string) => void,
   signal?: AbortSignal,
 ): Promise<string | null> {
   const url = `${config.baseUrl}/messages`;
@@ -1013,8 +1018,9 @@ async function chatCompletionAnthropic(
 
     const json = (await res.json()) as AnthropicMessagesResponse;
     if (json.stop_reason === 'max_tokens' || json.stop_reason === 'model_context_window_exceeded') {
-      throw new LLMTruncatedError(config.model, limit);
+      throw new LLMTruncatedError(config.model, limit, json.stop_reason);
     }
+    if (json.stop_reason === 'refusal') warn('LLM reply ended with stop_reason=refusal');
     const textBlock = json.content?.find((block) => block.type === 'text');
     return textBlock?.text ?? null;
   } catch (err) {

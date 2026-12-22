@@ -1256,9 +1256,9 @@ ANTHROPIC_MIN_MAX_TOKENS = 16_000
 class LLMTruncatedError(RuntimeError):
     """The reply was cut off at a token limit: a failed call, not an empty answer."""
 
-    def __init__(self, model: str, max_tokens: int):
+    def __init__(self, model: str, max_tokens: int, reason: str = "max_tokens"):
         super().__init__(
-            f"LLM reply cut off at a token limit (model={model}, max_tokens={max_tokens}); "
+            f"LLM reply cut off at a token limit (reason={reason}, model={model}, max_tokens={max_tokens}); "
             "nothing was taken from it"
         )
 
@@ -1874,7 +1874,7 @@ async def _call_openai(
         data = resp.json()
         choice = (data.get("choices") or [{}])[0]
         if claude and choice.get("finish_reason") == "length":
-            error = LLMTruncatedError(config.model, body["max_completion_tokens"])
+            error = LLMTruncatedError(config.model, body["max_completion_tokens"], "length")
             logger.warning("%s", error)
             raise error
         message = choice.get("message", {}) or {}
@@ -1966,10 +1966,13 @@ async def _call_anthropic(
         )
         resp.raise_for_status()
         data = resp.json()
-        if data.get("stop_reason") in ("max_tokens", "model_context_window_exceeded"):
-            error = LLMTruncatedError(config.model, limit)
+        stop = data.get("stop_reason")
+        if stop in ("max_tokens", "model_context_window_exceeded"):
+            error = LLMTruncatedError(config.model, limit, stop)
             logger.warning("%s", error)
             raise error
+        if stop == "refusal":
+            logger.warning("LLM reply ended with stop_reason=refusal")
         for block in data.get("content", []):
             if block.get("type") == "text":
                 return block.get("text")

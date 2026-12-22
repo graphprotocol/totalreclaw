@@ -91,7 +91,24 @@ def test_anthropic_cut_off_reply_raises_and_logs_model_and_limit(reply, caplog):
         _run(reply, ANTHROPIC)
     assert "claude-sonnet-5-6" in caplog.text
     assert "16000" in caplog.text
+    (warning,) = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert f"reason={reply['stop_reason']}" in warning
     assert "SECRET-MEMORY" not in caplog.text + str(err.value)
+
+
+@pytest.mark.parametrize(
+    ("reply", "answer"),
+    [
+        (_text("SECRET-MEMORY", "refusal"), "SECRET-MEMORY"),
+        ({"content": [], "stop_reason": "refusal"}, None),
+    ],
+)
+def test_anthropic_refusal_is_one_warning_and_handled_as_before(reply, answer, caplog):
+    with caplog.at_level(logging.DEBUG):
+        result, _ = _run(reply, ANTHROPIC)
+    assert result == answer
+    warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert warnings == ["LLM reply ended with stop_reason=refusal"]
 
 
 def test_cut_off_extraction_has_its_own_outcome():

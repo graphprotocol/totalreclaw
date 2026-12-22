@@ -56,7 +56,9 @@ await ok('Anthropic: a cut-off reply is an error, logged with model and limit, w
     const err = await chatCompletion(anthropic, msgs, { logger: { warn: (m: string) => warns.push(m) } }).catch((e) => e);
     assert.ok(err instanceof LLMTruncatedError);
     assert.equal(sent.length, 1);
-    assert.match(warns.join('\n'), /claude-sonnet-5-6.*16000/);
+    assert.equal(warns.length, 1);
+    assert.match(warns[0]!, /claude-sonnet-5-6.*16000/);
+    assert.ok(warns[0]!.includes(`reason=${json.stop_reason}`));
     assert.equal(`${warns.join('\n')}\n${(err as Error).message}`.includes('SECRET-MEMORY'), false);
   }
 });
@@ -71,6 +73,22 @@ await ok('Anthropic: a cut-off reply is logged even when the caller passes no lo
     console.warn = real;
   }
   assert.match(warns.join('\n'), /claude-sonnet-5-6.*16000/);
+});
+await ok('Anthropic: a refusal is one warning with the reason code, and the answer is handled as before', async () => {
+  reply(text('SECRET-MEMORY', 'refusal'));
+  const warns: string[] = [];
+  assert.equal(await chatCompletion(anthropic, msgs, { logger: { warn: (m: string) => warns.push(m) } }), 'SECRET-MEMORY');
+  assert.deepEqual(warns, ['chatCompletion: LLM reply ended with stop_reason=refusal']);
+  reply({ content: [], stop_reason: 'refusal' });
+  const real = console.warn;
+  const plain: string[] = [];
+  console.warn = (m: string) => { plain.push(m); };
+  try {
+    assert.equal(await chatCompletion(anthropic, msgs), null);
+  } finally {
+    console.warn = real;
+  }
+  assert.deepEqual(plain, ['TotalReclaw: LLM reply ended with stop_reason=refusal']);
 });
 await ok('OpenAI format: no temperature for anthropic/ and reasoning models', () => {
   for (const model of ['anthropic/claude-sonnet-5.6', 'openai/gpt-5-mini', 'o4-mini', 'gpt-5', 'OpenAI/GPT-5-mini', 'O4-mini']) {
