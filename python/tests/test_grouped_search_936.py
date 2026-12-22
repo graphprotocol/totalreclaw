@@ -221,3 +221,52 @@ def test_an_unmined_forget_of_a_missing_fact_gives_up_at_the_same_time(monkeypat
     new_done, new_polls, new_at = _poll_times(monkeypatch, visible_after=99, unmined=True, seen=False)
     assert (new_done, new_at) == (done, at) == (False, at)
     assert new_polls == polls[1:]
+
+
+# -- an outage: one grouped try, then single queries, then stop ----------------
+
+#: Long enough for more than one group of six trapdoor batches.
+_LONG_QUERY = " ".join(f"topic{i}word" for i in range(40))
+
+
+def _timeout():
+    return _http_error(504, RelayReadError)
+
+
+def _record(vault, monkeypatch, fail):
+    edge, client = vault
+    calls: list = []
+
+    async def relay_query(gql, variables, chain=None):
+        calls.append((gql, variables))
+        if fail(gql):
+            raise _timeout()
+        return await edge.query(gql, variables)
+
+    client._relay.query_subgraph = relay_query
+    run = lambda: asyncio.run(  # noqa: E731
+        client.recall(_LONG_QUERY, query_embedding=_embedding(_LONG_QUERY), top_k=20, max_candidates=100)
+    )
+    return run, calls
+
+
+def test_a_relay_that_always_times_out_gets_one_group_and_its_chunks(vault, monkeypatch):
+    run, calls = _record(vault, monkeypatch, lambda gql: True)
+    with pytest.raises(RelayReadError):
+        run()
+    assert ["SearchByBlindIndexGroup" in g for g, _ in calls] == [True] + [False] * 6
+    group = _chunks_of(*calls[0])
+    assert [v["trapdoors"] for _, v in calls[1:]] == group
+
+
+def test_after_a_failed_group_the_other_chunks_are_asked_one_by_one(vault, monkeypatch):
+    run, calls = _record(vault, monkeypatch, lambda gql: False)
+    healthy = [r.id for r in run()]
+    assert sum("SearchByBlindIndexGroup" in g for g, _ in calls) > 1
+    every_chunk = [c for call in calls for c in _chunks_of(*call)]
+
+    run, calls = _record(vault, monkeypatch, lambda gql: "SearchByBlindIndexGroup" in gql)
+    assert [r.id for r in run()] == healthy
+    assert sum("SearchByBlindIndexGroup" in g for g, _ in calls) == 1
+    singles = [v["trapdoors"] for _, v in calls if "trapdoors" in v]
+    assert singles == every_chunk

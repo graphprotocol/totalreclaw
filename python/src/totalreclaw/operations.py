@@ -1048,11 +1048,15 @@ async def search_facts(
         _raise_if_fatal(results)
         return results
 
+    def _page_error(page) -> Optional[Exception]:
+        return page if isinstance(page, Exception) else _recall_rows(page, "blindIndexes")[1]
+
     async def _group_pages(group: list[list[str]]) -> list:
         """One body or exception per chunk of ``group``, asked in one request.
         A failed or partial answer is thrown away whole and the chunks are
         asked one by one, once. A read refusal is raised: no second try."""
-        if len(group) == 1:
+        nonlocal group_failed, fell_back
+        if len(group) == 1 or group_failed:
             return await _single_pages(group)
         variables: dict = {"owner": owner, "first": DEFAULT_PAGE_SIZE}
         variables.update({f"t{i}": chunk for i, chunk in enumerate(group)})
@@ -1066,6 +1070,7 @@ async def search_facts(
         except RelayReadBlocked:
             raise
         except (SubgraphQueryError, httpx.TransportError, RelayReadError) as e:
+            group_failed = True
             if (
                 isinstance(e, RelayReadError)
                 and e.status_code not in _GROUP_FALLBACK_STATUSES
@@ -1075,8 +1080,10 @@ async def search_facts(
                 "Grouped search failed (%s); asking its %d chunks one by one",
                 type(e).__name__, len(group),
             )
+            fell_back = True
             return await _single_pages(group)
         except Exception as e:  # noqa: BLE001 - a failed group, not a fatal one
+            group_failed = True
             return [e] * len(group)
         return [{"data": {"blindIndexes": r}} for r in rows]
 
@@ -1084,9 +1091,18 @@ async def search_facts(
         chunks[i : i + SEARCH_SUBQUERIES_PER_REQUEST]
         for i in range(0, len(chunks), SEARCH_SUBQUERIES_PER_REQUEST)
     ]
+    # One failed group and no other group is tried: in an outage each would
+    # wait out the relay's timeout twice.
+    group_failed = fell_back = False
     # The first request goes alone, so a read denial stops the fan-out (#662).
     first_pages: list = await _group_pages(groups[0])
     _raise_if_fatal(first_pages)
+    if fell_back:
+        # Neither the group nor any of its chunks answered: stop here.
+        errors = [_page_error(p) for p in first_pages]
+        if all(errors):
+            logger.warning("Search stopped, no query answered: %s", type(errors[-1]).__name__)
+            raise errors[-1]
     *group_results, broadened_result = await asyncio.gather(
         *map(_group_pages, groups[1:]),
         _bounded(
