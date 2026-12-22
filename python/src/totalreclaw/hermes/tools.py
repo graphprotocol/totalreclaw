@@ -26,7 +26,7 @@ from ..agent.write_quota import (
     lookup_write_quota_details,
     write_quota_tool_payload,
 )
-from ..pii import log_label, parse_allow_sensitive, screen_explicit
+from ..pii import parse_allow_sensitive, screen_explicit
 
 if TYPE_CHECKING:
     from .state import PluginState
@@ -242,13 +242,9 @@ async def remember(
     )
     if pii_notice is not None:
         return json.dumps(pii_notice)
-    log_text = log_label(text, pii_result)
 
     if _is_likely_agent_self_directive(text):
-        logger.warning(
-            "totalreclaw_remember blocked agent self-directive: %r",
-            log_text,
-        )
+        logger.warning("totalreclaw_remember blocked agent self-directive (%d chars)", len(text))
         return json.dumps({
             "stored": False,
             "blocked": "agent_self_directive",
@@ -347,10 +343,7 @@ async def remember(
 
     if not force_write and replaces_id is None and state.manual_remember_is_dup_of_pending(text):
         state.increment_suppressed_writes()
-        logger.info(
-            "totalreclaw_remember suppressed (duplicate of pending auto-extract): %r",
-            log_text,
-        )
+        logger.info("totalreclaw_remember suppressed (duplicate of pending auto-extract)")
         return json.dumps({
             "stored": False,
             "suppressed": "duplicate_of_pending_auto_extract",
@@ -710,7 +703,7 @@ def _embed_for_remember(text: str, pii_result) -> Optional[list]:
         from totalreclaw.embedding import get_embedding
         return get_embedding(text)
     except Exception as e:
-        logger.debug("embed failed for remember %r: %s", log_label(text, pii_result, 40), e)
+        logger.debug("embed failed for remember: %s", type(e).__name__)
         return None
 
 

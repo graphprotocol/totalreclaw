@@ -1862,7 +1862,7 @@ async def _call_openai(
                 "http_status=%s, system_chars=%d, user_chars=%d, finish_reason=%s, "
                 "usage=%s, json_response_format=%s, message_keys=%s, "
                 "reasoning_content_present=%s, reasoning_content_chars=%d, "
-                "rl_headers=%s, body_snippet=%r)",
+                "rl_headers=%s)",
                 config.base_url,
                 config.model,
                 resp.status_code,
@@ -1875,7 +1875,6 @@ async def _call_openai(
                 reasoning is not None,
                 len(reasoning or ""),
                 rl_headers,
-                str(message)[:400],
             )
         return content
 

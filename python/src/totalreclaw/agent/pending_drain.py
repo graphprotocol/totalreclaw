@@ -274,7 +274,7 @@ def _drain_pending_locked(
         try:
             record = json.loads(line)
         except Exception:
-            logger.debug("TotalReclaw: skipping malformed pending line: %r", line[:80])
+            logger.debug("TotalReclaw: skipping malformed pending line (%d chars)", len(line))
             continue
         if not isinstance(record, dict):
             continue
