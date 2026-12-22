@@ -192,7 +192,7 @@ class FileCredentialProvider:
 
         try:
             raw = self.credentials_path.read_text()
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             return None
 
         if not raw.strip():
@@ -306,7 +306,7 @@ class ExternalCredentialProvider:
                 if not self.file_path.exists():
                     return None
                 return self.file_path.read_text()
-            except OSError:
+            except (OSError, UnicodeDecodeError):
                 return None
 
         return None

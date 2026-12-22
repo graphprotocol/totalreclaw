@@ -382,7 +382,7 @@ class AgentState:
         if version is not None:
             raise ValueError(
                 f"credentials.json (or the credential-provider payload) has "
-                f"an unrecognised version={version!r}. Expected 2 (a "
+                f"an unrecognised version={repr(version)[:16]}. Expected 2 (a "
                 f"derived-bundle-v1 bundle) or no version key at all "
                 f"(legacy plaintext/keychain-wrapped mnemonic). Refusing to "
                 f"guess — an unknown version is never silently treated as "

@@ -40,6 +40,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Optional
@@ -156,6 +157,10 @@ def run_doctor(credentials_path: Optional[Path] = None, relay_url: Optional[str]
             print(_fail(f"credentials.json is corrupt: {err}"))
             issues += 1
             setup_started = False
+        except UnicodeDecodeError:
+            print(_fail("credentials.json is corrupt: not UTF-8 text"))
+            issues += 1
+            setup_started = False
 
     if not setup_started:
         # No point running the rest of the checks; user needs to set up first.
@@ -239,7 +244,11 @@ def run_doctor(credentials_path: Optional[Path] = None, relay_url: Optional[str]
         print("        real Smart Account is resolved. Memory commands resolve it automatically.")
         issues += 1
     elif cached_sa and isinstance(cached_sa, str):
-        print(_ok(f"Smart Account address cached: {cached_sa}"))
+        # Print only an address: the field is free text in the file.
+        if re.fullmatch(r"0x[0-9a-fA-F]{40}", cached_sa):
+            print(_ok(f"Smart Account address cached: {cached_sa}"))
+        else:
+            print(_warn("The cached Smart Account address is not a 20-byte hex address"))
     elif is_bundle:
         print(_warn("Smart Account address not checked: credentials.json is a derived bundle with no account.smart_account"))
     elif isinstance(mnemonic, str) and mnemonic.strip():
