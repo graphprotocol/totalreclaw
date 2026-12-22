@@ -26,7 +26,7 @@ describe("applySponsorship", () => {
     null, {}, { paymaster: null }, { paymaster: "0x1234" }, { paymaster: `0x${"zz".repeat(20)}` }, { paymaster: 5 },
     { paymaster: `0x${"0".repeat(40)}` }, { paymaster: `0x${"22".repeat(21)}` }, { paymaster: `junk${PAYMASTER}` },
     { paymaster: PAYMASTER, maxFeePerGas: "1000" }, { paymaster: PAYMASTER, callGasLimit: "0x" },
-    { paymaster: PAYMASTER, callGasLimit: `0x${"1".repeat(65)}` }, { paymaster: PAYMASTER, preVerificationGas: 5 },
+    { paymaster: PAYMASTER, callGasLimit: `0x${"1".repeat(33)}` }, { paymaster: PAYMASTER, preVerificationGas: 5 },
   ])(
     "refuses %j",
     (sponsor) => {
@@ -35,6 +35,14 @@ describe("applySponsorship", () => {
       );
     },
   );
+});
+
+describe("sponsor numbers", () => {
+  it("accepts 32 hex digits", () => {
+    const op = built();
+    applySponsorship(op, { paymaster: PAYMASTER, maxFeePerGas: `0x${"f".repeat(32)}` });
+    expect(op.maxFeePerGas).toBe(`0x${"f".repeat(32)}`);
+  });
 });
 
 describe("checkedNonce", () => {

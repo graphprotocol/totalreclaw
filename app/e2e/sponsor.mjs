@@ -16,7 +16,8 @@ const SPONSOR_FIELDS = [
 
 // A 20-byte address. All zeros means "no paymaster" to the EntryPoint.
 const PAYMASTER_ADDRESS = /^0x(?!0{40})[0-9a-fA-F]{40}$/;
-const HEX_NUMBER = /^0x[0-9a-fA-F]{1,64}$/;
+// EntryPoint v0.7 packs gas and fee values in 128 bits: at most 32 hex digits.
+const HEX_NUMBER = /^0x[0-9a-fA-F]{1,32}$/;
 
 export function applySponsorship(op, sponsor) {
   const refused = () => new Error("The relay did not sponsor this write. Nothing was signed.");
