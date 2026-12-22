@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- Log lines no longer contain memory text.
+
 ## [3.8.0] - 2026-12-16
 
 ### Fixed
