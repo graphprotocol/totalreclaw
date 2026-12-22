@@ -129,7 +129,7 @@ import {
   STORE_DEDUP_MAX_CANDIDATES,
   type DecryptedCandidate,
 } from './extraction/consolidation.js';
-import { importRoutingPlan } from './billing/routing.js';
+import { BILLING_TIMEOUT_MS, importRoutingPlan } from './billing/routing.js';
 import { isSubgraphMode, getSubgraphConfig, encodeFactProtobuf, submitFactOnChain, submitFactBatchOnChain, deriveSmartAccountAddress, PROTOBUF_VERSION_V4, type FactPayload } from './subgraph/subgraph-store.js';
 import { liveDecayScore } from './subgraph/decay-score.js';
 import { confirmIndexed } from './subgraph/confirm-indexed.js';
@@ -179,6 +179,7 @@ import {
   setBillingCacheReadOnly,
   invalidateBillingCache,
   writeBillingCache,
+  cachedPlanTier,
   resolveRecallTopK,
   type BillingCache,
 } from './billing/billing-cache.js';
@@ -791,6 +792,7 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
             'Authorization': `Bearer ${authKeyHex}`,
             'Accept': 'application/json',
           }),
+          signal: AbortSignal.timeout(BILLING_TIMEOUT_MS),
         });
         if (resp.ok) {
           const billingData = await resp.json() as Record<string, unknown>;
@@ -2038,8 +2040,9 @@ async function storeExtractedFacts(
 /**
  * The account's plan for the import gate (#911). Asks the relay for the
  * current tier (a user who just upgraded must not be blocked by a stale
- * cache). If the relay cannot be reached, a cached tier from the last two
- * hours is used; with neither, tier is null and the gate blocks (fail closed).
+ * cache). If the relay cannot be reached, the gateway uses a cached tier from
+ * the last two hours (never `openclaw totalreclaw import`, whose relay may not
+ * be the gateway's, #642); with neither, tier is null and the gate blocks (fail closed).
  * Without a valid routing answer the import is blocked too (#642).
  */
 async function getImportPlan(): Promise<{ managed: boolean; tier: string | null; routingProblem?: string }> {
@@ -2052,7 +2055,7 @@ async function getImportPlan(): Promise<{ managed: boolean; tier: string | null;
     authKeyHex: authKeyHex ?? undefined,
     warn: (message) => process.stderr.write(`${message}\n`),
   });
-  return { managed: true, tier: plan.tier ?? readBillingCache()?.tier ?? null, routingProblem: plan.routingProblem };
+  return { managed: true, tier: plan.tier ?? cachedPlanTier(), routingProblem: plan.routingProblem };
 }
 
 configureImportRuntime({ storeExtractedFacts, getImportPlan });
@@ -3858,6 +3861,7 @@ const plugin = {
               const billingResp = await fetch(`${billingUrl}/v1/billing/status?wallet_address=${walletParam}`, {
                 method: 'GET',
                 headers: buildRelayHeaders({ 'Authorization': `Bearer ${authKeyHex}`, 'Accept': 'application/json' }),
+                signal: AbortSignal.timeout(BILLING_TIMEOUT_MS),
               });
               if (billingResp.ok) {
                 const billingData = await billingResp.json() as Record<string, unknown>;
