@@ -111,11 +111,11 @@ def complete_pairing(
         return CompletePairingResult(state="active", account_id=eoa)
     except Exception as err:  # pragma: no cover — defensive
         logger.error(
-            "pair-tool: complete_pairing failed for session %s…: %r",
+            "pair-tool: complete_pairing failed for session %s…: %s",
             sid_frag,
-            err,
+            type(err).__name__,
         )
-        return CompletePairingResult(state="error", error=str(err))
+        return CompletePairingResult(state="error", error=type(err).__name__)
     finally:
         # Best-effort phrase zeroization.
         phrase = ""  # noqa: F841

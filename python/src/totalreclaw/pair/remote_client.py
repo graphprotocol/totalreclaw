@@ -39,7 +39,7 @@ import os
 import re
 import secrets
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
 from cryptography.exceptions import InvalidTag
@@ -139,16 +139,36 @@ async def resolve_paired_smart_account(phrase: str) -> Optional[str]:
     return await derive_smart_account_address_strict(phrase)
 
 
+def _decode_utf8(payload: bytes) -> Optional[str]:
+    """``None`` if ``payload`` is not UTF-8. The caller raises its own error."""
+    try:
+        return payload.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+async def _refuse_bad_utf8(ws: Any) -> None:
+    """Nack, close and raise a fixed error."""
+    try:
+        await ws.send(json.dumps({"type": "nack", "error": "bad_utf8"}))
+    finally:
+        try:
+            await ws.close()
+        except Exception:
+            pass
+    raise ValueError("pair.relay: the payload is not valid UTF-8")
+
+
 @dataclass
 class RemotePairSession:
     """Handle returned by :func:`open_remote_pair_session`. Carries the
     user-facing URL + PIN + keypair + a live WebSocket handle."""
 
-    url: str
-    pin: str
-    token: str
+    url: str = field(repr=False)
+    pin: str = field(repr=False)
+    token: str = field(repr=False)
     expires_at: str
-    keypair: GatewayKeypair
+    keypair: GatewayKeypair = field(repr=False)
     _ws: Any  # websockets.WebSocketClientProtocol — typed Any to avoid hard import
     #: Replace-mode session: the page makes the user confirm that this pairing
     #: replaces the account already on this agent, and the upload is refused
@@ -492,7 +512,7 @@ async def await_phrase_upload(
                 await ws.close()
             except Exception:
                 pass
-        raise RuntimeError(f"pair.relay: unrecognised payload_type '{payload_type}'")
+        raise RuntimeError("pair.relay: unrecognised payload_type")
 
     if not isinstance(client_pubkey, str) or not isinstance(nonce, str) or not isinstance(
         ciphertext, str
@@ -537,19 +557,10 @@ async def await_phrase_upload(
     if payload_type == "derived-bundle-v1":
         # Option E Phase 2 / #581 (P2-10). The inner plaintext IS the
         # bundle JSON itself (not a phrase) — see derived-bundle-v1.md §5.
-        try:
-            bundle_json = plaintext.decode("utf-8")
-        except UnicodeDecodeError:
-            try:
-                await ws.send(json.dumps({"type": "nack", "error": "bad_utf8"}))
-            finally:
-                try:
-                    await ws.close()
-                except Exception:
-                    pass
-            raise
-        finally:
-            plaintext = b"\x00" * len(plaintext)  # noqa: F841 — best-effort scrub
+        bundle_json = _decode_utf8(plaintext)
+        plaintext = b"\x00" * len(plaintext)  # noqa: F841 — best-effort scrub
+        if bundle_json is None:
+            await _refuse_bad_utf8(ws)
 
         from totalreclaw.bundle import parse_bundle_v1
 
@@ -563,7 +574,7 @@ async def await_phrase_upload(
             logger.warning(
                 "pair.remote_client: bundle validation failed for token=%s…: %s",
                 session.token[:8],
-                err,
+                type(err).__name__,
             )
             try:
                 await ws.send(json.dumps({"type": "nack", "error": "invalid_bundle"}))
@@ -597,7 +608,9 @@ async def await_phrase_upload(
         try:
             result = await complete_pairing_bundle(bundle)
         except Exception as err:
-            logger.error("pair.remote_client: complete_pairing_bundle raised: %r", err)
+            logger.error(
+                "pair.remote_client: complete_pairing_bundle raised: %s", type(err).__name__
+            )
             try:
                 await ws.send(json.dumps({"type": "nack", "error": "completion_failed"}))
             finally:
@@ -607,21 +620,12 @@ async def await_phrase_upload(
                     pass
             raise
     else:
-        try:
-            phrase = plaintext.decode("utf-8")
-            phrase = unicodedata.normalize("NFKC", phrase).strip().lower()
-            phrase = " ".join(phrase.split())
-        except UnicodeDecodeError:
-            try:
-                await ws.send(json.dumps({"type": "nack", "error": "bad_utf8"}))
-            finally:
-                try:
-                    await ws.close()
-                except Exception:
-                    pass
-            raise
-        finally:
-            plaintext = b"\x00" * len(plaintext)  # noqa: F841 — best-effort scrub
+        decoded = _decode_utf8(plaintext)
+        plaintext = b"\x00" * len(plaintext)  # noqa: F841 — best-effort scrub
+        if decoded is None:
+            await _refuse_bad_utf8(ws)
+        phrase = unicodedata.normalize("NFKC", decoded).strip().lower()
+        phrase = " ".join(phrase.split())
 
         if not validate(phrase):
             try:
@@ -647,7 +651,9 @@ async def await_phrase_upload(
         try:
             result = await complete_pairing(phrase)
         except Exception as err:
-            logger.error("pair.remote_client: complete_pairing raised: %r", err)
+            logger.error(
+                "pair.remote_client: complete_pairing raised: %s", type(err).__name__
+            )
             if wallet_task is not None:
                 wallet_task.cancel()
             try:
