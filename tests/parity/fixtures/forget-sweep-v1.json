@@ -2687,6 +2687,163 @@
     "remaining": [],
     "similar": []
    }
+  },
+  {
+   "name": "a_copy_whose_reasoning_says_more_is_kept",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "c",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"reasoning\":\"User is vegetarian and allergic to penicillin\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [
+     {
+      "id": "c",
+      "kind": "fact",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "a_copy_with_an_unreadable_field_is_kept",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "c",
+     "blob": "{\"text\":\"User is vegetarian\",\"reasoning\":\"Keep this \\ud83d\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [
+     "c"
+    ],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [
+     {
+      "id": "c",
+      "kind": "fact",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "a_digest_id_that_also_names_a_fact_is_kept",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "x",
+     "blob": "{\"t\":\"{\\\"top\\\":[\\\"User plays go\\\"]}\",\"c\":\"dig\",\"cf\":1.0,\"i\":10,\"sa\":\"digest\",\"ea\":\"2026-01-01T00:00:00Z\"}",
+     "cosine": null
+    },
+    {
+     "id": "x",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User plays chess\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [
+     "x"
+    ],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "a_sentence_of_the_target_without_content_words_is_weak",
+   "target": {
+    "id": "t",
+    "text": "User is 36. User lives in Lisbon."
+   },
+   "target_active": false,
+   "rows": [
+    {
+     "id": "r",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is 36.\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": true,
+    "tombstone": [],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "a_summary_with_blank_text_is_listed",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"old\",\"text\":\"   \",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\",\"key_outcomes\":[\"Booked hotel\",\"User is vegetarian\"]}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [
+     "s"
+    ],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [
+     {
+      "id": "s",
+      "kind": "summary",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
   }
  ],
  "clean_cases": [
@@ -3116,6 +3273,125 @@
      "text": 7
     }
    }
+  },
+  {
+   "name": "the_writers_codes_are_never_dropped",
+   "entries": [
+    {
+     "id": "f1",
+     "text": "User uses Gemini"
+    }
+   ],
+   "blob": "{\"id\":\"old\",\"text\":\"We met. User uses Gemini.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\",\"import_source\":\"gemini\",\"agent_name\":\"Gemini\"}}",
+   "expected": {
+    "dropped": [
+     "User uses Gemini."
+    ],
+    "blob": {
+     "id": "old",
+     "text": "We met.",
+     "type": "summary",
+     "source": "derived",
+     "created_at": "2026-01-01T00:00:00Z",
+     "schema_version": "1.0",
+     "metadata": {
+      "subtype": "session_crystal",
+      "import_source": "gemini",
+      "agent_name": "Gemini"
+     }
+    }
+   }
+  },
+  {
+   "name": "a_forgotten_entity_role_goes_and_the_entity_stays",
+   "entries": [
+    {
+     "id": "f1",
+     "text": "User takes citalopram"
+    }
+   ],
+   "blob": "{\"id\":\"old\",\"text\":\"We met. User takes citalopram.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\"},\"entities\":[{\"name\":\"Dr. Alves\",\"type\":\"person\",\"role\":\"citalopram\"}]}",
+   "expected": {
+    "dropped": [
+     "User takes citalopram.",
+     "citalopram"
+    ],
+    "blob": {
+     "id": "old",
+     "text": "We met.",
+     "type": "summary",
+     "source": "derived",
+     "created_at": "2026-01-01T00:00:00Z",
+     "schema_version": "1.0",
+     "metadata": {
+      "subtype": "session_crystal"
+     },
+     "entities": [
+      {
+       "name": "Dr. Alves",
+       "type": "person"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a_list_item_is_also_checked_whole",
+   "entries": [
+    {
+     "id": "f1",
+     "text": "User is allergic to peanuts"
+    }
+   ],
+   "blob": "{\"id\":\"old\",\"text\":\"We met. User is allergic to peanuts.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\",\"key_outcomes\":[\"Allergic reaction noted. Peanuts avoided.\",\"Booked hotel\"]}}",
+   "expected": {
+    "dropped": [
+     "User is allergic to peanuts.",
+     "Allergic reaction noted. Peanuts avoided."
+    ],
+    "blob": {
+     "id": "old",
+     "text": "We met.",
+     "type": "summary",
+     "source": "derived",
+     "created_at": "2026-01-01T00:00:00Z",
+     "schema_version": "1.0",
+     "metadata": {
+      "subtype": "session_crystal",
+      "key_outcomes": [
+       "Booked hotel"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "name": "a_summary_with_blank_text_is_unchanged",
+   "entries": [
+    {
+     "id": "f1",
+     "text": "User is vegetarian"
+    }
+   ],
+   "blob": "{\"id\":\"old\",\"text\":\"   \",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\",\"key_outcomes\":[\"Booked hotel\",\"User is vegetarian\"]}}",
+   "expected": {
+    "dropped": [],
+    "blob": {
+     "id": "old",
+     "text": "   ",
+     "type": "summary",
+     "source": "derived",
+     "created_at": "2026-01-01T00:00:00Z",
+     "schema_version": "1.0",
+     "metadata": {
+      "subtype": "session_crystal",
+      "key_outcomes": [
+       "Booked hotel",
+       "User is vegetarian"
+      ]
+     }
+    }
+   }
   }
  ],
  "row_kind_cases": [
@@ -3392,6 +3668,44 @@
    "has_similar": true,
    "is_summary": false,
    "expected": "Tell the user `user_note`. Do not save a note about this request, and do not repeat what was removed. Forget the same id again; it may remove more. Then read what is still in `remaining`. If one says the same thing, forget it. If it also holds other things, save it again without that part, with replaces. Ask the user if you are not sure. Read `similar`. If one says the same thing in other words, forget it."
+  }
+ ],
+ "plan_output_cases": [
+  {
+   "name": "rewritten_blob_and_listed_text",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"old\",\"text\":\"We met. User is vegetarian.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": null
+    },
+    {
+     "id": "f",
+     "blob": "{\"id\":\"blob-id\",\"text\":\"User is vegetarian since 2019\",\"type\":\"claim\",\"source\":\"user\",\"created_at\":\"2026-01-01T00:00:00Z\",\"schema_version\":\"1.0\"}",
+     "cosine": null
+    }
+   ],
+   "rewrite_blobs": {
+    "s": {
+     "id": "old",
+     "text": "We met.",
+     "type": "summary",
+     "source": "derived",
+     "created_at": "2026-01-01T00:00:00Z",
+     "schema_version": "1.0",
+     "metadata": {
+      "subtype": "session_crystal"
+     }
+    }
+   },
+   "remaining_text": {
+    "f": "User is vegetarian since 2019"
+   }
   }
  ]
 }

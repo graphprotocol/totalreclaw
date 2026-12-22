@@ -130,3 +130,64 @@ def test_bad_json_raises_without_memory_text():
     with pytest.raises(ValueError) as err:
         core.check_forgotten_write("x", '"Zyxqvian"', "[]")
     assert "Zyxqvian" not in str(err.value)
+
+
+@cases(SWEEP, "plan_output_cases")
+def test_plan_output(case):
+    plan = json.loads(
+        core.plan_forget_sweep(
+            _dumps(case["target"]), case["target_active"], _dumps(case["rows"])
+        )
+    )
+    assert {r["id"]: json.loads(r["blob"]) for r in plan["rewrite"]} == case["rewrite_blobs"]
+    assert {r["id"]: r["text"] for r in plan["remaining"]} == case["remaining_text"]
+
+
+SECRET = "Zyxqvian"
+#: A lone surrogate, as ``json.loads`` can return. PyO3's ``&str`` would raise
+#: ``UnicodeEncodeError``, which carries the whole string.
+BROKEN = f"User is {SECRET} \ud83d"
+OK_ENTRIES = '[{"id":"t","text":"User is vegetarian"}]'
+OK_TARGET = '{"id":"t","text":"User is vegetarian"}'
+BAD_ENTRIES = f'[{{"id":"t","text":"x","embedding":"{SECRET}"}}]'
+
+#: (name, call) pairs where a JSON or blob argument is broken or has a wrong type.
+REFUSALS = [
+    ("mentions.entries", lambda: core.mentions_forgotten("x", BROKEN)),
+    ("note.entries", lambda: core.is_forgotten_note("x", BROKEN)),
+    ("write.embedding", lambda: core.check_forgotten_write("x", BROKEN, "[]")),
+    ("write.entries", lambda: core.check_forgotten_write("x", "null", BROKEN)),
+    ("plan.target", lambda: core.plan_forget_sweep(BROKEN, True, "[]")),
+    ("plan.rows", lambda: core.plan_forget_sweep(OK_TARGET, True, BROKEN)),
+    ("row_kind.blob", lambda: core.row_kind(BROKEN)),
+    ("row_hits.blob", lambda: core.row_hits(BROKEN, OK_ENTRIES)),
+    ("row_hits.entries", lambda: core.row_hits("x", BROKEN)),
+    ("rows_hits.rows", lambda: core.rows_hits(BROKEN, OK_ENTRIES)),
+    ("rows_hits.entries", lambda: core.rows_hits("[]", BROKEN)),
+    ("clean.blob", lambda: core.clean_summary(BROKEN, OK_ENTRIES)),
+    ("clean.entries", lambda: core.clean_summary("x", BROKEN)),
+    ("bad.mentions", lambda: core.mentions_forgotten("x", BAD_ENTRIES)),
+    ("bad.note", lambda: core.is_forgotten_note("x", BAD_ENTRIES)),
+    ("bad.write", lambda: core.check_forgotten_write("x", "null", BAD_ENTRIES)),
+    ("bad.plan", lambda: core.plan_forget_sweep(OK_TARGET, True, f'"{SECRET}"')),
+    ("bad.row_hits", lambda: core.row_hits("x", BAD_ENTRIES)),
+    ("bad.rows_hits", lambda: core.rows_hits(f'"{SECRET}"', OK_ENTRIES)),
+    ("bad.clean", lambda: core.clean_summary("x", BAD_ENTRIES)),
+]
+
+
+@pytest.mark.parametrize("call", [c for _, c in REFUSALS], ids=[n for n, _ in REFUSALS])
+def test_errors_hold_no_memory_text(call):
+    with pytest.raises(ValueError) as err:
+        call()
+    assert type(err.value) is ValueError
+    assert SECRET not in f"{err.value!s} {err.value!r} {err.value.args!r}"
+
+
+def test_plain_text_with_a_lone_surrogate_is_read_like_wasm():
+    assert core.mentions_forgotten(BROKEN, OK_ENTRIES) == "null"
+    assert core.is_forgotten_note(BROKEN, OK_ENTRIES) is False
+    assert json.loads(core.split_units(BROKEN))[0].startswith(f"User is {SECRET}")
+    assert core.check_forgotten_write(BROKEN, "null", OK_ENTRIES) == "null"
+    assert core.is_forget_request(BROKEN) is False
+    assert core.forget_user_note(False, "\ud83d") == "Nothing was removed."

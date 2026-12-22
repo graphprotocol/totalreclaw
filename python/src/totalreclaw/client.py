@@ -34,6 +34,7 @@ from .crypto import (
     DerivedKeys,
 )
 from .lsh import LSHHasher
+from .phrase_account import account_from_phrase
 from .relay import (
     RelayClient,
     BillingStatus,
@@ -224,9 +225,7 @@ def _get_eoa_account(mnemonic: str):
     Returns the full ``LocalAccount`` so callers can access both address and
     private key.
     """
-    from eth_account import Account
-    Account.enable_unaudited_hdwallet_features()
-    return Account.from_mnemonic(mnemonic.strip(), account_path="m/44'/60'/0'/0/0")
+    return account_from_phrase(mnemonic.strip())
 
 
 def _get_eoa_address(mnemonic: str) -> str:

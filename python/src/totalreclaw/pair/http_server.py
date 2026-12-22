@@ -410,7 +410,7 @@ def build_pair_http_server(config: PairHttpConfig) -> PairHttpServer:
             try:
                 result = cfg.complete_pairing(phrase, session)
             except Exception as err:  # pragma: no cover — defensive
-                log.error("pair-http: complete_pairing raised: %r", err)
+                log.error("pair-http: complete_pairing raised: %s", type(err).__name__)
                 self._send_json(500, {"error": "completion_failed"})
                 return
             finally:
@@ -425,12 +425,9 @@ def build_pair_http_server(config: PairHttpConfig) -> PairHttpServer:
                 # treats any 2xx as success.
                 self._send_empty(204)
             else:
-                log.warning(
-                    "pair-http: session %s completion error: %s",
-                    _redact_sid(token),
-                    result.error or "unknown",
-                )
-                self._send_json(500, {"error": result.error or "completion_state_unknown"})
+                # The handler's error text stays on this machine.
+                log.warning("pair-http: session %s completion failed", _redact_sid(token))
+                self._send_json(500, {"error": "completion_failed"})
 
         # Silence the stdlib's verbose "code 200, message OK" default log.
         def log_request(self, code="-", size="-"):  # noqa: D401
