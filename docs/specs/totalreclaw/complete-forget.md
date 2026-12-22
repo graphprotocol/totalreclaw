@@ -1,394 +1,365 @@
 # Complete forget
 
 **Status:** Draft, not implemented. Launch blocker for privacy.
-**Issues:** [#934](https://github.com/graphprotocol/totalreclaw/issues/934) (forgotten fact survives), [#946](https://github.com/graphprotocol/totalreclaw/issues/946) (changed fact keeps the old value).
-**Related, with their own fixes:** [#887](https://github.com/graphprotocol/totalreclaw/issues/887), [#930](https://github.com/graphprotocol/totalreclaw/issues/930), [#935](https://github.com/graphprotocol/totalreclaw/issues/935), [#936](https://github.com/graphprotocol/totalreclaw/issues/936), [#945](https://github.com/graphprotocol/totalreclaw/issues/945).
-**Clients:** Hermes (`python/`), OpenClaw plugin (`skill/plugin/`), MCP server (`mcp/`).
-**Code references** are to `main` at `c577df7b`.
+**Issues:** [#934](https://github.com/graphprotocol/totalreclaw/issues/934) (a forgotten fact survives), [#946](https://github.com/graphprotocol/totalreclaw/issues/946) (a changed fact keeps the old value, section 8).
+**Depends on:** [#945](https://github.com/graphprotocol/totalreclaw/issues/945) (plugin ledger only), [#930](https://github.com/graphprotocol/totalreclaw/issues/930) (section 8 only).
+**Scope:** managed service, on Hermes (`python/`), the OpenClaw plugin (`skill/plugin/`) and the MCP server (`mcp/`). Self-hosted: section 11.
+Code references are to `main` at `c577df7b`.
 
 ## 1. Problem
 
-A user asks to forget something. The client tombstones that one fact and reports success. The content is still in the vault, in one of these places:
-
-- **(a) New writes.** A note about the request quotes the fact, or a later session summary (Crystal) repeats it.
-- **(b) Existing facts.** An earlier Crystal, a multi-topic fact or a near copy still contains it.
-- **(c) Old values.** The user changed something ("I changed jobs"). The new value is stored and the old one stays active.
+A user asks to forget something. The client tombstones that one fact and reports success. The content is still in the vault: in an earlier session summary (Crystal), in a fact with several topics, in a copy, or in a new note about the request that quotes it.
 
 ## 2. What each client does today
 
-| | Hermes | OpenClaw plugin | MCP (managed) |
+| | Hermes | Plugin | MCP |
 |---|---|---|---|
-| Entry point | tool `totalreclaw_forget`, `hermes/tools.py:806` | CLI only: `tr forget`, `cli/tr-cli.ts:442`. SKILL.md:101 sends the agent there | tool `totalreclaw_forget`, `mcp/src/index.ts:1874` |
-| What it removes | one fact id | one fact id | one fact id |
-| Pinned fact | asks first (`tools.py:822`) | **no check** | asks first (`index.ts:1936`) |
-| Forget ledger | yes, encrypted file, `forget_guard.py:444` | none | none |
-| Blocks restatements by auto-extraction | yes, `agent/lifecycle.py:1339`, `:503` | no | no |
-| Blocks the deletion note | only the phrasings in core `is_forget_request`, `forget_guard.rs:652` | no | no |
-| Blocks an agent-written note (explicit save) | no | no | no |
-| Later Crystals scrubbed | yes, `lifecycle.py:2616`, rules only | no, `index.ts:4413`, `:4476` | no Crystals |
-| Earlier Crystals and multi-topic facts | not looked at | not looked at | not looked at |
-| Says why a forget failed | no: `operations.py:1361` turns every write error into `success: False` | yes | yes |
+| Forget | tool, `hermes/tools.py:806` | only the CLI `tr forget`, `cli/tr-cli.ts:442` | tool, `mcp/src/index.ts:1874` |
+| Removes | one id | one id | one id |
+| Asks before forgetting a pinned memory | yes, needs a new user turn | **no** | yes, needs 5 seconds |
+| Forget ledger | yes, `forget_guard.py:444` | no | no |
+| Automatic writes checked against it | extraction, retry queue, new Crystals. **Not** imports | no | no |
+| Agent-written note about the forget | stored | stored | stored |
+| Writes Crystals | yes, also from imports (`imports/engine.py:1670`) | yes, `index.ts:4417`, `:4480` | yes, `totalreclaw_debrief`, `index.ts:1466` |
 
-Three more facts matter for the design:
+Two more facts:
 
-1. **Both notes in #934 pass `is_forget_request`.** "User explicitly requested that memories about … be permanently deleted" and "Previous '…' fact was deleted" match none of its patterns.
-2. **The plugin has a second copy: the digest.** It is an active encrypted row compiled from the user's claims (`skill/plugin/index.ts:1197`) and injected at session start (`index.ts:3892`). It is rebuilt only when enough new claims exist or it is old (`extraction/claims-helper.ts:815`, `:834`). A forget does not trigger that, so the forgotten value keeps being injected. Export and recall skip digest rows, so an export check does not see this. The plugin also has a hot cache of recent facts (`index.ts:3939`) that `tr forget`, a separate process, does not clear.
-3. **MCP self-hosted `query` forget deletes up to 50 recall matches** with no pin check and no list first (`mcp/src/tools/forget.ts:92-97`). That is silent over-deletion.
+- **Neither note in #934 is caught by core `is_forget_request`** (`forget_guard.rs:652`).
+- **The plugin keeps a digest:** an active encrypted row compiled from the user's facts (`index.ts:1197`) and injected at session start (`index.ts:3892`). A forget does not rebuild it. Export skips it, so an export check does not see the leak. The plugin also has a hot cache of 30 facts, in memory and on disk (`memory/hot-cache-wrapper.ts`).
 
-## 3. What "forgotten" means
+## 3. The promise
 
-After a forget returns `complete: true`:
+`complete: true` means:
 
-1. **No active row in the vault states the forgotten content.** Rows are facts (text, reasoning, entity names), Crystals (text and metadata lists) and the digest.
-2. **Every row that was changed is listed** in the result. Nothing else was touched.
-3. **No pinned row was touched** without the user's confirmation.
-4. **Later automatic writes do not bring the content back**, on a client with a ledger.
+1. In this vault, among the active rows the client could read just now, none contains the forgotten content, by the exact and word rules in section 6.
+2. Every other row the forget changed is listed by id.
+3. No pinned row was changed without the user's confirmation.
 
-A note that only names the topic is fine ("User asked to delete a note about their diet"). A note that gives the value is not ("the 'no dietary restrictions' fact was deleted").
+Anything else is `complete: false` with a reason. A note that only names the topic is fine ("User asked to delete a note about their diet").
 
-If the client cannot show 1, it returns `complete: false` and lists what remains. It never claims success.
+Not covered by the promise: the same thing in other words ("vegetarian" / "avoids meat"), other devices that write later, and text outside the vault. Section 10 lists the limits.
 
-"States" is decided by the core rules in section 5, so it can be tested. The rules compare words. A restatement that shares no content word ("vegetarian" / "avoids meat") is not something they can prove. Those go to the agent in a separate `similar` list (section 4.3).
+## 4. Forget, step by step
 
-## 4. Design
+A forget reads the whole vault once, removes what is certain, and shows the agent the rest. There is **no LLM call**.
 
-One idea: **a forget reads the whole vault once, removes only what is certain, and shows the agent the rest.**
+Input: one memory id, as today, plus `confirm_token`.
 
-- Certain: the target itself, exact copies, deletion notes about it, the digest, and Crystal sentences that contain it.
-- Everything else is returned with its id and text. The agent, which is already an LLM and has the user in front of it, calls forget again with those ids or rewrites the fact.
+1. **Resolve** the payload id. Refuse another account's id, as today.
+2. **Read all active rows.** Query `id`, `encryptedBlob`, `encryptedEmbedding`; 1,000 per page, ordered by `id`, next page by `id_gt`. Collect all pages, then remove duplicates by payload id over the whole set. Add this process's recent writes, because the subgraph lags (4.4). Any failed page: change nothing, return `deleted: false`, `reason: "reads_unavailable"`, and `retry_after` if the relay sent it.
+   - This needs its own query function that throws with the HTTP status. The plugin's and MCP's `gqlQuery` return `null` on errors, and the plugin's `exportAllFacts` returns a partial list. Do not use them here.
+3. **Find the target.** Not active: if its text is in the ledger, go on with that text and write no target tombstone. This finishes an earlier incomplete forget. Otherwise return "not found", as today.
+4. **Pinned target:** ask first (4.5).
+5. **Ledger** (MCP: its in-memory list, section 5): add the entry now, before any write. Remember whether this call added it.
+6. **Plan** with core `plan_forget_sweep` (6.2).
+7. **Write 1, tombstones,** in one batch, at most 30: target, digest, old summaries, copies, old notes. What does not fit goes to `remaining`.
+8. **Write 2, cleaned summaries,** only after write 1 succeeded. Group them by the 32,000 byte limit. MCP has no grouping: copy `groupPayloadsBySize` (`skill/plugin/subgraph/batch-sizing.ts`).
+9. **Clear caches** (4.4) and return the result (4.3).
 
-There is **no LLM call inside a forget**. The three clients then behave the same, and there is no LLM failure to handle. If the agent ignores the list, the tool has still said `complete: false`.
+If the target is itself a summary, tombstone it and the digest, and skip the rest. A summary is not one statement.
 
-### 4.1 Steps (all clients)
+### 4.1 Session summaries are cleaned
 
-Input: one or more fact ids (`fact_ids`, max 10; the current single-id parameter stays).
+A Crystal that contains the content loses those sentences and list items. The rest is saved as a new row. If nothing is left, it is only tombstoned. At most 10 per forget, newest first by `created_at`; the others go to `remaining`.
 
-1. Resolve ids to payload ids. Refuse another account's id, as today.
-2. **Read all active rows**, 1,000 per request, by cursor (`id_gt`), with `encryptedBlob`, `encryptedEmbedding` and `createdAt`. Any failed page means the read failed. The subgraph lags, so add the facts this process has just written: `ledger_for(client).candidates()` on Hermes, `RecentWrites` on MCP, and on the plugin a new in-memory list of what the sink stored in the last 15 minutes.
-3. If the read failed: change nothing and return `deleted: false`, `reason: "reads_unavailable"`, and the retry time when known.
-4. If a target is pinned: run the existing confirmation flow and change nothing until it is confirmed. With several ids, the token is bound to the sorted list of ids.
-5. **Plan** with core `plan_forget_sweep` (section 5.2).
-6. Write the ledger entry **before** submitting, so an extraction that is already running sees it. Take it out again if the write certainly did not land (refused, reverted, nothing sent). Keep it when the outcome is unknown.
-7. Submit (section 4.4), then clear local caches: write ledger and view cache on Hermes, hot cache on the plugin, recent writes on MCP.
-8. Return the result (section 4.5).
+If the agent had to do this and did not, the content would stay, which is the bug. Losing a sentence too many is acceptable for machine-written text.
 
-A target that is already inactive, but whose text is in the ledger, runs steps 2 to 8 with the ledger text. So a repeated call finishes a forget that was cut short.
+The model is MCP's retype (`mcp/src/tools/retype.ts:205-324`, `:557-570`). **Do not copy the pin rewrites**: the plugin's drops `metadata` (`memory/pin.ts:595`), and they set `created_at` to now.
 
-A target that is itself a Crystal is tombstoned, and the sweep is skipped. A summary is not one statement, so sweeping for all of it would hit unrelated facts.
-
-### 4.2 Earlier Crystals: rewrite, do not tombstone
-
-A Crystal is rewritten by **dropping whole sentences and list items** that contain the forgotten content. If no narrative sentence is left, it is tombstoned.
-
-Why not tombstone it:
-
-- A Crystal covers a whole session. Deleting it because one sentence matches loses the rest, and the user did not ask for that.
-- Dropping sentences needs no LLM and cannot invent text. Hermes already does this before it stores a Crystal (`_scrub_crystal`, `lifecycle.py:2616`).
-- The cost is 2 units of the monthly allowance, against 1.
-
-The rewrite keeps `created_at`, `session_id`, scope, importance and all other metadata, and gets a new id. Search tags are computed from the new text. If the old row had an embedding, embed the new text. Follow `_change_claim_status` (`operations.py:1759`) and `memory/pin.ts:646`: they already write `[tombstone, new]` with metadata kept.
-
-Pinned Crystals are not rewritten. They go to `remaining`.
-
-### 4.3 Earlier facts: never changed automatically
-
-A user fact that contains the forgotten content and something else is not touched. It goes to `remaining`. The agent then does one of two things:
-
-- it says the same thing: call forget again with that id;
-- it holds other things too: save it again without that part, using `replaces=<id>`.
-
-The one exception is an unpinned **exact copy** (same text after `normalize_text`), and a **deletion note**. Both are tombstoned and listed in `also_removed`.
-
-Near copies are not removed automatically. Word rules cannot tell "User is not vegetarian" from "User is vegetarian", or "4 kids" from "3 kids": short words are not compared.
-
-`similar` holds up to 5 more rows that did not match by words: facts with cosine >= 0.63 to the target (`JUDGE_FLOOR_FORGET`), and up to 2 Crystals from the target's own session (same `session_id`; otherwise written within 24 hours after it). They do not make the result incomplete, because most are only related. The result asks the agent to read them.
-
-### 4.4 Writes and their cost
-
-Each inner call costs 1 unit of the monthly allowance, and a tombstone counts like a store ([recrystallize-backfill.md §5](recrystallize-backfill.md)).
-
-| Action | Units |
+| Kept | Changed |
 |---|---|
-| Target, exact copy, deletion note, digest | 1 each |
-| Crystal rewritten | 2 |
-| Crystal tombstoned | 1 |
+| `type`, `source`, `scope`, `volatility`, `importance`, `confidence`, `created_at`, `expires_at`, `agent_name`, `embedding_model_id`, all metadata that did not hit | `id` (new), `text`, cleaned metadata, `entities` (without those that hit), `reasoning` (dropped if it hits), `superseded_by` = old id, search tags and fingerprint from the new text, embedding of the new text if the old row had one |
 
-- Typical forget: 1 to 4 units. The result always gives `writes_used`.
-- **Cap: 10 Crystals per call**, newest first. The others go to `remaining` with `kind: "summary"`. The agent asks the user before going on, because this uses the allowance. A repeated call does the next 10.
-- One batch when it fits the client's existing limits (count and bytes). If not: tombstones of facts, notes and digest first, then the Crystal pairs. **Never split a `[tombstone, new]` pair** across two operations.
-- If the allowance is too low for the whole batch, nothing lands. Then send the target tombstones alone, once. If that lands, return `complete: false` with `reason: "quota"` and the rest in `remaining`. If it does not, return `deleted: false` with `reason: "quota"` and the reset date.
-- If a later operation fails, its Crystals go to `remaining`.
+If a cleaned summary cannot be written, that summary is lost. The result says so (`new_id: null`, `lost: true`). The promise still holds.
 
-Reads: one request per 1,000 active facts, plus the existing check that the tombstone is indexed. A topical search costs about 11 requests or more and cannot see Crystal metadata, which has no search tags. So the full read is both cheaper against the hourly limit (#936) and complete.
+### 4.2 Cost and the monthly allowance
 
-### 4.5 Result
+Every write counts, tombstones too ([recrystallize-backfill.md §5](recrystallize-backfill.md)). A forget costs 1 unit, plus 2 per cleaned summary, plus 1 per digest, copy or old note. The result gives `writes_used`.
 
-Hermes and plugin. MCP keeps `deleted_count` and `fact_ids` and adds the other fields.
+The relay refuses a batch whole when it does not fit ([client-consistency.md](client-consistency.md)). Without a check, write 1 could remove old summaries and write 2 be refused, so the user would lose them. So:
+
+- Before write 1, read `/v1/billing/status`. If the units left do not cover both writes, leave all summaries alone and put them in `remaining`, with `reason: "quota"`. If the status cannot be read, go on.
+- If write 1 is still refused for quota, send the target tombstone alone, once. If that fails too, return `deleted: false`, `reason: "quota"`, with the reset date if known.
+
+### 4.3 Result
 
 ```json
 {
-  "deleted": true,
-  "fact_ids": ["…"],
-  "complete": false,
-  "also_removed": [{"id": "…", "text": "…", "why": "copy | note"}],
-  "rewritten": [{"id": "…", "new_id": "…", "dropped": ["…"]}],
-  "remaining": [{"id": "…", "text": "…", "kind": "fact | summary", "pinned": false}],
+  "deleted": true, "fact_id": "…", "complete": false, "reason": "remaining",
+  "also_removed": ["id"],
+  "rewritten": [{"id": "…", "new_id": "…", "dropped": 2}],
+  "remaining": [{"id": "…", "text": "…", "kind": "fact", "pinned": false}],
   "remaining_count": 1,
   "similar": [{"id": "…", "text": "…"}],
-  "unreadable": 0,
-  "writes_used": 3,
-  "user_note": "…",
-  "next_step": "…"
+  "unreadable": 0, "writes_used": 4,
+  "user_note": "…", "next_step": "…"
 }
 ```
 
-- `deleted` keeps its meaning: the target tombstones landed.
-- `complete` is true only if every planned write landed and `remaining` is empty.
-- `remaining` lists at most 20; `remaining_count` is the full number.
-- `unreadable`: rows that could not be decrypted. Reported, because the client cannot say what is in them.
-- `partial` and `was_pinned` stay as they are.
-- A Crystal tombstoned because nothing was left is in `rewritten` with `new_id: null`.
+- MCP keeps `deleted_count` and `fact_ids` instead of `deleted` and `fact_id`. `partial`, `was_pinned` and `tx_hash` stay as today.
+- Text appears only in `remaining` (at most 20) and `similar` (at most 3), because the agent needs it there. **No fact text in logs**, on the forget and guard paths. This includes the previews at `lifecycle.py:1544`.
+- `reason`, first that applies:
 
-**`user_note`: the sentence for the user.** It is honest about the chain. Managed mode, exact text, built in core so that all clients say the same:
+| `reason` | When | `deleted` |
+|---|---|---|
+| `reads_unavailable` | a page failed | false |
+| `quota` | allowance too low | true or false |
+| `write_failed` | write 1 refused or reverted | false |
+| `write_unknown` | write 1 sent, outcome unknown | false |
+| `unreadable` | a row could not be decrypted; count in `unreadable` | true |
+| `remaining` | rows are left in `remaining` | true |
+| `ledger` | the ledger could not be written, so later writes are not checked | true |
 
-> Removed from your memories; an encrypted copy stays on the public blockchain and can only be read with your keys.
+**`user_note`** is one or two short sentences for the user, from core `forget_user_note`, so all clients say the same:
 
-When `complete` is false, this comes first: "Some memories still mention it." On a self-hosted server the second half is "your server keeps an encrypted copy, marked as deleted" (`server/src/db/database.py:601` sets `is_active = false`; it does not delete the row).
+- complete: "Removed from your memories."
+- `remaining` or `quota`: "Removed, but some other memories still mention it."
+- `unreadable`: "Removed, but some memories could not be checked."
+- `ledger`: "Removed, but it could come back from a later conversation."
+- `write_unknown`: "I could not confirm the removal. Ask me again in a minute."
+- any other `deleted: false`: "Nothing was removed."
 
-The tool description says: "Tell the user `user_note`." The same sentence goes in `docs/guides/memory-types-guide.md` § "Forget a memory", which today says that self-hosted "deletes the row". Correct that, and the same claim in `docs/specs/totalreclaw/flows/07-storage-modes.md`.
+Then, whenever `deleted` is true: **"An encrypted copy stays on the public blockchain, and some of its words may still be recoverable."**
 
-**`next_step`: the instruction for the agent.** Always present:
+That is true today, because search tags are not keyed, and after keyed tags, because old tags stay on chain. It matches `docs/SECURITY.md` in [#948](https://github.com/graphprotocol/totalreclaw/pull/948). The guide links to that section.
 
-> Do not save a note about this request, and do not repeat what was forgotten.
+**`next_step`** is for the agent, also from core. Always: "Tell the user `user_note`. Do not save a note about this request, and do not repeat what was removed." With `remaining`: "Read `remaining`. If one says the same thing, forget it. If it also holds other things, save it again without that part, with replaces. Then forget the first id again to check. Ask the user if you are not sure." With `similar`: "Read `similar`. If one says the same thing in other words, forget it." With a lost summary: "Tell the user that a session summary was lost." After a summary target: "Only this summary was removed. Facts from that session are still stored."
 
-When `remaining` is not empty, add: "These memories still contain it. If one says the same thing, forget it too (pass its id). If it also holds other things, save it again without that part, using replaces. Ask the user first if a memory is pinned or if you are not sure." When `similar` is not empty, add: "Read `similar`: if one says the same thing in other words, forget it too."
+The tool description repeats the first two sentences. SKILL.md alone is not enough.
 
-Put this in the result and the tool description, not only in SKILL.md. SKILL.md prose did not hold before (#563).
+### 4.4 Races and caches
 
-## 5. Core (`rust/totalreclaw-core`)
+- **Extraction already running.** Each local writer checks the ledger again just before it submits (section 5). No new locks.
+- **Digest.** The generation is the ledger file's modification time. `scheduleDigestRecompile` reads it at the start and again just before the store. If it changed, it stores nothing. The compile also leaves out every fact that hits a ledger entry (`mentions_forgotten`), because the subgraph can still list a row that was just removed.
+- **Recent writes.** Hermes: `ledger_for(client)`. Its entries hold only text today: keep the plaintext blob in each entry, and record session Crystals there too. MCP: add `entries(owner)` to `RecentWrites`. It holds no embeddings, so those rows get no cosine. Plugin: a new in-memory list of the blobs the sink stored in the last 15 minutes.
+- **Hermes write ledger:** call `.forget(id)` for each removed id. Never clear it: it also hides removed rows that the subgraph still lists.
+- **Plugin hot cache:** add `clear()`, which empties memory and deletes the file. Also reset `lastSearchTimestamp` and `lastQueryEmbedding` (`index.ts:318`). `tr forget` runs in another process: it deletes the file, and the gateway compares the ledger modification time before it uses the cache, and clears it on a change.
+- **Failed writes.** `write_failed`: take the ledger entry out, but only if this call added it. `write_unknown`: keep it.
 
-All rules are pure and go in core, with WASM and PyO3 bindings. JSON in, JSON out, like the existing `match_forgotten_json`.
+### 4.5 Plugin: `memory_forget`
 
-### 5.1 Additions to `forget_guard.rs`
+A new agent tool with `memory_id` (alias `fact_id`) and `confirm_token`, like the curation tools (`memory/native-memory.ts:261`). Add it to `contracts.tools` in `openclaw.plugin.json` and to `GATED_TOOL_NAMES` (`memory/tool-gating.ts:46`).
 
-**`mentions_forgotten(text, entries) -> Option<id>`**: does `text` contain the content of an entry? Needs no embedding.
+- The steps live in `memory/forget-op.ts` with injected I/O, like `curation-op.ts`. `tr forget` calls the same function. For a pinned memory `tr forget` changes nothing and says to use the tool.
+- Pinned confirmation: category `pinned_forget` in `memory/pin-confirm.ts`. Bind all its tokens to a user turn: count `before_agent_start` calls, and accept a token only if the count went up since it was issued. Gap to record: the count is per process, so a scheduled run or another conversation also raises it.
+- SKILL.md points to the tool.
 
-- `A` = `guard_tokens(entry)`, `B` = `guard_tokens(text)`.
-- Match when `A` is not empty, `B` adds no relation word (`adds_relation_word`), and either `A ⊆ B`, or `|A ∩ B| >= 2` and `2·|A ∩ B| >= |A|`.
-- If only the relation-word test fails, run the same test on each clause (`candidate_clauses`). So "User is vegetarian and their sister visits" matches, and "User's sister is vegetarian" does not.
+MCP cannot see user turns, so its 5-second rule stays (already in Known Gaps).
 
-**`is_forgotten_note(text, entries) -> bool`**: is `text` a note about a deletion? True for any unit of the text where:
+## 5. New writes must not bring it back
 
-- `is_forget_request(unit)` is true; or
-- the unit has a deletion word (forget/forgot/forgotten, delet-, remov-, eras-, purg-, wipe/wiped) **and** a memory word (memory, fact, record, entry, note, information, stored, remembered, vault, and plurals) **and** `mentions_forgotten(unit)`.
+One core function decides for every path: `check_forgotten_write(text, embedding, entries)` returns nothing, or one of:
 
-All three are needed. With an entry "User has a Facebook account", "User deleted their Facebook account" is a real fact and must stay storable.
+| Kind | Meaning | Automatic write | Explicit save by the agent |
+|---|---|---|---|
+| `request` | `is_forget_request` | drop | refuse: `stored: false`, `skipped: "forget_note"` |
+| `note` | a note that quotes the content (6.1) | drop | ask the user: the `restates_forgotten` confirmation |
+| `restates` | `match_forgotten` | drop | the same confirmation |
 
-**`split_units(text) -> Vec<String>`**: the sentence splitter. Move it from Python (`check_units`, `forget_guard.py:328`), without the 4-unit limit. The Python caller keeps its limit.
+A mention alone blocks nothing: "User works near the vet school" is a new fact. After a confirmed `restates`, the ledger entry is released, as Hermes does today. After a confirmed `note`, it is not. New Crystals go through `clean_summary` (6.2). Text with several sentences: check the whole text and each unit.
 
-`plan_forget_judge` calls `is_forgotten_note` where it calls `is_forget_request` now.
+| Client | Paths to guard |
+|---|---|
+| Hermes | Extraction, just before `remember_batch` (`lifecycle.py:1492`). Retry queue (`:2474`), including an entry that turns out to be on chain already: forget that one. Session Crystal (`:2769`). Import facts and import Crystals (`imports/engine.py`, both the batch and the single path). Mirror (`hermes/tools.py:663`). Explicit remember: before `_release_forgotten` (`tools.py:346`), which could release the entry when a note is saved. The present embedding and judge checks stay. |
+| Plugin | `storeExtractedFacts` (`index.ts:1582`), just before the submit. It covers extraction, the poller, imports and Crystals. `gateExplicitSave` (`memory/explicit-gate.ts:58`), before the `force` and duplicate logic. `tr remember` (`tr-cli.ts:355`): refuse all three kinds, because a separate process has no confirmation. |
+| MCP | `remember`, both `totalreclaw_debrief` branches (`index.ts:1458`) and the poller, against a list of what this process forgot. It is in memory only: after a restart only `request` works. Known gap. |
 
-### 5.2 New module `forget_sweep.rs`
+### 5.1 Ledger file (Hermes and plugin)
+
+Same file for both, so clients on one machine share it: `~/.totalreclaw/forgotten-<eoa>.enc`. The plugin derives the EOA once at start, as in `subgraph-store.ts:794`.
+
+- **Key and format come from #945.** The plugin never ships the old format.
+- **Lock:** a `<file>.lock` sentinel around read, change and write. Both languages have this code: `pairing/pair-session-store.ts:262` and `pair/session_store.py:253`.
+- **Temporary file:** a unique name (process id and random part), then rename.
+- **500 entries:** today the oldest entry is lost silently. Instead, entries beyond the newest 500 lose only their embedding. Exact and word rules keep working. No expiry.
+- **Unreadable file:** log a warning and store as usual. A forget then returns `reason: "ledger"`.
+- In the plugin, file access stays in a module without network code (scanner rule).
+
+## 6. Core (`rust/totalreclaw-core`)
+
+Pure functions with WASM and PyO3 bindings, JSON in and out, like `match_forgotten_json`. Hermes, MCP and the plugin raise their core pin. No Python fallback for the new functions.
+
+### 6.1 In `forget_guard.rs`
+
+**`mentions_forgotten(text, entries) -> Option<id>`.** Let `A` be `guard_tokens(entry)` and `B` be `guard_tokens(text)`. They *overlap* when `A` is not empty and (`A ⊆ B`, or `|A ∩ B| >= 2` and `2·|A ∩ B| >= |A|`).
+
+- No overlap: no mention.
+- Overlap and not `adds_relation_word(A, B)`: a mention.
+- Overlap and a new relation word: a mention only if one clause from `candidate_clauses` overlaps with `A` and adds no relation word itself. Ignore the clause's word count.
+
+**A hit** = `mentions_forgotten`, or equal `normalize_fact_text` (`write_gate.rs:105`).
+
+**`is_forgotten_note(text, entries) -> bool`.** True if one unit of the text is a mention and matches both, ignoring case:
+
+```
+\b(?:forget|forgot|forgotten|delete[ds]?|deleting|deletion|remove[ds]?|removing|removal|erase[ds]?|erasing|erasure|purge[ds]?|wipe[ds]?)\b
+\b(?:memory|memories|facts?|remembered|vault|stored information)\b
+```
+
+**`split_units(text)`.** The sentence splitter of `check_units` (`forget_guard.py:306-360`), without its 4-unit limit.
+
+**`check_forgotten_write`.** Section 5. Order: `request`, `note`, `restates`. `note` comes first, so that a confirmed note never releases the ledger entry.
+
+### 6.2 New `forget_sweep.rs`
 
 ```rust
-pub struct SweepTarget { pub id: String, pub text: String, pub embedding: Option<Vec<f64>>,
-                         pub session_id: Option<String>, pub created_at: i64 }
-pub struct SweepRow {
-    pub id: String,
-    pub kind: RowKind,              // Fact | Summary | Digest
-    pub pinned: bool,
-    pub text: String,
-    pub extra: Vec<String>,         // Fact: reasoning, entity names
-    pub lists: BTreeMap<String, Vec<String>>, // Summary: metadata string lists
-    pub embedding: Option<Vec<f64>>,
-    pub session_id: Option<String>,
-    pub created_at: i64,
+pub struct SweepRow { pub id: String, pub blob: String, pub cosine: Option<f64> }
+pub struct SweepPlan {
+    pub tombstone: Vec<String>,          // digest, copies, old notes, emptied summaries
+    pub rewrite: Vec<SummaryRewrite>,    // id, text, metadata, entities, reasoning, dropped
+    pub remaining: Vec<RemainingRow>,    // id, text, kind, pinned
+    pub similar: Vec<RemainingRow>,
 }
-pub enum SweepAction {
-    Tombstone { id: String, why: String },   // "copy" | "note" | "digest" | "summary_empty"
-    Rewrite { id: String, text: String, lists: BTreeMap<String, Vec<String>>, dropped: Vec<String> },
-    Remaining { id: String },
-    Similar { id: String },
-}
-pub fn plan_forget_sweep(targets: &[SweepTarget], rows: &[SweepRow], max_summaries: usize)
-    -> Vec<SweepAction>;
-pub fn forget_user_note(managed: bool, complete: bool) -> String;
+pub fn plan_forget_sweep(target: &ForgottenEntry, rows: &[SweepRow], clean_summaries: bool) -> SweepPlan;
+pub fn clean_summary(blob: &str, entries: &[ForgottenEntry]) -> Option<SummaryRewrite>; // None: nothing left
+pub fn forget_user_note(deleted: bool, reason: Option<&str>) -> String;
+pub fn forget_next_step(result_json: &str) -> String;
 ```
 
-Rules, first match wins. Target ids are skipped. "Hit" on a string = `mentions_forgotten`, or an exact match.
+`blob` is the decrypted JSON. Core reads kind, pin and texts from it, so clients do not. `cosine` is to the target, from `cosineSimilarity`; sending all embeddings would be too large. `clean_summaries` is false when the allowance is too low.
 
-| Row | Condition | Action |
+**Kinds.** Digest: category `dig`. Summary: `metadata.subtype == "session_crystal"` with any source, or type `summary` with source `derived` or `assistant`. All else is a Fact. Pinned: `pin_status == "pinned"` or `st == "p"` in the raw JSON.
+
+**Texts checked.** `text`, `reasoning`, entity names, and every string and string list in `metadata`, except `subtype`, `session_id`, `source_message_ids` and `import_source`. This includes `session_title`, `session_summary` and `files_affected`.
+
+First match wins. The target is skipped.
+
+| Row | Condition | Result |
 |---|---|---|
-| Digest | always | Tombstone |
-| Summary | no unit, list item or note hits | Similar if from the target's session, else nothing |
-| Summary | hits, pinned or over the cap | Remaining |
-| Summary | hits | Rewrite without the units and items that hit or are notes; Tombstone if no narrative unit is left |
-| Fact | pinned, and a hit, a note or `match_forgotten` matches | Remaining |
-| Fact | exact copy, or `is_forgotten_note` | Tombstone |
-| Fact | text or `extra` hits, or `match_forgotten` matches | Remaining |
-| Fact | cosine >= 0.63 | Similar |
+| Digest | always | tombstone |
+| Summary | no hit | nothing |
+| Summary | hit, and pinned, over 10, or `clean_summaries` false | remaining |
+| Summary | hit | rewrite, or tombstone if `clean_summary` returns `None` |
+| Fact | hit and pinned | remaining |
+| Fact | text equal by `normalize_fact_text` | tombstone |
+| Fact | hit and `is_forget_request` | tombstone |
+| Fact | hit, or the `paraphrase` rule of `match_forgotten` (it needs only the cosine) | remaining |
+| Fact | cosine >= 0.63, best 3 | similar |
 
-`RowKind::Summary` = v1 type `summary` or `metadata.subtype == "session_crystal"`, **and** source `derived` or `assistant`. A summary the user wrote is a Fact. The client sets the kind. All string lists in the metadata are checked, except `source_message_ids`.
+**`clean_summary`.** Split `text` and string metadata into units. Drop units and list items that hit, or for which `is_forget_request` is true. Remove empty keys. If `text` is empty, take the first string left in `session_summary`, `key_outcomes`, `lessons`, `open_threads`, `topics_discussed`. If there is none, return `None`.
 
-The digest is always dropped because a paraphrase inside it cannot be excluded, and the plugin compiles a new one by itself (`digest/digest-sync.ts:540`). Every client does this, because Hermes and the plugin can share a vault.
+### 6.3 Vectors
 
-### 5.3 Addition to `write_gate.rs`
+Add `mention_cases`, `note_cases`, `unit_cases` and `write_cases` to `tests/parity/fixtures/forget-guard-v1.json`, and a new `forget-sweep-v1.json`. Rust, PyO3 and WASM read the same files. These values come from a throwaway script on the present Python tokenizer:
 
-**`is_change_statement(text) -> bool`**: a whole-word match on: no longer, anymore, used to, previously, formerly, instead, changed, switched, swapped, moved to/from, quit, stopped, gave up, dropped, replaced, now. Used in section 7.
+| Forgotten | Text | mention | note | request |
+|---|---|---|---|---|
+| User wants to get a scuba diving certification | User explicitly requested that memories about wanting a scuba diving certification be permanently deleted and never stored again. | yes | yes | no |
+| same | The session covered scuba certification planning and a trip budget. | yes | no | no |
+| same | The user planned a trip budget for the autumn. | no | no | no |
+| same | docs/scuba-certification-plan.md | yes | no | no |
+| User has no dietary restrictions | Previous 'no dietary restrictions' fact was deleted at user request; do not assume anything about their diet. | yes | yes | no |
+| same | User asked to delete a note about their diet. | no | no | no |
+| User enjoys birdwatching | User drinks rooibos tea in the morning, enjoys birdwatching, and wants compressed hours. | yes | no | no |
+| User is vegetarian | User's sister is vegetarian | no | no | no |
+| same | User is vegetarian and their sister visits in May | yes | no | no |
+| same | User is not vegetarian | yes | no | no |
+| User has a Facebook account | User deleted their Facebook account | yes | no | no |
+| User uses Notion | User deleted old notes in Notion | yes | no | no |
+| User works as a vet assistant | User asked to forget that they work as a vet assistant | no | no | yes |
+| same | User works near the vet school | yes | no | no |
 
-### 5.4 Vectors
+Sweep vectors: "User is not vegetarian" and "User has 4 kids" (forgotten: 3 kids) go to remaining, never tombstone; a copy that differs only in the final full stop; a pinned copy; a hit only in `topics_discussed`, `session_summary` or `files_affected`; an imported Crystal whose title hits; an emptied Crystal; 11 Crystals; a digest; a target without tokens ("User is 36").
 
-Extend `tests/parity/fixtures/forget-guard-v1.json` with `mention_cases`, `note_cases` and `unit_cases`. Add `forget-sweep-v1.json` and `change_cases` in `write-gate-v1.json`. Rust, PyO3 and WASM read the same files.
+## 7. Tests
 
-The rules were tried on these texts with a throwaway script on top of the current Python tokenizer. Each gave the value shown.
+Per client, with fake I/O:
 
-| Forgotten | Text | mention | note |
-|---|---|---|---|
-| User wants to get a scuba diving certification | User explicitly requested that memories about wanting a scuba diving certification be permanently deleted and never stored again. | yes | yes |
-| same | The session covered scuba certification planning and a trip budget. | yes | no |
-| same | The user planned a trip budget for the autumn. | no | no |
-| User has no dietary restrictions | Previous 'no dietary restrictions' fact was deleted at user request; do not assume anything about their diet. | yes | yes |
-| same | User asked to delete a note about their diet. | no | no |
-| User enjoys birdwatching | User drinks rooibos tea in the morning, enjoys birdwatching, and wants compressed hours. | yes | no |
-| same | User asked about birdwatching binoculars. | no | no |
-| User is vegetarian | User's sister is vegetarian | no | no |
-| same | User is vegetarian and their sister visits in May | yes | no |
-| same | User avoids meat | no | no |
-| User has a Facebook account | User deleted their Facebook account | yes | no |
-| User works as a vet assistant | User works near the vet school | yes | no |
-
-The last row is a false alarm we accept: the fact is shown to the agent, not deleted.
-
-`is_change_statement` gave true for "User changed jobs: now works at Saffron Works (previously Northwind)" and "User dropped birdwatching and took up cello instead", and false for "User works at Saffron Works" and "User has used Rust to build a parser".
-
-Sweep vectors must also cover: a negated copy and a changed number (both Remaining, not Tombstone), a pinned exact copy, a Crystal with a hit only in `topics_discussed`, a Crystal left empty, more than `max_summaries` Crystals, a digest, and a target with no tokens ("User is 36").
-
-## 6. New writes that bring it back (a)
-
-The same two rules at every write path:
-
-- **Automatic write** (extraction, queued drain, mirror, poller): drop it when `is_forgotten_note`, or when the existing restatement check matches. A mention alone does **not** block an automatic fact: "User works near the vet school" is a new fact.
-- **Crystal:** drop each unit and list item that is a hit or a note.
-- **Explicit save by the agent:** when `is_forgotten_note`, store nothing and return `stored: false`, `skipped: "forget_note"`, and the first `next_step` sentence above. No override token: such a note is never a memory. An explicit save that restates the fact itself keeps the present Hermes flow: the user is asked (`forgotten_confirm.py`).
-
-| Client | Change |
-|---|---|
-| Hermes | `_restates_forgotten` (`lifecycle.py:515`) and `_scrub_crystal` (`:2623`) use the new rules. `remember` (`hermes/tools.py`) refuses the note; today `forgotten_confirm.py` lets it pass on purpose. Port the new functions to the Python fallback. |
-| Plugin | New ledger with the same path, format and limits as Hermes, so two clients on one machine share it: `~/.totalreclaw/forgotten-<eoa>.enc`. Check it in `storeExtractedFacts` (`index.ts:1582`), which also stores Crystals, and in `gateExplicitSave` (`memory/explicit-gate.ts:58`). Check again just before submitting. An unreadable ledger logs a warning and does not block writes. |
-| MCP | No ledger file. `is_forget_request` needs none. For the rest, keep the texts forgotten by this process in memory and use them in `remember`, `debrief` and the poller. |
-
-If [#945](https://github.com/graphprotocol/totalreclaw/issues/945) lands first, the plugin uses its new key and format. If not, both clients change together there.
-
-The plugin's file access goes through `fs-helpers.ts`, in a file with no network code (scanner rule).
-
-### 6.1 Plugin: `memory_forget` tool
-
-Add an agent tool `memory_forget` (`fact_ids`, `confirm_token`), next to the curation tools in `memory/native-memory.ts:261` and in `contracts.tools` in `openclaw.plugin.json`. Reasons: the ledger, digest and hot cache live in the gateway process; the pinned check needs a confirmation flow, which exists for tools (`memory/pin-confirm.ts`); and agents confuse `tr` with the coreutils command (#928).
-
-Put the steps in `memory/forget-op.ts` with injected I/O, like `curation-op.ts`. `tr forget` calls the same function and stays as a manual command. SKILL.md:101 and :103 point to the tool.
-
-Do not reuse `exportAllFacts` (`cli/tr-cli-export-helper.ts:48`) for step 2 as it is: it returns a partial list when a page fails.
-
-### 6.2 MCP minimum for launch
-
-- Managed forget runs section 4.1 with the core planner.
-- Notes are refused, as above.
-- Self-hosted `query` forget **deletes nothing**. It returns the matches (id, text) and asks for ids. Self-hosted forget by id stays a single delete and returns `complete: false` with `reason: "not_checked"`; the sweep there is later work.
-- Known gap to record: after a restart MCP does not remember what was forgotten.
-
-## 7. Changed facts (c)
-
-A change is not a forget. History is fine ("previously at Northwind"), and so are dated Crystals. The property: **no active fact, other than a summary, still gives the old value as current.**
-
-The job change in #946 was not close enough to the old fact for a similarity threshold. So do not use one. Ask instead.
-
-**Explicit save, all three clients.** After the present duplicate gate allows a store, if `is_change_statement(text)` and the call has neither `replaces` nor `force`: store nothing, and return the 5 closest candidates that the gate has already loaded (no more reads):
-
-```json
-{"stored": false, "possible_update": true,
- "candidates": [{"id": "…", "text": "…", "pinned": false}],
- "reason": "This looks like a change. If it makes one of these out of date, call again with replaces=<id> (or a list of ids). replaces removes the whole old memory, so keep anything in it that is still true. If none is out of date, call again with force=true."}
-```
-
-- No candidates: store as today.
-- `replaces` accepts a list, max 5. Old facts are tombstoned after the new one passed every check, as today. Pinned ones go through the confirmation. The token is bound to the ids and the new text.
-- If loading candidates fails, store as today and add `not_checked: true` to the result.
-
-A wrong guess costs one more tool call and no write.
-
-**Automatic extraction.** Add to Rule 1 of the extraction prompt: "One topic per memory. Split a sentence about a drink, a hobby and a work schedule into three." It goes in core `src/prompts/` and in the plugin's own copy in `extraction/extractor.ts`, for both the normal and the compaction prompt. A fact with one topic can be replaced cleanly.
-
-The plugin also needs #930: today an unjudged update pair at >= 0.85 is dropped, so the new value is lost. That fix has its own issue and must land for launch. #887 is a rare loss of a memory, not a privacy leak, and does not block launch.
-
-## 8. Tests
-
-Unit and parity: the vectors in 5.4, plus these per client, with fake I/O:
-
-1. a failed page changes nothing;
+1. a failed page changes nothing; the same payload id on two pages counts once;
 2. a pinned target or copy is not touched;
-3. a quota refusal falls back to the target alone, once;
-4. the ledger entry exists before submit, and is gone after a certain failure;
-5. a `[tombstone, new]` pair is never split;
-6. a rewritten Crystal keeps all other metadata;
-7. a result with `remaining` never says `complete: true`;
-8. a forget during a running extraction does not let the fact back in.
+3. write 2 is not sent when write 1 failed; a failed write 2 is reported as lost; with too low an allowance summaries are untouched;
+4. the ledger entry exists before write 1; after a failure it is gone only if this call added it;
+5. a cleaned Crystal keeps every field in 4.1;
+6. each `reason` in 4.3 gives `complete: false`;
+7. the fact does not come back through a running extraction, a queued retry or a digest compile;
+8. each path in section 5 drops or asks;
+9. plugin: the hot cache is empty after `memory_forget` and after `tr forget`.
 
-**Staging E2E**, one scenario per client, against `https://api-staging.totalreclaw.xyz` with `X-TotalReclaw-Test: true` and a phrase generated in memory. Decrypt **all active rows** for the check, digest included. Do not use the export tool for it. The write gate stops an exact copy, so write the copy and the Crystal with the client library's store function.
+**Staging E2E,** one per client, on `https://api-staging.totalreclaw.xyz` with `X-TotalReclaw-Test: true` and a phrase made in memory. Check by decrypting **all active rows**, digest included. Export is not enough. Write the copy and the Crystal with the library store function, because the write gate stops copies.
 
 | Step | QA invariant |
 |---|---|
-| Store a scuba fact, an exact copy, a birdwatching multi-topic fact and an unrelated fact. Write a Crystal that mentions scuba in one sentence and in `topics_discussed`. On the plugin, compile a digest. | |
-| Forget scuba. Expect `complete: true`, the copy removed, the Crystal rewritten, the unrelated fact unchanged. | forgotten fact not in vault |
-| Try to save the two notes from #934. Expect `skipped: "forget_note"`. | forgotten fact not in vault |
-| Forget birdwatching. Expect `complete: false` with the multi-topic fact in `remaining`. Save it again without the hobby through `replaces`. Forget again by the same id: `complete: true` (Hermes, plugin). | forgotten fact not in vault |
-| New session: ask about scuba. The recalled context and the injected digest do not contain it. | forgotten fact not in chat |
-| Save the job change without `replaces`. Expect `possible_update`. Save with `replaces`. The old job is inactive. | changes superseded |
+| Store: a scuba fact, a copy, a birdwatching fact, a fact with birdwatching and two other topics, an unrelated fact, a Crystal that names scuba in one sentence and in `topics_discussed`. Plugin: compile a digest. | |
+| Forget scuba: `complete: true`, copy gone, Crystal cleaned, unrelated fact unchanged. | forgotten fact not in vault |
+| Save the two notes from #934: the tool asks, nothing is stored. | forgotten fact not in vault |
+| Forget birdwatching: `complete: false`, the mixed fact is in `remaining`. Save it again without birdwatching, with `replaces`. Forget the same id again: `complete: true`. | forgotten fact not in vault |
+| New session, ask about scuba: neither the recalled context nor the digest has it. | forgotten fact not in chat |
 
-Then the simulated-user QA run (#920) on Hermes and OpenClaw must pass these three invariants.
+The simulated-user QA ([#920](https://github.com/graphprotocol/totalreclaw/issues/920)) must then pass these invariants. "Changes superseded" belongs to section 8.
+
+## 8. Changed facts (#946): separate, built last
+
+This does not block the forget PRs. The property: no active fact, other than a summary, still gives the old value as current. History ("previously at Northwind") is fine.
+
+**Explicit save.** The texts in #946 were too far apart for a similarity threshold, so ask. After the duplicate gate allows the store, if core `is_change_statement(text)` is true and the call has neither `replaces` nor `force`, store nothing and return `possible_update: true` with up to 5 candidates (`id`, `text`, `pinned`) and:
+
+> This looks like a change. If it makes one of these out of date, call again with replaces=<id>. That removes the whole old memory, so keep what is still true in the new text. If none is out of date, call again with force=true.
+
+Candidates are the rows the gate already loaded, without summaries and digests, sorted by cosine. Rows without an embedding come last, in the loaded order. No candidates: store.
+
+`is_change_statement`, in `write_gate.rs`, ignoring case:
+
+```
+\b(?:no longer|any ?more|used to (?:work|live|be|have)|previously|formerly|changed|switched|swapped|moved (?:to|from)|quit|gave up|replaced)\b
+\binstead\s*(?:[.,;!?]|$)
+```
+
+| Text | Change |
+|---|---|
+| User changed jobs: now works at Saffron Works (previously Northwind) | yes |
+| User dropped birdwatching and took up cello instead | yes |
+| User prefers tea instead of coffee | no |
+| User is working on the Q4 report right now | no |
+| User is used to cold weather | no |
+
+"Instead" counts only at the end of a clause. Without it, the hobby change in #946 is missed.
+
+**Extraction.** Add to Rule 1: "One topic per memory: a drink, a hobby and a work schedule are three memories." Six places: core `src/prompts/extraction.md` and `compaction.md`, and both prompts in `skill/plugin/extraction/extractor.ts` and `mcp/src/extraction/extractor.ts`.
+
+**#930** must land with this: today the plugin drops an update pair that the judge did not answer.
+
+**E2E:** save the job change without `replaces`: `possible_update`. Save with `replaces`: the old job is inactive. Invariant: changes superseded.
 
 ## 9. PRs
 
-| # | PR | Depends on | Launch |
+| # | PR | Needs | Blocks launch |
 |---|---|---|---|
-| 1 | Core: section 5, bindings, vectors | none | **yes** |
-| 2 | Hermes: note rule at all write paths, explicit refusal, Python fallback (6) | none (fallback); core RC later | **yes** |
-| 3 | Hermes: forget sweep, result, failure reasons from `forget_fact` (4) | 1 | **yes** |
-| 4 | Plugin: ledger and guard in the sink, `memory_save` and Crystals (6) | 1 | **yes** |
-| 5 | Plugin: `memory_forget`, sweep, digest and hot cache (4, 6.1) | 4 | **yes** |
-| 6 | MCP: sweep, note refusal, `query` returns matches (6.2) | 1 | **yes** |
-| 7 | All three: `possible_update`, `replaces` list, prompt rule (7) | 1 | **yes** |
-| 8 | Staging E2E scripts (8) | 3, 5, 6, 7 | **yes** |
+| 1 | Core: section 6, bindings, vectors | | yes |
+| 2 | Write guards and ledger: section 5; one commit or PR per client | 1 in a core release candidate; #945 for the plugin | yes |
+| 3 | Forget: section 4; one commit or PR per client | 2 | yes |
+| 4 | Staging E2E: section 7 | 3 | yes |
+| 5 | Changed facts: section 8 | 1 released, #930 | separate decision |
 
-PRs 3 to 7 need a published core release candidate that has PR 1. The plugin needs the functions from the package, so it has no fallback copy. If the installed core lacks them, Hermes uses its Python fallback, and MCP and the plugin return `complete: false` with `reason: "not_checked"`.
+Each PR updates its changelog and the CLAUDE.md matrix or Known Gaps. PR 3 updates "Forget a memory" in `docs/guides/memory-types-guide.md`.
 
-Each PR updates its changelog. PRs 5 to 7 update the CLAUDE.md matrix and Known Gaps. PR 3 updates the guide.
-
-**Not for launch:**
-
-- MCP ledger file, and sharing the ledger between machines.
-- Sweep on self-hosted servers.
-- An LLM that judges or rewrites facts inside the forget. Add a judge only if QA shows that agents ignore `remaining`.
-- Automatic UPDATE on a multi-topic fact: the judge replaces the whole old fact (`same_fact_judge.rs`, `resolve_judged_write`). The prompt rule makes this rare.
-- Vault app delete (`app/src/hooks/useVault.ts`): still one row. It should call the same planner.
+Later, not for launch: a persisted MCP ledger; an LLM judge inside a forget, only if QA shows that agents ignore `remaining`; the vault app's delete, which still removes one row.
 
 ## 10. Limits to state in the guide
 
-- The encrypted copy on the chain stays. Anyone who gets the keys can read it.
-- The current chat, the host's own transcripts and its memory files (`USER.md`, `MEMORY.md`) are not in the vault. A forget does not change them, and an agent can still quote them.
-- Another client or machine that is running can write the content again from its own conversation, because the ledger is local.
-- The rules compare words of 3 or more letters, and the note rule knows English only. Other languages get exact matches, shared words and `similar`.
-- A Crystal that says the same thing with other words is found only through `similar`.
+- The chain keeps the encrypted copy and its search tags.
+- The current chat, the host's transcripts and its memory files (`USER.md`, `MEMORY.md`) are outside the vault.
+- Another device that is running can write the content again. The ledger is local.
+- The rules compare words of 3 or more letters and do not fold word forms ("work" / "works"). A short fact with one common word gives false alarms. The relation words and the note rule are English only.
+- Content that exists only inside a mixed fact cannot be forgotten by id. The agent saves that fact again without it, with `replaces`. That is an update: no ledger entry and no sweep.
 
-## 11. Decisions that change what users see
+## 11. Only if self-hosted mode returns
+
+Self-hosted mode does not work today ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)). Until then `memory_forget` and the sweep return an error there. If it returns:
+
+- `query` forget in MCP deletes up to 50 matches without asking (`mcp/src/tools/forget.ts:92`). It must list them and delete nothing.
+- The server keeps the row and marks it inactive (`server/src/db/database.py:601`). `user_note` needs its own second sentence, and the docs that say the row is deleted are wrong.
+- The sweep needs an endpoint that lists all rows.
+
+## 12. Decisions that change what users see
 
 | # | Decision | Recommendation |
 |---|---|---|
-| D1 | A forget can answer "some memories still mention it" and need a second step | Yes. The alternative is to guess and delete too much, or to claim success. |
-| D2 | Earlier session summaries are edited automatically, and the user is told | Yes. |
-| D3 | A forget can use more than 1 unit of the monthly allowance; cap of 10 summaries (20 units) per call, then ask | Yes, and always show `writes_used`. Not charging for tombstones would be better for users, but that is a relay decision. |
-| D4 | The user always hears that an encrypted copy stays on the public blockchain | Yes, with the sentence in 4.5. Align the wording with [#927](https://github.com/graphprotocol/totalreclaw/issues/927). |
-| D5 | When reads are paused, a forget changes nothing and gives a retry time | Yes. It is simple to retry. Keeping the target active for up to an hour is the cost; #936 should make pauses rare. |
-| D6 | OpenClaw gets a `memory_forget` tool, and pinned memories need a confirmation there | Yes. |
-| D7 | Notes about deletions can never be saved, even if the user asks | Yes. A note that does not give the value can be saved, unless it is worded as a forget request. |
-| D8 | MCP self-hosted `query` forget lists matches instead of deleting them | Yes. It is a breaking change for scripts; put it in the changelog. |
-| D9 | Saving a change without `replaces` asks which old memory it replaces | Yes. It costs one more tool call. |
+| D1 | A forget can say "some other memories still mention it" and need a second step | Yes |
+| D2 | Session summaries are cleaned automatically, and one can be lost if a write fails | Yes |
+| D3 | A forget can use up to 40 units of the allowance (30 tombstones, 10 cleaned summaries); the result says how many | Yes |
+| D4 | The user always hears that an encrypted copy stays on the blockchain and that words may be recoverable | Yes |
+| D5 | While reads are paused, nothing is removed and the user can retry | Yes |
+| D6 | OpenClaw gets `memory_forget`, with confirmation for pinned memories | Yes |
+| D7 | A pure "user asked to forget X" note is refused; a note that quotes the content needs the user's yes | Yes |
+| D8 | One unreadable row makes every forget "not fully checked" | Yes, but see how often it happens in QA |
+| D9 | Saving a change without `replaces` asks which memory it replaces (section 8) | Yes, after the forget work |
