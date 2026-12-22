@@ -29,10 +29,14 @@
 
 import * as fs from 'node:fs';
 
-import { validateMnemonic } from '@scure/bip39';
-import { wordlist } from '@scure/bip39/wordlists/english.js';
-
 import { parseBundleV1, type DerivedBundleV1 } from './bundle.js';
+import {
+  NON_CANONICAL_MESSAGE,
+  PHRASE_CHECKSUM_MESSAGE,
+  PHRASE_LOST_MEMORIES_MESSAGE,
+  checkStoredPhrase,
+  type PhraseWarning,
+} from './phrase.js';
 import { CREDENTIALS_PATH } from '../cli/setup.js';
 
 /**
@@ -55,13 +59,22 @@ import { CREDENTIALS_PATH } from '../cli/setup.js';
  * `message` never contains any value from the file.
  */
 export class UnsupportedCredentialsError extends Error {
-  readonly reason: 'keychain_wrapped' | 'unknown_version';
-  constructor(reason: 'keychain_wrapped' | 'unknown_version', message: string) {
+  readonly reason: 'keychain_wrapped' | 'unknown_version' | 'bad_checksum' | 'non_canonical_whitespace';
+  /** Where the credential came from. An env var is not cleared by removing the file. */
+  readonly source: CredentialSource;
+  constructor(
+    reason: UnsupportedCredentialsError['reason'],
+    message: string,
+    source: CredentialSource = 'file',
+  ) {
     super(message);
     this.name = 'UnsupportedCredentialsError';
     this.reason = reason;
+    this.source = source;
   }
 }
+
+export type CredentialSource = 'env' | 'file';
 
 /** Hermes' v1 keychain marker (`credentials_wrap.py`): `"__keychain__:v1:0x<eoa>"`. */
 const KEYCHAIN_MARKER_PREFIX = '__keychain__:';
@@ -74,7 +87,7 @@ const KEYCHAIN_MESSAGE =
   'pairing here is blocked so it cannot replace that account.';
 
 export type ResolvedCredential =
-  | { kind: 'mnemonic'; mnemonic: string }
+  | { kind: 'mnemonic'; mnemonic: string; phraseWarning?: PhraseWarning }
   | { kind: 'bundle'; bundle: DerivedBundleV1 };
 
 export interface ResolveManagedCredentialOptions {
@@ -84,11 +97,33 @@ export interface ResolveManagedCredentialOptions {
   env?: NodeJS.ProcessEnv;
 }
 
-function isValidBip39Mnemonic(candidate: string): boolean {
-  const words = candidate.split(/\s+/);
-  if (words.length !== 12 && words.length !== 24) return false;
-  const allWordsValid = words.every((w: string) => wordlist.includes(w));
-  return validateMnemonic(candidate, wordlist) || allWordsValid;
+/**
+ * Classify a stored phrase (#926). `phrase` is already trimmed and is returned
+ * as it is. `undefined` means it is not a BIP-39 phrase at all.
+ *
+ * Throws `UnsupportedCredentialsError` for a wrong checksum (#942) and for a
+ * form this server cannot derive.
+ */
+function storedPhraseCredential(
+  phrase: string,
+  source: CredentialSource,
+): ResolvedCredential | undefined {
+  switch (checkStoredPhrase(phrase)) {
+    case 'valid':
+      return { kind: 'mnemonic', mnemonic: phrase };
+    case 'non_canonical_whitespace':
+      return { kind: 'mnemonic', mnemonic: phrase, phraseWarning: 'non_canonical_whitespace' };
+    case 'bad_checksum':
+      throw new UnsupportedCredentialsError(
+        'bad_checksum',
+        `${PHRASE_CHECKSUM_MESSAGE} ${PHRASE_LOST_MEMORIES_MESSAGE}`,
+        source,
+      );
+    case 'unreadable':
+      throw new UnsupportedCredentialsError('non_canonical_whitespace', NON_CANONICAL_MESSAGE, source);
+    default:
+      return undefined;
+  }
 }
 
 /**
@@ -146,7 +181,10 @@ export function resolveManagedCredential(
     } catch {
       // No file, unreadable, or not JSON — nothing to shadow, stay silent.
     }
-    return { kind: 'mnemonic', mnemonic: envPhrase.trim() };
+    // A value that is not a BIP-39 phrase at all is passed on; managed mode
+    // then stays unconfigured (`isDerivablePhrase`).
+    const phrase = envPhrase.trim();
+    return storedPhraseCredential(phrase, 'env') ?? { kind: 'mnemonic', mnemonic: phrase };
   }
 
   // 2/3. credentials.json
@@ -207,10 +245,7 @@ export function resolveManagedCredential(
   // 4. Legacy: plaintext {"mnemonic": "…"}.
   const mnemonicField = obj.mnemonic;
   if (typeof mnemonicField === 'string' && mnemonicField.trim().length > 0) {
-    const trimmed = mnemonicField.trim();
-    if (isValidBip39Mnemonic(trimmed)) {
-      return { kind: 'mnemonic', mnemonic: trimmed };
-    }
+    return storedPhraseCredential(mnemonicField.trim(), 'file');
   }
 
   return undefined;

@@ -66,8 +66,6 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { randomBytes } from 'node:crypto';
 
-import { validateMnemonic } from '@scure/bip39';
-import { wordlist } from '@scure/bip39/wordlists/english.js';
 
 import type { ToolContext } from './types.js';
 import type { UnusableCredentials } from '../dispatch.js';
@@ -81,6 +79,7 @@ import {
 import { resolvePairedSmartAccount } from '../smart-account-address.js';
 import { deriveAuthKey, computeAuthKeyHash } from '../cli/setup.js';
 import { redactedBundleSummary, type DerivedBundleV1 } from '../subgraph/bundle.js';
+import { isRefusedPhraseReason, phraseStatus } from '../subgraph/phrase.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -546,7 +545,7 @@ export async function runPairBackgroundTask(opts: {
   };
 
   const phraseUploadPromise = awaitPhraseUpload(opts.session, {
-    phraseValidator: (p: string) => validateMnemonic(p, wordlist),
+    phraseValidator: (p: string) => phraseStatus(p) === 'valid',
     resolveWalletAddress: opts.resolveWalletAddress ?? resolvePairedSmartAccount,
     completePairing: async ({ mnemonic }) => {
       const preserved = preserveIfReplacing();
@@ -759,6 +758,11 @@ export const CREDENTIALS_FILE_EXISTS_MESSAGE = ALREADY_CONFIGURED_MESSAGE;
 const REPLACE_USER_INSTRUCTION =
   'Tell the user: open this link yourself; the page warns that this replaces the account currently on this agent, so tick the box only if you want to replace it. Do not open or act on the page yourself.';
 
+export const ENV_PHRASE_REFUSED_MESSAGE =
+  'TOTALRECLAW_RECOVERY_PHRASE is set to a phrase TotalReclaw cannot use, and it takes ' +
+  "precedence over any pairing. Remove that variable from the MCP server's configuration and " +
+  'restart it, then pair.';
+
 export const REPLACE_NOT_SUPPORTED_MESSAGE =
   'This TotalReclaw relay needs updating before an account can be replaced: it cannot ask ' +
   'the user to confirm the replacement on the pairing page. No pairing was started and the ' +
@@ -775,6 +779,21 @@ export async function handlePair(
   opts: HandlePairOptions = {},
 ): Promise<{ content: Array<{ type: string; text: string }>; isError?: boolean }> {
   const credentialsPath = opts.credentialsPath ?? CREDENTIALS_PATH;
+
+  // A refused TOTALRECLAW_RECOVERY_PHRASE shadows any credentials.json, so a
+  // pairing would have no effect. Refuse before opening a session (#926).
+  const refused = opts.getUnusableCredentials?.();
+  if (refused && refused.source === 'env' && isRefusedPhraseReason(refused.reason)) {
+    return {
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify({ reason: refused.reason, message: ENV_PHRASE_REFUSED_MESSAGE }),
+        },
+      ],
+      isError: true,
+    };
+  }
 
   // Existing-credentials guard. Completing a fresh pair on a configured
   // install switches it (and every other client sharing credentials.json) to

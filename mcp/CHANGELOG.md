@@ -1,5 +1,16 @@
 # Changelog
 
+## [Unreleased]
+
+### Security
+- **A recovery phrase with a wrong BIP-39 checksum is now refused ([#942](https://github.com/graphprotocol/totalreclaw/issues/942), [#926](https://github.com/graphprotocol/totalreclaw/issues/926)).** Such phrases used to produce keys that changed on every restart. The server now starts unconfigured, says why on every tool call, and does not register or write. A phrase in `credentials.json` can be replaced with `totalreclaw_pair` (`replace=true`, confirmed on the pairing page). A phrase in `TOTALRECLAW_RECOVERY_PHRASE` must be removed from the MCP configuration first.
+- **The server no longer derives keys from a password in managed mode.** The Argon2id branch in `subgraph/crypto.ts` is gone. Self-hosted mode is unchanged.
+
+### Changed
+- **Stored phrases are used as they are and derive the same keys and address as before.** A phrase with unusual spacing that still works gets a warning in `totalreclaw_status`. A form the server cannot read (extra spaces, tabs or line breaks between the words) is refused with the reason.
+- **Phrases you type or pair are put into standard form first ([#944](https://github.com/graphprotocol/totalreclaw/issues/944))**, in `setup` and in pairing: lower case, single spaces. Pairing and `setup` accept 12, 15, 18, 21 or 24 words and check the checksum.
+- **Needs a `@totalreclaw/core` with `phraseStatus` and `canonicalPhrase`** (the first release after 2.8.0). Tests: `tests/phrase-checksum.test.ts`, `tests/phrase-checksum-surfaces.test.ts`.
+
 ## [3.8.0] - 2026-12-16
 
 ### Fixed
