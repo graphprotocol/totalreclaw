@@ -416,6 +416,18 @@ function applySponsorship(op: Record<string, any>, sponsorResult: Record<string,
     const value = sponsorResult?.[field];
     if (value != null) op[field] = value;
   }
+  if (typeof op.paymaster !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(op.paymaster)) {
+    throw new Error('The relay did not sponsor this write. Nothing was signed.');
+  }
+}
+
+/** A nonce answer must be a hex value of nonce key 0 (below 2^64). Empty means 0. */
+function checkedNonce(answer: unknown): string {
+  const nonce = !answer || answer === '0x' ? '0x0' : answer;
+  if (typeof nonce !== 'string' || !/^0x[0-9a-fA-F]{1,64}$/.test(nonce) || BigInt(nonce) >= 1n << 64n) {
+    throw new Error('The account nonce is not usable. Nothing was signed.');
+  }
+  return nonce;
 }
 
 // ---------------------------------------------------------------------------
@@ -644,7 +656,7 @@ async function submitFactOnChainLocked(
       }
 
       // Fetch fresh nonce for each attempt
-      const nonce = await fetchNonce();
+      const nonce = checkedNonce(await fetchNonce());
 
       // 6. Build unsigned UserOp (v0.7 fields, camelCase for Rust JSON serde)
       const unsignedOp: Record<string, any> = {
@@ -934,7 +946,7 @@ async function submitFactBatchOnChainLocked(
       }
 
       // Fetch fresh nonce for each attempt
-      const nonce = await fetchNonce();
+      const nonce = checkedNonce(await fetchNonce());
 
       // Build unsigned UserOp
       const unsignedOp: Record<string, any> = {

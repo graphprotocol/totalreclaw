@@ -54,18 +54,23 @@ function check(cond: boolean, name: string): void {
   }
 }
 
-async function write(payloads: Buffer[], deployed: boolean, more: boolean) {
-  const sent: any[] = [];
+async function write(
+  payloads: Buffer[],
+  deployed: boolean,
+  more: boolean,
+  opts: { sponsor?: Record<string, unknown>; nonce?: unknown; sent?: any[]; aa25Once?: boolean } = {},
+) {
+  const sent: any[] = opts.sent ?? [];
   const extra = more ? OTHER_VALUES : {};
   const price = { maxFeePerGas: '0x3b9aca00', maxPriorityFeePerGas: '0x3b9aca00' };
   const answers: Record<string, () => unknown> = {
     eth_getCode: () => (deployed ? '0x6001' : '0x'),
-    eth_call: () => '0x0',
+    eth_call: () => ('nonce' in opts ? opts.nonce : '0x0'),
     pimlico_getUserOperationGasPrice: () => ({ fast: { ...price, ...extra }, ...extra }),
     eth_estimateUserOperationGas: () => ({
       callGasLimit: '0x10000', verificationGasLimit: '0x10000', preVerificationGas: '0x10000', ...extra,
     }),
-    pm_sponsorUserOperation: () => ({ ...SPONSOR, ...extra }),
+    pm_sponsorUserOperation: () => opts.sponsor ?? { ...SPONSOR, ...extra },
     eth_getUserOperationReceipt: () => ({ success: true, receipt: { transactionHash: '0xabc' } }),
   };
   const original = globalThis.fetch;
@@ -74,6 +79,11 @@ async function write(payloads: Buffer[], deployed: boolean, more: boolean) {
     let result: unknown;
     if (req.method === 'eth_sendUserOperation') {
       sent.push(req.params[0]);
+      if (opts.aa25Once && sent.length === 1) {
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, error: { code: -32500, message: 'AA25 invalid account nonce' } }), {
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
       result = `0x${'e'.repeat(64)}`;
     } else {
       result = answers[req.method]?.() ?? null;
@@ -135,5 +145,57 @@ for (const [path, payloads] of [['single', ONE], ['batch', TWO]] as const) {
     }
   }
 }
+
+/** A write that must be refused: the fixed error, and nothing sent. */
+async function refused(name: string, payloads: Buffer[], opts: { sponsor?: Record<string, unknown>; nonce?: unknown }, message: string) {
+  const sent: any[] = [];
+  let error = '';
+  try {
+    await write([...payloads], true, false, { ...opts, sent });
+  } catch (err) {
+    error = err instanceof Error ? err.message : String(err);
+  }
+  check(error.includes(message), `${name}: refused with the fixed text`);
+  check(sent.length === 0, `${name}: nothing sent`);
+}
+
+const NOT_SPONSORED = 'The relay did not sponsor this write. Nothing was signed.';
+const BAD_NONCE = 'The account nonce is not usable. Nothing was signed.';
+const { paymaster: _paymaster, ...NO_PAYMASTER } = SPONSOR;
+
+for (const [path, payloads] of [['single', ONE], ['batch', TWO]] as const) {
+  for (const [label, sponsor] of [
+    ['missing', NO_PAYMASTER],
+    ['null', { ...SPONSOR, paymaster: null }],
+    ['too short', { ...SPONSOR, paymaster: '0x1234' }],
+    ['not hex', { ...SPONSOR, paymaster: `0x${'zz'.repeat(20)}` }],
+    ['not a string', { ...SPONSOR, paymaster: 5 }],
+  ] as const) {
+    await refused(`${path}, paymaster ${label}`, [...payloads], { sponsor }, NOT_SPONSORED);
+  }
+  for (const [label, nonce] of [
+    ['with a non-zero key', `0x1${'0'.repeat(16)}`],
+    ['too long', `0x${'0'.repeat(65)}`],
+    ['not hex', '0xzz'],
+    ['not a string', 5],
+  ] as const) {
+    await refused(`${path}, nonce ${label}`, [...payloads], { nonce }, BAD_NONCE);
+  }
+  // A null field of a sponsor answer leaves the client's own value in place.
+  const kept = await write([...payloads], true, false, { sponsor: { ...SPONSOR, maxFeePerGas: null } });
+  check(kept[0]?.maxFeePerGas === '0x3b9aca00', `${path}, null fee field: own value kept`);
+  for (const [label, nonce, expected] of [
+    ['a 32-byte word', `0x${'0'.repeat(63)}5`, `0x${'0'.repeat(63)}5`],
+    ['the largest of key 0', `0x${'f'.repeat(16)}`, `0x${'f'.repeat(16)}`],
+    ['empty', '', '0x0'],
+    ['0x', '0x', '0x0'],
+  ] as const) {
+    const sent = await write([...payloads], true, false, { nonce });
+    check(sent[0]?.nonce === expected, `${path}, nonce ${label}: used`);
+  }
+}
+
+// AA25 is still retried with a fresh nonce.
+check((await write([...ONE], true, false, { aa25Once: true })).length === 2, 'AA25: sent again');
 
 console.log(`# ${passed} passed, ${failed} failed`);
