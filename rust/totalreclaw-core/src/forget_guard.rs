@@ -53,7 +53,7 @@
 //!      meat) and always orders the lentil curry near Bolhão" against "User is
 //!      vegetarian." (internal Hermes QA of 2.6.0rc1, H13). A clause is the
 //!      stretch of the candidate between `( ) [ ] { } , ; : . ! ? — –`, the
-//!      literal ` - ` (space, hyphen, space) and the whole words `and`, `but`,
+//!      a line break, the literal ` - ` (space, hyphen, space) and the whole words `and`, `but`,
 //!      `so`, `because`, `while`, `which`, `who` (case-insensitive). A clause
 //!      matches when its content-token set EQUALS the forgotten text's
 //!      non-empty token set AND the clause has more words than that set. Words
@@ -149,7 +149,7 @@ const CLAUSE_CONJUNCTIONS: &[&str] = &["and", "but", "so", "because", "while", "
 
 /// Characters that end a clause.
 const CLAUSE_PUNCTUATION: &[char] = &[
-    '(', ')', '[', ']', '{', '}', ',', ';', ':', '.', '!', '?', '—', '–',
+    '(', ')', '[', ']', '{', '}', ',', ';', ':', '.', '!', '?', '—', '–', '\n', '\r',
 ];
 
 /// Words ignored when comparing content tokens. Sorted; lookups use binary
@@ -783,9 +783,10 @@ const ABBREVIATIONS: &[&str] = &[
     "i.e.",
 ];
 
-/// Quotes and brackets that can stand between a full stop and the space.
+/// Quotes, brackets and Markdown marks that can stand between a full stop and
+/// the space.
 const CLOSERS: &[char] = &[
-    '"', '\'', ')', ']', '}', '\u{2019}', '\u{201D}', '\u{00BB}', '\u{203A}',
+    '"', '\'', ')', ']', '}', '\u{2019}', '\u{201D}', '\u{00BB}', '\u{203A}', '*', '_', '`',
 ];
 const OPENERS: &[char] = &['"', '\'', '(', '[', '{', '\u{2018}', '\u{201C}', '\u{00AB}', '\u{2039}'];
 /// Full stop, exclamation and question mark of Chinese and Japanese text.
@@ -905,30 +906,60 @@ pub fn split_units(text: &str) -> Vec<&str> {
         .collect()
 }
 
+/// True when `word` can be compared with its endings removed: at least 3
+/// letters, one of them a vowel.
+fn keeps(word: &str) -> bool {
+    word.chars().count() >= 3 && word.contains(|c| "aeiouy".contains(c))
+}
+
 /// A word without its ending, so that the forms of a word meet: "take" and
-/// "takes", "plan" and "planning". Removes one of `ing`, `ed`, `es`, `s`, then
-/// a final `e`, then halves a double end consonant. A step applies only when at
-/// least 3 letters with a vowel stay. A token with a digit is not folded. For
-/// [`found_in`] only: unrelated words can meet ("new", "news").
-fn fold_word(token: &str) -> &str {
+/// "takes", "meeting" and "meetings", "allergy" and "allergies". `-ies`,
+/// `-ied` and `-ie` become `y`. Else a plural `s` goes first, then `ing` or
+/// `ed`, then a final `e`, then half of a double end consonant. A step applies
+/// only when at least 3 letters with a vowel stay. A token with a digit is not
+/// folded. For [`found_in`] only: unrelated words can meet ("new", "news").
+fn fold_word(token: &str) -> String {
     if token.chars().any(char::is_numeric) {
-        return token;
+        return token.to_string();
     }
-    let vowel = |c: char| "aeiouy".contains(c);
-    let keeps = |s: &&str| s.chars().count() >= 3 && s.contains(vowel);
-    let mut word = ["ing", "ed", "es", "s"]
+    let with_y = ["ies", "ied", "ie"]
         .iter()
         .filter_map(|ending| token.strip_suffix(ending))
-        .find(keeps)
-        .unwrap_or(token);
-    word = word.strip_suffix('e').filter(keeps).unwrap_or(word);
+        .map(|stem| format!("{stem}y"))
+        .find(|w| keeps(w));
+    if let Some(word) = with_y {
+        return word;
+    }
+    let strip = |word, ending: &str| str::strip_suffix(word, ending).filter(|s| keeps(s));
+    let mut word = strip(token, "s").unwrap_or(token);
+    word = strip(word, "ing")
+        .or_else(|| strip(word, "ed"))
+        .unwrap_or(word);
+    word = strip(word, "e").unwrap_or(word);
+    let vowel = |c: char| "aeiouy".contains(c);
     let mut end = word.chars().rev();
     match (end.next(), end.next()) {
         (Some(a), Some(b)) if a == b && a.is_ascii_alphabetic() && !vowel(a) => {
-            Some(&word[..word.len() - 1]).filter(keeps).unwrap_or(word)
+            strip(word, &word[word.len() - 1..]).unwrap_or(word)
         }
         _ => word,
     }
+    .to_string()
+}
+
+/// The words `word` can be the plural of, or `word` itself. "cares" is "care",
+/// while "boxes" is "box" or "boxe", and both forms are kept.
+fn singulars(word: &str) -> Vec<&str> {
+    let Some(one) = word.strip_suffix('s').filter(|w| keeps(w)) else {
+        return vec![word];
+    };
+    let mut out = vec![one];
+    if let Some(stem) = one.strip_suffix('e') {
+        if keeps(stem) && (["s", "x", "z", "ch", "sh", "o"].iter()).any(|e| stem.ends_with(e)) {
+            out.push(stem);
+        }
+    }
+    out
 }
 
 /// Words grouped by their folded form.
@@ -937,25 +968,28 @@ type Forms = BTreeMap<String, Vec<String>>;
 fn forms(tokens: &BTreeSet<String>) -> Forms {
     let mut out = Forms::new();
     for t in tokens {
-        out.entry(fold_word(t).to_string())
-            .or_default()
-            .push(t.clone());
+        out.entry(fold_word(t)).or_default().push(t.clone());
     }
     out
 }
 
 /// The one comparison of words, used by the mention test and the tag rule:
 /// `word` meets a word of `others` with the same folded form, unless one of the
-/// two is exactly the other plus "e" ("car" / "care").
+/// two is exactly the other plus "e", plural or not ("cars" / "care").
 fn found_in(word: &str, others: &Forms) -> bool {
     others
-        .get(fold_word(word))
+        .get(&fold_word(word))
         .is_some_and(|same| meets(word, same))
 }
 
 fn meets(word: &str, same: &[String]) -> bool {
-    same.iter()
-        .any(|o| o.strip_suffix('e') != Some(word) && word.strip_suffix('e') != Some(o.as_str()))
+    let ones = singulars(word);
+    same.iter().any(|o| {
+        singulars(o).iter().any(|b| {
+            ones.iter()
+                .any(|a| b.strip_suffix('e') != Some(*a) && a.strip_suffix('e') != Some(*b))
+        })
+    })
 }
 
 /// The tokens of one forgotten entry, computed once.
@@ -1060,19 +1094,23 @@ impl Needle<'_> {
 }
 
 /// `a` is the forgotten text's words, `b` the other text's. Forms of one word
-/// count once.
+/// count once: "plan" and "planning" are one word, "cap" and "cape" are two.
 fn overlaps(a: &Forms, b: &Forms) -> bool {
-    if a.is_empty() {
-        return false;
+    let (mut total, mut shared) = (0, 0);
+    for (form, words) in a {
+        // One word of each set of forms that meet each other.
+        let mut distinct: Vec<&String> = Vec::new();
+        for word in words {
+            if !distinct.iter().any(|d| meets(word, std::slice::from_ref(*d))) {
+                distinct.push(word);
+            }
+        }
+        total += distinct.len();
+        if let Some(same) = b.get(form) {
+            shared += distinct.iter().filter(|w| meets(w, same)).count();
+        }
     }
-    let shared = a
-        .iter()
-        .filter(|(form, words)| {
-            b.get(*form)
-                .is_some_and(|same| words.iter().any(|w| meets(w, same)))
-        })
-        .count();
-    shared == a.len() || (shared >= 2 && shared * 2 >= a.len())
+    total > 0 && (shared == total || (shared >= 2 && shared * 2 >= total))
 }
 
 /// One text, prepared to be compared with several needles.

@@ -32,7 +32,7 @@
 //! 9. Show the agent `dropped`, for `rewrite` and for `emptied`.
 //! 10. Call [`rows_hits`] with at most 200 rows at a time.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -338,7 +338,8 @@ fn read_row(blob: &str) -> Row {
         RowKind::Fact
     };
 
-    let text = string(&obj, text_key(&obj));
+    // Blank text says nothing about what the row is about: it cannot be judged.
+    let text = string(&obj, text_key(&obj)).filter(|t| !t.trim().is_empty());
     let mut checked: Vec<String> = text.iter().cloned().collect();
     let readable = strings_of(&obj, &mut checked);
 
@@ -413,6 +414,8 @@ struct Cleaner<'a> {
     /// Take everything: lists what an emptied summary held.
     all: bool,
     dropped: Vec<String>,
+    /// What `dropped` holds, to add each entry once.
+    seen: HashSet<String>,
 }
 
 impl Cleaner<'_> {
@@ -421,15 +424,15 @@ impl Cleaner<'_> {
     }
 
     fn record(&mut self, removed: &str) {
-        if !self.dropped.iter().any(|d| d == removed) {
+        if self.seen.insert(removed.to_string()) {
             self.dropped.push(removed.to_string());
         }
     }
 
-    /// A list item or entity name: it hits, or the summary hits and all its
-    /// content words are in one forgotten fact.
+    /// A list item, entity name or role: it or one of its sentences hits, or
+    /// the summary hits and all its content words are in one forgotten fact.
     fn drops_item(&self, item: &str) -> bool {
-        if self.all || split_units(item).iter().any(|u| self.drops(u)) {
+        if self.drops(item) || split_units(item).iter().any(|u| self.drops(u)) {
             return true;
         }
         let words = guard::guard_tokens(item);
@@ -483,14 +486,15 @@ impl Cleaner<'_> {
         changed |= self.list_key(obj, entities, |item| {
             object(item.get()).as_ref().and_then(entity_name)
         });
+        changed |= self.entity_roles(obj, entities);
 
         if let Some(mut meta) = metadata(obj) {
             let keys: Vec<String> = meta.keys().cloned().collect();
             let mut meta_changed = false;
             for key in keys {
-                // Emptying lists content, not the codes that name the writer.
-                let code = self.all && matches!(key.as_str(), "agent_name" | "import_source");
-                if code || !Level::Metadata.holds_content(&key) {
+                // The names of the writer stay.
+                let writer = matches!(key.as_str(), "agent_name" | "import_source");
+                if writer || !Level::Metadata.holds_content(&key) {
                     continue;
                 }
                 meta_changed |= self.string_key(&mut meta, &key);
@@ -504,6 +508,39 @@ impl Cleaner<'_> {
                     Some(value) if !meta.is_empty() => obj.insert("metadata".to_string(), value),
                     _ => obj.remove("metadata"),
                 };
+            }
+        }
+        changed
+    }
+
+    /// Remove a forgotten role from each entity. The entity stays.
+    fn entity_roles(&mut self, obj: &mut Object, key: &str) -> bool {
+        let Some(mut items) = field::<Vec<Box<RawValue>>>(obj, key) else {
+            return false;
+        };
+        let mut changed = false;
+        for item in &mut items {
+            let Some(mut entity) = object(item.get()) else {
+                continue;
+            };
+            let mut edited = false;
+            for role in ["role", "r"] {
+                if let Some(value) = string(&entity, role).filter(|v| self.drops_item(v)) {
+                    self.record(&value);
+                    entity.remove(role);
+                    edited = true;
+                }
+            }
+            if edited {
+                if let Some(value) = raw(&entity) {
+                    *item = value;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            if let Some(value) = raw(&items) {
+                obj.insert(key.to_string(), value);
             }
         }
         changed
@@ -555,7 +592,9 @@ impl Cleaner<'_> {
 /// items and entity names made only of a forgotten fact's words go too. Keys
 /// left empty are removed.
 ///
-/// A summary whose `text` is missing or not a string is returned unchanged.
+/// The writer's names (`agent_name`, `import_source`) are never changed.
+/// A summary whose `text` is missing, blank or not a string is returned
+/// unchanged.
 ///
 /// `None` when no text is left: the summary is only removed, and no other
 /// field takes the text's place. Also `None` for a blob that is not a JSON
@@ -570,6 +609,7 @@ pub fn clean_summary(blob: &str, entries: &[ForgottenEntry]) -> Option<CleanedSu
         all: false,
         needles,
         dropped: Vec::new(),
+        seen: HashSet::new(),
     };
     let unchanged = || CleanedSummary {
         blob: blob.to_string(),
@@ -581,7 +621,7 @@ pub fn clean_summary(blob: &str, entries: &[ForgottenEntry]) -> Option<CleanedSu
 
     let text = text_key(&obj);
     // Nobody could read it, so it is not removed either.
-    if string(&obj, text).is_none() {
+    if string(&obj, text).map_or(true, |t| t.trim().is_empty()) {
         return Some(unchanged());
     }
     let changed = cleaner.clean(&mut obj);
@@ -605,6 +645,7 @@ fn contents(blob: &str) -> Vec<String> {
         hit: false,
         all: true,
         dropped: Vec::new(),
+        seen: HashSet::new(),
     };
     if let Some(mut obj) = object(blob) {
         cleaner.clean(&mut obj);
@@ -694,8 +735,12 @@ pub fn plan_forget_sweep(
     let conflicts = conflicting_ids(rows);
     let norm = normalize_fact_text(&target.text);
 
+    // A sentence without a content word cannot be found inside another text.
+    let weak = split_units(&target.text)
+        .iter()
+        .any(|u| guard::guard_tokens(u).is_empty());
     let mut plan = SweepPlan {
-        weak_target: needle.tokens.is_empty() || guard::has_unspaced_script(&target.text),
+        weak_target: needle.tokens.is_empty() || weak || guard::has_unspaced_script(&target.text),
         ..SweepPlan::default()
     };
     let mut batch = Batch::default();
@@ -716,8 +761,8 @@ pub fn plan_forget_sweep(
         }
         let row = read_row(&input.blob);
         // Two contents under one id: neither is known to be the row, so it is
-        // not touched.
-        if conflicts.contains(input.id.as_str()) && row.kind != RowKind::Digest {
+        // not touched. A digest goes only when every content is a digest.
+        if conflicts.contains(input.id.as_str()) {
             plan.unreadable.push(input.id.clone());
             continue;
         }
@@ -738,12 +783,14 @@ pub fn plan_forget_sweep(
                 }
             }
             RowKind::Fact => {
-                // A copy that also says something else is shown, not removed.
+                // A copy that also says something else, or holds a string that
+                // cannot be read, is shown, not removed.
                 if same
                     && !row.pinned
+                    && !(row.unreadable && object(&input.blob).is_some())
                     && other_content(&input.blob)
                         .iter()
-                        .all(|s| needles.hit(&Haystack::new(s)) || needles.is_sentence(s))
+                        .all(|s| needles.is_sentence(s) || normalize_fact_text(s) == norm)
                 {
                     removals.push((input, row));
                     continue;
@@ -874,11 +921,16 @@ fn other_content(blob: &str) -> Vec<String> {
     out
 }
 
-/// Ids that stand for two different contents.
+/// Ids that stand for two different contents, not all of them digests.
 fn conflicting_ids(rows: &[SweepRow]) -> BTreeSet<&str> {
     let mut first: BTreeMap<&str, &str> = BTreeMap::new();
-    rows.iter()
+    let two: BTreeSet<&str> = rows
+        .iter()
         .filter(|r| *first.entry(&r.id).or_insert(&r.blob) != r.blob)
+        .map(|r| r.id.as_str())
+        .collect();
+    rows.iter()
+        .filter(|r| two.contains(r.id.as_str()) && row_kind(&r.blob) != RowKind::Digest)
         .map(|r| r.id.as_str())
         .collect()
 }

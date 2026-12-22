@@ -72,6 +72,37 @@ fn sweep_vectors() {
     }
 }
 
+#[test]
+fn plan_output_vectors() {
+    let f = fixture("forget-sweep-v1.json");
+    for c in cases(&f, "plan_output_cases") {
+        let out = fs::plan_forget_sweep_json(
+            &c["target"].to_string(),
+            c["target_active"].as_bool().unwrap(),
+            &c["rows"].to_string(),
+        )
+        .unwrap();
+        let plan = parse(out);
+        let by_id = |key: &str, field: &str, json: bool| -> Value {
+            let items = plan[key].as_array().unwrap().iter();
+            Value::Object(
+                items
+                    .map(|i| {
+                        let value = if json {
+                            parse(s(&i[field]).to_string())
+                        } else {
+                            i[field].clone()
+                        };
+                        (s(&i["id"]).to_string(), value)
+                    })
+                    .collect(),
+            )
+        };
+        assert_eq!(by_id("rewrite", "blob", true), c["rewrite_blobs"]);
+        assert_eq!(by_id("remaining", "text", false), c["remaining_text"]);
+    }
+}
+
 /// A plan reduced to what the vectors state: ids, counts and flags.
 fn summarize(plan: &Value) -> Value {
     let pick = |key: &str, fields: &[&str]| -> Vec<Value> {
