@@ -1,0 +1,234 @@
+// scanner-sim: allow — test only, excluded from the npm tarball by `!**/*.test.ts`. It sets env vars, starts itself as a child and mocks the network.
+/**
+ * #970: only the gateway process resumes an import or starts the background
+ * poller, and an import has at most one running copy.
+ *
+ * Runs the real `register()`, the real command actions and the real import
+ * handler, with a mocked network and a temporary HOME. Each case runs in its
+ * own child process, because setup runs once per process.
+ *
+ * Run with: npx tsx import/import-resume.test.ts
+ */
+
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const IMPORT_ID = 'import-970';
+const EXPORT = JSON.stringify([{
+  title: 'tea',
+  mapping: {
+    a: { id: 'a', message: { author: { role: 'user' }, content: { parts: ['I like green tea a lot.'] }, create_time: 1 }, parent: null, children: ['b'] },
+    b: { id: 'b', message: { author: { role: 'assistant' }, content: { parts: ['Noted.'] }, create_time: 2 }, parent: 'a', children: [] },
+  },
+}]);
+
+const ACTIONS: Record<string, unknown[]> = {
+  'import status': [{ json: true }],
+  'import abort': ['no-such-import', { json: true }],
+  upgrade: [{ json: true }],
+  'import from': ['mem0', { content: '[{"id":"1","memory":"the user likes tea"}]', dryRun: true, json: true }],
+};
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+
+// ── child: the whole plugin, as the CLI or as the gateway loads it ──────────
+async function pluginChild(mode: string): Promise<void> {
+  let pollerTimers = 0;
+  const realInterval = globalThis.setInterval;
+  globalThis.setInterval = ((fn: () => void, ms?: number, ...a: unknown[]) => {
+    if (ms === 60_000) pollerTimers++;
+    return realInterval(fn, ms, ...a);
+  }) as typeof setInterval;
+  const realTimeout = globalThis.setTimeout;
+  // The poller's first tick is armed with setTimeout and then sets the interval.
+  globalThis.setTimeout = ((fn: () => void, ms?: number, ...a: unknown[]) =>
+    realTimeout(fn, ms && ms >= 1000 && ms <= 30_000 ? 10 : ms, ...a)) as typeof setTimeout;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes('/v1/billing/status')) {
+      return json({ tier: 'pro', chain_id: 100, data_edge_address: '0x' + '2'.repeat(40) });
+    }
+    if (url.includes('/v1/billing/checkout')) return json({ checkout_url: 'http://checkout.test' });
+    if (url.includes('/v1/register')) return json({ user_id: 'u-test', success: true });
+    const req = JSON.parse(String(init?.body ?? '{}'));
+    if (req.params?.[0]?.data?.startsWith('0x8cb84e18')) {
+      return json({ jsonrpc: '2.0', id: req.id ?? 1, result: '0x' + '0'.repeat(24) + 'a1'.repeat(20) });
+    }
+    return json({ data: { facts: [] } });
+  }) as typeof fetch;
+
+  const { default: plugin } = await import('../index.js');
+  const actions = new Map<string, (...a: unknown[]) => unknown>();
+  class Cmd {
+    commands: Cmd[] = [];
+    constructor(readonly path: string) {}
+    name(): string { return this.path.split(' ').pop()!; }
+    command(n: string): Cmd {
+      const c = new Cmd(`${this.path} ${n.split(' ')[0]}`.trim());
+      this.commands.push(c);
+      return c;
+    }
+    description(): this { return this; }
+    option(): this { return this; }
+    argument(): this { return this; }
+    action(fn: (...a: unknown[]) => unknown): this { actions.set(this.path.replace(/^totalreclaw /, ''), fn); return this; }
+  }
+  const noop = (): void => {};
+  let resumed = 0;
+  const info = (m: string): void => { if (m.includes('resuming background task')) resumed++; };
+  let cli: ((ctx: { program: unknown }) => unknown) | undefined;
+  let service: { start: () => unknown; stop: () => unknown } | undefined;
+  plugin.register({
+    logger: { info, warn: noop, error: noop, debug: noop },
+    config: { agents: { defaults: { model: {} } }, models: { providers: {} } },
+    pluginConfig: {},
+    registerTool: noop, on: noop, registerCommand: noop, registerHttpRoute: noop,
+    registerService: (s: typeof service) => { service = s; },
+    registerCli: (cb: (ctx: { program: unknown }) => unknown) => { cli = cb; },
+  } as unknown as Parameters<typeof plugin.register>[0]);
+  if (mode === 'gateway') {
+    await service!.start();
+  } else if (mode !== 'register only') {
+    await cli!({ program: new Cmd('') });
+    await actions.get(mode)!(...ACTIONS[mode]);
+  }
+  await sleep(800);
+  process.stderr.write(`\nresumed=${resumed} poller=${pollerTimers}\n`);
+  process.exit(0);
+}
+
+// ── child: the import handler alone, one copy of one import ─────────────────
+async function importChild(out: string, file: string): Promise<void> {
+  globalThis.fetch = (async () => {
+    await sleep(700); // a slow model, so that two copies overlap
+    const content = JSON.stringify({
+      topics: ['tea'],
+      facts: [{ text: 'The user likes green tea.', type: 'preference', importance: 8, action: 'ADD' }],
+    });
+    return json({ choices: [{ message: { content } }] });
+  }) as typeof fetch;
+  const runtime = await import('./import-runtime.js');
+  runtime.configureImportRuntime({
+    getImportPlan: async () => ({ managed: true, tier: 'pro' }),
+    storeExtractedFacts: async (facts) => {
+      for (const f of facts) fs.appendFileSync(out, `${f.text}\n`);
+      return facts.length;
+    },
+  });
+  const noop = (): void => {};
+  const result = await runtime.handlePluginImportFrom(
+    { source: 'chatgpt', file_path: file, resume_id: IMPORT_ID },
+    { info: noop, warn: noop, error: noop, debug: noop } as never,
+  );
+  process.stderr.write(`\nstatus=${String(result.status)} reason=${String(result.reason)}\n`);
+}
+
+// ── parent ──────────────────────────────────────────────────────────────────
+function makeHome(): { home: string; dir: string; file: string; state: string } {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-970-'));
+  const dir = path.join(home, '.totalreclaw');
+  fs.mkdirSync(path.join(dir, 'import-state'), { recursive: true });
+  // Public BIP-39 test vector.
+  fs.writeFileSync(path.join(dir, 'credentials.json'), JSON.stringify({
+    mnemonic: 'test test test test test test test test test test test junk',
+    userId: 'u-test',
+    salt: Buffer.alloc(32, 1).toString('base64'),
+  }), { mode: 0o600 });
+  const file = path.join(home, 'conversations.json');
+  fs.writeFileSync(file, EXPORT);
+  return { home, dir, file, state: path.join(dir, 'import-state', `${IMPORT_ID}.json`) };
+}
+
+function runningState(file: string): string {
+  const now = new Date().toISOString();
+  return JSON.stringify({
+    import_id: IMPORT_ID, source: 'chatgpt', status: 'running', started_at: now, last_updated: now,
+    total_chunks: 1, total_messages: 2, batch_done: 0, batch_total: 1, facts_stored: 0,
+    facts_extracted: 0, dups_skipped: 0, errors: [], file_path: file, estimated_total_facts: 3,
+    estimated_minutes: 1, estimated_completion_iso: now, disclosure_confirmed: true,
+  });
+}
+
+function run(home: string, args: string[]): Promise<string> {
+  const self = fileURLToPath(import.meta.url);
+  const child = spawn(process.execPath, [...process.execArgv, self, ...args], {
+    timeout: 60_000,
+    env: {
+      PATH: process.env.PATH,
+      HOME: home,
+      OPENAI_API_KEY: 'test-key',
+      TOTALRECLAW_SERVER_URL: 'http://relay.test',
+      TOTALRECLAW_CREDENTIALS_PATH: path.join(home, '.totalreclaw', 'credentials.json'),
+      TOTALRECLAW_DISABLE_EMBEDDER_PREFETCH: '1',
+    },
+  });
+  let err = '';
+  child.stderr.on('data', (d) => { err += d; });
+  child.stdout.on('data', () => {});
+  return new Promise((resolve) => child.on('close', () => resolve(err)));
+}
+
+async function parent(): Promise<void> {
+  let failures = 0;
+  let n = 0;
+  const assert = (cond: boolean, name: string, detail = ''): void => {
+    n++;
+    if (!cond) failures++;
+    console.log(`${cond ? 'ok' : 'not ok'} ${n} - ${name}${cond ? '' : ` — ${detail.slice(-500)}`}`);
+  };
+  const lines = (f: string) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf-8').trim().split('\n').length : 0);
+
+  // 1. Only the gateway resumes and polls.
+  for (const mode of [...Object.keys(ACTIONS), 'register only', 'gateway']) {
+    const { home, file, state } = makeHome();
+    fs.writeFileSync(state, runningState(file));
+    const err = await run(home, ['plugin', mode]);
+    const want = mode === 'gateway' ? /resumed=1 poller=1/ : /resumed=0 poller=0/;
+    assert(want.test(err), `${mode}: ${mode === 'gateway' ? 'resumes the import and polls' : 'starts no background work'}`, err);
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+
+  // 2. Two processes, one import.
+  {
+    const { home, file, state } = makeHome();
+    fs.writeFileSync(state, runningState(file));
+    const out = path.join(home, 'stored.txt');
+    const errs = await Promise.all([run(home, ['import', out, file]), run(home, ['import', out, file])]);
+    assert(lines(out) === 1, `two copies at once store each fact once (stored ${lines(out)})`, errs.join(' | '));
+    assert(errs.filter((e) => e.includes('reason=already_running')).length === 1, 'the second copy says that the import runs', errs.join(' | '));
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+
+  // 3. A claim left by a dead or silent owner does not stop the resume.
+  const dead = 2 ** 22 + 1; // above the Linux pid limit
+  for (const [name, pid, ageMs, runs] of [
+    ['a crashed import resumes', dead, 0, true],
+    ['a claim that was not refreshed for long is void', process.pid, 60 * 60_000, true],
+    ['a live owner keeps its import', process.pid, 0, false],
+  ] as const) {
+    const { home, dir, file, state } = makeHome();
+    fs.writeFileSync(state, runningState(file));
+    const claim = path.join(dir, 'import-state', `${IMPORT_ID}.claim.1`);
+    fs.writeFileSync(claim, String(pid));
+    const when = new Date(Date.now() - ageMs);
+    fs.utimesSync(claim, when, when);
+    const out = path.join(home, 'stored.txt');
+    const err = await run(home, ['import', out, file]);
+    assert(lines(out) === (runs ? 1 : 0), name, err);
+    if (runs) {
+      assert(!fs.readdirSync(path.join(dir, 'import-state')).some((f) => f.includes('.claim.')), `${name}: the claim is removed at the end`);
+    }
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+
+  console.log(`# ${n - failures}/${n} passed`);
+  process.exit(failures > 0 ? 1 : 0);
+}
+
+if (process.argv[2] === 'plugin') await pluginChild(process.argv[3]);
+else if (process.argv[2] === 'import') await importChild(process.argv[3], process.argv[4]);
+else await parent();

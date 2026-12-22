@@ -77,6 +77,81 @@ export function readImportState(importId: string): ImportState | null {
 }
 
 // ---------------------------------------------------------------------------
+// One running copy per import (#970)
+// ---------------------------------------------------------------------------
+// The claim is the file `<id>.claim.<n>` next to the state file. It holds the
+// owner's process id; its modification time is the last refresh. Creating it
+// with 'wx' lets exactly one process win each <n>.
+
+const CLAIM_REFRESH_MS = 30_000;
+const CLAIM_STALE_MS = 5 * 60_000;
+const heldClaims = new Set<string>();
+
+export interface ImportClaim {
+  /** False once another process has taken the import over. */
+  stillMine(): boolean;
+  release(): void;
+}
+
+function claimIsLive(file: string): boolean {
+  try {
+    if (Date.now() - fs.statSync(file).mtimeMs > CLAIM_STALE_MS) return false;
+    const pid = Number(fs.readFileSync(file, 'utf-8'));
+    // A restarted gateway can get its old process id back.
+    if (pid === process.pid) return heldClaims.has(file);
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/** Claim an import. Null when a live copy of it already runs. */
+export function claimImport(importId: string): ImportClaim | null {
+  fs.mkdirSync(IMPORT_STATE_DIR, { recursive: true });
+  const prefix = `${importId}.claim.`;
+  const file = (n: number): string => path.join(IMPORT_STATE_DIR, `${prefix}${n}`);
+  const numbers = (): number[] =>
+    fs.readdirSync(IMPORT_STATE_DIR)
+      .filter((f) => f.startsWith(prefix))
+      .map((f) => Number(f.slice(prefix.length)))
+      .sort((a, b) => a - b);
+  const old = numbers();
+  const last = old[old.length - 1] ?? 0;
+  if (last && claimIsLive(file(last))) return null;
+  const next = last + 1;
+  const mine = file(next);
+  try {
+    fs.writeFileSync(mine, String(process.pid), { flag: 'wx' });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return null;
+    throw err;
+  }
+  for (const n of old) fs.rmSync(file(n), { force: true });
+  heldClaims.add(mine);
+  const timer = setInterval(() => {
+    try {
+      const now = new Date();
+      fs.utimesSync(mine, now, now);
+    } catch {
+      // Gone: stillMine() reports it.
+    }
+  }, CLAIM_REFRESH_MS);
+  timer.unref?.();
+  return {
+    stillMine: () => {
+      const all = numbers();
+      return all[all.length - 1] === next;
+    },
+    release: () => {
+      clearInterval(timer);
+      heldClaims.delete(mine);
+      fs.rmSync(mine, { force: true });
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Freshness
 // ---------------------------------------------------------------------------
 

@@ -20,6 +20,8 @@ import {
   readImportState,
   isImportStale,
   readMostRecentActiveImport,
+  claimImport,
+  type ImportClaim,
   type ImportState,
 } from './import-state-manager.js';
 import {
@@ -112,6 +114,7 @@ export async function handlePluginImportFrom(
 
   // Generate import_id up front so dry-run responses and background tasks share it.
   const importId = (params.resume_id as string | undefined) ?? crypto.randomUUID();
+  const statusAtStart = params.resume_id ? readImportState(importId)?.status : undefined;
 
   try {
     const { getAdapter } = await import('../import-adapters/index.js');
@@ -248,11 +251,25 @@ export async function handlePluginImportFrom(
         estimated_completion_iso: new Date(now.getTime() + estimatedBatches * SECONDS_PER_BATCH * 1000).toISOString(),
         disclosure_confirmed: !!(params.disclosure_confirmed),
       };
+      // One running copy per import (#970).
+      const claim = claimImport(importId);
+      const statusNow = readImportState(importId)?.status;
+      if (!claim || (statusAtStart === 'running' && statusNow && statusNow !== 'running')) {
+        claim?.release();
+        _importInProgress = priorInProgress;
+        return {
+          success: false,
+          blocked: true,
+          reason: claim ? 'already_finished' : 'already_running',
+          import_id: importId,
+          error: claim ? `This import is already ${statusNow}.` : 'This import is already running.',
+        };
+      }
       writeImportState(initialState);
       logger.info(`Import ${importId}: background task started (${totalChunks} chunks, ~${estimatedMinutes}min)`);
 
       void handleChunkImport(
-        parseResult.chunks, parseResult.totalMessages, source, logger, startTime, parseResult.warnings, importId,
+        parseResult.chunks, parseResult.totalMessages, source, logger, startTime, parseResult.warnings, importId, claim,
       ).catch((err: unknown) => {
         const msg = err instanceof Error ? err.message : String(err);
         logger.warn(`Import ${importId}: background task failed: ${msg}`);
@@ -260,7 +277,7 @@ export async function handlePluginImportFrom(
         if (failedState && failedState.status === 'running') {
           writeImportState({ ...failedState, status: 'failed', errors: [...failedState.errors, msg] });
         }
-      });
+      }).finally(() => claim.release());
 
       return {
         import_id: importId,
@@ -669,6 +686,7 @@ async function handleChunkImport(
   startTime: number,
   warnings: string[],
   importId?: string,
+  claim?: ImportClaim,
 ): Promise<Record<string, unknown>> {
   let totalExtracted = 0;
   let totalStored = 0;
@@ -684,6 +702,13 @@ async function handleChunkImport(
   const CHECKPOINT_EVERY = 25; // write state file every N chunks
 
   for (let i = 0; i < chunks.length; i++) {
+    // Another process took the import over (this one was silent too long).
+    if (claim && !claim.stillMine()) {
+      logger.warn(`Import ${importId}: another process runs this import now, stopping`);
+      _importInProgress = false;
+      return { success: false, import_id: importId, reason: 'taken_over' };
+    }
+
     // Check abort flag from state file before each chunk (background task may be cancelled).
     if (importId) {
       const currentState = readImportState(importId);

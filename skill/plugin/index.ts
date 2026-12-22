@@ -819,6 +819,16 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
       // Best-effort — don't block initialization on billing check failure.
     }
   }
+}
+
+/**
+ * Resume an import that a stopped process left running. Gateway only (#970).
+ * An import that another live process runs is left to that process.
+ */
+async function resumeInterruptedImport(logger: OpenClawPluginApi['logger']): Promise<void> {
+  if (readMostRecentActiveImport()?.status !== 'running') return;
+  await ensureInitialized(logger);
+  if (needsSetup) return;
 
   // 1h freshness auto-resume: if a previous session left an import in running
   // state and last_updated is < 1h ago, re-spawn the background task.
@@ -2877,15 +2887,55 @@ const plugin = {
     snapshotExtractionOverrides(api.pluginConfig);
 
     // ---------------------------------------------------------------
-    // Service registration (lifecycle logging)
+    // Service registration: all background work starts here (#970)
+    // ---------------------------------------------------------------
+    //
+    // OpenClaw calls a service's start() in the gateway process only. The
+    // `openclaw ...` CLI also loads this module and runs register(), so
+    // nothing that polls, resumes or writes on its own may start there.
+    //
+    // Trajectory poller (3.3.11-rc.1) — auto-extraction without the
+    // `agent_end` hook (which OpenClaw 2026.5.4 silently blocks for
+    // non-bundled plugins). Implementation lives in trajectory-poller.ts
+    // so disk I/O stays separate from this module's outbound-request
+    // surface (scanner constraint: a single file may not contain both
+    // fs.read* AND outbound-request trigger words). Deps are passed in
+    // here with neutral aliases for the same reason.
+    //
+    // Lifecycle (rc.20, #402): register() can run more than once per process
+    // (OpenClaw's SIGUSR1 restarts are IN-PROCESS, so the module cache and any
+    // running poller survive). No guard is needed here — startTrajectoryPoller
+    // holds a module-global singleton and stops the previous poller before
+    // starting a new one, and each tick self-terminates if the plugin's own
+    // module file is gone (uninstalled/replaced). This prevents the poller
+    // accumulation + zombie-old-version submitters seen on pop-os.
     // ---------------------------------------------------------------
 
+    let poller: ReturnType<typeof startTrajectoryPoller> | undefined;
     api.registerService({
       id: 'totalreclaw',
       start: () => {
         api.logger.info('TotalReclaw plugin loaded');
+        poller = startTrajectoryPoller({
+          logger: api.logger,
+          ensureInitialized: () => ensureInitialized(api.logger),
+          isPairingPending: () => needsSetup,
+          isImportActive: () => isImportInProgress(),
+          getExtractInterval,
+          getMaxFactsPerExtraction,
+          isDedupEnabled: isLlmDedupEnabled,
+          getDedupCandidates: (limit, messages) => fetchExistingMemoriesForExtraction(api.logger, limit, messages),
+          runExtraction: (messages, mode, existing, extra) =>
+            extractFacts(messages, mode, existing as never[], extra as undefined, api.logger) as Promise<ExtractedFactLike[]>,
+          filterByImportance: (facts) => filterByImportance(facts as never, api.logger),
+          persistFacts: (facts) => storeExtractedFacts(facts as never, api.logger),
+        });
+        void resumeInterruptedImport(api.logger).catch((err: unknown) => {
+          api.logger.warn(`TotalReclaw: import auto-resume failed: ${err instanceof Error ? err.message : String(err)}`);
+        });
       },
       stop: () => {
+        poller?.stop();
         api.logger.info('TotalReclaw plugin stopped');
       },
     });
@@ -4339,41 +4389,6 @@ const plugin = {
       },
       { priority: 90 },
     );
-
-    // ---------------------------------------------------------------
-    // ---------------------------------------------------------------
-    // Trajectory poller (3.3.11-rc.1) — auto-extraction without the
-    // `agent_end` hook (which OpenClaw 2026.5.4 silently blocks for
-    // non-bundled plugins). Implementation lives in trajectory-poller.ts
-    // so disk I/O stays separate from this module's outbound-request
-    // surface (scanner constraint: a single file may not contain both
-    // fs.read* AND outbound-request trigger words). Deps are passed in
-    // here with neutral aliases for the same reason.
-    //
-    // Lifecycle (rc.20, #402): register() can run more than once per process
-    // (OpenClaw's SIGUSR1 restarts are IN-PROCESS, so the module cache and any
-    // running poller survive). No guard is needed here — startTrajectoryPoller
-    // holds a module-global singleton and stops the previous poller before
-    // starting a new one, and each tick self-terminates if the plugin's own
-    // module file is gone (uninstalled/replaced). This prevents the poller
-    // accumulation + zombie-old-version submitters seen on pop-os.
-    // ---------------------------------------------------------------
-
-    startTrajectoryPoller({
-      logger: api.logger,
-      ensureInitialized: () => ensureInitialized(api.logger),
-      isPairingPending: () => needsSetup,
-      isImportActive: () => isImportInProgress(),
-      getExtractInterval,
-      getMaxFactsPerExtraction,
-      isDedupEnabled: isLlmDedupEnabled,
-      getDedupCandidates: (limit, messages) => fetchExistingMemoriesForExtraction(api.logger, limit, messages),
-      runExtraction: (messages, mode, existing, extra) =>
-        extractFacts(messages, mode, existing as never[], extra as undefined, api.logger) as Promise<ExtractedFactLike[]>,
-      filterByImportance: (facts) => filterByImportance(facts as never, api.logger),
-      persistFacts: (facts) => storeExtractedFacts(facts as never, api.logger),
-    });
-
 
     // ---------------------------------------------------------------
     // Hook: before_compaction — extract ALL facts before context is lost
