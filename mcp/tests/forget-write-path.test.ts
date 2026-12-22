@@ -172,6 +172,63 @@ describe('the explicit path asks about the reason too', () => {
   });
 });
 
+describe('a yes releases only what the question named', () => {
+  const PORTO = 'User lives in Porto with Maria';
+  const HOSPITAL = 'Maria was in hospital in Porto';
+  let now = 1_700_000_000_000;
+  const setup = (list: ForgottenList) =>
+    new ForgottenGate(list, () => core, new ConfirmationStore(() => now), () => now);
+  const ask = (gate: ForgottenGate, text: string, token?: unknown) => {
+    const v = gate.check(text, null, token);
+    if (v.kind !== 'stop') throw new Error('expected a stop');
+    return v.result;
+  };
+  const yes = (gate: ForgottenGate, text: string, question: Record<string, unknown>) => {
+    now += CONFIRM_TOKEN_MIN_AGE_MS;
+    return gate.check(text, null, question.confirm_token);
+  };
+
+  test('the other fact about the same things stays on the list', () => {
+    const gate = setup(listed(PORTO, HOSPITAL));
+    const question = ask(gate, PORTO);
+    expect(question.restates).toEqual([{ fact_id: 'f-1', text: PORTO }]);
+    expect(yes(gate, PORTO, question)).toMatchObject({ kind: 'proceed', releaseIds: ['f-1'] });
+  });
+
+  test('every restated line is named and released', () => {
+    const gate = setup(listed(PORTO, HOSPITAL));
+    const both = `${PORTO}\n${HOSPITAL}`;
+    const question = ask(gate, both);
+    expect(question).toMatchObject({ fact_id: 'f-1' });
+    expect(question.restates).toEqual([
+      { fact_id: 'f-1', text: PORTO },
+      { fact_id: 'f-2', text: HOSPITAL },
+    ]);
+    expect(yes(gate, both, question)).toMatchObject({ releaseIds: ['f-1', 'f-2'] });
+  });
+
+  test('more than three: only the one asked about is released, and it does not ask for ever', () => {
+    const texts = Array.from({ length: 4 }, (_v, i) => `User collects stamps from country number ${i}`);
+    const gate = setup(listed(...texts));
+    const all = texts.join('\n');
+    const question = ask(gate, all);
+    expect(question.restates).toEqual([{ fact_id: 'f-1', text: texts[0] }]);
+    expect(yes(gate, all, question)).toMatchObject({ kind: 'proceed', releaseIds: ['f-1'] });
+  });
+
+  test('a forget between the question and the yes is asked about, and the earlier yes counts', () => {
+    const list = listed(PORTO);
+    const gate = setup(list);
+    const both = `${PORTO}\n${HOSPITAL}`;
+    const first = ask(gate, both);
+    list.add({ id: 'f-2', text: HOSPITAL });
+    now += CONFIRM_TOKEN_MIN_AGE_MS;
+    const second = ask(gate, both, first.confirm_token);
+    expect(second.restates).toEqual([{ fact_id: 'f-2', text: HOSPITAL }]);
+    expect(yes(gate, both, second)).toMatchObject({ kind: 'proceed', releaseIds: ['f-1', 'f-2'] });
+  });
+});
+
 describe('a second forget of one id', () => {
   test.each([
     ['exists', false, true],

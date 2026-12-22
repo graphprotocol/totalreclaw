@@ -24,7 +24,6 @@ export interface ForgottenEntry {
 /** The core functions the guard uses (JSON in and out). */
 export interface GuardCore {
   checkForgottenWrite(text: string, embeddingJson: string, entriesJson: string): string;
-  forgetReleaseIds(text: string, embeddingJson: string, entriesJson: string): string;
   cleanSummary(blob: string, entriesJson: string): string;
   rowHits(blob: string, entriesJson: string): boolean;
 }
@@ -140,12 +139,14 @@ export function mustDrop(
 export const RESTATES_CATEGORY = 'restates_forgotten';
 export const RESTATES_MESSAGE = 'This restates something you asked me to forget. Store it anyway?';
 export const RESTATES_NEXT_STEP =
-  'Relay message to the user and wait for their answer. Only if they confirm in a later message, ' +
-  'call totalreclaw_remember again with the same text and this confirm_token.';
+  'Relay message to the user, with the texts in restates, and wait for their answer. Only if they ' +
+  'confirm in a later message, call totalreclaw_remember again with the same text and this confirm_token.';
 export const FORGET_NOTE_REASON =
   'This is a note about deleting a memory, so it was not stored. Forgetting needs no note.';
 /** Confirmed texts kept at once, like the confirmation tokens. */
 const MAX_GRANTS = 32;
+/** Most entries one question names. With more, only the one it asks about. */
+const MAX_NAMED = 3;
 
 /**
  * May a forget of `id` go on? A memory that is not active any more counts only
@@ -167,7 +168,7 @@ export type ExplicitVerdict =
       kind: 'proceed';
       /** Entries the user said yes to: the check before submit skips them. */
       exemptIds: Set<string>;
-      /** Entries to remove from the list, once no later confirmation stops the write. */
+      /** Entries to take off the list once the text is stored: the ones the user was shown. */
       releaseIds: string[];
     };
 
@@ -178,6 +179,8 @@ export type ExplicitVerdict =
  */
 export class ForgottenGate {
   private grants = new Map<string, { ids: Set<string>; releaseIds: string[]; expires: number }>();
+  /** What each question asked about, by its token. */
+  private asked = new Map<string, { exempt: string[]; release: string[] }>();
 
   constructor(
     private readonly list: ForgottenList,
@@ -213,14 +216,16 @@ export class ForgottenGate {
       this.grants.delete(key);
       grant = undefined;
     }
-    const exemptIds = grant?.ids ?? new Set<string>();
+    let exemptIds = grant?.ids ?? new Set<string>();
+    let releaseIds = grant?.releaseIds ?? [];
     const all = this.list.entries();
-    const open = all.filter((e) => !exemptIds.has(e.id));
+    let open = all.filter((e) => !exemptIds.has(e.id));
     // The reason is stored with the fact, so it is checked like the text.
-    const inText = checkWrite(this.core(), text, embedding, open);
-    const inReason = reasoning ? checkWrite(this.core(), reasoning, null, open) : null;
-    const found = inText ?? inReason;
-    if (!found) return { kind: 'proceed', exemptIds, releaseIds: grant?.releaseIds ?? [] };
+    const check = () =>
+      checkWrite(this.core(), text, embedding, open) ??
+      (reasoning ? checkWrite(this.core(), reasoning, null, open) : null);
+    let found = check();
+    if (!found) return { kind: 'proceed', exemptIds, releaseIds };
 
     if (found.decision === 'request') {
       console.error('[forget-guard] remember refused: deletion note');
@@ -230,54 +235,63 @@ export class ForgottenGate {
       };
     }
 
-    const refused =
-      typeof confirmToken === 'string' && confirmToken !== ''
-        ? this.store.redeem(confirmToken, RESTATES_CATEGORY, subject)
-        : 'no_token';
-    if (refused === null) {
-      console.error(`[forget-guard] remember storing after user confirmation (decision=${found.decision})`);
-      const ids = new Set(all.map((e) => e.id));
-      const releaseIds = [
-        ...new Set([
-          ...(inText ? this.releaseIds(inText, text, embedding, all) : []),
-          ...(inReason ? this.releaseIds(inReason, reasoning!, null, all) : []),
-        ]),
-      ];
-      this.grants.set(key, { ids, releaseIds, expires: this.now() + 30 * 60 * 1000 });
-      while (this.grants.size > MAX_GRANTS) this.grants.delete(this.grants.keys().next().value as string);
-      return { kind: 'proceed', exemptIds: ids, releaseIds };
+    let refused: string | null = 'no_token';
+    if (typeof confirmToken === 'string' && confirmToken !== '') {
+      refused = this.store.redeem(confirmToken, RESTATES_CATEGORY, subject);
+      const question = this.asked.get(confirmToken);
+      if (refused === null && question) {
+        this.asked.delete(confirmToken);
+        console.error(`[forget-guard] remember: user confirmed (decision=${found.decision})`);
+        exemptIds = new Set([...exemptIds, ...question.exempt]);
+        releaseIds = [...new Set([...releaseIds, ...question.release])];
+        this.put(this.grants, key, { ids: exemptIds, releaseIds, expires: this.now() + 30 * 60 * 1000 });
+        // Something forgotten since the question is asked about on its own.
+        open = all.filter((e) => !exemptIds.has(e.id));
+        found = check();
+        if (!found) return { kind: 'proceed', exemptIds, releaseIds };
+      }
     }
 
     console.error(`[forget-guard] remember: confirmation required (decision=${found.decision}, reason=${refused})`);
+    const named = this.named(found, text, embedding, reasoning, open);
+    const token = this.store.issue(RESTATES_CATEGORY, subject);
+    this.put(this.asked, token, { exempt: all.map((e) => e.id), release: named.map((e) => e.id) });
     return {
       kind: 'stop',
       result: {
         stored: false,
         confirmation_required: RESTATES_CATEGORY,
         fact_id: found.id ?? '',
+        ...(named.length > 0 ? { restates: named.map((e) => ({ fact_id: e.id, text: e.text })) } : {}),
         message: RESTATES_MESSAGE,
-        confirm_token: this.store.issue(RESTATES_CATEGORY, subject),
+        confirm_token: token,
         next_step: RESTATES_NEXT_STEP,
       },
     };
   }
 
-  /** A confirmed restatement releases its entry. A confirmed note keeps it. */
-  private releaseIds(
+  /**
+   * The entries the text, or one of its lines and sentences, restates. A
+   * mention never counts, and a note quoting an entry releases nothing.
+   */
+  private named(
     found: WriteDecision,
     text: string,
     embedding: number[] | null,
-    entries: ForgottenEntry[],
-  ): string[] {
-    if (found.decision !== 'restates') return [];
-    try {
-      return JSON.parse(
-        this.core().forgetReleaseIds(text, JSON.stringify(embedding), JSON.stringify(entries)),
-      ) as string[];
-    } catch (err) {
-      logCoreError('release', err);
-      return [];
-    }
+    reasoning: string | undefined,
+    open: ForgottenEntry[],
+  ): ForgottenEntry[] {
+    const restates = (value: string, vector: number[] | null, entry: ForgottenEntry) =>
+      checkWrite(this.core(), value, vector, [entry])?.decision === 'restates';
+    const all = open.filter(
+      (e) => restates(text, embedding, e) || (!!reasoning && restates(reasoning, null, e)),
+    );
+    return all.length > MAX_NAMED ? all.filter((e) => e.id === found.id) : all;
+  }
+
+  private put<V>(map: Map<string, V>, key: string, value: V): void {
+    map.set(key, value);
+    while (map.size > MAX_GRANTS) map.delete(map.keys().next().value as string);
   }
 
   /** Call once the text is stored: its confirmation is used up. */
@@ -287,5 +301,6 @@ export class ForgottenGate {
 
   clear(): void {
     this.grants.clear();
+    this.asked.clear();
   }
 }
