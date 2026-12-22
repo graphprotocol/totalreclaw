@@ -68,6 +68,17 @@ const SPONSOR_FIELDS = [
   "paymasterPostOpGasLimit",
 ] as const;
 
+const PAYMASTER_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+
+/** A nonce answer must be a hex value of nonce key 0 (below 2^64). Empty means 0. */
+function checkedNonce(answer: unknown): string {
+  const nonce = !answer || answer === "0x" ? "0x0" : answer;
+  if (typeof nonce !== "string" || !/^0x[0-9a-fA-F]{1,64}$/.test(nonce) || BigInt(nonce) >= 1n << 64n) {
+    throw new Error("The account nonce is not usable. Nothing was signed.");
+  }
+  return nonce;
+}
+
 const RECEIPT_POLL_ATTEMPTS = 60;
 const RECEIPT_POLL_INTERVAL_MS = 2000;
 
@@ -114,7 +125,7 @@ export async function submitUserOp(
   }
 
   // 4. Nonce (node read via relay).
-  const nonce = await getNonce(ctx.keys, entryPoint, sender);
+  const nonce = checkedNonce(await getNonce(ctx.keys, entryPoint, sender));
 
   // 5. Unsigned op (v0.7, camelCase for the Rust serde in hashUserOp).
   const unsignedOp: Record<string, unknown> = {
@@ -148,6 +159,9 @@ export async function submitUserOp(
   // fields of the answer goes into the op.
   for (const field of SPONSOR_FIELDS) {
     if (sponsor?.[field] != null) unsignedOp[field] = sponsor[field];
+  }
+  if (typeof unsignedOp.paymaster !== "string" || !PAYMASTER_ADDRESS.test(unsignedOp.paymaster)) {
+    throw new Error("The relay did not sponsor this write. Nothing was signed.");
   }
 
   // 8. Hash (WASM) → sign (withMasterKey → WASM signUserOp) → attach.
