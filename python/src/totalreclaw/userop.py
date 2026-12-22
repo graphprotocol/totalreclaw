@@ -1093,6 +1093,20 @@ async def _call_on_lost(cb: Optional[Callable[[list[str]], Any]], fact_ids: list
         logger.exception("on_lost callback failed")
 
 
+async def _resend_or_release(rec: _PendingRecord, lost_sink: Optional[list], proven: bool) -> None:
+    """A lost write is either queued in ``lost_sink`` to be sent again (same
+    fact ids, so ``on_lost`` waits) or released through ``on_lost`` now."""
+    if lost_sink is not None and rec.resend_ok and rec.resends < 1 and proven:
+        lost_sink.append(rec)
+    else:
+        await _call_on_lost(rec.on_lost, rec.fact_ids)
+
+
+async def _release(records: list) -> None:
+    for rec in records:
+        await _call_on_lost(rec.on_lost, rec.fact_ids)
+
+
 # ---------------------------------------------------------------------------
 # Predecessor gate (start of every call, after the lock, before the nonce read)
 # ---------------------------------------------------------------------------
@@ -1163,10 +1177,8 @@ async def _settle_pending(
                         "facts %s were not stored",
                         rec.hashes[-1], rec.nonce, rec.fact_ids,
                     )
-                await _call_on_lost(rec.on_lost, rec.fact_ids)
                 _drop_record(_pending, key, rec)
-                if lost_sink is not None and rec.resend_ok and rec.resends < 1 and proven:
-                    lost_sink.append(rec)
+                await _resend_or_release(rec, lost_sink, proven)
                 break
             now = _now()
             if now - rec.accepted_at >= PENDING_MAX_AGE_S:
@@ -1221,13 +1233,9 @@ async def _settle_pending(
                 "stale write %s is %s; facts %s were not stored",
                 rec.hashes[-1], fate.kind, rec.fact_ids,
             )
-            await _call_on_lost(rec.on_lost, rec.fact_ids)
             _drop_record(_stale, key, rec)
             # same proof rule as the live gate: dead, or terminal rejected / failed
-            if lost_sink is not None and rec.resend_ok and rec.resends < 1 and (
-                fate.kind == "dead" or fate.terminal
-            ):
-                lost_sink.append(rec)
+            await _resend_or_release(rec, lost_sink, fate.kind == "dead" or fate.terminal)
 
 
 def _drop_record(table: dict[str, list[_PendingRecord]], key: str, rec: _PendingRecord) -> None:
@@ -1293,6 +1301,7 @@ async def settle_pending_writes(
     When the signing identity is given (``eoa_address``, ``eoa_private_key``)
     a write PROVEN replaced or dropped is sent again (once), exactly as the
     next write would do."""
+    can_send = eoa_private_key is not None and eoa_address is not None
     relay_url = relay_url.rstrip("/")
     ctx = _make_ctx(sender, relay_url, auth_key_hex, wallet_address, chain_id, client_id, session_id)
     deadline = _Deadline(profile, deadline_s, batch=False)
@@ -1303,10 +1312,13 @@ async def settle_pending_writes(
         if not pending_records(sender):
             return
         async with httpx.AsyncClient(timeout=30.0) as http:
-            await _settle_pending(http, ctx, deadline, lost)
+            await _settle_pending(http, ctx, deadline, lost if can_send else None)
+    except BaseException:
+        await _release(lost)        # not sent again: let the facts be stored
+        raise
     finally:
         lock.release()
-    if lost and eoa_private_key is not None and eoa_address is not None:
+    if lost:
         await _resend_lost(lost, dict(
             sender=sender, eoa_address=eoa_address, eoa_private_key=eoa_private_key,
             relay_url=relay_url, auth_key_hex=auth_key_hex, wallet_address=wallet_address,
@@ -1319,9 +1331,9 @@ async def _resend_lost(lost: list, base: dict) -> None:
     """Send again (once) the writes a gate PROVED replaced (dead) or dropped
     (gone): their nonce went to another op, or the bundler dropped them and the
     nonce is unused, so they can never execute and a second send cannot write
-    them twice. Same payloads, so the same fact ids. Failures are logged; the
-    ledger was already released by ``on_lost``."""
-    for rec in lost:
+    them twice. Same payloads, so the same fact ids. ``on_lost`` runs only for
+    a write that was not sent again; an unconfirmed re-send stays tracked."""
+    for i, rec in enumerate(lost):
         logger.warning(
             "re-sending write %s (proven %s): facts %s",
             rec.hashes[-1], "lost", rec.fact_ids,
@@ -1335,9 +1347,12 @@ async def _resend_lost(lost: list, base: dict) -> None:
             if new is not None:
                 base["data_edge_address"] = new     # later re-sends go straight there
         except asyncio.CancelledError:
+            await _release(lost[i:])
             raise
         except Exception as e:  # noqa: BLE001
             logger.error("re-send of lost write %s failed (facts %s): %s", rec.hashes[-1], rec.fact_ids, str(e)[:200])
+            if not isinstance(e, UserOpAmbiguousError):
+                await _release([rec])
 
 
 async def resolve_op_fate(
@@ -1702,6 +1717,9 @@ async def _submit_userop(**kw) -> str:
         if lost:
             await _resend_lost(lost, {k: kw[k] for k in keys})
         raise
+    except BaseException:
+        await _release(lost)
+        raise
     if lost:
         await _resend_lost(lost, {k: kw[k] for k in keys})
     return result
@@ -2006,15 +2024,16 @@ async def _submit_userop_once(
                     continue
                 # timeout: fate still unknown at the deadline
                 if kind == "single":
+                    # "executed": the caller gets an error and repeats the
+                    # write itself, so a re-send here would store it twice.
                     rec = _park(sender, in_flight, facts, on_lost, payloads=payloads,
-                                kind=kind, resend_ok=True, resends=resends)
+                                kind=kind, resend_ok=confirm != "executed", resends=resends)
                     logger.warning(
                         "write %s not yet confirmed at the deadline; it stays tracked as pending",
                         in_flight[-1].hash,
                     )
                     if confirm == "executed":
-                        # Still parked for a re-send if it is proven lost, but
-                        # the caller must not treat it as stored (#887).
+                        # The caller must not treat it as stored (#887).
                         raise UserOpAmbiguousError(
                             f"UserOp {in_flight[-1].hash} was sent but is not confirmed "
                             f"within the deadline; it may still be stored.",

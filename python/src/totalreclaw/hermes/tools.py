@@ -458,10 +458,23 @@ async def remember(
                     logger.debug("remember: new-entry lookup failed (%s)", type(e).__name__)
                     landed = False
                 if landed:
+                    _record_curated(decision.match.fact_id, "replaces")
                     out = json.loads(stopped)
                     out["reason"] = "This memory is already stored."
                     await _forget_replaced(client, replaces_id, out)
                     return json.dumps(out)
+                return json.dumps({
+                    "stored": False,
+                    "unconfirmed": True,
+                    "replaced": False,
+                    "fact_id": decision.match.fact_id,
+                    "reason": (
+                        "The new memory is not confirmed in the vault yet. The old memory "
+                        f"{replaces_id} was kept. Once the new one shows up in "
+                        "totalreclaw_recall, call totalreclaw_remember again with the same "
+                        "text and the same replaces."
+                    ),
+                })
             return stopped
 
         if kwargs.get("_from_mirror"):
@@ -578,7 +591,7 @@ async def remember(
                     "already be stored: "
                     + (
                         "do not repeat it yet, an earlier repeat can write it twice. "
-                        f"The old memory {args['replaces']} was kept. Once the new one "
+                        f"The old memory {replaces_id} was kept. Once the new one "
                         "shows up in totalreclaw_recall, call totalreclaw_remember "
                         "again with the same text and the same replaces."
                         if args.get("replaces") else "do not repeat it."
