@@ -1121,6 +1121,12 @@ impl<'a> Haystack<'a> {
             })
     }
 
+    /// [`Self::hits`], or a relation word alone keeps the text from it: the
+    /// test for rows that are only shown, never removed.
+    pub(crate) fn states(&self, needle: &Needle<'_>) -> bool {
+        self.hits(needle) || overlaps(&needle.forms, &self.forms)
+    }
+
     /// A hit: a mention, or the same [`normalize_fact_text`].
     pub(crate) fn hits(&self, needle: &Needle<'_>) -> bool {
         self.mentions(needle)
