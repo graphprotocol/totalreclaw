@@ -3,6 +3,7 @@ with the same candidates, in the same order, as one request per chunk."""
 from __future__ import annotations
 
 import asyncio
+import json
 import random
 
 import httpx
@@ -153,30 +154,91 @@ def test_one_failing_chunk_costs_only_that_chunk(vault, how, position, monkeypat
     assert len(bad_singles) == 1, "asked alone once, not again"
 
 
-@pytest.mark.parametrize("status", [429, 401])
-def test_a_refusal_does_not_start_the_one_by_one_fallback(vault, status, monkeypatch):
-    cls = RelayRateLimited if status == 429 else RelayReadError
-
-    async def refuse(edge, gql, variables):
-        if "SearchByBlindIndexGroup" in gql:
-            raise _http_error(status, cls)
-        return None
-
+def test_a_rate_limit_does_not_start_the_one_by_one_fallback(vault, monkeypatch):
     seen: list = []
 
-    async def recording(edge, gql, variables):
+    async def refuse(edge, gql, variables):
         seen.append(gql)
-        return await refuse(edge, gql, variables)
+        if "SearchByBlindIndexGroup" in gql:
+            raise _http_error(429, RelayRateLimited)
+        return None
 
-    if status == 429:
-        with pytest.raises(RelayRateLimited):
-            _search(vault, QUERIES[0], 6, monkeypatch, fail=recording)
-        assert len(seen) == 1
-    else:
-        _, calls = _search(vault, QUERIES[0], 6, monkeypatch, fail=recording)
-        grouped = [chunk for c in calls if "SearchByBlindIndexGroup" in c[0] for chunk in _chunks_of(*c)]
-        singles = [c[1]["trapdoors"] for c in calls if "SearchByBlindIndex(" in c[0]]
-        assert grouped and not [c for c in singles if c in grouped]
+    with pytest.raises(RelayRateLimited):
+        _search(vault, QUERIES[0], 6, monkeypatch, fail=refuse)
+    assert len(seen) == 1
+
+
+def _broken_group(how):
+    """Only the grouped request fails; its chunks answer alone."""
+
+    async def fail(edge, gql, variables):
+        if "SearchByBlindIndexGroup" not in gql:
+            return None
+        if how == "not_json":
+            raise json.JSONDecodeError("Expecting value", "<html>", 0)
+        if how == "group_missing":
+            answer = await edge.query(gql, variables)
+            del answer["data"]["c1"]
+            return answer
+        raise _http_error(int(how), RelayReadError)
+
+    return fail
+
+
+@pytest.mark.parametrize("how", ["401", "403", "503", "520", "not_json", "group_missing"])
+def test_after_any_other_failure_the_chunks_are_asked_one_by_one(vault, how, monkeypatch):
+    healthy, _ = _search(vault, QUERIES[0], 6, monkeypatch)
+    ids, calls = _search(vault, QUERIES[0], 6, monkeypatch, fail=_broken_group(how))
+    assert ids == healthy and ids
+    first_group = _chunks_of(*calls[0])
+    singles = [v["trapdoors"] for _, v in calls if "trapdoors" in v]
+    assert singles[: len(first_group)] == first_group
+
+
+def test_a_cancelled_search_cancels_the_broadened_query(vault, monkeypatch):
+    edge, client = vault
+    cancelled: list = []
+
+    async def relay_query(gql, variables, chain=None):
+        if "SearchByBlindIndexGroup" in gql:
+            raise _timeout()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled.append(gql)
+            raise
+
+    async def run():
+        client._relay.query_subgraph = relay_query
+        search = asyncio.ensure_future(client.recall(
+            _LONG_QUERY, query_embedding=_embedding(_LONG_QUERY), top_k=20, max_candidates=100))
+        await asyncio.sleep(0.5)
+        search.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await search
+        await asyncio.sleep(0.05)
+        # Seen before asyncio.run closes, which would cancel a task left behind.
+        assert sum(_is_broadened(g) for g in cancelled) == 1
+
+    asyncio.run(run())
+
+
+def test_a_forget_does_not_poll_at_time_zero(vault, monkeypatch):
+    seen: list = []
+
+    async def confirm(fact_id, relay, **kwargs):
+        seen.append(kwargs)
+        return True
+
+    async def send(**kwargs):
+        return "0xhash"
+
+    monkeypatch.setattr(ci, "confirm_indexed", confirm)
+    monkeypatch.setattr(operations, "build_and_send_userop", send)
+    _, client = vault
+    client._ensure_address = client._ensure_registered = _nothing
+    asyncio.run(client.forget("11111111-1111-4111-8111-111111111111"))
+    assert [(k["expect"], k.get("unmined")) for k in seen] == [("inactive", True)]
 
 
 # -- the confirm poll ----------------------------------------------------------

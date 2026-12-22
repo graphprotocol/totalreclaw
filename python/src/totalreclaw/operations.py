@@ -15,7 +15,6 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
-import httpx
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +45,7 @@ from .embedding import get_embedding, get_embedding_dims
 from .lsh import LSHHasher
 from .protobuf import FactPayload, encode_fact_protobuf, encode_tombstone_protobuf
 from .subgraph_time import parse_subgraph_timestamp
-from .relay import RelayClient, RelayReadBlocked, RelayReadError, SubgraphQueryError, log_rate_limited, parse_subgraph_data
+from .relay import RelayClient, RelayReadBlocked, SubgraphQueryError, log_rate_limited, parse_subgraph_data
 from .reranker import RerankerCandidate, RerankerResult, default_pin_boost, rerank
 from .tuning_loop import maybe_write_feedback_for_pin
 from .userop import (
@@ -209,9 +208,6 @@ DEFAULT_PAGE_SIZE = 1000
 #: counts one read per request. Not all of them: a request waits for its
 #: slowest sub-query and fails as a whole.
 SEARCH_SUBQUERIES_PER_REQUEST = 6
-#: HTTP answers to a grouped request after which its chunks are asked one by
-#: one: the query was rejected or too large, or the relay gave up on it.
-_GROUP_FALLBACK_STATUSES = frozenset({400, 408, 413, 414, 500, 502, 504, 524})
 
 
 def _grouped_search_query(count: int) -> str:
@@ -1077,13 +1073,8 @@ async def search_facts(
                 raise SubgraphQueryError("grouped search answer is incomplete")
         except RelayReadBlocked:
             raise
-        except (SubgraphQueryError, httpx.TransportError, RelayReadError) as e:
+        except Exception as e:  # noqa: BLE001 - anything but a read refusal
             group_failed = True
-            if (
-                isinstance(e, RelayReadError)
-                and e.status_code not in _GROUP_FALLBACK_STATUSES
-            ):
-                return [e] * len(group)
             logger.info(
                 "Grouped search failed (%s); asking its %d chunks one by one",
                 type(e).__name__, len(group),
@@ -1102,9 +1093,6 @@ async def search_facts(
                 if group is groups[0]:
                     broadened_task.cancel()
                 raise
-        except Exception as e:  # noqa: BLE001 - a failed group, not a fatal one
-            group_failed = True
-            return [e] * len(group)
         return [{"data": {"blindIndexes": r}} for r in rows]
 
     groups = [
