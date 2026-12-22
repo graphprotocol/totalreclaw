@@ -10,6 +10,7 @@ import { ForgottenList, type ForgottenEntry } from '../src/forget/guard';
 import { markUserOpSent, submitOutcome } from '../src/forget/submit-outcome';
 import {
   completeForget,
+  createSerial,
   type SweepCore,
   type SweepDeps,
   type SweepOutcome,
@@ -126,6 +127,7 @@ function fake(
       return sorted.filter((r) => after === null || r.id > after).slice(0, 1000);
     },
     recentRows: () => f.recent,
+    removedElsewhere: async () => false,
     pendingRows: () => f.pending,
     markRemoving: (ids) => {
       ids.forEach((id) => f.marked.add(id));
@@ -427,6 +429,102 @@ describe('writes that run beside the forget (#934)', () => {
     };
     const out = await forget(f, { id: 'a-target' });
     expect(out.remaining.map((r) => r.id)).toEqual(['t-copy']);
+  });
+});
+
+describe('gaps found in the Hermes audit (#986)', () => {
+  const stopped = async (f: Fake, target: SweepTarget) => {
+    const res = await completeForget(f.deps, target);
+    if (!('response' in res)) throw new Error('expected a stop');
+    return JSON.parse(res.response.content[0].text);
+  };
+
+  test.each([
+    ['not listed by the vault', () => fake([])],
+    ['replaced a moment ago by this process', () => {
+      const f = fake([row('a-target', factBlob('a-target', SCUBA))]);
+      f.removed = new Set(['a-target']);
+      return f;
+    }],
+  ])('a target %s is "Memory not found", never complete', async (_name, make) => {
+    const f = make();
+    const body = await stopped(f, { id: 'a-target', active: true, encryptedBlob: `0x${hex(factBlob('a-target', SCUBA))}` });
+    expect(body).toMatchObject({ deleted: false, error: 'Memory not found' });
+    expect(body.complete).toBeUndefined();
+    expect(f.submits).toEqual([]);
+    expect(f.list.size).toBe(0);
+  });
+
+  test('a repeat writes no second cleaned summary; the old one is only removed', async () => {
+    const successor = crystalBlob('n-clean', {
+      superseded_by: 'd-crystal',
+      text: 'They also booked a dentist visit in May.',
+      metadata: { subtype: 'session_crystal', topics_discussed: ['dentist'] },
+    });
+    const f = fake([...vault(), row('n-clean', successor)]);
+    const out = await forget(f, { id: 'a-target' });
+    expect(written(f.submits[0])).toEqual([]);
+    expect(tombstoned(f.submits[0])).toContain('d-crystal');
+    expect(out.rewritten).toEqual([expect.objectContaining({ id: 'd-crystal', new_id: 'n-clean' })]);
+    expect(out.complete).toBe(true);
+  });
+
+  test('a cleaned summary of unknown fate that the vault does not list does not count', async () => {
+    const f = fake(vault());
+    f.pending = [row('n-maybe', crystalBlob('n-maybe', { superseded_by: 'd-crystal', text: 'They also booked a dentist visit in May.', metadata: { subtype: 'session_crystal' } }))];
+    await forget(f, { id: 'a-target' });
+    expect(written(f.submits[0])).toHaveLength(1);
+  });
+
+  test('every rewrite gets a new random id, never one derived from the old', async () => {
+    const f = fake(vault());
+    await forget(f, { id: 'a-target' });
+    expect(written(f.submits[0]).map((p) => p.id)).toEqual(['new-1']);
+  });
+
+  const ownSummary = () => {
+    const f = fake([row('a-target', factBlob('a-target', SCUBA))]);
+    f.recent = [row('d-crystal', crystalBlob('d-crystal'))];
+    return f;
+  };
+
+  test('an own write that was deleted on another device is not written again', async () => {
+    const f = ownSummary();
+    const asked: string[] = [];
+    f.deps.removedElsewhere = async (id) => { asked.push(id); return true; };
+    const out = await forget(f, { id: 'a-target' });
+    expect(asked).toEqual(['d-crystal']);
+    expect(written(f.submits[0])).toEqual([]);
+    expect(out).toMatchObject({ complete: true, rewritten: [] });
+  });
+
+  test('when that cannot be asked, nothing is written for it and it remains', async () => {
+    const f = ownSummary();
+    f.deps.removedElsewhere = async () => { throw new Error('read failed'); };
+    const out = await forget(f, { id: 'a-target' });
+    expect(written(f.submits[0])).toEqual([]);
+    expect(tombstoned(f.submits[0])).toEqual(['a-target']);
+    expect(out.complete).toBe(false);
+    expect(out.remaining.map((r) => r.id)).toEqual(['d-crystal']);
+  });
+
+  test('one forget at a time, also after one that threw', async () => {
+    const serial = createSerial();
+    const events: string[] = [];
+    let release!: () => void;
+    const first = serial(async () => {
+      events.push('a starts');
+      await new Promise<void>((r) => { release = r; });
+      events.push('a ends');
+      throw new Error('boom');
+    });
+    const second = serial(async () => { events.push('b starts'); return 2; });
+    await new Promise((r) => setImmediate(r));
+    expect(events).toEqual(['a starts']);
+    release();
+    await expect(first).rejects.toThrow('boom');
+    await expect(second).resolves.toBe(2);
+    expect(events).toEqual(['a starts', 'a ends', 'b starts']);
   });
 });
 

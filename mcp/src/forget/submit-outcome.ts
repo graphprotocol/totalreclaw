@@ -18,6 +18,25 @@ export function markUserOpSent(err: unknown): unknown {
   return err;
 }
 
+/**
+ * viem's HTTP transport sends a request again when its answer was lost. Counts
+ * the sends of one UserOp: after a second send, even a refusal (for example
+ * "invalid account nonce") may answer the copy while the first still lands.
+ */
+export function userOpSends(): {
+  onFetchRequest: (request: Request, init?: RequestInit) => Promise<void>;
+  /** For an error thrown by the send. */
+  mark: (err: unknown) => unknown;
+} {
+  let sends = 0;
+  return {
+    onFetchRequest: async (_request, init) => {
+      if (typeof init?.body === 'string' && init.body.includes('"eth_sendUserOperation"')) sends++;
+    },
+    mark: (err) => (sends > 1 ? markUserOpSent(err) : err),
+  };
+}
+
 export function submitOutcome(error: unknown): 'refused' | 'unknown' {
   const seen = new Set<unknown>();
   let refused = false;

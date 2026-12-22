@@ -135,7 +135,7 @@ import {
 } from './claims-helper.js';
 import { parseAllowSensitive, screenExplicit, logLabel } from './pii.js';
 import { ForgottenGate, ForgottenList, checkWrite, cleanNewSummary, mustDrop } from './forget/guard.js';
-import { PAGE_SIZE, completeForget, type SweepCore } from './forget/sweep.js';
+import { PAGE_SIZE, completeForget, createSerial, type SweepCore } from './forget/sweep.js';
 import { submitOutcome } from './forget/submit-outcome.js';
 import { cosineSimilarity } from './subgraph/reranker.js';
 import { mergeBlockedResults } from './blocked-results.js';
@@ -319,6 +319,8 @@ const recentWrites = new RecentWrites();
 const forgottenList = new ForgottenList();
 const forgetCore = (): SweepCore => require('@totalreclaw/core') as unknown as SweepCore;
 const forgottenGate = new ForgottenGate(forgottenList, forgetCore);
+/** One forget at a time: a second one must see what the first changed. */
+const oneForgetAtATime = createSerial();
 
 /**
  * Reset every module-level value tied to the previous account. Called by the
@@ -507,9 +509,10 @@ const DATA_EDGE_REFRESH_RETRY = { attempts: 1, timeoutMs: 8000, backoffMs: [] as
  * relay rejects it as `sponsorship_call_not_allowed` (the DataEdge changed
  * since startup), re-read the address once and retry the same payloads on it.
  */
-function submitBatchForState(state: SubgraphState, payloads: Buffer[]) {
+function submitBatchForState(state: SubgraphState, payloads: Buffer[], beforeSend?: () => void) {
   return submitWithDataEdgeRefresh({
     state,
+    beforeSend,
     buildConfig: () => writeConfigFor(state),
     submit: (config) => submitFactBatchOnChain(payloads, config),
     refetch: () => lookupChainConfig(state, 'DataEdge re-read: ', DATA_EDGE_REFRESH_RETRY),
@@ -525,15 +528,15 @@ function sendTracked(
   state: SubgraphState,
   records: FactPayload[],
   payloads: Buffer[] = records.map(encodeFactProtobuf),
-  replaces?: string,
+  stop: { replaces?: string; blocked?: () => boolean } = {},
 ) {
   return submitTracked({
     cache: recentWrites,
     owner: state.smartAccountAddress,
     records,
-    replaces,
+    ...stop,
     outcome: submitOutcome,
-    submit: () => submitBatchForState(state, payloads),
+    submit: (beforeSend) => submitBatchForState(state, payloads, beforeSend),
   });
 }
 
@@ -1475,12 +1478,15 @@ async function handleRememberSubgraph(
   // have run since). A dropped fact takes its tombstones with it, so the
   // memory it would have replaced stays. No `await` between here and submit.
   const droppedPayloads = new Set<number>();
-  const storedTexts: string[] = [];
-  for (const g of factGroups) {
+  const keptGroups: typeof factGroups = [];
+  const nowForgotten = (g: (typeof factGroups)[number]): boolean => {
     const exempt = forgetState.get(g.item)?.exemptIds;
     const entries = forgottenList.entries().filter((e) => !exempt?.has(e.id));
-    if (!mustDrop(forgetCore(), { text: g.item.text, embedding: g.embedding }, entries)) {
-      storedTexts.push(g.item.text);
+    return mustDrop(forgetCore(), { text: g.item.text, embedding: g.embedding }, entries);
+  };
+  for (const g of factGroups) {
+    if (!nowForgotten(g)) {
+      keptGroups.push(g);
       continue;
     }
     for (let i = g.start; i < g.end; i++) droppedPayloads.add(i);
@@ -1495,8 +1501,11 @@ async function handleRememberSubgraph(
   // Batch-submit all payloads (tombstones + facts) in a single UserOp
   if (keptPayloads.length > 0) {
     try {
-      const batchResult = await sendTracked(state, keptRecords, keptPayloads);
-      if (batchResult.success) storedTexts.forEach((t) => forgottenGate.stored(t));
+      // Checked again before each send: a forget may run while it is prepared.
+      const batchResult = await sendTracked(state, keptRecords, keptPayloads, {
+        blocked: () => keptGroups.some(nowForgotten),
+      });
+      if (batchResult.success) keptGroups.forEach((g) => forgottenGate.stored(g.item.text));
       for (const meta of pendingFactMeta) {
         results.push({
           success: batchResult.success,
@@ -1624,7 +1633,10 @@ async function handleDebriefSubgraph(
       if (mustDrop(forgetCore(), { text, embedding, summaryBlob: blobPlaintext }, forgottenList.entries())) {
         return forgottenReply();
       }
-      const batchResult = await sendTracked(state, [factPayload]);
+      const batchResult = await sendTracked(state, [factPayload], undefined, {
+        blocked: () =>
+          mustDrop(forgetCore(), { text, embedding, summaryBlob: blobPlaintext }, forgottenList.entries()),
+      });
       console.error(`Crystal debrief stored (tx=${batchResult.txHash.slice(0, 10)}...)`);
       return {
         content: [{ type: 'text', text: JSON.stringify({ success: batchResult.success, stored: batchResult.success ? 1 : 0, fact_id: factId, tx_hash: batchResult.txHash, crystal: true }) }],
@@ -1727,7 +1739,12 @@ async function handleDebriefSubgraph(
 
   if (pendingPayloads.length > 0) {
     try {
-      const batchResult = await sendTracked(state, pendingRecords, pendingPayloads);
+      const batchResult = await sendTracked(state, pendingRecords, pendingPayloads, {
+        blocked: () =>
+          pendingFactMeta.some((m) =>
+            mustDrop(forgetCore(), { text: m.text, embedding: m.embedding, summaryBlob: m.blob }, forgottenList.entries()),
+          ),
+      });
       for (const meta of pendingFactMeta) {
         results.push({ success: batchResult.success, fact_id: meta.factId, tx_hash: batchResult.txHash });
       }
@@ -2038,96 +2055,106 @@ async function handleForgetSubgraph(
     content: [{ type: 'text', text: JSON.stringify({ ...body, mode: 'subgraph' }) }],
   });
 
-  try {
-    // Existence check first: never tombstone (or report deleted_count: 1 for)
-    // an id that isn't an active fact of this owner.
-    let lookup: 'exists' | 'missing' | 'inactive';
-    let lookedUpFact: { isActive?: boolean; encryptedBlob?: string | null } | null = null;
-    const forgetLookup = createForgetLookup({
-      owner: state.smartAccountAddress,
-      cache: recentWrites,
-      fetchForForget: (id) => fetchFactForForget(state.smartAccountAddress, id, state.serverUrl, authKeyHex),
-    });
+  // In turn: a second forget of this account reads what the first one changed.
+  const forgetNow = async () => {
     try {
-      lookup = await classifyForgetTarget(
-        async () => {
-          lookedUpFact = await forgetLookup(factId);
-          return lookedUpFact;
-        },
-      );
-    } catch (lookupErr) {
-      logWriteError('Forget existence check failed', lookupErr);
-      return forgetLookupFailedResponse({ reason: 'reads_unavailable', complete: false, user_note: forgetCore().forgetUserNote(false, 'reads_unavailable') });
-    }
-    // Not active, but forgotten by this process: go on, another forget of the
-    // same id can remove what is left.
-    if (lookup !== 'exists' && !forgottenList.get(factId)) return forgetNotFoundResponse(factId, lookup);
-
-    const result = await completeForget(
-      {
+      // Existence check first: never tombstone (or report deleted_count: 1 for)
+      // an id that isn't an active fact of this owner.
+      let lookup: 'exists' | 'missing' | 'inactive';
+      let lookedUpFact: { isActive?: boolean; encryptedBlob?: string | null } | null = null;
+      const forgetLookup = createForgetLookup({
         owner: state.smartAccountAddress,
-        core: forgetCore(),
-        list: forgottenList,
-        crypto: {
-          decryptBlob: decryptHex,
-          decryptEmbedding: (enc) => decryptEmbedding(enc.startsWith('0x') ? enc.slice(2) : enc, state.encryptionKey),
-          encryptBlob: (plaintext) => Buffer.from(encrypt(plaintext, state.encryptionKey), 'base64').toString('hex'),
-          encryptEmbedding: (embedding) => encryptEmbedding(embedding, state.encryptionKey),
-          embed: (text) => generateEmbedding(text),
-          lshHash: (embedding) => state.lshHasher.hash(embedding),
-          wordIndices: (text) => generateBlindIndices(text),
-          fingerprint: (text) => generateContentFingerprint(text, state.dedupKey),
-          cosine: cosineSimilarity,
-          newId: () => crypto.randomUUID(),
-        },
-        readPage: (after) => readActiveRowsPage(state.smartAccountAddress, after, PAGE_SIZE, state.serverUrl, authKeyHex),
-        recentRows: () => recentWrites.entriesFor(state.smartAccountAddress),
-        isRemoved: (id) => recentWrites.isTombstoned(state.smartAccountAddress, id),
-        submit: (payloads) => sendTracked(state, payloads),
-        pendingRows: () => recentWrites.pendingFor(state.smartAccountAddress),
-        markRemoving: (ids) => recentWrites.markRemoving(state.smartAccountAddress, ids),
-        submitOutcome,
-        isQuotaError: isQuotaExceededError,
-        log: (line) => console.error(line),
-      },
-      { id: factId, active: lookup === 'exists', encryptedBlob: (lookedUpFact as { encryptedBlob?: string | null } | null)?.encryptedBlob, confirmToken: input.confirm_token },
-    );
-    if ('response' in result) return result.response;
-
-    invalidateMemoryContextCache();
-
-    // Read-after-write: poll the subgraph until the fact is no longer
-    // active (forget flips isActive=false). On timeout we still report
-    // deleted_count: 1 — the chain write IS acknowledged — but flag
-    // `partial: true` so callers know the indexer is still propagating.
-    let indexed = true;
-    if (result.tombstonedTarget) {
-      const subgraphUrl = process.env.TOTALRECLAW_SUBGRAPH_URL || `${state.serverUrl}/v1/subgraph`;
+        cache: recentWrites,
+        fetchForForget: (id) => fetchFactForForget(state.smartAccountAddress, id, state.serverUrl, authKeyHex),
+      });
       try {
-        const r = await confirmIndexed(factId, {
-          subgraphUrl,
-          authKeyHex,
-          walletAddress: state.smartAccountAddress,
-          expect: 'inactive',
-        });
-        indexed = r.indexed;
-      } catch {
-        indexed = false;
+        lookup = await classifyForgetTarget(
+          async () => {
+            lookedUpFact = await forgetLookup(factId);
+            return lookedUpFact;
+          },
+        );
+      } catch (lookupErr) {
+        logWriteError('Forget existence check failed', lookupErr);
+        return forgetLookupFailedResponse({ reason: 'reads_unavailable', complete: false, user_note: forgetCore().forgetUserNote(false, 'reads_unavailable') });
       }
-    }
+      // Not active, but forgotten by this process: go on, another forget of the
+      // same id can remove what is left.
+      if (lookup !== 'exists' && !forgottenList.get(factId)) return forgetNotFoundResponse(factId, lookup);
 
-    const { deleted, tombstonedTarget: _t, ...report } = result;
-    return respond({
-      deleted_count: deleted ? 1 : 0,
-      fact_ids: deleted ? [factId] : [],
-      ...report,
-      ...(indexed ? {} : { partial: true }),
-    });
-  } catch (error) {
-    logWriteError('Forget failed', error);
-    const message = shortErrorMessage(error);
-    return respond({ deleted_count: 0, fact_ids: [], error: `Failed to forget memory: ${message}` });
-  }
+      const result = await completeForget(
+        {
+          owner: state.smartAccountAddress,
+          core: forgetCore(),
+          list: forgottenList,
+          crypto: {
+            decryptBlob: decryptHex,
+            decryptEmbedding: (enc) => decryptEmbedding(enc.startsWith('0x') ? enc.slice(2) : enc, state.encryptionKey),
+            encryptBlob: (plaintext) => Buffer.from(encrypt(plaintext, state.encryptionKey), 'base64').toString('hex'),
+            encryptEmbedding: (embedding) => encryptEmbedding(embedding, state.encryptionKey),
+            embed: (text) => generateEmbedding(text),
+            lshHash: (embedding) => state.lshHasher.hash(embedding),
+            wordIndices: (text) => generateBlindIndices(text),
+            fingerprint: (text) => generateContentFingerprint(text, state.dedupKey),
+            cosine: cosineSimilarity,
+            newId: () => crypto.randomUUID(),
+          },
+          readPage: (after) => readActiveRowsPage(state.smartAccountAddress, after, PAGE_SIZE, state.serverUrl, authKeyHex),
+          recentRows: () => recentWrites.entriesFor(state.smartAccountAddress),
+          isRemoved: (id) => recentWrites.isTombstoned(state.smartAccountAddress, id),
+          removedElsewhere: async (id) => {
+            const row = await fetchFactForForget(state.smartAccountAddress, id, state.serverUrl, authKeyHex);
+            const gone = row?.isActive === false;
+            if (gone) recentWrites.recordTombstone(state.smartAccountAddress, id);
+            return gone;
+          },
+          submit: (payloads) => sendTracked(state, payloads),
+          pendingRows: () => recentWrites.pendingFor(state.smartAccountAddress),
+          markRemoving: (ids) => recentWrites.markRemoving(state.smartAccountAddress, ids),
+          submitOutcome,
+          isQuotaError: isQuotaExceededError,
+          log: (line) => console.error(line),
+        },
+        { id: factId, active: lookup === 'exists', encryptedBlob: (lookedUpFact as { encryptedBlob?: string | null } | null)?.encryptedBlob, confirmToken: input.confirm_token },
+      );
+      if ('response' in result) return result.response;
+
+      invalidateMemoryContextCache();
+
+      // Read-after-write: poll the subgraph until the fact is no longer
+      // active (forget flips isActive=false). On timeout we still report
+      // deleted_count: 1 — the chain write IS acknowledged — but flag
+      // `partial: true` so callers know the indexer is still propagating.
+      let indexed = true;
+      if (result.tombstonedTarget) {
+        const subgraphUrl = process.env.TOTALRECLAW_SUBGRAPH_URL || `${state.serverUrl}/v1/subgraph`;
+        try {
+          const r = await confirmIndexed(factId, {
+            subgraphUrl,
+            authKeyHex,
+            walletAddress: state.smartAccountAddress,
+            expect: 'inactive',
+          });
+          indexed = r.indexed;
+        } catch {
+          indexed = false;
+        }
+      }
+
+      const { deleted, tombstonedTarget: _t, ...report } = result;
+      return respond({
+        deleted_count: deleted ? 1 : 0,
+        fact_ids: deleted ? [factId] : [],
+        ...report,
+        ...(indexed ? {} : { partial: true }),
+      });
+    } catch (error) {
+      logWriteError('Forget failed', error);
+      const message = shortErrorMessage(error);
+      return respond({ deleted_count: 0, fact_ids: [], error: `Failed to forget memory: ${message}` });
+    }
+  };
+  return oneForgetAtATime(() => forgetNow());
 }
 
 /** Build PinOpDeps bound to the live subgraph state + relay transport. */
@@ -2155,7 +2182,9 @@ function buildPinDepsFromState(state: SubgraphState): PinOpDeps {
       return Buffer.from(base64, 'base64').toString('hex');
     },
     submitBatch: async (payloads: Buffer[], rewrite: Rewrite) => {
-      const batchResult = await sendTracked(state, rewrite.records as FactPayload[], payloads, rewrite.replaces);
+      const batchResult = await sendTracked(state, rewrite.records as FactPayload[], payloads, {
+        replaces: rewrite.replaces,
+      });
       return { txHash: batchResult.txHash, success: batchResult.success };
     },
     generateIndices: async (text: string, entityNames: string[]) => {

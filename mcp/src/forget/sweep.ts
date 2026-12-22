@@ -8,7 +8,7 @@
  */
 
 import { computeEntityTrapdoors } from '../claims-helper.js';
-import { factWasPinned, pinnedForgetResponse } from '../tools/forget.js';
+import { factWasPinned, forgetNotFoundResponse, pinnedForgetResponse } from '../tools/forget.js';
 import { RelayReadBlocked } from '../subgraph/read-block.js';
 import { toPayloadId } from '../subgraph/fact-ids.js';
 import { liveDecayScore } from '../subgraph/decay.js';
@@ -68,6 +68,11 @@ export interface SweepDeps {
   readPage(afterId: string | null): Promise<VaultRow[]>;
   /** Rows this process wrote recently (payload ids), indexed or not. */
   recentRows(): VaultRow[];
+  /**
+   * Ask for one id that the pages do not list: was it deleted (by another
+   * device)? Throws when that cannot be asked.
+   */
+  removedElsewhere(id: string): Promise<boolean>;
   /** Rows this process is sending, or sent with an unknown outcome. */
   pendingRows(): VaultRow[];
   /** Mark ids before they are removed, so that no rewrite copies them. Returns the release. */
@@ -148,7 +153,11 @@ interface Row {
   hadEmbedding: boolean;
   /** Unix seconds of the row's public timestamp. */
   createdAt: number | null;
+  /** Where the row came from: a vault page, a recorded write, or one of unknown fate. */
+  source?: RowSource;
 }
+
+type RowSource = 'page' | 'recent' | 'pending';
 
 interface RewritePlan {
   id: string;
@@ -212,7 +221,8 @@ async function readVault(deps: SweepDeps): Promise<Vault> {
   // The same id with the same bytes is one row. Two contents under one id
   // both reach core, which lists the id as unreadable.
   const taken = new Set<string>();
-  const add = (row: VaultRow, recent: boolean) => {
+  const add = (row: VaultRow, source: RowSource) => {
+    const recent = source !== 'page';
     const id = toPayloadId(deps.owner, row.id);
     if (deps.isRemoved(id) || isStubBlob(row.encryptedBlob)) return;
     const key = `${id}|${bareHex(row.encryptedBlob)}`;
@@ -242,11 +252,38 @@ async function readVault(deps: SweepDeps): Promise<Vault> {
       // The recent-writes cache keeps no embedding, and every MCP write has one.
       hadEmbedding: !!row.encryptedEmbedding || recent,
       createdAt: seconds(row),
+      source,
     });
   };
-  for (const row of raw) add(row, false);
-  for (const row of [...deps.recentRows(), ...deps.pendingRows()]) add(row, true);
+  for (const row of raw) add(row, 'page');
+  for (const row of deps.recentRows()) add(row, 'recent');
+  for (const row of deps.pendingRows()) add(row, 'pending');
   return vault;
+}
+
+/** Runs calls one after the other, also after one that failed. */
+export function createSerial(): <T>(fn: () => Promise<T>) => Promise<T> {
+  let tail: Promise<unknown> = Promise.resolve();
+  return <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = tail.then(fn);
+    tail = run.catch(() => undefined);
+    return run;
+  };
+}
+
+/** Old id to the row that replaced it, among rows that are known to be stored. */
+function successorsOf(rows: Row[]): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const row of rows) {
+    if (row.source === 'pending') continue;
+    try {
+      const old = (JSON.parse(row.blob) as { superseded_by?: unknown }).superseded_by;
+      if (typeof old === 'string' && old !== row.id) out.set(old, row.id);
+    } catch {
+      // Not JSON: it names nothing.
+    }
+  }
+  return out;
 }
 
 /** The new row of a cleaned summary: every field of the old one is kept. */
@@ -486,6 +523,9 @@ export async function completeForget(
     if (targetBlob === null) {
       return outcome(core, { deleted: false, reason: 'unreadable', unreadable: 1 });
     }
+    // Replaced or removed a moment ago, or never there: the target counts only
+    // when the vault lists it or this process wrote it.
+    if (!vault.seen.has(target.id)) return { response: forgetNotFoundResponse(target.id, 'missing') };
     const fact = { encryptedBlob: targetHex };
     const stop = pinnedForgetResponse(fact, crypto.decryptBlob, target.id, { token: target.confirmToken });
     if (stop) return { response: stop };
@@ -540,9 +580,30 @@ export async function completeForget(
   const remaining: RemainingItem[] = [...plan.remaining];
   const batch: FactPayload[] = plan.tombstone.map((id) => tombstonePayload(deps.owner, id));
   const rewrites: Array<{ id: string; newId: string; dropped: string[] }> = [];
+  // A repeat (after an unknown outcome) finds the cleaned summary already
+  // stored: then only the old one is removed.
+  const successors = successorsOf(vault.rows);
   for (const r of plan.rewrite) {
     const old = byId.get(r.id);
     if (!old) continue;
+    const successor = successors.get(r.id);
+    if (successor) {
+      batch.push(tombstonePayload(deps.owner, r.id));
+      rewrites.push({ id: r.id, newId: successor, dropped: r.dropped });
+      continue;
+    }
+    // Our own write that the pages do not list may be deleted by now.
+    if (old.source !== 'page') {
+      let gone: boolean;
+      try {
+        gone = await deps.removedElsewhere(r.id);
+      } catch (err) {
+        deps.log?.(`[forget] summary not rewritten (${err instanceof Error ? err.name : 'error'})`);
+        remaining.push(remainingItem(core, old));
+        continue;
+      }
+      if (gone) continue;
+    }
     try {
       const payload = await rewritePayload(deps, old, r.blob);
       batch.push(payload, tombstonePayload(deps.owner, r.id));

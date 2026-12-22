@@ -192,38 +192,46 @@ export function recordSubmittedPayloads(
 
 export class MemoryBeingForgottenError extends Error {
   constructor() {
-    super('This memory is being forgotten.');
+    super('This memory was forgotten or replaced. Nothing was changed.');
     this.name = 'MemoryBeingForgottenError';
   }
 }
 
 /**
  * Send a batch that writes new rows. The rows are pending while it is sent,
- * and stay pending when the outcome is unknown. A rewrite (`replaces`: the id
- * whose content the new row copies) of a memory that is being forgotten, or
- * was just removed, sends nothing.
+ * and stay pending when the outcome is unknown. `submit` must call
+ * `beforeSend` right before each send: it stops a rewrite (`replaces`: the id
+ * whose content the new row copies) of a memory that is being forgotten or
+ * was just removed, and a batch that `blocked` now refuses.
  */
 export async function submitTracked<R extends { success: boolean }>(opts: {
   cache: RecentWrites;
   owner: string;
   records: RecentWriteInput[];
-  submit: () => Promise<R>;
+  submit: (beforeSend: () => void) => Promise<R>;
   /** Sorts a thrown error: was the batch certainly not written? */
   outcome: (error: unknown) => 'refused' | 'unknown';
   replaces?: string;
+  /** True when something in this batch was forgotten since it was checked. */
+  blocked?: () => boolean;
 }): Promise<R> {
-  const { cache, owner, records, replaces } = opts;
-  if (replaces && (cache.isRemoving(owner, replaces) || cache.isTombstoned(owner, replaces))) {
-    throw new MemoryBeingForgottenError();
-  }
+  const { cache, owner, records, replaces, blocked } = opts;
+  const beforeSend = () => {
+    if (replaces && (cache.isRemoving(owner, replaces) || cache.isTombstoned(owner, replaces))) {
+      throw new MemoryBeingForgottenError();
+    }
+    if (blocked?.()) throw new MemoryBeingForgottenError();
+  };
+  beforeSend();
   const fresh = records.filter((p) => p.encryptedBlob !== TOMBSTONE_BLOB_HEX);
   for (const p of fresh) cache.recordPending(owner, p);
   const drop = () => fresh.forEach((p) => cache.dropPending(owner, p.id));
   let result: R;
   try {
-    result = await opts.submit();
+    result = await opts.submit(beforeSend);
   } catch (err) {
-    if (opts.outcome(err) === 'refused') drop();
+    // Stopped by `beforeSend`: nothing was sent.
+    if (err instanceof MemoryBeingForgottenError || opts.outcome(err) === 'refused') drop();
     throw err;
   }
   if (result.success === true) recordSubmittedPayloads(cache, owner, records, result);

@@ -109,13 +109,11 @@ export function forgetNotFoundResponse(
         fact_id: factId,
         fact_ids: [],
         not_found: true,
-        ...(why === 'inactive'
-          ? { error: `Memory ${factId} was already forgotten; nothing was changed.` }
-          : {
-              error: 'Memory not found',
-              next_step:
-                'Nothing was deleted. Use an id from a totalreclaw_recall result. If it was saved in the last few seconds, wait about 20 seconds and retry (indexing lag).',
-            }),
+        error: 'Memory not found',
+        next_step:
+          why === 'inactive'
+            ? 'Nothing was changed: this memory was already forgotten or replaced.'
+            : 'Nothing was deleted. Use an id from a totalreclaw_recall result. If it was saved in the last few seconds, wait about 20 seconds and retry (indexing lag).',
         mode: 'subgraph',
       }),
     }],

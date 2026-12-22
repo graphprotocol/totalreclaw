@@ -12,6 +12,7 @@ import {
   submitTracked,
 } from '../src/subgraph/recent-writes';
 import { forgetNotFoundResponse } from '../src/tools/forget';
+import { submitWithDataEdgeRefresh } from '../src/subgraph/dataedge-refresh';
 
 const OWNER = '0xabc';
 const rec = (id: string, blob = 'aa') => ({ id, encryptedBlob: blob, decayScore: 1, timestamp: '2026-01-02T03:04:05.000Z' });
@@ -76,9 +77,54 @@ describe('submitTracked', () => {
     else cache.recordTombstone(OWNER, 'old');
     const s = send(cache, true, { replaces: 'old' });
     await expect(s.done).rejects.toBeInstanceOf(MemoryBeingForgottenError);
-    await expect(s.done).rejects.toThrow('This memory is being forgotten.');
+    await expect(s.done).rejects.toThrow('This memory was forgotten or replaced. Nothing was changed.');
     expect(s.calls()).toBe(0);
     expect(ids(cache.pendingFor(OWNER))).toEqual([]);
+  });
+
+  test('a send stopped right before it leaves nothing pending', async () => {
+    const cache = new RecentWrites();
+    let sent = 0;
+    const done = submitTracked({
+      cache,
+      owner: OWNER,
+      records: [rec('new')],
+      blocked: () => true,
+      outcome: () => 'unknown',
+      submit: async (beforeSend) => {
+        beforeSend();
+        sent++;
+        return { success: true };
+      },
+    });
+    await expect(done).rejects.toBeInstanceOf(MemoryBeingForgottenError);
+    expect(sent).toBe(0);
+    expect(ids(cache.pendingFor(OWNER))).toEqual([]);
+  });
+
+  test('a resend to a new DataEdge is checked again', async () => {
+    let forgotten = false;
+    let sent = 0;
+    const state = { dataEdgeAddress: '0x01', chainId: 100 };
+    const done = submitWithDataEdgeRefresh({
+      state,
+      buildConfig: async () => ({ dataEdgeAddress: state.dataEdgeAddress }),
+      beforeSend: () => {
+        if (forgotten) throw new MemoryBeingForgottenError();
+      },
+      submit: async () => {
+        sent++;
+        // Refused before anything was sent; a forget runs before the resend.
+        forgotten = true;
+        throw Object.assign(new Error('rejected'), { data: { reason: 'sponsorship_call_not_allowed' } });
+      },
+      refetch: async () => ({ billingResolved: true, chainId: 100, dataEdgeAddress: '0x02' }),
+      envOverride: () => undefined,
+      limiter: { lastAt: null, inflight: null },
+      log: () => {},
+    });
+    await expect(done).rejects.toBeInstanceOf(MemoryBeingForgottenError);
+    expect(sent).toBe(1);
   });
 
   test('marks are counted: two forgets of one id, then both release', async () => {
@@ -103,13 +149,20 @@ describe('every fact write of the server is tracked', () => {
     expect(src.match(/sendTracked\(/g)!.length).toBeGreaterThanOrEqual(6);
   });
 
+  test('remember and debrief are checked again before each send; forgets run one at a time', () => {
+    const src = read('index.ts');
+    expect(src).toContain('beforeSend,');
+    expect(src.match(/blocked: \(\) =>/g)!.length).toBeGreaterThanOrEqual(3);
+    expect(src).toContain('return oneForgetAtATime(() => ');
+  });
+
   test.each(['tools/pin.ts', 'tools/retype.ts'])('%s names the memory it replaces', (file) => {
     expect(read(file)).toMatch(/submitBatch\(payloads, \{\s*replaces: /);
     expect(read(file)).toContain('MemoryBeingForgottenError');
   });
 });
 
-test('an unknown id: deleted false, "Memory not found", nothing written', () => {
-  const body = JSON.parse(forgetNotFoundResponse('id-1', 'missing').content[0].text);
+test.each(['missing', 'inactive'] as const)('an %s id: deleted false, "Memory not found", nothing written', (why) => {
+  const body = JSON.parse(forgetNotFoundResponse('id-1', why).content[0].text);
   expect(body).toMatchObject({ deleted: false, fact_id: 'id-1', error: 'Memory not found', deleted_count: 0, fact_ids: [] });
 });

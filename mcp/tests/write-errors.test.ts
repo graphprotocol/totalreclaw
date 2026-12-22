@@ -436,11 +436,11 @@ describe('forget lookup tells exists / missing / inactive / failed apart (review
     mockFetch(ok({ data: { facts: [{ id: 'id1', owner: '0x000000000000000000000000000000000000dead', isActive: true }] } }));
     expect(await run()).toBe('missing');
   });
-  test('inactive fact is visible => inactive ("already forgotten")', async () => {
+  test('inactive fact is visible => inactive ("Memory not found")', async () => {
     mockFetch(ok({ data: { facts: [{ id: 'id1', owner: OWNER, isActive: false }] } }));
     expect(await run()).toBe('inactive');
     const body = JSON.parse(forgetNotFoundResponse('id1', 'inactive').content[0].text);
-    expect(body.error).toMatch(/already forgotten/);
+    expect(body.error).toBe('Memory not found');
     expect(body.deleted_count).toBe(0);
   });
   test.each([403, 429, 503])('(c) HTTP %i is a failed lookup, not "missing"', async (status) => {
