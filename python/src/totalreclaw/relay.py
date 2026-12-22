@@ -36,6 +36,7 @@ import math
 import os
 import threading
 import time
+import weakref
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, ClassVar, Optional
@@ -704,10 +705,13 @@ class RelayClient:
         self._base_session_id: Optional[str] = resolved_session or None
         # Cache httpx.AsyncClient per event loop. Sharing one client across
         # loops is the root cause of "Event loop is closed" in v2.0.1 — see
-        # the module docstring. Keying by ``id(loop)`` means each loop gets
-        # its own client, correctly bound, and orphaned clients (from
-        # short-lived sync loops) are dropped transparently.
-        self._http_per_loop: dict[int, httpx.AsyncClient] = {}
+        # the module docstring. Keyed by ``id(loop)``, with a weak reference to
+        # the loop: a new loop can get the address, and so the id, of one
+        # that ended, and must not get its client. The reference is ``None``
+        # for a client assigned outside any loop.
+        self._http_per_loop: dict[
+            int, tuple[Optional[weakref.ref], httpx.AsyncClient]
+        ] = {}
         # Client-wide read pause (#662) — see ``read_block`` / ``_set_read_block``.
         # In-memory only; not persisted across a daemon restart (Decision #2,
         # read-error-surfacing.md).
@@ -725,17 +729,20 @@ class RelayClient:
         that's the bug we're fixing.
         """
         loop = asyncio.get_running_loop()
-        loop_id = id(loop)
-        cached = self._http_per_loop.get(loop_id)
+        cached = self._client_of(loop)
         if cached is not None and not cached.is_closed:
             return cached
-        if cached is not None and cached.is_closed:
-            # Best-effort cleanup of the stale entry — the client already
-            # released its own sockets when it closed, but we still want
-            # the dict key gone so it doesn't grow unbounded.
-            self._http_per_loop.pop(loop_id, None)
         client = httpx.AsyncClient(timeout=30.0)
-        self._http_per_loop[loop_id] = client
+        self._http_per_loop[id(loop)] = (weakref.ref(loop), client)
+        return client
+
+    def _client_of(
+        self, loop: asyncio.AbstractEventLoop
+    ) -> Optional[httpx.AsyncClient]:
+        """The cached client of this very loop, or ``None``."""
+        ref, client = self._http_per_loop.get(id(loop), (None, None))
+        if ref is not None and ref() is not loop:
+            return None  # another loop's client under a reused id
         return client
 
     # Backward-compat shim: some legacy callers and tests read / write
@@ -750,9 +757,9 @@ class RelayClient:
             # No running loop — return whichever entry exists (usually a
             # test setting up state before a call). ``None`` if empty.
             if self._http_per_loop:
-                return next(iter(self._http_per_loop.values()))
+                return next(iter(self._http_per_loop.values()))[1]
             return None
-        return self._http_per_loop.get(id(loop))
+        return self._client_of(loop)
 
     @_http.setter
     def _http(self, value: Optional[httpx.AsyncClient]) -> None:
@@ -771,12 +778,12 @@ class RelayClient:
                 # MockTransport-backed client; using ``0`` as a sentinel
                 # key means ``_get_http`` will find+reuse it on first call
                 # inside a loop as long as it isn't closed.
-                self._http_per_loop[0] = value
+                self._http_per_loop[0] = (None, value)
             return
         if value is None:
             self._http_per_loop.pop(id(loop), None)
         else:
-            self._http_per_loop[id(loop)] = value
+            self._http_per_loop[id(loop)] = (weakref.ref(loop), value)
 
     # ------------------------------------------------------------------
     # Public seam for the high-level client.
@@ -1184,7 +1191,7 @@ class RelayClient:
         except RuntimeError:
             loop = None
         current_id = id(loop) if loop is not None else None
-        for loop_id, client in list(self._http_per_loop.items()):
+        for loop_id, (_, client) in list(self._http_per_loop.items()):
             if loop_id == current_id and not client.is_closed:
                 try:
                     await client.aclose()
