@@ -274,6 +274,10 @@ async def remember(
     # rest. Counter surfaces in `totalreclaw_status` for observability.
     force_write = bool(args.get("force", False))
 
+    reasoning = args.get("reasoning")
+    if reasoning is not None and not isinstance(reasoning, str):
+        reasoning = None
+
     # ``replaces`` (same-fact judge plan, P1): the host updates one stored
     # memory in a single call. Validate before anything is embedded or written.
     gate_exclude_ids = list(gate_exclude_ids or ())
@@ -327,7 +331,9 @@ async def remember(
         embedding_ready = True
         # internal#715: a restatement of a forgotten fact needs the user's
         # confirmation (a token from an earlier turn) before it is stored.
-        hit = forget_write.core_check(text, None, forget_write.ledger_entries(client))
+        # The reason is stored with the memory, so it is part of the question.
+        checked = f"{text}\n{reasoning}" if reasoning else text
+        hit = forget_write.core_check(checked, None, forget_write.ledger_entries(client))
         decision = hit["decision"] if hit else None
         if kwargs.get("_skip_confirm"):
             # Bookkeeping writes have no user behind them: automatic writes,
@@ -337,7 +343,7 @@ async def remember(
             from totalreclaw.forgotten_confirm import request_notice
 
             refused = request_notice(
-                text,
+                checked,
                 _confirm_token if isinstance(_confirm_token, str) else None,
                 kwargs.get("session_id") if isinstance(kwargs.get("session_id"), str) else None,
             )
@@ -352,7 +358,7 @@ async def remember(
                 _forget_llm_config = None
             forgotten = await forgotten_notice(
                 client,
-                text,
+                checked,
                 embedding,
                 _confirm_token if isinstance(_confirm_token, str) else None,
                 conversation_id=(
@@ -403,12 +409,9 @@ async def remember(
     fact_type_raw = args.get("type", "claim")
     fact_type = normalize_to_v1_type(fact_type_raw)
 
-    # v1 scope + reasoning (both optional)
+    # v1 scope (optional)
     scope_raw = str(args.get("scope", "unspecified")).lower()
     scope = scope_raw if scope_raw in VALID_MEMORY_SCOPES else "unspecified"
-    reasoning = args.get("reasoning")
-    if reasoning is not None and not isinstance(reasoning, str):
-        reasoning = None
 
     try:
         if not embedding_ready:
@@ -541,8 +544,12 @@ async def remember(
         # ``remember_many``.
         if collect is None and (kwargs.get("_from_mirror") or kwargs.get("_skip_confirm")):
             entries = forget_write.ledger_entries(client)
-            if not forget_write.screen_writes([{"text": text, "embedding": embedding}], entries)[0]:
+            screened, _ = forget_write.screen_writes(
+                [{"text": text, "embedding": embedding, "reasoning": reasoning}], entries
+            )
+            if not screened:
                 return json.dumps({"stored": False, "skipped": "forgotten"})
+            reasoning = screened[0][1]["reasoning"]
         if collect is not None:
             # Batched mirror (see ``remember_many``): everything above ran for
             # this entry; hand back the write instead of sending it alone.
