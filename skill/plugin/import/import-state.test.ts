@@ -228,3 +228,77 @@ test('the import path is stored as another folder can find it', () => {
   assert.equal(absoluteImportPath(undefined), undefined);
   assert.equal(importFileGone(makeState({ file_path: path.join(tmpDir, 'nope.json') })), true);
 });
+
+// ── Review findings (#970) ──────────────────────────────────────────────────
+
+
+test('a claim that vanishes while it is read does not move on to the next number', () => {
+  const file = path.join(tmpDir, 'v-1.claim.2');
+  fs.writeFileSync(file, `${process.ppid} other`);
+  const realStat = fsDefault.statSync;
+  fsDefault.statSync = ((p: fs.PathLike, ...rest: []) => {
+    if (String(p) === file) fs.rmSync(file, { force: true }); // released just now
+    return realStat(p, ...rest);
+  }) as typeof fs.statSync;
+  syncBuiltinESMExports();
+  let claim;
+  try {
+    claim = claimImport('v-1');
+  } finally {
+    fsDefault.statSync = realStat;
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(claimFiles('v-1'), ['v-1.claim.1']);
+  claim!.release();
+});
+
+test('a claim without a process id above 0 is not live', () => {
+  for (const [i, content] of ['', '-1 x', '0 x', 'abc x', '1.5 x'].entries()) {
+    fs.writeFileSync(path.join(tmpDir, `p-${i}.claim.1`), content);
+    const claim = claimImport(`p-${i}`);
+    assert.ok(claim, `content "${content}"`);
+    claim.release();
+  }
+});
+
+test('the refresh stops when the claim is no longer ours, and release forgets it', () => {
+  const realSetInterval = globalThis.setInterval;
+  const realClearInterval = globalThis.clearInterval;
+  let refresh: (() => void) | undefined;
+  let cleared = 0;
+  globalThis.setInterval = ((fn: () => void, ms?: number) => {
+    refresh = fn;
+    return realSetInterval(fn, ms);
+  }) as typeof setInterval;
+  globalThis.clearInterval = ((t: NodeJS.Timeout) => {
+    cleared++;
+    realClearInterval(t);
+  }) as typeof clearInterval;
+  const mine = path.join(tmpDir, 't-1.claim.1');
+  try {
+    const claim = claimImport('t-1')!;
+    fs.writeFileSync(mine, `${process.ppid} other`);
+    refresh!();
+    assert.equal(cleared, 1, 'the timer is cleared');
+    claim.release();
+    // Our own pid in a claim we no longer hold is a restarted process: not live.
+    fs.writeFileSync(mine, `${process.pid} old`);
+    const next = claimImport('t-1');
+    assert.ok(next, 'release forgot the claim');
+    next.release();
+  } finally {
+    globalThis.setInterval = realSetInterval;
+    globalThis.clearInterval = realClearInterval;
+  }
+});
+
+test('the state file is replaced, not written over', () => {
+  writeImportState(makeState({ import_id: 'a-1', facts_stored: 1 }));
+  const file = path.join(tmpDir, 'a-1.json');
+  const old = path.join(tmpDir, 'old-copy');
+  fs.linkSync(file, old);
+  writeImportState(makeState({ import_id: 'a-1', facts_stored: 2 }));
+  assert.equal(JSON.parse(fs.readFileSync(old, 'utf-8')).facts_stored, 1);
+  assert.equal(readImportState('a-1')!.facts_stored, 2);
+  assert.deepEqual(fs.readdirSync(tmpDir).sort(), ['a-1.json', 'old-copy']);
+});

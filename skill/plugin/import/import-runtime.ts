@@ -102,6 +102,11 @@ export async function handlePluginImportFrom(
   params: Record<string, unknown>,
   logger: OpenClawPluginApi['logger'],
 ): Promise<Record<string, unknown>> {
+  // The id names files in the state folder: a plain name only.
+  if (params.resume_id !== undefined && !/^[A-Za-z0-9_-]+$/.test(String(params.resume_id))) {
+    return { success: false, error: 'Invalid import id. Use the id that `import status` shows.' };
+  }
+
   const priorInProgress = _importInProgress;
   _importInProgress = true;
   const startTime = Date.now();
@@ -266,7 +271,12 @@ export async function handlePluginImportFrom(
           error: claim ? `This import is already ${statusNow}.` : 'This import is already running.',
         };
       }
-      writeImportState(initialState);
+      try {
+        writeImportState(initialState);
+      } catch (err) {
+        claim.release();
+        throw err;
+      }
       logger.info(`Import ${importId}: background task started (${totalChunks} chunks, ~${estimatedMinutes}min)`);
 
       void handleChunkImport(
@@ -275,10 +285,13 @@ export async function handlePluginImportFrom(
         const msg = err instanceof Error ? err.message : String(err);
         logger.warn(`Import ${importId}: background task failed: ${msg}`);
         const failedState = readImportState(importId);
-        if (failedState && failedState.status === 'running') {
+        if (claim.stillMine() && failedState && failedState.status === 'running') {
           writeImportState({ ...failedState, status: 'failed', errors: [...failedState.errors, msg] });
         }
-      }).finally(() => claim.release());
+      }).finally(() => {
+        claim.release();
+        _importInProgress = false;
+      });
 
       return {
         import_id: importId,
@@ -807,7 +820,13 @@ async function handleChunkImport(
     warnings.push(`Import stopped early: ${storeError}. ${chunks.length - chunksProcessed} chunk(s) not processed.`);
   }
 
-  // Final state file write for background imports.
+  // Final state file write for background imports. A copy that was taken over
+  // during its last chunk leaves the state to the new owner.
+  if (claim && !claim.stillMine()) {
+    logger.warn(`Import ${importId}: another process runs this import now, stopping`);
+    _importInProgress = false;
+    return { success: false, import_id: importId, reason: 'taken_over' };
+  }
   if (importId) {
     const finalState = readImportState(importId);
     if (finalState) {

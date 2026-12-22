@@ -65,7 +65,15 @@ export function getImportStatePath(importId: string): string {
 export function writeImportState(state: ImportState): void {
   fs.mkdirSync(IMPORT_STATE_DIR, { recursive: true });
   state.last_updated = new Date().toISOString();
-  fs.writeFileSync(getImportStatePath(state.import_id), JSON.stringify(state, null, 2), 'utf-8');
+  // Temporary file and rename: a crash never leaves half a file.
+  const target = getImportStatePath(state.import_id);
+  const tmp = `${target}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf-8');
+  try {
+    fs.renameSync(tmp, target);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
 }
 
 export function readImportState(importId: string): ImportState | null {
@@ -86,7 +94,8 @@ export function readImportState(importId: string): ImportState | null {
 
 const CLAIM_REFRESH_MS = 30_000;
 const CLAIM_STALE_MS = 5 * 60_000;
-const heldClaims = new Set<string>();
+/** Claim file to the content this process wrote in it. */
+const heldClaims = new Map<string, string>();
 
 /** The import file as another process (the gateway) can find it. */
 export function absoluteImportPath(filePath: string | undefined): string | undefined {
@@ -104,16 +113,20 @@ export interface ImportClaim {
   release(): void;
 }
 
-function claimIsLive(file: string): boolean {
+/** 'gone' when the file was removed while we read it. */
+function claimState(file: string): 'live' | 'dead' | 'gone' {
   try {
-    if (Date.now() - fs.statSync(file).mtimeMs > CLAIM_STALE_MS) return false;
+    if (Date.now() - fs.statSync(file).mtimeMs > CLAIM_STALE_MS) return 'dead';
     const pid = Number(fs.readFileSync(file, 'utf-8').split(' ')[0]);
+    if (!Number.isInteger(pid) || pid <= 0) return 'dead';
     // A restarted gateway can get its old process id back.
-    if (pid === process.pid) return heldClaims.has(file);
+    if (pid === process.pid) return heldClaims.has(file) ? 'live' : 'dead';
     process.kill(pid, 0);
-    return true;
+    return 'live';
   } catch (err) {
-    return (err as NodeJS.ErrnoException).code === 'EPERM';
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return 'gone';
+    return code === 'EPERM' ? 'live' : 'dead';
   }
 }
 
@@ -127,9 +140,17 @@ export function claimImport(importId: string): ImportClaim | null {
       .filter((f) => f.startsWith(prefix))
       .map((f) => Number(f.slice(prefix.length)))
       .sort((a, b) => a - b);
-  const old = numbers();
-  const last = old[old.length - 1] ?? 0;
-  if (last && claimIsLive(file(last))) return null;
+  let old = numbers();
+  let last = old[old.length - 1] ?? 0;
+  // The newest claim can be released while we read it: list again.
+  for (let tries = 0; last; tries++) {
+    const state = claimState(file(last));
+    if (state === 'live') return null;
+    if (state === 'dead') break;
+    if (tries === 10) return null;
+    old = numbers();
+    last = old[old.length - 1] ?? 0;
+  }
   const next = last + 1;
   const mine = file(next);
   // Numbers start again after a release, so the content says whose claim it is.
@@ -148,8 +169,12 @@ export function claimImport(importId: string): ImportClaim | null {
     throw err;
   }
   for (const n of old) fs.rmSync(file(n), { force: true });
-  heldClaims.add(mine);
+  heldClaims.set(mine, content);
   const timer = setInterval(() => {
+    if (!isMine()) {
+      clearInterval(timer);
+      return;
+    }
     try {
       const now = new Date();
       fs.utimesSync(mine, now, now);
@@ -165,9 +190,10 @@ export function claimImport(importId: string): ImportClaim | null {
     },
     release: () => {
       clearInterval(timer);
-      if (!isMine()) return;
-      heldClaims.delete(mine);
-      fs.rmSync(mine, { force: true });
+      const ours = isMine();
+      // The path can hold a newer claim of this process by now.
+      if (heldClaims.get(mine) === content) heldClaims.delete(mine);
+      if (ours) fs.rmSync(mine, { force: true });
     },
   };
 }

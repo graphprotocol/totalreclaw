@@ -252,6 +252,7 @@ import {
   writeImportState,
   importFileGone,
   readImportState,
+  claimImport,
   isImportStale,
   readMostRecentActiveImport,
   type ImportState,
@@ -824,6 +825,20 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
   }
 }
 
+/** Mark an import failed, unless a live copy of it runs (#970). */
+function failImportUnlessRunning(importId: string, reason: string): void {
+  const claim = claimImport(importId);
+  if (!claim) return;
+  try {
+    const state = readImportState(importId);
+    if (state?.status === 'running') {
+      writeImportState({ ...state, status: 'failed', errors: [...(state.errors ?? []), reason] });
+    }
+  } finally {
+    claim.release();
+  }
+}
+
 /**
  * Resume an import that a stopped process left running. Gateway only (#970).
  * An import that another live process runs is left to that process.
@@ -839,13 +854,13 @@ async function resumeInterruptedImport(logger: OpenClawPluginApi['logger']): Pro
   const activeImport = readMostRecentActiveImport();
   if (activeImport && activeImport.status === 'running' && !isImportStale(activeImport)) {
     logger.info(
-      `Import ${activeImport.import_id}: resuming background task from chunk ${activeImport.batch_done * 25}/${activeImport.total_chunks}`,
+      `Import ${activeImport.import_id}: resuming background task (${activeImport.total_chunks} chunks, read again from the first)`,
     );
     // The import file path is needed for re-parse. If not present we can't resume automatically.
     if (importFileGone(activeImport)) {
       const reason = `The import file is no longer there: ${activeImport.file_path}. Start the import again with the file.`;
       logger.warn(`Import ${activeImport.import_id}: ${reason}`);
-      writeImportState({ ...activeImport, status: 'failed', errors: [...(activeImport.errors ?? []), reason] });
+      failImportUnlessRunning(activeImport.import_id, reason);
     } else if (activeImport.file_path) {
       void handlePluginImportFrom(
         { source: activeImport.source, file_path: activeImport.file_path, resume_id: activeImport.import_id },
@@ -861,12 +876,7 @@ async function resumeInterruptedImport(logger: OpenClawPluginApi['logger']): Pro
         // start. Plan unknown: may be temporary, keep it resumable.
         logger.warn(`Import ${activeImport.import_id}: auto-resume blocked (${String(result.reason)}): ${String(result.error)}`);
         if (result.reason === 'import_is_pro_only') {
-          writeImportState({
-            ...activeImport,
-            status: 'failed',
-            last_updated: new Date().toISOString(),
-            errors: [...(activeImport.errors ?? []), String(result.error)],
-          });
+          failImportUnlessRunning(activeImport.import_id, String(result.error));
         }
       }).catch((err: unknown) => {
         const msg = err instanceof Error ? err.message : String(err);

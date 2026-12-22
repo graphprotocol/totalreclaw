@@ -50,7 +50,7 @@ async function pluginChild(mode: string): Promise<void> {
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.includes('/v1/billing/status')) {
-      return json({ tier: 'pro', chain_id: 100, data_edge_address: '0x' + '2'.repeat(40) });
+      return json({ tier: process.env.TEST_PLAN ?? 'pro', chain_id: 100, data_edge_address: '0x' + '2'.repeat(40) });
     }
     if (url.includes('/v1/billing/checkout')) return json({ checkout_url: 'http://checkout.test' });
     if (url.includes('/v1/register')) return json({ user_id: 'u-test', success: true });
@@ -102,7 +102,7 @@ async function pluginChild(mode: string): Promise<void> {
 }
 
 // ── child: the import handler alone, one copy of one import ─────────────────
-async function importChild(out: string, file: string, takenOverBy?: string): Promise<void> {
+async function importChild(out: string, file: string, takenOverBy?: string, how?: string): Promise<void> {
   globalThis.fetch = (async () => {
     await sleep(700); // a slow model, so that two copies overlap
     const content = JSON.stringify({
@@ -117,15 +117,23 @@ async function importChild(out: string, file: string, takenOverBy?: string): Pro
     storeExtractedFacts: async (facts) => {
       for (const f of facts) fs.appendFileSync(out, `${f.text}\n`);
       // Another process takes the import over while this chunk is stored.
-      if (takenOverBy) fs.writeFileSync(takenOverBy, `${process.ppid} other`);
+      if (takenOverBy && !how) fs.writeFileSync(takenOverBy, `${process.ppid} other`);
       return facts.length;
     },
   });
   const noop = (): void => {};
+  // Another process takes over, and then this copy crashes.
+  const info = (m: string): void => {
+    if (how === 'crash' && m.includes('extracting facts')) {
+      fs.writeFileSync(takenOverBy!, `${process.ppid} other`);
+      throw new Error('boom');
+    }
+  };
   const result = await runtime.handlePluginImportFrom(
-    { source: 'chatgpt', file_path: file, resume_id: IMPORT_ID },
-    { info: noop, warn: noop, error: noop, debug: noop } as never,
+    { source: 'chatgpt', file_path: file, resume_id: process.env.TEST_RESUME_ID ?? IMPORT_ID },
+    { info, warn: noop, error: noop, debug: noop } as never,
   );
+  process.once('beforeExit', () => process.stderr.write(`\nbusy=${runtime.isImportInProgress()}\n`));
   process.stderr.write(`\nstatus=${String(result.status)} reason=${String(result.reason)}\n`);
 }
 
@@ -155,7 +163,7 @@ function runningState(file: string): string {
   });
 }
 
-function run(home: string, args: string[]): Promise<string> {
+function run(home: string, args: string[], env: Record<string, string> = {}): Promise<string> {
   const self = fileURLToPath(import.meta.url);
   const child = spawn(process.execPath, [...process.execArgv, self, ...args], {
     timeout: 60_000,
@@ -166,6 +174,7 @@ function run(home: string, args: string[]): Promise<string> {
       TOTALRECLAW_SERVER_URL: 'http://relay.test',
       TOTALRECLAW_CREDENTIALS_PATH: path.join(home, '.totalreclaw', 'credentials.json'),
       TOTALRECLAW_DISABLE_EMBEDDER_PREFETCH: '1',
+      ...env,
     },
   });
   let err = '';
@@ -249,10 +258,53 @@ async function parent(): Promise<void> {
     fs.rmSync(home, { recursive: true, force: true });
   }
 
+  // 6. A copy that was taken over during its last chunk writes no final state.
+  for (const how of ['store', 'crash']) {
+    const { home, dir, file, state } = makeHome();
+    fs.writeFileSync(state, runningState(file));
+    const other = path.join(dir, 'import-state', `${IMPORT_ID}.claim.9`);
+    const args = ['import', path.join(home, 'stored.txt'), file, other];
+    const err = await run(home, how === 'crash' ? [...args, how] : args);
+    const after = JSON.parse(fs.readFileSync(state, 'utf-8'));
+    assert(after.status === 'running' && after.batch_done === 0, `taken over (${how}): the state is left to the new owner`, `${after.status} ${err}`);
+    assert(/busy=false/.test(err), `taken over (${how}): this process is no longer importing`, err);
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+
+  // 7. An import id that is not a plain name touches no file.
+  {
+    const { home, dir, file } = makeHome();
+    const before = fs.readFileSync(path.join(dir, 'credentials.json'), 'utf-8');
+    const err = await run(home, ['import', path.join(home, 'stored.txt'), file], { TEST_RESUME_ID: '../credentials' });
+    assert(/status=undefined/.test(err) && fs.readdirSync(path.join(dir, 'import-state')).length === 0, 'a path as import id is refused', err);
+    assert(fs.readFileSync(path.join(dir, 'credentials.json'), 'utf-8') === before, 'the file outside is unchanged');
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+
+  // 8. A state file that cannot be written leaves no claim behind.
+  {
+    const { home, dir, file, state } = makeHome();
+    fs.mkdirSync(state); // the rename onto a folder fails
+    await run(home, ['import', path.join(home, 'stored.txt'), file]);
+    assert(!fs.readdirSync(path.join(dir, 'import-state')).some((f) => f.includes('.claim.')), 'no claim is left after a failed first write');
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+
+  // 9. A resume fails an import only when no live copy runs it.
+  for (const [name, plan, gone] of [['missing file', 'pro', true], ['free plan', 'free', false]] as const) {
+    const { home, dir, file, state } = makeHome();
+    fs.writeFileSync(state, runningState(gone ? path.join(home, 'gone.json') : file));
+    fs.writeFileSync(path.join(dir, 'import-state', `${IMPORT_ID}.claim.1`), `${process.pid} live`);
+    const err = await run(home, ['plugin', 'gateway'], { TEST_PLAN: plan });
+    const after = JSON.parse(fs.readFileSync(state, 'utf-8'));
+    assert(after.status === 'running', `${name}: a live copy keeps its state`, `${after.status} ${err}`);
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+
   console.log(`# ${n - failures}/${n} passed`);
   process.exit(failures > 0 ? 1 : 0);
 }
 
 if (process.argv[2] === 'plugin') await pluginChild(process.argv[3]);
-else if (process.argv[2] === 'import') await importChild(process.argv[3], process.argv[4], process.argv[5]);
+else if (process.argv[2] === 'import') await importChild(process.argv[3], process.argv[4], process.argv[5], process.argv[6]);
 else await parent();
