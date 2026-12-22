@@ -894,6 +894,7 @@ pub fn forget_user_note(deleted: bool, reason: Option<&str>) -> String {
         (Some("write_unknown"), _) => {
             "I could not confirm the removal. Ask me again in a minute."
         }
+        (Some("unreadable"), false) => "This memory cannot be read here and was not removed.",
         (_, false) => "Nothing was removed.",
         (None, true) => "Removed from your memories.",
         (Some("quota" | "write_failed" | "remaining"), true) => {

@@ -3355,6 +3355,11 @@
    "deleted": true,
    "reason": "something_new",
    "expected": "Removed, but some memories could not be checked. An encrypted copy stays on the public blockchain, and some of its words may still be recoverable."
+  },
+  {
+   "deleted": false,
+   "reason": "unreadable",
+   "expected": "This memory cannot be read here and was not removed."
   }
  ],
  "next_step_cases": [
