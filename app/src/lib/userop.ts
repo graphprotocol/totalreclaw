@@ -56,6 +56,18 @@ export interface SubmitResult {
 const DUMMY_SIGNATURE =
   "0xfffffffffffffffffffffffffffffff0000000000000000000000000000000007aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1c";
 
+const SPONSOR_FIELDS = [
+  "callGasLimit",
+  "verificationGasLimit",
+  "preVerificationGas",
+  "maxFeePerGas",
+  "maxPriorityFeePerGas",
+  "paymaster",
+  "paymasterData",
+  "paymasterVerificationGasLimit",
+  "paymasterPostOpGasLimit",
+] as const;
+
 const RECEIPT_POLL_ATTEMPTS = 60;
 const RECEIPT_POLL_INTERVAL_MS = 2000;
 
@@ -132,7 +144,11 @@ export async function submitUserOp(
 
   // 7. Paymaster sponsorship (fills gas limits + paymaster fields).
   const sponsor = await sponsorUserOperation(ctx.keys, unsignedOp, entryPoint);
-  Object.assign(unsignedOp, sponsor);
+  // The client signs only the call that it built itself: nothing but these
+  // fields of the answer goes into the op.
+  for (const field of SPONSOR_FIELDS) {
+    if (sponsor?.[field] != null) unsignedOp[field] = sponsor[field];
+  }
 
   // 8. Hash (WASM) → sign (withMasterKey → WASM signUserOp) → attach.
   const hashHex = core.hashUserOp(JSON.stringify(unsignedOp), entryPoint, BigInt(ctx.chainId));
