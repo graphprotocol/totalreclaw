@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Recovery-phrase status and canonical form (#926, #944).** Core only; no client uses it yet.
+  - `crypto::phrase_status(phrase)` returns `valid`, `non_canonical_whitespace`, `bad_checksum` or `invalid`. It accepts 12, 15, 18, 21 and 24 English words and carries no part of the phrase. `non_canonical_whitespace` means the canonical form is valid but the text differs from it by more than ordinary whitespace at its ends: unusual spacing, U+0085 (JavaScript `trim()` keeps it), or NFKD compatibility characters such as fullwidth letters.
+  - `crypto::canonical_phrase(phrase)`: NFKD, split on whitespace (`char::is_whitespace`), join with single spaces. No case folding; zero-width characters are kept. For phrases that are being entered. Do not apply it to a stored phrase before deriving.
+  - Bindings: WASM `phraseStatus`, `canonicalPhrase`; PyO3 `phrase_status`, `canonical_phrase`. They are new names, so a client can feature-detect them and an older client is unaffected. The PyO3 pair never raises for a `str` (a lone surrogate is read as U+FFFD).
+  - **No derivation output changes.** `tests/parity/fixtures/phrase-derivation-frozen-v1.json` holds what 2.8.0 from npm derives from 58 phrase forms (keys, LSH seed, EOA, bundle, and which inputs it refuses), and records that package's npm integrity. `phrase-status-v1.json` and `phrase-canonical-v1.json` come from an independent generator, `generate-phrase-status-v1.py`. The Rust, WASM and PyO3 legs check all three.
+
 - **Import plan gate (#911): import is a Pro feature on the managed service.** New module `import_gate` with `import_tier_gate(managed, tier)`. Self-hosted: allowed (`self_hosted`). Managed service: allowed only when the tier, trimmed and lowercased, is exactly `pro` (`pro`). Any other tier is blocked (`import_is_pro_only`, normalized tier echoed). An unknown tier is also blocked (`tier_unknown`): the billing check failed, or the tier is empty. Fail closed. Clients word the message themselves, because the upgrade action differs per client.
   - Bindings: WASM `importTierGate(managed, tier?)`, PyO3 `import_tier_gate(managed, tier=None)`. Both return the same canonical JSON, e.g. `{"allowed":false,"reason":"import_is_pro_only","tier":"free"}`.
   - Parity fixture: `tests/parity/fixtures/import-gate-v1.json`, used by the Rust unit tests, the Python adapter tests and the OpenClaw plugin tests.
@@ -23,7 +29,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - New bindings: WASM `WasmBlindIndexer.queryStemTags(query)`, PyO3 `BlindIndexer.query_stem_tags(query)`. Clients that call `generateSearchTrapdoorsKeyed` / `generate_search_trapdoors_keyed` get the filter with no code change.
   - Tests: unit tests in `blind.rs`, a search test, and the new fixture key `query_stem_vectors` in `tests/parity/fixtures/keyed-blind-indices-v1.json` (generator `generate-keyed-blind-indices-v1.py`, which reads the stop list from `query-blind-indices-v1.json`), checked by `tests/keyed_blind_indices.rs`, `tests/parity/keyed-blind-indices-parity.test.ts` (WASM) and `tests/parity/test_keyed_blind_indices_parity.py` (PyO3). No version bump here.
 
-## [2.8.0] - unreleased
+### Deprecated
+
+- `derive_keys_from_mnemonic_lenient` is deprecated (#926): a phrase with a wrong checksum is refused for new setups. Its output is unchanged, and it stays until core 3.0 so that an existing vault made from such a phrase can be read and exported. Same note on WASM `deriveKeysFromMnemonicLenient` and PyO3 `derive_keys_from_mnemonic_lenient`.
+
+## [2.8.0] - 2026-12-03 (npm)
 
 ### Added
 
