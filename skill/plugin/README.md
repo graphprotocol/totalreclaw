@@ -103,7 +103,7 @@ openclaw totalreclaw pair import    # import an existing TotalReclaw key
 
 You'll see a QR code, a 6-digit secondary code, and a URL. Scan the QR with your phone's camera or open the URL on any modern browser. The browser page:
 
-1. Asks you to enter the 6-digit code (prevents a bystander from hijacking the session).
+1. Asks you to enter the 6-digit code (a leaked link alone is not enough).
 2. Generates or accepts your 12-word account key in-page.
 3. Encrypts it end-to-end (X25519 + AES-256-GCM, key derived from a DH shared secret the relay never sees) and delivers it to your gateway.
 

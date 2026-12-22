@@ -72,7 +72,7 @@ contract this ceiling applies to.
 - **Memories are encrypted at the user's device** with a key derived from the recovery phrase before they are submitted on-chain. The blockchain stores ciphertext and search tags. Decrypting the memory text needs your recovery phrase or keys derived from it. The search tags are a limit, described below.
 - **Storage is decentralized.** Memories live on Gnosis mainnet (all tiers) and are indexed by The Graph subgraph. The TotalReclaw relay only forwards encrypted bundles to the bundler and proxies subgraph reads — it receives memory text only as ciphertext, cannot decrypt it, and could be replaced by any compatible relay without losing data.
 - **Search uses hashed tags, and they are not keyed yet.** The relay sees the trapdoors, which are unkeyed SHA-256 digests of the query's words. Anyone with a word list can reverse them. Keyed trapdoors will replace them in an upcoming release. See [What the search tags reveal](#what-the-search-tags-reveal).
-- **Account-setup PIN is dual-channel.** The 6-digit PIN is delivered by the agent in chat. The QR code / URL is opened on a separate device or window. The relay validates both before forwarding the encrypted phrase. A third party who steals only the URL or only the PIN cannot complete pairing.
+- **Account-setup PIN.** The PIN protects against a link that leaks on its own: the link without the PIN cannot complete setup. It does not protect against someone who can read your chat while the link is valid, because the chat shows both. Your recovery phrase never appears in the chat, so this does not expose it.
 
 ## What the search tags reveal
 
