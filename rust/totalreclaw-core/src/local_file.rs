@@ -13,7 +13,13 @@
 //! AEAD = XChaCha20-Poly1305
 //! ```
 //!
-//! `owner` is the vault's 0x address (42 characters), lowercased here.
+//! `owner` is the vault's **EOA** address (0x, 42 characters) for every role,
+//! never the Smart Account address. It is lowercased here.
+//!
+//! A client that finds the header of a version it does not know
+//! ([`local_file_version`] returns a number other than 1) must not touch the
+//! file: a newer release wrote it. A file that does not open is never the same
+//! as an empty file; keep it.
 //!
 //! What this does not do: it does not stop a process that holds the vault key,
 //! and it does not detect an older copy of the same file being put back.
@@ -26,6 +32,7 @@ use chacha20poly1305::{
     Key, XChaCha20Poly1305, XNonce,
 };
 use hkdf::Hkdf;
+use rand::{rngs::OsRng, RngCore};
 use sha2::Sha256;
 
 use crate::{Error, Result};
@@ -40,10 +47,11 @@ const HEADER_LENGTH: usize = MAGIC.len() + 1 + NONCE_LENGTH;
 /// Which local file a sealed blob is. The wire string goes into the key
 /// derivation and the associated data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LocalFileRole {
-    /// The forget ledger (`forgotten-<owner>.enc`).
+    /// The forget ledger.
     ForgetLedger,
-    /// Writes waiting to be stored (`pending-store-<owner>.enc`).
+    /// Writes waiting to be stored.
     PendingStore,
     /// Conversation turns waiting for extraction.
     PendingExtract,
@@ -112,7 +120,8 @@ pub fn seal_local_file(
     owner: &str,
     plaintext: &[u8],
 ) -> Result<Vec<u8>> {
-    let nonce: [u8; NONCE_LENGTH] = rand::random();
+    let mut nonce = [0u8; NONCE_LENGTH];
+    OsRng.fill_bytes(&mut nonce);
     seal_with_nonce(encryption_key, role, owner, plaintext, &nonce)
 }
 
@@ -140,10 +149,12 @@ fn seal_with_nonce(
     Ok(file)
 }
 
-/// `true` when `data` starts with the v1 header. A header check only: it says
-/// which format to expect, not that the file opens.
-pub fn is_local_file_v1(data: &[u8]) -> bool {
-    data.len() > MAGIC.len() && &data[..MAGIC.len()] == MAGIC && data[MAGIC.len()] == VERSION
+/// The format version in the header of a sealed local file, or `None` when
+/// `data` has no sealed-file header. A header check only: it does not say the
+/// file opens. **A header with a version the caller does not know means: do
+/// not touch the file.**
+pub fn local_file_version(data: &[u8]) -> Option<u8> {
+    data.strip_prefix(MAGIC.as_slice())?.first().copied()
 }
 
 /// Open a sealed local file. Fails on the wrong key, role, owner or version,
@@ -156,7 +167,7 @@ pub fn open_local_file(
     data: &[u8],
 ) -> Result<Vec<u8>> {
     let owner = normalize_owner(owner)?;
-    if !is_local_file_v1(data) || data.len() < HEADER_LENGTH + TAG_LENGTH {
+    if local_file_version(data) != Some(VERSION) || data.len() < HEADER_LENGTH + TAG_LENGTH {
         return Err(Error::Crypto("not a sealed local file of a known version".into()));
     }
     cipher(encryption_key, role)?
@@ -187,17 +198,28 @@ mod wasm_bindings {
         JsError::new(&e.to_string())
     }
 
+    /// The bytes of a `Uint8Array`. Anything else is refused: the default
+    /// conversion turns a string into zero bytes without an error.
+    fn bytes(value: &JsValue) -> Result<Vec<u8>, JsError> {
+        value
+            .dyn_ref::<js_sys::Uint8Array>()
+            .map(js_sys::Uint8Array::to_vec)
+            .ok_or_else(|| JsError::new("expected a Uint8Array"))
+    }
+
     /// Seal a local state file. `role`: `forget-ledger`, `pending-store` or
-    /// `pending-extract`. `owner`: the vault's 0x address.
+    /// `pending-extract`. `owner`: the vault's EOA address, for every role.
+    /// `plaintext` must be a `Uint8Array`, not a string.
     #[wasm_bindgen(js_name = "sealLocalFile")]
     pub fn wasm_seal_local_file(
         encryption_key_hex: &str,
         role: &str,
         owner: &str,
-        plaintext: &[u8],
+        #[wasm_bindgen(unchecked_param_type = "Uint8Array")] plaintext: &JsValue,
     ) -> Result<Vec<u8>, JsError> {
         let role = LocalFileRole::from_wire(role).map_err(js)?;
-        super::seal_local_file(&key(encryption_key_hex)?, role, owner, plaintext).map_err(js)
+        super::seal_local_file(&key(encryption_key_hex)?, role, owner, &bytes(plaintext)?)
+            .map_err(js)
     }
 
     /// Open a local state file sealed by `sealLocalFile`.
@@ -206,16 +228,19 @@ mod wasm_bindings {
         encryption_key_hex: &str,
         role: &str,
         owner: &str,
-        data: &[u8],
+        #[wasm_bindgen(unchecked_param_type = "Uint8Array")] data: &JsValue,
     ) -> Result<Vec<u8>, JsError> {
         let role = LocalFileRole::from_wire(role).map_err(js)?;
-        super::open_local_file(&key(encryption_key_hex)?, role, owner, data).map_err(js)
+        super::open_local_file(&key(encryption_key_hex)?, role, owner, &bytes(data)?).map_err(js)
     }
 
-    /// `true` when `data` starts with the v1 sealed-file header.
-    #[wasm_bindgen(js_name = "isLocalFileV1")]
-    pub fn wasm_is_local_file_v1(data: &[u8]) -> bool {
-        super::is_local_file_v1(data)
+    /// The version in a sealed file's header, or `undefined` when there is no
+    /// header. A version you do not know means: do not touch the file.
+    #[wasm_bindgen(js_name = "localFileVersion")]
+    pub fn wasm_local_file_version(
+        #[wasm_bindgen(unchecked_param_type = "Uint8Array")] data: &JsValue,
+    ) -> Result<Option<u8>, JsError> {
+        Ok(super::local_file_version(&bytes(data)?))
     }
 }
 
@@ -241,7 +266,7 @@ mod python_bindings {
     }
 
     /// Seal a local state file. `role`: `forget-ledger`, `pending-store` or
-    /// `pending-extract`. `owner`: the vault's 0x address.
+    /// `pending-extract`. `owner`: the vault's EOA address, for every role.
     #[pyfunction]
     #[pyo3(name = "seal_local_file")]
     fn py_seal_local_file<'py>(
@@ -273,17 +298,18 @@ mod python_bindings {
         Ok(PyBytes::new(py, &plaintext))
     }
 
-    /// `True` when `data` starts with the v1 sealed-file header.
+    /// The version in a sealed file's header, or `None` when there is no
+    /// header. A version you do not know means: do not touch the file.
     #[pyfunction]
-    #[pyo3(name = "is_local_file_v1")]
-    fn py_is_local_file_v1(data: &[u8]) -> bool {
-        super::is_local_file_v1(data)
+    #[pyo3(name = "local_file_version")]
+    fn py_local_file_version(data: &[u8]) -> Option<u8> {
+        super::local_file_version(data)
     }
 
     pub fn register_python_functions(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(py_seal_local_file, m)?)?;
         m.add_function(wrap_pyfunction!(py_open_local_file, m)?)?;
-        m.add_function(wrap_pyfunction!(py_is_local_file_v1, m)?)?;
+        m.add_function(wrap_pyfunction!(py_local_file_version, m)?)?;
         Ok(())
     }
 }
@@ -419,10 +445,23 @@ mod tests {
     }
 
     #[test]
-    fn header_check() {
-        assert!(is_local_file_v1(b"TRLF\x01"));
-        for data in [&b""[..], b"TRLF", b"TRLF\x02", b"TRLE\x01", b"c29tZQ==", b"{\"a\":1}"] {
-            assert!(!is_local_file_v1(data));
+    fn role_names_are_pinned() {
+        for (role, name) in [
+            (LocalFileRole::ForgetLedger, "forget-ledger"),
+            (LocalFileRole::PendingStore, "pending-store"),
+            (LocalFileRole::PendingExtract, "pending-extract"),
+        ] {
+            assert_eq!(role.as_str(), name);
+            assert_eq!(LocalFileRole::from_wire(name).unwrap(), role);
+        }
+    }
+
+    #[test]
+    fn header_version() {
+        assert_eq!(local_file_version(b"TRLF\x01"), Some(1));
+        assert_eq!(local_file_version(b"TRLF\x02 newer"), Some(2));
+        for data in [&b""[..], b"TRLF", b"TRLE\x01", b"c29tZQ==", b"{\"a\":1}"] {
+            assert_eq!(local_file_version(data), None);
         }
     }
 

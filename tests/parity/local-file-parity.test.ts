@@ -43,7 +43,7 @@ const otherOwner = '0x' + 'cd34'.repeat(10);
 check(fx.cases.length > 0, 'fixture has cases');
 for (const c of fx.cases) {
   const file = bytes(c.file_hex);
-  check(wasm.isLocalFileV1(file), `header: ${c.name}`);
+  check(wasm.localFileVersion(file) === 1, `header: ${c.name}`);
   check(hex(wasm.openLocalFile(key, c.role, c.owner, file)) === c.plaintext_hex, `open: ${c.name}`);
 
   const sealed = wasm.sealLocalFile(key, c.role, c.owner, bytes(c.plaintext_hex)) as Uint8Array;
@@ -70,7 +70,17 @@ for (const bad of fx.invalid_roles) {
   check(throws(() => wasm.sealLocalFile(key, bad, owner, new Uint8Array(1))), `invalid role ${JSON.stringify(bad)}`);
 }
 check(throws(() => wasm.sealLocalFile('00', 'pending-store', owner, new Uint8Array(1))), 'short key');
-check(!wasm.isLocalFileV1(new Uint8Array(Buffer.from('c29tZQ=='))), 'base64 text is not a v1 file');
+check(wasm.localFileVersion(new Uint8Array(Buffer.from('c29tZQ=='))) === undefined, 'base64 text has no header');
+check(wasm.localFileVersion(new Uint8Array(Buffer.from('TRLF\x02'))) === 2, 'a newer version is reported');
+
+// Only a Uint8Array is bytes. A string or array must not be sealed as zeros.
+for (const bad of ['{"v":1}', [1, 2, 3], new ArrayBuffer(4), undefined, null]) {
+  const name = Object.prototype.toString.call(bad);
+  check(throws(() => wasm.sealLocalFile(key, 'pending-store', owner, bad)), `seal refuses ${name}`);
+  check(throws(() => wasm.openLocalFile(key, 'pending-store', owner, bad)), `open refuses ${name}`);
+  check(throws(() => wasm.localFileVersion(bad)), `version refuses ${name}`);
+}
+check(wasm.localFileVersion(Buffer.from('TRLF\x01')) === 1, 'a Node Buffer is accepted');
 
 console.log(`\n1..${passed + failed}\n# pass ${passed}\n# fail ${failed}`);
 process.exit(failed === 0 ? 0 : 1);

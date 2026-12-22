@@ -33,7 +33,7 @@ _spec.loader.exec_module(ref)
 def test_vectors(case):
     role, owner = case["role"], case["owner"]
     data, plaintext = bytes.fromhex(case["file_hex"]), bytes.fromhex(case["plaintext_hex"])
-    assert core.is_local_file_v1(data)
+    assert core.local_file_version(data) == 1
     assert core.open_local_file(KEY, role, owner, data) == plaintext
 
     sealed = core.seal_local_file(KEY, role, owner, plaintext)
@@ -65,4 +65,5 @@ def test_invalid_input():
 
 def test_test_only_sealing_is_not_exported():
     assert not hasattr(core, "seal_with_nonce")
-    assert not core.is_local_file_v1(b"c29tZQ==")
+    assert core.local_file_version(b"c29tZQ==") is None
+    assert core.local_file_version(b"TRLF\x02") == 2
