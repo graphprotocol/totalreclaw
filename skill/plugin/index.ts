@@ -251,7 +251,9 @@ import { fileURLToPath } from 'node:url';
 import * as nodePath from 'node:path';
 import {
   writeImportState,
+  importFileGone,
   readImportState,
+  claimImport,
   isImportStale,
   readMostRecentActiveImport,
   type ImportState,
@@ -820,6 +822,30 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
       // Best-effort — don't block initialization on billing check failure.
     }
   }
+}
+
+/** Mark an import failed, unless a live copy of it runs (#970). */
+function failImportUnlessRunning(importId: string, reason: string): void {
+  const claim = claimImport(importId);
+  if (!claim) return;
+  try {
+    const state = readImportState(importId);
+    if (state?.status === 'running') {
+      writeImportState({ ...state, status: 'failed', errors: [...(state.errors ?? []), reason] });
+    }
+  } finally {
+    claim.release();
+  }
+}
+
+/**
+ * Resume an import that a stopped process left running. Gateway only (#970).
+ * An import that another live process runs is left to that process.
+ */
+async function resumeInterruptedImport(logger: OpenClawPluginApi['logger']): Promise<void> {
+  if (readMostRecentActiveImport()?.status !== 'running') return;
+  await ensureInitialized(logger);
+  if (needsSetup) return;
 
   // 1h freshness auto-resume: if a previous session left an import in running
   // state and last_updated is < 1h ago, re-spawn the background task.
@@ -827,25 +853,29 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
   const activeImport = readMostRecentActiveImport();
   if (activeImport && activeImport.status === 'running' && !isImportStale(activeImport)) {
     logger.info(
-      `Import ${activeImport.import_id}: resuming background task from chunk ${activeImport.batch_done * 25}/${activeImport.total_chunks}`,
+      `Import ${activeImport.import_id}: resuming background task (${activeImport.total_chunks} chunks, read again from the first)`,
     );
     // The import file path is needed for re-parse. If not present we can't resume automatically.
-    if (activeImport.file_path) {
+    if (importFileGone(activeImport)) {
+      const reason = `The import file is no longer there: ${activeImport.file_path}. Start the import again with the file.`;
+      logger.warn(`Import ${activeImport.import_id}: ${reason}`);
+      failImportUnlessRunning(activeImport.import_id, reason);
+    } else if (activeImport.file_path) {
       void handlePluginImportFrom(
         { source: activeImport.source, file_path: activeImport.file_path, resume_id: activeImport.import_id },
         logger,
       ).then((result) => {
-        if (!result.blocked) return;
+        if (!result.blocked) {
+          if (result.success === false) {
+            logger.warn(`Import ${activeImport.import_id}: auto-resume failed: ${String(result.error)}`);
+          }
+          return;
+        }
         // Import plan gate (#911). Not Pro: stop resuming this import on every
         // start. Plan unknown: may be temporary, keep it resumable.
         logger.warn(`Import ${activeImport.import_id}: auto-resume blocked (${String(result.reason)}): ${String(result.error)}`);
         if (result.reason === 'import_is_pro_only') {
-          writeImportState({
-            ...activeImport,
-            status: 'failed',
-            last_updated: new Date().toISOString(),
-            errors: [...(activeImport.errors ?? []), String(result.error)],
-          });
+          failImportUnlessRunning(activeImport.import_id, String(result.error));
         }
       }).catch((err: unknown) => {
         const msg = err instanceof Error ? err.message : String(err);
@@ -2879,15 +2909,55 @@ const plugin = {
     snapshotExtractionOverrides(api.pluginConfig);
 
     // ---------------------------------------------------------------
-    // Service registration (lifecycle logging)
+    // Service registration: all background work starts here (#970)
+    // ---------------------------------------------------------------
+    //
+    // OpenClaw calls a service's start() in the gateway process only. The
+    // `openclaw ...` CLI also loads this module and runs register(), so
+    // nothing that polls, resumes or writes on its own may start there.
+    //
+    // Trajectory poller (3.3.11-rc.1) — auto-extraction without the
+    // `agent_end` hook (which OpenClaw 2026.5.4 silently blocks for
+    // non-bundled plugins). Implementation lives in trajectory-poller.ts
+    // so disk I/O stays separate from this module's outbound-request
+    // surface (scanner constraint: a single file may not contain both
+    // fs.read* AND outbound-request trigger words). Deps are passed in
+    // here with neutral aliases for the same reason.
+    //
+    // Lifecycle (rc.20, #402): register() can run more than once per process
+    // (OpenClaw's SIGUSR1 restarts are IN-PROCESS, so the module cache and any
+    // running poller survive). No guard is needed here — startTrajectoryPoller
+    // holds a module-global singleton and stops the previous poller before
+    // starting a new one, and each tick self-terminates if the plugin's own
+    // module file is gone (uninstalled/replaced). This prevents the poller
+    // accumulation + zombie-old-version submitters seen on pop-os.
     // ---------------------------------------------------------------
 
+    let poller: ReturnType<typeof startTrajectoryPoller> | undefined;
     api.registerService({
       id: 'totalreclaw',
       start: () => {
         api.logger.info('TotalReclaw plugin loaded');
+        poller = startTrajectoryPoller({
+          logger: api.logger,
+          ensureInitialized: () => ensureInitialized(api.logger),
+          isPairingPending: () => needsSetup,
+          isImportActive: () => isImportInProgress(),
+          getExtractInterval,
+          getMaxFactsPerExtraction,
+          isDedupEnabled: isLlmDedupEnabled,
+          getDedupCandidates: (limit, messages) => fetchExistingMemoriesForExtraction(api.logger, limit, messages),
+          runExtraction: (messages, mode, existing, extra) =>
+            extractFacts(messages, mode, existing as never[], extra as undefined, api.logger) as Promise<ExtractedFactLike[]>,
+          filterByImportance: (facts) => filterByImportance(facts as never, api.logger),
+          persistFacts: (facts) => storeExtractedFacts(facts as never, api.logger),
+        });
+        void resumeInterruptedImport(api.logger).catch((err: unknown) => {
+          api.logger.warn(`TotalReclaw: import auto-resume failed: ${err instanceof Error ? err.message : String(err)}`);
+        });
       },
       stop: () => {
+        poller?.stop();
         api.logger.info('TotalReclaw plugin stopped');
       },
     });
@@ -4342,41 +4412,6 @@ const plugin = {
       },
       { priority: 90 },
     );
-
-    // ---------------------------------------------------------------
-    // ---------------------------------------------------------------
-    // Trajectory poller (3.3.11-rc.1) — auto-extraction without the
-    // `agent_end` hook (which OpenClaw 2026.5.4 silently blocks for
-    // non-bundled plugins). Implementation lives in trajectory-poller.ts
-    // so disk I/O stays separate from this module's outbound-request
-    // surface (scanner constraint: a single file may not contain both
-    // fs.read* AND outbound-request trigger words). Deps are passed in
-    // here with neutral aliases for the same reason.
-    //
-    // Lifecycle (rc.20, #402): register() can run more than once per process
-    // (OpenClaw's SIGUSR1 restarts are IN-PROCESS, so the module cache and any
-    // running poller survive). No guard is needed here — startTrajectoryPoller
-    // holds a module-global singleton and stops the previous poller before
-    // starting a new one, and each tick self-terminates if the plugin's own
-    // module file is gone (uninstalled/replaced). This prevents the poller
-    // accumulation + zombie-old-version submitters seen on pop-os.
-    // ---------------------------------------------------------------
-
-    startTrajectoryPoller({
-      logger: api.logger,
-      ensureInitialized: () => ensureInitialized(api.logger),
-      isPairingPending: () => needsSetup,
-      isImportActive: () => isImportInProgress(),
-      getExtractInterval,
-      getMaxFactsPerExtraction,
-      isDedupEnabled: isLlmDedupEnabled,
-      getDedupCandidates: (limit, messages) => fetchExistingMemoriesForExtraction(api.logger, limit, messages),
-      runExtraction: (messages, mode, existing, extra) =>
-        extractFacts(messages, mode, existing as never[], extra as undefined, api.logger) as Promise<ExtractedFactLike[]>,
-      filterByImportance: (facts) => filterByImportance(facts as never, api.logger),
-      persistFacts: (facts) => storeExtractedFacts(facts as never, api.logger),
-    });
-
 
     // ---------------------------------------------------------------
     // Hook: before_compaction — extract ALL facts before context is lost
