@@ -136,7 +136,7 @@ Imported memories behave identically to natively stored ones:
 ## Abort + resume
 
 - **Abort**: say "stop the import" — the background loop exits at the next chunk boundary. Already-stored facts stay (dedup makes resume idempotent, except imports through the MCP server in self-hosted mode, which currently store duplicates ([#784](https://github.com/graphprotocol/totalreclaw/issues/784))).
-- **Resume**: re-run the import with the same file (not in self-hosted MCP mode, where it stores duplicates, #784). State persists in `~/.totalreclaw/import-state/<import_id>.json`; on OpenClaw a resumed import reads the file again from the first chunk. On OpenClaw + Hermes, restarts auto-resume if the previous run was less than 1 hour ago. On OpenClaw only the gateway resumes on its own, and an import has at most one running copy.
+- **Resume**: re-run the import with the same file (not in self-hosted MCP mode, where it stores duplicates, #784). State persists in `~/.totalreclaw/import-state/<import_id>.json`; on OpenClaw a resumed import reads the file again from the first chunk. On OpenClaw + Hermes, restarts auto-resume if the previous run was less than 1 hour ago. On OpenClaw only the gateway resumes on its own, and an import has at most one running copy. If the `import` command stops while the gateway is running, the gateway picks the import up only at its next start: use `--resume <import_id>` to go on at once.
 
 ---
 

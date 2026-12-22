@@ -102,7 +102,7 @@ async function pluginChild(mode: string): Promise<void> {
 }
 
 // ── child: the import handler alone, one copy of one import ─────────────────
-async function importChild(out: string, file: string): Promise<void> {
+async function importChild(out: string, file: string, takenOverBy?: string): Promise<void> {
   globalThis.fetch = (async () => {
     await sleep(700); // a slow model, so that two copies overlap
     const content = JSON.stringify({
@@ -116,6 +116,8 @@ async function importChild(out: string, file: string): Promise<void> {
     getImportPlan: async () => ({ managed: true, tier: 'pro' }),
     storeExtractedFacts: async (facts) => {
       for (const f of facts) fs.appendFileSync(out, `${f.text}\n`);
+      // Another process takes the import over while this chunk is stored.
+      if (takenOverBy) fs.writeFileSync(takenOverBy, `${process.ppid} other`);
       return facts.length;
     },
   });
@@ -225,10 +227,32 @@ async function parent(): Promise<void> {
     fs.rmSync(home, { recursive: true, force: true });
   }
 
+  // 4. A copy that was taken over stops at its next chunk.
+  {
+    const { home, dir, file, state } = makeHome();
+    const [one] = JSON.parse(EXPORT);
+    fs.writeFileSync(file, JSON.stringify([one, { ...one, title: 'tea again' }]));
+    fs.writeFileSync(state, runningState(file));
+    const out = path.join(home, 'stored.txt');
+    const err = await run(home, ['import', out, file, path.join(dir, 'import-state', `${IMPORT_ID}.claim.9`)]);
+    assert(lines(out) === 1, `a copy that was taken over stops at its next chunk (stored ${lines(out)})`, err);
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+
+  // 5. A file that is gone at the resume fails the import, and says why.
+  {
+    const { home, state } = makeHome();
+    fs.writeFileSync(state, runningState(path.join(home, 'gone.json')));
+    const err = await run(home, ['plugin', 'gateway']);
+    const after = JSON.parse(fs.readFileSync(state, 'utf-8'));
+    assert(after.status === 'failed' && /no longer there/.test(after.errors.join()), 'a missing import file fails the import', `${after.status} ${err}`);
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+
   console.log(`# ${n - failures}/${n} passed`);
   process.exit(failures > 0 ? 1 : 0);
 }
 
 if (process.argv[2] === 'plugin') await pluginChild(process.argv[3]);
-else if (process.argv[2] === 'import') await importChild(process.argv[3], process.argv[4]);
+else if (process.argv[2] === 'import') await importChild(process.argv[3], process.argv[4], process.argv[5]);
 else await parent();

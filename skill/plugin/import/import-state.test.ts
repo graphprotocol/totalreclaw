@@ -3,8 +3,10 @@
  */
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
+import fsDefault from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { syncBuiltinESMExports } from 'node:module';
 import { test, beforeEach, afterEach } from 'node:test';
 
 import {
@@ -14,6 +16,9 @@ import {
   readMostRecentActiveImport,
   listAllImportStates,
   setImportStateDirForTests,
+  claimImport,
+  absoluteImportPath,
+  importFileGone,
   type ImportState,
 } from './import-state-manager.js';
 
@@ -137,4 +142,89 @@ test('writeImportState round-trips all fields', () => {
   assert.deepEqual(read!.errors, ['err1', 'err2']);
   assert.equal(read!.disclosure_confirmed, false);
   assert.equal(read!.dups_skipped, 7);
+});
+
+// ---------------------------------------------------------------------------
+// One running copy per import (#970)
+// ---------------------------------------------------------------------------
+
+function claimFiles(id: string): string[] {
+  return fs.readdirSync(tmpDir).filter((f) => f.startsWith(`${id}.claim.`)).sort();
+}
+
+function silence(id: string): void {
+  const long = new Date(Date.now() - 6 * 60_000);
+  for (const f of claimFiles(id)) fs.utimesSync(path.join(tmpDir, f), long, long);
+}
+
+test('claimImport: a silent copy is taken over, and knows it', () => {
+  const a = claimImport('c-1')!;
+  assert.equal(claimImport('c-1'), null);
+  silence('c-1');
+  const b = claimImport('c-1')!;
+  assert.equal(a.stillMine(), false);
+  assert.equal(b.stillMine(), true);
+  a.release();
+  b.release();
+});
+
+test('claimImport: a number that is used again is not the old copy\'s claim', () => {
+  const a = claimImport('c-2')!;
+  silence('c-2');
+  claimImport('c-2')!.release();
+  const c = claimImport('c-2')!; // number 1 again
+  assert.equal(a.stillMine(), false);
+  a.release();
+  assert.equal(c.stillMine(), true);
+  assert.deepEqual(claimFiles('c-2'), ['c-2.claim.1']);
+  c.release();
+});
+
+test('claimImport: the file is created exclusively', () => {
+  const winner = claimImport('c-3')!;
+  // Another process that listed the folder before the winner's file was there.
+  const realReaddir = fsDefault.readdirSync;
+  let stale = true;
+  fsDefault.readdirSync = ((...args: Parameters<typeof fsDefault.readdirSync>) => {
+    if (stale) {
+      stale = false;
+      return [];
+    }
+    return realReaddir(...args);
+  }) as typeof fsDefault.readdirSync;
+  syncBuiltinESMExports();
+  try {
+    assert.equal(claimImport('c-3'), null);
+  } finally {
+    fsDefault.readdirSync = realReaddir;
+    syncBuiltinESMExports();
+  }
+  assert.equal(winner.stillMine(), true);
+  winner.release();
+});
+
+test('claimImport: a running copy refreshes its claim', () => {
+  const realSetInterval = globalThis.setInterval;
+  let refresh: (() => void) | undefined;
+  globalThis.setInterval = ((fn: () => void, ms?: number) => {
+    refresh = fn;
+    return realSetInterval(fn, ms);
+  }) as typeof setInterval;
+  let claim;
+  try {
+    claim = claimImport('c-4')!;
+  } finally {
+    globalThis.setInterval = realSetInterval;
+  }
+  silence('c-4');
+  refresh!();
+  assert.equal(claimImport('c-4'), null, 'a refreshed claim is live');
+  claim.release();
+});
+
+test('the import path is stored as another folder can find it', () => {
+  assert.equal(absoluteImportPath('./conversations.json'), path.join(process.cwd(), 'conversations.json'));
+  assert.equal(absoluteImportPath('~/c.json'), path.join(os.homedir(), 'c.json'));
+  assert.equal(absoluteImportPath(undefined), undefined);
+  assert.equal(importFileGone(makeState({ file_path: path.join(tmpDir, 'nope.json') })), true);
 });

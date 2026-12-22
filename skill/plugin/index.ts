@@ -250,6 +250,7 @@ import { fileURLToPath } from 'node:url';
 import * as nodePath from 'node:path';
 import {
   writeImportState,
+  importFileGone,
   readImportState,
   isImportStale,
   readMostRecentActiveImport,
@@ -841,12 +842,21 @@ async function resumeInterruptedImport(logger: OpenClawPluginApi['logger']): Pro
       `Import ${activeImport.import_id}: resuming background task from chunk ${activeImport.batch_done * 25}/${activeImport.total_chunks}`,
     );
     // The import file path is needed for re-parse. If not present we can't resume automatically.
-    if (activeImport.file_path) {
+    if (importFileGone(activeImport)) {
+      const reason = `The import file is no longer there: ${activeImport.file_path}. Start the import again with the file.`;
+      logger.warn(`Import ${activeImport.import_id}: ${reason}`);
+      writeImportState({ ...activeImport, status: 'failed', errors: [...(activeImport.errors ?? []), reason] });
+    } else if (activeImport.file_path) {
       void handlePluginImportFrom(
         { source: activeImport.source, file_path: activeImport.file_path, resume_id: activeImport.import_id },
         logger,
       ).then((result) => {
-        if (!result.blocked) return;
+        if (!result.blocked) {
+          if (result.success === false) {
+            logger.warn(`Import ${activeImport.import_id}: auto-resume failed: ${String(result.error)}`);
+          }
+          return;
+        }
         // Import plan gate (#911). Not Pro: stop resuming this import on every
         // start. Plan unknown: may be temporary, keep it resumable.
         logger.warn(`Import ${activeImport.import_id}: auto-resume blocked (${String(result.reason)}): ${String(result.error)}`);

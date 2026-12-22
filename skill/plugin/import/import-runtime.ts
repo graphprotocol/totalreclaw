@@ -21,6 +21,7 @@ import {
   isImportStale,
   readMostRecentActiveImport,
   claimImport,
+  absoluteImportPath,
   type ImportClaim,
   type ImportState,
 } from './import-state-manager.js';
@@ -245,7 +246,7 @@ export async function handlePluginImportFrom(
         facts_extracted: 0,
         dups_skipped: 0,
         errors: [],
-        file_path: params.file_path as string | undefined,
+        file_path: absoluteImportPath(params.file_path as string | undefined),
         estimated_total_facts: estimatedTotalFacts,
         estimated_minutes: estimatedMinutes,
         estimated_completion_iso: new Date(now.getTime() + estimatedBatches * SECONDS_PER_BATCH * 1000).toISOString(),

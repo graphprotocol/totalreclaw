@@ -6,6 +6,7 @@
  * or remote-request imports here.
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -87,6 +88,16 @@ const CLAIM_REFRESH_MS = 30_000;
 const CLAIM_STALE_MS = 5 * 60_000;
 const heldClaims = new Set<string>();
 
+/** The import file as another process (the gateway) can find it. */
+export function absoluteImportPath(filePath: string | undefined): string | undefined {
+  return filePath ? path.resolve(filePath.replace(/^~/, os.homedir())) : undefined;
+}
+
+/** True when an import cannot be resumed because its file is no longer there. */
+export function importFileGone(state: ImportState): boolean {
+  return !!state.file_path && !fs.existsSync(state.file_path);
+}
+
 export interface ImportClaim {
   /** False once another process has taken the import over. */
   stillMine(): boolean;
@@ -96,7 +107,7 @@ export interface ImportClaim {
 function claimIsLive(file: string): boolean {
   try {
     if (Date.now() - fs.statSync(file).mtimeMs > CLAIM_STALE_MS) return false;
-    const pid = Number(fs.readFileSync(file, 'utf-8'));
+    const pid = Number(fs.readFileSync(file, 'utf-8').split(' ')[0]);
     // A restarted gateway can get its old process id back.
     if (pid === process.pid) return heldClaims.has(file);
     process.kill(pid, 0);
@@ -121,8 +132,17 @@ export function claimImport(importId: string): ImportClaim | null {
   if (last && claimIsLive(file(last))) return null;
   const next = last + 1;
   const mine = file(next);
+  // Numbers start again after a release, so the content says whose claim it is.
+  const content = `${process.pid} ${crypto.randomUUID()}`;
+  const isMine = (): boolean => {
+    try {
+      return fs.readFileSync(mine, 'utf-8') === content;
+    } catch {
+      return false;
+    }
+  };
   try {
-    fs.writeFileSync(mine, String(process.pid), { flag: 'wx' });
+    fs.writeFileSync(mine, content, { flag: 'wx' });
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'EEXIST') return null;
     throw err;
@@ -141,10 +161,11 @@ export function claimImport(importId: string): ImportClaim | null {
   return {
     stillMine: () => {
       const all = numbers();
-      return all[all.length - 1] === next;
+      return all[all.length - 1] === next && isMine();
     },
     release: () => {
       clearInterval(timer);
+      if (!isMine()) return;
       heldClaims.delete(mine);
       fs.rmSync(mine, { force: true });
     },
