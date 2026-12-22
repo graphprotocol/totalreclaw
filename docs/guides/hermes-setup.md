@@ -263,6 +263,17 @@ The agent never generates the recovery phrase. Only the user's browser does, via
 
 ---
 
+### A credentials file that cannot be read
+
+`credentials.json` can be the only copy of your recovery phrase. If it is not
+UTF-8 text or not a JSON object, TotalReclaw copies it to
+`credentials.json.unreadable-<time>` (mode 0600, same folder) before setup or
+pairing writes over it. The log names the copy, and `hermes setup` prints its
+path. If the copy cannot be made, nothing is written. With
+`TOTALRECLAW_RECOVERY_PHRASE` set, the session still starts from the variable
+and the file stays as it is. The copy can hold your phrase in plain text:
+delete it when you no longer need it.
+
 ## Post-setup
 
 After credentials.json is confirmed present (step 4 above), call `totalreclaw_status` once and send a single message containing:

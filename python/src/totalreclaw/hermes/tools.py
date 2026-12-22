@@ -26,6 +26,7 @@ from ..agent.write_quota import (
     lookup_write_quota_details,
     write_quota_tool_payload,
 )
+from ..phrase_account import new_phrase_account
 from ..pii import log_label, parse_allow_sensitive, screen_explicit
 
 if TYPE_CHECKING:
@@ -1521,9 +1522,7 @@ def setup(args: dict, state: "PluginState", **kwargs) -> str:
     if not recovery_phrase:
         # Generate a new BIP-39 mnemonic using eth_account (already a dependency)
         try:
-            from eth_account import Account
-            Account.enable_unaudited_hdwallet_features()
-            _acct, recovery_phrase = Account.create_with_mnemonic()
+            _acct, recovery_phrase = new_phrase_account()
             generated = True
         except Exception as e:
             logger.error("Failed to generate recovery phrase: %s", e)

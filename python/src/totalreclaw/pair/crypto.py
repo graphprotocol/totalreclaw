@@ -40,7 +40,7 @@ import hashlib
 import hmac
 import os
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Union
 
 from cryptography.hazmat.primitives.asymmetric.x25519 import (
@@ -93,7 +93,7 @@ class GatewayKeypair:
     fragment.
     """
 
-    sk_b64: str
+    sk_b64: str = field(repr=False)
     pk_b64: str
 
 
@@ -101,7 +101,7 @@ class GatewayKeypair:
 class SessionKeys:
     """Fully-derived session keys. Caller uses ``k_enc`` for AEAD ops."""
 
-    k_enc: bytes
+    k_enc: bytes = field(repr=False)
 
 
 # ---------------------------------------------------------------------------

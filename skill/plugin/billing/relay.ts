@@ -63,12 +63,14 @@ export async function relayFetch(opts: {
   method?: string;
   headers?: Record<string, string>;
   body?: string;
+  signal?: AbortSignal;
 }): Promise<Response> {
   const init: RequestInit = {
     method: opts.method ?? 'GET',
   };
   if (opts.headers !== undefined) init.headers = opts.headers;
   if (opts.body !== undefined) init.body = opts.body;
+  if (opts.signal !== undefined) init.signal = opts.signal;
   return fetch(opts.url, init);
 }
 
