@@ -56,7 +56,7 @@ RELEASE_MIN_COSINE = 0.60
 #: Mirrors ``totalreclaw_core::forget_guard::CLAUSE_CONJUNCTIONS`` (whole words).
 _CLAUSE_CONJUNCTIONS = frozenset(("and", "but", "so", "because", "while", "which", "who"))
 #: Mirrors ``CLAUSE_PUNCTUATION``.
-_CLAUSE_PUNCTUATION_RE = re.compile("[()\\[\\]{},;:.!?\u2014\u2013]")
+_CLAUSE_PUNCTUATION_RE = re.compile("[()\\[\\]{},;:.!?\u2014\u2013\n\r]")
 
 #: Mirrors ``totalreclaw_core::forget_guard::RELATION_WORDS``. Keep sorted.
 RELATION_WORDS = frozenset((

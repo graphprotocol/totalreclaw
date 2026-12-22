@@ -27,6 +27,7 @@ from ..agent.write_quota import (
     lookup_write_quota_details,
     write_quota_tool_payload,
 )
+from ..phrase_account import new_phrase_account
 from ..pii import log_label, parse_allow_sensitive, screen_explicit
 
 if TYPE_CHECKING:
@@ -333,7 +334,15 @@ async def remember(
             # checked before the submit below, and they never release (#934).
             pass
         elif decision == "request":
-            return json.dumps({"stored": False, "skipped": "forget_note"})
+            from totalreclaw.forgotten_confirm import request_notice
+
+            refused = request_notice(
+                text,
+                _confirm_token if isinstance(_confirm_token, str) else None,
+                kwargs.get("session_id") if isinstance(kwargs.get("session_id"), str) else None,
+            )
+            if refused is not None:
+                return json.dumps(refused)
         else:
             from totalreclaw.forgotten_confirm import forgotten_notice
 
@@ -353,6 +362,7 @@ async def remember(
                 llm_config=_forget_llm_config,
                 confirmed_ids=confirmed_forgotten_ids,
                 note_of=hit["id"] if decision == "note" else None,
+                restates_id=hit.get("id") if decision == "restates" else None,
             )
             if forgotten is not None:
                 return json.dumps(forgotten)
@@ -1543,9 +1553,7 @@ def setup(args: dict, state: "PluginState", **kwargs) -> str:
     if not recovery_phrase:
         # Generate a new BIP-39 mnemonic using eth_account (already a dependency)
         try:
-            from eth_account import Account
-            Account.enable_unaudited_hdwallet_features()
-            _acct, recovery_phrase = Account.create_with_mnemonic()
+            _acct, recovery_phrase = new_phrase_account()
             generated = True
         except Exception as e:
             logger.error("Failed to generate recovery phrase: %s", e)

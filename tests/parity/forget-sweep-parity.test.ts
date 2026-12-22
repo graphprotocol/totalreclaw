@@ -91,6 +91,14 @@ for (const c of sweep.next_step_cases) {
   check(out, c.expected, `next_step:${J(c)}`);
 }
 
+for (const c of sweep.plan_output_cases) {
+  const plan = JSON.parse(wasm.planForgetSweep(J(c.target), c.target_active, J(c.rows)));
+  const blobs = plan.rewrite.map((r: { id: string; blob: string }) => [r.id, JSON.parse(r.blob)]);
+  const texts = plan.remaining.map((r: { id: string; text: string }) => [r.id, r.text]);
+  check(Object.fromEntries(blobs), c.rewrite_blobs, `plan_blobs:${c.name}`);
+  check(Object.fromEntries(texts), c.remaining_text, `plan_texts:${c.name}`);
+}
+
 // Large integers survive as text (JSON.parse would round them).
 const big = '"n":18446744073709551617';
 const cleaned = JSON.parse(
@@ -101,13 +109,30 @@ const cleaned = JSON.parse(
 );
 check(cleaned.blob.includes(big), true, 'clean keeps large integers');
 
-let message = '';
-try {
-  wasm.checkForgottenWrite('x', '"Zyxqvian"', '[]');
-} catch (e) {
-  message = String(e);
+// Errors of every function that parses input hold no memory text.
+const secret = 'Zyxqvian';
+const badEntries = `[{"id":"t","text":"x","embedding":"${secret}"}]`;
+const target = J({ id: 't', text: 'User is vegetarian' });
+const refusals: [string, () => unknown][] = [
+  ['mentions', () => wasm.mentionsForgotten('x', badEntries)],
+  ['note', () => wasm.isForgottenNote('x', badEntries)],
+  ['write.embedding', () => wasm.checkForgottenWrite('x', `"${secret}"`, '[]')],
+  ['write.entries', () => wasm.checkForgottenWrite('x', 'null', badEntries)],
+  ['plan.target', () => wasm.planForgetSweep(`{"id":"t","text":"x","embedding":"${secret}"}`, true, '[]')],
+  ['plan.rows', () => wasm.planForgetSweep(target, true, `"${secret}"`)],
+  ['row_hits', () => wasm.rowHits('x', badEntries)],
+  ['rows_hits', () => wasm.rowsHits(`"${secret}"`, '[]')],
+  ['clean', () => wasm.cleanSummary('x', badEntries)],
+];
+for (const [name, call] of refusals) {
+  let message = '';
+  try {
+    call();
+  } catch (e) {
+    message = String(e);
+  }
+  check(message !== '' && !message.includes(secret), true, `error holds no memory text: ${name}`);
 }
-check(message !== '' && !message.includes('Zyxqvian'), true, 'error holds no memory text');
 
 console.log(`forget-sweep parity: ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

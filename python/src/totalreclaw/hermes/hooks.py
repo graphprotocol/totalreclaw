@@ -342,7 +342,7 @@ def _maybe_reconfigure_from_disk(state: "PluginState") -> bool:
         # on the disk side — same canonical creds file shape stays put.
         state._try_auto_configure()
     except Exception as exc:  # pragma: no cover — best-effort
-        logger.debug("TotalReclaw: lazy reconfigure failed: %s", exc)
+        logger.debug("TotalReclaw: lazy reconfigure failed: %s", type(exc).__name__)
         return False
     if state.is_configured():
         logger.info(

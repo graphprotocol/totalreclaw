@@ -185,8 +185,84 @@ def test_explicit_note_asks_and_keeps_the_entry(forgot):
 def test_explicit_forget_request_is_refused(forgot):
     client, state, vault = forgot
     out = _remember(state, "User asked to forget their address")
-    assert out == {"stored": False, "skipped": "forget_note"}
+    assert out["stored"] is False and out["skipped"] == "forget_note"
+    assert "totalreclaw_forget" in out["reason"]
     assert _stored(vault) == []
+
+
+def test_an_ordinary_memory_that_reads_like_a_request_can_be_confirmed(env):  # noqa: F811
+    state, client, vault = env
+    text = "User told their manager to forget the Friday deadline"
+    out = _remember(state, text)
+    assert out["stored"] is False and out["skipped"] == "forget_note", out
+    again = _remember(state, text, args={"confirm_token": out["confirm_token"]})
+    assert again["stored"] is False, "the same turn is not the user's answer"
+
+    note_turn_completed()
+    out = _remember(state, text, args={"confirm_token": again["confirm_token"]})
+    assert out["stored"] is True and _stored(vault) == [text]
+
+
+# A forgotten fact on its own line in a longer text.
+LINES = "Profile\nUser likes long walks by the river\n" + SCUBA + "\nUser plays chess on Sundays"
+
+
+def test_explicit_save_of_a_text_with_a_forgotten_line_asks(forgot):
+    client, state, vault = forgot
+    out = _remember(state, LINES)
+    assert out["stored"] is False and out["confirmation_required"] == "restates_forgotten", out
+    assert _stored(vault) == []
+
+    note_turn_completed()
+    out = _remember(state, LINES, args={"confirm_token": out["confirm_token"]})
+    assert out["stored"] is True and _ledger_ids(client) == []
+
+
+@pytest.mark.parametrize("text", [LINES, NOTE, "User asked to forget their address"],
+                         ids=["line", "note", "request"])
+def test_the_judged_extraction_check_takes_every_core_hit(forgot, text):
+    from totalreclaw.agent import lifecycle
+    from totalreclaw.agent.same_fact_judge_runner import JudgeBudget
+
+    client, state, vault = forgot
+    never = AsyncMock(return_value=None)  # a judge that finds nothing
+    with patch.object(lifecycle, "judge_forget_decision", new=never):
+        why = lifecycle._judged_restates_forgotten(
+            text, fake_embedding(text), client.forget_ledger, None, JudgeBudget(),
+        )
+    assert why and never.await_count == 0
+
+
+def test_a_queued_fact_that_landed_is_checked_with_its_embedding(forgot):
+    from totalreclaw.agent import lifecycle
+
+    client, state, vault = forgot
+    text = "User would like a scuba certification"
+    vault.facts["q1"] = {"text": text, "active": True}
+    client.resolve_maybe_op = AsyncMock(return_value="stored")
+    entry = {"fact": {"text": text}, "maybe_op": {"hashes": ["0x1"], "fact_id": "q1"}}
+    same = fake_embedding(SCUBA)  # the two sentences mean the same
+    with patch("totalreclaw.embedding.get_embedding", new=lambda t: same):
+        lifecycle._resolve_maybe_entries(client, SimpleNamespace(put_back=lambda e: None), [entry])
+    assert vault.facts["q1"]["active"] is False
+
+
+def test_a_dropped_queued_update_does_not_move_the_next_one(forgot):
+    """The list of facts to replace stays in step with the facts (#979 L1)."""
+    from totalreclaw.agent import lifecycle
+
+    client, state, vault = forgot
+    vault.facts["o1"] = {"text": "User lives in Porto", "active": True}
+    vault.facts["o2"] = {"text": "User likes rock", "active": True}
+    client.get_fact_pin_status = AsyncMock(return_value=False)
+    client.fetch_recent_facts = None
+    entries = [
+        {"fact": {"text": SCUBA, "importance": 5, "existingFactId": "o1"}},
+        {"fact": {"text": OTHER, "importance": 5, "existingFactId": "o2"}},
+    ]
+    lifecycle._drain_ready_entries(state, client, SimpleNamespace(put_back=lambda e: None), entries)
+    assert _stored(vault) == [OTHER]
+    assert vault.facts["o1"]["active"] is True and vault.facts["o2"]["active"] is False
 
 
 # A. Recrystallize: rewritten facts and the new Crystal

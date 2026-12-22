@@ -779,6 +779,28 @@
         }
       ],
       "expected": null
+    },
+    {
+      "name": "clause_ends_at_a_line_break",
+      "text": "Sister visits in May\nUser is vegetarian and orders the lentil curry near the station every week",
+      "embedding": [
+        0.71,
+        0.7042016756583301
+      ],
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian.",
+          "embedding": [
+            1.0,
+            0.0
+          ]
+        }
+      ],
+      "expected": {
+        "id": "f1",
+        "reason": "clause"
+      }
     }
   ],
   "request_cases": [
@@ -1709,7 +1731,7 @@
       "expected": "f1"
     },
     {
-      "name": "known_false_hit_jam_james",
+      "name": "james_is_not_jam",
       "entries": [
         {
           "id": "f1",
@@ -1717,10 +1739,10 @@
         }
       ],
       "text": "User james",
-      "expected": "f1"
+      "expected": null
     },
     {
-      "name": "known_false_hit_ross_rose",
+      "name": "rose_is_not_ross",
       "entries": [
         {
           "id": "f1",
@@ -1728,7 +1750,7 @@
         }
       ],
       "text": "User rose",
-      "expected": "f1"
+      "expected": null
     },
     {
       "name": "known_false_hit_wed_wedding",
@@ -1751,6 +1773,127 @@
       ],
       "text": "User mp3",
       "expected": null
+    },
+    {
+      "name": "a_plural_ending_in_eds_is_not_a_past_form",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has speeding tickets"
+        }
+      ],
+      "text": "User speeds past a ticket",
+      "expected": "f1"
+    },
+    {
+      "name": "plural_of_an_ing_word",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has therapy meetings"
+        }
+      ],
+      "text": "User attends a therapy meeting",
+      "expected": "f1"
+    },
+    {
+      "name": "ies_plural_meets_y",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has peanut allergies"
+        }
+      ],
+      "text": "Session covered peanut allergy and diet",
+      "expected": "f1"
+    },
+    {
+      "name": "ie_plural_still_meets",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes horror movies"
+        }
+      ],
+      "text": "Watched a horror movie",
+      "expected": "f1"
+    },
+    {
+      "name": "ied_meets_y",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User studied biology"
+        }
+      ],
+      "text": "User will study biology",
+      "expected": "f1"
+    },
+    {
+      "name": "cares_is_not_a_car",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has a car"
+        }
+      ],
+      "text": "User cares about climate",
+      "expected": null
+    },
+    {
+      "name": "plural_of_car_still_meets",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has a car"
+        }
+      ],
+      "text": "Sold both cars",
+      "expected": "f1"
+    },
+    {
+      "name": "wins_is_not_wine",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes wine"
+        }
+      ],
+      "text": "Team wins again",
+      "expected": null
+    },
+    {
+      "name": "a_cap_and_a_cape_are_two_words",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has a cap and a cape"
+        }
+      ],
+      "text": "User wears a cape",
+      "expected": null
+    },
+    {
+      "name": "both_the_cap_and_the_cape",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has a cap and a cape"
+        }
+      ],
+      "text": "Bought a cap and a cape",
+      "expected": "f1"
+    },
+    {
+      "name": "a_line_break_ends_a_clause",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is vegetarian"
+        }
+      ],
+      "text": "Sister visits in May\nUser follows a vegetarian diet",
+      "expected": "f1"
     }
   ],
   "note_cases": [
@@ -2029,6 +2172,24 @@
       "expected": [
         "「好。」",
         "然后"
+      ]
+    },
+    {
+      "name": "bold_closes_a_sentence",
+      "text": "We met. **User is vegetarian.** We booked a hotel.",
+      "expected": [
+        "We met.",
+        "**User is vegetarian.**",
+        "We booked a hotel."
+      ]
+    },
+    {
+      "name": "code_and_underscore_close_a_sentence",
+      "text": "Run `make test.` Then _stop._ Done.",
+      "expected": [
+        "Run `make test.`",
+        "Then _stop._",
+        "Done."
       ]
     }
   ],
