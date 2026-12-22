@@ -233,6 +233,7 @@ describe('non-canonical stored forms', () => {
       expect(err.reason).toBe('non_canonical_whitespace');
       expect(err.source).toBe(source);
       expect(err.message).toBe(NON_CANONICAL_MESSAGE);
+      expect(err.message).toContain('Keep an exact copy of the old text first.');
     }
     expect(isDerivablePhrase(storedForm(form).phrase.trim())).toBe(false);
   });

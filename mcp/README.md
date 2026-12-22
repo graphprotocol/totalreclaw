@@ -184,7 +184,7 @@ checks the BIP-39 checksum:
 | What the server finds | What happens |
 |---|---|
 | Wrong checksum | The server starts unconfigured and every tool call says why. Nothing is registered or written. |
-| Extra spaces, tabs or line breaks between the words | Refused the same way. Write the words with single spaces, or pair again. |
+| Extra spaces, tabs or line breaks between the words | Refused the same way. Keep an exact copy of the old text first, then write the words with single spaces, or pair again. |
 | Other unusual characters that still work (for example a no-break space) | The vault opens as before. `totalreclaw_status` shows a warning. Keep the stored text as it is. |
 
 A refused phrase from `credentials.json` can be replaced: ask your agent to pair

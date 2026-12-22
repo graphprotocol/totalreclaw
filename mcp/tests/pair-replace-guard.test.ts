@@ -103,13 +103,17 @@ function makeSession(ws: FakeWebSocket, keypair: GatewayKeypair, replace: boolea
 }
 
 /** Encrypted forward frame, built the way the browser builds it. */
-function forwardFrame(gatewayKeypair: GatewayKeypair, extra: Record<string, unknown> = {}) {
+function forwardFrame(
+  gatewayKeypair: GatewayKeypair,
+  extra: Record<string, unknown> = {},
+  phrase: string = TEST_MNEMONIC,
+) {
   const device = generateGatewayKeypair();
   const { nonceB64, ciphertextB64 } = encryptPairingPayload({
     skLocalB64: device.skB64,
     pkRemoteB64: gatewayKeypair.pkB64,
     sid: TEST_TOKEN,
-    plaintext: Buffer.from(TEST_MNEMONIC, 'utf-8'),
+    plaintext: Buffer.from(phrase, 'utf-8'),
   });
   return {
     type: 'forward',
@@ -379,6 +383,22 @@ describe('runPairBackgroundTask — credentials on disk', () => {
     ws.pushMessage(frame);
     await task;
   }
+
+  it('a phrase with a wrong checksum is refused at the pairing page, before anything is copied', async () => {
+    fs.writeFileSync(credsPath, OLD_CREDS, { mode: 0o600 });
+    const kp = generateGatewayKeypair();
+    const ws = new FakeWebSocket();
+    const badChecksum = Array(12).fill('abandon').join(' ');
+    await run(
+      makeSession(ws, kp, true),
+      ws,
+      forwardFrame(kp, { replace_confirmed: true }, badChecksum),
+    );
+
+    expect(ws.sent).toContainEqual({ type: 'nack', error: 'invalid_mnemonic' });
+    expect(fs.readFileSync(credsPath, 'utf-8')).toBe(OLD_CREDS);
+    expect(fs.readdirSync(tmpDir)).toEqual(['credentials.json']);
+  });
 
   it('a confirmed replacement keeps the old file (0600) and writes the new one', async () => {
     fs.writeFileSync(credsPath, OLD_CREDS, { mode: 0o600 });

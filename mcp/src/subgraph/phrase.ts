@@ -30,8 +30,8 @@ export const PHRASE_LOST_MEMORIES_MESSAGE =
 
 export const NON_CANONICAL_MESSAGE =
   'Your recovery phrase is stored with extra spaces, tabs or line breaks between the words, ' +
-  'and this app cannot read it in that form. Write it with single spaces between the words, ' +
-  'or pair again.';
+  'and this app cannot read it in that form. Keep an exact copy of the old text first. ' +
+  'Write it with single spaces between the words, or pair again.';
 
 export const NON_CANONICAL_WARNING =
   'Your recovery phrase is not stored in its standard form: it has extra or unusual spacing, ' +
