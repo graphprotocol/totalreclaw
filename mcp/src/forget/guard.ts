@@ -144,6 +144,16 @@ export const RESTATES_NEXT_STEP =
   'call totalreclaw_remember again with the same text and this confirm_token.';
 export const FORGET_NOTE_REASON =
   'This is a note about deleting a memory, so it was not stored. Forgetting needs no note.';
+/** Confirmed texts kept at once, like the confirmation tokens. */
+const MAX_GRANTS = 32;
+
+/**
+ * May a forget of `id` go on? A memory that is not active any more counts only
+ * when this process forgot it before: then what is left is removed.
+ */
+export function mayForget(lookup: 'exists' | 'missing' | 'inactive', list: ForgottenList, id: string): boolean {
+  return lookup === 'exists' || list.get(id) !== undefined;
+}
 
 /**
  * Same token class as the pinned-memory and sensitive-data confirmations
@@ -167,7 +177,7 @@ export type ExplicitVerdict =
  * sensitive data) cannot make the two ask for ever.
  */
 export class ForgottenGate {
-  private grants = new Map<string, { ids: Set<string>; expires: number }>();
+  private grants = new Map<string, { ids: Set<string>; releaseIds: string[]; expires: number }>();
 
   constructor(
     private readonly list: ForgottenList,
@@ -181,17 +191,36 @@ export class ForgottenGate {
     return createHash('sha256').update(normalized, 'utf8').digest('hex');
   }
 
-  check(text: string, embedding: number[] | null, confirmToken: unknown): ExplicitVerdict {
-    const key = this.key(text);
+  /** What a yes is bound to: the text, and the reason stored with it. */
+  private subject(text: string, reasoning?: string): string {
+    return reasoning ? `${text}\n\n${reasoning}` : text;
+  }
+
+  get grantCount(): number {
+    return this.grants.size;
+  }
+
+  check(
+    text: string,
+    embedding: number[] | null,
+    confirmToken: unknown,
+    reasoning?: string,
+  ): ExplicitVerdict {
+    const subject = this.subject(text, reasoning);
+    const key = this.key(subject);
     let grant = this.grants.get(key);
     if (grant && grant.expires <= this.now()) {
       this.grants.delete(key);
       grant = undefined;
     }
-    let exemptIds = grant?.ids ?? new Set<string>();
+    const exemptIds = grant?.ids ?? new Set<string>();
     const all = this.list.entries();
-    const found = checkWrite(this.core(), text, embedding, all.filter((e) => !exemptIds.has(e.id)));
-    if (!found) return { kind: 'proceed', exemptIds, releaseIds: [] };
+    const open = all.filter((e) => !exemptIds.has(e.id));
+    // The reason is stored with the fact, so it is checked like the text.
+    const inText = checkWrite(this.core(), text, embedding, open);
+    const inReason = reasoning ? checkWrite(this.core(), reasoning, null, open) : null;
+    const found = inText ?? inReason;
+    if (!found) return { kind: 'proceed', exemptIds, releaseIds: grant?.releaseIds ?? [] };
 
     if (found.decision === 'request') {
       console.error('[forget-guard] remember refused: deletion note');
@@ -203,13 +232,20 @@ export class ForgottenGate {
 
     const refused =
       typeof confirmToken === 'string' && confirmToken !== ''
-        ? this.store.redeem(confirmToken, RESTATES_CATEGORY, text)
+        ? this.store.redeem(confirmToken, RESTATES_CATEGORY, subject)
         : 'no_token';
     if (refused === null) {
       console.error(`[forget-guard] remember storing after user confirmation (decision=${found.decision})`);
-      exemptIds = new Set(all.map((e) => e.id));
-      this.grants.set(key, { ids: exemptIds, expires: this.now() + 30 * 60 * 1000 });
-      return { kind: 'proceed', exemptIds, releaseIds: this.releaseIds(found, text, embedding, all) };
+      const ids = new Set(all.map((e) => e.id));
+      const releaseIds = [
+        ...new Set([
+          ...(inText ? this.releaseIds(inText, text, embedding, all) : []),
+          ...(inReason ? this.releaseIds(inReason, reasoning!, null, all) : []),
+        ]),
+      ];
+      this.grants.set(key, { ids, releaseIds, expires: this.now() + 30 * 60 * 1000 });
+      while (this.grants.size > MAX_GRANTS) this.grants.delete(this.grants.keys().next().value as string);
+      return { kind: 'proceed', exemptIds: ids, releaseIds };
     }
 
     console.error(`[forget-guard] remember: confirmation required (decision=${found.decision}, reason=${refused})`);
@@ -220,7 +256,7 @@ export class ForgottenGate {
         confirmation_required: RESTATES_CATEGORY,
         fact_id: found.id ?? '',
         message: RESTATES_MESSAGE,
-        confirm_token: this.store.issue(RESTATES_CATEGORY, text),
+        confirm_token: this.store.issue(RESTATES_CATEGORY, subject),
         next_step: RESTATES_NEXT_STEP,
       },
     };
@@ -245,8 +281,8 @@ export class ForgottenGate {
   }
 
   /** Call once the text is stored: its confirmation is used up. */
-  stored(text: string): void {
-    this.grants.delete(this.key(text));
+  stored(text: string, reasoning?: string): void {
+    this.grants.delete(this.key(this.subject(text, reasoning)));
   }
 
   clear(): void {

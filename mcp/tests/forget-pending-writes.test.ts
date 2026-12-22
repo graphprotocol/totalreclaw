@@ -13,6 +13,8 @@ import {
   submitTracked,
 } from '../src/subgraph/recent-writes';
 import { forgetNotFoundResponse } from '../src/tools/forget';
+import { createClient, http as viemHttp } from 'viem';
+import { submitOutcome, userOpSends } from '../src/forget/submit-outcome';
 
 const OWNER = '0xabc';
 const rec = (id: string, blob = 'aa') => ({ id, encryptedBlob: blob, decayScore: 1, timestamp: '2026-01-02T03:04:05.000Z' });
@@ -31,7 +33,8 @@ function send(
     records: opts.records ?? [rec('old', TOMBSTONE_BLOB_HEX), rec('new')],
     replaces: opts.replaces,
     outcome: () => opts.outcome ?? 'unknown',
-    submit: async () => {
+    submit: async (beforeSend) => {
+      beforeSend();
       calls++;
       pendingDuring = ids(cache.pendingFor(OWNER));
       if (result instanceof Error) throw result;
@@ -124,6 +127,57 @@ describe('submitTracked', () => {
     expect(ids(cache.pendingFor(OWNER))).toEqual([]);
   });
 
+  test('an error before anything left: certainly not written', async () => {
+    const cache = new RecentWrites();
+    const err = await submitTracked({
+      cache,
+      owner: OWNER,
+      records: [rec('new')],
+      outcome: submitOutcome,
+      submit: async () => {
+        throw new Error('billing lookup timed out');
+      },
+    }).catch((e: unknown) => e);
+    expect(submitOutcome(err)).toBe('refused');
+    expect(ids(cache.pendingFor(OWNER))).toEqual([]);
+  });
+
+  test('a resend that is stopped keeps the row: the first copy may land', async () => {
+    const cache = new RecentWrites();
+    let forgotten = false;
+    let requests = 0;
+    const err = await submitTracked({
+      cache,
+      owner: OWNER,
+      records: [rec('new')],
+      outcome: submitOutcome,
+      blocked: () => forgotten,
+      submit: async (beforeSend) => {
+        const sends = userOpSends(beforeSend);
+        const client = createClient({
+          transport: viemHttp('http://bundler.invalid', {
+            retryDelay: 0,
+            onFetchRequest: sends.onFetchRequest,
+            fetchFn: async () => {
+              requests++;
+              forgotten = true;
+              throw new TypeError('fetch failed');
+            },
+          }),
+        });
+        const request = (client as unknown as { request: (a: unknown) => Promise<unknown> }).request;
+        await request({ method: 'eth_sendUserOperation', params: [] }).catch((e: unknown) => {
+          throw sends.mark(e);
+        });
+        return { success: true };
+      },
+    }).catch((e: unknown) => e);
+    expect(requests).toBe(1);
+    expect(err).not.toBeInstanceOf(MemoryBeingForgottenError);
+    expect(submitOutcome(err)).toBe('unknown');
+    expect(ids(cache.pendingFor(OWNER))).toEqual(['new']);
+  });
+
   test('a row that has left cannot be blocked', async () => {
     const cache = new RecentWrites();
     await expect(
@@ -211,15 +265,18 @@ describe('every fact write of the server is tracked', () => {
 
   test('index.ts sends no new row around submitTracked', () => {
     const src = read('index.ts');
-    // The one direct call is the helper itself.
-    expect(src.match(/submitBatchForState\(/g)).toHaveLength(2);
-    expect(src.match(/sendTracked\(/g)!.length).toBeGreaterThanOrEqual(6);
+    // The direct calls are the helper itself and the rewrite, which
+    // submitRewrite wraps in submitTracked.
+    expect(src.match(/submitBatchForState\(/g)).toHaveLength(3);
+    expect(src).toContain('submit: (beforeSend) => submitBatchForState(state, payloads, beforeSend),\n        outcome');
+    expect(src.match(/sendTracked\(/g)!.length).toBeGreaterThanOrEqual(5);
   });
 
   test('remember and debrief are checked again before each send; forgets run one at a time', () => {
     const src = read('index.ts');
     expect(src).toContain('block: (ids) => recentWrites.blockUnsent(');
-    expect(src.match(/sendUnblocked\(/g)!.length).toBeGreaterThanOrEqual(2);
+    expect(src).toContain('await sendFactGroups({');
+    expect(src).toContain('await sendUnblocked({');
     expect(src).toContain('{ ...config, beforeSend }');
     expect(src.match(/recentWrites\.isBlocked\(/g)!.length).toBeGreaterThanOrEqual(2);
     expect(src).toContain('return oneForgetAtATime(() => ');

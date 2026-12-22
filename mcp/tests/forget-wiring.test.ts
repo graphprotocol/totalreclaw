@@ -39,14 +39,35 @@ describe('write guards (spec section 5)', () => {
 
   test('remember checks again right before the submit', () => {
     // Each send, also a second one, first drops what is forgotten by then.
-    rightBefore(remember, 'forgotten: nowForgotten', 'sendTracked(');
-    rightBefore(remember, 'mustDrop(', 'await sendUnblocked({');
+    // Behaviour in forget-write-path.test.ts; here only that it is used.
+    expect(remember).toContain('await sendFactGroups({');
+    expect(remember).toMatch(/send: \(keep, blocked\) =>\s+sendTracked\([\s\S]*?\{ blocked \},/);
   });
 
   test('both debrief branches clean the summary and check again before the submit', () => {
-    expect(debrief.match(/cleanNewSummary\(/g)).toHaveLength(2);
-    rightBefore(debrief, 'mustDrop(', 'await sendTracked(state, [factPayload]');
+    expect(debrief.match(/prepareSummary\(/g)).toHaveLength(2);
+    rightBefore(debrief, 'forgotten()', 'await sendTracked(state, [factPayload]');
     rightBefore(debrief, 'mustDrop(', 'sendTracked(state, kept.map(');
+  });
+
+  test("each fact group carries the user's yes, and starts before the contradiction tombstones", () => {
+    expect(remember).toContain('exemptIds: forgetState.get(item)?.exemptIds');
+    expect(remember).toContain('releaseIds: forgetState.get(item)?.releaseIds');
+    const start = remember.indexOf('const groupStart = pendingPayloads.length');
+    expect(start).toBeGreaterThan(0);
+    expect(start).toBeLessThan(remember.indexOf("queueTombstone(decision.existingFactId, 'mcp_contradiction')"));
+    // The explicit path no longer releases before the store.
+    expect(remember).not.toContain('forgottenList.remove(');
+  });
+
+  test('the forget reads the embedding as written, and marks the target before its first await', () => {
+    const forgetBody = body('handleForgetSubgraph');
+    expect(forgetBody).toContain('decryptEmbedding: (enc) => decryptEmbedding(enc, state.encryptionKey)');
+    expect(forgetBody).toContain('isRemoved: (id) => recentWrites.hides(');
+    // Outside the queued closure, so before any of its awaits.
+    expect(forgetBody).toMatch(
+      /const release = recentWrites\.markRemoving\(state\.smartAccountAddress, \[factId\]\);\s+return oneForgetAtATime\(\(\) => forgetNow\(\)\)\.finally\(release\);/,
+    );
   });
 
   test('an account swap clears what was forgotten', () => {

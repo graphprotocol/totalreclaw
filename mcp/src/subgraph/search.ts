@@ -126,6 +126,9 @@ export interface ActiveRow {
   timestamp: string | null;
 }
 
+/** One page of a forget's vault read must not hang the tool call. */
+const PAGE_READ_TIMEOUT_MS = 30_000;
+
 /**
  * One page of every ACTIVE row of `owner`, ordered by id, after `afterId`
  * (a raw subgraph id). For the forget sweep (#934), which must not take a
@@ -152,7 +155,11 @@ export async function readActiveRowsPage(
   const response = await fetch(endpoint, {
     method: 'POST',
     headers: buildSubgraphHeaders({ walletAddress: owner, authKeyHex }),
-    body: JSON.stringify({ query, variables: { owner, first: pageSize, ...(after ? { lastId: afterId } : {}) } }),
+    body: JSON.stringify({
+      query,
+      variables: { owner: owner.toLowerCase(), first: pageSize, ...(after ? { lastId: afterId } : {}) },
+    }),
+    signal: AbortSignal.timeout(PAGE_READ_TIMEOUT_MS),
   });
   if (!response.ok) {
     const bodyText = await Promise.resolve(response.text?.()).catch(() => '') ?? '';
@@ -716,6 +723,12 @@ export async function fetchFactForForget(
     body: JSON.stringify({ query, variables: { ids, owner: owner.toLowerCase() } }),
   });
   if (!response.ok) {
+    const bodyText = await Promise.resolve(response.text?.()).catch(() => '') ?? '';
+    const err = classifySubgraphError(response.status, bodyText, response.headers?.get?.('retry-after') ?? null);
+    if (err instanceof RelayReadBlocked) {
+      setReadBlock(err, owner);
+      throw err;
+    }
     throw new Error(`fact lookup failed: HTTP ${response.status}`);
   }
   const json = (await response.json()) as {

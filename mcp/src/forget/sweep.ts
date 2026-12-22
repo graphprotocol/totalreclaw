@@ -7,7 +7,7 @@
  * A page that fails changes nothing. No fact text is logged.
  */
 
-import { computeEntityTrapdoors } from '../claims-helper.js';
+import { blobIsPinned, computeEntityTrapdoors } from '../claims-helper.js';
 import { factWasPinned, forgetNotFoundResponse, pinnedForgetResponse } from '../tools/forget.js';
 import { RelayReadBlocked } from '../subgraph/read-block.js';
 import { toPayloadId } from '../subgraph/fact-ids.js';
@@ -84,7 +84,10 @@ export interface SweepDeps {
   block(ids: string[]): Set<string>;
   /** Mark ids before they are removed, so that no rewrite copies them. Returns the release. */
   markRemoving(ids: string[]): () => void;
-  /** True for an id this process tombstoned recently (the subgraph may lag). */
+  /**
+   * True for an id this process tombstoned recently (the subgraph may lag),
+   * unless its write is still under way: that one may land after the removal.
+   */
   isRemoved(id: string): boolean;
   /**
    * One atomic UserOp. `success: false` is a reverted operation; a throw is
@@ -190,6 +193,11 @@ interface Vault {
   seen: Set<string>;
 }
 
+interface Cleaned {
+  blob: string;
+  dropped: string[];
+}
+
 /** Tombstone stubs ("0x", "0x00", our own marker) are not rows to read. */
 function isStubBlob(hex: string): boolean {
   const bare = hex.startsWith('0x') || hex.startsWith('0X') ? hex.slice(2) : hex;
@@ -221,7 +229,9 @@ async function readVault(deps: SweepDeps): Promise<Vault> {
     const page = await deps.readPage(after);
     raw.push(...page);
     if (page.length < PAGE_SIZE) break;
-    after = page[page.length - 1].id;
+    const next = page[page.length - 1].id;
+    if (after !== null && next <= after) throw new Error('page cursor did not move');
+    after = next;
   }
 
   const vault: Vault = { rows: [], unreadable: new Set(), seen: new Set() };
@@ -278,13 +288,23 @@ export function createSerial(): <T>(fn: () => Promise<T>) => Promise<T> {
   };
 }
 
-/** The id a row replaced (`superseded_by`), or null. */
-function replacedId(row: Row): string | null {
+/** The payload id a row replaced (`superseded_by`), or null. */
+function replacedId(owner: string, row: Pick<Row, 'id' | 'blob'>): string | null {
   try {
     const old = (JSON.parse(row.blob) as { superseded_by?: unknown }).superseded_by;
-    return typeof old === 'string' && old !== row.id ? old : null;
+    if (typeof old !== 'string' || !old) return null;
+    const id = toPayloadId(owner, old);
+    return id !== row.id ? id : null;
   } catch {
     return null;
+  }
+}
+
+function sessionOf(row: Row): unknown {
+  try {
+    return (JSON.parse(row.blob) as { metadata?: { session_id?: unknown } }).metadata?.session_id;
+  } catch {
+    return undefined;
   }
 }
 
@@ -380,22 +400,24 @@ interface Late {
  * process), and writes of unknown outcome, that state the forgotten fact, copy
  * a removed row or replaced one. A write that has not left is stopped instead.
  * A write of unknown outcome is listed even when the batch removed it: it may
- * still land afterwards.
+ * still land afterwards. `atRead` are the rows that were under way while the
+ * vault was read: landing meanwhile does not make them gone.
  */
 function lateRows(
   deps: SweepDeps,
   vault: Vault,
+  atRead: Row[],
   ours: Set<string>,
   entry: ForgottenEntry,
   removedTexts: Set<string>,
   removedIds: Set<string>,
 ): Late {
   const pending = deps.pendingRows();
-  const unknown = new Set(pending.map((r) => toPayloadId(deps.owner, r.id)));
-  const late = new Map<string, Row>();
+  const unknown = new Set([...atRead.map((r) => r.id), ...pending.map((r) => toPayloadId(deps.owner, r.id))]);
+  const late = new Map<string, Row>(atRead.filter((r) => !ours.has(r.id)).map((r) => [r.id, r]));
   for (const r of [...deps.recentRows(), ...pending]) {
     const id = toPayloadId(deps.owner, r.id);
-    if (ours.has(id) || isStubBlob(r.encryptedBlob)) continue;
+    if (ours.has(id) || late.has(id) || isStubBlob(r.encryptedBlob)) continue;
     if (!unknown.has(id) && (vault.seen.has(id) || deps.isRemoved(id))) continue;
     try {
       const blob = deps.crypto.decryptBlob(r.encryptedBlob);
@@ -409,7 +431,7 @@ function lateRows(
   const hits = hitIds(deps.core, rows, entry);
   const found = rows.filter((r) => {
     const text = blobText(r.blob) ?? '';
-    const old = replacedId(r);
+    const old = replacedId(deps.owner, r);
     return (
       hits.has(r.id) ||
       removedTexts.has(text) ||
@@ -419,12 +441,43 @@ function lateRows(
   });
   const stopped = deps.block(found.filter((r) => unknown.has(r.id)).map((r) => r.id));
   const left = found.filter((r) => !stopped.has(r.id));
-  return { items: left.map((r) => remainingItem(deps.core, r)), underWay: left.some((r) => unknown.has(r.id)) };
+  return { items: left.map((r) => remainingItem(deps, r)), underWay: left.some((r) => unknown.has(r.id)) };
 }
 
-function remainingItem(core: SweepCore, row: Row): RemainingItem {
-  const kind = core.rowKind(row.blob);
-  return { id: row.id, text: kind === 'digest' ? '' : blobText(row.blob) ?? '', kind, pinned: false };
+/** Rows that replaced `id`: a pin or retype of it, finished or under way. */
+function copiesOf(deps: SweepDeps, vault: Vault, id: string): Late {
+  const found = new Map<string, Row>();
+  for (const r of vault.rows) if (replacedId(deps.owner, r) === id) found.set(r.id, r);
+  const pending = deps.pendingRows();
+  const unknown = new Set([
+    ...vault.rows.filter((r) => r.source === 'pending').map((r) => r.id),
+    ...pending.map((r) => toPayloadId(deps.owner, r.id)),
+  ]);
+  // Also writes that started or finished after the read.
+  for (const r of [...deps.recentRows(), ...pending]) {
+    const newId = toPayloadId(deps.owner, r.id);
+    if (found.has(newId) || (deps.isRemoved(newId) && !unknown.has(newId))) continue;
+    try {
+      const row = { id: newId, hex: r.encryptedBlob, blob: deps.crypto.decryptBlob(r.encryptedBlob) } as Row;
+      if (replacedId(deps.owner, row) === id) found.set(newId, row);
+    } catch {
+      // Our own write that we cannot read back.
+    }
+  }
+  const stopped = deps.block([...found.keys()].filter((newId) => unknown.has(newId)));
+  const rows = [...found.values()].filter((r) => !stopped.has(r.id));
+  return { items: rows.map((r) => remainingItem(deps, r)), underWay: rows.some((r) => unknown.has(r.id)) };
+}
+
+/** A row for `remaining`. Never throws: it is also built after the send. */
+function remainingItem(deps: SweepDeps, row: Row): RemainingItem {
+  let kind = 'fact';
+  try {
+    kind = deps.core.rowKind(row.blob);
+  } catch (err) {
+    deps.log?.(`[forget] row kind unknown (reason=core_error, ${err instanceof Error ? err.name : 'error'})`);
+  }
+  return { id: row.id, text: kind === 'digest' ? '' : blobText(row.blob) ?? '', kind, pinned: blobIsPinned(row.blob) };
 }
 
 interface Report {
@@ -472,43 +525,50 @@ function outcome(core: SweepCore, r: Report): SweepOutcome {
 async function removeAlone(
   deps: SweepDeps,
   target: SweepTarget,
+  hold: (ids: string[]) => void,
   opts: {
     digests: string[];
     reason?: ForgetReason;
     unreadable?: number;
     isSummary?: boolean;
     wasPinned: boolean;
-    /** Rows that replaced the target (a pin or retype under way): they stay. */
+    /** Rows that replaced the target (a pin or retype): they stay. */
     copies?: () => Late;
   },
 ): Promise<SweepOutcome> {
   const all = [...(target.active ? [target.id] : []), ...opts.digests];
   const ids = all.slice(0, MAX_BATCH_CALLS);
   const base = { isSummary: opts.isSummary, unreadable: opts.unreadable, wasPinned: opts.wasPinned };
-  const removed = (extra: Omit<Report, 'deleted'>): SweepOutcome => {
-    const copies = opts.copies?.() ?? { items: [], underWay: false };
+  /** The result once the target is gone; `gone` are the ids that were removed. */
+  const removed = (gone: string[], extra: Omit<Report, 'deleted'>, failure?: ForgetReason): SweepOutcome => {
+    let copies: Late = { items: [], underWay: false };
+    let unchecked = false;
+    try {
+      copies = opts.copies?.() ?? copies;
+    } catch (err) {
+      deps.log?.(`[forget] copies not checked (${err instanceof Error ? err.name : 'error'})`);
+      unchecked = true;
+    }
     const remaining = [
-      ...all.slice(MAX_BATCH_CALLS).map((id) => ({ id, text: '', kind: 'digest', pinned: false })),
+      ...all
+        .filter((id) => id !== target.id && !gone.includes(id))
+        .map((id) => ({ id, text: '', kind: 'digest', pinned: false })),
       ...copies.items,
     ];
-    return outcome(deps.core, {
-      ...base,
-      deleted: true,
-      remaining,
-      ...extra,
-      reason: copies.underWay ? 'write_unknown' : opts.reason ?? (remaining.length > 0 ? 'remaining' : undefined),
-    });
+    const reason =
+      failure ??
+      (copies.underWay
+        ? 'write_unknown'
+        : opts.reason ??
+          (unchecked || (opts.unreadable ?? 0) > 0 ? 'unreadable' : remaining.length > 0 ? 'remaining' : undefined));
+    return outcome(deps.core, { ...base, deleted: true, remaining, ...extra, reason });
   };
-  if (ids.length === 0) return removed({});
-  const release = deps.markRemoving(ids);
-  let sent: Sent;
-  try {
-    sent = await send(deps, ids.map((id) => tombstonePayload(deps.owner, id)));
-  } finally {
-    release();
-  }
+  if (ids.length === 0) return removed([], {});
+  hold(ids);
+  const tombstones = (list: string[]) => list.map((id) => tombstonePayload(deps.owner, id));
+  let sent = await send(deps, tombstones(ids));
   if (sent.result === 'written') {
-    return removed({
+    return removed(ids, {
       alsoRemoved: ids.filter((id) => id !== target.id),
       writesUsed: ids.length,
       txHash: sent.txHash,
@@ -516,18 +576,64 @@ async function removeAlone(
     });
   }
   if (sent.result === 'unknown') return outcome(deps.core, { ...base, deleted: false, reason: 'write_unknown' });
-  return outcome(deps.core, {
-    ...base,
-    deleted: !target.active,
-    reason: sent.quota ? 'quota' : 'write_failed',
-  });
+  const failure: ForgetReason = sent.quota ? 'quota' : 'write_failed';
+  // Certainly not written: the target alone, once.
+  if (target.active && ids.length > 1) {
+    sent = await send(deps, tombstones([target.id]));
+    if (sent.result === 'written') {
+      return removed([target.id], { writesUsed: 1, txHash: sent.txHash, tombstonedTarget: true }, failure);
+    }
+    if (sent.result === 'unknown') return outcome(deps.core, { ...base, deleted: false, reason: 'write_unknown' });
+  }
+  if (!target.active) return removed([], {}, failure);
+  return outcome(deps.core, { ...base, deleted: false, reason: failure });
 }
 
 export async function completeForget(
   deps: SweepDeps,
   target: SweepTarget,
 ): Promise<SweepOutcome | SweepStopped> {
+  // Held from before the first read until the end: no rewrite copies the
+  // target, or a row the plan removes, while this forget runs.
+  const releases = [deps.markRemoving([target.id])];
+  try {
+    return await sweep(deps, target, (ids) => releases.push(deps.markRemoving(ids)));
+  } finally {
+    releases.forEach((release) => release());
+  }
+}
+
+async function sweep(
+  deps: SweepDeps,
+  target: SweepTarget,
+  hold: (ids: string[]) => void,
+): Promise<SweepOutcome | SweepStopped> {
   const { core, crypto } = deps;
+
+  // A pinned target is asked about before the whole vault is read. Without a
+  // readable blob here, the question comes after the read.
+  let wasPinned = false;
+  let pinChecked = false;
+  const askIfPinned = (hex: string): SweepStopped | null => {
+    const fact = { encryptedBlob: hex };
+    const stop = pinnedForgetResponse(fact, crypto.decryptBlob, target.id, { token: target.confirmToken });
+    if (stop) return { response: stop };
+    wasPinned = factWasPinned(fact, crypto.decryptBlob);
+    pinChecked = true;
+    return null;
+  };
+  if (target.active && target.encryptedBlob && !isStubBlob(target.encryptedBlob)) {
+    let readable = true;
+    try {
+      crypto.decryptBlob(target.encryptedBlob);
+    } catch {
+      readable = false;
+    }
+    if (readable) {
+      const stop = askIfPinned(target.encryptedBlob);
+      if (stop) return stop;
+    }
+  }
 
   let vault: Vault;
   try {
@@ -555,7 +661,6 @@ export async function completeForget(
 
   // Core does not check whether the target is pinned: ask first. A target that
   // cannot be read has an unknown pin state, and nothing changes.
-  let wasPinned = false;
   let active = target.active;
   if (active && targetBlob === null) {
     return outcome(core, { deleted: false, reason: 'unreadable', unreadable: 1 });
@@ -567,44 +672,43 @@ export async function completeForget(
     if (!deps.list.get(target.id)) return { response: forgetNotFoundResponse(target.id, 'missing') };
     active = false;
   }
-  if (active) {
-    const fact = { encryptedBlob: targetHex };
-    const stop = pinnedForgetResponse(fact, crypto.decryptBlob, target.id, { token: target.confirmToken });
-    if (stop) return { response: stop };
-    wasPinned = factWasPinned(fact, crypto.decryptBlob);
+  if (active && !pinChecked && targetHex) {
+    const stop = askIfPinned(targetHex);
+    if (stop) return stop;
   }
   const goal: SweepTarget = { ...target, active };
 
   const listed = deps.list.get(target.id);
   const text = (targetBlob !== null ? blobText(targetBlob) : null) ?? listed?.text ?? null;
 
-  const kind = targetBlob !== null ? core.rowKind(targetBlob) : null;
+  // A core error message may quote the row: it is neither logged nor passed on.
+  const kindOf = (blob: string): string | null => {
+    try {
+      return core.rowKind(blob);
+    } catch (err) {
+      deps.log?.(`[forget] row kind unknown (reason=core_error, ${err instanceof Error ? err.name : 'error'})`);
+      return null;
+    }
+  };
+  const kind = targetBlob !== null ? kindOf(targetBlob) : null;
+  // Not knowing what the target is, nothing is changed.
+  if (targetBlob !== null && kind === null) {
+    return outcome(core, { deleted: false, reason: 'unreadable', wasPinned });
+  }
   if (kind === 'summary' || kind === 'digest') {
-    const digests = vault.rows.filter((r) => r.id !== target.id && core.rowKind(r.blob) === 'digest').map((r) => r.id);
-    const copies = (): Late => {
-      const found = new Map<string, Row>();
-      for (const r of vault.rows) if (replacedId(r) === target.id) found.set(r.id, r);
-      // Also writes that started after the read.
-      const pending = deps.pendingRows();
-      for (const r of pending) {
-        const id = toPayloadId(deps.owner, r.id);
-        try {
-          const row = { id, hex: r.encryptedBlob, blob: crypto.decryptBlob(r.encryptedBlob) } as Row;
-          if (replacedId(row) === target.id) found.set(id, row);
-        } catch {
-          // Our own write that we cannot read back.
-        }
-      }
-      const unknown = new Set(pending.map((r) => toPayloadId(deps.owner, r.id)));
-      const stopped = deps.block([...found.keys()].filter((id) => unknown.has(id)));
-      const rows = [...found.values()].filter((r) => !stopped.has(r.id));
-      return { items: rows.map((r) => remainingItem(core, r)), underWay: rows.some((r) => unknown.has(r.id)) };
-    };
-    return removeAlone(deps, goal, { digests, isSummary: kind === 'summary', wasPinned, copies });
+    const digests = vault.rows.filter((r) => r.id !== target.id && kindOf(r.blob) === 'digest').map((r) => r.id);
+    const unreadable = [...vault.unreadable].filter((id) => id !== target.id && !digests.includes(id)).length;
+    return removeAlone(deps, goal, hold, {
+      digests,
+      isSummary: kind === 'summary',
+      wasPinned,
+      unreadable,
+      copies: () => copiesOf(deps, vault, target.id),
+    });
   }
   if (text === null) {
     // No text, so no sweep is possible: the target goes, the rest is unchecked.
-    return removeAlone(deps, goal, {
+    return removeAlone(deps, goal, hold, {
       digests: [],
       reason: 'unreadable',
       unreadable: vault.unreadable.size || 1,
@@ -612,11 +716,20 @@ export async function completeForget(
     });
   }
 
-  const entry: ForgottenEntry = listed ?? {
-    id: target.id,
-    text,
-    ...(targetRow?.embedding ? { embedding: targetRow.embedding } : {}),
-  };
+  let entry: ForgottenEntry;
+  if (listed) entry = listed;
+  else {
+    let embedding = targetRow?.embedding ?? null;
+    if (!embedding) {
+      // A recent write carries none: embed its text, or only word rules hold.
+      try {
+        embedding = await crypto.embed(text);
+      } catch (err) {
+        deps.log?.(`[forget] target not embedded (${err instanceof Error ? err.name : 'error'})`);
+      }
+    }
+    entry = { id: target.id, text, ...(embedding ? { embedding } : {}) };
+  }
   // Listed before the write, so that nothing stores it again meanwhile.
   const added = deps.list.add(entry);
 
@@ -632,7 +745,7 @@ export async function completeForget(
     plan = JSON.parse(core.planForgetSweep(JSON.stringify(entry), active, JSON.stringify(rows))) as Plan;
   } catch (err) {
     deps.log?.(`[forget] sweep plan failed (reason=core_error, ${err instanceof Error ? err.name : 'error'})`);
-    const alone = await removeAlone(deps, goal, { digests: [], reason: 'unreadable', unreadable: 1, wasPinned });
+    const alone = await removeAlone(deps, goal, hold, { digests: [], reason: 'unreadable', unreadable: 1, wasPinned });
     if (!alone.deleted && alone.reason !== 'write_unknown' && added) deps.list.remove(target.id);
     return alone;
   }
@@ -644,7 +757,7 @@ export async function completeForget(
   const planned = new Set([
     ...changed,
     ...plan.remaining.map((r) => r.id),
-    ...vault.rows.filter((r) => changed.has(replacedId(r) ?? '')).map((r) => r.id),
+    ...vault.rows.filter((r) => changed.has(replacedId(deps.owner, r) ?? '')).map((r) => r.id),
   ]);
   const stopped = deps.block([...planned].filter((id) => queued.has(id)));
   plan.tombstone = plan.tombstone.filter((id) => !stopped.has(id));
@@ -659,28 +772,39 @@ export async function completeForget(
   const rewrites: Array<{ id: string; newId: string; dropped: string[] }> = [];
   // A repeat (after an unknown outcome) looks for the cleaned summary of the
   // earlier forget. Stored: only the old one is removed. Fate unknown: neither
-  // is written, so that there is never a second one.
-  const stored = new Map<string, string>();
-  const underWay = new Set<string>();
+  // is written, so that there is never a second one. A summary whose own write
+  // is unconfirmed is never rewritten.
+  const underWay = new Set(
+    rows.filter((r) => r.source === 'pending').map((r) => replacedId(deps.owner, r)),
+  );
+  const touched = new Set([
+    ...plan.tombstone,
+    ...plan.rewrite.map((r) => r.id),
+    ...plan.remaining.map((r) => r.id),
+  ]);
   let unconfirmed = false;
-  for (const row of rows) {
-    const old = replacedId(row);
-    if (old === null) continue;
-    if (row.source === 'pending') underWay.add(old);
-    else stored.set(old, row.id);
-  }
   for (const r of plan.rewrite) {
     const old = byId.get(r.id);
     if (!old) continue;
-    const successor = stored.get(r.id);
+    const session = sessionOf(old);
+    const successor =
+      old.source === 'pending'
+        ? undefined
+        : rows.find(
+            (x) =>
+              x.source !== 'pending' &&
+              !touched.has(x.id) &&
+              replacedId(deps.owner, x) === r.id &&
+              sessionOf(x) === session,
+          );
     if (successor) {
       batch.push(tombstonePayload(deps.owner, r.id));
-      rewrites.push({ id: r.id, newId: successor, dropped: r.dropped });
+      rewrites.push({ id: r.id, newId: successor.id, dropped: r.dropped });
       continue;
     }
-    if (underWay.has(r.id)) {
+    if (old.source === 'pending' || underWay.has(r.id)) {
       unconfirmed = true;
-      remaining.push(remainingItem(core, old));
+      remaining.push(remainingItem(deps, old));
       continue;
     }
     // Our own write that the pages do not list may be deleted by now.
@@ -690,18 +814,27 @@ export async function completeForget(
         gone = await deps.removedElsewhere(r.id);
       } catch (err) {
         deps.log?.(`[forget] summary not rewritten (${err instanceof Error ? err.name : 'error'})`);
-        remaining.push(remainingItem(core, old));
+        remaining.push(remainingItem(deps, old));
         continue;
       }
       if (gone) continue;
     }
     try {
-      const payload = await rewritePayload(deps, old, r.blob);
+      // Cleaned of everything forgotten so far, not only of this target.
+      const more = JSON.parse(core.cleanSummary(r.blob, JSON.stringify(deps.list.entries()))) as Cleaned | null;
+      if (!more) {
+        batch.push(tombstonePayload(deps.owner, r.id));
+        plan.tombstone.push(r.id);
+        plan.emptied.push({ id: r.id, dropped: r.dropped });
+        emptied.add(r.id);
+        continue;
+      }
+      const payload = await rewritePayload(deps, old, more.blob);
       batch.push(payload, tombstonePayload(deps.owner, r.id));
-      rewrites.push({ id: r.id, newId: payload.id, dropped: r.dropped });
+      rewrites.push({ id: r.id, newId: payload.id, dropped: [...r.dropped, ...more.dropped] });
     } catch (err) {
       deps.log?.(`[forget] summary not rewritten (${err instanceof Error ? err.name : 'error'})`);
-      remaining.push(remainingItem(core, old));
+      remaining.push(remainingItem(deps, old));
     }
   }
 
@@ -709,31 +842,27 @@ export async function completeForget(
   let failure: ForgetReason | undefined;
   let written: 'all' | 'target' | 'none' = 'none';
   let txHash: string | undefined;
-  const release = deps.markRemoving([...new Set([target.id, ...tombstoned(batch)])]);
-  try {
-    if (batch.length > 0) {
-      let sent = await send(deps, batch);
-      if (sent.result === 'written') {
-        written = 'all';
-        txHash = sent.txHash;
-      } else if (sent.result === 'unknown') {
-        failure = 'write_unknown';
-      } else {
-        failure = sent.quota ? 'quota' : 'write_failed';
-        // Certainly not written: the target alone, once.
-        if (targetInBatch && batch.length > 1) {
-          sent = await send(deps, [tombstonePayload(deps.owner, target.id)]);
-          if (sent.result === 'written') {
-            written = 'target';
-            txHash = sent.txHash;
-          } else if (sent.result === 'unknown') {
-            failure = 'write_unknown';
-          }
+  hold(tombstoned(batch));
+  if (batch.length > 0) {
+    let sent = await send(deps, batch);
+    if (sent.result === 'written') {
+      written = 'all';
+      txHash = sent.txHash;
+    } else if (sent.result === 'unknown') {
+      failure = 'write_unknown';
+    } else {
+      failure = sent.quota ? 'quota' : 'write_failed';
+      // Certainly not written: the target alone, once.
+      if (targetInBatch && batch.length > 1) {
+        sent = await send(deps, [tombstonePayload(deps.owner, target.id)]);
+        if (sent.result === 'written') {
+          written = 'target';
+          txHash = sent.txHash;
+        } else if (sent.result === 'unknown') {
+          failure = 'write_unknown';
         }
       }
     }
-  } finally {
-    release();
   }
 
   const deleted = failure !== 'write_unknown' && (written !== 'none' || !targetInBatch);
@@ -747,7 +876,7 @@ export async function completeForget(
     const unchanged = [...plan.tombstone.filter((id) => !(written === 'target' && id === target.id)), ...rewrites.map((r) => r.id)];
     for (const id of unchanged) {
       const row = byId.get(id);
-      if (row && id !== target.id) remaining.push(remainingItem(core, row));
+      if (row && id !== target.id) remaining.push(remainingItem(deps, row));
     }
   }
   const ours = new Set<string>([target.id, ...rewrites.map((r) => r.newId)]);
@@ -755,7 +884,16 @@ export async function completeForget(
     [entry.text, ...plan.tombstone.map((id) => blobText(byId.get(id)?.blob ?? ''))].filter((t): t is string => !!t),
   );
   const listedIds = new Set(remaining.map((r) => r.id));
-  const late = lateRows(deps, vault, ours, entry, removedTexts, new Set([target.id, ...plan.tombstone]));
+  // The batch is sent: from here no error may turn into "nothing deleted".
+  let late: Late = { items: [], underWay: false };
+  let unchecked = false;
+  try {
+    const atRead = rows.filter((r) => r.source === 'pending');
+    late = lateRows(deps, vault, atRead, ours, entry, removedTexts, new Set([target.id, ...plan.tombstone]));
+  } catch (err) {
+    deps.log?.(`[forget] later writes not checked (reason=core_error, ${err instanceof Error ? err.name : 'error'})`);
+    unchecked = true;
+  }
   remaining.push(...late.items.filter((r) => !listedIds.has(r.id)));
 
   // An unreadable row that the batch removed is gone.
@@ -765,7 +903,7 @@ export async function completeForget(
     failure ??
     (unconfirmed || late.underWay
       ? 'write_unknown'
-      : unreadable > 0 || plan.weak_target
+      : unchecked || unreadable > 0 || plan.weak_target
         ? 'unreadable'
         : remaining.length > 0
           ? 'remaining'

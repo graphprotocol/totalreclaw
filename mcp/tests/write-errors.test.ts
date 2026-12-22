@@ -419,7 +419,8 @@ describe('forget lookup tells exists / missing / inactive / failed apart (review
   const { classifyForgetTarget, forgetNotFoundResponse, forgetLookupFailedResponse } = require('../src/tools/forget');
   const OWNER = '0xAbC0000000000000000000000000000000000001';
   const realFetch = global.fetch;
-  afterEach(() => { global.fetch = realFetch; });
+  const { clearReadBlock } = require('../src/subgraph/read-block');
+  afterEach(() => { global.fetch = realFetch; clearReadBlock(OWNER); });
   const mockFetch = (impl: () => Promise<unknown>) => { global.fetch = jest.fn(impl as never) as never; };
   const ok = (body: unknown) => async () => ({ ok: true, status: 200, json: async () => body });
   const run = () => classifyForgetTarget(() => fetchFactForForget(OWNER, 'id1', 'https://relay.invalid', 'aa'));
@@ -445,7 +446,8 @@ describe('forget lookup tells exists / missing / inactive / failed apart (review
   });
   test.each([403, 429, 503])('(c) HTTP %i is a failed lookup, not "missing"', async (status) => {
     mockFetch(async () => ({ ok: false, status, json: async () => ({}) }));
-    await expect(run()).rejects.toThrow(/HTTP/);
+    // A rate limit is reported as the relay read pause, with its retry time.
+    await expect(run()).rejects.toThrow(status === 429 ? /paused/ : /HTTP/);
   });
   test('(c) network error is a failed lookup', async () => {
     mockFetch(async () => { throw new Error('ECONNRESET'); });

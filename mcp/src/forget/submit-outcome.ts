@@ -11,6 +11,12 @@
 /** Set by the submit code once the bundler has accepted the UserOp. */
 export interface SentUserOpError {
   userOpSent?: boolean;
+  userOpNotSent?: boolean;
+}
+
+/** Set when the send failed before any UserOp left. */
+export function markNotSent(err: unknown): void {
+  if (err && typeof err === 'object') (err as SentUserOpError).userOpNotSent = true;
 }
 
 export function markUserOpSent(err: unknown): unknown {
@@ -58,7 +64,8 @@ export function submitOutcome(error: unknown): 'refused' | 'unknown' {
   let cur: unknown = error;
   for (let depth = 0; cur && typeof cur === 'object' && depth < 10 && !seen.has(cur); depth++) {
     seen.add(cur);
-    const e = cur as { name?: unknown; status?: unknown; code?: unknown; userOpSent?: unknown; cause?: unknown };
+    const e = cur as { name?: unknown; status?: unknown; code?: unknown; userOpSent?: unknown; userOpNotSent?: unknown; cause?: unknown };
+    if (e.userOpNotSent === true) return 'refused';
     // Accepted by the bundler: a later failure says nothing about the chain.
     if (e.userOpSent === true) return 'unknown';
     if (e.name === 'TimeoutError' || e.name === 'AbortError') return 'unknown';

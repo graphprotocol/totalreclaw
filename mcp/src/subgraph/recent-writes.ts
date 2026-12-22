@@ -9,6 +9,7 @@
  */
 
 import type { SubgraphSearchFact } from './search.js';
+import { markNotSent } from '../forget/submit-outcome.js';
 
 export const RECENT_WRITES_TTL_MS = 900_000; // 15 min, same as Hermes write_gate
 export const RECENT_WRITES_MAX_ENTRIES = 256;
@@ -198,6 +199,15 @@ export class RecentWrites {
     return this.tombstones.has(this.key(owner, factId));
   }
 
+  /**
+   * True when a removal recorded here may hide a row the subgraph still lists.
+   * Not while the row's own write is under way: it may land after the removal,
+   * and the user must be able to forget it again.
+   */
+  hides(owner: string, factId: string): boolean {
+    return this.isTombstoned(owner, factId) && !this.pending.has(this.key(owner, factId));
+  }
+
   clear(): void {
     this.entries.clear();
     this.tombstones.clear();
@@ -239,8 +249,12 @@ export async function sendUnblocked<T, R>(opts: {
   items: T[];
   forgotten: (item: T) => boolean;
   dropped: (item: T) => void;
+  /** An item that stays but must be changed before it is sent. */
+  stale?: (item: T) => boolean;
+  revise?: (item: T) => void;
   send: (kept: T[], blocked: () => boolean) => Promise<R>;
 }): Promise<{ sent: T[]; result: R } | null> {
+  const stale = (item: T): boolean => opts.stale?.(item) === true;
   let items = opts.items;
   for (;;) {
     const kept: T[] = [];
@@ -249,11 +263,13 @@ export async function sendUnblocked<T, R>(opts: {
       else kept.push(item);
     }
     if (kept.length === 0) return null;
+    for (const item of kept) if (stale(item)) opts.revise!(item);
+    const changed = () => kept.some((item) => opts.forgotten(item) || stale(item));
     try {
-      return { sent: kept, result: await opts.send(kept, () => kept.some(opts.forgotten)) };
+      return { sent: kept, result: await opts.send(kept, changed) };
     } catch (err) {
       // Stopped for another reason (the old row of a rewrite): nothing to drop.
-      if (!(err instanceof MemoryBeingForgottenError) || !kept.some(opts.forgotten)) throw err;
+      if (!(err instanceof MemoryBeingForgottenError) || !changed()) throw err;
       items = kept;
     }
   }
@@ -288,8 +304,11 @@ export async function submitTracked<R extends { success: boolean }>(opts: {
   };
   check();
   for (const p of fresh) cache.recordPending(owner, p);
+  // False while nothing has left: an error then means nothing was written.
+  let left = false;
   const beforeSend = () => {
     check();
+    left = true;
     cache.markSent(owner, fresh.map((p) => p.id));
   };
   const drop = () => fresh.forEach((p) => cache.dropPending(owner, p.id));
@@ -297,8 +316,9 @@ export async function submitTracked<R extends { success: boolean }>(opts: {
   try {
     result = await opts.submit(beforeSend);
   } catch (err) {
-    // Stopped by `beforeSend`: nothing was sent.
-    if (err instanceof MemoryBeingForgottenError || opts.outcome(err) === 'refused') drop();
+    const stopped = err instanceof MemoryBeingForgottenError;
+    if (!left && !stopped) markNotSent(err);
+    if (stopped || !left || opts.outcome(err) === 'refused') drop();
     throw err;
   }
   if (result.success === true) recordSubmittedPayloads(cache, owner, records, result);

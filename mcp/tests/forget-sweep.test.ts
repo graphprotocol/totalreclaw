@@ -493,7 +493,7 @@ describe('gaps found in the Hermes audit (#986)', () => {
     const successor = crystalBlob('n-clean', {
       superseded_by: 'd-crystal',
       text: 'They also booked a dentist visit in May.',
-      metadata: { subtype: 'session_crystal', topics_discussed: ['dentist'] },
+      metadata: { subtype: 'session_crystal', session_id: 'sess-1', topics_discussed: ['dentist'] },
     });
     const f = fake([...vault(), row('n-clean', successor)]);
     const out = await forget(f, { id: 'a-target' });
@@ -617,6 +617,184 @@ describe('gaps found in the Hermes audit (#986)', () => {
     await expect(first).rejects.toThrow('boom');
     await expect(second).resolves.toBe(2);
     expect(events).toEqual(['a starts', 'a ends', 'b starts']);
+  });
+});
+
+describe('findings of the two reviews of #990', () => {
+  test('the target is marked before the first read, until the forget is done', async () => {
+    const f = fake(vault());
+    let atRead: string[] = [];
+    const read = f.deps.readPage;
+    f.deps.readPage = async (after) => {
+      atRead = [...f.marked];
+      return read(after);
+    };
+    await forget(f, { id: 'a-target' });
+    expect(atRead).toEqual(['a-target']);
+    expect(f.marked.size).toBe(0);
+  });
+
+  test('a write under way during the read that lands afterwards is not gone', async () => {
+    const f = fake([row('a-target', factBlob('a-target', SCUBA))]);
+    const landing = row('u-land', factBlob('u-land', SCUBA));
+    f.pending = [landing];
+    const submit = f.deps.submit;
+    f.deps.submit = async (payloads) => {
+      const res = await submit(payloads);
+      f.pending = [];
+      f.recent = [landing];
+      return res;
+    };
+    const out = await forget(f, { id: 'a-target' });
+    expect(out).toMatchObject({ complete: false, reason: 'write_unknown' });
+    expect(out.remaining.map((r) => r.id)).toEqual(['u-land']);
+  });
+
+  test('a row the vault lists is not hidden by our own removal record while its write is under way', async () => {
+    const f = fake([row('a-target', factBlob('a-target', SCUBA))]);
+    f.pending = [row('a-target', factBlob('a-target', SCUBA))];
+    // isRemoved answers for certain removals only.
+    f.removed = new Set();
+    const out = await forget(f, { id: 'a-target' });
+    expect(tombstoned(f.submits[0])).toEqual(['a-target']);
+    expect(out.deleted).toBe(true);
+  });
+
+  test('a summary of unknown fate is never rewritten', async () => {
+    const f = fake([row('a-target', factBlob('a-target', SCUBA))]);
+    f.pending = [row('d-crystal', crystalBlob('d-crystal'))];
+    const out = await forget(f, { id: 'a-target' });
+    expect(written(f.submits[0])).toEqual([]);
+    expect(tombstoned(f.submits[0])).toEqual(['a-target']);
+    expect(out).toMatchObject({ complete: false, reason: 'write_unknown' });
+    expect(out.remaining.map((r) => r.id)).toEqual(['d-crystal']);
+  });
+
+  const successor = (over: Record<string, unknown> = {}) =>
+    crystalBlob('n-clean', {
+      superseded_by: 'd-crystal',
+      text: 'They also booked a dentist visit in May.',
+      metadata: { subtype: 'session_crystal', session_id: 'sess-1', topics_discussed: ['dentist'] },
+      ...over,
+    });
+
+  test.each([
+    ['of another session', successor({ metadata: { subtype: 'session_crystal', session_id: 'sess-2' } })],
+    ['that this plan removes', successor({ text: 'The user wants to get a scuba diving certification.' })],
+  ])('a row naming the summary %s is not its cleaned copy', async (_name, blob) => {
+    const f = fake([...vault(), row('n-clean', blob)]);
+    await forget(f, { id: 'a-target' });
+    expect(written(f.submits[0]).map((p) => p.id)).toContain('new-1');
+  });
+
+  test('an old id in the two-part form is still the same summary', async () => {
+    const f = fake([...vault(), row('n-clean', successor({ superseded_by: `${OWNER}:d-crystal` }))]);
+    await forget(f, { id: 'a-target' });
+    expect(written(f.submits[0])).toEqual([]);
+  });
+
+  test('a cleaned summary is cleaned against every entry of the list', async () => {
+    const f = fake(vault());
+    f.list.add({ id: 'earlier', text: 'User booked a dentist visit' });
+    await forget(f, { id: 'a-target' });
+    const rewritten = written(f.submits[0]);
+    for (const p of rewritten) expect(unhex(p.encryptedBlob)).not.toMatch(/dentist|scuba/);
+    expect(tombstoned(f.submits[0])).toContain('d-crystal');
+  });
+
+  test('summary target: a copy that already finished is listed', async () => {
+    const f = fake(vault());
+    f.recent = [row('n-clean', successor())];
+    const out = await forget(f, { id: 'd-crystal' });
+    expect(out).toMatchObject({ complete: false, reason: 'remaining' });
+    expect(out.remaining.map((r) => r.id)).toEqual(['n-clean']);
+  });
+
+  test('summary target: unreadable rows are reported', async () => {
+    const f = fake([row('d-crystal', crystalBlob('d-crystal')), { id: 'z-bad', encryptedBlob: '0xeeff' }]);
+    const out = await forget(f, { id: 'd-crystal' });
+    expect(out).toMatchObject({ deleted: true, complete: false, reason: 'unreadable', unreadable: 1 });
+  });
+
+  test('summary target refused: the target alone, once; what stays is listed', async () => {
+    const digest = row('z-dig', JSON.stringify({ t: 'Digest', c: 'dig', cf: 1, i: 5, sa: 'x', ea: 'y' }));
+    const core2 = { ...core, rowKind: (b: string) => (b.includes('"dig"') ? 'digest' : core.rowKind(b)) } as SweepCore;
+    const f = fake([row('d-crystal', crystalBlob('d-crystal')), digest], { core: core2, results: ['reverted', 'ok'] });
+    const out = await forget(f, { id: 'd-crystal' });
+    expect(f.submits.map((b) => b.map((p) => p.id))).toEqual([['d-crystal', 'z-dig'], ['d-crystal']]);
+    expect(out).toMatchObject({ deleted: true, complete: false, reason: 'write_failed' });
+    expect(out.remaining.map((r) => r.id)).toEqual(['z-dig']);
+  });
+
+  test('a core error after the send does not turn into "nothing deleted"', async () => {
+    let sent = false;
+    const late = {
+      ...core,
+      rowsHits: (rows: string, entries: string) => {
+        if (sent) throw new Error('bad input: secret words');
+        return core.rowsHits(rows, entries);
+      },
+    } as SweepCore;
+    const f = fake([row('a-target', factBlob('a-target', SCUBA))], { core: late });
+    const submit = f.deps.submit;
+    f.deps.submit = async (payloads) => {
+      sent = true;
+      f.recent = [row('t-new', factBlob('t-new', 'User likes tea'))];
+      return submit(payloads);
+    };
+    const out = await forget(f, { id: 'a-target' });
+    expect(out).toMatchObject({ deleted: true, complete: false, reason: 'unreadable' });
+    expect(f.logs.join('\n')).not.toContain('secret');
+  });
+
+  test('a core error before the send changes nothing and quotes nothing', async () => {
+    const broken = {
+      ...core,
+      rowKind: () => {
+        throw new Error('invalid JSON near: secret words');
+      },
+    } as SweepCore;
+    const f = fake([row('a-target', factBlob('a-target', SCUBA))], { core: broken });
+    const out = await forget(f, { id: 'a-target' });
+    expect(out).toMatchObject({ deleted: false, reason: 'unreadable' });
+    expect(f.submits).toEqual([]);
+    expect(f.logs.join('\n')).not.toContain('secret');
+  });
+
+  test('a page cursor that does not move stops the read', async () => {
+    const page = Array.from({ length: 1000 }, (_v, i) => row(`r-${String(i).padStart(4, '0')}`, factBlob(`r${i}`, `User likes ${i}`)));
+    let reads = 0;
+    const f = fake([], {
+      readPage: async () => {
+        if (++reads > 3) throw new Error('loop');
+        return page;
+      },
+    });
+    const out = await forget(f, { id: 'a-target', encryptedBlob: `0x${hex(factBlob('a-target', SCUBA))}` });
+    expect(out).toMatchObject({ deleted: false, reason: 'reads_unavailable' });
+    expect(reads).toBe(2);
+  });
+
+  test('a pinned target is asked about before the vault is read', async () => {
+    const pinned = factBlob('a-target', SCUBA, { pin_status: 'pinned' });
+    const f = fake([row('a-target', pinned)]);
+    const res = await completeForget(f.deps, { id: 'a-target', active: true, encryptedBlob: `0x${hex(pinned)}` });
+    expect('response' in res).toBe(true);
+    expect(f.reads).toEqual([]);
+  });
+
+  test('a listed row says whether it is pinned', async () => {
+    const f = fake([row('a-target', factBlob('a-target', SCUBA))]);
+    f.pending = [row('u-pin', factBlob('u-pin', SCUBA, { pin_status: 'pinned' }))];
+    const out = await forget(f, { id: 'a-target' });
+    expect(out.remaining).toEqual([expect.objectContaining({ id: 'u-pin', pinned: true })]);
+  });
+
+  test('a target from a recent write gets an embedding for the list', async () => {
+    const f = fake([]);
+    f.recent = [row('a-target', factBlob('a-target', SCUBA))];
+    await forget(f, { id: 'a-target' });
+    expect(f.list.get('a-target')?.embedding).toEqual([SCUBA.length, 1]);
   });
 });
 
