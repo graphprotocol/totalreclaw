@@ -1,0 +1,25 @@
+# Everything generate-phrase-status-v1.py needs, pinned, wheels only (CI).
+annotated-types==0.8.0
+bitarray==3.13.0
+ckzg==2.1.8
+cytoolz==1.2.0
+eth-abi==6.0.0
+eth-account==0.14.0
+eth-hash==0.8.0
+eth-keyfile==0.10.0
+eth-keys==0.8.0
+eth-rlp==3.0.0
+eth-typing==6.0.0
+eth-utils==6.0.0
+hexbytes==2.0.0
+mnemonic==0.21
+parsimonious==0.10.0
+py-ecc==8.0.0
+pycryptodome==3.24.1
+pydantic==2.14.4
+pydantic-core==2.50.5
+regex==2026.12.19
+rlp==5.0.0
+toolz==1.2.0
+typing-extensions==4.16.0
+typing-inspection==0.4.5

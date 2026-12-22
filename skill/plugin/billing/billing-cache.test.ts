@@ -112,6 +112,7 @@ function resetCache(): void {
     free_writes_limit: 10,
     features: { llm_dedup: true, extraction_interval: 5 },
     chain_id: 100,
+    data_edge_address: STAGING_DATA_EDGE,
     checked_at: now,
   };
   writeBillingCache(cache);
@@ -131,8 +132,8 @@ function resetCache(): void {
   assertEq(read?.checked_at, now, 'readBillingCache: checked_at round-trips');
   assertEq(
     read?.data_edge_address,
-    undefined,
-    'readBillingCache: data_edge_address absent round-trips as undefined',
+    STAGING_DATA_EDGE,
+    'readBillingCache: data_edge_address round-trips with its chain_id',
   );
 
   // Side-effect (#402): Free tier no longer flips to 84532 — the relay's
@@ -184,6 +185,7 @@ function resetCache(): void {
     free_writes_used: 0,
     free_writes_limit: 0,
     chain_id: 84532,
+    data_edge_address: STAGING_DATA_EDGE,
     checked_at: Date.now(),
   });
   assertEq(CONFIG.chainId, 84532, 'writeBillingCache: chain_id honored verbatim over tier (pro + 84532 → 84532)');
@@ -243,8 +245,8 @@ function resetCache(): void {
 }
 
 {
-  // Missing data_edge_address (older relay / partial payload) → fall through to
-  // the WASM default (unchanged behavior — never a stale value).
+  // Missing data_edge_address with nothing valid before (older relay / partial
+  // payload) → the WASM default.
   resetCache();
   delete process.env.TOTALRECLAW_DATA_EDGE_ADDRESS;
   __resetDataEdgeAddressOverrideForTests();
@@ -263,8 +265,9 @@ function resetCache(): void {
 }
 
 {
-  // Malformed data_edge_address (not an 0x-address) is ignored → WASM default,
-  // and the override is CLEARED (does not leak a prior valid value).
+  // Malformed data_edge_address (not an 0x-address) is ignored; with nothing
+  // valid before, that is the WASM default. With a valid pair before, the pair
+  // stays (cli/routing-sync.test.ts, #642).
   resetCache();
   delete process.env.TOTALRECLAW_DATA_EDGE_ADDRESS;
   __resetDataEdgeAddressOverrideForTests();
