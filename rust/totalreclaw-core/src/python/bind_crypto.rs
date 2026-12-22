@@ -14,8 +14,11 @@ use super::*;
 /// Returns a dict with keys: salt, auth_key, encryption_key, dedup_key (all bytes).
 #[pyfunction]
 #[pyo3(name = "derive_keys_from_mnemonic")]
-pub(crate) fn py_derive_keys_from_mnemonic(py: Python<'_>, mnemonic: &str) -> PyResult<PyObject> {
-    let keys = crypto::derive_keys_from_mnemonic(mnemonic).map_err(to_pyerr)?;
+pub(crate) fn py_derive_keys_from_mnemonic(
+    py: Python<'_>,
+    mnemonic: &Bound<'_, PyString>,
+) -> PyResult<PyObject> {
+    let keys = crypto::derive_keys_from_mnemonic(phrase_str(mnemonic)?).map_err(to_pyerr)?;
     keys_to_dict(py, &keys)
 }
 
@@ -28,8 +31,11 @@ pub(crate) fn py_derive_keys_from_mnemonic(py: Python<'_>, mnemonic: &str) -> Py
 #[pyfunction]
 #[pyo3(name = "derive_keys_from_mnemonic_lenient")]
 #[allow(deprecated)]
-pub(crate) fn py_derive_keys_from_mnemonic_lenient(py: Python<'_>, mnemonic: &str) -> PyResult<PyObject> {
-    let keys = crypto::derive_keys_from_mnemonic_lenient(mnemonic).map_err(to_pyerr)?;
+pub(crate) fn py_derive_keys_from_mnemonic_lenient(
+    py: Python<'_>,
+    mnemonic: &Bound<'_, PyString>,
+) -> PyResult<PyObject> {
+    let keys = crypto::derive_keys_from_mnemonic_lenient(phrase_str(mnemonic)?).map_err(to_pyerr)?;
     keys_to_dict(py, &keys)
 }
 
@@ -73,9 +79,10 @@ pub(crate) fn keys_to_dict(py: Python<'_>, keys: &crypto::DerivedKeys) -> PyResu
 #[pyo3(name = "derive_lsh_seed")]
 pub(crate) fn py_derive_lsh_seed<'py>(
     py: Python<'py>,
-    mnemonic: &str,
+    mnemonic: &Bound<'py, PyString>,
     salt: &[u8],
 ) -> PyResult<Bound<'py, PyBytes>> {
+    let mnemonic = phrase_str(mnemonic)?;
     let salt_arr = bytes_to_array32(salt)?;
     let seed = crypto::derive_lsh_seed(mnemonic, &salt_arr).map_err(to_pyerr)?;
     Ok(PyBytes::new(py, &seed))

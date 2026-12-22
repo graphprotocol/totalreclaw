@@ -142,11 +142,28 @@ pub struct DerivedKeys {
 fn mnemonic_to_seed(mnemonic: &str) -> Result<[u8; 64]> {
     // Validate BIP-39 mnemonic (strict: checksum must be valid).
     let trimmed = mnemonic.trim();
-    bip39::Mnemonic::parse(trimmed).map_err(|e| {
-        Error::InvalidMnemonic(format!("invalid BIP-39 mnemonic: {}", e))
-    })?;
+    bip39::Mnemonic::parse(trimmed).map_err(strict_parse_error)?;
 
     pbkdf2_seed(trimmed)
+}
+
+/// The error for a phrase strict parsing refuses.
+///
+/// Phrase errors reach logs and user-facing messages, so they hold no word of
+/// the phrase, no position and nothing the caller typed (#926). The word count
+/// is the only detail. `bip39::Error`'s own `Display` is not used: it gives the
+/// position of an unknown word.
+fn strict_parse_error(error: bip39::Error) -> Error {
+    let reason = match error {
+        bip39::Error::BadWordCount(count) => format!(
+            "mnemonic has an invalid word count: {}. Word count must be 12, 15, 18, 21, or 24",
+            count
+        ),
+        bip39::Error::UnknownWord(_) => "mnemonic contains an unknown word".to_string(),
+        bip39::Error::InvalidChecksum => "the mnemonic has an invalid checksum".to_string(),
+        _ => "mnemonic is not valid".to_string(),
+    };
+    Error::InvalidMnemonic(format!("invalid BIP-39 mnemonic: {}", reason))
 }
 
 /// Derive the 64-byte BIP-39 seed from a mnemonic phrase (lenient mode).
@@ -170,10 +187,9 @@ fn mnemonic_to_seed_lenient(mnemonic: &str) -> Result<[u8; 64]> {
     let lang = bip39::Language::English;
     for word in &words {
         if lang.find_word(word).is_none() {
-            return Err(Error::InvalidMnemonic(format!(
-                "word '{}' not in BIP-39 English wordlist",
-                word
-            )));
+            return Err(Error::InvalidMnemonic(
+                "a word is not in the BIP-39 English wordlist".to_string(),
+            ));
         }
     }
 
@@ -538,7 +554,8 @@ mod tests {
         let result = derive_keys_from_mnemonic_lenient(mnemonic);
         assert!(result.is_err());
         let err = result.unwrap_err().to_string();
-        assert!(err.contains("xyzzy"));
+        assert!(err.contains("wordlist"));
+        assert!(!err.contains("xyzzy"));
     }
 
     #[test]

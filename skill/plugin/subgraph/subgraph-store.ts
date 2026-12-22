@@ -25,6 +25,7 @@ import { CONFIG, getDataEdgeAddressOverride } from '../config.js';
 import { buildRelayHeaders } from '../billing/relay-headers.js';
 import { rpcRequest, rpcWithRetry } from '../billing/relay.js';
 import { refetchDataEdgeAddress } from '../billing/dataedge-refresh.js';
+import { isDataEdgeAddress } from '../billing/routing.js';
 import { signUserOp } from '../crypto/vault-crypto.js';
 import {
   MAX_BATCH_BYTES,
@@ -497,6 +498,7 @@ async function runWithDataEdgeRetry<T>(
       relayUrl: used.relayUrl,
       walletAddress: sender,
       authKeyHex: used.authKeyHex,
+      expectedChainId: used.chainId,
     });
     if (!fresh || fresh.address.toLowerCase() === (used.dataEdgeAddress ?? '').toLowerCase()) throw err;
 
@@ -521,6 +523,13 @@ async function runWithDataEdgeRetry<T>(
 // On-chain submission (ERC-4337 UserOps via relay.ts network site)
 // ---------------------------------------------------------------------------
 
+/** A malformed or zero `TOTALRECLAW_DATA_EDGE_ADDRESS` must not reach the calldata. */
+function assertDataEdgeOverride(): void {
+  if (CONFIG.dataEdgeAddress && !isDataEdgeAddress(CONFIG.dataEdgeAddress)) {
+    throw new Error('TOTALRECLAW_DATA_EDGE_ADDRESS is not a contract address. Nothing was written.');
+  }
+}
+
 /**
  * Submit a fact on-chain via ERC-4337 UserOp through the relay server.
  *
@@ -536,6 +545,7 @@ export async function submitFactOnChain(
   protobufPayload: Buffer,
   config: SubgraphStoreConfig,
 ): Promise<{ txHash: string; userOpHash: string; success: boolean }> {
+  assertDataEdgeOverride();
   if (!config.relayUrl) {
     throw new Error('Relay URL (TOTALRECLAW_SERVER_URL) is required for on-chain submission');
   }
@@ -783,6 +793,7 @@ export async function submitFactBatchOnChain(
     return { ...result, batchSize: 1, errors: [], groupResults: [{ ...result, batchSize: 1 }] };
   }
 
+  assertDataEdgeOverride();
   if (!config.relayUrl) {
     throw new Error('Relay URL (TOTALRECLAW_SERVER_URL) is required for on-chain submission');
   }

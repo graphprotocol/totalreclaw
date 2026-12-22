@@ -161,6 +161,15 @@ jobs:
       - name: Install and test
         run: cd client && rm -f package-lock.json && npm install --legacy-peer-deps && npm test -- --forceExit --shard=${{ matrix.shard }}
 
+      - name: Call test on the lowest allowed viem
+        if: matrix.shard == '1/2'
+        working-directory: client
+        run: |
+          min="$(node -p "require('./package.json').dependencies.viem.replace('^', '')")"
+          npm install --no-save --legacy-peer-deps "viem@$min"
+          test "$(node -p "require('./node_modules/viem/package.json').version")" = "$min"
+          npx jest tests/userop-built-call.test.ts --forceExit
+
   app-tests:
     name: Web App Tests (Vitest)
     needs: changes
@@ -272,6 +281,14 @@ jobs:
           node-version: '22'
       - name: Install, build, and test
         run: cd mcp && rm -f package-lock.json && npm install --legacy-peer-deps && npm run build && npm test
+
+      - name: Call test on the lowest allowed viem
+        working-directory: mcp
+        run: |
+          min="$(node -p "require('./package.json').dependencies.viem.replace('^', '')")"
+          npm install --no-save --legacy-peer-deps "viem@$min"
+          test "$(node -p "require('./node_modules/viem/package.json').version")" = "$min"
+          npx jest tests/userop-built-call.test.ts --forceExit
 
   mcpb-bundle:
     # One-click install packaging: build the .mcpb bundle (one platform) from the
@@ -402,6 +419,8 @@ jobs:
         run: cd python && python -m pytest ../tests/parity/test_fact_ids_parity.py -v -p no:cacheprovider
       - name: Query stop-word filter — PyO3 parity
         run: cd python && python -m pytest ../tests/parity/test_query_blind_indices_parity.py -v -p no:cacheprovider
+      - name: Phrase errors hold no part of the phrase — PyO3 (#926)
+        run: cd python && python -m pytest ../tests/parity/test_phrase_error_text.py -v -p no:cacheprovider
       - name: Phrase status and unchanged derivation — PyO3 parity (#926, #944)
         run: cd python && python -m pytest ../tests/parity/test_phrase_status_parity.py -v -p no:cacheprovider
       - name: Phrase status fixtures are reproducible from the independent generator (#926)
@@ -498,8 +517,17 @@ jobs:
         run: cd tests/parity && npx tsx keyed-blind-indices-parity.test.ts
       - name: Query stop-word filter — WASM parity
         run: cd tests/parity && npx tsx query-blind-indices-parity.test.ts
+      - name: Phrase errors hold no part of the phrase — WASM (#926)
+        run: cd tests/parity && npx tsx phrase-error-text.test.ts
       - name: Phrase status and unchanged derivation — WASM parity (#926, #944)
         run: cd tests/parity && npx tsx phrase-status-parity.test.ts
+      # Without this, a PR could change a derivation and the frozen fixture
+      # together and stay green. The script checks the tarball's npm integrity.
+      - name: Frozen derivation fixture comes from the published core 2.8.0 (#926)
+        run: |
+          npm pack @totalreclaw/core@2.8.0 --pack-destination "$RUNNER_TEMP"
+          node tests/parity/fixtures/capture-phrase-derivation-frozen-v1.mjs "$RUNNER_TEMP/totalreclaw-core-2.8.0.tgz"
+          git diff --exit-code -- tests/parity/fixtures/phrase-derivation-frozen-v1.json
       - name: Forget-guard parity (TS/WASM side, internal#605)
         run: cd tests/parity && npx tsx forget-guard-parity.test.ts
       - name: Complete-forget vectors — WASM parity (#934)
