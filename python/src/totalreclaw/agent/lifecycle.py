@@ -58,6 +58,7 @@ from .write_quota import (
     format_write_recovered_notice,
     lookup_write_quota_details,
 )
+from .. import forget_write
 from ..forget_guard import ForgetLedger, check_units, is_forget_request, match_forgotten_units
 from ..pii import check as pii_check, drop_sensitive_facts
 
@@ -512,21 +513,18 @@ def _restates_forgotten(
     restatement of a fact the user explicitly forgot (see
     :mod:`totalreclaw.forget_guard`). Write-time, client-side only.
     """
-    if is_forget_request(text):
-        return "forget-request note"
-    if ledger is None:
-        return None
-    try:
-        from totalreclaw.embedding import get_embedding
+    hit = forget_write.write_hit(text, embedding, _entries(ledger))
+    return forget_write.describe(hit) if hit else None
 
-        match = match_forgotten_units(text, embedding, ledger.entries(), get_embedding)
+
+def _entries(ledger: Optional[ForgetLedger]) -> list[dict]:
+    if ledger is None:
+        return []
+    try:
+        return ledger.entries()
     except Exception as e:
-        logger.debug("forget ledger match failed: %s", type(e).__name__)
-        return None
-    if match:
-        reason = f"{match.get('reason', '?')}, unit" if match.get("unit") else match.get("reason", "?")
-        return f"restates forgotten fact {match.get('id', '?')} ({reason})"
-    return None
+        logger.debug("forget ledger read failed: %s", type(e).__name__)
+        return []
 
 
 def _judged_restates_forgotten(
@@ -544,12 +542,11 @@ def _judged_restates_forgotten(
     the forgotten id and the verdict category only, never forgotten text.
     Any failure of the judge machinery falls back to the rules.
     """
-    entries: list[dict] = []
-    if ledger is not None:
-        try:
-            entries = ledger.entries()
-        except Exception as e:
-            logger.debug("forget ledger read failed: %s", type(e).__name__)
+    entries = _entries(ledger)
+    # A forget request or a note about one is never the judge's call (#934).
+    hit = forget_write.core_check(text, None, entries)
+    if hit and hit["decision"] != "restates":
+        return forget_write.describe(hit)
     try:
         match = run_sync(judge_forget_decision(llm_config, text, embedding, entries, budget))
     except InterpreterShutdownError:
@@ -1320,6 +1317,7 @@ def _auto_extract_inner(
     # and the write below ends as a typed "not sent" error that queues the chunk.
     _settle_before_gate(client)
     forget_ledger = _forget_ledger(client)
+    checked_ids = {e.get("id") for e in _entries(forget_ledger)}
 
     judge_budget = JudgeBudget()
     if drained_source_at:
@@ -1481,6 +1479,13 @@ def _auto_extract_inner(
     wrote_ok = False
     for chunk_start in range(0, len(pending_store), _LIFECYCLE_MAX_BATCH):
         chunk = pending_store[chunk_start : chunk_start + _LIFECYCLE_MAX_BATCH]
+        # Check again just before submit, against what was forgotten since the
+        # facts were first checked (#934).
+        late = [e for e in _entries(forget_ledger) if e.get("id") not in checked_ids]
+        if late:
+            chunk = [p for p in chunk if not forget_write.write_hit(p[0].text, p[1], late)]
+            if not chunk:
+                continue
         chunk_dicts = [fd for (_, _, fd) in chunk]
 
         try:
@@ -2286,7 +2291,9 @@ def _resolve_maybe_entries(client, queue: PendingStoreQueue, entries: list[dict]
         verdict = verdicts[key]
         fact = entry.get("fact") or {}
         fact_id = maybe.get("fact_id") or ""
-        if verdict == "stored":
+        if verdict == "stored" and fact_id and _tombstone_forgotten_queued(client, fact_id, fact):
+            stored += 1
+        elif verdict == "stored":
             record_write(client, fact_id, fact.get("text") or "", None)
             stored += 1
             logger.info("pending store: a maybe-stored fact was confirmed on-chain; dropping its entry")
@@ -2316,6 +2323,27 @@ def _resolve_maybe_entries(client, queue: PendingStoreQueue, entries: list[dict]
         queue.put_back(keep)
         logger.info("pending store: %d maybe-stored fact(s) still unresolved; kept with no attempt counted", len(keep))
     return out, stored
+
+
+def _tombstone_forgotten_queued(client, fact_id: str, fact: dict) -> bool:
+    """A queued fact that reached the chain but the user has since forgotten:
+    tombstone it (#934). ``False`` when it does not hit; a failed tombstone
+    is logged and also returns ``False``."""
+    entries = _entries(_forget_ledger(client))
+    text = fact.get("text") or ""
+    if not entries or not forget_write.write_hit(text, None, entries):
+        return False
+    try:
+        run_sync(client.forget(fact_id))
+    except InterpreterShutdownError:
+        raise
+    except Exception as e:
+        if is_interpreter_shutdown_error(e):
+            raise InterpreterShutdownError(str(e)) from e
+        logger.warning("pending store: could not tombstone a forgotten fact (%s)", type(e).__name__)
+        return False
+    logger.info("pending store: a queued fact the user forgot was on-chain; tombstoned")
+    return True
 
 
 def _tombstone_replaced_fact(
@@ -2632,7 +2660,18 @@ def _scrub_crystal(crystal, ledger: Optional[ForgetLedger]):
             embedding = None
         return _restates_forgotten(text, embedding, ledger) is None
 
-    sentences = [s for s in _SENTENCE_SPLIT.split(crystal.narrative.strip()) if s]
+    # First the parts that only mention a forgotten fact (#934, core
+    # ``clean_summary``), then the restatement rules per sentence.
+    lists = ("key_outcomes", "open_threads", "lessons", "topics_discussed", "files_affected")
+    meta = {n: getattr(crystal, n) for n in lists if getattr(crystal, n, None)}
+    cleaned = forget_write.clean_summary_parts(crystal.narrative.strip(), meta, _entries(ledger))
+    if cleaned is None:
+        return None
+    narrative, cleaned_meta = cleaned
+    for name in meta:
+        setattr(crystal, name, cleaned_meta.get(name) or [])
+
+    sentences = [s for s in _SENTENCE_SPLIT.split(narrative) if s]
     kept = [s for s in sentences if _keep(s)]
     dropped = len(sentences) - len(kept)
     for name in ("key_outcomes", "open_threads", "lessons", "topics_discussed"):

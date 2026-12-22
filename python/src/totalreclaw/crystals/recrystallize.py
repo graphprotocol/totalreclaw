@@ -52,6 +52,7 @@ from totalreclaw.client import per_fact_results
 from totalreclaw.fact_ids import by_payload_id, to_payload_id
 
 # Single source of truth for the relay URL (repo forbids duplicate URL literals).
+from totalreclaw import forget_write
 from totalreclaw.relay import _HARDCODED_DEFAULT_URL as _CANONICAL_PROD_URL
 from totalreclaw.relay import parse_subgraph_data
 from totalreclaw.subgraph_time import parse_subgraph_timestamp
@@ -761,6 +762,14 @@ async def _rewrite_session_facts(
 
     for start in range(0, len(fact_dicts), MAX_BATCH_SIZE):
         batch = fact_dicts[start : start + MAX_BATCH_SIZE]
+        # Stop, not skip: a skipped fact would lose its old row without a
+        # replacement (#934). Nothing in this batch is written.
+        entries = forget_write.ledger_entries(client)
+        if any(forget_write.screen_write(d, entries) is None for _, d in batch):
+            raise RuntimeError(
+                "recrystallize stopped: a fact holds content you asked to forget; "
+                "forget it, then run again. No old fact was forgotten"
+            )
         try:
             ids = await client.remember_batch(
                 [d for _, d in batch], source="recrystallize"
@@ -800,6 +809,12 @@ async def _write_crystal(
 ) -> Optional[str]:
     """Build + write one fresh Crystal for a multi-fact session; return its id."""
     text, meta = await _build_crystal_text(session, llm_completion)
+    screened = forget_write.screen_write(
+        {"text": text, "extra_metadata": meta}, forget_write.ledger_entries(client)
+    )
+    if screened is None:
+        return None
+    text, meta = screened["text"], screened["extra_metadata"]
     return await client.remember(
         text,
         importance=CRYSTAL_IMPORTANCE,

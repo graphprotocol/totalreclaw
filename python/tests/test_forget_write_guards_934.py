@@ -7,7 +7,9 @@ sentence that only mentions the fact.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -15,8 +17,9 @@ import pytest
 
 from totalreclaw.agent.debrief import Crystal
 from totalreclaw.agent.loop_runner import run_sync
+from totalreclaw.pii import note_turn_completed
 
-from .test_forget_sticks_605 import env, fake_embedding, _extract_returning  # noqa: F401
+from .test_forget_sticks_605 import env, _extract_returning  # noqa: F401
 
 SCUBA = "User wants to get a scuba diving certification"
 NOTE = (
@@ -27,6 +30,19 @@ MENTION = "The session covered scuba certification planning."
 OTHER = "User likes jazz"
 SUMMARY = f"We planned the trip budget. {MENTION}"
 CLEANED = "We planned the trip budget."
+
+
+def fake_embedding(text: str) -> list[float]:
+    """One direction per text, so no two of these texts look like paraphrases."""
+    v = [(b - 127.5) for b in hashlib.shake_256(text.lower().encode()).digest(640)]
+    n = math.sqrt(sum(x * x for x in v))
+    return [x / n for x in v]
+
+
+@pytest.fixture(autouse=True)
+def distinct_embeddings(env):  # noqa: F811
+    with patch("totalreclaw.embedding.get_embedding", new=fake_embedding):
+        yield
 
 
 @pytest.fixture
@@ -57,7 +73,7 @@ def test_extraction_drops_the_note(forgot):
     client, state, vault = forgot
     state.add_message("user", "please forget the diving thing")
     state.add_message("assistant", "Done.")
-    with patch.object(lifecycle, "extract_facts_llm", new=_extract_returning([(NOTE, "claim"), (OTHER, "preference")])):
+    with _extract_returning([(NOTE, "claim"), (OTHER, "preference")]):
         lifecycle.auto_extract(state, mode="turn")
     assert _stored(vault) == [OTHER]
 
@@ -134,7 +150,7 @@ def test_explicit_note_asks_and_keeps_the_entry(forgot):
     assert out["stored"] is False and out.get("confirm_token")
     assert _stored(vault) == []
 
-    state.turn_count += 1
+    note_turn_completed()
     out = _remember(state, NOTE, args={"confirm_token": out["confirm_token"]})
     assert out["stored"] is True
     assert _ledger_ids(client) == ["s1"]
@@ -160,12 +176,13 @@ def test_recrystallize_writes_nothing_forgotten(forgot):
         )
 
     session = SimpleNamespace(fresh_session_id="s", facts=[_fact("o1", NOTE), _fact("o2", OTHER)])
-    run_sync(recrystallize._rewrite_session_facts(client, session))
-    assert _stored(vault) == [OTHER]
+    with pytest.raises(RuntimeError, match="asked to forget"):
+        run_sync(recrystallize._rewrite_session_facts(client, session))
+    assert _stored(vault) == []
 
     with patch.object(recrystallize, "_build_crystal_text", new=AsyncMock(return_value=(SUMMARY, {"subtype": "session_crystal"}))):
         run_sync(recrystallize._write_crystal(client, session, None))
-    assert _stored(vault) == [OTHER, CLEANED]
+    assert _stored(vault) == [CLEANED]
 
 
 # B. The import tools' own bookkeeping memory
@@ -173,6 +190,38 @@ def test_import_bookkeeping_note_releases_nothing(forgot):
     from totalreclaw.hermes import import_tools
 
     client, state, vault = forgot
-    run_sync(import_tools._persist_import_memory(state, f"Imported a chat in which {SCUBA.lower()}"))
+    run_sync(import_tools._persist_import_memory(state, SCUBA))
     assert _ledger_ids(client) == ["s1"]
     assert _stored(vault) == []
+
+
+# Retry queue, an item that already reached the chain
+def test_queued_item_already_on_chain_is_tombstoned(forgot):
+    from totalreclaw.agent import lifecycle
+
+    client, state, vault = forgot
+    vault.facts["q1"] = {"text": NOTE, "active": True}
+    client.resolve_maybe_op = AsyncMock(return_value="stored")
+    entry = {"fact": {"text": NOTE}, "maybe_op": {"hashes": ["0x1"], "fact_id": "q1"}}
+    lifecycle._resolve_maybe_entries(client, SimpleNamespace(put_back=lambda e: None), [entry])
+    assert vault.facts["q1"]["active"] is False
+
+
+# Extraction: a forget that lands between the first check and the submit
+def test_forget_during_extraction_is_not_undone(env):  # noqa: F811
+    from totalreclaw.agent import lifecycle
+
+    state, client, vault = env
+    state.add_message("user", "I want to learn diving")
+    state.add_message("assistant", "Nice.")
+    real = lifecycle.decide_write
+
+    def forget_meanwhile(text, *a, **kw):
+        if text == SCUBA:
+            client.forget_ledger.record("s1", SCUBA, fake_embedding(SCUBA))
+        return real(text, *a, **kw)
+
+    with _extract_returning([(SCUBA, "claim"), (OTHER, "preference")]), \
+            patch.object(lifecycle, "decide_write", new=forget_meanwhile):
+        lifecycle.auto_extract(state, mode="turn")
+    assert _stored(vault) == [OTHER]

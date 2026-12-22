@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable, Optional
 
+from .. import forget_write
 from ..fact_ids import payload_id_for
 from ..relay import ReadBlockState, RelayReadBlocked, RelayWriteQuotaExceeded
 from ..agent.read_block import read_block_tool_payload
@@ -322,7 +323,16 @@ async def remember(
         embedding_ready = True
         # internal#715: a restatement of a forgotten fact needs the user's
         # confirmation (a token from an earlier turn) before it is stored.
-        if not kwargs.get("_skip_confirm"):
+        hit = forget_write.core_check(text, None, forget_write.ledger_entries(client))
+        decision = hit["decision"] if hit else None
+        if kwargs.get("_skip_confirm"):
+            # Bookkeeping writes have no user behind them: treated as automatic
+            # writes, so they are dropped and never release an entry (#934).
+            if forget_write.write_hit(text, embedding, forget_write.ledger_entries(client)):
+                return json.dumps({"stored": False, "skipped": "forgotten"})
+        elif decision == "request":
+            return json.dumps({"stored": False, "skipped": "forget_note"})
+        else:
             from totalreclaw.forgotten_confirm import forgotten_notice
 
             try:
@@ -340,10 +350,13 @@ async def remember(
                 embed_fn=lambda t: _embed_for_remember(t, pii_result),
                 llm_config=_forget_llm_config,
                 confirmed_ids=confirmed_forgotten_ids,
+                note_of=hit["id"] if decision == "note" else None,
             )
             if forgotten is not None:
                 return json.dumps(forgotten)
-        _release_forgotten(client, text, embedding, confirmed_forgotten_ids)
+            # A confirmed note is stored, and the entry it quotes stays.
+            if decision != "note":
+                _release_forgotten(client, text, embedding, confirmed_forgotten_ids)
 
     if not force_write and replaces_id is None and state.manual_remember_is_dup_of_pending(text):
         state.increment_suppressed_writes()

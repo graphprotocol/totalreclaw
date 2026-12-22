@@ -609,8 +609,11 @@ def test_715_mirror_and_internal_writes_do_not_prompt(env):
     _forget(state, "f2")
     mirror = json.loads(run_sync(tools.remember({"text": VEG}, state, _from_mirror=True)))
     assert mirror == {"stored": False, "skipped": "forgotten"}
+    # Internal writes have no user behind them: dropped like the mirror, and
+    # they release nothing (#934). Still no prompt.
     internal = json.loads(run_sync(tools.remember({"text": VEG}, state, _skip_confirm=True)))
-    assert internal["stored"] is True
+    assert internal == {"stored": False, "skipped": "forgotten"}
+    assert len(client.forget_ledger) == 1
 
 
 def test_715_confirmation_store_error_refuses_cleanly(env):

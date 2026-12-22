@@ -92,6 +92,7 @@ def _import_concurrency() -> int:
 # ``totalreclaw.import_engine.{_estimate_payload_bytes,_group_payloads_by_size,
 # _MAX_BATCH_BYTES,IMPORT_MAX_BATCH_SIZE}`` keep working unchanged. The values
 # and the est>=real logic are byte-identical to the rc4 (internal#435) originals.
+from totalreclaw import forget_write  # noqa: E402
 from totalreclaw.operations import (  # noqa: E402,F401  (re-exports used by tests)
     estimate_payload_bytes as _estimate_payload_bytes,
     group_payloads_by_size as _group_payloads_by_size,
@@ -1870,6 +1871,14 @@ class ImportEngine:
             wallet = client._wallet_context(chain_id)
 
             async def _store_group(group: list) -> list[str]:
+                nonlocal dups_skipped
+                # Just before submit: nothing the user forgot (#934).
+                entries = forget_write.ledger_entries(client)
+                screened = [p for p in (forget_write.screen_write(p, entries) for p in group) if p]
+                dups_skipped += len(group) - len(screened)
+                group = screened
+                if not group:
+                    return []
                 ids = await store_fact_batch(
                     facts=group,
                     wallet=wallet,
@@ -1904,6 +1913,10 @@ class ImportEngine:
 
         # Per-fact fallback: free-tier / non-Gnosis / chain probe failed.
         for fact in facts:
+            fact = forget_write.screen_write(fact, forget_write.ledger_entries(self._client))
+            if fact is None:
+                dups_skipped += 1
+                continue
             try:
                 await self._store_fact(fact)
                 facts_stored += 1

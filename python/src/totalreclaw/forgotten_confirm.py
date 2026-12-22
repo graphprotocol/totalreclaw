@@ -87,6 +87,7 @@ async def forgotten_notice(
     embed_fn: Optional[Callable[[str], Optional[Sequence[float]]]] = None,
     llm_config: Any = None,
     confirmed_ids: Optional[list] = None,
+    note_of: Optional[str] = None,
 ) -> Optional[dict]:
     """``None`` when the write may proceed, else the confirmation-required
     tool result. Fails open when the ledger is absent or unreadable (the
@@ -98,7 +99,11 @@ async def forgotten_notice(
     *confirm_token* lets the write through, the matched entry id is appended
     to *confirmed_ids* so the caller can release it.
     """
-    match = None
+    # ``note_of``: core found a note quoting that entry (#934); ask the same
+    # question, and never report it as confirmed for release.
+    match = {"id": note_of} if note_of else None
+    if note_of:
+        confirmed_ids = None
     try:
         ledger = getattr(client, "forget_ledger", None)
         if not isinstance(ledger, ForgetLedger):
@@ -107,7 +112,7 @@ async def forgotten_notice(
         if not entries:
             return None
         embed = embed_fn or (lambda _t: None)
-        match = match_forgotten_units(text, embedding, entries, embed)
+        match = match or match_forgotten_units(text, embedding, entries, embed)
         if not match and llm_config is not None:
             from .agent.same_fact_judge_runner import judge_enabled
 
