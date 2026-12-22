@@ -66,7 +66,7 @@
  * sees plaintext.
  */
 
-import { createSessionGate, createSessionMarks } from './extraction/session-gate.js';
+import { createFailureCounter, createSessionGate, createSessionMarks, MAX_TRIES, readBatch } from './extraction/session-gate.js';
 import {
   deriveKeys,
   deriveLshSeed,
@@ -333,6 +333,21 @@ let turnsSinceLastExtraction = 0;
 const extractionGate = createSessionGate();
 /** Where each session was last extracted (#929). */
 const sessionMarks = createSessionMarks((m) => messageToText(m) !== null);
+const extractionFailures = createFailureCounter();
+/** When the relay last refused a write because the monthly allowance is used up. */
+let quotaRefusedAt = 0;
+
+/**
+ * No model call while the allowance is used up: nothing could be stored. A Free
+ * account says so in the billing cache; else one try per hour finds out (Pro
+ * has a grace above its limit, and an upgrade or a new month ends it).
+ */
+function quotaUsedUp(): boolean {
+  if (!quotaRefusedAt) return false;
+  if (Date.now() - quotaRefusedAt < 60 * 60 * 1000) return true;
+  const cache = readBillingCache();
+  return cache?.tier === 'free' && cache.free_writes_limit > 0 && cache.free_writes_used >= cache.free_writes_limit;
+}
 
 /** For the hooks whose messages are lost either way: log the reason and go on. */
 function noFactsOnFailure(hook: string, logger: OpenClawPluginApi['logger']) {
@@ -2001,6 +2016,7 @@ async function storeExtractedFacts(
         logger.info(`Batch group of ${g.batchSize}: submitted on-chain (tx=${g.txHash.slice(0, 10)}…)`);
       }
       if (!submitResult.success) {
+        if (submitResult.errors.some((e) => e.includes('quota_exceeded'))) quotaRefusedAt = Date.now();
         batchError = `On-chain batch submission partially failed (${submitResult.batchSize}/${pendingPayloads.length} stored): ${submitResult.errors.join('; ')}`;
         logger.warn(batchError);
         // A mid-batch 403/quota (earlier groups landed, a later one hit the
@@ -2013,6 +2029,7 @@ async function storeExtractedFacts(
       }
     } catch (err: unknown) {
       const errMsg = err instanceof Error ? err.message : String(err);
+      if (errMsg.includes('quota_exceeded')) quotaRefusedAt = Date.now();
       if (errMsg.includes('403') || errMsg.toLowerCase().includes('quota')) {
         invalidateBillingCache();
         batchError = `Quota exceeded — billing cache invalidated. ${errMsg}`;
@@ -4314,12 +4331,30 @@ const plugin = {
             const ran = await extractionGate(session, async () => {
               // Turns that arrive while this runs stay counted for the next run.
               const turnsCovered = turnsSinceLastExtraction;
+              const cycleDone = () => {
+                turnsSinceLastExtraction = Math.max(0, turnsSinceLastExtraction - turnsCovered);
+              };
+              if (quotaUsedUp()) {
+                api.logger.info('agent_end: monthly allowance used up; not extracting');
+                cycleDone();
+                return;
+              }
+              if (!extractionFailures.ready(session)) {
+                api.logger.info('agent_end: waiting after a failed extraction');
+                cycleDone();
+                return;
+              }
+              // Everything since the last success, oldest first; the rest next cycle.
+              const history = evt.messages!;
+              const unread = sessionMarks.pending(session, history);
+              const { batch, read, chars } = readBatch(unread, messageToText, (line) => api.logger.info(`agent_end: ${line}`));
+              const upTo = history.length - unread.length + read;
+              try {
               const existingMemories = isLlmDedupEnabled()
                 ? await fetchExistingMemoriesForExtraction(api.logger, 20, evt.messages)
                 : [];
-              // Everything since the last success, also after a skipped or failed run.
               const rawFacts = await extractFacts(
-                sessionMarks.pending(session, evt.messages!),
+                batch,
                 'turn',
                 existingMemories,
                 undefined,
@@ -4352,8 +4387,24 @@ const plugin = {
                   `agent_end: extraction produced 0 storable facts (raw=${rawFacts.length}, after-importance=${importanceFiltered.length})`,
                 );
               }
-              sessionMarks.done(session, evt.messages!);
-              turnsSinceLastExtraction = Math.max(0, turnsSinceLastExtraction - turnsCovered);
+                extractionFailures.clear(session);
+                sessionMarks.done(session, history, upTo);
+              } catch (err) {
+                cycleDone();
+                // A used-up allowance is no failure of this part: it is read later.
+                if (quotaUsedUp()) throw err;
+                const tries = extractionFailures.failed(session);
+                if (tries >= MAX_TRIES) {
+                  const reason = err instanceof ExtractionFailedError ? err.reason : 'store';
+                  api.logger.warn(
+                    `agent_end: giving up on ${batch.length} messages (${chars} characters) after ${tries} tries, reason=${reason}`,
+                  );
+                  extractionFailures.clear(session);
+                  sessionMarks.done(session, history, upTo);
+                }
+                throw err;
+              }
+              cycleDone();
             });
             if (!ran) api.logger.info('agent_end: an extraction for this session is still running');
           }
@@ -4399,10 +4450,11 @@ const plugin = {
       getDedupCandidates: (limit, messages) => fetchExistingMemoriesForExtraction(api.logger, limit, messages),
       runExtraction: (messages, mode, existing, extra) =>
         extractFacts(messages, mode, existing as never[], extra as undefined, api.logger, {
-          allMessages: true, // the poller passes only what is new
+          allMessages: true, // the poller passes one batch of what is new
         }) as Promise<ExtractedFactLike[]>,
       filterByImportance: (facts) => filterByImportance(facts as never, api.logger),
       persistFacts: (facts) => storeExtractedFacts(facts as never, api.logger),
+      isQuotaUsedUp: quotaUsedUp,
     });
 
 
@@ -4419,6 +4471,7 @@ const plugin = {
 
           await ensureInitialized(api.logger);
           if (needsSetup) return;
+          if (quotaUsedUp()) return;
 
           api.logger.info(
             `pre_compaction: using compaction-aware extraction (importance >= 5), processing ${evt.messages.length} messages`,
@@ -4483,6 +4536,7 @@ const plugin = {
 
           await ensureInitialized(api.logger);
           if (needsSetup) return;
+          if (quotaUsedUp()) return;
 
           api.logger.info(
             `Pre-reset extraction (${evt.reason ?? 'unknown'}): processing ${evt.messages.length} messages`,
@@ -4656,4 +4710,5 @@ export function __resetForTesting(): void {
   lastSearchTimestamp = 0;
   lastQueryEmbedding = null;
   turnsSinceLastExtraction = 0;
+  quotaRefusedAt = 0;
 }

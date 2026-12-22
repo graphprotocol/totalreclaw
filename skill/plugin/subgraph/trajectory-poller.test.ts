@@ -366,9 +366,86 @@ async function runTests(): Promise<void> {
     let tries = 0;
     await withPoller(home, { runExtraction: async () => { tries++; throw new Error('extraction failed (reason=http_401)'); } }, async (h) => {
       for (let i = 0; i < 4; i++) await h.pollOnce();
-      assertEq(tries, 4, 'failed extraction: the same messages are read again');
-      for (let i = 0; i < 3; i++) await h.pollOnce();
+      assertEq(tries, 3, 'failed extraction: the same messages are read again, after 1 and 2 polls');
+      for (let i = 0; i < 20; i++) await h.pollOnce();
       assertEq(tries, 5, 'failed extraction: the poller gives up after 5 tries');
+    });
+  }
+
+  // Nothing is skipped while waiting, and a long backlog is read in parts (#929).
+  {
+    const home = path.join(TMP, 'home-wait');
+    const file = writeTrajectoryFile(home, 'sess-wait', [['user 1', 'assistant 1']]);
+    const add = (n: number, size = 0) => fs.appendFileSync(file,
+      JSON.stringify({ type: 'prompt.submitted', data: { prompt: `user ${n} ${'ü'.repeat(size)}` } }) + '\n' +
+      JSON.stringify({ type: 'model.completed', data: { assistantTexts: [`assistant ${n}`] } }) + '\n');
+    const seen: string[][] = [];
+    const firsts = () => seen.map((m) => m.filter((t) => t.startsWith('user')).map((t) => t.split(' ')[1]).join());
+    await withPoller(home, {
+      getExtractInterval: () => 3,
+      runExtraction: async (messages) => { seen.push(messages.map((m) => m.content)); return []; },
+    }, async (h) => {
+      await h.pollOnce();
+      add(2);
+      await h.pollOnce();
+      add(3);
+      await h.pollOnce();
+      assertEq(firsts(), ['1,2,3'], 'one turn per poll: all three reach the model');
+      for (let n = 4; n <= 9; n++) add(n, 5000);
+      await h.pollOnce();
+      await h.pollOnce();
+      assertEq(firsts().slice(1), ['4,5', '6,7'], 'a backlog is read in parts, oldest first');
+    });
+  }
+
+  // A failed store counts like a failed extraction; a used-up allowance stops the model calls.
+  {
+    const home = path.join(TMP, 'home-store');
+    writeTrajectoryFile(home, 'sess-store', [['user 1', 'assistant 1'], ['user 2', 'assistant 2']]);
+    let calls_ = 0;
+    await withPoller(home, {
+      runExtraction: async () => { calls_++; return [{ text: 'x', importance: 8 }]; },
+      persistFacts: async () => { throw new Error('Memory storage failed'); },
+    }, async (h) => {
+      for (let i = 0; i < 200; i++) await h.pollOnce();
+      assertEq(calls_, 5, 'a store that always fails: 5 model calls, not 200');
+    });
+
+    const quota = path.join(TMP, 'home-quota');
+    writeTrajectoryFile(quota, 'sess-quota', [['user 1', 'assistant 1'], ['user 2', 'assistant 2']]);
+    let used = false;
+    let asked = 0;
+    await withPoller(quota, {
+      isQuotaUsedUp: () => used,
+      runExtraction: async () => { asked++; return [{ text: 'x', importance: 8 }]; },
+      persistFacts: async (facts) => {
+        if (asked === 1) { used = true; throw new Error('quota_exceeded'); }
+        return facts.length;
+      },
+    }, async (h) => {
+      for (let i = 0; i < 10; i++) await h.pollOnce();
+      assertEq(asked, 1, 'allowance used up: no further model call');
+      used = false;
+      await h.pollOnce();
+      assertEq(asked, 2, 'and the messages that waited are read afterwards');
+    });
+  }
+
+  // A success clears the failure count.
+  {
+    const home = path.join(TMP, 'home-clear');
+    const file = writeTrajectoryFile(home, 'sess-clear', [['user 1', 'assistant 1'], ['user 2', 'assistant 2']]);
+    const outcomes = ['fail', 'fail', 'ok', 'fail', 'ok'];
+    let calls_ = 0;
+    await withPoller(home, {
+      runExtraction: async () => { if (outcomes[calls_++] === 'fail') throw new Error('x'); return []; },
+    }, async (h) => {
+      for (let i = 0; i < 4; i++) await h.pollOnce();
+      assertEq(calls_, 3, 'two failures, then a success');
+      fs.appendFileSync(file, fs.readFileSync(file, 'utf-8'));
+      await h.pollOnce();
+      await h.pollOnce();
+      assertEq(calls_, 5, 'after a success the next failure waits one poll again');
     });
   }
 
@@ -488,18 +565,11 @@ async function runTests(): Promise<void> {
         1,
         'pollOnce multi-session cap=1: only ONE extraction per poll, deferred file picks up next poll',
       );
-      // Second poll: no new content on either file. Deferred file from poll-1
-      // already advanced its offset (cap-deferred files DO still record
-      // newOffset to avoid re-parsing the same lines).
+      // The deferred file kept its offset, so the next poll reads it.
       await h.pollOnce();
-      // Cap-deferred files are at offset = newOffset, turnsAccum = N (preserved).
-      // Their content was already consumed; they don't re-extract until net-new
-      // messages arrive. So second poll is no-op extraction-wise.
-      assertEq(
-        calls.extraction,
-        1,
-        'pollOnce multi-session cap=1: second poll on unchanged files no-ops',
-      );
+      assertEq(calls.extraction, 2, 'pollOnce multi-session cap=1: the next poll reads the other session');
+      await h.pollOnce();
+      assertEq(calls.extraction, 2, 'pollOnce multi-session cap=1: then nothing is left');
     });
   }
 

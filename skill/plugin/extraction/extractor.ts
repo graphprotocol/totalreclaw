@@ -310,19 +310,6 @@ function truncateMessages(messages: Array<{ role: string; content: string }>, ma
   return lines.join('\n\n');
 }
 
-/** Like `truncateMessages`, but what does not fit is cut from the old end. */
-function newestMessages(messages: Array<{ role: string; content: string }>, maxChars: number): string {
-  const lines: string[] = [];
-  let totalChars = 0;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const line = `[${messages[i].role}]: ${messages[i].content}`;
-    if (lines.length > 0 && totalChars + line.length > maxChars) break;
-    lines.unshift(line.slice(0, maxChars));
-    totalChars += line.length;
-  }
-  return lines.join('\n\n');
-}
-
 /**
  * Parse a single entity object from LLM output. Returns null if invalid.
  * Invalid entities are silently dropped so a bad entity never fails the whole fact.
@@ -1626,7 +1613,7 @@ export async function extractFacts(
   }
 
   const conversationText = opts?.allMessages
-    ? newestMessages(parsed, 12_000)
+    ? parsed.map((m) => `[${m.role}]: ${m.content}`).join('\n\n') // cut to size by the caller (readBatch)
     : truncateMessages(mode === 'turn' ? parsed.slice(-6) : parsed, 12_000);
 
   if (conversationText.length < 20) {

@@ -174,7 +174,12 @@ export async function rpcWithRetry(opts: {
       continue;
     }
 
-    throw new Error(`Relay returned HTTP ${resp.status} for ${opts.method}`);
+    // A used-up monthly allowance is told apart from every other 403 (#550, #929).
+    const refusal = resp.status === 403
+      ? ((await resp.json().catch(() => null)) as { error?: string; error_code?: string } | null)
+      : null;
+    const quota = (refusal?.error_code ?? refusal?.error) === 'quota_exceeded' ? ' quota_exceeded' : '';
+    throw new Error(`Relay returned HTTP ${resp.status}${quota} for ${opts.method}`);
   }
 
   // Should not be reached, but satisfies TypeScript

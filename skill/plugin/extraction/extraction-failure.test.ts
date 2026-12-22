@@ -9,9 +9,9 @@
 
 import fs from 'node:fs';
 
-import { extractFacts, extractFactsForCompaction, ExtractionFailedError } from './extractor.js';
-import { initLLMClient, resolveLLMConfig } from '../llm/llm-client.js';
-import { createSessionGate, createSessionMarks } from './session-gate.js';
+import { extractFacts, messageToText, extractFactsForCompaction, ExtractionFailedError } from './extractor.js';
+import { chatCompletion, initLLMClient, resolveLLMConfig } from '../llm/llm-client.js';
+import { createFailureCounter, createSessionGate, createSessionMarks, MAX_SESSIONS, readBatch } from './session-gate.js';
 
 let passed = 0;
 let failed = 0;
@@ -97,9 +97,50 @@ for (const [label, bad] of [['timeout', 'timeout'], ['500', { status: 500 }], ['
   assert(got === 'no error' && models.join() === `${CHEAP},${PRIMARY}`, `${label}: one try, then the primary model (${models.join()})`);
   models = [];
   await EXTRACTORS[1][1]();
-  assert(models.join() === PRIMARY, `${label}: the process stays on the primary model (${models.join()})`);
-  assert(resolveLLMConfig()?.model === PRIMARY, `${label}: other calls use it too`);
+  assert(models.join() === PRIMARY, `${label}: the next call stays on the primary model (${models.join()})`);
+  models = [];
+  await chatCompletion(resolveLLMConfig()!, [{ role: 'user', content: 'x' }]);
+  assert(models.join() === PRIMARY, `${label}: other calls use it too`);
 }
+
+// The switch ends: after 30 minutes, and at once if the primary fails too.
+{
+  const realNow = Date.now;
+  init();
+  reply = (m) => (m === CHEAP ? { status: 503 } : ok);
+  await EXTRACTORS[0][1]();
+  reply = () => ok;
+  Date.now = () => realNow() + 29 * 60_000;
+  models = [];
+  await EXTRACTORS[0][1]();
+  Date.now = () => realNow() + 31 * 60_000;
+  await EXTRACTORS[0][1]();
+  Date.now = realNow;
+  assert(models.join() === `${PRIMARY},${CHEAP}`, `after 30 minutes the cheap model gets its turn again (${models.join()})`);
+
+  init();
+  reply = (m) => (m === CHEAP ? { status: 503 } : { status: 404 });
+  await reasonOf(EXTRACTORS[0][1]);
+  reply = (m) => (m === CHEAP ? ok : { status: 404 });
+  models = [];
+  assert((await reasonOf(EXTRACTORS[0][1])) === 'no error' && models.join() === CHEAP, `the primary failed too: back at once (${models.join()})`);
+
+  // Switched already, then the primary breaks: the same call goes back.
+  init();
+  reply = (m) => (m === CHEAP ? { status: 503 } : ok);
+  await EXTRACTORS[0][1]();
+  reply = (m) => (m === CHEAP ? ok : { status: 404 });
+  models = [];
+  assert((await reasonOf(EXTRACTORS[0][1])) === 'no error' && models.join() === `${PRIMARY},${CHEAP}`, `back within the call (${models.join()})`);
+}
+
+// The primary of another provider is never the fallback.
+models = [];
+initLLMClient({
+  primaryModel: 'openai/gpt-big',
+  openclawProviders: { zai: { apiKey: 'test-key', models: [{ id: CHEAP }] } },
+});
+assert(resolveLLMConfig()?.model === CHEAP && resolveLLMConfig()?.fallbackModel === undefined, 'no fallback from another provider');
 
 init();
 reply = () => ({ status: 429, retryAfter: '3600' });
@@ -139,14 +180,50 @@ assert(models.every((m) => m === CHEAP), 'an override is never replaced');
   const compacted = [msg(99), msg(12), msg(13)];
   assert(ids(marks.pending('a', compacted)) === '99,12,13', 'a changed history is read in full');
   assert(ids(marks.pending('b', history.slice(0, 2))) === '0,1', 'another session has its own mark');
+  marks.done('a', history);
+  const rewritten = history.map((m, i) => msg(100 + i, m.role));
+  assert(ids(marks.pending('a', rewritten)).startsWith('100,'), 'the same length with other text is a changed history');
+  marks.done('a', rewritten);
+  for (let i = 0; i < MAX_SESSIONS; i++) marks.done(`s${i}`, rewritten);
+  assert(ids(marks.pending('a', rewritten)) !== '', `only ${MAX_SESSIONS} sessions are remembered`);
+  assert(ids(marks.pending(`s${MAX_SESSIONS - 1}`, rewritten)) === '', 'the newest stays');
 }
 {
+  const counter = createFailureCounter();
+  const pattern = (cycles: number) => Array.from({ length: cycles }, () => (counter.ready('a') ? '1' : '0')).join('');
+  counter.failed('a');
+  assert(pattern(1) === '1', 'after one failure: the next cycle');
+  counter.failed('a');
+  assert(pattern(2) === '01', 'after two: the second cycle');
+  counter.failed('a');
+  assert(pattern(4) === '0001', 'after three: the fourth');
+  counter.failed('a');
+  assert(pattern(8) === '00000001', 'after four: the eighth');
+  assert(counter.ready('b'), 'another session is not held back');
+  counter.clear('a');
+  assert(counter.failed('a') === 1, 'a success starts the count again');
+}
+// ── One part at a time, oldest first ───────────────────────────────────────
+{
+  const lines: string[] = [];
+  const msg = (role: string, i: number, size: number) => ({ role, content: `${i}:${'x'.repeat(size)}` });
+  const all = Array.from({ length: 20 }, (_, i) => msg('user', i, 1000));
+  const part = readBatch(all, messageToText, (l) => lines.push(l));
+  assert(part.read === 11 && part.batch[0].content.startsWith('0:') && part.chars <= 12_000, `the oldest that fit (${part.read})`);
+  const mixed = readBatch([msg('user', 1, 3000), msg('assistant', 2, 9000), { role: 'tool', content: 'skip me' }], messageToText, (l) => lines.push(l));
+  assert(mixed.batch[1].content.length === 2000 && mixed.batch[0].content.length > 3000 && mixed.read === 3, 'a reply is shortened, the user never; other roles count as read');
+  assert(lines.some((l) => l.includes('shortened 1 ')), 'and it is logged');
+  const three = readBatch([1, 2, 3].flatMap((i) => [msg('user', i, 100), msg('assistant', i, 4000)]), messageToText);
+  assert(three.read === 6, 'three turns with long replies fit in one part');
+  lines.length = 0;
+  const big = readBatch([msg('user', 1, 20_000), msg('user', 2, 10)], messageToText, (l) => lines.push(l));
+  assert(big.read === 1 && big.batch[0].content.length === 12_000 && lines[0].includes('read the first 12000 of 20002'), 'one huge message is read in part, logged, and does not block');
   init();
   reply = () => ok;
-  const long = Array.from({ length: 20 }, (_, i) => ({ role: 'user', content: `turn-${i} ${'x'.repeat(1000)}` }));
   prompts = [];
-  await extractFacts(long, 'turn', undefined, undefined, undefined, { allMessages: true });
-  assert(prompts[0].includes('turn-19') && prompts[0].includes('turn-9 ') && !prompts[0].includes('turn-7 '), 'all messages, cut to 12,000 characters from the old end');
+  await extractFacts(part.batch, 'turn', undefined, undefined, undefined, { allMessages: true });
+  assert(prompts[0].includes('[user]: 0:') && prompts[0].includes('[user]: 10:'), 'the whole part reaches the model');
+  const long = Array.from({ length: 20 }, (_, i) => ({ role: 'user', content: `turn-${i} ${'x'.repeat(1000)}` }));
   prompts = [];
   await extractFacts(long, 'turn');
   assert(!prompts[0].includes('turn-13 ') && prompts[0].includes('turn-14 '), 'without the option: the last 6, as before');
@@ -171,11 +248,7 @@ assert(models.every((m) => m === CHEAP), 'an override is never replaced');
 
 // ── index.ts and the poller wiring ─────────────────────────────────────────
 const index = fs.readFileSync(new URL('../index.ts', import.meta.url), 'utf-8');
-const agentEnd = index.slice(index.indexOf("'agent_end',"), index.indexOf('startTrajectoryPoller({'));
-assert(agentEnd.includes('extractionGate('), 'index.ts: agent_end goes through the session gate');
-assert(agentEnd.includes('sessionMarks.pending(') && agentEnd.includes('sessionMarks.done(') && agentEnd.includes('allMessages: true'), 'index.ts: agent_end reads everything since the last success');
 assert(/runExtraction:[\s\S]{0,200}allMessages: true/.test(index), 'index.ts: the poller does too');
-assert(agentEnd.includes('turnsSinceLastExtraction - turnsCovered'), 'index.ts: turns that arrive during a run are kept');
 
 console.log(`# ${passed}/${passed + failed} passed`);
 if (failed > 0) process.exit(1);

@@ -1,0 +1,219 @@
+// scanner-sim: allow — test only, not shipped. It sets env vars and replaces the network.
+/**
+ * #929: the real `agent_end` handler, from `register()`, with a fake network.
+ *
+ * Run with: npx tsx extraction/agent-end.test.ts
+ */
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-agent-end-'));
+const dir = path.join(home, '.totalreclaw');
+fs.mkdirSync(dir);
+// Public BIP-39 test vector.
+fs.writeFileSync(path.join(dir, 'credentials.json'), JSON.stringify({
+  mnemonic: 'test test test test test test test test test test test junk',
+  userId: 'u-test',
+  salt: Buffer.alloc(32, 1).toString('base64'),
+}), { mode: 0o600 });
+Object.assign(process.env, {
+  HOME: home,
+  TOTALRECLAW_SERVER_URL: 'http://relay.test',
+  TOTALRECLAW_CREDENTIALS_PATH: path.join(dir, 'credentials.json'),
+  TOTALRECLAW_DISABLE_EMBEDDER_PREFETCH: '1',
+  TOTALRECLAW_EXTRACT_INTERVAL: '1',
+});
+
+/** What the extraction model does, and the prompts it got. */
+let model: 'empty' | 'fact' | 'down' = 'empty';
+let prompts: string[] = [];
+/** Set to hold the next model call until it is called. */
+let hold: ((release: () => void) => void) | null = null;
+const FACT = JSON.stringify({
+  topics: ['friends'],
+  facts: [{ text: 'My friend Ana lives in Faro', type: 'claim', source: 'user', scope: 'personal', importance: 8, action: 'ADD' }],
+});
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = String(input);
+  const body = init?.body ? JSON.parse(String(init.body)) : {};
+  if (url.includes('/chat/completions')) {
+    prompts.push(String(body.messages.at(-1).content));
+    if (hold) {
+      const taken = hold;
+      hold = null;
+      await new Promise<void>(taken);
+    }
+    if (model === 'down') return json({}, 401);
+    return json({ choices: [{ message: { content: model === 'fact' ? FACT : '{"topics":[],"facts":[]}' } }] });
+  }
+  if (url.includes('/v1/billing/status')) {
+    return json({ tier: 'pro', free_writes_used: 1, free_writes_limit: 3000, chain_id: 100, data_edge_address: '0x' + '2'.repeat(40) });
+  }
+  if (url.includes('/v1/register')) return json({ user_id: 'u-test', success: true });
+  if (url.startsWith('http://relay.test/v1/bundler')) {
+    // The monthly allowance is used up.
+    if (body.method === 'pm_sponsorUserOperation') return json({ error: 'quota_exceeded' }, 403);
+    const result = body.method === 'pimlico_getUserOperationGasPrice'
+      ? { fast: { maxFeePerGas: '0x1', maxPriorityFeePerGas: '0x1' } }
+      : body.method === 'eth_estimateUserOperationGas'
+        ? { callGasLimit: '0x10000', verificationGasLimit: '0x10000', preVerificationGas: '0x10000' }
+        : body.method === 'eth_getCode' ? '0x1234' : '0x0';
+    return json({ jsonrpc: '2.0', id: 1, result });
+  }
+  if (body.params?.[0]?.data?.startsWith('0x8cb84e18')) {
+    return json({ jsonrpc: '2.0', id: 1, result: '0x' + '0'.repeat(24) + 'a1'.repeat(20) });
+  }
+  if (body.jsonrpc) return json({ jsonrpc: '2.0', id: 1, result: '0x0' });
+  return json({ data: { facts: [] } });
+}) as typeof fetch;
+
+let passed = 0;
+let failed = 0;
+function assert(cond: boolean, name: string): void {
+  const n = passed + failed + 1;
+  if (cond) passed++;
+  else failed++;
+  console.log(`${cond ? 'ok' : 'not ok'} ${n} - ${name}`);
+}
+
+const { default: plugin } = await import('../index.js');
+const hooks = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown>>();
+const lines: string[] = [];
+const log = (line: string) => { lines.push(line); };
+const noop = (): void => {};
+plugin.register({
+  logger: { info: log, warn: log, error: log, debug: noop },
+  config: {
+    agents: { defaults: { model: { primary: 'zai/glm-5.1' } } },
+    models: { providers: { zai: { apiKey: 'test-key', baseUrl: 'http://llm.test', models: [{ id: 'glm-5.1' }] } } },
+  },
+  pluginConfig: {},
+  registerTool: noop, registerService: noop, registerCommand: noop, registerHttpRoute: noop, registerCli: noop,
+  on: (name: string, fn: (event: unknown, ctx: unknown) => Promise<unknown>) => { hooks.set(name, fn); },
+} as unknown as Parameters<typeof plugin.register>[0]);
+
+type Message = { role: string; content: string };
+const history = new Map<string, Message[]>();
+/** One turn of a session: the user's line, a reply, then `agent_end`. */
+async function turn(session: string, tag: string, reply = 'Noted.'): Promise<string[]> {
+  const messages = history.get(session) ?? [];
+  history.set(session, messages);
+  messages.push({ role: 'user', content: `${tag} is what I tell you now` }, { role: 'assistant', content: reply });
+  prompts = [];
+  await hooks.get('agent_end')!({ messages: [...messages], success: true }, { sessionKey: session });
+  return prompts;
+}
+/** The turn tags in the first prompt of a run. */
+const tags = (p: string[]) => (p[0]?.match(/\b[a-z]\d+ is what/g) ?? []).map((t) => t.split(' ')[0]).join();
+
+// One mark and one gate per session.
+assert(tags(await turn('one', 'a1')) === 'a1', 'the first run reads the turn');
+assert(tags(await turn('two', 'b1')) === 'b1', 'another session has its own mark');
+assert(tags(await turn('one', 'a2')) === 'a2', 'after a success: only what is new');
+
+// A run that is still going holds back its own session only.
+let release!: () => void;
+hold = (r) => { release = r; };
+const slow = turn('slow', 's1');
+while (hold) await new Promise((r) => setTimeout(r, 10));
+assert(tags(await turn('other', 'o1')) === 'o1', 'another session is extracted while one is still running');
+assert((await turn('slow', 's2')).length === 0, 'the busy session waits');
+release();
+await slow;
+assert(tags(await turn('slow', 's3')) === 's2,s3', 'and reads what arrived meanwhile');
+
+// A failure keeps the messages, and the next try waits longer each time.
+model = 'down';
+const calls: number[] = [];
+for (let i = 1; i <= 15; i++) calls.push((await turn('one', `c${i}`)).length);
+assert(calls.map((n, i) => (n ? i + 1 : 0)).filter(Boolean).join() === '1,2,4,8', `tries after 1, 2 and 4 cycles (${calls.join('')})`);
+lines.length = 0;
+const fifth = await turn('one', 'c16');
+assert(fifth.length === 1 && tags(fifth).startsWith('c1,c2,'), 'the fifth try still reads from the first unread turn');
+const gaveUp = lines.filter((l) => l.includes('giving up'));
+assert(gaveUp.length === 1 && /on \d+ messages \(\d+ characters\) after 5 tries, reason=http_401/.test(gaveUp[0]), `one line with counts and the reason (${gaveUp[0]})`);
+assert(!gaveUp[0].includes('is what'), 'and no text');
+model = 'empty';
+assert(tags(await turn('one', 'd1')) === 'd1', 'after giving up the mark has moved');
+// The counter starts again after a success.
+model = 'down';
+await turn('one', 'e1');
+model = 'empty';
+assert(tags(await turn('one', 'e2')) === 'e1,e2', 'one failure: the next cycle tries again');
+model = 'down';
+assert((await turn('one', 'e3')).length === 1 && (await turn('one', 'e4')).length === 1, 'after a success the count starts at one again');
+model = 'empty';
+await turn('one', 'e5');
+await turn('one', 'e6');
+
+// 30 turns with long replies: the unread rest stays small.
+let read = '';
+for (let i = 1; i <= 30; i++) read += `${tags(await turn('long', `f${i}`, 'r'.repeat(4000)))},`;
+assert(Array.from({ length: 30 }, (_, i) => `f${i + 1}`).every((t) => read.split(',').includes(t)), 'long replies: every user line is read, in its own cycle');
+assert(!prompts[0].includes('r'.repeat(2001)), 'a long reply is shortened');
+
+// One huge message does not block the mark.
+const huge = history.get('long')!;
+huge.push({ role: 'user', content: 'g1 is what ' + 'h'.repeat(12_500) }, { role: 'assistant', content: 'ok then' });
+lines.length = 0;
+prompts = [];
+await hooks.get('agent_end')!({ messages: [...huge], success: true }, { sessionKey: 'long' });
+assert(tags(prompts) === 'g1' && lines.some((l) => l.includes('read the first 12000 of')), 'a huge user message is read in part and logged');
+const after = await turn('long', 'g2');
+const later = await turn('long', 'g3');
+assert(`${tags(after)},${tags(later)}`.includes('g2') && tags(later).includes('g3'), `the next turns are read (${tags(after)} | ${tags(later)})`);
+
+// Giving up drops only the part that was tried, not what is behind it.
+await turn('part', 'p1');
+const backlog = history.get('part')!;
+for (let i = 2; i <= 9; i++) backlog.push({ role: 'user', content: `p${i} is what ${'y'.repeat(4000)}` }, { role: 'assistant', content: 'ok then' });
+model = 'down';
+lines.length = 0;
+for (let i = 0; i < 16 && !lines.some((l) => l.includes('giving up')); i++) {
+  prompts = [];
+  await hooks.get('agent_end')!({ messages: [...backlog], success: true }, { sessionKey: 'part' });
+}
+model = 'empty';
+prompts = [];
+await hooks.get('agent_end')!({ messages: [...backlog], success: true }, { sessionKey: 'part' });
+assert(tags(prompts).startsWith('p4,'), `the part behind the given-up one is read next (${tags(prompts)})`);
+const firstPart = tags(prompts).split(',');
+prompts = [];
+await hooks.get('agent_end')!({ messages: [...backlog], success: true }, { sessionKey: 'part' });
+const next = Number(firstPart.at(-1)!.slice(1)) + 1;
+assert(next <= 9 && tags(prompts).startsWith(`p${next},`), `after a success the rest is read, from where it stopped (${tags(prompts)})`);
+
+// A failed extraction before a compaction does not break the hook.
+model = 'down';
+lines.length = 0;
+await hooks.get('before_compaction')!({ messages: [...huge] }, {});
+assert(lines.some((l) => l.startsWith('before_compaction: ')) && !lines.some((l) => l.includes('before_compaction extraction failed') || l.includes('before_compaction failed')), 'before_compaction handles a failed extraction');
+
+// A used-up allowance: the model is not called.
+model = 'fact';
+assert((await turn('quota', 'q1')).length > 0, 'the write that meets the limit');
+assert((await turn('quota', 'q2')).length === 0 && (await turn('quota', 'q3')).length === 0, 'while used up: no model call');
+prompts = [];
+await hooks.get('before_compaction')!({ messages: [...huge] }, {});
+assert(prompts.length === 0, 'before_compaction: no model call either');
+const realNow = Date.now;
+Date.now = () => realNow() + 61 * 60 * 1000;
+model = 'empty';
+assert(tags(await turn('quota', 'q4')) === 'q1,q2,q3,q4', 'an hour later it tries again and reads what waited');
+
+// Refusals are no failures of the part: it is never given up.
+model = 'fact';
+lines.length = 0;
+for (let i = 1; i <= 7; i++) {
+  Date.now = () => realNow() + (i + 1) * 61 * 60 * 1000;
+  await turn('refused', `z${i}`);
+}
+assert(!lines.some((l) => l.includes('giving up')) && tags(prompts).startsWith('z1,'), `seven refusals: nothing is given up (${tags(prompts)})`);
+Date.now = realNow;
+
+fs.rmSync(home, { recursive: true, force: true });
+console.log(`# ${passed}/${passed + failed} passed`);
+process.exit(failed > 0 ? 1 : 0);

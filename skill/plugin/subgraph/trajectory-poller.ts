@@ -91,6 +91,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createFailureCounter, MAX_TRIES, readBatch } from '../extraction/session-gate.js';
 import { fileURLToPath } from 'node:url';
 
 // ---------------------------------------------------------------------------
@@ -154,6 +155,8 @@ export interface TrajectoryPollerDeps {
    * identifier.
    */
   persistFacts: (facts: ExtractedFactLike[]) => Promise<number>;
+  /** True while the monthly allowance is used up: no model call then. */
+  isQuotaUsedUp?: () => boolean;
 }
 
 /** Minimal fact shape. The deps hand the actual structured facts. */
@@ -248,8 +251,8 @@ export function startTrajectoryPoller(
   deps: TrajectoryPollerDeps,
   opts: { pollIntervalMs?: number; stateFile?: string; sentinelPath?: string } = {},
 ): TrajectoryPollerHandle {
-  /** Failed tries per file for the messages at its current offset. */
-  const failures = new Map<string, number>();
+  /** Failures in a row per file. */
+  const failures = createFailureCounter();
   const pollIntervalMs = opts.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
   const stateFile = opts.stateFile ?? STATE_FILE;
   const sentinelPath = opts.sentinelPath ?? MODULE_SENTINEL;
@@ -332,7 +335,6 @@ export function startTrajectoryPoller(
       // polls so they don't lose progress.
       let extractionsThisPoll = 0;
       const MAX_EXTRACTIONS_PER_POLL = 1;
-      const MAX_TRIES_PER_WINDOW = 5;
 
       for (const file of files) {
         // Stale-file skip: trajectory files untouched for STALE_TRAJECTORY_AGE_MS
@@ -359,58 +361,62 @@ export function startTrajectoryPoller(
         }
 
         const lastEntry = state[file] ?? { offset: 0, turnsAccum: 0 };
-        const { messages, newOffset } = parseNewMessages(file, lastEntry.offset);
+        const { messages, ends, newOffset } = parseNewMessages(file, lastEntry.offset);
         if (newOffset === lastEntry.offset) continue; // nothing new
 
-        const turnsAdded = countTurns(messages);
-        const turnsAccum = lastEntry.turnsAccum + turnsAdded;
-        const shouldExtract =
-          turnsAccum >= extractInterval &&
-          messages.length >= 2 &&
-          extractionsThisPoll < MAX_EXTRACTIONS_PER_POLL;
+        // The offset moves only after an extraction, so nothing is skipped while
+        // waiting. `turnsAccum` is what an earlier release left behind.
+        const turns = lastEntry.turnsAccum + countTurns(messages);
+        if (turns < extractInterval || messages.length < 2) continue;
+        if (extractionsThisPoll >= MAX_EXTRACTIONS_PER_POLL) continue;
+        if (deps.isQuotaUsedUp?.()) continue;
+        if (!failures.ready(file)) continue;
+        extractionsThisPoll++;
 
-        if (shouldExtract) {
-          extractionsThisPoll++;
+        const { batch, read, chars } = readBatch(
+          messages,
+          (m) => m as { role: string; content: string },
+          (line) => deps.logger.info(`extractd: ${line}`),
+        );
+        // The offset after the part that was read; the rest is read next time.
+        const done = { offset: read < messages.length ? ends[read - 1] : newOffset, turnsAccum: 0 };
 
-          deps.logger.info(
-            `extractd: ${path.basename(file)} -> ${turnsAccum}/${extractInterval} turns; running extraction (${messages.length} messages)`,
-          );
-          const existing = deps.isDedupEnabled() ? await deps.getDedupCandidates(20, messages) : [];
-          let rawFacts: ExtractedFactLike[];
-          try {
-            rawFacts = await deps.runExtraction(messages, 'turn', existing, undefined);
-          } catch (err) {
-            // Keep the offset: the same messages are read again next poll (#929).
-            const tries = (failures.get(file) ?? 0) + 1;
-            deps.logger.warn(`extractd: ${err instanceof Error ? err.message : String(err)} (try ${tries})`);
-            if (tries < MAX_TRIES_PER_WINDOW) {
-              failures.set(file, tries);
-              continue;
-            }
-            deps.logger.warn(`extractd: ${path.basename(file)} -> giving up on these messages`);
-            rawFacts = [];
-          }
-          failures.delete(file);
+        deps.logger.info(
+          `extractd: ${path.basename(file)} -> ${turns}/${extractInterval} turns; running extraction (${batch.length} of ${messages.length} messages)`,
+        );
+        try {
+          const part = batch as typeof messages;
+          const existing = deps.isDedupEnabled() ? await deps.getDedupCandidates(20, part) : [];
+          const rawFacts = await deps.runExtraction(part, 'turn', existing, undefined);
           deps.logger.info(`extractd: extraction returned ${rawFacts.length} raw facts`);
           const { kept, dropped } = deps.filterByImportance(rawFacts);
           deps.logger.info(`extractd: importance-filter kept=${kept.length} dropped=${dropped}`);
-          const maxFacts = deps.getMaxFactsPerExtraction();
-          const facts = kept.slice(0, maxFacts);
+          const facts = kept.slice(0, deps.getMaxFactsPerExtraction());
           if (facts.length > 0) {
             const stored = await deps.persistFacts(facts);
             deps.logger.info(`extractd: stored ${stored} facts to encrypted vault`);
           } else {
             deps.logger.info('extractd: 0 storable facts after filter');
           }
-          state[file] = { offset: newOffset, turnsAccum: 0 };
-        } else {
-          state[file] = { offset: newOffset, turnsAccum };
-          if (turnsAdded > 0) {
-            deps.logger.info(
-              `extractd: ${path.basename(file)} -> +${turnsAdded} turns (total ${turnsAccum}/${extractInterval}, deferred)`,
-            );
+          failures.clear(file);
+        } catch (err) {
+          // Keep the offset: the same messages are read again later (#929).
+          const message = err instanceof Error ? err.message : String(err);
+          // A used-up allowance is no failure of this part.
+          if (deps.isQuotaUsedUp?.()) {
+            deps.logger.warn(`extractd: ${message}`);
+            continue;
           }
+          const tries = failures.failed(file);
+          deps.logger.warn(`extractd: ${message} (try ${tries})`);
+          if (tries < MAX_TRIES) continue;
+          const reason = /reason=(\w+)/.exec(message)?.[1] ?? 'store';
+          deps.logger.warn(
+            `extractd: ${path.basename(file)} -> giving up on ${batch.length} messages (${chars} characters) after ${tries} tries, reason=${reason}`,
+          );
+          failures.clear(file);
         }
+        state[file] = done;
         stateChanged = true;
       }
 
@@ -487,11 +493,13 @@ export function parseNewMessages(
   lastOffset: number,
 ): {
   messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  /** The file offset just after the line of each message. */
+  ends: number[];
   newOffset: number;
 } {
   const stat = fs.statSync(file);
   if (stat.size <= lastOffset) {
-    return { messages: [], newOffset: stat.size };
+    return { messages: [], ends: [], newOffset: stat.size };
   }
   const fd = fs.openSync(file, 'r');
   let text: string;
@@ -508,7 +516,10 @@ export function parseNewMessages(
   const newOffset = lastNl === -1 ? lastOffset : lastOffset + Buffer.byteLength(completeText, 'utf-8') + 1;
 
   const messages: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+  const ends: number[] = [];
+  let end = lastOffset;
   for (const line of completeText.split('\n')) {
+    end += Buffer.byteLength(line, 'utf-8') + 1;
     if (!line.trim()) continue;
     try {
       const evt = JSON.parse(line) as {
@@ -517,6 +528,7 @@ export function parseNewMessages(
       };
       if (evt.type === 'prompt.submitted' && typeof evt.data?.prompt === 'string') {
         messages.push({ role: 'user', content: evt.data.prompt });
+        ends.push(end);
       } else if (
         evt.type === 'model.completed' &&
         Array.isArray(evt.data?.assistantTexts) &&
@@ -525,13 +537,14 @@ export function parseNewMessages(
         const content = evt.data.assistantTexts.filter((t) => typeof t === 'string').join('\n\n');
         if (content.trim().length > 0) {
           messages.push({ role: 'assistant', content });
+          ends.push(end);
         }
       }
     } catch {
       // Skip malformed line; offset still advances.
     }
   }
-  return { messages, newOffset };
+  return { messages, ends, newOffset };
 }
 
 /**

@@ -48,7 +48,12 @@ export interface LLMClientConfig {
    * list or the table. Extraction changes to it after a timeout or a 5xx (#929).
    */
   fallbackModel?: string;
+  /** Until when calls go to `fallbackModel` after an outage (ms since epoch). */
+  switchedUntil?: number;
 }
+
+/** How long a model that is not answering is left alone (#929). */
+const SWITCH_MS = 30 * 60 * 1000;
 
 /** Shape of an OpenClaw model provider config entry. */
 interface OpenClawProviderConfig {
@@ -795,7 +800,7 @@ export interface ChatCompletionOptions {
   structuredOutput?: { name: string; schema: Record<string, unknown> };
   /** `reasoning_effort` where the provider takes it (OpenAI reasoning models, OpenRouter). Ignored elsewhere. */
   reasoningEffort?: 'low';
-  /** Change to `config.fallbackModel` on a timeout or 5xx, and stay on it. */
+  /** Use `config.fallbackModel` for 30 minutes after a timeout or 5xx; go back at once if it fails too. */
   switchOnOutage?: boolean;
 }
 
@@ -1012,7 +1017,6 @@ export async function chatCompletion(
   const timeoutFor = (model: string) =>
     options?.timeoutMs ??
     (config.apiFormat === 'anthropic' || isClaudeViaOpenAIFormat(model) ? ANTHROPIC_TIMEOUT_MS : 30_000);
-  let timeoutMs = timeoutFor(config.model);
   let timeouts = 0;
   const logger = options?.logger;
 
@@ -1020,6 +1024,10 @@ export async function chatCompletion(
   // retried call hits the other endpoint. Shallow-clone so the caller's
   // config object stays untouched.
   const activeConfig: LLMClientConfig = { ...config };
+  if (config.fallbackModel && (config.switchedUntil ?? 0) > nowFn()) activeConfig.model = config.fallbackModel;
+  let timeoutMs = timeoutFor(activeConfig.model);
+  // One change of model per call, so two failing models cannot ping-pong.
+  let changedModel = false;
 
   // One-shot flag: we only auto-fallback zai once per chatCompletion call
   // to prevent ping-pong between the two endpoints if both reject.
@@ -1073,20 +1081,32 @@ export async function chatCompletion(
 
       const timedOut = !/\bAPI \d{3}:/.test(msg) && /timeout|aborted/i.test(msg);
 
-      // ── Change to the primary model (#929) ──
+      // ── Change to the primary model, and back (#929) ──
       // One try on a model that times out or answers 5xx, not five: this comes
-      // before the retry below. Another call may have made the change already.
-      if (
+      // before the retry below.
+      if (activeConfig.model !== config.model) {
+        // The primary fails too: go back at once.
+        logger?.warn?.(`chatCompletion: ${activeConfig.model} failed as well; back to ${config.model}`);
+        config.switchedUntil = 0;
+        activeConfig.model = config.model;
+        timeoutMs = timeoutFor(config.model);
+        if (!changedModel) {
+          changedModel = true;
+          attempt--;
+          continue;
+        }
+      } else if (
         options?.switchOnOutage &&
-        (config.fallbackModel || activeConfig.model !== config.model) &&
+        config.fallbackModel &&
+        !changedModel &&
         (timedOut || (parseHttpStatus(msg) ?? 0) >= 500)
       ) {
-        const next = config.fallbackModel ?? config.model;
-        logger?.warn?.(`chatCompletion: ${activeConfig.model} is not answering; using ${next} from now on`);
-        // `config` is the cached object, so later calls use the new model too.
-        activeConfig.model = config.model = next;
-        delete config.fallbackModel;
-        timeoutMs = timeoutFor(next);
+        logger?.warn?.(`chatCompletion: ${config.model} is not answering; using ${config.fallbackModel} for 30 minutes`);
+        // `config` is the cached object, so later calls see the switch too.
+        config.switchedUntil = nowFn() + SWITCH_MS;
+        activeConfig.model = config.fallbackModel;
+        changedModel = true;
+        timeoutMs = timeoutFor(activeConfig.model);
         attempt--;
         continue;
       }
