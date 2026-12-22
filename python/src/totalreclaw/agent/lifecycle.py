@@ -1467,6 +1467,7 @@ def _auto_extract_inner(
             if fact.action == "UPDATE" and fact.existing_fact_id:
                 # Only read by the retry queue (internal#804); the writer ignores it.
                 fact_dict["existingFactId"] = fact.existing_fact_id
+            fact_dict = forget_write.drop_forgotten_reason(fact_dict, _entries(forget_ledger))
             pending_store.append((fact, embedding, fact_dict))
 
         except InterpreterShutdownError:
@@ -1485,7 +1486,7 @@ def _auto_extract_inner(
         late = [e for e in _entries(forget_ledger) if e.get("id") not in checked_ids]
         if late:
             kept, _ = forget_write.screen_writes([fd for (_, _, fd) in chunk], late)
-            chunk = [chunk[i] for i, _ in kept]
+            chunk = [(chunk[i][0], chunk[i][1], fd) for i, fd in kept]
             if not chunk:
                 continue
         chunk_dicts = [fd for (_, _, fd) in chunk]

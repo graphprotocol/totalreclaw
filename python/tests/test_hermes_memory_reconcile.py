@@ -386,8 +386,6 @@ NEW_LINE = "User lives in Porto and works at Acme."  # well above SAME_FACT_RATI
 
 NOT_STORED_SHAPES = {
     "f7_suppressed": {"stored": False, "suppressed": "duplicate_of_pending_auto_extract"},
-    "agent_self_directive": {"stored": False, "blocked": "agent_self_directive"},
-    "pii_block_notice": {"stored": False, "blocked": "sensitive", "category": "x", "override": "allow_sensitive"},
     "unconfirmed": {"stored": False, "unconfirmed": True, "fact_id": None},
 }
 
@@ -435,6 +433,31 @@ def test_reconcile_pair_defers_when_the_new_text_is_not_stored(env, shape):
     assert vault.forgotten == []
     snap = mr.snapshot_for(state)
     assert snap.has("user", OLD_LINE) and not snap.has("user", NEW_LINE)
+
+
+BLOCKED_SHAPES = {
+    "agent_self_directive": {"stored": False, "blocked": "agent_self_directive"},
+    "pii_block_notice": {"stored": False, "blocked": "sensitive", "category": "x", "override": "allow_sensitive"},
+}
+
+
+@pytest.mark.parametrize("shape", sorted(BLOCKED_SHAPES))
+def test_reconcile_pair_with_a_blocked_new_text_keeps_the_old_fact_for_good(env, shape):
+    """A block does not go away: the old fact stays and no pass tries again."""
+    state = _state()
+    _files(env, user=[OLD_LINE])
+    vault = Vault(state)
+    vault.run(state)
+
+    async def blocked(args, st, **kw):
+        return json.dumps(BLOCKED_SHAPES[shape])
+
+    vault.remember = blocked
+    _files(env, user=[NEW_LINE])
+    summary = vault.run(state)
+    assert summary["deferred"] == 0 and summary["changed"] == 0
+    assert vault.forgotten == []
+    assert mr.snapshot_for(state).has("user", NEW_LINE)
 
 
 def test_reconcile_batched_add_that_f7_suppressed_is_deferred(env):

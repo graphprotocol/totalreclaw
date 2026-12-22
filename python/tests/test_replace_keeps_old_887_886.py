@@ -360,6 +360,12 @@ def test_a_failed_vault_read_is_not_taken_as_stored(stack):
 # -- an unconfirmed ``replaces`` (audit L3) ------------------------------------
 
 
+def _assert_kept_and_unconfirmed(out: dict) -> None:
+    assert out["unconfirmed"] is True and out["replaced"] is False and out["stored"] is False
+    assert "already_stored" not in out and "replaced_fact_id" not in out
+    assert OLD_ID in out["reason"] and "was kept" in out["reason"]
+
+
 @pytest.mark.asyncio
 async def test_unconfirmed_replaces_names_the_old_id_and_a_repeat_finishes_it(stack):
     w, client, state = stack
@@ -382,7 +388,7 @@ async def test_already_stored_with_replaces_keeps_the_old_fact_until_the_vault_s
     w, client, state = stack
     ledger_for(client).record("landing-id", NEW_LINE, None)
     out = json.loads(await tools.remember({"text": NEW_LINE, "replaces": OLD_ID}, state))
-    assert out["already_stored"] is True and "replaced_fact_id" not in out
+    _assert_kept_and_unconfirmed(out)
     client.forget.assert_not_awaited()
 
 
@@ -394,7 +400,7 @@ async def test_already_stored_with_replaces_and_a_failed_vault_read_removes_noth
         side_effect=[{"active": True, "pinned": False}, RuntimeError("reads down")]
     )
     out = json.loads(await tools.remember({"text": NEW_LINE, "replaces": OLD_ID}, state))
-    assert out["already_stored"] is True and "replaced_fact_id" not in out
+    _assert_kept_and_unconfirmed(out)
     assert client.get_fact_state.await_count == 2
     client.forget.assert_not_awaited()
 
@@ -411,3 +417,134 @@ async def test_an_undecryptable_row_raises_the_typed_error():
     ]}}
     with pytest.raises(FactUnreadableError):
         await get_fact_pin_status(OLD_ID, keys, SA, relay)
+
+
+# -- second review of #964 ------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_lost_replacement_is_not_sent_again_behind_the_caller(stack):
+    """The caller was told "unconfirmed" and repeats the write itself: a re-send
+    as well would store the new text twice."""
+    w, client, state = stack
+    w.bundle_delay = 1000          # accepted, still unmined when the call gives up
+    args = {"text": NEW_LINE, "replaces": OLD_ID}
+    assert json.loads(await tools.remember(args, state))["unconfirmed"] is True
+    # Another op takes the nonce: ours is proven lost for good.
+    w.inject_foreign(SA, w.acct(SA).nonce_history[-1][1], fee_mult=1.5)
+    w.bundle_delay = 1
+    w.advance(30)
+    sends = w.send_count
+    await client.settle_pending_writes()
+    assert w.send_count == sends, "nothing is sent without the caller"
+    assert ledger_for(client).candidates() == [], "lost for good: the ledger lets it go"
+    again = json.loads(await tools.remember(args, state))
+    assert again["stored"] is True and again["replaced_fact_id"] == OLD_ID
+    mine = [p for p in w.executed_payloads if not p.startswith(b"foreign")]
+    assert len(mine) == 1, "the new text is stored once"
+
+
+@pytest.mark.asyncio
+async def test_repeating_replaces_before_it_lands_says_unconfirmed(stack):
+    w, client, state = stack
+    w.mine_delay = 100_000
+    args = {"text": NEW_LINE, "replaces": f"{SA.lower()}:{OLD_ID}"}
+    await tools.remember(args, state)
+    w.status_lies = {"*": 1000}    # the bundler no longer knows the op
+    w.advance(3600)
+    again = json.loads(await tools.remember(args, state))
+    _assert_kept_and_unconfirmed(again)
+    assert f"{SA.lower()}:" not in again["reason"], "the payload id, not the id as typed"
+    client.forget.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_repeat_that_removes_the_old_fact_protects_the_new_one(stack, monkeypatch):
+    w, client, state = stack
+    curated: list = []
+    monkeypatch.setattr(tools, "_record_curated", lambda fid, why: curated.append((fid, why)))
+    ledger_for(client).record("third-id", NEW_LINE, None)
+    client.get_fact_state = AsyncMock(return_value={"active": True, "pinned": False})
+    out = json.loads(await tools.remember({"text": NEW_LINE, "replaces": OLD_ID}, state))
+    assert out["fact_id"] == "third-id" and out["replaced_fact_id"] == OLD_ID
+    assert curated == [("third-id", "replaces")]
+    assert w.send_count == 0, "the text is already in the vault"
+
+
+@pytest.mark.asyncio
+async def test_a_used_pin_confirmation_does_not_cover_the_repeat(stack):
+    from totalreclaw import pii
+
+    w, client, state = stack
+    w.mine_delay = 100_000
+    client.get_fact_state = AsyncMock(
+        side_effect=lambda fid: {"active": fid == OLD_ID, "pinned": fid == OLD_ID}
+    )
+    args = {"text": NEW_LINE, "replaces": OLD_ID}
+    token = json.loads(await tools.remember(args, state))["confirm_token"]
+    pii.note_turn_completed()       # the user answered in a later turn
+    first = json.loads(await tools.remember({**args, "confirm_token": token}, state))
+    assert first.get("unconfirmed") is True, first
+    w.status_lies = {"*": 1000}    # the bundler no longer knows the op
+    w.advance(3600)
+    again = json.loads(await tools.remember({**args, "confirm_token": token}, state))
+    assert again["confirm_token"] != token, "asked again"
+    client.forget.assert_not_awaited()
+
+
+@pytest.mark.parametrize("block", ["agent_self_directive", "sensitive"])
+def test_reconcile_does_not_retry_a_blocked_line_for_ever(stack, monkeypatch, block):
+    w, client, state = stack
+    if block == "sensitive":
+        real = tools.screen_explicit
+        monkeypatch.setattr(tools, "screen_explicit", lambda text, *a, **k: (
+            (None, {"stored": False, "blocked": "sensitive"}) if "Porto" in text else real(text, *a, **k)))
+    else:
+        monkeypatch.setattr(tools, "_is_likely_agent_self_directive", lambda text: "Porto" in text)
+    client.find_duplicate_texts = AsyncMock(side_effect=lambda t: [True for _ in t])
+    _reconciled_edit(state)
+    summary = mr.reconcile(state, force=True)
+    assert w.send_count == 0
+    client.forget.assert_not_awaited()
+    assert summary["deferred"] == 0 and summary["changed"] == 0
+    assert mr.snapshot_for(state).has("user", NEW_LINE)
+
+
+def _forget_answers(monkeypatch, answers: dict) -> None:
+    async def forget(args, state, **kwargs):
+        queue = answers[args["fact_id"]]
+        return json.dumps(queue.pop(0) if len(queue) > 1 else queue[0])
+
+    monkeypatch.setattr(tools, "forget", forget)
+
+
+def test_two_copies_that_reach_the_limit_apart_stop_being_retried(stack, monkeypatch):
+    _, _, state = stack
+    gone = {"not_found": True, "deleted": False, "error": "not found"}
+    _forget_answers(monkeypatch, {"a": [gone], "b": [{"error": "reads down"}, gone]})
+    failed = [mp._mirror_forget(state, ["a", "b"])[1] for _ in range(12)]
+    assert failed[mp.MIRROR_NOT_FOUND_LIMIT:] == [0] * (12 - mp.MIRROR_NOT_FOUND_LIMIT)
+
+
+def test_a_forget_that_succeeds_drops_its_not_found_count(stack, monkeypatch):
+    _, client, state = stack
+    gone = {"not_found": True, "deleted": False, "error": "not found"}
+    _forget_answers(monkeypatch, {"a": [gone, {"deleted": True}]})
+    mp._mirror_forget(state, ["a"])
+    mp._mirror_forget(state, ["a"])
+    assert "a" not in mp._NOT_FOUND.get(client, {})
+
+
+def test_counting_not_found_needs_no_client(stack, monkeypatch):
+    _, _, state = stack
+    state.get_client.return_value = None
+    _forget_answers(monkeypatch, {"a": [{"not_found": True, "deleted": False, "error": "x"}]})
+    assert mp._mirror_forget(state, ["a"]) == (0, 1)
+
+
+def test_a_fact_about_c_sharp_is_not_taken_for_one_about_c_plus_plus(stack):
+    _, client, state = stack
+    client.recall = AsyncMock(return_value=[])
+    ledger_for(client).record("sharp-id", "User prefers C#", None)
+    assert mp._find_mirrored_facts(state, "User prefers C++") == []
+    assert mp._find_mirrored_facts(state, "User prefers C#.") == ["sharp-id"]

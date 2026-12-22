@@ -111,6 +111,16 @@ def clean_summary_parts(
         return None
 
 
+def drop_forgotten_reason(fact: dict, entries: Sequence[dict]) -> dict:
+    """*fact* without a ``reasoning`` that brings a forgotten fact back; the
+    reason is stored with the fact, so it is checked like the text."""
+    reason = fact.get("reasoning")
+    if not reason or not entries or not write_hit(reason, _embed(reason), entries):
+        return fact
+    logger.info("forget check: not storing the reason of a fact")
+    return {**fact, "reasoning": None}
+
+
 def _screen(fact: dict, entries: Sequence[dict], clean: bool) -> tuple[Optional[dict], Optional[dict]]:
     """``(fact to submit, None)``, or ``(None, why)``; *why* is the core
     decision and ledger id."""
@@ -134,7 +144,7 @@ def _screen(fact: dict, entries: Sequence[dict], clean: bool) -> tuple[Optional[
     if embedding is None and entries:
         embedding = _embed(text)
     hit = write_hit(text, embedding, entries)
-    return (None, hit) if hit else (fact, None)
+    return (None, hit) if hit else (drop_forgotten_reason(fact, entries), None)
 
 
 def _summary_still_hits(text: str, metadata: dict, entries: Sequence[dict]) -> bool:

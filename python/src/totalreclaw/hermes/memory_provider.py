@@ -227,6 +227,32 @@ def _same_fact(old: str, new: str) -> bool:
 #: stops trying to forget it (#886).
 MIRROR_NOT_FOUND_LIMIT = 5
 _NOT_FOUND: "weakref.WeakKeyDictionary[Any, Dict[str, int]]" = weakref.WeakKeyDictionary()
+_NOT_FOUND_LOCK = threading.Lock()
+#: Ids counted per client; the oldest is dropped first.
+_NOT_FOUND_MAX = 100
+
+
+def _count_not_found(client: Any, fact_id: str) -> int:
+    """One more pass in which the vault did not return ``fact_id``. The count
+    stays at or above the limit, so a given-up id stays given up. 0 when there
+    is no client to count for."""
+    try:
+        with _NOT_FOUND_LOCK:
+            tries = _NOT_FOUND.setdefault(client, {})
+            tries[fact_id] = tries.get(fact_id, 0) + 1
+            if len(tries) > _NOT_FOUND_MAX:
+                del tries[next(iter(tries))]
+            return tries.get(fact_id, 0)
+    except TypeError:
+        return 0
+
+
+def _clear_not_found(client: Any, fact_id: str) -> None:
+    try:
+        with _NOT_FOUND_LOCK:
+            _NOT_FOUND.get(client, {}).pop(fact_id, None)
+    except TypeError:
+        pass
 
 
 def _recent_writes(client: Any) -> List[Any]:
@@ -265,10 +291,10 @@ def _find_mirrored_facts(
     a second copy (internal#803).
     """
     from totalreclaw.agent.loop_runner import run_sync
-    from totalreclaw.agent.state import _normalize_for_dedup
+    from totalreclaw.write_gate import normalize_fact_text
 
     client = state.get_client()
-    wanted = _normalize_for_dedup(text)
+    wanted = normalize_fact_text(text)
     if not client or not wanted:
         return []
 
@@ -293,10 +319,10 @@ def _find_mirrored_facts(
     results = list(results) + [r for r in _recent_writes(client) if r.id not in seen]
 
     if exclude_text:
-        skip = _normalize_for_dedup(exclude_text)
-        results = [r for r in results if _normalize_for_dedup(r.text or "") != skip]
+        skip = normalize_fact_text(exclude_text)
+        results = [r for r in results if normalize_fact_text(r.text or "") != skip]
 
-    exact = [r.id for r in results if _normalize_for_dedup(r.text or "") == wanted]
+    exact = [r.id for r in results if normalize_fact_text(r.text or "") == wanted]
     if exact:
         if len(exact) > _MIRROR_MAX_FORGETS:
             logger.warning(
@@ -319,8 +345,8 @@ def _find_mirrored_facts(
     return []
 
 
-#: ``_mirror_remember``: the new entry is never stored (it restates a memory the
-#: user forgot), so the old one stays and there is nothing to retry.
+#: ``_mirror_remember``: the new entry is never stored (it restates a forgotten
+#: memory, or it is blocked), so the old one stays and there is nothing to retry.
 KEEP_OLD = "keep_old"
 
 
@@ -337,7 +363,8 @@ def _mirror_remember(
     ``exclude_ids`` are facts this entry replaces (they are forgotten next).
 
     With ``exclude_ids`` only two results count as stored: the write landed, or
-    the vault shows the same text as an active fact. A forgotten match returns
+    the vault shows the same text as an active fact. A forgotten match, or a
+    line blocked for good (sensitive text, agent self-directive), returns
     :data:`KEEP_OLD`.
 
     Only a write that is in the vault counts as stored: a result the F7
@@ -359,8 +386,14 @@ def _mirror_remember(
         logger.warning("memory mirror: remember failed: %s", result["error"])
         return False
     outcome = mirror_write_outcome(result)
-    if outcome is False or (outcome == "skipped" and result.get("blocked") and exclude_ids):
-        # Not stored (or blocked for good): a replace keeps its old fact.
+    if outcome == "skipped" and result.get("blocked") and exclude_ids:
+        logger.info(
+            "memory mirror: the new entry is blocked (%s); kept %s",
+            result["blocked"], ", ".join(exclude_ids),
+        )
+        return KEEP_OLD
+    if outcome is False:
+        # Not stored: a replace keeps its old fact.
         logger.info(
             "memory mirror: remember not stored (%s); keeping the old entry",
             result.get("suppressed") or result.get("blocked")
@@ -416,12 +449,10 @@ def _mirror_forget(state: "PluginState", fact_ids: List[str]) -> Tuple[int, int]
     for fact_id in fact_ids:
         result = _parse_tool_result(run_sync(_forget({"fact_id": fact_id}, state, _from_mirror=True)))
         if result.get("kept_pinned"):
+            _clear_not_found(state.get_client(), fact_id)
             continue
         if result.get("not_found"):
-            tries = _NOT_FOUND.setdefault(state.get_client(), {})
-            tries[fact_id] = tries.get(fact_id, 0) + 1
-            if tries[fact_id] >= MIRROR_NOT_FOUND_LIMIT:
-                del tries[fact_id]
+            if _count_not_found(state.get_client(), fact_id) >= MIRROR_NOT_FOUND_LIMIT:
                 logger.warning(
                     "memory mirror: giving up on forgetting %s, the vault does not return it",
                     fact_id,
@@ -434,6 +465,7 @@ def _mirror_forget(state: "PluginState", fact_ids: List[str]) -> Tuple[int, int]
                 fact_id, result.get("error", "not deleted"),
             )
         else:
+            _clear_not_found(state.get_client(), fact_id)
             forgotten += 1
     return forgotten, failed
 
@@ -974,7 +1006,7 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         logger.info("memory mirror: add target=%s stored=%d forgotten=0", target, int(stored))
 
     def _mirror_replace(self, target: str, previous: str, text: str, exact_previous: bool = False) -> None:
-        from totalreclaw.agent.state import _normalize_for_dedup
+        from totalreclaw.write_gate import normalize_fact_text
         from .memory_reconcile import snapshot_for
 
         snap = snapshot_for(self._state)
@@ -990,7 +1022,7 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         if tracked and snap.has(target, text) and not (exact_previous and snap.has(target, previous)):
             logger.info("memory mirror: replace target=%s already reconciled; skipped", target)
             return
-        if previous and _normalize_for_dedup(previous) == _normalize_for_dedup(text):
+        if previous and normalize_fact_text(previous) == normalize_fact_text(text):
             _record()  # whitespace / punctuation-only edit: same fact
             logger.info("memory mirror: replace target=%s stored=0 forgotten=0", target)
             return

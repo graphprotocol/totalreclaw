@@ -415,3 +415,71 @@ def test_the_shared_check_returns_no_text_and_stops_a_summary_that_still_hits(fo
         (0, ["decision", "id", "index"]), (2, ["decision", "id", "index"]),
     ]
     assert dropped[1]["decision"] == "summary_hit"
+
+
+# The `reasoning` of a memory is stored with it, so it is checked like the text.
+DOG = "User adopted a dog"
+
+
+def _capture(client):
+    """Record the fact dicts that reach the writer."""
+    seen: list = []
+    real = client.remember_batch
+
+    async def remember_batch(facts, source="python-client"):
+        seen.extend(dict(f) for f in facts)
+        return await real(facts, source=source)
+
+    client.remember_batch = remember_batch
+    return seen
+
+
+def test_an_automatic_write_drops_a_forgotten_reason_and_keeps_the_fact(forgot):
+    from totalreclaw import forget_write
+
+    client, state, vault = forgot
+    kept, dropped = forget_write.screen_writes(
+        [{"text": OTHER, "reasoning": SCUBA}, {"text": DOG, "reasoning": OTHER}],
+        forget_write.ledger_entries(client),
+    )
+    assert [f["reasoning"] for _, f in kept] == [None, OTHER] and dropped == []
+
+
+def test_extraction_drops_a_forgotten_reason(forgot):
+    from totalreclaw.agent import lifecycle
+    from totalreclaw.agent.extraction import ExtractedFact
+
+    client, state, vault = forgot
+    seen = _capture(client)
+    state.add_message("user", "I adopted a dog")
+    state.add_message("assistant", "Nice.")
+
+    async def extract(*a, **kw):
+        return [ExtractedFact(text=DOG, type="claim", importance=7, action="ADD", confidence=0.9,
+                              source="user", scope="unspecified", reasoning=SCUBA)]
+
+    with patch("totalreclaw.agent.lifecycle.extract_facts_llm", new=extract):
+        lifecycle.auto_extract(state, mode="turn")
+    assert [(f["text"], f["reasoning"]) for f in seen] == [(DOG, None)]
+
+
+def test_an_explicit_save_with_a_forgotten_reason_asks(forgot):
+    client, state, vault = forgot
+    out = _remember(state, OTHER, args={"reasoning": SCUBA})
+    assert out["stored"] is False and out["confirmation_required"] == "restates_forgotten", out
+    assert _stored(vault) == [] and _ledger_ids(client) == ["s1"]
+
+    note_turn_completed()
+    out = _remember(state, OTHER, args={"reasoning": SCUBA, "confirm_token": out["confirm_token"]})
+    assert out["stored"] is True and _ledger_ids(client) == [], out
+
+
+def test_one_yes_releases_every_forgotten_fact_in_the_text(forgot):
+    client, state, vault = forgot
+    second = "User has a severe peanut allergy"
+    client.forget_ledger.record("p1", second, fake_embedding(second))
+    text = f"Profile\n{SCUBA}\n{second}\nUser plays chess on Sundays"
+    out = _remember(state, text)
+    note_turn_completed()
+    out = _remember(state, text, args={"confirm_token": out["confirm_token"]})
+    assert out["stored"] is True and _ledger_ids(client) == [], out

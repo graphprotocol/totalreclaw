@@ -12,8 +12,11 @@ confirmation, see :mod:`totalreclaw.pii`).
 """
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any, Callable, Optional, Sequence
+
+from totalreclaw_core import mentions_forgotten
 
 from .forget_guard import ForgetLedger, check_units, match_forgotten_units
 from .pii import confirmations
@@ -156,8 +159,13 @@ async def forgotten_notice(
         if confirm_token:
             reason = confirmations.redeem(confirm_token, CATEGORY, text, conversation_id)
             if reason is None:
-                if confirmed_ids is not None and match.get("id"):
-                    confirmed_ids.append(match["id"])
+                if confirmed_ids is not None:
+                    # One yes answers for every forgotten fact in the text.
+                    confirmed_ids.extend(
+                        e["id"] for e in entries
+                        if e.get("id") == match.get("id")
+                        or mentions_forgotten(text, json.dumps([e])) != "null"
+                    )
                 logger.info("remember storing a forgotten fact's restatement after user confirmation")
                 return None
             logger.info("remember: restates a forgotten fact; confirm_token refused (reason=%s)", reason)
