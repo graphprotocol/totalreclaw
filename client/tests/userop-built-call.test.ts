@@ -46,6 +46,9 @@ interface Relay {
   final?: boolean;
   /** Replaces the paymaster fields of the paymaster answers. */
   paymaster?: Record<string, unknown>;
+  /** Replaces gas values of the paymaster answers, or fees of the price answer. */
+  gas?: Record<string, string>;
+  fees?: Record<string, string>;
   methods: string[];
   sent: any[];
 }
@@ -57,9 +60,10 @@ function relayFetch(relay: Relay) {
     preVerificationGas: '0x10000',
     paymasterVerificationGasLimit: '0x20000',
     paymasterPostOpGasLimit: '0x1000',
+    ...relay.gas,
   };
   const paymaster = relay.paymaster ?? { paymaster: PAYMASTER, paymasterData: '0x01' };
-  const price = { maxFeePerGas: '0x3b9aca00', maxPriorityFeePerGas: '0x3b9aca00' };
+  const price = { maxFeePerGas: '0x3b9aca00', maxPriorityFeePerGas: '0x3b9aca00', ...relay.fees };
 
   const result = (method: string, params: any[]): unknown => {
     switch (method) {
@@ -106,7 +110,7 @@ const EXECUTE = parseAbi([
 const realFetch = global.fetch;
 afterAll(() => { global.fetch = realFetch; });
 
-async function write(payloads: Buffer[], opts: { deployed: boolean; extra: boolean; estimate?: boolean; final?: boolean; paymaster?: Record<string, unknown>; sent?: any[] }) {
+async function write(payloads: Buffer[], opts: { deployed: boolean; extra: boolean; estimate?: boolean; final?: boolean; paymaster?: Record<string, unknown>; gas?: Record<string, string>; fees?: Record<string, string>; sent?: any[] }) {
   const relay: Relay = { ...opts, methods: [], sent: opts.sent ?? [] };
   global.fetch = relayFetch(relay) as unknown as typeof fetch;
   const config = {
@@ -227,5 +231,31 @@ describe.each([
       ).rejects.toThrow(NOT_SPONSORED);
       expect(sent).toEqual([]);
     }
+  });
+});
+
+describe('a number above 128 bits', () => {
+  const big = `0x1${'0'.repeat(32)}`; // 33 digits
+  test.each([
+    ['callGasLimit', 'gas'],
+    ['verificationGasLimit', 'gas'],
+    ['preVerificationGas', 'gas'],
+    ['paymasterVerificationGasLimit', 'gas'],
+    ['paymasterPostOpGasLimit', 'gas'],
+    ['maxFeePerGas', 'fees'],
+    ['maxPriorityFeePerGas', 'fees'],
+  ])('%s: nothing is signed or sent', async (field, from) => {
+    const sent: any[] = [];
+    await expect(
+      write(ONE, { deployed: true, extra: false, sent, [from]: { [field]: big } }),
+    ).rejects.toThrow(NOT_SPONSORED);
+    expect(sent).toEqual([]);
+  });
+
+  test('a fee of 32 digits is signed and sent as it is', async () => {
+    const widest = `0x${'f'.repeat(32)}`;
+    const { op } = await write(ONE, { deployed: true, extra: false, fees: { maxFeePerGas: widest } });
+    expect(op.maxFeePerGas).toBe(widest);
+    await expectOwnCall(op, ONE, true);
   });
 });
