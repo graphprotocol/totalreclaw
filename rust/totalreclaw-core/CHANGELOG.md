@@ -7,8 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Random values now come straight from the operating system.
+
 ### Added
 
+- **Recovery-phrase status and canonical form (#926, #944).** Core only; no client uses it yet.
+  - `crypto::phrase_status(phrase)` returns `valid`, `non_canonical_whitespace`, `bad_checksum` or `invalid`. It accepts 12, 15, 18, 21 and 24 English words and carries no part of the phrase. `non_canonical_whitespace` means the canonical form is valid but the text differs from it by more than ordinary whitespace at its ends: unusual spacing, U+0085 (JavaScript `trim()` keeps it), or NFKD compatibility characters such as fullwidth letters.
+  - `crypto::canonical_phrase(phrase)`: NFKD, split on whitespace (`char::is_whitespace`), join with single spaces. No case folding; zero-width characters are kept. For phrases that are being entered. Do not apply it to a stored phrase before deriving.
+  - Bindings: WASM `phraseStatus`, `canonicalPhrase`; PyO3 `phrase_status`, `canonical_phrase`. They are new names, so a client can feature-detect them and an older client is unaffected. The PyO3 pair never raises for a `str` (a lone surrogate is read as U+FFFD).
+  - **No derivation output changes.** `tests/parity/fixtures/phrase-derivation-frozen-v1.json` holds what 2.8.0 from npm derives from 58 phrase forms (keys, LSH seed, EOA, bundle, and which inputs it refuses), and records that package's npm integrity. `phrase-status-v1.json` and `phrase-canonical-v1.json` come from an independent generator, `generate-phrase-status-v1.py`. The Rust, WASM and PyO3 legs check all three.
 - **The forget sweep reports more rows it cannot clear (#934).** A row that states one sentence of a longer forgotten text goes to `remaining`. So does an exact copy that also says something else. An id with two contents goes to `unreadable`. `weak_target` is also true for a script without spaces between words.
 - **The write check stops "requested deletion of" a forgotten fact without a memory word (#934).** `is_forget_request` counts "entries" as a memory word.
 - **A summary that the forget sweep removes whole is listed in `emptied` with what it held (#934).** A summary without a readable `text` is no longer removed: it stays, in `remaining` and `unreadable`.
@@ -36,7 +45,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `is_forget_request`: "wants removal / deletion / erasure of" counts only when the same sentence names a memory. Before, a fact such as "User wants removal of the asbestos roof" was refused as a forget request. `match_forgotten` and `check_forgotten_write` now prepare the ledger entries once per call, with the same results.
 
-## [2.8.0] - unreleased
+### Deprecated
+
+- `derive_keys_from_mnemonic_lenient` is deprecated (#926): a phrase with a wrong checksum is refused for new setups. Its output is unchanged, and it stays until core 3.0 so that an existing vault made from such a phrase can be read and exported. Same note on WASM `deriveKeysFromMnemonicLenient` and PyO3 `derive_keys_from_mnemonic_lenient`.
+
+## [2.8.0] - 2026-12-03 (npm)
 
 ### Added
 

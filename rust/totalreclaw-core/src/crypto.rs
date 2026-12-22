@@ -17,7 +17,9 @@ use chacha20poly1305::{
     XChaCha20Poly1305, Key, XNonce,
 };
 use hkdf::Hkdf;
+use rand::{rngs::OsRng, RngCore};
 use sha2::{Digest, Sha256, Sha512};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::{Error, Result};
 
@@ -40,6 +42,85 @@ const CONTENT_FP_KEY_V2_INFO: &[u8] = b"totalreclaw-content-fp-v2";
 
 const NONCE_LENGTH: usize = 24;
 const TAG_LENGTH: usize = 16;
+
+// ---------------------------------------------------------------------------
+// Phrase status (#926, #944)
+//
+// Classification only. Nothing here derives a key, and no derivation below
+// calls it: a stored phrase derives exactly as it always has.
+// ---------------------------------------------------------------------------
+
+/// What [`phrase_status`] says about a recovery phrase. It carries no part of
+/// the phrase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PhraseStatus {
+    /// 12, 15, 18, 21 or 24 English words with a correct checksum, and the
+    /// text is canonical apart from ordinary whitespace at its ends (see
+    /// [`phrase_status`]).
+    Valid,
+    /// The canonical form is valid, but the text differs from it by more than
+    /// ordinary whitespace at its ends: extra or unusual spacing, U+0085, or
+    /// compatibility characters that NFKD folds, such as fullwidth letters.
+    NonCanonicalWhitespace,
+    /// Canonical form: 12, 15, 18, 21 or 24 English words; checksum wrong.
+    BadChecksum,
+    /// Anything else.
+    Invalid,
+}
+
+impl PhraseStatus {
+    /// The string every binding returns. Equal to the serde form.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PhraseStatus::Valid => "valid",
+            PhraseStatus::NonCanonicalWhitespace => "non_canonical_whitespace",
+            PhraseStatus::BadChecksum => "bad_checksum",
+            PhraseStatus::Invalid => "invalid",
+        }
+    }
+}
+
+/// The canonical form of a phrase: NFKD, split on whitespace
+/// (`char::is_whitespace`), empty pieces dropped, joined with single spaces.
+///
+/// No case folding and no removal of zero-width characters. Apply it where a
+/// phrase is typed, pasted or received, before checking and storing it. Do not
+/// apply it to a phrase that is already stored before deriving from it.
+pub fn canonical_phrase(phrase: &str) -> String {
+    let nfkd: String = phrase.nfkd().collect();
+    nfkd.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whitespace that Rust, JavaScript and Python all trim from the ends.
+fn is_ordinary_whitespace(c: char) -> bool {
+    c.is_whitespace() && c != '\u{0085}'
+}
+
+/// Classify a phrase. The checks run on [`canonical_phrase`]; a valid result
+/// becomes `NonCanonicalWhitespace` when the input, with ordinary whitespace
+/// removed from its ends, differs from the canonical form. No case folding.
+///
+/// "Ordinary" is `char::is_whitespace` except U+0085. Rust and Python trim
+/// U+0085, but JavaScript `trim()` keeps it, so a phrase with U+0085 at an end
+/// derives another vault there.
+///
+/// Word count, wordlist and checksum need no other check: it accepts the five
+/// BIP-39 lengths, the same set strict derivation accepts.
+///
+/// `Valid` still allows ordinary whitespace at the ends. A caller trims before
+/// it passes a stored phrase to a library that does not: untrimmed text can
+/// derive another vault. It classifies the string it derives from, after its
+/// own trim (#926 spec section 4.1).
+pub fn phrase_status(phrase: &str) -> PhraseStatus {
+    let canonical = canonical_phrase(phrase);
+    match bip39::Mnemonic::parse_in_normalized(bip39::Language::English, &canonical) {
+        Ok(_) if phrase.trim_matches(is_ordinary_whitespace) == canonical => PhraseStatus::Valid,
+        Ok(_) => PhraseStatus::NonCanonicalWhitespace,
+        Err(bip39::Error::InvalidChecksum) => PhraseStatus::BadChecksum,
+        Err(_) => PhraseStatus::Invalid,
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Key material
@@ -119,7 +200,13 @@ pub fn derive_keys_from_mnemonic(mnemonic: &str) -> Result<DerivedKeys> {
 /// Derive encryption keys from a BIP-39 mnemonic (lenient — skips checksum).
 ///
 /// Validates words are in the BIP-39 wordlist but accepts invalid checksums.
-/// Use this for LLM-generated mnemonics.
+///
+/// Deprecated (#926): a phrase with a wrong checksum is refused for new setups
+/// (see [`phrase_status`]). Kept until core 3.0 so that a vault already made
+/// from such a phrase can still be read and exported.
+#[deprecated(
+    note = "bad-checksum phrases are refused for new setups (#926); use only for legacy read and export"
+)]
 pub fn derive_keys_from_mnemonic_lenient(mnemonic: &str) -> Result<DerivedKeys> {
     let seed = mnemonic_to_seed_lenient(mnemonic)?;
     derive_keys_from_seed(&seed)
@@ -228,7 +315,8 @@ fn hkdf_sha256(ikm: &[u8], salt: &[u8], info: &[u8]) -> Result<[u8; 32]> {
 ///
 /// Uses a random 24-byte nonce.
 pub fn encrypt(plaintext: &str, encryption_key: &[u8; 32]) -> Result<String> {
-    let nonce_bytes: [u8; NONCE_LENGTH] = rand::random();
+    let mut nonce_bytes = [0u8; NONCE_LENGTH];
+    OsRng.fill_bytes(&mut nonce_bytes);
     encrypt_with_nonce(plaintext, encryption_key, &nonce_bytes)
 }
 
@@ -330,6 +418,8 @@ pub fn derive_random_bytes(seed: &[u8], base_info: &str, length: usize) -> Resul
 
 #[cfg(test)]
 mod tests {
+    // The deprecated lenient derivation is still tested: its output must not change.
+    #![allow(deprecated)]
     use super::*;
 
     #[test]
