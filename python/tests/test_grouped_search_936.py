@@ -1,0 +1,223 @@
+"""Trapdoor chunks go out as aliased sub-queries of a few requests (#936),
+with the same candidates, in the same order, as one request per chunk."""
+from __future__ import annotations
+
+import asyncio
+import random
+
+import httpx
+import pytest
+
+import totalreclaw.operations as operations
+from totalreclaw import confirm_indexed as ci
+from totalreclaw.client import TotalReclaw
+from totalreclaw.relay import RelayRateLimited, RelayReadError
+from tests.fakes.fake_dataedge import FakeDataEdge
+from tests.test_callers_maybe_stored_646_650 import SA, TEST_MNEMONIC
+
+WORDS = (
+    "porto lisbon coffee tea climbing running python rust kubernetes graphql invoice "
+    "budget garden tomato piano guitar sister brother dentist flight hotel tokyo berlin "
+    "allergy peanut meeting deadline roadmap contract lawyer bicycle marathon recipe"
+).split()
+QUERIES = [
+    "Where did my sister move and what coffee does she drink at the hotel in Porto",
+    "budget meeting deadline for the kubernetes roadmap contract in Berlin",
+    "peanut allergy recipe",
+]
+
+
+def _embedding(text: str) -> list:
+    out = [0.0] * 640
+    for word in text.lower().split():
+        rng = random.Random(word)
+        for i in range(640):
+            out[i] += rng.gauss(0, 1)
+    norm = sum(x * x for x in out) ** 0.5 or 1.0
+    return [x / norm for x in out]
+
+
+@pytest.fixture(scope="module", params=[50, 500])
+def vault(request):
+    edge = FakeDataEdge("v1")
+    mp = pytest.MonkeyPatch()
+    mp.setattr(operations, "build_and_send_userop_batch", edge.send_batch)
+    client = TotalReclaw(mnemonic=TEST_MNEMONIC, wallet_address=SA)
+    client._registered = client._chain_id_resolved = True
+    client._chain_id = 100
+    rng = random.Random(7)
+    texts = [f"note {i} " + " ".join(rng.sample(WORDS, 6)) for i in range(request.param)]
+
+    async def seed():
+        client._ensure_address = client._ensure_registered = _nothing
+        for start in range(0, len(texts), 15):
+            await client.remember_batch(
+                [{"text": t, "embedding": _embedding(t)} for t in texts[start : start + 15]]
+            )
+
+    asyncio.run(seed())
+    mp.undo()
+    return edge, client
+
+
+async def _nothing():
+    return None
+
+
+def _search(vault, query: str, per_request: int, monkeypatch, fail=None, **kw):
+    """(ids in order, requests). ``fail(gql, variables)`` may replace an answer."""
+    edge, client = vault
+    monkeypatch.setattr(operations, "SEARCH_SUBQUERIES_PER_REQUEST", per_request)
+    calls: list = []
+
+    async def relay_query(gql, variables, chain=None):
+        calls.append((gql, variables))
+        if fail is not None:
+            answer = await fail(edge, gql, variables)
+            if answer is not None:
+                return answer
+        return await edge.query(gql, variables)
+
+    client._relay.query_subgraph = relay_query
+    results = asyncio.run(
+        client.recall(query, query_embedding=_embedding(query), top_k=20, max_candidates=100, **kw)
+    )
+    return [r.id for r in results], calls
+
+
+def _chunks_of(gql, variables) -> list:
+    if "SearchByBlindIndexGroup" in gql:
+        return [variables[k] for k in variables if k.startswith("t") and k[1:].isdigit()]
+    return [variables["trapdoors"]] if "trapdoors" in variables else []
+
+
+@pytest.mark.parametrize("query", QUERIES)
+def test_same_ids_in_the_same_order_with_fewer_requests(vault, query, monkeypatch):
+    one_each, before = _search(vault, query, 1, monkeypatch)
+    grouped, after = _search(vault, query, 6, monkeypatch)
+    assert grouped == one_each and grouped
+    chunks = sum(len(_chunks_of(*c)) for c in before)
+    assert sum(len(_chunks_of(*c)) for c in after) == chunks
+    assert all(len(_chunks_of(*c)) <= 6 for c in after)
+    searches = [c for c in after if _chunks_of(*c)]
+    assert len(searches) == -(-chunks // 6)
+
+
+def test_each_sub_query_is_the_single_query_with_its_own_trapdoors():
+    single = operations.SEARCH_QUERY
+    body = " ".join(single[single.index("blindIndexes(") : single.rindex("}")].split())
+    grouped = " ".join(operations._grouped_search_query(3).split())
+    for i in range(3):
+        assert f"c{i}: " + body.replace("$trapdoors", f"$t{i}") in grouped
+
+
+def _failing_chunk(bad: str, how: str):
+    """Every request that holds the chunk with trapdoor ``bad`` fails."""
+
+    async def fail(edge, gql, variables):
+        if not any(bad in chunk for chunk in _chunks_of(gql, variables)):
+            return None
+        if how == "timeout":
+            raise httpx.ReadTimeout("slow")
+        if how == "connection":
+            raise httpx.ConnectError("reset")
+        if how == "too_large":
+            raise _http_error(413, RelayReadError)
+        if "SearchByBlindIndexGroup" not in gql:
+            return {"errors": [{"message": "indexer"}], "data": None}
+        partial = (await edge.query(gql, variables))["data"]
+        for key, chunk in variables.items():
+            if key.startswith("t") and key[1:].isdigit() and bad in chunk:
+                partial[f"c{key[1:]}"] = None
+        return {"errors": [{"message": "indexer"}], "data": partial}
+
+    return fail
+
+
+def _http_error(status: int, cls):
+    response = httpx.Response(status, request=httpx.Request("POST", "http://relay.test"))
+    return cls(response)
+
+
+@pytest.mark.parametrize("how", ["errors", "timeout", "too_large", "connection"])
+@pytest.mark.parametrize("position", [0, -1])
+def test_one_failing_chunk_costs_only_that_chunk(vault, how, position, monkeypatch):
+    query = QUERIES[0]
+    _, before = _search(vault, query, 1, monkeypatch)
+    bad = [c for call in before for c in _chunks_of(*call)][position][0]
+    one_each, _ = _search(vault, query, 1, monkeypatch, fail=_failing_chunk(bad, how))
+    grouped, calls = _search(vault, query, 6, monkeypatch, fail=_failing_chunk(bad, how))
+    assert grouped == one_each and grouped
+    singles = [c for c in calls if "SearchByBlindIndexGroup" not in c[0] and "trapdoors" in c[1]]
+    bad_singles = [c for c in singles if bad in c[1]["trapdoors"]]
+    assert len(bad_singles) == 1, "asked alone once, not again"
+
+
+@pytest.mark.parametrize("status", [429, 401])
+def test_a_refusal_does_not_start_the_one_by_one_fallback(vault, status, monkeypatch):
+    cls = RelayRateLimited if status == 429 else RelayReadError
+
+    async def refuse(edge, gql, variables):
+        if "SearchByBlindIndexGroup" in gql:
+            raise _http_error(status, cls)
+        return None
+
+    seen: list = []
+
+    async def recording(edge, gql, variables):
+        seen.append(gql)
+        return await refuse(edge, gql, variables)
+
+    if status == 429:
+        with pytest.raises(RelayRateLimited):
+            _search(vault, QUERIES[0], 6, monkeypatch, fail=recording)
+        assert len(seen) == 1
+    else:
+        _, calls = _search(vault, QUERIES[0], 6, monkeypatch, fail=recording)
+        grouped = [chunk for c in calls if "SearchByBlindIndexGroup" in c[0] for chunk in _chunks_of(*c)]
+        singles = [c[1]["trapdoors"] for c in calls if "SearchByBlindIndex(" in c[0]]
+        assert grouped and not [c for c in singles if c in grouped]
+
+
+# -- the confirm poll ----------------------------------------------------------
+
+
+def _poll_times(monkeypatch, *, visible_after: float, unmined: bool, expect="inactive", seen=True):
+    clock = [0.0]
+    polls: list = []
+
+    async def sleep(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(ci, "_now", lambda: clock[0])
+    monkeypatch.setattr(ci, "_sleep", sleep)
+
+    class Relay:
+        async def query_subgraph(self, gql, variables, chain=None):
+            polls.append(clock[0])
+            if not seen:
+                return {"data": {"facts": []}}
+            active = clock[0] < visible_after
+            return {"data": {"facts": [
+                {"id": variables["ids"][0], "owner": SA, "isActive": active, "blockNumber": "1"}
+            ]}}
+
+    done = asyncio.run(ci.confirm_indexed(
+        "11111111-1111-4111-8111-111111111111", Relay(), owner=SA, expect=expect, unmined=unmined,
+    ))
+    return done, polls, clock[0]
+
+
+@pytest.mark.parametrize("visible_after", [0.5, 1, 2, 6, 12, 25, 99])
+def test_an_unmined_write_is_confirmed_at_the_same_time_with_one_poll_less(monkeypatch, visible_after):
+    done, polls, at = _poll_times(monkeypatch, visible_after=visible_after, unmined=False)
+    new_done, new_polls, new_at = _poll_times(monkeypatch, visible_after=visible_after, unmined=True)
+    assert (new_done, new_at) == (done, at)
+    assert new_polls == polls[1:]
+
+
+def test_an_unmined_forget_of_a_missing_fact_gives_up_at_the_same_time(monkeypatch):
+    done, polls, at = _poll_times(monkeypatch, visible_after=99, unmined=False, seen=False)
+    new_done, new_polls, new_at = _poll_times(monkeypatch, visible_after=99, unmined=True, seen=False)
+    assert (new_done, new_at) == (done, at) == (False, at)
+    assert new_polls == polls[1:]

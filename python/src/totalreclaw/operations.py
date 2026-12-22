@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
+import httpx
+
 logger = logging.getLogger(__name__)
 
 # Retrieval v2 Tier 1 source-weighting default. OFF as of 2026-06-08: the
@@ -44,7 +46,7 @@ from .embedding import get_embedding, get_embedding_dims
 from .lsh import LSHHasher
 from .protobuf import FactPayload, encode_fact_protobuf, encode_tombstone_protobuf
 from .subgraph_time import parse_subgraph_timestamp
-from .relay import RelayClient, RelayReadBlocked, SubgraphQueryError, log_rate_limited, parse_subgraph_data
+from .relay import RelayClient, RelayReadBlocked, RelayReadError, SubgraphQueryError, log_rate_limited, parse_subgraph_data
 from .reranker import RerankerCandidate, RerankerResult, default_pin_boost, rerank
 from .tuning_loop import maybe_write_feedback_for_pin
 from .userop import (
@@ -203,6 +205,25 @@ EXPORT_QUERY = """
 
 DEFAULT_TRAPDOOR_BATCH_SIZE = 5
 DEFAULT_PAGE_SIZE = 1000
+#: Trapdoor chunks sent as aliased sub-queries of one request (#936). The relay
+#: counts one read per request. Not all of them: a request waits for its
+#: slowest sub-query and fails as a whole.
+SEARCH_SUBQUERIES_PER_REQUEST = 6
+#: HTTP answers to a grouped request after which its chunks are asked one by
+#: one: the query was rejected or too large, or the relay gave up on it.
+_GROUP_FALLBACK_STATUSES = frozenset({400, 408, 413, 414, 500, 502, 504, 524})
+
+
+def _grouped_search_query(count: int) -> str:
+    """``count`` copies of :data:`SEARCH_QUERY`'s selection under the aliases
+    ``c0``.., each with its own trapdoors, ``first``, order and filter."""
+    start = SEARCH_QUERY.index("blindIndexes(")
+    body = SEARCH_QUERY[start : SEARCH_QUERY.rindex("}")].rstrip()
+    params = ", ".join(f"$t{i}: [String!]!" for i in range(count))
+    parts = "\n".join(
+        f"    c{i}: " + body.replace("$trapdoors", f"$t{i}") for i in range(count)
+    )
+    return f"\n  query SearchByBlindIndexGroup({params}, $owner: Bytes!, $first: Int!) {{\n{parts}\n  }}\n"
 # Max subgraph queries in flight per search (#647). The relay caps reads per
 # hour, not per moment, so this only bounds the burst.
 SEARCH_QUERY_CONCURRENCY = 6
@@ -1020,12 +1041,54 @@ async def search_facts(
             {"trapdoors": chunk, "owner": owner, "first": DEFAULT_PAGE_SIZE},
         )
 
-    first_pages: list = list(
-        await asyncio.gather(_batch_page(chunks[0]), return_exceptions=True)
-    )
+    async def _single_pages(group: list[list[str]]) -> list:
+        results = list(
+            await asyncio.gather(*map(_batch_page, group), return_exceptions=True)
+        )
+        _raise_if_fatal(results)
+        return results
+
+    async def _group_pages(group: list[list[str]]) -> list:
+        """One body or exception per chunk of ``group``, asked in one request.
+        A failed or partial answer is thrown away whole and the chunks are
+        asked one by one, once. A read refusal is raised: no second try."""
+        if len(group) == 1:
+            return await _single_pages(group)
+        variables: dict = {"owner": owner, "first": DEFAULT_PAGE_SIZE}
+        variables.update({f"t{i}": chunk for i, chunk in enumerate(group)})
+        try:
+            data = parse_subgraph_data(
+                await _bounded(_grouped_search_query(len(group)), variables)
+            )
+            rows = [data.get(f"c{i}") for i in range(len(group))]
+            if not all(isinstance(r, list) for r in rows):
+                raise SubgraphQueryError("grouped search answer is incomplete")
+        except RelayReadBlocked:
+            raise
+        except (SubgraphQueryError, httpx.TransportError, RelayReadError) as e:
+            if (
+                isinstance(e, RelayReadError)
+                and e.status_code not in _GROUP_FALLBACK_STATUSES
+            ):
+                return [e] * len(group)
+            logger.info(
+                "Grouped search failed (%s); asking its %d chunks one by one",
+                type(e).__name__, len(group),
+            )
+            return await _single_pages(group)
+        except Exception as e:  # noqa: BLE001 - a failed group, not a fatal one
+            return [e] * len(group)
+        return [{"data": {"blindIndexes": r}} for r in rows]
+
+    groups = [
+        chunks[i : i + SEARCH_SUBQUERIES_PER_REQUEST]
+        for i in range(0, len(chunks), SEARCH_SUBQUERIES_PER_REQUEST)
+    ]
+    # The first request goes alone, so a read denial stops the fan-out (#662).
+    first_pages: list = await _group_pages(groups[0])
     _raise_if_fatal(first_pages)
-    first_pages += await asyncio.gather(
-        *(_batch_page(chunk) for chunk in chunks[1:]),
+    *group_results, broadened_result = await asyncio.gather(
+        *map(_group_pages, groups[1:]),
         _bounded(
             BROADENED_SEARCH_QUERY
             if include_embeddings
@@ -1034,8 +1097,11 @@ async def search_facts(
         ),
         return_exceptions=True,
     )
+    _raise_if_fatal([*group_results, broadened_result])
+    for group, result in zip(groups[1:], group_results):
+        first_pages += [result] * len(group) if isinstance(result, Exception) else result
     _raise_if_fatal(first_pages)
-    broadened = first_pages[-1]
+    broadened = broadened_result
 
     hit_ids: dict[str, None] = {}  # ordered set: batch order, first hit wins
     payloads: dict[str, dict] = {}
@@ -1047,7 +1113,7 @@ async def search_facts(
             if fact.get("encryptedBlob") and fact.get("isActive", True):
                 payloads.setdefault(fact["id"], fact)
 
-    for chunk, data in zip(chunks, first_pages[:-1]):
+    for chunk, data in zip(chunks, first_pages):
         try:
             if isinstance(data, Exception):
                 raise data
@@ -1343,7 +1409,7 @@ async def forget_fact(
         indexed = False
         try:
             indexed = await _confirm_indexed(
-                fact_id, relay, owner=smart_account, expect="inactive"
+                fact_id, relay, owner=smart_account, expect="inactive", unmined=True
             )
             if not indexed:
                 logger.info(

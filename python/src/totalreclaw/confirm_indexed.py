@@ -74,6 +74,7 @@ async def confirm_indexed(
     expect: ExpectDirection = "active",
     poll_interval_ms: Optional[int] = None,
     timeout_ms: Optional[int] = None,
+    unmined: bool = False,
 ) -> bool:
     """Poll the subgraph until the fact id reaches the expected state.
 
@@ -112,6 +113,7 @@ async def confirm_indexed(
     return await confirm_indexed_many(
         [fact_id], relay, owner=owner, expect=expect,
         poll_interval_ms=poll_interval_ms, timeout_ms=timeout_ms,
+        unmined=unmined,
     )
 
 
@@ -123,6 +125,7 @@ async def confirm_indexed_many(
     expect: ExpectDirection = "active",
     poll_interval_ms: Optional[int] = None,
     timeout_ms: Optional[int] = None,
+    unmined: bool = False,
 ) -> bool:
     """:func:`confirm_indexed` for several facts of one owner: ``True`` only
     when every fact reaches ``expect``. One owner-scoped ``id_in`` query per
@@ -131,6 +134,10 @@ async def confirm_indexed_many(
     ``expect="inactive"`` gives up after :data:`MISSING_GIVE_UP_POLLS` polls
     when a fact has never had a row: a forget of a fact the answering
     deployment does not have would otherwise poll for the whole budget.
+
+    ``unmined=True``: the write was only just accepted by the bundler, so the
+    poll at time zero cannot succeed and is left out (#936). Every later poll,
+    and the give-up, happen at the same times as without it.
     """
     poll_ms = poll_interval_ms if poll_interval_ms is not None else _default_poll_ms()
     total_ms = timeout_ms if timeout_ms is not None else _default_timeout_ms()
@@ -143,6 +150,10 @@ async def confirm_indexed_many(
     deadline = _now() + total_ms / 1000.0
     attempts = 0
     interval = poll_ms / 1000.0
+    if unmined:
+        attempts = 1  # the poll that is left out
+        await _sleep(min(interval, total_ms / 1000.0))
+        interval *= 2
     while pending:
         attempts += 1
         try:
