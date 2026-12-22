@@ -36,7 +36,7 @@ const GUIDE =
 /** Self-hosted mode cannot start safely. The message is meant for the operator. */
 export class SelfHostedRefusal extends Error {
   constructor(reason: string) {
-    super(`TotalReclaw self-hosted mode did not start: ${reason} Nothing was sent to the server. See ${GUIDE}`);
+    super(`TotalReclaw self-hosted mode did not start: ${reason} Nothing was sent to the server. Help: ${GUIDE}`);
     this.name = 'SelfHostedRefusal';
   }
 }
@@ -133,32 +133,34 @@ export function resolveSelfHostedCredentials(
 
   if (!ownRecord && oldRecord && !fromEnv) {
     throw new SelfHostedRefusal(
-      `the account record in ${credentialsPath} was written by version 3.8.0 or earlier. ` +
-        'Without TOTALRECLAW_RECOVERY_PHRASE those versions derived the keys from a fixed ' +
-        'password, not from your recovery phrase, so that account is not safe to use. If you ' +
-        'registered it with TOTALRECLAW_RECOVERY_PHRASE set, set it again. Otherwise follow the ' +
-        'steps in the guide to register a new account.',
+      `the saved account in ${credentialsPath} was made by an older version (3.8.0 or earlier). ` +
+        'If the TOTALRECLAW_RECOVERY_PHRASE setting was empty then, that version locked the ' +
+        'account with a built-in password instead of your recovery phrase, so it is not safe ' +
+        'to use. If the setting was there when the account was made, add it again. If not, ' +
+        'rename that file (keep it, it may hold your recovery phrase), then set ' +
+        'TOTALRECLAW_RECOVERY_PHRASE to start a new account.',
     );
   }
 
   if (!secret) {
     if (isV2BundleCredentialsFile(credentialsPath)) {
       throw new SelfHostedRefusal(
-        `${credentialsPath} is a derived-bundle-v1 bundle (version: 2), which is ` +
-          'managed-service-only. Unset TOTALRECLAW_SELF_HOSTED to use it, or set ' +
-          'TOTALRECLAW_RECOVERY_PHRASE for self-hosted mode.',
+        `${credentialsPath} holds a key bundle that works only with the managed service. To ` +
+          'use the managed service, remove TOTALRECLAW_SELF_HOSTED. To stay self-hosted, set ' +
+          'TOTALRECLAW_RECOVERY_PHRASE, and set TOTALRECLAW_CREDENTIALS_PATH to a new file.',
       );
     }
     throw new SelfHostedRefusal(
-      `no recovery phrase. Set TOTALRECLAW_RECOVERY_PHRASE, or store it as "mnemonic" in ${credentialsPath}.`,
+      'it cannot find your recovery phrase. Put it in the TOTALRECLAW_RECOVERY_PHRASE setting ' +
+        `of this server, or in the "mnemonic" field of ${credentialsPath}.`,
     );
   }
 
   const account = ownRecord ?? oldRecord;
   if (!account && exists && (!data || belongsToAnotherClient(data))) {
     throw new SelfHostedRefusal(
-      `${credentialsPath} is not a file self-hosted mode can add its account record to, and it ` +
-        'was left untouched. Set TOTALRECLAW_CREDENTIALS_PATH to a separate file.',
+      `${credentialsPath} belongs to another TotalReclaw app, or is damaged, so it was left ` +
+        'unchanged. Set TOTALRECLAW_CREDENTIALS_PATH to a new file.',
     );
   }
 

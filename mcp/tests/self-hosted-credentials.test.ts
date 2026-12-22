@@ -130,14 +130,14 @@ describe('refusals', () => {
 
   it('a 3.8.0 record without the env phrase, whether or not the file has one', () => {
     write(legacyPath, RECORD);
-    expect(refusal()).toContain('fixed password');
+    expect(refusal()).toContain('built-in password');
     write(legacyPath, { ...RECORD, mnemonic: PHRASE });
-    expect(refusal()).toContain('fixed password');
+    expect(refusal()).toContain('built-in password');
   });
 
   it('a managed-service bundle and no env phrase', () => {
     write(homePath, { version: 2 });
-    expect(refusal()).toContain('derived-bundle-v1');
+    expect(refusal()).toContain('key bundle');
   });
 
   it.each([
@@ -147,7 +147,7 @@ describe('refusals', () => {
   ])('will not add a record to %s', (_name, content) => {
     write(homePath, content);
     const before = fs.readFileSync(homePath, 'utf-8');
-    expect(refusal({ TOTALRECLAW_RECOVERY_PHRASE: PHRASE })).toContain('separate file');
+    expect(refusal({ TOTALRECLAW_RECOVERY_PHRASE: PHRASE })).toContain('a new file');
     expect(fs.readFileSync(homePath, 'utf-8')).toBe(before);
   });
 });

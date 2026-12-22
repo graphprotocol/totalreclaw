@@ -232,7 +232,8 @@ separate credential system (the recovery phrase string + a random salt kept
 in the account record; no BIP-39 root) and never consults bundle detection.
 There is no default password: see
 [self-hosted deployment](../docs/guides/self-hosted-deployment.md#if-self-hosted-mode-will-not-start),
-including the known issue that self-hosted mode does not work yet.
+which also explains that self-hosted mode does not work at the moment
+([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).
 
 **Dependency note:** bundle support requires an `@totalreclaw/core` release
 exposing `parseBundleV1` / `validateBundleV1` / `deriveBundleFromMnemonic`.

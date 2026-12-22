@@ -9,7 +9,7 @@ TotalReclaw's default is the **managed service** (on-chain via Gnosis + The Grap
 
 ---
 
-> **Known issue (2026-12-22): self-hosted mode does not work yet.** The published TypeScript client, which the MCP server uses, does not speak the protocol this server accepts. Registration and login fail, so no memory can be stored or read. Use the managed service until this is fixed. The setup below describes the intended behaviour.
+> **Self-hosted mode does not work through the MCP server at the moment** ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)). Registration and login fail, so no memory can be stored or read. The setup below describes the intended behaviour.
 
 ## Client support matrix
 
@@ -17,14 +17,14 @@ Not every client can talk to a self-hosted server. Managed-mode clients speak th
 
 | Client | Self-hosted support | How |
 |---|---|---|
-| **MCP server** (`@totalreclaw/mcp-server`) | ✅ Supported | `TOTALRECLAW_SELF_HOSTED=true` switches it to HTTP mode (via `@totalreclaw/client`) |
-| **Claude Desktop / Cursor / any MCP host** | ✅ Supported | Through the MCP server above |
-| **TypeScript client library** (`@totalreclaw/client`) | ✅ Supported | Calls `/v1/store`, `/v1/search`, `/v1/facts/{id}`, `/v1/sync` directly |
+| **MCP server** (`@totalreclaw/mcp-server`) | ❌ Not working at the moment ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)) | `TOTALRECLAW_SELF_HOSTED=true` switches it to HTTP mode (via `@totalreclaw/client`) |
+| **Claude Desktop / Cursor / any MCP host** | ❌ Not working at the moment ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)) | Through the MCP server above |
+| **TypeScript client library** (`@totalreclaw/client`) | ❌ Not working at the moment ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)) | Calls `/v1/store`, `/v1/search`, `/v1/facts/{id}`, `/v1/sync` directly |
 | **OpenClaw plugin** (`@totalreclaw/totalreclaw`) | ⚠️ Flag exists, not recently validated | `TOTALRECLAW_SELF_HOSTED=true` disables subgraph mode; the HTTP path hasn't been E2E-validated recently (client is parked) |
 | **Hermes plugin** (`totalreclaw` on PyPI) | ❌ **Not supported** | The Python client speaks the managed-relay protocol only — it has no HTTP storage path. Tracked in [#364](https://github.com/graphprotocol/totalreclaw/issues/364) |
 | **ZeroClaw** (`totalreclaw-memory` crate) | ❌ Not supported | Same limitation (relay protocol only; client is parked) |
 
-If you need self-hosted today, use the **MCP server** — it works with Claude Desktop, Claude Code, Cursor, Windsurf, and any other MCP-compatible host.
+The **MCP server** is the intended self-hosted client, for Claude Desktop, Claude Code, Cursor, Windsurf, and any other MCP-compatible host.
 
 ---
 
@@ -99,28 +99,17 @@ Registration is automatic on first use — no account creation step, no credit c
 
 ### If self-hosted mode will not start
 
-MCP server releases after 3.8.0 stop at startup, and write the reason to the MCP server log, rather than use keys that are not safe.
+MCP server releases after 3.8.0 stop at startup, with the reason in the MCP server log, rather than use keys that are not safe.
 
-**Where it looks.** The phrase is `TOTALRECLAW_RECOVERY_PHRASE`, else the `mnemonic` field of the credentials file. The credentials file is `TOTALRECLAW_CREDENTIALS_PATH` if set, else `/workspace/.totalreclaw/credentials.json` if it exists, else `~/.totalreclaw/credentials.json`. Your account record (user id and salt) is kept in that same file, under `selfHosted`.
+The recovery phrase comes from `TOTALRECLAW_RECOVERY_PHRASE`, else from the `mnemonic` field of the credentials file. That file is `TOTALRECLAW_CREDENTIALS_PATH` if set, else `/workspace/.totalreclaw/credentials.json` if it exists, else `~/.totalreclaw/credentials.json`. The account record is kept in the same file, under `selfHosted`.
 
 | The log says | What to do |
 |---|---|
-| `no recovery phrase` | Set `TOTALRECLAW_RECOVERY_PHRASE`, or put it in the credentials file named in the message. |
-| `not a file self-hosted mode can add its account record to` | The file belongs to another client, or is not valid JSON. Set `TOTALRECLAW_CREDENTIALS_PATH` to a new file and set `TOTALRECLAW_RECOVERY_PHRASE`. |
-| `written by version 3.8.0 or earlier` | See below. |
+| `cannot find your recovery phrase` | Set `TOTALRECLAW_RECOVERY_PHRASE`, or add the phrase to the file named in the message. |
+| `made by an older version` | Versions up to 3.8.0 used a built-in password when `TOTALRECLAW_RECOVERY_PHRASE` was empty. If it was set when the account was made, set it again. If not, rename the file (keep it), set the variable and restart. |
+| `belongs to another TotalReclaw app, or is damaged` or `holds a key bundle` | Set `TOTALRECLAW_RECOVERY_PHRASE`, and set `TOTALRECLAW_CREDENTIALS_PATH` to a new file. |
 
-**`written by version 3.8.0 or earlier`.** Versions up to 3.8.0 derived keys from a fixed password built into the software, not from your phrase, when `TOTALRECLAW_RECOVERY_PHRASE` was unset.
-
-- If the variable was set when you registered, set it again. Nothing else changes.
-- If it was not, anyone who can read your server database could decrypt whatever that account holds. Do not reuse it. Register a new account:
-  1. Note the `userId` in the file named in the message.
-  2. Delete that account on your server (run in `server/`). This also deletes its memories:
-     `docker compose exec postgres psql -U totalreclaw -d totalreclaw -c "DELETE FROM users WHERE user_id = '<userId>';"`
-  3. Move the file aside. If it also holds your recovery phrase, remove only `userId` and `salt`.
-  4. Set `TOTALRECLAW_RECOVERY_PHRASE` and restart. A new account is registered.
-  5. Add your memories again from their original sources.
-
-There is no export step. No release can read memories back from a self-hosted server (see the known issue above), so with the server and client in this repository such an account cannot hold any memories. If you run a modified server that does hold some, do not delete them; open an issue first.
+There is nothing to migrate: with the server and client in this repository, no memory can have been stored this way. If you run a modified server that does hold memories for an old account, keep them and open an issue.
 
 ---
 
