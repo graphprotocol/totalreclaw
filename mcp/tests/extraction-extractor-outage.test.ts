@@ -56,3 +56,10 @@ it('rethrows LLMTruncatedError, so a cut-off reply is not "nothing to extract" (
   mocked.mockRejectedValueOnce(new LLMTruncatedError('claude-sonnet-5-6', 16_000));
   await expect(extractFacts(MSGS, 'turn')).rejects.toBeInstanceOf(LLMTruncatedError);
 });
+
+it('leaves the timeout to chatCompletion, which knows the API format (#917)', async () => {
+  mocked.mockClear();
+  mocked.mockResolvedValueOnce('{"topics":[],"facts":[]}');
+  await extractFacts(MSGS, 'turn');
+  expect(mocked.mock.calls[0][2]).not.toHaveProperty('timeoutMs');
+});

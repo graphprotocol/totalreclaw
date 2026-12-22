@@ -25,6 +25,7 @@ interface ChatCompletionResponse {
     message: {
       content: string | null;
     };
+    finish_reason?: string | null;
   }>;
 }
 
@@ -767,7 +768,7 @@ export interface ChatCompletionOptions {
     warn?: (msg: string) => void;
     debug?: (msg: string) => void;
   };
-  /** Timeout per attempt in ms (default 30_000). */
+  /** Timeout per attempt in ms (default 120_000 for the Anthropic format, else 30_000). */
   timeoutMs?: number;
   /**
    * Ask for structured output. OpenAI-format providers that take it get a
@@ -942,6 +943,12 @@ export function zaiFallbackBaseUrl(currentBaseUrl: string): string | null {
  */
 export const ANTHROPIC_MIN_MAX_TOKENS = 16_000;
 
+/**
+ * Default wait per attempt for the Anthropic format (#917): a model that thinks
+ * takes longer than 30 s. An attempt that waits this long is repeated once at most.
+ */
+export const ANTHROPIC_TIMEOUT_MS = 120_000;
+
 /** The reply was cut off at `max_tokens`: a failed call, not an empty answer. */
 export class LLMTruncatedError extends Error {
   constructor(model: string, maxTokens: number) {
@@ -982,7 +989,8 @@ export async function chatCompletion(
   const capMs = Math.max(1000, options?.retry?.capMs ?? DEFAULT_RETRY_CAP_MS);
   const randomFn = options?.retry?.random ?? Math.random;
   const nowFn = options?.retry?.now ?? Date.now;
-  const timeoutMs = options?.timeoutMs ?? 30_000;
+  const timeoutMs = options?.timeoutMs ?? (config.apiFormat === 'anthropic' ? ANTHROPIC_TIMEOUT_MS : 30_000);
+  let timeouts = 0;
   const logger = options?.logger;
 
   // We mutate `activeConfig.baseUrl` in the zai fallback branch so the
@@ -1041,7 +1049,9 @@ export async function chatCompletion(
       }
 
       const retryable = isRetryable(msg);
-      const isFinalAttempt = attempt >= attempts;
+      // A timed-out call can still be billed, so a long wait is repeated once at most (#917).
+      if (!/\bAPI \d{3}:/.test(msg) && /timeout|aborted/i.test(msg)) timeouts++;
+      const isFinalAttempt = attempt >= attempts || (timeoutMs >= ANTHROPIC_TIMEOUT_MS && timeouts >= 2);
       if (!retryable || isFinalAttempt) {
         // Fail-fast OR last attempt — rethrow.
         if (attempt > 1 || !retryable) {
@@ -1234,9 +1244,14 @@ export function isOpenAIReasoningModel(model: string): boolean {
   return /^(o\d|gpt-5)/i.test(slash >= 0 ? model.slice(slash + 1) : model);
 }
 
+/** Claude behind an OpenAI-format API such as OpenRouter: it thinks, rejects `temperature`, and needs the higher limit (#917). */
+function isClaudeViaOpenAIFormat(model: string): boolean {
+  return model.toLowerCase().startsWith('anthropic/');
+}
+
 /** OpenAI-format models that answer 400 to a `temperature`: Claude via OpenRouter (#917) and OpenAI reasoning models. */
 function rejectsTemperature(model: string): boolean {
-  return model.toLowerCase().startsWith('anthropic/') || isOpenAIReasoningModel(model);
+  return isClaudeViaOpenAIFormat(model) || isOpenAIReasoningModel(model);
 }
 
 export function supportsJsonObjectResponseFormat(baseUrl: string | undefined): boolean {
@@ -1263,7 +1278,7 @@ export function buildOpenAIRequestBody(
     model: config.model,
     messages,
     ...(rejectsTemperature(config.model) ? {} : { temperature }),
-    max_completion_tokens: maxTokens,
+    max_completion_tokens: isClaudeViaOpenAIFormat(config.model) ? Math.max(maxTokens, ANTHROPIC_MIN_MAX_TOKENS) : maxTokens,
   };
 
   // 3.3.12-rc.6: hint the provider to return strict JSON. Critical for
@@ -1299,15 +1314,23 @@ async function chatCompletionOpenAI(
   const body = buildOpenAIRequestBody(config, messages, maxTokens, temperature, extra);
 
   try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${config.apiKey}`,
-      },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    const post = () =>
+      fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${config.apiKey}`,
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    let res = await post();
+    // OpenRouter holds credit for the whole limit and answers 402 when the balance cannot cover it.
+    // Ask once more with the caller's own limit, so an account that worked before still does (#917).
+    if (res.status === 402 && isClaudeViaOpenAIFormat(config.model) && body.max_completion_tokens !== maxTokens) {
+      body.max_completion_tokens = maxTokens;
+      res = await post();
+    }
 
     if (!res.ok) {
       const text = await res.text().catch(() => '');
@@ -1321,6 +1344,9 @@ async function chatCompletionOpenAI(
     }
 
     const json = (await res.json()) as ChatCompletionResponse;
+    if (isClaudeViaOpenAIFormat(config.model) && json.choices?.[0]?.finish_reason === 'length') {
+      throw new LLMTruncatedError(config.model, body.max_completion_tokens as number);
+    }
     const content = json.choices?.[0]?.message?.content ?? null;
 
     // 3.3.12-rc.6: loud-on-empty. If the provider returned a 200 with
@@ -1348,6 +1374,7 @@ async function chatCompletionOpenAI(
     return content;
   } catch (err) {
     // Wrap preserving any httpStatus / retryAfterHeader stamped above.
+    if (err instanceof LLMTruncatedError) throw err;
     throw wrapLlmError(err);
   }
 }

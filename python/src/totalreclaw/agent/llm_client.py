@@ -1675,6 +1675,12 @@ _JSON_OBJECT_PROVIDER_HINTS: tuple[str, ...] = (
 )
 
 
+def _is_claude_via_openai_format(model: str) -> bool:
+    """Claude behind an OpenAI-format API such as OpenRouter (``anthropic/...``):
+    it thinks, rejects ``temperature`` and needs the higher limit (#917)."""
+    return model.lower().startswith("anthropic/")
+
+
 def _rejects_temperature(model: str) -> bool:
     """OpenAI-format models that answer 400 to a ``temperature``.
 
@@ -1682,9 +1688,9 @@ def _rejects_temperature(model: str) -> bool:
     models (``o*``, ``gpt-5*``, unprefixed or ``openai/``), the same rule as
     the TypeScript clients.
     """
-    vendor, _, name = model.lower().rpartition("/")
-    if vendor == "anthropic":
+    if _is_claude_via_openai_format(model):
         return True
+    vendor, _, name = model.lower().rpartition("/")
     return vendor in ("", "openai") and re.match(r"o\d|gpt-5", name) is not None
 
 
@@ -1783,6 +1789,9 @@ async def _call_openai(
     }
     if _rejects_temperature(config.model):
         del body["temperature"]
+    claude = _is_claude_via_openai_format(config.model)
+    if claude:
+        body["max_completion_tokens"] = max(max_tokens, ANTHROPIC_MIN_MAX_TOKENS)
     if _supports_json_object_response_format(config.base_url):
         # Hint to the provider that we want valid JSON. Combined with
         # the system prompt's "Return JSON ..." instruction, this is
@@ -1850,9 +1859,23 @@ async def _call_openai(
             del body["thinking"]
             body["max_completion_tokens"] = max(max_tokens, _ALWAYS_THINKING_MIN_TOKENS)
             resp = await client.post(f"{config.base_url}/chat/completions", headers=headers, json=body)
+        # OpenRouter holds credit for the whole limit and answers 402 when the
+        # balance cannot cover it. Ask once more with the caller's own limit, so
+        # an account that worked before still does (#917).
+        if resp.status_code == 402 and claude and body["max_completion_tokens"] != max_tokens:
+            logger.info(
+                "HTTP 402 with max_completion_tokens=%d (model=%s); retrying with %d",
+                body["max_completion_tokens"], config.model, max_tokens,
+            )
+            body["max_completion_tokens"] = max_tokens
+            resp = await client.post(f"{config.base_url}/chat/completions", headers=headers, json=body)
         resp.raise_for_status()
         data = resp.json()
         choice = (data.get("choices") or [{}])[0]
+        if claude and choice.get("finish_reason") == "length":
+            error = LLMTruncatedError(config.model, body["max_completion_tokens"])
+            logger.warning("%s", error)
+            raise error
         message = choice.get("message", {}) or {}
         content = message.get("content")
         if not content:

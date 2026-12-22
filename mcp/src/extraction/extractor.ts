@@ -776,7 +776,6 @@ export async function extractFactsForCompaction(
     ], {
       // 3.3.1-rc.2: retry transient 429 / timeout (same policy as extractFacts).
       retry: { attempts: 3, baseDelayMs: 1000 },
-      timeoutMs: 30_000,
       logger,
     });
   } catch (err) {
@@ -934,7 +933,6 @@ export async function extractDebrief(
     ], {
       // 3.3.1-rc.2: retry transient 429 / timeout.
       retry: { attempts: 3, baseDelayMs: 1000 },
-      timeoutMs: 30_000,
     });
 
     if (!response) return [];
@@ -1346,7 +1344,6 @@ export async function comparativeRescoreV1(
       // call after extractFacts — if extraction backs off successfully
       // the rescore usually also passes on first try, but keep symmetry).
       retry: { attempts: 3, baseDelayMs: 1000 },
-      timeoutMs: 30_000,
       logger,
     });
   } catch (err) {
@@ -1469,9 +1466,8 @@ export async function extractFacts(
       // 3.3.1-rc.2: the headline fix for the rc.1 QA NO-GO — 5/6 extraction
       // windows failed on zai 429 + timeouts with no retry. 3 attempts with
       // 1s → 2s → 4s backoff recovers virtually all transient rate-limit
-      // hiccups. Graceful timeout: per-attempt 30s, total worst-case 30+1+30+2+30+4≈97s.
+      // hiccups. The per-attempt timeout is chatCompletion's default for the API format.
       retry: { attempts: 3, baseDelayMs: 1000 },
-      timeoutMs: 30_000,
       logger,
     });
   } catch (err) {

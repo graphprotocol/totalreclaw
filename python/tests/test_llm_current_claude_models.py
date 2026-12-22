@@ -125,3 +125,88 @@ def test_openai_format_omits_temperature(model):
 def test_openai_format_keeps_temperature_for_other_models(model):
     _, sent = _run({"choices": [{"message": {"content": "ok"}}]}, _openai(model))
     assert sent[0]["temperature"] == 0.0
+
+
+def _choice(content, finish: str) -> dict:
+    return {"choices": [{"message": {"content": content}, "finish_reason": finish}]}
+
+
+def test_claude_via_openai_format_gets_the_minimum_limit():
+    config = _openai("anthropic/claude-sonnet-5.6")
+    _, sent = _run(_choice("ok", "stop"), config, max_tokens=2000)
+    assert sent[0]["max_completion_tokens"] == 16_000
+    _, sent = _run(_choice("ok", "stop"), config, max_tokens=20_000)
+    assert sent[0]["max_completion_tokens"] == 20_000
+
+
+def test_claude_via_openai_format_length_is_a_failed_call(caplog):
+    reply = _choice('{"facts":[{"text":"SECRET-MEMORY', "length")
+    with caplog.at_level(logging.DEBUG), pytest.raises(LLMTruncatedError) as err:
+        _run(reply, _openai("anthropic/claude-sonnet-5.6"))
+    assert "anthropic/claude-sonnet-5.6" in caplog.text
+    assert "SECRET-MEMORY" not in caplog.text + str(err.value)
+
+
+def test_other_models_keep_their_limit_and_their_length_answers():
+    result, sent = _run(_choice("partial", "length"), _openai("gpt-4.1-mini"), max_tokens=2000)
+    assert result == "partial"
+    assert sent[0]["max_completion_tokens"] == 2000
+
+
+_BROKE = (402, {"error": {"code": 402, "message": "insufficient credits"}})
+
+
+def _scripted(answers, config: LLMConfig, **kwargs):
+    """One scripted HTTP answer per request. Returns the request bodies."""
+    sent: list[dict] = []
+
+    async def post(self, url, headers=None, json=None):
+        sent.append(dict(json))
+        status, reply = answers[min(len(sent), len(answers)) - 1]
+        return httpx.Response(status, json=reply, request=httpx.Request("POST", url))
+
+    with patch.object(httpx.AsyncClient, "post", new=post):
+        try:
+            return asyncio.run(chat_completion(config, "sys", "usr", **kwargs)), sent
+        except Exception as exc:  # noqa: BLE001 - the test inspects it
+            return exc, sent
+
+
+def test_402_asks_once_more_with_the_callers_own_limit():
+    result, sent = _scripted(
+        [_BROKE, (200, _choice("ok", "stop"))],
+        _openai("anthropic/claude-haiku-4.5"),
+        max_tokens=2000,
+    )
+    assert result == "ok"
+    assert [b["max_completion_tokens"] for b in sent] == [16_000, 2000]
+
+
+def test_402_twice_is_the_error_as_before():
+    result, sent = _scripted([_BROKE], _openai("anthropic/claude-haiku-4.5"), max_tokens=2000)
+    assert isinstance(result, httpx.HTTPStatusError)
+    assert result.response.status_code == 402
+    assert len(sent) == 2
+
+
+def test_cut_off_reply_after_a_402_is_a_failed_call():
+    result, _ = _scripted(
+        [_BROKE, (200, _choice('{"fa', "length"))],
+        _openai("anthropic/claude-haiku-4.5"),
+        max_tokens=2000,
+    )
+    assert isinstance(result, LLMTruncatedError)
+
+
+@pytest.mark.parametrize(
+    ("model", "status", "max_tokens"),
+    [
+        ("gpt-4.1-mini", 402, 2000),
+        ("anthropic/claude-haiku-4.5", 400, 2000),
+        ("anthropic/claude-haiku-4.5", 402, 20_000),
+    ],
+)
+def test_no_second_request_otherwise(model, status, max_tokens):
+    result, sent = _scripted([(status, {})], _openai(model), max_tokens=max_tokens)
+    assert result.response.status_code == status
+    assert len(sent) == 1
