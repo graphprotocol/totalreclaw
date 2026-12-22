@@ -35,7 +35,7 @@
     "@totalreclaw/core": "^1.1.0",
     "permissionless": "^0.3.4",
     "protobufjs": "^7.2.5",
-    "viem": "^2.46.3"
+    "viem": "^2.57.18"
   },
   "optionalDependencies": {
     "keytar": "^7.9.0"

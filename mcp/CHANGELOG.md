@@ -7,10 +7,14 @@
 - **Error messages carry no text from the credentials file.** A file that is not valid JSON gets a fixed message, and an unknown `version` is shown only when it is a number.
 - **The server no longer derives keys from a password in managed mode.** The Argon2id branch in `subgraph/crypto.ts` is gone. Self-hosted mode is unchanged.
 
+### Fixed
+- **A fresh `npm install` in `mcp/` loads again.** The `overrides.permissionless.ox` pin held `ox` at 0.14, and current `viem` releases need 0.16, so tests failed with `Cannot find module 'ox/MlDsa65'`. The override is removed. It only affected installs of this folder, not installs of the published package.
+
 ### Changed
 - **Stored phrases are used as they are and derive the same keys and address as before.** A phrase with unusual spacing that still works gets a warning in `totalreclaw_status`. A form the server cannot read (extra spaces, tabs or line breaks between the words) is refused with the reason.
 - **Phrases you type or pair are put into standard form first ([#944](https://github.com/graphprotocol/totalreclaw/issues/944))**, in `setup` and in pairing: lower case, single spaces. Pairing and `setup` accept 12, 15, 18, 21 or 24 words and check the checksum.
 - **Needs a `@totalreclaw/core` with `phraseStatus` and `canonicalPhrase`** (the first release after 2.8.0). Tests: `tests/phrase-checksum.test.ts`, `tests/phrase-checksum-surfaces.test.ts`.
+- Raise the viem minimum to 2.57.18.
 
 ## [3.8.0] - 2026-12-16
 
