@@ -175,7 +175,7 @@ Pure functions with WASM and PyO3 bindings, JSON in and out, like `match_forgott
 
 **`mentions_forgotten(text, entries) -> Option<id>`.** Let `A` be `guard_tokens(entry)` and `B` be `guard_tokens(text)`. They *overlap* when `A` is not empty and (`A ⊆ B`, or `|A ∩ B| >= 2` and `2·|A ∩ B| >= |A|`).
 
-For this test only, both sets are folded: remove one ending (`ing`, `ed`, `es`, `s`), then a final `e`, then halve a double end consonant. A step applies only if at least 3 letters with a vowel stay. A token with a digit is not folded. `adds_relation_word`, `match_forgotten` and the other functions use the words as they are.
+For this test only, both sets are folded: remove one ending (`ing`, `ed`, `es`, `s`), then a final `e`, then halve a double end consonant. A step applies only if at least 3 letters with a vowel stay. A token with a digit is not folded. Two words do not meet when one is exactly the other plus `e` ("car" / "care"). `adds_relation_word`, `match_forgotten` and the other functions use the words as they are.
 
 - Overlap and not `adds_relation_word(A, B)`: a mention.
 - Overlap and a new relation word: a mention only if one clause from `candidate_clauses` overlaps with `A` and adds no relation word itself. Ignore the clause's word count.
@@ -231,7 +231,7 @@ First match wins. The target is skipped. What does not fit in the batch becomes 
 | Fact | hit, or the `paraphrase` rule of `match_forgotten` (it needs only the cosine) | remaining |
 | Fact | cosine >= 0.63, best 3 | similar |
 
-**`clean_summary`.** Drop units, list items and entities that hit, or for which `is_forget_request` is true. In a summary with a hit, also drop list items and entity names whose content words (at least one, not folded) are all in the forgotten fact. Remove empty keys. If `text` is empty, return `None`: no other field takes its place.
+**`clean_summary`.** Drop units, list items and entities that hit, or for which `is_forget_request` is true. In a summary with a hit, also drop list items and entity names whose content words (at least one) are all in the forgotten fact, compared as in the mention test. Remove empty keys. If `text` is empty, return `None`: no other field takes its place.
 
 ### 6.3 Vectors
 
@@ -290,7 +290,7 @@ Not covered: the vault app's delete, which still removes one row.
 - The chain keeps the encrypted copy and its search tags.
 - The current chat, the host's transcripts and its memory files (`USER.md`, `MEMORY.md`) are outside the vault.
 - Another device that is running can write the content again. The ledger is local.
-- The rules compare words of 3 or more letters. Folding word endings also joins some unrelated words ("car" / "care", "hat" / "hate"), and a short fact with one common word gives false alarms. A tag with only some of a fact's words stays in a summary that has no other hit. The folding, the relation words and the note rule are English only.
+- The rules compare words of 3 or more letters. Similar words can match by mistake ("new" / "news"), and a short fact with one common word gives false alarms. A tag with only some of a fact's words stays in a summary that has no other hit. The folding, the relation words and the note rule are English only.
 - Content that exists only inside a fact with several topics cannot be forgotten by id. The agent saves that fact again without it, with `replaces`: no ledger entry, no sweep, no `complete`.
 - After a summary is forgotten, OpenClaw can still use the old digest for a short time, until the subgraph has indexed the removal.
 
