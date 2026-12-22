@@ -188,7 +188,7 @@ describe.each([
   );
 });
 
-test('the signed operation is the client's own when gas comes from an estimate', async () => {
+test('the signed operation is as built when gas comes from an estimate', async () => {
   const { op, relay } = await write(ONE, { deployed: false, extra: true, estimate: true });
   expect(relay.methods).toContain('eth_estimateUserOperationGas');
   expect(relay.methods).toContain('pm_getPaymasterData');
