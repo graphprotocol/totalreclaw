@@ -23,6 +23,8 @@ logger = logging.getLogger(__name__)
 #: Token category for this confirmation.
 CATEGORY = "restates_forgotten"
 
+#: Most forgotten facts one question releases.
+MAX_NAMED = 3
 MESSAGE = "This restates something you asked me to forget. Store it anyway?"
 NEXT_STEP = (
     "Relay message to the user and wait for their answer. Only if they confirm "
@@ -152,6 +154,7 @@ async def forgotten_notice(
         return None
     if not match:
         return None
+    named = [match.get("id")]
     try:
         # Every entry this text restates is named by the question, and the yes
         # releases exactly those: the token is bound to them.
@@ -162,6 +165,8 @@ async def forgotten_notice(
             or any(match_forgotten_units(line, None, [e], embed) for line in lines)
         }
         named = sorted(i for i in named if i)
+        if len(named) > MAX_NAMED:  # too many to ask at once: only the one found
+            named = [i for i in named if i == match.get("id")]
         bound = "\x00".join([text, *named])
         if confirm_token:
             reason = confirmations.redeem(confirm_token, CATEGORY, bound, conversation_id)
@@ -181,10 +186,14 @@ async def forgotten_notice(
         "stored": False,
         "confirmation_required": CATEGORY,
         "fact_id": match.get("id"),
-        "fact_ids": named,
+        # What the yes releases, so that the agent can say it to the user.
+        "restates": [
+            {"fact_id": e.get("id"), "text": e.get("text") or ""}
+            for e in entries if e.get("id") in named
+        ],
         "message": MESSAGE,
     }
     if token is not None:
         notice["confirm_token"] = token
-        notice["next_step"] = NEXT_STEP
+        notice["next_step"] = NEXT_STEP + " Name the texts in restates to the user."
     return notice

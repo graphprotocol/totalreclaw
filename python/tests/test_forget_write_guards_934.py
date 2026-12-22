@@ -491,6 +491,20 @@ def test_one_yes_releases_only_what_the_text_restates(env):  # noqa: F811
     client.forget_ledger.record("h1", home, fake_embedding(home))
     client.forget_ledger.record("h2", hospital, fake_embedding(hospital))
     out = _remember(state, home)
+    assert out["restates"] == [{"fact_id": "h1", "text": home}], out
     note_turn_completed()
     out = _remember(state, home, args={"confirm_token": out["confirm_token"]})
     assert out["stored"] is True and _ledger_ids(client) == ["h2"], out
+
+
+def test_more_than_three_forgotten_facts_are_not_released_at_once(env):  # noqa: F811
+    state, client, vault = env
+    texts = [SCUBA, "User has a severe peanut allergy", "User collects old maps", "User rows on Fridays"]
+    for i, t in enumerate(texts):
+        client.forget_ledger.record(f"m{i}", t, fake_embedding(t))
+    text = "\n".join(["Profile", *texts])
+    out = _remember(state, text)
+    assert [r["fact_id"] for r in out["restates"]] == [out["fact_id"]], out
+    note_turn_completed()
+    out = _remember(state, text, args={"confirm_token": out["confirm_token"]})
+    assert out["stored"] is True and len(_ledger_ids(client)) == 3, out
