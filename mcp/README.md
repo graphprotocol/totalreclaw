@@ -228,8 +228,11 @@ explicitly, not silently unsupported:
   once the relay-side plumbing (tracked separately) lands.
 
 **Self-hosted mode is unaffected and unrelated.** It is a completely
-separate credential system (`MASTER_PASSWORD` + a random, server-issued
-salt — no BIP-39 root at all) and never consults bundle detection.
+separate credential system (the recovery phrase string + a random salt kept
+in the account record; no BIP-39 root) and never consults bundle detection.
+There is no default password: see
+[self-hosted deployment](../docs/guides/self-hosted-deployment.md#if-self-hosted-mode-will-not-start),
+including the known issue that self-hosted mode does not work yet.
 
 **Dependency note:** bundle support requires an `@totalreclaw/core` release
 exposing `parseBundleV1` / `validateBundleV1` / `deriveBundleFromMnemonic`.

@@ -87,10 +87,13 @@ import {
   WRITE_BILLING_RETRY,
   type FetchedChainConfig,
 } from './subgraph/chain-config.js';
+import { resolveManagedCredential } from './subgraph/credentials.js';
 import {
-  resolveManagedCredential,
-  isV2BundleCredentialsFile,
-} from './subgraph/credentials.js';
+  resolveSelfHostedCredentials,
+  connectSelfHosted,
+  SelfHostedRefusal,
+  type SelfHostedCredentials,
+} from './self-hosted.js';
 import type { UnusableCredentials } from './dispatch.js';
 import { bundleVaultToBuffers, redactedBundleSummary, type DerivedBundleV1 } from './subgraph/bundle.js';
 import { searchSubgraph, searchSubgraphBroadened, getOwnerFactCount, lookupFactById, fetchFactForForget } from './subgraph/search.js';
@@ -172,7 +175,6 @@ import type { SavedCredentials } from './cli/setup.js';
 // ── Configuration ───────────────────────────────────────────────────────────
 
 const SERVER_URL = process.env.TOTALRECLAW_SERVER_URL || 'https://api.totalreclaw.xyz';
-const MASTER_PASSWORD = process.env.TOTALRECLAW_RECOVERY_PHRASE;
 
 // v1 env var cleanup — warn once if any removed env var is still set.
 // See docs/guides/env-vars-reference.md for the canonical list.
@@ -229,43 +231,6 @@ function buildRelayHeaders(
   if (sid) headers['X-TotalReclaw-Session'] = sid;
   return { ...headers, ...overrides };
 }
-
-/**
- * Legacy mnemonic-only credential read.
- *
- * **Self-hosted mode ONLY as of Option E Phase 2 (#581, P2-13).** Self-
- * hosted mode reads whatever this returns as a literal `MASTER_PASSWORD`
- * string (see `getClient()` below) — it has no BIP-39 root at all
- * (derived-bundle-v1.md §4.5.1) and must never be routed through bundle
- * detection. Managed-service (subgraph) mode instead calls
- * `resolveManagedCredential()` (`subgraph/credentials.ts`), which
- * understands both the legacy mnemonic shape AND `derived-bundle-v1`
- * `version: 2` bundles. Kept here, unchanged in behaviour, purely as the
- * self-hosted gate — see `main()`.
- */
-function resolveMnemonic(): string | undefined {
-  // Priority 1: env var
-  if (MASTER_PASSWORD) return MASTER_PASSWORD.trim();
-
-  // Priority 2: credentials.json mnemonic field
-  try {
-    const credentialsRaw = fs.readFileSync(CREDENTIALS_PATH, 'utf-8');
-    const parsed = JSON.parse(credentialsRaw) as { mnemonic?: string };
-    if (parsed.mnemonic && typeof parsed.mnemonic === 'string') {
-      const trimmed = parsed.mnemonic.trim();
-      const words = trimmed.split(/\s+/);
-      const allWordsValid = words.length === 12 && words.every((w: string) => wordlist.includes(w));
-      if (validateMnemonic(trimmed, wordlist) || allWordsValid) {
-        return trimmed;
-      }
-    }
-  } catch {
-    // credentials.json doesn't exist — fall through to unconfigured
-  }
-
-  return undefined;
-}
-
 
 let currentMode: ServerMode = 'unconfigured';
 
@@ -769,69 +734,26 @@ const clientState: ClientState = {
   salt: null,
 };
 
+/** Set by `main()` in self-hosted mode: the phrase and account record `getClient()` uses. */
+let selfHostedCredentials: SelfHostedCredentials | undefined;
+
 async function getClient(): Promise<TotalReclaw> {
   if (clientState.client && clientState.client.isReady()) {
     return clientState.client;
+  }
+  if (!selfHostedCredentials) {
+    throw new Error('Self-hosted mode is not configured.');
   }
 
   const client = new TotalReclaw({ serverUrl: SERVER_URL });
   await client.init();
 
-  const credentialsPath = process.env.TOTALRECLAW_CREDENTIALS_PATH || '/workspace/.totalreclaw/credentials.json';
-
-  if (await credentialsExist(credentialsPath)) {
-    const credentials = await loadCredentials(credentialsPath);
-    await client.login(credentials.userId, MASTER_PASSWORD || 'default-password', credentials.salt);
-    clientState.userId = credentials.userId;
-    clientState.salt = credentials.salt;
-  } else {
-    const userId = await client.register(MASTER_PASSWORD || 'default-password');
-    clientState.userId = userId;
-    clientState.salt = client.getSalt();
-    await saveCredentials(credentialsPath, {
-      userId: clientState.userId!,
-      salt: clientState.salt!,
-    });
-  }
+  const account = await connectSelfHosted(client, selfHostedCredentials);
+  clientState.userId = account.userId;
+  clientState.salt = account.salt;
 
   clientState.client = client;
   return client;
-}
-
-async function credentialsExist(path: string): Promise<boolean> {
-  try {
-    const fs = await import('fs/promises');
-    await fs.access(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-interface StoredCredentials {
-  userId: string;
-  salt: string;
-}
-
-async function loadCredentials(path: string): Promise<{ userId: string; salt: Buffer }> {
-  const fs = await import('fs/promises');
-  const fileContents = await fs.readFile(path, 'utf-8');
-  const parsed = JSON.parse(fileContents) as StoredCredentials;
-  return {
-    userId: parsed.userId,
-    salt: Buffer.from(parsed.salt, 'hex'),
-  };
-}
-
-async function saveCredentials(path: string, credentials: { userId: string; salt: Buffer }): Promise<void> {
-  const fs = await import('fs/promises');
-  const dir = path.substring(0, path.lastIndexOf('/'));
-  await fs.mkdir(dir, { recursive: true }).catch(() => {});
-  const storedCredentials: StoredCredentials = {
-    userId: credentials.userId,
-    salt: credentials.salt.toString('hex'),
-  };
-  await fs.writeFile(path, JSON.stringify(storedCredentials, null, 2), 'utf-8');
 }
 
 // ── Subgraph handlers ───────────────────────────────────────────────────────
@@ -2433,39 +2355,20 @@ async function main(): Promise<void> {
   // BIP-39 root at all (derived-bundle-v1.md §4.5.1: self-hosted's `salt`
   // is random, self-generated, and unrelated to the managed-mode HKDF
   // salt) — it must NEVER be routed through bundle detection. Gate on it
-  // first and keep its path byte-identical to before this phase:
-  // `resolveMnemonic()` (legacy, mnemonic-only) is still what feeds
-  // self-hosted's `getClient()` login (`MASTER_PASSWORD` read directly from
-  // env there), unchanged.
+  // first; `self-hosted.ts` resolves the phrase and the account record, and
+  // refuses to start rather than fall back to any other secret (#943).
   if (process.env.TOTALRECLAW_SELF_HOSTED === 'true') {
-    const mnemonic = resolveMnemonic();
-    currentMode = detectServerMode(mnemonic);
-    if (currentMode === 'http') {
-      console.error('TotalReclaw MCP server started (self-hosted mode)');
-    } else if (isV2BundleCredentialsFile(CREDENTIALS_PATH)) {
-      // #618 adversarial review, item 2: a bundle credentials.json under
-      // TOTALRECLAW_SELF_HOSTED=true is not "unconfigured" — it's
-      // misconfigured. `derived-bundle-v1` is a managed-mode-only credential
-      // (derived-bundle-v1.md §4.5.1: self-hosted has no BIP-39 root to
-      // derive from at all), and `resolveMnemonic()` correctly finds no
-      // usable mnemonic in it (a v2 file has no top-level `mnemonic` field)
-      // — but telling the operator to "set TOTALRECLAW_RECOVERY_PHRASE" is
-      // actively misleading when the real fix is "unset
-      // TOTALRECLAW_SELF_HOSTED", since the credential they already have IS
-      // valid, just for the other mode. Plain JSON read only — no WASM, no
-      // parseBundleV1 — self-hosted mode must never touch bundle parsing.
-      console.error(
-        'TotalReclaw MCP server started (unconfigured) — ~/.totalreclaw/credentials.json is a ' +
-          'derived-bundle-v1 bundle (version: 2), which is managed-service-only ' +
-          '(docs/specs/totalreclaw/client-consistency.md, "Credential Material"). Self-hosted mode ' +
-          'has no use for it. Unset TOTALRECLAW_SELF_HOSTED to use this bundle, or configure ' +
-          'self-hosted mode with its own master password / credentials.',
-      );
-    } else {
-      console.error(
-        'TotalReclaw MCP server started (unconfigured — ask the assistant to run totalreclaw_pair to set up an account)',
-      );
+    try {
+      selfHostedCredentials = resolveSelfHostedCredentials();
+    } catch (err) {
+      if (!(err instanceof SelfHostedRefusal)) throw err;
+      console.error(err.message);
+      // Not process.exit(): that can drop a piped stderr message (macOS).
+      process.exitCode = 1;
+      return;
     }
+    currentMode = detectServerMode(selfHostedCredentials.secret.trim());
+    console.error('TotalReclaw MCP server started (self-hosted mode)');
   } else {
     // Managed-service (subgraph) mode: resolve either a mnemonic OR a
     // derived-bundle-v1 bundle, per the four-state precedence in

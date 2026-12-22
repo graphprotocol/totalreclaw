@@ -20,8 +20,8 @@
  * error here, not a silent skip — the same "never silently downgrade"
  * posture the unknown-`version` branch below takes.
  *
- * This module never reads self-hosted credentials (`ClientState`/
- * `MASTER_PASSWORD` in `index.ts`) — self-hosted mode is a completely
+ * This module never reads self-hosted credentials (those are
+ * `../self-hosted.ts`) — self-hosted mode is a completely
  * separate credential system with no BIP-39 root at all (derived-bundle-v1.md
  * §4.5.1) and callers MUST route around this module entirely when
  * `TOTALRECLAW_SELF_HOSTED=true`. See `index.ts`'s `main()` for the gate.
@@ -95,7 +95,7 @@ function isValidBip39Mnemonic(candidate: string): boolean {
  * Resolve the managed-mode credential per the precedence above.
  *
  * Returns `undefined` when nothing is configured (equivalent to today's
- * `resolveMnemonic()` returning `undefined` — falls through to
+ * the mnemonic-only read returning `undefined` — falls through to
  * `unconfigured` mode).
  *
  * Throws — never returns — on a credentials.json that is present but
@@ -111,7 +111,7 @@ function isValidBip39Mnemonic(candidate: string): boolean {
  *
  * A missing file, an unreadable file, or a file that fails to parse as JSON
  * at all are treated as "nothing configured" (`undefined`) — matching the
- * pre-existing `resolveMnemonic()` behaviour exactly, since a bare ENOENT or
+ * pre-existing mnemonic-only read exactly, since a bare ENOENT or
  * a syntax error is not evidence of tampering the way a well-formed-but-
  * wrong `version` is.
  */
@@ -226,7 +226,7 @@ export function resolveManagedCredential(
  * Diagnostic-only check: does the credentials file at `credentialsPath`
  * look like a `derived-bundle-v1` `version: 2` file? Plain `JSON.parse`,
  * no WASM, no `parseBundleV1` — the only caller
- * (`index.ts`'s `TOTALRECLAW_SELF_HOSTED` branch in `main()`) must never
+ * (`self-hosted.ts`) must never
  * touch bundle parsing/validation at all; self-hosted mode is a wholly
  * separate credential system (derived-bundle-v1.md §4.5.1) and this
  * function exists purely to produce a more accurate diagnostic message —

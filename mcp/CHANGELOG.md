@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Security
+- **Self-hosted mode no longer derives keys from a fixed password ([#943](https://github.com/graphprotocol/totalreclaw/issues/943)).** With the recovery phrase only in `credentials.json` and `TOTALRECLAW_RECOVERY_PHRASE` unset, 3.8.0 and earlier derived every key from a constant built into the server. Keys now come from the phrase (env var, else the credentials file), and without one self-hosted mode does not start. Phrase and account record come from one file: `TOTALRECLAW_CREDENTIALS_PATH`, else `/workspace/.totalreclaw/credentials.json` if it exists, else `~/.totalreclaw/credentials.json`. New records are stored under `selfHosted` in that file; `totalreclaw-setup` keeps the record when the phrase is unchanged. A record written by an earlier version is used only when the env var is set, with the same keys and login as before; without it the server refuses to start and points at `docs/guides/self-hosted-deployment.md`. Managed mode is unchanged. Tests: `tests/self-hosted-credentials.test.ts`, `tests/self-hosted-process.test.ts`.
+
 ## [3.8.0] - 2026-12-16
 
 ### Fixed

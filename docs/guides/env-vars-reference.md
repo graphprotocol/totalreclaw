@@ -74,6 +74,7 @@ export TOTALRECLAW_CREDENTIALS_PATH="$HOME/.config/totalreclaw/creds.json"
 
 **Default:** `~/.totalreclaw/credentials.json`.
 **When to override:** sandboxed environments, XDG-compliant layouts, multi-tenant deployments.
+**MCP self-hosted mode:** this one file supplies the recovery phrase (unless `TOTALRECLAW_RECOVERY_PHRASE` is set) and holds the account record. See [self-hosted deployment](./self-hosted-deployment.md#if-self-hosted-mode-will-not-start).
 
 ### `TOTALRECLAW_CACHE_PATH`
 

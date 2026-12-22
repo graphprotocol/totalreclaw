@@ -1,13 +1,15 @@
 # Self-hosted deployment
 
 **Applies to:** TotalReclaw v1.
-**Last updated:** 2026-07-02.
+**Last updated:** 2026-12-22.
 
 TotalReclaw's default is the **managed service** (on-chain via Gnosis + The Graph, accessed through our relay). The alternative documented here is **self-hosted mode**: you run the open-source `server/` (FastAPI + PostgreSQL) yourself, and clients talk to it over plain HTTP. The client-side E2EE pipeline is identical in both modes — **your server only ever sees ciphertext and blind indices**, never plaintext.
 
 > **TL;DR:** run `server/` with Docker Compose, point a supported client at it with `TOTALRECLAW_SELF_HOSTED=true` + `TOTALRECLAW_SERVER_URL`, and tune knobs with client env vars. No relay, no blockchain, no billing, no quota.
 
 ---
+
+> **Known issue (2026-12-22): self-hosted mode does not work yet.** The published TypeScript client, which the MCP server uses, does not speak the protocol this server accepts. Registration and login fail, so no memory can be stored or read. Use the managed service until this is fixed. The setup below describes the intended behaviour.
 
 ## Client support matrix
 
@@ -87,12 +89,38 @@ MCP server example (Claude Desktop / Claude Code / Cursor):
 }
 ```
 
-Both vars matter:
+These vars matter:
 
+- `TOTALRECLAW_RECOVERY_PHRASE` — what your keys are derived from. There is no default: without a phrase, self-hosted mode does not start. It can also come from the credentials file (see [below](#if-self-hosted-mode-will-not-start)).
 - `TOTALRECLAW_SERVER_URL` — where the server lives.
 - `TOTALRECLAW_SELF_HOSTED=true` — switches the client to the HTTP storage protocol (without it, the client assumes the managed relay protocol and will fail against your server).
 
 Registration is automatic on first use — no account creation step, no credit card, no quota.
+
+### If self-hosted mode will not start
+
+MCP server releases after 3.8.0 stop at startup, and write the reason to the MCP server log, rather than use keys that are not safe.
+
+**Where it looks.** The phrase is `TOTALRECLAW_RECOVERY_PHRASE`, else the `mnemonic` field of the credentials file. The credentials file is `TOTALRECLAW_CREDENTIALS_PATH` if set, else `/workspace/.totalreclaw/credentials.json` if it exists, else `~/.totalreclaw/credentials.json`. Your account record (user id and salt) is kept in that same file, under `selfHosted`.
+
+| The log says | What to do |
+|---|---|
+| `no recovery phrase` | Set `TOTALRECLAW_RECOVERY_PHRASE`, or put it in the credentials file named in the message. |
+| `not a file self-hosted mode can add its account record to` | The file belongs to another client, or is not valid JSON. Set `TOTALRECLAW_CREDENTIALS_PATH` to a new file and set `TOTALRECLAW_RECOVERY_PHRASE`. |
+| `written by version 3.8.0 or earlier` | See below. |
+
+**`written by version 3.8.0 or earlier`.** Versions up to 3.8.0 derived keys from a fixed password built into the software, not from your phrase, when `TOTALRECLAW_RECOVERY_PHRASE` was unset.
+
+- If the variable was set when you registered, set it again. Nothing else changes.
+- If it was not, anyone who can read your server database could decrypt whatever that account holds. Do not reuse it. Register a new account:
+  1. Note the `userId` in the file named in the message.
+  2. Delete that account on your server (run in `server/`). This also deletes its memories:
+     `docker compose exec postgres psql -U totalreclaw -d totalreclaw -c "DELETE FROM users WHERE user_id = '<userId>';"`
+  3. Move the file aside. If it also holds your recovery phrase, remove only `userId` and `salt`.
+  4. Set `TOTALRECLAW_RECOVERY_PHRASE` and restart. A new account is registered.
+  5. Add your memories again from their original sources.
+
+There is no export step. No release can read memories back from a self-hosted server (see the known issue above), so with the server and client in this repository such an account cannot hold any memories. If you run a modified server that does hold some, do not delete them; open an issue first.
 
 ---
 

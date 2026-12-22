@@ -150,7 +150,20 @@ export function saveCredentials(credentials: SavedCredentials, filePath?: string
     fs.mkdirSync(dir, { recursive: true });
   }
 
-  fs.writeFileSync(targetPath, JSON.stringify(credentials, null, 2) + '\n', {
+  // Keep a self-hosted account record (../self-hosted.ts) for the same phrase:
+  // without it the next start would register a new, empty account.
+  let previous: { mnemonic?: string; selfHosted?: unknown } = {};
+  try {
+    previous = JSON.parse(fs.readFileSync(targetPath, 'utf-8'));
+  } catch {
+    // No file yet.
+  }
+  const samePhrase = !previous.mnemonic || previous.mnemonic === credentials.mnemonic;
+  const next = samePhrase && previous.selfHosted
+    ? { ...credentials, selfHosted: previous.selfHosted }
+    : credentials;
+
+  fs.writeFileSync(targetPath, JSON.stringify(next, null, 2) + '\n', {
     encoding: 'utf-8',
     mode: 0o600, // Owner read/write only
   });
