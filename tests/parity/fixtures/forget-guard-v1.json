@@ -2037,6 +2037,17 @@
       ],
       "text": "User loves breeds",
       "expected": "f1"
+    },
+    {
+      "name": "a_short_y_word_meets_its_ied_form",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User tried pottery"
+        }
+      ],
+      "text": "User will try pottery",
+      "expected": "f1"
     }
   ],
   "note_cases": [

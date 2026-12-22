@@ -947,10 +947,10 @@ fn fold_word(token: &str) -> String {
             word = strip(word, &word[word.len() - 1..]).unwrap_or(word);
         }
     }
-    match strip(word, "y") {
-        Some(stem) => format!("{stem}i"),
-        None => word.to_string(),
-    }
+    word.strip_suffix('y')
+        .map(|stem| format!("{stem}i"))
+        .filter(|w| keeps(w))
+        .unwrap_or_else(|| word.to_string())
 }
 
 /// The words `word` can be the plural of, or `word` itself. "cares" is "care",
