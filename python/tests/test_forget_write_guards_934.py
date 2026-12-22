@@ -483,3 +483,14 @@ def test_one_yes_releases_every_forgotten_fact_in_the_text(forgot):
     note_turn_completed()
     out = _remember(state, text, args={"confirm_token": out["confirm_token"]})
     assert out["stored"] is True and _ledger_ids(client) == [], out
+
+
+def test_one_yes_releases_only_what_the_text_restates(env):  # noqa: F811
+    state, client, vault = env
+    home, hospital = "User lives in Porto with Maria", "Maria was in hospital in Porto"
+    client.forget_ledger.record("h1", home, fake_embedding(home))
+    client.forget_ledger.record("h2", hospital, fake_embedding(hospital))
+    out = _remember(state, home)
+    note_turn_completed()
+    out = _remember(state, home, args={"confirm_token": out["confirm_token"]})
+    assert out["stored"] is True and _ledger_ids(client) == ["h2"], out

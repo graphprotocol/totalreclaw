@@ -12,11 +12,8 @@ confirmation, see :mod:`totalreclaw.pii`).
 """
 from __future__ import annotations
 
-import json
 import logging
 from typing import Any, Callable, Optional, Sequence
-
-from totalreclaw_core import mentions_forgotten
 
 from .forget_guard import ForgetLedger, check_units, match_forgotten_units
 from .pii import confirmations
@@ -156,22 +153,27 @@ async def forgotten_notice(
     if not match:
         return None
     try:
+        # Every entry this text restates is named by the question, and the yes
+        # releases exactly those: the token is bound to them.
+        lines = [line for line in text.splitlines() if line.strip() and line != text]
+        named = {match.get("id")} | {
+            e.get("id") for e in entries
+            if match_forgotten_units(text, embedding, [e], embed)
+            or any(match_forgotten_units(line, None, [e], embed) for line in lines)
+        }
+        named = sorted(i for i in named if i)
+        bound = "\x00".join([text, *named])
         if confirm_token:
-            reason = confirmations.redeem(confirm_token, CATEGORY, text, conversation_id)
+            reason = confirmations.redeem(confirm_token, CATEGORY, bound, conversation_id)
             if reason is None:
                 if confirmed_ids is not None:
-                    # One yes answers for every forgotten fact in the text.
-                    confirmed_ids.extend(
-                        e["id"] for e in entries
-                        if e.get("id") == match.get("id")
-                        or mentions_forgotten(text, json.dumps([e])) != "null"
-                    )
+                    confirmed_ids.extend(named)
                 logger.info("remember storing a forgotten fact's restatement after user confirmation")
                 return None
             logger.info("remember: restates a forgotten fact; confirm_token refused (reason=%s)", reason)
         else:
             logger.info("remember: restates a forgotten fact; confirmation required")
-        token: Optional[str] = confirmations.issue(CATEGORY, text, conversation_id)
+        token: Optional[str] = confirmations.issue(CATEGORY, bound, conversation_id)
     except Exception as exc:  # noqa: BLE001 - fail closed: never store, never raise
         logger.warning("forgotten confirm: confirmation store error (%s)", type(exc).__name__)
         token = None
@@ -179,6 +181,7 @@ async def forgotten_notice(
         "stored": False,
         "confirmation_required": CATEGORY,
         "fact_id": match.get("id"),
+        "fact_ids": named,
         "message": MESSAGE,
     }
     if token is not None:

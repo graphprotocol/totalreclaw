@@ -16,6 +16,7 @@
 
 import { createPublicClient, createWalletClient, http, type Hex, type Address, type Chain, type LocalAccount } from 'viem';
 import { getClientId } from '../client-id.js';
+import { sponsoredOnly } from './sponsored-only.js';
 import { entryPoint07Address } from 'viem/account-abstraction';
 import { mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
 import { gnosis, baseSepolia, foundry } from 'viem/chains';
@@ -210,7 +211,7 @@ export async function submitFactOnChain(
 
   // 5. Create smart account client wired to relay bundler + paymaster
   const smartAccountClient = createSmartAccountClient({
-    account: smartAccount,
+    account: sponsoredOnly(smartAccount),
     chain,
     bundlerTransport: authTransport,
     // Paymaster sponsorship proxied through relay to Pimlico
@@ -322,7 +323,7 @@ export async function submitFactBatchOnChain(
   });
 
   const smartAccountClient = createSmartAccountClient({
-    account: smartAccount,
+    account: sponsoredOnly(smartAccount),
     chain,
     bundlerTransport: authTransport,
     paymaster: pimlicoClient,

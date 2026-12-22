@@ -1894,6 +1894,160 @@
       ],
       "text": "Sister visits in May\nUser follows a vegetarian diet",
       "expected": "f1"
+    },
+    {
+      "name": "one_word_counts_once",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User drives a red car with care"
+        }
+      ],
+      "text": "User is very caring about climate",
+      "expected": null
+    },
+    {
+      "name": "one_word_counts_once_for_plan",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User made a plan for the plane"
+        }
+      ],
+      "text": "User is planning dinner",
+      "expected": null
+    },
+    {
+      "name": "chili_meets_chilies",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User loves chili"
+        }
+      ],
+      "text": "User loves chilies",
+      "expected": "f1"
+    },
+    {
+      "name": "skied_meets_skiing",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User skied in Aspen"
+        }
+      ],
+      "text": "User goes skiing in Aspen",
+      "expected": "f1"
+    },
+    {
+      "name": "skied_meets_ski",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User skied in Aspen"
+        }
+      ],
+      "text": "User will ski in Aspen",
+      "expected": "f1"
+    },
+    {
+      "name": "julie_is_not_july",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes July"
+        }
+      ],
+      "text": "User likes Julie",
+      "expected": null
+    },
+    {
+      "name": "marie_is_not_mary",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes Mary"
+        }
+      ],
+      "text": "User likes Marie",
+      "expected": null
+    },
+    {
+      "name": "ski_is_not_sky",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes the sky"
+        }
+      ],
+      "text": "User likes to ski",
+      "expected": null
+    },
+    {
+      "name": "clothes_meet_cloth",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User buys clothes"
+        }
+      ],
+      "text": "User buys cloth",
+      "expected": "f1"
+    },
+    {
+      "name": "evenings_are_not_even",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User likes evenings"
+        }
+      ],
+      "text": "User likes even numbers",
+      "expected": null
+    },
+    {
+      "name": "earrings_are_not_an_ear",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User lost earrings"
+        }
+      ],
+      "text": "User lost an ear",
+      "expected": null
+    },
+    {
+      "name": "speed_meets_speeds",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User loves speed"
+        }
+      ],
+      "text": "User loves speeds",
+      "expected": "f1"
+    },
+    {
+      "name": "breed_meets_breeds",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User loves breed"
+        }
+      ],
+      "text": "User loves breeds",
+      "expected": "f1"
+    },
+    {
+      "name": "a_short_y_word_meets_its_ied_form",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User tried pottery"
+        }
+      ],
+      "text": "User will try pottery",
+      "expected": "f1"
     }
   ],
   "note_cases": [

@@ -149,6 +149,11 @@ fn clean_kind_hit_and_message_vectors() {
             }
         }
     }
+    for c in cases(&f, "unchanged_clean_cases") {
+        let got = fs::clean_summary(s(&c["blob"]), &entries(&c["entries"])).unwrap();
+        assert_eq!(got.blob, s(&c["blob"]), "{}", c["name"]);
+        assert!(got.dropped.is_empty());
+    }
     for c in cases(&f, "row_kind_cases") {
         assert_eq!(
             json!(fs::row_kind(s(&c["blob"]))),

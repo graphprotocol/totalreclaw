@@ -620,8 +620,8 @@ pub fn clean_summary(blob: &str, entries: &[ForgottenEntry]) -> Option<CleanedSu
     };
 
     let text = text_key(&obj);
-    // Nobody could read it, so it is not removed either.
-    if string(&obj, text).map_or(true, |t| t.trim().is_empty()) {
+    // Nobody could read it all, so it is not removed either.
+    if read_row(blob).unreadable {
         return Some(unchanged());
     }
     let changed = cleaner.clean(&mut obj);
@@ -776,7 +776,7 @@ pub fn plan_forget_sweep(
             RowKind::Digest => digests.push((input, row)),
             RowKind::Summary => {
                 let hit = row_has_hit(&row, &needles);
-                if hit && !row.pinned {
+                if hit && !row.pinned && !row.unreadable {
                     summaries.push((input, row));
                 } else if hit || row_vetoed(&row, &needles) || states_a_part(&row, &parts) {
                     plan.remaining.push(remaining(&input.id, &row));
