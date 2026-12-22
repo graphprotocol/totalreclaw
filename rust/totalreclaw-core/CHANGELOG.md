@@ -29,6 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - New bindings: WASM `WasmBlindIndexer.queryStemTags(query)`, PyO3 `BlindIndexer.query_stem_tags(query)`. Clients that call `generateSearchTrapdoorsKeyed` / `generate_search_trapdoors_keyed` get the filter with no code change.
   - Tests: unit tests in `blind.rs`, a search test, and the new fixture key `query_stem_vectors` in `tests/parity/fixtures/keyed-blind-indices-v1.json` (generator `generate-keyed-blind-indices-v1.py`, which reads the stop list from `query-blind-indices-v1.json`), checked by `tests/keyed_blind_indices.rs`, `tests/parity/keyed-blind-indices-parity.test.ts` (WASM) and `tests/parity/test_keyed_blind_indices_parity.py` (PyO3). No version bump here.
 
+### Fixed
+
+- **Errors for a refused recovery phrase hold no part of the phrase (#926).** No word of it and no position: an unknown word is reported as such, and the word count is the only detail. The same inputs are refused with the same error type (`Error::InvalidMnemonic`, a JS `Error`, a Python `ValueError`); only these two texts changed.
+- **Bundle errors repeat no input value (#926).** `derive_bundle_from_mnemonic`, `parse_bundle_v1` and `validate_bundle_v1` name the field, the problem and the length instead of the value, so a phrase pasted into the wrong field does not come back. This also covers serde's parse errors (wrong type, unknown key, unknown `signing.kind`). An EIP-55 casing error still shows the address: it is already a valid 20-byte hex value. The same inputs are refused with the same error type.
+- **PyO3: a phrase or a bundle with a lone surrogate raises a plain `ValueError` (#926).** The `UnicodeEncodeError` raised before carried the whole phrase. It is still refused, by every function that takes a phrase, including the lenient one. `parse_bundle_v1` and `validate_bundle_v1` refuse one in the same way, because their input holds private keys. `UnicodeEncodeError` is a subclass of `ValueError`, so `except ValueError` handlers keep working.
+
 ### Deprecated
 
 - `derive_keys_from_mnemonic_lenient` is deprecated (#926): a phrase with a wrong checksum is refused for new setups. Its output is unchanged, and it stays until core 3.0 so that an existing vault made from such a phrase can be read and exported. Same note on WASM `deriveKeysFromMnemonicLenient` and PyO3 `derive_keys_from_mnemonic_lenient`.
