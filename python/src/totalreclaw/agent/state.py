@@ -358,7 +358,13 @@ class AgentState:
                 "that can read this host's environment for as long as it "
                 "is set. See docs/guides/headless-deployment.md."
             )
-            self.configure(mnemonic, persist=persist)
+            from totalreclaw.credential_provider import CredentialsNotKept
+
+            try:
+                self.configure(mnemonic, persist=persist)
+            except CredentialsNotKept:
+                # The variable holds the phrase: run from it, leave the file.
+                self.configure(mnemonic, persist=False)
             return
 
         # cred-3 stage 3 — route credential discovery through the

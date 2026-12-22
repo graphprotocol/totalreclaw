@@ -41,6 +41,7 @@ import sys
 from pathlib import Path
 from typing import Optional, TextIO
 
+from totalreclaw.credential_provider import CredentialsNotKept
 from totalreclaw.phrase_account import account_from_phrase, new_phrase_account
 from totalreclaw.onboarding import (
     CANONICAL_CREDENTIALS_PATH,
@@ -177,7 +178,7 @@ def _generate_mnemonic() -> str:
     return mnemonic.strip()
 
 
-def _write_credentials(credentials_path: Path, mnemonic: str) -> None:
+def _write_credentials(credentials_path: Path, mnemonic: str) -> Optional[Path]:
     """Write credentials.json at mode 0600, keychain-wrapping the mnemonic.
 
     Canonical shape — matches plugin 3.2.0+ and Python 2.2.2+. This is
@@ -189,16 +190,22 @@ def _write_credentials(credentials_path: Path, mnemonic: str) -> None:
     on success; on any failure (kill-switch, headless/container with no
     backend) it returns plaintext ``{"mnemonic": ...}`` unchanged, so
     this path keeps working everywhere and records nothing sensitive.
+
+    Returns where the old file was copied, if it could not be read. Raises
+    ``CredentialsNotKept`` (nothing written) if that copy cannot be made.
     """
+    from totalreclaw.credential_provider import keep_unreadable_credentials
     from totalreclaw.credentials_wrap import wrap_credentials
 
     credentials_path.parent.mkdir(parents=True, exist_ok=True)
+    kept = keep_unreadable_credentials(credentials_path)
     credentials_path.write_text(json.dumps(wrap_credentials({"mnemonic": mnemonic})))
     try:
         credentials_path.chmod(0o600)
     except OSError:
         # Windows / read-only FS — best-effort, user can tighten perms.
         logger.debug("Could not chmod 0600 on %s", credentials_path, exc_info=True)
+    return kept
 
 
 def _try_eager_resolve_scope_address(credentials_path: Path, mnemonic: str, io: _IO) -> None:
@@ -335,10 +342,12 @@ def _run_restore(io: _IO, credentials_path: Path) -> int:
         return 1
 
     try:
-        _write_credentials(credentials_path, phrase)
-    except OSError as e:
+        kept = _write_credentials(credentials_path, phrase)
+    except (OSError, CredentialsNotKept) as e:
         io.write_err(f"\nCould not write credentials file: {e}\n")
         return 2
+    if kept:
+        io.write(f"\nThe old credentials file could not be read. A copy is at {kept}\n")
 
     io.write(
         f"\nAccount restored. Credentials saved to {credentials_path} "
@@ -421,10 +430,12 @@ def _run_generate(io: _IO, credentials_path: Path, emit_phrase: bool = False) ->
 
     # Silent-save path (default): persist without ever showing the phrase.
     try:
-        _write_credentials(credentials_path, mnemonic)
-    except OSError as e:
+        kept = _write_credentials(credentials_path, mnemonic)
+    except (OSError, CredentialsNotKept) as e:
         io.write_err(f"\nCould not write credentials file: {e}\n")
         return 2
+    if kept:
+        io.write(f"\nThe old credentials file could not be read. A copy is at {kept}\n")
 
     io.write("\n" + GENERATED_CONFIRMATION + "\n")
     io.write(

@@ -47,6 +47,7 @@ import json
 import logging
 import os
 import secrets
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Optional, Protocol
@@ -126,6 +127,82 @@ class CredentialProvider(Protocol):
         or filesystem errors.
         """
         ...
+
+
+def unique_stamp() -> str:
+    """A UTC stamp with a random suffix, for the name of a kept copy."""
+    now = time.time()
+    ms = int((now % 1) * 1000)
+    return (
+        time.strftime("%Y%m%dT%H%M%S", time.gmtime(now))
+        + f"{ms:03d}Z-{secrets.token_hex(3)}"
+    )
+
+
+def copy_file_aside(path: Path, data: bytes, suffix: str) -> Path:
+    """Write *data* to a new file ``<path>.<suffix>`` (mode 0600, exclusive).
+
+    Never overwrites an existing file. Raises ``OSError`` if the copy cannot
+    be made, and leaves no half-written copy behind.
+    """
+    dest = path.parent / f"{path.name}.{suffix}"
+    fd = os.open(str(dest), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as f:  # takes ownership of fd
+            os.fchmod(f.fileno(), 0o600)  # os.open's mode is umask-masked
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+    except OSError:
+        dest.unlink(missing_ok=True)
+        raise
+    return dest
+
+
+class CredentialsNotKept(RuntimeError):
+    """A credentials file that cannot be read could not be copied, so nothing
+    was written over it."""
+
+
+def keep_unreadable_credentials(path: Path) -> Optional[Path]:
+    """Call before any write over *path*.
+
+    A file that cannot be read as credentials (not UTF-8, or not a JSON
+    object) can be the only copy of a phrase. Its bytes are copied to a new
+    file beside it, and that path is returned. ``None`` when there is nothing
+    to keep: no file, an empty one, or a readable one.
+
+    Raises :class:`CredentialsNotKept` if the copy cannot be made. The caller
+    must not write then. Nothing from the file is logged or raised.
+    """
+    kept: Optional[Path] = None
+    try:
+        if not path.is_file():
+            return None
+        data = path.read_bytes()
+        if not data.strip() or _is_json_object(data):
+            return None
+        kept = copy_file_aside(path, data, f"unreadable-{unique_stamp()}")
+    except OSError:
+        pass
+    if kept is None:
+        message = (
+            f"{path} cannot be read, and no copy of it could be made, so nothing "
+            "was written. Move the file aside and try again."
+        )
+        logger.error(message)
+        raise CredentialsNotKept(message)
+    logger.warning(
+        "%s cannot be read. Its contents were copied to %s before writing.", path, kept
+    )
+    return kept
+
+
+def _is_json_object(data: bytes) -> bool:
+    try:
+        return isinstance(json.loads(data.decode("utf-8")), dict)
+    except ValueError:  # not UTF-8, or not JSON
+        return False
 
 
 def atomic_write_text(path: Path, text: str) -> None:
@@ -215,7 +292,12 @@ class FileCredentialProvider:
         ``os.replace``: at every instant the path holds either the complete
         old file or the complete new one. A symlinked path is replaced, not
         written through. On failure the old file is left untouched.
+
+        A file that cannot be read is copied first
+        (:func:`keep_unreadable_credentials`); if that fails this raises
+        :class:`CredentialsNotKept` and writes nothing.
         """
+        keep_unreadable_credentials(self.credentials_path)
         try:
             atomic_write_text(self.credentials_path, json.dumps(creds, indent=2))
         except OSError:

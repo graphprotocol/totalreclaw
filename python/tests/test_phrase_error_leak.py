@@ -553,4 +553,6 @@ def test_keychain_entry_that_is_not_a_bundle(stored, monkeypatch, caplog):
     monkeypatch.setattr(credentials_wrap, "unwrap_bundle", lambda _: stored)
     with pytest.raises(ValueError) as info:
         AgentState()
+    # The fixed error, not the decode error (which is a ValueError too).
+    assert str(info.value) == "The keychain entry for this bundle is not a JSON object."
     assert_clean(info.value, caplog.text)
