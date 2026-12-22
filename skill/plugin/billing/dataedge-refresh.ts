@@ -8,49 +8,39 @@
  * `/v1/billing/status` once, applies the answer (billing cache + runtime
  * override, exactly like a normal billing refresh) and returns the new
  * `data_edge_address` with the relay's `chain_id`, or `null` when the answer is unusable.
+ * An answer for another chain is returned but not applied or stored.
  *
  * The network call goes through `relay.ts` (the plugin's single outbound
  * site); this file reads no environment and no files.
  */
 
-import { buildRelayHeaders } from './relay-headers.js';
-import { relayFetch } from './relay.js';
+import { fetchBillingStatus, readRouting } from './routing.js';
 import { invalidateBillingCache, writeBillingCache, type BillingCache } from './billing-cache.js';
-
-const DATA_EDGE_RE = /^0x[0-9a-fA-F]{40}$/;
 
 export async function refetchDataEdgeAddress(opts: {
   relayUrl: string;
   walletAddress: string;
   authKeyHex?: string;
+  /** The chain the rejected write was built for. */
+  expectedChainId: number;
 }): Promise<{ address: string; chainId: number } | null> {
   invalidateBillingCache();
-  try {
-    const headers: Record<string, string> = { Accept: 'application/json' };
-    if (opts.authKeyHex) headers['Authorization'] = `Bearer ${opts.authKeyHex}`;
-    const resp = await relayFetch({
-      url: `${opts.relayUrl}/v1/billing/status?wallet_address=${encodeURIComponent(opts.walletAddress)}`,
-      method: 'GET',
-      headers: buildRelayHeaders(headers),
-    });
-    if (!resp.ok) return null;
-    const data = (await resp.json()) as Record<string, unknown>;
-    const address = data.data_edge_address;
-    if (typeof address !== 'string' || !DATA_EDGE_RE.test(address)) return null;
-    const cache: BillingCache = {
-      tier: (data.tier as string) || 'free',
-      free_writes_used: (data.free_writes_used as number) ?? 0,
-      free_writes_limit: (data.free_writes_limit as number) ?? 0,
-      features: data.features as BillingCache['features'] | undefined,
-      chain_id: data.chain_id as number | undefined,
-      data_edge_address: address,
-      checked_at: Date.now(),
-    };
-    writeBillingCache(cache);
-    // A relay that omits chain_id means Gnosis (same default as syncChainIdFromBilling).
-    const chainId = typeof cache.chain_id === 'number' && Number.isFinite(cache.chain_id) ? cache.chain_id : 100;
-    return { address, chainId };
-  } catch {
-    return null;
-  }
+  const status = await fetchBillingStatus(opts);
+  if (!('body' in status)) return null;
+  const routing = readRouting(status.body);
+  if (!('address' in routing)) return null;
+  // Another chain is another deployment: report it, but never store it.
+  if (routing.chainId !== opts.expectedChainId) return routing;
+  const data = status.body;
+  const cache: BillingCache = {
+    tier: (data.tier as string) || 'free',
+    free_writes_used: (data.free_writes_used as number) ?? 0,
+    free_writes_limit: (data.free_writes_limit as number) ?? 0,
+    features: data.features as BillingCache['features'] | undefined,
+    chain_id: routing.chainId,
+    data_edge_address: routing.address,
+    checked_at: Date.now(),
+  };
+  writeBillingCache(cache);
+  return routing;
 }
