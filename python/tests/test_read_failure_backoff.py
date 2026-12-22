@@ -392,7 +392,7 @@ def test_deferred_drain_does_not_announce_recovery_or_reset_the_latch():
 
 def test_recovery_notice_still_sent_when_the_queue_is_empty():
     client = _Q()
-    client.queue.take(10)  # nothing queued
+    client.queue.finish(client.queue.take(10))  # nothing queued
     state = MagicMock()
     state.write_quota_announced = True
     read_backoff.record_failure("HTTP 502")
@@ -404,7 +404,7 @@ def test_recovery_notice_still_sent_when_the_queue_is_empty():
 def test_empty_queue_drain_logs_nothing_while_backing_off(tmp_path, monkeypatch, caplog):
     monkeypatch.setenv("TOTALRECLAW_STATE_DIR", str(tmp_path))
     client = _Q()
-    client.queue.take(10)
+    client.queue.finish(client.queue.take(10))
     read_backoff.record_failure("HTTP 502")
     with caplog.at_level(logging.INFO, logger="totalreclaw"):
         assert lifecycle.drain_pending_stores(MagicMock(), client) == 0

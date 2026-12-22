@@ -38,15 +38,17 @@ embedding (the drain recomputes it), so the file stays small, and with an
 from __future__ import annotations
 
 import dataclasses
+import contextlib
 import json
 import logging
 import re
 import time
+import uuid
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Iterator, Optional
 
 from ..forget_guard import _state_dir
-from ..local_files import EntryFile
+from ..local_files import EntryFile, LockBusy, heartbeat
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +71,22 @@ _FACT_KEYS = (
     # after the replacement lands (internal#804). Older entries lack it.
     "existingFactId",
 )
+
+#: A claim older than this is void: its process is taken to be gone.
+CLAIM_TTL_S = 600.0
+CLAIM_REFRESH_S = 200.0
+
+
+def _claim_token(entry: dict) -> Optional[str]:
+    claim = entry.get("claim")
+    return claim.get("token") if isinstance(claim, dict) else None
+
+
+def _claimed(entry: dict, now: float) -> bool:
+    claim = entry.get("claim")
+    at = claim.get("at") if isinstance(claim, dict) else None
+    return isinstance(at, (int, float)) and abs(now - at) < CLAIM_TTL_S
+
 
 #: ``extracted_at`` format, the same as the write path's own timestamps.
 _TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%S.000Z"
@@ -137,6 +155,7 @@ class PendingStoreQueue:
     # -- public API ---------------------------------------------------------
 
     def count(self) -> int:
+        """Entries waiting, claimed ones included."""
         return len(self._load())
 
     def add(
@@ -172,31 +191,91 @@ class PendingStoreQueue:
                 new.append(entry)
         if not new:
             return 0
-        with self._file.lock():
-            entries = self._load() + new
-            overflow = len(entries) - self.MAX_ENTRIES
-            if overflow > 0:
-                logger.warning(
-                    "pending store: queue full (%d); dropping the %d oldest fact(s)",
-                    self.MAX_ENTRIES, overflow,
-                )
-                entries = entries[overflow:]
-            return len(new) if self._save(entries) else 0
+        try:
+            with self._file.lock():
+                entries = self._load() + new
+                overflow = len(entries) - self.MAX_ENTRIES
+                if overflow > 0:
+                    logger.warning(
+                        "pending store: queue full (%d); dropping the %d oldest fact(s)",
+                        self.MAX_ENTRIES, overflow,
+                    )
+                    entries = entries[overflow:]
+                return len(new) if self._save(entries) else 0
+        except LockBusy as e:
+            logger.warning("pending store: %s; %d fact(s) not queued", e, len(new))
+            return 0
 
     def take(self, limit: int) -> list[dict]:
-        """Remove and return up to *limit* entries, oldest first. Hand back
-        any that were not stored with :meth:`put_back`."""
-        with self._file.lock():
-            entries = self._load()
-            if not entries or limit <= 0:
-                return []
-            taken, rest = entries[:limit], entries[limit:]
-            if not self._save(rest):
-                return []
-            return taken
+        """Claim and return up to *limit* entries, oldest first. They stay in
+        the file until :meth:`finish`; hand back any that were not stored with
+        :meth:`put_back`. An entry that gets neither (the process was killed)
+        is taken again after :data:`CLAIM_TTL_S`."""
+        try:
+            with self._file.lock():
+                entries = self._load()
+                now = time.time()
+                token = uuid.uuid4().hex
+                taken = [e for e in entries if not _claimed(e, now)][: max(limit, 0)]
+                for entry in taken:
+                    entry["claim"] = {"token": token, "at": now}
+                if not taken or not self._save(entries):
+                    return []
+                return [dict(e) for e in taken]
+        except LockBusy as e:
+            logger.warning("pending store: %s; nothing taken", e)
+            return []
 
     def put_back(self, entries: list[dict]) -> None:
-        """Return *entries* to the front of the queue, in order."""
-        if entries:
+        """Release claimed *entries* where they are, with their changes. An
+        entry already released or finished is ignored; one that was never taken
+        is added at the front."""
+        if not entries:
+            return
+        try:
             with self._file.lock():
-                self._save((list(entries) + self._load())[: self.MAX_ENTRIES])
+                stored = self._load()
+                new = []
+                for entry in entries:
+                    token = _claim_token(entry)
+                    back = {k: v for k, v in entry.items() if k != "claim"}
+                    if token is None:
+                        new.append(back)
+                        continue
+                    for i, old in enumerate(stored):
+                        if _claim_token(old) == token and old.get("fact") == entry.get("fact"):
+                            stored[i] = back
+                            break
+                self._save((new + stored)[: self.MAX_ENTRIES])
+        except LockBusy as e:
+            logger.warning("pending store: %s; the entries are tried again later", e)
+
+    def finish(self, entries: list[dict]) -> None:
+        """Remove the *entries* whose claim is still held: their work is done."""
+        tokens = {_claim_token(e) for e in entries} - {None}
+        if not tokens:
+            return
+        try:
+            with self._file.lock():
+                stored = self._load()
+                kept = [e for e in stored if _claim_token(e) not in tokens]
+                if len(kept) != len(stored):
+                    self._save(kept)
+        except LockBusy as e:
+            logger.warning("pending store: %s; the entries are tried again later", e)
+
+    @contextlib.contextmanager
+    def holding(self, entries: list[dict]) -> Iterator[None]:
+        """Keep the claim on *entries* fresh while they are being stored."""
+        tokens = {_claim_token(e) for e in entries} - {None}
+
+        def refresh() -> None:
+            with self._file.lock():
+                stored = self._load()
+                for entry in stored:
+                    if _claim_token(entry) in tokens:
+                        entry["claim"]["at"] = time.time()
+                self._save(stored)
+
+        with heartbeat(refresh, CLAIM_REFRESH_S):
+            yield

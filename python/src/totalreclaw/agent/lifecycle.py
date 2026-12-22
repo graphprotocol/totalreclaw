@@ -50,7 +50,7 @@ from .loop_runner import (
     InterpreterShutdownError,
     is_interpreter_shutdown_error,
 )
-from .pending_drain import enqueue_messages, is_durable
+from .pending_drain import discard_record, enqueue_messages, is_durable, release_record
 from .pending_store import PendingStoreQueue
 from .write_quota import (
     fill_write_quota_details,
@@ -792,13 +792,16 @@ def _requeue_after_llm_outage(
 
 def requeue_batch_after_outage(
     state: "AgentState", messages: list[dict], session_id: Optional[str], prior_attempts: int,
-    crystal: bool = False, source_at: Optional[str] = None,
+    crystal: bool = False, source_at: Optional[str] = None, token: Optional[str] = None,
 ) -> bool:
     """Count one failed attempt for a drained batch the session-start drain did
     not try (the LLM was just down) and put it back on the pending queue.
 
     Returns ``False`` when the batch was dropped instead: the attempt limit was
     reached, there is no owner, or the queue write failed (each logged WARNING).
+
+    With ``token`` (a claimed batch) the record is changed where it is, or
+    removed at the attempt limit.
     """
     attempt = prior_attempts + 1
     n = len(messages)
@@ -807,7 +810,11 @@ def requeue_batch_after_outage(
             "auto-extraction gave up: LLM upstream outage on %d attempts in a row; "
             "%d queued messages not extracted", attempt, n,
         )
+        if token:
+            discard_record(token, vault=_local_vault(state))
         return False
+    if token:
+        return release_record(token, attempts=attempt, vault=_local_vault(state))
     owner = _owner_address(state)
     if not owner:
         logger.warning(
@@ -2210,11 +2217,14 @@ def drain_pending_stores(
     if not entries:
         return 0
     try:
-        return _drain_entries(state, client, queue, entries)
+        with queue.holding(entries):
+            stored = _drain_entries(state, client, queue, entries)
     except Exception as e:  # incl. InterpreterShutdownError before any write
         logger.warning("pending store: drain failed before writing (%s); facts kept", e)
         queue.put_back(entries)
         return 0
+    queue.finish(entries)  # what was not put back is stored or dropped
+    return stored
 
 
 def _decode_legacy_queued_importance(fact: dict) -> None:

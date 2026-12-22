@@ -14,8 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Old files are imported automatically, and again if an older client writes them again. Entries are merged; an old file never replaces the sealed one. The new file is written, fsynced and read back before the old one is removed. An old file with an unexpected shape is left alone or kept aside. Queued turns of another account stay until that account is configured.
   - A file that does not open is never overwritten or treated as empty: it is renamed aside (`*.unreadable-*`, mode 0600) and logged. A damaged forget ledger is reported on every check; saving continues.
   - With an older core, the ledger and the pending store keep the old names and format, sealed files are left untouched, and queued turns are held in memory only (lost when the process exits). Without a vault key nothing is written either.
+  - A queued batch or fact is no longer removed before its work is done: it stays in the file with a claim. A killed process costs a repeat, not a loss. A batch whose process was killed is taken again after 10 minutes.
+  - A read error never moves or replaces a file. A lock is waited for at most 5 seconds. State and lock files are never followed through links.
+  - If the disk is full, a new batch is kept in memory and the queue is not rewritten again for 1, 5, then 15 minutes.
+  - The import of the old plaintext queue will be removed in Hermes 2.9.0. Lines it cannot use are kept sealed.
   - The queue is now bounded: 500 batches and 8 MiB; the oldest are dropped with a warning. Before, it had no limit.
-  - State files are 0600 in a 0700 directory.
+  - State files are 0600. A state directory the client creates is 0700; an existing one keeps its mode.
 
 ### Changed
 

@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
 
 from .fact_ids import to_payload_id
-from .local_files import EntryFile
+from .local_files import EntryFile, LockBusy
 
 logger = logging.getLogger(__name__)
 
@@ -522,6 +522,10 @@ class ForgetLedger:
                 stamp = self._file.stamp()
             except OSError:
                 stamp = None
+            if self._file.blocked:
+                # Read again at the next call; keep what was read before.
+                stamp = None
+                entries = entries or self._entries or []
             self._entries, self._stamp = entries, stamp
         if self.unreadable:
             logger.warning(
@@ -557,10 +561,14 @@ class ForgetLedger:
         entry: dict[str, Any] = {"id": fact_id, "text": text, "at": int(time.time())}
         if embedding:
             entry["embedding"] = [round(float(x), 6) for x in embedding]
-        with self._file.lock():
-            entries = [e for e in self._load() if e.get("id") != fact_id]
-            entries.append(entry)
-            return self._save(entries)
+        try:
+            with self._file.lock():
+                entries = [e for e in self._load() if e.get("id") != fact_id]
+                entries.append(entry)
+                return self._save(entries)
+        except LockBusy as e:
+            logger.warning("forget ledger: %s; entry not recorded", e)
+            return False
 
     def match(self, text: str, embedding: Optional[Sequence[float]] = None) -> Optional[dict]:
         """The forgotten entry *text* restates, or ``None``."""
@@ -574,17 +582,21 @@ class ForgetLedger:
         the fact back; see :func:`forget_release_ids`). Returns
         ``(dropped, total)``: how many entries were dropped and how many the
         ledger held before."""
-        with self._file.lock():
-            entries = self._load()
-            if not entries:
-                return 0, 0
-            total = len(entries)
-            gone = set(forget_release_ids(text, embedding, entries))
-            kept = [e for e in entries if e.get("id") not in gone]
-            dropped = total - len(kept)
-            if dropped:
-                self._save(kept)
-            return dropped, total
+        try:
+            with self._file.lock():
+                entries = self._load()
+                if not entries:
+                    return 0, 0
+                total = len(entries)
+                gone = set(forget_release_ids(text, embedding, entries))
+                kept = [e for e in entries if e.get("id") not in gone]
+                dropped = total - len(kept)
+                if dropped:
+                    self._save(kept)
+                return dropped, total
+        except LockBusy as e:
+            logger.warning("forget ledger: %s; nothing released", e)
+            return 0, len(self._load())
 
     def release(self, text: str, embedding: Optional[Sequence[float]] = None) -> int:
         """Like :meth:`release_counts`, returning only how many entries were
@@ -598,10 +610,14 @@ class ForgetLedger:
         wanted = {i for i in ids if i}
         if not wanted:
             return 0
-        with self._file.lock():
-            entries = self._load()
-            kept = [e for e in entries if e.get("id") not in wanted]
-            dropped = len(entries) - len(kept)
-            if dropped:
-                self._save(kept)
-            return dropped
+        try:
+            with self._file.lock():
+                entries = self._load()
+                kept = [e for e in entries if e.get("id") not in wanted]
+                dropped = len(entries) - len(kept)
+                if dropped:
+                    self._save(kept)
+                return dropped
+        except LockBusy as e:
+            logger.warning("forget ledger: %s; nothing released", e)
+            return 0

@@ -190,33 +190,40 @@ def test_migration_leaves_another_accounts_records(home):
     assert not legacy.exists()
 
 
+def staged(path: Path) -> Path:
+    return path.with_name(path.name + ".importing")
+
+
+def kept_text(path: Path) -> str:
+    """A sealed aside copy of bad old-queue lines."""
+    return bytes(totalreclaw_core.open_local_file(KEY, "pending-extract", EOA, path.read_bytes())).decode()
+
+
 def test_migration_keeps_unreadable_lines_aside(home, caplog):
     legacy = legacy_queue(home, record(EOA, "good"), '{"owner": "cut off ' + SECRET)
     with caplog.at_level(logging.DEBUG):
         assert texts(pd.drain_pending(EOA, vault=VAULT)) == ["good"]
     assert not legacy.exists()
     (aside,) = state_dir(home).glob(".pending_extract.jsonl.unreadable-*")
-    assert SECRET in aside.read_text() and mode(aside) == 0o600
-    assert "good" not in aside.read_text()
-    assert SECRET not in caplog.text
+    assert SECRET in kept_text(aside) and mode(aside) == 0o600
+    assert "good" not in kept_text(aside)
+    assert SECRET.encode() not in aside.read_bytes() and SECRET not in caplog.text
 
 
-def test_unreadable_old_queue_is_renamed_aside(home, monkeypatch, caplog):
+def test_an_old_queue_that_cannot_be_read_is_left_alone(home, monkeypatch, caplog):
     legacy = legacy_queue(home, record(EOA, SECRET))
-    real = Path.read_bytes
+    before = legacy.read_bytes()
 
-    def boom(self):
-        if self == legacy:
-            raise PermissionError("no")
-        return real(self)
+    def boom(path):
+        raise PermissionError("no")
 
-    monkeypatch.setattr(Path, "read_bytes", boom)
-    with caplog.at_level(logging.WARNING):
-        assert pd.drain_pending(EOA, vault=VAULT) == []
-    monkeypatch.setattr(Path, "read_bytes", real)
-    (aside,) = state_dir(home).glob(".pending_extract.jsonl.unreadable-*")
-    assert SECRET in aside.read_text() and mode(aside) == 0o600
-    assert not legacy.exists() and SECRET not in caplog.text
+    with monkeypatch.context() as m:
+        m.setattr(pd, "read_regular", boom)
+        with caplog.at_level(logging.WARNING):
+            assert pd.drain_pending(EOA, vault=VAULT) == []
+    assert legacy.read_bytes() == before and SECRET not in caplog.text
+    assert not list(state_dir(home).glob("*.unreadable-*"))
+    assert texts(pd.drain_pending(EOA, vault=VAULT)) == [SECRET]
 
 
 @pytest.mark.parametrize("crash_at", ["before_new_file", "before_old_removed"])
@@ -234,7 +241,7 @@ def test_migration_crash_loses_nothing(home, monkeypatch, crash_at):
         real = Path.unlink
 
         def crash(self, *a, **kw):
-            if self == legacy:
+            if self == staged(legacy):
                 raise Crash()
             return real(self, *a, **kw)
         monkeypatch.setattr(Path, "unlink", crash)
@@ -242,7 +249,7 @@ def test_migration_crash_loses_nothing(home, monkeypatch, crash_at):
         pd.drain_pending(EOA, vault=VAULT)
     monkeypatch.undo()
     monkeypatch.setenv("HOME", str(home))
-    assert legacy.exists()
+    assert (legacy if crash_at == "before_new_file" else staged(legacy)).exists()
     assert sealed_queue(home).exists() == (crash_at == "before_old_removed")
 
     assert texts(pd.drain_pending(EOA, vault=VAULT)) == ["one " + SECRET, "two " + SECRET]
@@ -270,7 +277,7 @@ def test_old_records_with_another_shape_are_not_imported(home, bad):
     legacy_queue(home, bad, record(EOA, "good"))
     assert texts(pd.drain_pending(EOA, vault=VAULT)) == ["good"]
     (aside,) = state_dir(home).glob(".pending_extract.jsonl.unreadable-*")
-    assert json.loads(aside.read_text()) == bad
+    assert json.loads(kept_text(aside)) == bad
 
 
 def test_old_queue_stays_until_the_new_file_reads_back(home, monkeypatch):
@@ -281,7 +288,7 @@ def test_old_queue_stays_until_the_new_file_reads_back(home, monkeypatch):
 
     monkeypatch.setattr(local_files, "write_atomic", garbled)
     assert pd.drain_pending(EOA, vault=VAULT) == []
-    assert legacy.exists()
+    assert staged(legacy).exists()
 
 
 def test_batches_queued_while_the_interpreter_shuts_down_are_sealed(home):
@@ -494,7 +501,7 @@ def test_crash_during_import_loses_nothing(home, monkeypatch, role, crash_at):
         real = Path.unlink
 
         def crash(*args, **kwargs):
-            if crash_at == "before_new_file" or args[0] == old:
+            if crash_at == "before_new_file" or args[0] == staged(old):
                 raise Crash()
             return real(*args, **kwargs)
 
@@ -504,7 +511,7 @@ def test_crash_during_import_loses_nothing(home, monkeypatch, role, crash_at):
             m.setattr(Path, "unlink", crash)
         with pytest.raises(Crash):
             read(make())
-    assert old.exists()
+    assert old.exists() or staged(old).exists()
     assert read(make()) == expected
     assert not old.exists() and opened(role, new) == doc
 
@@ -520,7 +527,7 @@ def test_old_file_stays_until_the_new_one_reads_back(home, monkeypatch, role):
 
     monkeypatch.setattr(local_files, "write_atomic", garbled)
     assert read(make()) == expected
-    assert old.exists()
+    assert staged(old).exists()
 
 
 @pytest.mark.parametrize("role", KINDS)
@@ -578,27 +585,20 @@ def test_a_ledger_from_a_newer_version_is_not_touched(home, caplog):
     assert new.read_bytes() == b"TRLF\x02newer" and lg.unreadable and "cannot be read" in caplog.text
 
 
-def test_a_file_that_cannot_be_read_or_renamed_is_never_overwritten(home, monkeypatch):
+def test_a_file_that_cannot_be_read_is_never_overwritten(home, monkeypatch):
     lg = ledger()
     lg.record("f1", SECRET)
     new = lg.path
     before = new.read_bytes()
-    real = Path.read_bytes
-    real_replace = os.replace
+    real = local_files.read_regular
 
-    def no_read(self):
-        if self == new:
+    def no_read(path):
+        if path == new:
             raise PermissionError("no")
-        return real(self)
-
-    def no_rename(src, dst):
-        if Path(src) == new:
-            raise PermissionError("no")
-        return real_replace(src, dst)
+        return real(path)
 
     with monkeypatch.context() as m:
-        m.setattr(Path, "read_bytes", no_read)
-        m.setattr(os, "replace", no_rename)
+        m.setattr(local_files, "read_regular", no_read)
         other = ledger()
         assert other.record("f2", "another") is False and other.unreadable
     assert new.read_bytes() == before

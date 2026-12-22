@@ -9,7 +9,7 @@ This worker moves the drain off the session-start path:
 
 * One daemon thread per process, started idempotently by ``on_session_start``
   and after a finalize journals a batch (modelled on ``_MirrorWorker``).
-* One batch at a time (``drain_pending(limit=1)``), on a DEDICATED copy of the
+* One batch at a time (``claim_pending(limit=1)``), on a DEDICATED copy of the
   live state, so the live session's message buffer is never touched.
 * Honours the relay read pause and the read-failure backoff: it waits and
   drains nothing while reads are blocked.
@@ -21,8 +21,8 @@ This worker moves the drain off the session-start path:
   user was active within the last 20 s, so it drains between turns.
 * A batch that was queued again (reads paused again, LLM outage) is retried
   after a pause, a bounded number of times per run.
-* At-least-once: ``_drain_batches`` journals the batch back under a token
-  before any LLM work, so a kill mid-batch leaves it queued.
+* At-least-once: the batch is claimed, not removed, until its work is done,
+  so a kill mid-batch leaves it queued.
 
 ``TOTALRECLAW_PENDING_DRAIN_WORKER=off`` disables the worker; the session-start
 drain then runs inline as before.
@@ -39,7 +39,7 @@ from datetime import datetime, timezone
 from typing import Callable, Optional
 
 from totalreclaw import read_backoff
-from totalreclaw.agent.pending_drain import drain_pending, has_pending, pending_summary
+from totalreclaw.agent.pending_drain import claim_pending, has_pending, pending_summary
 
 logger = logging.getLogger(__name__)
 
@@ -286,7 +286,7 @@ class DrainWorker:
         from totalreclaw.hermes import hooks
 
         vault = _local_vault(live_state)
-        batches = drain_pending(owners, with_meta=True, limit=1, vault=vault)
+        batches = claim_pending(owners, limit=1, vault=vault)
         if not batches:
             return None
         wstate = make_worker_state(live_state)

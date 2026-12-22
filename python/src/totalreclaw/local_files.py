@@ -7,6 +7,15 @@ a lock shared by every process, atomic 0600 writes in a 0700 directory,
 setting an unreadable file aside without losing it, and importing the files
 older versions wrote.
 
+Rules:
+
+- A file is put aside only after its content was read and did not open. Any
+  read error, a busy lock or something that is not a regular file leaves it
+  "blocked": kept, not written, tried again at the next call.
+- State and lock files are opened without following links and without blocking.
+- An old file is renamed to ``<name>.importing`` before it is imported, because
+  a version that takes no lock (Hermes 2.6.0) may write it at any moment.
+
 Names, one per role and EOA (lowercase), in the state directory:
 ``forget-ledger-<eoa>.sealed``, ``pending-store-<eoa>.sealed`` and
 ``pending-extract-<eoa>.sealed``. The old names are never written by a version
@@ -22,8 +31,10 @@ import json
 import logging
 import os
 import re
+import stat
 import tempfile
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterator, Optional
@@ -38,6 +49,15 @@ logger = logging.getLogger(__name__)
 _MAGIC = b"TRLF"
 _VERSION = 1
 _ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}")
+
+#: How long a caller waits for a state file's lock before the file is blocked.
+LOCK_TIMEOUT_S = 5.0
+#: Temp files of a write that was killed are removed after this long.
+STALE_TEMP_S = 3600.0
+
+
+class LockBusy(OSError):
+    """The lock of a state file cannot be taken."""
 
 
 @dataclass(frozen=True)
@@ -73,53 +93,129 @@ _LOCKS_GUARD = threading.Lock()
 _HELD = threading.local()
 
 
+def open_regular(path: Path, flags: int, mode: int = 0o600) -> int:
+    """``os.open`` for a state or lock file: no symlinks, never blocks, regular
+    files only. Raises ``OSError``."""
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(str(path), flags, mode)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"{Path(path).name} is not a regular file")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def read_regular(path: Path) -> bytes:
+    with os.fdopen(open_regular(path, os.O_RDONLY), "rb") as fh:
+        return fh.read()
+
+
+def lexists(path: Path) -> bool:
+    return os.path.lexists(str(path))
+
+
 @contextlib.contextmanager
 def file_lock(lock_path: Path) -> Iterator[None]:
-    """Exclusive lock across threads and processes. Reentrant. A lock file that
-    cannot be opened leaves the in-process lock only (never blocks a chat)."""
+    """Exclusive lock across threads and processes. Reentrant. Raises
+    :class:`LockBusy` when it cannot be taken within :data:`LOCK_TIMEOUT_S`;
+    the caller then leaves the file alone."""
     name = str(lock_path)
     with _LOCKS_GUARD:
         lock = _LOCKS.setdefault(name, threading.RLock())
-    with lock:
+    deadline = time.monotonic() + LOCK_TIMEOUT_S
+    if not lock.acquire(timeout=LOCK_TIMEOUT_S):
+        raise LockBusy(f"{lock_path.name} is busy")
+    try:
         held = getattr(_HELD, "names", None)
         if held is None:
             held = _HELD.names = set()
         if name in held:
             yield
             return
-        fh = None
+        fd = None
         if fcntl is not None:
             try:
                 make_private_dir(lock_path.parent)
-                fh = os.fdopen(os.open(name, os.O_RDWR | os.O_CREAT, 0o600), "a")
-                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+                fd = open_regular(lock_path, os.O_RDWR | os.O_CREAT)
+                while True:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.02)
             except OSError as e:
-                logger.debug("local files: lock unavailable: %s", e)
-                if fh is not None:
-                    fh.close()
-                    fh = None
+                if fd is not None:
+                    os.close(fd)
+                raise LockBusy(f"cannot lock {lock_path.name} ({type(e).__name__})") from e
         held.add(name)
         try:
             yield
         finally:
             held.discard(name)
-            if fh is not None:
-                fh.close()  # closing releases the flock
+            if fd is not None:
+                try:
+                    # Unlock first: a forked child shares the open file.
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                finally:
+                    os.close(fd)
+    finally:
+        lock.release()
+
+
+@contextlib.contextmanager
+def heartbeat(refresh: Callable[[], None], interval_s: float) -> Iterator[None]:
+    """Call *refresh* every *interval_s* while the block runs (best effort)."""
+    stop = threading.Event()
+
+    def run() -> None:
+        while not stop.wait(interval_s):
+            try:
+                refresh()
+            except Exception as e:  # noqa: BLE001
+                logger.debug("local files: refresh failed: %s", type(e).__name__)
+
+    thread = threading.Thread(target=run, name="totalreclaw-claim", daemon=True)
+    try:
+        thread.start()
+    except RuntimeError:  # interpreter shutting down
+        thread = None
+    try:
+        yield
+    finally:
+        stop.set()
+        if thread is not None:
+            thread.join(LOCK_TIMEOUT_S)
 
 
 # -- files ------------------------------------------------------------------
 
 
 def make_private_dir(directory: Path) -> None:
+    """Create *directory* with mode 0700. An existing one keeps its mode."""
+    if directory.is_dir():
+        return
     directory.mkdir(parents=True, exist_ok=True)
     with contextlib.suppress(OSError):
         os.chmod(directory, 0o700)
+
+
+def remove_stale_temps(path: Path) -> None:
+    """Remove temp files a killed :func:`write_atomic` of *path* left behind."""
+    for tmp in path.parent.glob(path.name + ".*.tmp"):
+        with contextlib.suppress(OSError):
+            if time.time() - tmp.lstat().st_mtime > STALE_TEMP_S:
+                tmp.unlink()
 
 
 def write_atomic(path: Path, data: bytes) -> None:
     """Replace *path* with *data*: unique 0600 temp file, fsync, rename, fsync
     the directory. Raises ``OSError``; the old file is then untouched."""
     make_private_dir(path.parent)
+    remove_stale_temps(path)
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as fh:
@@ -145,14 +241,12 @@ def aside_path(path: Path, data: bytes) -> Path:
     return path.with_name(f"{path.name}.unreadable-{hashlib.sha256(data).hexdigest()[:12]}")
 
 
-def set_aside(path: Path) -> bool:
-    """Rename an unreadable file out of the way, mode 0600. Never logs content."""
+def set_aside(path: Path, name_as: Optional[Path] = None) -> bool:
+    """Rename a file whose content does not open out of the way, mode 0600.
+    False (and no rename) when it cannot be read. Never logs content."""
     try:
-        try:
-            tag = path.read_bytes()
-        except OSError:
-            tag = os.urandom(16)
-        target = aside_path(path, tag)
+        data = read_regular(path)
+        target = aside_path(name_as or path, data)
         with contextlib.suppress(OSError):
             os.chmod(path, 0o600)
         os.replace(path, target)
@@ -190,22 +284,24 @@ class SealedFile:
 
     def foreign_on_disk(self) -> bool:
         try:
-            with open(self.path, "rb") as fh:
+            with os.fdopen(open_regular(self.path, os.O_RDONLY), "rb") as fh:
                 return self._foreign(fh.read(len(_MAGIC) + 1))
         except OSError:
             return False
 
     def read(self) -> tuple[str, Optional[bytes]]:
         """``("ok", plaintext)``, ``("missing", None)``, or ``("blocked", None)``
-        for a file that exists, cannot be read and must not be overwritten.
-        A file that does not open is renamed aside and reads as missing."""
+        for a file that exists, cannot be used now and must not be overwritten.
+        A file that was read and does not open is renamed aside and reads as
+        missing."""
+        remove_stale_temps(self.path)
         try:
-            data = self.path.read_bytes()
+            data = read_regular(self.path)
         except FileNotFoundError:
             return "missing", None
         except OSError as e:
-            logger.warning("local files: cannot read %s (%s)", self.path.name, type(e).__name__)
-            return ("missing", None) if set_aside(self.path) else ("blocked", None)
+            logger.warning("local files: cannot read %s (%s); left as it is", self.path.name, type(e).__name__)
+            return "blocked", None
         if self._foreign(data):
             logger.warning(
                 "local files: %s needs a newer totalreclaw-core; leaving it untouched", self.path.name
@@ -250,6 +346,7 @@ class EntryFile:
     ) -> None:
         self._sealed = SealedFile(path, key, role, owner)
         self._legacy = Path(legacy_path)
+        self._staged = self._legacy.with_name(self._legacy.name + ".importing")
         self._key = key
         self._identity = identity
         self._order = order
@@ -267,12 +364,17 @@ class EntryFile:
     def lock(self):
         return file_lock(self._lock_path)
 
+    @property
+    def blocked(self) -> bool:
+        """True after a call that could not read or lock a file. Try again."""
+        return self._sealed_stuck or self._legacy_stuck
+
     def stamp(self) -> tuple:
-        """Changes when either file does. Raises ``OSError``."""
+        """Changes when a file does. Raises ``OSError``."""
         out = []
-        for path in (self._sealed.path, self._legacy):
+        for path in (self._sealed.path, self._legacy, self._staged):
             try:
-                st = path.stat()
+                st = path.lstat()
                 out.append((st.st_mtime_ns, st.st_size, st.st_ino))
             except FileNotFoundError:
                 out.append(None)
@@ -288,7 +390,8 @@ class EntryFile:
             or self._sealed_stuck
             or self._legacy_stuck
             or sealed.foreign_on_disk()
-            or (not sealed.sealable and sealed.path != self._legacy and sealed.path.exists())
+            or (not sealed.sealable and sealed.path != self._legacy and lexists(sealed.path))
+            or (not sealed.sealable and lexists(self._staged))
             or has_aside_copy(sealed.path)
             or has_aside_copy(self._legacy)
         )
@@ -305,64 +408,96 @@ class EntryFile:
     def _dump(self, entries: list[dict]) -> bytes:
         return json.dumps({"v": 1, "entries": entries}, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
-    def _read_legacy(self) -> Optional[list[dict]]:
+    def _read_old(self, path: Path) -> Optional[list[dict]]:
+        """The entries of a file in the older format. ``None`` when there is no
+        file or it cannot be used (then it is left, blocked or put aside)."""
         self._bad_legacy_shape = False
         self._legacy_stuck = False
         try:
-            data = self._legacy.read_bytes()
+            data = read_regular(path)
         except FileNotFoundError:
             return None
-        except OSError:
-            self._legacy_stuck = not set_aside(self._legacy)
+        except OSError as e:
+            self._legacy_stuck = True
+            logger.warning("local files: cannot read %s (%s); left as it is", path.name, type(e).__name__)
             return None
         try:
             from .crypto import decrypt
 
             plaintext = decrypt(data.decode("ascii").strip(), self._key).encode("utf-8")
         except Exception:  # noqa: BLE001 - wrong key or damaged
-            self._legacy_stuck = not set_aside(self._legacy)
+            self._legacy_stuck = not set_aside(path, name_as=self._legacy)
             return None
         entries = self._parse(plaintext)
         if entries is None:
             # The old format binds nothing to the file, so anything sealed with
             # the vault key decrypts. Not this file's shape: leave it alone.
             self._bad_legacy_shape = True
-            logger.warning("local files: %s is not in the expected shape; left as it is", self._legacy.name)
+            logger.warning("local files: %s is not in the expected shape; left as it is", path.name)
         return entries
 
     def load(self) -> list[dict]:
         """Every readable entry. Imports the old file when this install can seal."""
-        with self.lock():
-            if not self._sealed.sealable:
-                return self._read_legacy() or []
-            status, plaintext = self._sealed.read()
-            self._sealed_stuck = status == "blocked"
-            if status == "blocked":
-                return []
-            entries: list[dict] = []
-            if status == "ok":
-                parsed = self._parse(plaintext)
-                if parsed is None:
-                    set_aside(self._sealed.path)
-                else:
-                    entries = parsed
-            old = self._read_legacy()
-            if old is None:
+        try:
+            with self.lock():
+                return self._load_locked()
+        except LockBusy as e:
+            logger.warning("local files: %s; not read this time", e)
+            self._sealed_stuck = self._legacy_stuck = True
+            return []
+
+    def _load_locked(self) -> list[dict]:
+        if not self._sealed.sealable:
+            self._sealed_stuck = False
+            return self._read_old(self._legacy) or []
+        status, plaintext = self._sealed.read()
+        self._sealed_stuck = status == "blocked"
+        self._legacy_stuck = False
+        if status == "blocked":
+            return []
+        entries: list[dict] = []
+        if status == "ok":
+            parsed = self._parse(plaintext)
+            if parsed is None:
+                set_aside(self._sealed.path)
+            else:
+                entries = parsed
+        # A leftover of an import that was cut short first, then the old file.
+        if lexists(self._staged):
+            entries, status, done = self._import(entries, status)
+            if not done:
                 return entries
-            known = {self._identity(e) for e in entries}
-            added = [e for e in old if self._identity(e) not in known]
-            merged = sorted(entries + added, key=self._order) if added else entries
+        if lexists(self._legacy) and self._read_old(self._legacy) is not None:
             try:
-                if added or status != "ok":
-                    self._sealed.write_verified(self._dump(merged))
-                self._legacy.unlink(missing_ok=True)
-                logger.warning(
-                    "local files: imported %d of %d entries from %s. After the upgrade itself, this "
-                    "means an older client still writes it.", len(added), len(old), self._legacy.name,
-                )
+                os.replace(self._legacy, self._staged)
             except OSError as e:
+                self._legacy_stuck = True
                 logger.warning("local files: cannot import %s yet (%s)", self._legacy.name, type(e).__name__)
-            return merged
+                return entries
+            entries, status, _ = self._import(entries, status)
+        return entries
+
+    def _import(self, entries: list[dict], status: str) -> tuple[list[dict], str, bool]:
+        """Merge the staged old file into the sealed one and remove it.
+        Returns ``(entries, status of the sealed file, finished)``."""
+        old = self._read_old(self._staged)
+        if old is None:
+            return entries, status, not lexists(self._staged)
+        known = {self._identity(e) for e in entries}
+        added = [e for e in old if self._identity(e) not in known]
+        merged = sorted(entries + added, key=self._order) if added else entries
+        try:
+            if added or status != "ok":
+                self._sealed.write_verified(self._dump(merged))
+            self._staged.unlink(missing_ok=True)
+        except OSError as e:
+            logger.warning("local files: cannot import %s yet (%s)", self._legacy.name, type(e).__name__)
+            return merged, status, False
+        logger.warning(
+            "local files: imported %d of %d entries from %s. After the upgrade itself, this "
+            "means an older client still writes it.", len(added), len(old), self._legacy.name,
+        )
+        return merged, "ok", True
 
     def save(self, entries: list[dict], keep_empty: bool) -> None:
         """Replace the entries. Raises ``OSError`` when it cannot."""
