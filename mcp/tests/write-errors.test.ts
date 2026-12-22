@@ -227,11 +227,10 @@ describe('#702 contract gaps', () => {
     expect(def.description.length).toBeLessThanOrEqual(500);
   });
 
-  test('forget description names memory_id, the recall fact_id and the managed-mode limit', () => {
+  test('forget description names memory_id and the recall fact_id', () => {
     const d: string = forgetToolDefinition.description;
     expect(d).toMatch(/memory_id/);
     expect(d).toMatch(/fact_id from a recall result/);
-    expect(d).toMatch(/managed service needs an id/);
     expect(d.length).toBeLessThanOrEqual(500);
   });
 
@@ -397,7 +396,7 @@ describe('forget checks existence first (review finding 2)', () => {
     const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.ts'), 'utf8');
     const f = src.slice(src.indexOf('async function handleForgetSubgraph'));
     expect(f.indexOf('classifyForgetTarget')).toBeGreaterThan(0);
-    expect(f.indexOf('classifyForgetTarget')).toBeLessThan(f.indexOf('encodeFactProtobuf(tombstonePayload)'));
+    expect(f.indexOf('classifyForgetTarget')).toBeLessThan(f.indexOf('completeForget('));
   });
 });
 
@@ -470,14 +469,14 @@ describe('forget lookup tells exists / missing / inactive / failed apart (review
   });
   test('not-found message carries the indexing-lag hint', () => {
     const body = JSON.parse(forgetNotFoundResponse('id1', 'missing').content[0].text);
-    expect(body.error).toMatch(/wait about 20 seconds and retry/);
+    expect(body.next_step).toMatch(/wait about 20 seconds and retry/);
   });
   test('managed forget uses the error-surfacing lookup and returns the failure response', () => {
     const fs = require('node:fs'); const path = require('node:path');
     const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.ts'), 'utf8');
     const f = src.slice(src.indexOf('async function handleForgetSubgraph'));
     expect(f.slice(0, 2500)).toContain('fetchFactForForget(');
-    expect(f.slice(0, 2500)).toContain('forgetLookupFailedResponse()');
-    expect(f.indexOf('forgetLookupFailedResponse()')).toBeLessThan(f.indexOf('encodeFactProtobuf(tombstonePayload)'));
+    expect(f.slice(0, 2500)).toContain('forgetLookupFailedResponse(');
+    expect(f.indexOf('forgetLookupFailedResponse(')).toBeLessThan(f.indexOf('completeForget('));
   });
 });

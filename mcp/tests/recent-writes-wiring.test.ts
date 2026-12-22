@@ -5,11 +5,16 @@ import path from 'node:path';
 const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.ts'), 'utf-8');
 
 describe('recent-writes wiring in index.ts', () => {
-  test('remember, debrief, crystal debrief and pin deps record their writes', () => {
-    expect((src.match(/recordSubmittedPayloads\(recentWrites,/g) ?? []).length).toBeGreaterThanOrEqual(4);
+  test('remember, debrief, crystal debrief, forget and pin deps record their writes', () => {
+    // sendTracked records what it sends (submitTracked); 5 call sites and the helper.
+    expect((src.match(/\bsendTracked\(/g) ?? []).length).toBeGreaterThanOrEqual(6);
+    expect(src).toContain('return submitTracked({');
   });
   test('forget, lookups and the subgraph lookup are wired', () => {
-    expect(src).toContain('recentWrites.recordTombstone(');
+    const forget = src.slice(src.indexOf('async function handleForgetSubgraph'), src.indexOf('function buildPinDepsFromState'));
+    expect(forget).toContain('submit: (payloads) => sendTracked(state, payloads)');
+    expect(forget).toContain('recentWrites.entriesFor(');
+    expect(forget).toContain('recentWrites.isTombstoned(');
     expect(src).toContain('createRewriteLookup(');
     expect(src).toContain('createForgetLookup(');
     expect(src).toContain('lookupFactById(');

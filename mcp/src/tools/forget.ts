@@ -1,6 +1,4 @@
-import { TotalReclaw } from '@totalreclaw/client';
 import type { ToolContext } from './types.js';
-import { pickMemoryId } from './helpers.js';
 import { FORGET_TOOL_DESCRIPTION } from '../prompts.js';
 import { VALID_MEMORY_SCOPES } from '../v1-types.js';
 import { blobIsPinned } from '../claims-helper.js';
@@ -35,7 +33,7 @@ export const forgetToolDefinition = {
       memory_id: {
         type: 'string',
         description:
-          'The ID of a specific memory to forget (from a prior totalreclaw_recall result). Preferred over `query` — avoids over-deletion.',
+          'The ID of a specific memory to forget (from a prior totalreclaw_recall result). Required.',
       },
       fact_id: {
         type: 'string',
@@ -44,13 +42,13 @@ export const forgetToolDefinition = {
       query: {
         type: 'string',
         description:
-          'Semantic search string — every matching memory (up to 50) is tombstoned. Use sparingly; confirm with the user first.',
+          'Not supported: forget needs a memory_id from totalreclaw_recall.',
       },
       scope: {
         type: 'string',
         enum: [...VALID_MEMORY_SCOPES],
         description:
-          'Optional v1 scope hint for query-based forgets. Not yet enforced server-side, but supplying it lets future versions restrict deletion to one life-domain (e.g. `scope="health"` to forget only diet-related memories). No effect when `fact_id` is given.',
+          'Not used.',
       },
       confirm_token: pinConfirmTokenSchema,
     },
@@ -62,70 +60,25 @@ export const forgetToolDefinition = {
   },
 };
 
+/**
+ * Self-hosted mode. It does not work today (#951), so a forget is an error and
+ * nothing is deleted (spec `complete-forget.md` section 11). The `query` forget
+ * that was here removed up to 50 matches without asking; if the mode returns,
+ * it must only list them.
+ */
+export const SELF_HOSTED_FORGET_ERROR =
+  'Forget is not available in self-hosted mode: self-hosted mode does not work yet. Nothing was deleted.';
+
 export async function handleForget(
-  ctx: ToolContext,
-  args: unknown,
+  _ctx: ToolContext,
+  _args: unknown,
 ): Promise<{ content: Array<{ type: string; text: string }> }> {
-  const client = ctx.client as TotalReclaw;
-  const input = args as ForgetIntput;
-  const memoryId = pickMemoryId(input);
-
-  if (!memoryId && !input.query) {
-    return {
-      content: [{
-        type: 'text',
-        text: JSON.stringify({
-          deleted_count: 0,
-          fact_ids: [],
-          error: 'Either memory_id/fact_id or query must be provided',
-        }),
-      }],
-    };
-  }
-
-  try {
-    const deletedIds: string[] = [];
-
-    if (memoryId) {
-      await client.forget(memoryId);
-      deletedIds.push(memoryId);
-    } else if (input.query) {
-      const results = await client.recall(input.query, 50);
-
-      for (const r of results) {
-        try {
-          await client.forget(r.fact.id);
-          deletedIds.push(r.fact.id);
-        } catch {
-          // Skip failures
-        }
-      }
-    }
-
-    const result: ForgetOutput = {
-      deleted_count: deletedIds.length,
-      fact_ids: deletedIds,
-    };
-
-    return {
-      content: [{
-        type: 'text',
-        text: JSON.stringify(result),
-      }],
-    };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'Unknown error occurred';
-    return {
-      content: [{
-        type: 'text',
-        text: JSON.stringify({
-          deleted_count: 0,
-          fact_ids: [],
-          error: `Failed to forget memories: ${message}`,
-        }),
-      }],
-    };
-  }
+  return {
+    content: [{
+      type: 'text',
+      text: JSON.stringify({ deleted_count: 0, fact_ids: [], error: SELF_HOSTED_FORGET_ERROR }),
+    }],
+  };
 }
 
 /**
@@ -151,13 +104,18 @@ export function forgetNotFoundResponse(
     content: [{
       type: 'text',
       text: JSON.stringify({
+        deleted: false,
         deleted_count: 0,
+        fact_id: factId,
         fact_ids: [],
         not_found: true,
-        error:
-          why === 'inactive'
-            ? `Memory ${factId} was already forgotten; nothing was changed.`
-            : `Memory ${factId} not found; nothing was deleted. Use an id from a totalreclaw_recall result. If it was saved in the last few seconds, wait about 20 seconds and retry (indexing lag).`,
+        ...(why === 'inactive'
+          ? { error: `Memory ${factId} was already forgotten; nothing was changed.` }
+          : {
+              error: 'Memory not found',
+              next_step:
+                'Nothing was deleted. Use an id from a totalreclaw_recall result. If it was saved in the last few seconds, wait about 20 seconds and retry (indexing lag).',
+            }),
         mode: 'subgraph',
       }),
     }],
@@ -165,7 +123,7 @@ export function forgetNotFoundResponse(
 }
 
 /** The existence check itself failed: nothing was deleted, no tombstone was written. */
-export function forgetLookupFailedResponse(): {
+export function forgetLookupFailedResponse(extra: Record<string, unknown> = {}): {
   content: Array<{ type: string; text: string }>;
   isError: true;
 } {
@@ -176,6 +134,7 @@ export function forgetLookupFailedResponse(): {
         deleted_count: 0,
         fact_ids: [],
         error: "Couldn't check whether that memory exists right now; nothing was deleted. Try again.",
+        ...extra,
         mode: 'subgraph',
       }),
     }],
