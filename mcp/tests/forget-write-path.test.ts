@@ -66,6 +66,20 @@ describe('the facts of one remember call', () => {
     expect(r.stored).toEqual(['b']);
   });
 
+  test('a tombstone two facts need stays when only one of them is dropped', async () => {
+    // 0: the old row's tombstone (queued with the first fact), 1 and 2: the facts.
+    const groups = [group('a', 0, 2, { text: SCUBA }), group('b', 2, 3, { needs: [0] })];
+    const r = await run(listed(SCUBA), groups, 3);
+    expect(r.sends).toEqual([[0, 2]]);
+    expect(r.dropped).toEqual(['a']);
+  });
+
+  test('a tombstone nobody is left to need goes with its group', async () => {
+    const groups = [group('a', 0, 2, { text: SCUBA }), group('b', 2, 3, { text: SCUBA, needs: [0] }), group('c', 3, 4)];
+    const r = await run(listed(SCUBA), groups, 4);
+    expect(r.sends).toEqual([[3]]);
+  });
+
   test('every fact dropped and no other payload: nothing is sent', async () => {
     const r = await run(listed(SCUBA), [group('a', 0, 2, { text: SCUBA })], 2);
     expect(r.sends).toEqual([]);

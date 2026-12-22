@@ -32,6 +32,8 @@ export interface FactGroup extends ForgottenCheck {
   end: number;
   /** Entries to take off the list once this fact is stored. */
   releaseIds?: string[];
+  /** Payloads outside [start, end) that it needs too: a tombstone another fact queued. */
+  needs?: number[];
   /**
    * Automatic writes: write the fact again without its reason. A forgotten
    * reason then does not drop the fact.
@@ -79,7 +81,10 @@ export async function sendFactGroups<G extends FactGroup, R extends { success: b
       for (let i = g!.start; i < g!.end; i++) removed.add(i);
       opts.dropped(g!);
     },
-    send: (_kept, blocked) => opts.send((i) => !removed.has(i), blocked),
+    send: (kept, blocked) => {
+      const needed = new Set(kept.flatMap((g) => g?.needs ?? []));
+      return opts.send((i) => !removed.has(i) || needed.has(i), blocked);
+    },
   });
   if (!out) return null;
   const sent = out.sent.filter((g): g is G => g !== null);

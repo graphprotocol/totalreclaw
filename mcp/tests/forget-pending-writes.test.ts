@@ -178,6 +178,22 @@ describe('submitTracked', () => {
     expect(ids(cache.pendingFor(OWNER))).toEqual(['new']);
   });
 
+  test('a removal keeps the pending mark as long as its own (audit T1)', () => {
+    let now = 1_700_000_000_000;
+    const cache = new RecentWrites({ now: () => now });
+    cache.recordPending(OWNER, rec('x'));
+    now += 2 * 60_000;
+    cache.recordTombstone(OWNER, 'x');
+    // 16 minutes after the save, 14 after the removal.
+    now += 14 * 60_000;
+    expect(cache.hides(OWNER, 'x')).toBe(false);
+    expect(ids(cache.pendingFor(OWNER))).toEqual(['x']);
+    // Both marks end together.
+    now += 2 * 60_000;
+    expect(cache.hides(OWNER, 'x')).toBe(false);
+    expect(ids(cache.pendingFor(OWNER))).toEqual([]);
+  });
+
   test('a row that has left cannot be blocked', async () => {
     const cache = new RecentWrites();
     await expect(

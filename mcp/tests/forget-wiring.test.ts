@@ -60,6 +60,16 @@ describe('write guards (spec section 5)', () => {
     expect(remember).not.toContain('forgottenList.remove(');
   });
 
+  test('a replace two facts share: each names it, and the count stays while one is kept', () => {
+    expect(remember).toContain('needs: sharedTombstones(');
+    expect(remember).toContain('!pendingFactMeta.some((m) => m.replacedFactId === g.replaceId)');
+  });
+
+  test('no 0x is cut off a base64 embedding', () => {
+    expect(body('loadDedupCandidates')).toContain('decryptEmbedding(c.encryptedEmbedding, state.encryptionKey)');
+    expect(src).not.toMatch(/encryptedEmbedding\.startsWith\(/);
+  });
+
   test('the forget reads the embedding as written, and marks the target before its first await', () => {
     const forgetBody = body('handleForgetSubgraph');
     expect(forgetBody).toContain('decryptEmbedding: (enc) => decryptEmbedding(enc, state.encryptionKey)');

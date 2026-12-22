@@ -165,6 +165,13 @@ export class RecentWrites {
     this.entries.delete(k);
     this.tombstones.delete(k);
     this.tombstones.set(k, { at: this.now(), value: true });
+    // A write still under way must not be forgotten before the removal is: it
+    // may land after it, and `hides` would then answer for a live row.
+    const held = this.pending.get(k);
+    if (held) {
+      this.pending.delete(k);
+      this.pending.set(k, { at: this.now(), value: held.value });
+    }
     this.prune();
   }
 

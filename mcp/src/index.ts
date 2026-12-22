@@ -932,8 +932,8 @@ async function loadDedupCandidates(
       let candEmbedding: number[] | null = null;
       if (c.encryptedEmbedding) {
         try {
-          const embHex = c.encryptedEmbedding.startsWith('0x') ? c.encryptedEmbedding.slice(2) : c.encryptedEmbedding;
-          candEmbedding = decryptEmbedding(embHex, state.encryptionKey);
+          // Base64 as written: it may well start with "0x".
+          candEmbedding = decryptEmbedding(c.encryptedEmbedding, state.encryptionKey);
         } catch { /* skip */ }
       }
 
@@ -1153,11 +1153,17 @@ async function handleRememberSubgraph(
   const factGroups: RememberGroup[] = [];
   // Ids with a tombstone already queued in this call, so contradiction
   // resolution, dedup and `replaces` never queue the same id twice.
-  const queuedTombstones = new Set<string>();
+  const queuedTombstones = new Map<string, number>();
+  // The ids the fact being prepared wants gone, also those already queued.
+  let wantedTombstones: string[] = [];
+  /** Where the tombstones of this fact are that another fact queued before `start`. */
+  const sharedTombstones = (start: number): number[] =>
+    wantedTombstones.map((id) => queuedTombstones.get(id) as number).filter((i) => i < start);
   /** True when a tombstone was queued; false when this call already queued one for `id`. */
   const queueTombstone = (id: string, source: string): boolean => {
+    wantedTombstones.push(id);
     if (queuedTombstones.has(id)) return false;
-    queuedTombstones.add(id);
+    queuedTombstones.set(id, pendingPayloads.length);
     const tombstonePayload: FactPayload = {
       id,
       timestamp: new Date().toISOString(),
@@ -1191,6 +1197,7 @@ async function handleRememberSubgraph(
   });
 
   for (const item of screenedItems) {
+    wantedTombstones = [];
     try {
       // 1. Generate blind indices (word-based)
       const wordIndices = generateBlindIndices(item.text);
@@ -1476,6 +1483,7 @@ async function handleRememberSubgraph(
           : {}),
         start: groupStart,
         end: pendingPayloads.length,
+        needs: sharedTombstones(groupStart),
         factId,
         replaceId,
         superseded: supersededNow,
@@ -1503,7 +1511,10 @@ async function handleRememberSubgraph(
   // memory it would have replaced stays.
   const drop = (g: RememberGroup): void => {
     pendingFactMeta.splice(pendingFactMeta.findIndex((m) => m.factId === g.factId), 1);
-    if (g.replaceId) replacedIds.delete(g.replaceId);
+    // Not while another fact of this call still replaces it.
+    if (g.replaceId && !pendingFactMeta.some((m) => m.replacedFactId === g.replaceId)) {
+      replacedIds.delete(g.replaceId);
+    }
     if (g.superseded) dedupSuperseded--;
     results.push({ success: false, fact_id: '', action: 'skipped_forgotten' });
   };
