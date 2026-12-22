@@ -14,6 +14,7 @@
 //! - [`fact_id`] — Fact ids on DataEdge V1 (bare) and V2 (`<sender>:<id>`)
 //! - [`fingerprint`] — Content fingerprint (HMAC-SHA256 with NFC normalization)
 //! - [`forget_guard`] — Write-time check that keeps auto-extraction from re-creating a fact the user forgot (internal#605)
+//! - [`forget_sweep`] — What else in the vault still holds a forgotten fact, and what a forget removes or rewrites (#934)
 //! - [`protobuf`] — Minimal protobuf encoder for fact payloads
 //! - [`reranker`] — BM25 + Cosine + RRF fusion reranker
 //! - [`debrief`] — Session debrief response parser
@@ -54,6 +55,7 @@ pub mod crypto;
 pub mod debrief;
 pub mod fingerprint;
 pub mod forget_guard;
+pub mod forget_sweep;
 pub mod hotcache;
 pub mod kg_ffi;
 pub mod local_file;

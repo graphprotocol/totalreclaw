@@ -104,9 +104,135 @@ pub(crate) fn py_forget_release_ids(
 /// forget X") rather than a fact about the user.
 #[pyfunction]
 #[pyo3(name = "is_forget_request")]
-pub(crate) fn py_is_forget_request(text: &str) -> bool {
-    crate::forget_guard::is_forget_request(text)
+pub(crate) fn py_is_forget_request(text: &Bound<'_, PyString>) -> bool {
+    crate::forget_guard::is_forget_request(&text.to_string_lossy())
 }
+// ---------------------------------------------------------------------------
+// Complete forget (#934). Errors never quote the input.
+// ---------------------------------------------------------------------------
+
+/// The JSON or blob argument of a complete-forget function. Plain text is read
+/// with replaced characters instead, as in WASM.
+fn input<'a>(value: &'a Bound<'_, PyString>) -> PyResult<&'a str> {
+    crate::python::secret_str(value, "invalid input: not valid Unicode")
+}
+
+/// Id of the first forgotten entry ``text`` mentions, as JSON (``"null"`` if none).
+#[pyfunction]
+#[pyo3(name = "mentions_forgotten")]
+pub(crate) fn py_mentions_forgotten(
+    text: &Bound<'_, PyString>,
+    entries_json: &Bound<'_, PyString>,
+) -> PyResult<String> {
+    crate::forget_guard::mentions_forgotten_json(&text.to_string_lossy(), input(entries_json)?).map_err(PyValueError::new_err)
+}
+
+/// True when a sentence of ``text`` is a note that quotes a forgotten entry.
+#[pyfunction]
+#[pyo3(name = "is_forgotten_note")]
+pub(crate) fn py_is_forgotten_note(
+    text: &Bound<'_, PyString>,
+    entries_json: &Bound<'_, PyString>,
+) -> PyResult<bool> {
+    crate::forget_guard::is_forgotten_note_json(&text.to_string_lossy(), input(entries_json)?).map_err(PyValueError::new_err)
+}
+
+/// The sentence units of ``text`` as a JSON array of strings.
+#[pyfunction]
+#[pyo3(name = "split_units")]
+pub(crate) fn py_split_units(text: &Bound<'_, PyString>) -> String {
+    crate::forget_guard::split_units_json(&text.to_string_lossy())
+}
+
+/// Would storing ``text`` bring forgotten content back? ``"null"`` or
+/// ``{"decision": "request" | "note" | "restates", "id"?}`` as JSON.
+#[pyfunction]
+#[pyo3(name = "check_forgotten_write")]
+pub(crate) fn py_check_forgotten_write(
+    text: &Bound<'_, PyString>,
+    embedding_json: &Bound<'_, PyString>,
+    entries_json: &Bound<'_, PyString>,
+) -> PyResult<String> {
+    crate::forget_guard::check_forgotten_write_json(
+        &text.to_string_lossy(),
+        input(embedding_json)?,
+        input(entries_json)?,
+    )
+        .map_err(PyValueError::new_err)
+}
+
+/// Plan one forget over the whole vault. ``target_json`` is one ledger entry,
+/// ``rows_json`` an array of ``{"id", "blob", "cosine"?}``. Returns
+/// ``{"tombstone", "rewrite", "remaining", "similar"}`` as JSON.
+#[pyfunction]
+#[pyo3(name = "plan_forget_sweep")]
+pub(crate) fn py_plan_forget_sweep(
+    target_json: &Bound<'_, PyString>,
+    target_active: bool,
+    rows_json: &Bound<'_, PyString>,
+) -> PyResult<String> {
+    crate::forget_sweep::plan_forget_sweep_json(
+        input(target_json)?,
+        target_active,
+        input(rows_json)?,
+    )
+        .map_err(PyValueError::new_err)
+}
+
+/// ``"digest"``, ``"summary"`` or ``"fact"``.
+#[pyfunction]
+#[pyo3(name = "row_kind")]
+pub(crate) fn py_row_kind(blob: &Bound<'_, PyString>) -> PyResult<&'static str> {
+    Ok(crate::forget_sweep::row_kind_name(input(blob)?))
+}
+
+/// True when a decrypted row still holds a forgotten entry.
+#[pyfunction]
+#[pyo3(name = "row_hits")]
+pub(crate) fn py_row_hits(blob: &Bound<'_, PyString>, entries_json: &Bound<'_, PyString>) -> PyResult<bool> {
+    crate::forget_sweep::row_hits_json(input(blob)?, input(entries_json)?).map_err(PyValueError::new_err)
+}
+
+/// The ids of the rows that hit a forgotten entry, as a JSON array.
+#[pyfunction]
+#[pyo3(name = "rows_hits")]
+pub(crate) fn py_rows_hits(
+    rows_json: &Bound<'_, PyString>,
+    entries_json: &Bound<'_, PyString>,
+) -> PyResult<String> {
+    crate::forget_sweep::rows_hits_json(input(rows_json)?, input(entries_json)?).map_err(PyValueError::new_err)
+}
+
+/// A summary without its forgotten parts: ``{"blob", "dropped"}`` as JSON, or
+/// ``"null"`` when nothing is left.
+#[pyfunction]
+#[pyo3(name = "clean_summary")]
+pub(crate) fn py_clean_summary(
+    blob: &Bound<'_, PyString>,
+    entries_json: &Bound<'_, PyString>,
+) -> PyResult<String> {
+    crate::forget_sweep::clean_summary_json(input(blob)?, input(entries_json)?).map_err(PyValueError::new_err)
+}
+
+/// What the agent tells the user after a forget.
+#[pyfunction]
+#[pyo3(name = "forget_user_note", signature = (deleted, reason = None))]
+pub(crate) fn py_forget_user_note(deleted: bool, reason: Option<&Bound<'_, PyString>>) -> String {
+    let reason = reason.map(|r| r.to_string_lossy());
+    crate::forget_sweep::forget_user_note(deleted, reason.as_deref())
+}
+
+/// What the agent does next after a forget.
+#[pyfunction]
+#[pyo3(name = "forget_next_step")]
+pub(crate) fn py_forget_next_step(
+    has_remaining: bool,
+    has_similar: bool,
+    is_summary: bool,
+) -> String {
+    crate::forget_sweep::forget_next_step(has_remaining, has_similar, is_summary)
+}
+
 // ---------------------------------------------------------------------------
 // Topical dedup context (PRD-04 DEP-3)
 // ---------------------------------------------------------------------------
