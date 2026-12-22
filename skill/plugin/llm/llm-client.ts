@@ -25,6 +25,7 @@ interface ChatCompletionResponse {
     message: {
       content: string | null;
     };
+    finish_reason?: string | null;
   }>;
 }
 
@@ -34,6 +35,7 @@ interface AnthropicMessagesResponse {
     type: string;
     text?: string;
   }>;
+  stop_reason?: string | null;
 }
 
 export interface LLMClientConfig {
@@ -783,7 +785,7 @@ export interface ChatCompletionOptions {
     warn?: (msg: string) => void;
     debug?: (msg: string) => void;
   };
-  /** Timeout per attempt in ms (default 30_000). */
+  /** Timeout per attempt in ms (default 120_000 for Claude in either API format, else 30_000). */
   timeoutMs?: number;
   /**
    * Ask for structured output. OpenAI-format providers that take it get a
@@ -953,6 +955,28 @@ export function zaiFallbackBaseUrl(currentBaseUrl: string): string | null {
 }
 
 /**
+ * Floor for `max_tokens` on Anthropic's Messages API (#917). Current Claude
+ * models think before they answer and thinking counts toward the limit, so an
+ * answer-sized limit can be used up before any text. A limit costs nothing when
+ * it is not used; the smallest output limit of a current model is 64,000.
+ */
+export const ANTHROPIC_MIN_MAX_TOKENS = 16_000;
+
+/**
+ * Default wait per attempt for Claude, in either API format (#917): a model that thinks
+ * takes longer than 30 s. An attempt that waits this long is repeated once at most.
+ */
+export const ANTHROPIC_TIMEOUT_MS = 120_000;
+
+/** The reply was cut off at `max_tokens`: a failed call, not an empty answer. */
+export class LLMTruncatedError extends Error {
+  constructor(model: string, maxTokens: number) {
+    super(`LLM reply cut off at max_tokens (model=${model}, max_tokens=${maxTokens}); nothing was taken from it`);
+    this.name = 'LLMTruncatedError';
+  }
+}
+
+/**
  * Call the LLM chat completion endpoint.
  *
  * Supports both OpenAI-compatible format and Anthropic Messages API,
@@ -984,7 +1008,9 @@ export async function chatCompletion(
   const capMs = Math.max(1000, options?.retry?.capMs ?? DEFAULT_RETRY_CAP_MS);
   const randomFn = options?.retry?.random ?? Math.random;
   const nowFn = options?.retry?.now ?? Date.now;
-  const timeoutMs = options?.timeoutMs ?? 30_000;
+  const claude = config.apiFormat === 'anthropic' || isClaudeViaOpenAIFormat(config.model);
+  const timeoutMs = options?.timeoutMs ?? (claude ? ANTHROPIC_TIMEOUT_MS : 30_000);
+  let timeouts = 0;
   const logger = options?.logger;
 
   // We mutate `activeConfig.baseUrl` in the zai fallback branch so the
@@ -998,7 +1024,7 @@ export async function chatCompletion(
 
   const callOnce = (): Promise<string | null> =>
     activeConfig.apiFormat === 'anthropic'
-      ? chatCompletionAnthropic(activeConfig, messages, maxTokens, temperature, timeoutMs)
+      ? chatCompletionAnthropic(activeConfig, messages, maxTokens, timeoutMs)
       : chatCompletionOpenAI(activeConfig, messages, maxTokens, temperature, timeoutMs, options);
 
   let lastErr: unknown;
@@ -1012,6 +1038,14 @@ export async function chatCompletion(
       lastErr = err;
       const msg = err instanceof Error ? err.message : String(err);
       lastStatus = parseHttpStatus(msg) ?? lastStatus;
+
+      // Not retried: the same request would be cut off again. Logged here so
+      // that callers without a logger, or that swallow errors, still say why.
+      if (err instanceof LLMTruncatedError) {
+        if (logger?.warn) logger.warn(`chatCompletion: ${err.message}`);
+        else console.warn(`TotalReclaw: ${err.message}`);
+        throw err;
+      }
 
       // ── zai "Insufficient balance" auto-fallback ──
       // Fires BEFORE the normal retry accounting. If the error is a zai
@@ -1050,7 +1084,9 @@ export async function chatCompletion(
       }
 
       const retryable = isRetryable(msg);
-      const isFinalAttempt = attempt >= attempts;
+      // A timed-out call can still be billed, so a long wait is repeated once at most (#917).
+      if (!/\bAPI \d{3}:/.test(msg) && /timeout|aborted/i.test(msg)) timeouts++;
+      const isFinalAttempt = attempt >= attempts || (timeoutMs >= ANTHROPIC_TIMEOUT_MS && timeouts >= 2);
       if (!retryable || isFinalAttempt) {
         // Fail-fast OR last attempt — rethrow.
         if (attempt > 1 || !retryable) {
@@ -1243,6 +1279,16 @@ export function isOpenAIReasoningModel(model: string): boolean {
   return /^(o\d|gpt-5)/i.test(slash >= 0 ? model.slice(slash + 1) : model);
 }
 
+/** Claude behind an OpenAI-format API such as OpenRouter: it thinks, rejects `temperature`, and needs the higher limit (#917). */
+function isClaudeViaOpenAIFormat(model: string): boolean {
+  return model.toLowerCase().startsWith('anthropic/');
+}
+
+/** OpenAI-format models that answer 400 to a `temperature`: Claude via OpenRouter (#917) and OpenAI reasoning models. */
+function rejectsTemperature(model: string): boolean {
+  return isClaudeViaOpenAIFormat(model) || isOpenAIReasoningModel(model);
+}
+
 export function supportsJsonObjectResponseFormat(baseUrl: string | undefined): boolean {
   if (!baseUrl) return false;
   const lower = baseUrl.toLowerCase();
@@ -1252,9 +1298,9 @@ export function supportsJsonObjectResponseFormat(baseUrl: string | undefined): b
 /**
  * Request body for an OpenAI-format chat completion. Exported for tests.
  *
- * OpenAI reasoning models (`o*`, `gpt-5*` on api.openai.com) reject a
- * non-default `temperature` with a 400, so `temperature` is left out when
- * `reasoning_effort` is sent to one. No retry ladder steps down on that 400.
+ * OpenAI reasoning models (`o*`, `gpt-5*`) and Claude models behind OpenRouter
+ * (`anthropic/...`, #917) answer 400 to a `temperature`, so it is left out for
+ * them. No retry ladder steps down on that 400.
  */
 export function buildOpenAIRequestBody(
   config: LLMClientConfig,
@@ -1266,8 +1312,8 @@ export function buildOpenAIRequestBody(
   const body: Record<string, unknown> = {
     model: config.model,
     messages,
-    temperature,
-    max_completion_tokens: maxTokens,
+    ...(rejectsTemperature(config.model) ? {} : { temperature }),
+    max_completion_tokens: isClaudeViaOpenAIFormat(config.model) ? Math.max(maxTokens, ANTHROPIC_MIN_MAX_TOKENS) : maxTokens,
   };
 
   // 3.3.12-rc.6: hint the provider to return strict JSON. Critical for
@@ -1284,11 +1330,8 @@ export function buildOpenAIRequestBody(
   if (extra?.reasoningEffort && supportsReasoningEffort(config.baseUrl, config.model)) {
     if (config.baseUrl.toLowerCase().includes('openrouter.ai')) {
       body.reasoning = { effort: extra.reasoningEffort };
-      // OpenAI reasoning models routed through OpenRouter reject temperature too.
-      if (isOpenAIReasoningModel(config.model)) delete body.temperature;
     } else {
       body.reasoning_effort = extra.reasoningEffort;
-      delete body.temperature; // reasoning models reject a non-default temperature
     }
   }
   return body;
@@ -1306,15 +1349,23 @@ async function chatCompletionOpenAI(
   const body = buildOpenAIRequestBody(config, messages, maxTokens, temperature, extra);
 
   try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${config.apiKey}`,
-      },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    const post = () =>
+      fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${config.apiKey}`,
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    let res = await post();
+    // OpenRouter holds credit for the whole limit and answers 402 when the balance cannot cover it.
+    // Ask once more with the caller's own limit, so an account that worked before still does (#917).
+    if (res.status === 402 && isClaudeViaOpenAIFormat(config.model) && body.max_completion_tokens !== maxTokens) {
+      body.max_completion_tokens = maxTokens;
+      res = await post();
+    }
 
     if (!res.ok) {
       const text = await res.text().catch(() => '');
@@ -1328,6 +1379,9 @@ async function chatCompletionOpenAI(
     }
 
     const json = (await res.json()) as ChatCompletionResponse;
+    if (isClaudeViaOpenAIFormat(config.model) && json.choices?.[0]?.finish_reason === 'length') {
+      throw new LLMTruncatedError(config.model, body.max_completion_tokens as number);
+    }
     const content = json.choices?.[0]?.message?.content ?? null;
 
     // 3.3.12-rc.6: loud-on-empty. If the provider returned a 200 with
@@ -1355,6 +1409,7 @@ async function chatCompletionOpenAI(
     return content;
   } catch (err) {
     // Wrap preserving any httpStatus / retryAfterHeader stamped above.
+    if (err instanceof LLMTruncatedError) throw err;
     throw wrapLlmError(err);
   }
 }
@@ -1367,7 +1422,6 @@ async function chatCompletionAnthropic(
   config: LLMClientConfig,
   messages: ChatMessage[],
   maxTokens: number,
-  temperature: number,
   timeoutMs: number,
 ): Promise<string | null> {
   const url = `${config.baseUrl}/messages`;
@@ -1384,10 +1438,12 @@ async function chatCompletionAnthropic(
     }
   }
 
+  // No `temperature` and no `thinking`: current Claude models answer 400 to
+  // some values of each, and no value works on every model (#917).
+  const limit = Math.max(maxTokens, ANTHROPIC_MIN_MAX_TOKENS);
   const body: Record<string, unknown> = {
     model: config.model,
-    max_tokens: maxTokens,
-    temperature,
+    max_tokens: limit,
     messages: apiMessages,
   };
 
@@ -1419,10 +1475,12 @@ async function chatCompletionAnthropic(
     }
 
     const json = (await res.json()) as AnthropicMessagesResponse;
+    if (json.stop_reason === 'max_tokens') throw new LLMTruncatedError(config.model, limit);
     const textBlock = json.content?.find((block) => block.type === 'text');
     return textBlock?.text ?? null;
   } catch (err) {
     // Wrap preserving any httpStatus / retryAfterHeader stamped above.
+    if (err instanceof LLMTruncatedError) throw err;
     throw wrapLlmError(err);
   }
 }

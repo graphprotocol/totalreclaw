@@ -18,7 +18,7 @@
  * `role` and `content` fields.
  */
 
-import { chatCompletion, resolveLLMConfig, LLMUpstreamOutageError } from './llm-client.js';
+import { chatCompletion, resolveLLMConfig, LLMTruncatedError, LLMUpstreamOutageError } from './llm-client.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -776,7 +776,6 @@ export async function extractFactsForCompaction(
     ], {
       // 3.3.1-rc.2: retry transient 429 / timeout (same policy as extractFacts).
       retry: { attempts: 3, baseDelayMs: 1000 },
-      timeoutMs: 30_000,
       logger,
     });
   } catch (err) {
@@ -934,7 +933,6 @@ export async function extractDebrief(
     ], {
       // 3.3.1-rc.2: retry transient 429 / timeout.
       retry: { attempts: 3, baseDelayMs: 1000 },
-      timeoutMs: 30_000,
     });
 
     if (!response) return [];
@@ -1346,7 +1344,6 @@ export async function comparativeRescoreV1(
       // call after extractFacts — if extraction backs off successfully
       // the rescore usually also passes on first try, but keep symmetry).
       retry: { attempts: 3, baseDelayMs: 1000 },
-      timeoutMs: 30_000,
       logger,
     });
   } catch (err) {
@@ -1407,8 +1404,9 @@ export async function comparativeRescoreV1(
  *
  * Resolves `[]` for a zero-facts answer and for non-retryable errors. An LLM
  * upstream outage (rate limit, 5xx or timeout that outlasted the client's own
- * retries) REJECTS with `LLMUpstreamOutageError`, so the caller can keep the
- * window and retry later instead of treating it as "nothing to extract". The
+ * retries) REJECTS with `LLMUpstreamOutageError`, and a reply cut off at
+ * `max_tokens` with `LLMTruncatedError`, so the caller can keep the window and
+ * retry later instead of treating it as "nothing to extract". The
  * only caller is the trajectory poller (via the dep in index.ts), which
  * handles the throw.
  */
@@ -1468,15 +1466,18 @@ export async function extractFacts(
       // 3.3.1-rc.2: the headline fix for the rc.1 QA NO-GO — 5/6 extraction
       // windows failed on zai 429 + timeouts with no retry. 3 attempts with
       // 1s → 2s → 4s backoff recovers virtually all transient rate-limit
-      // hiccups. Graceful timeout: per-attempt 30s, total worst-case 30+1+30+2+30+4≈97s.
+      // hiccups. The per-attempt timeout is chatCompletion's default for the API format.
       retry: { attempts: 3, baseDelayMs: 1000 },
-      timeoutMs: 30_000,
       logger,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (err instanceof LLMUpstreamOutageError) {
       logger?.warn?.(`extractFacts: LLM upstream outage, window kept for retry: ${msg}`);
+      throw err;
+    }
+    if (err instanceof LLMTruncatedError) {
+      logger?.warn?.(`extractFacts: window kept for retry: ${msg}`);
       throw err;
     }
     logger?.warn?.(`extractFacts: chatCompletion threw: ${msg}`);

@@ -283,7 +283,14 @@ export function startTrajectoryPoller(
     if (activePoller === handle) activePoller = null;
   };
 
+  // Reentrancy guard: a poll can outlast the interval (an extraction can take
+  // about 4 minutes: two 120 s attempts), and state is saved only at the end of
+  // an iteration.
+  let polling = false;
+
   const pollAndExtract = async (): Promise<void> => {
+    if (polling) return;
+    polling = true;
     try {
       // Cross-version self-termination: if this module's own file is gone, or a
       // DIFFERENT file was swapped in at the same path (uninstall→reinstall of a
@@ -411,6 +418,8 @@ export function startTrajectoryPoller(
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       deps.logger.error(`extractd: poll iteration failed: ${msg}`);
+    } finally {
+      polling = false;
     }
   };
 

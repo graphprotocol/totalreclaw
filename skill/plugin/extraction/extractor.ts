@@ -800,7 +800,6 @@ export async function extractFactsForCompaction(
       // over 4 waits, capped by a 60s total budget; Retry-After honored up to
       // a 60s ceiling) — the old {attempts:3, baseDelayMs:1000} override was a
       // stale rc.2 leftover that undercut the shared default.
-      timeoutMs: 30_000,
       switchOnOutage: true,
       logger,
     });
@@ -962,7 +961,6 @@ export async function extractDebrief(
       // over 4 waits, capped by a 60s total budget; Retry-After honored up to
       // a 60s ceiling) — the old {attempts:3, baseDelayMs:1000} override was a
       // stale rc.2 leftover that undercut the shared default.
-      timeoutMs: 30_000,
     });
 
     if (!response) return [];
@@ -1115,7 +1113,6 @@ export async function extractCrystal(
       // over 4 waits, capped by a 60s total budget; Retry-After honored up to
       // a 60s ceiling) — the old {attempts:3, baseDelayMs:1000} override was a
       // stale rc.2 leftover that undercut the shared default.
-      timeoutMs: 30_000,
     });
 
     if (!response) return null;
@@ -1533,7 +1530,6 @@ export async function comparativeRescoreV1(
       // over 4 waits, capped by a 60s total budget; Retry-After honored up to
       // a 60s ceiling) — the old {attempts:3, baseDelayMs:1000} override was a
       // stale rc.2 leftover that undercut the shared default.
-      timeoutMs: 30_000,
       logger,
     });
   } catch (err) {
@@ -1651,7 +1647,6 @@ export async function extractFacts(
       // 60s ceiling) — the old {attempts:3, baseDelayMs:1000} override was a
       // stale rc.2 leftover that undercut the shared default and caused the
       // rc.1/rc.2 429 data loss.
-      timeoutMs: 30_000,
       switchOnOutage: true,
       logger,
     });
