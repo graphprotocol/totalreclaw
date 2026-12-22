@@ -15,10 +15,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from totalreclaw.client import BatchStoreError, TotalReclaw
+from totalreclaw.crypto import derive_keys_from_mnemonic
 from totalreclaw.fact_ids import FactNotFoundError, FactUnreadableError
 from totalreclaw.hermes import memory_provider as mp
 from totalreclaw.hermes import memory_reconcile as mr
 from totalreclaw.hermes import tools
+from totalreclaw.operations import get_fact_pin_status
 from totalreclaw.reranker import RerankerResult
 from totalreclaw.write_gate import ledger_for
 from tests.fakes.fake_erc4337 import VirtualClock, World
@@ -280,3 +282,118 @@ def test_mirror_replace_with_a_failed_lookup_is_retried(stack):
     client.get_fact_state = AsyncMock(return_value={"active": True, "pinned": False})
     mr.reconcile(state, force=True)
     client.forget.assert_awaited_once()
+
+
+# -- a new line that is never stored keeps the old memory (audit H1) -----------
+
+
+def _forgotten(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "totalreclaw.agent.lifecycle._restates_forgotten",
+        lambda text, *a, **k: "forgotten" if "Porto" in text else None,
+    )
+
+
+def test_mirror_replace_keeps_the_old_fact_when_the_new_line_was_forgotten(stack, caplog, monkeypatch):
+    caplog.set_level(logging.INFO, logger="totalreclaw")
+    w, client, state = stack
+    _forgotten(monkeypatch)
+    _user_file().write_text(OLD_LINE, encoding="utf-8")
+    mr.reconcile(state, force=True)
+    _user_file().write_text(NEW_LINE, encoding="utf-8")
+    _mirror_replace(state)
+    assert w.send_count == 0
+    client.forget.assert_not_awaited()
+    assert mr.snapshot_for(state).has("user", NEW_LINE), "nothing to retry"
+    assert any("forgotten memory" in r.getMessage() and OLD_ID in r.getMessage() for r in caplog.records)
+    assert "Lisbon" not in caplog.text and "Porto" not in caplog.text
+
+
+def test_reconcile_keeps_the_old_fact_when_the_new_line_was_forgotten(stack, monkeypatch):
+    w, client, state = stack
+    _forgotten(monkeypatch)
+    client.find_duplicate_texts = AsyncMock(side_effect=lambda t: [True for _ in t])
+    _reconciled_edit(state)
+    summary = mr.reconcile(state, force=True)
+    assert w.send_count == 0
+    client.forget.assert_not_awaited()
+    assert summary["deferred"] == 0 and summary["forgotten"] == 0 and summary["changed"] == 0
+    assert mr.snapshot_for(state).has("user", NEW_LINE)
+
+
+# -- recent writes match the old line by exact text only (audit M1) ------------
+
+
+def test_a_newer_similar_write_is_not_taken_for_the_old_line(stack, monkeypatch):
+    w, client, state = stack
+    monkeypatch.setattr("totalreclaw.embedding.get_embedding", lambda t: [1.0, 0.0])
+    client.recall = AsyncMock(return_value=[])
+    ledger_for(client).record("newer-id", OLD_LINE + " Since May.", [1.0, 0.0])
+    assert mp._find_mirrored_facts(state, OLD_LINE) == []
+    ledger_for(client).record("same-id", OLD_LINE, [1.0, 0.0])
+    assert mp._find_mirrored_facts(state, OLD_LINE) == ["same-id"]
+
+
+# -- "already stored" counts only once the vault shows it (audit M2) -----------
+
+
+def test_a_not_found_write_in_the_ledger_is_not_taken_as_stored(stack):
+    w, client, state = stack
+    w.mine_delay = 100_000
+    _mirror_replace(state)
+    w.status_lies = {"*": 1000}  # the bundler no longer knows the op
+    w.advance(3600)
+    _mirror_replace(state)
+    client.get_fact_state.assert_awaited()
+    client.forget.assert_not_awaited()
+
+
+def test_a_failed_vault_read_is_not_taken_as_stored(stack):
+    w, client, state = stack
+    ledger_for(client).record("landed-id", NEW_LINE, None)
+    client.get_fact_state = AsyncMock(side_effect=RuntimeError("reads down"))
+    _mirror_replace(state)
+    client.get_fact_state.assert_awaited()
+    client.forget.assert_not_awaited()
+
+
+# -- an unconfirmed ``replaces`` (audit L3) ------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_replaces_names_the_old_id_and_a_repeat_finishes_it(stack):
+    w, client, state = stack
+    w.mine_delay = 100_000
+    args = {"text": NEW_LINE, "replaces": OLD_ID}
+    first = json.loads(await tools.remember(args, state))
+    assert first["unconfirmed"] is True and OLD_ID in first["reason"]
+    new_id = first["fact_id"]
+    w.advance(200_000)
+    client.get_fact_state = AsyncMock(return_value={"active": True, "pinned": False})
+    again = json.loads(await tools.remember(args, state))
+    assert again["already_stored"] is True and again["fact_id"] == new_id
+    assert again["replaced_fact_id"] == OLD_ID
+    client.forget.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_already_stored_with_replaces_keeps_the_old_fact_until_the_vault_shows_the_new(stack):
+    w, client, state = stack
+    ledger_for(client).record("landing-id", NEW_LINE, None)
+    out = json.loads(await tools.remember({"text": NEW_LINE, "replaces": OLD_ID}, state))
+    assert out["already_stored"] is True and "replaced_fact_id" not in out
+    client.forget.assert_not_awaited()
+
+
+# -- the real decrypt failure (audit L4) ---------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_an_undecryptable_row_raises_the_typed_error():
+    keys = derive_keys_from_mnemonic(TEST_MNEMONIC)
+    relay = AsyncMock()
+    relay.query_subgraph.return_value = {"data": {"facts": [
+        {"id": OLD_ID, "owner": SA, "isActive": True, "encryptedBlob": "0x" + "11" * 64}
+    ]}}
+    with pytest.raises(FactUnreadableError):
+        await get_fact_pin_status(OLD_ID, keys, SA, relay)

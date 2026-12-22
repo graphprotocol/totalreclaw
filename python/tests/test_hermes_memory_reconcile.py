@@ -471,11 +471,13 @@ def test_failed_forget_after_store_does_not_advance_the_snapshot(env):
         return await real_forget(args, st, **kw)
 
     async def remember(args, st, **kw):
-        if args["text"] in vault.facts.values():
-            return json.dumps({"stored": False, "already_stored": True})
+        for fid, text in vault.facts.items():
+            if text == args["text"]:
+                return json.dumps({"stored": False, "already_stored": True, "fact_id": fid})
         return await real_remember(args, st, **kw)
 
     vault.forget, vault.remember = forget, remember
+    state._client.get_fact_state = AsyncMock(return_value={"active": True})
     _files(env, user=[NEW_LINE])
     _mirror(provider, vault, "replace", "user", NEW_LINE, metadata={"previous_content": OLD_LINE})
     assert vault.stored == [OLD_LINE, NEW_LINE] and old_id in vault.facts  # stored, old still active
@@ -589,11 +591,13 @@ def test_forget_retry_does_not_restore_or_forget_the_new_fact(env):
         return await real_forget(args, st, **kw)
 
     async def remember(args, st, **kw):
-        if args["text"] in vault.facts.values():
-            return json.dumps({"stored": False, "already_stored": True})
+        for fid, text in vault.facts.items():
+            if text == args["text"]:
+                return json.dumps({"stored": False, "already_stored": True, "fact_id": fid})
         return await real_remember(args, st, **kw)
 
     vault.forget, vault.remember = forget, remember
+    state._client.get_fact_state = AsyncMock(return_value={"active": True})
     _files(env, user=[NEW_LINE])
     _mirror(provider, vault, "replace", "user", NEW_LINE, metadata={"previous_content": OLD_LINE})
     assert vault.stored == [OLD_LINE, NEW_LINE]
@@ -634,13 +638,14 @@ def test_live_replace_retry_does_not_forget_the_already_stored_new_fact(env):
 
     async def remember(args, st, **kw):
         if args["text"] in vault.facts.values():
-            return json.dumps({"stored": False, "already_stored": True})
+            return json.dumps({"stored": False, "already_stored": True, "fact_id": "new-id"})
         raise AssertionError("a second copy must not be stored")
 
     async def only_new_matches(query, **kw):
         return [RerankerResult(id="new-id", text=NEW_LINE, cosine_sim=0.95, embedding=[1.0, 0.0])]
 
     vault.remember = remember
+    state._client.get_fact_state = AsyncMock(return_value={"active": True})
     state._client.recall = AsyncMock(side_effect=only_new_matches)
     with patch("totalreclaw.hermes.tools.remember", side_effect=vault.remember), \
          patch("totalreclaw.hermes.tools.forget", side_effect=vault.forget), \

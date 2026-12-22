@@ -231,11 +231,13 @@ _NOT_FOUND: "weakref.WeakKeyDictionary[Any, Dict[str, int]]" = weakref.WeakKeyDi
 
 def _recent_writes(client: Any) -> List[Any]:
     """Facts this process wrote moments ago, in the shape of recall results:
-    the subgraph may not list them yet (#886)."""
+    the subgraph may not list them yet (#886). Without their embedding: a
+    recent write is newer than the old entry, so only the same text may match
+    it, never a similar one."""
     from totalreclaw.write_gate import ledger_for
 
     return [
-        SimpleNamespace(id=e["id"], text=e.get("text") or "", embedding=e.get("embedding"))
+        SimpleNamespace(id=e["id"], text=e.get("text") or "", embedding=None)
         for e in ledger_for(client).candidates()
     ]
 
@@ -317,9 +319,14 @@ def _find_mirrored_facts(
     return []
 
 
+#: ``_mirror_remember``: the new entry is never stored (it restates a memory the
+#: user forgot), so the old one stays and there is nothing to retry.
+KEEP_OLD = "keep_old"
+
+
 def _mirror_remember(
     state: "PluginState", args: Dict[str, Any], exclude_ids: Optional[List[str]] = None,
-) -> bool:
+) -> Any:
     """Store a mirrored entry through ``tools.remember``. False on error.
 
     The store-time gate runs in ``exact_only`` mode: an entry already in the
@@ -329,12 +336,17 @@ def _mirror_remember(
     ("lives in Porto" vs "lives in Lisbon") must not be dropped.
     ``exclude_ids`` are facts this entry replaces (they are forgotten next).
 
+    With ``exclude_ids`` only two results count as stored: the write landed, or
+    the vault shows the same text as an active fact. A forgotten match returns
+    :data:`KEEP_OLD`.
+
     Only a write that is in the vault counts as stored: a result the F7
     pending-duplicate check suppressed, an agent-self-directive or PII block,
     an unconfirmed write and any other not-stored shape return False, so a
     replace keeps the old fact and a reconcile pass retries (internal#803).
-    "Already stored" and "forgotten" are terminal and count as stored: the
-    text is in the vault, or the user deleted it on purpose.
+    Without ``exclude_ids``, "already stored" and "forgotten" are terminal and
+    count as stored: the text is in the vault, or the user deleted it on
+    purpose.
     """
     from .tools import remember as _remember, mirror_write_outcome
     from totalreclaw.agent.loop_runner import run_sync
@@ -355,18 +367,26 @@ def _mirror_remember(
             or ("unconfirmed" if result.get("unconfirmed") else "other"),
         )
         return False
-    if exclude_ids and result.get("already_stored") and result.get("fact_id"):
-        # The match may be a recent write that has not landed. Before a replace
-        # removes the old fact, the vault must show the new one (#887).
+    if not exclude_ids or result.get("stored") is True:
+        return True
+    if result.get("skipped") == "forgotten":
+        logger.info(
+            "memory mirror: the new entry matches a forgotten memory; kept %s",
+            ", ".join(exclude_ids),
+        )
+        return KEEP_OLD
+    # "Already stored" may be a recent write that has not landed. Before a
+    # replace removes the old fact, the vault must show the new one (#887).
+    active = False
+    if result.get("already_stored") and result.get("fact_id"):
         try:
             client = state.get_client()
             active = run_sync(client.get_fact_state(result["fact_id"])).get("active")
         except Exception as exc:
             logger.debug("memory mirror: new-entry lookup failed (%s)", type(exc).__name__)
-            active = False
-        if not active:
-            logger.info("memory mirror: new entry not confirmed yet; keeping the old entry")
-            return False
+    if not active:
+        logger.info("memory mirror: new entry not confirmed yet; keeping the old entry")
+        return False
     return True
 
 
@@ -985,7 +1005,12 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
             except Exception as exc:  # e.g. reads paused: still store the new entry
                 lookup_failed = True
                 logger.info("memory mirror: old-entry lookup failed: %s", exc)
-        if not _mirror_remember(self._state, {"text": text}, exclude_ids=old_ids):
+        stored = _mirror_remember(self._state, {"text": text}, exclude_ids=old_ids)
+        if stored == KEEP_OLD:
+            _record()
+            logger.info("memory mirror: replace target=%s stored=0 forgotten=0", target)
+            return
+        if not stored:
             # Keep the old fact rather than lose both.
             logger.info("memory mirror: replace target=%s stored=0 forgotten=0", target)
             return
