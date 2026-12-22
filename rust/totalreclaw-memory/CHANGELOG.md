@@ -4,6 +4,7 @@
 
 ### Security
 
+- `{:?}` on `RelayConfig` leaves out the auth key.
 - Random values now come straight from the operating system.
 
 ### Changed

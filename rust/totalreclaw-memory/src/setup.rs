@@ -186,3 +186,13 @@ mod dirs {
             .map(PathBuf::from)
     }
 }
+
+#[cfg(test)]
+mod generated_phrase_tests {
+    #[test]
+    fn every_generated_phrase_is_new() {
+        let all: std::collections::HashSet<String> =
+            (0..32).map(|_| super::generate_mnemonic()).collect();
+        assert_eq!(all.len(), 32);
+    }
+}
