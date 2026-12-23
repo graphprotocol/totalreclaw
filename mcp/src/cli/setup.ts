@@ -153,9 +153,9 @@ export interface SavedCredentials {
 /**
  * Write the credentials file. An old file is copied aside first. That copy is
  * removed again only when the new file holds everything that it holds. Returns
- * the copies of old files on disk.
+ * the copies of old files on disk, or undefined when they cannot be listed.
  */
-export function saveCredentials(credentials: SavedCredentials, filePath?: string): string[] {
+export function saveCredentials(credentials: SavedCredentials, filePath?: string): string[] | undefined {
   const targetPath = filePath || CREDENTIALS_PATH;
   const dir = path.dirname(targetPath);
 
@@ -165,8 +165,13 @@ export function saveCredentials(credentials: SavedCredentials, filePath?: string
 
   const kept = keepExistingCredentials(targetPath);
   const text = JSON.stringify(credentials, null, 2) + '\n';
-  // A link keeps pointing where it did; the file behind it is replaced.
-  writeFileAtomically(fs.existsSync(targetPath) ? fs.realpathSync(targetPath) : targetPath, text);
+  // setup follows a link (pairing replaces it): a user who linked the file elsewhere keeps that place.
+  try {
+    writeFileAtomically(fs.existsSync(targetPath) ? fs.realpathSync(targetPath) : targetPath, text);
+  } catch (err) {
+    if (!kept) throw err;
+    throw new Error(`${(err as Error).message}\n${targetPath} is unchanged; a copy of it is at ${kept}`);
+  }
   if (fs.readFileSync(targetPath, 'utf-8') !== text) {
     throw new Error(
       `${targetPath} could not be read back after writing.` + (kept ? ` The previous file is kept at ${kept}` : ''),
@@ -324,7 +329,10 @@ export async function runSetup(): Promise<void> {
     };
 
     const copies = saveCredentials(credentials);
-    if (copies.length > 0) {
+    if (!copies) {
+      console.log(`\nThe folder of ${CREDENTIALS_PATH} cannot be read, so copies of old files are not listed.`);
+      console.log('Look there for files with ".replaced-" in the name: they can hold a recovery phrase in plain text.');
+    } else if (copies.length > 0) {
       console.log('\nCopies of old credentials files are kept at:');
       for (const copy of copies) console.log(`  ${copy}`);
       console.log('They can hold another recovery phrase in plain text. Delete them when you no longer need them.');
