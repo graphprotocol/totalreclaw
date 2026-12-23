@@ -15,7 +15,7 @@ import math
 import re
 import threading
 import uuid
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
@@ -1231,3 +1231,104 @@ def test_a_server_that_repeats_a_page_ends_the_read(env):
     out = _forget(state, target)
     assert out["reason"] == "reads_unavailable" and out["deleted"] is False, out
     assert len(calls) <= 3, calls  # not "until something else broke"
+
+
+# -- second review of #986 ----------------------------------------------------
+
+
+@pytest.mark.parametrize("sent", [False, True], ids=["not sent yet", "sent, no answer"])
+def test_forget_of_a_memory_that_is_only_a_pending_write(env, sent):
+    """``totalreclaw_remember`` ended unconfirmed, then the user says forget it."""
+    from totalreclaw.write_gate import ledger_for
+
+    state, client, vault = env
+    led = ledger_for(client)
+    target = str(uuid.uuid4())
+    led.record_blob(target, json.dumps({"id": target, "text": SCUBA, "type": "claim"}), pending=True)
+    if sent:
+        assert led.claim_send([target])
+
+    out = _forget(state, target)
+
+    assert "error" not in out, out
+    assert [e["id"] for e in client.forget_ledger.entries()] == [target], out
+    assert not led.claim_send([target]), "never sent from now on"
+    if sent:
+        assert out["deleted"] is False and out["reason"] == "write_unknown", out
+        assert [r["id"] for r in out["remaining"]] == [target], out
+    else:
+        assert out["deleted"] is True and out["complete"] is True, out
+
+
+@pytest.mark.parametrize("tool", ["pin", "unpin"])
+def test_pin_and_unpin_report_a_refusal(env, tool):
+    from totalreclaw.hermes import tools
+
+    state, client, vault = env
+    target = vault.add(SCUBA)
+    refusal = {"success": False, "fact_id": target, "error": "This memory was forgotten or replaced."}
+    with patch.object(client, f"{tool}_fact", new=AsyncMock(return_value=refusal)), \
+         patch("totalreclaw.pin_confirm.pinned_change_notice", new=AsyncMock(return_value=None)):
+        out = json.loads(run_sync(getattr(tools, tool)({"fact_id": target}, state)))
+    assert "forgotten or replaced" in out.get("error", ""), out
+    assert "pinned" not in out and "unpinned" not in out, out
+
+
+def test_a_summary_forget_keeps_to_the_batch_limit(env):
+    state, client, vault = env
+    target = vault.crystal("Planned the diving trip.")
+    for i in range(20):
+        vault.add(f"digest {i}", kind="summary", extra={"c": "dig"}, embedding=False)
+
+    out = _forget(state, target)
+
+    assert len(vault.sends[0]) == 15 and vault.sends[0][0]["id"] == target, len(vault.sends[0])
+    assert out["deleted"] is True and out["reason"] == "remaining", out
+    assert out["remaining_count"] == 6, out
+
+
+def test_a_forget_is_not_complete_with_an_unreadable_ledger(env, monkeypatch):
+    from totalreclaw.forget_guard import ForgetLedger
+
+    state, client, vault = env
+    target = vault.crystal("Planned the diving trip.")
+    monkeypatch.setattr(ForgetLedger, "unreadable", property(lambda self: True))
+
+    out = _forget(state, target)
+
+    assert out["complete"] is False and out["reason"] == "ledger", out
+
+
+def test_a_full_forget_list_is_said(env, monkeypatch):
+    from totalreclaw.forget_guard import ForgetLedger
+
+    state, client, vault = env
+    monkeypatch.setattr(ForgetLedger, "MAX_ENTRIES", 1)
+    first, second = vault.add(SCUBA), vault.add(PIZZA)
+    assert "forget list is full" not in _forget(state, first)["next_step"]
+    assert "forget list is full" in _forget(state, second)["next_step"]
+
+
+def test_a_retry_after_a_cancel_does_not_write_the_summary_twice(env):
+    state, client, vault = env
+    target = vault.add(SCUBA)
+    vault.crystal("Trip budget was planned. User wants to get a scuba diving certification.")
+    landed = []
+
+    async def lands_then_cancelled(**kw):
+        landed.append(kw["protobuf_payloads"])
+        raise asyncio.CancelledError()
+
+    with patch("totalreclaw.forget_op.build_and_send_userop_batch", new=lands_then_cancelled):
+        with pytest.raises(BaseException):
+            _forget(state, target)
+
+    async def settle_then_send(**kw):  # the account gate settles the first op
+        await vault.send_batch(protobuf_payloads=landed[0])
+        return await vault.send_batch(**kw)
+
+    with patch("totalreclaw.forget_op.build_and_send_userop_batch", new=settle_then_send):
+        _forget(state, target)
+
+    left = [vault.open(i)["text"] for i, r in vault.rows.items() if r["active"]]
+    assert left == ["Trip budget was planned."], left

@@ -1113,6 +1113,8 @@ async def pin(args: dict, state: "PluginState", **kwargs) -> str:
 
     try:
         result = await client.pin_fact(fact_id, profile="interactive")
+        if result.get("success") is False:  # nothing was changed
+            return json.dumps({"error": result.get("error"), "fact_id": result.get("fact_id")})
         _record_curated(result.get("new_fact_id"), "pin")
         response = {
             "pinned": True,
@@ -1160,6 +1162,8 @@ async def unpin(args: dict, state: "PluginState", **kwargs) -> str:
         if notice is not None:
             return json.dumps(notice)
         result = await client.unpin_fact(fact_id, profile="interactive")
+        if result.get("success") is False:  # nothing was changed
+            return json.dumps({"error": result.get("error"), "fact_id": result.get("fact_id")})
         _record_curated(result.get("new_fact_id"), "unpin")
         response = {
             "unpinned": True,

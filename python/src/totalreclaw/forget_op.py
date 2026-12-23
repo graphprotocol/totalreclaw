@@ -8,7 +8,9 @@ here logs memory text.
 from __future__ import annotations
 
 import asyncio
+from array import array
 import base64
+import hashlib
 import json
 import logging
 import threading
@@ -68,6 +70,12 @@ PAGE_SIZE = 1000
 MAX_REMAINING_SHOWN = 20
 #: Core ``rows_hits`` takes at most this many rows at a time.
 _ROWS_HITS_CHUNK = 200
+#: Calls in one forget batch, the limit core plans a fact forget with.
+_MAX_CALLS = 15
+_LIST_FULL_NOTE = (
+    " The forget list is full: tell the user that the oldest forgotten memory can"
+    " be saved again from a later conversation."
+)
 
 _ROWS_QUERY = """
   query ForgetRows($owner: Bytes!, $lastId: ID!, $first: Int!) {
@@ -157,7 +165,8 @@ def _decode_row(raw: dict, key: bytes) -> _Row:
     embedding = None
     if raw.get("encryptedEmbedding"):
         try:
-            embedding = decrypt_embedding(raw["encryptedEmbedding"], key)
+            # 4 bytes a number, not a Python float each (stored ones are f16).
+            embedding = array("f", decrypt_embedding(raw["encryptedEmbedding"], key))
         except Exception:
             embedding = None
     # The public date of the old row, never the one inside the blob: they can
@@ -168,45 +177,55 @@ def _decode_row(raw: dict, key: bytes) -> _Row:
     return _Row(blob, embedding, _iso(seconds) if seconds else "")
 
 
-def _conflicts(owner: str, raw: list[dict]) -> set[str]:
-    """Payload ids that came back with two different contents."""
-    seen: dict[str, str] = {}
-    out: set[str] = set()
-    for row in raw:
-        payload_id = _fact_ids.to_payload_id(owner, row["id"])
-        if seen.setdefault(payload_id, row.get("encryptedBlob")) != row.get("encryptedBlob"):
-            out.add(payload_id)
-    return out
+async def _read_vault(client: Any) -> tuple[dict[str, _Row], set[str], set[str], set[str]]:
+    """Every active row by payload id, the ids that could not be read, every id
+    listed, and the ids that came back with two different contents. Any failed
+    page raises.
 
-
-async def _read_vault(client: Any) -> tuple[dict[str, _Row], set[str], list[dict]]:
-    """Every active row by payload id, plus the ids that could not be read.
-    Any failed page raises."""
+    Each page is decoded as it arrives and not kept: a large vault must fit on
+    a small machine."""
     owner = client._wallet_address.lower()
-    raw: list[dict] = []
+    rows: dict[str, _Row] = {}
+    unreadable: set[str] = set()
+    conflicts: set[str] = set()
+    contents: dict[str, bytes] = {}  # id -> digest of the first content seen
+    bare: set[str] = set()  # ids whose row under the bare id was taken
     last_id = ""
     while True:
         body = await client._relay.query_subgraph(
             _ROWS_QUERY, {"owner": owner, "lastId": last_id, "first": PAGE_SIZE}
         )
         page = parse_subgraph_data(body)["facts"]
-        raw.extend(page)
         if not page:  # a short page need not be the last one
             break
+        for fact in page:
+            raw_id = (fact or {}).get("id")
+            if not raw_id:
+                continue
+            fact_id = _fact_ids.to_payload_id(owner, raw_id)
+            blob_hex = fact.get("encryptedBlob", "") or ""
+            digest = hashlib.sha256(blob_hex.encode()).digest()
+            first = fact_id not in contents
+            if contents.setdefault(fact_id, digest) != digest:
+                conflicts.add(fact_id)
+            # When both forms of one id come back, the bare row is the fact
+            # (as ``fact_ids.by_payload_id``).
+            if not first and (raw_id != fact_id or fact_id in bare):
+                continue
+            if raw_id == fact_id:
+                bare.add(fact_id)
+            rows.pop(fact_id, None)
+            unreadable.discard(fact_id)
+            if is_stub_blob_hex(blob_hex):
+                continue
+            try:
+                rows[fact_id] = _decode_row(fact, client._keys.encryption_key)
+            except Exception:
+                unreadable.add(fact_id)
         if page[-1]["id"] <= last_id:  # would read the same rows for ever
             raise RuntimeError("vault read does not advance")
         last_id = page[-1]["id"]
-
-    rows: dict[str, _Row] = {}
-    unreadable: set[str] = set()
-    for fact_id, fact in _fact_ids.by_payload_id(owner, raw).items():
-        if is_stub_blob_hex(fact.get("encryptedBlob", "") or ""):
-            continue
-        try:
-            rows[fact_id] = _decode_row(fact, client._keys.encryption_key)
-        except Exception:
-            unreadable.add(fact_id)
-    return rows, unreadable, raw
+    return rows, unreadable, set(contents), conflicts
 
 
 def _cosine(a: Optional[list], b: Optional[list]) -> Optional[float]:
@@ -237,7 +256,7 @@ def _ledger_add(ledger: Optional[ForgetLedger], fact_id: str, text: str, embeddi
     try:
         if embedding and len(embedding) != get_embedding_dims():
             embedding = None
-        if ledger.record(fact_id, text, embedding) is False:
+        if ledger.record(fact_id, text, list(embedding) if embedding else None) is False:
             return False
         if getattr(ledger, "unreadable", False):
             return False
@@ -496,7 +515,7 @@ async def _forget(
     order = writes.blob_order()
 
     try:
-        rows, unreadable, raw = await _read_vault(client)
+        rows, unreadable, on_chain, conflicts = await _read_vault(client)
     except Exception as e:
         logger.warning("forget: vault read failed (%s)", type(e).__name__)
         retry_after = getattr(e, "retry_after_s", None)
@@ -511,9 +530,7 @@ async def _forget(
     listed_ids = set(rows)
     # A target with a stub blob has no text and no known pin state.
     owner = client._wallet_address.lower()
-    if fact_id not in gone and fact_id not in rows and any(
-        _fact_ids.to_payload_id(owner, r["id"]) == fact_id for r in raw
-    ):
+    if fact_id not in gone and fact_id not in rows and fact_id in on_chain:
         unreadable.add(fact_id)
     for new_id, blob, timestamp in writes.blobs():
         if new_id not in rows and new_id not in gone:
@@ -538,11 +555,12 @@ async def _forget(
             rows.pop(new_id, None)
             own.pop(new_id, None)
     #: Writes not known to be stored: nothing is removed or cleaned for them.
+    #: The target can be one of them: then it is stopped, or listed.
     pending = {
         i: rows.pop(i) for i in writes.pending_ids() - listed_ids if i in rows
     }
 
-    conflicts = _conflicts(owner, raw)  # one of the two stays unseen
+    # ``conflicts``: one of the two contents stays unseen.
     ledger = _ledger(client)
     # A target the vault does not list counts only when a confirmed write of
     # this process put it in the write ledger (as before #934): after a switch
@@ -552,10 +570,14 @@ async def _forget(
     known = saved or writes.kept_target(fact_id)
     if fact_id in unreadable:
         return _nothing_removed(fact_id, "unreadable", unreadable=len(unreadable))
+    waiting_target = pending.get(fact_id)
+    if waiting_target is not None and known is None:
+        known = {"id": fact_id, "text": waiting_target.text}
     if target is None and known is None:
         return {"deleted": False, "fact_id": fact_id, "error": "Memory not found"}
 
-    pinned = bool(target) and target.pinned
+    held = target or waiting_target
+    pinned = bool(held) and held.pinned
     if pinned:
         notice = confirm_pinned(fact_id) if confirm_pinned else {
             "deleted": False, "fact_id": fact_id, "kept_pinned": True,
@@ -563,8 +585,8 @@ async def _forget(
         if notice is not None:
             return notice
 
-    summary = target is not None and row_kind(target.blob) != "fact"
-    added = False
+    summary = held is not None and row_kind(held.blob) != "fact"
+    added = full = False
     ledger_ok = True
     entry: Optional[dict] = None
     plan: dict = {
@@ -586,13 +608,20 @@ async def _forget(
             i for i, r in rows.items()
             if i not in plan["tombstone"] and row_kind(r.blob) == "digest"
         ]
+        for i in plan["tombstone"][_MAX_CALLS:]:  # the target is first
+            plan["remaining"].append({
+                "id": i, "text": "" if row_kind(rows[i].blob) == "digest" else rows[i].text,
+                "kind": row_kind(rows[i].blob), "pinned": rows[i].pinned,
+            })
+        del plan["tombstone"][_MAX_CALLS:]
     else:
-        text = target.text if target else known["text"]
-        embedding = target.embedding if target else None
+        text = held.text if held else known["text"]
+        embedding = held.embedding if held else None
         embedding = embedding or (known or {}).get("embedding")
         if not text.strip():
             return _nothing_removed(fact_id, "unreadable")
         added = saved is None
+        full = added and ledger is not None and len(ledger.entries()) >= ledger.MAX_ENTRIES
         ledger_ok = _ledger_add(ledger, fact_id, text, embedding)
         entry = {"id": fact_id, "text": text}
         if embedding:
@@ -622,6 +651,8 @@ async def _forget(
         hits = {i for i, r in pending.items() if _superseded_by(r.blob) in (fact_id, *plan["tombstone"])}
         if entry is not None:
             hits |= _hits(pending, entry)
+        if waiting_target is not None:
+            hits.add(fact_id)
         sent_hits = {i: pending[i] for i in writes.block(hits)}
         stopped = [pending[i].text for i in hits if i not in sent_hits]
         mixed = _not_plain_copies(entry, {i: pending[i] for i in hits if i not in sent_hits})
@@ -666,17 +697,19 @@ async def _forget(
         replaced[item["id"]] = (new_id, blob, emb, item["dropped"])
         payloads += [encode_tombstone_protobuf(item["id"], client._wallet_address), payload]
 
+    under_way = fact_id in sent_hits  # the target itself may still be stored
     removed = list(dict.fromkeys(tombstones + list(replaced) + [fact_id]))
     failure: Optional[str] = None
     sent = 0
-    deleted = target is None
+    deleted = target is None and not under_way
     target_alone = False
     if payloads:
         writes.start_forgetting(removed)
         try:
             failure = await _send(client, payloads)
             if failure is None:
-                sent, deleted = len(payloads), True
+                sent = len(payloads)
+                deleted = not under_way and (target is None or fact_id in tombstones)
             elif failure != "write_unknown" and fact_id in tombstones and len(payloads) > 1:
                 second = await _send(client, [
                     encode_tombstone_protobuf(fact_id, client._wallet_address)
@@ -685,10 +718,18 @@ async def _forget(
                     sent, deleted, target_alone = 1, True, True
                 elif second == "write_unknown":
                     failure = second
+        except BaseException:
+            # Cancelled with the batch possibly sent: keep it as unknown, so a
+            # retry writes no second copy of a cleaned summary.
+            writes.block(removed)
+            for new_id, blob, _, _ in replaced.values():
+                writes.record_blob(new_id, blob, pending=True)
+                writes.claim_send([new_id])
+            raise
         finally:
             writes.stop_forgetting(removed)
     else:
-        deleted = True
+        deleted = not under_way
 
     # -- what was written ----------------------------------------------------
     if target_alone:
@@ -714,7 +755,7 @@ async def _forget(
             writes.record_blob(new_id, blob, pending=True)
             writes.claim_send([new_id])
 
-    if not deleted and added and failure != "write_unknown":
+    if not deleted and added and failure != "write_unknown" and not under_way:
         ledger.release_ids([fact_id])
 
     remaining = [dict(r) for r in plan["remaining"]]
@@ -759,7 +800,7 @@ async def _forget(
         reason = "unreadable"
     elif remaining:
         reason = "remaining"
-    elif not ledger_ok:
+    elif not ledger_ok or (ledger is not None and ledger.unreadable):
         reason = "ledger"
     else:
         reason = None
@@ -778,6 +819,8 @@ async def _forget(
     lost = stopped if failure is not None else mixed
     if lost:
         next_step += _NOT_STORED_NOTE
+    if full:
+        next_step += _LIST_FULL_NOTE
     emptied_ids = {e["id"] for e in emptied}
     out = _result(
         fact_id, deleted=deleted, reason=reason, next_step=next_step,
