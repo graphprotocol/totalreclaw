@@ -29,6 +29,7 @@ drain then runs inline as before.
 """
 from __future__ import annotations
 
+import atexit
 import copy
 import logging
 import os
@@ -39,7 +40,7 @@ from datetime import datetime, timezone
 from typing import Callable, Optional
 
 from totalreclaw import read_backoff
-from totalreclaw.agent.pending_drain import claim_pending, has_pending, pending_summary
+from totalreclaw.agent.pending_drain import claim_pending, has_pending, pending_summary, release_record
 
 logger = logging.getLogger(__name__)
 
@@ -158,6 +159,8 @@ class DrainWorker:
         self._thread: Optional[threading.Thread] = None
         self._wake = False
         self._stop = threading.Event()
+        self._claim = None
+        self._at_exit = False
 
     # ---- control ----------------------------------------------------
 
@@ -182,7 +185,16 @@ class DrainWorker:
                 logger.debug("pending-extract: worker not started: %s", exc)
                 return False
             self._thread = t
+            if not self._at_exit:
+                self._at_exit = True
+                atexit.register(self._give_back)
             return True
+
+    def _give_back(self) -> None:
+        """A normal exit in the middle of a batch is not a crash."""
+        claim, self._claim = self._claim, None
+        if claim:
+            release_record(claim[0], vault=claim[1])
 
     def stop(self, timeout: float = 5.0) -> None:
         self._stop.set()
@@ -290,9 +302,11 @@ class DrainWorker:
         if not batches:
             return None
         wstate = make_worker_state(live_state)
+        self._claim = (batches[0]["token"], vault)
         try:
             landed = hooks._drain_batches(wstate, batches)
         finally:
+            self._claim = None
             try:
                 wstate.clear_messages()
             except Exception:

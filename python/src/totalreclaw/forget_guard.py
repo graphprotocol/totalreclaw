@@ -538,7 +538,10 @@ class ForgetLedger:
         return bool(_UNWRITTEN.get(str(self._file.path)))
 
     def _keep(self, changes: dict[str, Optional[dict]]) -> None:
-        _UNWRITTEN.setdefault(str(self._file.path), {}).update(changes)
+        kept = _UNWRITTEN.setdefault(str(self._file.path), {})
+        kept.update(changes)
+        for fact_id in list(kept)[: max(len(kept) - self.MAX_ENTRIES, 0)]:  # the oldest
+            kept.pop(fact_id, None)
 
     def _with_unwritten(self, entries: list[dict]) -> list[dict]:
         changes = dict(_UNWRITTEN.get(str(self._file.path)) or {})
@@ -564,7 +567,7 @@ class ForgetLedger:
         except OSError as e:
             logger.warning("forget ledger: cannot read (%s)", type(e).__name__)
             return self._entries or []
-        if self._entries is None or self._stamp != stamp:
+        if self._entries is None or self._stamp != stamp or self._file.blocked:
             entries = [
                 {**e, "id": self._payload_id(e["id"])}
                 for e in (self._file.load() if any(stamp) else []) if e.get("id")
@@ -576,7 +579,9 @@ class ForgetLedger:
             if self._file.blocked:
                 # Read again at the next call; keep what was read before.
                 stamp = None
-                entries = entries or self._entries or []
+                entries = entries or self._entries or [
+                    {**e, "id": self._payload_id(e["id"])} for e in self._file.peek() if e.get("id")
+                ]
             self._entries, self._stamp = entries, stamp
         if self.unreadable:
             logger.warning(
@@ -619,16 +624,15 @@ class ForgetLedger:
         entry: dict[str, Any] = {"id": fact_id, "text": text, "at": int(time.time())}
         if embedding:
             entry["embedding"] = [round(float(x), 6) for x in embedding]
+        # In memory first: a check in another thread must know it while this one
+        # waits for the lock. A successful write takes it out again.
+        self._keep({fact_id: entry})
         try:
             with self._file.lock():
-                entries = [e for e in self._load() if e.get("id") != fact_id]
-                entries.append(entry)
-                if self._save(entries):
-                    return True
+                return self._save(self._load())
         except LockBusy as e:
             logger.warning("forget ledger: %s; entry not recorded yet", e)
-        self._keep({fact_id: entry})
-        return False
+            return False
 
     def match(self, text: str, embedding: Optional[Sequence[float]] = None) -> Optional[dict]:
         """The forgotten entry *text* restates, or ``None``."""
@@ -652,15 +656,12 @@ class ForgetLedger:
         try:
             with self._file.lock():
                 entries, kept, gone = pick(self._load())
-                if len(kept) != len(entries) and not self._save(kept):
+                if len(kept) != len(entries):
                     self._keep(dict.fromkeys(gone))
+                    self._save(kept)
         except LockBusy as e:
             logger.warning("forget ledger: %s; release not written yet", e)
-            # Without the lock: what was read before, else the file itself.
-            entries = self._load() or self._with_unwritten([
-                {**e, "id": self._payload_id(e["id"])} for e in self._file.peek() if e.get("id")
-            ])
-            entries, kept, gone = pick(entries)
+            entries, kept, gone = pick(self._load())
             self._keep(dict.fromkeys(gone))
         return len(entries) - len(kept), len(entries)
 

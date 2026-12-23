@@ -160,7 +160,7 @@ def test_one_failed_read_does_not_move_a_good_file(state, monkeypatch):
 
     monkeypatch.setattr(local_files, "read_regular", once)
     live = ledger()
-    assert live.entries() == []
+    assert [e["id"] for e in live.entries()] == ["f1"]  # read once more, without the lock
     assert aside(state) == []
     assert [e["id"] for e in live.entries()] == ["f1"]
 
@@ -253,7 +253,7 @@ def test_a_busy_lock_blocks_the_file_and_never_the_chat(state, monkeypatch, capl
         with caplog.at_level(logging.WARNING):
             add("while busy")  # kept in memory
             lg = ledger()
-            assert lg.match(SECRET) is None and lg.unreadable
+            assert lg.match(SECRET)["id"] == "f1" and lg.unreadable  # still known
             assert lg.record("f2", "another") is False
             assert store().add([{"text": "x"}], reason="write_quota") == 0
             assert store().take(1) == []

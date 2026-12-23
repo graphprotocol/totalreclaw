@@ -42,6 +42,7 @@ import contextlib
 import json
 import logging
 import re
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -117,6 +118,7 @@ def _queueable(fact: dict) -> Optional[dict]:
 #: user has not been told about.
 _UNWRITTEN: dict[str, list[dict]] = {}
 _UNTOLD: dict[str, int] = {}
+_UNWRITTEN_LOCK = threading.Lock()
 
 
 class PendingStoreQueue:
@@ -173,13 +175,17 @@ class PendingStoreQueue:
     def _unwritten(self) -> list[dict]:
         return list(_UNWRITTEN.get(str(self.path)) or [])
 
-    def _written(self) -> None:
-        _UNWRITTEN.pop(str(self.path), None)
-        _UNTOLD.pop(str(self.path), None)
+    def _written(self, done: list[dict]) -> None:
+        ids = {id(e) for e in done}
+        with _UNWRITTEN_LOCK:
+            left = [e for e in _UNWRITTEN.get(str(self.path)) or [] if id(e) not in ids]
+            _UNWRITTEN[str(self.path)] = left
+            _UNTOLD[str(self.path)] = min(_UNTOLD.get(str(self.path), 0), len(left))
 
-    def _keep(self, held: list[dict], new: list[dict]) -> None:
-        _UNWRITTEN[str(self.path)] = (held + new)[-self.MAX_ENTRIES:]
-        _UNTOLD[str(self.path)] = _UNTOLD.get(str(self.path), 0) + len(new)
+    def _keep(self, new: list[dict]) -> None:
+        with _UNWRITTEN_LOCK:
+            _UNWRITTEN[str(self.path)] = ((_UNWRITTEN.get(str(self.path)) or []) + new)[-self.MAX_ENTRIES:]
+            _UNTOLD[str(self.path)] = _UNTOLD.get(str(self.path), 0) + len(new)
 
     def take_unsaved_notice(self) -> Optional[str]:
         """One plain sentence about facts held in memory only, or ``None``.
@@ -225,9 +231,9 @@ class PendingStoreQueue:
                 new.append(entry)
         if not new:
             return 0
-        held = self._unwritten()
         try:
             with self._file.lock():
+                held = self._unwritten()
                 entries = self._load() + held + new
                 overflow = len(entries) - self.MAX_ENTRIES
                 if overflow > 0:
@@ -237,11 +243,11 @@ class PendingStoreQueue:
                     )
                     entries = entries[overflow:]
                 if self._save(entries):
-                    self._written()
+                    self._written(held)
                     return len(new)
         except LockBusy as e:
             logger.warning("pending store: %s; %d fact(s) kept in memory", e, len(new))
-        self._keep(held, new)
+        self._keep(new)
         return 0
 
     def take(self, limit: int) -> list[dict]:
@@ -251,7 +257,8 @@ class PendingStoreQueue:
         is taken again after :data:`CLAIM_TTL_S`."""
         try:
             with self._file.lock():
-                entries = self._load() + self._unwritten()
+                held = self._unwritten()
+                entries = self._load() + held
                 now = time.time()
                 token = uuid.uuid4().hex
                 taken = [e for e in entries if not _claimed(e, now)][: max(limit, 0)]
@@ -259,7 +266,7 @@ class PendingStoreQueue:
                     entry["claim"] = {"token": token, "at": now}
                 if not taken or not self._save(entries):
                     return []
-                self._written()
+                self._written(held)
                 return [dict(e) for e in taken]
         except LockBusy as e:
             logger.warning("pending store: %s; nothing taken", e)
