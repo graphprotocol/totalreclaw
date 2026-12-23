@@ -114,7 +114,7 @@ import {
   encodeEmbeddingPayload,
   decodeEmbeddingFromHex,
 } from './embedding/embedding-codec.js';
-import { rerank, cosineSimilarity, detectQueryIntent, INTENT_WEIGHTS, type RerankerCandidate } from './embedding/reranker.js';
+import { rerank, detectQueryIntent, INTENT_WEIGHTS, type RerankerCandidate } from './embedding/reranker.js';
 import { deduplicateBatch } from './extraction/semantic-dedup.js';
 import { blobIsPinned, countStoredFacts } from './extraction/write-gate.js';
 import { JudgeCycle, pluginJudgeComplete } from './extraction/same-fact-judge.js';
@@ -158,7 +158,7 @@ import {
   type ResolutionDecision as ContradictionDecision,
 } from './contradiction/contradiction-sync.js';
 import { isOwnerAddress, ownPayloadId, toPayloadId } from './subgraph/fact-ids.js';
-import { searchSubgraph, searchSubgraphBroadened, getSubgraphFactCount, fetchFactById, fetchFactByIdAnyState, type SubgraphSearchFact } from './subgraph/subgraph-search.js';
+import { searchSubgraph, searchSubgraphBroadened, getSubgraphFactCount, queryFailures, fetchFactById, fetchFactByIdAnyState, type SubgraphSearchFact } from './subgraph/subgraph-search.js';
 import {
   executePinOperation,
   validatePinArgs,
@@ -169,7 +169,6 @@ import {
   type NonInteractiveOnboardResult,
 } from './pairing/onboarding-cli.js';
 import { createOncePerRun, recallQuery, type PromptBuildEvent, keepNoticesUnlessDelivered, HOOK_BUDGET_MS, isFirstTurn, withDigest } from './memory/prompt-build.js';
-import { PluginHotCache, type HotFact } from './memory/hot-cache-wrapper.js';
 import { buildNativeStore } from './memory/native-store.js';
 import { buildNativeCurate } from './memory/curation-runtime.js';
 import { CONFIG, setRecoveryPhraseOverride } from './config.js';
@@ -201,6 +200,8 @@ import {
   detectPartialInstall,
   clearPartialInstallMarker,
   patchOpenClawConfig,
+  conversationAccessRefused,
+  removeFileIfPresent,
   checkCredentialsFileMode,
   type OnboardingState,
 } from './fs-helpers.js';
@@ -319,15 +320,10 @@ let lshHasher: LSHHasher | null = null;
 let lshInitFailed = false; // If true, skip LSH on future calls (provider doesn't support embeddings)
 
 // Hot cache for managed service (subgraph mode) — lazily initialized
-let pluginHotCache: PluginHotCache | null = null;
 
 // Two-tier search state (C1): skip redundant searches when query is semantically similar
-let lastSearchTimestamp = 0;
-let lastQueryEmbedding: number[] | null = null;
 
 // Feature flags — configurable for A/B testing
-const CACHE_TTL_MS = CONFIG.cacheTtlMs;
-const SEMANTIC_SKIP_THRESHOLD = CONFIG.semanticSkipThreshold;
 
 // Auto-extract throttle (C3): only extract every N turns in agent_end hook
 let turnsSinceLastExtraction = 0;
@@ -1008,7 +1004,6 @@ async function forceReinitialization(mnemonic: string, logger: OpenClawPluginApi
   lshInitFailed = false;
   masterPasswordCache = null;
   saltCache = null;
-  pluginHotCache = null;
   firstRunAfterInit = true;
 
   // Re-run initialization — will register fresh and persist new credentials.
@@ -2606,6 +2601,8 @@ const plugin = {
   configSchema: CONFIG_SCHEMA,
 
   register(api: OpenClawPluginApi) {
+    // Earlier versions kept recall results in a file, and served them after a forget.
+    removeFileIfPresent(CONFIG.cachePath);
     // NOTE: the body of register() below is intentionally NOT re-indent
     // under this `try` block — re-indenting would touch every line in a
     // 3,500-line function and obscure the actual hotfix diff. The closing
@@ -2784,6 +2781,12 @@ const plugin = {
         // (#402) patchOpenClawConfig no longer consumes it (the Fix #6 installs
         // self-heal it fed was retired).
         const patchResult = patchOpenClawConfig(undefined, pluginVersion ?? undefined);
+        if (conversationAccessRefused()) {
+          api.logger.warn(
+            'TotalReclaw: plugins.entries.totalreclaw.hooks.allowConversationAccess is false in openclaw.json. ' +
+              'OpenClaw may block automatic recall and memory extraction until you remove it or set it to true.',
+          );
+        }
         if (patchResult === 'patched') {
           // 3.3.12-rc.6 (auto-QA finding 2026-05-09): previously we only
           // warned the user to manually restart. That created a silent
@@ -3768,6 +3771,7 @@ const plugin = {
       event: unknown,
       keep: (restore: () => void) => void,
       addDigest: (block: string) => void,
+      dontKeep: () => void,
     ) => {
         try {
           // Prevent cleartext leakage from OpenClaw's native memory system.
@@ -3973,7 +3977,7 @@ const plugin = {
           }
 
           if (isSubgraphMode()) {
-            // --- Subgraph mode: digest → hot cache → background refresh ---
+            // --- Subgraph mode: digest, then a new search on every turn ---
 
             // The digest never replaces the search (#1016): a fact newer than the
             // digest, or left out of it, must still be found. Its text goes in
@@ -4010,17 +4014,7 @@ const plugin = {
               }
             }
 
-            // Initialize hot cache if needed.
-            if (!pluginHotCache && encryptionKey) {
-              const config = getSubgraphConfig();
-              pluginHotCache = new PluginHotCache(config.cachePath, encryptionKey.toString('hex'));
-              pluginHotCache.load();
-            }
-
-            // Try to return cached facts instantly.
-            const cachedFacts = pluginHotCache?.getHotFacts() ?? [];
-
-            // Query subgraph in parallel for fresh results.
+            // Recall results always come from a new search (#1016): nothing is cached.
             // 1. Generate word trapdoors from the user prompt.
             const wordTrapdoors = generateQueryBlindIndices(evt.prompt);
 
@@ -4037,47 +4031,25 @@ const plugin = {
               // Embedding/LSH failed -- proceed with word-only trapdoors.
             }
 
-            // Two-tier search (C1): if cache is fresh AND query is semantically similar, return cached
-            const now = Date.now();
-            const cacheAge = now - lastSearchTimestamp;
-            if (cacheAge < CACHE_TTL_MS && cachedFacts.length > 0 && queryEmbedding && lastQueryEmbedding) {
-              const querySimilarity = cosineSimilarity(queryEmbedding, lastQueryEmbedding);
-              if (querySimilarity > SEMANTIC_SKIP_THRESHOLD) {
-                const lines = cachedFacts.slice(0, 8).map((f, i) =>
-                  `${i + 1}. ${f.text} (importance: ${f.importance}/10, cached)`,
-                );
-                return { prependContext: consumeBannerForPrepend() + `## Relevant Memories\n\n${lines.join('\n')}` + welcomeBack + billingWarning };
-              }
-            }
-
             // 3. Merge trapdoors — always include word trapdoors for small-dataset coverage.
             // LSH alone has low collision probability on <100 facts, causing 0 matches.
             const allTrapdoors = [...wordTrapdoors, ...lshTrapdoors];
 
-            // If we have cached facts and no trapdoors, return cached facts.
-            if (allTrapdoors.length === 0 && cachedFacts.length > 0) {
-              const lines = cachedFacts.slice(0, 8).map((f, i) =>
-                `${i + 1}. ${f.text} (importance: ${f.importance}/10, cached)`,
-              );
-              return { prependContext: consumeBannerForPrepend() + `## Relevant Memories\n\n${lines.join('\n')}` + welcomeBack + billingWarning };
-            }
-
             if (allTrapdoors.length === 0) return undefined;
 
-            // 4. Query subgraph for fresh results.
+            // 4. Query subgraph. A failed search is logged, and its block is not kept.
+            const failedBefore = queryFailures().count;
+            const searchFailed = (name: string) => {
+              api.logger.warn(`Automatic recall: search failed: ${name}`);
+              dontKeep();
+            };
             let subgraphResults: Awaited<ReturnType<typeof searchSubgraph>> = [];
             try {
               const factCount = await getSubgraphFactCount(subgraphOwner || userId!, authKeyHex!);
               const pool = computeCandidatePool(factCount);
               subgraphResults = await searchSubgraph(subgraphOwner || userId!, allTrapdoors, pool, authKeyHex!);
-            } catch {
-              // Subgraph query failed -- fall back to cached facts if available.
-              if (cachedFacts.length > 0) {
-                const lines = cachedFacts.slice(0, 8).map((f, i) =>
-                  `${i + 1}. ${f.text} (importance: ${f.importance}/10, cached)`,
-                );
-                return { prependContext: consumeBannerForPrepend() + `## Relevant Memories\n\n${lines.join('\n')}` + welcomeBack + billingWarning };
-              }
+            } catch (err) {
+              searchFailed(err instanceof Error ? err.name : typeof err);
               return undefined;
             }
 
@@ -4095,16 +4067,10 @@ const plugin = {
                 }
               }
             } catch { /* best-effort */ }
+            // The queries report a failure by returning nothing.
+            if (queryFailures().count > failedBefore) searchFailed(queryFailures().name);
 
-            if (subgraphResults.length === 0 && cachedFacts.length === 0) return undefined;
-
-            // If subgraph returned no results but we have cache, use cache.
-            if (subgraphResults.length === 0) {
-              const lines = cachedFacts.slice(0, 8).map((f, i) =>
-                `${i + 1}. ${f.text} (importance: ${f.importance}/10, cached)`,
-              );
-              return { prependContext: consumeBannerForPrepend() + `## Relevant Memories\n\n${lines.join('\n')}` + welcomeBack + billingWarning };
-            }
+            if (subgraphResults.length === 0) return undefined;
 
             // 5. Decrypt subgraph results and build reranker input.
             const rerankerCandidates: RerankerCandidate[] = [];
@@ -4160,25 +4126,6 @@ const plugin = {
               INTENT_WEIGHTS[hookQueryIntent],
               /* applySourceWeights (Retrieval v2 Tier 1) */ false,
             );
-
-            // Update hot cache with reranked results.
-            try {
-              if (pluginHotCache) {
-                const hotFacts: HotFact[] = rerankerCandidates.map((c) => {
-                  const meta = hookMetaMap.get(c.id);
-                  return { id: c.id, text: c.text, importance: meta?.importance ?? 5 };
-                });
-                pluginHotCache.setHotFacts(hotFacts);
-                pluginHotCache.setLastQueryEmbedding(queryEmbedding);
-                pluginHotCache.flush();
-              }
-            } catch {
-              // Hot cache update is best-effort.
-            }
-
-            // Record search state for two-tier cache (C1).
-            lastSearchTimestamp = Date.now();
-            lastQueryEmbedding = queryEmbedding;
 
             if (reranked.length === 0) return undefined;
 
@@ -4319,10 +4266,10 @@ const plugin = {
     api.on(
       'before_prompt_build',
       (event: unknown, ctx: unknown) =>
-        oncePerRun(event, ctx, async () => {
+        oncePerRun(event, ctx, async (dontKeep) => {
           let digest = '';
           const found = await keepNoticesUnlessDelivered((keep) =>
-            buildRecallContext(event, keep, (block) => (digest = block)),
+            buildRecallContext(event, keep, (block) => (digest = block), dontKeep),
           );
           return withDigest(found, digest);
         }),
@@ -4677,8 +4624,5 @@ export function __resetForTesting(): void {
   saltCache = null;
   cachedFactCount = null;
   lastFactCountFetch = 0;
-  pluginHotCache = null;
-  lastSearchTimestamp = 0;
-  lastQueryEmbedding = null;
   turnsSinceLastExtraction = 0;
 }

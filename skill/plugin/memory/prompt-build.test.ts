@@ -60,4 +60,19 @@ assert.notEqual(await lasting({}, bySession, build), await lasting({}, bySession
 const normal = { runId: 'r9', sessionId: 'sid', sessionKey: 's1' };
 assert.equal(await lasting({}, normal, build), await lasting({}, normal, build));
 
+// A kept block lives five minutes at most.
+let clock = 0;
+const timed = createOncePerRun<string>(32, () => clock);
+const first = await timed({}, ctx('t1'), build);
+clock = 5 * 60_000 - 1;
+assert.equal(await timed({}, ctx('t1'), build), first);
+clock = 5 * 60_000;
+assert.notEqual(await timed({}, ctx('t1'), build), first);
+
+// A build that says its search failed is not kept.
+const unsure = createOncePerRun<string>();
+const bad = await unsure({}, ctx('f1'), async (dontKeep) => (dontKeep(), 'digest only'));
+assert.equal(bad, 'digest only');
+assert.notEqual(await unsure({}, ctx('f1'), build), bad);
+
 console.log('ok - prompt-build');

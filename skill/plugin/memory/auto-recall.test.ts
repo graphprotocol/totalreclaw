@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -17,10 +17,17 @@ process.env.TOTALRECLAW_RECOVERY_PHRASE =
 process.env.TOTALRECLAW_SERVER_URL = 'http://relay.test';
 process.env.TOTALRECLAW_RPC_URL = 'http://rpc.test';
 
+// A result cache from an earlier version.
+const oldCache = path.join(home, '.totalreclaw', 'cache.enc');
+mkdirSync(path.dirname(oldCache), { recursive: true });
+writeFileSync(oldCache, 'old');
+
 const digestTrapdoor = createHash('sha256').update('type:digest').digest('hex');
 /** What the fake vault holds, set per case. */
 let facts: Array<{ id: string; encryptedBlob: string }> = [];
 let digest: { id: string; encryptedBlob: string } | null = null;
+/** The recall search fails; the digest still loads. */
+let searchDown = false;
 
 const row = (f: { id: string; encryptedBlob: string }) => ({
   ...f,
@@ -40,6 +47,7 @@ globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
   const { query, variables = {} } = JSON.parse(String(init?.body));
   const isDigest = (variables.trapdoors ?? []).includes(digestTrapdoor);
   const hits = isDigest ? (digest ? [digest] : []) : facts;
+  if (searchDown && !isDigest && !(variables.ids ?? []).includes('digest')) return new Response('down', { status: 503 });
   if (/SearchByBlindIndex/.test(query)) {
     return json({ data: { blindIndexes: hits.map((f) => ({ id: `i-${f.id}`, fact: { id: f.id } })) } });
   }
@@ -101,6 +109,7 @@ const api = new Proxy(
 );
 plugin.register(api as never);
 const hook = handlers.get('before_prompt_build')!;
+assert.ok(!existsSync(oldCache), 'the old result cache is still there');
 
 let run = 0;
 const ask = async (messages: unknown[] = []) =>
@@ -108,8 +117,7 @@ const ask = async (messages: unknown[] = []) =>
     ?.prependContext ?? '';
 const later = [{ role: 'user' }, { role: 'assistant' }];
 
-// No results: the digest alone on the first turn, else nothing. This comes first,
-// while no facts are cached from an earlier turn.
+// No results: the digest alone on the first turn, else nothing.
 digest = digestOf(3, 'You know three things.');
 assert.match(await ask(), /three things/);
 assert.doesNotMatch(await ask(later), /Memories|three things/);
@@ -131,6 +139,29 @@ assert.ok(block.indexOf('three things') >= 0 && block.indexOf('brass bell') > bl
 block = await ask(later);
 assert.match(block, /brass bell/);
 assert.doesNotMatch(block, /three things/);
+
+// A forgotten fact is gone on the next turn: nothing is cached (#1016).
+facts = [];
+assert.doesNotMatch(await ask(later), /brass bell/);
+
+// A failed search on the first turn: the digest goes out alone, the failure is
+// logged, and the block is not kept, so a retry of the run searches again.
+facts = [fact('f3', 'The bicycle has a wicker basket')];
+searchDown = true;
+const retried = { runId: 'retry', sessionKey: 's' };
+const prompt = { prompt: 'what colour is my bicycle painted?', messages: [] };
+block = (await hook(prompt, retried))?.prependContext ?? '';
+assert.match(block, /three things/);
+assert.doesNotMatch(block, /wicker/);
+assert.ok(warnings.some((w) => /search failed: HTTP 503$/.test(w)), warnings.join(' | '));
+searchDown = false;
+assert.match((await hook(prompt, retried))?.prependContext ?? '', /wicker/);
+
+// The session id as run id: every turn searches again.
+const lasting = { runId: 'sid', sessionId: 'sid', sessionKey: 's' };
+assert.match((await hook(prompt, lasting))?.prependContext ?? '', /wicker/);
+facts = [fact('f4', 'The bicycle has a dynamo lamp')];
+assert.match((await hook(prompt, lasting))?.prependContext ?? '', /dynamo/);
 
 console.log('ok - auto-recall');
 process.exit(0);

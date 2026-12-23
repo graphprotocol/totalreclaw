@@ -6,7 +6,8 @@
  * once, one-time notices are used once, and the retried prompt still has them.
  * This needs a run id (`ctx.runId`, typed optional in 2026.6.11) or a message
  * id (newer versions). Without either, every firing builds again.
- * A build with no block is not kept, so a retry tries again. Some OpenClaw
+ * A build with no block, or whose search failed, is not kept, so a retry tries
+ * again. A kept block lives five minutes at most. Some OpenClaw
  * paths (paired nodes, cron) use the session id as the run id; that id does not
  * tell two turns apart, so nothing is kept for it.
  */
@@ -17,6 +18,8 @@ export interface PromptBuildEvent {
   currentUserMessageId?: string;
   messages?: unknown[];
 }
+
+const KEEP_MS = 5 * 60_000;
 
 /** No answer from the assistant yet. */
 export function isFirstTurn(event: PromptBuildEvent | undefined): boolean {
@@ -64,21 +67,23 @@ export async function keepNoticesUnlessDelivered<T>(
   }
 }
 
-export function createOncePerRun<T>(maxRuns = 32) {
-  const runs = new Map<string, Promise<T>>();
-  return (event: unknown, ctx: unknown, build: () => Promise<T>): Promise<T> => {
+export function createOncePerRun<T>(maxRuns = 32, now: () => number = Date.now) {
+  const runs = new Map<string, { built: Promise<T>; at: number }>();
+  return (event: unknown, ctx: unknown, build: (dontKeep: () => void) => Promise<T>): Promise<T> => {
     const c = ctx as { runId?: string; sessionKey?: string; sessionId?: string } | undefined;
     const id = (event as PromptBuildEvent | undefined)?.currentUserMessageId ?? c?.runId;
-    if (!id || id === c?.sessionId) return build();
+    if (!id || id === c?.sessionId) return build(() => {});
     const key = JSON.stringify([c?.sessionKey ?? c?.sessionId ?? '', id]);
-    let built = runs.get(key);
-    if (!built) {
-      built = build();
-      runs.set(key, built);
-      if (runs.size > maxRuns) runs.delete(runs.keys().next().value as string);
-      const drop = () => runs.delete(key);
-      built.then((block) => block === undefined && drop(), drop);
-    }
+    const kept = runs.get(key);
+    if (kept && now() - kept.at < KEEP_MS) return kept.built;
+    let keep = true;
+    const built = build(() => (keep = false));
+    const entry = { built, at: now() };
+    runs.delete(key);
+    runs.set(key, entry);
+    if (runs.size > maxRuns) runs.delete(runs.keys().next().value as string);
+    const drop = () => void (runs.get(key) === entry && runs.delete(key));
+    built.then((block) => (!keep || block === undefined) && drop(), drop);
     return built;
   };
 }

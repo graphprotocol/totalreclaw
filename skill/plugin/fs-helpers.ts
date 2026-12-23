@@ -1074,6 +1074,26 @@ export function resolveOnboardingState(
 // schema validation — so this helper no longer touches `plugins.slots.memory`,
 // `plugins.installs`, `plugins.allow`, or `plugins.bundledDiscovery`.
 
+/** True when the user set `allowConversationAccess: false` for this plugin. */
+export function conversationAccessRefused(configPath?: string): boolean {
+  try {
+    const target = configPath ?? path.join(envHomeDir(), '.openclaw', 'openclaw.json');
+    const cfg = JSON.parse(fs.readFileSync(target, 'utf-8'));
+    return cfg?.plugins?.entries?.totalreclaw?.hooks?.allowConversationAccess === false;
+  } catch {
+    return false;
+  }
+}
+
+/** Delete one file. A missing file, or one that cannot be deleted, is left alone. */
+export function removeFileIfPresent(filePath: string): void {
+  try {
+    fs.rmSync(filePath, { force: true });
+  } catch {
+    // Not a file, or not ours to delete.
+  }
+}
+
 /**
  * Outcome of `patchOpenClawConfig`.
  *  - `'patched'`   — one or more required keys were missing; file was updated.

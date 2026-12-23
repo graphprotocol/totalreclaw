@@ -10,7 +10,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **Automatic recall works again (#1016).** Two faults stopped it. OpenClaw 2026.11 and 2026.12 no longer have the `before_agent_start` hook the plugin used, so there was no automatic recall, digest, welcome or allowance notice; it now uses `before_prompt_build`, which 2026.5.5 and 2026.6.11 also have. And on every version, a recall that found memories failed with `getSmartImportWasm is not defined` (also in 3.4.5 and 3.5.0-rc.1); a test now fails on any undefined name.
   - The search runs on every turn. The memory digest no longer replaces it: a new account saw "No memories stored yet" for up to 24 h, and facts newer than the digest were not recalled. A digest with facts is put in front of the results on the first turn of a session.
-  - When the hook fires again for the same run, the same block is returned, so recall runs once and one-time notices are used once. This needs a run id or message id from OpenClaw.
+  - When the hook fires again for the same run, the same block is returned for up to five minutes, so recall runs once and one-time notices are used once. This needs a run id or message id from OpenClaw. A run whose search failed searches again.
+  - Recall results always come from a new search. The 5-minute result cache is gone and its file (`cache.enc`) is deleted at start, so a forgotten fact can no longer come back from it.
+  - The memory digest is now compiled or refreshed on the first turn of a session only.
   - A welcome or warning is kept for the next turn when the block does not reach the model (the build fails or takes longer than 15 s).
   - The manifest declares `contracts.conversationAccess`, so newer versions ask for this permission at install, and again on an update that adds it. Non-interactive update: `openclaw plugins update totalreclaw --accept-capabilities`.
   - The plugin no longer turns `hooks.allowConversationAccess` back on when you set it to `false`.

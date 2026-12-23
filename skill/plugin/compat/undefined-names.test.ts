@@ -20,7 +20,10 @@ const run = spawnSync(process.execPath, [tsc, '-p', 'tsconfig.json', '--noEmit',
 assert.equal(run.error, undefined, 'tsc did not start');
 assert.notEqual(run.status, null, 'tsc was stopped by a signal');
 
-// TS2304 "Cannot find name", TS2552 the same with a suggestion.
-const undefinedNames = run.stdout.split('\n').filter((line) => /error TS(2304|2552):/.test(line));
-assert.deepEqual(undefinedNames, []);
+const lines = run.stdout.split('\n');
+// A bad or unreadable config checks nothing: its errors point at no source file.
+assert.deepEqual(lines.filter((line) => /^(tsconfig\S*\(\d+,\d+\): )?error TS/.test(line)), []);
+assert.ok(run.status === 0 || lines.some((line) => /\.ts\(\d+,\d+\): error TS/.test(line)), run.stdout + run.stderr);
+// TS2304 "Cannot find name", TS2552 the same with a suggestion, TS2503 a namespace.
+assert.deepEqual(lines.filter((line) => /error TS(2304|2503|2552):/.test(line)), []);
 console.log('ok - no undefined names in the plugin');

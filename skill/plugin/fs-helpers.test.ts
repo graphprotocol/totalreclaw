@@ -23,6 +23,7 @@ import {
   deleteFileIfExists,
   readPluginVersion,
   patchOpenClawConfig,
+  conversationAccessRefused,
   checkCredentialsFileMode,
   type CredentialsFile,
 } from './fs-helpers.js';
@@ -542,6 +543,8 @@ const TEST_HEADER = '# Memory\n\n> TotalReclaw is active. Test header.\n\n';
     false,
     'patchOpenClawConfig: a user-set false is not overwritten',
   );
+  assertEq(conversationAccessRefused(cfgPath), true, 'conversationAccessRefused: true for a user-set false');
+  assertEq(conversationAccessRefused(path.join(TMP, 'absent.json')), false, 'conversationAccessRefused: false without a config');
 }
 
 {

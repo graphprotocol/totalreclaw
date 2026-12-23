@@ -176,7 +176,7 @@ user-facing surface to 5 vars plus LLM provider keys. The short version:
 | `TOTALRECLAW_SERVER_URL` | No | `https://api.totalreclaw.xyz` | Relay URL (override for self-hosted / staging) |
 | `TOTALRECLAW_SELF_HOSTED` | No | `false` | Set `true` if running against a self-hosted PostgreSQL server |
 | `TOTALRECLAW_CREDENTIALS_PATH` | No | `~/.totalreclaw/credentials.json` | Credential file location |
-| `TOTALRECLAW_CACHE_PATH` | No | `~/.totalreclaw/cache.enc` | Encrypted cache file location |
+| `TOTALRECLAW_CACHE_PATH` | No | `~/.totalreclaw/cache.enc` | Result cache of earlier versions; the plugin deletes this file at start |
 
 Tuning knobs (extraction interval, importance threshold, cosine thresholds)
 now come from the relay billing response. Self-hosted operators can still
