@@ -182,6 +182,7 @@ describe('submitTracked', () => {
     let now = 1_700_000_000_000;
     const cache = new RecentWrites({ now: () => now });
     cache.recordPending(OWNER, rec('x'));
+    cache.settlePending(OWNER, ['x']); // the send ended with no answer
     now += 2 * 60_000;
     cache.recordTombstone(OWNER, 'x');
     // 16 minutes after the save, 14 after the removal.

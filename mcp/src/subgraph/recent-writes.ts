@@ -5,7 +5,8 @@
  *
  * Holds ciphertext and ids only: no plaintext, no keys. Never persisted
  * (this module must not import fs), bounded by TTL and entry count, keyed by
- * owner, and cleared on account swap by the caller.
+ * owner, and cleared on account swap by the caller. A row that waits to be
+ * sent, or is being sent, is bounded by neither: a forget must see it (#934).
  */
 
 import type { SubgraphSearchFact } from './search.js';
@@ -42,6 +43,8 @@ export class RecentWrites {
   private tombstones = new Map<string, Stamped<true>>();
   /** Rows being sent, or sent with an unknown outcome: they may be stored. */
   private pending = new Map<string, Stamped<SubgraphSearchFact>>();
+  /** Pending rows that wait or are being sent: never dropped. */
+  private underWay = new Set<string>();
   /** Ids a running forget is removing, with the number of forgets that hold each. */
   private removing = new Map<string, number>();
   /** Pending rows whose UserOp is going out: they can no longer be stopped. */
@@ -61,7 +64,11 @@ export class RecentWrites {
 
   private prune(): void {
     const cutoff = this.now() - this.ttlMs;
-    for (const m of [this.entries, this.tombstones, this.pending] as Array<Map<string, Stamped<unknown>>>) {
+    for (const [k, v] of this.pending) {
+      if (v.at >= cutoff) break; // insertion order == age order
+      if (!this.underWay.has(k)) this.pending.delete(k);
+    }
+    for (const m of [this.entries, this.tombstones] as Array<Map<string, Stamped<unknown>>>) {
       for (const [k, v] of m) {
         if (v.at < cutoff) m.delete(k);
         else break; // insertion order == age order
@@ -92,6 +99,7 @@ export class RecentWrites {
     this.tombstones.delete(k);
     this.pending.delete(k);
     this.sent.delete(k);
+    this.underWay.delete(k);
     this.entries.delete(k);
     this.entries.set(k, { at: this.now(), value: this.row(input) });
     this.prune();
@@ -100,20 +108,28 @@ export class RecentWrites {
   /**
    * A row that is about to be sent. It stays until it is recorded as written
    * or the send is certainly refused. A later tombstone does not remove it:
-   * the first write may still land after the tombstone.
+   * the first write may still land after the tombstone. Until `settlePending`,
+   * no limit drops it.
    */
   recordPending(owner: string, input: RecentWriteInput): void {
     this.prune();
     const k = this.key(owner, input.id);
     this.pending.delete(k);
     this.pending.set(k, { at: this.now(), value: this.row(input) });
+    this.underWay.add(k);
     this.prune();
+  }
+
+  /** The send of these rows is over: any left has an unknown outcome and may expire. */
+  settlePending(owner: string, factIds: string[]): void {
+    for (const id of factIds) this.underWay.delete(this.key(owner, id));
   }
 
   dropPending(owner: string, factId: string): void {
     const k = this.key(owner, factId);
     this.pending.delete(k);
     this.sent.delete(k);
+    this.underWay.delete(k);
   }
 
   /** The UserOp that writes these pending rows is being sent now. */
@@ -129,6 +145,7 @@ export class RecentWrites {
       const k = this.key(owner, id);
       if (!this.pending.has(k) || this.sent.has(k)) continue;
       this.pending.delete(k);
+      this.underWay.delete(k);
       this.blocked.add(k);
       out.add(id);
     }
@@ -222,6 +239,7 @@ export class RecentWrites {
     this.removing.clear();
     this.sent.clear();
     this.blocked.clear();
+    this.underWay.clear();
   }
 }
 
@@ -327,6 +345,8 @@ export async function submitTracked<R extends { success: boolean }>(opts: {
     if (!left && !stopped) markNotSent(err);
     if (stopped || !left || opts.outcome(err) === 'refused') drop();
     throw err;
+  } finally {
+    cache.settlePending(owner, fresh.map((p) => p.id));
   }
   if (result.success === true) recordSubmittedPayloads(cache, owner, records, result);
   else drop();
