@@ -75,9 +75,11 @@
  *   text free of trigger markers.
  */
 
+import { failureLabel } from '../extraction/store-plan.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createFailureCounter, CUT_OFF_TRIES, MAX_TRIES, readBatch } from '../extraction/session-gate.js';
 import { fileURLToPath } from 'node:url';
 
 // ---------------------------------------------------------------------------
@@ -100,6 +102,8 @@ export interface TrajectoryPollerDeps {
 
   /** True when an import is mid-flight — skip to avoid re-import loops. */
   isImportActive: () => boolean;
+  /** False: nothing is read and the saved positions are not touched. */
+  hasModel?: () => boolean;
 
   /** Number of conversation turns between extraction passes. */
   getExtractInterval: () => number;
@@ -141,6 +145,8 @@ export interface TrajectoryPollerDeps {
    * identifier.
    */
   persistFacts: (facts: ExtractedFactLike[]) => Promise<number>;
+  /** True while the monthly allowance is used up: no model call then. */
+  isQuotaUsedUp?: () => boolean;
 }
 
 /** Minimal fact shape. The deps hand the actual structured facts. */
@@ -202,6 +208,12 @@ const STALE_TRAJECTORY_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 let activePoller: TrajectoryPollerHandle | null = null;
 
 /**
+ * The poll that is running, also one of a stopped poller. The next poll waits
+ * for it, or both would read from the same place.
+ */
+let lastPoll: Promise<void> = Promise.resolve();
+
+/**
  * Path to THIS module's own file, captured once at load. Each poll tick
  * verifies it still exists AND is the same file (same inode + mtime); if the
  * plugin dir was removed, or the file at this path was swapped for a different
@@ -232,6 +244,8 @@ export function startTrajectoryPoller(
   deps: TrajectoryPollerDeps,
   opts: { pollIntervalMs?: number; stateFile?: string; sentinelPath?: string } = {},
 ): TrajectoryPollerHandle {
+  /** Failures in a row per file. */
+  const failures = createFailureCounter();
   const pollIntervalMs = opts.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
   const stateFile = opts.stateFile ?? STATE_FILE;
   const sentinelPath = opts.sentinelPath ?? MODULE_SENTINEL;
@@ -259,7 +273,12 @@ export function startTrajectoryPoller(
   let timer: ReturnType<typeof setInterval> | undefined;
   let initialTimeout: ReturnType<typeof setTimeout> | undefined;
 
+  let stopped = false;
+  /** The first scan of the session files: what exists then starts at its end. */
+  let firstScan = true;
+
   const stop = (): void => {
+    stopped = true;
     if (timer) clearInterval(timer);
     if (initialTimeout) clearTimeout(initialTimeout);
     if (activePoller === handle) activePoller = null;
@@ -270,9 +289,7 @@ export function startTrajectoryPoller(
   // an iteration.
   let polling = false;
 
-  const pollAndExtract = async (): Promise<void> => {
-    if (polling) return;
-    polling = true;
+  const pollOnce = async (): Promise<void> => {
     try {
       // Cross-version self-termination: if this module's own file is gone, or a
       // DIFFERENT file was swapped in at the same path (uninstall→reinstall of a
@@ -298,96 +315,138 @@ export function startTrajectoryPoller(
       await deps.ensureInitialized();
       if (deps.isPairingPending()) return;
       if (deps.isImportActive()) return;
+      if (deps.hasModel?.() === false) return;
 
       const state = loadState(stateFile, deps.logger);
       const files = findTrajectoryFiles();
+      // Without any saved position (a new install, a lost state file).
+      const first = firstScan && Object.keys(state).length === 0;
+      firstScan = false;
       if (files.length === 0) return;
 
       const extractInterval = deps.getExtractInterval();
       let stateChanged = false;
-      // 3.3.11-rc.5: cap extractions per poll iteration. Pedro's
-      // 2026-05-07 zai 429 cascade was caused by N session files all
-      // crossing the extract threshold in the same poll → N back-to-back
-      // LLM calls trip the rate-limiter (especially on free tiers).
-      // With cap=1, extra files defer to the next poll iteration
-      // (60 s later by default). Their turnsAccum is preserved across
-      // polls so they don't lose progress.
+      // At most this many parts, so that a backlog does not run into the model
+      // provider's rate limit (3.3.11-rc.5).
       let extractionsThisPoll = 0;
-      const MAX_EXTRACTIONS_PER_POLL = 1;
+      const MAX_EXTRACTIONS_PER_POLL = 5;
+
+      let quotaLogged = false;
 
       for (const file of files) {
-        // Stale-file skip: trajectory files untouched for STALE_TRAJECTORY_AGE_MS
-        // are likely abandoned sessions (old test runs, dead chats). Skip them
-        // entirely — don't burn LLM budget on extraction from stale content
-        // that the user has effectively forgotten about.
-        let mtimeMs = 0;
+        if (stopped) break;
+        let stat: fs.Stats;
         try {
-          mtimeMs = fs.statSync(file).mtimeMs;
+          stat = fs.statSync(file);
         } catch {
           continue;
         }
-        if (Date.now() - mtimeMs > STALE_TRAJECTORY_AGE_MS) {
-          // Lazy-record offset so we don't repeatedly re-scan stale files —
-          // if the user later resumes this session, the offset is already
-          // current and we'll only extract net-new content.
-          if (!state[file]) {
-            try {
-              state[file] = { offset: fs.statSync(file).size, turnsAccum: 0 };
-              stateChanged = true;
-            } catch { /* ignore */ }
+        if (!state[file]) {
+          // What was there before the poller started is not read; a file that
+          // appears later is read from its start (#929).
+          state[file] = { offset: first ? stat.size : 0, turnsAccum: 0 };
+          stateChanged = true;
+        }
+        // Untouched for STALE_TRAJECTORY_AGE_MS: an abandoned session.
+        if (Date.now() - stat.mtimeMs > STALE_TRAJECTORY_AGE_MS) {
+          if (state[file].offset < stat.size) {
+            deps.logger.info(`extractd: ${path.basename(file)} is older than 7 days; ${stat.size - state[file].offset} bytes not read`);
+            state[file] = { offset: stat.size, turnsAccum: 0 };
+            stateChanged = true;
           }
           continue;
         }
 
-        const lastEntry = state[file] ?? { offset: 0, turnsAccum: 0 };
-        const { messages, newOffset } = parseNewMessages(file, lastEntry.offset);
-        if (newOffset === lastEntry.offset) continue; // nothing new
+        // One part after the other, while enough turns are left.
+        let ready = false;
+        while (extractionsThisPoll < MAX_EXTRACTIONS_PER_POLL && !stopped) {
+          let lastEntry = state[file];
+          let parsed = parseNewMessages(file, lastEntry.offset);
+          if (parsed.newOffset < lastEntry.offset) {
+            // The file started again, smaller: read it from its start.
+            lastEntry = state[file] = { offset: 0, turnsAccum: 0 };
+            stateChanged = true;
+            parsed = parseNewMessages(file, 0);
+          }
+          const { messages, ends, newOffset } = parsed;
+          if (newOffset === lastEntry.offset) break; // nothing new
 
-        const turnsAdded = countTurns(messages);
-        const turnsAccum = lastEntry.turnsAccum + turnsAdded;
-        const shouldExtract =
-          turnsAccum >= extractInterval &&
-          messages.length >= 2 &&
-          extractionsThisPoll < MAX_EXTRACTIONS_PER_POLL;
-
-        if (shouldExtract) {
+          // The offset moves only after an extraction, so nothing is skipped while
+          // waiting. `turnsAccum` is what an earlier release left behind.
+          const turns = lastEntry.turnsAccum + countTurns(messages);
+          if (turns < extractInterval || messages.length < 2) break;
+          if (deps.isQuotaUsedUp?.()) {
+            if (!quotaLogged) deps.logger.info('extractd: monthly allowance used up; not extracting');
+            quotaLogged = true;
+            break;
+          }
+          // Asked once per poll: each call counts as one cycle of the wait.
+          if (!ready && !failures.ready(file)) break;
+          ready = true;
           extractionsThisPoll++;
 
-          deps.logger.info(
-            `extractd: ${path.basename(file)} -> ${turnsAccum}/${extractInterval} turns; running extraction (${messages.length} messages)`,
+          const { batch, read, chars } = readBatch(
+            messages,
+            (m) => m as { role: string; content: string },
+            (line) => deps.logger.info(`extractd: ${line}`),
           );
-          const existing = deps.isDedupEnabled() ? await deps.getDedupCandidates(20, messages) : [];
-          const rawFacts = await deps.runExtraction(messages, 'turn', existing, undefined);
-          deps.logger.info(`extractd: extraction returned ${rawFacts.length} raw facts`);
-          const { kept, dropped } = deps.filterByImportance(rawFacts);
-          deps.logger.info(`extractd: importance-filter kept=${kept.length} dropped=${dropped}`);
-          const maxFacts = deps.getMaxFactsPerExtraction();
-          const facts = kept.slice(0, maxFacts);
-          if (facts.length > 0) {
-            const stored = await deps.persistFacts(facts);
-            deps.logger.info(`extractd: stored ${stored} facts to encrypted vault`);
-          } else {
-            deps.logger.info('extractd: 0 storable facts after filter');
-          }
-          state[file] = { offset: newOffset, turnsAccum: 0 };
-        } else {
-          state[file] = { offset: newOffset, turnsAccum };
-          if (turnsAdded > 0) {
-            deps.logger.info(
-              `extractd: ${path.basename(file)} -> +${turnsAdded} turns (total ${turnsAccum}/${extractInterval}, deferred)`,
+          // The offset after the part that was read; the rest is read next time.
+          const done = { offset: read < messages.length ? ends[read - 1] : newOffset, turnsAccum: 0 };
+
+          deps.logger.info(
+            `extractd: ${path.basename(file)} -> ${turns}/${extractInterval} turns; running extraction (${batch.length} of ${messages.length} messages)`,
+          );
+          try {
+            const part = batch as typeof messages;
+            const existing = deps.isDedupEnabled() ? await deps.getDedupCandidates(20, part) : [];
+            const rawFacts = await deps.runExtraction(part, 'turn', existing, undefined);
+            deps.logger.info(`extractd: extraction returned ${rawFacts.length} raw facts`);
+            const { kept, dropped } = deps.filterByImportance(rawFacts);
+            deps.logger.info(`extractd: importance-filter kept=${kept.length} dropped=${dropped}`);
+            const facts = kept.slice(0, deps.getMaxFactsPerExtraction());
+            if (facts.length > 0) {
+              const stored = await deps.persistFacts(facts);
+              deps.logger.info(`extractd: stored ${stored} facts to encrypted vault`);
+            } else {
+              deps.logger.info('extractd: 0 storable facts after filter');
+            }
+            failures.clear(file);
+          } catch (err) {
+            // Keep the offset: the same messages are read again later (#929).
+            const message = err instanceof Error ? err.message : String(err);
+            // A used-up allowance is no failure of this part.
+            if (deps.isQuotaUsedUp?.()) {
+              deps.logger.warn(`extractd: ${failureLabel(err)}`);
+              break;
+            }
+            const tries = failures.failed(file);
+            deps.logger.warn(`extractd: ${failureLabel(err)} (try ${tries})`);
+            const reason = /reason=(\w+)/.exec(message)?.[1] ?? 'store';
+            if (tries < (reason === 'cut_off' ? CUT_OFF_TRIES : MAX_TRIES)) break;
+            deps.logger.warn(
+              `extractd: ${path.basename(file)} -> giving up on ${batch.length} messages (${chars} characters) after ${tries} tries, reason=${reason}`,
             );
+            failures.clear(file);
           }
+          state[file] = done;
+          saveState(stateFile, state, deps.logger);
         }
-        stateChanged = true;
       }
 
       if (stateChanged) saveState(stateFile, state, deps.logger);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       deps.logger.error(`extractd: poll iteration failed: ${msg}`);
-    } finally {
-      polling = false;
     }
+  };
+
+  const pollAndExtract = (): Promise<void> => {
+    if (polling) return Promise.resolve();
+    polling = true;
+    lastPoll = lastPoll.then(pollOnce).finally(() => {
+      polling = false;
+    });
+    return lastPoll;
   };
 
   timer = setInterval(() => {
@@ -454,11 +513,13 @@ export function parseNewMessages(
   lastOffset: number,
 ): {
   messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  /** The file offset just after the line of each message. */
+  ends: number[];
   newOffset: number;
 } {
   const stat = fs.statSync(file);
   if (stat.size <= lastOffset) {
-    return { messages: [], newOffset: stat.size };
+    return { messages: [], ends: [], newOffset: stat.size };
   }
   const fd = fs.openSync(file, 'r');
   let text: string;
@@ -475,7 +536,10 @@ export function parseNewMessages(
   const newOffset = lastNl === -1 ? lastOffset : lastOffset + Buffer.byteLength(completeText, 'utf-8') + 1;
 
   const messages: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+  const ends: number[] = [];
+  let end = lastOffset;
   for (const line of completeText.split('\n')) {
+    end += Buffer.byteLength(line, 'utf-8') + 1;
     if (!line.trim()) continue;
     try {
       const evt = JSON.parse(line) as {
@@ -484,6 +548,7 @@ export function parseNewMessages(
       };
       if (evt.type === 'prompt.submitted' && typeof evt.data?.prompt === 'string') {
         messages.push({ role: 'user', content: evt.data.prompt });
+        ends.push(end);
       } else if (
         evt.type === 'model.completed' &&
         Array.isArray(evt.data?.assistantTexts) &&
@@ -492,13 +557,14 @@ export function parseNewMessages(
         const content = evt.data.assistantTexts.filter((t) => typeof t === 'string').join('\n\n');
         if (content.trim().length > 0) {
           messages.push({ role: 'assistant', content });
+          ends.push(end);
         }
       }
     } catch {
       // Skip malformed line; offset still advances.
     }
   }
-  return { messages, newOffset };
+  return { messages, ends, newOffset };
 }
 
 /**
@@ -543,7 +609,9 @@ export function saveState(
 ): void {
   try {
     fs.mkdirSync(path.dirname(stateFile), { recursive: true });
-    fs.writeFileSync(stateFile, JSON.stringify(state, null, 2));
+    // Written in one step: a half-written file would lose every position.
+    fs.writeFileSync(`${stateFile}.tmp`, JSON.stringify(state, null, 2));
+    fs.renameSync(`${stateFile}.tmp`, stateFile);
   } catch (err) {
     logger.warn(`extractd: state save failed: ${err instanceof Error ? err.message : String(err)}`);
   }

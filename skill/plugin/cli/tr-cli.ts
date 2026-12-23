@@ -719,13 +719,13 @@ export function buildCurationDeps(ctx: CliContext): PinOpDeps {
       const b64 = encrypt(plaintext, ctx.encryptionKey);
       return Buffer.from(b64, 'base64').toString('hex');
     },
-    submitBatch: async (payloads: Buffer[]) => {
+    submitBatch: async (payloads: Buffer[], beforeSend?: () => void) => {
       const config = {
         ...getSubgraphConfig(),
         authKeyHex: ctx.authKeyHex,
         walletAddress: ctx.walletAddress,
       };
-      const result = await submitFactBatchOnChain(payloads, config);
+      const result = await submitFactBatchOnChain(payloads, config, { beforeSend });
       return { txHash: result.txHash, success: result.success };
     },
     generateIndices: async (text: string, entityNames: string[]) => {

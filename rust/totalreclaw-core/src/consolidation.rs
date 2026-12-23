@@ -44,6 +44,7 @@ pub struct ConsolidationCandidate {
     /// Human-readable text of the fact.
     pub text: String,
     /// Embedding vector.
+    #[serde(deserialize_with = "crate::reranker::vector_or_empty")]
     pub embedding: Vec<f32>,
     /// Importance score (0.0–1.0).
     pub importance: f64,
@@ -261,6 +262,7 @@ pub fn should_supersede(new_importance: f64, existing_importance: f64) -> bool {
 #[allow(dead_code)] // fields read via serde deserialization (used by wasm/python feature gates)
 struct ExistingFactEntry {
     id: String,
+    #[serde(deserialize_with = "crate::reranker::vector_or_empty")]
     embedding: Vec<f32>,
 }
 

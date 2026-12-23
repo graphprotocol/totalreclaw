@@ -59,6 +59,60 @@ run([at('one'), at('two')]);
 assert.equal(lines.length, 1, 'a folder found later is told too');
 assert.ok(lines[0].includes(two.folder) && !lines[0].includes(one.folder));
 
+// Rights never change through a link, also one higher up in the path. The
+// folder is still named: its text is readable.
+const targetWs = at('linked-target');
+const behind = seed('linked-target');
+fs.mkdirSync(at('dot-link'));
+fs.symlinkSync(path.join(targetWs, '.totalreclaw'), at('dot-link', '.totalreclaw'));
+fs.symlinkSync(targetWs, at('workspace-linked'));
+fs.symlinkSync(targetWs, at('linked-default'));
+for (const [linked, label] of [
+  [at('dot-link'), 'a linked .totalreclaw'],
+  [at('workspace-linked'), 'a linked workspace-* entry'],
+  [at('linked-default'), 'a linked workspace of any name'],
+]) {
+  run([linked]);
+  assert.equal(mode(behind.folder), 0o755, `${label}: folder rights`);
+  assert.equal(mode(behind.file), 0o644, `${label}: file rights`);
+  assert.equal(lines.length, 1, `${label}: the folder is named`);
+  assert.ok(
+    lines[0].includes(`${path.join(linked, '.totalreclaw', 'flush')} (left readable: it is behind a link)`),
+    lines[0],
+  );
+}
+
+// A real `workspace-*` folder, as OpenClaw lays it out, is made private.
+const real = seed('workspace-real');
+run([at('workspace-real')]);
+assert.equal(mode(real.folder), 0o700);
+assert.equal(mode(real.file), 0o600);
+assert.ok(!lines[0].includes('behind a link'), lines[0]);
+
+// A failed chmod names the folder.
+const stuck = seed('stuck');
+const realChmod = fs.chmodSync;
+fs.chmodSync = () => {
+  throw Object.assign(new Error('no'), { code: 'EPERM' });
+};
+try {
+  run([at('stuck')]);
+} finally {
+  fs.chmodSync = realChmod;
+}
+const failed = lines.find((line) => line.includes('could not be made private'));
+assert.ok(failed?.includes(stuck.folder) && failed.includes('EPERM'), lines.join('\n'));
+assert.ok(!failed?.includes('MARKER'));
+
+// Without HOME the home folder is the one of the account, as for the poller.
+const savedHome = process.env.HOME;
+delete process.env.HOME;
+try {
+  assert.ok(flushWorkspaces({ stateDir: at('oc'), cfg: {} }).includes(path.join(os.homedir(), '.openclaw', 'workspace')));
+} finally {
+  if (savedHome !== undefined) process.env.HOME = savedHome;
+}
+
 // Workspaces, as OpenClaw lays them out.
 fs.mkdirSync(at('oc', 'workspace-research'), { recursive: true });
 const found = flushWorkspaces({
