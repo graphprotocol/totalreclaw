@@ -38,7 +38,7 @@ function guarded(adapter: BaseImportAdapter): BaseImportAdapter {
   const parse = adapter.parse.bind(adapter);
   adapter.parse = async (input, onProgress) => {
     // Without content or a path, the MCP memory adapter reads its default file.
-    const file = input.file_path ?? (adapter.source === 'mcp-memory' && !input.content ? DEFAULT_MCP_MEMORY_PATH : undefined);
+    const file = input.file_path || (adapter.source === 'mcp-memory' && !input.content ? DEFAULT_MCP_MEMORY_PATH : undefined);
     const refusal = file ? importPathRefusal(file) : null;
     if (refusal) return { facts: [], chunks: [], totalMessages: 0, warnings: [], errors: [refusal] };
     return parse(input, onProgress);

@@ -7,11 +7,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { CONFIG } from '../config.js';
 
-/** File identity, links followed. Null when there is nothing there. */
+/**
+ * File identity, links followed. Null when there is nothing there. A file
+ * system without inode numbers answers 0: the resolved path counts then.
+ */
 function identity(p: string): string | null {
   try {
     const s = fs.statSync(p, { bigint: true });
-    return `${s.dev}:${s.ino}`;
+    return s.ino ? `${s.dev}:${s.ino}` : resolved(p);
   } catch {
     return null;
   }
@@ -47,7 +50,8 @@ export function importPathRefusal(filePath: string): string | null {
     if (path.dirname(current) === current) break;
   }
 
-  // The client's own files, and copies next to them (same name plus a suffix).
+  // The client's own files, and copies next to them: the same name plus a
+  // suffix, or a temporary file of that name.
   const files = [
     path.join(os.homedir(), '.totalreclaw', 'credentials.json'), // also when another one is in use
     CONFIG.credentialsPath,
@@ -66,7 +70,8 @@ export function importPathRefusal(filePath: string): string | null {
         place &&
         targetFolder !== null &&
         identity(path.dirname(place)) === targetFolder &&
-        path.basename(target).toLowerCase().startsWith(path.basename(place).toLowerCase())
+        ['', '.'].some((dot) =>
+          path.basename(target).toLowerCase().startsWith(dot + path.basename(place).toLowerCase()))
       ) {
         return ownFolder;
       }

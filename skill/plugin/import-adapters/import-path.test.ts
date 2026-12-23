@@ -9,6 +9,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { test, after } from 'node:test';
+import { syncBuiltinESMExports } from 'node:module';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-import-path-'));
 const home = path.join(root, 'home');
@@ -38,6 +39,7 @@ const inside = [
   file(path.join(root, 'state', 'a.json')),
   file(path.join(elsewhere, 'creds.json')),
   file(path.join(elsewhere, 'creds.json.bak')),
+  file(path.join(elsewhere, '.creds.json.123.abcd.tmp')),
   file(path.join(elsewhere, 'external.json')),
 ];
 inside.push(link(path.join(own, 'credentials.json'), path.join(root, 'link.json')));
@@ -79,6 +81,31 @@ test('other files are read as before', async () => {
 test('the default MCP memory path follows the same rule', async () => {
   fs.mkdirSync(path.join(home, '.mcp-memory'), { recursive: true });
   fs.symlinkSync(path.join(own, 'credentials.json'), path.join(home, '.mcp-memory', 'memory.jsonl'));
-  const result = await read('mcp-memory');
-  assert.deepEqual(result.errors, ['Import does not read files from the TotalReclaw folder.']);
+  for (const file_path of [undefined, '']) {
+    const result = await read('mcp-memory', file_path);
+    assert.deepEqual(result.errors, ['Import does not read files from the TotalReclaw folder.']);
+  }
+});
+
+test('a file system without inode numbers: paths are compared', async () => {
+  const real = fs.default.statSync;
+  fs.default.statSync = ((...args: unknown[]) => {
+    const stat = (real as (...a: unknown[]) => fs.BigIntStats)(...args);
+    if (stat && typeof stat.ino === 'bigint') stat.ino = 0n;
+    return stat;
+  }) as typeof fs.default.statSync;
+  syncBuiltinESMExports();
+  try {
+    for (const p of fine) {
+      const result = await read('mcp-memory', p);
+      assert.ok(!result.errors.join().startsWith('Import '), p);
+    }
+    for (const p of inside.filter((f) => !f.endsWith('hard.json'))) {
+      const result = await read('mcp-memory', p);
+      assert.deepEqual(result.errors, ['Import does not read files from the TotalReclaw folder.'], p);
+    }
+  } finally {
+    fs.default.statSync = real;
+    syncBuiltinESMExports();
+  }
 });
