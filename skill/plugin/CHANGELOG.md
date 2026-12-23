@@ -8,15 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- **A failed extraction no longer looks like "nothing to remember" (#929).** A timeout, an HTTP error or an unreadable answer from the extraction model is logged with its reason, and so is a failed store. The same messages are tried again 1, 2, 4 and 8 cycles later. After 5 failures in a row the plugin gives up on that part, logs one line with counts and the reason, and goes on.
+- **A failed extraction no longer looks like "nothing to remember" (#929).** A timeout, an HTTP error or an unreadable answer (also JSON without a list of facts) from the extraction model is logged with its reason, and so is a failed store. The same messages are tried again 1, 2, 4 and 8 cycles later. After 5 failures in a row the plugin gives up on that part, logs one line with counts and the reason, and goes on.
 
-- **Extraction reads the conversation in parts, oldest first (#929).** `agent_end` reads everything since its last successful run, not only the last 6 messages, up to 12,000 characters at a time; the rest is read in the next cycle. Assistant replies are shortened to 2,000 characters. Your own text is not, except one message above 12,000 characters, which is read in part and logged. The trajectory poller moves its position only after an extraction, so turns that wait are not skipped. This is kept in memory for up to 200 sessions: after a restart of the gateway the last 6 messages are read, and what a compaction or reset removes before it was read can be lost.
+- **Extraction reads the conversation in parts, oldest first (#929).** `agent_end` reads everything since its last successful run, not only the last 6 messages, up to 12,000 characters at a time; the rest is read in the next cycle. Assistant replies are shortened to 2,000 characters. Your own text is not, except one message above 12,000 characters, which is read in part and logged. The trajectory poller moves its position only after an extraction, so turns that wait are not skipped. This is kept in memory for up to 200 sessions: after a restart of the gateway the last 6 messages are read, and what was not read can then be lost. Before a compaction or a reset, everything unread is read first, in parts; a part that fails there is not tried again.
 
 - **A used-up monthly allowance stops the model calls (#929).** After the relay refuses a write with `quota_exceeded`, the plugin does not extract for an hour (on the Free plan, as long as the allowance shows as used up).
 
-- **A slow or failing cheap model is replaced by your primary model for 30 minutes (#929).** When the plugin picked the extraction model itself and that model times out or returns a server error, your primary model is used for 30 minutes. If the primary model fails too, the plugin goes back at once. A model that you set yourself is never replaced.
+- **A slow or failing cheap model is replaced by your primary model for 30 minutes (#929).** When the plugin picked the extraction model itself and that model times out or returns a server error, your primary model is used for 30 minutes. If the primary model fails too, the plugin goes back at once. A model that you set yourself is never replaced. Only automatic extraction changes models; imports and other calls keep theirs.
 
-- **One extraction at a time per session (#929).** An `agent_end` that arrives while the last one is still extracting does nothing; a later run covers its messages.
+- **One extraction at a time per session (#929).** An `agent_end` that arrives while the last one is still extracting waits; one more run follows when that one ends well.
 
 - **The log says why the same-fact judge did not answer (#930)**, and which relation it gave for each pair it did. Ids and numbers only, never memory text.
 

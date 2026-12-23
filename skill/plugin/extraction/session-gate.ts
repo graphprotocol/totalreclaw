@@ -19,16 +19,24 @@ export const MAX_TRIES = 5;
 const FIRST_RUN_MESSAGES = 6;
 
 /**
- * One run at a time per session: a second `agent_end` for a session whose
- * extraction is still running does nothing.
+ * One run at a time per session. A call that arrives while one is running
+ * returns false; the latest such call runs once when that one ends well.
  */
 export function createSessionGate(): (key: string, run: () => Promise<void>) => Promise<boolean> {
-  const running = new Set<string>();
+  const running = new Map<string, (() => Promise<void>) | undefined>();
   return async (key, run) => {
-    if (running.has(key)) return false;
-    running.add(key);
+    if (running.has(key)) {
+      running.set(key, run);
+      return false;
+    }
+    running.set(key, undefined);
     try {
-      await run();
+      let next: (() => Promise<void>) | undefined = run;
+      while (next) {
+        await next();
+        next = running.get(key);
+        running.set(key, undefined);
+      }
       return true;
     } finally {
       running.delete(key);
@@ -36,10 +44,11 @@ export function createSessionGate(): (key: string, run: () => Promise<void>) => 
   };
 }
 
-function remember<V>(map: Map<string, V>, key: string, value: V): void {
+/** Returns true when the session unused longest was dropped to make room. */
+function remember<V>(map: Map<string, V>, key: string, value: V): boolean {
   map.delete(key);
   map.set(key, value);
-  if (map.size > MAX_SESSIONS) map.delete(map.keys().next().value as string);
+  return map.size > MAX_SESSIONS && map.delete(map.keys().next().value as string);
 }
 
 /**
@@ -87,7 +96,7 @@ export function readBatch(
  * reset), it is read from the start; the store-time dedup handles what was
  * already saved.
  */
-export function createSessionMarks(isText: (message: unknown) => boolean) {
+export function createSessionMarks(isText: (message: unknown) => boolean, log?: (line: string) => void) {
   const marks = new Map<string, { count: number; hash: string }>();
   const at = (messages: unknown[], count: number) => ({
     count,
@@ -103,8 +112,11 @@ export function createSessionMarks(isText: (message: unknown) => boolean) {
         }
         mark = at(messages, from);
       }
-      remember(marks, key, mark);
+      if (remember(marks, key, mark)) {
+        log?.(`more than ${MAX_SESSIONS} sessions: forgot how far the one unused longest was read`);
+      }
       const intact = mark.count <= messages.length && at(messages, mark.count).hash === mark.hash;
+      if (!intact) log?.('the history changed since it was last read; reading it from the start');
       return messages.slice(intact ? mark.count : 0);
     },
     /** The first `count` messages of the history have been read. */

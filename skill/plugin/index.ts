@@ -335,7 +335,8 @@ let turnsSinceLastExtraction = 0;
 /** One `agent_end` extraction at a time per session (#929). */
 const extractionGate = createSessionGate();
 /** Where each session was last extracted (#929). */
-const sessionMarks = createSessionMarks((m) => messageToText(m) !== null);
+let markLogger: OpenClawPluginApi['logger'] | undefined;
+const sessionMarks = createSessionMarks((m) => messageToText(m) !== null, (line) => markLogger?.info(`extraction: ${line}`));
 const extractionFailures = createFailureCounter();
 /** When the relay last refused a write because the monthly allowance is used up. */
 let quotaRefusedAt = 0;
@@ -352,13 +353,45 @@ function quotaUsedUp(): boolean {
   return cache?.tier === 'free' && cache.free_writes_limit > 0 && cache.free_writes_used >= cache.free_writes_limit;
 }
 
-/** For the hooks whose messages are lost either way: log the reason and go on. */
-function noFactsOnFailure(hook: string, logger: OpenClawPluginApi['logger']) {
-  return (err: unknown): [] => {
-    if (!(err instanceof ExtractionFailedError)) throw err;
-    logger.warn(`${hook}: ${err.message}`);
-    return [];
-  };
+/**
+ * For `before_compaction` and `before_reset`, the last chance before messages
+ * go: extract everything the session has not had read, one part at a time. A
+ * failed part ends the run. Returns the texts of the facts handed to the store.
+ */
+async function extractUnread(
+  hook: string,
+  session: string,
+  history: unknown[],
+  extract: (part: unknown[]) => Promise<ExtractedFact[]>,
+  logger: OpenClawPluginApi['logger'],
+): Promise<string[]> {
+  const unread = sessionMarks.pending(session, history);
+  const texts: string[] = [];
+  let at = 0;
+  while (at < unread.length) {
+    if (quotaUsedUp()) {
+      logger.info(`${hook}: monthly allowance used up; ${unread.length - at} messages not read`);
+      break;
+    }
+    const { batch, read } = readBatch(unread.slice(at), messageToText, (line) => logger.info(`${hook}: ${line}`));
+    try {
+      if (batch.length > 0) {
+        const { kept } = filterByImportance(await extract(batch), logger);
+        const maxFacts = getMaxFactsPerExtraction();
+        if (kept.length > maxFacts) logger.info(`${hook}: capped extraction from ${kept.length} to ${maxFacts} facts`);
+        const facts = kept.slice(0, maxFacts);
+        if (facts.length > 0) await storeExtractedFacts(facts, logger);
+        texts.push(...facts.map((f) => f.text));
+      }
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      logger.warn(`${hook}: ${reason}; ${unread.length - at} messages not read`);
+      break;
+    }
+    at += read;
+    sessionMarks.done(session, history, history.length - unread.length + at);
+  }
+  return texts;
 }
 
 const AUTO_EXTRACT_EVERY_TURNS_ENV = CONFIG.extractInterval;
@@ -2982,7 +3015,7 @@ const plugin = {
           getDedupCandidates: (limit, messages) => fetchExistingMemoriesForExtraction(api.logger, limit, messages),
           runExtraction: (messages, mode, existing, extra) =>
             extractFacts(messages, mode, existing as never[], extra as undefined, api.logger, {
-              allMessages: true, // the poller passes one batch of what is new
+              allMessages: true, switchOnOutage: true, // the poller passes one batch of what is new
             }) as Promise<ExtractedFactLike[]>,
           filterByImportance: (facts) => filterByImportance(facts as never, api.logger),
           persistFacts: (facts) => storeExtractedFacts(facts as never, api.logger),
@@ -4398,6 +4431,7 @@ const plugin = {
           api.logger.info(
             `agent_end: turn ${turnsSinceLastExtraction}/${extractInterval} (messages=${evt.messages.length})`,
           );
+          markLogger = api.logger;
           if (turnsSinceLastExtraction >= extractInterval) {
             const session = (ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default';
             const ran = await extractionGate(session, async () => {
@@ -4433,7 +4467,7 @@ const plugin = {
                 existingMemories,
                 undefined,
                 api.logger,
-                { allMessages: true },
+                { allMessages: true, switchOnOutage: true },
               );
               api.logger.info(
                 `agent_end: extractFacts returned ${rawFacts.length} raw facts`,
@@ -4500,14 +4534,18 @@ const plugin = {
 
     api.on(
       'before_compaction',
-      async (event: unknown) => {
+      async (event: unknown, ctx: unknown) => {
         try {
           const evt = event as { messages?: unknown[]; messageCount?: number } | undefined;
           if (!evt?.messages || evt.messages.length < 2) return;
 
           await ensureInitialized(api.logger);
           if (needsSetup) return;
-          if (quotaUsedUp()) return;
+          markLogger = api.logger;
+          if (quotaUsedUp()) {
+            api.logger.info('before_compaction: monthly allowance used up; not extracting');
+            return;
+          }
 
           api.logger.info(
             `pre_compaction: using compaction-aware extraction (importance >= 5), processing ${evt.messages.length} messages`,
@@ -4516,25 +4554,18 @@ const plugin = {
           const existingMemories = isLlmDedupEnabled()
             ? await fetchExistingMemoriesForExtraction(api.logger, 50, evt.messages)
             : [];
-          const rawCompactFacts = await extractFactsForCompaction(evt.messages, existingMemories, api.logger)
-            .catch(noFactsOnFailure('before_compaction', api.logger));
-          const { kept: compactImportanceFiltered } = filterByImportance(rawCompactFacts, api.logger);
-          const maxFactsCompact = getMaxFactsPerExtraction();
-          if (compactImportanceFiltered.length > maxFactsCompact) {
-            api.logger.info(
-              `Capped compaction extraction from ${compactImportanceFiltered.length} to ${maxFactsCompact} facts`,
-            );
-          }
-          const facts = compactImportanceFiltered.slice(0, maxFactsCompact);
-          if (facts.length > 0) {
-            await storeExtractedFacts(facts, api.logger);
-          }
+          const storedTexts = await extractUnread(
+            'before_compaction',
+            (ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default',
+            evt.messages,
+            (part) => extractFactsForCompaction(part, existingMemories, api.logger, { allMessages: true }),
+            api.logger,
+          );
           turnsSinceLastExtraction = 0; // Reset C3 counter on compaction.
 
           // Session Crystal (am-1) — one structured summary replaces 5 free-form debrief items.
           // Stored as v1 summary + metadata.subtype="session_crystal" for filtered recall.
           try {
-            const storedTexts = facts.map((f) => f.text);
             const crystal = await extractCrystal(evt.messages, storedTexts, 'coding');
             if (crystal) {
               const crystalFact: ExtractedFact = {
@@ -4565,14 +4596,18 @@ const plugin = {
 
     api.on(
       'before_reset',
-      async (event: unknown) => {
+      async (event: unknown, ctx: unknown) => {
         try {
           const evt = event as { messages?: unknown[]; reason?: string } | undefined;
           if (!evt?.messages || evt.messages.length < 2) return;
 
           await ensureInitialized(api.logger);
           if (needsSetup) return;
-          if (quotaUsedUp()) return;
+          markLogger = api.logger;
+          if (quotaUsedUp()) {
+            api.logger.info('before_reset: monthly allowance used up; not extracting');
+            return;
+          }
 
           api.logger.info(
             `Pre-reset extraction (${evt.reason ?? 'unknown'}): processing ${evt.messages.length} messages`,
@@ -4581,25 +4616,18 @@ const plugin = {
           const existingMemories = isLlmDedupEnabled()
             ? await fetchExistingMemoriesForExtraction(api.logger, 50, evt.messages)
             : [];
-          const rawResetFacts = await extractFacts(evt.messages, 'full', existingMemories)
-            .catch(noFactsOnFailure('before_reset', api.logger));
-          const { kept: resetImportanceFiltered } = filterByImportance(rawResetFacts, api.logger);
-          const maxFactsReset = getMaxFactsPerExtraction();
-          if (resetImportanceFiltered.length > maxFactsReset) {
-            api.logger.info(
-              `Capped reset extraction from ${resetImportanceFiltered.length} to ${maxFactsReset} facts`,
-            );
-          }
-          const facts = resetImportanceFiltered.slice(0, maxFactsReset);
-          if (facts.length > 0) {
-            await storeExtractedFacts(facts, api.logger);
-          }
+          const storedTexts = await extractUnread(
+            'before_reset',
+            (ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default',
+            evt.messages,
+            (part) => extractFacts(part, 'full', existingMemories, undefined, api.logger, { allMessages: true, switchOnOutage: true }),
+            api.logger,
+          );
           turnsSinceLastExtraction = 0; // Reset C3 counter on reset.
 
           // Session Crystal (am-1) — one structured summary replaces 5 free-form debrief items.
           // Stored as v1 summary + metadata.subtype="session_crystal" for filtered recall.
           try {
-            const storedTexts = facts.map((f) => f.text);
             const crystal = await extractCrystal(evt.messages, storedTexts, 'coding');
             if (crystal) {
               const crystalFact: ExtractedFact = {

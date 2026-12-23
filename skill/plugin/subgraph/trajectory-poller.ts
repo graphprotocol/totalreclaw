@@ -336,6 +336,8 @@ export function startTrajectoryPoller(
       let extractionsThisPoll = 0;
       const MAX_EXTRACTIONS_PER_POLL = 1;
 
+      let quotaLogged = false;
+
       for (const file of files) {
         // Stale-file skip: trajectory files untouched for STALE_TRAJECTORY_AGE_MS
         // are likely abandoned sessions (old test runs, dead chats). Skip them
@@ -376,7 +378,11 @@ export function startTrajectoryPoller(
         const turns = lastEntry.turnsAccum + countTurns(messages);
         if (turns < extractInterval || messages.length < 2) continue;
         if (extractionsThisPoll >= MAX_EXTRACTIONS_PER_POLL) continue;
-        if (deps.isQuotaUsedUp?.()) continue;
+        if (deps.isQuotaUsedUp?.()) {
+          if (!quotaLogged) deps.logger.info('extractd: monthly allowance used up; not extracting');
+          quotaLogged = true;
+          continue;
+        }
         if (!failures.ready(file)) continue;
         extractionsThisPoll++;
 

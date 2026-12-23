@@ -972,6 +972,7 @@ export const ANTHROPIC_MIN_MAX_TOKENS = 16_000;
  * takes longer than 30 s. An attempt that waits this long is repeated once at most.
  */
 export const ANTHROPIC_TIMEOUT_MS = 120_000;
+const LONG_WAIT_MS = 30_000;
 
 /** The reply was cut off at `max_tokens`: a failed call, not an empty answer. */
 export class LLMTruncatedError extends Error {
@@ -1017,14 +1018,17 @@ export async function chatCompletion(
   const timeoutFor = (model: string) =>
     options?.timeoutMs ??
     (config.apiFormat === 'anthropic' || isClaudeViaOpenAIFormat(model) ? ANTHROPIC_TIMEOUT_MS : 30_000);
-  let timeouts = 0;
+  let longWaits = 0;
   const logger = options?.logger;
 
   // We mutate `activeConfig.baseUrl` in the zai fallback branch so the
   // retried call hits the other endpoint. Shallow-clone so the caller's
   // config object stays untouched.
   const activeConfig: LLMClientConfig = { ...config };
-  if (config.fallbackModel && (config.switchedUntil ?? 0) > nowFn()) activeConfig.model = config.fallbackModel;
+  // Only a caller that opted in follows the switch, and so only it can end it.
+  if (options?.switchOnOutage && config.fallbackModel && (config.switchedUntil ?? 0) > nowFn()) {
+    activeConfig.model = config.fallbackModel;
+  }
   let timeoutMs = timeoutFor(activeConfig.model);
   // One change of model per call, so two failing models cannot ping-pong.
   let changedModel = false;
@@ -1043,6 +1047,7 @@ export async function chatCompletion(
   let lastStatus: number | undefined;
 
   for (let attempt = 1; attempt <= attempts; attempt++) {
+    const startedAt = nowFn();
     try {
       return await callOnce();
     } catch (err) {
@@ -1087,9 +1092,7 @@ export async function chatCompletion(
       if (activeConfig.model !== config.model) {
         // The primary fails too: go back at once.
         logger?.warn?.(`chatCompletion: ${activeConfig.model} failed as well; back to ${config.model}`);
-        // A caller that cannot start the switch (the judge, with its short
-        // limit) does not end it for the others either.
-        if (options?.switchOnOutage) config.switchedUntil = 0;
+        config.switchedUntil = 0;
         activeConfig.model = config.model;
         timeoutMs = timeoutFor(config.model);
         if (!changedModel) {
@@ -1114,9 +1117,10 @@ export async function chatCompletion(
       }
 
       const retryable = isRetryable(msg);
-      // A timed-out call can still be billed, so a long wait is repeated once at most (#917).
-      if (timedOut) timeouts++;
-      const isFinalAttempt = attempt >= attempts || (timeoutMs >= ANTHROPIC_TIMEOUT_MS && timeouts >= 2);
+      // A call that took this long can still be billed, whether it ended in a timeout or a slow
+      // 429/502/503/504, so a long wait is repeated once at most (#917).
+      if (timedOut || nowFn() - startedAt > LONG_WAIT_MS) longWaits++;
+      const isFinalAttempt = attempt >= attempts || (timeoutMs >= ANTHROPIC_TIMEOUT_MS && longWaits >= 2);
       if (!retryable || isFinalAttempt) {
         // Fail-fast OR last attempt — rethrow.
         if (attempt > 1 || !retryable) {

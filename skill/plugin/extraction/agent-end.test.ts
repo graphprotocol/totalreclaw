@@ -123,7 +123,8 @@ assert(tags(await turn('other', 'o1')) === 'o1', 'another session is extracted w
 assert((await turn('slow', 's2')).length === 0, 'the busy session waits');
 release();
 await slow;
-assert(tags(await turn('slow', 's3')) === 's2,s3', 'and reads what arrived meanwhile');
+assert(tags(prompts) === 's2', `and reads what arrived meanwhile, without a new turn (${tags(prompts)})`);
+assert(tags(await turn('slow', 's3')) === 's3', 'the next turn reads only itself');
 
 // A failure keeps the messages, and the next try waits longer each time.
 model = 'down';
@@ -191,6 +192,21 @@ model = 'down';
 lines.length = 0;
 await hooks.get('before_compaction')!({ messages: [...huge] }, {});
 assert(lines.some((l) => l.startsWith('before_compaction: ')) && !lines.some((l) => l.includes('before_compaction extraction failed') || l.includes('before_compaction failed')), 'before_compaction handles a failed extraction');
+
+// Before a compaction or a reset, everything unread is read, in parts.
+for (const [hook, key] of [['before_compaction', 'lag1'], ['before_reset', 'lag2']] as const) {
+  model = 'empty';
+  await turn(key, 'h1');
+  const lag = history.get(key)!;
+  for (let i = 2; i <= 7; i++) lag.push({ role: 'user', content: `h${i} is what ${'z'.repeat(5000)}` }, { role: 'assistant', content: 'ok then' });
+  prompts = [];
+  await hooks.get(hook)!({ messages: [...lag] }, { sessionKey: key });
+  const seen = prompts.filter((p) => p.startsWith('Extract ')).flatMap((p) => tags([p]).split(','));
+  assert([2, 3, 4, 5, 6, 7].every((i) => seen.includes(`h${i}`)) && !seen.includes('h1'), `${hook}: all unread turns, nothing read before (${seen})`);
+  prompts = [];
+  await hooks.get('agent_end')!({ messages: [...lag], success: true }, { sessionKey: key });
+  assert(!tags(prompts).includes('h'), `${hook}: they count as read (${tags(prompts)})`);
+}
 
 // A used-up allowance: the model is not called.
 model = 'fact';

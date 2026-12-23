@@ -59,7 +59,7 @@ const MESSAGES = [
   { role: 'assistant', content: 'Noted, Ana lives in Faro.' },
 ];
 const EXTRACTORS = [
-  ['turn', () => extractFacts(MESSAGES, 'turn')],
+  ['turn', () => extractFacts(MESSAGES, 'turn', undefined, undefined, undefined, { switchOnOutage: true })],
   ['compaction', () => extractFactsForCompaction(MESSAGES)],
 ] as const;
 
@@ -99,8 +99,15 @@ for (const [label, bad] of [['timeout', 'timeout'], ['500', { status: 500 }], ['
   await EXTRACTORS[1][1]();
   assert(models.join() === PRIMARY, `${label}: the next call stays on the primary model (${models.join()})`);
   models = [];
-  await chatCompletion(resolveLLMConfig()!, [{ role: 'user', content: 'x' }]);
-  assert(models.join() === PRIMARY, `${label}: other calls use it too`);
+  await chatCompletion(resolveLLMConfig()!, [{ role: 'user', content: 'x' }], { retry: { attempts: 1 } }).catch(() => {});
+  assert(models.join() === CHEAP, `${label}: and does not follow the switch (${models.join()})`);
+  models = [];
+  await EXTRACTORS[0][1]();
+  assert(models.join() === PRIMARY, `${label}: nor does it end it (${models.join()})`);
+  models = [];
+  reply = () => ok;
+  await extractFacts(MESSAGES, 'turn');
+  assert(models[0] === CHEAP, `${label}: an import keeps the picked model (${models.join()})`);
 }
 
 // The switch ends: after 30 minutes, and at once if the primary fails too.
@@ -157,12 +164,34 @@ assert(models.every((m) => m === CHEAP), 'an override is never replaced');
   let release!: () => void;
   const first = gate('a', () => new Promise<void>((r) => (release = r)));
   let ran = 0;
-  assert((await gate('a', async () => void ran++)) === false && ran === 0, 'a second run for the session does nothing');
+  assert((await gate('a', async () => void (ran += 10))) === false && ran === 0, 'a second run for the session waits');
+  assert((await gate('a', async () => void (ran += 100))) === false && ran === 0, 'and so does a third');
   assert((await gate('b', async () => void ran++)) === true && ran === 1, 'another session runs');
   release();
-  assert((await first) === true && (await gate('a', async () => void ran++)) === true, 'the session is free again');
+  assert((await first) === true && ran === 101, `the latest waiting run follows, once (${ran})`);
+  assert((await gate('a', async () => void ran++)) === true, 'the session is free again');
   await gate('c', async () => { throw new Error('x'); }).catch(() => {});
   assert((await gate('c', async () => {})) === true, 'a failed run frees the session');
+}
+
+// ── A dropped or reset mark is logged ──
+{
+  const lines: string[] = [];
+  const marks = createSessionMarks(() => true, (l) => lines.push(l));
+  marks.done('a', [{ content: 'secret one' }]);
+  marks.pending('a', [{ content: 'secret two' }]);
+  assert(lines.length === 1 && lines[0].includes('from the start') && !lines[0].includes('secret'), `a reset is logged, without text (${lines})`);
+  lines.length = 0;
+  for (let i = 0; i < MAX_SESSIONS; i++) marks.pending(`s${i}`, []);
+  assert(lines.length === 1 && lines[0].includes('forgot'), `a dropped session is logged (${lines.length})`);
+}
+
+// ── JSON without a facts list is no answer ──
+for (const content of ['{"error":"overloaded"}', '{"memories":[]}', '{"topics":["x"]}']) {
+  init();
+  reply = () => ({ status: 200, content });
+  const got = await reasonOf(EXTRACTORS[0][1]);
+  assert(got === 'parse', `${content} → parse (got ${got})`);
 }
 
 // ── Nothing is skipped ─────────────────────────────────────────────────────
@@ -265,10 +294,23 @@ assert(models.every((m) => m === CHEAP), 'an override is never replaced');
     openclawProviders: { openrouter: { apiKey: 'test-key', models: [{ id: 'small-mini' }] } },
   });
   reply = (m) => (m === 'small-mini' ? 'timeout' : ok);
-  await extractFacts(MESSAGES, 'turn');
+  await extractFacts(MESSAGES, 'turn', undefined, undefined, undefined, { switchOnOutage: true });
   assert(models.join() === 'small-mini,anthropic/claude-sonnet-9', `no second try on the model that timed out (${models.join()})`);
   assert(timeouts.join() === '30000,120000', `a Claude primary gets the Claude timeout (${timeouts.join()})`);
   AbortSignal.timeout = realTimeout;
+}
+
+// A slow 504 from a model with the long timeout is repeated once at most.
+{
+  models = [];
+  reply = () => ({ status: 504 });
+  let clock = 0;
+  await chatCompletion(
+    { apiKey: 'k', baseUrl: 'http://llm.test', model: 'anthropic/claude-x', apiFormat: 'openai' },
+    [{ role: 'user', content: 'x' }],
+    { retry: { baseDelayMs: 100, random: () => 0, now: () => (clock += 40_000) } },
+  ).catch(() => {});
+  assert(models.length === 2, `two slow tries, not five (${models.length})`);
 }
 
 // ── index.ts and the poller wiring ─────────────────────────────────────────

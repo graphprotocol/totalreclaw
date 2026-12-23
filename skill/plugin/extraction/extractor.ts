@@ -751,6 +751,8 @@ export async function extractFactsForCompaction(
   rawMessages: unknown[],
   existingMemories?: Array<{ id: string; text: string }>,
   logger?: ExtractorLogger,
+  /** `allMessages`: the caller already cut the part to size (#929). */
+  opts?: { allMessages?: boolean },
 ): Promise<ExtractedFact[]> {
   const config = resolveLLMConfig();
   if (!config) {
@@ -769,7 +771,9 @@ export async function extractFactsForCompaction(
   }
 
   // Always full mode — process entire conversation for compaction
-  const conversationText = truncateMessages(parsed, 12_000);
+  const conversationText = opts?.allMessages
+    ? parsed.map((m) => `[${m.role}]: ${m.content}`).join('\n\n')
+    : truncateMessages(parsed, 12_000);
 
   if (conversationText.length < 20) {
     logger?.info?.(
@@ -1320,7 +1324,11 @@ export function parseMergedResponseV1(
     : [];
 
   const rawFacts = wrapper.facts;
-  if (!Array.isArray(rawFacts)) return { topics, facts: [] };
+  if (!Array.isArray(rawFacts)) {
+    // JSON, but not an answer to the question: not "nothing to remember" (#929).
+    if (strict) throw new ExtractionFailedError('parse');
+    return { topics, facts: [] };
+  }
 
   const validActions: ExtractionAction[] = ['ADD', 'UPDATE', 'DELETE', 'NOOP'];
 
@@ -1594,8 +1602,11 @@ export async function extractFacts(
   existingMemories?: Array<{ id: string; text: string }>,
   profileContext?: string,
   logger?: ExtractorLogger,
-  /** `allMessages`: the caller passes only what is new, so read all of it (#929). */
-  opts?: { allMessages?: boolean },
+  /**
+   * `allMessages`: the caller passes only what is new, so read all of it (#929).
+   * `switchOnOutage`: see `ChatCompletionOptions`; the hooks and the poller set it, imports do not.
+   */
+  opts?: { allMessages?: boolean; switchOnOutage?: boolean },
 ): Promise<ExtractedFact[]> {
   const config = resolveLLMConfig();
   if (!config) {
@@ -1650,7 +1661,7 @@ export async function extractFacts(
       // 60s ceiling) — the old {attempts:3, baseDelayMs:1000} override was a
       // stale rc.2 leftover that undercut the shared default and caused the
       // rc.1/rc.2 429 data loss.
-      switchOnOutage: true,
+      switchOnOutage: opts?.switchOnOutage,
       logger,
     });
   } catch (err) {

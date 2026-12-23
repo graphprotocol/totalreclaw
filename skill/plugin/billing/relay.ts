@@ -153,7 +153,9 @@ export async function rpcWithRetry(opts: {
           await new Promise(r => setTimeout(r, delay));
           continue;
         }
-        const rpcErr = new Error(`RPC ${opts.method}: ${json.error.message}`) as Error & {
+        // The same refusal can come as HTTP 200 with `data.reason` (#929).
+        const usedUp = (json.error.data as { reason?: unknown } | undefined)?.reason === 'quota_exceeded';
+        const rpcErr = new Error(`RPC ${opts.method}: ${json.error.message}${usedUp ? ' quota_exceeded' : ''}`) as Error & {
           rpcCode?: number;
           rpcData?: unknown;
         };
