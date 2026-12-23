@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A forget that works also names a half-related memory it stopped (#934).** A memory that was being saved and held the forgotten content and something else is listed in `not_stored`. A server that repeats a page of the vault no longer keeps the forget reading for ever.
 - **A forget that fails says what it kept from being stored (#934).** `not_stored` names a memory that was being saved at the same time. A short page no longer ends the vault read.
 - **A forget also sees the writes of a large batch (#934).** Writes that wait or are under way are no longer dropped from memory by the entry limit, and their reason and entities are checked too.
 - **A forgotten fact is not copied or written back (#934).** pin, unpin, retype and set_scope refuse a memory that holds one. A forgotten summary takes its finished copies with it, a rewritten summary also loses facts forgotten earlier, and a stored copy counts only for the same session.

@@ -193,6 +193,8 @@ async def _read_vault(client: Any) -> tuple[dict[str, _Row], set[str], list[dict
         raw.extend(page)
         if not page:  # a short page need not be the last one
             break
+        if page[-1]["id"] <= last_id:  # would read the same rows for ever
+            raise RuntimeError("vault read does not advance")
         last_id = page[-1]["id"]
 
     rows: dict[str, _Row] = {}
@@ -413,6 +415,22 @@ def _hits(rows: dict[str, _Row], entry: dict) -> set[str]:
     return found
 
 
+def _not_plain_copies(entry: Optional[dict], rows: dict[str, _Row]) -> list[str]:
+    """Texts of ``rows`` that hold more than the forgotten content: those the
+    sweep would not remove as a whole."""
+    if entry is None or not rows:
+        return []
+    try:
+        plan = json.loads(plan_forget_sweep(
+            json.dumps(entry), True,
+            json.dumps([{"id": i, "blob": r.blob, "cosine": None} for i, r in rows.items()]),
+        ))
+        plain = set(plan["tombstone"])
+    except Exception:
+        plain = set()
+    return [row.text for i, row in rows.items() if i not in plain]
+
+
 def _written_meanwhile(
     client: Any, after: int, seen: set[str], removed: set[str], entry: Optional[dict]
 ) -> tuple[dict[str, _Row], set[str]]:
@@ -599,12 +617,14 @@ async def _forget(
     # sent, with no answer, may be stored: it is listed.
     sent_hits: dict[str, _Row] = {}
     stopped: list[str] = []  # texts of the writes that will now not be sent
+    mixed: list[str] = []  # those of them that are not plain copies
     if pending:
         hits = {i for i, r in pending.items() if _superseded_by(r.blob) in (fact_id, *plan["tombstone"])}
         if entry is not None:
             hits |= _hits(pending, entry)
         sent_hits = {i: pending[i] for i in writes.block(hits)}
         stopped = [pending[i].text for i in hits if i not in sent_hits]
+        mixed = _not_plain_copies(entry, {i: pending[i] for i in hits if i not in sent_hits})
     # A summary whose replacement may still land: neither removed nor written
     # again, or it could end up twice, or not at all.
     may_replace = {_superseded_by(r.blob) for r in pending.values()}
@@ -753,8 +773,9 @@ async def _forget(
         next_step += _DROPPED_NOTE
     if any(r["kind"] == "summary" for r in remaining):
         next_step += _SUMMARY_NOTE
-    # The forget did not go through, but what it stopped stays unsent: say so.
-    lost = stopped if failure is not None else []
+    # What was stopped stays unsent. After a forget that worked, a plain copy
+    # is no loss; a memory that holds more than the content is.
+    lost = stopped if failure is not None else mixed
     if lost:
         next_step += _NOT_STORED_NOTE
     emptied_ids = {e["id"] for e in emptied}

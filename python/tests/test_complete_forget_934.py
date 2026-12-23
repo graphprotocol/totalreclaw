@@ -1193,3 +1193,40 @@ def test_a_failed_forget_says_which_waiting_memory_was_not_stored(env, failure):
         run_sync(client.remember_batch([{"text": other}, {"text": PIZZA}]))
     assert got["not_stored"] == [other], got
     assert "was not stored" in got["next_step"]
+
+
+def test_a_forget_that_works_names_a_mixed_memory_it_stopped(env):
+    state, client, vault = env
+    target = vault.add(SCUBA)
+    other = f"{SCUBA} and User plays chess online"
+    got: dict = {}
+
+    async def send(**kw):
+        if not got:
+            got.update(await client.complete_forget(target))
+        if not userop.may_send(kw["fact_ids"]):
+            raise NothingSentError("stopped")
+        return await vault.send_batch(**kw)
+
+    with patch("totalreclaw.operations.build_and_send_userop_batch", new=send):
+        run_sync(client.remember_batch([{"text": other}, {"text": SCUBA}, {"text": PIZZA}]))
+    assert got["complete"] is True, got
+    assert got["not_stored"] == [other], got  # the plain copy is not worth telling
+    assert "`not_stored`" in got["next_step"]
+
+
+def test_a_server_that_repeats_a_page_ends_the_read(env):
+    state, client, vault = env
+    target = vault.add(SCUBA)
+    real, calls = client._relay.query_subgraph, []
+
+    async def same(query, variables, chain=None):
+        calls.append(1)
+        assert len(calls) < 20, "endless read"
+        if "lastId" in variables:
+            variables = {**variables, "lastId": ""}
+        return await real(query, variables, chain)
+
+    client._relay.query_subgraph = same
+    out = _forget(state, target)
+    assert out["reason"] == "reads_unavailable" and out["deleted"] is False, out
