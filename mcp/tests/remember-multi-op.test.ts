@@ -7,6 +7,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { markUserOpSent } from '../src/forget/submit-outcome';
+import { RelayBusyError } from '../src/subgraph/relay-busy';
 
 const OWNER = '0x1111111111111111111111111111111111111111';
 
@@ -191,6 +193,21 @@ test('a spent allowance after a stored operation: incomplete, and nothing says t
   failOn(1, refusal('quota_exceeded'));
   const error = await notStored(facts(6));
   expect(error.failure).toEqual({ why: 'quota' });
+});
+
+test.each([
+  ['a 429 before the send', () => new RelayBusyError(3600, 'http://relay.invalid'), 'Nothing more was sent.'],
+  [
+    'a 503 on the send',
+    () => markUserOpSent(new RelayBusyError(3600, 'http://relay.invalid', 503)) as Error,
+    'the write was not confirmed.',
+  ],
+])('busy at the second operation, %s: never "Nothing was sent"', async (_what, error, says) => {
+  failOn(1, error());
+  const answer = await remember(facts(6));
+  expect(answer.created).toBeGreaterThan(0);
+  expect(answer.error).toContain(says);
+  expect(JSON.stringify(answer)).not.toContain('Nothing was sent');
 });
 
 test('a second operation without a receipt: its facts are unconfirmed, under their own ids', async () => {

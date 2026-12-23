@@ -23,7 +23,9 @@ export function isQuotaExceededError(error: unknown): boolean {
   for (let depth = 0; cur && depth < 5 && !seen.has(cur); depth++) {
     seen.add(cur);
     if (cur instanceof Error) {
-      const texts = [cur.message, (cur as { details?: unknown }).details];
+      // `answer`: the body behind a busy answer (subgraph/relay-busy.ts).
+      const { details, answer } = cur as { details?: unknown; answer?: unknown };
+      const texts = [cur.message, details, answer];
       for (const t of texts) {
         if (typeof t === 'string') {
           const lower = t.toLowerCase();
