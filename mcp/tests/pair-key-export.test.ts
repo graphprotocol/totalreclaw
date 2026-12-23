@@ -19,7 +19,8 @@ test('the keys are the same as the JWK way gives', () => {
   }
 });
 
-// The JWK export stopped after about 1,300 to 2,200 keys on Node 20.
+// The JWK export stopped after about 1,300 to 2,200 keys on Node 20. This job
+// runs on a newer Node; the plugin's copy of this test covers Node 20 in CI.
 test('many key pairs can be generated', () => {
   for (let i = 0; i < 5000; i++) generateGatewayKeypair();
-});
+}, 60_000);
