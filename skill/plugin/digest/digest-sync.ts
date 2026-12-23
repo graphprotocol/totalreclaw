@@ -2,7 +2,7 @@
  * TotalReclaw Plugin — digest read path (Stage 3b).
  *
  * Loads the latest digest claim from the subgraph, checks staleness, and
- * returns the pre-compiled `promptText` for injection into before_agent_start.
+ * returns the pre-compiled `promptText` for injection into before_prompt_build.
  * Triggers background recompilation (non-blocking) when the digest is stale
  * and the guard conditions (>=10 new claims OR >=24h) are met.
  *
@@ -143,7 +143,7 @@ export function endRecompile(): void {
  *
  * Issue #455: a recompile's on-chain write (digest store + previous-digest
  * tombstone) isn't visible to `loadLatestDigest` until the subgraph indexes
- * it (can take ~20s). Every `before_agent_start` call in that window still
+ * it (can take ~20s). Every `before_prompt_build` call in that window still
  * sees the OLD digest against the SAME unchanged set of active claims, so
  * `evaluateDigestState` keeps reporting stale+recompile and would fire a
  * second (third, fourth…) UserOp for content that produces an identical
@@ -223,13 +223,13 @@ export async function compileDigestCore(input: CompileDigestCoreInput): Promise<
       const prompt = core.buildDigestPrompt(claimsJson);
       const raw = await llmFn(prompt);
       if (!raw || typeof raw !== 'string' || raw.trim().length === 0) {
-        throw new Error('LLM returned empty response');
+        throw Object.assign(new Error('LLM returned empty response'), { name: 'EmptyLlmResponse' });
       }
       const parsedResponse = core.parseDigestResponse(raw);
       return core.assembleDigestFromLlm(parsedResponse, claimsJson, nowBig);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      logger.warn(`Digest LLM compilation failed, falling back to template: ${msg}`);
+      const name = err instanceof Error ? err.name : typeof err;
+      logger.warn(`Digest LLM compilation failed, falling back to template: ${name}`);
       // fall through to template path
     }
   }
@@ -311,8 +311,8 @@ export async function loadLatestDigest(
     }
     return { digest, claimId: best.id, createdAt: best.createdAt };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    logger.warn(`Digest: decrypt failed for ${best.id.slice(0, 10)}…: ${msg}`);
+    const name = err instanceof Error ? err.name : typeof err;
+    logger.warn(`Digest: decrypt failed for ${best.id.slice(0, 10)}…: ${name}`);
     return null;
   }
 }
@@ -609,7 +609,11 @@ export async function maybeInjectDigest(
     }
   }
 
-  const promptText = typeof loaded.digest.prompt_text === 'string' ? loaded.digest.prompt_text : null;
+  // A digest of an empty vault has nothing to say.
+  const promptText =
+    loaded.digest.fact_count !== 0 && typeof loaded.digest.prompt_text === 'string'
+      ? loaded.digest.prompt_text
+      : null;
   return {
     promptText,
     state: state.stale ? 'stale' : 'fresh',

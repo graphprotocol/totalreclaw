@@ -342,7 +342,7 @@ const INVALID_PHRASE = 'not a valid phrase for anything not a valid phrase for a
   const result = await runOnboardingWizard({ credentialsPath: credPath, statePath, io });
 
   assert(result.choice === 'skip', 'invalid-choice: resolves to skip');
-  assert(typeof result.error === 'string' && result.error.startsWith('invalid-choice:'), 'invalid-choice: error code set');
+  assert(typeof result.error === 'string' && result.error === 'invalid-choice', 'invalid-choice: error code set');
   assert(!fs.existsSync(credPath), 'invalid-choice: credentials.json NOT written');
   assert(!fs.existsSync(statePath), 'invalid-choice: state.json NOT written');
 

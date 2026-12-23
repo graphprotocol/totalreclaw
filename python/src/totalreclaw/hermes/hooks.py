@@ -951,6 +951,7 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
         try:
             state._extraction_requeued = False
             state._extraction_llm_outage = False
+            state._extraction_llm_cut_off = False
             state._extraction_outage_streak = attempts
             state._requeue_crystal = want_crystal
             state._requeue_in_memory = False
@@ -973,6 +974,10 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
 
         outage = getattr(state, "_extraction_llm_outage", False) is True
         requeued = getattr(state, "_extraction_requeued", False) is True
+        # A cut-off reply (#917): this batch has not landed even when it was
+        # given up, and the LLM is up, so the other batches are not touched.
+        if getattr(state, "_extraction_llm_cut_off", False) is True:
+            requeued = True
 
         # A finalize that ran out of time deferred this segment's Crystal too.
         # Its length gate was decided then, so do not re-run it on this
@@ -1180,9 +1185,9 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
     try:
         queue = getattr(state.get_client(), "pending_store", None)
         if isinstance(queue, PendingStoreQueue):
-            unsaved = queue.take_unsaved_notice()
-            if unsaved:
-                state.push_quota_notice(unsaved)
+            for notice in (queue.take_unsaved_notice(), queue.take_given_up_notice()):
+                if notice:
+                    state.push_quota_notice(notice)
     except Exception:
         pass
     quota_warning = state.get_quota_warning()
@@ -1239,7 +1244,7 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
                 continue
 
             dups = (
-                f", {done.dups_skipped} duplicate(s) skipped"
+                f", {done.dups_skipped} skipped (already stored or forgotten)"
                 if done.dups_skipped else ""
             )
             # Surface batch progress + duration so the agent can give a useful

@@ -26,6 +26,7 @@ import { armSetupNote, withSetupNote } from './setup-note.js';
 import type { ToolContext, ToolResponse } from './tools/types.js';
 import { isQuotaExceededError, rethrowIfQuota, shortErrorMessage, logWriteError } from './tools/write-errors.js';
 import { forgetQuotaFields, quotaExceededMessage } from './quota-copy.js';
+import { forgetBusyFields } from './subgraph/relay-busy.js';
 import { pickMemoryId } from './tools/helpers.js';
 import { classifyForgetTarget, forgetNotFoundResponse, forgetLookupFailedResponse } from './tools/forget.js';
 import {
@@ -59,6 +60,7 @@ import {
   generateQueryBlindIndices,
   generateContentFingerprint,
 } from './subgraph/crypto.js';
+import { isDerivablePhrase, type PhraseWarning } from './subgraph/phrase.js';
 import { LSHHasher } from './subgraph/lsh.js';
 import { generateEmbedding, getEmbeddingDims } from './subgraph/embedding.js';
 import {
@@ -143,9 +145,12 @@ import {
 } from './claims-helper.js';
 import { parseAllowSensitive, screenExplicit } from './pii.js';
 import { ForgottenGate, ForgottenList, checkWrite, mayForget, mustDrop } from './forget/guard.js';
-import { isForgotten, prepareSummary, sendFactGroups, submitRewrite, type FactGroup, type SummaryDeps } from './forget/write-path.js';
+import { batchFailure, isForgotten, prepareSummary, removalFailure, reportBatches, sendFactGroups, submitRewrite, writeFailure, type FactGroup, type FactResult, type SummaryDeps, type WriteFailure } from './forget/write-path.js';
+
+const FACT_TOO_LARGE = 'This fact is too long to store. Split it into shorter facts and save those.';
 import { completeForget, createSerial, type SweepCore } from './forget/sweep.js';
 import { submitOutcome } from './forget/submit-outcome.js';
+import { removeDecisionRows, sealDecisionLog } from './decision-log.js';
 import { cosineSimilarity } from './subgraph/reranker.js';
 import { mergeBlockedResults } from './blocked-results.js';
 import {
@@ -417,6 +422,8 @@ interface SubgraphState {
    */
   credentialKind: 'mnemonic' | 'bundle';
   mnemonic?: string;
+  /** Fixed codes about the stored phrase, for `totalreclaw_status` (#926). Never derived from its words. */
+  phraseWarnings?: PhraseWarning[];
   /** Bundle-mode signing key — `bundle.signing.private_key`, hex, no `0x`. */
   ownerPrivateKeyHex?: string;
   authKey: Buffer;
@@ -562,18 +569,17 @@ let subgraphState: SubgraphState | null = null;
 function detectServerMode(mnemonic: string | undefined): ServerMode {
   if (!mnemonic) return 'unconfigured';
   if (process.env.TOTALRECLAW_SELF_HOSTED === 'true') return 'http';
-  const words = mnemonic.split(/\s+/);
-  if (words.length !== 12 && words.length !== 24) return 'unconfigured';
-  const allWordsValid = words.every((w: string) => wordlist.includes(w));
-  if (!validateMnemonic(mnemonic, wordlist) && !allWordsValid) return 'unconfigured';
-  return 'subgraph';
+  return isDerivablePhrase(mnemonic.trim()) ? 'subgraph' : 'unconfigured';
 }
 
 /**
  * Initialize subgraph state from the BIP-39 mnemonic.
  * Derives all cryptographic keys and creates the LSH hasher.
  */
-async function initSubgraphState(mnemonic: string): Promise<SubgraphState> {
+async function initSubgraphState(
+  mnemonic: string,
+  phraseWarning?: PhraseWarning,
+): Promise<SubgraphState> {
   const { authKey, encryptionKey, dedupKey, salt } = deriveKeys(mnemonic);
 
   // Derive LSH seed and create hasher
@@ -642,6 +648,7 @@ async function initSubgraphState(mnemonic: string): Promise<SubgraphState> {
     mode: 'subgraph',
     credentialKind: 'mnemonic',
     mnemonic,
+    phraseWarnings: phraseWarning ? [phraseWarning] : [],
     authKey,
     encryptionKey,
     dedupKey,
@@ -803,10 +810,13 @@ async function getClient(): Promise<TotalReclaw> {
     return clientState.client;
   }
 
+  const credentialsPath = process.env.TOTALRECLAW_CREDENTIALS_PATH || '/workspace/.totalreclaw/credentials.json';
+  // init() loads (or downloads) the embedding model. Check the file before it, so that a damaged one
+  // fails at once, and read it again after it: another process may have written it in the meantime.
+  if (await credentialsExist(credentialsPath)) await loadCredentials(credentialsPath);
+
   const client = new TotalReclaw({ serverUrl: SERVER_URL });
   await client.init();
-
-  const credentialsPath = process.env.TOTALRECLAW_CREDENTIALS_PATH || '/workspace/.totalreclaw/credentials.json';
 
   if (await credentialsExist(credentialsPath)) {
     const credentials = await loadCredentials(credentialsPath);
@@ -845,7 +855,13 @@ interface StoredCredentials {
 async function loadCredentials(path: string): Promise<{ userId: string; salt: Buffer }> {
   const fs = await import('fs/promises');
   const fileContents = await fs.readFile(path, 'utf-8');
-  const parsed = JSON.parse(fileContents) as StoredCredentials;
+  let parsed: StoredCredentials;
+  try {
+    parsed = JSON.parse(fileContents) as StoredCredentials;
+  } catch {
+    // A fixed message: no part of the file goes into an error (#926).
+    throw new Error(`The credentials file at ${path} is not valid JSON.`);
+  }
   return {
     userId: parsed.userId,
     salt: Buffer.from(parsed.salt, 'hex'),
@@ -964,7 +980,7 @@ async function loadDedupCandidates(
 async function handleRememberSubgraph(
   state: SubgraphState,
   args: unknown,
-  opts: { internalAuto?: boolean } = {},
+  opts: { internalAuto?: boolean; onWriteFailure?: (failure: WriteFailure) => void } = {},
 ): Promise<{ content: Array<{ type: string; text: string }> }> {
   const input = args as Record<string, unknown>;
   // The trajectory poller (OpenClaw trajectory files, not the host) calls this
@@ -1001,15 +1017,18 @@ async function handleRememberSubgraph(
     force: boolean;
     /** Id of the stored fact this one replaces (explicit path only). */
     replaces?: string;
+    /** Place in the `facts` array of the call. */
+    position: number;
   }> = [];
 
   const resolveType = (raw: unknown): MemoryType =>
     isValidMemoryType(raw) ? raw : 'fact';
 
   if (factsArray && Array.isArray(factsArray) && factsArray.length > 0) {
-    for (const f of factsArray) {
+    for (const [position, f] of factsArray.entries()) {
       if (f.text && typeof f.text === 'string' && f.text.trim().length > 0) {
         textsToStore.push({
+          position,
           text: f.text.trim(),
           importance: f.importance ?? 5,
           type: resolveType(f.type),
@@ -1039,6 +1058,7 @@ async function handleRememberSubgraph(
     const resolvedReasoning =
       topLevelReasoning ?? (typeof singleMetadata?.reasoning === 'string' ? singleMetadata.reasoning : undefined);
     textsToStore.push({
+      position: 0,
       text: factText.trim(),
       importance: (input?.importance as number) ?? 5,
       type: resolveType(singleMetadata?.type),
@@ -1111,6 +1131,7 @@ async function handleRememberSubgraph(
         type: 'text',
         text: JSON.stringify({
           success: false,
+          complete: false,
           results: blockedResults.map((b) => b.result),
           total: textsToStore.length,
           created: 0,
@@ -1129,9 +1150,12 @@ async function handleRememberSubgraph(
   // For batch mode (multiple facts from auto-extraction), apply full skip/supersede logic.
   const isExplicitRemember = !!(input?.fact as string);
 
-  const results: Array<{ success: boolean; fact_id: string; tx_hash?: string; action?: string; error?: string }> = [];
+  const results: Array<{ success: boolean; fact_id: string; tx_hash?: string; action?: string; error?: string; status?: FactResult['status']; index?: number }> = [];
+  // The place of a result in the call, so that `results` keeps the call's order.
+  const positions = new Map<object, number>();
   // #689: why the batch was not sent (e.g. DataEdge unresolved), returned to the caller, not just logged.
   let batchError: string | undefined;
+  let batchFields: { message?: string; upgrade_url?: string } = {};
   let dedupSkipped = 0;
   let dedupSuperseded = 0;
 
@@ -1196,6 +1220,7 @@ async function handleRememberSubgraph(
 
   for (const item of screenedItems) {
     wantedTombstones = [];
+    const before = { results: results.length, payloads: pendingPayloads.length };
     try {
       // 1. Generate blind indices (word-based)
       const wordIndices = generateBlindIndices(item.text);
@@ -1349,6 +1374,9 @@ async function handleRememberSubgraph(
       // Never throws: on any error (subgraph, decrypt, WASM), returns [] and
       // falls back to pre-Phase-2 behaviour.
       let contradictionSkipNew = false;
+      // Queued only with the new fact: a later decision may still skip it, and
+      // a tombstone without its replacement removes a memory.
+      const contradicted: Array<Extract<ResolutionDecision, { action: 'supersede_existing' }>> = [];
       // The fact's group starts here: its tombstones go or stay with it.
       const groupStart = pendingPayloads.length;
       try {
@@ -1386,11 +1414,7 @@ async function handleRememberSubgraph(
 
         for (const decision of decisions) {
           if (decision.action === 'supersede_existing') {
-            queueTombstone(decision.existingFactId, 'mcp_contradiction');
-            console.error(
-              `Auto-resolve: queued supersede for ${decision.existingFactId.slice(0, 10)}… ` +
-                `(sim=${decision.similarity.toFixed(3)}, entity=${decision.entityId})`,
-            );
+            contradicted.push(decision);
           } else if (decision.action === 'skip_new') {
             if (decision.reason === 'existing_pinned') {
               console.error(
@@ -1445,6 +1469,13 @@ async function handleRememberSubgraph(
       const factIndex = pendingPayloads.length;
       pendingPayloads.push(protobuf);
       pendingRecords.push(factPayload);
+      for (const decision of contradicted) {
+        queueTombstone(decision.existingFactId, 'mcp_contradiction');
+        console.error(
+          `Auto-resolve: queued supersede for ${decision.existingFactId.slice(0, 10)}… ` +
+            `(sim=${decision.similarity.toFixed(3)}, entity=${decision.entityId})`,
+        );
+      }
       // `replaces`: tombstone the old fact in the same UserOp, after the new
       // fact is queued. Not a user forget, so nothing else is recorded.
       if (replaceId) {
@@ -1491,9 +1522,22 @@ async function handleRememberSubgraph(
         ...(replaceId ? { replacedFactId: replaceId } : {}),
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error';
-      results.push({ success: false, fact_id: '', tx_hash: undefined });
+      const message = shortErrorMessage(error);
+      // Nothing of this fact goes out, also no tombstone it had queued.
+      pendingPayloads.length = before.payloads;
+      pendingRecords.length = before.payloads;
+      for (const [id, at] of queuedTombstones) if (at >= before.payloads) queuedTombstones.delete(id);
+      results.push({
+        success: false,
+        fact_id: '',
+        tx_hash: undefined,
+        status: 'not_stored',
+        index: item.position,
+        error: `Could not prepare this fact (${message}). Not stored; send it again.`,
+      });
       console.error(`Failed to prepare fact for on-chain storage: ${message}`);
+    } finally {
+      for (const r of results.slice(before.results)) positions.set(r, item.position);
     }
   }
 
@@ -1513,10 +1557,19 @@ async function handleRememberSubgraph(
       replacedIds.delete(g.replaceId);
     }
     if (g.superseded) dedupSuperseded--;
-    results.push({ success: false, fact_id: '', action: 'skipped_forgotten' });
+    const result = { success: false, fact_id: '', action: 'skipped_forgotten' };
+    positions.set(result, g.item.position);
+    results.push(result);
   };
 
-  // Batch-submit all payloads (tombstones + facts) in a single UserOp
+  // Submit all payloads (tombstones + facts), in as many UserOps as their size
+  // needs (the bundler refuses one over 120,000 bytes of calldata).
+  const metaOf = (g: RememberGroup) => pendingFactMeta.find((m) => m.factId === g.factId)!;
+  /** Where the fact stood in the call, so that the host can send it again. */
+  const inputIndex = (g: RememberGroup) => g.item.position;
+  const notWritten = (g: RememberGroup): void => {
+    if (g.superseded) dedupSuperseded--;
+  };
   try {
     // Checked again before each send: a forget may run while it is prepared.
     const out = await sendFactGroups({
@@ -1524,6 +1577,14 @@ async function handleRememberSubgraph(
       list: forgottenList,
       groups: factGroups,
       payloadCount: pendingPayloads.length,
+      size: (i) => pendingPayloads[i].length,
+      tooLarge: (g) => {
+        pendingFactMeta.splice(pendingFactMeta.indexOf(metaOf(g)), 1);
+        notWritten(g);
+        const result = { success: false, fact_id: '', action: 'skipped', index: inputIndex(g), error: FACT_TOO_LARGE };
+        positions.set(result, g.item.position);
+        results.push(result);
+      },
       isBlocked: (id) => recentWrites.isBlocked(state.smartAccountAddress, id),
       dropped: drop,
       stored: (g) => forgottenGate.stored(g.item.text, g.item.reasoning),
@@ -1536,36 +1597,63 @@ async function handleRememberSubgraph(
         ),
     });
     if (out) {
-      const batchResult = out.result;
-      for (const meta of pendingFactMeta) {
-        results.push({
-          success: batchResult.success,
-          fact_id: meta.factId,
-          tx_hash: batchResult.txHash,
-          action: meta.action,
-          ...(meta.replacedFactId ? { replaced_fact_id: meta.replacedFactId } : {}),
-        });
+      // The whole call refused for the quota: the same answer as for one operation.
+      if (out.batches.length === 0) rethrowIfQuota(out.error);
+      const report = reportBatches({ out, meta: metaOf, index: inputIndex, notWritten });
+      if (report.failed || out.removalsFailed) {
+        if (out.error !== undefined) logWriteError('Batch submission failed', out.error);
+        else console.error('Batch submission failed: the operation reverted on-chain');
+        opts.onWriteFailure?.(writeFailure(out.error));
       }
-      console.error(`Batch submitted ${batchResult.batchSize} payloads in 1 UserOp (tx=${batchResult.txHash.slice(0, 10)}...)`);
+      if (!report.failed && out.removalsFailed) {
+        batchError = removalFailure(out.error, () => quotaExceededMessage(billingCache));
+      }
+      if (report.failed) {
+        const failure = batchFailure(
+          out.error,
+          { results: report.results, failed: report.failed },
+          () => quotaExceededMessage(billingCache),
+        );
+        batchError = failure.error;
+        batchFields = failure;
+      }
+      for (const b of out.batches) {
+        console.error(`Batch submitted ${b.sent.length} facts in 1 UserOp (tx=${b.result.txHash.slice(0, 10)}...)`);
+      }
+      results.push(...(report.results as typeof results));
     }
   } catch (error) {
     rethrowIfQuota(error);
     const message = shortErrorMessage(error);
     batchError = message;
+    opts.onWriteFailure?.(writeFailure(error));
+    const status = submitOutcome(error) === 'refused' ? 'not_stored' : 'unconfirmed';
     for (const meta of pendingFactMeta) {
-      results.push({ success: false, fact_id: meta.factId, tx_hash: undefined, error: message });
+      const index = factGroups.find((g) => g.factId === meta.factId)?.item.position;
+      results.push({ success: false, fact_id: meta.factId, tx_hash: undefined, status, index, error: message });
     }
     logWriteError('Batch submission failed', error);
   }
 
   const created = results.filter(r => r.success && r.action !== 'skipped_dedup' && !isGateStopAction(r.action)).length;
+  // Only what a stored fact replaced counts as replaced.
+  const written = new Set(results.filter((r) => r.success).map((r) => r.fact_id));
+  for (const id of replacedIds) {
+    if (!factGroups.some((g) => g.replaceId === id && written.has(g.factId))) replacedIds.delete(id);
+  }
+  const byFactId = new Map(factGroups.map((g) => [g.factId, g.item.position]));
+  const place = (r: (typeof results)[number]) => positions.get(r) ?? byFactId.get(r.fact_id) ?? 0;
+  results.sort((a, b) => place(a) - place(b));
+  const answers = mergeBlockedResults(results, blockedResults);
 
   return {
     content: [{
       type: 'text',
       text: JSON.stringify({
         success: created > 0,
-        results: mergeBlockedResults(results, blockedResults),
+        // `success` says that something was stored, not that everything was.
+        ...(answers.every((r) => r.success) ? {} : { complete: false }),
+        results: answers,
         total: textsToStore.length,
         created,
         skipped: textsToStore.length - created,
@@ -1574,7 +1662,7 @@ async function handleRememberSubgraph(
         possible_duplicates: possibleDuplicates,
         replaced: replacedIds.size,
         mode: 'subgraph',
-        ...(batchError ? { error: batchError } : {}),
+        ...(batchError ? { ...batchFields, error: batchError } : {}),
       }),
     }],
   };
@@ -2073,6 +2161,9 @@ async function handleForgetSubgraph(
       // Not active, but forgotten by this process: go on, another forget of the
       // same id can remove what is left.
       if (lookup !== 'exists' && !mayForget(lookup, forgottenList, factId)) {
+        // A replaced memory is not active, but the decision log still has it.
+        // A missing one is left alone: it may only not be indexed yet.
+        if (lookup === 'inactive') removeDecisionRows({ ids: [factId], owner: state.smartAccountAddress });
         return forgetNotFoundResponse(factId, lookup);
       }
 
@@ -2115,6 +2206,15 @@ async function handleForgetSubgraph(
       );
       if ('response' in result) return result.response;
 
+      // The decision log keeps replaced memories: theirs go too (#1020).
+      const listed = forgottenList.get(factId);
+      const { unopened } = removeDecisionRows({
+        ids: [...(result.deleted || listed ? [factId] : []), ...result.also_removed],
+        owner: state.smartAccountAddress,
+        text: listed?.text,
+        open: (enc) => decrypt(enc, state.encryptionKey),
+      });
+      if (unopened > 0) console.error(`[forget] ${unopened} decision log rows could not be opened and stay`);
       invalidateMemoryContextCache();
 
       // Read-after-write: poll the subgraph until the fact is no longer
@@ -2143,6 +2243,7 @@ async function handleForgetSubgraph(
         fact_ids: deleted ? [factId] : [],
         ...report,
         ...forgetQuotaFields(result.reason, billingCache),
+        ...forgetBusyFields(result.reason, result.retry_after),
         ...(indexed ? {} : { partial: true }),
       });
     } catch (error) {
@@ -2379,7 +2480,10 @@ async function statusHandler(args: unknown): Promise<ToolResponse> {
       (args as Record<string, unknown>)?.wallet_address ||
       subgraphState?.smartAccountAddress,
   };
-  const statusResult = await handleStatus({ serverUrl: SERVER_URL, authKeyHex }, enrichedArgs);
+  const statusResult = await handleStatus(
+    { serverUrl: SERVER_URL, authKeyHex, phraseWarnings: subgraphState?.phraseWarnings },
+    enrichedArgs,
+  );
 
   // Cache billing features for candidate-pool sizing. handleStatus stores the
   // raw response; extract max_candidate_pool from it.
@@ -2498,7 +2602,7 @@ const credentialActivator = createCredentialActivator<SubgraphState>({
   isSelfHosted: () => process.env.TOTALRECLAW_SELF_HOSTED === 'true',
   resolveCredential: () => resolveManagedCredential(),
   initFromBundle: (bundle) => initSubgraphStateFromBundle(bundle),
-  initFromMnemonic: (mnemonic) => initSubgraphState(mnemonic),
+  initFromMnemonic: (mnemonic, phraseWarning) => initSubgraphState(mnemonic, phraseWarning),
   isUsableMnemonic: (mnemonic) => detectServerMode(mnemonic) === 'subgraph',
   ownerAddress: (state) => state.smartAccountAddress,
   getState: () => subgraphState,
@@ -2506,6 +2610,8 @@ const credentialActivator = createCredentialActivator<SubgraphState>({
     if (phase === 'reload' && next) armSetupNote();
     if (hadState) resetPerAccountState();
     subgraphState = next;
+    // Rows an older client left readable in the decision log (#1020).
+    if (next) sealDecisionLog(next.encryptionKey);
     currentMode = next ? 'subgraph' : 'unconfigured';
     if (hadState) onMutate();
   },
@@ -2678,7 +2784,7 @@ function startPollerSafely(): void {
     // Lazy-require so test environments that import this file (without
     // calling main()) don't pay the import cost.
     // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const { startTrajectoryPoller } = require('./trajectory-poller.js') as typeof import('./trajectory-poller.js');
+    const { startTrajectoryPoller, FactsNotStoredError } = require('./trajectory-poller.js') as typeof import('./trajectory-poller.js');
     // 3.3.0-rc.3: live LLM-driven extraction wired in. The plugin's
     // extractor + llm-client + auth-profile reader were ported into
     // `mcp/src/extraction/` and are imported here.
@@ -2776,6 +2882,12 @@ function startPollerSafely(): void {
         }
         return { kept, dropped };
       },
+      isStored: async (factId) => {
+        if (!subgraphState) throw new Error('the vault is not set up yet');
+        const authKeyHex = Buffer.from(subgraphState.authKey).toString('hex');
+        // By its own id, also when it was superseded since. Throws when the read fails.
+        return (await fetchFactForForget(subgraphState.smartAccountAddress, factId, subgraphState.serverUrl, authKeyHex)) !== null;
+      },
       // ── persistFacts: route through handleRememberSubgraph ──
       // Encryption + protobuf v4 + on-chain submit + store-time dedup all
       // live there. Calling it with a `facts` batch (NOT the explicit
@@ -2783,10 +2895,8 @@ function startPollerSafely(): void {
       // supersede heuristics). Returns the `created` count for the
       // poller log line.
       persistFacts: async (facts) => {
-        if (!subgraphState) {
-          logger.warn('persistFacts: subgraphState not yet resolved — skipping persist');
-          return 0;
-        }
+        // A throw keeps the poller's mark, so the messages are read again.
+        if (!subgraphState) throw new Error('the vault is not set up yet');
         // Map ExtractedFact → handleRememberSubgraph's batch-fact shape.
         const factsArray = facts.map((f) => {
           const fact = f as Record<string, unknown>;
@@ -2798,21 +2908,42 @@ function startPollerSafely(): void {
             reasoning: typeof fact.reasoning === 'string' ? fact.reasoning : undefined,
           };
         });
+        let res: Awaited<ReturnType<typeof handleRememberSubgraph>>;
+        let failure: WriteFailure | undefined;
         try {
-          const res = await handleRememberSubgraph(subgraphState, { facts: factsArray }, { internalAuto: true });
-          // handleRememberSubgraph returns MCP tool-response shape; parse
-          // the inner JSON to recover `created`.
-          const inner = res.content?.[0]?.text;
-          if (typeof inner === 'string') {
-            const parsed = JSON.parse(inner) as { created?: number };
-            return typeof parsed.created === 'number' ? parsed.created : 0;
-          }
-          return 0;
+          res = await handleRememberSubgraph(subgraphState, { facts: factsArray }, {
+            internalAuto: true,
+            onWriteFailure: (f) => { failure = f; },
+          });
         } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          logger.warn(`persistFacts: handleRememberSubgraph threw: ${msg}`);
-          return 0;
+          // The whole call refused for the monthly limit.
+          if (isQuotaExceededError(err)) throw new FactsNotStoredError(facts, { why: 'quota' });
+          throw err;
         }
+        // handleRememberSubgraph returns MCP tool-response shape; parse
+        // the inner JSON to recover `created`.
+        const inner = res.content?.[0]?.text;
+        if (typeof inner !== 'string') return 0;
+        const parsed = JSON.parse(inner) as {
+          created?: number;
+          error?: string;
+          results?: Array<{ success?: boolean; action?: string; status?: string; index?: number; fact_id?: string }>;
+        };
+        // A status is a fact that did not land, not one refused for good.
+        const open = (parsed.results ?? []).filter(
+          (r) => (r.status === 'not_stored' || r.status === 'unconfirmed') && r.index !== undefined,
+        );
+        // An error without any result is a call that was not taken at all.
+        if (open.length > 0 || (parsed.error && !parsed.results?.length)) {
+          throw new FactsNotStoredError(
+            open.length > 0 ? open.map((r) => facts[r.index!]) : facts,
+            failure,
+            new Map(open.filter((r) => r.status === 'unconfirmed').map((r) => [facts[r.index!], r.fact_id!])),
+            // Stored, or dropped for good: the forgotten list does not outlive a restart.
+            (parsed.results ?? []).some((r) => r.success || r.action === 'skipped_forgotten'),
+          );
+        }
+        return typeof parsed.created === 'number' ? parsed.created : 0;
       },
     });
   } catch (err) {

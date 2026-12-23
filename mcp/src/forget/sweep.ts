@@ -15,6 +15,7 @@ import { liveDecayScore } from '../subgraph/decay.js';
 import { TOMBSTONE_BLOB_HEX } from '../subgraph/recent-writes.js';
 import type { FactPayload } from '../subgraph/protobuf.js';
 import { checkWrite, type ForgottenEntry, type ForgottenList, type GuardCore } from './guard.js';
+import { busyIn } from '../subgraph/relay-busy.js';
 
 export const PAGE_SIZE = 1000;
 /** A page of full rows is heavy: one that fails is read once more this small. */
@@ -373,8 +374,8 @@ const tombstoned = (batch: FactPayload[]): string[] =>
 
 type Sent =
   | { result: 'written'; txHash: string }
-  | { result: 'unknown' }
-  | { result: 'refused'; quota: boolean };
+  | { result: 'unknown'; busyS?: number }
+  | { result: 'refused'; quota: boolean; busyS?: number };
 
 async function send(deps: SweepDeps, payloads: FactPayload[]): Promise<Sent> {
   try {
@@ -384,8 +385,8 @@ async function send(deps: SweepDeps, payloads: FactPayload[]): Promise<Sent> {
     const outcome = deps.submitOutcome(err);
     deps.log?.(`[forget] batch of ${payloads.length} not written (outcome=${outcome})`);
     return outcome === 'unknown'
-      ? { result: 'unknown' }
-      : { result: 'refused', quota: deps.isQuotaError(err) };
+      ? { result: 'unknown', busyS: busyIn(err)?.retryAfterS }
+      : { result: 'refused', quota: deps.isQuotaError(err), busyS: busyIn(err)?.retryAfterS };
   }
 }
 
@@ -612,18 +613,22 @@ async function removeAlone(
       tombstonedTarget: target.active,
     });
   }
-  if (sent.result === 'unknown') return outcome(deps.core, { ...base, deleted: false, reason: 'write_unknown' });
+  if (sent.result === 'unknown') {
+    return outcome(deps.core, { ...base, deleted: false, reason: 'write_unknown', retryAfter: sent.busyS });
+  }
   const failure: ForgetReason = sent.quota ? 'quota' : 'write_failed';
-  // Certainly not written: the target alone, once.
-  if (target.active && ids.length > 1) {
+  // Certainly not written: the target alone, once. Not while the service is busy.
+  if (target.active && ids.length > 1 && sent.busyS === undefined) {
     sent = await send(deps, tombstones([target.id]));
     if (sent.result === 'written') {
       return removed([target.id], { writesUsed: 1, txHash: sent.txHash, tombstonedTarget: true }, failure);
     }
-    if (sent.result === 'unknown') return outcome(deps.core, { ...base, deleted: false, reason: 'write_unknown' });
+    if (sent.result === 'unknown') {
+      return outcome(deps.core, { ...base, deleted: false, reason: 'write_unknown', retryAfter: sent.busyS });
+    }
   }
   if (!target.active) return removed([], {}, failure);
-  return outcome(deps.core, { ...base, deleted: false, reason: failure });
+  return outcome(deps.core, { ...base, deleted: false, reason: failure, retryAfter: sent.busyS });
 }
 
 export async function completeForget(
@@ -804,9 +809,12 @@ async function sweep(
 
   const byId = new Map(rows.map((r) => [r.id, r]));
   const emptied = new Set(plan.emptied.map((e) => e.id));
-  const remaining: RemainingItem[] = [...plan.remaining];
+  // By id, so that each is listed once: core can name a summary in `rewrite`
+  // and, with the cleaned text, in `remaining`.
+  const remaining = new Map(plan.remaining.map((r) => [r.id, r]));
+  const listAsItIs = (row: Row) => remaining.set(row.id, remainingItem(deps, row));
   const batch: FactPayload[] = plan.tombstone.map((id) => tombstonePayload(deps.owner, id));
-  const rewrites: Array<{ id: string; newId: string; dropped: string[] }> = [];
+  const rewrites: Array<{ id: string; copy: Row; dropped: string[] }> = [];
   // A repeat (after an unknown outcome) looks for the cleaned summary of the
   // earlier forget. Stored: only the old one is removed. Fate unknown: neither
   // is written, so that there is never a second one. A summary whose own write
@@ -836,12 +844,12 @@ async function sweep(
           );
     if (successor) {
       batch.push(tombstonePayload(deps.owner, r.id));
-      rewrites.push({ id: r.id, newId: successor.id, dropped: r.dropped });
+      rewrites.push({ id: r.id, copy: successor, dropped: r.dropped });
       continue;
     }
     if (old.source === 'pending' || underWay.has(r.id)) {
       unconfirmed = true;
-      remaining.push(remainingItem(deps, old));
+      listAsItIs(old);
       continue;
     }
     // Our own write that the pages do not list may be deleted by now.
@@ -851,10 +859,13 @@ async function sweep(
         gone = await deps.removedElsewhere(r.id);
       } catch (err) {
         deps.log?.(`[forget] summary not rewritten (${err instanceof Error ? err.name : 'error'})`);
-        remaining.push(remainingItem(deps, old));
+        listAsItIs(old);
         continue;
       }
-      if (gone) continue;
+      if (gone) {
+        remaining.delete(r.id);
+        continue;
+      }
     }
     try {
       // Cleaned of everything forgotten so far, not only of this target.
@@ -868,10 +879,14 @@ async function sweep(
       }
       const payload = await rewritePayload(deps, old, more.blob);
       batch.push(payload, tombstonePayload(deps.owner, r.id));
-      rewrites.push({ id: r.id, newId: payload.id, dropped: [...r.dropped, ...more.dropped] });
+      rewrites.push({
+        id: r.id,
+        copy: { ...old, id: payload.id, blob: more.blob },
+        dropped: [...r.dropped, ...more.dropped],
+      });
     } catch (err) {
       deps.log?.(`[forget] summary not rewritten (${err instanceof Error ? err.name : 'error'})`);
-      remaining.push(remainingItem(deps, old));
+      listAsItIs(old);
     }
   }
 
@@ -879,6 +894,7 @@ async function sweep(
   let failure: ForgetReason | undefined;
   let written: 'all' | 'target' | 'none' = 'none';
   let txHash: string | undefined;
+  let busyS: number | undefined;
   hold(tombstoned(batch));
   if (batch.length > 0) {
     let sent = await send(deps, batch);
@@ -887,16 +903,21 @@ async function sweep(
       txHash = sent.txHash;
     } else if (sent.result === 'unknown') {
       failure = 'write_unknown';
+      busyS = sent.busyS;
     } else {
       failure = sent.quota ? 'quota' : 'write_failed';
-      // Certainly not written: the target alone, once.
-      if (targetInBatch && batch.length > 1) {
+      busyS = sent.busyS;
+      // Certainly not written: the target alone, once. Not while the service is busy.
+      if (targetInBatch && batch.length > 1 && busyS === undefined) {
         sent = await send(deps, [tombstonePayload(deps.owner, target.id)]);
         if (sent.result === 'written') {
           written = 'target';
           txHash = sent.txHash;
         } else if (sent.result === 'unknown') {
           failure = 'write_unknown';
+          busyS = sent.busyS;
+        } else {
+          busyS = sent.busyS;
         }
       }
     }
@@ -905,22 +926,27 @@ async function sweep(
   const deleted = failure !== 'write_unknown' && (written !== 'none' || !targetInBatch);
   if (!deleted && failure !== 'write_unknown' && added) deps.list.remove(target.id);
   if (!deleted) {
-    return outcome(core, { deleted: false, reason: failure, wasPinned });
+    return outcome(core, { deleted: false, reason: failure, wasPinned, retryAfter: busyS });
   }
 
-  // What the batch should have changed but did not is still there.
-  if (written !== 'all') {
+  if (written === 'all') {
+    // A cleaned summary that is still listed has a new id now.
+    for (const r of rewrites) {
+      if (remaining.delete(r.id)) listAsItIs(r.copy);
+    }
+    for (const id of plan.tombstone) remaining.delete(id);
+  } else {
+    // What the batch should have changed but did not is still there.
     const unchanged = [...plan.tombstone.filter((id) => !(written === 'target' && id === target.id)), ...rewrites.map((r) => r.id)];
     for (const id of unchanged) {
       const row = byId.get(id);
-      if (row && id !== target.id) remaining.push(remainingItem(deps, row));
+      if (row && id !== target.id) listAsItIs(row);
     }
   }
-  const ours = new Set<string>([target.id, ...rewrites.map((r) => r.newId)]);
+  const ours = new Set<string>([target.id, ...rewrites.map((r) => r.copy.id)]);
   const removedTexts = new Set(
     [entry.text, ...plan.tombstone.map((id) => blobText(byId.get(id)?.blob ?? ''))].filter((t): t is string => !!t),
   );
-  const listedIds = new Set(remaining.map((r) => r.id));
   // The batch is sent: from here no error may turn into "nothing deleted".
   let late: Late = { items: [], underWay: false };
   let unchecked = false;
@@ -931,7 +957,9 @@ async function sweep(
     deps.log?.(`[forget] later writes not checked (reason=core_error, ${err instanceof Error ? err.name : 'error'})`);
     unchecked = true;
   }
-  remaining.push(...late.items.filter((r) => !listedIds.has(r.id)));
+  for (const item of late.items) {
+    if (!remaining.has(item.id)) remaining.set(item.id, item);
+  }
 
   // An unreadable row that the batch removed is gone.
   const gone = new Set(written === 'all' ? plan.tombstone : written === 'target' ? [target.id] : []);
@@ -942,7 +970,7 @@ async function sweep(
       ? 'write_unknown'
       : unchecked || unreadable > 0 || plan.weak_target
         ? 'unreadable'
-        : remaining.length > 0
+        : remaining.size > 0
           ? 'remaining'
           : undefined);
 
@@ -954,11 +982,11 @@ async function sweep(
     rewritten:
       written === 'all'
         ? [
-            ...rewrites.map((r) => ({ id: r.id, new_id: r.newId, dropped: r.dropped })),
+            ...rewrites.map((r) => ({ id: r.id, new_id: r.copy.id, dropped: r.dropped })),
             ...plan.emptied.map((e) => ({ id: e.id, new_id: null, dropped: e.dropped })),
           ]
         : [],
-    remaining,
+    remaining: [...remaining.values()],
     similar: plan.similar.map((s) => ({ id: s.id, text: s.text })),
     unreadable,
     writesUsed,

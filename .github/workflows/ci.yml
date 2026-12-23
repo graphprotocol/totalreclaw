@@ -227,6 +227,10 @@ jobs:
       - name: Scanner-sim (env-harvesting false-positive check)
         run: node skill/scripts/check-scanner.mjs
 
+      # skill/plugin/forget/ is a generated copy of the MCP server's forget (#934).
+      - name: Forget sources in step with mcp/
+        run: node skill/scripts/sync-forget.mjs --check
+
       # Chromium for pairing/pair-page-csp-browser.test.ts (strict-CSP walk of
       # the local pair page). The test skips itself when no browser is found.
       - name: Install Chromium for the pair-page CSP browser test
@@ -440,7 +444,7 @@ jobs:
       - name: Phrase status fixtures are reproducible from the independent generator (#926)
         run: |
           python -m venv /tmp/phrase-generator
-          /tmp/phrase-generator/bin/pip install --only-binary :all: -r tests/parity/fixtures/requirements-phrase-generator.txt
+          /tmp/phrase-generator/bin/pip install --only-binary :all: --no-deps -r tests/parity/fixtures/requirements-phrase-generator.txt
           /tmp/phrase-generator/bin/python tests/parity/fixtures/generate-phrase-status-v1.py
           git diff --exit-code -- tests/parity/fixtures/phrase-status-v1.json tests/parity/fixtures/phrase-canonical-v1.json
       - name: Sealed local files — PyO3 parity (#945)
