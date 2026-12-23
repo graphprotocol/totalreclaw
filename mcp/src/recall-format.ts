@@ -67,7 +67,7 @@ const HIDDEN =
 const WRAPPER_TAG = new RegExp(
   `<(?=[/\\\\${SPACE}${HIDDEN}]*` +
     Array.from('memories', (c) => `[${c.toUpperCase()}${c}]`).join(`[${HIDDEN}]*`) +
-    `(?![${HIDDEN}]*[A-Za-z0-9_]))`,
+    '(?![A-Za-z0-9_]))',
   'gu',
 );
 

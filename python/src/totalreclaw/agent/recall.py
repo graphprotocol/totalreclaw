@@ -86,7 +86,7 @@ _HIDDEN = (
 _RECALL_TAG = re.compile(
     f"<(?=[/\\\\{_SPACE}{_HIDDEN}]*"
     + f"[{_HIDDEN}]*".join(f"[{c.upper()}{c}]" for c in "memories")
-    + f"(?![{_HIDDEN}]*[A-Za-z0-9_]))"
+    + "(?![A-Za-z0-9_]))"
 )
 
 
