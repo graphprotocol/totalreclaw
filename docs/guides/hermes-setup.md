@@ -276,6 +276,15 @@ BIP-39 checksum:
 
 A phrase you type or pair is put into standard form before it is checked.
 
+When a stored phrase is refused, the plugin still loads, and every memory tool
+says why. Your account and its file are left as they are.
+
+- Phrase in `credentials.json`: correct it there, or ask your agent to pair a
+  different account (`totalreclaw_pair` with `replace`). The pairing page asks
+  you to confirm, and the old file is kept.
+- Phrase in `TOTALRECLAW_RECOVERY_PHRASE`: remove or correct the variable and
+  restart Hermes. Pairing and setup refuse until then.
+
 ### A credentials file that cannot be read
 
 `credentials.json` can be the only copy of your recovery phrase. If it is not

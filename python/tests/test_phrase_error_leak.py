@@ -99,6 +99,14 @@ def test_refused_phrase_is_in_no_error_or_log(entry, form, caplog, capsys):
 @pytest.mark.parametrize("form", REFUSED)
 def test_env_var_phrase_is_in_no_error_or_log(form, monkeypatch, caplog, capsys):
     monkeypatch.setenv("TOTALRECLAW_RECOVERY_PHRASE", REFUSED[form])
+    if form in ("double_space", "newline", "tab"):
+        # A refused stored phrase: the start stays unconfigured (#926 §4.1).
+        state = AgentState()
+        assert not state.is_configured()
+        output = capsys.readouterr()
+        reply = state.refused_phrase.tool_message()
+        assert not leaked(reply, caplog.text, output.out, output.err)
+        return
     with pytest.raises(ValueError) as caught:
         AgentState()
     output = capsys.readouterr()

@@ -43,10 +43,12 @@ from typing import Optional, TextIO
 
 from totalreclaw.credential_provider import CredentialsNotKept
 from totalreclaw.phrase_account import (
+    ENV_PHRASE_REFUSED_MESSAGE,
     PHRASE_CHECKSUM_MESSAGE,
     account_from_phrase,
     entered_phrase,
     new_phrase_account,
+    phrase_problem,
     phrase_status,
 )
 from totalreclaw.onboarding import (
@@ -142,6 +144,15 @@ def _normalize_phrase(raw: str) -> str:
     # Zero-width characters go first, the way the plugin does.
     cleaned = "".join(ch for ch in raw if ch not in ("\u200b", "\u200c", "\u200d", "\ufeff"))
     return entered_phrase(cleaned)
+
+
+def _env_phrase_refused(phrase: str) -> bool:
+    if not phrase:
+        return False
+    try:
+        return phrase_problem(phrase.strip()) is not None
+    except ValueError:  # text that core cannot read at all
+        return True
 
 
 def _validate_mnemonic(phrase: str) -> bool:
@@ -595,6 +606,12 @@ def run_setup(
 
     path = credentials_path if credentials_path is not None else CANONICAL_CREDENTIALS_PATH
     wizard_io = io if io is not None else _IO()
+
+    # #926: the variable takes precedence over any file, so nothing set up here
+    # would be used while it holds a refused phrase.
+    if _env_phrase_refused(os.environ.get("TOTALRECLAW_RECOVERY_PHRASE", "")):
+        wizard_io.write_err(f"\n{ENV_PHRASE_REFUSED_MESSAGE}\n")
+        return 1
 
     # Welcome banner — always printed for the setup subcommand (not
     # suppressed by the per-process flag in ``onboarding.py``). The

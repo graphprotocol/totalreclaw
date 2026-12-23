@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **The recovery phrase is checked with core's `phrase_status` (#926).** A stored phrase with a wrong checksum, or with spacing that cannot be read, is refused with a fixed message. A stored phrase that works today derives the same keys and address. `totalreclaw doctor` warns when a working phrase is not in its standard form. Phrases you type or pair are put into standard form first (lower case, single spaces), and 12, 15, 18, 21 and 24 words are accepted. The automatic move to a key bundle stays off for a phrase that is not in standard form. Needs a `totalreclaw-core` with `phrase_status` (the first release after 2.8.0rc3).
+- **The recovery phrase is checked with core's `phrase_status` (#926).** A stored phrase with a wrong checksum, or with spacing that cannot be read, is refused with a fixed message. A stored phrase that works today derives the same keys and address. `totalreclaw doctor` and `totalreclaw_status` warn when a working phrase is not in its standard form. When a stored phrase is refused, the Hermes plugin still loads: its tools say why, pairing can replace the account after you confirm it, and nothing is written over the file. Phrases you type or pair are put into standard form first (lower case, single spaces), and 12, 15, 18, 21 and 24 words are accepted. The automatic move to a key bundle stays off for a phrase that is not in standard form. Needs a `totalreclaw-core` with `phrase_status` (the first release after 2.8.0rc3).
 
 ### Fixed
 

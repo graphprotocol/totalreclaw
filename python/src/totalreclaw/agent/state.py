@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Optional
 
 from ..relay import ReadBlockState
+from totalreclaw.phrase_account import RefusedPhrase, phrase_problem
 
 logger = logging.getLogger(__name__)
 
@@ -225,6 +226,9 @@ class AgentState:
         # THIS process; a change made by someone else (a replace-mode pair
         # completed by the sidecar) triggers an in-process reload.
         self._creds_fingerprint: Optional[tuple] = None
+        # (#926) Set when the stored phrase is refused: the client stays
+        # unconfigured, and every surface says why instead of "no account".
+        self._refused_phrase: Optional[RefusedPhrase] = None
         self._turn_count = 0
         self._messages: list[dict] = []
         self._last_processed_idx = 0
@@ -348,6 +352,8 @@ class AgentState:
         future-format credential file must never be silently
         re-interpreted as a different, weaker format.
         """
+        previous_refusal = getattr(self, "_refused_phrase", None)
+        self._refused_phrase = None
         # 1. TOTALRECLAW_RECOVERY_PHRASE env — retained, deprecated.
         mnemonic = os.environ.get("TOTALRECLAW_RECOVERY_PHRASE", "")
         if mnemonic:
@@ -360,6 +366,8 @@ class AgentState:
             )
             from totalreclaw.credential_provider import CredentialsNotKept
 
+            if self._refuse_stored_phrase(mnemonic, True, previous_refusal):
+                return
             try:
                 self.configure(mnemonic, persist=persist)
             except CredentialsNotKept:
@@ -416,7 +424,34 @@ class AgentState:
             logger.warning("%s", str(err))
             return
         if mnemonic:
+            if self._refuse_stored_phrase(mnemonic, False, previous_refusal):
+                return
             self.configure(mnemonic, persist=persist)
+
+    def _refuse_stored_phrase(
+        self, mnemonic: str, from_env: bool, previous: Optional[RefusedPhrase]
+    ) -> bool:
+        """Record a stored phrase that cannot be used (#926). Nothing is written.
+
+        An explicit :meth:`configure` still raises; only the automatic start
+        stays unconfigured, so that the plugin loads and can say why.
+        """
+        if not isinstance(mnemonic, str):
+            return False
+        problem = phrase_problem(mnemonic.strip())
+        if problem is None:
+            return False
+        self._refused_phrase = RefusedPhrase(problem, from_env)
+        if previous != self._refused_phrase:
+            logger.warning("TotalReclaw: %s", problem)
+        return True
+
+    @property
+    def refused_phrase(self) -> Optional[RefusedPhrase]:
+        """The refusal of the stored phrase, while there is no client."""
+        if self._client is not None:
+            return None
+        return getattr(self, "_refused_phrase", None)
 
     def _configure_from_v2_credentials(self, creds: dict) -> None:
         """Build a ``DerivedBundle`` from a ``version: 2`` credentials dict

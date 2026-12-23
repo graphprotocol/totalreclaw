@@ -8,6 +8,7 @@ import io
 import json
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -15,7 +16,7 @@ from totalreclaw import phrase_account
 from totalreclaw.agent.state import AgentState
 from totalreclaw.cli import run_doctor
 from totalreclaw.client import TotalReclaw
-from totalreclaw.hermes import auto_migrate
+from totalreclaw.hermes import auto_migrate, hooks, import_tools, memory_provider, pair_tool
 from totalreclaw.hermes import cli as hermes_cli
 from totalreclaw.hermes import tools as hermes_tools
 from totalreclaw.pair import http_server
@@ -213,3 +214,154 @@ def test_migration_leaves_a_non_standard_phrase_on_the_phrase_path(
     assert path.read_text() == stored
     assert "not in its standard form" in caplog.text
     assert "abandon" not in caplog.text
+
+
+# --- a refused stored phrase: the plugin loads unconfigured -------------------
+
+REFUSED_STORED = {
+    "bad_checksum": (BAD, "PHRASE_CHECKSUM_MESSAGE"),
+    "double_space": (FORMS["a"]["phrase"], "NON_CANONICAL_MESSAGE"),
+}
+
+#: Every tool that needs a configured account.
+TOOLS = [
+    (hermes_tools, name)
+    for name in (
+        "remember", "recall", "forget", "pin", "unpin", "retype", "set_scope",
+        "export_all", "status", "upgrade", "top_up", "debrief",
+    )
+] + [(import_tools, "import_from"), (import_tools, "import_batch")]
+
+
+def _stored(tmp_path, monkeypatch, source, phrase):
+    """Store ``phrase`` and return what the credentials file holds."""
+    path = tmp_path / "credentials.json"
+    if source == "env":
+        monkeypatch.setenv("TOTALRECLAW_RECOVERY_PHRASE", phrase)
+    else:
+        path.write_text(json.dumps({"mnemonic": phrase}))
+    return path, path.read_bytes() if path.exists() else None
+
+
+@pytest.fixture
+def pair_sessions(monkeypatch):
+    """Record pairing sessions instead of opening them."""
+    opened = []
+
+    async def relay(state, mode, *, replace=False):
+        opened.append(replace)
+        return "https://relay.invalid/pair", "123456", "2030-01-01T00:00:00Z"
+
+    monkeypatch.setattr(pair_tool, "_pair_relay", relay)
+    return opened
+
+
+@pytest.mark.parametrize("source", ["file", "env"])
+@pytest.mark.parametrize("kind", REFUSED_STORED)
+async def test_a_refused_stored_phrase_loads_unconfigured_and_every_tool_says_why(
+    tmp_path, monkeypatch, caplog, source, kind
+):
+    phrase, message = REFUSED_STORED[kind]
+    path, before = _stored(tmp_path, monkeypatch, source, phrase)
+    state = AgentState()
+    assert not state.is_configured()
+    for module, name in TOOLS:
+        error = json.loads(await getattr(module, name)({}, state))["error"]
+        assert error.startswith(getattr(phrase_account, message)), name
+        assert "set up" not in error, name
+    assert (path.read_bytes() if path.exists() else None) == before
+    assert "abandon" not in caplog.text
+
+
+async def test_pairing_with_a_refused_file_needs_replace(
+    tmp_path, monkeypatch, pair_sessions
+):
+    path, before = _stored(tmp_path, monkeypatch, "file", BAD)
+    state = AgentState()
+    answer = json.loads(await pair_tool.pair({}, state))
+    assert answer["already_configured"] is True
+    assert answer["message"].startswith(phrase_account.PHRASE_CHECKSUM_MESSAGE)
+    assert "replace=true" in answer["message"]
+    assert pair_sessions == []
+
+    assert json.loads(await pair_tool.pair({"replace": True}, state))["replace"] is True
+    assert pair_sessions == [True]
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("args", [{}, {"replace": True}], ids=["plain", "replace"])
+async def test_pairing_and_setup_refuse_while_the_env_var_is_refused(
+    tmp_path, monkeypatch, pair_sessions, args
+):
+    _stored(tmp_path, monkeypatch, "env", BAD)
+    state = AgentState()
+    assert json.loads(await pair_tool.pair(args, state)) == {
+        "error": phrase_account.ENV_PHRASE_REFUSED_MESSAGE
+    }
+    assert pair_sessions == []
+    for setup_args in ({}, {"recovery_phrase": VALID}):
+        assert json.loads(hermes_tools.setup(setup_args, state)) == {
+            "error": phrase_account.ENV_PHRASE_REFUSED_MESSAGE
+        }
+    wizard, _out, err = _wizard(f"restore\n{VALID}\n\n")
+    path = tmp_path / "credentials.json"
+    assert hermes_cli.run_setup(path, io=wizard, allow_non_tty=True) == 1
+    assert phrase_account.ENV_PHRASE_REFUSED_MESSAGE in err.getvalue()
+    assert not path.exists()
+
+
+def test_the_setup_tool_never_writes_over_a_refused_file(tmp_path, monkeypatch):
+    path, before = _stored(tmp_path, monkeypatch, "file", BAD)
+    state = AgentState()
+    for args in ({}, {"recovery_phrase": VALID}):
+        error = json.loads(hermes_tools.setup(args, state))["error"]
+        assert error.startswith(phrase_account.PHRASE_CHECKSUM_MESSAGE)
+    assert path.read_bytes() == before
+
+
+def test_the_agent_is_not_told_that_there_is_no_account(tmp_path, monkeypatch):
+    _stored(tmp_path, monkeypatch, "file", BAD)
+    state = AgentState()
+    nudge = hooks.pre_llm_call(state, user_message="hi")["context"]
+    provider = memory_provider.TotalReclawMemoryProvider(state)
+    for text in (nudge, provider.system_prompt_block()):
+        assert phrase_account.PHRASE_CHECKSUM_MESSAGE in text
+        assert "create a new account" not in text
+        assert "has not yet paired" not in text
+
+
+def test_a_corrected_file_clears_the_refusal(tmp_path, monkeypatch):
+    path, _ = _stored(tmp_path, monkeypatch, "file", BAD)
+    state = AgentState()
+    assert state.refused_phrase is not None
+    path.write_text(json.dumps({"mnemonic": VALID}))
+    hooks._maybe_reconfigure_from_disk(state)
+    assert state.is_configured()
+    assert state.refused_phrase is None
+
+
+# --- the status warning ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "phrase, warned", [(FORMS["c"]["phrase"], True), (VALID, False)], ids=["c", "standard"]
+)
+async def test_status_warns_like_doctor(monkeypatch, phrase, warned):
+    client = TotalReclaw(recovery_phrase=phrase)
+
+    async def billing():
+        return SimpleNamespace(
+            tier="free", free_writes_used=0, free_writes_limit=1,
+            upgrade_writes_limit=None, write_grace=None, expires_at=None,
+        )
+
+    async def address():
+        return "0x" + "1" * 40
+
+    monkeypatch.setattr(client, "status", billing)
+    monkeypatch.setattr(client, "get_wallet_address", address)
+    state = SimpleNamespace(get_client=lambda: client)
+    answer = json.loads(await hermes_tools.status({}, state))
+    assert answer.get("recovery_phrase_warning") == (
+        phrase_account.NON_CANONICAL_WARNING if warned else None
+    )

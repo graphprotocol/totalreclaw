@@ -27,6 +27,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
+from ..phrase_account import ENV_PHRASE_REFUSED_MESSAGE, refused_phrase_of
+
 if TYPE_CHECKING:
     from .state import PluginState
 
@@ -495,8 +497,26 @@ async def pair(args: dict, state: "PluginState", **kwargs) -> str:
     # opens a replace-mode session; the relay's page warns the user and
     # makes them tick a confirmation box, and the upload is refused unless
     # the relay forwards that confirmation (``remote_client``).
+    #
+    # #926: a refused stored phrase is an account too. It can only be replaced,
+    # and not at all while it comes from the environment variable.
+    refused = refused_phrase_of(state)
+    if refused and refused.from_env:
+        return json.dumps({"error": ENV_PHRASE_REFUSED_MESSAGE})
     replace = False
-    if state.is_configured():
+    if refused:
+        if not bool(args.get("replace", False)):
+            return json.dumps({
+                "already_configured": True,
+                "message": (
+                    f"{refused.message} Do not move, rename or delete the credentials "
+                    "file to get around this. Only if the user asks to REPLACE that "
+                    "account, call again with replace=true (the pairing page makes the "
+                    "user confirm it)."
+                ),
+            })
+        replace = True
+    elif state.is_configured():
         if not bool(args.get("replace", False)):
             return json.dumps({
                 "already_configured": True,

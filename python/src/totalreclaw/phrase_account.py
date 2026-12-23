@@ -8,6 +8,7 @@ purpose: ``from None`` alone leaves the old error in ``__context__``.
 from __future__ import annotations
 
 import unicodedata
+from dataclasses import dataclass
 from typing import Any, Callable, Optional, Tuple, TypeVar
 
 import totalreclaw_core
@@ -37,6 +38,51 @@ NON_CANONICAL_WARNING = (
     "spacing, or look-alike characters. It still opens your vault. Keep an exact copy "
     "of this text, and do not replace it with a retyped version."
 )
+ENV_PHRASE_REFUSED_MESSAGE = (
+    "TOTALRECLAW_RECOVERY_PHRASE is set to a phrase TotalReclaw cannot use, and it takes "
+    "precedence over any pairing. Remove that variable from Hermes's environment and "
+    "restart it, then pair."
+)
+NOT_CONFIGURED_MESSAGE = (
+    "TotalReclaw not configured. Call totalreclaw_pair to set up — browser-side crypto "
+    "keeps the phrase out of this chat."
+)
+
+
+@dataclass(frozen=True)
+class RefusedPhrase:
+    """A stored phrase that was refused at start. The account exists."""
+
+    message: str
+    from_env: bool
+
+    def tool_message(self) -> str:
+        """What a tool answers, with the next step (the MCP server's texts)."""
+        if self.from_env:
+            next_step = (
+                "TOTALRECLAW_RECOVERY_PHRASE takes precedence over any pairing: the user "
+                "must remove TOTALRECLAW_RECOVERY_PHRASE from Hermes's environment and "
+                "restart it. Do not call totalreclaw_pair until then."
+            )
+        else:
+            next_step = (
+                "The user can pair a valid phrase: call totalreclaw_pair with replace=true "
+                "only if the user asks; the pairing page makes the user confirm it. Do not "
+                "move, rename or delete the credentials file."
+            )
+        return f"{self.message} Tell the user this plainly. {next_step}"
+
+
+def refused_phrase_of(state: Any) -> Optional[RefusedPhrase]:
+    """``state.refused_phrase`` if it is one. Safe for any state object."""
+    refused = getattr(state, "refused_phrase", None)
+    return refused if isinstance(refused, RefusedPhrase) else None
+
+
+def not_configured_message(state: Any) -> str:
+    """The error of a tool that needs an account and has none."""
+    refused = refused_phrase_of(state)
+    return refused.tool_message() if refused else NOT_CONFIGURED_MESSAGE
 
 _T = TypeVar("_T")
 
