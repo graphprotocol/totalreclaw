@@ -1048,9 +1048,12 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
             return
         forgotten, failed = _mirror_forget(self._state, old_ids) if old_ids else (0, 0)
         if failed:
-            # The old fact is still active: leave the snapshot alone so the next
-            # pass sees the pair again, finds the new text already stored and
-            # retries the forget.
+            # The old fact may still be active: keep it in the snapshot so the
+            # next pass sees the pair again and retries the forget. Marked, so
+            # that going back to it runs as a replacement of its own.
+            if tracked:
+                snap.mark_unfinished(target, previous)
+                snap.save()
             logger.info(
                 "memory mirror: replace target=%s stored=1 forgotten=%d of %d; will retry the forget",
                 target, forgotten, len(old_ids),

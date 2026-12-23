@@ -505,7 +505,8 @@ def test_failed_forget_after_store_does_not_advance_the_snapshot(env):
     _mirror(provider, vault, "replace", "user", NEW_LINE, metadata={"previous_content": OLD_LINE})
     assert vault.stored == [OLD_LINE, NEW_LINE] and old_id in vault.facts  # stored, old still active
     snap = mr.snapshot_for(state)
-    assert snap.has("user", OLD_LINE) and not snap.has("user", NEW_LINE)
+    # The old entry stays, marked, so that going back to it is not skipped.
+    assert OLD_LINE in snap.targets["user"].values() and not snap.has("user", NEW_LINE)
 
     forget_fails["on"] = False
     summary = vault.run(state)

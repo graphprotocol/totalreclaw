@@ -58,6 +58,7 @@ from .operations import (
     unpin_fact,
     get_fact_pin_status,
     get_fact_state,
+    fact_removed,
     find_existing_content_fps,
     fetch_recent_facts as _fetch_recent_facts,
     # internal#448 — byte-capped batching + halve-on-simfail hoisted into the
@@ -1921,6 +1922,12 @@ class TotalReclaw:
             owner=self._wallet_address,
             relay=self._relay,
         )
+
+    async def fact_removed(self, fact_id: str) -> bool:
+        """See :func:`totalreclaw.operations.fact_removed`."""
+        await self._ensure_address()
+        await self._ensure_registered()
+        return await fact_removed(fact_id, self._wallet_address, self._relay)
 
     async def get_fact_state(self, fact_id: str) -> dict:
         """``{"active", "pinned"}`` of ``fact_id`` (see

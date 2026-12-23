@@ -174,10 +174,19 @@ class Snapshot:
         return entry_key(text) in self.targets.get(target, {})
 
     def add(self, target: str, text: str) -> None:
+        self.discard(target, text)
         self.targets.setdefault(target, {})[entry_key(text)] = text
 
     def discard(self, target: str, text: str) -> None:
-        self.targets.setdefault(target, {}).pop(entry_key(text), None)
+        for key in (entry_key(text), "unfinished:" + entry_key(text)):
+            self.targets.setdefault(target, {}).pop(key, None)
+
+    def mark_unfinished(self, target: str, text: str) -> None:
+        """The replacement of ``text`` is stored but its removal failed. It is
+        still retried, and going back to ``text`` is not taken as applied."""
+        entries = self.targets.setdefault(target, {})
+        if entry_key(text) in entries:
+            entries["unfinished:" + entry_key(text)] = entries.pop(entry_key(text))
 
     def save(self) -> None:
         """Atomic write, mode 600. Never raises: a lost save only means the
@@ -340,6 +349,8 @@ def reconcile(
             if failed:
                 # Old fact still active: keep the pair in the snapshot so the next
                 # pass finds the new text already stored and retries the forget.
+                snap.mark_unfinished(target, old)
+                snap.save()
                 counts["deferred"] += 1
                 continue
             counts["changed"] += 1
