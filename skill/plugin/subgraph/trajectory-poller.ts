@@ -145,6 +145,8 @@ export interface TrajectoryPollerDeps {
    * identifier.
    */
   persistFacts: (facts: ExtractedFactLike[]) => Promise<number>;
+  /** May what was said in this session be stored? */
+  mayRead: (sessionKey: string) => Promise<boolean>;
   /** True while the monthly allowance is used up: no model call then. */
   isQuotaUsedUp?: () => boolean;
 }
@@ -368,8 +370,22 @@ export function startTrajectoryPoller(
             stateChanged = true;
             parsed = parseNewMessages(file, 0);
           }
-          const { messages, ends, newOffset } = parsed;
+          const { newOffset } = parsed;
           if (newOffset === lastEntry.offset) break; // nothing new
+          // Only what was said where memory is on.
+          const may = new Map<string, boolean>();
+          for (const key of parsed.keys) {
+            if (key && !may.has(key)) may.set(key, await deps.mayRead(key));
+          }
+          const keep = parsed.keys.map((key) => !!key && may.get(key) === true);
+          const messages = parsed.messages.filter((_, i) => keep[i]);
+          const ends = parsed.ends.filter((_, i) => keep[i]);
+          if (messages.length === 0 && parsed.messages.length > 0) {
+            // Moved past: it must not be read on the day the group is allowed.
+            state[file] = { offset: newOffset, turnsAccum: 0 };
+            stateChanged = true;
+            break;
+          }
 
           // The offset moves only after an extraction, so nothing is skipped while
           // waiting. `turnsAccum` is what an earlier release left behind.
@@ -515,11 +531,13 @@ export function parseNewMessages(
   messages: Array<{ role: 'user' | 'assistant'; content: string }>;
   /** The file offset just after the line of each message. */
   ends: number[];
+  /** The session of the line of each message. */
+  keys: Array<string | undefined>;
   newOffset: number;
 } {
   const stat = fs.statSync(file);
   if (stat.size <= lastOffset) {
-    return { messages: [], ends: [], newOffset: stat.size };
+    return { messages: [], ends: [], keys: [], newOffset: stat.size };
   }
   const fd = fs.openSync(file, 'r');
   let text: string;
@@ -537,6 +555,7 @@ export function parseNewMessages(
 
   const messages: Array<{ role: 'user' | 'assistant'; content: string }> = [];
   const ends: number[] = [];
+  const keys: Array<string | undefined> = [];
   let end = lastOffset;
   for (const line of completeText.split('\n')) {
     end += Buffer.byteLength(line, 'utf-8') + 1;
@@ -544,11 +563,13 @@ export function parseNewMessages(
     try {
       const evt = JSON.parse(line) as {
         type?: string;
+        sessionKey?: string;
         data?: { prompt?: string; assistantTexts?: string[] };
       };
       if (evt.type === 'prompt.submitted' && typeof evt.data?.prompt === 'string') {
         messages.push({ role: 'user', content: evt.data.prompt });
         ends.push(end);
+        keys.push(evt.sessionKey);
       } else if (
         evt.type === 'model.completed' &&
         Array.isArray(evt.data?.assistantTexts) &&
@@ -558,13 +579,14 @@ export function parseNewMessages(
         if (content.trim().length > 0) {
           messages.push({ role: 'assistant', content });
           ends.push(end);
+          keys.push(evt.sessionKey);
         }
       }
     } catch {
       // Skip malformed line; offset still advances.
     }
   }
-  return { messages, ends, newOffset };
+  return { messages, ends, keys, newOffset };
 }
 
 /**

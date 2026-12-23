@@ -127,6 +127,7 @@ import { gateExplicitSave, type ReplaceLookup } from './memory/explicit-gate.js'
 import { buildReplaceLookup } from './memory/replace-lookup.js';
 import { guardCuration, recentWrites } from './memory/forget-op.js';
 import { startTrajectoryPoller, type ExtractedFactLike } from './subgraph/trajectory-poller.js';
+import { createChatGate, offLine, sessionEntryReader } from './chat-groups/gate.js';
 import {
   clusterFacts,
   getStoreDedupThreshold,
@@ -371,6 +372,11 @@ function quotaUsedUp(): boolean {
  * go: extract everything the session has not had read, one part at a time. A
  * failed part ends the run. Returns the texts of the facts handed to the store.
  */
+/** Count a history as read, so that no later run takes it up. */
+function skipHistory(ctx: unknown, messages: unknown[]): void {
+  sessionMarks.done((ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default', [...messages]);
+}
+
 async function extractUnread(
   hook: 'before_compaction' | 'before_reset',
   session: string,
@@ -3156,6 +3162,7 @@ const plugin = {
             }) as Promise<ExtractedFactLike[]>,
           filterByImportance: (facts) => filterByImportance(facts as never, api.logger),
           persistFacts: (facts) => storeExtractedFacts(facts as never, api.logger),
+          mayRead: async (sessionKey) => (await chatGate.check({ sessionKey })).on,
           isQuotaUsedUp: quotaUsedUp,
         });
         void resumeInterruptedImport(api.logger).catch((err: unknown) => {
@@ -3895,6 +3902,14 @@ const plugin = {
     // Best-effort: we never throw out of this hook even if the disk
     // write fails — the auth fallback degrades gracefully (a stale
     // count doesn't break the explicit-allow tiers).
+    // Memory works in direct chats. Groups need to be allowed by the owner.
+    // One gate for every entry: hooks, tools, search manager and poller.
+    const chatGate = createChatGate({
+      dir: nodePath.join(CONFIG.home, '.totalreclaw'),
+      entry: sessionEntryReader(api),
+      log: (line) => api.logger.warn(`TotalReclaw: ${line}`),
+    });
+
     api.on(
       'message_received',
       async (event: unknown, ctx: unknown) => {
@@ -3902,8 +3917,9 @@ const plugin = {
         const c = ctx as { channelId?: string } | undefined;
         const sender = String(evt?.from ?? '').trim();
         const channel = String(c?.channelId ?? '').trim();
+        // Only a message from a chat with memory counts as the user's next one.
         // Before any check: web chat may have no sender.
-        pinConfirmations.noteUserTurn(`${channel}\n${sender}`);
+        if (chatGate.message(event, ctx)) pinConfirmations.noteUserTurn(`${channel}\n${sender}`);
         try {
           if (!sender || !channel) return undefined;
           const trackerPath = resolveTrackerPath(CREDENTIALS_PATH);
@@ -3938,12 +3954,14 @@ const plugin = {
     // without a full plugin host.
     api.on(
       'before_tool_call',
-      async (event: unknown) => {
+      async (event: unknown, ctx: unknown) => {
         const evt = event as { toolName?: string } | undefined;
         const toolName = evt?.toolName;
         if (!toolName || !isGatedToolName(toolName)) {
           return undefined;
         }
+        // Where memory is off the tool itself says so, and no setup hint is shown.
+        if (!(await chatGate.hook(ctx)).on) return undefined;
         let state: OnboardingState | null = null;
         try {
           state = resolveOnboardingState(CREDENTIALS_PATH, CONFIG.onboardingStatePath);
@@ -4473,14 +4491,21 @@ const plugin = {
 
     api.on(
       'before_prompt_build',
-      (event: unknown, ctx: unknown) =>
-        oncePerRun(event, ctx, async (dontKeep) => {
+      async (event: unknown, ctx: unknown) => {
+        chatGate.startTurn(event, ctx);
+        const decision = await chatGate.hook(ctx);
+        if (!decision.on) {
+          ensureMemoryHeader(api.logger);
+          return { prependContext: offLine(decision) };
+        }
+        return oncePerRun(event, ctx, async (dontKeep) => {
           let digest = '';
           const found = await keepNoticesUnlessDelivered((keep) =>
             buildRecallContext(event, keep, (block) => (digest = block), dontKeep),
           );
           return withDigest(found, digest);
-        }),
+        });
+      },
       { priority: 10, timeoutMs: HOOK_BUDGET_MS },
     );
 
@@ -4509,6 +4534,11 @@ const plugin = {
           }
 
           const evt = event as { messages?: unknown[]; success?: boolean } | undefined;
+          // Nothing of a turn without memory is kept, also not for later.
+          if (!(await chatGate.hook(ctx)).on) {
+            if (evt?.messages) skipHistory(ctx, evt.messages);
+            return { memoryHandled: true };
+          }
           if (!evt?.messages || evt.messages.length < 2) {
             api.logger.info('agent_end: skipping extraction (no messages)');
             return { memoryHandled: true };
@@ -4647,6 +4677,10 @@ const plugin = {
       async (event: unknown, ctx: unknown) => {
         try {
           const evt = event as { messages?: unknown[]; messageCount?: number } | undefined;
+          if (!(await chatGate.hook(ctx)).on) {
+            if (evt?.messages) skipHistory(ctx, evt.messages);
+            return;
+          }
           if (!evt?.messages || evt.messages.length < 2) return;
 
           await ensureInitialized(api.logger);
@@ -4708,6 +4742,13 @@ const plugin = {
       async (event: unknown, ctx: unknown) => {
         try {
           const evt = event as { messages?: unknown[]; reason?: string } | undefined;
+          const on = (await chatGate.hook(ctx)).on;
+          // The next history of this session starts empty.
+          chatGate.reset(ctx);
+          if (!on) {
+            if (evt?.messages) skipHistory(ctx, evt.messages);
+            return;
+          }
           if (!evt?.messages || evt.messages.length < 2) return;
 
           await ensureInitialized(api.logger);
@@ -4803,7 +4844,7 @@ const plugin = {
     // cadence — they write to the subgraph directly, so memories keep
     // getting captured even if the agent can't read them mid-session.
     try {
-      registerNativeMemory(api, buildRecallDeps(api.logger));
+      registerNativeMemory(chatGate.guard(api), buildRecallDeps(api.logger));
       api.logger.info('TotalReclaw: registered native MemoryPluginCapability + memory_search/memory_get/memory_save tools');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);

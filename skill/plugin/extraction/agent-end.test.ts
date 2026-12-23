@@ -102,8 +102,15 @@ plugin.register({
     models: { providers: { zai: { apiKey: 'test-key', baseUrl: 'http://llm.test', models: [{ id: 'glm-5.1' }] } } },
   },
   pluginConfig: {},
+  runtime: { agent: { session: { getSessionEntry: () => undefined } } },
   registerTool: noop, registerService: noop, registerCommand: noop, registerHttpRoute: noop, registerCli: noop,
-  on: (name: string, fn: (event: unknown, ctx: unknown) => Promise<unknown>) => { hooks.set(name, fn); },
+  // Each test session is a direct chat; the key form is what the host gives for one.
+  on: (name: string, fn: (event: unknown, ctx: unknown) => Promise<unknown>) => {
+    hooks.set(name, (event, ctx) => {
+      const session = (ctx as { sessionKey?: string }).sessionKey ?? 'default';
+      return fn(event, { sessionKey: `agent:main:test:direct:${session}` });
+    });
+  },
 } as unknown as Parameters<typeof plugin.register>[0]);
 
 type Message = { role: string; content: string };

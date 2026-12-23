@@ -156,3 +156,36 @@ export function noteSeen(dir: string, gid: string | undefined, name?: unknown, n
     // The list is a help, never a reason to fail a turn.
   }
 }
+
+export const MARKS_FILE = 'groups-marks.json';
+
+/**
+ * Sessions that a group message reached since their last reset, with the
+ * groups. No file: none. A file that cannot be read throws, so memory is off.
+ */
+export function readMarks(dir: string): Record<string, string[]> {
+  let text: string;
+  try {
+    text = fs.readFileSync(path.join(dir, MARKS_FILE), 'utf-8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return {};
+    throw err;
+  }
+  const marks = (JSON.parse(text) as { marks?: unknown })?.marks;
+  if (!marks || typeof marks !== 'object' || Array.isArray(marks)) throw new Error('no marks');
+  return marks as Record<string, string[]>;
+}
+
+export function addMark(dir: string, sessionKey: string, gid: string): void {
+  const marks = readMarks(dir);
+  const groups = marks[sessionKey] ?? [];
+  if (groups.includes(gid)) return;
+  writeJson(path.join(dir, MARKS_FILE), { marks: { ...marks, [sessionKey]: [...groups, gid] } });
+}
+
+export function clearMark(dir: string, sessionKey: string): void {
+  const marks = readMarks(dir);
+  if (!(sessionKey in marks)) return;
+  delete marks[sessionKey];
+  writeJson(path.join(dir, MARKS_FILE), { marks });
+}
