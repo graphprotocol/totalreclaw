@@ -529,6 +529,22 @@ const TEST_HEADER = '# Memory\n\n> TotalReclaw is active. Test header.\n\n';
 }
 
 {
+  // A user's `false` stays; only an unset value is written (#1016 review).
+  const cfgPath = path.join(TMP, 'openclaw-access-refused.json');
+  fs.writeFileSync(
+    cfgPath,
+    JSON.stringify({ plugins: { entries: { totalreclaw: { hooks: { allowConversationAccess: false } } } } }),
+  );
+  patchOpenClawConfig(cfgPath);
+  const after = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+  assertEq(
+    after.plugins.entries.totalreclaw.hooks.allowConversationAccess,
+    false,
+    'patchOpenClawConfig: a user-set false is not overwritten',
+  );
+}
+
+{
   // REGRESSION: installs.totalreclaw with empty/non-string version → slot
   // still absent. (Under the old contract this was the install-gate; now the
   // slot is simply never written regardless of install-record shape.)

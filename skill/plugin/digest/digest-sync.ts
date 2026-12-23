@@ -609,7 +609,11 @@ export async function maybeInjectDigest(
     }
   }
 
-  const promptText = typeof loaded.digest.prompt_text === 'string' ? loaded.digest.prompt_text : null;
+  // A digest of an empty vault has nothing to say.
+  const promptText =
+    loaded.digest.fact_count !== 0 && typeof loaded.digest.prompt_text === 'string'
+      ? loaded.digest.prompt_text
+      : null;
   return {
     promptText,
     state: state.stale ? 'stale' : 'fresh',

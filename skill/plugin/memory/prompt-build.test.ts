@@ -1,6 +1,6 @@
 /** `before_prompt_build` can fire again for one run (#1016). */
 import assert from 'node:assert/strict';
-import { createOncePerRun, recallQuery } from './prompt-build.js';
+import { createOncePerRun, keepNoticesUnlessDelivered, recallQuery } from './prompt-build.js';
 
 assert.equal(recallQuery({ prompt: 'history\n\nquestion', currentUserMessage: 'question' }), 'question');
 assert.equal(recallQuery({ prompt: 'question' }), 'question');
@@ -26,5 +26,38 @@ assert.equal(await once({}, ctx(), build), 'block 4');
 assert.equal(await once({}, ctx(), build), 'block 5');
 // Old runs are dropped.
 assert.equal(await once({}, ctx('r1'), build), 'block 6');
+
+// A build with no block, or one that fails, is not kept.
+const again = createOncePerRun<string | undefined>();
+assert.equal(await again({}, ctx('e1'), async () => undefined), undefined);
+assert.equal(await again({}, ctx('e1'), build), 'block 7');
+await assert.rejects(again({}, ctx('e2'), async () => Promise.reject(new Error('down'))));
+assert.equal(await again({}, ctx('e2'), build), 'block 8');
+
+// Notices stay used only when the block reaches the model in time.
+async function restored(result: () => Promise<string | undefined>, ms: number): Promise<boolean> {
+  let back = false;
+  let t = 0;
+  await keepNoticesUnlessDelivered(
+    (keep) => {
+      keep(() => (back = true));
+      t += ms;
+      return result();
+    },
+    () => t,
+  ).catch(() => {});
+  return back;
+}
+assert.equal(await restored(async () => 'block', 100), false);
+assert.equal(await restored(async () => 'block', 15_000), true);
+assert.equal(await restored(async () => undefined, 100), true);
+assert.equal(await restored(async () => Promise.reject(new Error('down')), 100), true);
+
+// The session id as run id (paired nodes, cron) does not tell turns apart.
+const lasting = createOncePerRun<string>();
+const bySession = { runId: 'sid', sessionId: 'sid', sessionKey: 's1' };
+assert.notEqual(await lasting({}, bySession, build), await lasting({}, bySession, build));
+const normal = { runId: 'r9', sessionId: 'sid', sessionKey: 's1' };
+assert.equal(await lasting({}, normal, build), await lasting({}, normal, build));
 
 console.log('ok - prompt-build');

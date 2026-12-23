@@ -168,7 +168,7 @@ import {
   runNonInteractiveOnboard,
   type NonInteractiveOnboardResult,
 } from './pairing/onboarding-cli.js';
-import { createOncePerRun, recallQuery, type PromptBuildEvent } from './memory/prompt-build.js';
+import { createOncePerRun, recallQuery, type PromptBuildEvent, keepNoticesUnlessDelivered, HOOK_BUDGET_MS, isFirstTurn, withDigest } from './memory/prompt-build.js';
 import { PluginHotCache, type HotFact } from './memory/hot-cache-wrapper.js';
 import { buildNativeStore } from './memory/native-store.js';
 import { buildNativeCurate } from './memory/curation-runtime.js';
@@ -242,6 +242,7 @@ import {
   configureImportRuntime,
   isImportInProgress,
   setImportInProgress,
+  getSmartImportWasm,
 } from './import/import-runtime.js';
 import type { TrFact, TrPinnedFact, TrQuotaState } from './memory/memory-runtime.js';
 import { validateMnemonic } from '@scure/bip39';
@@ -3761,7 +3762,11 @@ const plugin = {
     // ---------------------------------------------------------------
 
     const oncePerRun = createOncePerRun<{ prependContext: string } | undefined>();
-    const buildRecallContext = async (event: unknown) => {
+    const buildRecallContext = async (
+      event: unknown,
+      keep: (restore: () => void) => void,
+      addDigest: (block: string) => void,
+    ) => {
         try {
           // Prevent cleartext leakage from OpenClaw's native memory system.
           ensureMemoryHeader(api.logger);
@@ -3770,6 +3775,10 @@ const plugin = {
 
           // Start the plugin on the first turn, also when its prompt is short.
           await ensureInitialized(api.logger);
+
+          // Taken after init, which sets the welcome-back text.
+          const notices = { stagingBannerShown, firstRunWelcomeShown, firstRunAfterInit, welcomeBackMessage };
+          keep(() => ({ stagingBannerShown, firstRunWelcomeShown, firstRunAfterInit, welcomeBackMessage } = notices));
 
           // Skip trivial or missing prompts.
           if (evt.prompt.length < 5) {
@@ -3962,16 +3971,15 @@ const plugin = {
           }
 
           if (isSubgraphMode()) {
-            // --- Subgraph mode: digest fast path → hot cache → background refresh ---
+            // --- Subgraph mode: digest → hot cache → background refresh ---
 
-            // Digest fast path (Stage 3b). When a digest exists and the mode is
-            // not 'off', inject its pre-compiled promptText instead of running
-            // the per-query search. A stale digest triggers a background
-            // recompile (non-blocking). Failures fall through to the legacy
-            // path silently.
+            // The digest never replaces the search (#1016): a fact newer than the
+            // digest, or left out of it, must still be found. Its text goes in
+            // front of the results on the first turn of a session only. A stale
+            // digest triggers a background recompile (non-blocking).
             const digestMode = resolveDigestMode();
             logDigestModeOnce(digestMode, api.logger);
-            if (digestMode !== 'off' && encryptionKey && authKeyHex && (subgraphOwner || userId)) {
+            if (isFirstTurn(event as PromptBuildEvent) && digestMode !== 'off' && encryptionKey && authKeyHex && (subgraphOwner || userId)) {
               try {
                 const injectResult = await maybeInjectDigest({
                   owner: subgraphOwner || userId!,
@@ -3991,11 +3999,7 @@ const plugin = {
                 });
                 if (injectResult.promptText) {
                   api.logger.info(`Digest injection: state=${injectResult.state}`);
-                  return {
-                    prependContext:
-                      consumeBannerForPrepend() +
-                      `## Your Memory\n\n${injectResult.promptText}` + welcomeBack + billingWarning,
-                  };
+                  addDigest(`## Your Memory\n\n${injectResult.promptText}`);
                 }
               } catch (err) {
                 // Never block session start on digest failure.
@@ -4311,8 +4315,15 @@ const plugin = {
 
     api.on(
       'before_prompt_build',
-      (event: unknown, ctx: unknown) => oncePerRun(event, ctx, () => buildRecallContext(event)),
-      { priority: 10 },
+      (event: unknown, ctx: unknown) =>
+        oncePerRun(event, ctx, async () => {
+          let digest = '';
+          const found = await keepNoticesUnlessDelivered((keep) =>
+            buildRecallContext(event, keep, (block) => (digest = block)),
+          );
+          return withDigest(found, digest);
+        }),
+      { priority: 10, timeoutMs: HOOK_BUDGET_MS },
     );
 
     // ---------------------------------------------------------------

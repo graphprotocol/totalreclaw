@@ -4,12 +4,32 @@
  * The hook can fire more than once for one run (a retry, or a prompt that is
  * rebuilt). The block is built once per run and returned again, so recall runs
  * once, one-time notices are used once, and the retried prompt still has them.
+ * This needs a run id (`ctx.runId`, typed optional in 2026.6.11) or a message
+ * id (newer versions). Without either, every firing builds again.
+ * A build with no block is not kept, so a retry tries again. Some OpenClaw
+ * paths (paired nodes, cron) use the session id as the run id; that id does not
+ * tell two turns apart, so nothing is kept for it.
  */
 
 export interface PromptBuildEvent {
   prompt?: string;
   currentUserMessage?: string;
   currentUserMessageId?: string;
+  messages?: unknown[];
+}
+
+/** No answer from the assistant yet. */
+export function isFirstTurn(event: PromptBuildEvent | undefined): boolean {
+  return !(event?.messages ?? []).some((m) => (m as { role?: string } | null)?.role === 'assistant');
+}
+
+/** The digest goes in front of the recall results, or stands alone. */
+export function withDigest(
+  found: { prependContext: string } | undefined,
+  digest: string,
+): { prependContext: string } | undefined {
+  if (!digest) return found;
+  return { prependContext: found ? `${digest}\n\n${found.prependContext}` : digest };
 }
 
 /**
@@ -21,18 +41,43 @@ export function recallQuery(event: PromptBuildEvent | undefined): string {
   return event?.currentUserMessage ?? event?.prompt ?? '';
 }
 
+/** OpenClaw 2026.12 drops the hook's result after this long. */
+export const HOOK_BUDGET_MS = 15_000;
+
+/**
+ * One-time notices are used up only when a block reaches the model. `build`
+ * passes `keep` a function that puts the notices back; it runs when the build
+ * gives no block, fails, or is too late for the host.
+ */
+export async function keepNoticesUnlessDelivered<T>(
+  build: (keep: (restore: () => void) => void) => Promise<T | undefined>,
+  now: () => number = Date.now,
+): Promise<T | undefined> {
+  const started = now();
+  let restore = () => {};
+  let block: T | undefined;
+  try {
+    block = await build((r) => (restore = r));
+    return block;
+  } finally {
+    if (block === undefined || now() - started >= HOOK_BUDGET_MS - 500) restore();
+  }
+}
+
 export function createOncePerRun<T>(maxRuns = 32) {
   const runs = new Map<string, Promise<T>>();
   return (event: unknown, ctx: unknown, build: () => Promise<T>): Promise<T> => {
-    const c = ctx as { runId?: string; sessionKey?: string } | undefined;
+    const c = ctx as { runId?: string; sessionKey?: string; sessionId?: string } | undefined;
     const id = (event as PromptBuildEvent | undefined)?.currentUserMessageId ?? c?.runId;
-    if (!id) return build();
-    const key = JSON.stringify([c?.sessionKey ?? '', id]);
+    if (!id || id === c?.sessionId) return build();
+    const key = JSON.stringify([c?.sessionKey ?? c?.sessionId ?? '', id]);
     let built = runs.get(key);
     if (!built) {
       built = build();
       runs.set(key, built);
       if (runs.size > maxRuns) runs.delete(runs.keys().next().value as string);
+      const drop = () => runs.delete(key);
+      built.then((block) => block === undefined && drop(), drop);
     }
     return built;
   };

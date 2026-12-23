@@ -156,7 +156,7 @@ TotalReclaw is OpenClaw's **native `kind:"memory"` provider** — it does not ex
 
 The plugin wires into the OpenClaw lifecycle automatically (`before_prompt_build` → auto-recall, `agent_end` → auto-extract, `before_compaction` / `before_reset` → flush). No code changes are needed.
 
-Auto-recall and auto-extract read the conversation, so they need conversation access: approve it when OpenClaw asks, or set `plugins.entries.totalreclaw.hooks.allowConversationAccess: true` (the plugin sets this on first load). `plugins.entries.totalreclaw.hooks.allowPromptModification: false` turns auto-recall off.
+Auto-recall and auto-extract read the conversation, so they need conversation access: approve it when OpenClaw asks, or set `plugins.entries.totalreclaw.hooks.allowConversationAccess: true` (the plugin sets this on first load). `plugins.entries.totalreclaw.hooks.allowPromptModification: false` (`allowPromptInjection` on 2026.6.11) turns auto-recall off.
 
 For the full, authoritative agent surface — install, QR pairing, the bundled CLI, and the autonomous restart flow — see [`SKILL.md`](./SKILL.md) and the [setup guide](../../docs/guides/openclaw-setup.md).
 

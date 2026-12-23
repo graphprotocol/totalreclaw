@@ -38,7 +38,7 @@
         "priority": 90,
         "description": "Extract and store facts after agent completes turn"
       },
-      "pre_compaction": {
+      "before_compaction": {
         "priority": 5,
         "description": "Full memory flush before context compaction"
       },

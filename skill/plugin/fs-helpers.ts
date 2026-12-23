@@ -1212,7 +1212,8 @@ export function patchOpenClawConfig(
     if (typeof cfg.plugins.entries.totalreclaw.hooks !== 'object' || cfg.plugins.entries.totalreclaw.hooks === null) {
       cfg.plugins.entries.totalreclaw.hooks = {};
     }
-    if (cfg.plugins.entries.totalreclaw.hooks.allowConversationAccess !== true) {
+    // Only when unset: a user's `false` stays.
+    if (cfg.plugins.entries.totalreclaw.hooks.allowConversationAccess === undefined) {
       cfg.plugins.entries.totalreclaw.hooks.allowConversationAccess = true;
       mutated = true;
     }

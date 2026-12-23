@@ -27,7 +27,9 @@ const registered = sources(ROOT).flatMap((path) =>
 );
 
 // Every `api.on(` call must name its hook as a literal, or the scan misses it.
-const calls = sources(ROOT).flatMap((path) => readFileSync(path, 'utf8').match(/^\s*api\.on\(/gm) ?? []);
+const calls = sources(ROOT).flatMap(
+  (path) => readFileSync(path, 'utf8').replace(/^\s*(\/\/|\*|\/\*).*$/gm, '').match(/\bapi\.on\(/g) ?? [],
+);
 assert.equal(registered.length, calls.length, 'an api.on() call without a literal hook name');
 
 assert.ok(Object.keys(versions).length > 0 && registered.length > 0);
@@ -40,6 +42,12 @@ for (const [version, known] of Object.entries(versions)) {
 // Recall runs in one hook, registered once.
 assert.equal(registered.filter((h) => h === 'before_prompt_build').length, 1);
 assert.ok(!registered.includes('before_agent_start'));
+
+// skill.json lists the hooks for hosts and docs; the names must be real too.
+const skill = JSON.parse(readFileSync(join(ROOT, 'skill.json'), 'utf8'));
+const listed = Object.keys(skill.openclaw?.hooks ?? skill.metadata?.openclaw?.hooks ?? skill.hooks ?? {});
+assert.ok(listed.length > 0, 'skill.json lists no hooks');
+for (const hook of listed) assert.ok(registered.includes(hook), `skill.json lists "${hook}", which is not registered`);
 
 const manifest = JSON.parse(readFileSync(join(ROOT, 'openclaw.plugin.json'), 'utf8'));
 assert.deepEqual(manifest.contracts.conversationAccess, ['read']);
