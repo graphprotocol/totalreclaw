@@ -1139,7 +1139,7 @@ class TestNativeAutoMemory:
             provider.sync_turn("u", "a", session_id="s1")
         # sync_turn now forwards the per-conversation session_id to ingest_turn
         # (the parallel-chat fix) — that forwarding IS the delegation contract.
-        it.assert_called_once_with(state, "u", "a", session_id="s1")
+        it.assert_called_once_with(state, "u", "a", session_id="s1", chat_group=None)
 
     def test_sync_turn_accepts_messages_kwarg(self):
         state = _make_state(configured=True)
@@ -1148,7 +1148,7 @@ class TestNativeAutoMemory:
             provider.sync_turn(
                 "u", "a", session_id="s1", messages=[{"role": "user", "content": "u"}]
             )
-        it.assert_called_once_with(state, "u", "a", session_id="s1")
+        it.assert_called_once_with(state, "u", "a", session_id="s1", chat_group=None)
 
     def test_sync_turn_swallows_errors(self):
         state = _make_state(configured=True)
