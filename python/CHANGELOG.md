@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A forget also sees the writes of a large batch (#934).** Writes that wait or are under way are no longer dropped from memory by the entry limit, and their reason and entities are checked too.
 - **A forgotten fact is not copied or written back (#934).** pin, unpin, retype and set_scope refuse a memory that holds one. A forgotten summary takes its finished copies with it, a rewritten summary also loses facts forgotten earlier, and a stored copy counts only for the same session.
 - **The reason of a memory is checked against what was forgotten (#934).** An automatic write stores the fact without a forgotten reason; `totalreclaw_remember` asks first. One yes now releases every forgotten fact the text restates, and no other.
 - **Error messages never contain any part of the recovery phrase (#926).** Every call that receives the phrase now raises a fixed message in place of the library's own. The same phrases are accepted and give the same addresses. Error messages, logs, printed text and object printouts also leave out the contents of credential files and pairing payloads; a file that is not UTF-8 is reported as corrupt. Logs name only the error class where an error could carry such contents, and the local pair page gets a fixed `completion_failed`. A credentials file that cannot be read (not UTF-8, or not JSON) is copied to `credentials.json.unreadable-<time>` before anything writes over it; if the copy fails, nothing is written.

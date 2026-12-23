@@ -290,6 +290,9 @@ def decide_write(
 
 #: How long the blob of a write that was never sent stays.
 UNSENT_TTL_SECONDS = 24 * 3600
+#: Stored writes whose blob is kept until the subgraph lists them.
+BLOB_MAX_ENTRIES = 2000
+BLOB_PRUNE_SECONDS = 1.0
 
 
 def register_writes(ledger: "RecentWriteLedger", facts: Iterable[dict]) -> list[dict]:
@@ -301,8 +304,10 @@ def register_writes(ledger: "RecentWriteLedger", facts: Iterable[dict]) -> list[
         "text": f.get("text") or "",
         "type": f.get("fact_type") or "claim",
         "source": f.get("provenance") or "user",
+        "reasoning": f.get("reasoning") or "",
+        "entities": f.get("entities") or [],
         "metadata": f.get("extra_metadata") or {},
-    }, ensure_ascii=False)) for f in out)
+    }, ensure_ascii=False, default=lambda o: getattr(o, "__dict__", None) or str(o))) for f in out)
     return out
 
 
@@ -346,6 +351,7 @@ class RecentWriteLedger:
         # timestamp)``.
         self._blobs: "OrderedDict[str, tuple[float, int, str, str]]" = OrderedDict()
         self._blob_order = 0
+        self._next_blob_prune = clock()
         self._forgetting: set[str] = set()
         self._unsent: set[str] = set()  # blobs whose write has not succeeded
         self._claimed: set[str] = set()  # ids a send was started for
@@ -354,14 +360,21 @@ class RecentWriteLedger:
 
     def _prune(self, now: float) -> None:
         cutoff = now - self._ttl
-        for key in list(self._blobs):
-            unsent = key in self._unsent and key not in self._claimed
-            if unsent:  # kept long: a re-send can follow, and must be blockable
-                if self._blobs[key][0] > now - UNSENT_TTL_SECONDS:
-                    continue
-            elif self._blobs[key][0] > cutoff and len(self._blobs) <= self._max:
-                continue
-            del self._blobs[key]
+        if now >= self._next_blob_prune:  # a scan for each of thousands is slow
+            self._next_blob_prune = now + BLOB_PRUNE_SECONDS
+            # The limit is for stored writes only: one that waits or is under
+            # way must stay known, or a forget calls itself complete.
+            over = len(self._blobs) - len(self._unsent & self._blobs.keys()) - BLOB_MAX_ENTRIES
+            for key in list(self._blobs):
+                ttl = self._ttl
+                if key in self._unsent:
+                    if key not in self._claimed:  # a re-send can follow, and must be blockable
+                        ttl = UNSENT_TTL_SECONDS
+                elif over > 0:
+                    over -= 1
+                    ttl = 0
+                if self._blobs[key][0] <= now - ttl:
+                    del self._blobs[key]
         for store in (self._entries, self._forgotten):
             for key in list(store):
                 ts = store[key][0] if store is self._entries else store[key]
