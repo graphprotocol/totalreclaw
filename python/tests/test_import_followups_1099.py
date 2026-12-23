@@ -3,14 +3,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+from unittest.mock import AsyncMock
 
 import pytest
 
 import totalreclaw.imports.state as ist
+from totalreclaw.hermes import import_tools as it
+from totalreclaw.hermes import tools
 from totalreclaw.hermes.import_tools import _is_whole_answer
 
 from .test_import_marks_1064 import (  # noqa: F401 - fixtures
-    Extractor, _chunks, _run, env,
+    Extractor, _chunks, _run, _state, env,
 )
 
 
@@ -52,7 +55,6 @@ def test_a_stopped_import_keeps_the_record_of_parts_already_written(env, monkeyp
 
 
 @pytest.mark.parametrize("answer", [
-    '{"facts":[],"message":"I cannot help with that."}',
     '{"topics":[],"facts":[],"error":"refused"}',
     '{"error":"overloaded","facts":[]}',
     '[{"error":"I cannot help"}]',
@@ -66,6 +68,11 @@ def test_a_refusal_in_json_form_is_not_nothing_to_save(answer):
 @pytest.mark.parametrize("answer", [
     '{"facts":[]}', '{"topics":["a"],"facts":[]}', "[]",
     '[{"text":"small talk","type":"claim","importance":2}]',
+    '{"facts":[],"note":"no long-term facts"}',
+    '{"topics":["greeting"],"facts":[],"reason":"small talk"}',
+    '{"facts":[],"message":"No memories worth keeping."}',
+    '{"facts":[],"error":null}',
+    '{"facts":[],"count":0}',
 ])
 def test_nothing_to_save_still_counts(answer):
     assert _is_whole_answer(answer, False) is True
@@ -111,7 +118,7 @@ def test_a_summary_that_is_not_stored_is_not_marked(env):
 
     assert result.facts_stored == 6 and len(asked) == 1
     assert engine._crystallized_session_ids == set()
-    assert any("summary was not stored" in e for e in result.errors)
+    assert any("without a summary: 1" in e for e in result.errors)
 
     vault.limit = 10**9
     assert _batch(engine).derived_facts == 1
@@ -139,3 +146,245 @@ def test_an_import_that_goes_on_uses_the_same_session_id(env, monkeypatch):
     _run(client, Extractor())
 
     assert first and set(ids) == first
+
+
+def test_a_summary_not_stored_is_said_when_all_parts_are_finished(env):
+    """A second run with a fresh engine does not write it, so the first says so."""
+    chunks, vault, client = env
+    chunks[:] = _chunks(1, 2)
+    vault.limit = 6  # the six memories fit, the summary does not
+
+    out = json.loads(asyncio.run(it._run_small_import(
+        _engine_with_summaries(client, []), "chatgpt", "x", None, "imp1",
+        {"total_chunks": 2},
+    )))
+    vault.limit = 10**9
+    again = _batch(_engine_with_summaries(client, []))
+
+    assert out["not_finished"] is None and "without a summary: 1" in out["summary_note"]
+    state = ist.read_import_state("imp1")
+    assert state.status == "completed"
+    assert any("without a summary: 1" in e for e in state.errors)
+    assert again.chunks_already_imported == 2 and len(vault.written) == 6
+
+
+def test_a_background_import_keeps_the_summary_line(env, monkeypatch):
+    chunks, vault, client = env
+    chunks[:] = _chunks(1, 2)
+    vault.limit = 6
+    monkeypatch.setattr(tools, "_persist_import_memory", AsyncMock())
+
+    async def go():
+        it._spawn_background_import(
+            _state(client), _engine_with_summaries(client, []), "chatgpt", "x",
+            None, "imp2",
+            {"total_chunks": 2, "num_batches": 1, "batch_size": 6, "estimated_minutes": 1},
+        )
+        while it._BG_TASKS:
+            await asyncio.sleep(0.01)
+
+    asyncio.run(go())
+
+    state = ist.read_import_state("imp2")
+    assert state.status == "completed"
+    assert any("without a summary: 1" in e for e in state.errors)
+
+
+def test_a_finished_session_beside_a_refused_write_is_counted(env):
+    chunks, vault, client = env
+    chunks[:] = _chunks(2, 2)
+    vault.limit = 6  # the first conversation fits, the second does not
+    asked: list[str] = []
+
+    result = _batch(_engine_with_summaries(client, asked))
+
+    assert result.quota_exceeded and asked == []
+    assert "without a summary: 1" in result.summary_note
+
+
+def test_a_summary_that_may_be_stored_is_not_written_again(env, monkeypatch):
+    import totalreclaw.imports.engine as ie
+    from totalreclaw.userop import UserOpAmbiguousError
+
+    chunks, vault, client = env
+    chunks[:] = _chunks(1, 2)
+    store = vault.store_batch
+    writes: list[int] = []
+
+    async def unconfirmed_summary(facts, **kw):
+        writes.append(len(facts))
+        if len(facts) == 1:
+            raise UserOpAmbiguousError("not confirmed")
+        return await store(facts, **kw)
+
+    monkeypatch.setattr(ie, "store_fact_batch", unconfirmed_summary)
+    asked: list[str] = []
+    engine = _engine_with_summaries(client, asked)
+
+    first = _batch(engine)
+    _batch(engine)
+
+    assert len(asked) == 1 and writes.count(1) == 1
+    assert first.summary_note == ""
+
+
+def test_the_session_id_does_not_depend_on_the_zone_of_the_computer(monkeypatch):
+    import time
+
+    import totalreclaw.imports.engine as ie
+    from .test_import_marks_1064 import ConversationChunk
+
+    chunk = ConversationChunk(title="t", messages=[], timestamp="2026-05-14T09:00:00")
+    ids = []
+    try:
+        for zone in ("UTC", "Asia/Tokyo"):
+            monkeypatch.setenv("TZ", zone)
+            time.tzset()
+            ids.append(ie._session_id_for(0, [chunk], ["k"]))
+    finally:
+        monkeypatch.delenv("TZ")
+        time.tzset()
+
+    assert ids[0] == ids[1]
+
+
+def test_a_stop_before_the_summary_is_told_in_the_next_run(env, monkeypatch):
+    import totalreclaw.imports.engine as ie
+
+    chunks, vault, client = env
+    chunks[:] = _chunks(1, 2)
+    store = vault.store_batch
+
+    async def stop_at_summary(facts, **kw):
+        if len(facts) == 1:
+            raise KeyboardInterrupt
+        return await store(facts, **kw)
+
+    monkeypatch.setattr(ie, "store_fact_batch", stop_at_summary)
+    with pytest.raises(BaseException):
+        _batch(_engine_with_summaries(client, []))
+    monkeypatch.setattr(ie, "store_fact_batch", store)
+    asked: list[str] = []
+
+    result = _batch(_engine_with_summaries(client, asked))
+
+    assert asked == [] and "without a summary: 1" in result.summary_note
+
+
+def test_a_session_over_two_engines_is_told_and_not_half_summarized(env):
+    chunks, vault, client = env
+    chunks[:] = _chunks(1, 4)
+    asked: list[str] = []
+    for offset in (0, 2):
+        result = asyncio.run(_engine_with_summaries(client, asked).process_batch(
+            source="chatgpt", file_path="x", offset=offset, batch_size=2,
+        ))
+
+    assert asked == [] and "without a summary: 1" in result.summary_note
+
+
+def test_a_summary_is_written_with_a_model_that_is_down(env, monkeypatch):
+    chunks, vault, client = env
+    chunks[:] = _chunks(1, 2)
+
+    async def known(texts):
+        return [t in set(vault.written) for t in texts]
+
+    async def down(_prompt):
+        raise RuntimeError("model down")
+
+    client.find_duplicate_texts = known
+    engine = _engine_with_summaries(client, [])
+    engine._llm_completion = down
+
+    result = _batch(engine)
+
+    assert result.derived_facts == 1 and result.summary_note == ""
+
+
+def test_a_failing_summary_is_tried_once_per_run(env, monkeypatch):
+    import totalreclaw.imports.engine as ie
+
+    chunks, vault, client = env
+    chunks[:] = _chunks(1, 4)
+    store = vault.store_batch
+
+    async def refuse_summary(facts, **kw):
+        if len(facts) == 1:
+            raise RuntimeError("fact too large")
+        return await store(facts, **kw)
+
+    monkeypatch.setattr(ie, "store_fact_batch", refuse_summary)
+    asked: list[str] = []
+    engine = _engine_with_summaries(client, asked)
+    for offset in (0, 2, 4):
+        asyncio.run(engine.process_batch(
+            source="chatgpt", file_path="x", offset=offset, batch_size=2,
+        ))
+
+    assert len(asked) == 1
+
+
+def test_a_second_import_is_refused_while_one_runs(env, monkeypatch):
+    chunks, vault, client = env
+    chunks[:] = _chunks(1, 8)
+    monkeypatch.setattr(tools, "_persist_import_memory", AsyncMock())
+    monkeypatch.setattr(tools, "_disclosure_consent_ok", lambda *_a: True)
+    monkeypatch.setattr(tools, "_check_import_tier_gate", AsyncMock(return_value=None))
+    release, _ = ist.lock_running_import("chatgpt", client.eoa_address, "first")
+
+    refused = json.loads(asyncio.run(it.import_batch(
+        {"source": "chatgpt", "file_path": "x", "batch_size": 8}, _state(client),
+    )))
+    release()
+
+    assert "already running" in refused["error"] and vault.written == []
+    again, running = ist.lock_running_import("chatgpt", client.eoa_address, "second")
+    assert running is None
+    again()
+
+
+def test_the_lock_of_a_stopped_process_is_free(env):
+    import os
+    import subprocess
+    import sys
+
+    code = (
+        "import sys, os, pathlib, totalreclaw.imports.state as s;"
+        "s.IMPORT_STATE_DIR = pathlib.Path(sys.argv[1]);"
+        "s.lock_running_import('chatgpt', 'a', 'x'); os._exit(0)"
+    )
+    subprocess.run([sys.executable, "-c", code, str(ist.IMPORT_STATE_DIR)], check=True)
+
+    release, running = ist.lock_running_import("chatgpt", "a", "y")
+
+    assert running is None
+    release()
+
+
+def test_two_imports_started_together_store_everything_once(env, monkeypatch):
+    chunks, vault, client = env
+    chunks[:] = _chunks(1, 4)
+    extract = Extractor()
+
+    async def slow(messages, timestamp, **kw):
+        await asyncio.sleep(0.01)
+        return await extract(messages, timestamp, **kw)
+
+    monkeypatch.setattr(tools, "_disclosure_consent_ok", lambda *_a: True)
+    monkeypatch.setattr(it, "_check_import_tier_gate", AsyncMock(return_value=None))
+    monkeypatch.setattr(tools, "_make_extractor", lambda _s: slow)
+    monkeypatch.setattr(tools, "_make_llm_completion", lambda _s: None)
+
+    async def both():
+        call = {"source": "chatgpt", "file_path": "x"}
+        return await asyncio.gather(
+            it.import_from(dict(call), _state(client)),
+            it.import_from(dict(call), _state(client)),
+        )
+
+    first, second = (json.loads(r) for r in asyncio.run(both()))
+
+    refused = [r for r in (first, second) if "already running" in r.get("error", "")]
+    assert len(refused) == 1 and refused[0]["running_import"]["status"] == "running"
+    assert sorted(vault.per_part().values()) == [3, 3, 3, 3]

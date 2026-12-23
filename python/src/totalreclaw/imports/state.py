@@ -93,7 +93,10 @@ INVALID_IMPORT_ID_MESSAGE = "Invalid import id. Import tools accept only a plain
 _REGISTRY_PREFIX = "imported-conversations-"
 _NUDGE_SENTINEL_NAME = "import-onboarding-nudge-shown"
 _PARTS_PREFIX = "imported-parts-"
-_RESERVED_PREFIXES = (_REGISTRY_PREFIX, _PARTS_PREFIX, _NUDGE_SENTINEL_NAME)
+_SUMMARIES_PREFIX = "import-summaries-"
+_RESERVED_PREFIXES = (
+    _REGISTRY_PREFIX, _PARTS_PREFIX, _SUMMARIES_PREFIX, _NUDGE_SENTINEL_NAME,
+)
 
 
 def is_plain_import_id(value: object) -> bool:
@@ -185,7 +188,7 @@ def is_import_early_stale(state: ImportState) -> bool:
 # import batch 2 and every re-import once the registry existed. ALL record
 # scans now go through these guards so a registry file in the same directory
 # can never be parsed as a state record.
-_NON_STATE_JSON_PREFIXES = (_REGISTRY_PREFIX, _PARTS_PREFIX)
+_NON_STATE_JSON_PREFIXES = (_REGISTRY_PREFIX, _PARTS_PREFIX, _SUMMARIES_PREFIX)
 
 
 def _is_state_record_file(path: Path) -> bool:
@@ -422,3 +425,52 @@ def load_imported_parts(source: str) -> set:
 
 def record_imported_parts(source: str, keys) -> None:
     _record_registry(_PARTS_PREFIX, source, keys)
+
+
+def load_summary_sessions(kind: str, source: str, account: str) -> set:
+    """Session ids of an export: ``kind`` ``"open"`` has memories and may need a
+    summary, ``"done"`` has one, may have one, or needs none (#1099)."""
+    return _load_registry(f"{_SUMMARIES_PREFIX}{kind}-", source + _account_tag(account))
+
+
+def record_summary_sessions(kind: str, source: str, account: str, ids) -> None:
+    _record_registry(f"{_SUMMARIES_PREFIX}{kind}-", source + _account_tag(account), ids)
+
+
+# ── One running import per source and account ─────────────────────────────
+
+_RUNNING_HERE: set = set()  # for systems without file locks
+
+
+def lock_running_import(source: str, account: str, import_id: str):
+    """Take the "an import runs" lock. Returns ``(release, None)``, or
+    ``(None, id of the running import)``. The system frees the lock when the
+    process ends, so a stopped import never blocks the next one."""
+    try:
+        import fcntl
+    except ImportError:  # pragma: no cover — Windows
+        fcntl = None
+    name = _registry_path(".running-", source + _account_tag(account)).with_suffix(".lock")
+    name.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if fcntl is None:  # pragma: no cover
+        if name in _RUNNING_HERE:
+            return None, ""
+        _RUNNING_HERE.add(name)
+        return (lambda: _RUNNING_HERE.discard(name)), None
+    descriptor = os.open(name, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        running = os.read(descriptor, 200).decode("utf-8", "replace")
+        os.close(descriptor)
+        return None, running
+    except OSError:  # this file system has no locks
+        pass
+    os.ftruncate(descriptor, 0)
+    os.write(descriptor, import_id.encode("utf-8"))
+
+    def release() -> None:
+        with contextlib.suppress(OSError):
+            os.close(descriptor)  # closing frees the lock
+
+    return release, None
