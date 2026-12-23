@@ -60,7 +60,7 @@ Most AI memory solutions force a tradeoff: **good recall OR privacy**. TotalRecl
 - **Semantic Search**: LSH blind indices with client-side BM25 + cosine + RRF fusion reranking
 - **Retrieval v2 Tier 1**: Source-weighted reranking — user=1.0, user-inferred=0.9, derived/external=0.7, assistant=0.55
 - **Lifecycle Hooks**: Seamlessly integrates with OpenClaw's agent lifecycle (before_prompt_build, agent_end, before_compaction, before_reset)
-- **Forget on request**: "forget that" tombstones the memory on-chain (CLI `forget` subcommand). Pin, retype and re-scope use the `memory_pin` / `memory_unpin` / `memory_retype` / `memory_set_scope` tools
+- **Forget on request**: "forget that" uses the `memory_forget` tool, which removes the memory and its copies (CLI: the `forget` subcommand). Pin, retype and re-scope use the `memory_pin` / `memory_unpin` / `memory_retype` / `memory_set_scope` tools
 - **Portable Export**: One-click plaintext export -- no vendor lock-in
 - **Decay Management**: Automatic memory decay with configurable thresholds
 
