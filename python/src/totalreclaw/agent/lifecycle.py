@@ -631,6 +631,9 @@ ON_PAUSED_BLIND = "blind"  # extract anyway, WARNING (messages may be lost other
 #: ``LLM_OUTAGE_MAX_ATTEMPTS`` failed cycles it is dropped with a WARNING.
 LLM_OUTAGE_MAX_ATTEMPTS = 5
 LLM_OUTAGE_LIVE_RETRIES = 2
+#: A window whose reply is cut off is dropped sooner: it costs a full reply
+#: (and one retry) each time and rarely fits later (#917).
+LLM_CUT_OFF_MAX_ATTEMPTS = 2
 
 
 # Session id to stamp on facts of a drained batch (the ORIGINAL session, #657);
@@ -760,22 +763,28 @@ def _set_flag(state, name: str, value) -> None:
 
 def _requeue_after_llm_outage(
     state: "AgentState", client, messages: list[dict], on_paused: str,
+    cut_off: bool = False,
 ) -> None:
-    """Keep, queue or drop a window whose extraction hit an LLM upstream outage.
+    """Keep, queue or drop a window whose extraction hit an LLM upstream outage,
+    or, with ``cut_off``, whose reply was cut off (counted the same way, but
+    reported in ``_extraction_llm_cut_off`` so that a drain goes on).
 
-    Bounded: ``LLM_OUTAGE_MAX_ATTEMPTS`` failed cycles in a row drop the window
+    Bounded: ``LLM_OUTAGE_MAX_ATTEMPTS`` failed cycles in a row
+    (``LLM_CUT_OFF_MAX_ATTEMPTS`` for a cut-off reply) drop the window
     (WARNING). Before that, the live buffer keeps it for
     ``LLM_OUTAGE_LIVE_RETRIES`` cycles (policy permitting), then the #148
     pending queue carries it, with its attempt count, to the next session.
     """
     attempt = _outage_streak(state) + 1
     n = len(messages)
-    _set_flag(state, "_extraction_llm_outage", True)
+    reason = "the LLM reply was cut off" if cut_off else "LLM upstream outage"
+    limit = LLM_CUT_OFF_MAX_ATTEMPTS if cut_off else LLM_OUTAGE_MAX_ATTEMPTS
+    _set_flag(state, "_extraction_llm_cut_off" if cut_off else "_extraction_llm_outage", True)
     _set_flag(state, "_extraction_requeued", False)
-    if attempt >= LLM_OUTAGE_MAX_ATTEMPTS:
+    if attempt >= limit:
         logger.warning(
-            "auto-extraction gave up: LLM upstream outage on %d attempts in a row; "
-            "%d messages not extracted", attempt, n,
+            "auto-extraction gave up: %s on %d attempts in a row; "
+            "%d messages dropped, not extracted", reason, attempt, n,
         )
         state.mark_messages_processed()
         streak = 0
@@ -785,8 +794,8 @@ def _requeue_after_llm_outage(
         and n <= DEFER_MAX_MESSAGES
     ):
         logger.info(
-            "auto-extraction deferred: LLM upstream outage (attempt %d/%d, %d messages kept "
-            "for the next cycle)", attempt, LLM_OUTAGE_MAX_ATTEMPTS, n,
+            "auto-extraction deferred: %s (attempt %d/%d, %d messages kept "
+            "for the next cycle)", reason, attempt, limit, n,
         )
         streak = attempt
         _set_flag(state, "_extraction_deferred", True)  # next cycle reads the whole buffer
@@ -794,8 +803,8 @@ def _requeue_after_llm_outage(
         if where == "memory":
             _set_flag(state, "_requeue_in_memory", True)
         logger.info(
-            "auto-extraction deferred: LLM upstream outage (attempt %d/%d, %d messages queued "
-            "%s)", attempt, LLM_OUTAGE_MAX_ATTEMPTS, n,
+            "auto-extraction deferred: %s (attempt %d/%d, %d messages queued "
+            "%s)", reason, attempt, limit, n,
             "for the next session" if where == "disk" else "in memory only, lost if this process exits",
         )
         state.mark_messages_processed()
@@ -804,8 +813,8 @@ def _requeue_after_llm_outage(
         _set_flag(state, "_extraction_requeued", True)
     else:
         logger.warning(
-            "auto-extraction dropped %d messages: LLM upstream outage and the pending "
-            "queue write failed", n,
+            "auto-extraction dropped %d messages: %s and the pending "
+            "queue write failed", n, reason,
         )
         state.mark_messages_processed()
         streak = 0
@@ -1186,6 +1195,7 @@ def _auto_extract_inner(
     catch ``InterpreterShutdownError`` from any nested ``run_sync``."""
     on_paused = _ON_PAUSED_POLICY.get()
     _set_flag(state, "_extraction_llm_outage", False)
+    _set_flag(state, "_extraction_llm_cut_off", False)
 
     # Existing memories for the LLM dedup context (PRD-04 DEP-3) and the
     # store-time write gate: topical + just-written (ledger) + newest.
@@ -1280,10 +1290,13 @@ def _auto_extract_inner(
         )
         logger.debug("auto-extract: LLM extraction failed: %s", e)
 
-    # LLM upstream outage (internal #604): the window was NOT looked at, so it
-    # must not be marked processed like a real zero-facts answer.
-    if outcome.get("llm") == "outage":
-        _requeue_after_llm_outage(state, client, messages, on_paused)
+    # LLM upstream outage (internal #604) or a cut-off reply (#917): the window
+    # was NOT looked at, so it must not be marked processed like a real
+    # zero-facts answer.
+    if outcome.get("llm") in ("outage", "truncated"):
+        _requeue_after_llm_outage(
+            state, client, messages, on_paused, cut_off=outcome["llm"] == "truncated",
+        )
         return []
     _set_flag(state, "_extraction_outage_streak", 0)
 
