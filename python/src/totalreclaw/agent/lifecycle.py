@@ -2197,12 +2197,10 @@ def _announce_write_quota(
         logger.debug("write quota notice not queued: %s", e)
 
 
-def _surely_not_stored(exc: BaseException, n: int) -> list[int]:
-    """Positions of a failed ``remember_batch`` of *n* facts that are proven not
-    stored, besides ``unsent``."""
+def _surely_not_stored(exc: BaseException) -> list[int]:
+    """Positions of a failed ``remember_batch`` that are proven not stored,
+    besides ``unsent`` (sent, then reverted or dropped)."""
     for e in (exc, exc.__cause__):
-        if getattr(e, "nothing_sent", False) is True:
-            return list(range(n))  # failed before any group was started
         found = getattr(e, "not_stored", None)
         if isinstance(found, list):
             return found
@@ -2219,12 +2217,12 @@ def _queue_unconfirmed_chunk(client, chunk: list, results: list, exc: BaseExcept
       in the write ledger (so the write gate will not store it again) and queued
       as ``maybe_stored`` with the op's hashes; the drain resolves the op first;
     * another failure with proof that nothing was stored
-      (``BatchStoreError.not_stored``, or a failure before any group started):
+      (``BatchStoreError.not_stored``):
       queued the same way (#1063). Any other error is left alone, so nothing is
       stored twice.
     """
     unsent, maybe_ops = _batch_outcome_flags(exc)
-    unsent = sorted(set(unsent) | set(_surely_not_stored(exc, len(chunk))))
+    unsent = sorted(set(unsent) | set(_surely_not_stored(exc)))
     if not unsent and not maybe_ops:
         return set()
     queue = _pending_store(client)
@@ -2999,6 +2997,14 @@ def _scrub_queued_crystal(fact: dict, ledger: Optional[ForgetLedger]) -> Optiona
     return {**fact, "text": crystal.narrative, "extra_metadata": crystal.to_metadata()}
 
 
+#: What became of a session summary: one word per :func:`session_debrief` run.
+DEBRIEF_OUTCOMES = (
+    "stored", "queued", "unconfirmed", "write_failed", "deferred", "failed",
+    "model", "cut_off", "nothing", "too_short", "sensitive", "forgotten",
+    "not_configured",
+)
+
+
 def session_debrief(
     state: "AgentState",
     stored_fact_texts: Optional[list[str]] = None,
@@ -3007,6 +3013,7 @@ def session_debrief(
     session_id: Optional[str] = None,
     skip_reasons: Optional[list] = None,
     said_at: Optional[str] = None,
+    outcome: Optional[list] = None,
 ) -> list[str]:
     """Run session debrief: generate one Crystal summary and store it.
 
@@ -3027,11 +3034,17 @@ def session_debrief(
             ``forgotten``), for a caller that tells the user.
         said_at: ISO 8601 time the messages were said, for a deferred Crystal.
             ``None`` (the live path) uses the time of the last turn.
+        outcome: gets exactly one word of :data:`DEBRIEF_OUTCOMES`.
 
     Returns:
         List containing the Crystal fact id, or empty list on failure.
     """
+    def done(word: str) -> None:
+        if outcome is not None:
+            outcome.append(word)
+
     if not state.is_configured():
+        done("not_configured")
         return []
 
     all_messages = state.get_all_messages()
@@ -3040,10 +3053,12 @@ def session_debrief(
         stored_fact_texts = []
 
     if not gate_already_passed and not crystal_gate_passes(len(all_messages), len(stored_fact_texts)):
+        done("too_short")
         return []
 
     client = state.get_client()
     if not client:
+        done("not_configured")
         return []
 
     stored_fact_ids: list[str] = []
@@ -3057,6 +3072,7 @@ def session_debrief(
         ))
         if model_failed and skip_reasons is not None:
             skip_reasons.append("model")
+        word = model_failed[0] if model_failed else "nothing"
         blocked = None
         if crystal:
             res, cleaned = screen_summary(crystal.narrative, crystal.to_metadata())
@@ -3077,12 +3093,16 @@ def session_debrief(
             crystal = None
             if skip_reasons is not None:
                 skip_reasons.append("sensitive")
+        if blocked is not None:
+            word = "sensitive"
         if crystal:
             # The Crystal reads the whole conversation, including a fact the
             # user forgot mid-session (#605 / #640). Drop those parts.
             crystal = _scrub_crystal(crystal, _forget_ledger(client))
-            if crystal is None and skip_reasons is not None:
-                skip_reasons.append("forgotten")
+            if crystal is None:
+                word = "forgotten"
+                if skip_reasons is not None:
+                    skip_reasons.append("forgotten")
         if crystal:
             # Tag the Crystal with the active conversation's session_id so it
             # groups with the same conversation's atomic facts in a vault reader
@@ -3109,13 +3129,16 @@ def session_debrief(
             )[0]:
                 if skip_reasons is not None:
                     skip_reasons.append("forgotten")
+                done("forgotten")
                 return stored_fact_ids
+            word = "write_failed"
             try:
                 fact_id = run_sync(
                     client.remember(crystal.narrative, source="hermes_debrief", **fields)
                 )
                 if fact_id:
                     stored_fact_ids.append(fact_id)
+                    word = "stored"
                     logger.info("Session Crystal stored (id=%s, importance=%d)", fact_id, crystal.importance)
             except InterpreterShutdownError:
                 raise
@@ -3125,24 +3148,30 @@ def session_debrief(
                     state, client, e, [{"text": crystal.narrative, **fields}],
                     what="the session Crystal",
                 )
+                word = "queued"
             except Exception as e:
                 if is_interpreter_shutdown_error(e):
                     raise InterpreterShutdownError(str(e)) from e
                 kind = _write_outcome_kind(e)
                 if kind and _queue_crystal(client, crystal, fields, e, kind):
-                    pass  # #646/#650: kept for the drain (see _queue_crystal)
+                    # #646/#650: kept for the drain (see _queue_crystal)
+                    word = "unconfirmed" if kind == "maybe" else "queued"
                 else:
                     logger.warning("Failed to store Crystal: %s", e)
+        done(word)
     except InterpreterShutdownError:
+        done("deferred")
         logger.warning(
             "TotalReclaw: session Crystal deferred — interpreter shutdown race; "
             "next session will re-run extract on the drained messages."
         )
     except Exception as e:
         if is_interpreter_shutdown_error(e):
+            done("deferred")
             logger.warning(
                 "TotalReclaw: session Crystal deferred — interpreter shutdown race."
             )
         else:
+            done("failed")
             logger.warning("Session Crystal generation failed: %s", e)
     return stored_fact_ids

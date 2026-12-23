@@ -54,9 +54,12 @@ def _batch_of(error):
     (RuntimeError("something unclear"), False),
 ])
 def test_facts_of_a_failed_group_are_queued_only_with_proof(error, kept):
-    if type(error) is RuntimeError and kept:
+    proven = type(error) is RuntimeError and kept
+    if proven:
         error.nothing_sent = True
     err = _batch_of(error)
+    # Refused at every build: never sent, so no try is counted.
+    assert err.unsent == ([0, 1, 2] if proven else [])
     assert _queued(err, [None] * 3)[1] == (["one", "two", "three"] if kept else [])
 
 
@@ -70,8 +73,9 @@ def test_a_failure_before_any_group_is_queued():
     client._ensure_registered = AsyncMock(side_effect=ConnectionError("relay down"))
     with patch("totalreclaw.client.register_writes", side_effect=lambda _l, f: f), \
          patch("totalreclaw.client.ledger_for"), \
-         pytest.raises(ConnectionError) as ei:
+         pytest.raises(BatchStoreError) as ei:
         asyncio.run(client.remember_batch([f for _, _, f in CHUNK]))
+    assert ei.value.unsent == [0, 1, 2] and ei.value.batch_results == [None] * 3
     assert _queued(ei.value, [None] * 3) == ({0, 1, 2}, ["one", "two", "three"])
 
 

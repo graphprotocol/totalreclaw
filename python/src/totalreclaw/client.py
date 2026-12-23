@@ -39,6 +39,7 @@ from .phrase_account import account_from_phrase, phrase_problem
 from .relay import (
     RelayClient,
     BillingStatus,
+    RelayReadBlocked,
     RelayWriteQuotaExceeded,
     _default_relay_url,
     _client_header_value,
@@ -74,6 +75,7 @@ from .forget_op import forget_memory
 from .write_gate import ledger_for, register_writes, store_unblocked, update_view, view_cache_for
 from .userop import DATA_EDGE_ADDRESS as _PROD_DATA_EDGE_ADDRESS_DEFAULT
 from .userop import (
+    _is_shutdown_error,
     NothingSentError,
     UserOpAmbiguousError,
     UserOpDroppedError,
@@ -518,8 +520,8 @@ class BatchStoreError(RuntimeError):
     ):
         super().__init__(message)
         #: Positions whose group failed with proof that nothing was stored
-        #: (the error was marked ``nothing_sent``, or the op reverted or was
-        #: dropped). Unlike ``unsent``, sending again counts as a try (#1063).
+        #: (the op reverted or was dropped). Unlike ``unsent``, sending again
+        #: counts as a try (#1063).
         self.not_stored: list[int] = list(not_stored or [])
         self.batch_results: list[Optional[str]] = list(batch_results)
         self.unsent: list[int] = list(unsent or [])
@@ -1619,17 +1621,25 @@ class TotalReclaw:
             await self._ensure_address()
             await self._ensure_registered()
             chain_id = await self._ensure_chain_id()
+            # LSH is needed iff at least one fact carries an embedding. One
+            # hasher is shared across every group (store_fact_batch only uses
+            # it for the facts in a group that actually carry an embedding).
+            needs_lsh = any(
+                isinstance(f, dict) and f.get("embedding") for f in facts
+            )
+            lsh = self._get_lsh_hasher() if needs_lsh else None
+            wallet = self._wallet_context(chain_id)
+        except (RelayWriteQuotaExceeded, RelayReadBlocked):
+            raise  # callers act on these types
         except Exception as e:
-            e.nothing_sent = True  # no group was started: safe to send again
-            raise
-        # LSH is needed iff at least one fact carries an embedding. One hasher
-        # is shared across every group (store_fact_batch only uses it for the
-        # facts in a group that actually carry an embedding).
-        needs_lsh = any(
-            isinstance(f, dict) and f.get("embedding") for f in facts
-        )
-        lsh = self._get_lsh_hasher() if needs_lsh else None
-        wallet = self._wallet_context(chain_id)
+            if _is_shutdown_error(e):
+                raise
+            # No group was started: every fact is safe to send again.
+            raise BatchStoreError(
+                f"remember_batch: nothing was sent: {e}",
+                [None] * len(facts),
+                unsent=list(range(len(facts))),
+            ) from e
 
         # #747/#751: which input facts landed, and the first write-quota refusal.
         # The adaptive helper reduces failures to strings, and a group can be
@@ -1679,9 +1689,10 @@ class TotalReclaw:
                 })
                 raise
             except Exception as e:
-                if getattr(e, "nothing_sent", False) is True or isinstance(
-                    e, (UserOpDroppedError, UserOpRevertedError)
-                ):
+                mine_now = [position[id(f)] for f in group if id(f) in position]
+                if getattr(e, "nothing_sent", False) is True:
+                    unsent.extend(mine_now)  # every build was refused
+                elif isinstance(e, (UserOpDroppedError, UserOpRevertedError)):
                     not_stored.extend(position[id(f)] for f in group if id(f) in position)
                 raise
             for fact, fact_id in zip(stored, group_ids):

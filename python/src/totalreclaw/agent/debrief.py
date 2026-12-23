@@ -17,7 +17,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
 
-from .llm_client import detect_llm_config, chat_completion
+from .llm_client import LLMTruncatedError, detect_llm_config, chat_completion
 from ._text import conversation_date_note, truncate_messages as _truncate_messages
 
 logger = logging.getLogger(__name__)
@@ -379,6 +379,11 @@ async def generate_crystal(
                 failures.append("model")
             return None
         return parse_crystal_response(response, host_type=host_type)
+    except LLMTruncatedError:
+        logger.warning("Crystal generation failed: the model reply was cut off")
+        if failures is not None:
+            failures.append("cut_off")
+        return None
     except Exception as e:
         logger.warning("Crystal generation failed: %s", e)
         if failures is not None:

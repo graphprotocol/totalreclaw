@@ -1871,10 +1871,20 @@ async def top_up(args: dict, state: "PluginState", **kwargs) -> str:
 
 
 #: Why an explicit debrief stored nothing, when it was not the conversation.
+#: One true sentence for each word of ``lifecycle.DEBRIEF_OUTCOMES`` but "stored".
 _DEBRIEF_SKIPPED = {
-    "forgotten": "Nothing was stored: the summary held only content you asked me to forget.",
-    "sensitive": "Nothing was stored: the summary held sensitive data.",
+    "queued": "The summary is not stored yet. It is kept and will be saved later.",
+    "unconfirmed": "The summary was sent but is not confirmed. It will be checked later.",
+    "write_failed": "Nothing was stored: saving the summary failed.",
+    "deferred": "Nothing was stored: Hermes was shutting down.",
+    "failed": "Nothing was stored: writing the summary failed.",
     "model": "Nothing was stored: the model could not be reached to write the summary.",
+    "cut_off": "Nothing was stored: the model reply was cut off.",
+    "nothing": "Nothing was stored: the model found nothing to summarise.",
+    "too_short": "Nothing was stored: the session is too short for a summary.",
+    "sensitive": "Nothing was stored: the summary held sensitive data.",
+    "forgotten": "Nothing was stored: the summary held only content you asked me to forget.",
+    "not_configured": "Nothing was stored: TotalReclaw is not set up.",
 }
 
 
@@ -1923,9 +1933,9 @@ async def debrief(args: dict, state: "PluginState", **kwargs) -> str:
 
         loop = asyncio.get_running_loop()
         from totalreclaw.agent.lifecycle import session_debrief
-        skipped: list[str] = []
+        outcome: list[str] = []
         fact_ids: list[str] = await loop.run_in_executor(
-            None, functools.partial(session_debrief, state, None, skip_reasons=skipped)
+            None, functools.partial(session_debrief, state, None, outcome=outcome)
         ) or []
         return json.dumps({
             "stored": len(fact_ids),
@@ -1934,10 +1944,7 @@ async def debrief(args: dict, state: "PluginState", **kwargs) -> str:
             "message": (
                 f"Stored {len(fact_ids)} debrief summary fact(s) on-chain."
                 if fact_ids
-                else _DEBRIEF_SKIPPED.get(
-                    skipped[0] if skipped else "",
-                    "No debrief items were generated (conversation may not have enough signal).",
-                )
+                else _DEBRIEF_SKIPPED[outcome[0]]
             ),
         })
     except Exception as e:
