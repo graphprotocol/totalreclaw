@@ -259,6 +259,7 @@ import { validateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
+import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import * as nodePath from 'node:path';
 import {
@@ -3007,8 +3008,8 @@ const plugin = {
         // are kept, made private, and named once in the gateway log.
         try {
           tidyOldFlushFiles({
-            workspaces: flushWorkspaces({ home: CONFIG.home, ...openclawDirs(), cfg: api.config }),
-            noticePath: nodePath.join(CONFIG.home, '.totalreclaw', 'old-flush-files-told'),
+            workspaces: flushWorkspaces({ ...openclawDirs(), cfg: api.config }),
+            noticePath: nodePath.join(homedir(), '.totalreclaw', 'old-flush-files-told'),
             log: (line) => api.logger.warn(`TotalReclaw: ${line}`),
           });
         } catch (err) {

@@ -4,9 +4,11 @@
  * nothing reads them.
  *
  * They are not deleted: after a manual compaction one can be the only copy of
- * what was said. They are made private, and the user is told once.
+ * what was said. They are made private, and the user is told once. Rights are
+ * never changed through a link: such a folder is only named.
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const DATED = /^\d{4}-\d{2}-\d{2}\.jsonl$/;
@@ -26,12 +28,13 @@ interface LooseConfig {
 
 /** Every folder that OpenClaw can have used as an agent workspace. */
 export function flushWorkspaces(opts: {
-  home: string;
+  /** The same home folder as the trajectory poller uses, also without `HOME`. */
+  home?: string;
   stateDir: string;
   workspaceDir?: string;
   cfg: unknown;
 }): string[] {
-  const { home, stateDir } = opts;
+  const { home = os.homedir(), stateDir } = opts;
   const agents = (opts.cfg as LooseConfig | undefined)?.agents;
   const expand = (p: string): string => path.resolve(p.trim().replace(/^~(?=$|\/)/, home));
   const openclawDir = path.join(home, '.openclaw');
@@ -64,6 +67,12 @@ export function flushWorkspaces(opts: {
   return [...new Set(out)];
 }
 
+/** Whether `.totalreclaw`, or a `workspace-*` folder itself, is a link. */
+function behindLink(workspace: string): boolean {
+  if (path.basename(workspace).startsWith('workspace-') && fs.lstatSync(workspace).isSymbolicLink()) return true;
+  return fs.lstatSync(path.join(workspace, '.totalreclaw')).isSymbolicLink();
+}
+
 /** Makes old flush files private and names their folders once. Never throws. */
 export function tidyOldFlushFiles(opts: {
   workspaces: string[];
@@ -80,6 +89,7 @@ export function tidyOldFlushFiles(opts: {
       const files = fs.readdirSync(folder).filter((name) => DATED.test(name));
       if (files.length === 0) continue;
       found.push(folder);
+      if (behindLink(workspace)) continue;
       fs.chmodSync(folder, 0o700);
       for (const name of files) {
         const file = path.join(folder, name);
@@ -88,7 +98,7 @@ export function tidyOldFlushFiles(opts: {
     } catch (err) {
       const { code, name } = err as NodeJS.ErrnoException;
       if (code !== 'ENOENT' && code !== 'ENOTDIR') {
-        opts.log(`old flush files could not be made private (${code ?? name})`);
+        opts.log(`old flush files in ${folder} could not be made private (${code ?? name})`);
       }
     }
   }
