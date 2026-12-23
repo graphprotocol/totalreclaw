@@ -126,10 +126,10 @@ function fake(
       cosine: (a, b) => (a[0] === b[0] ? 1 : 0),
       newId: () => `new-${++n}`,
     },
-    readPage: async (after) => {
+    readPage: async (after, size) => {
       f.reads.push(after);
       const sorted = [...f.rows].sort((a, b) => (a.id < b.id ? -1 : 1));
-      return sorted.filter((r) => after === null || r.id > after).slice(0, 1000);
+      return sorted.filter((r) => after === null || r.id > after).slice(0, size);
     },
     recentRows: () => f.recent,
     removedElsewhere: async () => false,
@@ -206,13 +206,30 @@ describe('reading the vault', () => {
     let calls = 0;
     const bad = fake(many, {
       readPage: async () => {
-        if (++calls === 2) throw new Error('GraphQL error');
+        if (++calls >= 2) throw new Error('GraphQL error');
         return many.slice(0, 1000);
       },
     });
     const failed = await forget(bad, { id: 'z-target' });
     expect(failed).toMatchObject({ deleted: false, reason: 'reads_unavailable' });
     expect(bad.submits).toEqual([]);
+  });
+
+  test('a page that fails is read once more with 100 rows', async () => {
+    const many = Array.from({ length: 150 }, (_, i) =>
+      row(`r${String(i).padStart(4, '0')}`, factBlob(`r${i}`, `User likes item number ${i}`)));
+    many.push(row('z-target', factBlob('z-target', SCUBA)));
+    const sizes: number[] = [];
+    const f = fake(many);
+    const read = f.deps.readPage;
+    f.deps.readPage = async (after, size) => {
+      sizes.push(size);
+      if (size === 1000) throw new Error('gateway timeout');
+      return read(after, size);
+    };
+    const out = await forget(f, { id: 'z-target' });
+    expect(sizes).toEqual([1000, 100, 100]);
+    expect(out).toMatchObject({ deleted: true, complete: true });
   });
 
   test('tombstone stubs are skipped, not counted as unreadable', async () => {
@@ -652,9 +669,9 @@ describe('findings of the two reviews of #990', () => {
     const f = fake(vault());
     let atRead: string[] = [];
     const read = f.deps.readPage;
-    f.deps.readPage = async (after) => {
+    f.deps.readPage = async (after, size) => {
       atRead = [...f.marked];
-      return read(after);
+      return read(after, size);
     };
     await forget(f, { id: 'a-target' });
     expect(atRead).toEqual(['a-target']);
@@ -772,6 +789,17 @@ describe('findings of the two reviews of #990', () => {
     const out = await forget(f, { id: 'a-target' });
     expect(out).toMatchObject({ deleted: true, complete: false, reason: 'unreadable' });
     expect(f.logs.join('\n')).not.toContain('secret');
+  });
+
+  test('a core error in the answer text after the send keeps deleted: true', async () => {
+    const broken = () => {
+      throw new Error('bad input: secret words');
+    };
+    const f = fake(vault(), { core: { ...core, forgetUserNote: broken, forgetNextStep: broken } as SweepCore });
+    const out = await forget(f, { id: 'a-target' });
+    expect(out).toMatchObject({ deleted: true, complete: false, reason: 'unreadable' });
+    expect(out.user_note).toContain('Removed');
+    expect(out.next_step).toContain('user_note');
   });
 
   test('a core error before the send changes nothing and quotes nothing', async () => {

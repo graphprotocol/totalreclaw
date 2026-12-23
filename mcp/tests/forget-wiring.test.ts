@@ -100,6 +100,7 @@ describe('forget (spec sections 3 and 4)', () => {
 
   test('goes through the sweep, one batch, and drops the memory context cache', () => {
     expect(forget).toContain('completeForget(');
+    expect(forget).toContain('...forgetQuotaFields(result.reason, billingCache)');
     expect(forget).toContain('submit: (payloads) => sendTracked(state, payloads)');
     expect(forget).toContain('recentWrites.pendingFor(state.smartAccountAddress)');
     expect(forget).toContain('recentWrites.markRemoving(state.smartAccountAddress, ids)');

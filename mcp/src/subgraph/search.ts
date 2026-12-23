@@ -723,6 +723,7 @@ export async function fetchFactForForget(
     method: 'POST',
     headers,
     body: JSON.stringify({ query, variables: { ids, owner: owner.toLowerCase() } }),
+    signal: AbortSignal.timeout(PAGE_READ_TIMEOUT_MS),
   });
   if (!response.ok) {
     const bodyText = await Promise.resolve(response.text?.()).catch(() => '') ?? '';

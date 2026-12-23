@@ -25,7 +25,7 @@ import { createCredentialActivator } from './credential-activation.js';
 import { armSetupNote, withSetupNote } from './setup-note.js';
 import type { ToolContext, ToolResponse } from './tools/types.js';
 import { isQuotaExceededError, rethrowIfQuota, shortErrorMessage, logWriteError } from './tools/write-errors.js';
-import { quotaExceededMessage } from './quota-copy.js';
+import { forgetQuotaFields, quotaExceededMessage } from './quota-copy.js';
 import { pickMemoryId } from './tools/helpers.js';
 import { classifyForgetTarget, forgetNotFoundResponse, forgetLookupFailedResponse } from './tools/forget.js';
 import {
@@ -144,7 +144,7 @@ import {
 import { parseAllowSensitive, screenExplicit, logLabel } from './pii.js';
 import { ForgottenGate, ForgottenList, checkWrite, mayForget, mustDrop } from './forget/guard.js';
 import { isForgotten, prepareSummary, sendFactGroups, submitRewrite, type FactGroup, type SummaryDeps } from './forget/write-path.js';
-import { PAGE_SIZE, completeForget, createSerial, type SweepCore } from './forget/sweep.js';
+import { completeForget, createSerial, type SweepCore } from './forget/sweep.js';
 import { submitOutcome } from './forget/submit-outcome.js';
 import { cosineSimilarity } from './subgraph/reranker.js';
 import { mergeBlockedResults } from './blocked-results.js';
@@ -2097,7 +2097,7 @@ async function handleForgetSubgraph(
             cosine: cosineSimilarity,
             newId: () => crypto.randomUUID(),
           },
-          readPage: (after) => readActiveRowsPage(state.smartAccountAddress, after, PAGE_SIZE, state.serverUrl, authKeyHex),
+          readPage: (after, size) => readActiveRowsPage(state.smartAccountAddress, after, size, state.serverUrl, authKeyHex),
           recentRows: () => recentWrites.entriesFor(state.smartAccountAddress),
           isRemoved: (id) => recentWrites.hides(state.smartAccountAddress, id),
           removedElsewhere: async (id) => {
@@ -2145,6 +2145,7 @@ async function handleForgetSubgraph(
         deleted_count: deleted ? 1 : 0,
         fact_ids: deleted ? [factId] : [],
         ...report,
+        ...forgetQuotaFields(result.reason, billingCache),
         ...(indexed ? {} : { partial: true }),
       });
     } catch (error) {

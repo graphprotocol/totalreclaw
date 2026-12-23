@@ -23,6 +23,19 @@ describe('readActiveRowsPage', () => {
     expect(init!.signal).toBeInstanceOf(AbortSignal);
   });
 
+  test('the by-id read has a time limit', async () => {
+    let init: RequestInit | undefined;
+    global.fetch = (async (_url: unknown, i?: RequestInit) => {
+      init = i;
+      return new Response(JSON.stringify({ data: { facts: [] } }));
+    }) as typeof fetch;
+    const timeout = jest.spyOn(AbortSignal, 'timeout');
+    await fetchFactForForget(OWNER, '11111111-1111-4111-8111-111111111111', 'http://relay.invalid');
+    expect(timeout).toHaveBeenCalledWith(30_000);
+    expect(init!.signal).toBe(timeout.mock.results[0].value);
+    timeout.mockRestore();
+  });
+
   test('the by-id read keeps the retry time of a relay refusal', async () => {
     global.fetch = (async () =>
       new Response(JSON.stringify({ error_code: 'rate_limited' }), {
