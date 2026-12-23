@@ -27,6 +27,7 @@ import atexit
 import json
 import logging
 import os
+import re
 import uuid
 
 from ..phrase_account import not_configured_message
@@ -116,6 +117,11 @@ def _make_extractor(state: "PluginState"):
         parse_facts_response,
     )
     from totalreclaw.agent.llm_client import detect_llm_config, chat_completion
+    from totalreclaw.imports.engine import (
+        EmptyExtractionAnswer,
+        NoExtractionModel,
+        UnreadableExtractionAnswer,
+    )
 
     async def extract(
         messages: list[dict],
@@ -135,7 +141,7 @@ def _make_extractor(state: "PluginState"):
         config = _read_hermes_llm_config() or detect_llm_config()
         if not config:
             logger.warning("No LLM config found for extraction (checked Hermes config + env vars)")
-            return []
+            raise NoExtractionModel()
 
         conversation_text = _truncate_messages(messages)
         if len(conversation_text) < 20:
@@ -153,11 +159,13 @@ def _make_extractor(state: "PluginState"):
 
         system_prompt = enriched_system_prompt or EXTRACTION_SYSTEM_PROMPT
         response = await chat_completion(config, system_prompt, user_prompt)
-        if not response:
-            return []
+        if not response or not response.strip():
+            raise EmptyExtractionAnswer()
 
         # v1 parser returns facts with source/scope/reasoning populated.
         parsed = parse_facts_response(response)
+        if not parsed and not _is_readable_answer(response):
+            raise UnreadableExtractionAnswer()
         return [
             {
                 "text": f.text,
@@ -172,6 +180,26 @@ def _make_extractor(state: "PluginState"):
         ]
 
     return extract
+
+
+def _is_readable_answer(response: str) -> bool:
+    """Whether an answer that gave no facts is one that says "no facts": JSON
+    with a fact list (or a fact the parser filtered out). Prose, a refusal or
+    broken JSON is not, and the part stays open (#1064)."""
+    text = re.sub(
+        r"<think(?:ing)?>[\s\S]*?</think(?:ing)?>", "", response, flags=re.IGNORECASE
+    )
+    for pattern in (r"\[[\s\S]*\]", r"\{[\s\S]*\}"):
+        found = re.search(pattern, text)
+        if not found:
+            continue
+        try:
+            value = json.loads(found.group(0))
+        except ValueError:
+            continue
+        if isinstance(value, list) or "facts" in value or "text" in value:
+            return True
+    return False
 
 
 def _make_llm_completion(state: "PluginState"):
@@ -844,7 +872,12 @@ async def _run_small_import(engine, source, file_path, content, import_id, estim
         )
         final = read_import_state(import_id) or istate
         _patch_import_state(
-            final, status="completed", batch_done=1,
+            final,
+            status="failed" if result.not_finished else "completed",
+            batch_done=1,
+            errors=result.errors if result.not_finished else [],
+            chunks_open=result.chunks_open,
+            facts_not_stored=result.facts_not_stored,
             facts_stored=result.facts_stored,
             facts_extracted=result.facts_extracted,
             derived_facts=getattr(result, "derived_facts", 0),
@@ -874,6 +907,9 @@ async def _run_import_batches(
     total_derived = 0
     batch_done = 0
     eta_ms = 0
+    chunks_open = 0
+    facts_not_stored = 0
+    open_errors: list[str] = []
     s = None
     try:
         # #401: persist the import id to memory at start so the agent
@@ -916,6 +952,10 @@ async def _run_import_batches(
             total_derived += getattr(result, "derived_facts", 0)
             batch_done += 1
             offset += batch_size
+            chunks_open += result.chunks_open
+            facts_not_stored += result.facts_not_stored
+            if result.not_finished:
+                open_errors = list(dict.fromkeys(open_errors + result.errors))[:20]
             # #457b (c): re-read before checkpointing — a reap DURING the batch
             # must not be resurrected by an old-status checkpoint write.
             s = read_import_state(import_id)
@@ -936,6 +976,9 @@ async def _run_import_batches(
                 facts_stored=total_stored,
                 facts_extracted=total_extracted,
                 derived_facts=total_derived,
+                chunks_open=chunks_open,
+                facts_not_stored=facts_not_stored,
+                errors=open_errors,
                 estimated_completion_iso=datetime.fromtimestamp(
                     datetime.now(timezone.utc).timestamp() + eta_ms,
                     tz=timezone.utc,
@@ -950,31 +993,52 @@ async def _run_import_batches(
                 "Import %s: batch %d/%d complete (%d facts stored, %d extracted, ETA ~%s)",
                 import_id, batch_done, num_batches, total_stored, total_extracted, eta_min,
             )
+            if result.quota_exceeded:
+                # No write gets through: extracting more would only cost model calls.
+                chunks_open += result.remaining_chunks
+                break
             if result.is_complete:
                 break
-        # Mark complete — only if still running (a reap wins).
+        # Mark complete — only if still running (a reap wins). "completed" only
+        # when nothing is open (#1064).
+        from totalreclaw.imports.engine import ALLOWANCE_USED_UP, not_finished_message
+
+        is_open = bool(chunks_open or facts_not_stored)
+        if is_open:
+            # The totals over all batches, in front of the per-batch lines.
+            used_up = any(ALLOWANCE_USED_UP in e for e in open_errors)
+            summary = not_finished_message(
+                chunks_open, facts_not_stored, [ALLOWANCE_USED_UP] if used_up else [],
+            )
+            open_errors = [summary] + open_errors
         s = read_import_state(import_id)
         if s and s.status == "running":
             _patch_import_state(
-                s, status="completed", batch_done=num_batches,
+                s, status="failed" if is_open else "completed",
+                batch_done=batch_done if is_open else num_batches,
                 facts_stored=total_stored, facts_extracted=total_extracted,
-                derived_facts=total_derived,
+                derived_facts=total_derived, chunks_open=chunks_open,
+                facts_not_stored=facts_not_stored, errors=open_errors,
             )
         end_dt = datetime.now(timezone.utc)
         duration_min = (end_dt - start_dt).total_seconds() / 60
+        outcome = "not complete" if is_open else "completed"
         logger.info(
-            "Import %s: COMPLETED in %.0f minutes — %d facts stored, %d extracted, %d batches",
-            import_id, duration_min, total_stored, total_extracted, batch_done,
+            "Import %s: %s after %.0f minutes — %d facts stored, %d extracted, "
+            "%d parts open, %d batches",
+            import_id, outcome.upper(), duration_min, total_stored, total_extracted,
+            chunks_open, batch_done,
         )
-        # #401: persist completion to the vault so the agent
-        # recovers the result after context compaction. Best-effort.
+        # #401: persist the result to the vault so the agent recovers it after
+        # context compaction. Best-effort.
         await _dispatch_module()._persist_import_memory(
             state,
             text=(
-                f"Import {import_id} completed: {total_stored} memories stored, "
+                f"Import {import_id} {outcome}: {total_stored} memories stored, "
                 f"{total_extracted} extracted from {total_items} chunks "
                 f"({batch_done} batches) in {duration_min:.0f} minutes. "
                 f"Source: {source}."
+                + (f" {open_errors[0]}" if is_open else "")
             ),
             importance=8,
         )
@@ -1251,10 +1315,27 @@ async def import_batch(args: dict, state: "PluginState", **kwargs) -> str:
             total_batches = max(
                 1, -(-result.total_chunks // batch_size) if batch_size else 1,
             )
+            # A call at offset 0 starts a new pass: what was open is counted again.
+            chunks_open = result.chunks_open
+            facts_not_stored = result.facts_not_stored
+            errors = result.errors if result.not_finished else []
+            if prior and offset:
+                chunks_open += prior.chunks_open
+                facts_not_stored += prior.facts_not_stored
+                errors = list(dict.fromkeys(prior.errors + errors))[:20]
+            if result.quota_exceeded:
+                chunks_open += result.remaining_chunks
+            if not (result.is_complete or result.quota_exceeded):
+                status = "running"
+            else:
+                status = "failed" if chunks_open or facts_not_stored else "completed"
             write_import_state(ImportState(
                 import_id=import_id,
                 source=source,
-                status="completed" if result.is_complete else "running",
+                status=status,
+                chunks_open=chunks_open,
+                facts_not_stored=facts_not_stored,
+                errors=errors,
                 started_at=prior.started_at if prior else now,
                 last_updated=now,
                 total_chunks=result.total_chunks,
@@ -1381,6 +1462,8 @@ async def import_status(args: dict, state: "PluginState", **kwargs) -> str:
         "facts_extracted": s.facts_extracted,
         "derived_facts": s.derived_facts,
         "dups_skipped": s.dups_skipped,
+        "chunks_open": s.chunks_open,
+        "facts_not_stored": s.facts_not_stored,
         "elapsed_seconds": int(elapsed),
         "eta_seconds": eta_seconds,
         "completion_iso": (

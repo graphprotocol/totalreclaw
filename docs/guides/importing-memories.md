@@ -153,6 +153,20 @@ There is no distinction between "imported" and "native" memories after import. T
 
 ---
 
+## When a Hermes Import Does Not Finish
+
+In Hermes, an import is "completed" only when every part of the export was extracted and every extracted memory is in your vault. It stays open when:
+
+- no model is configured, the model gives no usable answer, or the model call fails,
+- your monthly memory allowance ends during the import, or
+- a write fails.
+
+The answer, `totalreclaw_import_status` and the import state file say how many parts are open, how many memories were not stored, and why. The status is `failed`.
+
+Fix the cause, then run the same import again. Parts that were imported completely are skipped. A part whose memories were only partly stored is extracted again, which can rarely store a memory twice.
+
+---
+
 ## Troubleshooting
 
 | Problem | Fix |
