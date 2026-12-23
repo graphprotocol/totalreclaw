@@ -12,6 +12,8 @@
 
 ### Fixed
 
+- **A forget lists each memory once in `remaining` (#934).** Core releases after 2.9.0-rc.2 can name a cleaned session summary that may still mention the fact. When the cleaned copy was not written, the summary was listed twice. Now it is there once, with the text it still has. When the copy was written, it is listed under its new id; a summary that is gone is not listed. Works with 2.9.0-rc.1 and later.
+
 - Log lines no longer contain memory text.
 
 - **Pin and unpin keep the original `created_at` (#954).** They stamped the memory with the time of the change. Retype and set-scope now also keep the date of memories in a pre-v1 format. The new row's public outer timestamp is the old row's `createdAt` from the subgraph, never the date in the encrypted blob. Retype and set-scope keep the entity search tags, and the confidence and entities of pre-v1 memories. Pin, unpin, retype and set-scope keep `embedding_model_id` and the fields of v1 memories marked "1.x".

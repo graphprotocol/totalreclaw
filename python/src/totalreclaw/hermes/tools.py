@@ -43,7 +43,7 @@ from ..phrase_account import (
     phrase_status,
     refused_phrase_of,
 )
-from ..pii import confirmations, parse_allow_sensitive, screen_explicit
+from ..pii import Answers, parse_allow_sensitive, screen_explicit
 
 if TYPE_CHECKING:
     from .state import PluginState
@@ -264,18 +264,31 @@ async def remember(
     # reaches a log line below; later logs use ``log_text`` (redacted unless
     # the filter allowed the text).
     _confirm_token = args.get("confirm_token")
+    conversation = (
+        kwargs.get("session_id") if isinstance(kwargs.get("session_id"), str) else None
+    )
+    # One token field, up to three questions: the token carries earlier yeses.
+    answers = Answers(_confirm_token, conversation)
     pii_result, pii_notice = screen_explicit(
         text,
         parse_allow_sensitive(args.get("allow_sensitive")),
         _confirm_token if isinstance(_confirm_token, str) else None,
         # Host conversation id when the tool layer passes one (#718): binds the
         # confirmation token to that conversation. None = value binding only.
-        conversation_id=(
-            kwargs.get("session_id") if isinstance(kwargs.get("session_id"), str) else None
-        ),
+        conversation_id=conversation,
+        answers=answers,
     )
+
+    def _ask(notice: dict) -> str:
+        if notice.get("confirm_token"):
+            answers.carry_to(notice["confirm_token"])
+            # The sensitive-data question was already answered yes.
+            if pii_result.decision == "block" and notice is not pii_notice:
+                notice["next_step"] = f"{notice.get('next_step', '')} Keep allow_sensitive=true.".strip()
+        return json.dumps(notice)
+
     if pii_notice is not None:
-        return json.dumps(pii_notice)
+        return _ask(pii_notice)
 
     if _is_likely_agent_self_directive(text):
         logger.warning("totalreclaw_remember blocked agent self-directive (%d chars)", len(text))
@@ -333,9 +346,10 @@ async def remember(
                 f"{replaces_id}|{text}",
                 _confirm_token if isinstance(_confirm_token, str) else None,
                 kwargs.get("session_id") if isinstance(kwargs.get("session_id"), str) else None,
+                answers=answers,
             )
             if pin_notice is not None:
-                return json.dumps(pin_notice)
+                return _ask(pin_notice)
         # An update is usually a near duplicate of the fact it replaces: leave
         # that fact out of the gate, or the host would loop on possible_duplicate.
         gate_exclude_ids.append(replaces_id)
@@ -355,17 +369,6 @@ async def remember(
     #: Ledger entries the check below has seen: a forget that lands later is
     #: caught right before the send.
     seen_forgets: Optional[set] = None
-    conversation = (
-        kwargs.get("session_id") if isinstance(kwargs.get("session_id"), str) else None
-    )
-
-    def _ask(notice: dict) -> str:
-        # The sensitive-data question was already answered: the next call has
-        # one token field, so this question's token carries that yes.
-        if pii_result.decision == "block" and notice.get("confirm_token"):
-            confirmations.carry(notice["confirm_token"], text, conversation)
-            notice["next_step"] = f"{notice.get('next_step', '')} Keep allow_sensitive=true.".strip()
-        return json.dumps(notice)
 
     if not kwargs.get("_from_mirror"):
         embedding = _embed_for_remember(text)
@@ -388,6 +391,7 @@ async def remember(
                 checked,
                 _confirm_token if isinstance(_confirm_token, str) else None,
                 kwargs.get("session_id") if isinstance(kwargs.get("session_id"), str) else None,
+                answers=answers,
             )
             if refused is not None:
                 return _ask(refused)
@@ -411,6 +415,7 @@ async def remember(
                 confirmed_ids=confirmed_forgotten_ids,
                 note_of=hit["id"] if decision == "note" else None,
                 restates_id=hit.get("id") if decision == "restates" else None,
+                answers=answers,
             )
             if forgotten is not None:
                 return _ask(forgotten)
@@ -543,9 +548,10 @@ async def remember(
                 f"{pin_hit.fact_id}|{text}",
                 _confirm_token if isinstance(_confirm_token, str) else None,
                 kwargs.get("session_id") if isinstance(kwargs.get("session_id"), str) else None,
+                answers=answers,
             )
             if pin_notice is not None:
-                return json.dumps(pin_notice)
+                return _ask(pin_notice)
             stopped = None  # confirmed: store it (the pin itself is not touched)
         else:
             stopped = _gate_response(decision)

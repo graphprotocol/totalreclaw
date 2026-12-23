@@ -15,7 +15,7 @@ The six scenarios:
 3. **User override — pin after auto-resolution.** The user corrects the system and the tuning loop learns.
 4. **Voluntary pin.** The user reinforces a claim directly, no disagreement involved.
 5. **Weight-tuning loop.** How overrides become weight adjustments.
-6. **Read path — digest injection.** The pre-compiled identity card that replaces per-session search.
+6. **Read path — digest injection.** The pre-compiled identity card put in front of the first turn's recall results.
 
 Source of truth:
 
@@ -237,7 +237,7 @@ sequenceDiagram
     participant Core
 
     User->>Agent: new session starts
-    Agent->>Plugin: before_agent_start hook fires
+    Agent->>Plugin: before_prompt_build hook fires
     Plugin->>Chain: search by DIGEST_TRAPDOOR
     Chain-->>Plugin: latest digest claim (or none)
 
@@ -248,17 +248,17 @@ sequenceDiagram
         alt digest is stale (guard allows)
             Plugin->>Plugin: fire-and-forget recompile<br/>(async, not blocking)
         end
-        Plugin-->>Agent: inject digest.prompt_text
     else no digest yet
-        Plugin->>Plugin: fall back to individual-fact recall<br/>(legacy Phase 1 path)
         Plugin->>Plugin: fire-and-forget first-time compile
-        Plugin-->>Agent: inject top-8 fact list
     end
+
+    Plugin->>Chain: individual-fact recall (see 03)
+    Plugin-->>Agent: digest.prompt_text (if it has facts),<br/>then the recall results
 
     Agent-->>User: "Hi Pedro! I know you're a<br/>software engineer in Lisbon, ..."
 ```
 
-**What is happening here.** Digest injection is the fast path on top of the read pipeline described in [03 — Read Path](./03-read-path.md). One decryption + one prompt insertion replaces N search queries + N decryptions on every session start. Staleness is checked cheaply (single subgraph query for `max(createdAt)`). Recompilation happens in the background so the user never waits on it. First-time users fall through to the legacy per-fact recall path and get their first digest compiled asynchronously for next session.
+**What is happening here.** The digest never replaces the search (#1016): a fact newer than the digest, or left out of it, must still be found. The recall of [03 — Read Path](./03-read-path.md) runs on every turn. On the first turn of a session (no assistant message yet) a digest with facts is put in front of the results, or given alone when there are none. The digest of an empty vault is never shown. Staleness is checked cheaply (single subgraph query for `max(createdAt)`) and recompilation happens in the background.
 
 The `DIGEST_TRAPDOOR` is a well-known marker — `SHA-256("type:digest")` — so the plugin can locate the current digest with a single trapdoor hit instead of scanning the whole vault. Digest claims carry no entity refs on purpose: adding entities would make the digest blob surface in normal recall queries, which would double-inject "all the things you know" on every turn.
 
@@ -285,9 +285,9 @@ The `DIGEST_TRAPDOOR` is a well-known marker — `SHA-256("type:digest")` — so
      Chain + Subgraph
            ^
            |
-     before_agent_start ---- Diagram 6 (digest injection)
+     before_prompt_build --- 03-read-path (every turn)
                                 \
-                                 -> else fall back to 03-read-path
+                                 -> Diagram 6 (digest, first turn)
 
 
        User corrections
@@ -304,14 +304,14 @@ The `DIGEST_TRAPDOOR` is a well-known marker — `SHA-256("type:digest")` — so
     Weight tuning loop ---- Diagram 5 (weights.json updated)
 ```
 
-Contradiction detection and pinning are write-side additions; digest injection is a read-side fast path. Together they give the system a "memory with opinions" — it can resolve conflicts on its own, learn from user corrections, and inject a compiled identity card in milliseconds instead of searching the whole vault every time.
+Contradiction detection and pinning are write-side additions; digest injection is a read-side addition. Together they give the system a "memory with opinions" — it can resolve conflicts on its own, learn from user corrections, and start a session with a compiled identity card in front of the recall results.
 
 ---
 
 ## Related reading
 
 - [02 — Write Path](./02-write-path.md) — the underlying encrypt + trapdoor + UserOp pipeline
-- [03 — Read Path](./03-read-path.md) — the fallback individual-fact recall that digest injection replaces
+- [03 — Read Path](./03-read-path.md) — the individual-fact recall that runs on every turn
 - [06 — Wiki Bridge](./06-wiki-bridge.md) — how Wiki-curated pages feed back into the same contradiction/supersession path
 - `2026-04-13-phase-2-design.md` (internal plan) — the authoritative Phase 2 spec (§P2-3 contradiction formula, §P2-4 pin semantics, §15.10 recompile guard)
 - `rust/totalreclaw-core/src/contradiction.rs` — the weighted formula implementation
