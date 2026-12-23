@@ -34,6 +34,8 @@ export interface Lookups {
   entry(sessionKey: string): SessionEntry | undefined | Promise<SessionEntry | undefined>;
   /** The groups the owner allowed, as `<platform>:<chat id>`, lower case. */
   allowed: ReadonlySet<string>;
+  /** The owner's switch for scheduled jobs. */
+  jobs?: boolean;
   /** Groups whose messages reached this session since its last reset. */
   groupsInSession?(sessionKey: string): readonly string[];
 }
@@ -127,8 +129,9 @@ async function decide(turn: TurnContext, lookups: Lookups, seen: Set<string>): P
   seen.add(sessionKey);
 
   const key = parseSessionKey(sessionKey);
-  // Nothing tells where a scheduled job was made, so it gets no memory.
-  if (key.form === 'job' || turn.trigger === 'cron' || turn.jobId) return off('scheduled_job');
+  // Nothing tells where a scheduled job was made, so it gets memory only with the owner's switch.
+  const job = key.form === 'job' || turn.trigger === 'cron' || !!turn.jobId;
+  if (job && !lookups.jobs) return off('scheduled_job');
 
   // Another session asks: that one must be allowed too.
   if (turn.inputProvenance?.kind === 'inter_session') {
@@ -175,6 +178,8 @@ async function decide(turn: TurnContext, lookups: Lookups, seen: Set<string>): P
   switch (key.form) {
     case 'direct':
       return direct;
+    case 'job':
+      return { ...direct, reason: 'jobs_allowed' };
     case 'subagent':
       return parents.length ? { ...direct, reason: 'parent' } : off('parent_unknown');
     case 'main':

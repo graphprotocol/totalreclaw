@@ -1,6 +1,7 @@
 /**
  * The two files of the group rule, in the TotalReclaw folder, mode 0600.
- * `groups.json` (what is allowed) is written only by the owner's command.
+ * `groups.json` (what is allowed: groups, scheduled jobs) is written only by the
+ * owner's command.
  * `groups-seen.json` (what the owner can pick from) decides nothing.
  */
 import * as fs from 'node:fs';
@@ -37,29 +38,34 @@ export function cleanName(name: unknown): string {
     .slice(0, MAX_NAME);
 }
 
-/** The list under `key`. No file: empty. Anything else that is not a list throws. */
-function readList(file: string, key: string): unknown[] {
+/** The file as an object with a list under `key`. No file: empty. Anything else throws. */
+function readFile(file: string, key: string): { data: Record<string, unknown>; list: unknown[] } {
   let text: string;
   try {
     text = fs.readFileSync(file, 'utf-8');
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { data: {}, list: [] };
     throw err;
   }
-  const value = (JSON.parse(text) as Record<string, unknown> | null)?.[key];
-  if (!Array.isArray(value)) throw new Error(`no list "${key}"`);
-  return value;
+  const data = JSON.parse(text) as Record<string, unknown>;
+  const list = data?.[key];
+  if (!Array.isArray(list)) throw new Error(`no list "${key}"`);
+  return { data, list };
 }
 
 const cleanIds = (list: unknown[]): string[] =>
   list.filter((e): e is string => typeof e === 'string' && !!e.trim()).map((e) => e.trim().toLowerCase());
 
-/** The allowed groups. `broken`: the file is there and cannot be read, so none is. */
-export function readAllowed(dir: string): { allowed: Set<string>; broken: boolean } {
+/**
+ * What the owner allowed. `broken`: the file is there and cannot be read, so
+ * nothing is allowed.
+ */
+export function readAllowed(dir: string): { allowed: Set<string>; jobs: boolean; broken: boolean } {
   try {
-    return { allowed: new Set(cleanIds(readList(path.join(dir, GROUPS_FILE), 'allowed'))), broken: false };
+    const { data, list } = readFile(path.join(dir, GROUPS_FILE), 'allowed');
+    return { allowed: new Set(cleanIds(list)), jobs: data.jobs === true, broken: false };
   } catch {
-    return { allowed: new Set(), broken: true };
+    return { allowed: new Set(), jobs: false, broken: true };
   }
 }
 
@@ -83,10 +89,11 @@ function writeJson(file: string, data: unknown): void {
 }
 
 /**
- * Allow or block one group. Only the owner's command calls this. Throws when
- * another writer holds the lock, or when the file is broken (never overwritten).
+ * Change `groups.json` under a lock. Only the owner's command gets here. Throws
+ * when another writer holds the lock, or when the file is broken (never
+ * overwritten).
  */
-export function setAllowed(dir: string, gid: string, allow: boolean): void {
+function change(dir: string, edit: (now: { allowed: string[]; jobs: boolean }) => void): void {
   const file = path.join(dir, GROUPS_FILE);
   const lock = `${file}.lock`;
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -94,19 +101,36 @@ export function setAllowed(dir: string, gid: string, allow: boolean): void {
   if (stale && Date.now() - stale.mtimeMs > STALE_LOCK_MS) fs.rmSync(lock, { force: true });
   fs.closeSync(fs.openSync(lock, 'wx', 0o600));
   try {
-    const id = gid.trim().toLowerCase();
-    const others = cleanIds(readList(file, 'allowed')).filter((e) => e !== id);
-    writeJson(file, { allowed: allow ? [...others, id] : others });
+    const { data, list } = readFile(file, 'allowed');
+    const next = { allowed: cleanIds(list), jobs: data.jobs === true };
+    edit(next);
+    writeJson(file, next);
   } finally {
     fs.rmSync(lock, { force: true });
   }
 }
 
+/** Allow or block one group. */
+export function setAllowed(dir: string, gid: string, allow: boolean): void {
+  const id = gid.trim().toLowerCase();
+  change(dir, (now) => {
+    now.allowed = now.allowed.filter((e) => e !== id);
+    if (allow) now.allowed.push(id);
+  });
+}
+
+/** Allow or block memory for scheduled jobs. */
+export function setJobs(dir: string, allow: boolean): void {
+  change(dir, (now) => {
+    now.jobs = allow;
+  });
+}
+
 /** Groups that sent a message, in the order first seen. Empty when unreadable. */
 export function seenGroups(dir: string): SeenGroup[] {
   try {
-    return readList(path.join(dir, SEEN_FILE), 'seen')
-      .filter((e): e is SeenGroup => typeof (e as SeenGroup | null)?.id === 'string')
+    return readFile(path.join(dir, SEEN_FILE), 'seen')
+      .list.filter((e): e is SeenGroup => typeof (e as SeenGroup | null)?.id === 'string')
       .slice(0, MAX_SEEN);
   } catch {
     return [];

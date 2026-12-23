@@ -100,7 +100,7 @@
     {"group_id": "telegram:-1001234567890", "code": "5890c3"},
     {"group_id": "slack:c0123abc", "code": "ab90e0"}
   ],
-  "openclaw_sessions_note": "OpenClaw only. turn: what the host says about the running turn; entries: stored session entries by key; groups_in_session: groups whose messages reached the session since its last reset.",
+  "openclaw_sessions_note": "OpenClaw only. turn: what the host says about the running turn; entries: stored session entries by key; groups_in_session: groups whose messages reached the session since its last reset; jobs: the owner's switch in groups.json.",
   "openclaw_sessions": [
     {"name": "command line", "turn": {"sessionKey": "agent:main:main"}, "on": true, "kind": "direct"},
     {"name": "web chat", "turn": {"sessionKey": "agent:main:dashboard:abc", "provider": "webchat", "chatId": "agent:main:dashboard:abc"}, "on": true, "kind": "direct"},
@@ -123,6 +123,9 @@
     {"name": "merged, a group message reached the session", "turn": {"sessionKey": "agent:main:main", "provider": "telegram", "chatId": "55"}, "entries": {"agent:main:main": {"chatType": "direct", "channel": "telegram"}}, "groups_in_session": {"agent:main:main": ["telegram:-100"]}, "on": false, "kind": "group", "group_id": "telegram:-100"},
     {"name": "merged, web chat after a group message was noted", "turn": {"sessionKey": "agent:main:main", "provider": "webchat"}, "groups_in_session": {"agent:main:main": ["telegram:-100"]}, "on": false, "kind": "group", "group_id": "telegram:-100"},
     {"name": "merged, only allowed groups reached the session", "turn": {"sessionKey": "agent:main:main", "provider": "telegram", "chatId": "55"}, "entries": {"agent:main:main": {"chatType": "direct", "channel": "telegram"}}, "groups_in_session": {"agent:main:main": ["telegram:-100"]}, "allowed": ["telegram:-100"], "on": true, "kind": "group", "group_id": "telegram:-100"},
+    {"name": "scheduled job, jobs allowed", "turn": {"sessionKey": "agent:main:cron:job-1"}, "jobs": true, "on": true, "kind": "direct"},
+    {"name": "direct session run by a job, jobs allowed", "turn": {"sessionKey": "agent:main:telegram:direct:55", "trigger": "cron"}, "jobs": true, "on": true, "kind": "direct"},
+    {"name": "job in a group session, jobs allowed", "turn": {"sessionKey": "agent:main:telegram:group:-100", "trigger": "cron"}, "jobs": true, "on": false, "kind": "group", "group_id": "telegram:-100"},
     {"name": "sub-agent of a direct chat", "turn": {"sessionKey": "agent:main:subagent:x"}, "entries": {"agent:main:subagent:x": {"spawnedBy": "agent:main:telegram:direct:55"}}, "on": true, "kind": "direct"},
     {"name": "sub-agent of a group", "turn": {"sessionKey": "agent:main:subagent:x"}, "entries": {"agent:main:subagent:x": {"spawnedBy": "agent:main:telegram:group:-100"}}, "on": false, "kind": "group", "group_id": "telegram:-100"},
     {"name": "sub-agent without a parent", "turn": {"sessionKey": "agent:main:subagent:x"}, "on": false, "kind": "unknown"},

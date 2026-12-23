@@ -9,7 +9,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { kindOfAddress, memoryAllowed, parseSessionKey } from './decide.js';
-import { cleanName, groupCode, noteSeen, readAllowed, seenGroups, setAllowed } from './files.js';
+import { cleanName, groupCode, noteSeen, readAllowed, seenGroups, setAllowed, setJobs } from './files.js';
 
 let passed = 0;
 let failed = 0;
@@ -45,6 +45,7 @@ for (const c of table.openclaw_sessions) {
       return c.entries?.[key];
     },
     allowed: new Set<string>(c.allowed ?? []),
+    jobs: c.jobs,
     groupsInSession: (key) => c.groups_in_session?.[key] ?? [],
   });
   eq([d.on, d.kind, d.groupId ?? null], [c.on, c.kind, c.group_id ?? null], `session: ${c.name}`);
@@ -66,6 +67,14 @@ setAllowed(dir, 'telegram:-1001', false);
 eq([...readAllowed(dir).allowed], ['telegram:-1002'], 'allow and block');
 eq(fs.statSync(file('groups.json')).mode & 0o777, 0o600, 'groups.json is 0600');
 eq(fs.readdirSync(dir).sort(), ['groups.json'], 'no temp or lock file stays');
+
+setJobs(dir, true);
+setAllowed(dir, 'telegram:-1002', true);
+eq([readAllowed(dir).jobs, [...readAllowed(dir).allowed]], [true, ['telegram:-1002']], 'allow jobs keeps the groups, and the other way round');
+setJobs(dir, false);
+eq(readAllowed(dir).jobs, false, 'block jobs');
+fs.writeFileSync(file('groups.json'), '{"allowed": [], "jobs": "yes"}');
+eq(readAllowed(dir).jobs, false, 'only true allows jobs');
 
 const attempt = (): boolean => {
   try {
