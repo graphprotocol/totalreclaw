@@ -348,7 +348,7 @@ If you were on plugin 3.3.1-rc.2 or Hermes 2.3.1rc2, after upgrading also run `p
 | **Session debrief** | At session end, captures up to 5 session-level summaries. |
 | **Quota warning at ≥80%** | When monthly free-tier memories cross 80%, a one-line warning is injected at conversation start so you know before you hit the limit. |
 
-**Old flush files.** Releases before 3.5.0 could leave readable memory text in `<agent workspace>/.totalreclaw/flush/`. Nothing reads these files and forgetting a memory does not change them. The plugin makes them private and names their folders once in the gateway log. You can delete them.
+**Old flush files.** Releases before 3.5.0 could leave readable memory text in `<agent workspace>/.totalreclaw/flush/`. Nothing reads these files and forgetting a memory does not change them. The plugin makes them private and names their folders once in the gateway log. When the workspace or its `.totalreclaw` folder is a link, the plugin does not change the file rights: it names the folder and says that it was left readable. You can delete them.
 
 ---
 

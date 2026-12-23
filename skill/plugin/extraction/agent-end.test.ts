@@ -317,6 +317,22 @@ release();
 await Promise.all([running, reset]);
 assert(parts().filter((p) => p.includes('v2 is what')).length === 1, `one extraction of the last turn (${parts().length} prompts)`);
 
+// OpenClaw puts its metadata blocks on the newest user message only; a turn
+// later the history holds it without them (seen on 2026.6.11).
+const blocks = (id: number) => `Conversation info (untrusted metadata):\n\`\`\`json\n{\n  "message_id": "${id}"\n}\n\`\`\`\n\nSender (untrusted metadata):\n\`\`\`json\n{\n  "name": "Ann"\n}\n\`\`\`\n\n`;
+const host: Array<{ role: string; content: string }> = [];
+const hostTurn = async (tag: string, id: number) => {
+  const said = { role: 'user', content: `${tag} is what I tell you now` };
+  host.push({ role: 'user', content: blocks(id) + said.content }, { role: 'assistant', content: 'ok then' });
+  prompts = [];
+  await hooks.get('agent_end')!({ messages: [...host], success: true }, { sessionKey: 'host' });
+  host.splice(-2, 1, said);
+  return tags(prompts);
+};
+await hostTurn('m1', 1);
+await hostTurn('m2', 2);
+assert((await hostTurn('m3', 3)) === 'm3', 'metadata blocks of the host do not move the read mark');
+
 // A part does not end between a prompt and its reply.
 await turn('pair', 'w0');
 const pair = history.get('pair')!;
