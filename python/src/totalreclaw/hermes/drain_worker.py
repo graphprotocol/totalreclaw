@@ -9,7 +9,7 @@ This worker moves the drain off the session-start path:
 
 * One daemon thread per process, started idempotently by ``on_session_start``
   and after a finalize journals a batch (modelled on ``_MirrorWorker``).
-* One batch at a time (``drain_pending(limit=1)``), on a DEDICATED copy of the
+* One batch at a time (``claim_pending(limit=1)``), on a DEDICATED copy of the
   live state, so the live session's message buffer is never touched.
 * Honours the relay read pause and the read-failure backoff: it waits and
   drains nothing while reads are blocked.
@@ -21,14 +21,15 @@ This worker moves the drain off the session-start path:
   user was active within the last 20 s, so it drains between turns.
 * A batch that was queued again (reads paused again, LLM outage) is retried
   after a pause, a bounded number of times per run.
-* At-least-once: ``_drain_batches`` journals the batch back under a token
-  before any LLM work, so a kill mid-batch leaves it queued.
+* At-least-once: the batch is claimed, not removed, until its work is done,
+  so a kill mid-batch leaves it queued.
 
 ``TOTALRECLAW_PENDING_DRAIN_WORKER=off`` disables the worker; the session-start
 drain then runs inline as before.
 """
 from __future__ import annotations
 
+import atexit
 import copy
 import logging
 import os
@@ -39,7 +40,7 @@ from datetime import datetime, timezone
 from typing import Callable, Optional
 
 from totalreclaw import read_backoff
-from totalreclaw.agent.pending_drain import drain_pending, has_pending, pending_summary
+from totalreclaw.agent.pending_drain import claim_pending, has_pending, pending_summary, release_record
 
 logger = logging.getLogger(__name__)
 
@@ -158,6 +159,8 @@ class DrainWorker:
         self._thread: Optional[threading.Thread] = None
         self._wake = False
         self._stop = threading.Event()
+        self._claim = None
+        self._at_exit = False
 
     # ---- control ----------------------------------------------------
 
@@ -182,7 +185,16 @@ class DrainWorker:
                 logger.debug("pending-extract: worker not started: %s", exc)
                 return False
             self._thread = t
+            if not self._at_exit:
+                self._at_exit = True
+                atexit.register(self._give_back)
             return True
+
+    def _give_back(self) -> None:
+        """A normal exit in the middle of a batch is not a crash."""
+        claim, self._claim = self._claim, None
+        if claim:
+            release_record(claim[0], vault=claim[1])
 
     def stop(self, timeout: float = 5.0) -> None:
         self._stop.set()
@@ -223,7 +235,7 @@ class DrainWorker:
         """Drain batches one at a time until the queue is empty, a batch did
         not land (outage / reads paused again) or :meth:`stop` was called.
         Returns the number of messages that landed."""
-        from totalreclaw.agent.lifecycle import _owner_addresses
+        from totalreclaw.agent.lifecycle import _local_vault, _owner_addresses
 
         gap = _env_gap() if self._gap_s is None else self._gap_s
         window = (
@@ -241,7 +253,7 @@ class DrainWorker:
             while not self._stop.is_set():
                 client = live_state.get_client()
                 owners = _owner_addresses(live_state) if client is not None else []
-                if not owners or not has_pending(owners):
+                if not owners or not has_pending(owners, vault=_local_vault(live_state)):
                     break
                 wait = _blocked_for(client)
                 if wait is not None:
@@ -282,15 +294,19 @@ class DrainWorker:
         """Take the oldest batch and extract it on a dedicated state.
         ``None`` when the queue was empty; else ``(landed, ok)`` where ``ok``
         is False when the batch was queued again (reads paused, LLM outage)."""
+        from totalreclaw.agent.lifecycle import _local_vault
         from totalreclaw.hermes import hooks
 
-        batches = drain_pending(owners, with_meta=True, limit=1)
+        vault = _local_vault(live_state)
+        batches = claim_pending(owners, limit=1, vault=vault)
         if not batches:
             return None
         wstate = make_worker_state(live_state)
+        self._claim = (batches[0]["token"], vault)
         try:
             landed = hooks._drain_batches(wstate, batches)
         finally:
+            self._claim = None
             try:
                 wstate.clear_messages()
             except Exception:
@@ -299,7 +315,7 @@ class DrainWorker:
             getattr(wstate, "_extraction_requeued", False) is True
             or getattr(wstate, "_extraction_llm_outage", False) is True
         )
-        left, oldest = pending_summary(owners)
+        left, oldest = pending_summary(owners, vault=vault)
         logger.info(
             "pending-extract: drained 1, %d left, oldest %dm", left, _oldest_minutes(oldest),
         )

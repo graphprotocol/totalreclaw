@@ -75,12 +75,16 @@ pub(crate) fn py_get_compaction_system_prompt() -> &'static str {
 #[pyfunction]
 #[pyo3(name = "match_forgotten")]
 pub(crate) fn py_match_forgotten(
-    text: &str,
-    embedding_json: &str,
-    entries_json: &str,
+    text: &Bound<'_, PyString>,
+    embedding_json: &Bound<'_, PyString>,
+    entries_json: &Bound<'_, PyString>,
 ) -> PyResult<String> {
-    crate::forget_guard::match_forgotten_json(text, embedding_json, entries_json)
-        .map_err(PyValueError::new_err)
+    crate::forget_guard::match_forgotten_json(
+        &text.to_string_lossy(),
+        input(embedding_json)?,
+        input(entries_json)?,
+    )
+    .map_err(PyValueError::new_err)
 }
 
 /// Ids of the forgotten entries an explicit remember of ``text`` releases.
@@ -92,12 +96,16 @@ pub(crate) fn py_match_forgotten(
 #[pyfunction]
 #[pyo3(name = "forget_release_ids")]
 pub(crate) fn py_forget_release_ids(
-    text: &str,
-    embedding_json: &str,
-    entries_json: &str,
+    text: &Bound<'_, PyString>,
+    embedding_json: &Bound<'_, PyString>,
+    entries_json: &Bound<'_, PyString>,
 ) -> PyResult<String> {
-    crate::forget_guard::forget_release_ids_json(text, embedding_json, entries_json)
-        .map_err(PyValueError::new_err)
+    crate::forget_guard::forget_release_ids_json(
+        &text.to_string_lossy(),
+        input(embedding_json)?,
+        input(entries_json)?,
+    )
+    .map_err(PyValueError::new_err)
 }
 
 /// True when ``text`` is a note about deleting a memory ("User asked to

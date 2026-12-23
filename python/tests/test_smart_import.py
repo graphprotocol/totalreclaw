@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from typing import Optional
 from unittest.mock import AsyncMock, MagicMock
 
@@ -315,7 +316,7 @@ class TestImportEngineSmartImportIntegration:
         import totalreclaw.embedding as emb_mod
         monkeypatch.setattr(emb_mod, "get_embedding", lambda t: [0.1, 0.2, 0.3])
 
-    def test_skipped_chunks_never_reach_extractor(self) -> None:
+    def test_skipped_chunks_never_reach_extractor(self, caplog) -> None:
         """Chunks marked SKIP by triage must not hit ``llm_extract``."""
         chunks = _make_chunks(3)
         extracted_titles: list[str] = []
@@ -328,8 +329,12 @@ class TestImportEngineSmartImportIntegration:
         async def llm_completion(prompt: str) -> Optional[str]:
             if "describe who this user is" in prompt:
                 return _PROFILE_BATCH_RESPONSE
-            return _make_triage_response(3, skip_indices={1})
+            # The skip reason is model text about the conversation.
+            return _make_triage_response(3, skip_indices={1}).replace(
+                "matches skip pattern", "discusses their Zanzibar project"
+            )
 
+        caplog.set_level(logging.DEBUG, logger="totalreclaw")
         engine = ImportEngine(
             client=_fake_client(),
             llm_extract=llm_extract,
@@ -348,6 +353,7 @@ class TestImportEngineSmartImportIntegration:
         result = asyncio.run(engine._process_chunk_batch(parsed, offset=0, batch_size=3, start_ms=0))
 
         assert result.chunks_skipped == 1
+        assert "triage: skip" in caplog.text and "Zanzibar" not in caplog.text
         # Two extractor calls (chunk 0 and 2), chunk 1 was SKIP.
         assert len(extracted_titles) == 2
         assert result.smart_import == {

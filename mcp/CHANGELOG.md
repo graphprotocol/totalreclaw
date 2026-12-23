@@ -3,12 +3,15 @@
 ## [Unreleased]
 
 ### Fixed
+- **Pin and unpin keep the original `created_at` (#954).** They stamped the memory with the time of the change. Retype and set-scope now also keep the date of memories in a pre-v1 format. The new row's public outer timestamp is the old row's `createdAt` from the subgraph, never the date in the encrypted blob. Retype and set-scope keep the entity search tags, and the confidence and entities of pre-v1 memories. Pin, unpin, retype and set-scope keep `embedding_model_id` and the fields of v1 memories marked "1.x".
+
 - **A fresh `npm install` in `mcp/` loads again.** The `overrides.permissionless.ox` pin held `ox` at 0.14, and current `viem` releases need 0.16, so tests failed with `Cannot find module 'ox/MlDsa65'`. The override is removed. It only affected installs of this folder, not installs of the published package.
 
 ### Changed
 - Raise the viem minimum to 2.57.18.
 
 ### Security
+- Import does not read files from the TotalReclaw folder.
 - **The client signs only a sponsored call that it built itself.** A write stops, and nothing is signed, if the finished operation has no paymaster address.
 
 ## [3.8.0] - 2026-12-16

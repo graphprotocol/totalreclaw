@@ -47,6 +47,10 @@ from totalreclaw.agent.pending_drain import (
     enqueue_messages,
 )
 
+from tests.conftest import QUEUE_VAULT, queue_file, queue_text  # noqa: F401
+
+pytestmark = pytest.mark.usefixtures("queue_vault")
+
 
 @pytest.fixture
 def pending_path(tmp_path, monkeypatch):
@@ -147,9 +151,9 @@ def test_enqueue_persists_session_id_and_drain_with_meta_returns_it(pending_path
     owner = "0xabc0000000000000000000000000000000000001"
     msgs = [{"role": "user", "content": "Hi I'm Pedro from Porto."}]
 
-    assert enqueue_messages(owner, msgs, session_id="sess-original-123") is True
+    assert enqueue_messages(owner, msgs, session_id="sess-original-123", vault=QUEUE_VAULT) == "disk"
 
-    batches = drain_pending(owner, with_meta=True)
+    batches = drain_pending(owner, with_meta=True, vault=QUEUE_VAULT)
     assert len(batches) == 1
     assert batches[0]["messages"] == msgs
     assert batches[0]["session_id"] == "sess-original-123"
@@ -167,7 +171,7 @@ def test_drain_with_meta_legacy_record_yields_none_session(pending_path):
     }
     p.write_text(json.dumps(legacy) + "\n", encoding="utf-8")
 
-    batches = drain_pending(legacy["owner"], with_meta=True)
+    batches = drain_pending(legacy["owner"], with_meta=True, vault=QUEUE_VAULT)
     assert len(batches) == 1
     assert batches[0]["messages"] == legacy["messages"]
     assert batches[0]["session_id"] is None
@@ -178,9 +182,9 @@ def test_drain_without_meta_preserves_message_list_shape(pending_path):
     existing #148 / #169 callers and tests keep working."""
     owner = "0xabc0000000000000000000000000000000000003"
     msgs = [{"role": "user", "content": "hi"}]
-    enqueue_messages(owner, msgs, session_id="s1")
+    enqueue_messages(owner, msgs, session_id="s1", vault=QUEUE_VAULT)
 
-    drained = drain_pending(owner)
+    drained = drain_pending(owner, vault=QUEUE_VAULT)
     assert drained == [msgs]
 
 
@@ -200,7 +204,7 @@ def test_shutdown_enqueue_persists_source_session_id(pending_path):
 
     assert auto_extract(state, mode="turn") == []
 
-    batches = drain_pending(eoa, with_meta=True)
+    batches = drain_pending(eoa, with_meta=True, vault=QUEUE_VAULT)
     assert len(batches) == 1
     # Pre-fix this was absent/empty; the drained facts would then get the
     # NEXT session's id.
@@ -271,9 +275,9 @@ def test_drain_into_state_applies_per_batch_session_override(pending_path, monke
 
     eoa = "0xdeadbeef00000000000000000000000000000002"
     enqueue_messages(eoa, [{"role": "user", "content": "from-session-A"}],
-                     session_id="sess-A")
+                     session_id="sess-A", vault=QUEUE_VAULT)
     enqueue_messages(eoa, [{"role": "user", "content": "from-session-B"}],
-                     session_id="sess-B")
+                     session_id="sess-B", vault=QUEUE_VAULT)
 
     calls: list = []
 
