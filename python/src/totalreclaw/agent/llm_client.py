@@ -1262,6 +1262,23 @@ class LLMBalanceExhaustedError(RuntimeError):
     """
 
 
+#: Floor for ``max_tokens`` on Anthropic's Messages API (#917). Current Claude
+#: models think before they answer and thinking counts toward the limit, so an
+#: answer-sized limit can be used up before any text. A limit costs nothing when
+#: it is not used; the smallest output limit of a current model is 64,000.
+ANTHROPIC_MIN_MAX_TOKENS = 16_000
+
+
+class LLMTruncatedError(RuntimeError):
+    """The reply was cut off at a token limit: a failed call, not an empty answer."""
+
+    def __init__(self, model: str, max_tokens: int, reason: str = "max_tokens"):
+        super().__init__(
+            f"LLM reply cut off at a token limit (reason={reason}, model={model}, max_tokens={max_tokens}); "
+            "nothing was taken from it"
+        )
+
+
 async def chat_completion(
     config: LLMConfig,
     system_prompt: str,
@@ -1320,7 +1337,7 @@ async def chat_completion(
         attempt += 1
         try:
             if active.api_format == "anthropic":
-                return await _call_anthropic(active, system_prompt, user_prompt, max_tokens, temperature)
+                return await _call_anthropic(active, system_prompt, user_prompt, max_tokens)
             else:
                 # rc.24 F2: empty-content responses are surfaced with a
                 # WARN inside ``_call_openai`` (not silent INFO). The
@@ -1500,6 +1517,10 @@ async def chat_completion(
                 )
             await _asyncio.sleep(delay)
             continue
+        except LLMTruncatedError:
+            # Not retried (the same request would be cut off again) and never
+            # "no answer": callers must not treat it as an empty extraction.
+            raise
         except Exception as e:
             logger.warning("LLM call failed: %s", type(e).__name__)
             return None
@@ -1669,6 +1690,26 @@ _JSON_OBJECT_PROVIDER_HINTS: tuple[str, ...] = (
 )
 
 
+def _is_claude_via_openai_format(model: str) -> bool:
+    """Claude behind an OpenAI-format API such as OpenRouter, recognised by
+    "claude" anywhere in the model name: it thinks, rejects ``temperature`` and
+    needs the higher limit (#917)."""
+    return "claude" in model.lower()
+
+
+def _rejects_temperature(model: str) -> bool:
+    """OpenAI-format models that answer 400 to a ``temperature``.
+
+    Claude behind OpenRouter (#917) and OpenAI reasoning
+    models (``o*``, ``gpt-5*``, unprefixed or ``openai/``), the same rule as
+    the TypeScript clients.
+    """
+    if _is_claude_via_openai_format(model):
+        return True
+    vendor, _, name = model.lower().rpartition("/")
+    return vendor in ("", "openai") and re.match(r"o\d|gpt-5", name) is not None
+
+
 def _supports_json_object_response_format(base_url: str) -> bool:
     """Return True if this provider should be sent
     ``response_format: {"type": "json_object"}`` on extraction calls.
@@ -1762,6 +1803,11 @@ async def _call_openai(
         "temperature": temperature,
         "max_completion_tokens": max_tokens,
     }
+    if _rejects_temperature(config.model):
+        del body["temperature"]
+    claude = _is_claude_via_openai_format(config.model)
+    if claude:
+        body["max_completion_tokens"] = max(max_tokens, ANTHROPIC_MIN_MAX_TOKENS)
     if _supports_json_object_response_format(config.base_url):
         # Hint to the provider that we want valid JSON. Combined with
         # the system prompt's "Return JSON ..." instruction, this is
@@ -1829,9 +1875,35 @@ async def _call_openai(
             del body["thinking"]
             body["max_completion_tokens"] = max(max_tokens, _ALWAYS_THINKING_MIN_TOKENS)
             resp = await client.post(f"{config.base_url}/chat/completions", headers=headers, json=body)
+        # OpenRouter holds credit for the whole limit and answers 402 when the
+        # balance cannot cover it. Ask once more with the caller's own limit, so
+        # an account that worked before still does (#917).
+        if resp.status_code == 402 and claude and body["max_completion_tokens"] != max_tokens:
+            logger.info(
+                "HTTP 402 with max_completion_tokens=%d (model=%s); retrying with %d",
+                body["max_completion_tokens"], config.model, max_tokens,
+            )
+            body["max_completion_tokens"] = max_tokens
+            resp = await client.post(f"{config.base_url}/chat/completions", headers=headers, json=body)
         resp.raise_for_status()
         data = resp.json()
         choice = (data.get("choices") or [{}])[0]
+        if claude and choice.get("finish_reason") == "length":
+            # Never the same request again: once with twice the limit (#917).
+            body["max_completion_tokens"] *= 2
+            try:
+                retry = await client.post(f"{config.base_url}/chat/completions", headers=headers, json=body)
+                retry.raise_for_status()
+                second = retry.json()
+                # Only an answer with a stop reason replaces the cut-off one.
+                if (second.get("choices") or [{}])[0].get("finish_reason"):
+                    data, choice = second, second["choices"][0]
+            except (httpx.HTTPError, ValueError):
+                pass  # refused or unreachable: the reply stays cut off
+        if claude and choice.get("finish_reason") == "length":
+            error = LLMTruncatedError(config.model, body["max_completion_tokens"], "length")
+            logger.warning("%s", error)
+            raise error
         message = choice.get("message", {}) or {}
         content = message.get("content")
         if not content:
@@ -1899,26 +1971,56 @@ async def _call_anthropic(
     system_prompt: str,
     user_prompt: str,
     max_tokens: int,
-    temperature: float,
 ) -> Optional[str]:
+    # No ``temperature`` and no ``thinking``: current Claude models answer 400
+    # to some values of each, and no value works on every model (#917).
+    limit = max(max_tokens, ANTHROPIC_MIN_MAX_TOKENS)
     async with httpx.AsyncClient(timeout=_LLM_TIMEOUT) as client:
-        resp = await client.post(
-            f"{config.base_url}/messages",
-            headers={
-                "Content-Type": "application/json",
-                "x-api-key": config.api_key,
-                "anthropic-version": "2023-06-01",
-            },
-            json={
-                "model": config.model,
-                "max_tokens": max_tokens,
-                "temperature": temperature,
-                "system": system_prompt,
-                "messages": [{"role": "user", "content": user_prompt}],
-            },
-        )
+        body = {
+            "model": config.model,
+            "max_tokens": limit,
+            "system": system_prompt,
+            "messages": [{"role": "user", "content": user_prompt}],
+        }
+
+        async def post() -> httpx.Response:
+            return await client.post(
+                f"{config.base_url}/messages",
+                headers={
+                    "Content-Type": "application/json",
+                    "x-api-key": config.api_key,
+                    "anthropic-version": "2023-06-01",
+                },
+                json=body,
+            )
+
+        resp = await post()
+        # Claude 3.x and some compatible hosts cap output below the floor and
+        # answer 400. Ask once more with the caller's own limit (#917).
+        if resp.status_code == 400 and body["max_tokens"] != max_tokens and "max_tokens" in resp.text:
+            body = {**body, "max_tokens": max_tokens}
+            resp = await post()
         resp.raise_for_status()
         data = resp.json()
+        stop = data.get("stop_reason")
+        if stop == "max_tokens":
+            # Never the same request again: once with twice the limit. A model
+            # that refuses that leaves the reply cut off (#917).
+            body = {**body, "max_tokens": body["max_tokens"] * 2}
+            try:
+                retry = await post()
+                retry.raise_for_status()
+                second = retry.json()
+                if second.get("stop_reason"):
+                    data, stop = second, second["stop_reason"]
+            except (httpx.HTTPError, ValueError):
+                pass
+        if stop in ("max_tokens", "model_context_window_exceeded"):
+            error = LLMTruncatedError(config.model, body["max_tokens"], stop)
+            logger.warning("%s", error)
+            raise error
+        if stop == "refusal":
+            logger.warning("LLM reply ended with stop_reason=refusal")
         for block in data.get("content", []):
             if block.get("type") == "text":
                 return block.get("text")
