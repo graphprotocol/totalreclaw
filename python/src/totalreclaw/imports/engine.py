@@ -95,6 +95,7 @@ def _import_concurrency() -> int:
 # _MAX_BATCH_BYTES,IMPORT_MAX_BATCH_SIZE}`` keep working unchanged. The values
 # and the est>=real logic are byte-identical to the rc4 (internal#435) originals.
 from totalreclaw import forget_write  # noqa: E402
+from totalreclaw.agent.llm_client import LLMTruncatedError  # noqa: E402
 from totalreclaw.relay import RelayWriteQuotaExceeded  # noqa: E402
 from totalreclaw.write_gate import ledger_for, register_writes, store_unblocked  # noqa: E402
 from totalreclaw.operations import (  # noqa: E402,F401  (re-exports used by tests)
@@ -137,6 +138,7 @@ _IMPORT_PART_KEY = "__import_part__"
 _IMPORT_NO_KEY = "__import_no__"
 
 ALLOWANCE_USED_UP = "the monthly memory allowance is used up"
+CUT_OFF_ANSWER = "the model's reply was cut off (another model may help)"
 
 
 class ExtractionFailed(RuntimeError):
@@ -155,7 +157,7 @@ class EmptyExtractionAnswer(ExtractionFailed):
 
 
 class UnreadableExtractionAnswer(ExtractionFailed):
-    reason = "the model's answer could not be read"
+    reason = "the model's reply could not be read (another model may help)"
 
 
 def _part_key(client, source: str, chunk) -> str:
@@ -603,6 +605,7 @@ class ImportEngine:
                 not_finished=not_finished_message(
                     total_chunks - offset, 0, [NoExtractionModel.reason],
                 ),
+                open_reasons=[NoExtractionModel.reason],
                 duration_ms=_now_ms() - start_ms,
             )
 
@@ -708,9 +711,8 @@ class ImportEngine:
                 logger.warning(
                     "import: could not check the old import list (%s)", type(exc).__name__,
                 )
-                message = not_finished_message(total_chunks - offset, 0, [
-                    "the vault could not be checked against an older import list",
-                ])
+                reason = "the vault could not be checked against an older import list"
+                message = not_finished_message(total_chunks - offset, 0, [reason])
                 return BatchImportResult(
                     success=False,
                     batch_offset=offset,
@@ -724,6 +726,7 @@ class ImportEngine:
                     errors=[message],
                     chunks_open=total_chunks - offset,
                     not_finished=message,
+                    open_reasons=[reason],
                     duration_ms=_now_ms() - start_ms,
                 )
         imported_convs = load_imported_conversations(source, account) if source else set()
@@ -821,6 +824,7 @@ class ImportEngine:
                 extraction_failures += 1
                 failed_parts[global_index] = (
                     res.reason if isinstance(res, ExtractionFailed)
+                    else CUT_OFF_ANSWER if isinstance(res, LLMTruncatedError)
                     else f"extraction failed ({type(res).__name__})"
                 )
                 if len(errors) < 20:
@@ -1019,6 +1023,7 @@ class ImportEngine:
             facts_not_stored=facts_not_stored,
             quota_exceeded=quota_refused,
             not_finished=not_finished,
+            open_reasons=list(dict.fromkeys(reasons)),
             chunks_already_imported=chunks_already_imported,
             sensitive_left_out=sum(sensitive.values()),
             sensitive_categories=sensitive,

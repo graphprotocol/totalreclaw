@@ -164,7 +164,7 @@ def _make_extractor(state: "PluginState"):
 
         # v1 parser returns facts with source/scope/reasoning populated.
         parsed = parse_facts_response(response)
-        if not parsed and not _is_readable_answer(response):
+        if not _is_whole_answer(response, bool(parsed)):
             raise UnreadableExtractionAnswer()
         return [
             {
@@ -182,24 +182,36 @@ def _make_extractor(state: "PluginState"):
     return extract
 
 
-def _is_readable_answer(response: str) -> bool:
-    """Whether an answer that gave no facts is one that says "no facts": JSON
-    with a fact list (or a fact the parser filtered out). Prose, a refusal or
-    broken JSON is not, and the part stays open (#1064)."""
+def _is_whole_answer(response: str, has_facts: bool) -> bool:
+    """Whether the answer is complete and is a fact list, so that the part can
+    be finished with what it gave (#1064). Prose, a refusal, an error object
+    and a cut-off answer are not: the part stays open."""
     text = re.sub(
         r"<think(?:ing)?>[\s\S]*?</think(?:ing)?>", "", response, flags=re.IGNORECASE
-    )
-    for pattern in (r"\[[\s\S]*\]", r"\{[\s\S]*\}"):
-        found = re.search(pattern, text)
-        if not found:
-            continue
+    ).strip()
+    if re.search(r"<think(?:ing)?>", text, flags=re.IGNORECASE):
+        return False
+    text = re.sub(r"\n?```$", "", re.sub(r"^```(?:json)?\n?", "", text)).strip()
+
+    def is_objects(value: object) -> bool:
+        return isinstance(value, list) and all(isinstance(v, dict) for v in value)
+
+    try:
+        value = json.loads(text)
+    except ValueError:
+        # Words around a complete object with a fact list.
+        found = re.search(r"\{[\s\S]*\}", text)
         try:
-            value = json.loads(found.group(0))
+            value = json.loads(found.group(0)) if found else None
         except ValueError:
-            continue
-        if isinstance(value, list) or "facts" in value or "text" in value:
-            return True
-    return False
+            return False
+        return isinstance(value, dict) and is_objects(value.get("facts"))
+    if is_objects(value):
+        return True
+    if not isinstance(value, dict):
+        return False
+    # One fact without a wrapper counts only when it gave a fact.
+    return is_objects(value.get("facts")) or (has_facts and "facts" not in value)
 
 
 def _make_llm_completion(state: "PluginState"):
@@ -916,6 +928,7 @@ async def _run_import_batches(
     eta_ms = 0
     chunks_open = 0
     facts_not_stored = 0
+    open_reasons: list[str] = []
     open_errors: list[str] = []
     already_imported = 0
     sensitive: dict[str, int] = {}
@@ -965,6 +978,7 @@ async def _run_import_batches(
             facts_not_stored += result.facts_not_stored
             already_imported += result.chunks_already_imported
             sensitive = _add_counts(sensitive, result.sensitive_categories)
+            open_reasons = list(dict.fromkeys(open_reasons + result.open_reasons))
             if result.not_finished:
                 open_errors = list(dict.fromkeys(open_errors + result.errors))[:20]
             # #457b (c): re-read before checkpointing — a reap DURING the batch
@@ -1016,7 +1030,6 @@ async def _run_import_batches(
         # Mark complete — only if still running (a reap wins). "completed" only
         # when nothing is open (#1064).
         from totalreclaw.imports.engine import (
-            ALLOWANCE_USED_UP,
             left_out_message,
             not_finished_message,
         )
@@ -1024,10 +1037,7 @@ async def _run_import_batches(
         is_open = bool(chunks_open or facts_not_stored)
         if is_open:
             # The totals over all batches, in front of the per-batch lines.
-            used_up = any(ALLOWANCE_USED_UP in e for e in open_errors)
-            summary = not_finished_message(
-                chunks_open, facts_not_stored, [ALLOWANCE_USED_UP] if used_up else [],
-            )
+            summary = not_finished_message(chunks_open, facts_not_stored, open_reasons)
             open_errors = list(dict.fromkeys([summary] + open_errors))
         s = read_import_state(import_id)
         if s and s.status == "running":

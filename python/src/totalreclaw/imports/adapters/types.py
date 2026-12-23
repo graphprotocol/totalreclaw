@@ -143,6 +143,7 @@ class BatchImportResult:
     facts_not_stored: int = 0
     quota_exceeded: bool = False
     not_finished: Optional[str] = None
+    open_reasons: list = field(default_factory=list)
     chunks_already_imported: int = 0
     # Extracted memories the sensitive-data check left out (not in
     # ``dups_skipped``), per category, and the sentence for the user.

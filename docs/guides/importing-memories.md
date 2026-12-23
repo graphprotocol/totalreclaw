@@ -157,7 +157,7 @@ There is no distinction between "imported" and "native" memories after import. T
 
 In Hermes, an import is "completed" only when every part of the export was extracted and every extracted memory is in your vault. It stays open when:
 
-- no model is configured, the model gives no usable answer, or the model call fails,
+- no model is configured, the model call fails, or the model's reply is cut off or cannot be read (another model may help),
 - your monthly memory allowance ends during the import, or
 - a write fails.
 

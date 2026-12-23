@@ -5,6 +5,7 @@ import asyncio
 import json
 import re
 from collections import Counter
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -362,3 +363,31 @@ def test_status_says_how_many_parts_were_already_imported(env):
             _engine(client, Extractor()), "chatgpt", "x", None, imp, {"total_chunks": 4},
         ))
     assert ist.read_import_state("second").already_imported == 4
+
+
+def test_the_answer_says_that_the_reply_could_not_be_read(env, monkeypatch):
+    chunks, _vault, client = env
+    chunks[:] = _chunks(1, 1)
+    r = _run(client, _real_extractor(monkeypatch, "Sure, here are some thoughts."))
+    assert "reply could not be read (another model may help)" in r.not_finished
+
+
+def test_the_background_summary_keeps_the_reason(env, monkeypatch):
+    chunks, _vault, client = env
+    chunks[:] = _chunks(2, 12)
+    client.export_all = AsyncMock(side_effect=RuntimeError("down"))
+    Path(ist.IMPORT_STATE_DIR).mkdir(parents=True, exist_ok=True)
+    (Path(ist.IMPORT_STATE_DIR) / "imported-conversations-chatgpt.json").write_text('["c0"]')
+    notes = AsyncMock()
+    monkeypatch.setattr(tools, "_persist_import_memory", notes)
+
+    async def go():
+        it._spawn_background_import(
+            _state(client), _engine(client, Extractor()), "chatgpt", "x", None, "imp1",
+            {"total_chunks": 24, "num_batches": 4, "batch_size": 6, "estimated_minutes": 1},
+        )
+        while it._BG_TASKS:
+            await asyncio.sleep(0.01)
+
+    asyncio.run(go())
+    assert "older import list" in notes.await_args_list[-1].kwargs["text"]
