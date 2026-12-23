@@ -18,6 +18,7 @@ import { createPublicClient, http, type Hex, type Address, type Chain, type Loca
 import { getClientId } from '../client-id.js';
 import { markUserOpSent, userOpSends } from '../forget/submit-outcome.js';
 import { sponsoredOnly } from './sponsored-only.js';
+import { isCreated, noteCreated, withDeployRetry } from './deploy-state.js';
 import { entryPoint07Address } from 'viem/account-abstraction';
 import { mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
 import { gnosis, baseSepolia, foundry } from 'viem/chains';
@@ -158,6 +159,51 @@ export async function submitFactOnChain(
   protobufPayload: Buffer,
   config: SubgraphStoreConfig,
 ): Promise<{ txHash: string; userOpHash: string; success: boolean }> {
+  return retryOnDeployState(config, () => sendFactOnce(protobufPayload, config));
+}
+
+/** Names the account on its chain; one owner has one Smart Account. */
+function accountKey(config: SubgraphStoreConfig): string {
+  return `${config.chainId}:${resolveOwnerAccount(config).address}`;
+}
+
+/** One more try when the relay disagrees about whether the account exists (#1060). */
+async function retryOnDeployState<T>(config: SubgraphStoreConfig, submit: () => Promise<T>): Promise<T> {
+  // Without credentials `submit` reports what is missing.
+  if (!config.mnemonic && !config.ownerPrivateKeyHex) return submit();
+  return withDeployRetry(
+    accountKey(config),
+    async () => {
+      const account = await toSimpleSmartAccount({
+        // @ts-ignore - viem/permissionless type intersection conflict
+        client: createPublicClient({
+          chain: getChainFromId(config.chainId),
+          transport: http(undefined, { fetchFn: boundedFetch() }),
+        }),
+        owner: resolveOwnerAccount(config),
+        entryPoint: {
+          address: (config.entryPointAddress || entryPoint07Address) as Address,
+          version: '0.7',
+        },
+      });
+      return account.isDeployed();
+    },
+    submit,
+  );
+}
+
+/** A Smart Account known to exist gets no creation data, whatever the chain read says. */
+function knownDeployState<A extends { getFactoryArgs: () => Promise<any> }>(account: A, config: SubgraphStoreConfig): A {
+  if (isCreated(accountKey(config))) {
+    account.getFactoryArgs = async () => ({ factory: undefined, factoryData: undefined });
+  }
+  return account;
+}
+
+async function sendFactOnce(
+  protobufPayload: Buffer,
+  config: SubgraphStoreConfig,
+): Promise<{ txHash: string; userOpHash: string; success: boolean }> {
   if (!config.relayUrl) {
     throw new Error('Relay URL is required for on-chain submission');
   }
@@ -217,7 +263,7 @@ export async function submitFactOnChain(
 
   // 5. Create smart account client wired to relay bundler + paymaster
   const smartAccountClient = createSmartAccountClient({
-    account: sponsoredOnly(smartAccount),
+    account: knownDeployState(sponsoredOnly(smartAccount), config),
     chain,
     bundlerTransport: authTransport,
     // Paymaster sponsorship proxied through relay to Pimlico
@@ -256,6 +302,7 @@ export async function submitFactOnChain(
     .catch((err: unknown) => {
       throw markUserOpSent(err);
     });
+  noteCreated(accountKey(config));
 
   return {
     txHash: receipt.receipt.transactionHash,
@@ -274,6 +321,15 @@ export async function submitFactOnChain(
  * Falls back to single-fact path for batches of 1 (no multicall overhead).
  */
 export async function submitFactBatchOnChain(
+  protobufPayloads: Buffer[],
+  config: SubgraphStoreConfig,
+): Promise<{ txHash: string; userOpHash: string; success: boolean; batchSize: number }> {
+  // An empty batch sends nothing; a batch of one has its own retry.
+  if (protobufPayloads.length < 2) return sendBatchOnce(protobufPayloads, config);
+  return retryOnDeployState(config, () => sendBatchOnce(protobufPayloads, config));
+}
+
+async function sendBatchOnce(
   protobufPayloads: Buffer[],
   config: SubgraphStoreConfig,
 ): Promise<{ txHash: string; userOpHash: string; success: boolean; batchSize: number }> {
@@ -337,7 +393,7 @@ export async function submitFactBatchOnChain(
   });
 
   const smartAccountClient = createSmartAccountClient({
-    account: sponsoredOnly(smartAccount),
+    account: knownDeployState(sponsoredOnly(smartAccount), config),
     chain,
     bundlerTransport: authTransport,
     paymaster: pimlicoClient,
@@ -365,6 +421,7 @@ export async function submitFactBatchOnChain(
     .catch((err: unknown) => {
       throw markUserOpSent(err);
     });
+  noteCreated(accountKey(config));
 
   return {
     txHash: receipt.receipt.transactionHash,

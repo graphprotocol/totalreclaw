@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SharedForgottenList } from './forget-ledger.js';
-import { digestStop, forgottenRows, guardedStore, sendGuarded, writeGuard } from './forget-write-guard.js';
+import { digestStop, forgottenRows, guardedStore, hiddenRows, sendGuarded, writeGuard } from './forget-write-guard.js';
 import { groupAndStoreAdaptive } from '../subgraph/batch-sizing.js';
 import { RecentWrites } from '../forget/recent-writes.js';
 import { maybeInjectDigest, recompileDigest } from '../digest/digest-sync.js';
@@ -298,6 +298,34 @@ tests.push(['memory_save says so when the list cannot be read', async () => {
   const l = new SharedForgottenList(dir, `0x${'ab'.repeat(20)}`, Buffer.alloc(32, 1));
   const out = await guardedStore(async () => ({ ok: true, stored: 1 }), () => l)({ text: PIZZA });
   assert.match(String((out.details as { forgotten_check?: string })?.forgotten_check), /cannot be read/);
+}]);
+
+tests.push(['search, get and the existing-memories block leave out forgotten and removed rows', () => {
+  const writes = new RecentWrites();
+  const owner = `0x${'ab'.repeat(20)}`;
+  writes.recordTombstone(owner, 'gone');
+  const doc = (text: string) => JSON.stringify({ id: 'r', text, type: 'claim', source: 'user', schema_version: '1.0', created_at: '2026-01-01T00:00:00Z' });
+  const rows = [
+    { id: 'a', plaintext: doc(SCUBA) },
+    { id: `${owner}:gone`, plaintext: doc(PIZZA) }, // the form a V2 subgraph returns
+    { id: 'c', plaintext: doc(PIZZA) },
+  ];
+  assert.deepEqual([...hiddenRows(owner, rows, list(SCUBA), writes)].sort(), [0, 1]);
+}]);
+
+tests.push(['the last check sees a forgotten text in the reasoning', () => {
+  const l = list();
+  const guard = writeGuard(l);
+  const fact = { text: PIZZA, type: 'claim', importance: 8, action: 'ADD', reasoning: SCUBA } as never;
+  l.add({ id: 'x', text: SCUBA });
+  assert.equal(guard.blocks(fact, null, ''), true);
+  const l2 = list();
+  const queued = writeGuard(l2);
+  queued.queued('n', 0, 1, fact, null, '');
+  l2.add({ id: 'x', text: SCUBA });
+  const payloads: unknown[] = ['p'];
+  queued.recheck(payloads, ['fact'], [{ id: 'n' }]);
+  assert.deepEqual(payloads, []);
 }]);
 
 let failed = 0;

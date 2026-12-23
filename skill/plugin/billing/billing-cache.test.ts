@@ -456,6 +456,35 @@ function resetCache(): void {
 }
 
 // ---------------------------------------------------------------------------
+// An answer without a valid routing pair and the saved pair (#953)
+// ---------------------------------------------------------------------------
+
+{
+  const { setBillingCacheReadOnly, resetBillingCacheReadOnlyForTests } = await import('./billing-cache.js');
+  const saved = { tier: 'free', free_writes_used: 0, free_writes_limit: 250, chain_id: 100, data_edge_address: STAGING_DATA_EDGE };
+  const noRouting: BillingCache = { tier: 'free', free_writes_used: 1, free_writes_limit: 250, checked_at: Date.now() };
+  const reset = () => {
+    resetCache();
+    __resetChainIdOverrideForTests();
+    __resetDataEdgeAddressOverrideForTests();
+    fs.mkdirSync(path.dirname(BILLING_CACHE_PATH), { recursive: true });
+    fs.writeFileSync(BILLING_CACHE_PATH, JSON.stringify({ ...saved, checked_at: Date.now() - 30 * BILLING_CACHE_TTL }));
+  };
+
+  reset();
+  writeBillingCache(noRouting);
+  const after = JSON.parse(fs.readFileSync(BILLING_CACHE_PATH, 'utf-8'));
+  assert(after.data_edge_address === STAGING_DATA_EDGE && after.chain_id === 100, 'the saved pair is kept whatever its age');
+  assert(getSubgraphConfig().dataEdgeAddress === STAGING_DATA_EDGE, 'and applied');
+
+  reset();
+  setBillingCacheReadOnly();
+  writeBillingCache(noRouting);
+  resetBillingCacheReadOnlyForTests();
+  assert(getSubgraphConfig().dataEdgeAddress === WASM_DEFAULT_DATA_EDGE, 'read-only: the pair of the shared cache is not borrowed');
+}
+
+// ---------------------------------------------------------------------------
 // Cleanup + summary
 // ---------------------------------------------------------------------------
 
