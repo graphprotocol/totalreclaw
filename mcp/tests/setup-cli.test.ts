@@ -135,7 +135,7 @@ describe('Setup CLI - a credentials file that cannot be read', () => {
   });
 
   it.each([
-    ['mnemonic', holding(TEST_MNEMONIC, { userId: 'old' })],
+    ['mnemonic', holding(TEST_MNEMONIC, { userId: 'u', serverUrl: 'http://x' })],
     ['recovery_phrase', JSON.stringify({ recovery_phrase: TEST_MNEMONIC })],
   ])('keeps no copy when the new file holds the same phrase (%s)', (_label, content) => {
     fs.writeFileSync(file, content);
@@ -211,6 +211,8 @@ describe('Setup CLI - a credentials file that cannot be read', () => {
   it.each([
     ['another field', holding(TEST_MNEMONIC, { signingKey: 'x' })],
     ['another salt', holding(TEST_MNEMONIC, { salt: 'ff'.repeat(32) })],
+    ['another server address', holding(TEST_MNEMONIC, { serverUrl: 'http://my.own.server' })],
+    ['another user id', holding(TEST_MNEMONIC, { userId: 'another-user' })],
     ['the phrase named twice', `{"mnemonic":"${OTHER}","mnemonic":"${TEST_MNEMONIC}"}`],
   ])('keeps the copy of a file with %s', (_label, content) => {
     fs.writeFileSync(file, content);

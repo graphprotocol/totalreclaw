@@ -19,7 +19,7 @@ for (const model of ['o3-mini', 'o4-mini', 'gpt-5', 'gpt-5-mini']) {
     assert.equal('temperature' in b, false);
     assert.equal((b.response_format as any).type, 'json_schema');
     assert.equal((b.response_format as any).json_schema.strict, true);
-    assert.equal(b.max_completion_tokens, 2000);
+    assert.equal(b.max_completion_tokens, 16_000);
   });
 }
 ok('OpenAI non-reasoning model (gpt-4o-mini): no reasoning_effort, temperature kept', () => {

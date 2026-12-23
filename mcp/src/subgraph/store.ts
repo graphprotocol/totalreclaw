@@ -159,7 +159,7 @@ export async function submitFactOnChain(
   protobufPayload: Buffer,
   config: SubgraphStoreConfig,
 ): Promise<{ txHash: string; userOpHash: string; success: boolean }> {
-  return retryOnDeployState(config, () => sendFactOnce(protobufPayload, config));
+  return retryOnDeployState(config, (cfg) => sendFactOnce(protobufPayload, cfg));
 }
 
 /** Names the account on its chain; one owner has one Smart Account. */
@@ -168,27 +168,20 @@ function accountKey(config: SubgraphStoreConfig): string {
 }
 
 /** One more try when the relay disagrees about whether the account exists (#1060). */
-async function retryOnDeployState<T>(config: SubgraphStoreConfig, submit: () => Promise<T>): Promise<T> {
+async function retryOnDeployState<T>(
+  config: SubgraphStoreConfig,
+  submit: (config: SubgraphStoreConfig) => Promise<T>,
+): Promise<T> {
   // Without credentials `submit` reports what is missing.
-  if (!config.mnemonic && !config.ownerPrivateKeyHex) return submit();
-  return withDeployRetry(
-    accountKey(config),
-    async () => {
-      const account = await toSimpleSmartAccount({
-        // @ts-ignore - viem/permissionless type intersection conflict
-        client: createPublicClient({
-          chain: getChainFromId(config.chainId),
-          transport: http(undefined, { fetchFn: boundedFetch() }),
-        }),
-        owner: resolveOwnerAccount(config),
-        entryPoint: {
-          address: (config.entryPointAddress || entryPoint07Address) as Address,
-          version: '0.7',
-        },
-      });
-      return account.isDeployed();
-    },
-    submit,
+  if (!config.mnemonic && !config.ownerPrivateKeyHex) return submit(config);
+  return withDeployRetry(accountKey(config), (sending) =>
+    submit({
+      ...config,
+      beforeSend: () => {
+        sending();
+        config.beforeSend?.();
+      },
+    }),
   );
 }
 
@@ -324,9 +317,7 @@ export async function submitFactBatchOnChain(
   protobufPayloads: Buffer[],
   config: SubgraphStoreConfig,
 ): Promise<{ txHash: string; userOpHash: string; success: boolean; batchSize: number }> {
-  // An empty batch sends nothing; a batch of one has its own retry.
-  if (protobufPayloads.length < 2) return sendBatchOnce(protobufPayloads, config);
-  return retryOnDeployState(config, () => sendBatchOnce(protobufPayloads, config));
+  return retryOnDeployState(config, (cfg) => sendBatchOnce(protobufPayloads, cfg));
 }
 
 async function sendBatchOnce(
@@ -339,7 +330,7 @@ async function sendBatchOnce(
 
   // Single fact — use standard path (avoids multicall overhead)
   if (protobufPayloads.length === 1) {
-    const result = await submitFactOnChain(protobufPayloads[0], config);
+    const result = await sendFactOnce(protobufPayloads[0], config);
     return { ...result, batchSize: 1 };
   }
 

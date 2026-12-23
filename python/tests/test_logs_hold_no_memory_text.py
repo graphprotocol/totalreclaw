@@ -173,6 +173,7 @@ async def test_remember_tool(logs):
     state, _client = _state()
     await tools.remember(
         {"text": f"I will call totalreclaw_forget for the {SECRET} entry."}, state)
+    state._extraction_works = True
     with patch.object(state, "manual_remember_is_dup_of_pending", return_value=True), \
          patch("totalreclaw.embedding.get_embedding", side_effect=RuntimeError(SECRET)):
         await tools.remember({"text": f"User lives in {SECRET}."}, state)

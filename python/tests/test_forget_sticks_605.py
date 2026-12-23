@@ -488,6 +488,7 @@ def test_remember_suppressed_by_f7_still_releases(env):
     from totalreclaw.hermes import tools
 
     state, client, vault = _two_entry_ledger(env)
+    state._extraction_works = True
     with patch.object(state, "manual_remember_is_dup_of_pending", return_value=True):
         out = _remember_confirmed(state, {"text": H13_REMEMBER})
     assert out["suppressed"] == "duplicate_of_pending_auto_extract"
