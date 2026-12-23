@@ -280,8 +280,14 @@ def read_most_recent_import(max_age_hours: int = 48) -> Optional[ImportState]:
         return None
 
 
+def is_incomplete(state: ImportState) -> bool:
+    """The import ran to its end and left something out (#1064)."""
+    return state.status == "failed" and bool(state.chunks_open or state.facts_not_stored)
+
+
 def read_completed_unannounced_imports() -> List[ImportState]:
-    """Return completed imports the agent has not yet proactively reported.
+    """Return finished imports the agent has not yet proactively reported:
+    completed ones, and ones that ended with parts left (#1064).
 
     Used by the Hermes ``pre_llm_call`` hook to inject a one-shot
     "import finished" note so the agent tells the user without being asked.
@@ -289,7 +295,7 @@ def read_completed_unannounced_imports() -> List[ImportState]:
     out: List[ImportState] = []
     try:
         for state in iter_import_state_records():
-            if state.status == "completed" and not state.announced:
+            if (state.status == "completed" or is_incomplete(state)) and not state.announced:
                 out.append(state)
     except Exception:
         pass  # best-effort — state dir missing/unreadable yields no imports

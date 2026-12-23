@@ -139,3 +139,39 @@ def test_a_note_is_still_told_when_the_file_is_there(forgot, tmp_path):  # noqa:
         _drain(client, state, queue)
     assert "q1" in queue.take_given_up_notice()
     assert queue.take_given_up_notice() is None and SCUBA not in str(queue._load())
+
+
+def test_a_yes_to_the_request_question_is_never_left_to_auto_extraction(env, monkeypatch):  # noqa: F811
+    state, client, vault = env
+    monkeypatch.setattr(state, "manual_remember_is_dup_of_pending", lambda t: True)
+    state._extraction_works = True
+    monkeypatch.setattr(
+        "totalreclaw.forget_write.core_check", lambda *a: {"decision": "request", "id": "f1"})
+    _, first = _ask(state, None, {}, SCUBA)
+    _, second = _ask(state, first["confirm_token"], {}, SCUBA)
+    assert not second.get("suppressed"), second
+
+
+def test_a_note_told_while_waiting_for_the_lock_is_not_told_again(forgot, tmp_path):  # noqa: F811
+    from contextlib import contextmanager
+
+    from totalreclaw.agent import pending_store
+
+    client, state, vault = forgot
+    queue = _queued_on_chain(client, vault, tmp_path)
+    client.fact_removed = AsyncMock(return_value=False)
+    client.forget = AsyncMock(return_value=ForgetResult(success=False, fact_id="q1"))
+    for _ in range(5):
+        _drain(client, state, queue)
+    real = queue._file.lock
+    notes = {pending_store._note_key(e) for e in queue._load() if pending_store._given_up(e)}
+    assert notes
+
+    @contextmanager
+    def told_by_another_turn():
+        with real():
+            pending_store._TOLD[str(queue.path)] = notes
+            yield
+
+    queue._file.lock = told_by_another_turn
+    assert queue.take_given_up_notice() is None

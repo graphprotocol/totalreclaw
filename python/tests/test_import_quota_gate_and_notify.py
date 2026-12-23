@@ -448,3 +448,24 @@ async def test_persist_import_memory_swallows_remember_failure(monkeypatch):
     monkeypatch.setattr(tools, "remember", _boom)
     # Must not raise.
     await tools._persist_import_memory(state, text="x", importance=7)
+
+
+@pytest.mark.asyncio
+async def test_an_incomplete_import_is_told_until_it_is_asked_about(tmp_path, monkeypatch):
+    _redirect_state_dir(tmp_path, monkeypatch)
+    from totalreclaw.hermes import hooks, import_tools
+
+    write_import_state(ImportState(
+        import_id="part1", source="gemini", status="failed",
+        started_at=_now_iso(), last_updated=_now_iso(), facts_stored=5, chunks_open=2,
+        errors=["2 parts are not imported. Run the same import again to continue."],
+    ))
+    write_import_state(ImportState(
+        import_id="broken", source="claude", status="failed",
+        started_at=_now_iso(), last_updated=_now_iso(),
+    ))
+    state = _configured_state(monkeypatch)
+    ctx = hooks.pre_llm_call(state, user_message="hello", is_first_turn=False)["context"]
+    assert "NOT complete" in ctx and "Run the same import again" in ctx and "claude" not in ctx
+    await import_tools.import_status({"import_id": "part1"}, state)
+    assert read_completed_unannounced_imports() == []

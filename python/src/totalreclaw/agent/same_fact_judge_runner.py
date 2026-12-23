@@ -57,6 +57,8 @@ JUDGE_MAX_PART_CALLS = 4
 #: With less than this left in the cycle budget no such question is started: the
 #: write gate's questions come after them.
 JUDGE_PART_RESERVE_S = 8.0
+#: Such a call gets no less than this, outside the reserve.
+JUDGE_PART_MIN_S = 3.0
 #: Max calls in flight at once.
 JUDGE_MAX_PARALLEL = 4
 #: Output token limit of one call.
@@ -125,6 +127,7 @@ class JudgeBudget:
         #: (the part limit or the time). Shown in the summary when non-zero.
         self.parts_unchecked = 0
         self._min_remaining_s = JUDGE_MIN_REMAINING_S
+        self._held_back_s = 0.0
 
     def reserve(self) -> Optional[float]:
         """Reserve one call. Returns its timeout in seconds, or ``None`` when
@@ -147,16 +150,25 @@ class JudgeBudget:
         about sentence parts. The cycle deadline stays shared, and
         :data:`JUDGE_PART_RESERVE_S` of it is left to the later questions."""
         saved = self.calls, self.max_calls, self.cap_reason, self._cap_logged
-        self.calls, self.max_calls = 0, JUDGE_MAX_PART_CALLS
+        # What the main cap has left, and never less than the small cap.
+        self.calls, self.max_calls = 0, max(JUDGE_MAX_PART_CALLS, self.max_calls - self.calls)
         if self.cap_reason == "calls":
             self.cap_reason = None
         self._cap_logged = True  # the line is about the main cap
-        self._min_remaining_s = JUDGE_PART_RESERVE_S
+        self._held_back_s, self._min_remaining_s = JUDGE_PART_RESERVE_S, JUDGE_PART_MIN_S
         try:
             yield
         finally:
-            self._min_remaining_s = JUDGE_MIN_REMAINING_S
+            self._held_back_s, self._min_remaining_s = 0.0, JUDGE_MIN_REMAINING_S
             self.calls, self.max_calls, self.cap_reason, self._cap_logged = saved
+
+    def has_part_time(self) -> bool:
+        """Whether a question about a sentence part could still be started.
+        Does not start the cycle's clock."""
+        if self._started is None:
+            return True
+        left = self.cycle_budget_s - (self._clock() - self._started) - JUDGE_PART_RESERVE_S
+        return left >= JUDGE_PART_MIN_S
 
     def reserve_update_check(self) -> Optional[float]:
         """Like :meth:`reserve`, for the second question about an ``UPDATE``. It
@@ -174,7 +186,8 @@ class JudgeBudget:
         if self._started is None:
             self._started = now
         remaining = self.cycle_budget_s - (now - self._started)
-        return None if remaining < self._min_remaining_s else min(self.call_timeout_s, remaining)
+        left = remaining - self._held_back_s
+        return None if left < self._min_remaining_s else min(self.call_timeout_s, left)
 
     def log_cap_hit(self) -> None:
         """Log, once per cycle, that the call cap or the cycle deadline stopped
