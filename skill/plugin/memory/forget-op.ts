@@ -10,6 +10,7 @@ import { copiesForgotten, ForgottenList, mayForget, type GuardCore } from '../fo
 import { RecentWrites, recordSubmittedPayloads } from '../forget/recent-writes.js';
 import { submitOutcome } from '../forget/submit-outcome.js';
 import { completeForget, createSerial, type SweepCore, type SweepCrypto, type VaultRow } from '../forget/sweep.js';
+import { pinConfirmations } from './pin-confirm.js';
 import { forgetNotFoundResponse, RelayReadBlocked } from '../forget/shims.js';
 import { ownPayloadId } from '../subgraph/fact-ids.js';
 import { PROTOBUF_VERSION_V4, type FactPayload } from '../subgraph/subgraph-store.js';
@@ -26,6 +27,12 @@ export interface ForgetOpDeps {
   /** One atomic UserOp. */
   submit(payloads: FactPayload[]): Promise<{ success: boolean; txHash: string }>;
   isQuotaError(error: unknown): boolean;
+  /** How many entries saving has taken off the full forgotten list so far. */
+  listDropped?(): number;
+  /** The list to use instead of the process's own. */
+  list?: ForgottenList;
+  /** False when a forgotten fact is not on disk: the forget is then not complete. */
+  listSaved?(): boolean;
   log?(line: string): void;
 }
 
@@ -41,9 +48,6 @@ const named = (p: FactPayload): FactPayload => ({
 
 /** What this process wrote lately: the subgraph may not show it yet. */
 export const recentWrites = new RecentWrites();
-
-/** The process's forgotten lists, one per account: forget and curation share them. */
-export const forgottenLists = new Map<string, ForgottenList>();
 
 function listFor(lists: Map<string, ForgottenList>, owner: string): ForgottenList {
   const key = owner.toLowerCase();
@@ -62,7 +66,7 @@ export function guardCuration<D extends {
   fetchFactById(id: string): Promise<unknown>;
   submitBatch(payloads: Buffer[]): Promise<unknown>;
   encryptBlob?(plaintext: string): string;
-}>(deps: D, writes = recentWrites, lists = forgottenLists): D & { written?(rows: FactPayload[]): void } {
+}>(deps: D, writes = recentWrites, saved: ForgottenList | null = null): D & { written?(rows: FactPayload[]): void } {
   let target = '';
   let copy = ''; // the text of the new row
   const encrypt = deps.encryptBlob;
@@ -88,14 +92,16 @@ export function guardCuration<D extends {
     },
     submitBatch: async (payloads: Buffer[]) => {
       check();
-      if (copy && copiesForgotten(guardCore(), copy, listFor(lists, deps.owner).entries())) throw new Error(GONE);
+      const forgotten = saved?.entries() ?? [];
+      if (copy && copiesForgotten(guardCore(), copy, forgotten)) throw new Error(GONE);
       return deps.submitBatch(payloads);
     },
   };
 }
 
 /** The process's forgotten lists (one per account) and recent writes, with one forget at a time. */
-export function createForgetOp(shared?: ForgottenList, writes = recentWrites, lists = new Map<string, ForgottenList>()) {
+export function createForgetOp(shared?: ForgottenList, writes = recentWrites) {
+  const lists = new Map<string, ForgottenList>();
   const oneAtATime = createSerial();
   const listOf = (owner: string): ForgottenList => shared ?? listFor(lists, owner);
 
@@ -110,7 +116,7 @@ export function createForgetOp(shared?: ForgottenList, writes = recentWrites, li
     }).unopened;
 
   async function run(deps: ForgetOpDeps, factId: string, confirmToken: unknown): Promise<ForgetResult> {
-    const list = listOf(deps.owner);
+    const forgotten = deps.list ?? listOf(deps.owner);
     const notRemoved = (reason: string, retryAfter?: number | null): ForgetResult => ({
       deleted: false,
       complete: false,
@@ -127,17 +133,18 @@ export function createForgetOp(shared?: ForgottenList, writes = recentWrites, li
       return notRemoved('reads_unavailable', err instanceof RelayReadBlocked ? err.retryAfterS : null);
     }
     const lookup = !found ? 'missing' : found.isActive === false ? 'inactive' : 'exists';
-    if (lookup !== 'exists' && !mayForget(lookup, list, factId)) {
+    if (lookup !== 'exists' && !mayForget(lookup, forgotten, factId)) {
       // A replaced memory is not active, but the decision log still has it.
       // A missing one is left alone: it may only not be indexed yet.
       if (lookup === 'inactive') cleanLog(deps, [factId]);
       return JSON.parse(forgetNotFoundResponse(factId, lookup as 'missing' | 'inactive').content[0].text) as ForgetResult;
     }
+    const droppedBefore = deps.listDropped?.() ?? 0;
     const result = await completeForget(
       {
         owner: deps.owner,
         core: deps.core,
-        list,
+        list: forgotten,
         crypto: deps.crypto,
         readPage: deps.readPage,
         recentRows: () => writes.entriesFor(deps.owner),
@@ -163,7 +170,7 @@ export function createForgetOp(shared?: ForgottenList, writes = recentWrites, li
       { id: factId, active: lookup === 'exists', encryptedBlob: found?.encryptedBlob, confirmToken },
     );
     if ('response' in result) return JSON.parse(result.response.content[0].text) as ForgetResult;
-    const listed = list.get(factId);
+    const listed = forgotten.get(factId);
     const unopened = cleanLog(
       deps,
       [...(result.deleted || listed ? [factId] : []), ...result.also_removed],
@@ -171,10 +178,33 @@ export function createForgetOp(shared?: ForgottenList, writes = recentWrites, li
     );
     if (unopened > 0) deps.log?.(`${unopened} decision log rows could not be opened and stay`);
     const { tombstonedTarget: _, ...report } = result;
-    return { fact_id: factId, ...report, ...(unopened > 0 ? { decision_log_rows_not_opened: unopened } : {}) };
+    // First: it saves what is waiting, which can take entries off the full list.
+    const saved = !deps.listSaved || deps.listSaved();
+    const dropped = (deps.listDropped?.() ?? 0) - droppedBefore;
+    if (dropped > 0) {
+      Object.assign(report, {
+        list_dropped: dropped,
+        next_step: `${report.next_step ?? ''} The forget list is full: tell the user that the ${dropped} oldest `
+          + 'forgotten memories can be saved again from a later conversation.',
+      });
+    }
+    const log = unopened > 0 ? { decision_log_rows_not_opened: unopened } : {};
+    if (report.complete && !saved) {
+      return {
+        fact_id: factId, ...report, complete: false, reason: 'ledger',
+        user_note: deps.core.forgetUserNote(report.deleted, 'ledger'), ...log,
+      };
+    }
+    return { fact_id: factId, ...report, ...log };
   }
 
-  return function forget(deps: ForgetOpDeps, rawId: string, confirmToken?: unknown): Promise<ForgetResult> {
+  return function forget(
+    deps: ForgetOpDeps, rawId: string, confirmToken?: unknown,
+    // Read before the first await: another sender may write during the reads.
+    speaker: string | null = pinConfirmations.currentSpeaker,
+  ): Promise<ForgetResult> {
+    const earlier = pinConfirmations.speakerOf(confirmToken);
+    const asker = earlier === undefined ? speaker : earlier;
     let factId: string;
     try {
       factId = ownPayloadId(deps.owner, rawId);
@@ -185,7 +215,9 @@ export function createForgetOp(shared?: ForgottenList, writes = recentWrites, li
       // Set when this forget starts, not while it waits for another one.
       const release = writes.markRemoving(deps.owner, [factId]);
       try {
-        return await run(deps, factId, confirmToken);
+        const result = await run(deps, factId, confirmToken);
+        if (result.confirmation_required) pinConfirmations.bind(result.confirm_token, asker);
+        return result;
       } finally {
         release();
       }

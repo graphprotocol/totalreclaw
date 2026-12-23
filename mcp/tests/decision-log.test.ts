@@ -161,6 +161,14 @@ describe('removeDecisionRows', () => {
     expect(findLoserClaimInDecisionLog('l', OWNER, open)).toBeNull();
   });
 
+  it('compares a row that holds half a character in the clean form', () => {
+    appendDecisionLog(entry('l', 'w', CLAIM.replace('the old memory', 'the old memory \\ud83d')), KEY);
+
+    removeDecisionRows({ ids: ['l2'], text: 'MARKER the old memory', open });
+
+    expect(findLoserClaimInDecisionLog('l', OWNER, open)).toBeNull();
+  });
+
   it('forgetting the replacement keeps the memory it replaced', () => {
     appendDecisionLog(entry('l', 'w', CLAIM), KEY);
 
