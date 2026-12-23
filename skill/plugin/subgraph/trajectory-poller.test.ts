@@ -747,6 +747,27 @@ async function runTests(): Promise<void> {
     });
   }
 
+  // Where the agent_end hook runs, it captures; the poller must not read the same turns again.
+  {
+    const home = path.join(TMP, 'home-hook');
+    let hook = false;
+    const seen: string[] = [];
+    await withPoller(home, {
+      hookCaptures: () => hook,
+      getExtractInterval: () => 1,
+      runExtraction: async (messages) => { seen.push(...messages.filter((m) => m.role === 'user').map((m) => m.content)); return []; },
+    }, async (h) => {
+      await h.pollOnce();
+      hook = true;
+      await tick();
+      writeTrajectoryFile(home, 'sess-hook', [['by hook', 'a']]);
+      await h.pollOnce();
+      hook = false;
+      await h.pollOnce();
+      assertEq(seen, [], 'hook captures: the poller reads nothing of it, also not later');
+    });
+  }
+
   // A success clears the failure count.
   {
     const home = path.join(TMP, 'home-clear');

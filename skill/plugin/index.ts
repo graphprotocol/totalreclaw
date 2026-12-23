@@ -346,6 +346,8 @@ let lshInitFailed = false; // If true, skip LSH on future calls (provider doesn'
 
 // Auto-extract throttle (C3): only extract every N turns in agent_end hook
 let turnsSinceLastExtraction = 0;
+/** The agent_end hook fires in this process, so it captures the turns (#929). */
+let agentEndCaptures = false;
 /** One `agent_end` extraction at a time per session (#929). */
 const extractionGate = createSessionGate();
 /** Where each session was last extracted (#929). */
@@ -3144,6 +3146,7 @@ const plugin = {
           }
         }, 250);
         poller = startTrajectoryPoller({
+          hookCaptures: () => agentEndCaptures,
           logger: api.logger,
           ensureInitialized: () => ensureInitialized(api.logger),
           isPairingPending: () => needsSetup,
@@ -4535,6 +4538,7 @@ const plugin = {
           // timeouts / importance-filter-drops-everything scenarios left no
           // trace whatsoever in the gateway log. See the investigation report
           // in CHANGELOG for the full failure chain we uncovered.
+          agentEndCaptures = true; // the trajectory poller stands back
           turnsSinceLastExtraction++;
           const extractInterval = getExtractInterval();
           api.logger.info(

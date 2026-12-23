@@ -106,6 +106,8 @@ export interface TrajectoryPollerDeps {
   isImportActive: () => boolean;
   /** False: nothing is read and the saved positions are not touched. */
   hasModel?: () => boolean;
+  /** True once the agent_end hook captures in this process: the poller then reads nothing (#929). */
+  hookCaptures?: () => boolean;
 
   /** Number of conversation turns between extraction passes. */
   getExtractInterval: () => number;
@@ -377,6 +379,25 @@ export function startTrajectoryPoller(
       const files = findTrajectoryFiles();
       if (!markFiles(state, files, since)) return;
       if (files.length === 0) return;
+
+      // The hook reads these turns. Keep the lock, so that no other program
+      // reads them either, and keep the positions at the end.
+      if (deps.hookCaptures?.()) {
+        let moved = false;
+        for (const file of files) {
+          if (!state[file]) continue;
+          try {
+            const { newOffset } = parseNewMessages(file, state[file].offset);
+            if (newOffset === state[file].offset) continue;
+            state[file] = { offset: newOffset, turnsAccum: 0 };
+            moved = true;
+          } catch (err) {
+            deps.logger.warn(`extractd: ${path.basename(file)}: ${failureLabel(err)}`);
+          }
+        }
+        if (moved) save(state);
+        return;
+      }
 
       const extractInterval = deps.getExtractInterval();
       let stateChanged = false;
