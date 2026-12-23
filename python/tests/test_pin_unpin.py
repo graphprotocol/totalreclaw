@@ -977,3 +977,92 @@ def _extract_protobuf_bytes_field(payload: bytes, field_number: int) -> bytes | 
         else:
             raise ValueError(f"Unsupported wire type {wt}")
     return None
+
+
+# ---------------------------------------------------------------------------
+# #954: the original created_at survives pin
+# ---------------------------------------------------------------------------
+
+
+class TestPinKeepsCreatedAt:
+    ORIGINAL = "2025-03-04T00:00:00.000Z"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "blob",
+        [
+            {"id": "a", "text": "prefers PostgreSQL", "type": "preference", "source": "user",
+             "created_at": ORIGINAL, "schema_version": "1.0",
+             "expires_at": "2030-01-01T00:00:00.000Z", "agent_name": "John"},
+            {"t": "Uses Vim", "c": "pref", "cf": 0.9, "i": 8, "sa": "oc", "ea": ORIGINAL},
+            {"text": "Uses Vim", "metadata": {"created_at": ORIGINAL}},
+        ],
+        ids=["v1", "v0", "legacy"],
+    )
+    async def test_pin_keeps_date(self, blob):
+        keys = derive_keys_from_mnemonic(TEST_MNEMONIC)
+        relay = _build_relay_mock(keys, fact_id="old", text="x")
+        original_query = relay.query_subgraph.side_effect
+
+        async def query(query_str, variables, chain=None):
+            res = await original_query(query_str, variables, chain)
+            for fact in res.get("data", {}).get("facts", []):
+                fact["encryptedBlob"] = _encrypted_hex(json.dumps(blob), keys.encryption_key)
+                # 2025-03-07: later than the blob's date, as for a queued fact.
+                fact["createdAt"] = "1741305600"
+            return res
+
+        relay.query_subgraph.side_effect = query
+        with patch(
+            "totalreclaw.operations.build_and_send_userop_batch", new_callable=AsyncMock
+        ) as send, patch(
+            "totalreclaw.operations.build_canonical_claim_v1", wraps=build_canonical_claim_v1
+        ) as build:
+            send.return_value = "0xabc"
+            result = await pin_fact(
+                fact_id="old", keys=keys, owner=OWNER, relay=relay,
+                eoa_private_key=EOA_PRIVATE_KEY, eoa_address=EOA_ADDRESS, sender=OWNER,
+            )
+        assert result["success"] is True
+        assert build.call_args.kwargs["created_at"] == self.ORIGINAL
+        # v1 blobs only carry expiry and agent name.
+        assert build.call_args.kwargs.get("agent_name") == blob.get("agent_name")
+        assert build.call_args.kwargs.get("expires_at") == blob.get("expires_at")
+        payloads = send.await_args.kwargs["protobuf_payloads"]
+        assert b"2025-03-07T00:00:00.000Z" in payloads[1][:120]
+        assert self.ORIGINAL.encode() not in payloads[1]
+        assert b"2025-03-07" not in payloads[0]
+
+    @pytest.mark.asyncio
+    async def test_no_created_at_and_no_name_in_the_row(self, monkeypatch):
+        monkeypatch.setenv("TOTALRECLAW_AGENT_NAME", "Env")
+        keys = derive_keys_from_mnemonic(TEST_MNEMONIC)
+        relay = _build_relay_mock(keys, fact_id="old", text="x")
+        original_query = relay.query_subgraph.side_effect
+        blob = {"id": "a", "text": "prefers PostgreSQL", "type": "preference", "source": "user",
+                "created_at": self.ORIGINAL, "schema_version": "1.0"}
+
+        async def query(query_str, variables, chain=None):
+            res = await original_query(query_str, variables, chain)
+            for fact in res.get("data", {}).get("facts", []):
+                fact["encryptedBlob"] = _encrypted_hex(json.dumps(blob), keys.encryption_key)
+                fact.pop("createdAt", None)
+            return res
+
+        relay.query_subgraph.side_effect = query
+        built = []
+        with patch(
+            "totalreclaw.operations.build_and_send_userop_batch", new_callable=AsyncMock
+        ) as send, patch(
+            "totalreclaw.operations.build_canonical_claim_v1",
+            side_effect=lambda *a, **k: built.append(build_canonical_claim_v1(*a, **k)) or built[-1],
+        ):
+            send.return_value = "0xabc"
+            await pin_fact(
+                fact_id="old", keys=keys, owner=OWNER, relay=relay,
+                eoa_private_key=EOA_PRIVATE_KEY, eoa_address=EOA_ADDRESS, sender=OWNER,
+            )
+        assert "agent_name" not in json.loads(built[0])
+        fresh = send.await_args.kwargs["protobuf_payloads"][1]
+        assert self.ORIGINAL.encode() not in fresh
+        assert b"2025-03-07" not in fresh
