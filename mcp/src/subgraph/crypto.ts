@@ -9,58 +9,19 @@
  * decrypt, SHA-256 blind indices, HMAC-SHA256 content fingerprints,
  * and LSH seed derivation.
  *
- * The legacy Argon2id path (arbitrary password, not a BIP-39 mnemonic)
- * is kept in TypeScript because the WASM module only supports BIP-39.
+ * Only BIP-39 phrases are accepted (#942). A phrase with a wrong checksum
+ * derives nothing.
  *
  * Key derivation chain (BIP-39 path — handled by WASM):
  *   mnemonic -> BIP-39 PBKDF2 -> 512-bit seed
  *     -> HKDF-SHA256(seed, salt, "totalreclaw-auth-key-v1",       32) -> authKey
  *     -> HKDF-SHA256(seed, salt, "totalreclaw-encryption-key-v1", 32) -> encryptionKey
  *     -> HKDF-SHA256(seed, salt, "openmemory-dedup-v1",           32) -> dedupKey
- *
- * Key derivation chain (Argon2id legacy path — kept in TS):
- *   password + salt -> Argon2id(t=3, m=65536, p=4, dkLen=32) -> masterKey
- *     -> HKDF-SHA256 per sub-key (same info strings as above)
  */
-
-import { argon2id } from '@noble/hashes/argon2.js';
-import { hkdf } from '@noble/hashes/hkdf.js';
-import { sha256 } from '@noble/hashes/sha2.js';
-import { validateMnemonic } from '@scure/bip39';
-import { wordlist } from '@scure/bip39/wordlists/english.js';
-import crypto from 'node:crypto';
 
 import * as wasm from '@totalreclaw/core';
 
-// Re-export validateMnemonic so existing imports from this module continue to work
-export { validateMnemonic };
-
-// ---------------------------------------------------------------------------
-// Constants (only needed for the Argon2id legacy path)
-// ---------------------------------------------------------------------------
-
-const AUTH_KEY_INFO = 'totalreclaw-auth-key-v1';
-const ENCRYPTION_KEY_INFO = 'totalreclaw-encryption-key-v1';
-const DEDUP_KEY_INFO = 'openmemory-dedup-v1';
-
-const ARGON2_TIME_COST = 3;
-const ARGON2_MEMORY_COST = 65536;
-const ARGON2_PARALLELISM = 4;
-const ARGON2_DK_LEN = 32;
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-/**
- * Check if the input looks like a BIP-39 mnemonic (12 or 24 words from
- * the BIP-39 English wordlist).
- */
-function isBip39Mnemonic(input: string): boolean {
-  const words = input.trim().split(/\s+/);
-  if (words.length !== 12 && words.length !== 24) return false;
-  return validateMnemonic(input.trim(), wordlist);
-}
+import { PHRASE_CHECKSUM_MESSAGE, phraseStatus } from './phrase.js';
 
 // ---------------------------------------------------------------------------
 // Key Derivation
@@ -84,73 +45,38 @@ export function deriveKeysFromMnemonic(
   };
 }
 
+/** Throws, with no part of the input, unless `phrase` is a BIP-39 phrase. */
+function assertBip39Phrase(phrase: string): void {
+  const status = phraseStatus(phrase.trim());
+  if (status === 'bad_checksum') throw new Error(PHRASE_CHECKSUM_MESSAGE);
+  if (status === 'invalid') throw new Error('Not a BIP-39 recovery phrase.');
+}
+
 /**
- * Derive auth, encryption, and dedup keys from a recovery phrase.
+ * Derive auth, encryption, and dedup keys from a stored recovery phrase.
  *
- * If the password is a valid BIP-39 mnemonic (12 or 24 words), keys are
- * derived via the WASM module. Otherwise, the legacy Argon2id path is used.
+ * A non-canonical phrase (`non_canonical_whitespace`) derives from the text as
+ * it is stored, so its vault stays the same.
  */
 export function deriveKeys(
-  password: string,
-  existingSalt?: Buffer,
+  phrase: string,
 ): { authKey: Buffer; encryptionKey: Buffer; dedupKey: Buffer; salt: Buffer } {
-  if (isBip39Mnemonic(password)) {
-    return deriveKeysFromMnemonic(password);
-  }
-
-  // Legacy path: arbitrary password via Argon2id (not in WASM)
-  const salt = existingSalt ?? crypto.randomBytes(32);
-
-  const masterKey = argon2id(
-    Buffer.from(password, 'utf8'),
-    salt,
-    { t: ARGON2_TIME_COST, m: ARGON2_MEMORY_COST, p: ARGON2_PARALLELISM, dkLen: ARGON2_DK_LEN },
-  );
-
-  const enc = (s: string) => Buffer.from(s, 'utf8');
-  const authKey = Buffer.from(
-    hkdf(sha256, masterKey, salt, enc(AUTH_KEY_INFO), 32),
-  );
-  const encryptionKey = Buffer.from(
-    hkdf(sha256, masterKey, salt, enc(ENCRYPTION_KEY_INFO), 32),
-  );
-  const dedupKey = Buffer.from(
-    hkdf(sha256, masterKey, salt, enc(DEDUP_KEY_INFO), 32),
-  );
-
-  return { authKey, encryptionKey, dedupKey, salt: Buffer.from(salt) };
+  assertBip39Phrase(phrase);
+  return deriveKeysFromMnemonic(phrase);
 }
 
 // ---------------------------------------------------------------------------
 // LSH Seed Derivation
 // ---------------------------------------------------------------------------
 
-/**
- * Derive a 32-byte seed for the LSH hasher.
- *
- * For the BIP-39 path, delegates to the WASM module. For the Argon2id
- * legacy path, stays in TypeScript.
- */
+/** Derive the 32-byte seed for the LSH hasher. */
 export function deriveLshSeed(
-  password: string,
+  phrase: string,
   salt: Buffer,
 ): Uint8Array {
-  if (isBip39Mnemonic(password)) {
-    const seedHex = wasm.deriveLshSeed(password.trim(), salt.toString('hex'));
-    return new Uint8Array(Buffer.from(seedHex, 'hex'));
-  }
-
-  // Argon2id path: re-derive the master key, then HKDF with LSH info string.
-  const LSH_SEED_INFO = 'openmemory-lsh-seed-v1';
-  const masterKey = argon2id(
-    Buffer.from(password, 'utf8'),
-    salt,
-    { t: ARGON2_TIME_COST, m: ARGON2_MEMORY_COST, p: ARGON2_PARALLELISM, dkLen: ARGON2_DK_LEN },
-  );
-
-  return new Uint8Array(
-    hkdf(sha256, masterKey, salt, Buffer.from(LSH_SEED_INFO, 'utf8'), 32),
-  );
+  assertBip39Phrase(phrase);
+  const seedHex = wasm.deriveLshSeed(phrase.trim(), salt.toString('hex'));
+  return new Uint8Array(Buffer.from(seedHex, 'hex'));
 }
 
 // ---------------------------------------------------------------------------

@@ -9,6 +9,7 @@ import type { ToolContext } from './types.js';
 import { STATUS_TOOL_DESCRIPTION } from '../prompts.js';
 import { getClientId } from '../client-id.js';
 import { getSessionId } from '../session-id.js';
+import { NON_CANONICAL_WARNING } from '../subgraph/phrase.js';
 
 export const statusToolDefinition = {
   name: 'totalreclaw_status',
@@ -160,6 +161,7 @@ export async function handleStatus(
         : []),
       `Quota resets: 1st of each month`,
       expiresLabel,
+      ...(ctx.phraseWarnings?.length ? [`Warning: ${NON_CANONICAL_WARNING}`] : []),
     ].join('\n');
 
     return {
@@ -176,6 +178,7 @@ export async function handleStatus(
           quota_period: quotaPeriod,
           expires_at: billingJson.expires_at,
           scope_address: walletAddress,
+          ...(ctx.phraseWarnings?.length ? { warnings: ctx.phraseWarnings } : {}),
           ...(typeof billingJson.upgrade_writes_limit === 'number'
             ? { upgrade_writes_limit: billingJson.upgrade_writes_limit }
             : {}),

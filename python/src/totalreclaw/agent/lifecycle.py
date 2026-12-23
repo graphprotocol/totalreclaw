@@ -1524,7 +1524,10 @@ def _auto_extract_inner(
             if fact.action == "UPDATE" and fact.existing_fact_id:
                 # Only read by the retry queue (internal#804); the writer ignores it.
                 fact_dict["existingFactId"] = fact.existing_fact_id
-            fact_dict = forget_write.drop_forgotten_reason(fact_dict, _entries(forget_ledger))
+            entries = _entries(forget_ledger)
+            fact_dict = forget_write.drop_forgotten_entities(
+                forget_write.drop_forgotten_reason(fact_dict, entries), entries
+            )
             pending_store.append((fact, embedding, fact_dict))
 
         except InterpreterShutdownError:
@@ -1536,13 +1539,15 @@ def _auto_extract_inner(
 
     # Submit pending ADD/UPDATE facts in chunks of _LIFECYCLE_MAX_BATCH.
     wrote_ok = False
+    late_dropped = False
     for chunk_start in range(0, len(pending_store), _LIFECYCLE_MAX_BATCH):
         chunk = pending_store[chunk_start : chunk_start + _LIFECYCLE_MAX_BATCH]
         # Check again just before submit, against what was forgotten since the
         # facts were first checked (#934).
         late = [e for e in _entries(forget_ledger) if e.get("id") not in checked_ids]
         if late:
-            kept, _ = forget_write.screen_writes([fd for (_, _, fd) in chunk], late)
+            kept, dropped = forget_write.screen_writes([fd for (_, _, fd) in chunk], late)
+            late_dropped = late_dropped or bool(dropped)
             chunk = [(chunk[i][0], chunk[i][1], fd) for i, fd in kept]
             if not chunk:
                 continue
@@ -1617,7 +1622,11 @@ def _auto_extract_inner(
             client, chunk, per_fact_results(fact_ids, len(chunk)), stored_texts, log_missing=True
         )
 
-    state.mark_messages_processed()
+    # A forget that landed during this run can drop a fact that another one was
+    # skipped as a duplicate of (#934): read these messages again next time.
+    # No loop: the next run knows the entry from its start.
+    if not late_dropped:
+        state.mark_messages_processed()
     logger.info(
         "auto-extract: %d proposals, %d pii-dropped, %d noop, %d gate-skipped, "
         "%d forget-skipped, %d stored, %d other %s",
@@ -2286,6 +2295,10 @@ def _decode_legacy_queued_importance(fact: dict) -> None:
 _MAYBE_OP_MAX_AGE_S = 24 * 3600
 
 
+#: Most drains that try to remove one forgotten queued fact.
+_MAX_FORGET_TRIES = 5
+
+
 def _parse_iso(ts: object) -> Optional[float]:
     import calendar
     import time as _time
@@ -2365,7 +2378,14 @@ def _resolve_maybe_entries(client, queue: PendingStoreQueue, entries: list[dict]
         if forgotten is False:
             # Still on-chain: try again at the next drain, and leave the fact
             # it was meant to replace alone.
-            keep.append(entry)
+            entry["forget_tries"] = entry.get("forget_tries", 0) + 1
+            if entry["forget_tries"] < _MAX_FORGET_TRIES:
+                keep.append(entry)
+            else:
+                logger.warning(
+                    "pending store: giving up on removing forgotten fact %s after %d tries; "
+                    "it is still in the vault", fact_id, _MAX_FORGET_TRIES,
+                )
         elif forgotten:
             stored += 1
         elif verdict == "stored":
@@ -2418,6 +2438,15 @@ def _tombstone_forgotten_queued(client, fact_id: str, fact: dict) -> Optional[bo
     hit = forget_write.write_hit(text, embedding, entries) if entries else None
     if not hit or hit["decision"] != "restates":
         return None
+    try:
+        if run_sync(client.fact_removed(fact_id)) is True:  # nothing left to remove
+            return True
+    except InterpreterShutdownError:
+        raise
+    except Exception as e:  # unknown: send the removal
+        if is_interpreter_shutdown_error(e):
+            raise InterpreterShutdownError(str(e)) from e
+        logger.debug("pending store: could not read a queued fact's state (%s)", type(e).__name__)
     try:
         written = run_sync(client.forget(fact_id))
     except InterpreterShutdownError:
