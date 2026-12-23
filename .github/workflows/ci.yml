@@ -454,6 +454,8 @@ jobs:
         run: cd python && python -m pytest ../tests/parity/test_forget_sweep_parity.py -v -p no:cacheprovider
       - name: Recalled memories marked as data — PyO3 parity (#924)
         run: cd python && python -m pytest ../tests/parity/test_recall_block_parity.py -v -p no:cacheprovider
+      - name: Conversation date note — PyO3 parity
+        run: cd python && python -m pytest ../tests/parity/test_conversation_date_note_parity.py -v -p no:cacheprovider
       # Hermes runs its own bundled Python 3.14. Install the client there with
       # --only-binary :all:, reusing the abi3 core wheel built above, so any
       # dependency (core included) that would need a compiler on 3.14 fails
@@ -561,6 +563,8 @@ jobs:
         run: cd tests/parity && npx tsx forget-sweep-parity.test.ts
       - name: Recalled memories marked as data — WASM parity (#924)
         run: cd tests/parity && npx tsx recall-block-parity.test.ts
+      - name: Conversation date note — WASM parity
+        run: cd tests/parity && npx tsx conversation-date-note-parity.test.ts
       - name: Topical dedup-context parity (TS/WASM side, PRD-04 DEP-3)
         run: cd tests/parity && npx tsx dedup-context-parity.test.ts
       - name: Store-time write gate parity (TS/WASM side)
