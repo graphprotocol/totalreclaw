@@ -376,7 +376,8 @@ class TestAutoExtractPartialFailure:
             ("id:first: home city is Porto", "first: home city is Porto")
         ]
         not_stored = [r.getMessage() for r in caplog.records if "Fact not stored" in r.getMessage()]
-        assert len(not_stored) == 1 and "second: likes espresso" in not_stored[0]
+        assert len(not_stored) == 1 and "fact 2 of 2" in not_stored[0]
+        assert "espresso" not in not_stored[0]
         # A write went through, so facts an earlier quota refusal queued get
         # their retry.
         after.assert_called_once()

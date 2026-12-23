@@ -1254,7 +1254,7 @@ async def search_facts(
                 )
             )
         except Exception as e:
-            logger.warning("Failed to decrypt candidate %s: %s", fact_id, e)
+            logger.warning("Failed to decrypt candidate %s: %s", fact_id, type(e).__name__)
             continue
 
     if skipped_stub_ids:

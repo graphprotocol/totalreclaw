@@ -28,7 +28,7 @@ from ..agent.write_quota import (
     write_quota_tool_payload,
 )
 from ..phrase_account import new_phrase_account
-from ..pii import log_label, parse_allow_sensitive, screen_explicit
+from ..pii import parse_allow_sensitive, screen_explicit
 
 if TYPE_CHECKING:
     from .state import PluginState
@@ -244,13 +244,9 @@ async def remember(
     )
     if pii_notice is not None:
         return json.dumps(pii_notice)
-    log_text = log_label(text, pii_result)
 
     if _is_likely_agent_self_directive(text):
-        logger.warning(
-            "totalreclaw_remember blocked agent self-directive: %r",
-            log_text,
-        )
+        logger.warning("totalreclaw_remember blocked agent self-directive (%d chars)", len(text))
         return json.dumps({
             "stored": False,
             "blocked": "agent_self_directive",
@@ -320,7 +316,7 @@ async def remember(
     embedding_ready = False
     confirmed_forgotten_ids: list = []
     if not kwargs.get("_from_mirror"):
-        embedding = _embed_for_remember(text, pii_result)
+        embedding = _embed_for_remember(text)
         embedding_ready = True
         # internal#715: a restatement of a forgotten fact needs the user's
         # confirmation (a token from an earlier turn) before it is stored.
@@ -339,7 +335,7 @@ async def remember(
                 conversation_id=(
                     kwargs.get("session_id") if isinstance(kwargs.get("session_id"), str) else None
                 ),
-                embed_fn=lambda t: _embed_for_remember(t, pii_result),
+                embed_fn=_embed_for_remember,
                 llm_config=_forget_llm_config,
                 confirmed_ids=confirmed_forgotten_ids,
             )
@@ -350,10 +346,7 @@ async def remember(
 
     if not force_write and replaces_id is None and state.manual_remember_is_dup_of_pending(text):
         state.increment_suppressed_writes()
-        logger.info(
-            "totalreclaw_remember suppressed (duplicate of pending auto-extract): %r",
-            log_text,
-        )
+        logger.info("totalreclaw_remember suppressed (duplicate of pending auto-extract)")
         return json.dumps({
             "stored": False,
             "suppressed": "duplicate_of_pending_auto_extract",
@@ -390,7 +383,7 @@ async def remember(
 
     try:
         if not embedding_ready:
-            embedding = _embed_for_remember(text, pii_result)
+            embedding = _embed_for_remember(text)
 
         from totalreclaw.write_gate import check_store, record_write
 
@@ -711,14 +704,14 @@ async def _settle_pending(client) -> None:
         await res
 
 
-def _embed_for_remember(text: str, pii_result) -> Optional[list]:
+def _embed_for_remember(text: str) -> Optional[list]:
     """Embedding of *text*, or ``None`` when it cannot be computed (the write
     degrades to blind indices only)."""
     try:
         from totalreclaw.embedding import get_embedding
         return get_embedding(text)
     except Exception as e:
-        logger.debug("embed failed for remember %r: %s", log_label(text, pii_result, 40), e)
+        logger.debug("embed failed for remember: %s", type(e).__name__)
         return None
 
 

@@ -152,7 +152,7 @@ def _embed_query_or_none(query: str, timeout: float = QUERY_EMBED_TIMEOUT_S) -> 
             _embed_inflight = fut
         return fut.result(timeout=timeout)
     except Exception as e:  # incl. concurrent.futures.TimeoutError
-        logger.debug("auto-recall query embedding skipped: %s", e)
+        logger.debug("auto-recall query embedding skipped: %s", type(e).__name__)
         return None
 
 
