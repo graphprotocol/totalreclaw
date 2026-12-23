@@ -38,7 +38,7 @@ Source System (e.g., Mem0)
 
 Key properties:
 
-- **End-to-end encrypted** — Source data is fetched and processed entirely on your device. The TotalReclaw server never sees plaintext.
+- **End-to-end encrypted** — Mem0 and MCP Memory data is fetched and processed on your device. Imports that use LLM extraction (ChatGPT, Claude, Gemini) send the conversation text in cleartext to the LLM provider set up for extraction, which can read it. The TotalReclaw server never sees plaintext.
 - **Idempotent** — Content fingerprint dedup means running the same import twice won't create duplicates, except imports through the MCP server in self-hosted mode, which currently store duplicates ([#784](https://github.com/graphprotocol/totalreclaw/issues/784)).
 - **Searchable immediately** — Imported memories get the same blind indices and embeddings as natively stored ones. They appear in recall results right away.
 
