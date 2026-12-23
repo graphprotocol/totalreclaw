@@ -4,11 +4,8 @@
  * Run with: npx tsx memory/forget-curation-unit.test.ts
  */
 import assert from 'node:assert/strict';
-import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import { randomUUID } from 'node:crypto';
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'p1080-'));
-process.env.HOME = TMP; process.env.TOTALRECLAW_SERVER_URL = 'http://relay.test'; process.env.TOTALRECLAW_CREDENTIALS_PATH = path.join(TMP, 'credentials.json');
-const PHRASE = 'test test test test test test test test test test test junk'; // public test vector
-fs.writeFileSync(process.env.TOTALRECLAW_CREDENTIALS_PATH, JSON.stringify({ mnemonic: PHRASE, userId: 'u' }));
+import fs from 'node:fs'; import path from 'node:path'; import { randomUUID } from 'node:crypto';
+import { PHRASE, TMP } from './forget-curation-env.js';
 const { createForgetOp, guardCuration } = await import('./forget-op.js');
 const { RecentWrites } = await import('../forget/recent-writes.js');
 const { buildForgetDeps, submitAsOne } = await import('./forget-deps.js');
