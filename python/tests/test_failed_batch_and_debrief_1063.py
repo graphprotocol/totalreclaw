@@ -113,13 +113,20 @@ def test_a_proof_counts_only_for_its_own_attempt():
     ({"code": -32500, "message": "reverted during simulation"}, 500, False),
     ({"code": -32603, "message": "AA25 invalid account nonce"}, None, False),
     ({"code": -32000, "message": "sponsorship_call_not_allowed"}, 403, False),
+    ({"code": -32000, "message": "context deadline exceeded"}, None, True),
+    ({"code": -32000, "message": "context deadline exceeded"}, 400, True),
+    ({"code": -32000, "message": "no", "data": {"reason": "x"}}, None, False),
+    ({"code": -32521, "message": "reverted"}, None, False),
+    (None, 401, False), (None, 402, False), (None, 403, False), (None, 429, False),
+    (None, 404, True), (None, None, True),
 ])
 def test_which_error_answers_can_mean_the_op_arrived(error, status, arrived):
     assert userop._may_have_arrived(error, status) is arrived
 
 
 @pytest.mark.parametrize("code, message", [
-    (-32603, "Internal error: upstream request timed out"), (-32000, "request timeout")])
+    (-32603, "Internal error: upstream request timed out"), (-32000, "request timeout"),
+    (-32000, "context deadline exceeded")])
 def test_an_unclear_answer_to_the_send_is_not_sent_again(monkeypatch, code, message):
     w = make(monkeypatch)
     deploy(w)
@@ -146,3 +153,46 @@ def test_a_batch_refused_at_every_build_has_the_proof(monkeypatch):
     with pytest.raises(RuntimeError) as ei:
         asyncio.run(many([b"a", b"b"]))
     assert ei.value.nothing_sent is True and w.send_count == 0
+
+
+@pytest.mark.parametrize("error", [
+    {"code": -32000, "message": "AA23 reverted"},
+    {"code": -32501, "message": "rejected by paymaster"},
+    {"code": -32000, "message": "not allowed", "data": {"reason": "some_reason"}},
+])
+def test_a_known_refusal_of_the_send_is_queued_at_once(monkeypatch, error):
+    w = make(monkeypatch)
+    deploy(w)
+    real = userop._relay_rpc
+
+    async def rpc(http, url, headers, method, params, rpc_id=1):
+        if method == "eth_sendUserOperation":
+            return {"error": error}
+        return await real(http, url, headers, method, params, rpc_id=rpc_id)
+
+    monkeypatch.setattr(userop, "_relay_rpc", rpc)
+    with pytest.raises(RuntimeError) as ei:
+        asyncio.run(many([b"a", b"b"]))
+    assert ei.value.nothing_sent is True and not isinstance(ei.value, userop.UserOpAmbiguousError)
+
+
+def test_an_unknown_answer_for_an_op_that_never_arrived_is_not_dropped(monkeypatch):
+    w = make(monkeypatch)
+    deploy(w)
+    real = userop._relay_rpc
+
+    async def rpc(http, url, headers, method, params, rpc_id=1):
+        if method == "eth_sendUserOperation":
+            return {"error": {"code": -32000, "message": "something odd"}}
+        return await real(http, url, headers, method, params, rpc_id=rpc_id)
+
+    monkeypatch.setattr(userop, "_relay_rpc", rpc)
+    # Looked up by its hash and sent again; with no other answer the caller is
+    # told that it may be stored, with the hashes to check later.
+    with pytest.raises(userop.UserOpAmbiguousError) as ei:
+        asyncio.run(many([b"a", b"b", b"c"]))
+    settle(w)
+    assert ei.value.hashes and len(w.executed_payloads) == 0
+    err = _batch_of(ei.value)
+    handled, _ = _queued(err, [None] * 3)
+    assert handled == {0, 1, 2}

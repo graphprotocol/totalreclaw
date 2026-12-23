@@ -1487,19 +1487,22 @@ def _jsonrpc_error_from_http(exc: BaseException) -> Optional[Any]:
 
 def _may_have_arrived(err: Any, status: Optional[int] = None) -> bool:
     """True when an error answer to a send does not say that the op was turned
-    away: a timeout or a server error can come after the op was passed on. An
-    AA code or a JSON-RPC code of the bundler's own checks is a refusal (#1063;
-    the MCP server's ``busyMayHaveArrived`` is the same rule for busy answers).
+    away. Only a known refusal does: an AA code, a JSON-RPC code of the
+    bundler's own checks, a ``data.reason`` of the simulator, or a 4xx the relay
+    answers before it passes anything on. All else is unknown (#1063).
     """
     code = err.get("code") if isinstance(err, dict) else None
-    text = str(err)
-    if re.search(r"\bAA\d\d\b", text) or (isinstance(code, int) and -32521 <= code <= -32500):
-        return False
-    text = text.lower()
-    return (
-        (status is not None and status >= 500)
-        or code == -32603 or "timeout" in text or "timed out" in text
+    refused = (
+        re.search(r"\bAA\d\d\b", str(err)) is not None
+        or (isinstance(code, int) and -32521 <= code <= -32500)
+        or _rpc_reason(err) is not None
+        or status in _RELAY_REFUSAL_STATUSES
     )
+    return not refused
+
+
+#: Answered by the relay itself, before it passes a write on.
+_RELAY_REFUSAL_STATUSES = (401, 402, 403, 429)
 
 
 async def _build_sign_send(
@@ -1597,9 +1600,12 @@ async def _build_sign_send(
             raise           # att["sending"] stays True: the caller tracks the attempt
         err = _jsonrpc_error_from_http(exc)
         status = getattr(getattr(exc, "response", None), "status_code", None)
-        if err is not None and not _may_have_arrived(err, status):
+        if not _may_have_arrived(err, status):
             att["sending"] = False
-            raise _StageError(f"{send_fail_msg}{err}", "send", err if isinstance(err, dict) else None) from exc
+            raise _StageError(
+                f"{send_fail_msg}{err or f'HTTP {status}'}", "send",
+                err if isinstance(err, dict) else None,
+            ) from exc
         raise _SendAmbiguous(exc) from exc
     att["sending"] = False
     if "error" in send_data and _may_have_arrived(send_data["error"]):
