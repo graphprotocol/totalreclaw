@@ -101,6 +101,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from totalreclaw.phrase_account import phrase_status
+
 logger = logging.getLogger(__name__)
 
 #: Opt-out — same truthy-value parsing as credentials_wrap.ENV_NO_KEYCHAIN
@@ -316,7 +318,45 @@ class ReplacePreservation:
     stamp: str
 
 
-def preserve_credentials_before_replace() -> Optional[ReplacePreservation]:
+def credentials_file_holds_account() -> bool:
+    """True when ``credentials.json`` holds a phrase, a key bundle or a
+    keychain marker, whether or not this process could load it (#926).
+
+    Pairing decides by this and not by ``state.is_configured()``: a refused
+    phrase or a locked keychain must not look like "no account". ``False``
+    outside ``file`` credential mode, where pairing writes no file.
+    """
+    from totalreclaw.credential_provider import get_credential_provider
+
+    provider = get_credential_provider()
+    if provider.mode != "file":
+        return False
+    creds = provider.load() or {}
+    return any(creds.get(key) for key in ("mnemonic", "recovery_phrase", "version"))
+
+
+def stored_text_for(phrase: str, path: Optional[Path] = None) -> str:
+    """The stored phrase text to keep when ``phrase`` is entered again (see
+    :func:`totalreclaw.phrase_account.kept_text`). With a keychain the copy of
+    ``credentials.json`` holds only a marker, so this is what saves the text."""
+    from totalreclaw import credentials_wrap
+    from totalreclaw.credential_provider import (
+        FileCredentialProvider,
+        get_credential_provider,
+    )
+    from totalreclaw.phrase_account import kept_text
+
+    provider = FileCredentialProvider(path) if path else get_credential_provider()
+    try:
+        stored = credentials_wrap.resolve_mnemonic(provider.load() or {})
+    except credentials_wrap.KeychainEntryMissing:
+        return phrase
+    return kept_text(stored, phrase)
+
+
+def preserve_credentials_before_replace(
+    path: Optional[Path] = None,
+) -> Optional[ReplacePreservation]:
     """Copy the outgoing account's ``credentials.json`` to
     ``credentials.json.replaced-<UTC>`` before a user-confirmed replacement
     pairing overwrites it.
@@ -330,8 +370,9 @@ def preserve_credentials_before_replace() -> Optional[ReplacePreservation]:
     The copy is made with an exclusive open (mode 0600 from the first byte,
     millisecond stamp + random suffix) so two replaces can never overwrite
     each other's copy. Bytes-for-bytes: no parsing, nothing logged but
-    paths. Returns ``None`` outside ``file`` credential mode. Raises
-    ``OSError`` if the copy cannot be made, so the caller fails the pairing
+    paths. ``path`` is for ``hermes setup``, which writes a file it was
+    given; without it, returns ``None`` outside ``file`` credential mode.
+    Raises ``OSError`` if the copy cannot be made, so the caller fails the pairing
     rather than overwrite unpreserved files.
     """
     from totalreclaw.credential_provider import (
@@ -340,10 +381,10 @@ def preserve_credentials_before_replace() -> Optional[ReplacePreservation]:
         unique_stamp,
     )
 
-    if get_credential_provider().mode != "file":
+    if path is None and get_credential_provider().mode != "file":
         return None
 
-    creds_path = _credentials_path()
+    creds_path = path or _credentials_path()
     stamp = unique_stamp()
     dest: Optional[Path] = None
 
@@ -353,14 +394,16 @@ def preserve_credentials_before_replace() -> Optional[ReplacePreservation]:
     return ReplacePreservation(copy_path=dest, stamp=stamp)
 
 
-def finish_credentials_replace(kept: Optional[ReplacePreservation]) -> None:
+def finish_credentials_replace(
+    kept: Optional[ReplacePreservation], path: Optional[Path] = None
+) -> None:
     """Call only AFTER the new credentials are durably written: move the
     previous ``credentials.json.bak`` aside so migrating the NEW account
     cannot overwrite it. Best-effort (never fails the pairing)."""
     if kept is None:
         return
     try:
-        creds_path = _credentials_path()
+        creds_path = path or _credentials_path()
         bak_path = creds_path.parent / f"{creds_path.name}.bak"
         if bak_path.exists():
             dest = creds_path.parent / f"{bak_path.name}.replaced-{kept.stamp}"
@@ -534,6 +577,19 @@ def _do_migrate(creds_path: Path) -> bool:
         # Nothing to migrate — e.g. an install running purely off
         # TOTALRECLAW_RECOVERY_PHRASE or an external-provider payload
         # never reaches this file-based path at all.
+        return False
+
+    # #926 §4.0 step 6: the bundle's signing key comes from core and the Smart
+    # Account from eth_account. They agree only for a standard-form phrase.
+    try:
+        standard = phrase_status(mnemonic) == "valid"
+    except ValueError:
+        standard = False
+    if not standard:
+        logger.warning(
+            "auto_migrate: the recovery phrase is not in its standard form or fails "
+            "the checksum — staying on the recovery-phrase path."
+        )
         return False
 
     # Step 4: derive the bundle.
