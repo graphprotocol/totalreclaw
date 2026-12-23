@@ -497,8 +497,8 @@ def enqueue_messages(
     batch whose drain should also write a session Crystal.
 
     ``source_at`` (ISO 8601 UTC) is when the messages were said (#834). The
-    default is now, which is right for a first journal write; a caller that
-    queues a batch again passes the original value so it is never reset.
+    first journal write passes the time of the last turn, a caller that queues a
+    batch again the original value. Without one it is now.
 
     Empty ``messages`` is a no-op (returns ``"disk"``: nothing to save).
     """

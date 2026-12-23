@@ -80,7 +80,7 @@ class _Env:
             raise _paused_error()
         return [{"id": ORIG_ID, "text": ORIG, "embedding": None}]
 
-    async def fake_llm(self, messages, mode="turn", existing_memories=None, llm_config=None, dedup_context=None, outcome=None):
+    async def fake_llm(self, messages, mode="turn", existing_memories=None, llm_config=None, dedup_context=None, outcome=None, said_at=None):
         self.llm_calls.append({"messages": list(messages), "mode": mode, "ctx": dedup_context})
         return list(self.llm_facts)
 

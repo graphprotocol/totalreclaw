@@ -440,6 +440,10 @@ filesystem.
 
 ---
 
+## Dates in memories
+
+When a memory depends on a date, TotalReclaw saves the calendar date: "the dentist is tomorrow" becomes the actual day. It uses the timezone set in Hermes (`timezone` in `~/.hermes/config.yaml`), or the machine's if none is set. On a server in another timezone, set it, or dates can be a day off.
+
 ## Extraction model
 
 TotalReclaw extracts memories with the LLM provider Hermes already uses (same key), and picks the model automatically: a tested default per provider (on z.ai: `glm-5.3-flash` on the Coding Plan, `glm-4.5-flash` on the Standard/PAYG endpoint). If that model isn't available on the user's plan, it moves to the next candidate and finally to the chat model. There is nothing to configure. Extraction calls go to the z.ai endpoint Hermes is configured for (`model.base_url` in `config.yaml`, or `GLM_BASE_URL` / `ZAI_BASE_URL` in `.env`); a configured endpoint is never switched, so Coding-plan calls stay on the Coding endpoint.
@@ -473,6 +477,38 @@ If the user asks for a specific model to extract or store memories, call `totalr
 - **The user wants TotalReclaw to be their only memory** (no local `USER.md` / `MEMORY.md`): run `"$(dirname "$HERMES_PYTHON")/totalreclaw" activate-memory-provider --exclusive` and restart the gateway. To undo it: `hermes config set memory.memory_enabled true`, `hermes config set memory.user_profile_enabled true`, restart.
 - **Hermes says `config.yaml` has a formatting error / `found duplicate key "user_profile_enabled"` and runs on default settings:** a TotalReclaw version before 2.5.3 activated the memory provider by appending keys to the `memory:` block. Install 2.5.3 or later (step 2), then run `"$(dirname "$HERMES_PYTHON")/totalreclaw" activate-memory-provider` once — it rewrites those keys in place and removes the duplicate.
 - **`hermes chat` fails with `Gateway connection failed; no local fallback (TypeError)` right after installing TotalReclaw:** a TotalReclaw version before 2.5.3 capped `websockets` below 14 and downgraded Hermes' copy. Install 2.5.3 or later (step 2), which allows Hermes' version, and restore it: `"$PIP_PYTHON" -m pip --python "$HERMES_PYTHON" install "websockets>=15"`.
+
+---
+
+## Post-quantum TLS
+
+The connection to the relay can use the hybrid post-quantum key exchange
+`X25519MLKEM768`. This protects what travels over that connection against
+someone who records it now and breaks it with a quantum computer later. Stored
+memories are already encrypted with symmetric keys, so this is not urgent for
+them.
+
+The Python client uses the OpenSSL that its interpreter is linked to. OpenSSL
+3.5 or newer offers the hybrid group by default. With an older OpenSSL, assume
+that the connection uses classical TLS. Everything else works the same.
+
+**Check:** run `totalreclaw doctor` with the Python that runs Hermes. The first
+line says what that Python's OpenSSL can offer. The connection uses the hybrid
+group only if the relay, or the proxy in front of it, offers it too.
+The client also logs one line per process on an older OpenSSL;
+`TOTALRECLAW_TLS_NOTICE=0` silences it. The check reads the library version
+only. A system crypto policy can still remove the group.
+
+**Fix,** in order of preference:
+
+1. Use an operating system that ships OpenSSL 3.5 or newer, for example Debian
+   13 or Ubuntu 26.04.
+2. Run Hermes on a uv-managed Python (`uv python install 3.13`), which brings
+   its own OpenSSL 3.5.
+3. In a container, use a base image with OpenSSL 3.5 or newer. Check it with
+   `python -c "import ssl; print(ssl.OPENSSL_VERSION)"`.
+
+Do not disable certificate verification or replace the TLS library to get this.
 
 ---
 

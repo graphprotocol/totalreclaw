@@ -112,6 +112,7 @@ def _make_extractor(state: "PluginState"):
     from totalreclaw.agent.extraction import (
         EXTRACTION_SYSTEM_PROMPT,
         _truncate_messages,
+        conversation_date_note,
         parse_facts_response,
     )
     from totalreclaw.agent.llm_client import detect_llm_config, chat_completion
@@ -140,13 +141,14 @@ def _make_extractor(state: "PluginState"):
         if len(conversation_text) < 20:
             return []
 
-        context_note = ""
-        if timestamp:
-            context_note = f"\n\n(Conversation timestamp: {timestamp})"
+        # No timestamp, no note: "now" would date an old chat wrongly.
+        date_note = conversation_date_note(timestamp) if timestamp else ""
+        if timestamp and not date_note:
+            date_note = f"(Conversation timestamp: {timestamp})\n\n"
 
         user_prompt = (
-            f"Extract ALL valuable long-term memories from this conversation:{context_note}\n\n"
-            f"{conversation_text}"
+            f"Extract ALL valuable long-term memories from this conversation:\n\n"
+            f"{date_note}{conversation_text}"
         )
 
         system_prompt = enriched_system_prompt or EXTRACTION_SYSTEM_PROMPT
@@ -420,8 +422,8 @@ def _disclosure_required_response(source: str, import_id: str, estimate: Optiona
             "VERBATIM; do not paraphrase or substitute your own wording. "
             f"Importing this {source} export sends your past conversations "
             f"in cleartext to {provider_label} for fact extraction. "
-            "TotalReclaw itself never sees plaintext — but that LLM "
-            "provider does. Ask for explicit consent. Only after the user "
+            "That is the LLM provider set up for extraction, and it can "
+            "read them. Ask for explicit consent. Only after the user "
             "explicitly agrees, call again with disclosure_confirmed=true "
             f"AND disclosure_token=\"{token}\". If they decline, stop — "
             "nothing has been processed."
