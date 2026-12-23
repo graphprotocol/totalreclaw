@@ -56,6 +56,8 @@ DIST_PATHS=(
     "skill/plugin/dist"
     "skill-nanoclaw/dist"
     "client/dist"
+    # shipped next to dist/
+    "skill/plugin/postinstall.mjs"
 )
 
 # Forbidden emission patterns. Each pattern is an extended-regex matched
@@ -70,7 +72,7 @@ EMISSION_PATTERNS=(
     # `"recovery_phrase": <expr>` (JS quoted key)
     '"recovery_phrase"[[:space:]]*:'
     # `<obj>.recovery_phrase = <expr>` (assignment to a result object)
-    '\.recovery_phrase[[:space:]]*='
+    '\.recovery_phrase[[:space:]]*=[^=]'
     # `mnemonic: <expr>` (unquoted key — needs allow-context filter
     # because legitimate persistence uses this key too)
     '\bmnemonic[[:space:]]*:'
@@ -78,6 +80,9 @@ EMISSION_PATTERNS=(
     '"mnemonic"[[:space:]]*:'
     # `<obj>.mnemonic = <expr>` (assignment)
     '\.mnemonic[[:space:]]*=[^=]'
+    # the short form of a key, in an object or on its own line
+    '(,|(^|[^$])[{])[[:space:]]*(mnemonic|recovery_phrase)[[:space:]]*[,}]'
+    '^[[:space:]]*(mnemonic|recovery_phrase),?[[:space:]]*$'
     # single quotes, and a key in brackets
     "'(mnemonic|recovery_phrase)'[[:space:]]*:"
     "\[[\"'](mnemonic|recovery_phrase)[\"']\][[:space:]]*(=[^=]|:)"
@@ -104,6 +109,23 @@ ALLOWED_LINES=(
     '1|mcp/dist/subgraph/credentials.js|return { kind: '\''mnemonic'\'', mnemonic: envPhrase.trim() };'
     '1|mcp/dist/subgraph/credentials.js|return { kind: '\''mnemonic'\'', mnemonic: trimmed };'
     '1|mcp/dist/subgraph/store.js|mnemonic: process.env.TOTALRECLAW_RECOVERY_PHRASE || '\'''\'','
+    '1|mcp/dist/cli/setup.js|mnemonic,'
+    '1|mcp/dist/index.js|mnemonic,'
+    '1|mcp/dist/pair-remote-client.js|result = await opts.completePairing({ mnemonic, session });'
+    '1|mcp/dist/tools/pair.js|completePairing: async ({ mnemonic }) => {'
+    '1|mcp/dist/tools/pair.js|mnemonic,'
+    '1|skill/plugin/dist/index.js|completePairing: async ({ mnemonic }) => {'
+    '1|skill/plugin/dist/index.js|const next = { ...stripAccountFields(creds), mnemonic };'
+    '1|skill/plugin/dist/pairing/onboarding-cli.js|function writeCredsAndState(credentialsPath, statePath, mnemonic, createdBy) {'
+    '1|skill/plugin/dist/pairing/onboarding-cli.js|const creds = { mnemonic };'
+    '1|skill/plugin/dist/pairing/onboarding-cli.js|const state = writeCredsAndState(credentialsPath, statePath, mnemonic, '\''generate'\'');'
+    '1|skill/plugin/dist/pairing/onboarding-cli.js|state = writeCredsAndState(inputs.credentialsPath, inputs.statePath, mnemonic, action === '\''generate'\'' ? '\''generate'\'' : '\''import'\'');'
+    '1|skill/plugin/dist/pairing/pair-cli-relay.js|completePairing: async ({ mnemonic }) => {'
+    '1|skill/plugin/dist/pairing/pair-cli-relay.js|const next = { ...base, mnemonic, salt: saltB64 };'
+    '1|skill/plugin/dist/pairing/pair-http.js|finish = await cfg.completePairing({ mnemonic, session });'
+    '1|skill/plugin/dist/pairing/pair-http.js|completePairing: async ({ mnemonic }) => {'
+    '1|skill/plugin/dist/pairing/pair-http.js|return cfg.completePairing({ mnemonic, session: sessionLike });'
+    '1|skill/plugin/dist/pairing/pair-remote-client.js|completion = await opts.completePairing({ mnemonic, session });'
 )
 
 # Partial-phrase patterns (#670). `totalreclaw_account` returned
@@ -199,7 +221,7 @@ allowed() {
 
 count=0
 for dist_dir in "${DIST_PATHS[@]}"; do
-    if [[ ! -d "$dist_dir" ]]; then
+    if [[ ! -e "$dist_dir" ]]; then
         # In CI every listed tree must have been built.
         if [[ -n "${CI:-}" ]]; then
             fail ": $dist_dir is not built (CI must build it before this scan)"
@@ -242,6 +264,10 @@ for dist_dir in "${DIST_PATHS[@]}"; do
         done <<< "$sliced"
     done <<< "$(sort <<< "$files")"
 done
+
+if [[ "$count" -eq 0 ]]; then
+    fail ": no compiled file was scanned"
+fi
 
 if [[ "$violations" -gt 0 ]]; then
     cat <<EOF

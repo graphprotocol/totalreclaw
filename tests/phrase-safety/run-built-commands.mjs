@@ -86,15 +86,25 @@ async function main() {
     check(holds(text, PHRASE), `the search finds the phrase as ${form}`);
   }
 
-  // A local stand-in for the relay. Nothing leaves this machine.
+  // A local stand-in for the relay and the RPC node. local-only.mjs refuses
+  // every other connection.
+  let pairings = 0;
   const relay = http.createServer((req, res) => {
-    const body = req.url.startsWith('/v1/subgraph')
-      ? { data: { facts: [] } }
-      : { tier: 'free', chain_id: 100, data_edge_address: `0x${'11'.repeat(20)}`, user_id: 'u-test' };
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify(body));
+    let asked = '';
+    req.on('data', (d) => { asked += d; });
+    req.on('end', () => {
+      let body = req.url.startsWith('/v1/subgraph')
+        ? { data: { facts: [] } }
+        : { tier: 'free', chain_id: 100, data_edge_address: `0x${'11'.repeat(20)}`, user_id: 'u-test' };
+      if (asked.includes('"jsonrpc"')) {
+        // Every eth_call: the address of the test account.
+        body = { jsonrpc: '2.0', id: JSON.parse(asked).id, result: `0x${'0'.repeat(24)}${'a1'.repeat(20)}` };
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(body));
+    });
   });
-  relay.on('upgrade', (_req, socket) => socket.destroy());
+  relay.on('upgrade', (_req, socket) => { pairings++; socket.destroy(); });
   await new Promise((r) => relay.listen(0, '127.0.0.1', r));
   const url = `http://127.0.0.1:${relay.address().port}`;
 
@@ -118,6 +128,8 @@ async function main() {
         HOME: dir,
         TOTALRECLAW_SERVER_URL: url,
         TOTALRECLAW_PAIR_RELAY_URL: url.replace('http', 'ws'),
+        TOTALRECLAW_RPC_URL: url,
+        NODE_OPTIONS: `--import ${pathToFileURL(path.join(path.dirname(self), 'local-only.mjs')).href}`,
         TOTALRECLAW_DISABLE_EMBEDDER_PREFETCH: '1',
       },
     });
@@ -130,22 +142,47 @@ async function main() {
   const openclaw = (name, ...args) => [self, 'openclaw', `totalreclaw ${name}`, JSON.stringify(args)];
   const tr = (...args) => [path.join(dist, 'cli', 'tr-cli.js'), ...args];
 
-  // `ran` shows that the command reached its own output.
+  {
+    const dir = home(false);
+    const { output } = await run(dir, ['-e', "fetch('https://relay.invalid/').catch(() => {})"]);
+    check(output.includes('BLOCKED-NETWORK relay.invalid'), 'a call to another host is blocked', output);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  /** The JSON object on the last line that holds one. */
+  const answer = (output) => {
+    for (const line of output.trim().split('\n').reverse()) {
+      try {
+        const value = JSON.parse(line);
+        if (value && typeof value === 'object') return value;
+      } catch { /* not this line */ }
+    }
+    return {};
+  };
+  const says = (re) => (output) => re.test(output);
+
+  // name, arguments, account in the home, exit code, shape of the answer
   const commands = [
-    ['onboard', openclaw('onboard', {}), /terminal/],
-    ['onboard --non-interactive (account exists)', openclaw('onboard', { nonInteractive: true, json: true, mode: 'generate' }), /already-active/],
-    ['status', openclaw('status'), /onboarding|account|state/i],
-    ['pair', openclaw('pair', undefined, {}), /pair|account/i],
-    ['import status', openclaw('import status', { json: true }), /no_active_import/],
-    ['tr status', tr('status'), /onboard|account|state|credentials/i],
-    ['tr status --json', tr('status', '--json'), /\{/],
-    ['tr export', tr('export'), /\[\]|memories/i],
-    ['tr pair', tr('pair', '--json'), /pair|error/i],
+    ['onboard', openclaw('onboard', {}), true, 1, says(/needs your own terminal/)],
+    ['onboard --non-interactive (account exists)', openclaw('onboard', { nonInteractive: true, json: true, mode: 'generate' }), true, 1,
+      (o) => answer(o).ok === false && answer(o).error === 'already-active'],
+    ['status', openclaw('status'), true, 0, says(/onboarding: complete/)],
+    ['pair (account exists)', openclaw('pair', undefined, {}), true, 1, says(/already has a TotalReclaw account/)],
+    ['import status', openclaw('import status', { json: true }), true, 0, (o) => answer(o).status === 'no_active_import'],
+    ['tr status', tr('status'), true, 0, says(/onboarding: complete/)],
+    ['tr status --json', tr('status', '--json'), true, 0, (o) => answer(o).onboarded === true],
+    ['tr export', tr('export'), true, 0, says(/^\[\]$/m)],
+    ['tr pair (account exists)', tr('pair', '--json'), true, 1, says(/already/i)],
+    ['pair', openclaw('pair', undefined, {}), false, 1, says(/pair/i), true],
+    ['tr pair', tr('pair', '--json'), false, 1, says(/pair/i), true],
   ];
-  for (const [name, args, ran] of commands) {
-    const dir = home(true);
+  for (const [name, args, account, wantCode, shape, pairs] of commands) {
+    const dir = home(account);
+    const before = pairings;
     const { code, output } = await run(dir, args, '1\n');
-    check(ran.test(output), `${name}: ran`, `exit ${code}\n${output}`);
+    check(code === wantCode && shape(output), `${name}: exit ${wantCode} and its answer`, `exit ${code}\n${output}`);
+    if (pairs) check(pairings > before, `${name}: reaches the relay`, output);
+    check(!output.includes('BLOCKED-NETWORK'), `${name}: calls no other host`, output);
     check(!holds(output, PHRASE), `${name}: prints no part of the phrase`, output);
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -166,6 +203,7 @@ async function main() {
     const file = path.join(dir, '.totalreclaw', 'credentials.json');
     const phrase = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf-8')).mnemonic : '';
     check(!!phrase, 'onboard --non-interactive creates an account', `exit ${code}\n${output}`);
+    check(!output.includes('BLOCKED-NETWORK'), 'onboard --non-interactive: calls no other host', output);
     check(!!phrase && !holds(output, phrase), 'the new phrase is not printed', output.replaceAll(phrase || ' ', '<phrase>'));
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -21,6 +21,7 @@ tree() {
         mkdir -p "$WORK/repo/$d"
         echo 'export const ok = 1;' > "$WORK/repo/$d/ok.js"
     done
+    echo 'export const ok = 1;' > "$WORK/repo/skill/plugin/postinstall.mjs"
 }
 
 # expect <exit code> <CI value> <name>
@@ -105,7 +106,11 @@ mkdir -p "$WORK/repo/skill/plugin/dist/subgraph"
 printf '%s\n%s\n' "$ALLOWED" "$ALLOWED" > "$WORK/repo/$ALLOWED_FILE"
 expect 1 true "an allowed line used more often than counted fails"
 
-for line in "out = { 'mnemonic': phrase };" "out = { 'recovery_phrase': phrase };" 'out["mnemonic"] = phrase;' "out = { ['recovery_phrase']: phrase };"; do
+tree
+printf '%s\n' 'if (creds.recovery_phrase === phrase) return;' > "$WORK/repo/client/dist/tool.js"
+expect 0 true "a comparison is not an emission"
+
+for line in 'return { mnemonic };' 'return { ok: true, mnemonic };' 'return { recovery_phrase, ok };' '    mnemonic,' "out = { 'mnemonic': phrase };" "out = { 'recovery_phrase': phrase };" 'out["mnemonic"] = phrase;' "out = { ['recovery_phrase']: phrase };"; do
     tree
     echo "$line" > "$WORK/repo/client/dist/tool.js"
     expect 1 true "flagged: $line"
@@ -126,5 +131,14 @@ expect 1 true "code after two closed comments is checked"
 tree
 printf '%s\n' '/** mnemonic: the phrase */' '/* mnemonic: a */ // mnemonic: b' ' * mnemonic: c' '/* mnemonic: d */ const ok = 1;' > "$WORK/repo/client/dist/tool.js"
 expect 0 true "a match inside a comment passes"
+
+tree
+echo 'const out = { mnemonic: phrase };' > "$WORK/repo/skill/plugin/postinstall.mjs"
+expect 1 true "the shipped postinstall file is read"
+
+tree
+for d in "${DISTS[@]}"; do rm -rf "$WORK/repo/$d"; done
+rm "$WORK/repo/skill/plugin/postinstall.mjs"
+expect 1 "" "nothing scanned fails, also outside CI"
 
 [[ "$failures" == 0 ]] || exit 1

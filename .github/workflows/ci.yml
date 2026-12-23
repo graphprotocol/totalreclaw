@@ -110,13 +110,11 @@ jobs:
         run: bash scripts/check-phrase-safety.sh
       - name: Run phrase-safety regression suite
         run: bash tests/phrase-safety/run-regression.sh
-      - name: Build mcp/dist (required for dist scan)
-        run: cd mcp && rm -f package-lock.json && npm install --legacy-peer-deps && npm run build
-      - name: Build the other shipped dist trees (required for dist scan)
+      - name: Build the shipped dist trees (required for dist scan)
         env:
           ONNXRUNTIME_NODE_INSTALL_CUDA: skip
         run: |
-          for pkg in skill/plugin client skill-nanoclaw; do
+          for pkg in mcp skill/plugin client skill-nanoclaw; do
             (cd "$pkg" && rm -f package-lock.json && npm install --legacy-peer-deps --ignore-scripts --no-audit --no-fund && npm run build)
           done
       - name: Run dist scan regression suite

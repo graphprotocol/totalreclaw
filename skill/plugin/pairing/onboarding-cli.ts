@@ -203,24 +203,31 @@ export interface WizardDeps {
 // ---------------------------------------------------------------------------
 
 /**
- * Build a WizardIo backed by `process.stdin` / `process.stdout`. Hidden
+ * Build a WizardIo backed by a terminal (stdin / stdout). Hidden
  * input (for the import path) is implemented via direct raw-mode manipulation
  * of the TTY, which is the standard node technique when no prompter library
  * is available. Falls back to non-hidden input if the process is not
  * attached to a TTY (e.g. CI / piped stdin) — the caller's responsibility
  * to decide whether that is OK.
  */
-export function buildDefaultIo(): WizardIo {
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  const stdout = process.stdout;
+export function buildDefaultIo(
+  stdin: NodeJS.ReadStream = process.stdin,
+  stdout: NodeJS.WriteStream = process.stdout,
+): WizardIo {
   const stderr = process.stderr;
 
   async function ask(question: string): Promise<string> {
-    return (await rl.question(question)).trim();
+    // One interface per question: an open one echoes what the hidden prompt
+    // reads, and keeps it for the next question.
+    const rl = readline.createInterface({ input: stdin, output: stdout });
+    try {
+      return (await rl.question(question)).trim();
+    } finally {
+      rl.close();
+    }
   }
 
   async function askHidden(question: string): Promise<string> {
-    const stdin = process.stdin;
     const isTTY = (stdin as NodeJS.ReadStream & { isTTY?: boolean }).isTTY === true;
     if (!isTTY || typeof stdin.setRawMode !== 'function') {
       // No TTY — fall back to visible input with a note. Safer than refusing.
@@ -272,7 +279,7 @@ export function buildDefaultIo(): WizardIo {
     stderr,
     ask,
     askHidden,
-    close: () => rl.close(),
+    close: () => {},
   };
 }
 
