@@ -21,6 +21,9 @@ export const LOCK_GONE_MS = 3 * 60 * 1000;
 /** A holder is replaced after this long without a renewal, whatever its pid says. */
 export const LOCK_STALE_MS = 10 * 60 * 1000;
 
+/** A holder whose poll runs longer than this stops renewing: it hangs. */
+export const POLL_HUNG_MS = 15 * 60 * 1000;
+
 export interface CaptureLock {
   /** Take the lock, or renew it when it is ours. False while another holds it. */
   take(): boolean;
@@ -87,7 +90,8 @@ export function captureLock(lockFile: string, times: CaptureLockTimes = {}): Cap
   const isFree = (): boolean => {
     const holder = lookAt(lockFile);
     if (!holder) return true;
-    const age = Date.now() - holder.renewedMs;
+    // Either way round: the clock may have been ahead when the lock was renewed.
+    const age = Math.abs(Date.now() - holder.renewedMs);
     return age > staleMs || (age > goneMs && processIsGone(holder.pid));
   };
 
@@ -114,7 +118,7 @@ export function captureLock(lockFile: string, times: CaptureLockTimes = {}): Cap
     // file may remove it, and it looks at the lock again first.
     if (!createExclusive(guard, body())) {
       const left = lookAt(guard);
-      if (left && Date.now() - left.renewedMs > goneMs) fs.rmSync(guard, { force: true });
+      if (left && Math.abs(Date.now() - left.renewedMs) > goneMs) fs.rmSync(guard, { force: true });
       return false;
     }
     try {
@@ -154,7 +158,7 @@ export interface CaptureLog {
 }
 
 /** Write a 0600 file in one step: temp file, fsync, rename. */
-function writePrivateFile(file: string, body: string, mayWrite: () => boolean): void {
+function writePrivateFile(file: string, body: string, mayWrite: () => boolean): boolean {
   const tmp = `${file}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
   try {
     const fd = fs.openSync(tmp, 'wx', 0o600);
@@ -167,8 +171,12 @@ function writePrivateFile(file: string, body: string, mayWrite: () => boolean): 
     }
     // Asked here, after the slow part: a holder that was suspended meanwhile
     // must not put its old state over the new one.
-    if (mayWrite()) fs.renameSync(tmp, file);
-    else fs.rmSync(tmp, { force: true });
+    if (!mayWrite()) {
+      fs.rmSync(tmp, { force: true });
+      return false;
+    }
+    fs.renameSync(tmp, file);
+    return true;
   } catch (err) {
     fs.rmSync(tmp, { force: true });
     throw err;
@@ -179,49 +187,39 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+const isOffset = (value: unknown): boolean => Number.isSafeInteger(value) && (value as number) >= 0;
+
 function isMark(value: unknown): boolean {
-  if (!isObject(value) || !Number.isFinite(value.offset) || (value.offset as number) < 0) return false;
+  if (!isObject(value) || !isOffset(value.offset)) return false;
   const waiting = value.waiting;
-  return waiting === undefined || (isObject(waiting) && ['since', 'end', 'count'].every((k) => Number.isFinite(waiting[k])));
+  return (
+    waiting === undefined ||
+    (isObject(waiting) && isOffset(waiting.end) && Number.isFinite(waiting.since) && Number.isFinite(waiting.count))
+  );
 }
 
-/** Put a mark at the end of the chat (`atEnd`) or at its beginning. False when the file is gone. */
-function setMark(marks: Record<string, CaptureMark>, chat: string, atEnd: boolean): boolean {
-  try {
-    const { size } = fs.statSync(chat);
-    marks[chat] = { offset: atEnd ? size : 0, turnsAccum: 0 };
-    return true;
-  } catch {
-    delete marks[chat];
-    return false;
-  }
-}
-
-/** `mayWrite` is the holder's `lock.isMine`. */
+/** Write the marks. False when they are not on disk now. `mayWrite` is the holder's `lock.isMine`. */
 export function writeCaptureState(
   stateFile: string,
   state: object,
   log: CaptureLog,
   mayWrite: () => boolean = () => true,
-): void {
+): boolean {
   try {
     fs.mkdirSync(path.dirname(stateFile), { recursive: true });
-    writePrivateFile(stateFile, JSON.stringify(state, null, 2), mayWrite);
+    return writePrivateFile(stateFile, JSON.stringify(state, null, 2), mayWrite);
   } catch (err) {
     log.warn(`extractd: state save failed: ${err instanceof Error ? err.message : String(err)}`);
+    return false;
   }
 }
 
 /**
- * The stored marks. No file: empty. A file that cannot be read or has another
- * shape: the chats concerned continue from their end, because reading old
- * chats again could bring back what was forgotten. That is written at once.
+ * The stored marks, read once by the program that took the lock. Entries of
+ * another shape are left out, and a file that cannot be read gives none:
+ * `updateMarks` then puts an old chat at its end.
  */
-export function readCaptureState<T extends Record<string, CaptureMark>>(
-  stateFile: string,
-  log: CaptureLog,
-  listChats: () => string[],
-): T {
+export function readCaptureState<T extends Record<string, CaptureMark>>(stateFile: string, log: CaptureLog): T {
   let parsed: unknown;
   for (let attempt = 1; ; attempt++) {
     try {
@@ -237,26 +235,64 @@ export function readCaptureState<T extends Record<string, CaptureMark>>(
   }
 
   const whole = isObject(parsed);
-  const state = (whole ? parsed : {}) as Record<string, CaptureMark>;
-  const bad = whole ? Object.keys(state).filter((chat) => !isMark(state[chat])) : listChats();
-  if (whole && bad.length === 0) return state as T;
+  const entries = whole ? Object.entries(parsed as Record<string, unknown>) : [];
+  const good = entries.filter(([, value]) => isMark(value));
+  if (!whole || good.length < entries.length) {
+    log.warn('extractd: the state file is damaged; chats without a mark continue from their end');
+  }
+  return Object.fromEntries(good) as T;
+}
 
-  log.warn(`extractd: the state file is damaged; ${whole ? `${bad.length} chats` : 'all chats'} continue from their end`);
-  for (const chat of bad) setMark(state, chat, true);
-  writeCaptureState(stateFile, state, log);
-  return state as T;
+const FIRST_LINE_MAX = 256 * 1024;
+
+/**
+ * When the chat began: the `ts` of its first line, else the birth of the file.
+ * Undefined while the first line is not complete.
+ */
+function beganAt(chat: string, stat: fs.Stats): number | undefined {
+  const fd = fs.openSync(chat, 'r');
+  try {
+    const head = Buffer.alloc(Math.min(stat.size, FIRST_LINE_MAX));
+    const read = fs.readSync(fd, head, 0, head.length, 0);
+    const end = head.subarray(0, read).indexOf(10);
+    if (end === -1) return stat.size < FIRST_LINE_MAX ? undefined : stat.birthtimeMs;
+    try {
+      const ts = Date.parse((JSON.parse(head.toString('utf-8', 0, end)) as { ts?: string }).ts ?? '');
+      if (Number.isFinite(ts)) return ts;
+    } catch {
+      // Not an event line: the file's own time decides.
+    }
+    return stat.birthtimeMs;
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 /**
- * Give every chat without a mark one. `atStart` (the first poll after a start,
- * a take-over or a time without capture): at its end, so what was said
- * meanwhile stays out. Later: at its beginning, the chat is new. True when a
- * mark was added; save the state then, at once.
+ * Bring the marks up to the chats on disk. A chat without a mark gets position
+ * 0 only when it began after `since`, the time this program started to read;
+ * any other one starts at its end, so what was said before stays out. A mark
+ * behind the end of its file goes to the end. True when a mark changed: save
+ * the state then, at once.
  */
-export function markNewChats(state: Record<string, CaptureMark>, chats: string[], atStart: boolean): boolean {
-  let added = false;
+export function updateMarks(state: Record<string, CaptureMark>, chats: string[], since: number): boolean {
+  let changed = false;
   for (const chat of chats) {
-    if (!state[chat] && setMark(state, chat, atStart)) added = true;
+    try {
+      const stat = fs.statSync(chat);
+      const mark = state[chat];
+      if (mark) {
+        if (mark.offset <= stat.size) continue;
+        state[chat] = { offset: stat.size, turnsAccum: 0 };
+      } else {
+        const began = beganAt(chat, stat);
+        if (began === undefined) continue;
+        state[chat] = { offset: began >= since ? 0 : stat.size, turnsAccum: 0 };
+      }
+      changed = true;
+    } catch {
+      // Not readable now: no mark, so it is not read; the next poll looks again.
+    }
   }
-  return added;
+  return changed;
 }

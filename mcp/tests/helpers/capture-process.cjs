@@ -13,7 +13,7 @@ const quiet = { warn: (m) => process.stderr.write(`${m}\n`) };
   for (;;) {
     await sleep(20);
     if (!lock.take()) continue;
-    const state = readCaptureState(stateFile, quiet, () => []);
+    const state = readCaptureState(stateFile, quiet);
     const done = state[queue]?.offset ?? 0;
     const items = fs.readFileSync(queue, 'utf-8').split('\n').filter(Boolean);
     if (done >= items.length) continue;

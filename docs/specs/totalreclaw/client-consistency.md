@@ -273,11 +273,14 @@ Only one program at a time reads the OpenClaw session files. The code is `mcp/sr
 - Take: create it exclusively. The holder renews it on each poll, and on the poll timer during a long poll, by setting the modification time only.
 - It is free when it was not renewed for 3 minutes and `pid` is gone, or for 10 minutes whatever `pid` says (a pid that is used again). To take it over: create `extract-state.lock.take` exclusively, look at the lock again, remove it, create it, remove `.take`. A `.take` file older than 3 minutes is removed.
 - The holder checks that `token` is still its own before it stores and before it writes the state file. If not, it drops what it holds and writes nothing.
+- A holder whose poll runs longer than 15 minutes stops renewing.
 - It releases the lock when it stops, and when it cannot capture (not paired, no model) and holds no unstored facts.
 
-**State file**, `~/.totalreclaw/extract-state.json`: mode 0600, replaced by an atomic write, read only by the holder of the lock. Per session file: `offset` (the first byte not consumed) and, while facts wait, `waiting: {since, end, count}`. A file that cannot be read, or an entry without a valid `offset`, continues from the end of that chat.
+**State file**, `~/.totalreclaw/extract-state.json`: mode 0600, replaced by an atomic write. The holder of the lock reads it once, after taking the lock; then the marks live in its memory. Per session file: `offset` (the first byte not consumed, a safe integer) and, while facts wait, `waiting: {since, end, count}`. An entry of another shape is left out; a file that cannot be read gives no marks. The holder saves after each window it consumed. After a save that failed it makes no model call and stores nothing until a save works.
 
-**Reader rule.** A start is the first poll after the program starts, after it takes the lock over, and after a time in which it could not capture. At a start, a session file without a mark gets one at its end, so what was said meanwhile stays out. Later, a new file gets a mark at position 0 as soon as a poll sees it. New marks are saved at once. A file with a mark goes on at the mark. On a normal stop the holder looks for new files once more and saves their marks, without a model call. After a crash, up to one poll interval (60 s) of a brand-new chat can be lost.
+**Reader rule.** A start is the first poll after the program starts, after it takes the lock over, and after a time in which it could not capture. A session file without a mark gets one at position 0 only when it began after the start: the `ts` of its first line, else the birth of the file. Any other file starts at its end, so what was said before stays out. While the first line is not complete, the file has no mark and is not read. A mark behind the end of its file goes to the end. A file with a mark goes on at the mark, also after a long pause. New marks are saved at once. On a normal stop the holder looks for new files once more and saves their marks, without a model call.
+
+Known limits: after a crash, up to one poll interval (60 s) of a brand-new chat can be lost. A chat reached under two paths (two containers, a linked home) has two marks. An older MCP server writes the same state file without the lock and can put older marks back while both run.
 
 ### Session Debrief
 
