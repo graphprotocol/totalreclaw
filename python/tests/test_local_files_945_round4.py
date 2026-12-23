@@ -241,3 +241,9 @@ def test_half_an_emoji_does_not_stop_the_ledger(state):
     assert led.record("f2", "also cut \ud83d")
     assert sorted(e["id"] for e in ledger().entries()) == ["f1", "f2"]
     assert led.match("something else") is None
+
+
+def test_half_an_emoji_is_still_recognised_when_it_is_said_again(state):
+    led = ForgetLedger.for_owner(OWNER, KEY)
+    assert led.record("f1", "User likes cut \ud83d")
+    assert led.match("User likes cut \ud83d")
