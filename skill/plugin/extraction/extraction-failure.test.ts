@@ -297,6 +297,23 @@ for (const content of ['{"error":"overloaded"}', '{"memories":[]}', '{"topics":[
   assert(models.join() === PRIMARY, `its own short limit does not end the 30 minutes (${models.join()})`);
 }
 
+// ── The switch and the #917 timeouts ───────────────────────────────────────
+{
+  const realTimeout = AbortSignal.timeout;
+  AbortSignal.timeout = (ms: number) => { timeouts.push(ms); return realTimeout.call(AbortSignal, ms); };
+  models = [];
+  timeouts = [];
+  initLLMClient({
+    primaryModel: 'openrouter/anthropic/claude-sonnet-9',
+    openclawProviders: { openrouter: { apiKey: 'test-key', models: [{ id: 'small-mini' }] } },
+  });
+  reply = (m) => (m === 'small-mini' ? 'timeout' : ok);
+  await extractFacts(MESSAGES, 'turn', undefined, undefined, undefined, { switchOnOutage: true });
+  assert(models.join() === 'small-mini,anthropic/claude-sonnet-9', `no second try on the model that timed out (${models.join()})`);
+  assert(timeouts.join() === '30000,120000', `a Claude primary gets the Claude timeout (${timeouts.join()})`);
+  AbortSignal.timeout = realTimeout;
+}
+
 // ── index.ts and the poller wiring ─────────────────────────────────────────
 const index = fs.readFileSync(new URL('../index.ts', import.meta.url), 'utf-8');
 assert(/runExtraction:[\s\S]{0,200}allMessages: true/.test(index), 'index.ts: the poller does too');

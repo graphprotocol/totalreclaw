@@ -31,6 +31,7 @@ import totalreclaw_core
 
 from .llm_client import (
     LLMConfig,
+    LLMTruncatedError,
     LLMUpstreamOutageError,
     chat_completion,
     complete_with_extraction_fallback,
@@ -1166,7 +1167,8 @@ async def extract_facts_llm(
     ``outcome["llm"]`` set to ``"unavailable"`` (no LLM config), ``"outage"``
     (the LLM stayed rate-limited or down through its whole retry budget, e.g.
     z.ai 1302, 429, 5xx, timeouts; the caller should keep the window),
-    ``"error"`` (the call raised anything else, e.g. a deterministic HTTP
+    ``"truncated"`` (the reply was cut off at a token limit; keep this window,
+    other windows can still be tried), ``"error"`` (the call raised anything else, e.g. a deterministic HTTP
     400), ``"empty"`` (every candidate answered empty), ``"ok"``
     (a response arrived, whatever it parsed to) or ``"skipped"`` (nothing to
     process).
@@ -1258,6 +1260,12 @@ async def extract_facts_llm(
             chat_config, EXTRACTION_SYSTEM_PROMPT, user_prompt,
             completion=chat_completion,
         )
+    except LLMTruncatedError as e:
+        # A failed call too, so the window is kept, but the LLM is up: the
+        # caller goes on with its other windows (#917).
+        logger.warning("extract_facts_llm: chat_completion threw: %s", e)
+        _set("truncated")
+        return []
     except LLMUpstreamOutageError as e:
         logger.warning("extract_facts_llm: chat_completion threw: %s", e)
         _set("outage")

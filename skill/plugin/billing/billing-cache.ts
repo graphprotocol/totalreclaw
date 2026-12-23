@@ -127,7 +127,7 @@ function isPositiveInt(v: unknown): v is number {
 
 /**
  * Resolve how many facts a recall returns when the caller passes no limit
- * (memory_search without maxResults, and the before_agent_start auto-recall).
+ * (memory_search without maxResults, and the before_prompt_build auto-recall).
  * Priority, mirroring the Python client (`AgentState.get_recall_top_k`):
  *   1. env `TOTALRECLAW_RECALL_TOP_K` (passed in as `envOverride` — env reads
  *      stay centralized in config.ts),

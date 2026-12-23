@@ -26,6 +26,7 @@ import { armSetupNote, withSetupNote } from './setup-note.js';
 import type { ToolContext, ToolResponse } from './tools/types.js';
 import { isQuotaExceededError, rethrowIfQuota, shortErrorMessage, logWriteError } from './tools/write-errors.js';
 import { forgetQuotaFields, quotaExceededMessage } from './quota-copy.js';
+import { forgetBusyFields } from './subgraph/relay-busy.js';
 import { pickMemoryId } from './tools/helpers.js';
 import { classifyForgetTarget, forgetNotFoundResponse, forgetLookupFailedResponse } from './tools/forget.js';
 import {
@@ -59,6 +60,7 @@ import {
   generateQueryBlindIndices,
   generateContentFingerprint,
 } from './subgraph/crypto.js';
+import { isDerivablePhrase, type PhraseWarning } from './subgraph/phrase.js';
 import { LSHHasher } from './subgraph/lsh.js';
 import { generateEmbedding, getEmbeddingDims } from './subgraph/embedding.js';
 import {
@@ -146,6 +148,7 @@ import { ForgottenGate, ForgottenList, checkWrite, mayForget, mustDrop } from '.
 import { isForgotten, prepareSummary, sendFactGroups, submitRewrite, type FactGroup, type SummaryDeps } from './forget/write-path.js';
 import { completeForget, createSerial, type SweepCore } from './forget/sweep.js';
 import { submitOutcome } from './forget/submit-outcome.js';
+import { removeDecisionRows, sealDecisionLog } from './decision-log.js';
 import { cosineSimilarity } from './subgraph/reranker.js';
 import { mergeBlockedResults } from './blocked-results.js';
 import {
@@ -417,6 +420,8 @@ interface SubgraphState {
    */
   credentialKind: 'mnemonic' | 'bundle';
   mnemonic?: string;
+  /** Fixed codes about the stored phrase, for `totalreclaw_status` (#926). Never derived from its words. */
+  phraseWarnings?: PhraseWarning[];
   /** Bundle-mode signing key — `bundle.signing.private_key`, hex, no `0x`. */
   ownerPrivateKeyHex?: string;
   authKey: Buffer;
@@ -562,18 +567,17 @@ let subgraphState: SubgraphState | null = null;
 function detectServerMode(mnemonic: string | undefined): ServerMode {
   if (!mnemonic) return 'unconfigured';
   if (process.env.TOTALRECLAW_SELF_HOSTED === 'true') return 'http';
-  const words = mnemonic.split(/\s+/);
-  if (words.length !== 12 && words.length !== 24) return 'unconfigured';
-  const allWordsValid = words.every((w: string) => wordlist.includes(w));
-  if (!validateMnemonic(mnemonic, wordlist) && !allWordsValid) return 'unconfigured';
-  return 'subgraph';
+  return isDerivablePhrase(mnemonic.trim()) ? 'subgraph' : 'unconfigured';
 }
 
 /**
  * Initialize subgraph state from the BIP-39 mnemonic.
  * Derives all cryptographic keys and creates the LSH hasher.
  */
-async function initSubgraphState(mnemonic: string): Promise<SubgraphState> {
+async function initSubgraphState(
+  mnemonic: string,
+  phraseWarning?: PhraseWarning,
+): Promise<SubgraphState> {
   const { authKey, encryptionKey, dedupKey, salt } = deriveKeys(mnemonic);
 
   // Derive LSH seed and create hasher
@@ -642,6 +646,7 @@ async function initSubgraphState(mnemonic: string): Promise<SubgraphState> {
     mode: 'subgraph',
     credentialKind: 'mnemonic',
     mnemonic,
+    phraseWarnings: phraseWarning ? [phraseWarning] : [],
     authKey,
     encryptionKey,
     dedupKey,
@@ -845,7 +850,13 @@ interface StoredCredentials {
 async function loadCredentials(path: string): Promise<{ userId: string; salt: Buffer }> {
   const fs = await import('fs/promises');
   const fileContents = await fs.readFile(path, 'utf-8');
-  const parsed = JSON.parse(fileContents) as StoredCredentials;
+  let parsed: StoredCredentials;
+  try {
+    parsed = JSON.parse(fileContents) as StoredCredentials;
+  } catch {
+    // A fixed message: no part of the file goes into an error (#926).
+    throw new Error(`The credentials file at ${path} is not valid JSON.`);
+  }
   return {
     userId: parsed.userId,
     salt: Buffer.from(parsed.salt, 'hex'),
@@ -2073,6 +2084,9 @@ async function handleForgetSubgraph(
       // Not active, but forgotten by this process: go on, another forget of the
       // same id can remove what is left.
       if (lookup !== 'exists' && !mayForget(lookup, forgottenList, factId)) {
+        // A replaced memory is not active, but the decision log still has it.
+        // A missing one is left alone: it may only not be indexed yet.
+        if (lookup === 'inactive') removeDecisionRows({ ids: [factId], owner: state.smartAccountAddress });
         return forgetNotFoundResponse(factId, lookup);
       }
 
@@ -2115,6 +2129,15 @@ async function handleForgetSubgraph(
       );
       if ('response' in result) return result.response;
 
+      // The decision log keeps replaced memories: theirs go too (#1020).
+      const listed = forgottenList.get(factId);
+      const { unopened } = removeDecisionRows({
+        ids: [...(result.deleted || listed ? [factId] : []), ...result.also_removed],
+        owner: state.smartAccountAddress,
+        text: listed?.text,
+        open: (enc) => decrypt(enc, state.encryptionKey),
+      });
+      if (unopened > 0) console.error(`[forget] ${unopened} decision log rows could not be opened and stay`);
       invalidateMemoryContextCache();
 
       // Read-after-write: poll the subgraph until the fact is no longer
@@ -2143,6 +2166,7 @@ async function handleForgetSubgraph(
         fact_ids: deleted ? [factId] : [],
         ...report,
         ...forgetQuotaFields(result.reason, billingCache),
+        ...forgetBusyFields(result.reason, result.retry_after),
         ...(indexed ? {} : { partial: true }),
       });
     } catch (error) {
@@ -2379,7 +2403,10 @@ async function statusHandler(args: unknown): Promise<ToolResponse> {
       (args as Record<string, unknown>)?.wallet_address ||
       subgraphState?.smartAccountAddress,
   };
-  const statusResult = await handleStatus({ serverUrl: SERVER_URL, authKeyHex }, enrichedArgs);
+  const statusResult = await handleStatus(
+    { serverUrl: SERVER_URL, authKeyHex, phraseWarnings: subgraphState?.phraseWarnings },
+    enrichedArgs,
+  );
 
   // Cache billing features for candidate-pool sizing. handleStatus stores the
   // raw response; extract max_candidate_pool from it.
@@ -2498,7 +2525,7 @@ const credentialActivator = createCredentialActivator<SubgraphState>({
   isSelfHosted: () => process.env.TOTALRECLAW_SELF_HOSTED === 'true',
   resolveCredential: () => resolveManagedCredential(),
   initFromBundle: (bundle) => initSubgraphStateFromBundle(bundle),
-  initFromMnemonic: (mnemonic) => initSubgraphState(mnemonic),
+  initFromMnemonic: (mnemonic, phraseWarning) => initSubgraphState(mnemonic, phraseWarning),
   isUsableMnemonic: (mnemonic) => detectServerMode(mnemonic) === 'subgraph',
   ownerAddress: (state) => state.smartAccountAddress,
   getState: () => subgraphState,
@@ -2506,6 +2533,8 @@ const credentialActivator = createCredentialActivator<SubgraphState>({
     if (phase === 'reload' && next) armSetupNote();
     if (hadState) resetPerAccountState();
     subgraphState = next;
+    // Rows an older client left readable in the decision log (#1020).
+    if (next) sealDecisionLog(next.encryptionKey);
     currentMode = next ? 'subgraph' : 'unconfigured';
     if (hadState) onMutate();
   },

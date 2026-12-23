@@ -112,7 +112,7 @@ All encryption happens **client-side** inside the MCP server process on your mac
 
 1. Facts are encrypted with XChaCha20-Poly1305 before leaving your device
 2. Search uses blind indices (SHA-256 hashes) -- the server never sees your queries
-3. Your recovery phrase derives all keys via Argon2id + HKDF
+3. In managed mode your recovery phrase derives all keys (BIP-39 seed, then HKDF)
 4. Encrypted facts are stored on-chain (Gnosis Chain) and indexed by The Graph
 
 The server only ever sees ciphertext and hashed tokens.
@@ -175,6 +175,27 @@ See [`docs/specs/totalreclaw/memory-taxonomy-v1.md`](../docs/specs/totalreclaw/m
 | `TOTALRECLAW_CACHE_PATH` | Override encrypted cache file location | `~/.totalreclaw/cache.enc` |
 
 > **v1 env cleanup:** `TOTALRECLAW_CHAIN_ID`, `TOTALRECLAW_EMBEDDING_MODEL`, `TOTALRECLAW_STORE_DEDUP`, `TOTALRECLAW_LLM_MODEL`, `TOTALRECLAW_SESSION_ID`, `TOTALRECLAW_TAXONOMY_VERSION`, `TOTALRECLAW_CLAIM_FORMAT`, and `TOTALRECLAW_DIGEST_MODE` were removed. All tiers use Gnosis mainnet; chain selection is no longer user-configurable. The MCP server silently ignores these vars for a transition period. See the [env vars reference](../docs/guides/env-vars-reference.md).
+
+## Recovery phrase checks
+
+A recovery phrase must be generated, never invented. In managed mode the server
+checks the BIP-39 checksum:
+
+| What the server finds | What happens |
+|---|---|
+| Wrong checksum | The server starts unconfigured and every tool call says why. Nothing is registered or written. |
+| Extra spaces, tabs or line breaks between the words | Refused the same way. Keep an exact copy of the old text first, then write the words with single spaces, or pair again. |
+| Other unusual characters that still work (for example a no-break space) | The vault opens as before. `totalreclaw_status` shows a warning. Keep the stored text as it is. |
+
+A refused phrase from `credentials.json` can be replaced: ask your agent to pair
+again (`totalreclaw_pair` with `replace=true`; the pairing page asks you to
+confirm). A refused `TOTALRECLAW_RECOVERY_PHRASE` takes precedence over pairing,
+so remove it from the MCP configuration and restart first.
+
+`credentials.json` can be the only copy of your phrase. `setup` and pairing with
+`replace=true` keep the old file as `credentials.json.replaced-<time>` (mode
+0600) before writing over it, and write nothing if the copy fails. A copy can
+hold your phrase in plain text: delete it when you no longer need it.
 
 ## Credential Material
 

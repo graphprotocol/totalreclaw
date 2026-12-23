@@ -59,6 +59,17 @@ const FACT_FETCH_BATCH_SIZE = 100;
  * Execute a single GraphQL query against the subgraph endpoint.
  * Returns null on any network or HTTP error (never throws).
  */
+let failures = { count: 0, name: '' };
+
+/** Failed queries so far, and what the last one failed with. Recall returns empty on failure. */
+export function queryFailures(): { count: number; name: string } {
+  return failures;
+}
+
+function noteFailure(name: string): void {
+  failures = { count: failures.count + 1, name };
+}
+
 async function gqlQuery<T>(
   endpoint: string,
   query: string,
@@ -81,15 +92,18 @@ async function gqlQuery<T>(
     });
     if (!response.ok) {
       const body = await response.text().catch(() => '');
+      noteFailure(`HTTP ${response.status}`);
       console.error(`[TotalReclaw] Subgraph query failed: HTTP ${response.status} — ${body.slice(0, 200)}`);
       return null;
     }
     const json = await response.json() as { data?: T; error?: string; errors?: Array<{ message: string }> };
     if (json.error || json.errors) {
+      noteFailure('QueryError');
       console.error(`[TotalReclaw] Subgraph query error: ${json.error || json.errors?.map(e => e.message).join('; ')}`);
     }
     return json.data ?? null;
   } catch (err) {
+    noteFailure(err instanceof Error ? err.name : typeof err);
     console.error(`[TotalReclaw] Subgraph query exception: ${err instanceof Error ? err.message : String(err)}`);
     return null;
   }

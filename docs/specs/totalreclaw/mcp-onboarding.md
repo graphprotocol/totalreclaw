@@ -23,7 +23,7 @@ The billing architecture in `billing-and-onboarding.md` was designed for the Ope
 | Aspect | OpenClaw Skill | Generic MCP Server |
 |--------|---------------|-------------------|
 | **Runtime context** | Inside an agent that can converse with the user | Passive tool provider; host agent (Claude Desktop, etc.) calls tools |
-| **Lifecycle hooks** | `before_agent_start`, `agent_end`, `before_compaction` fire automatically | No hooks; server only acts when a tool is called |
+| **Lifecycle hooks** | `before_prompt_build`, `agent_end`, `before_compaction` fire automatically | No hooks; server only acts when a tool is called |
 | **UX guidance** | Agent can say "upgrade for $5/mo" proactively | Cannot initiate messages; can only return tool results |
 | **Seed generation** | Agent generates seed, displays it, asks user to write it down | Must happen before MCP server starts (env var or setup command) |
 | **Seed storage** | `credentials.json` in container workspace | `~/.totalreclaw/credentials.json` or env var on user's machine |

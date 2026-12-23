@@ -369,7 +369,7 @@ export async function handlePluginImportFrom(
 // declared at the top of the file — bare `require()` is undefined under
 // pure-ESM Node, see issue #124.
 let _smartImportWasm: typeof import('@totalreclaw/core') | null = null;
-function getSmartImportWasm() {
+export function getSmartImportWasm() {
   if (!_smartImportWasm) _smartImportWasm = __cjsRequire('@totalreclaw/core');
   return _smartImportWasm;
 }

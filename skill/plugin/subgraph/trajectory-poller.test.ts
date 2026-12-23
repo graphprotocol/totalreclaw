@@ -901,6 +901,30 @@ async function runTests(): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
+// #917: an extraction can outlast the poll interval. No second poll may run
+// over it, or the same window is extracted (and billed) twice.
+// ---------------------------------------------------------------------------
+
+{
+  const home = path.join(TMP, 'home-overlap');
+  writeTrajectoryFile(home, 'sess-overlap', [['user 1', 'assistant 1'], ['user 2', 'assistant 2']]);
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let started = 0;
+  await withPoller(home, { runExtraction: async () => { started++; await held; return []; } }, async (h) => {
+    const first = h.pollOnce();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const second = h.pollOnce();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assertEq(started, 1, 'overlap: a poll during a running extraction does not extract the window again');
+    release();
+    await Promise.all([first, second]);
+    await h.pollOnce();
+    assertEq(started, 1, 'overlap: the window is consumed, so the next poll has nothing to do');
+  });
+}
+
+// ---------------------------------------------------------------------------
 
 await runTests();
 

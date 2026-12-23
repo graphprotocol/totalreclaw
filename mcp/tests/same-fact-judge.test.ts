@@ -413,7 +413,7 @@ describe('judge completion: reasoning models, format ladder, abort', () => {
     try {
       const ctl = new AbortController();
       await chatCompletion(oai, [{ role: 'user', content: 'u' }], { omitTemperature: true, reasoningEffort: 'low', signal: ctl.signal, retry: { attempts: 1 } });
-      await chatCompletion(oai, [{ role: 'user', content: 'u' }], { retry: { attempts: 1 } });
+      await chatCompletion({ ...oai, model: 'gpt-4.1-mini' }, [{ role: 'user', content: 'u' }], { retry: { attempts: 1 } });
       expect('temperature' in bodies[0]).toBe(false);
       expect(bodies[0].reasoning_effort).toBe('low');
       expect(bodies[1].temperature).toBe(0);
