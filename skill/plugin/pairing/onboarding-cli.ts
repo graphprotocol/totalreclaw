@@ -73,9 +73,8 @@ import {
 export const PHRASE_PRINT_DEPRECATION_WARNING =
   '\nDEPRECATION (issue #95): the interactive `openclaw totalreclaw onboard` flow\n' +
   '  prints your recovery phrase to this terminal. This is being removed in the\n' +
-  '  next release candidate. For agent / scripted invocation, use:\n' +
-  '    openclaw totalreclaw onboard --pair-only\n' +
-  '  which emits ONLY {pair_url, pin} JSON and routes the phrase through the\n' +
+  '  next release candidate. An agent must not run it: it uses the gateway route\n' +
+  '  /plugin/totalreclaw/pair/init, which routes the phrase through the\n' +
   '  browser flow (never on stdout).\n\n';
 
 export const COPY = {
@@ -716,12 +715,12 @@ export function registerOnboardingCli(
     .description('TotalReclaw encrypted memory — secure onboarding + status');
 
   tr.command('onboard')
-    .description('Interactive onboarding: generate or import a recovery phrase (runs locally, no LLM). For agent-driven setup prefer --pair-only.')
+    .description('Interactive onboarding: generate or import a recovery phrase (for your own terminal, no LLM). An agent uses the gateway route /plugin/totalreclaw/pair/init instead.')
     .option('--non-interactive', 'Exit non-zero if any input would be prompted for (agent-driven use)')
     .option('--json', 'Emit the result as a structured JSON payload. Only valid with --non-interactive.')
     .option('--mode <mode>', 'generate | restore — skip the menu prompt')
     .option('--phrase <phrase>', 'Recovery phrase for --mode restore. `-` reads from stdin.')
-    .option('--pair-only', 'Phrase-safe agent-invocation mode (issue #95). Emits ONLY {v,pair_url,pin,expires_at_ms} JSON to stdout via the pair flow. Phrase never touches stdout/stderr/logger. RECOMMENDED for any agent or scripted invocation.')
+    .option('--pair-only', 'Phrase-safe agent-invocation mode (issue #95). Emits ONLY {v,pair_url,pin,expires_at_ms} JSON to stdout via the pair flow. Phrase never touches stdout/stderr/logger. An agent uses the gateway route /plugin/totalreclaw/pair/init instead: this command can be stopped before pairing ends.')
     .action(async (...actionArgs: unknown[]) => {
       // commander: (options, cmd)
       const cliOpts = (actionArgs[0] ?? {}) as {
@@ -755,7 +754,7 @@ export function registerOnboardingCli(
         if (!opts.pairSessionsPath || !opts.renderPairingUrl) {
           process.stderr.write(
             '--pair-only is unavailable: this OpenClaw build did not wire the pair flow into the onboard CLI. ' +
-              'Use `openclaw totalreclaw pair generate --url-pin-only` instead.\n',
+              'Use the gateway route /plugin/totalreclaw/pair/init, or run `openclaw totalreclaw pair` in your own terminal.\n',
           );
           process.exit(1);
         }
