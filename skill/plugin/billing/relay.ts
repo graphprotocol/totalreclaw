@@ -78,6 +78,9 @@ export async function relayFetch(opts: {
 // JSON-RPC 2.0 helpers
 // ---------------------------------------------------------------------------
 
+/** A call without an answer ends: a write that was sent is then unconfirmed. */
+const RPC_LIMIT_MS = 60_000;
+
 /** Minimal JSON-RPC 2.0 response envelope. */
 export interface RpcEnvelope {
   result?: unknown;
@@ -103,6 +106,7 @@ export async function rpcRequest(opts: {
     method: 'POST',
     headers: opts.headers,
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: opts.method, params: opts.params }),
+    signal: AbortSignal.timeout(RPC_LIMIT_MS),
   });
   // The chain/bundler RPCs historically did NOT throw on HTTP non-2xx
   // here — they parsed the JSON body and let the caller decide. Preserve
@@ -141,6 +145,7 @@ export async function rpcWithRetry(opts: {
       method: 'POST',
       headers: opts.headers,
       body,
+      signal: AbortSignal.timeout(RPC_LIMIT_MS),
     });
 
     if (resp.ok) {
@@ -153,7 +158,9 @@ export async function rpcWithRetry(opts: {
           await new Promise(r => setTimeout(r, delay));
           continue;
         }
-        const rpcErr = new Error(`RPC ${opts.method}: ${json.error.message}`) as Error & {
+        // The same refusal can come as HTTP 200 with `data.reason` (#929).
+        const usedUp = (json.error.data as { reason?: unknown } | undefined)?.reason === 'quota_exceeded';
+        const rpcErr = new Error(`RPC ${opts.method}: ${json.error.message}${usedUp ? ' quota_exceeded' : ''}`) as Error & {
           rpcCode?: number;
           rpcData?: unknown;
         };
@@ -174,7 +181,12 @@ export async function rpcWithRetry(opts: {
       continue;
     }
 
-    throw new Error(`Relay returned HTTP ${resp.status} for ${opts.method}`);
+    // A used-up monthly allowance is told apart from every other 403 (#550, #929).
+    const refusal = resp.status === 403
+      ? ((await resp.json().catch(() => null)) as { error?: string; error_code?: string } | null)
+      : null;
+    const quota = (refusal?.error_code ?? refusal?.error) === 'quota_exceeded' ? ' quota_exceeded' : '';
+    throw new Error(`Relay returned HTTP ${resp.status}${quota} for ${opts.method}`);
   }
 
   // Should not be reached, but satisfies TypeScript

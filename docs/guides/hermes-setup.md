@@ -284,8 +284,9 @@ Stored credentials are never treated as "no account". If Hermes cannot load them
 (a refused phrase, or a locked or missing keychain entry), pairing needs
 `replace` and your confirmation on the pairing page. Pairing and `hermes setup`
 keep a copy of the old file before they write over it
-(`credentials.json.replaced-<time>`, readable only by you). Delete the copy when
-you no longer need the old account.
+(`credentials.json.replaced-<time>`, readable only by you). Delete the copy only
+when you have the old account's recovery phrase written down, or no longer want
+that account.
 
 When a stored phrase is refused, the plugin still loads, and every memory tool
 says why. Your account and its file are left as they are.
@@ -305,7 +306,7 @@ pairing writes over it. The log names the copy, and `hermes setup` prints its
 path. If the copy cannot be made, nothing is written. With
 `TOTALRECLAW_RECOVERY_PHRASE` set, the session still starts from the variable
 and the file stays as it is. The copy can hold your phrase in plain text:
-delete it when you no longer need it.
+delete it only when you have that phrase written down.
 
 ## Post-setup
 
