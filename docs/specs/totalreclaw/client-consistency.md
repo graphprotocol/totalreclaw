@@ -144,6 +144,10 @@ the recovery phrase. Unknown `kind` values MUST be rejected loudly — never tre
   `grant.signer == signing.address`, `grant.domain.chainId == account.chain_id`.
 - `kind == "owner-eoa"` ⇒ `grant` absent.
 
+A client that loads plugins may start unconfigured on such a failure instead of not
+starting, if it uses nothing from the bundle and says so: Hermes logs a warning, every
+tool gives a fixed message, and only a confirmed replace pairing changes the file (#926).
+
 **Behavioural requirements for a bundle-configured client:**
 
 1. No code path may require, request, or attempt to reconstruct a mnemonic.

@@ -27,6 +27,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
+from ..phrase_account import ENV_PHRASE_REFUSED_MESSAGE, refused_phrase_of
+from .auto_migrate import credentials_file_holds_account
+
 if TYPE_CHECKING:
     from .state import PluginState
 
@@ -136,6 +139,16 @@ class PairServerSingleton:
         if not self.started:
             self.server.start()
             self.started = True
+
+
+#: For a stored account that this process has not loaded (#926).
+UNLOADED_CREDENTIALS_MESSAGE = (
+    "This install has stored credentials that are not loaded, for example "
+    "because of a locked or missing keychain entry. Unlock the keychain if one "
+    "is used and restart Hermes. Do not move, rename or delete the credentials "
+    "file to get around this. Only if the user asks to REPLACE that account, "
+    "call again with replace=true (the pairing page makes the user confirm it)."
+)
 
 
 def _resolve_sessions_dir() -> Path:
@@ -292,16 +305,21 @@ def _run_relay_pair_on_thread(
 
     def _configure_from_phrase(token_tag: str, phrase: str) -> dict:
         """Synchronous credential write — runs on the thread's executor."""
+        from .auto_migrate import credentials_file_holds_account, stored_text_for
+
+        phrase = stored_text_for(phrase)
         kept = None
-        if replace:
-            # Reached only after the user confirmed on the pairing page.
+        # A replace session is here only after the user confirmed on the
+        # pairing page. A stored account that appeared later is kept too.
+        replacing = replace or credentials_file_holds_account()
+        if replacing:
             # Outside the try so a failure nacks the relay untouched.
             from .auto_migrate import preserve_credentials_before_replace
 
             kept = preserve_credentials_before_replace()
         try:
-            state.configure(phrase, require_save=True) if replace else state.configure(phrase)
-            if replace:
+            state.configure(phrase, require_save=True) if replacing else state.configure(phrase)
+            if replacing:
                 from .auto_migrate import finish_credentials_replace
 
                 finish_credentials_replace(kept)
@@ -314,7 +332,7 @@ def _run_relay_pair_on_thread(
             )
             return {"state": "active", "account_id": eoa}
         except Exception as err:
-            if replace:
+            if replacing:
                 from .auto_migrate import abort_credentials_replace
 
                 abort_credentials_replace(kept)
@@ -495,8 +513,26 @@ async def pair(args: dict, state: "PluginState", **kwargs) -> str:
     # opens a replace-mode session; the relay's page warns the user and
     # makes them tick a confirmation box, and the upload is refused unless
     # the relay forwards that confirmation (``remote_client``).
+    #
+    # #926: a refused stored phrase is an account too. It can only be replaced,
+    # and not at all while it comes from the environment variable.
+    refused = refused_phrase_of(state)
+    if refused and refused.from_env:
+        return json.dumps({"error": ENV_PHRASE_REFUSED_MESSAGE})
     replace = False
-    if state.is_configured():
+    if refused:
+        if not bool(args.get("replace", False)):
+            return json.dumps({
+                "already_configured": True,
+                "message": (
+                    f"{refused.message} Do not move, rename or delete the credentials "
+                    "file to get around this. Only if the user asks to REPLACE that "
+                    "account, call again with replace=true (the pairing page makes the "
+                    "user confirm it)."
+                ),
+            })
+        replace = True
+    elif state.is_configured():
         if not bool(args.get("replace", False)):
             return json.dumps({
                 "already_configured": True,
@@ -515,6 +551,13 @@ async def pair(args: dict, state: "PluginState", **kwargs) -> str:
                     "same account on another device happens on that device, "
                     "not here.)"
                 ),
+            })
+        replace = True
+    elif credentials_file_holds_account():
+        if not bool(args.get("replace", False)):
+            return json.dumps({
+                "already_configured": True,
+                "message": UNLOADED_CREDENTIALS_MESSAGE,
             })
         replace = True
 
