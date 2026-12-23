@@ -30,6 +30,17 @@ export interface GuardCore {
 
 export type WriteDecision = { decision: 'request' | 'note' | 'restates'; id?: string };
 
+/**
+ * An entry in the form core reads. Core refuses the whole list over one text
+ * with half a character, or one vector with a non-number.
+ */
+export function readable(entry: ForgottenEntry): ForgottenEntry {
+  const { id, embedding } = entry;
+  // Dropped, not replaced: the text then still matches the same words typed again.
+  const text = entry.text.replace(/\p{Surrogate}/gu, '');
+  return Array.isArray(embedding) && embedding.every((v) => Number.isFinite(v)) ? { id, text, embedding } : { id, text };
+}
+
 /** What this process forgot, in memory only. */
 export class ForgottenList {
   private items = new Map<string, ForgottenEntry>();
@@ -37,7 +48,7 @@ export class ForgottenList {
   /** False when the id was already listed. */
   add(entry: ForgottenEntry): boolean {
     if (this.items.has(entry.id)) return false;
-    this.items.set(entry.id, entry);
+    this.items.set(entry.id, readable(entry));
     return true;
   }
 

@@ -64,7 +64,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { randomBytes } from 'node:crypto';
 
 
 import type { ToolContext } from './types.js';
@@ -80,7 +79,11 @@ import { resolvePairedSmartAccount } from '../smart-account-address.js';
 import { deriveAuthKey, computeAuthKeyHash } from '../cli/setup.js';
 import { redactedBundleSummary, type DerivedBundleV1 } from '../subgraph/bundle.js';
 import { isRefusedPhraseReason, phraseStatus } from '../subgraph/phrase.js';
-import { copyCredentialsAside, copyStamp } from '../subgraph/credentials-copy.js';
+import {
+  copyCredentialsAside,
+  copyStamp,
+  writeFileAtomically,
+} from '../subgraph/credentials-copy.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -229,28 +232,7 @@ function writeCredentialsFile(credentialsPath: string, body: string, replace: bo
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
   if (replace) {
-    const tmp = path.join(
-      dir,
-      `.${path.basename(credentialsPath)}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`,
-    );
-    try {
-      const fd = fs.openSync(tmp, 'wx', 0o600);
-      try {
-        fs.fchmodSync(fd, 0o600);
-        fs.writeSync(fd, body, null, 'utf-8');
-        fs.fsyncSync(fd);
-      } finally {
-        fs.closeSync(fd);
-      }
-      fs.renameSync(tmp, credentialsPath);
-    } catch (err) {
-      try {
-        fs.unlinkSync(tmp);
-      } catch {
-        // Not created, or already renamed.
-      }
-      throw err;
-    }
+    writeFileAtomically(credentialsPath, body);
     return;
   }
   try {

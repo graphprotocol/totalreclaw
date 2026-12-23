@@ -537,7 +537,9 @@ export async function executePinOperation(
         error: `Failed to decrypt fact: ${errMsg}`,
       };
     }
-    const recovered = findLoserClaimInDecisionLog(factId, deps.owner);
+    const recovered = findLoserClaimInDecisionLog(factId, deps.owner, (enc) =>
+      deps.decryptBlob(Buffer.from(enc, 'base64').toString('hex')),
+    );
     if (!recovered) {
       return {
         success: false,

@@ -37,7 +37,12 @@ import { wordlist } from '@scure/bip39/wordlists/english.js';
 import * as wasm from '@totalreclaw/core';
 
 import { PHRASE_CHECKSUM_MESSAGE, enteredPhrase, phraseStatus } from '../subgraph/phrase.js';
-import { keepExistingCredentials } from '../subgraph/credentials-copy.js';
+import {
+  keepExistingCredentials,
+  listCredentialCopies,
+  removeOwnCopy,
+  writeFileAtomically,
+} from '../subgraph/credentials-copy.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -145,8 +150,12 @@ export interface SavedCredentials {
   mnemonic?: string;
 }
 
-/** Returns where the old file was copied, if there was one. */
-export function saveCredentials(credentials: SavedCredentials, filePath?: string): string | undefined {
+/**
+ * Write the credentials file. An old file is copied aside first. That copy is
+ * removed again only when the new file holds everything that it holds. Returns
+ * the copies of old files on disk, or undefined when they cannot be listed.
+ */
+export function saveCredentials(credentials: SavedCredentials, filePath?: string): string[] | undefined {
   const targetPath = filePath || CREDENTIALS_PATH;
   const dir = path.dirname(targetPath);
 
@@ -155,11 +164,21 @@ export function saveCredentials(credentials: SavedCredentials, filePath?: string
   }
 
   const kept = keepExistingCredentials(targetPath);
-  fs.writeFileSync(targetPath, JSON.stringify(credentials, null, 2) + '\n', {
-    encoding: 'utf-8',
-    mode: 0o600, // Owner read/write only
-  });
-  return kept;
+  const text = JSON.stringify(credentials, null, 2) + '\n';
+  // setup follows a link (pairing replaces it): a user who linked the file elsewhere keeps that place.
+  try {
+    writeFileAtomically(fs.existsSync(targetPath) ? fs.realpathSync(targetPath) : targetPath, text);
+  } catch (err) {
+    if (!kept) throw err;
+    throw new Error(`${(err as Error).message}\n${targetPath} is unchanged; a copy of it is at ${kept}`);
+  }
+  if (fs.readFileSync(targetPath, 'utf-8') !== text) {
+    throw new Error(
+      `${targetPath} could not be read back after writing.` + (kept ? ` The previous file is kept at ${kept}` : ''),
+    );
+  }
+  if (kept) removeOwnCopy(targetPath, kept, credentials);
+  return listCredentialCopies(targetPath);
 }
 
 export function loadCredentials(filePath?: string): SavedCredentials {
@@ -309,8 +328,15 @@ export async function runSetup(): Promise<void> {
       mnemonic,
     };
 
-    const kept = saveCredentials(credentials);
-    if (kept) console.log(`\nA copy of the old credentials file is at ${kept}`);
+    const copies = saveCredentials(credentials);
+    if (!copies) {
+      console.log(`\nThe folder of ${CREDENTIALS_PATH} cannot be read, so copies of old files are not listed.`);
+      console.log('Look there for files with ".replaced-" in the name: they can hold a recovery phrase in plain text.');
+    } else if (copies.length > 0) {
+      console.log('\nCopies of old credentials files are kept at:');
+      for (const copy of copies) console.log(`  ${copy}`);
+      console.log('They can hold another recovery phrase in plain text. Delete them when you no longer need them.');
+    }
     console.log(`\nCredentials saved to ${CREDENTIALS_PATH}`);
     console.log('(Recovery phrase saved securely in credentials.json with owner-only permissions.)');
 
