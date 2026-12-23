@@ -1647,6 +1647,11 @@ class TotalReclaw:
             on_lost = self._release_lost_writes
 
         async def _store_group(group: list[dict]) -> list[str]:
+            # A group is sent again in halves: only the last attempt says what
+            # is known about a fact, so an older proof does not count.
+            mine = {position[id(f)] for f in group if id(f) in position}
+            unsent[:] = [i for i in unsent if i not in mine]
+            not_stored[:] = [i for i in not_stored if i not in mine]
             try:
                 stored, group_ids = await store_unblocked(ledger_for(self), group, lambda g: store_fact_batch(
                     facts=g,

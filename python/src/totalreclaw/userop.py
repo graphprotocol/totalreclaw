@@ -28,6 +28,7 @@ import asyncio
 import inspect
 import json
 import logging
+import re
 import os
 import random
 import threading
@@ -1484,6 +1485,23 @@ def _jsonrpc_error_from_http(exc: BaseException) -> Optional[Any]:
     return None
 
 
+def _may_have_arrived(err: Any, status: Optional[int] = None) -> bool:
+    """True when an error answer to a send does not say that the op was turned
+    away: a timeout or a server error can come after the op was passed on. An
+    AA code or a JSON-RPC code of the bundler's own checks is a refusal (#1063;
+    the MCP server's ``busyMayHaveArrived`` is the same rule for busy answers).
+    """
+    code = err.get("code") if isinstance(err, dict) else None
+    text = str(err)
+    if re.search(r"\bAA\d\d\b", text) or (isinstance(code, int) and -32521 <= code <= -32500):
+        return False
+    text = text.lower()
+    return (
+        (status is not None and status >= 500)
+        or code == -32603 or "timeout" in text or "timed out" in text
+    )
+
+
 async def _build_sign_send(
     http: httpx.AsyncClient,
     ctx: _Ctx,
@@ -1578,11 +1596,14 @@ async def _build_sign_send(
         if _is_shutdown_error(exc):
             raise           # att["sending"] stays True: the caller tracks the attempt
         err = _jsonrpc_error_from_http(exc)
-        if err is not None:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        if err is not None and not _may_have_arrived(err, status):
             att["sending"] = False
             raise _StageError(f"{send_fail_msg}{err}", "send", err if isinstance(err, dict) else None) from exc
         raise _SendAmbiguous(exc) from exc
     att["sending"] = False
+    if "error" in send_data and _may_have_arrived(send_data["error"]):
+        raise _SendAmbiguous(RuntimeError(f"{send_fail_msg}{send_data['error']}"))
     if "error" in send_data:
         raise _StageError(
             f"{send_fail_msg}{send_data['error']}", "send",
@@ -2154,6 +2175,8 @@ async def _submit_userop_once(
                     "A write may have been stored; its outcome is not yet known."
                 )
             if last_exc is not None:
+                # Every build was refused and nothing is in flight.
+                last_exc.nothing_sent = True  # type: ignore[attr-defined]
                 raise last_exc
             raise WriteDeadlineError("The write could not be started; nothing was sent.")
     finally:

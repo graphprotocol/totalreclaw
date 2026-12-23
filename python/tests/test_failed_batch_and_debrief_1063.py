@@ -3,14 +3,18 @@ and a debrief says when the model could not be reached."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from totalreclaw import userop
 from totalreclaw.agent import lifecycle
 from totalreclaw.client import BatchStoreError, TotalReclaw
 from totalreclaw.userop import UserOpDroppedError, UserOpRevertedError
+
+from tests.test_userop_write_path_646_650 import AA25, deploy, make, many, settle
 
 CHUNK = [(MagicMock(), None, {"text": t}) for t in ("one", "two", "three")]
 
@@ -84,3 +88,61 @@ def test_debrief_says_the_model_could_not_be_reached(llm):
          patch.object(lifecycle, "_last_message_time", return_value=None):
         out = json.loads(asyncio.run(tools.debrief({}, state)))
     assert "could not be reached" in out["message"] and out["stored"] == 0
+
+
+def test_a_proof_counts_only_for_its_own_attempt():
+    calls = []
+
+    def store(facts, **k):
+        calls.append(len(facts))
+        if len(facts) == 3:
+            error = RuntimeError("UserOperation reverted during simulation")
+            error.nothing_sent = True
+            raise error
+        raise RuntimeError("lost the connection")
+
+    err = _batch_of(store)
+    assert len(calls) > 1 and err.not_stored == []
+
+
+@pytest.mark.parametrize("error, status, arrived", [
+    ({"code": -32603, "message": "upstream request timed out"}, None, True),
+    ({"code": -32000, "message": "request timeout"}, None, True),
+    ({"code": -32000, "message": "unavailable"}, 503, True),
+    ({"code": -32000, "message": "rate limited"}, 429, False),
+    ({"code": -32500, "message": "reverted during simulation"}, 500, False),
+    ({"code": -32603, "message": "AA25 invalid account nonce"}, None, False),
+    ({"code": -32000, "message": "sponsorship_call_not_allowed"}, 403, False),
+])
+def test_which_error_answers_can_mean_the_op_arrived(error, status, arrived):
+    assert userop._may_have_arrived(error, status) is arrived
+
+
+@pytest.mark.parametrize("code, message", [
+    (-32603, "Internal error: upstream request timed out"), (-32000, "request timeout")])
+def test_an_unclear_answer_to_the_send_is_not_sent_again(monkeypatch, code, message):
+    w = make(monkeypatch)
+    deploy(w)
+    real, hit = userop._relay_rpc, []
+
+    async def rpc(http, url, headers, method, params, rpc_id=1):
+        answer = await real(http, url, headers, method, params, rpc_id=rpc_id)
+        if method == "eth_sendUserOperation" and not hit:
+            hit.append(1)
+            return {"error": {"code": code, "message": message}}
+        return answer
+
+    monkeypatch.setattr(userop, "_relay_rpc", rpc)
+    with contextlib.suppress(userop.UserOpAmbiguousError):
+        asyncio.run(many([b"a", b"b"]))
+    settle(w)
+    assert len(w.executed_payloads) == 2
+
+
+def test_a_batch_refused_at_every_build_has_the_proof(monkeypatch):
+    w = make(monkeypatch)
+    deploy(w)
+    w.sponsor_faults = [AA25] * 50
+    with pytest.raises(RuntimeError) as ei:
+        asyncio.run(many([b"a", b"b"]))
+    assert ei.value.nothing_sent is True and w.send_count == 0
