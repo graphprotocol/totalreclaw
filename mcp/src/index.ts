@@ -2592,7 +2592,52 @@ async function statusHandler(args: unknown): Promise<ToolResponse> {
     // Best-effort cache — don't fail the status call.
   }
 
-  return withReadPauseNotice(statusResult, subgraphState?.smartAccountAddress);
+  return withCaptureNotice(withReadPauseNotice(statusResult, subgraphState?.smartAccountAddress));
+}
+
+type CaptureState = { enabled: false; reason: string } | { enabled: true; last_failure: string };
+
+/** What is wrong with the automatic capture, or null. Set when the poller starts. */
+let captureState: (() => CaptureState | null) | undefined;
+
+/** The last failed extraction in plain words. Never a text of the provider or of the chat. */
+function failureReason(failure: Error): string {
+  if (failure.name === 'LLMUpstreamOutageError') return 'The model provider did not answer (rate limit, server error, time-out or no connection).';
+  if (failure.name === 'LLMTruncatedError') return 'The answer of the model was cut off at its length limit.';
+  const { reason, status } = failure as { reason?: string; status?: number };
+  if (reason === 'model_refused') return `The model provider refused the call (HTTP ${status}).`;
+  if (reason === 'empty') return 'The model gave an empty answer.';
+  if (reason === 'refused') return 'The model refused to answer.';
+  if (reason === 'unreadable') return 'The answer of the model could not be read.';
+  return status ? `The call to the model failed (HTTP ${status}).` : 'The call to the model failed.';
+}
+
+const NO_MODEL_REASON =
+  'The automatic capture runs only when a model is configured. None was found in the OpenClaw auth profiles ' +
+  'or in an API key environment variable (for example OPENAI_API_KEY). totalreclaw_remember still works.';
+
+const modelRefusedReason = (status: number): string =>
+  `The model provider refused the call (HTTP ${status}): check the API key, the credit and the model name. ` +
+  'The chats are not marked as read. The server asks again in 30 minutes, or at once when the key or model changes.';
+
+/** The capture reads OpenClaw chats, in managed mode only. Without OpenClaw there is nothing to say. */
+function withCaptureNotice(result: ToolResponse): ToolResponse {
+  if (!subgraphState || !captureState || !fs.existsSync(path.join(os.homedir(), '.openclaw', 'agents'))) return result;
+  const state = captureState();
+  if (state === null) return result;
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(result.content[0].text) as Record<string, unknown>;
+  } catch {
+    return result;
+  }
+  parsed.automatic_capture = state;
+  if (typeof parsed.formatted === 'string') {
+    // `in`, not `state.enabled`: the tests compile without strict null checks, which cannot narrow on it.
+    const said = 'reason' in state ? `off. ${state.reason}` : `on. Last failure: ${state.last_failure}`;
+    parsed.formatted += `\nAutomatic capture of OpenClaw chats: ${said}`;
+  }
+  return { ...result, content: [{ ...result.content[0], text: JSON.stringify(parsed) }, ...result.content.slice(1)] };
 }
 
 async function upgradeHandler(args: unknown): Promise<ToolResponse> {
@@ -2902,6 +2947,19 @@ function startPollerSafely(): void {
       authProfileKeys,
       logger,
     });
+    // Read again each time, without the log line: a key can be added or changed later.
+    captureState = () => {
+      llmClient.initLLMClient({
+        authProfileKeys: profileReader.readAllProfileKeys({
+          root: profileReader.defaultAuthProfilesRoot(os.homedir()),
+        }),
+      });
+      if (!llmClient.resolveLLMConfig()) return { enabled: false, reason: NO_MODEL_REASON };
+      const status = llmClient.modelRefusedStatus();
+      if (status !== null) return { enabled: false, reason: modelRefusedReason(status) };
+      const failure = llmClient.lastExtractionFailure();
+      return failure ? { enabled: true, last_failure: failureReason(failure) } : null;
+    };
 
     startTrajectoryPoller({
       logger,
@@ -2912,6 +2970,8 @@ function startPollerSafely(): void {
       isPairingPending: () => !subgraphState,
       // No import-flow tracking in mcp-server today.
       isImportActive: () => false,
+      hasModel: () => captureState!()?.enabled !== false,
+      reopenModel: () => llmClient.forgetModelRefused(),
       getExtractInterval: () => {
         const raw = process.env.TOTALRECLAW_EXTRACT_INTERVAL;
         const parsed = raw ? parseInt(raw, 10) : NaN;
