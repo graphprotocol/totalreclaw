@@ -74,17 +74,28 @@ const WRAPPER_TAG = new RegExp(
   'gu',
 );
 
-/** Half a surrogate pair. Core cannot read an item that holds one. */
-const BROKEN_CHARACTER = /\p{Surrogate}/u;
-
 /** Core leaves out an item it cannot read; so does the copy below. */
 function readable(value: unknown): boolean {
-  return typeof value === 'string' && !BROKEN_CHARACTER.test(value);
+  return typeof value === 'string';
+}
+
+/**
+ * Half a surrogate pair, which core cannot read, becomes U+FFFD, as
+ * `String.toWellFormed` does, so the memory is not left out.
+ */
+function wellFormed(value: string): string {
+  return typeof value === 'string' ? value.replace(/\p{Surrogate}/gu, '\ufffd') : value;
 }
 
 /** Core `neutralizeRecallTags`, for a core that predates it. */
 function neutralizeWrapperTags(text: string): string {
   return text.replace(LINE_BREAKS, ' ').replace(WRAPPER_TAG, '&lt;');
+}
+
+/** "YYYY-MM-DD", or "" for a time that is not a whole positive number of seconds. */
+export function recallDate(seconds: number, format: (unix: bigint) => string): string {
+  // BigInt throws on NaN and Infinity: one bad row must not empty the recall.
+  return Number.isSafeInteger(seconds) && seconds > 0 ? format(BigInt(seconds)) : '';
 }
 
 /**
@@ -98,8 +109,8 @@ export function formatRecallBlock(
 ): string {
   if (items.length === 0) return RECALL_REMINDER;
   const coreItems = items.map((it) => ({
-    category: it.type,
-    text: it.text,
+    category: wellFormed(it.type),
+    text: wellFormed(it.text),
     created_at:
       typeof it.createdAtUnix === 'number' && it.createdAtUnix > 0 && it.createdAtUnix <= Number.MAX_SAFE_INTEGER
         ? Math.floor(it.createdAtUnix)

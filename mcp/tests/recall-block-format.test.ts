@@ -185,6 +185,28 @@ describe('handleRecall (self-hosted path) emits the block', () => {
     }
   });
 
+  // index.ts boots a server on import, so this checks the source.
+  it('the managed recall that finds no candidate answers like any other recall', () => {
+    const src = readFileSync(join(__dirname, '..', 'src', 'index.ts'), 'utf-8');
+    const empty = src.slice(src.indexOf("outcome: 'empty' });"));
+    expect(empty.slice(0, 200)).toContain(
+      "return buildRecallResponse({ memories: [], latency_ms: Date.now() - startTime, mode: 'subgraph' }, []);",
+    );
+  });
+
+  it('a memory with an unreadable date gets none, and the others stay', async () => {
+    const bad = v1Fact('f1', 'User prefers dark mode', 'preference', 0.9, '2026-01-01T00:00:00Z');
+    bad.fact.createdAt = new Date(Number.NaN);
+    mockRecall.mockResolvedValueOnce([bad, v1Fact('f2', 'User lives in Lisbon', 'claim', 0.7, '2026-01-02T00:00:00Z')]);
+    const client = { recall: mockRecall, isReady: jest.fn().mockReturnValue(true) };
+    const out = await handleRecall({ client: client as never }, { query: 'about me' });
+
+    const body = JSON.parse(out.content[0].text);
+    expect(body.error).toBeUndefined();
+    expect(body.memories.map((m: { date: string }) => m.date)).toEqual(['', '2026-01-02']);
+    expect(out.content[1].text).toContain('- [pref] User prefers dark mode\n- [claim] (2026-01-02) User lives in Lisbon');
+  });
+
   it('an empty result still reminds the model to store facts', async () => {
     mockRecall.mockResolvedValueOnce([]);
     const client = { recall: mockRecall, isReady: jest.fn().mockReturnValue(true) };
@@ -240,15 +262,25 @@ describe('shared recall-block fixture (#924)', () => {
       [
         { type: 'claim', text: 'kept before' },
         { type: 'claim', text: null as unknown as string },
-        { type: 'claim', text: 'broken \ud800' },
         { type: 'claim', text: 'kept, odd date', createdAtUnix: 1e30 },
       ],
       NOW,
       olderCore,
     );
     expect(block).toContain(`- [claim] kept before\n- [claim] kept, odd date\n${RECALL_DATA_CLOSE}`);
-    expect(block).not.toContain('broken');
-    expect(formatRecallBlock([{ type: 'claim', text: '\ud800' }], NOW, olderCore)).toBe(RECALL_REMINDER);
+    expect(formatRecallBlock([{ type: 'claim', text: null as unknown as string }], NOW, olderCore)).toBe(RECALL_REMINDER);
+  });
+
+  it('replaces half a surrogate pair instead of losing the memory', () => {
+    const items = [{ type: 'claim', text: 'half \ud83d and whole \ud83d\ude00' }];
+    const line = '- [claim] half \ufffd and whole \ud83d\ude00';
+    expect(formatRecallBlock(items, NOW, olderCore)).toContain(line);
+    const core = { formatRecallContext: jest.fn(() => 'unused'), formatRecallBlock: jest.fn(() => 'WHOLE') };
+    formatRecallBlock(items, NOW, core);
+    expect(core.formatRecallBlock).toHaveBeenCalledWith(
+      JSON.stringify([{ category: 'claim', text: 'half \ufffd and whole \ud83d\ude00', created_at: 0 }]),
+      BigInt(NOW),
+    );
   });
 
   it('uses the core wrapper when the installed core has it', () => {
