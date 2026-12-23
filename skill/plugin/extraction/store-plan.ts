@@ -13,6 +13,7 @@
  * lost with nothing stored in its place.
  */
 
+import { ExtractionFailedError } from './extractor.js';
 import type { ExtractedFact } from './extractor.js';
 import type { DecryptedCandidate } from './consolidation.js';
 import { decideStoreTime, type StoreTimeJudge } from './write-gate.js';
@@ -77,6 +78,11 @@ export function errLabel(err: unknown): string {
   const status = (err as { status?: unknown } | null)?.status;
   const name = err instanceof Error ? err.name : typeof err;
   return typeof status === 'number' ? `${name} http=${status}` : name;
+}
+
+/** For a log line about an extraction or store failure: fixed words or the error type, never its text. */
+export function failureLabel(err: unknown): string {
+  return err instanceof ExtractionFailedError ? String(err.message) : errLabel(err);
 }
 
 export async function planFactWrite(
