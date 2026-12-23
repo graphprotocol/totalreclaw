@@ -80,7 +80,7 @@ import { setBillingCacheReadOnly } from '../billing/billing-cache.js';
 import { validatePinArgs, type PinOpDeps } from '../memory/pin.js';
 import { createForgetOp, guardCuration } from '../memory/forget-op.js';
 import { sealDecisionLog } from '../contradiction/contradiction-sync.js';
-import { buildForgetDeps } from '../memory/forget-deps.js';
+import { buildForgetDeps, submitAsOne } from '../memory/forget-deps.js';
 import { RecentWrites } from '../forget/recent-writes.js';
 import { reportForget } from './forget-report.js';
 import { accountAddress, forgottenListFor, guardCore } from '../memory/forget-write-guard.js';
@@ -725,7 +725,7 @@ export function buildCurationDeps(ctx: CliContext): PinOpDeps {
         authKeyHex: ctx.authKeyHex,
         walletAddress: ctx.walletAddress,
       };
-      const result = await submitFactBatchOnChain(payloads, config, { beforeSend });
+      const result = await submitAsOne(payloads, config, beforeSend);
       return { txHash: result.txHash, success: result.success };
     },
     generateIndices: async (text: string, entityNames: string[]) => {
@@ -777,6 +777,7 @@ async function cmdCuration(op: CurationOp, rawArgs: string[]): Promise<void> {
   }
 
   // Human-readable summary (plain-text mode is for direct user CLI use only).
+  if (result.forgotten_check) log(result.forgotten_check);
   const tx = result.tx_hash ? ` (tx=${result.tx_hash.slice(0, 18)}…)` : '';
   const partial = result.partial
     ? ' [indexing — may take a few seconds to appear in recall]'

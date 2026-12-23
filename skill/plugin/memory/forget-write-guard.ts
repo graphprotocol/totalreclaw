@@ -10,6 +10,7 @@ import {
 } from '../forget/guard.js';
 import { MemoryBeingForgottenError, recordSubmittedPayloads, submitTracked, type RecentWriteInput, type RecentWrites } from '../forget/recent-writes.js';
 import { submitOutcome } from '../forget/submit-outcome.js';
+import { isDigestBlob } from '../extraction/claims-helper.js';
 import { sharedForgottenList, type SharedForgottenList } from './forget-ledger.js';
 import { pinConfirmations } from './pin-confirm.js';
 import { toPayloadId } from '../subgraph/fact-ids.js';
@@ -42,7 +43,10 @@ export function forgottenRows(list: ForgottenList | null): ((plaintexts: string[
     const core = guardCore() as GuardCore & { rowsHits(rows: string, entries: string): string };
     const hits = new Set<number>();
     for (let i = 0; i < plaintexts.length; i += ROWS_PER_CALL) {
-      const rows = plaintexts.slice(i, i + ROWS_PER_CALL).map((blob, j) => ({ id: String(i + j), blob }));
+      const rows = plaintexts.slice(i, i + ROWS_PER_CALL)
+        .map((blob, j) => ({ id: String(i + j), blob }))
+        // Unreadable rows and digests are not memories: core would refuse them.
+        .filter((r) => r.blob && !isDigestBlob(r.blob));
       try {
         for (const id of JSON.parse(core.rowsHits(JSON.stringify(rows), json)) as string[]) hits.add(Number(id));
       } catch {
@@ -65,9 +69,33 @@ export function hiddenRows(
   writes: RecentWrites,
 ): Set<number> {
   const hidden = forgottenRows(list)?.(rows.map((r) => r.plaintext)) ?? new Set<number>();
-  // A V2 subgraph returns `<owner>:<payload id>`; removals are listed by payload id.
-  rows.forEach((r, i) => { if (writes.hides(owner, toPayloadId(owner, r.id))) hidden.add(i); });
+  rows.forEach((r, i) => { if (justRemoved(owner, r.id, writes)) hidden.add(i); });
   return hidden;
+}
+
+/** A V2 subgraph returns `<owner>:<payload id>`; removals are listed by payload id. */
+export const justRemoved = (owner: string, id: string, writes: RecentWrites): boolean =>
+  writes.hides(owner, toPayloadId(owner, id));
+
+/**
+ * Rank, then check only what came out, and rank again without the rows that
+ * state a forgotten fact. A check of the whole pool stops the gateway for long.
+ */
+export function rankAllowed<C extends { id: string }, R extends { id: string }>(
+  pool: C[], rank: (pool: C[]) => R[], plaintextOf: (id: string) => string, list: ForgottenList | null,
+): R[] {
+  const check = forgottenRows(list);
+  if (!check) return rank(pool);
+  const allowed = new Set<string>();
+  for (;;) {
+    const ranked = rank(pool);
+    const unseen = ranked.filter((r) => !allowed.has(r.id));
+    const hits = check(unseen.map((r) => plaintextOf(r.id)));
+    if (hits.size === 0) return ranked;
+    const out = new Set([...hits].map((i) => unseen[i].id));
+    for (const r of unseen) if (!out.has(r.id)) allowed.add(r.id);
+    pool = pool.filter((c) => !out.has(c.id));
+  }
 }
 
 /**
@@ -139,6 +167,14 @@ export function writeGuard(list: ForgottenList | null, askedIds: readonly string
       }
       leftOut += facts.length - out.length;
       return out;
+    },
+
+    /** A forgotten reason is left out and the fact stays. Call before its blob is built. */
+    withoutForgottenReason(fact: ExtractedFact): ExtractedFact {
+      const { reasoning } = fact as { reasoning?: string };
+      return reasoning && checkWrite(core(), reasoning, null, words(entries()))
+        ? ({ ...fact, reasoning: undefined } as ExtractedFact)
+        : fact;
     },
 
     /** Note which batch payloads `[from, to)` belong to one fact. */
@@ -372,7 +408,16 @@ export function guardedStore(
     const result = await store({ ...input, askedIds });
     if (result.ok && result.stored > 0) {
       gate.stored(input.text, input.reasoning);
-      for (const id of verdict.releaseIds) forgotten.remove(id);
+      // A confirmed save: every entry it states goes, or search would hide it.
+      if (verdict.releaseIds.length > 0) {
+        const blob = JSON.stringify({
+          id: 'new', text: input.text, type: 'claim', source: 'user',
+          created_at: new Date().toISOString(), schema_version: '1.0',
+        });
+        const stated = words(forgotten.entries())
+          .filter((e) => askedIds.includes(e.id) && copiesForgotten(guardCore(), blob, [e]));
+        for (const id of [...verdict.releaseIds, ...stated.map((e) => e.id)]) forgotten.remove(id);
+      }
     }
     return result;
   }

@@ -418,14 +418,8 @@ export async function fetchAllActiveClaims(
   deps: FetchAllActiveClaimsDeps,
   logger: DigestLogger,
 ): Promise<string> {
-  let rows: Awaited<ReturnType<typeof deps.searchSubgraphBroadened>>;
-  try {
-    rows = await deps.searchSubgraphBroadened(owner, limit, authKeyHex);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    logger.warn(`Digest: fetchAllActiveClaims subgraph query failed: ${msg}`);
-    return '[]';
-  }
+  // A failed read throws: an empty digest must not replace the old one.
+  const rows = await deps.searchSubgraphBroadened(owner, limit, authKeyHex);
   if (!rows || rows.length === 0) return '[]';
 
   const plaintexts: string[] = [];

@@ -130,6 +130,7 @@ export class SharedForgottenList extends ForgottenList {
         return this.cache.entries;
       }
       this.blocked = false;
+      this.warned = false;
       const { v: _v, entries, ...extra } = doc;
       this.extra = extra;
       this.cache = { stamp, entries: entries!.filter(usable).map(clean) };
@@ -250,6 +251,7 @@ export class SharedForgottenList extends ForgottenList {
           continue;
         }
         renameSync(tmp, this.path);
+        this.warned = false;
         this.dropped += entries.length - kept.length;
         this.cache = { stamp, entries: kept };
         for (const [id, change] of included) {
