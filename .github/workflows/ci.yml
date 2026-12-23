@@ -266,6 +266,20 @@ jobs:
       - name: ESM-shape smoke (issue #124 — bare require regression)
         run: cd skill/plugin && npm run smoke:dist
 
+      # The embedder's libraries come with the downloaded bundle, never with the
+      # plugin. OpenClaw reads every installed file at each plugin load (#1046).
+      - name: Packed plugin installs without the embedder libraries or viem
+        run: |
+          mkdir "$RUNNER_TEMP/packed"
+          (cd skill/plugin && npm pack --pack-destination "$RUNNER_TEMP/packed")
+          cd "$RUNNER_TEMP/packed"
+          npm install --omit=dev --no-audit --no-fund ./*.tgz
+          test -e node_modules/@totalreclaw/totalreclaw/dist/index.js
+          for p in onnxruntime-node onnxruntime-web onnxruntime-common @huggingface/transformers viem; do
+            test -z "$(find node_modules -type d -path "*/node_modules/$p" -print -quit)" || { echo "$p is installed with the plugin"; exit 1; }
+          done
+          du -sh node_modules
+
   mcp-tests:
     name: MCP Server Tests
     needs: changes

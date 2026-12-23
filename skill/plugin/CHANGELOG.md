@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **A much smaller install (#1046).** The plugin no longer depends on `@totalreclaw/client`, which no plugin file used and which brought the embedder libraries and `viem` with it. OpenClaw reads every installed file at each plugin load, so commands and the gateway start are faster too. The search model still comes as a download on first use.
 - **Recalled memories are marked as data, not instructions (#924).** The automatic recall block and the memory digest are wrapped, one line per memory, and `memory_search` / `memory_get` answers, `memory_save` answers that quote a stored memory, and `memory_forget` answers, start with `source` and `note`. The memory manager OpenClaw gets marks its results too. This lowers the risk of injected text; it does not stop it.
 - A failed model call is logged as its error type, HTTP status, system error code and a short kind (timeout, network, bad response), never the provider's answer.
 - **The plugin asks for a restart only when the gateway can handle it.** Otherwise it tells you to restart the gateway, also with `commands.restart: false`. It restarts on its own at most once in 10 minutes. On OpenClaw 2026.9.6 and later the automatic restart after a config change works again.
