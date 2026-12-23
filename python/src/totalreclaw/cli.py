@@ -137,7 +137,11 @@ def _copies_with_secrets(path: Path) -> list[str]:
 
     found = []
     try:
-        copies = sorted(path.parent.glob(f"{path.name}.*"))
+        # The second pattern is a write that was cut short (atomic_write_text).
+        copies = sorted({
+            *path.parent.glob(f"{path.name}.*"),
+            *path.parent.glob(f".{path.name}.*.tmp"),
+        })
     except OSError:
         return []
     for copy in copies:
@@ -155,6 +159,22 @@ def _copies_with_secrets(path: Path) -> list[str]:
     return found
 
 
+_MAY_HOLD_PLAINTEXT = (
+    "The file may hold your recovery phrase in plaintext. An agent with a shell "
+    "or file tool can read it."
+)
+
+
+def _other_credentials_source() -> bool:
+    """True when the client may read credentials from somewhere else."""
+    from totalreclaw import credential_provider as cp
+
+    return os.environ.get(cp.ENV_PROVIDER, "").strip().lower() == "external" or any(
+        os.environ.get(name, "").strip()
+        for name in (cp.ENV_EXTERNAL_JSON, cp.ENV_EXTERNAL_PATH, cp.ENV_CREDENTIALS_PATH)
+    )
+
+
 def run_doctor(credentials_path: Optional[Path] = None, relay_url: Optional[str] = None) -> int:
     """Walk through a fixed checklist and print pass/fail for each step."""
     path = credentials_path if credentials_path is not None else CANONICAL_CREDENTIALS_PATH
@@ -168,8 +188,8 @@ def run_doctor(credentials_path: Optional[Path] = None, relay_url: Optional[str]
     tls = tls_pq_status()
     if tls.hybrid_capable:
         print(_ok(
-            f"TLS: {tls.short_version} supports post-quantum key exchange "
-            "(X25519MLKEM768)"
+            f"TLS: this Python's {tls.short_version} can offer X25519MLKEM768; "
+            "the connection uses it only if the relay offers it too"
         ))
     else:
         print(_warn(
@@ -191,17 +211,25 @@ def run_doctor(credentials_path: Optional[Path] = None, relay_url: Optional[str]
             data = json.loads(raw) if raw.strip() else {}
             if not isinstance(data, dict):
                 print(_fail(f"credentials.json is not a JSON object"))
+                print(_warn(_MAY_HOLD_PLAINTEXT))
                 issues += 1
             else:
                 print(_ok(f"credentials.json exists at {path}"))
         except (OSError, json.JSONDecodeError) as err:
             print(_fail(f"credentials.json is corrupt: {err}"))
+            print(_warn(_MAY_HOLD_PLAINTEXT))
             issues += 1
             setup_started = False
         except UnicodeDecodeError:
             print(_fail("credentials.json is corrupt: not UTF-8 text"))
+            print(_warn(_MAY_HOLD_PLAINTEXT))
             issues += 1
             setup_started = False
+
+    if _other_credentials_source():
+        print(_warn(
+            "Another credentials source is configured. doctor does not check it."
+        ))
 
     # #924: older copies beside the file can still hold the phrase.
     copies = _copies_with_secrets(path)
@@ -278,9 +306,9 @@ def run_doctor(credentials_path: Optional[Path] = None, relay_url: Optional[str]
             "Credentials are stored in plaintext. An agent with a shell or file "
             "tool can read them."
         ))
-        print("        Use the OS keychain or an external secret provider "
-              "(docs/guides/headless-deployment.md).")
-        print("        Neither fully protects against an agent that runs as your user.")
+        print("        Use the OS keychain, or an external secret provider to keep the "
+              "phrase off the disk (docs/guides/headless-deployment.md).")
+        print("        Neither keeps it from an agent that runs as your user.")
 
     # --------------------------------------------------------------------
     # Check 3 — Smart Account address

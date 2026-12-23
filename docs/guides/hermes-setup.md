@@ -452,10 +452,12 @@ memories are already encrypted with symmetric keys, so this is not urgent for
 them.
 
 The Python client uses the OpenSSL that its interpreter is linked to. OpenSSL
-3.5 or newer offers the hybrid group by default. With an older OpenSSL the
-connection uses classical TLS and everything else works the same.
+3.5 or newer offers the hybrid group by default. With an older OpenSSL, assume
+that the connection uses classical TLS. Everything else works the same.
 
-**Check:** run `totalreclaw doctor`. The first line says which case you are in.
+**Check:** run `totalreclaw doctor` with the Python that runs Hermes. The first
+line says what that Python's OpenSSL can offer. The connection uses the hybrid
+group only if the relay, or the proxy in front of it, offers it too.
 The client also logs one line per process on an older OpenSSL;
 `TOTALRECLAW_TLS_NOTICE=0` silences it. The check reads the library version
 only. A system crypto policy can still remove the group.

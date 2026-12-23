@@ -115,17 +115,43 @@ def test_a_copy_without_a_secret_is_not_named(tmp_path, capsys):
     assert "Other copies" not in _doctor(tmp_path, capsys, {})
 
 
-@pytest.mark.parametrize("other", [PHRASE, "another value"], ids=["same", "different"])
-def test_wrapping_removes_the_second_name_only_when_it_is_the_same(monkeypatch, other):
-    monkeypatch.setattr(cw, "detect_backend", lambda: "test-fake")
-    monkeypatch.setattr(cw, "store_secret", lambda account, secret: None)
-    monkeypatch.delenv(cw.ENV_NO_KEYCHAIN, raising=False)
-    out = cw.wrap_credentials({"mnemonic": PHRASE, "recovery_phrase": other}, account=ADDR)
-    assert cw.is_marker(out["mnemonic"])
-    assert out.get("recovery_phrase") == (None if other == PHRASE else other)
-
-
 @pytest.mark.parametrize("data", [["a", "list"], "text", 7])
 def test_a_file_that_is_not_an_object_does_not_crash_doctor(tmp_path, capsys, data):
     out = _doctor(tmp_path, capsys, data)
     assert "not a JSON object" in out
+
+
+@pytest.mark.parametrize(
+    "content",
+    [PHRASE, '["' + PHRASE + '"]', b"\xff\xfe"],
+    ids=["not-json", "not-an-object", "not-utf-8"],
+)
+def test_a_broken_file_gets_the_plaintext_warning(tmp_path, capsys, content):
+    path = tmp_path / "credentials.json"
+    path.write_bytes(content if isinstance(content, bytes) else content.encode())
+    tr_cli.run_doctor(credentials_path=path, relay_url="http://invalid.invalid")
+    out = capsys.readouterr().out
+    assert "may hold your recovery phrase in plaintext" in out
+    assert "abandon abandon" not in out
+
+
+def test_a_cut_short_write_is_named(tmp_path, capsys):
+    name = ".credentials.json.ab12cd.tmp"
+    (tmp_path / name).write_text(json.dumps({"mnemonic": PHRASE}))
+    assert name in _doctor(tmp_path, capsys, {})
+
+
+@pytest.mark.parametrize(
+    "env, value",
+    [
+        ("TOTALRECLAW_CREDENTIALS_PROVIDER", "external"),
+        ("TOTALRECLAW_EXTERNAL_CREDENTIALS_PATH", "/run/secrets/x"),
+        ("TOTALRECLAW_CREDENTIALS_PATH", "/elsewhere/credentials.json"),
+    ],
+)
+def test_another_credentials_source_is_named_as_not_checked(
+    monkeypatch, tmp_path, capsys, env, value
+):
+    monkeypatch.setenv(env, value)
+    out = _doctor(tmp_path, capsys, {})
+    assert "doctor does not check it" in out and value not in out

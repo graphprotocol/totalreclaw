@@ -257,7 +257,7 @@ def _find_mirrored_facts(
 
         embedding = get_embedding(text)
     except Exception as exc:
-        logger.debug("memory mirror: embed failed: %s", exc)
+        logger.debug("memory mirror: embed failed: %s", type(exc).__name__)
 
     results = run_sync(
         client.recall(

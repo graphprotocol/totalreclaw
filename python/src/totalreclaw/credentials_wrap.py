@@ -483,11 +483,6 @@ def wrap_credentials(creds: dict, *, account: Optional[str] = None) -> dict:
         return creds
     out = dict(creds)
     out[key] = marker_for(account)
-    # The same phrase under the other name would stay in plain text. A
-    # different value is left: it may be the only copy of another phrase.
-    for other in ("mnemonic", "recovery_phrase"):
-        if other != key and isinstance(out.get(other), str) and out[other].strip() == value:
-            del out[other]
     out["keychain_wrapped"] = True
     return out
 

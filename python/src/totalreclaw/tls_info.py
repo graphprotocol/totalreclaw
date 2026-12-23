@@ -45,9 +45,14 @@ def tls_pq_status() -> TlsPqStatus:
 
 
 def classical_tls_message(status: TlsPqStatus) -> str:
+    if status.library != "OpenSSL":
+        return (
+            f"TLS: {status.short_version}: whether it offers post-quantum key "
+            "exchange is unknown."
+        )
     return (
-        f"TLS: {status.short_version} has no post-quantum key exchange. "
-        "Connections to the relay use classical TLS."
+        f"TLS: {status.short_version} is older than 3.5, so it is assumed not to "
+        "offer X25519MLKEM768. Connections to the relay then use classical TLS."
     )
 
 

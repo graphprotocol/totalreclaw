@@ -36,7 +36,7 @@ TOTALRECLAW_EXTRACTION_MODEL=glm-5.3-flash
 
 ### `TOTALRECLAW_TLS_NOTICE`
 
-**Optional, Python client.** `0` silences the one log line per process that says the host's OpenSSL has no post-quantum key exchange. `totalreclaw doctor` still reports it. See [Post-quantum TLS](hermes-setup.md#post-quantum-tls).
+**Optional, Python client.** `0` silences the one log line per process that says the host's OpenSSL is not expected to offer post-quantum key exchange. `totalreclaw doctor` still reports it. See [Post-quantum TLS](hermes-setup.md#post-quantum-tls).
 
 **Default:** unset (the line is logged on OpenSSL older than 3.5).
 

@@ -97,7 +97,7 @@ def test_doctor_old_openssl_is_an_advisory_not_an_issue(monkeypatch, tmp_path, c
     assert code == 0 and "All checks passed" in out
     line = next(l for l in out.splitlines() if "TLS:" in l)
     assert "[WARN]" in line
-    assert "OpenSSL 3.0.13 has no post-quantum key exchange" in line
+    assert "OpenSSL 3.0.13 is older than 3.5, so it is assumed" in line
     assert "docs/guides/hermes-setup.md#post-quantum-tls" in line
     assert out.index("TLS:") < out.index("credentials.json")
 
@@ -107,7 +107,14 @@ def test_doctor_new_openssl(monkeypatch, tmp_path, capsys):
     code, out = _healthy_doctor(monkeypatch, tmp_path, capsys, creds=True)
     line = next(l for l in out.splitlines() if "TLS:" in l)
     assert code == 0 and "[OK]" in line
-    assert "OpenSSL 3.5.9 supports post-quantum key exchange (X25519MLKEM768)" in line
+    assert "OpenSSL 3.5.9 can offer X25519MLKEM768" in line
+    assert "only if the relay offers it too" in line
+
+
+def test_an_unchecked_library_is_unknown(monkeypatch):
+    _openssl(monkeypatch, ("BoringSSL", (1, 1, 1, 0, 0)))
+    message = tls_info.classical_tls_message(tls_info.tls_pq_status())
+    assert "unknown" in message and "older than" not in message
 
 
 def test_doctor_prints_tls_before_setup(monkeypatch, tmp_path, capsys):
