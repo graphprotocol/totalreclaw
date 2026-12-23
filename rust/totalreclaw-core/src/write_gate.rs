@@ -165,7 +165,7 @@ pub struct WriteGateCandidate {
     pub id: String,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub text: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::reranker::vector_or_none")]
     pub embedding: Option<Vec<f32>>,
     #[serde(default, deserialize_with = "null_as_false")]
     pub pinned: bool,

@@ -364,7 +364,7 @@ pub struct ForgottenEntry {
     #[serde(default)]
     pub text: String,
     /// Decrypted embedding of the forgotten fact, if known.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::reranker::vector_or_none")]
     pub embedding: Option<Vec<f64>>,
 }
 
