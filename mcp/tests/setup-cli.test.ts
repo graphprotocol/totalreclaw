@@ -104,8 +104,8 @@ describe('Setup CLI - a credentials file that cannot be read', () => {
 
     expect(copies()).toHaveLength(1);
     expect(kept).toEqual([path.join(dir, copies()[0])]);
-    expect(fs.readFileSync(kept[0]).equals(content)).toBe(true);
-    expect(fs.statSync(kept[0]).mode & 0o777).toBe(0o600);
+    expect(fs.readFileSync(kept![0]).equals(content)).toBe(true);
+    expect(fs.statSync(kept![0]).mode & 0o777).toBe(0o600);
     expect(loadCredentials(file)).toEqual(CREDS);
   });
 
@@ -130,7 +130,7 @@ describe('Setup CLI - a credentials file that cannot be read', () => {
     const kept = saveCredentials(CREDS, file);
 
     expect(kept).toHaveLength(1);
-    expect(fs.readFileSync(kept[0], 'utf-8')).toBe(content);
+    expect(fs.readFileSync(kept![0], 'utf-8')).toBe(content);
     expect(loadCredentials(file)).toEqual(CREDS);
   });
 
@@ -218,7 +218,7 @@ describe('Setup CLI - a credentials file that cannot be read', () => {
     const kept = saveCredentials(CREDS, file);
 
     expect(kept).toHaveLength(1);
-    expect(fs.readFileSync(kept[0], 'utf-8')).toBe(content);
+    expect(fs.readFileSync(kept![0], 'utf-8')).toBe(content);
   });
 
   it('leaves the new file with mode 0600 also over a 0644 file', () => {
@@ -227,6 +227,62 @@ describe('Setup CLI - a credentials file that cannot be read', () => {
     saveCredentials(CREDS, file);
 
     expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+  });
+
+  it('lists the copies of a `.bak` file too', () => {
+    const bak = path.join(dir, `credentials.json.bak.replaced-${STAMP_1}`);
+    fs.writeFileSync(bak, holding(OTHER));
+
+    expect(saveCredentials(CREDS, file)).toEqual([bak]);
+  });
+
+  it('lists the other copies when one is gone by the time it is read', () => {
+    const gone = copyOf(STAMP_1, holding(OTHER));
+    const stays = copyOf(STAMP_2, holding(OTHER));
+    const realFs = jest.requireActual('node:fs') as typeof fs;
+    const lstat = realFs.lstatSync;
+    jest.spyOn(realFs, 'lstatSync').mockImplementation(((p: any) => {
+      if (p === gone) fs.rmSync(gone);
+      return lstat(p);
+    }) as typeof fs.lstatSync);
+
+    const listed = saveCredentials(CREDS, file);
+    jest.restoreAllMocks();
+
+    expect(listed).toEqual([stays]);
+  });
+
+  it('says so, without failing, when the folder cannot be read', () => {
+    const realFs = jest.requireActual('node:fs') as typeof fs;
+    jest.spyOn(realFs, 'readdirSync').mockImplementation(() => {
+      throw new Error('EACCES');
+    });
+
+    const listed = saveCredentials(CREDS, file);
+    jest.restoreAllMocks();
+
+    expect(listed).toBeUndefined();
+    expect(loadCredentials(file)).toEqual(CREDS);
+  });
+
+  it('names the copy when the new file cannot be written', () => {
+    fs.writeFileSync(file, holding(OTHER));
+    const realFs = jest.requireActual('node:fs') as typeof fs;
+    jest.spyOn(realFs, 'renameSync').mockImplementation(() => {
+      throw new Error('EACCES');
+    });
+
+    let message = '';
+    try {
+      saveCredentials(CREDS, file);
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    jest.restoreAllMocks();
+
+    expect(message).toContain(`a copy of it is at ${file}.replaced-`);
+    expect(message).not.toContain('legal');
+    expect(fs.readFileSync(file, 'utf-8')).toBe(holding(OTHER));
   });
 
   it('removes nothing when the new file does not read back, and says where the old one is', () => {

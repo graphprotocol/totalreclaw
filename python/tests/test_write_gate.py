@@ -114,6 +114,10 @@ class LaggyClient:
         # The subgraph keeps showing it until index().
         return {"success": True, "fact_id": fact_id}
 
+    async def complete_forget(self, fact_id, *, confirm_pinned=None):
+        await self.forget(fact_id)
+        return {"deleted": True, "fact_id": fact_id}
+
     async def recall(self, query, query_embedding=None, top_k=8, include_embeddings=True, **kw):
         out = []
         for fid in self.indexed:
