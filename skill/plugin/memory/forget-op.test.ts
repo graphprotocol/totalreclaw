@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createForgetOp, guardCuration, type ForgetOpDeps } from './forget-op.js';
 import { RecentWrites } from '../forget/recent-writes.js';
-import { ConfirmationStore, pinConfirmations } from './pin-confirm.js';
+import { pinConfirmations } from './pin-confirm.js';
 import type { FactPayload } from '../subgraph/subgraph-store.js';
 
 const core = createRequire(import.meta.url)('@totalreclaw/core');
@@ -156,36 +156,43 @@ tests.push(['a pin or retype lists what it wrote', async () => {
   }
 }]);
 
-tests.push(['only a run that a user message started is a new turn', async () => {
-  const store = new ConfirmationStore();
-  const token = store.issue('pinned_forget', 'x');
-  const others = [
-    undefined,
-    {},
-    { sessionKey: 'agent:main:main' },
-    { trigger: 'heartbeat', sessionKey: 'agent:main:main' },
-    { trigger: 'cron' },
-    { trigger: 'manual' },
-    { trigger: 'user', sessionKey: 'agent:main:subagent:1' },
-    { trigger: 'user', sessionKey: 'subagent:1' },
-    { trigger: 'user', inputProvenance: { kind: 'inter_session' } },
-    { trigger: 'user', inputProvenance: { kind: 'internal_system' } },
-  ];
-  for (const ctx of others) {
-    store.noteRun(ctx);
-    assert.equal(store.sameTurn(token), true, JSON.stringify(ctx));
-  }
-  store.noteRun({ trigger: 'user', sessionKey: 'agent:main:main', inputProvenance: { kind: 'external_user' } });
-  assert.equal(store.sameTurn(token), false);
-  const second = store.issue('pinned_forget', 'x');
-  store.noteRun({ trigger: 'user' });
-  assert.equal(store.sameTurn(second), false);
+tests.push(['the message hook counts the turn, the agent run does not', async () => {
+  const source = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
+  assert.match(source, /'message_received',\s*async \(event: unknown, ctx: unknown\) => \{\s*pinConfirmations\.noteUserTurn\(\);/);
+  assert.equal(source.match(/noteUserTurn/g)?.length, 1);
 }]);
 
-tests.push(['the turn hook hands the run context to the turn count', async () => {
-  const source = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
-  assert.match(source, /'before_agent_start',\s*async \(event: unknown, ctx: unknown\) => \{\s*try \{\s*pinConfirmations\.noteRun\(ctx\);/);
-  assert.doesNotMatch(source, /noteUserTurn/);
+tests.push(['a removed row of a pin or retype is known as removed', async () => {
+  const writes = new RecentWrites();
+  const deps = guardCuration({ owner: OWNER, fetchFactById: async () => 'row', submitBatch: async () => null }, writes);
+  const at = new Date().toISOString();
+  deps.written!([
+    { id: 'old', timestamp: at, encryptedBlob: '00', decayScore: 0 },
+    { id: 'new', timestamp: at, encryptedBlob: hex('x'), decayScore: 1 },
+  ] as FactPayload[]);
+  assert.equal(writes.isTombstoned(OWNER, 'old'), true);
+  assert.deepEqual(writes.entriesFor(OWNER).map((r) => r.id), ['new']);
+  await assert.rejects(deps.fetchFactById('old') as Promise<unknown>, /forgotten or replaced/);
+}]);
+
+tests.push(['a pin or retype does not write a forgotten text back', async () => {
+  const lists = new Map();
+  const forget = createForgetOp(undefined, new RecentWrites(), lists);
+  const v = vault();
+  await forget(v.deps, v.add(SCUBA));
+  let sent = 0;
+  const deps = guardCuration({
+    owner: OWNER,
+    encryptBlob: hex,
+    fetchFactById: async () => 'row',
+    submitBatch: async () => { sent++; return null; },
+  }, new RecentWrites(), lists);
+  deps.encryptBlob!(JSON.stringify({ id: 'n', text: SCUBA, type: 'claim' }));
+  await assert.rejects(deps.submitBatch([]) as Promise<unknown>, /forgotten or replaced/);
+  await deps.fetchFactById('other');
+  deps.encryptBlob!(JSON.stringify({ id: 'm', text: PIZZA, type: 'claim' }));
+  await deps.submitBatch([]);
+  assert.equal(sent, 1);
 }]);
 
 let failed = 0;

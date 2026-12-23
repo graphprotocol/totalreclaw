@@ -513,7 +513,8 @@ async function cmdForget(rawArgs: string[]): Promise<void> {
       die('forget failed: this memory is pinned, nothing was changed. Ask the agent to forget it (memory_forget).');
     }
     if (!result.deleted) {
-      die(`forget failed: ${result.user_note ?? result.error ?? 'nothing was changed'}`);
+      const why = result.reason === 'quota' ? ' Your monthly memory allowance is used up.' : '';
+      die(`forget failed: ${result.user_note ?? result.error ?? 'nothing was changed'}${why}`);
     }
     if (jsonMode) {
       const { confirm_token: _, ...report } = result;

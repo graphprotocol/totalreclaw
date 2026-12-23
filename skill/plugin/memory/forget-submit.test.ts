@@ -22,7 +22,7 @@ const id = (n: number) => `${n.toString(16).padStart(8, '0')}-1111-4222-8333-444
 const realTimeout = globalThis.setTimeout;
 globalThis.setTimeout = ((fn: () => void, _ms?: number) => realTimeout(fn, 0)) as typeof setTimeout;
 
-type Mode = 'ok' | 'no receipt' | 'revert' | 'quota' | 'too big' | 'send lost';
+type Mode = 'ok' | 'no receipt' | 'revert' | 'quota' | 'too big' | 'send lost' | 'send refused';
 
 function relay() {
   const rows = new Map<string, { blob: string; active: boolean }>();
@@ -59,7 +59,10 @@ function relay() {
         const ids = inOp(request.params[0].callData);
         state.sends.push(ids);
         if (state.mode === 'send lost') return json({}, 502);
-        if (state.mode === 'ok' || state.mode === 'too big') ids.forEach((i) => { rows.get(i)!.active = false; });
+        if (state.mode === 'send refused' && ids.length > 1) {
+          return json({ jsonrpc: '2.0', id: 1, error: { code: -32500, message: 'rejected by the bundler' } });
+        }
+        if (state.mode === 'ok' || state.mode === 'too big' || state.mode === 'send refused') ids.forEach((i) => { rows.get(i)!.active = false; });
         return ok('0x' + 'cd'.repeat(32));
       }
       case 'eth_getUserOperationReceipt':
@@ -125,6 +128,12 @@ await test('a batch refused before the send: the target goes alone', async () =>
   const out = await forget(target);
   assert.equal(out.deleted, true, JSON.stringify(out));
   assert.equal(r.active(target), false);
+});
+await test('a send that the bundler refuses: the target goes alone', async () => {
+  const { r, target } = two('send refused');
+  const out = await forget(target);
+  assert.equal(out.deleted, true, JSON.stringify(out));
+  assert.deepEqual(r.state.sends.map((s) => s.length), [2, 1]);
 });
 await test('a used-up allowance is named', async () => {
   const { r, target } = two('quota');
