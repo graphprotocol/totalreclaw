@@ -43,3 +43,9 @@ def test_text_that_is_not_valid_unicode():
         assert str(err.value) == "invalid input: not valid Unicode"
         assert not isinstance(err.value, UnicodeError)
 
+
+@pytest.mark.parametrize("case", FIXTURE["block_cases"], ids=lambda c: c["name"])
+def test_block_from_json_that_keeps_its_characters(case):
+    items = json.dumps(case["items"], ensure_ascii=False)
+    assert core.wrap_recall_context(items, case["now_unix"]) == case["wrapped"]
+
