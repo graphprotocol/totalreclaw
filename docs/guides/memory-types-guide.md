@@ -178,7 +178,7 @@ The agent calls `totalreclaw_forget` with the memory's id. What happens depends 
 - the sentences about it in session summaries (the rest of each summary is kept);
 - everything is sent as one on-chain operation, which can use up to 15 writes of your monthly allowance. The result says how many.
 
-The result also says whether the forget is complete. It is not complete when another memory still mentions the fact (for example a sentence that holds it next to other things), or when some memory could not be read. The agent then tells you, and can forget that one too or save it again without that part. A pinned memory is never changed without your yes. After a forget, the server does not store that fact again without asking you; this list is kept in memory only, so it is empty after a restart, when only notes about a deletion are still refused.
+The result also says whether the forget is complete. It is not complete when another memory still mentions the fact (for example a sentence that holds it next to other things), when a session summary may speak of it in other words (at most 3 are listed; one can be about something else, and none is changed), or when some memory could not be read. The agent then tells you, and can forget that one too or save it again without that part. A pinned memory is never changed without your yes. After a forget, the server does not store that fact again without asking you; this list is kept in memory only, so it is empty after a restart, when only notes about a deletion are still refused.
 
 **Other clients.** A forget writes one tombstone on-chain for one memory.
 
