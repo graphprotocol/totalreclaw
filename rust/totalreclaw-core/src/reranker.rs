@@ -473,9 +473,15 @@ pub fn cosine_similarity_f32(a: &[f32], b: &[f32]) -> f64 {
 
     let denom = norm_a.sqrt() * norm_b.sqrt();
     if denom == 0.0 {
-        0.0
+        return 0.0;
+    }
+    // A NaN or infinite component gives NaN, which has no order: ranking could
+    // then panic and one broken stored vector would fail the whole recall.
+    let similarity = dot / denom;
+    if similarity.is_finite() {
+        similarity
     } else {
-        dot / denom
+        0.0
     }
 }
 
@@ -517,7 +523,7 @@ mod tests {
         let doc_tokens = tokenize("The user prefers dark mode in all applications");
 
         let mut df: HashMap<String, usize> = HashMap::new();
-        for t in &doc_tokens {
+        for t in doc_tokens.iter().collect::<HashSet<_>>() {
             *df.entry(t.clone()).or_insert(0) += 1;
         }
 
@@ -1533,5 +1539,62 @@ mod tests {
             rerank_with_config("beekeeping hobby", &[1.0, 0.0], &candidates, 3, config).unwrap();
         assert!(results.iter().all(|r| r.bm25_score >= 0.0));
         assert_eq!(results[0].id, "bees");
+    }
+
+    #[test]
+    fn test_bm25_repeated_word_with_source_weights() {
+        let config = RerankerConfig {
+            apply_source_weights: true,
+            ..RerankerConfig::default()
+        };
+        let results = rerank_with_config(
+            "beekeeping hobby",
+            &[1.0, 0.0],
+            &hobby_fixture(),
+            3,
+            config,
+        )
+        .unwrap();
+        assert_eq!(results[0].id, "bees");
+        assert!(results.iter().all(|r| r.bm25_score >= 0.0));
+    }
+
+    #[test]
+    fn test_bm25_pool_of_empty_texts() {
+        let candidates = vec![
+            cand("a", "", vec![1.0, 0.0], None),
+            cand("b", "", vec![0.0, 1.0], None),
+        ];
+        let results = rerank("bees", &[1.0, 0.0], &candidates, 2).unwrap();
+        assert_eq!(results.len(), 2);
+        assert!(results.iter().all(|r| r.bm25_score == 0.0 && r.score.is_finite()));
+    }
+
+    // === A broken stored vector must not stop a recall ===
+
+    #[test]
+    fn test_cosine_similarity_not_finite_is_zero() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(cosine_similarity_f32(&[bad, 1.0], &[1.0, 0.0]), 0.0);
+            assert_eq!(cosine_similarity_f32(&[1.0, 0.0], &[bad, 1.0]), 0.0);
+        }
+    }
+
+    #[test]
+    fn test_rerank_survives_not_finite_embeddings() {
+        let mut candidates: Vec<Candidate> = (0..60)
+            .map(|j| {
+                let id = format!("m{j:02}");
+                cand(&id, "tea time", vec![(j % 7) as f32 - 3.0, 1.0], None)
+            })
+            .collect();
+        for j in [7, 23, 41] {
+            candidates[j].embedding = vec![f32::NAN, 1.0];
+        }
+        let results = rerank("tea", &[1.0, 0.0], &candidates, 60).unwrap();
+        assert_eq!(results.len(), 60);
+        assert!(results
+            .iter()
+            .all(|r| r.score.is_finite() && r.cosine_score.is_finite()));
     }
 }
