@@ -15,6 +15,13 @@ export { toPayloadId } from '../subgraph/fact-ids.js';
 export type { FactPayload } from '../subgraph/subgraph-store.js';
 export type { SubgraphSearchFact } from '../subgraph/subgraph-search.js';
 
+/**
+ * MCP's write transport gives up on a long `Retry-After` with a "busy" error
+ * (#1021). The plugin's submit code has none, so its errors are never that.
+ */
+export const busyIn = (_error: unknown): { retryAfterS: number; sent: boolean } | null => null;
+export const busyMayHaveArrived = (_error: unknown): boolean => false;
+
 /** A vault read the relay refused. */
 export class RelayReadBlocked extends Error {
   constructor(readonly retryAfterS: number | null = null) {
