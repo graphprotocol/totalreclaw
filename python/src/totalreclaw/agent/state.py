@@ -197,11 +197,14 @@ _SLOT_FIELDS = (
     "_pending_extract_buffer",
     "_extraction_deferred",
     "_extraction_outage_streak",
+    "_chat_group",
 )
 
 # Fields added after the slot layout shipped: a slot captured without them
 # restores to these defaults instead of raising KeyError.
-_SLOT_DEFAULTS = {"_extraction_deferred": False, "_extraction_outage_streak": 0, "_last_turn_at": 0.0}
+_SLOT_DEFAULTS = {
+    "_extraction_deferred": False, "_extraction_outage_streak": 0, "_last_turn_at": 0.0, "_chat_group": None,
+}
 
 
 def _quiet_seconds(last_activity: float, last_turn_at: float) -> float:
@@ -290,6 +293,8 @@ class AgentState:
         # buffer to suppress duplicates of content the next auto-
         # extraction batch will capture. Bounded to last 10 entries.
         self._pending_extract_buffer: list[dict] = []
+        # The allowed group the live conversation is, None for a direct chat.
+        self._chat_group: Optional[str] = None
         self._suppressed_manual_writes: int = 0
         # #662 — latch for the relay read-pause (episode, kind) last
         # announced in full to the user (via auto-recall or a tool
@@ -867,6 +872,7 @@ class AgentState:
         self._last_turn_at = 0.0
         self._extraction_deferred = False
         self._extraction_outage_streak = 0
+        self._chat_group = None
 
     def activate_conversation(self, external_id: Optional[str]) -> None:
         """Route the live per-conversation state to the slot for *external_id*.

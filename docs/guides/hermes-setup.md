@@ -440,6 +440,27 @@ filesystem.
 
 ---
 
+## Group chats
+
+Memory works in direct chats. Groups need to be allowed by the owner.
+
+- Direct chats, the command line, the terminal UI and the desktop app work as described in this guide.
+- In a group, a channel or a thread, TotalReclaw does not recall, save or summarize, and every TotalReclaw tool answers `memory_off_in_group`. Nothing said there is kept for later. A webhook counts as a group.
+- A sub-agent follows the chat it was started from. A scheduled job follows the chat it was created in and every chat it delivers to; if one of them is a group that is not allowed, memory is off in the job.
+- If Hermes does not say what kind of chat it is, memory is off in that chat.
+
+To allow a group, put its id into `~/.totalreclaw/groups.json` (mode 0600). No restart is needed; the file is read at every message. Remove the id to block the group again; what was not saved yet is dropped.
+
+```json
+{"allowed": ["telegram:-1001234567890"]}
+```
+
+The id is `<platform>:<chat id>`. Upper and lower case do not matter. Groups that wrote to the agent are listed with their name in `~/.totalreclaw/groups-seen.json` (at most 20, no message text). One id covers all topics of a Telegram group and all threads of a Slack channel. A Discord thread has its own id. There is no value for "all groups". If the file cannot be read, no group is allowed.
+
+Everybody in an allowed group who can talk to the agent can read, change and add to your memory.
+
+**An agent with a shell:** this setting covers TotalReclaw's own tools and automatic memory. An agent that has a shell or file tool in a group can still run the `totalreclaw` command or read the TotalReclaw folder. Use Hermes' tool settings or a sandbox to take those tools away in groups.
+
 ## Dates in memories
 
 When a memory depends on a date, TotalReclaw saves the calendar date: "the dentist is tomorrow" becomes the actual day. It uses the timezone set in Hermes (`timezone` in `~/.hermes/config.yaml`), or the machine's if none is set. On a server in another timezone, set it, or dates can be a day off.

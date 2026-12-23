@@ -18,6 +18,7 @@ import time
 import uuid
 from typing import Optional, TYPE_CHECKING
 
+from . import chat_gate
 from ..phrase_account import refused_phrase_of
 
 if TYPE_CHECKING:
@@ -530,6 +531,8 @@ def on_session_start(state: "PluginState", **kwargs) -> None:
     """
     session_id = kwargs.get("session_id", "")
     logger.debug("TotalReclaw on_session_start: %s", session_id)
+    if not chat_gate.decide().allowed:
+        return
 
     state.reset_turn_counter()
     # internal#645 — drop stale plaintext export dumps once per process.
@@ -1056,6 +1059,7 @@ def _maybe_roll_idle_session(state: "PluginState") -> None:
             state.start_session()
             state.reset_turn_counter()
             return
+        chat_gate.drop_if_blocked(state)
         logger.info("TotalReclaw: rolling idle session before new turn")
         stored: list[str] = []
         if state.has_unprocessed_messages():
@@ -1093,6 +1097,10 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
     built-in ``memory`` for fact/preference/directive/commitment/episode
     intents.
     """
+    chat_gate.note_group()
+    if not chat_gate.decide().allowed:
+        return {"context": chat_gate.TURN_CONTEXT}
+
     # Before recall: roll into a fresh session if this turn resumes after a
     # long idle gap (guards against parallel conversations interleaving).
     _maybe_roll_idle_session(state)
@@ -1456,6 +1464,7 @@ def ingest_turn(
     user_message: str,
     assistant_response: str,
     session_id: str = "",
+    chat_group: Optional[str] = None,
 ) -> None:
     """Record a completed turn and run interval-gated auto-extraction (hook-free).
 
@@ -1469,6 +1478,10 @@ def ingest_turn(
     separate buffers, turn counters, and session ids, and never collapse into
     one mixed Crystal. When absent (or a host that hands one coarse id to the
     whole chat) the behavior is byte-identical to the prior single buffer.
+
+    Callers ask ``chat_gate.decide`` first and never pass a turn of a group the
+    owner did not allow. ``chat_group`` is the id of an allowed group; it stays
+    with the buffer, so blocking the group later drops what is unsaved.
     """
     if _is_duplicate_turn(session_id, user_message, assistant_response):
         logger.info(
@@ -1481,6 +1494,7 @@ def ingest_turn(
     # turn counter + message buffer + session id all belong to the right chat.
     if session_id and hasattr(state, "activate_conversation"):
         state.activate_conversation(session_id)
+    state._chat_group = chat_group
     # A turn after a long silence starts a new burst: crystallize the earlier
     # part of THIS conversation first (#630). Must run before ``note_activity``.
     _maybe_crystallize_idle_active(state)
@@ -1527,6 +1541,10 @@ def post_llm_call(state: "PluginState", **kwargs) -> None:
     # or the provider's ``sync_turn``). Refreshing the clock here, ahead of
     # ``ingest_turn``, would hide the idle gap from the idle Crystal (#630).
 
+    chat = chat_gate.decide()
+    if not chat.allowed:
+        return
+
     # Fix #191 safety net — pick up a mid-session pair before ingest_turn
     # decides whether the user is configured. Always runs (the provider does
     # not handle mid-session reconfigure), so it stays outside the gate below.
@@ -1546,6 +1564,7 @@ def post_llm_call(state: "PluginState", **kwargs) -> None:
         kwargs.get("user_message", ""),
         kwargs.get("assistant_response", ""),
         session_id=kwargs.get("session_id", ""),
+        chat_group=chat.group_id,
     )
 
 
@@ -1682,6 +1701,8 @@ def _finalize_one_conversation(state: "PluginState", deadline: Optional[float] =
 
     Returns whether the segment was long enough for a Crystal. ``False`` means
     the caller may carry the segment over instead of dropping it (#630)."""
+    if chat_gate.drop_if_blocked(state):
+        return False
     if deadline is None:
         stored_fact_texts: list[str] = []
         if state.has_unprocessed_messages():
