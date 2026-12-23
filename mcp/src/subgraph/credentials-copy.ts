@@ -65,52 +65,112 @@ export function keepExistingCredentials(credentialsPath: string): string | undef
   }
 }
 
-/** The part after `.replaced-`: only files named like this are ever removed. */
+/**
+ * Write `body` to `filePath`: temp file (0600), fsync, rename. The file is never
+ * half-written and always ends with mode 0600. A link at `filePath` is replaced.
+ */
+export function writeFileAtomically(filePath: string, body: string): void {
+  const tmp = path.join(
+    path.dirname(filePath),
+    `.${path.basename(filePath)}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`,
+  );
+  try {
+    const fd = fs.openSync(tmp, 'wx', 0o600);
+    try {
+      fs.fchmodSync(fd, 0o600);
+      fs.writeFileSync(fd, body, 'utf-8');
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmp, filePath);
+  } catch (err) {
+    try {
+      fs.unlinkSync(tmp);
+    } catch {
+      // Not created, or already renamed.
+    }
+    throw err;
+  }
+}
+
+/** The part after `.replaced-`: only files named like this are listed. */
 const COPY_STAMP = /^\d{8}T\d{6}\.\d{3}Z-[0-9a-f]{6}$/;
 
-/** True when `data` holds `phrase`, as written, and no other phrase. */
-function holdsOnly(data: Buffer, phrase: string): boolean {
+const KNOWN_FIELDS = ['mnemonic', 'recovery_phrase', 'userId', 'salt', 'serverUrl'];
+
+export interface WrittenSecrets {
+  mnemonic?: string;
+  salt: string;
+}
+
+/** True when every secret in `data` is also in what was just written. */
+function holdsNothingElse(data: Buffer, written: WrittenSecrets): boolean {
   try {
-    const file = JSON.parse(data.toString('utf-8')) as Record<string, unknown>;
-    const held = [file?.mnemonic, file?.recovery_phrase].filter((v) => v !== undefined);
-    return held.length > 0 && held.every((v) => typeof v === 'string' && v.trim() === phrase);
+    const text = data.toString('utf-8');
+    const file = JSON.parse(text) as Record<string, unknown>;
+    const phrases = [file.mnemonic, file.recovery_phrase].filter((v) => v !== undefined);
+    return (
+      Object.keys(file).every((k) => KNOWN_FIELDS.includes(k)) &&
+      (file.salt === undefined || file.salt === written.salt) &&
+      phrases.length > 0 &&
+      phrases.every((v) => v === written.mnemonic) &&
+      // A key named twice parses to its last value only.
+      text.match(/"(mnemonic|recovery_phrase)"\s*:/g)?.length === phrases.length
+    );
   } catch {
     return false;
   }
 }
 
+function sameFile(a: fs.Stats, b: fs.Stats): boolean {
+  return a.dev === b.dev && a.ino === b.ino;
+}
+
+/** So that a rename survives a power cut. Windows cannot open a folder for this. */
+function syncFolder(dir: string): void {
+  if (process.platform === 'win32') return;
+  const fd = fs.openSync(dir, 'r');
+  try {
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /**
- * Call only after `credentialsPath` was written with `phrase` and read back.
- * Removes the copies that nothing is lost with: those that hold only that
- * phrase, and older ones with the same bytes as a newer copy. Returns the
- * copies that stay, oldest first; each can hold another phrase. Never throws.
+ * Remove the copy that this run made, after `credentialsPath` was written and
+ * read back, and only when it holds nothing that the new file does not. Another
+ * run or a pairing can need any other copy. Never throws; in doubt it stays.
  */
-export function pruneCredentialCopies(credentialsPath: string, phrase: string): string[] {
+export function removeOwnCopy(credentialsPath: string, copy: string, written: WrittenSecrets): void {
+  try {
+    const stat = fs.lstatSync(copy);
+    if (!stat.isFile() || sameFile(stat, fs.statSync(credentialsPath))) return;
+    if (!holdsNothingElse(fs.readFileSync(copy), written)) return;
+    syncFolder(path.dirname(fs.realpathSync(credentialsPath)));
+    fs.unlinkSync(copy);
+  } catch {
+    // It stays, and is listed.
+  }
+}
+
+/** Copies of old files, oldest first. Never the file that `credentialsPath` is. */
+export function listCredentialCopies(credentialsPath: string): string[] {
   const dir = path.dirname(credentialsPath);
   const prefix = `${path.basename(credentialsPath)}.replaced-`;
-  let names: string[];
   try {
-    names = fs.readdirSync(dir);
+    const current = fs.statSync(credentialsPath);
+    return fs
+      .readdirSync(dir)
+      .filter((n) => n.startsWith(prefix) && COPY_STAMP.test(n.slice(prefix.length)))
+      .sort()
+      .map((n) => path.join(dir, n))
+      .filter((copy) => {
+        const stat = fs.lstatSync(copy);
+        return stat.isFile() && !sameFile(stat, current);
+      });
   } catch {
     return [];
   }
-  const kept: string[] = [];
-  const contents: Buffer[] = [];
-  // Newest first: the stamp starts with the time.
-  for (const name of names.filter((n) => n.startsWith(prefix) && COPY_STAMP.test(n.slice(prefix.length))).sort().reverse()) {
-    const copy = path.join(dir, name);
-    try {
-      if (!fs.lstatSync(copy).isFile()) continue;
-      const data = fs.readFileSync(copy);
-      if (holdsOnly(data, phrase) || contents.some((c) => c.equals(data))) {
-        fs.unlinkSync(copy);
-        continue;
-      }
-      contents.push(data);
-    } catch {
-      // Not readable or not removable: it stays and is reported.
-    }
-    kept.push(copy);
-  }
-  return kept.reverse();
 }

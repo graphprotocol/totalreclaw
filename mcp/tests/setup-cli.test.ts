@@ -31,6 +31,7 @@ import {
   loadCredentials,
   type SavedCredentials,
 } from '../src/cli/setup.js';
+import { copyCredentialsAside } from '../src/subgraph/credentials-copy.js';
 
 // ---------------------------------------------------------------------------
 // Test Constants
@@ -152,26 +153,83 @@ describe('Setup CLI - a credentials file that cannot be read', () => {
     expect(loadCredentials(file)).toEqual(CREDS);
   });
 
-  it('removes earlier copies of the current phrase, and lists those of another', () => {
-    copyOf(STAMP_1, holding(TEST_MNEMONIC));
+  it('a second setup with the same phrase leaves one file', () => {
+    saveCredentials(CREDS, file);
+
+    expect(saveCredentials(CREDS, file)).toEqual([]);
+
+    expect(fs.readdirSync(dir)).toEqual(['credentials.json']);
+  });
+
+  it('leaves older copies alone and names them, also of the same phrase', () => {
+    const same = copyOf(STAMP_1, holding(TEST_MNEMONIC));
     const other = copyOf(STAMP_2, holding(OTHER));
+    fs.writeFileSync(file, holding(TEST_MNEMONIC));
 
-    expect(saveCredentials(CREDS, file)).toEqual([other]);
-
-    expect(copies()).toEqual([path.basename(other)]);
+    expect(saveCredentials(CREDS, file)).toEqual([same, other]);
   });
 
-  it('keeps only the newest of copies with the same bytes', () => {
-    copyOf(STAMP_1, 'first {');
-    const newest = copyOf(STAMP_2, 'first {');
-    const different = copyOf('20260301T000000.000Z-cccccc', 'second {');
+  // A pairing copies the old file, waits for the network, then writes.
+  it('keeps the copy of a pairing that is still waiting', () => {
+    fs.writeFileSync(file, holding(TEST_MNEMONIC));
+    const pairingCopy = copyCredentialsAside(file);
 
-    expect(saveCredentials(CREDS, file).sort()).toEqual([newest, different].sort());
+    saveCredentials(CREDS, file);
+    fs.writeFileSync(file, holding(OTHER));
 
-    expect(copies().sort()).toEqual([path.basename(newest), path.basename(different)].sort());
+    expect(fs.readFileSync(pairingCopy, 'utf-8')).toBe(holding(TEST_MNEMONIC));
   });
 
-  it('removes nothing when the new file does not read back', () => {
+  it('keeps the first phrase when a second setup runs before the first removes its copy', () => {
+    fs.writeFileSync(file, holding(TEST_MNEMONIC));
+    const realFs = jest.requireActual('node:fs') as typeof fs;
+    const unlink = realFs.unlinkSync;
+    jest.spyOn(realFs, 'unlinkSync').mockImplementationOnce((p) => {
+      saveCredentials({ ...CREDS, mnemonic: OTHER }, file);
+      unlink(p);
+    });
+
+    saveCredentials(CREDS, file);
+    jest.restoreAllMocks();
+
+    const onDisk = fs.readdirSync(dir).map((n) => fs.readFileSync(path.join(dir, n), 'utf-8'));
+    expect(onDisk.some((t) => t.includes(TEST_MNEMONIC))).toBe(true);
+    expect(loadCredentials(file).mnemonic).toBe(OTHER);
+  });
+
+  it('writes through a link to an old copy and neither removes nor lists that file', () => {
+    const target = copyOf(STAMP_1, holding(TEST_MNEMONIC));
+    fs.symlinkSync(target, file);
+
+    expect(saveCredentials(CREDS, file)).toEqual([]);
+
+    expect(fs.lstatSync(file).isSymbolicLink()).toBe(true);
+    expect(fs.existsSync(target)).toBe(true);
+    expect(loadCredentials(file)).toEqual(CREDS);
+  });
+
+  it.each([
+    ['another field', holding(TEST_MNEMONIC, { signingKey: 'x' })],
+    ['another salt', holding(TEST_MNEMONIC, { salt: 'ff'.repeat(32) })],
+    ['the phrase named twice', `{"mnemonic":"${OTHER}","mnemonic":"${TEST_MNEMONIC}"}`],
+  ])('keeps the copy of a file with %s', (_label, content) => {
+    fs.writeFileSync(file, content);
+
+    const kept = saveCredentials(CREDS, file);
+
+    expect(kept).toHaveLength(1);
+    expect(fs.readFileSync(kept[0], 'utf-8')).toBe(content);
+  });
+
+  it('leaves the new file with mode 0600 also over a 0644 file', () => {
+    fs.writeFileSync(file, holding(TEST_MNEMONIC), { mode: 0o644 });
+
+    saveCredentials(CREDS, file);
+
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+  });
+
+  it('removes nothing when the new file does not read back, and says where the old one is', () => {
     const old = copyOf(STAMP_1, holding(TEST_MNEMONIC));
     fs.writeFileSync(file, holding(TEST_MNEMONIC));
     const realFs = jest.requireActual('node:fs') as typeof fs;
@@ -188,6 +246,7 @@ describe('Setup CLI - a credentials file that cannot be read', () => {
     jest.restoreAllMocks();
 
     expect(message).toContain('could not be read back');
+    expect(message).toContain('The previous file is kept at');
     expect(message).not.toContain('abandon');
     expect(fs.existsSync(old)).toBe(true);
     expect(copies()).toHaveLength(2);

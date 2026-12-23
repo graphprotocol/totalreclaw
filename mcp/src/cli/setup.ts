@@ -37,7 +37,12 @@ import { wordlist } from '@scure/bip39/wordlists/english.js';
 import * as wasm from '@totalreclaw/core';
 
 import { PHRASE_CHECKSUM_MESSAGE, enteredPhrase, phraseStatus } from '../subgraph/phrase.js';
-import { keepExistingCredentials, pruneCredentialCopies } from '../subgraph/credentials-copy.js';
+import {
+  keepExistingCredentials,
+  listCredentialCopies,
+  removeOwnCopy,
+  writeFileAtomically,
+} from '../subgraph/credentials-copy.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -146,9 +151,9 @@ export interface SavedCredentials {
 }
 
 /**
- * Write the credentials file. An old file is copied aside first; the copies
- * that are not needed are removed after the new file is read back. Returns the
- * copies of old files that stay.
+ * Write the credentials file. An old file is copied aside first. That copy is
+ * removed again only when the new file holds everything that it holds. Returns
+ * the copies of old files on disk.
  */
 export function saveCredentials(credentials: SavedCredentials, filePath?: string): string[] {
   const targetPath = filePath || CREDENTIALS_PATH;
@@ -160,15 +165,15 @@ export function saveCredentials(credentials: SavedCredentials, filePath?: string
 
   const kept = keepExistingCredentials(targetPath);
   const text = JSON.stringify(credentials, null, 2) + '\n';
-  fs.writeFileSync(targetPath, text, {
-    encoding: 'utf-8',
-    mode: 0o600, // Owner read/write only
-  });
+  // A link keeps pointing where it did; the file behind it is replaced.
+  writeFileAtomically(fs.existsSync(targetPath) ? fs.realpathSync(targetPath) : targetPath, text);
   if (fs.readFileSync(targetPath, 'utf-8') !== text) {
-    throw new Error(`${targetPath} could not be read back after writing. No copy of an old file was removed.`);
+    throw new Error(
+      `${targetPath} could not be read back after writing.` + (kept ? ` The previous file is kept at ${kept}` : ''),
+    );
   }
-  if (credentials.mnemonic) return pruneCredentialCopies(targetPath, credentials.mnemonic);
-  return kept ? [kept] : [];
+  if (kept) removeOwnCopy(targetPath, kept, credentials);
+  return listCredentialCopies(targetPath);
 }
 
 export function loadCredentials(filePath?: string): SavedCredentials {
