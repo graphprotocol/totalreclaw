@@ -143,7 +143,7 @@ import {
   readClaimFromBlob,
   blobIsPinned,
 } from './claims-helper.js';
-import { blockedDebriefItem, parseAllowSensitive, screenDebrief, screenExplicit } from './pii.js';
+import { blockedDebriefItem, parseAllowSensitive, screenDebrief, screenExplicit, sensitiveStored, confirmations } from './pii.js';
 import { ForgottenGate, ForgottenList, checkWrite, mayForget, mustDrop } from './forget/guard.js';
 import { batchFailure, isForgotten, prepareSummary, removalFailure, reportBatches, sendFactGroups, submitRewrite, writeFailure, type FactGroup, type FactResult, type SummaryDeps, type WriteFailure } from './forget/write-path.js';
 
@@ -1119,7 +1119,7 @@ async function handleRememberSubgraph(
       }
       forgetState.set(item, verdict);
     }
-    const screened = screenExplicit(item, allowSensitive, confirmToken);
+    const screened = screenExplicit(item, allowSensitive, confirmToken, confirmations, true);
     if (screened.notice) {
       blockedResults.push({ index: itemIndex, result: { success: false, fact_id: '', action: 'skipped', ...screened.notice } });
     } else {
@@ -1593,7 +1593,10 @@ async function handleRememberSubgraph(
       },
       isBlocked: (id) => recentWrites.isBlocked(state.smartAccountAddress, id),
       dropped: drop,
-      stored: (g) => forgottenGate.stored(g.item.text, g.item.reasoning),
+      stored: (g) => {
+        forgottenGate.stored(g.item.text, g.item.reasoning);
+        sensitiveStored(g.item);
+      },
       send: (keep, blocked) =>
         sendTracked(
           state,
