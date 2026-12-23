@@ -345,7 +345,7 @@ class _CutOffEnv(_Env):
     ``CUT_MARKER`` is cut off."""
 
     async def fake_llm(self, messages, mode="turn", existing_memories=None,
-                       llm_config=None, dedup_context=None, outcome=None):
+                       llm_config=None, dedup_context=None, outcome=None, said_at=None):
         self.llm_calls.append({"messages": list(messages)})
         cut = any(CUT_MARKER in m["content"] for m in messages)
 
@@ -410,7 +410,7 @@ def test_worker_goes_on_after_a_cut_off_batch(pending_path):
 
     env = _CutOffEnv()
     for b in (_cut_batch(), _batch(0)):
-        assert pending_drain.enqueue_messages("0xabc", b["messages"], session_id=b["session_id"])
+        assert pending_drain.enqueue_messages("0xabc", b["messages"], session_id=b["session_id"], vault=QUEUE_VAULT)
 
     async def passthrough(fs, *a, **k):
         return fs
