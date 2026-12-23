@@ -203,3 +203,19 @@ def test_the_unwritten_forgets_are_limited(state, monkeypatch):
     for i in range(5):
         lg.record(f"id-{i}", f"fact {i}")
     assert list(_UNWRITTEN[str(lg.path)]) == ["id-2", "id-3", "id-4"]
+
+
+def test_a_fact_held_during_a_save_stays_held(state, monkeypatch):
+    queue = store()
+    real = ps.PendingStoreQueue._save
+
+    def save_while_another_thread_holds_one(self, entries):
+        done = real(self, entries)
+        monkeypatch.setattr(ps.PendingStoreQueue, "_save", real)
+        self._keep([{"queued_at": "2026-01-01T00:00:00Z", "attempts": 0, "fact": {"text": "late"}}])
+        return done
+
+    monkeypatch.setattr(ps.PendingStoreQueue, "_save", save_while_another_thread_holds_one)
+    assert queue.add([{"text": "first"}], reason="not_sent") == 1
+    queue.add([{"text": "next"}], reason="not_sent")
+    assert _texts(queue._load()) == ["first", "late", "next"]
