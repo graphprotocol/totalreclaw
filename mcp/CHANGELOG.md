@@ -6,6 +6,8 @@
 
 ### Fixed
 
+- **A `totalreclaw_remember` with many or long facts is stored.** It went out as one operation, which the bundler refuses over 120,000 bytes (for example 15 facts of 300 characters). It now goes out in operations of at most 32,000 bytes, one after the other. If a later one fails, the answer says per fact which were stored (`index` is the place of the fact in the call). One fact too long for any operation gets its own error.
+- **The automatic capture no longer loses facts of a write that failed.** It moved past the messages anyway; it now reads them again later.
 - Log lines no longer contain memory text.
 
 - **Pin and unpin keep the original `created_at` (#954).** They stamped the memory with the time of the change. Retype and set-scope now also keep the date of memories in a pre-v1 format. The new row's public outer timestamp is the old row's `createdAt` from the subgraph, never the date in the encrypted blob. Retype and set-scope keep the entity search tags, and the confidence and entities of pre-v1 memories. Pin, unpin, retype and set-scope keep `embedding_model_id` and the fields of v1 memories marked "1.x".

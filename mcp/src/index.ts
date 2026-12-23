@@ -143,7 +143,9 @@ import {
 } from './claims-helper.js';
 import { parseAllowSensitive, screenExplicit } from './pii.js';
 import { ForgottenGate, ForgottenList, checkWrite, mayForget, mustDrop } from './forget/guard.js';
-import { isForgotten, prepareSummary, sendFactGroups, submitRewrite, type FactGroup, type SummaryDeps } from './forget/write-path.js';
+import { isForgotten, prepareSummary, reportBatches, sendFactGroups, submitRewrite, type FactGroup, type SummaryDeps } from './forget/write-path.js';
+
+const FACT_TOO_LARGE = 'This fact is too long to store. Split it into shorter facts and save those.';
 import { completeForget, createSerial, type SweepCore } from './forget/sweep.js';
 import { submitOutcome } from './forget/submit-outcome.js';
 import { cosineSimilarity } from './subgraph/reranker.js';
@@ -1129,7 +1131,7 @@ async function handleRememberSubgraph(
   // For batch mode (multiple facts from auto-extraction), apply full skip/supersede logic.
   const isExplicitRemember = !!(input?.fact as string);
 
-  const results: Array<{ success: boolean; fact_id: string; tx_hash?: string; action?: string; error?: string }> = [];
+  const results: Array<{ success: boolean; fact_id: string; tx_hash?: string; action?: string; error?: string; index?: number }> = [];
   // #689: why the batch was not sent (e.g. DataEdge unresolved), returned to the caller, not just logged.
   let batchError: string | undefined;
   let dedupSkipped = 0;
@@ -1516,7 +1518,15 @@ async function handleRememberSubgraph(
     results.push({ success: false, fact_id: '', action: 'skipped_forgotten' });
   };
 
-  // Batch-submit all payloads (tombstones + facts) in a single UserOp
+  // Submit all payloads (tombstones + facts), in as many UserOps as their size
+  // needs (the bundler refuses one over 120,000 bytes of calldata).
+  const metaOf = (g: RememberGroup) => pendingFactMeta.find((m) => m.factId === g.factId)!;
+  /** Where the fact stood in the call, so that the host can send it again. */
+  const inputIndex = (g: RememberGroup) => textsToStore.indexOf(g.item);
+  const notWritten = (g: RememberGroup): void => {
+    if (g.replaceId) replacedIds.delete(g.replaceId);
+    if (g.superseded) dedupSuperseded--;
+  };
   try {
     // Checked again before each send: a forget may run while it is prepared.
     const out = await sendFactGroups({
@@ -1524,6 +1534,12 @@ async function handleRememberSubgraph(
       list: forgottenList,
       groups: factGroups,
       payloadCount: pendingPayloads.length,
+      size: (i) => pendingPayloads[i].length,
+      tooLarge: (g) => {
+        pendingFactMeta.splice(pendingFactMeta.indexOf(metaOf(g)), 1);
+        notWritten(g);
+        results.push({ success: false, fact_id: '', action: 'skipped', index: inputIndex(g), error: FACT_TOO_LARGE });
+      },
       isBlocked: (id) => recentWrites.isBlocked(state.smartAccountAddress, id),
       dropped: drop,
       stored: (g) => forgottenGate.stored(g.item.text, g.item.reasoning),
@@ -1536,17 +1552,24 @@ async function handleRememberSubgraph(
         ),
     });
     if (out) {
-      const batchResult = out.result;
-      for (const meta of pendingFactMeta) {
-        results.push({
-          success: batchResult.success,
-          fact_id: meta.factId,
-          tx_hash: batchResult.txHash,
-          action: meta.action,
-          ...(meta.replacedFactId ? { replaced_fact_id: meta.replacedFactId } : {}),
-        });
+      const report = reportBatches({
+        out,
+        why: () => {
+          if (out.error === undefined) return 'The write was not confirmed on-chain.';
+          logWriteError('Batch submission failed', out.error);
+          return isQuotaExceededError(out.error)
+            ? `quota_exceeded: ${quotaExceededMessage(billingCache)}`
+            : shortErrorMessage(out.error);
+        },
+        meta: metaOf,
+        index: inputIndex,
+        notWritten,
+      });
+      results.push(...(report.results as typeof results));
+      batchError = report.error;
+      for (const b of out.batches) {
+        console.error(`Batch submitted ${b.sent.length} facts in 1 UserOp (tx=${b.result.txHash.slice(0, 10)}...)`);
       }
-      console.error(`Batch submitted ${batchResult.batchSize} payloads in 1 UserOp (tx=${batchResult.txHash.slice(0, 10)}...)`);
     }
   } catch (error) {
     rethrowIfQuota(error);
@@ -2783,10 +2806,8 @@ function startPollerSafely(): void {
       // supersede heuristics). Returns the `created` count for the
       // poller log line.
       persistFacts: async (facts) => {
-        if (!subgraphState) {
-          logger.warn('persistFacts: subgraphState not yet resolved — skipping persist');
-          return 0;
-        }
+        // A throw keeps the poller's mark, so the messages are read again.
+        if (!subgraphState) throw new Error('the vault is not set up yet');
         // Map ExtractedFact → handleRememberSubgraph's batch-fact shape.
         const factsArray = facts.map((f) => {
           const fact = f as Record<string, unknown>;
@@ -2798,21 +2819,15 @@ function startPollerSafely(): void {
             reasoning: typeof fact.reasoning === 'string' ? fact.reasoning : undefined,
           };
         });
-        try {
-          const res = await handleRememberSubgraph(subgraphState, { facts: factsArray }, { internalAuto: true });
-          // handleRememberSubgraph returns MCP tool-response shape; parse
-          // the inner JSON to recover `created`.
-          const inner = res.content?.[0]?.text;
-          if (typeof inner === 'string') {
-            const parsed = JSON.parse(inner) as { created?: number };
-            return typeof parsed.created === 'number' ? parsed.created : 0;
-          }
-          return 0;
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          logger.warn(`persistFacts: handleRememberSubgraph threw: ${msg}`);
-          return 0;
-        }
+        const res = await handleRememberSubgraph(subgraphState, { facts: factsArray }, { internalAuto: true });
+        // handleRememberSubgraph returns MCP tool-response shape; parse
+        // the inner JSON to recover `created`.
+        const inner = res.content?.[0]?.text;
+        if (typeof inner !== 'string') return 0;
+        const parsed = JSON.parse(inner) as { created?: number; error?: string };
+        // `error` is a write that did not land, not a fact refused for good.
+        if (parsed.error) throw new Error(`not all facts were written (${parsed.created ?? 0} were)`);
+        return typeof parsed.created === 'number' ? parsed.created : 0;
       },
     });
   } catch (err) {

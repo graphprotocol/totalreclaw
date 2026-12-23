@@ -278,6 +278,24 @@ describe('window slicing, stage isolation, reentrancy, truncation', () => {
     expect(st === undefined || (st.offset === 0 && st.outageRetries === undefined)).toBe(true);
   });
 
+  it('facts that could not be written are read again after a backoff; the mark moves once they are', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 2);
+    let fail = true;
+    r.persistImpl = () => { if (fail) throw new Error('not all facts were written (0 were)'); };
+    await r.poll();
+    expect(readState(r.stateFile)[file]).toMatchObject({ offset: 0, persistRetries: 1 });
+    expect(readState(r.stateFile)[file].retryAt).toBeGreaterThan(Date.now());
+    fail = false;
+    await r.poll(); // still backing off
+    expect(r.calls.length).toBe(1);
+    presetState(r.stateFile, { [file]: { offset: 0, turnsAccum: 0, persistRetries: 1, retryAt: 1 } });
+    await r.poll();
+    expect(r.calls.length).toBe(2);
+    expect(readState(r.stateFile)[file].offset).toBeGreaterThan(0);
+    expect(readState(r.stateFile)[file].persistRetries).toBeUndefined();
+  });
+
   it('overlapping polls do not double-extract', async () => {
     const r = setup();
     writeFile(r.home, 's1', 2);

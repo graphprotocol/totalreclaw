@@ -134,7 +134,7 @@ export type ExtractedFactLike = {
  */
 export type PollerState = Record<
   string,
-  { offset: number; turnsAccum: number; outageRetries?: number; retryAt?: number }
+  { offset: number; turnsAccum: number; outageRetries?: number; persistRetries?: number; retryAt?: number }
 >;
 
 /** Failed extraction attempts on one window before it is given up on. */
@@ -381,8 +381,23 @@ export function startTrajectoryPoller(
         // token may store a sensitive value.
         const facts = filterForAutoExtraction(kept.slice(0, maxFacts)).kept;
         if (facts.length > 0) {
-          const stored = await deps.persistFacts(facts);
-          deps.logger.info(`extractd: stored ${stored} facts to encrypted vault`);
+          try {
+            const stored = await deps.persistFacts(facts);
+            deps.logger.info(`extractd: stored ${stored} facts to encrypted vault`);
+          } catch (err) {
+            // Not stored and not refused: keep the mark and read the messages
+            // again later. Facts that did land are skipped by the store-time
+            // check. No give-up: the messages would be lost.
+            const retries = (lastEntry.persistRetries ?? 0) + 1;
+            const waitMs = outageBackoffMs(retries);
+            deps.logger.warn(
+              `extractd: ${path.basename(file)}: facts not stored (${err instanceof Error ? err.name : 'Error'}); retry in ${Math.round(waitMs / 1000)}s`,
+            );
+            state[file] = { offset: lastEntry.offset, turnsAccum: 0, persistRetries: retries, retryAt: Date.now() + waitMs };
+            stateChanged = true;
+            inFlight = null;
+            continue;
+          }
         } else {
           deps.logger.info('extractd: 0 storable facts after filter');
         }

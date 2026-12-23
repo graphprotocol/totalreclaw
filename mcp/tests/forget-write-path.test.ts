@@ -8,6 +8,8 @@ import { ForgottenGate, ForgottenList, mayForget, type GuardCore } from '../src/
 import {
   isForgotten,
   prepareSummary,
+  MAX_BATCH_BYTES,
+  reportBatches,
   sendFactGroups,
   submitRewrite,
   type FactGroup,
@@ -46,6 +48,8 @@ async function run(list: ForgottenList, groups: FactGroup[], payloadCount: numbe
     list,
     groups,
     payloadCount,
+    size: () => 1000,
+    tooLarge: () => {},
     isBlocked: () => false,
     dropped: (g) => dropped.push(g.factId),
     stored: (g) => stored.push(g.factId),
@@ -125,6 +129,8 @@ describe('the facts of one remember call', () => {
       list,
       groups: [g],
       payloadCount: 1,
+      size: () => 1000,
+      tooLarge: () => {},
       isBlocked: () => false,
       dropped: () => events.push('dropped'),
       stored: () => events.push('stored'),
@@ -403,5 +409,133 @@ describe('a new summary', () => {
     await expect(prepareSummary({ ...deps(listed(SCUBA)), core: broken }, summary('x'))).rejects.toThrow(
       /^the cleaned summary is unreadable$/,
     );
+  });
+});
+
+// ── One call, several UserOps: the bundler refuses one over 120,000 bytes ──
+
+const { LSHHasher } = require('../src/subgraph/lsh') as typeof import('../src/subgraph/lsh');
+const chain = require('../src/subgraph/crypto') as typeof import('../src/subgraph/crypto');
+const { encodeFactProtobuf } = require('../src/subgraph/protobuf') as typeof import('../src/subgraph/protobuf');
+const { encodeEmbeddingPayload } = require('../src/embedding-codec') as typeof import('../src/embedding-codec');
+const { buildV1ClaimBlob } = require('../src/claims-helper') as typeof import('../src/claims-helper');
+
+/** The bytes a fact of `chars` characters has on the chain, built as the server builds it. */
+function factBytes(chars: number, n: number): number {
+  const key = Buffer.alloc(32, 7);
+  const words = Array.from({ length: Math.ceil(chars / 6) }, (_v, i) => `w${(n * 131 + i * 17) % 997}x`);
+  const text = words.join(' ').slice(0, chars);
+  const vector = Array.from({ length: 640 }, (_v, i) => Math.sin(i + n) / 20);
+  const lsh = new LSHHasher(Buffer.alloc(32, 3), 640);
+  return encodeFactProtobuf({
+    id: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
+    timestamp: new Date().toISOString(),
+    owner: `0x${'11'.repeat(20)}`,
+    encryptedBlob: Buffer.from(chain.encrypt(buildV1ClaimBlob({ text, type: 'claim', source: 'user' }), key), 'base64').toString('hex'),
+    blindIndices: [...chain.generateBlindIndices(text), ...lsh.hash(vector)],
+    decayScore: 1,
+    source: 'mcp_remember',
+    contentFp: chain.generateContentFingerprint(text, key),
+    agentId: 'mcp-server',
+    encryptedEmbedding: chain.encrypt(encodeEmbeddingPayload(vector), key),
+  }).length;
+}
+
+async function sendSized(sizes: number[], groups: FactGroup[], results: Array<boolean | Error> = []) {
+  const sends: number[][] = [];
+  const tooLarge: string[] = [];
+  const stored: string[] = [];
+  const out = await sendFactGroups({
+    core,
+    list: listed(),
+    groups,
+    payloadCount: sizes.length,
+    size: (i) => sizes[i],
+    tooLarge: (g) => tooLarge.push(g.factId),
+    isBlocked: () => false,
+    dropped: () => {},
+    stored: (g) => stored.push(g.factId),
+    send: async (keep) => {
+      sends.push(sizes.map((_s, i) => i).filter(keep));
+      const next = results[sends.length - 1] ?? true;
+      if (next instanceof Error) throw next;
+      return { success: next, txHash: `0x${sends.length}` };
+    },
+  });
+  return { out, sends, tooLarge, stored };
+}
+
+const report = (out: NonNullable<Awaited<ReturnType<typeof sendSized>>['out']>) =>
+  reportBatches({
+    out,
+    why: () => 'relay down.',
+    meta: () => ({ action: 'created' }),
+    index: (g) => Number(g.factId.slice(1)),
+    notWritten: () => {},
+  });
+
+describe('one call is cut into UserOps by size', () => {
+  // 15 facts of 300 characters; fact 4 replaces an old one (payload 5 is its tombstone).
+  const sizes: number[] = [];
+  const groups: FactGroup[] = [];
+  beforeAll(() => {
+    for (let n = 0; n < 15; n++) {
+      const start = sizes.length;
+      sizes.push(factBytes(300, n));
+      if (n === 4) sizes.push(200);
+      groups.push(group(`f${n}`, start, sizes.length));
+    }
+  });
+
+  test('15 facts of 300 characters go out in several, each under the limit', async () => {
+    const all = sizes.reduce((a, b) => a + b, 0);
+    expect(all).toBeGreaterThan(120_000);
+    const r = await sendSized(sizes, groups);
+    expect(r.sends.length).toBeGreaterThan(1);
+    for (const send of r.sends) {
+      expect(send.reduce((n, i) => n + sizes[i], 0)).toBeLessThanOrEqual(MAX_BATCH_BYTES);
+    }
+    expect(r.sends.flat()).toEqual(sizes.map((_s, i) => i));
+    expect(r.sends.find((s) => s.includes(4))).toContain(5);
+    expect(r.stored).toHaveLength(15);
+    expect(report(r.out!).error).toBeUndefined();
+  });
+
+  test('a later one fails: nothing after it is sent, and each fact says whether it is stored', async () => {
+    const r = await sendSized(sizes, groups, [true, new Error('boom')]);
+    expect(r.sends).toHaveLength(2);
+    const stored = r.stored.length;
+    expect(stored).toBeGreaterThan(0);
+    const { results, error } = report(r.out!);
+    expect(results.filter((x) => x.success).map((x) => x.fact_id)).toEqual(r.stored);
+    expect(results.filter((x) => !x.success)).toHaveLength(15 - stored);
+    expect(results.map((x) => x.index)).toEqual(Array.from({ length: 15 }, (_v, i) => i));
+    expect(error).toBe(`relay down. ${stored} of 15 facts were stored; send only those with success false again.`);
+  });
+
+  test('a later one is mined but reverted: the rest is not sent', async () => {
+    const r = await sendSized(sizes, groups, [true, false]);
+    expect(r.sends).toHaveLength(2);
+    expect(report(r.out!).results.filter((x) => x.success)).toHaveLength(r.stored.length);
+  });
+
+  test('the first one fails: the error is passed on, as before', async () => {
+    await expect(sendSized(sizes, groups, [new Error('boom')])).rejects.toThrow('boom');
+  });
+
+  test('two facts that replace the same memory travel with its tombstone', async () => {
+    const r = await sendSized([20_000, 200, 20_000], [group('f0', 0, 2), group('f1', 2, 3, { needs: [1] })]);
+    expect(r.sends).toEqual([[0, 1, 2]]);
+  });
+
+  test('one fact over the limit is refused by itself; the others are sent', async () => {
+    const r = await sendSized([5_000, 130_000, 5_000], [group('f0', 0, 1), group('f1', 1, 2), group('f2', 2, 3)]);
+    expect(r.tooLarge).toEqual(['f1']);
+    expect(r.sends).toEqual([[0, 2]]);
+  });
+
+  test('a fact over 32,000 bytes goes alone', async () => {
+    const r = await sendSized([5_000, 60_000, 5_000], [group('f0', 0, 1), group('f1', 1, 2), group('f2', 2, 3)]);
+    expect(r.sends).toEqual([[0], [1], [2]]);
   });
 });
