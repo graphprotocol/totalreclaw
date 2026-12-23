@@ -25,14 +25,15 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-capture-'));
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
 const turn = (i: number): string =>
-  `${JSON.stringify({ type: 'prompt.submitted', data: { prompt: `fact ${i}` } })}\n` +
-  `${JSON.stringify({ type: 'model.completed', data: { assistantTexts: ['ok'] } })}\n`;
+  `${JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'prompt.submitted', data: { prompt: `fact ${i}` } })}\n` +
+  `${JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'model.completed', data: { assistantTexts: ['ok'] } })}\n`;
 
 /** A home with one chat of four turns and a state file that another reader wrote. */
 function makeHome(state: (chat: string) => unknown): { home: string; chat: string; stateFile: string } {
   const home = fs.mkdtempSync(path.join(root, 'home-'));
   const sessions = path.join(home, '.openclaw', 'agents', 'main', 'sessions');
   fs.mkdirSync(sessions, { recursive: true });
+  fs.writeFileSync(path.join(sessions, 'sessions.json'), '{}');
   const chat = path.join(sessions, 's.trajectory.jsonl');
   fs.writeFileSync(chat, [1, 2, 3, 4].map(turn).join(''));
   fs.mkdirSync(path.join(home, '.totalreclaw'), { recursive: true });

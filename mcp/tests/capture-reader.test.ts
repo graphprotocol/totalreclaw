@@ -32,14 +32,15 @@ afterEach(() => {
 function chat(id: string, from: number, to: number): string[] {
   const dir = path.join(home, '.openclaw', 'agents', 'main', 'sessions');
   fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'sessions.json'), '{}');
   const texts: string[] = [];
   let lines = '';
   for (let i = from; i <= to; i++) {
     texts.push(`${id} message ${i}`);
     // Real lines carry the time of the event.
     const ts = new Date().toISOString();
-    lines += `${JSON.stringify({ type: 'prompt.submitted', ts, data: { prompt: `${id} message ${i}` } })}\n`;
-    lines += `${JSON.stringify({ type: 'model.completed', data: { assistantTexts: ['ok'] } })}\n`;
+    lines += `${JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'prompt.submitted', ts, data: { prompt: `${id} message ${i}` } })}\n`;
+    lines += `${JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'model.completed', data: { assistantTexts: ['ok'] } })}\n`;
   }
   fs.appendFileSync(path.join(dir, `${id}.trajectory.jsonl`), lines);
   return texts;
@@ -107,7 +108,7 @@ describe('which chats are read', () => {
     const dir = path.join(home, '.openclaw', 'agents', 'main', 'sessions');
     fs.mkdirSync(dir, { recursive: true });
     const file = path.join(dir, 'half.trajectory.jsonl');
-    fs.writeFileSync(file, `${JSON.stringify({ type: 'prompt.submitted', ts: new Date().toISOString(), data: { prompt: 'hello' } })}\n`);
+    fs.writeFileSync(file, `${JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'prompt.submitted', ts: new Date().toISOString(), data: { prompt: 'hello' } })}\n`);
     await polls(poller, 1);
     expect(JSON.parse(fs.readFileSync(stateFile, 'utf-8'))[file]).toEqual({ offset: 0, turnsAccum: 0 });
   });

@@ -1,14 +1,18 @@
 #!/usr/bin/env node
 /**
- * The plugin and the MCP server forget the same way (#934), and read the
- * session files under one lock (#1035). MCP holds the source; this copies it
- * into skill/plugin/forget/. Only the imports change: everything the files take
- * from MCP comes from the plugin's `shims.ts`.
+ * Code that the OpenClaw plugin and the MCP server must share is written once
+ * and copied by this script:
+ *
+ * - forget (#934) and the capture lock (#1035): MCP holds the source, the copy
+ *   goes into skill/plugin/forget/. Only the imports change: everything the
+ *   files take from MCP comes from the plugin's `shims.ts`.
+ * - the group rule: the plugin holds the source, an unchanged copy goes into
+ *   mcp/src/chat-groups/.
  *
  *   node skill/scripts/sync-forget.mjs           write the copies
  *   node skill/scripts/sync-forget.mjs --check   fail when a copy differs
  */
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -19,6 +23,10 @@ const FILES = {
   'submit-outcome.ts': 'mcp/src/forget/submit-outcome.ts',
   'recent-writes.ts': 'mcp/src/subgraph/recent-writes.ts',
   'capture-state.ts': 'mcp/src/capture/capture-state.ts',
+};
+const TO_MCP = {
+  'mcp/src/chat-groups/decide.ts': 'skill/plugin/chat-groups/decide.ts',
+  'mcp/src/chat-groups/files.ts': 'skill/plugin/chat-groups/files.ts',
 };
 const check = process.argv.includes('--check');
 
@@ -31,18 +39,24 @@ const rewrite = (source) =>
     `from './${`${name}.ts` in FILES ? name : 'shims'}.js'`,
   );
 
+const copies = [
+  ...Object.entries(FILES).map(([name, from]) => [`skill/plugin/forget/${name}`, from, rewrite]),
+  ...Object.entries(TO_MCP).map(([to, from]) => [to, from, (source) => source]),
+];
+
 const stale = [];
-for (const [name, path] of Object.entries(FILES)) {
-  const source = join(ROOT, path);
+for (const [to, from, change] of copies) {
+  const source = join(ROOT, from);
   if (!existsSync(source)) {
     console.error(`sync-forget: ${source} is missing`);
     process.exit(1);
   }
-  const target = join(ROOT, 'skill/plugin/forget', name);
-  const wanted = header(path) + rewrite(readFileSync(source, 'utf8'));
+  const target = join(ROOT, to);
+  const wanted = header(from) + change(readFileSync(source, 'utf8'));
   if (check) {
-    if (!existsSync(target) || readFileSync(target, 'utf8') !== wanted) stale.push(name);
+    if (!existsSync(target) || readFileSync(target, 'utf8') !== wanted) stale.push(to);
   } else {
+    mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, wanted);
   }
 }

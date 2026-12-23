@@ -69,6 +69,8 @@ import {
   writeCaptureState,
   type CaptureLockTimes,
 } from './capture/capture-state.js';
+import { chatGate } from './capture/chat-gate.js';
+import type { TurnContext } from './chat-groups/decide.js';
 
 // ---------------------------------------------------------------------------
 // Public surface
@@ -275,6 +277,9 @@ export function startTrajectoryPoller(
   let polling = false;
   // Newest end offset already logged as "deferred" per file (log-noise guard only).
   const lastSeen = new Map<string, number>();
+  // Files whose chat was already logged as skipped, or as not readable yet.
+  const saidSkipped = new Set<string>();
+  const saidUnknown = new Set<string>();
   // Facts of a window that are extracted but not stored, by file. In memory
   // only, they are plaintext; after a restart the window is extracted again.
   interface Held {
@@ -282,6 +287,8 @@ export function startTrajectoryPoller(
     batchEnd: number;
     facts: ExtractedFactLike[];
     unconfirmed: Map<ExtractedFactLike, string>;
+    /** Where the window was said: asked again before a later write. */
+    turns: TurnContext[];
   }
   const held = new Map<string, Held>();
   const lock = captureLock(lockPathFor(stateFile), opts.lockTimes);
@@ -395,6 +402,19 @@ export function startTrajectoryPoller(
       if (files.length === 0) return;
 
       const extractInterval = deps.getExtractInterval();
+      const mayRead = chatGate(path.dirname(stateFile));
+      // One answer per message; each different turn is asked once.
+      const verdicts = async (turns: Array<TurnContext | undefined>) => {
+        const asked = new Map<string, Awaited<ReturnType<typeof mayRead>>>();
+        const answers: Array<Awaited<ReturnType<typeof mayRead>>> = [];
+        for (const turn of turns) {
+          const id = JSON.stringify(turn ?? null);
+          // No session key: nothing says where it was said.
+          if (!asked.has(id)) asked.set(id, turn ? await mayRead(turn) : 'no');
+          answers.push(asked.get(id)!);
+        }
+        return answers;
+      };
       let stateChanged = false;
       // 3.3.11-rc.5: cap extractions per poll iteration. Pedro's
       // 2026-05-07 zai 429 cascade was caused by N session files all
@@ -411,7 +431,13 @@ export function startTrajectoryPoller(
       // stays until all of it is stored. The trying ends after
       // PERSIST_MAX_REFUSALS refused writes, and in any case after
       // HELD_MAX_MS (see giveUp below).
-      const store = async (file: string, facts: ExtractedFactLike[], offset: number, batchEnd: number) => {
+      const store = async (
+        file: string,
+        facts: ExtractedFactLike[],
+        offset: number,
+        batchEnd: number,
+        turns: TurnContext[],
+      ) => {
         stateChanged = true;
         try {
           const stored = await deps.persistFacts(facts);
@@ -439,7 +465,7 @@ export function startTrajectoryPoller(
                   Math.max((failure.retryAfterS ?? 0) * 1000, outageBackoffMs(retries))
                 : outageBackoffMs(retries);
           if (unconfirmed.size > 0) waitMs = Math.max(waitMs, UNCONFIRMED_WAIT_MS);
-          held.set(file, { offset, batchEnd, facts: remaining, unconfirmed });
+          held.set(file, { offset, batchEnd, facts: remaining, unconfirmed, turns });
           const why = {
             quota: 'monthly write limit',
             busy: 'service busy',
@@ -491,7 +517,7 @@ export function startTrajectoryPoller(
         }
         if (!stillMine()) return;
         if (waiting.facts.length > 0) {
-          await store(file, waiting.facts, waiting.offset, waiting.batchEnd);
+          await store(file, waiting.facts, waiting.offset, waiting.batchEnd, waiting.turns);
           return;
         }
         held.delete(file);
@@ -534,6 +560,15 @@ export function startTrajectoryPoller(
           if (lastEntry.retryAt !== undefined && Date.now() < lastEntry.retryAt) continue;
           const waiting = held.get(file);
           if (waiting && waiting.offset === lastEntry.offset) {
+            // A group blocked since then: its facts are dropped, not written.
+            const now = await verdicts(waiting.turns);
+            if (now.includes('unknown')) continue;
+            if (now.includes('no')) {
+              held.delete(file);
+              state[file] = { offset: waiting.batchEnd, turnsAccum: 0 };
+              stateChanged = true;
+              continue;
+            }
             await retry(file, waiting);
             continue;
           }
@@ -541,10 +576,35 @@ export function startTrajectoryPoller(
 
           // Everything since the last CONSUMED offset: turns are recounted from
           // there each poll, so deferred turns are not lost.
-          const { messages: windowMessages, newOffset: windowEnd, endOffsets } = parseNewMessages(file, lastEntry.offset);
-          const messages = windowMessages;
-          const newOffset = windowEnd;
+          const parsed = parseNewMessages(file, lastEntry.offset);
+          const newOffset = parsed.newOffset;
           if (newOffset === lastEntry.offset) continue; // nothing unconsumed
+
+          // Only what was said where memory is on.
+          const answers = await verdicts(parsed.turns);
+          if (answers.includes('unknown')) {
+            if (!saidUnknown.has(file)) {
+              deps.logger.warn(
+                `extractd: ${path.basename(file)}: the kind of chat cannot be read (sessions.json); not read yet`,
+              );
+            }
+            saidUnknown.add(file);
+            continue;
+          }
+          const keep = answers.map((answer) => answer === 'yes');
+          const messages = parsed.messages.filter((_, i) => keep[i]);
+          const endOffsets = parsed.endOffsets.filter((_, i) => keep[i]);
+          const keptTurns = parsed.turns.filter((_, i) => keep[i]) as TurnContext[];
+          if (messages.length < parsed.messages.length && !saidSkipped.has(file)) {
+            saidSkipped.add(file);
+            deps.logger.info(`extractd: ${path.basename(file)}: memory is off for this chat or a turn of it; not saved`);
+          }
+          if (messages.length === 0 && parsed.messages.length > 0) {
+            // Moved past: it must not be read on the day the group is allowed.
+            state[file] = { offset: newOffset, turnsAccum: 0 };
+            stateChanged = true;
+            continue;
+          }
 
           const turns = countTurns(messages);
           const shouldExtract =
@@ -642,7 +702,7 @@ export function startTrajectoryPoller(
           // token may store a sensitive value.
           const facts = filterForAutoExtraction(kept.slice(0, maxFacts)).kept;
           if (facts.length > 0) {
-            await store(file, facts, lastEntry.offset, batchEnd);
+            await store(file, facts, lastEntry.offset, batchEnd, keptTurns.slice(0, sliceLen));
           } else {
             deps.logger.info('extractd: 0 storable facts after filter');
             // Consumed (a genuine zero-facts answer): advance past the slice
@@ -756,10 +816,12 @@ export function parseNewMessages(
   newOffset: number;
   /** Byte offset just past the line that produced each message (same order). */
   endOffsets: number[];
+  /** Where each message was said; undefined when its line names no session. */
+  turns: Array<TurnContext | undefined>;
 } {
   const stat = fs.statSync(file);
   if (stat.size <= lastOffset) {
-    return { messages: [], newOffset: stat.size, endOffsets: [] };
+    return { messages: [], newOffset: stat.size, endOffsets: [], turns: [] };
   }
   const fd = fs.openSync(file, 'r');
   let text: string;
@@ -777,6 +839,9 @@ export function parseNewMessages(
 
   const messages: Array<{ role: 'user' | 'assistant'; content: string }> = [];
   const endOffsets: number[] = [];
+  const turns: Array<TurnContext | undefined> = [];
+  // What the lines of one run say about it.
+  const runs = new Map<string, Omit<TurnContext, 'sessionKey'>>();
   let lineStart = lastOffset;
   for (const line of completeText.split('\n')) {
     const lineEnd = lineStart + Buffer.byteLength(line, 'utf-8') + 1;
@@ -786,9 +851,17 @@ export function parseNewMessages(
     try {
       const evt = JSON.parse(line) as {
         type?: string;
-        data?: { prompt?: string; assistantTexts?: string[] };
+        sessionKey?: string;
+        runId?: string;
+        data?: { prompt?: string; assistantTexts?: string[]; trigger?: string; messageProvider?: string };
       };
-      if (evt.type === 'prompt.submitted' && typeof evt.data?.prompt === 'string') {
+      const run = evt.runId ?? '';
+      if (evt.type === 'session.started') {
+        runs.set(run, { trigger: evt.data?.trigger, provider: evt.data?.messageProvider });
+      } else if (evt.type === 'prompt.submitted' && typeof evt.data?.prompt === 'string') {
+        // Another session asks: its text may come from a group, and the answer goes back.
+        const asked = evt.data.prompt.includes('[Inter-session message');
+        runs.set(run, { ...runs.get(run), inputProvenance: asked ? { kind: 'inter_session' } : undefined });
         messages.push({ role: 'user', content: evt.data.prompt });
       } else if (
         evt.type === 'model.completed' &&
@@ -803,9 +876,17 @@ export function parseNewMessages(
     } catch {
       // Skip malformed line; offset still advances.
     }
-    if (messages.length > before) endOffsets.push(lineEnd);
+    if (messages.length > before) {
+      endOffsets.push(lineEnd);
+      turns.push(turnOf(line, runs));
+    }
   }
-  return { messages, newOffset, endOffsets };
+  return { messages, newOffset, endOffsets, turns };
+}
+
+function turnOf(line: string, runs: Map<string, Omit<TurnContext, 'sessionKey'>>): TurnContext | undefined {
+  const { sessionKey, runId } = JSON.parse(line) as { sessionKey?: unknown; runId?: string };
+  return typeof sessionKey === 'string' && sessionKey ? { ...runs.get(runId ?? ''), sessionKey } : undefined;
 }
 
 /**
