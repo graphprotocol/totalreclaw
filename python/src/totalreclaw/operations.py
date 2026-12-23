@@ -79,7 +79,7 @@ from .entity_extract import extract_query_entities
 # (``operations`` loads during ``totalreclaw`` bootstrap via ``client``) depend
 # on the whole ``agent`` subpackage, the exact root<->agent cycle the leaf was
 # extracted to break.
-from .memory_types import V0_TO_V1_TYPE, VALID_MEMORY_TYPES
+from .memory_types import V0_TO_V1_TYPE, VALID_MEMORY_SOURCES, VALID_MEMORY_TYPES
 
 # PRD-04 F1 / DEP-5: recall pin boost (core ``reranker::DEFAULT_PIN_BOOST``,
 # 1.5). ``None`` on a core wheel that predates the option -- ranking is then
@@ -1606,6 +1606,62 @@ async def get_fact_pin_status(
     if _core.is_pinned_claim(decrypted):
         return True
     return _has_raw_pin_sentinel(decrypted)
+
+
+def blob_source(decrypted: str) -> str:
+    """The v1 ``source`` of a decrypted claim, or ``"user-inferred"`` when the
+    blob has none or an unknown one (internal#928).
+
+    A blob from before v1 carries its source *agent* in that field, not a
+    provenance, so it reads as ``user-inferred``: the value :func:`read_blob_unified`
+    and core's ``MemorySource::from_str_lossy`` give it.
+    """
+    try:
+        obj = _json.loads(decrypted)
+    except (ValueError, TypeError):
+        return "user-inferred"
+    if not is_v1_rewrite_blob(obj):
+        return "user-inferred"
+    source = obj.get("source")
+    return source if isinstance(source, str) and source in VALID_MEMORY_SOURCES else "user-inferred"
+
+
+async def get_fact_source(
+    fact_id: str,
+    keys: DerivedKeys,
+    owner: str,
+    relay: RelayClient,
+) -> str:
+    """Where the stored fact ``fact_id`` comes from (internal#928).
+
+    Returns its v1 ``source``: ``user`` for a fact the user said, or
+    ``user-inferred`` / ``assistant`` / ``external`` / ``derived`` for an
+    inference, the assistant's words, an import or a summary (see
+    :func:`blob_source`).
+
+    Raises :class:`FactNotFoundError` when the subgraph has no row: the fact
+    may be stored on a deployment that did not answer, or not indexed yet.
+    Raises also for a tombstone, for another account's id, on any relay error
+    (including :class:`RelayReadBlocked`), on an unreadable subgraph body and
+    on decrypt failure. Callers MUST treat a raise as "source unknown" and
+    fail closed (see ``_protected_target_reason`` in ``agent/lifecycle.py``).
+    """
+    if not isinstance(fact_id, str) or not fact_id.strip():
+        raise ValueError("fact_id must be a non-empty string")
+    fact = await _fetch_fact_by_id(fact_id.strip(), owner, relay)
+    if not fact:
+        raise FactNotFoundError()
+    blob_hex = fact.get("encryptedBlob", "") or ""
+    if is_stub_blob_hex(blob_hex):
+        raise _fact_ids.FactUnreadableError()
+    if blob_hex.startswith(("0x", "0X")):
+        blob_hex = blob_hex[2:]
+    try:
+        blob_b64 = base64.b64encode(bytes.fromhex(blob_hex)).decode("ascii")
+        decrypted = decrypt(blob_b64, keys.encryption_key)
+    except Exception as e:
+        raise _fact_ids.FactUnreadableError() from e
+    return blob_source(decrypted)
 
 
 async def fact_removed(fact_id: str, owner: str, relay: RelayClient) -> bool:

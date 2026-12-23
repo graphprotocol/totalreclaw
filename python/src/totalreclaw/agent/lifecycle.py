@@ -1757,11 +1757,15 @@ def _apply_judged_write(
     * ``supersede``: *fact* becomes an UPDATE of the matched stored fact, so it
       follows the existing UPDATE path (store, then tombstone). A target that is
       pinned, or whose pin state cannot be read, is never tombstoned: the fact
-      is stored as a plain ADD instead.
+      is stored as a plain ADD instead. The same when the fact is a note the
+      extractor inferred about the user and the stored fact is one the user
+      said (internal#928).
     * ``replace_pending``: the matched earlier batch fact is removed from
       ``pending_store`` and *fact* is stored in its place. When the removed fact
       was an UPDATE with an ``existing_fact_id``, *fact* inherits it, so the old
       stored fact is still tombstoned. A ``pending-<i>`` id never reaches forget.
+      An inferred note takes the place of no fact the user said, and inherits
+      no such stored fact (internal#928).
     * a judge failure falls back to the rules (``decide_write``).
 
     ``source_at`` (default: the drained batch's time, :data:`_FACT_TIME_STAMP`)
@@ -1824,7 +1828,10 @@ def _apply_judged_write(
                 match_id, relation, sim,
             )
             return "skip"
-        reason = _protected_target_reason(fact, match_id, target_text, relation, source_at=source_at)
+        reason = _protected_target_reason(
+            fact, match_id, target_text, relation, source_at=source_at,
+            target_source=_target_source(client, fact, match_id),
+        )
         if reason:
             budget.protected_skipped += 1
             logger.info(
@@ -1889,10 +1896,19 @@ def _apply_judged_write(
                 echo_id or match_id, relation, echo_cos,
             )
             return "skip"
+        if _is_inferred(fact) and _source_of(removed) == USER_SAID_SOURCE:
+            # internal#928: an inferred note replaces neither a stored fact the
+            # user said nor a fact the user said in this batch.
+            budget.protected_skipped += 1
+            logger.info(
+                "Judge: replace earlier batch fact %s not applied (reason=inferred_source, relation=%s, cosine=%s); "
+                "storing as new", match_id, relation, sim,
+            )
+            return "store"
         if inherited:
             reason = _protected_target_reason(
                 fact, inherited, _candidate_text(existing_memories, inherited),
-                source_at=source_at,
+                source_at=source_at, target_source=_target_source(client, fact, inherited),
             )
             if reason:
                 budget.protected_skipped += 1
@@ -1959,9 +1975,52 @@ def _candidate_text(candidates, fact_id: str) -> Optional[str]:
     return None
 
 
+#: ``source`` of a fact the user said.
+USER_SAID_SOURCE = "user"
+#: ``source`` of a note the extractor inferred about the user, as opposed to
+#: something the user said.
+INFERRED_SOURCE = "user-inferred"
+#: Stored sources an inferred note may still replace: none of them is a fact
+#: the user said.
+_NOT_USER_SAID = frozenset(("user-inferred", "assistant", "external", "derived"))
+
+
+def _source_of(fact) -> str:
+    """Lower-case ``source`` of a candidate fact, or ``""``."""
+    return str(getattr(fact, "source", "") or "").lower()
+
+
+def _is_inferred(fact) -> bool:
+    """True for a candidate the extractor inferred about the user (internal#928)."""
+    return _source_of(fact) == INFERRED_SOURCE
+
+
+def _target_source(client, fact, target_id: str) -> Optional[str]:
+    """The stored fact's source (:func:`totalreclaw.operations.get_fact_source`),
+    read by id the way the pin state is.
+
+    Only an inferred note needs it, so any other candidate returns ``None``
+    without a read. A failed read returns ``None`` too: the rule in
+    :func:`_protected_target_reason` then fails closed. Ids only; never logs text."""
+    if not _is_inferred(fact):
+        return None
+    reader = getattr(client, "get_fact_source", None)
+    if reader is None:
+        return None
+    try:
+        return str(run_sync(reader(str(target_id))) or "").lower() or None
+    except InterpreterShutdownError:
+        raise
+    except Exception as e:  # noqa: BLE001 - unknown: the stored fact stays
+        if is_interpreter_shutdown_error(e):
+            raise InterpreterShutdownError(str(e)) from e
+        logger.debug("fact source not read (%s); treating it as unknown", type(e).__name__)
+        return None
+
+
 def _protected_target_reason(
     fact, target_id: str, target_text: Optional[str], relation: Optional[str] = None,
-    source_at: Optional[str] = None,
+    source_at: Optional[str] = None, target_source: Optional[str] = None,
 ) -> Optional[str]:
     """Auto-path supersede guard (internal#842), a sibling of the pin guard.
 
@@ -1974,8 +2033,13 @@ def _protected_target_reason(
     closed), ``sensitive_target`` (the pii filter does not allow the
     target text, a filter failure included: fail closed; an unknown target text
     skips this rule), ``assistant_source`` (the candidate is the assistant's own
-    words), ``payload_missing`` (judge SUPERSET only: the target has a run of 3+
-    digits that the candidate lacks). Ids and reasons only; never logs text."""
+    words), ``inferred_source`` (internal#928: the candidate is a note the
+    extractor inferred about the user and ``target_source``, from
+    :func:`_target_source`, says the stored fact is one the user said; the note
+    is stored next to it), ``target_source_unknown`` (same candidate, and the
+    stored fact's source could not be read: fail closed), ``payload_missing``
+    (judge SUPERSET only: the target has a run of 3+ digits that the candidate
+    lacks). Ids and reasons only; never logs text."""
     try:
         curated = curated_ledger.curated_at(str(target_id))
     except curated_ledger.CuratedLedgerError:
@@ -1993,8 +2057,14 @@ def _protected_target_reason(
             allowed = False
         if not allowed:
             return "sensitive_target"
-    if str(getattr(fact, "source", "") or "").lower() == "assistant":
+    source = _source_of(fact)
+    if source == "assistant":
         return "assistant_source"
+    if source == INFERRED_SOURCE:
+        if target_source is None:
+            return "target_source_unknown"
+        if str(target_source).lower() not in _NOT_USER_SAID:
+            return "inferred_source"
     if relation == "SUPERSET" and target_text:
         old_runs = _DIGIT_RUN_RE.findall(unicodedata.normalize("NFKC", target_text))
         if old_runs:
@@ -2012,9 +2082,10 @@ def _demote_protected_targets(
     source_at: Optional[str] = None,
 ) -> None:
     """Extractor UPDATE / DELETE guard (internal#842): rules 1 and 2 of
-    :func:`_protected_target_reason` against the target the extractor names.
-    A protected UPDATE becomes an ADD (it then passes the write gate, where the
-    judged guard applies again); a protected DELETE becomes a NOOP."""
+    :func:`_protected_target_reason` against the target the extractor names,
+    and the inferred-note rule (internal#928). A protected UPDATE becomes an
+    ADD (it then passes the write gate, where the judged guard applies again);
+    a protected DELETE becomes a NOOP."""
     pool = list(existing_memories or [])
     if client is not None:
         try:
@@ -2027,6 +2098,7 @@ def _demote_protected_targets(
         target_id = str(fact.existing_fact_id)
         reason = _protected_target_reason(
             fact, target_id, _candidate_text(pool, target_id), source_at=source_at,
+            target_source=_target_source(client, fact, target_id),
         )
         if not reason:
             continue
@@ -2574,8 +2646,11 @@ def _tombstone_replaced_fact(
     (internal#842) applies too, so an UPDATE queued by an older process cannot
     tombstone its target: an assistant-sourced replacement, or a target whose
     text the ledger knows and the pii filter does not allow, keeps the old fact
-    (the new fact stays stored). A target the user just curated (#847) is kept
-    the same way; ``source_at`` is the queued fact's ``extracted_at``. Never raises except for
+    (the new fact stays stored). The same for a replacement the extractor
+    inferred about the user when the target is a fact the user said, or its
+    source cannot be read (internal#928). A target the user just curated
+    (#847) is kept the same way; ``source_at`` is the queued fact's
+    ``extracted_at``. Never raises except for
     interpreter shutdown. Returns True when a tombstone was written."""
     if not isinstance(old_id, str) or not old_id or old_id == new_id:
         return False
@@ -2591,9 +2666,10 @@ def _tombstone_replaced_fact(
         known = merge_candidates(client)  # the write ledger only: no network
     except Exception:  # noqa: BLE001
         known = []
+    replaced = types.SimpleNamespace(source=provenance, text="")
     reason = _protected_target_reason(
-        types.SimpleNamespace(source=provenance, text=""), old_id, _candidate_text(known, old_id),
-        source_at=source_at,
+        replaced, old_id, _candidate_text(known, old_id), source_at=source_at,
+        target_source=_target_source(client, replaced, old_id),
     )
     if reason:
         logger.info("Judge: UPDATE of %s not applied (reason=%s); the stored fact stays", old_id, reason)
