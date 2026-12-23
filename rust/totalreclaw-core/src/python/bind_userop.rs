@@ -78,12 +78,13 @@ pub(crate) fn py_encode_batch_call<'py>(
 #[pyo3(name = "hash_userop")]
 pub(crate) fn py_hash_userop<'py>(
     py: Python<'py>,
-    userop_json: &str,
+    userop_json: &pyo3::Bound<'_, pyo3::types::PyString>,
     entrypoint: &str,
     chain_id: u64,
 ) -> PyResult<Bound<'py, PyBytes>> {
+    let userop_json = crate::python::input(userop_json)?;
     let op: userop::UserOperationV7 = serde_json::from_str(userop_json)
-        .map_err(|e| PyValueError::new_err(format!("Invalid UserOp JSON: {}", e)))?;
+        .map_err(|e| PyValueError::new_err(format!("Invalid UserOp JSON: {}", crate::forget_guard::json_place(&e))))?;
     let hash = userop::hash_userop(&op, entrypoint, chain_id)
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok(PyBytes::new(py, &hash))

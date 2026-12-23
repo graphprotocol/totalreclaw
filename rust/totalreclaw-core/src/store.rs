@@ -29,7 +29,7 @@ use crate::Result;
 ///
 /// The host takes `protobuf_bytes` and submits via relay (legacy) or
 /// wraps in a UserOp using `build_single_calldata()`.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct PreparedFact {
     /// UUID v7 fact identifier.
     pub fact_id: String,
@@ -53,6 +53,17 @@ pub struct PreparedFact {
     pub encrypted_embedding: Option<String>,
     /// Raw protobuf bytes ready for relay submission or UserOp wrapping.
     pub protobuf_bytes: Vec<u8>,
+}
+
+/// Ids and lengths only, never memory text (#1008).
+impl std::fmt::Debug for PreparedFact {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedFact")
+            .field("fact_id", &self.fact_id)
+            .field("encrypted_blob_len", &self.encrypted_blob_hex.len())
+            .field("blind_indices", &self.blind_indices.len())
+            .finish_non_exhaustive()
+    }
 }
 
 // ---------------------------------------------------------------------------
