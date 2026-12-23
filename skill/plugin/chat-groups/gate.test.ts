@@ -30,6 +30,10 @@ Object.assign(process.env, {
 
 let calls: string[] = [];
 let prompts: string[] = [];
+let logs: string[] = [];
+/** What the fake model answers, and what happens while it "reads". */
+let reply = '{"topics":[],"facts":[]}';
+let during: (() => void) | undefined;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input);
   const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
@@ -37,7 +41,8 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const body = init?.body ? JSON.parse(String(init.body)) : {};
   if (url.includes('/chat/completions')) {
     prompts.push(String(body.messages.at(-1).content));
-    return json({ choices: [{ message: { content: '{"topics":[],"facts":[]}' } }] });
+    during?.();
+    return json({ choices: [{ message: { content: reply } }] });
   }
   if (url.includes('/v1/billing/status')) return json({ tier: 'pro', chain_id: 100, data_edge_address: '0x' + '2'.repeat(40) });
   if (url.includes('/v1/register')) return json({ user_id: 'u-test', success: true });
@@ -66,8 +71,11 @@ type Tool = { name: string; execute: (...args: unknown[]) => Promise<any> };
 const factories: Array<(ctx: unknown) => Tool> = [];
 let memoryRuntime: any;
 const noop = (): void => {};
+const log = (line: string): void => { logs.push(line); };
+const services: string[] = [];
+const commands: string[] = [];
 plugin.register({
-  logger: { info: noop, warn: noop, error: noop, debug: noop },
+  logger: { info: log, warn: log, error: log, debug: noop },
   config: {
     agents: { defaults: { model: { primary: 'zai/glm-5.1' } } },
     models: { providers: { zai: { apiKey: 'test-key', baseUrl: 'http://llm.test', models: [{ id: 'glm-5.1' }] } } },
@@ -79,7 +87,9 @@ plugin.register({
   } } } },
   registerTool: (factory: (ctx: unknown) => Tool) => factories.push(factory),
   registerMemoryCapability: (c: { runtime: unknown }) => { memoryRuntime = c.runtime; },
-  registerService: noop, registerCommand: noop, registerHttpRoute: noop, registerCli: noop,
+  registerService: (s: { id: string }) => services.push(s.id),
+  registerCommand: (c: { name: string }) => commands.push(c.name),
+  registerHttpRoute: noop, registerCli: noop,
   on: (name: string, fn: (event: unknown, ctx: unknown) => unknown) => { hooks.set(name, fn); },
 } as unknown as Parameters<typeof plugin.register>[0]);
 
@@ -97,6 +107,14 @@ for (const tool of tools) {
   assert((await answer(tool)).error === 'memory_off_in_group', `${tool.name}: off in a group`);
 }
 assert(calls.length === 0, `no tool call leaves the machine (${calls})`);
+
+// Everything else that runs by itself. A new one fails here until it has the
+// group check and a case in this test.
+assert([...hooks.keys()].sort().join() === 'agent_end,before_compaction,before_prompt_build,before_reset,before_tool_call,message_received', `the hooks (${[...hooks.keys()]})`);
+// The service is the trajectory poller; its check is `mayRead`.
+assert(services.join() === 'totalreclaw', `the services (${services})`);
+// The slash commands give fixed help and status texts; they do not read the vault.
+assert(commands.sort().join() === 'totalreclaw,totalreclaw-restart', `the commands (${commands})`);
 
 // The hooks.
 const recall = await hooks.get('before_prompt_build')!({ prompt: 'what do you know about me', messages: [] }, hookCtx(GROUP));
@@ -158,9 +176,57 @@ assert((await answer(factories[0](toolCtx(DIRECT, { sessionId: 's1' })))).error 
 await hooks.get('before_prompt_build')!({ prompt: '[Inter-session message] search', messages: [] }, hookCtx(DIRECT, { sessionId: 's2' }));
 assert((await answer(factories[0](toolCtx(DIRECT, { sessionId: 's2' })))).error === 'memory_off', 'a turn another session asked for');
 
+// Blocking a group also drops what waits for a second try.
+const turn = (text: string) => [{ role: 'user', content: text }, { role: 'assistant', content: 'ok' }];
+allow(['telegram:-100']);
+reply = 'not an answer';
+prompts = [];
+await hooks.get('agent_end')!({ messages: turn('jj waits for a second try'), success: true }, hookCtx(GROUP));
+assert(prompts.join().includes('jj waits'), 'the first try ran and failed');
+reply = '{"topics":[],"facts":[]}';
+allow([]);
+await hooks.get('agent_end')!({ messages: turn('jj waits for a second try'), success: true }, hookCtx(GROUP));
+allow(['telegram:-100']);
+prompts = [];
+await hooks.get('agent_end')!({ messages: [...turn('jj waits for a second try'), ...turn('kk comes after')], success: true }, hookCtx(GROUP));
+assert(prompts.join().includes('kk comes') && !prompts.join().includes('jj waits'), 'what waited is gone');
+allow([]);
+
+// A group message while the model reads: nothing of that read is stored.
+reply = JSON.stringify({ topics: [], facts: [{ text: 'Lives in Lisbon', type: 'claim', source: 'user', scope: 'personal', importance: 8, action: 'ADD' }] });
+during = () => void hooks.get('message_received')!(
+  { from: 'telegram:group:-100', content: 'hello' },
+  { channelId: 'telegram', conversationId: 'telegram:-100', sessionKey: MAIN },
+);
+logs = [];
+prompts = [];
+await hooks.get('agent_end')!({ messages: turn('mm I live in Lisbon'), success: true }, hookCtx(MAIN, { chatId: '55' }));
+assert(prompts.length === 1 && !logs.some((l) => /agent_end: stored|storing|extraction failed/i.test(l)), 'not stored');
+during = undefined;
+reply = '{"topics":[],"facts":[]}';
+
+// A sub-agent takes its parent's mark, and keeps it when the parent is reset.
+const CHILD = 'agent:main:subagent:c1';
+entries[CHILD] = { spawnedBy: MAIN };
+assert((await answer(factories[0](toolCtx(CHILD)))).error === 'memory_off_in_group', 'a sub-agent of a marked session');
+await hooks.get('before_reset')!({ messages: [] }, hookCtx(MAIN, { chatId: '55' }));
+assert((await answer(merged)).error === undefined, 'the parent is reset');
+assert((await answer(factories[0](toolCtx(CHILD)))).error === 'memory_off_in_group', 'the sub-agent stays off');
+
+// A sub-agent that a heartbeat starts follows the job rule, also afterwards.
+const DAY = 'agent:main:telegram:direct:77';
+const NIGHT = 'agent:main:subagent:n1';
+entries[NIGHT] = { spawnedBy: DAY };
+await hooks.get('before_prompt_build')!({ prompt: 'run', messages: [] }, hookCtx(DAY, { sessionId: 's7', trigger: 'heartbeat' }));
+assert((await answer(factories[0](toolCtx(NIGHT)))).error === 'memory_off', 'a sub-agent of a heartbeat');
+await hooks.get('before_prompt_build')!({ prompt: 'hi', messages: [] }, hookCtx(DAY, { sessionId: 's8', trigger: 'user' }));
+assert((await answer(factories[0](toolCtx(DAY, { sessionId: 's8' })))).error === undefined, 'the parent is direct again');
+assert((await answer(factories[0](toolCtx(NIGHT)))).error === 'memory_off', 'the sub-agent stays off');
+
 // No entry of the plugin goes around the gate.
-const source = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../index.ts'), 'utf-8').replace(/^\s*//.*$/gm, '');
+const source = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../index.ts'), 'utf-8').replace(/^\s*\/\/.*$/gm, '');
 assert(!/api\.registerTool\(|api\.registerMemoryCapability\(/.test(source) && source.includes('registerNativeMemory(chatGate.guard(api)'), 'tools are registered through the gate only');
+assert(source.includes('mayRead: async (sessionKey) => (await chatGate.check({ sessionKey })).on'), 'the poller asks the gate');
 
 fs.rmSync(home, { recursive: true, force: true });
 console.log(`# ${passed}/${passed + failed} passed`);

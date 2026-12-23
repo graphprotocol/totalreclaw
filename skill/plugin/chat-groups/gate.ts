@@ -3,7 +3,7 @@
  * into `memoryAllowed`. Memory works in direct chats. Groups need to be allowed
  * by the owner.
  */
-import { groupId, kindOfAddress, memoryAllowed, parseSessionKey } from './decide.js';
+import { groupId, isJobTurn, kindOfAddress, memoryAllowed, parseSessionKey } from './decide.js';
 import type { Decision, SessionEntry, TurnContext } from './decide.js';
 import { addMark, clearMark, noteSeen, readAllowed, readMarks } from './files.js';
 
@@ -38,6 +38,9 @@ export function sessionEntryReader(api: unknown): (sessionKey: string) => Promis
 }
 
 const TURNS_KEPT = 500;
+/** In the marks of a session: a job or heartbeat started it. */
+const JOB_MARK = 'job:';
+const PARENT_DEPTH = 10;
 
 export function createChatGate(opts: {
   dir: string;
@@ -48,13 +51,51 @@ export function createChatGate(opts: {
   /** What only the start of a turn tells; the tools of that turn need it too. */
   const turns = new Map<string, Pick<TurnContext, 'trigger' | 'jobId' | 'inputProvenance'>>();
   const told = new Set<string>();
+  /** Sessions whose last turn was a job or heartbeat. */
+  const jobSessions = new Set<string>();
+  const children = new Set<string>();
+
+  const startedByJob = (key: string): boolean => jobSessions.has(key) || !!readMarks(dir)[key]?.includes(JOB_MARK);
+
+  /**
+   * A sub-agent can hold what its parent was told, so it takes the parent's mark
+   * with it. A reset of the parent does not end the child's mark.
+   */
+  async function copyMarks(child: string): Promise<void> {
+    if (parseSessionKey(child).form !== 'subagent') return;
+    // A job counts when it started the child, not when the parent has one later.
+    const isNew = !children.has(child);
+    children.add(child);
+    const marks = readMarks(dir);
+    const seen = new Set([child]);
+    let key = child;
+    for (let depth = 0; depth < PARENT_DEPTH; depth++) {
+      const entry = await opts.entry(key);
+      const parent = entry?.spawnedBy ?? entry?.parentSessionKey;
+      if (!parent || seen.has(parent)) return;
+      seen.add(parent);
+      if (isNew && jobSessions.has(parent) && !marks[child]?.includes(JOB_MARK)) addMark(dir, child, JOB_MARK);
+      for (const gid of marks[parent] ?? []) {
+        if (!marks[child]?.includes(gid)) addMark(dir, child, gid);
+      }
+      key = parent;
+    }
+  }
 
   async function check(turn: TurnContext, sessionId?: string): Promise<Decision> {
+    // A failure here shows again in the decision, which is then off.
+    if (turn.sessionKey) await copyMarks(turn.sessionKey).catch(() => {});
     const start = turns.get(sessionId || turn.sessionKey || '');
     const { allowed, jobs } = readAllowed(dir);
     const decision = await memoryAllowed(
       { ...turn, ...start, inputProvenance: turn.inputProvenance ?? start?.inputProvenance },
-      { entry: opts.entry, allowed, jobs, groupsInSession: (key) => readMarks(dir)[key] ?? [] },
+      {
+        entry: opts.entry,
+        allowed,
+        jobs,
+        groupsInSession: (key) => (readMarks(dir)[key] ?? []).filter((gid) => gid !== JOB_MARK),
+        startedByJob,
+      },
     );
     if (decision.reason === 'lookup_failed' && !told.has('lookup')) {
       told.add('lookup');
@@ -100,6 +141,10 @@ export function createChatGate(opts: {
         inputProvenance: c.inputProvenance ?? (asked ? { kind: 'inter_session' } : undefined),
       };
       for (const key of [c.sessionId, c.sessionKey]) if (key) turns.set(key, info);
+      if (c.sessionKey) {
+        if (isJobTurn({ ...info, provider: c.messageProvider })) jobSessions.add(c.sessionKey);
+        else jobSessions.delete(c.sessionKey);
+      }
       for (const key of turns.keys()) {
         if (turns.size <= TURNS_KEPT) break;
         turns.delete(key);

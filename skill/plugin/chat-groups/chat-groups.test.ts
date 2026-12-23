@@ -47,6 +47,7 @@ for (const c of table.openclaw_sessions) {
     allowed: new Set<string>(c.allowed ?? []),
     jobs: c.jobs,
     groupsInSession: (key) => c.groups_in_session?.[key] ?? [],
+    startedByJob: (key) => !!c.job_sessions?.includes(key),
   });
   eq([d.on, d.kind, d.groupId ?? null], [c.on, c.kind, c.group_id ?? null], `session: ${c.name}`);
 }
@@ -92,13 +93,24 @@ eq(attempt(), false, 'a held lock stops a second writer');
 const old = new Date(Date.now() - 60_000);
 fs.utimesSync(file('groups.json.lock'), old, old);
 eq(attempt(), true, 'a stale lock is taken over');
+fs.writeFileSync(file('groups.json.lock'), '');
+fs.writeFileSync(file('groups.json.lock.take'), '');
+fs.utimesSync(file('groups.json.lock'), old, old);
+eq([attempt(), fs.existsSync(file('groups.json.lock'))], [false, true], 'only one writer takes over a stale lock');
+fs.utimesSync(file('groups.json.lock.take'), old, old);
+eq(attempt(), true, 'a stale guard does not stop it for ever');
 fs.writeFileSync(file('groups.json'), '{"allowed": [');
 eq([attempt(), fs.readFileSync(file('groups.json'), 'utf-8')], [false, '{"allowed": ['], 'a broken file is not overwritten');
 eq(readAllowed(dir).broken, true, 'and it is reported');
 
 noteSeen(dir, 'telegram:-1', 'Family', new Date('2026-12-01T10:00:00Z'));
 noteSeen(dir, 'telegram:-1', '', new Date('2026-12-05T10:00:00Z'));
-eq(seenGroups(dir), [{ id: 'telegram:-1', name: 'Family', first: '2026-12-01', date: '2026-12-05' }], 'seen entry');
+eq(seenGroups(dir), [{ id: 'telegram:-1', name: 'Family', first: '2026-12-01', date: '2026-12-05', n: 1 }], 'seen entry');
+// Both clients write this file: their fields stay, an entry keeps its number.
+fs.writeFileSync(file('groups-seen.json'), JSON.stringify({ seen: [{ id: 'telegram:-1', name: 'Family', date: '2026-12-05', n: 1 }, { id: 'telegram:-9', name: '', date: '2026-12-05' }], next: 7, notice: '2026-12-05' }));
+noteSeen(dir, 'telegram:-1', 'Home', new Date('2026-12-06T10:00:00Z'));
+const after = JSON.parse(fs.readFileSync(file('groups-seen.json'), 'utf-8'));
+eq([after.seen.map((e: { id: string; n: number }) => [e.id, e.n]), after.next, after.notice], [[['telegram:-1', 1], ['telegram:-9', 7]], 8, '2026-12-05'], 'numbers and the notice date stay');
 for (let i = 2; i <= 30; i++) noteSeen(dir, `telegram:-${i}`, 'x');
 eq(
   [seenGroups(dir).length, seenGroups(dir)[0].id, seenGroups(dir).some((g) => g.id === 'telegram:-30')],

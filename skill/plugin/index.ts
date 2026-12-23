@@ -372,9 +372,17 @@ function quotaUsedUp(): boolean {
  * go: extract everything the session has not had read, one part at a time. A
  * failed part ends the run. Returns the texts of the facts handed to the store.
  */
-/** Count a history as read, so that no later run takes it up. */
-function skipHistory(ctx: unknown, messages: unknown[]): void {
-  sessionMarks.done((ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default', [...messages]);
+/**
+ * Count a history as read, so that no later run takes it up: also what waits for
+ * a second try after a failed extraction.
+ */
+async function skipHistory(ctx: unknown, messages: unknown[]): Promise<void> {
+  const session = (ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default';
+  const history = [...messages];
+  // An extraction that is still running would move the mark back afterwards.
+  await extractionGate.idle(session);
+  extractionFailures.clear(session);
+  sessionMarks.done(session, history);
 }
 
 async function extractUnread(
@@ -383,6 +391,7 @@ async function extractUnread(
   history: unknown[],
   extract: (part: unknown[]) => Promise<ExtractedFact[]>,
   logger: OpenClawPluginApi['logger'],
+  memoryOn: () => Promise<boolean>,
 ): Promise<string[]> {
   // The host hands over its live array and does not wait: what arrives while
   // this runs must not count as read.
@@ -414,6 +423,8 @@ async function extractUnread(
           const maxFacts = getMaxFactsPerExtraction();
           if (kept.length > maxFacts) logger.info(`${hook}: capped extraction from ${kept.length} to ${maxFacts} facts`);
           const facts = kept.slice(0, maxFacts);
+          // A group message can arrive while the model reads.
+          if (!(await memoryOn())) return false;
           if (facts.length > 0) await storeExtractedFacts(facts, logger);
           texts.push(...facts.map((f) => f.text));
         }
@@ -4536,7 +4547,7 @@ const plugin = {
           const evt = event as { messages?: unknown[]; success?: boolean } | undefined;
           // Nothing of a turn without memory is kept, also not for later.
           if (!(await chatGate.hook(ctx)).on) {
-            if (evt?.messages) skipHistory(ctx, evt.messages);
+            if (evt?.messages) await skipHistory(ctx, evt.messages);
             return { memoryHandled: true };
           }
           if (!evt?.messages || evt.messages.length < 2) {
@@ -4576,6 +4587,15 @@ const plugin = {
               const cycleDone = () => {
                 turnsSinceLastExtraction = Math.max(0, turnsSinceLastExtraction - turnsCovered);
               };
+              // This run may have waited: memory can be off by now.
+              const off = async (): Promise<boolean> => {
+                if ((await chatGate.hook(ctx)).on) return false;
+                extractionFailures.clear(session);
+                sessionMarks.done(session, evt.messages!);
+                cycleDone();
+                return true;
+              };
+              if (await off()) return;
               // A new session gets its mark now, so nothing is left out later.
               sessionMarks.pending(session, evt.messages!);
               if (quotaUsedUp()) {
@@ -4627,6 +4647,8 @@ const plugin = {
                 );
               }
               const facts = importanceFiltered.slice(0, maxFacts);
+              // A group message can arrive while the model reads.
+              if (await off()) return;
               if (facts.length > 0) {
                 await storeExtractedFacts(facts, api.logger);
                 api.logger.info(`agent_end: stored ${facts.length} facts to encrypted vault`);
@@ -4678,7 +4700,7 @@ const plugin = {
         try {
           const evt = event as { messages?: unknown[]; messageCount?: number } | undefined;
           if (!(await chatGate.hook(ctx)).on) {
-            if (evt?.messages) skipHistory(ctx, evt.messages);
+            if (evt?.messages) await skipHistory(ctx, evt.messages);
             return;
           }
           if (!evt?.messages || evt.messages.length < 2) return;
@@ -4704,6 +4726,7 @@ const plugin = {
             evt.messages,
             (part) => extractFactsForCompaction(part, existingMemories, api.logger, { allMessages: true }),
             api.logger,
+            async () => (await chatGate.hook(ctx)).on,
           );
           turnsSinceLastExtraction = 0; // Reset C3 counter on compaction.
 
@@ -4711,7 +4734,7 @@ const plugin = {
           // Stored as v1 summary + metadata.subtype="session_crystal" for filtered recall.
           try {
             const crystal = await extractCrystal(evt.messages, storedTexts, 'coding');
-            if (crystal) {
+            if (crystal && (await chatGate.hook(ctx)).on) {
               const crystalFact: ExtractedFact = {
                 text: crystal.narrative,
                 type: 'summary' as MemoryType,
@@ -4746,7 +4769,7 @@ const plugin = {
           // The next history of this session starts empty.
           chatGate.reset(ctx);
           if (!on) {
-            if (evt?.messages) skipHistory(ctx, evt.messages);
+            if (evt?.messages) await skipHistory(ctx, evt.messages);
             return;
           }
           if (!evt?.messages || evt.messages.length < 2) return;
@@ -4772,6 +4795,7 @@ const plugin = {
             evt.messages,
             (part) => extractFacts(part, 'full', existingMemories, undefined, api.logger, { allMessages: true, switchOnOutage: true }),
             api.logger,
+            async () => (await chatGate.hook(ctx)).on,
           );
           turnsSinceLastExtraction = 0; // Reset C3 counter on reset.
 

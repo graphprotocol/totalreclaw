@@ -506,6 +506,25 @@ async function runTests(): Promise<void> {
       assertEq(calls_, 5, 'a store that always fails: 5 model calls, not 200');
     });
 
+    // A group that is blocked while a part waits for a second try: it is dropped.
+    const blocked = path.join(TMP, 'home-blocked');
+    writeTrajectoryFile(blocked, 'sess-blocked', [['user 1', 'assistant 1'], ['user 2', 'assistant 2']]);
+    let memoryOn = true;
+    let asks = 0;
+    await withPoller(blocked, {
+      runExtraction: async () => { asks++; return [{ text: 'x', importance: 8 }]; },
+      mayRead: async () => memoryOn,
+      persistFacts: async () => { throw new Error('Memory storage failed'); },
+    }, async (h) => {
+      await h.pollOnce();
+      assertEq(asks, 1, 'allowed: read once, the store failed');
+      memoryOn = false;
+      for (let i = 0; i < 5; i++) await h.pollOnce();
+      memoryOn = true;
+      for (let i = 0; i < 50; i++) await h.pollOnce();
+      assertEq(asks, 1, 'blocked: what waited is not read, also after it is allowed again');
+    });
+
     const quota = path.join(TMP, 'home-quota');
     writeTrajectoryFile(quota, 'sess-quota', [['user 1', 'assistant 1'], ['user 2', 'assistant 2']]);
     let used = false;
