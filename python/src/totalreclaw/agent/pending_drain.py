@@ -16,13 +16,14 @@ The persistent sync-loop runner detects this and raises
 ``InterpreterShutdownError``. Lifecycle hooks catch the error and
 ``enqueue_messages`` the unprocessed buffer here instead of dropping it.
 On the next ``on_session_start`` (a healthy interpreter), the plugin
-calls ``drain_pending`` and re-runs auto-extract on the recovered
+claims them (``claim_pending``) and re-runs auto-extract on the recovered
 messages so no facts are lost.
 
 File layout
 -----------
-``~/.totalreclaw/.pending_extract.jsonl`` — append-only JSONL keyed by
-owner address. Each line carries::
+``~/.totalreclaw/pending-extract-<eoa>.sealed`` — one sealed local file per vault
+(core ``seal_local_file``, role ``pending-extract``, #945). Inside it, JSONL,
+one record per queued batch::
 
     {"owner": "<eoa-or-sa-hex>",
      "queued_at": "<iso8601>",
@@ -30,6 +31,28 @@ owner address. Each line carries::
      "session_id": "<original-session-id-or-empty>",
      "attempts": <int, optional>,
      "messages": [{"role": "...", "content": "..."}, ...]}
+
+Conversation text is never written to disk in the clear. Without a vault key,
+or with a ``totalreclaw-core`` that cannot seal, batches are held in this
+process's memory only and are lost when it exits.
+
+Older versions wrote ``.pending_extract.jsonl`` in plaintext. Whenever it
+holds records of this account, it is renamed to ``...jsonl.importing`` (a
+version that takes no lock, such as 2.6.0, may write at any moment) and the
+records are moved into the sealed file: written, fsynced and read back before
+anything is removed. Messages without text content are skipped. Records of
+another account are appended back and stay until that account is configured.
+A line that cannot be used is kept, sealed, as ``...jsonl.unreadable-*``.
+This import ends with Hermes 2.9.0.
+
+A batch is never removed before its work is done. Taking it (:func:`claim_pending`)
+marks the record with a claim (token and time) and leaves it in the file;
+:func:`discard_record` removes it at the end. Other drainers skip a claimed
+record. A claim older than :data:`CLAIM_TTL_S` is void, so a killed process
+costs a repeat (store-time dedup absorbs it), never a loss.
+
+The queue holds at most :data:`MAX_RECORDS` batches and :data:`MAX_BYTES` of
+JSON; the oldest are dropped, with a WARNING.
 
 ``source_at`` (internal #834) is when the conversation the batch holds was
 said, not when it was written to the queue. A batch that is journaled again
@@ -53,14 +76,14 @@ profile-switching) drain only its own batches. The file lives in
 
 Failure semantics
 -----------------
-- Disk write failures are logged and swallowed. The lifecycle hook still
-  surfaces a quota warning so the user knows extraction was lost; we do
-  not want a disk-full condition to crash the chat process.
-- Drain reads the entire file into memory, returns the matching batches,
-  and atomically rewrites the file with non-matching ones. If the rewrite
-  fails the original file is preserved (next drain will re-attempt).
-- Malformed JSONL lines are dropped on drain with a debug log; they would
-  block all future drains otherwise.
+- A failed disk write keeps the new batch in memory, with a WARNING; a
+  disk-full condition must not crash the chat process. After a failed rewrite
+  no batch is claimed from disk for 1, 5, then 15 minutes.
+- A read error, a lock that stays busy for 5 s, or a link or other special
+  file leaves the file as it is; it is tried again at the next call.
+- Every read-modify-write holds ``.pending_extract.lock``, so several
+  processes can share the queue. Hermes 2.6.0 takes no lock: see the import
+  above.
 """
 from __future__ import annotations
 
@@ -68,19 +91,49 @@ import contextlib
 import json
 import logging
 import os
-import tempfile
+import threading
 import time
+import uuid
 from pathlib import Path
-from typing import Iterable, Iterator, Optional, Union
+from typing import ContextManager, Iterable, Optional, Union
 
-try:  # POSIX only; elsewhere the queue lock is a no-op
-    import fcntl
-except ImportError:  # pragma: no cover - Windows
-    fcntl = None  # type: ignore[assignment]
+from ..local_files import (
+    STALE_TEMP_S,
+    LocalVault,
+    LockBusy,
+    SealedFile,
+    aside_path,
+    can_seal,
+    file_lock,
+    heartbeat,
+    lexists,
+    open_regular,
+    read_regular,
+    remove_stale_temps,
+    warn_unreadable,
+)
 
 logger = logging.getLogger(__name__)
 
 OwnerSpec = Union[str, Iterable[str]]
+
+MAX_RECORDS = 500
+MAX_BYTES = 8 * 1024 * 1024
+
+#: Claims without an end after which a batch is not taken again.
+MAX_CLAIMS = 5
+#: A claim older than this is void. A batch that takes long refreshes it.
+CLAIM_TTL_S = 600.0
+CLAIM_REFRESH_S = 200.0
+#: Waits after a failed rewrite of the queue file, so that a full disk does
+#: not send the same batch to the model again and again.
+_WRITE_BACKOFF_S = (60.0, 300.0, 900.0)
+_write_failures = 0
+_write_retry_at = 0.0
+
+# Batches that cannot go to disk (no vault key, or core cannot seal).
+_MEMORY: list[dict] = []
+_MEMORY_LOCK = threading.RLock()
 
 
 def _pending_path() -> Path:
@@ -89,39 +142,6 @@ def _pending_path() -> Path:
 
 def _now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-
-
-@contextlib.contextmanager
-def _queue_lock(pending: Path) -> Iterator[None]:
-    """Hold an exclusive ``flock`` on ``.pending_extract.lock`` (next to the
-    queue file) for one read-modify-write (#835): a gateway, a CLI process and
-    the drain worker can share the file. ``flock`` locks per open file, so it
-    also serialises threads of one process. A no-op where ``fcntl`` is missing
-    or the lock file cannot be opened (the queue then works as before)."""
-    if fcntl is None:
-        yield
-        return
-    fh = None
-    try:
-        pending.parent.mkdir(parents=True, exist_ok=True)
-        fh = open(pending.parent / ".pending_extract.lock", "a")
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-    except Exception as exc:  # noqa: BLE001 - never block the queue on its lock
-        logger.debug("TotalReclaw: pending-queue lock unavailable: %s", exc)
-        if fh is not None:
-            try:
-                fh.close()
-            except Exception:
-                pass
-            fh = None
-    try:
-        yield
-    finally:
-        if fh is not None:
-            try:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-            finally:
-                fh.close()
 
 
 def _normalize_owners(owner: OwnerSpec) -> frozenset[str]:
@@ -138,6 +158,310 @@ def _normalize_owners(owner: OwnerSpec) -> frozenset[str]:
     return frozenset(o.lower() for o in owner if o)
 
 
+def is_durable(vault: Optional[LocalVault], path: Optional[Path] = None) -> bool:
+    """True when a batch queued with *vault* goes to disk. False without a key,
+    with a core that cannot seal, and while the queue file is one written by a
+    newer version."""
+    if vault is None:
+        return False
+    sealed = _sealed(vault, path or _pending_path())
+    if can_seal(vault.eoa) and not sealed.foreign_on_disk():
+        return True
+    if lexists(sealed.path):
+        warn_unreadable(sealed.path)
+    return False
+
+
+def clear_memory_queue() -> None:
+    """Drop the in-memory batches (process shutdown does this; tests too)."""
+    with _MEMORY_LOCK:
+        _MEMORY.clear()
+    _note_write(True)
+
+
+def _note_write(ok: bool) -> None:
+    global _write_failures, _write_retry_at
+    if ok:
+        _write_failures, _write_retry_at = 0, 0.0
+        return
+    _write_retry_at = time.monotonic() + _WRITE_BACKOFF_S[min(_write_failures, len(_WRITE_BACKOFF_S) - 1)]
+    _write_failures += 1
+
+
+def _claimed(record: dict, now: float) -> bool:
+    at = record.get("claim")
+    return isinstance(at, (int, float)) and abs(now - at) < CLAIM_TTL_S
+
+
+def _claims(record: dict) -> int:
+    """Claims of this batch that did not end (the process was killed)."""
+    n = record.get("claims")
+    return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0
+
+
+_warned_stuck: set[str] = set()
+
+
+def _stuck(record: dict) -> bool:
+    """A batch that was claimed :data:`MAX_CLAIMS` times without an end. It
+    stays in the file and is not taken again."""
+    if _claims(record) < MAX_CLAIMS or _claimed(record, time.time()):
+        return False
+    key = str(record.get("token"))
+    if key not in _warned_stuck:
+        _warned_stuck.add(key)
+        logger.warning(
+            "TotalReclaw: a queued batch was started %d times and never finished. It is kept "
+            "in the pending queue file and is not tried again.", MAX_CLAIMS,
+        )
+    return True
+
+
+def _sealed(vault: LocalVault, pending: Path) -> SealedFile:
+    eoa = vault.eoa.lower()
+    return SealedFile(
+        pending.parent / f"pending-extract-{eoa}.sealed",
+        vault.key, "pending-extract", eoa,
+    )
+
+
+def _lock_path(pending: Path) -> Path:
+    return pending.parent / ".pending_extract.lock"
+
+
+def _dump(records: list[dict]) -> bytes:
+    return "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records).encode("utf-8")
+
+
+def _parse(raw: bytes) -> tuple[list[tuple[dict, bytes]], list[bytes]]:
+    """``(records with their line, unreadable lines)``."""
+    good: list[tuple[dict, bytes]] = []
+    bad: list[bytes] = []
+    for line in raw.split(b"\n"):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            record = json.loads(line.decode("utf-8"))
+        except ValueError:
+            record = None
+        if isinstance(record, dict) and isinstance(record.get("messages") or [], list):
+            good.append((record, line))
+        else:
+            bad.append(line)
+    return good, bad
+
+
+def _importable(record: dict) -> Optional[dict]:
+    """A record of the old plaintext queue in a usable shape, else ``None``.
+    Nothing vouches for that file. Messages without text content are skipped."""
+    messages = record.get("messages")
+    if not isinstance(record.get("owner"), str) or not isinstance(messages, list):
+        return None
+    usable = [
+        m for m in messages
+        if isinstance(m, dict) and isinstance(m.get("role"), str) and isinstance(m.get("content"), str)
+    ]
+    if not usable:
+        return None
+    if len(usable) != len(messages):
+        logger.warning(
+            "TotalReclaw: skipped %d message(s) without text in an old queued batch",
+            len(messages) - len(usable),
+        )
+    out = {**record, "messages": usable}
+    out.pop("claim", None)
+    out.pop("claims", None)
+    return out
+
+
+def _identity(record: dict) -> str:
+    return json.dumps({k: v for k, v in record.items() if k not in ("claim", "claims", "token")}, sort_keys=True)
+
+
+def _queued_at(record: dict) -> str:
+    return str(record.get("queued_at") or "")
+
+
+def _in_memory(accept: frozenset) -> list[dict]:
+    """The batches of *accept* held in memory. The caller holds ``_MEMORY_LOCK``."""
+    return [r for r in _MEMORY if str(r.get("owner") or "").lower() in accept]
+
+
+def _drop_from_memory(written: list[dict]) -> None:
+    """The caller holds ``_MEMORY_LOCK``."""
+    ids = {id(r) for r in written}
+    _MEMORY[:] = [r for r in _MEMORY if id(r) not in ids]
+
+
+def _cap(records: list[dict]) -> list[dict]:
+    """Drop the oldest batches over the limits; the newest one always stays."""
+    sizes = [len(json.dumps(r, ensure_ascii=False).encode("utf-8")) + 1 for r in records]
+    total, start = sum(sizes), 0
+    while len(records) - start > 1 and (len(records) - start > MAX_RECORDS or total > MAX_BYTES):
+        total -= sizes[start]
+        start += 1
+    if start:
+        logger.warning("TotalReclaw: pending queue full; dropping the %d oldest batch(es)", start)
+    return records[start:]
+
+
+def _staged(pending: Path) -> Path:
+    return pending.with_name(pending.name + ".importing")
+
+
+def _sweep_temps(vault: LocalVault, pending: Path) -> None:
+    """Remove temp files left by a killed write, the old plaintext rewrite temp
+    included. A fresh one may belong to a process that is writing now."""
+    for stale in pending.parent.glob(".pending_extract.*.tmp"):
+        if ".unreadable-" not in stale.name:
+            with contextlib.suppress(OSError):
+                if time.time() - stale.lstat().st_mtime > STALE_TEMP_S:
+                    stale.unlink()
+    remove_stale_temps(_sealed(vault, pending).path)
+
+
+def _read_old(path: Path) -> Optional[bytes]:
+    try:
+        return read_regular(path)
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        logger.warning("TotalReclaw: cannot read %s (%s); left as it is", path.name, type(e).__name__)
+        return None
+
+
+def _split_old(raw: bytes, accept: frozenset) -> tuple[list[dict], list[bytes], list[bytes]]:
+    """``(records of accept, lines of other accounts, unusable lines)``."""
+    good, bad = _parse(raw)
+    mine: list[dict] = []
+    others: list[bytes] = []
+    for record, line in good:
+        usable = _importable(record)
+        if usable is None:
+            bad.append(line)
+        elif usable["owner"].lower() in accept:
+            mine.append(usable)
+        else:
+            others.append(line)
+    return mine, others, bad
+
+
+def _append_back(pending: Path, lines: list[bytes]) -> None:
+    """Put other accounts' lines back in the old queue. Appended, never
+    rewritten: an older version may be writing the file.
+
+    A narrow window remains, for other accounts' lines only: an older version
+    that rewrites the file at this exact moment can drop them."""
+    present = set((_read_old(pending) or b"").split(b"\n"))
+    data = b"".join(line + b"\n" for line in lines if line not in present)
+    if not data:
+        return
+    with os.fdopen(open_regular(pending, os.O_WRONLY | os.O_APPEND | os.O_CREAT), "ab") as fh:
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def _import_staged(
+    vault: LocalVault, pending: Path, accept: frozenset, records: list[dict],
+) -> list[dict]:
+    """Move the renamed old queue into *records* and remove it."""
+    staged = _staged(pending)
+    raw = _read_old(staged)
+    if raw is None:
+        return records
+    mine, others, bad = _split_old(raw, accept)
+    # A crash after the sealed write and before the removal below leaves the
+    # batches in both files: skip the ones already moved.
+    moved = {_identity(r) for r in records}
+    added = [r for r in mine if _identity(r) not in moved]
+    if added:
+        records = _cap(sorted(records + added, key=_queued_at))
+        _sealed(vault, pending).write_verified(_dump(records))
+    if mine:
+        logger.warning(
+            "TotalReclaw: imported %d of %d batch(es) from the old plaintext queue. After the "
+            "upgrade itself, this means an older client still writes it.", len(added), len(mine),
+        )
+    if bad:
+        content = b"\n".join(bad) + b"\n"
+        target = aside_path(pending, content)
+        eoa = vault.eoa.lower()
+        SealedFile(target, vault.key, "pending-extract", eoa).write(content)
+        logger.warning(
+            "TotalReclaw: %d unreadable line(s) of the old pending queue kept, sealed, as %s",
+            len(bad), target.name,
+        )
+    if others:
+        _append_back(pending, others)
+    staged.unlink(missing_ok=True)
+    return records
+
+
+def _load(vault: LocalVault, pending: Path, accept: frozenset) -> Optional[list[dict]]:
+    """The sealed records, after moving the old plaintext queue's batches for
+    *accept* into them. ``None`` when the sealed file must not be touched.
+    The caller holds the queue lock. Raises ``OSError`` on a failed write."""
+    sealed = _sealed(vault, pending)
+    status, plaintext = sealed.read()
+    if status == "blocked":
+        return None
+    records = [r for r, _ in _parse(plaintext or b"")[0]]
+    _sweep_temps(vault, pending)
+    accept = accept | {vault.eoa.lower()}
+    # The import of the old plaintext queue ends with Hermes 2.9.0.
+    if lexists(_staged(pending)):  # an import that was cut short
+        records = _import_staged(vault, pending, accept, records)
+        if lexists(_staged(pending)):
+            return records
+    raw = _read_old(pending)
+    if raw is not None:
+        mine, _, bad = _split_old(raw, accept)
+        if mine or bad:
+            os.replace(pending, _staged(pending))
+            records = _import_staged(vault, pending, accept, records)
+    return records
+
+
+def _save(vault: LocalVault, pending: Path, records: list[dict]) -> None:
+    sealed = _sealed(vault, pending)
+    if records:
+        sealed.write(_dump(records))
+    else:
+        sealed.path.unlink(missing_ok=True)
+
+
+def _nothing_on_disk(vault: LocalVault, pending: Path) -> bool:
+    _sweep_temps(vault, pending)
+    return not any(map(lexists, (pending, _staged(pending), _sealed(vault, pending).path)))
+
+
+def _matching(
+    owner: OwnerSpec, path: Optional[Path], vault: Optional[LocalVault],
+) -> list[dict]:
+    """Every queued record of *owner*, on disk then in memory. Read-only."""
+    accept = _normalize_owners(owner)
+    if not accept:
+        return []
+    records: list[dict] = []
+    pending = path or _pending_path()
+    if is_durable(vault, pending):
+        try:
+            if not _nothing_on_disk(vault, pending):
+                with file_lock(_lock_path(pending)):
+                    records = _load(vault, pending, accept) or []
+        except OSError as exc:
+            logger.warning("TotalReclaw: failed to read pending queue: %s", type(exc).__name__)
+    with _MEMORY_LOCK:
+        records = records + list(_MEMORY)
+    now = time.time()
+    return [
+        r for r in records
+        if str(r.get("owner") or "").lower() in accept and not _claimed(r, now) and not _stuck(r)
+    ]
+
+
 def enqueue_messages(
     owner: str,
     messages: list[dict],
@@ -147,8 +471,12 @@ def enqueue_messages(
     token: Optional[str] = None,
     crystal: bool = False,
     source_at: Optional[str] = None,
-) -> bool:
+    vault: Optional[LocalVault] = None,
+) -> Optional[str]:
     """Append a batch of unprocessed messages to the pending queue.
+
+    ``vault`` seals the queue file (#945). Without it, or when core cannot
+    seal, the batch is held in memory only (:func:`is_durable`).
 
     ``session_id`` is the id of the session whose extraction is being
     deferred. It is persisted so the next-session drain can stamp the
@@ -156,9 +484,9 @@ def enqueue_messages(
     one (issue #494). ``None``/empty is stored as ``""`` and treated by the
     reader as "no session override".
 
-    Returns ``True`` on success, ``False`` if the disk write fails. A
-    ``False`` return is logged at WARNING; callers may use it to decide
-    whether to surface a more aggressive user-visible warning.
+    Returns where the batch is: ``"disk"``, ``"memory"`` (the disk write
+    failed or is not possible; the batch is lost when this process exits) or
+    ``None`` (not kept at all). Only ``"disk"`` means saved.
 
     ``attempts`` is the number of failed extraction cycles so far (LLM
     outage retries, issue #604). Written only when > 0.
@@ -172,14 +500,12 @@ def enqueue_messages(
     default is now, which is right for a first journal write; a caller that
     queues a batch again passes the original value so it is never reset.
 
-    Empty ``messages`` is a no-op (returns ``True``).
+    Empty ``messages`` is a no-op (returns ``"disk"``: nothing to save).
     """
     if not messages:
-        return True
+        return "disk"
 
-    pending = path or _pending_path()
     try:
-        pending.parent.mkdir(parents=True, exist_ok=True)
         record = {
             "owner": owner or "",
             "queued_at": _now_iso(),
@@ -193,20 +519,145 @@ def enqueue_messages(
             record["token"] = token
         if crystal:
             record["crystal"] = True
-        with _queue_lock(pending):
-            with pending.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+        # A copy that is known to serialise, detached from the live buffer.
+        record = json.loads(json.dumps(record, ensure_ascii=False))
+        pending = path or _pending_path()
+        if is_durable(vault, pending):
             try:
-                pending.chmod(0o600)
-            except OSError:
-                pass
-        return True
+                with file_lock(_lock_path(pending)):
+                    accept = _normalize_owners(owner)
+                    records = _load(vault, pending, accept)
+                    if records is not None:
+                        with _MEMORY_LOCK:
+                            held = _in_memory(accept | {vault.eoa.lower()})
+                            if held:
+                                records = sorted(records + held, key=_queued_at)
+                            _save(vault, pending, _cap(records + [record]))
+                            _drop_from_memory(held)
+                        _note_write(True)
+                        return "disk"
+            except OSError as exc:
+                logger.warning(
+                    "TotalReclaw: cannot write the pending queue (%s); %d message(s) are kept in "
+                    "memory only and lost when this process exits.", type(exc).__name__, len(messages),
+                )
+        with _MEMORY_LOCK:
+            _MEMORY[:] = _cap(_MEMORY + [record])
+        return "memory"
     except Exception as exc:
         logger.warning(
             "TotalReclaw: failed to enqueue pending extraction batch (%d msgs): %s",
-            len(messages), exc,
+            len(messages), type(exc).__name__,
         )
-        return False
+        return None
+
+
+def _as_batch(record: dict) -> dict:
+    attempts = record.get("attempts")
+    if not isinstance(attempts, int) or isinstance(attempts, bool) or attempts < 0:
+        attempts = 0
+    source = record.get("source_at") or record.get("queued_at")
+    return {
+        "messages": record.get("messages") or [],
+        "source_at": source if isinstance(source, str) and source else None,
+        "session_id": record.get("session_id") or None,
+        "attempts": attempts,
+        "crystal": bool(record.get("crystal")),
+    }
+
+
+def _take(
+    owner: OwnerSpec, path: Optional[Path], limit: Optional[int],
+    vault: Optional[LocalVault], remove: bool,
+) -> list[dict]:
+    """Claim (or remove) the oldest unclaimed batches of *owner*, disk first."""
+    accept = _normalize_owners(owner)
+    if not accept:
+        return []
+    now = time.time()
+
+    def pick(records: list[dict], room: Optional[int]) -> list[dict]:
+        found = [
+            r for r in records
+            if str(r.get("owner") or "").lower() in accept and not _claimed(r, now)
+            and not _stuck(r)
+        ]
+        # A batch that may have killed a process goes behind the others.
+        found.sort(key=_claims)
+        return found if room is None else found[: max(room, 0)]
+
+    def mark(chosen: list[dict]) -> list[dict]:
+        batches = []
+        for r in chosen:
+            batch = _as_batch(r)
+            if not remove:
+                # A void claim is taken over under a new token: its first
+                # owner can no longer finish or release it.
+                if "claim" in r or "token" not in r:
+                    r["token"] = uuid.uuid4().hex
+                r["claim"] = now
+                r["claims"] = _claims(r) + 1
+                batch["token"] = r["token"]
+            batches.append(batch)
+        return batches
+
+    taken: list[dict] = []
+    pending = path or _pending_path()
+    if is_durable(vault, pending) and time.monotonic() >= _write_retry_at:
+        try:
+            mine = accept | {vault.eoa.lower()}
+            with _MEMORY_LOCK:
+                waiting = bool(_in_memory(mine))
+            if waiting or not _nothing_on_disk(vault, pending):
+                with file_lock(_lock_path(pending)):
+                    records = _load(vault, pending, accept)
+                    if records is not None:
+                        with _MEMORY_LOCK:
+                            held = _in_memory(mine)
+                            if held:  # copies: a failed write must leave them unclaimed
+                                records = sorted(records + [dict(r) for r in held], key=_queued_at)
+                            chosen = pick(records, limit)
+                            if chosen or held:
+                                batches = mark(chosen)
+                                if remove:
+                                    gone = {id(r) for r in chosen}
+                                    records = [r for r in records if id(r) not in gone]
+                                _save(vault, pending, _cap(records) if held else records)
+                                _drop_from_memory(held)
+                                _note_write(True)
+                                taken = batches
+        except LockBusy as exc:
+            logger.warning("TotalReclaw: %s; nothing taken from the pending queue", exc)
+        except OSError as exc:
+            _note_write(False)
+            logger.warning("TotalReclaw: failed to rewrite pending queue: %s", type(exc).__name__)
+    with _MEMORY_LOCK:
+        chosen = pick(_MEMORY, None if limit is None else limit - len(taken))
+        taken += mark(chosen)
+        if remove:
+            gone = {id(r) for r in chosen}
+            _MEMORY[:] = [r for r in _MEMORY if id(r) not in gone]
+    return taken
+
+
+def claim_pending(
+    owner: OwnerSpec, path: Optional[Path] = None, limit: Optional[int] = None,
+    vault: Optional[LocalVault] = None,
+) -> list[dict]:
+    """Claim the oldest batches of ``owner`` for work. They stay queued.
+
+    ``owner`` is one address or any iterable of them (the EOA and the Smart
+    Account of one user, issue #169). Each batch is a dict ``{"messages",
+    "session_id", "attempts", "crystal", "source_at", "token"}``:
+    ``session_id`` is the deferred session (issue #494, ``None`` for old
+    records), ``source_at`` when the messages were said (#834).
+
+    Call :func:`discard_record` with the token when the work is done, or
+    :func:`release_record` to put it back. Hold :func:`holding` while working.
+    ``limit`` takes only the oldest ``limit`` batches (#835). Never raises for
+    a missing, busy or unreadable file.
+    """
+    return _take(owner, path, limit, vault, remove=False)
 
 
 def drain_pending(
@@ -214,267 +665,125 @@ def drain_pending(
     path: Optional[Path] = None,
     with_meta: bool = False,
     limit: Optional[int] = None,
+    vault: Optional[LocalVault] = None,
 ) -> list:
-    """Atomically read + remove all batches matching ``owner``.
+    """Read and **remove** the oldest batches of ``owner``. For tools and tests:
+    a process killed after this has lost them. Work goes through
+    :func:`claim_pending`.
 
-    ``owner`` is either a single address string or any iterable of address
-    strings — matching across the set lets a single user with both an EOA
-    and a Smart Account drain entries written under either key. See issue
-    #169 for the SA-vs-EOA queue-keying race this guards against.
-
-    Returns a list of message-lists (one per enqueued batch, in arrival
-    order). Non-matching batches stay in the file. The file is removed
-    when empty.
-
-    When ``with_meta`` is True, each element is instead a dict
-    ``{"messages": [...], "session_id": <str-or-None>, "attempts": <int>}`` so the drain path
-    can stamp re-extracted facts with the batch's original session id
-    (issue #494). ``session_id`` is ``None`` for legacy pre-#494 records
-    that lack the field. The default (``with_meta=False``) preserves the
-    original message-list return shape for existing callers/tests.
-
-    ``source_at`` (with ``with_meta``) is when the batch was said (#834);
-    records written before it existed return their ``queued_at``.
-
-    ``limit`` takes only the oldest ``limit`` matching batches and leaves the
-    rest in the file (the background worker takes one at a time, #835). The
-    whole read-modify-write runs under the queue's file lock.
-
-    Drain on a missing or empty file returns ``[]`` without error — both
-    conditions are normal (no prior shutdown loss, or another process
-    already drained).
+    Returns a list of message lists, or with ``with_meta`` the batch dicts of
+    :func:`claim_pending` without a token.
     """
+    batches = _take(owner, path, limit, vault, remove=True)
+    return batches if with_meta else [b["messages"] for b in batches]
+
+
+def _change(token: str, path: Optional[Path], vault: Optional[LocalVault], edit) -> bool:
+    """Apply *edit* (record -> record or ``None`` to remove) to the record(s)
+    tagged *token*. True when one was found and the change is stored."""
+    def apply(records: list[dict]) -> tuple[list[dict], bool]:
+        out, found = [], False
+        for r in records:
+            if r.get("token") != token:
+                out.append(r)
+                continue
+            found = True
+            new = edit(r)
+            if new is not None:
+                out.append(new)
+        return out, found
+
+    if not token:
+        return False
+    with _MEMORY_LOCK:
+        records, done = apply(_MEMORY)
+        _MEMORY[:] = records
     pending = path or _pending_path()
-    if not pending.exists():
-        return []
-    with _queue_lock(pending):
-        return _drain_pending_locked(owner, pending, with_meta, limit)
-
-
-def _drain_pending_locked(
-    owner: OwnerSpec, pending: Path, with_meta: bool, limit: Optional[int],
-) -> list:
-    if not pending.exists():
-        return []
-
-    accept = _normalize_owners(owner)
-
-    keep_lines: list[str] = []
-    drained: list = []
+    if not is_durable(vault, pending):
+        return done
     try:
-        raw = pending.read_text(encoding="utf-8")
+        if _nothing_on_disk(vault, pending):
+            return done
+        with file_lock(_lock_path(pending)):
+            records, found = apply(_load(vault, pending, frozenset()) or [])
+            if found:
+                _save(vault, pending, records)
+                _note_write(True)
+                done = True
+    except LockBusy as exc:
+        logger.warning("TotalReclaw: %s; the pending record is tried again later", exc)
     except Exception as exc:
-        logger.warning("TotalReclaw: failed to read pending queue: %s", exc)
-        return []
-
-    for line in raw.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            record = json.loads(line)
-        except Exception:
-            logger.debug("TotalReclaw: skipping malformed pending line: %r", line[:80])
-            continue
-        if not isinstance(record, dict):
-            continue
-
-        rec_owner = (record.get("owner", "") or "").lower()
-        rec_msgs = record.get("messages") or []
-        if not isinstance(rec_msgs, list):
-            continue
-
-        if rec_owner in accept and limit is not None and len(drained) >= max(limit, 0):
-            keep_lines.append(line)  # over the limit: stays queued, in order
-        elif rec_owner in accept:
-            if with_meta:
-                rec_sid = record.get("session_id") or None
-                rec_att = record.get("attempts")
-                if not isinstance(rec_att, int) or isinstance(rec_att, bool) or rec_att < 0:
-                    rec_att = 0
-                rec_src = record.get("source_at") or record.get("queued_at")
-                drained.append({
-                    "messages": rec_msgs,
-                    "source_at": rec_src if isinstance(rec_src, str) and rec_src else None,
-                    "session_id": rec_sid,
-                    "attempts": rec_att,
-                    "crystal": bool(record.get("crystal")),
-                })
-            else:
-                drained.append(rec_msgs)
-        else:
-            keep_lines.append(line)
-
-    if not drained:
-        return []
-
-    try:
-        if keep_lines:
-            tmp = tempfile.NamedTemporaryFile(
-                mode="w", encoding="utf-8",
-                dir=str(pending.parent), prefix=".pending_extract.", suffix=".tmp",
-                delete=False,
-            )
-            try:
-                tmp.write("\n".join(keep_lines) + "\n")
-                tmp.flush()
-                os.fsync(tmp.fileno())
-            finally:
-                tmp.close()
-            os.replace(tmp.name, str(pending))
-            try:
-                pending.chmod(0o600)
-            except OSError:
-                pass
-        else:
-            pending.unlink()
-    except Exception as exc:
-        logger.warning(
-            "TotalReclaw: drained %d batch(es) but failed to rewrite queue file: %s",
-            len(drained), exc,
-        )
-
-    return drained
+        _note_write(False)
+        logger.warning("TotalReclaw: failed to change pending record: %s", type(exc).__name__)
+    return done
 
 
-def discard_record(token: str, path: Optional[Path] = None) -> bool:
-    """Remove the record(s) tagged ``token`` from the queue.
+def discard_record(
+    token: str, path: Optional[Path] = None, vault: Optional[LocalVault] = None,
+) -> bool:
+    """Remove the record(s) tagged ``token`` from the queue: its work is done.
 
     Returns ``True`` when something was removed. Never raises: a failure to
     rewrite leaves the record in place, which costs a harmless re-extraction
     (the store-time dedup absorbs it) rather than a lost fact.
     """
-    if not token:
-        return False
-    pending = path or _pending_path()
-    if not pending.exists():
-        return False
-    try:
-        with _queue_lock(pending):
-            return _discard_record_locked(token, pending)
-    except Exception as exc:
-        logger.warning("TotalReclaw: failed to discard pending record: %s", exc)
-        return False
+    return _change(token, path, vault, lambda r: None)
 
 
-def _discard_record_locked(token: str, pending: Path) -> bool:
-    try:
-        raw = pending.read_text(encoding="utf-8")
-        keep: list[str] = []
-        removed = False
-        for line in raw.splitlines():
-            stripped = line.strip()
-            if not stripped:
-                continue
-            try:
-                rec = json.loads(stripped)
-            except Exception:
-                keep.append(stripped)
-                continue
-            if isinstance(rec, dict) and rec.get("token") == token:
-                removed = True
-                continue
-            keep.append(stripped)
-        if not removed:
-            return False
-        if keep:
-            tmp = tempfile.NamedTemporaryFile(
-                mode="w", encoding="utf-8",
-                dir=str(pending.parent), prefix=".pending_extract.", suffix=".tmp",
-                delete=False,
-            )
-            try:
-                tmp.write("\n".join(keep) + "\n")
-                tmp.flush()
-                os.fsync(tmp.fileno())
-            finally:
-                tmp.close()
-            os.replace(tmp.name, str(pending))
-            try:
-                pending.chmod(0o600)
-            except OSError:
-                pass
-        else:
-            pending.unlink()
-        return True
-    except Exception as exc:
-        logger.warning("TotalReclaw: failed to discard pending record: %s", exc)
-        return False
+def release_record(
+    token: str, path: Optional[Path] = None, vault: Optional[LocalVault] = None,
+    attempts: Optional[int] = None,
+) -> bool:
+    """Give up the claim on ``token`` without doing the work, in place."""
+    def edit(r: dict) -> dict:
+        if "claim" in r:  # given back on purpose: that claim ended
+            r = {**r, "claims": _claims(r) - 1}
+        r = {k: v for k, v in r.items() if k != "claim"}
+        if attempts is not None:
+            r["attempts"] = attempts
+        return r
+
+    return _change(token, path, vault, edit)
 
 
-def has_pending(owner: OwnerSpec, path: Optional[Path] = None) -> bool:
-    """Cheap predicate: is there at least one queued batch for ``owner``?
+def holding(
+    token: str, path: Optional[Path] = None, vault: Optional[LocalVault] = None,
+) -> ContextManager[None]:
+    """Keep the claim on ``token`` fresh while its batch is being worked on."""
+    def refresh() -> None:
+        _change(token, path, vault, lambda r: {**r, "claim": time.time()} if "claim" in r else r)
+
+    return heartbeat(refresh, CLAIM_REFRESH_S)
+
+
+def has_pending(
+    owner: OwnerSpec, path: Optional[Path] = None, vault: Optional[LocalVault] = None,
+) -> bool:
+    """Is there at least one unclaimed batch for ``owner``?
 
     ``owner`` accepts a single string or any iterable (see ``drain_pending``
-    for the EOA/SA-spread rationale).
-
-    Used by ``on_session_start`` to skip the (slightly costly) drain path
-    when the file is missing. Treats read errors as "no pending" rather
+    for the EOA/SA-spread rationale). Treats read errors as "no pending" rather
     than raising.
     """
-    pending = path or _pending_path()
-    if not pending.exists():
-        return False
-    try:
-        raw = pending.read_text(encoding="utf-8")
-    except Exception:
-        return False
-
-    accept = _normalize_owners(owner)
-    if not accept:
-        return False
-    # Case-insensitive substring scan — queue records are written
-    # JSON-canonically with `"owner": "0x..."` (lower-case). Matching
-    # against the lowered raw text avoids parsing every line.
-    raw_lc = raw.lower()
-    return any(f'"owner": "{addr}"' in raw_lc for addr in accept)
+    return bool(_matching(owner, path, vault))
 
 
-def count_pending(owner: OwnerSpec, path: Optional[Path] = None) -> int:
+def count_pending(
+    owner: OwnerSpec, path: Optional[Path] = None, vault: Optional[LocalVault] = None,
+) -> int:
     """How many queued batches match ``owner`` (0 on a missing or unreadable
     file). Same matching as :func:`has_pending`; for log lines only."""
-    pending = path or _pending_path()
-    if not pending.exists():
-        return 0
-    try:
-        raw = pending.read_text(encoding="utf-8")
-    except Exception:
-        return 0
-    accept = _normalize_owners(owner)
-    if not accept:
-        return 0
-    n = 0
-    for line in raw.lower().splitlines():
-        if any(f'"owner": "{addr}"' in line for addr in accept):
-            n += 1
-    return n
+    return len(_matching(owner, path, vault))
 
 
-def pending_summary(owner: OwnerSpec, path: Optional[Path] = None) -> tuple[int, Optional[str]]:
+def pending_summary(
+    owner: OwnerSpec, path: Optional[Path] = None, vault: Optional[LocalVault] = None,
+) -> tuple[int, Optional[str]]:
     """``(count, oldest_source_at)`` of the batches queued for ``owner``.
 
     ``oldest_source_at`` is the smallest ``source_at`` (``queued_at`` for old
-    records) as ISO 8601 text, ``None`` when nothing is queued. Read-only, for
-    the drain worker's log line (#835)."""
-    pending = path or _pending_path()
-    accept = _normalize_owners(owner)
-    if not accept or not pending.exists():
-        return 0, None
-    try:
-        raw = pending.read_text(encoding="utf-8")
-    except Exception:
-        return 0, None
-    n = 0
-    oldest: Optional[str] = None
-    for line in raw.splitlines():
-        try:
-            rec = json.loads(line)
-        except Exception:
-            continue
-        if not isinstance(rec, dict) or (rec.get("owner", "") or "").lower() not in accept:
-            continue
-        n += 1
-        at = rec.get("source_at") or rec.get("queued_at")
-        if isinstance(at, str) and at and (oldest is None or at < oldest):
-            oldest = at
-    return n, oldest
+    records) as ISO 8601 text, ``None`` when nothing is queued. For the drain
+    worker's log line (#835)."""
+    records = _matching(owner, path, vault)
+    times = [r.get("source_at") or r.get("queued_at") for r in records]
+    return len(records), min((t for t in times if isinstance(t, str) and t), default=None)
