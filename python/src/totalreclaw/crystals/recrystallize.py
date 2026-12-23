@@ -572,7 +572,7 @@ async def fetch_and_decrypt_vault(client: Any) -> list[DecryptedFact]:
             logger.warning(
                 "recrystallize: skipped undecryptable fact %s: %s",
                 fact_id,
-                exc,
+                type(exc).__name__,
             )
             continue
 

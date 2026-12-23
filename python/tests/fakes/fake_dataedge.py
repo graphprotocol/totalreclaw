@@ -125,6 +125,14 @@ class FakeDataEdge:
     # -- subgraph ------------------------------------------------------------
     async def query(self, gql: str, variables: dict, chain: Any = None) -> dict:
         rows = self.facts[self.read]
+        if "SearchByBlindIndexGroup" in gql:  # aliased c0.., each its own page
+            data = {}
+            for i in range(sum(1 for k in variables if re.fullmatch(r"t\d+", k))):
+                one = await self.query(
+                    "blindIndexes(", {**variables, "trapdoors": variables[f"t{i}"]}
+                )
+                data[f"c{i}"] = one["data"]["blindIndexes"]
+            return {"data": data}
         if "blindIndexes(" in gql:
             hits = [
                 e for e in self.indices[self.read]

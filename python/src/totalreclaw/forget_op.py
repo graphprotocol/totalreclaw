@@ -673,8 +673,6 @@ async def _forget(
     target_alone = False
     if payloads:
         writes.start_forgetting(removed)
-        for removed_id in removed:  # until confirmed, not to be counted on (#887)
-            writes.mark_removal_unsure(removed_id)
         try:
             failure = await _send(client, payloads)
             if failure is None:

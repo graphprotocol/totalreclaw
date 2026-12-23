@@ -57,7 +57,7 @@ def _resend(monkeypatch, error: BaseException) -> list:
     monkeypatch.setattr(userop, "_once_with_refresh", _fails)
     records = [_record(lost), _record(lost, fact_ids=["b"])]
     try:
-        asyncio.run(userop._resend_lost(records, {}))
+        asyncio.run(userop._resend_lost(records, {"sender": S}))
     except asyncio.CancelledError:
         lost.append("cancelled")
     return lost
@@ -72,6 +72,29 @@ def test_an_unconfirmed_resend_is_not_released(monkeypatch):
 
 def test_a_failed_resend_is_released(monkeypatch):
     assert _resend(monkeypatch, userop.WriteDeadlineError("x")) == [["a"], ["b"]]
+
+
+@pytest.mark.parametrize("error", [asyncio.CancelledError(), RuntimeError("shutdown")])
+def test_a_resend_that_was_parked_is_not_released(monkeypatch, error):
+    """A send cut short stays tracked and may still be mined."""
+    userop._reset_write_state_for_tests()
+    lost: list = []
+
+    async def _parks_then_stops(kw):
+        userop._park(
+            S, [userop._Attempt("0x" + "33" * 32, 6, 0, False)], list(kw["fact_ids"]),
+            kw["on_lost"], resends=kw["resends"],
+        )
+        raise error
+
+    monkeypatch.setattr(userop, "_once_with_refresh", _parks_then_stops)
+    base = {"sender": S, "data_edge_address": None}
+    try:
+        asyncio.run(userop._resend_lost([_record(lost)], base))
+    except asyncio.CancelledError:
+        pass
+    userop._reset_write_state_for_tests()
+    assert lost == []
 
 
 def test_a_cancelled_resend_releases_it_and_the_rest(monkeypatch):

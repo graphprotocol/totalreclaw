@@ -1374,6 +1374,14 @@ async def settle_pending_writes(
         ))
 
 
+def _parked_again(sender: str, rec) -> bool:
+    """True when the re-send of ``rec`` left an attempt that is still tracked."""
+    return any(
+        p.resends > rec.resends and set(p.fact_ids) == set(rec.fact_ids)
+        for p in pending_records(sender)
+    )
+
+
 async def _resend_lost(lost: list, base: dict) -> None:
     """Send again (once) the writes a gate PROVED replaced (dead) or dropped
     (gone): their nonce went to another op, or the bundler dropped them and the
@@ -1394,11 +1402,12 @@ async def _resend_lost(lost: list, base: dict) -> None:
             if new is not None:
                 base["data_edge_address"] = new     # later re-sends go straight there
         except asyncio.CancelledError:
-            await _release(lost[i:])
+            # A send that was cut short is parked and may still be mined.
+            await _release(lost[i + 1:] if _parked_again(base["sender"], rec) else lost[i:])
             raise
         except Exception as e:  # noqa: BLE001
             logger.error("re-send of lost write %s failed (facts %s): %s", rec.hashes[-1], rec.fact_ids, str(e)[:200])
-            if not isinstance(e, UserOpAmbiguousError):
+            if not isinstance(e, UserOpAmbiguousError) and not _parked_again(base["sender"], rec):
                 await _release([rec])
 
 

@@ -937,15 +937,17 @@ async def test_a_core_without_the_functions_writes_nothing(edge, client, monkeyp
 
 
 def test_the_core_floor_carries_the_functions():
-    """2.8.0rc1 lacks the fact-id functions and rc2 lacks the stop-word fix: the floor is rc3."""
+    """2.8.0rc1 lacks the fact-id functions, rc2 the stop-word fix and 2.8.0 the
+    sealed local files (#945): the floor is 2.9.0rc1."""
     from packaging.requirements import Requirement
 
     text = (Path(__file__).parents[1] / "pyproject.toml").read_text()
     req = Requirement(re.search(r'"(totalreclaw-core[^"]*)"', text).group(1))
     assert not req.specifier.contains("2.8.0rc1", prereleases=True)
     assert not req.specifier.contains("2.8.0rc2", prereleases=True)
-    assert req.specifier.contains("2.8.0rc3", prereleases=True)
-    assert req.specifier.contains("2.8.0")
+    assert not req.specifier.contains("2.8.0")
+    assert req.specifier.contains("2.9.0rc1", prereleases=True)
+    assert req.specifier.contains("2.9.0")
 
 
 # -- review of #874: polling cost, batch confirm, forget ledger, Crystal ------
