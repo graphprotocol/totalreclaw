@@ -47,6 +47,7 @@ export const GATED_TOOL_NAMES: readonly string[] = Object.freeze([
   'memory_search',
   'memory_get',
   'memory_save',
+  'memory_forget',
 ]);
 
 export interface GateDecision {

@@ -29,6 +29,13 @@ const rewrite = (source) =>
     `from './${`${name}.ts` in FILES ? name : 'shims'}.js'`,
   );
 
+// Until the MCP forget is on main (#990) there is nothing to compare with.
+// TODO(#934): drop this with that merge.
+if (check && !existsSync(join(ROOT, 'mcp/src/forget'))) {
+  console.log('sync-forget: mcp/src/forget is not on this branch yet, nothing checked');
+  process.exit(0);
+}
+
 const stale = [];
 for (const [name, path] of Object.entries(FILES)) {
   const source = join(ROOT, path);

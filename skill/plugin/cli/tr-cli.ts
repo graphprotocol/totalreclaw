@@ -77,6 +77,8 @@ import { setBillingCacheReadOnly } from '../billing/billing-cache.js';
 // `buildPinDepsFromState` (mcp/src/index.ts); argument shapes follow the MCP
 // `totalreclaw_pin` / `totalreclaw_retype` / `totalreclaw_set_scope` tools.
 import { validatePinArgs, type PinOpDeps } from '../memory/pin.js';
+import { createForgetOp } from '../memory/forget-op.js';
+import { buildForgetDeps } from '../memory/forget-deps.js';
 import { validateRetypeArgs, validateSetScopeArgs } from '../memory/retype-setscope.js';
 // runCurationOp + the Curation* types live in memory/curation-op.ts so the
 // agent-tool path (memory/tools.ts → index.ts) reuses the SAME normalizer the
@@ -493,64 +495,31 @@ async function cmdForget(rawArgs: string[]): Promise<void> {
     );
   }
 
-  // Tombstone shape (pin/unpin & native forget use the same one — see
-  // index.ts:4253-4267 + pin.ts:611-621). Deliberately NO version field
-  // → uses legacy v3 default so the subgraph's contradiction handler
-  // matches and flips isActive=false.
-  const tombstone: FactPayload = {
-    id: factId,
-    timestamp: new Date().toISOString(),
-    owner: ctx.walletAddress,
-    encryptedBlob: '00',
-    blindIndices: [],
-    decayScore: 0,
-    source: 'tombstone',
-    contentFp: '',
-    agentId: 'tr-cli',
-    // No `version` → legacy v3 (matches pin/unpin & native forget).
-  };
-
+  // The same complete forget as the memory_forget tool (#934): copies go too.
+  // A pinned memory changes nothing here; the tool can ask the user.
   try {
-    const protobuf = encodeFactProtobuf(tombstone);
-    const config = {
-      ...getSubgraphConfig(),
-      authKeyHex: ctx.authKeyHex,
-      walletAddress: ctx.walletAddress,
-    };
-    const submitResult = await submitFactBatchOnChain([protobuf], config);
-
-    if (!submitResult.success) {
-      die(
-        `forget failed: on-chain tombstone did not succeed (userOpHash=${
-          submitResult.userOpHash || 'none'
-        })`,
-      );
+    const result = await createForgetOp()(
+      buildForgetDeps({
+        owner: ctx.walletAddress,
+        authKeyHex: ctx.authKeyHex,
+        encryptionKey: ctx.encryptionKey,
+        dedupKey: ctx.dedupKey,
+        lshHash: (embedding) => new LSHHasher(ctx.lshSeed, getEmbeddingDims()).hash(embedding),
+        log: (line) => process.stderr.write(`tr: ${line}\n`),
+      }),
+      factId,
+    );
+    if (result.confirmation_required) {
+      die('forget failed: this memory is pinned, nothing was changed. Ask the agent to forget it (memory_forget).');
     }
-
-    // A forget is confirmed only by an inactive row, never by a missing one
-    // (not indexed yet, or the wrong deployment answered). Unconfirmed after
-    // the poll budget -> `partial: true`; the chain write is acknowledged.
-    const confirm = await confirmIndexed(factId, {
-      owner: ctx.walletAddress,
-      authKeyHex: ctx.authKeyHex,
-      expect: 'inactive',
-    });
-    const partial = !confirm.indexed;
-
+    if (!result.deleted) {
+      die(`forget failed: ${result.user_note ?? result.error ?? 'nothing was changed'}`);
+    }
     if (jsonMode) {
-      log(
-        JSON.stringify({
-          ok: true,
-          id: factId,
-          tx_hash: submitResult.txHash,
-          ...(partial ? { partial: true } : {}),
-        }),
-      );
+      const { confirm_token: _, ...report } = result;
+      log(JSON.stringify({ ok: true, id: factId, ...report }));
     } else {
-      log(
-        `ok — tombstoned ${factId} (tx=${submitResult.txHash || 'pending'})` +
-          (partial ? ' — written on-chain, not yet confirmed by the subgraph' : ''),
-      );
+      log(`ok — forgot ${factId}${result.user_note ? `. ${result.user_note}` : ''}`);
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

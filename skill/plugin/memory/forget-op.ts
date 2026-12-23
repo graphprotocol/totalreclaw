@@ -37,8 +37,37 @@ const named = (p: FactPayload): FactPayload => ({
   ...(p.decayScore === 0 ? {} : { version: PROTOBUF_VERSION_V4 }),
 });
 
+/** What this process wrote lately: the subgraph may not show it yet. */
+export const recentWrites = new RecentWrites();
+
+const GONE = 'This memory was forgotten or replaced. Nothing was changed.';
+
+/** Pin, unpin, retype and set_scope never copy a memory a forget is removing. */
+export function guardCuration<D extends {
+  owner: string;
+  fetchFactById(id: string): Promise<unknown>;
+  submitBatch(payloads: Buffer[]): Promise<unknown>;
+}>(deps: D, writes = recentWrites): D {
+  let target = '';
+  const check = () => {
+    if (writes.isRemoving(deps.owner, target) || writes.isTombstoned(deps.owner, target)) throw new Error(GONE);
+  };
+  return {
+    ...deps,
+    fetchFactById: async (id: string) => {
+      target = id;
+      check();
+      return deps.fetchFactById(id);
+    },
+    submitBatch: async (payloads: Buffer[]) => {
+      check();
+      return deps.submitBatch(payloads);
+    },
+  };
+}
+
 /** The process's forgotten list and recent writes, with one forget at a time. */
-export function createForgetOp(list = new ForgottenList(), writes = new RecentWrites()) {
+export function createForgetOp(list = new ForgottenList(), writes = recentWrites) {
   const oneAtATime = createSerial();
 
   async function run(deps: ForgetOpDeps, factId: string, confirmToken: unknown): Promise<ForgetResult> {
@@ -52,7 +81,8 @@ export function createForgetOp(list = new ForgottenList(), writes = new RecentWr
     });
     let found: Awaited<ReturnType<ForgetOpDeps['lookup']>>;
     try {
-      found = await deps.lookup(factId);
+      // A fact saved seconds ago may not be in the subgraph yet.
+      found = (await deps.lookup(factId)) ?? writes.get(deps.owner, factId);
     } catch (err) {
       return notRemoved('reads_unavailable', err instanceof RelayReadBlocked ? err.retryAfterS : null);
     }

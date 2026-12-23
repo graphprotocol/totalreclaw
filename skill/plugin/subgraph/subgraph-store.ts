@@ -782,6 +782,8 @@ export interface BatchSubmitResult {
 export async function submitFactBatchOnChain(
   protobufPayloads: Buffer[],
   config: SubgraphStoreConfig,
+  /** `atomic`: one UserOp, never split. A forget must not land by halves (#934). */
+  opts: { atomic?: boolean } = {},
 ): Promise<BatchSubmitResult> {
   if (!protobufPayloads.length) {
     return { txHash: '', userOpHash: '', success: true, batchSize: 0, errors: [], groupResults: [] };
@@ -830,6 +832,13 @@ export async function submitFactBatchOnChain(
     // group that sim-reverts (`-32500`) is halved and retried down to a single
     // fact, so oversized imports succeed instead of failing at the encode guard.
     const holder: DataEdgeRetryHolder = { config, refetched: false };
+    if (opts.atomic) {
+      const r = await runWithDataEdgeRetry(
+        holder, sender, (cfg) => submitFactBatchOnChainLocked(protobufPayloads, cfg, eoa, sender),
+      );
+      const errors = r.success ? [] : ['receipt.success=false'];
+      return { ...r, errors, groupResults: [r] };
+    }
     const storeFn = async (group: Buffer[]) => {
       const r = await runWithDataEdgeRetry(
         holder, sender, (cfg) => submitFactBatchOnChainLocked(group, cfg, eoa, sender),

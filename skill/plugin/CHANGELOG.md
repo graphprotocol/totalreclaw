@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [3.5.0] - unreleased
 
+### Changed
+
+- **Forgetting is complete (#934).** New agent tool `memory_forget`; `tr forget` does the same. A forget now also removes copies of the memory and cleans session summaries that repeat it, in one write, and says what remains when it could not finish. A pinned memory needs the user's yes in a later message (`tr forget` changes nothing for it). Pin, unpin, retype and set_scope do not copy a memory that is being forgotten. Not yet covered: a later extraction or import can store the fact again, and the forgotten list lasts only as long as the process. Needs `@totalreclaw/core` with the forget functions. Self-hosted servers: `memory_forget` is not available.
+
 ### Fixed
 
 - **`import status` no longer starts a second copy of a running import (#970).** Every `openclaw totalreclaw` command that set up the plugin also resumed a running import and started the background poller. Both now start only in the gateway, when OpenClaw starts the plugin's service. An import also has at most one running copy, also with two processes: a claim file next to its state file holds the owner's process id and a time that is refreshed. A second copy is refused with `already_running`. A crashed import resumes at the next gateway start. The import file is now saved with its full path, so the gateway can resume an import that was started with a relative path; if the file is gone, the import is marked failed with the reason. `--resume` takes a plain import id only. A copy that was taken over no longer writes the final status, a resume never marks an import failed while a live copy runs it, and the state file is written through a temporary file.

@@ -227,6 +227,10 @@ jobs:
       - name: Scanner-sim (env-harvesting false-positive check)
         run: node skill/scripts/check-scanner.mjs
 
+      # skill/plugin/forget/ is a generated copy of the MCP server's forget (#934).
+      - name: Forget sources in step with mcp/
+        run: node skill/scripts/sync-forget.mjs --check
+
       # Chromium for pairing/pair-page-csp-browser.test.ts (strict-CSP walk of
       # the local pair page). The test skips itself when no browser is found.
       - name: Install Chromium for the pair-page CSP browser test
