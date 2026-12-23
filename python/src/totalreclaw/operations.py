@@ -11,7 +11,7 @@ import base64
 import logging
 import re
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
@@ -232,7 +232,7 @@ class WalletContext:
 
     keys: DerivedKeys
     owner: str
-    eoa_private_key: Optional[bytes] = None
+    eoa_private_key: Optional[bytes] = field(default=None, repr=False)
     eoa_address: Optional[str] = None
     sender: Optional[str] = None
     chain_id: int = 84532

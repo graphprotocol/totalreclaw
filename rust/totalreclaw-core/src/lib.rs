@@ -14,6 +14,7 @@
 //! - [`fact_id`] — Fact ids on DataEdge V1 (bare) and V2 (`<sender>:<id>`)
 //! - [`fingerprint`] — Content fingerprint (HMAC-SHA256 with NFC normalization)
 //! - [`forget_guard`] — Write-time check that keeps auto-extraction from re-creating a fact the user forgot (internal#605)
+//! - [`forget_sweep`] — What else in the vault still holds a forgotten fact, and what a forget removes or rewrites (#934)
 //! - [`protobuf`] — Minimal protobuf encoder for fact payloads
 //! - [`reranker`] — BM25 + Cosine + RRF fusion reranker
 //! - [`debrief`] — Session debrief response parser
@@ -25,6 +26,7 @@
 //! - [`consolidation`] — Store-time near-duplicate detection + supersede logic
 //! - [`import_gate`] — Import plan gate: import is Pro-only on the managed service (#911)
 //! - [`smart_import`] — Smart import profiling (prompt construction + response parsing)
+//! - [`local_file`] — Sealed local state files: one subkey per file role, bound to owner and version (#945)
 //! - [`memory_types`] — Memory Taxonomy v1 string-level constants + runtime guard
 //! - [`pii`] — PII / credential filter: allow | block | flag for candidate memories (PRD-04 DEP-4)
 //! - [`pin_intent`] — Natural-language pin/unpin intent classifier (kg-2 / F1 Pin UX 2.2.8)
@@ -53,8 +55,10 @@ pub mod crypto;
 pub mod debrief;
 pub mod fingerprint;
 pub mod forget_guard;
+pub mod forget_sweep;
 pub mod hotcache;
 pub mod kg_ffi;
+pub mod local_file;
 pub mod lsh;
 pub mod memory_types;
 pub mod pii;
