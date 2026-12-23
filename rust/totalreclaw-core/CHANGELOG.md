@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Random values now come straight from the operating system.
 - `{:?}` on the key and bundle types shows no key. Hex errors are fixed texts, with no character or position. PyO3 `derive_bundle_from_mnemonic` refuses a value that is not valid Unicode, in any argument, with a fixed `ValueError`. `encrypt` returns an error if the system gives no random bytes. Errors inside a bundle's `signing` object say so.
 - The test for the source of random values also refuses `thread_rng` from another crate.
+- `match_forgotten` and `forget_release_ids` quote nothing from their input in an error. In Python a `text` that is not valid Unicode is now checked, with replaced characters, like in the newer forget functions.
 
 ### Added
 
