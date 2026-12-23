@@ -263,6 +263,7 @@ import { validateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
+import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import * as nodePath from 'node:path';
 import {
@@ -3135,9 +3136,11 @@ const plugin = {
         // Older releases had OpenClaw write readable flush files (#1025). They
         // are kept, made private, and named once in the gateway log.
         try {
+          // `homedir()` is empty for a user without `HOME` and without an account entry.
+          const home = homedir() || CONFIG.home;
           tidyOldFlushFiles({
-            workspaces: flushWorkspaces({ home: CONFIG.home, ...openclawDirs(), cfg: api.config }),
-            noticePath: nodePath.join(CONFIG.home, '.totalreclaw', 'old-flush-files-told'),
+            workspaces: flushWorkspaces({ home, ...openclawDirs(), cfg: api.config }),
+            noticePath: nodePath.join(home, '.totalreclaw', 'old-flush-files-told'),
             log: (line) => api.logger.warn(`TotalReclaw: ${line}`),
           });
         } catch (err) {

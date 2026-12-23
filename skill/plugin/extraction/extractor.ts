@@ -5,6 +5,7 @@
  * Matches the extraction prompts described in SKILL.md.
  */
 
+import { withoutInjectedBlocks } from './injected-blocks.js';
 import { chatCompletion, resolveLLMConfig } from '../llm/llm-client.js';
 import { llmErrorLabel } from '../llm/llm-error-label.js';
 
@@ -289,6 +290,7 @@ export function messageToText(msg: unknown): { role: string; content: string } |
     return null;
   }
 
+  if (role === 'user') textContent = withoutInjectedBlocks(textContent);
   if (textContent.length < 3) return null;
 
   return { role, content: textContent };

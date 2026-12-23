@@ -66,7 +66,7 @@ from ..forget_guard import (
     ForgetLedger, check_parts, check_units, is_forget_request, match_forgotten_units,
 )
 from ..local_files import LocalVault
-from ..pii import check as pii_check, drop_sensitive_facts, screen_summary
+from ..pii import FILTER_ERROR_CATEGORY, check as pii_check, check_memory, drop_sensitive_facts, screen_summary
 
 
 def per_fact_results(*args, **kwargs):
@@ -2634,6 +2634,21 @@ def _drain_entries(state: "AgentState", client, queue: PendingStoreQueue, entrie
     return resolved_stored + _drain_ready_entries(state, client, queue, entries)
 
 
+def _screen_queued(fact: dict):
+    """The sensitive-data check of one queued entry: ``(result, metadata)``.
+    Raises on an entry of a shape nothing writes."""
+    text, reasoning = fact.get("text") or "", fact.get("reasoning")
+    if not isinstance(text, str) or not isinstance(reasoning or "", str):
+        raise TypeError("queued text or reason is not a string")
+    res, meta = screen_summary(text, fact.get("extra_metadata"))
+    if res.is_allow:
+        entities = [e if isinstance(e, dict) else vars(e) for e in fact.get("entities") or []]
+        res = check_memory(
+            text, reasoning, [str(e[key]) for e in entities for key in ("name", "role") if e.get(key)],
+        )
+    return res, meta
+
+
 def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, entries: list[dict]) -> int:
     recent: list[dict] = []
     fetch = getattr(client, "fetch_recent_facts", None)
@@ -2654,12 +2669,31 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
     to_store: list[dict] = []
     to_store_entries: list[dict] = []
     to_store_old: list[Optional[str]] = []  # fact each queued UPDATE replaces (internal#804)
+    odd: list[dict] = []
+    unchecked: list[dict] = []
+    sensitive = 0
     for entry in entries:
         fact = dict(entry["fact"])
         old_id = fact.pop("existingFactId", None)
         if not isinstance(old_id, str) or not old_id:
             old_id = None
         _decode_legacy_queued_importance(fact)
+        # An older version can have queued it with fewer checks (#1042).
+        try:
+            res, meta = _screen_queued(fact)
+        except Exception as e:
+            logger.warning("pending store: cannot check a queued entry (%s)", type(e).__name__)
+            odd.append(entry)  # alone: it must not stop the others
+            continue
+        if FILTER_ERROR_CATEGORY in str(res.category):
+            unchecked.append(entry)  # the check did not run: keep, no try counted
+            continue
+        if not res.is_allow:
+            logger.info("pending store: dropping queued fact: sensitive (category=%s)", res.category)
+            sensitive += 1
+            continue
+        if fact.get("extra_metadata"):
+            fact["extra_metadata"] = meta
         if _is_session_crystal(fact):
             # Stored the way session_debrief stores it: forget scrub per
             # sentence, no write gate, no embedding (#749).
@@ -2711,6 +2745,15 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
     to_store = [fact for _, fact in kept]
     to_store_entries = [to_store_entries[i] for i, _ in kept]
     to_store_old = [to_store_old[i] for i, _ in kept]
+    if unchecked:
+        queue.put_back(unchecked)
+    if odd:
+        _retry_later(queue, odd)
+    if sensitive:
+        state.push_quota_notice(
+            f"TotalReclaw: {sensitive} waiting memory(ies) were not stored because they hold "
+            "sensitive data."
+        )
     if not to_store:
         return 0
 
@@ -3026,6 +3069,10 @@ def session_debrief(
             # this is a no-op when there's no active session.
             if not crystal.session_id and (session_id or state.session_id):
                 crystal.session_id = session_id or state.session_id
+            # The same rule as in ``screen_summary``, also for the id set here.
+            if crystal.session_id and (checked := pii_check(crystal.session_id)).decision == "block":
+                logger.info("Session Crystal: session id left out (category=%s)", checked.category)
+                crystal.session_id = ""
             fields = {
                 "importance": crystal.importance / 10.0,
                 "fact_type": "summary",
