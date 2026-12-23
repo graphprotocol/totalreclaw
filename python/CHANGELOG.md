@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Memories hold calendar dates.** The extraction LLM is now told when the conversation took place, so "the dentist is tomorrow" is saved with the date instead of "tomorrow". This covers automatic extraction, the pre-compaction pass, the session summary and imports.
+  - The date is the day of the last turn, not the day the memories are saved: a queued batch, an idle conversation and an imported chat keep their own date. The queue now records the time of the last turn; before, it recorded when the batch was queued. An import without a readable timestamp gets no date.
+  - Time the computer slept now counts as silence, so yesterday's messages are saved with yesterday's date before today's first turn joins them.
+  - The day is the user's: the `timezone` set in Hermes, else the machine's.
+  - Uses core `conversation_date_note` when the installed `totalreclaw-core` has it, else a local copy with the same text (`tests/parity/fixtures/conversation-date-note-v1.json`).
+  - Known limits: one date per saved batch, so in a chat that runs past midnight the messages from before midnight get the later day. A batch queued by an older version has only the time it was queued. Memories saved before this keep their old words.
+
 ### Security
 
 - Import tools accept only a plain import id.
@@ -44,6 +53,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Every Hermes write path now checks the forgotten list directly before it writes (#934).** Auto-extraction, queued writes, session summaries, imports, the built-in memory copy, internal notes, recrystallize and `totalreclaw_remember`. A session summary is cleaned first. A note about a forget request is not stored. Internal writes never take an entry off the forgotten list. Recrystallize does not touch a session that holds a matching fact, and lists it by id, also in the dry run; the other sessions run. A queued fact that is already on chain is removed only when it restates a forgotten one. Forgetting itself still removes one memory. Needs a `totalreclaw-core` with the #934 functions: with an older one the client does not load. The import summary counts these facts with the ones already stored.
 - **When a text holds more than three forgotten facts, the question says how many (#934).** The answer lists one of them and `restates_total`; a yes takes only the listed one off the forgotten list.
 - **An explicit save asks before it stores a forgotten fact that sits inside a longer text (#934).** A save that reads as a forget request now says why nothing was stored, and can be confirmed in a later turn. A queued fact that already reached the chain is compared by meaning too.
+- **A new memory no longer erases a different one as often.** When the same-fact judge said a new fact updates a stored one, the stored one was deleted. In test conversations about one in four of those were two separate facts ("uses the Calm app" and "plans to try Headspace"). The client now asks the LLM a second question before it deletes: did this change, or are these two facts? If they are two facts, both are kept.
+  - Measured on 338 pairs the judge or a person had marked as an update, with GLM-5.3-flash and Claude Haiku 4.5: it stops 50 of 68 wrong deletions with either model. It also blocks 4 (GLM) or 10 (Haiku) of 220 correct ones, which leaves the old and the new fact side by side.
+  - One more short LLM call per update: at most 4 per cycle, next to the 8 judge calls and inside the same 20 seconds. Without a clear answer the fact is replaced, as before. `TOTALRECLAW_SAME_FACT_JUDGE=off` turns this off with the judge.
+  - The cycle summary line shows `kept-both=N` when it happened, and `unchecked=N` for replacements made without the question because a limit was reached.
+  - Not covered: a new fact that says most of an old one but leaves out a detail still replaces it.
 - **A fact such as "User wants removal of the asbestos roof" is no longer refused as a forget request (#934).** "Removal / deletion / erasure of" now counts only when the same sentence names a memory, in core and in the Python copy. "Entries" also counts as such a word.
 
 ### Changed
