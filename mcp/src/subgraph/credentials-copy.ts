@@ -155,22 +155,32 @@ export function removeOwnCopy(credentialsPath: string, copy: string, written: Wr
   }
 }
 
-/** Copies of old files, oldest first. Never the file that `credentialsPath` is. */
-export function listCredentialCopies(credentialsPath: string): string[] {
+/**
+ * Copies of old files, also of Hermes' `.bak`, by name. Never the file that
+ * `credentialsPath` is. Undefined when the folder cannot be read.
+ */
+export function listCredentialCopies(credentialsPath: string): string[] | undefined {
   const dir = path.dirname(credentialsPath);
-  const prefix = `${path.basename(credentialsPath)}.replaced-`;
+  const base = path.basename(credentialsPath);
+  const prefixes = [`${base}.replaced-`, `${base}.bak.replaced-`];
+  let names: string[];
+  let current: fs.Stats;
   try {
-    const current = fs.statSync(credentialsPath);
-    return fs
-      .readdirSync(dir)
-      .filter((n) => n.startsWith(prefix) && COPY_STAMP.test(n.slice(prefix.length)))
-      .sort()
-      .map((n) => path.join(dir, n))
-      .filter((copy) => {
+    names = fs.readdirSync(dir);
+    current = fs.statSync(credentialsPath);
+  } catch {
+    return undefined;
+  }
+  return names
+    .filter((n) => prefixes.some((p) => n.startsWith(p) && COPY_STAMP.test(n.slice(p.length))))
+    .sort()
+    .map((n) => path.join(dir, n))
+    .filter((copy) => {
+      try {
         const stat = fs.lstatSync(copy);
         return stat.isFile() && !sameFile(stat, current);
-      });
-  } catch {
-    return [];
-  }
+      } catch {
+        return false; // Gone since the folder was read.
+      }
+    });
 }
