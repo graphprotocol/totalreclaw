@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [3.5.0] - unreleased
 
+### Security
+
+- **The local decision log no longer holds readable memory text (#1020).** A replaced memory in `~/.totalreclaw/decisions.jsonl` is stored encrypted with the vault key (`loser_claim_enc`). Rows written before are encrypted when the plugin derives its keys and on the next write. `tr forget` and `memory_forget` remove the rows that hold the forgotten memory, including a copy under an older id. `tr forget --json` and the tool answer count the rows that could not be opened (`decision_log_rows_not_opened`), and a failed encryption or removal is logged by its error name. The file is 0600. Known limits: rows carry no account, so on a machine with two accounts, rows encrypted for one cannot be read back by the other; there is no lock between processes.
+
 ### Removed
 
 - **`openclaw totalreclaw onboard --emit-phrase` is removed: a command must never print the phrase (#984).** The flag put the recovery phrase in the command output, so an agent with a shell could read it into the model's context. `onboard` now also refuses to run when its input or output is not a terminal, or in a shell that carries OpenClaw's marker (`OPENCLAW_SHELL`, set by its exec tool, TUI and ACP client), so the interactive wizard does not print the phrase into a pipe or an agent's context. You find your phrase in `credentials.json`. For agent-driven setup use the gateway route `/plugin/totalreclaw/pair/init`. The check of the built files is stricter. The unused `generate-mnemonic` script, which printed a new phrase when run, is no longer in the package. Passing the old flag is an "unknown option" error.
