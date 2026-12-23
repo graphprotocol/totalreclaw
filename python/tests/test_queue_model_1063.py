@@ -68,6 +68,10 @@ def _queued(env):
     return pending_drain.drain_pending("0xabc", path=env.path, with_meta=True, vault=QUEUE_VAULT)
 
 
+def _sessions(env):
+    return [json.loads(line).get("session_id") for line in queue_text(env.path).splitlines()]
+
+
 def _notice(env):
     return env.state.get_quota_warning() or ""
 
@@ -81,7 +85,8 @@ def test_queued_conversations_wait_while_the_model_cannot_be_used(env, answer):
     debrief.assert_not_called()
     assert "wait" in _notice(env) and "caught up" not in _notice(env)
     # No model: one call and stop. An outage is tried again a few times.
-    assert len(env.llm_calls) == (6 if answer == "outage" else 1)
+    # A refusal can be about one conversation: up to three are tried.
+    assert len(env.llm_calls) == {"outage": 6, "unavailable": 1}.get(answer, 3)
     left = _queued(env)
     assert [b["attempts"] for b in left] == [4, 4, 4] and all(b["crystal"] for b in left)
 
@@ -105,13 +110,6 @@ def test_one_notice_however_often_the_queue_is_tried(env):
     env.state.clear_quota_warning()
     _work(env)
     assert _notice(env) == ""
-
-
-def test_a_refused_conversation_does_not_hold_up_the_others(env):
-    env.answer = "error"
-    _queue(2)
-    _work(env)
-    assert [b["session_id"] for b in _queued(env)] == ["s1", "s0"]
 
 
 def test_the_session_start_drain_without_a_worker_keeps_the_queue(env, monkeypatch):
@@ -239,3 +237,63 @@ def test_outages_do_not_use_up_the_tries_of_a_cut_off_reply(env, caplog):
             env.turn()
             env.run()
     assert "gave up" not in caplog.text
+
+
+# -- #1098 ------------------------------------------------------------------------
+
+
+def _refusing(env, bad):
+    real = env.fake_llm
+
+    async def llm(messages, *a, outcome=None, **k):
+        env.answer = "error" if messages[0]["content"].split()[0] in bad else "ok"
+        return await real(messages, *a, outcome=outcome, **k)
+
+    return patch("totalreclaw.agent.lifecycle.extract_facts_llm", new=llm)
+
+
+@pytest.mark.parametrize("inline", [False, True], ids=["worker", "inline"])
+def test_refused_conversations_do_not_hide_a_good_one_and_are_dropped(env, inline):
+    def run():
+        if not inline:
+            return _work(env)
+        return hooks._drain_into_state(
+            env.state, pending_drain.claim_pending("0xabc", vault=QUEUE_VAULT))
+
+    _queue(2)
+    pending_drain.enqueue_messages(
+        "0xabc", [{"role": "user", "content": f"good {USER4}"}], session_id="good", vault=QUEUE_VAULT)
+    with _refusing(env, {"0", "1"}):
+        assert run() > 0
+        assert _sessions(env) == ["s0", "s1"]
+        for _ in range(2):
+            env.state.clear_quota_warning()
+            pending_drain.enqueue_messages(
+                "0xabc", [{"role": "user", "content": f"good {USER4}"}], vault=QUEUE_VAULT)
+            run()
+    assert _queued(env) == [] and "was dropped" in _notice(env)
+
+
+def test_refused_conversations_are_kept_when_nothing_lands(env):
+    _queue(5)
+    env.answer = "error"
+    for _ in range(4):
+        _work(env)
+    assert len(env.llm_calls) == 12 and len(_queued(env)) == 5
+
+
+@pytest.mark.parametrize("answer", [*NO_MODEL, None, "skipped"])
+def test_a_suppressed_save_is_not_lost_when_the_model_stops(env, answer):
+    env.turn()
+    env.run()
+    assert env.state._extraction_works is True
+    env.answer = answer
+    env.turn()
+    env.run()
+    assert env.state._extraction_works is False
+    if answer != "skipped":
+        for _ in range(3):
+            env.turn()
+            env.run()
+        kept = sum(len(b["messages"]) for b in _queued(env)) + len(env.state.get_unprocessed_messages())
+        assert kept == 8

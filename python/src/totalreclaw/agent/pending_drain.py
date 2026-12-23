@@ -766,6 +766,39 @@ def discard_record(
     return _change(token, path, vault, lambda r: None)
 
 
+#: Answers that can be about one conversation: the drain goes on with the next
+#: batch, up to ``REFUSED_IN_A_ROW`` of them.
+REFUSALS = ("error", "empty")
+REFUSED_IN_A_ROW = 3
+#: A batch refused in this many runs in which another batch landed is dropped.
+REFUSED_RUNS = 3
+REFUSED_NOTICE = (
+    "TotalReclaw: the model refused a waiting conversation several times while others worked. "
+    "It was dropped and will not be added to memory."
+)
+
+
+def count_refusal(
+    token: str, path: Optional[Path] = None, vault: Optional[LocalVault] = None,
+) -> bool:
+    """Count one run in which the batch was refused while another landed.
+    ``True`` when that was the last one and the batch was dropped."""
+    dropped: list = []
+
+    def edit(r: dict) -> Optional[dict]:
+        refused = r.get("refused")
+        refused = (refused if isinstance(refused, int) else 0) + 1
+        if refused >= REFUSED_RUNS:
+            dropped.append(True)
+            return None
+        return {**r, "refused": refused}
+
+    stored = _change(token, path, vault, edit)
+    if stored and dropped:
+        logger.warning("TotalReclaw: dropped a batch the model refused in %d runs", REFUSED_RUNS)
+    return bool(stored and dropped)
+
+
 def release_record(
     token: str, path: Optional[Path] = None, vault: Optional[LocalVault] = None,
     attempts: Optional[int] = None, to_back: bool = False,

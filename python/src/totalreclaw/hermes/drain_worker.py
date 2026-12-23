@@ -46,6 +46,10 @@ from totalreclaw.agent.pending_drain import (
     pending_summary,
     release_record,
     take_dropped_notice,
+    count_refusal,
+    REFUSALS,
+    REFUSED_IN_A_ROW,
+    REFUSED_NOTICE,
 )
 
 logger = logging.getLogger(__name__)
@@ -289,6 +293,8 @@ class DrainWorker:
         retries = 0
         landed = 0
         first = True
+        refused: list[str] = []  # batches the model refused in this run
+        in_a_row = 0
         try:
             while not self._stop.is_set():
                 client = live_state.get_client()
@@ -309,11 +315,20 @@ class DrainWorker:
                         break
                     continue
                 first = False
-                outcome = self._drain_one(live_state, owners)
+                outcome = self._drain_one(live_state, owners, skip=refused)
                 if outcome is None:
                     break
-                n, ok, why = outcome
+                n, ok, why, token = outcome
                 landed += n
+                if why in REFUSALS:
+                    # Maybe that conversation only: go on with the next one.
+                    refused.append(token)
+                    in_a_row += 1
+                    if in_a_row >= REFUSED_IN_A_ROW:
+                        break
+                    continue
+                if ok:
+                    in_a_row = 0
                 if why is not None and why != "outage":
                     break  # no working model: the batches stay queued
                 if not ok:
@@ -329,12 +344,18 @@ class DrainWorker:
             logger.warning("TotalReclaw: pending-drain worker stopped: %s", exc)
         finally:
             if landed:
+                for token in refused:
+                    if count_refusal(token, vault=_local_vault(live_state)):
+                        live_state.push_quota_notice(REFUSED_NOTICE)
                 self._notify(live_state, landed)
         return landed
 
-    def _drain_one(self, live_state, owners) -> Optional[tuple[int, bool, Optional[str]]]:
+    def _drain_one(
+        self, live_state, owners, skip: tuple = (),
+    ) -> Optional[tuple[int, bool, Optional[str], str]]:
         """Take the oldest batch and extract it on a dedicated state.
-        ``None`` when the queue was empty; else ``(landed, ok, why)`` where
+        ``None`` when the queue was empty or its next batch is in ``skip``; else
+        ``(landed, ok, why, token)`` where
         ``ok`` is False when the batch is still queued (reads paused, no working
         model) and ``why`` is the model's outcome when that is the reason."""
         from totalreclaw.agent.lifecycle import _local_vault
@@ -343,6 +364,10 @@ class DrainWorker:
         vault = _local_vault(live_state)
         batches = claim_pending(owners, limit=1, vault=vault)
         if not batches:
+            return None
+        token = batches[0]["token"]
+        if token in skip:  # already refused in this run: nothing else is left
+            release_record(token, vault=vault)
             return None
         wstate = make_worker_state(live_state)
         self._claim = (batches[0]["token"], vault)
@@ -370,7 +395,7 @@ class DrainWorker:
         logger.info(
             "pending-extract: drained 1, %d left, oldest %dm", left, _oldest_minutes(oldest),
         )
-        return landed, ok, why
+        return landed, ok, why, token
 
     @staticmethod
     def _notify(live_state, landed: int) -> None:

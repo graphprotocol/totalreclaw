@@ -145,14 +145,15 @@ def test_zero_facts_marks_processed():
     assert env.state._extraction_outage_streak == 0
 
 
-def test_non_outage_error_marks_processed(pending_path):
+def test_non_outage_error_keeps_the_window_like_an_outage(pending_path):
     env = _OutageEnv()
     env.error = True
-    env.turn()
-    assert env.run() == []
-    assert not env.state.has_unprocessed_messages()
-    assert env.state._extraction_outage_streak == 0
-    assert not queue_file(pending_path).exists()
+    for i in range(3):
+        env.turn()
+        assert env.run() == []
+        assert env.state.has_unprocessed_messages() is (i < 2)
+    (b,) = _drained(pending_path)
+    assert b["attempts"] == 0 and len(b["messages"]) == 6
 
 
 def test_outage_moves_to_queue_after_live_retries(pending_path):

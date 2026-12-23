@@ -52,6 +52,10 @@ from totalreclaw.agent.pending_drain import (
     holding as _holding_claim,
     release_record,
     take_dropped_notice,
+    count_refusal,
+    REFUSALS,
+    REFUSED_IN_A_ROW,
+    REFUSED_NOTICE,
 )
 from totalreclaw.agent.recall import auto_recall
 from totalreclaw.pii import note_turn_completed as _pii_note_turn_completed
@@ -843,7 +847,9 @@ def _drain_into_state(state: "PluginState", batches: list, more=None) -> int:
     total = 0
     try:
         total = _drain_batches(state, batches, more)
-        if isinstance(getattr(state, "_extraction_give_back", None), str):
+        if getattr(state, "_extraction_refused", None) or isinstance(
+            getattr(state, "_extraction_give_back", None), str
+        ):
             _tell_waiting(state)
         dropped = take_dropped_notice()
         if dropped:
@@ -926,6 +932,9 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
     )
     total = 0
     idx = -1
+    refused: list[str] = []  # batches the model refused in this pass
+    in_a_row = 0
+    _set_flag(state, "_extraction_refused", refused)
     while True:
         idx += 1
         if idx > 0 and deadline - _clock() < _stage_estimate("extract"):
@@ -988,7 +997,18 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
 
         why = getattr(state, "_extraction_give_back", None)
         if isinstance(why, str):
-            for token in tokens[idx:]:
+            rest = tokens[idx:]
+            if why in REFUSALS:
+                # Maybe this conversation only: go on with the next one.
+                release_record(tokens[idx], vault=_local_vault(state), to_back=True)
+                refused.append(tokens[idx])
+                in_a_row += 1
+                if isolate:
+                    state.clear_messages()
+                    if in_a_row < REFUSED_IN_A_ROW:
+                        continue
+                rest = tokens[idx + 1:]
+            for token in rest:
                 release_record(
                     token, vault=_local_vault(state),
                     # A request that fails may fail for this conversation
@@ -1036,9 +1056,15 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
         # A batch that was queued again (reads still paused) has not landed.
         if not requeued:
             total += added
+            in_a_row = 0
 
         if isolate:
             state.clear_messages()
+
+    if total:
+        for token in refused:
+            if count_refusal(token, vault=_local_vault(state)):
+                state.push_quota_notice(REFUSED_NOTICE)
 
     return total
 
