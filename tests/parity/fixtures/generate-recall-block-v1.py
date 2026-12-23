@@ -53,13 +53,13 @@ def reads_as_tag(after: str) -> bool:
     i = 0
     while i < len(after) and (after[i] in "/\\" or ord(after[i]) in _SPACE | _INVISIBLE):
         i += 1
-    visible = []
-    while i < len(after) and len(visible) < 9:
+    word = ""
+    while i < len(after) and len(word) < 8:
         if ord(after[i]) not in _INVISIBLE:
-            visible.append(after[i])
+            word += after[i].lower() if after[i].isascii() else after[i]
         i += 1
-    word = "".join(c.lower() if c.isascii() else c for c in visible[:8])
-    return word == "memories" and (len(visible) < 9 or visible[8] not in _WORD_AFTER)
+    # The very next character, invisible or not, decides where the word ends.
+    return word == "memories" and not (i < len(after) and after[i] in _WORD_AFTER)
 
 
 def neutralize(text: str) -> str:
@@ -114,7 +114,7 @@ NEUTRALIZE = [
     ("slash_only", "</ <"),
     ("cut_name", "</memorie"),
     ("longer_word", "<memoriesx> <memories_2> </memories9>"),
-    ("longer_word_after_invisible", "</memories\u200bx"),
+    ("invisible_then_letter_after_name", "</memories\u200bx <memories\u200bnote> </memories\u202ex>"),
     ("hyphen_after_name", "<memories-extra>"),
     ("non_ascii_after_name", "<memories\u00e9>"),
     ("non_ascii_around", "\u00e9</memories>\U0001f600"),
@@ -185,8 +185,17 @@ def bad_item_cases() -> list:
         }
         for name, bad in BAD_ITEMS
     ]
-    for name, raw in (("only_bad_items", f"[{BAD_ITEMS[0][1]}]"), ("not_an_array", '{"text":"x"}'), ("not_json", "[")):
+    nothing = (
+        ("only_bad_items", f"[{BAD_ITEMS[0][1]}]"),
+        ("not_an_array", '{"text":"x"}'),
+        ("not_json", "["),
+        ("not_json_words", "not json"),
+        ("null_document", "null"),
+    )
+    for name, raw in nothing:
         cases.append({"name": name, "items_json": raw, "now_unix": NOW, "wrapped": ""})
+    # An item with no fields is read, with empty strings and no date.
+    cases.append({"name": "empty_object", "items_json": "[{}]", "now_unix": NOW, "wrapped": wrapped([item("", "")], NOW)})
     return cases
 
 

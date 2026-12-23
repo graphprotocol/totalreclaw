@@ -138,16 +138,17 @@ fn is_invisible(c: char) -> bool {
 
 /// Whether the text after a `<` reads as the wrapper's tag: past any spaces,
 /// slashes and invisible characters comes the word "memories" (ASCII
-/// case-insensitive, invisible characters inside it ignored), and no ASCII
-/// letter, digit or `_` right after it.
+/// case-insensitive, invisible characters inside it ignored), and the very next
+/// character is no ASCII letter, digit or `_`.
 fn reads_as_recall_tag(after: &str) -> bool {
     let mut rest = after
         .chars()
-        .skip_while(|&c| matches!(c, '/' | '\\') || c.is_whitespace() || is_invisible(c))
-        .filter(|&c| !is_invisible(c));
-    "memories"
-        .chars()
-        .all(|want| rest.next().is_some_and(|c| c.eq_ignore_ascii_case(&want)))
+        .skip_while(|&c| matches!(c, '/' | '\\') || c.is_whitespace() || is_invisible(c));
+    let named = "memories".chars().all(|want| {
+        rest.find(|&c| !is_invisible(c))
+            .is_some_and(|c| c.eq_ignore_ascii_case(&want))
+    });
+    named
         && !rest
             .next()
             .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
