@@ -97,6 +97,7 @@
 // with no env or net token, so this file's scanner-clean posture is unchanged
 // (memory-runtime.ts already makes the same runtime import — see its l.68).
 // ---------------------------------------------------------------------------
+import { RECALL_MARKS } from './recall-block.js';
 import type { TrForgetFn } from './forget-runtime.js';
 import {
   parseEntity,
@@ -428,6 +429,7 @@ export function createMemorySearchTool(runtime: TrMemoryPluginRuntimeLike): Agen
         // TR's adapter is its own backend; we report provider:'totalreclaw'
         // so the agent's diagnostics attribute hits correctly.
         return jsonResult({
+          ...RECALL_MARKS,
           results,
           provider: 'totalreclaw',
           mode: 'builtin',
@@ -528,7 +530,7 @@ export function createMemoryGetTool(runtime: TrMemoryPluginRuntimeLike): AgentTo
           ...(from !== undefined ? { from } : {}),
           ...(lines !== undefined ? { lines } : {}),
         });
-        return jsonResult(result);
+        return jsonResult({ ...RECALL_MARKS, ...result });
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         return jsonResult({ path: relPath, text: '', disabled: true, error: msg });
@@ -734,6 +736,8 @@ export function createMemorySaveTool(store: TrMemorySaveFn): AgentToolLike {
             ? `Saved ${result.stored} memor${result.stored === 1 ? 'y' : 'ies'} to the encrypted vault.`
             : result.message ?? 'Nothing was written.';
         return jsonResult({
+          // The answer quotes a stored memory.
+          ...(result.details?.existing_text !== undefined ? RECALL_MARKS : {}),
           ok: result.ok,
           stored: result.stored,
           ...(result.action ? { action: result.action } : {}),
@@ -1104,7 +1108,8 @@ export function createMemoryForgetTool(forget: TrForgetFn): AgentToolLike {
       const raw = asParamsRecord(params);
       const id = resolveMemoryId(raw);
       if (!id) return jsonResult({ deleted: false, error: 'memory_forget requires a "memory_id".' });
-      return jsonResult(await forget(id, raw.confirm_token));
+      // The answer can quote stored memories.
+      return jsonResult({ ...RECALL_MARKS, ...(await forget(id, raw.confirm_token)) });
     },
   };
 }
