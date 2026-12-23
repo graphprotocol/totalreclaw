@@ -173,7 +173,7 @@ fn parse_gemini_json(content: &str) -> ParseResult {
         Ok(v) => v,
         Err(e) => {
             r.errors
-                .push(format!("Failed to parse Gemini MyActivity JSON: {e}"));
+                .push(format!("Failed to parse Gemini MyActivity JSON: {}", crate::forget_guard::json_place(&e)));
             return r;
         }
     };
@@ -719,8 +719,8 @@ mod wasm_bindings {
 #[cfg(feature = "python")]
 #[pyo3::prelude::pyfunction]
 #[pyo3(name = "parse_gemini")]
-fn py_parse_gemini(input: &str) -> pyo3::PyResult<String> {
-    let result = parse_gemini(input);
+fn py_parse_gemini(input: &pyo3::Bound<'_, pyo3::types::PyString>) -> pyo3::PyResult<String> {
+    let result = parse_gemini(&crate::python::lossy(input));
     serde_json::to_string(&result)
         .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))
 }

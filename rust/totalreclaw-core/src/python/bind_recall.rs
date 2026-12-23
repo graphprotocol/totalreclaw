@@ -9,12 +9,6 @@ use super::*;
 // Recall context formatter
 // ---------------------------------------------------------------------------
 
-/// The items JSON. Refused with a fixed message when it is not valid Unicode:
-/// the standard error would quote every memory in it.
-fn input<'a>(value: &'a Bound<'_, PyString>) -> PyResult<&'a str> {
-    crate::python::secret_str(value, "invalid input: not valid Unicode")
-}
-
 /// Unix seconds → ``"YYYY-MM-DD"`` (UTC).
 ///
 /// Returns an empty string for ``0``, negative values, or any value that
@@ -61,7 +55,7 @@ pub(crate) fn py_format_recall_context(
 #[pyfunction]
 #[pyo3(name = "neutralize_recall_tags")]
 pub(crate) fn py_neutralize_recall_tags(text: &Bound<'_, PyString>) -> String {
-    recall_context::neutralize_recall_tags(&text.to_string_lossy())
+    recall_context::neutralize_recall_tags(&crate::python::lossy(text))
 }
 
 /// ``format_recall_context`` wrapped as data, with the wrapper tags escaped in
@@ -135,7 +129,8 @@ pub(crate) fn py_confirm_indexed_query() -> &'static str {
 /// fact is indexed AND active.
 #[pyfunction]
 #[pyo3(name = "confirm_indexed_parse")]
-pub(crate) fn py_confirm_indexed_parse(response_json: &str) -> PyResult<bool> {
+pub(crate) fn py_confirm_indexed_parse(response_json: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<bool> {
+    let response_json = input(response_json)?;
     confirm::parse_indexed_response(response_json).map_err(to_pyerr)
 }
 
@@ -197,7 +192,8 @@ pub(crate) fn py_confirm_lookup_query() -> &'static str {
 /// unreadable response or a bad id / owner.
 #[pyfunction]
 #[pyo3(name = "confirm_lookup_parse")]
-pub(crate) fn py_confirm_lookup_parse(owner: &str, id: &str, response_json: &str) -> PyResult<&'static str> {
+pub(crate) fn py_confirm_lookup_parse(owner: &str, id: &str, response_json: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<&'static str> {
+    let response_json = input(response_json)?;
     confirm::parse_lookup_response(owner, id, response_json)
         .map(|s| s.as_str())
         .map_err(to_pyerr)
@@ -209,6 +205,7 @@ pub(crate) fn py_confirm_lookup_parse(owner: &str, id: &str, response_json: &str
 /// ``confirm_lookup_parse``.
 #[pyfunction]
 #[pyo3(name = "select_fact_row")]
-pub(crate) fn py_select_fact_row(owner: &str, id: &str, response_json: &str) -> PyResult<Option<String>> {
+pub(crate) fn py_select_fact_row(owner: &str, id: &str, response_json: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<Option<String>> {
+    let response_json = input(response_json)?;
     confirm::select_fact_row(owner, id, response_json).map_err(to_pyerr)
 }

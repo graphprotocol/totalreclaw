@@ -345,7 +345,7 @@ pub fn wasm_build_decision_log_entries(
 #[wasm_bindgen(js_name = "filterShadowMode")]
 pub fn wasm_filter_shadow_mode(actions_json: &str, mode: &str) -> Result<String, JsError> {
     let actions: Vec<claims::ResolutionAction> = serde_json::from_str(actions_json)
-        .map_err(|e| JsError::new(&format!("invalid actions JSON: {}", e)))?;
+        .map_err(|e| JsError::new(&format!("invalid actions JSON: {}", crate::forget_guard::json_place(&e))))?;
     let filtered = contradiction::filter_shadow_mode(actions, mode);
     serde_json::to_string(&filtered).map_err(|e| JsError::new(&e.to_string()))
 }
