@@ -3682,7 +3682,7 @@ const plugin = {
               text: `Restart request acknowledged but the gateway didn't accept it (${msg}). Try \`docker restart <container>\` if running in Docker.`,
             };
           }
-          return { text: 'Restarting OpenClaw. If it is not back in a few seconds, restart it.' };
+          return { text: 'Restarting OpenClaw. This can take a minute or two. If it is not back then, restart it.' };
         },
       });
     }
