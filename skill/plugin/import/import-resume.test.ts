@@ -203,7 +203,21 @@ async function parent(): Promise<void> {
     // A config that the plugin has to patch, so that a restart is wanted.
     fs.mkdirSync(path.join(home, '.openclaw'));
     fs.writeFileSync(path.join(home, '.openclaw', 'openclaw.json'), '{}');
+    // A readable flush file of an older release (#1025).
+    const flush = path.join(home, '.openclaw', 'workspace', '.totalreclaw', 'flush');
+    fs.mkdirSync(flush, { recursive: true });
+    const old = path.join(flush, '2026-07-01.jsonl');
+    fs.writeFileSync(old, 'x\n');
+    fs.chmodSync(old, 0o644);
     const err = await run(home, ['plugin', mode]);
+    const told = fs.existsSync(path.join(home, '.totalreclaw', 'old-flush-files-told'));
+    const tidied = (fs.statSync(old).mode & 0o777) === 0o600;
+    // A command must not use up the one notice.
+    assert(
+      mode === 'gateway' ? tidied && told : !tidied && !told,
+      `${mode}: old flush files are ${mode === 'gateway' ? 'made private and named' : 'left to the gateway'}`,
+      `tidied=${tidied} told=${told}`,
+    );
     const want = mode === 'gateway' ? /resumed=1 poller=1 restarts=1/ : /resumed=0 poller=0 restarts=0/;
     assert(want.test(err), `${mode}: ${mode === 'gateway' ? 'resumes the import and polls' : 'starts no background work'}`, err);
     fs.rmSync(home, { recursive: true, force: true });

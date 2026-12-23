@@ -143,7 +143,7 @@ import {
   readClaimFromBlob,
   blobIsPinned,
 } from './claims-helper.js';
-import { parseAllowSensitive, screenExplicit } from './pii.js';
+import { blockedDebriefItem, parseAllowSensitive, screenDebrief, screenExplicit } from './pii.js';
 import { ForgottenGate, ForgottenList, checkWrite, mayForget, mustDrop } from './forget/guard.js';
 import { batchFailure, isForgotten, prepareSummary, removalFailure, reportBatches, sendFactGroups, submitRewrite, writeFailure, type FactGroup, type FactResult, type SummaryDeps, type WriteFailure } from './forget/write-path.js';
 
@@ -1696,6 +1696,7 @@ async function handleDebriefSubgraph(
   args: unknown,
 ): Promise<{ content: Array<{ type: string; text: string }> }> {
   const input = args as Record<string, unknown>;
+  const allowSensitive = parseAllowSensitive(input?.allow_sensitive);
 
   // ── Crystal path (am-1, preferred) ──────────────────────────────────────
   if (input?.crystal !== undefined) {
@@ -1723,6 +1724,12 @@ async function handleDebriefSubgraph(
     if (filesAffected.length > 0) crystalMetadata.files_affected = filesAffected;
     if (typeof raw?.session_id === 'string' && raw.session_id) crystalMetadata.session_id = raw.session_id;
 
+    // Asked before the summary is embedded or cleaned: a blocked text stops here.
+    const screened = screenDebrief(narrative, crystalMetadata, allowSensitive, input.confirm_token);
+    if (screened.notice) {
+      return { content: [{ type: 'text', text: JSON.stringify({ success: false, ...screened.notice }) }] };
+    }
+
     const forgottenReply = () => ({
       content: [{ type: 'text', text: JSON.stringify({ success: true, stored: 0, skipped_forgotten: 1, crystal: true }) }],
     });
@@ -1735,7 +1742,7 @@ async function handleDebriefSubgraph(
           type: 'summary',
           source: 'derived',
           importance,
-          metadata: crystalMetadata,
+          metadata: screened.metadata,
         }),
       );
       if (!prepared) return forgottenReply();
@@ -1748,7 +1755,7 @@ async function handleDebriefSubgraph(
       const batchResult = await sendTracked(state, [factPayload], undefined, { blocked: forgotten });
       console.error(`Crystal debrief stored (tx=${batchResult.txHash.slice(0, 10)}...)`);
       return {
-        content: [{ type: 'text', text: JSON.stringify({ success: batchResult.success, stored: batchResult.success ? 1 : 0, fact_id: factId, tx_hash: batchResult.txHash, crystal: true }) }],
+        content: [{ type: 'text', text: JSON.stringify({ success: batchResult.success, stored: batchResult.success ? 1 : 0, fact_id: factId, tx_hash: batchResult.txHash, crystal: true, ...(screened.removed ? { removed_sensitive: screened.removed } : {}) }) }],
       };
     } catch (error) {
       // Stopped right before the send: it was forgotten meanwhile.
@@ -1784,7 +1791,15 @@ async function handleDebriefSubgraph(
   // #934: items left out because they are about something this process forgot.
   let skippedForgotten = 0;
 
+  const results: Array<{ success: boolean; fact_id: string; tx_hash?: string; error?: string }> = [];
+  let batchError: string | undefined;
+
   for (const item of validated) {
+    const blocked = blockedDebriefItem(item.text, factsInput, allowSensitive, input.confirm_token);
+    if (blocked) {
+      results.push(blocked);
+      continue;
+    }
     try {
       const prepared = await prepareSummary(
         summaryDepsFor(state),
@@ -1807,9 +1822,6 @@ async function handleDebriefSubgraph(
       console.error(`Failed to prepare debrief item: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-
-  const results: Array<{ success: boolean; fact_id: string; tx_hash?: string; error?: string }> = [];
-  let batchError: string | undefined;
 
   const items = pendingFactMeta.map((meta, i) => ({ meta, payload: pendingPayloads[i], record: pendingRecords[i] }));
   const unsent = new Set(items);

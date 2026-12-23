@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-**Needs `@totalreclaw/core` 2.9.0-rc.2 or later** (the complete-forget functions); `package.json` requires it.
+**Needs `@totalreclaw/core` 2.9.0-rc.3 or later** (the complete-forget functions); `package.json` requires it.
 
 ### Fixed
 - **`setup` removes its copy of the old credentials file only when the new file holds the same server address and user id too** (#942).
@@ -10,7 +10,8 @@
 
 ### Security
 - **`show-phrase` and `setup` work only in your own terminal (#984).** `npx @totalreclaw/mcp-server show-phrase` printed the recovery phrase wherever its output went. It now refuses when input or output is not a terminal, and in a shell that OpenClaw or a coding agent marks as its own. It exits with 1 and shows nothing of the phrase. `setup` and `totalreclaw-setup` have the same rule, because they print a new phrase and echo a typed one; pairing in the browser is the other way. Not every shell an agent can reach is marked. When the account file holds no phrase (a keychain marker or a `version: 2` file), `show-phrase` says so instead of printing the marker or asking you to run `setup` again.
-- **The sensitive-data check also covers the reason of a memory.** It looked only at the text. It now checks every free text that is stored: the reason, and in self-hosted mode the type and scope. The reason is also read together with the text. `totalreclaw_remember` asks and names the category; the trajectory poller skips the memory.
+- **The sensitive-data check also covers the reason of a memory.** It looked only at the text. It now checks every free text that is stored: the reason, and in self-hosted mode the type and scope. The reason is also read together with the text. `totalreclaw_remember` asks and names the category and the field; the trajectory poller skips the memory.
+- **`totalreclaw_debrief` runs the sensitive-data check.** A sensitive narrative (or item of `facts`) is not stored: the tool answers like `totalreclaw_remember` and takes the new parameters `allow_sensitive` and `confirm_token`. A sensitive list entry (an outcome, a file name) is removed, the rest of the summary is stored, and the result adds `removed_sensitive`.
 - The trajectory poller counts cut-off replies separately from outages, so an earlier outage no longer uses up the two tries for a cut-off batch.
 - **The local decision log no longer holds readable memory text ([#1020](https://github.com/graphprotocol/totalreclaw/issues/1020)).** A replaced memory in `~/.totalreclaw/decisions.jsonl` is stored encrypted with the vault key (`loser_claim_enc`). Rows written before are encrypted when the server starts with its credentials and on the next write. `totalreclaw_forget` removes the rows that hold the forgotten memory, including a copy under an older id. The file is 0600. Known limits: rows carry no account, so on a machine with two accounts, rows encrypted for one cannot be read back by the other; there is no lock between processes.
 - **A recovery phrase with a wrong BIP-39 checksum is now refused ([#942](https://github.com/graphprotocol/totalreclaw/issues/942), [#926](https://github.com/graphprotocol/totalreclaw/issues/926)).** Such phrases used to produce keys that changed on every restart. The server now starts unconfigured, says why on every tool call, and does not register or write. A phrase in `credentials.json` can be replaced with `totalreclaw_pair` (`replace=true`, confirmed on the pairing page). A phrase in `TOTALRECLAW_RECOVERY_PHRASE` must be removed from the MCP configuration first.

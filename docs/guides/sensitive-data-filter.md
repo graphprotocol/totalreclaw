@@ -25,7 +25,8 @@ The filter works on patterns. It can miss a secret written in an unusual way, so
 
 ## What happens
 
-- **Automatic memory** (Hermes extraction every few turns, the end-of-session summary, mirrors of Hermes' built-in memory tool): anything the filter catches is dropped. In a session summary, a list entry (an outcome, a topic, a file name) is removed on its own; the summary is dropped only when its text or title is caught. Only the category is logged, never the text.
+- **Automatic memory** (Hermes extraction every few turns, the end-of-session summary, mirrors of Hermes' built-in memory tool): anything the filter catches is dropped. In a session summary, a list entry (an outcome, a topic, a file name) is removed on its own; the summary is dropped only when its text or title is caught.
+- **Session summaries the agent writes with `totalreclaw_debrief`** (MCP): a list entry is removed in the same way. If the text itself is a clear match, the agent asks you first. Only the category is logged, never the text.
 - **When you ask the agent to remember something:**
   - a clear match (a valid card number, a checksum-valid recovery phrase, a named password…) is **not stored**. The agent tells you, in the words shown below, and stores it only if you confirm;
   - a weaker match (a hex string with no "private key" label, an SSN-shaped number with no "SSN" label, a failed check digit) is stored, because you asked.
@@ -43,5 +44,6 @@ To store it anyway, tell the agent you really want it saved. The agent then repe
 - Core function: `pii_filter(text)` in `totalreclaw-core`. WASM `piiFilter`, PyO3 `pii_filter`. Both return `{"decision":"allow"}` or `{"decision":"block"|"flag","category":"…","message":"…"}`.
 - Blocked explicit remember result (Hermes): `{"stored": false, "blocked": "sensitive", "category": "…", "message": "…", "override": "allow_sensitive"}`. `category` is one tag, or two joined with ", " when two fields are blocked for different kinds.
 - Contract: [client-consistency spec](../specs/totalreclaw/client-consistency.md#sensitive-data-pii--credential-filter). Test corpus: `tests/parity/pii/corpus.json`.
-- Wired into Hermes and the MCP server (`totalreclaw_remember`, managed and self-hosted, plus the trajectory poller). The OpenClaw plugin and ZeroClaw do not run the filter yet; see Known Gaps in the repository `CLAUDE.md`.
+- MCP `totalreclaw_debrief`: a blocked narrative gives the same result with `"success": false` in front. `removed_sensitive` counts the list entries that were left out.
+- Wired into Hermes and the MCP server (`totalreclaw_remember` and `totalreclaw_debrief`, managed and self-hosted, plus the trajectory poller). The OpenClaw plugin and ZeroClaw do not run the filter yet; see Known Gaps in the repository `CLAUDE.md`.
 - MCP confirmation token: the MCP server has no conversation-turn signal, so a confirm token only needs to be at least 5 seconds old (Hermes requires a completed turn). An agent can therefore confirm without the user; this is a known gap.

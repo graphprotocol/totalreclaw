@@ -315,35 +315,17 @@ assert.ok(
 );
 
 // ---------------------------------------------------------------------------
-// Contract 5: flushPlanResolver is the real buildFlushPlan (not a stub).
-// Returns the documented MemoryFlushPlan shape with all required keys.
+// Contract 5: a flushPlanResolver is registered and returns null (#1025).
+// Without a resolver OpenClaw takes the one of its built-in memory plugin,
+// which writes readable notes to the workspace.
 // ---------------------------------------------------------------------------
 
-const flushPlan = cap.flushPlanResolver({}) as {
-  softThresholdTokens: number;
-  forceFlushTranscriptBytes: number;
-  reserveTokensFloor: number;
-  prompt: string;
-  systemPrompt: string;
-  relativePath: string;
-} | null;
-assert.ok(flushPlan, 'flushPlanResolver must return a plan (not null) with no cfg');
-assert.equal(typeof flushPlan!.softThresholdTokens, 'number', 'softThresholdTokens');
-assert.equal(typeof flushPlan!.forceFlushTranscriptBytes, 'number', 'forceFlushTranscriptBytes');
-assert.equal(typeof flushPlan!.reserveTokensFloor, 'number', 'reserveTokensFloor');
-assert.equal(typeof flushPlan!.prompt, 'string', 'prompt');
-assert.equal(typeof flushPlan!.systemPrompt, 'string', 'systemPrompt');
-assert.equal(typeof flushPlan!.relativePath, 'string', 'relativePath');
-assert.ok(
-  flushPlan!.relativePath.startsWith('.totalreclaw/flush/'),
-  `relativePath must be TR-namespaced, got: ${flushPlan!.relativePath}`,
+assert.equal(typeof cap.flushPlanResolver, 'function', 'the resolver stays registered');
+assert.equal(cap.flushPlanResolver({}), null);
+assert.equal(
+  cap.flushPlanResolver({ cfg: { agents: { defaults: { compaction: { memoryFlush: { enabled: true } } } } } }),
+  null,
 );
-
-// enabled:false in cfg forces null (matches memory-core contract).
-const flushPlanDisabled = cap.flushPlanResolver({
-  cfg: { agents: { defaults: { compaction: { memoryFlush: { enabled: false } } } } },
-}) as unknown;
-assert.equal(flushPlanDisabled, null, 'flushPlanResolver must return null when cfg disables flush');
 
 // ---------------------------------------------------------------------------
 // Contract 6 (#573): when deps.curate is present, registerNativeMemory
