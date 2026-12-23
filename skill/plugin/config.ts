@@ -220,6 +220,8 @@ export const CONFIG = {
   // 3.2.0 onboarding state file — separate from credentials.json so it
   // never contains secrets. Loaded on every plugin init + on every
   // before_tool_call gate check.
+  // The state folder of the other TotalReclaw clients; import does not read it.
+  otherClientStateDir: process.env.TOTALRECLAW_STATE_DIR?.trim() ?? '',
   onboardingStatePath: process.env.TOTALRECLAW_STATE_PATH || path.join(home, '.totalreclaw', 'state.json'),
   // 3.3.0 QR-pairing session store. Separate file from both credentials.json
   // and state.json so the session-store module does not have to touch either

@@ -643,3 +643,41 @@ def test_715_token_is_bound_to_the_conversation(env):
     assert other["stored"] is False and other["confirmation_required"] == "restates_forgotten"
     ok = json.loads(run_sync(tools.remember({"text": VEG, "confirm_token": first["confirm_token"]}, state, session_id="a")))
     assert ok["stored"] is True
+
+
+# -- #945: the user is told when the forget list cannot be written -------------
+
+
+def _busy_lock(path, *a, **kw):
+    from totalreclaw.local_files import LockBusy
+
+    raise LockBusy("busy")
+
+
+def test_945_forget_says_when_the_list_was_not_written(env, monkeypatch):
+    from totalreclaw import local_files
+
+    state, client, vault = env
+    monkeypatch.setattr(local_files, "file_lock", _busy_lock)
+    assert "could not be saved" in _forget(state, "f2")["note"]
+
+
+def test_945_remember_says_when_the_list_was_not_written(env, monkeypatch):
+    from totalreclaw import local_files
+
+    state, client, vault = env
+    assert "note" not in _forget(state, "f2")
+    monkeypatch.setattr(local_files, "file_lock", _busy_lock)
+    assert "could not be written" in _remember_confirmed(state, {"text": VEG})["note"]
+
+
+def test_945_the_next_turn_says_when_facts_are_in_memory_only(env, monkeypatch):
+    from totalreclaw import local_files
+    from totalreclaw.hermes import hooks
+
+    state, client, vault = env
+    with monkeypatch.context() as m:
+        m.setattr(local_files, "file_lock", _busy_lock)
+        client.pending_store.add([{"text": "x"}], reason="not_sent")
+    out = hooks.pre_llm_call(state, user_message="hi", is_first_turn=False)
+    assert "could not be saved" in out["context"]

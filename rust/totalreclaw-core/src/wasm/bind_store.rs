@@ -103,7 +103,7 @@ pub fn wasm_prepare_fact_with_decay_score(
 #[wasm_bindgen(js_name = "buildSingleCalldataFromPrepared")]
 pub fn wasm_build_single_calldata_from_prepared(prepared_json: &str) -> Result<Vec<u8>, JsError> {
     let prepared: store::PreparedFact = serde_json::from_str(prepared_json)
-        .map_err(|e| JsError::new(&format!("Invalid PreparedFact JSON: {}", e)))?;
+        .map_err(|e| JsError::new(&format!("Invalid PreparedFact JSON: {}", crate::forget_guard::json_place(&e))))?;
     Ok(store::build_single_calldata(&prepared))
 }
 
@@ -117,7 +117,7 @@ pub fn wasm_build_batch_calldata_from_prepared(
     prepared_array_json: &str,
 ) -> Result<Vec<u8>, JsError> {
     let prepared: Vec<store::PreparedFact> = serde_json::from_str(prepared_array_json)
-        .map_err(|e| JsError::new(&format!("Invalid PreparedFact array JSON: {}", e)))?;
+        .map_err(|e| JsError::new(&format!("Invalid PreparedFact array JSON: {}", crate::forget_guard::json_place(&e))))?;
     store::build_batch_calldata(&prepared).map_err(|e| JsError::new(&e.to_string()))
 }
 

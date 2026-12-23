@@ -40,7 +40,7 @@ import {
   invalidateMemoryContextCache,
 } from './resources/index.js';
 import { serveTotalReclawStdio, type createTotalReclawServer } from './server-setup.js';
-import { buildRecallResponse } from './recall-format.js';
+import { buildRecallResponse, recallDate } from './recall-format.js';
 import { createRecallTimer } from './recall-timing.js';
 import {
   createCallToolHandler,
@@ -134,7 +134,7 @@ import {
   readClaimFromBlob,
   blobIsPinned,
 } from './claims-helper.js';
-import { parseAllowSensitive, screenExplicit, logLabel } from './pii.js';
+import { parseAllowSensitive, screenExplicit } from './pii.js';
 import { mergeBlockedResults } from './blocked-results.js';
 import {
   isGateStopAction,
@@ -1043,14 +1043,12 @@ async function handleRememberSubgraph(
   const confirmToken = input?.confirm_token;
   const blockedResults: Array<{ index: number; result: Record<string, unknown> }> = [];
   const screenedItems: typeof textsToStore = [];
-  const itemLogText = new Map<(typeof textsToStore)[number], string>();
   for (const [itemIndex, item] of textsToStore.entries()) {
     const screened = screenExplicit(item.text, allowSensitive, confirmToken);
     if (screened.notice) {
       blockedResults.push({ index: itemIndex, result: { success: false, fact_id: '', action: 'skipped', ...screened.notice } });
     } else {
       screenedItems.push(item);
-      itemLogText.set(item, logLabel(item.text, screened.decision));
     }
   }
   if (screenedItems.length === 0) {
@@ -1184,7 +1182,6 @@ async function handleRememberSubgraph(
                 embedding,
                 force: item.force,
                 replaces: itemReplaces,
-                logLabel: itemLogText.get(item),
               },
               input?.confirm_token,
               getStoreDedupThreshold(),
@@ -1335,8 +1332,8 @@ async function handleRememberSubgraph(
       } catch (crErr) {
         // detectAndResolveContradictions is supposed to never throw — if it
         // does, we log and continue with pre-Phase-2 behaviour.
-        const msg = crErr instanceof Error ? crErr.message : String(crErr);
-        console.error(`Contradiction detection failed (proceeding with store): ${msg}`);
+        const name = crErr instanceof Error ? crErr.name : typeof crErr;
+        console.error(`Contradiction detection failed (proceeding with store): ${name}`);
       }
 
       if (contradictionSkipNew) {
@@ -1706,16 +1703,7 @@ async function handleRecallSubgraph(
 
     if (candidates.length === 0) {
       timer.emit({ candidates: 0, k, outcome: 'empty' });
-      return {
-        content: [{
-          type: 'text',
-          text: JSON.stringify({
-            memories: [],
-            latency_ms: Date.now() - startTime,
-            mode: 'subgraph',
-          }),
-        }],
-      };
+      return buildRecallResponse({ memories: [], latency_ms: Date.now() - startTime, mode: 'subgraph' }, []);
     }
 
     // 5. Decrypt candidates. Surfaces v1 provenance (`source`) when the blob
@@ -1818,9 +1806,7 @@ async function handleRecallSubgraph(
       age_days: r.createdAt
         ? Math.floor((Date.now() / 1000 - r.createdAt) / 86400)
         : 0,
-      date: r.createdAt != null
-        ? subgraphCore.formatMemoryDate(BigInt(r.createdAt))
-        : '',
+      date: recallDate(r.createdAt ?? 0, (unix) => subgraphCore.formatMemoryDate(unix)),
     }));
 
     timer.mark('format');

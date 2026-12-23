@@ -170,12 +170,17 @@ fn format_template_prompt(
         }
         out.push_str(&format!("Active projects: {}\n", active_projects.join(", ")));
     }
-    let trimmed = out.trim_end().to_string();
-    if trimmed.len() > PROMPT_TEXT_MAX_CHARS {
-        trimmed[..PROMPT_TEXT_MAX_CHARS].to_string()
-    } else {
-        trimmed
+    cap_prompt_text(out.trim_end())
+}
+
+/// At most [`PROMPT_TEXT_MAX_CHARS`] bytes, cut at a character boundary. A cut
+/// inside a character panics, and the panic message holds the text.
+fn cap_prompt_text(text: &str) -> String {
+    let mut end = text.len().min(PROMPT_TEXT_MAX_CHARS);
+    while !text.is_char_boundary(end) {
+        end -= 1;
     }
+    text[..end].to_string()
 }
 
 /// Build a template-based digest from active claims. No LLM required.
@@ -388,7 +393,7 @@ fn parse_string_array(
 pub fn parse_digest_response(raw: &str) -> crate::Result<ParsedDigestResponse> {
     let cleaned = strip_code_fences(raw);
     let value: serde_json::Value = serde_json::from_str(&cleaned)
-        .map_err(|e| crate::Error::Parse(format!("digest response is not valid JSON: {}", e)))?;
+        .map_err(|e| crate::Error::Parse(format!("digest response is not valid JSON: {}", crate::forget_guard::json_place(&e))))?;
     let obj = value
         .as_object()
         .ok_or_else(|| crate::Error::Parse("digest response must be a JSON object".to_string()))?;
@@ -443,12 +448,7 @@ fn format_llm_prompt(
     if !active_projects.is_empty() {
         out.push_str(&format!("\nActive projects: {}\n", active_projects.join(", ")));
     }
-    let trimmed = out.trim_end().to_string();
-    if trimmed.len() > PROMPT_TEXT_MAX_CHARS {
-        trimmed[..PROMPT_TEXT_MAX_CHARS].to_string()
-    } else {
-        trimmed
-    }
+    cap_prompt_text(out.trim_end())
 }
 
 /// Combine a parsed LLM response with the source claims into a full `Digest`.
@@ -807,6 +807,30 @@ mod tests {
         let d = build_template_digest(&claims, NOW);
         // "PostgreSQL"/"postgresql" -> 1 entity, plus "Redis" -> 2
         assert_eq!(d.entity_count, 2);
+    }
+
+    #[test]
+    fn non_ascii_prompts_are_cut_at_a_character_boundary() {
+        // 2, 3 and 4 byte characters; the shift moves the cut to every offset
+        // inside a character.
+        for ch in ["é", "中", "🙂"] {
+            for shift in 0..4 {
+                let text = format!("{}{}", "x".repeat(shift), ch.repeat(1200));
+                let claims = vec![claim(&text, ClaimCategory::Fact, 5, Some(&days_ago(1)), Vec::new())];
+                let template = build_template_digest(&claims, NOW);
+                let parsed = ParsedDigestResponse {
+                    identity: text.clone(),
+                    top_claim_indices: vec![1],
+                    recent_decision_indices: vec![],
+                    active_project_names: vec![],
+                };
+                let from_llm = assemble_digest_from_llm(&parsed, &claims, NOW).unwrap();
+                for d in [template, from_llm] {
+                    assert!(d.prompt_text.len() <= PROMPT_TEXT_MAX_CHARS);
+                    assert!(d.prompt_text.len() > PROMPT_TEXT_MAX_CHARS - 4);
+                }
+            }
+        }
     }
 
     #[test]

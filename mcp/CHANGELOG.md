@@ -3,6 +3,9 @@
 ## [Unreleased]
 
 ### Fixed
+
+- Log lines no longer contain memory text.
+
 - **Automatic extraction works with current Claude models ([#917](https://github.com/graphprotocol/totalreclaw/issues/917)).** With the Anthropic API, no `temperature` and no `thinking` field is sent, and `max_tokens` is at least 16,000, because current models think before they answer and thinking counts toward that limit. A reply that is cut off at the limit is now an error in the log (model and limit, no memory text), not an empty result. The trajectory poller keeps the messages and tries again with its usual backoff. With an OpenAI-format API, `temperature` is also left out for `anthropic/...` models (OpenRouter) and OpenAI reasoning models (`o*`, `gpt-5*`). Without `temperature: 0` the model's wording can differ more between runs; the store-time near-duplicate check covers this. For `anthropic/...` models on an OpenAI-format API (OpenRouter) the same 16,000 minimum applies and `finish_reason: "length"` is a failed call. If the higher limit gets a 402 (not enough credit for it), the request is sent once more with the old limit. A call to a Claude model (Anthropic API or `anthropic/...`) now waits 120 seconds instead of 30, and a timed-out call is repeated once at most.
 - **Pin and unpin keep the original `created_at` (#954).** They stamped the memory with the time of the change. Retype and set-scope now also keep the date of memories in a pre-v1 format. The new row's public outer timestamp is the old row's `createdAt` from the subgraph, never the date in the encrypted blob. Retype and set-scope keep the entity search tags, and the confidence and entities of pre-v1 memories. Pin, unpin, retype and set-scope keep `embedding_model_id` and the fields of v1 memories marked "1.x".
 
@@ -12,6 +15,8 @@
 - Raise the viem minimum to 2.57.18.
 
 ### Security
+- **A recalled memory is one line and cannot spell the data wrapper's tag (#924).** Line breaks and control characters in a memory become one space, and `<memories` / `</memories` is escaped also with spaces or invisible characters in between. Normal memories give the same bytes as before. The recall JSON (`content[0]` and `structuredContent`) starts with `source` and `note`, for hosts that show the model only the JSON. A managed recall that finds nothing answers like any other recall (with `structuredContent` and the reminder). One memory with an unreadable date or half a surrogate pair no longer empties the recall or drops out of it. This lowers the risk of injected text in a memory; it does not stop it.
+- Import does not read files from the TotalReclaw folder.
 - **The client signs only a sponsored call that it built itself.** A write stops, and nothing is signed, if the finished operation has no paymaster address.
 
 ## [3.8.0] - 2026-12-16

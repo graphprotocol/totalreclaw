@@ -1,6 +1,8 @@
 import { TotalReclaw, FactMetadata } from '@totalreclaw/client';
 import type { ToolContext } from './types.js';
-import { resolve } from 'node:path';
+import os from 'node:os';
+import { join, resolve } from 'node:path';
+import { importPathRefusal } from '../import-paths.js';
 import { IMPORT_FROM_TOOL_DESCRIPTION } from '../prompts.js';
 import { type MemoryType } from '../memory-types.js';
 
@@ -156,6 +158,29 @@ async function loadAdapter(source: ImportSource): Promise<ImportAdapter> {
   }
 }
 
+// ── Reading a source ────────────────────────────────────────────────────────
+
+/**
+ * The one way an import tool reads a source: the path rule first, then the
+ * adapter. `refused` says why a path is not read; no adapter has seen it.
+ */
+export async function parseImportSource(
+  source: ImportSource,
+  input: Parameters<ImportAdapter['parse']>[0],
+): Promise<{ refused: string } | { adapter: ImportAdapter; parseResult: AdapterParseResult }> {
+  // The MCP memory adapter reads its default file when given neither.
+  const filePath =
+    input.file_path ||
+    (source === 'mcp-memory' && !input.content
+      ? join(os.homedir(), '.mcp-memory', 'memory.jsonl')
+      : undefined);
+  const refused = filePath ? importPathRefusal(filePath) : null;
+  if (refused) return { refused };
+
+  const adapter = await loadAdapter(source);
+  return { adapter, parseResult: await adapter.parse(input) };
+}
+
 // ── Handler ─────────────────────────────────────────────────────────────────
 
 /**
@@ -184,17 +209,16 @@ export async function handleImportFrom(
   }
 
   try {
-    // Get the appropriate adapter
-    const adapter = await loadAdapter(input.source);
-
     // Parse source data
-    const parseResult = await adapter.parse({
+    const read = await parseImportSource(input.source, {
       content: input.content,
       api_key: input.api_key,
       source_user_id: input.source_user_id,
       api_url: input.api_url,
       file_path: input.file_path,
     });
+    if ('refused' in read) return errorResponse(read.refused);
+    const { adapter, parseResult } = read;
 
     const hasChunks = parseResult.chunks && parseResult.chunks.length > 0;
     const hasFacts = parseResult.facts && parseResult.facts.length > 0;

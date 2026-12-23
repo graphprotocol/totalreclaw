@@ -14,7 +14,8 @@ use super::*;
 /// Returns a list of dicts with keys: text, type, importance.
 #[pyfunction]
 #[pyo3(name = "parse_debrief_response")]
-pub(crate) fn py_parse_debrief_response(py: Python<'_>, response: &str) -> PyResult<PyObject> {
+pub(crate) fn py_parse_debrief_response(py: Python<'_>, response: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<PyObject> {
+    let response = &*crate::python::lossy(response);
     let items = debrief::parse_debrief_response(response);
     let list = PyList::empty(py);
     for item in &items {
@@ -80,7 +81,7 @@ pub(crate) fn py_match_forgotten(
     entries_json: &Bound<'_, PyString>,
 ) -> PyResult<String> {
     crate::forget_guard::match_forgotten_json(
-        &text.to_string_lossy(),
+        &crate::python::lossy(text),
         input(embedding_json)?,
         input(entries_json)?,
     )
@@ -101,7 +102,7 @@ pub(crate) fn py_forget_release_ids(
     entries_json: &Bound<'_, PyString>,
 ) -> PyResult<String> {
     crate::forget_guard::forget_release_ids_json(
-        &text.to_string_lossy(),
+        &crate::python::lossy(text),
         input(embedding_json)?,
         input(entries_json)?,
     )
@@ -113,17 +114,11 @@ pub(crate) fn py_forget_release_ids(
 #[pyfunction]
 #[pyo3(name = "is_forget_request")]
 pub(crate) fn py_is_forget_request(text: &Bound<'_, PyString>) -> bool {
-    crate::forget_guard::is_forget_request(&text.to_string_lossy())
+    crate::forget_guard::is_forget_request(&crate::python::lossy(text))
 }
 // ---------------------------------------------------------------------------
 // Complete forget (#934). Errors never quote the input.
 // ---------------------------------------------------------------------------
-
-/// The JSON or blob argument of a complete-forget function. Plain text is read
-/// with replaced characters instead, as in WASM.
-fn input<'a>(value: &'a Bound<'_, PyString>) -> PyResult<&'a str> {
-    crate::python::secret_str(value, "invalid input: not valid Unicode")
-}
 
 /// Id of the first forgotten entry ``text`` mentions, as JSON (``"null"`` if none).
 #[pyfunction]
@@ -132,7 +127,7 @@ pub(crate) fn py_mentions_forgotten(
     text: &Bound<'_, PyString>,
     entries_json: &Bound<'_, PyString>,
 ) -> PyResult<String> {
-    crate::forget_guard::mentions_forgotten_json(&text.to_string_lossy(), input(entries_json)?).map_err(PyValueError::new_err)
+    crate::forget_guard::mentions_forgotten_json(&crate::python::lossy(text), input(entries_json)?).map_err(PyValueError::new_err)
 }
 
 /// True when a sentence of ``text`` is a note that quotes a forgotten entry.
@@ -142,14 +137,14 @@ pub(crate) fn py_is_forgotten_note(
     text: &Bound<'_, PyString>,
     entries_json: &Bound<'_, PyString>,
 ) -> PyResult<bool> {
-    crate::forget_guard::is_forgotten_note_json(&text.to_string_lossy(), input(entries_json)?).map_err(PyValueError::new_err)
+    crate::forget_guard::is_forgotten_note_json(&crate::python::lossy(text), input(entries_json)?).map_err(PyValueError::new_err)
 }
 
 /// The sentence units of ``text`` as a JSON array of strings.
 #[pyfunction]
 #[pyo3(name = "split_units")]
 pub(crate) fn py_split_units(text: &Bound<'_, PyString>) -> String {
-    crate::forget_guard::split_units_json(&text.to_string_lossy())
+    crate::forget_guard::split_units_json(&crate::python::lossy(text))
 }
 
 /// Would storing ``text`` bring forgotten content back? ``"null"`` or
@@ -162,7 +157,7 @@ pub(crate) fn py_check_forgotten_write(
     entries_json: &Bound<'_, PyString>,
 ) -> PyResult<String> {
     crate::forget_guard::check_forgotten_write_json(
-        &text.to_string_lossy(),
+        &crate::python::lossy(text),
         input(embedding_json)?,
         input(entries_json)?,
     )
@@ -226,7 +221,7 @@ pub(crate) fn py_clean_summary(
 #[pyfunction]
 #[pyo3(name = "forget_user_note", signature = (deleted, reason = None))]
 pub(crate) fn py_forget_user_note(deleted: bool, reason: Option<&Bound<'_, PyString>>) -> String {
-    let reason = reason.map(|r| r.to_string_lossy());
+    let reason = reason.map(|r| crate::python::lossy(r));
     crate::forget_sweep::forget_user_note(deleted, reason.as_deref())
 }
 
@@ -260,11 +255,14 @@ pub(crate) fn py_forget_next_step(
     signature = (topical_json, pinned_json, recent_json, cap = crate::dedup_context::DEFAULT_DEDUP_CONTEXT_CAP)
 )]
 pub(crate) fn py_build_dedup_context(
-    topical_json: &str,
-    pinned_json: &str,
-    recent_json: &str,
+    topical_json: &pyo3::Bound<'_, pyo3::types::PyString>,
+    pinned_json: &pyo3::Bound<'_, pyo3::types::PyString>,
+    recent_json: &pyo3::Bound<'_, pyo3::types::PyString>,
     cap: usize,
 ) -> PyResult<String> {
+    let topical_json = crate::python::input(topical_json)?;
+    let pinned_json = crate::python::input(pinned_json)?;
+    let recent_json = crate::python::input(recent_json)?;
     crate::dedup_context::build_dedup_context_json(topical_json, pinned_json, recent_json, cap)
         .map_err(to_pyerr)
 }
@@ -278,7 +276,8 @@ pub(crate) fn py_build_dedup_context(
 /// stripped). See ``write_gate::normalize_fact_text``.
 #[pyfunction]
 #[pyo3(name = "normalize_fact_text")]
-pub(crate) fn py_normalize_fact_text(text: &str) -> String {
+pub(crate) fn py_normalize_fact_text(text: &pyo3::Bound<'_, pyo3::types::PyString>) -> String {
+    let text = &*crate::python::lossy(text);
     crate::write_gate::normalize_fact_text(text)
 }
 
@@ -300,12 +299,15 @@ pub(crate) fn py_normalize_fact_text(text: &str) -> String {
     signature = (text, embedding_json, candidates_json, mode = "auto", threshold = None)
 )]
 pub(crate) fn py_decide_write(
-    text: &str,
-    embedding_json: &str,
-    candidates_json: &str,
+    text: &pyo3::Bound<'_, pyo3::types::PyString>,
+    embedding_json: &pyo3::Bound<'_, pyo3::types::PyString>,
+    candidates_json: &pyo3::Bound<'_, pyo3::types::PyString>,
     mode: &str,
     threshold: Option<f64>,
 ) -> PyResult<String> {
+    let text = &*crate::python::lossy(text);
+    let embedding_json = crate::python::input(embedding_json)?;
+    let candidates_json = crate::python::input(candidates_json)?;
     crate::write_gate::decide_write_json(text, embedding_json, candidates_json, threshold, mode)
         .map_err(to_pyerr)
 }
@@ -314,7 +316,9 @@ pub(crate) fn py_decide_write(
 /// Line breaks in either text are collapsed to spaces.
 #[pyfunction]
 #[pyo3(name = "judge_prompt")]
-pub(crate) fn py_judge_prompt(existing: &str, candidate: &str) -> PyResult<String> {
+pub(crate) fn py_judge_prompt(existing: &pyo3::Bound<'_, pyo3::types::PyString>, candidate: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<String> {
+    let existing = &*crate::python::lossy(existing);
+    let candidate = &*crate::python::lossy(candidate);
     crate::same_fact_judge::judge_prompt_json(existing, candidate).map_err(to_pyerr)
 }
 
@@ -322,7 +326,8 @@ pub(crate) fn py_judge_prompt(existing: &str, candidate: &str) -> PyResult<Strin
 /// words, upper case) or ``null``.
 #[pyfunction]
 #[pyo3(name = "parse_judge_answer")]
-pub(crate) fn py_parse_judge_answer(raw: &str) -> PyResult<String> {
+pub(crate) fn py_parse_judge_answer(raw: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<String> {
+    let raw = &*crate::python::lossy(raw);
     crate::same_fact_judge::parse_judge_answer_json(raw).map_err(to_pyerr)
 }
 
@@ -335,10 +340,13 @@ pub(crate) fn py_parse_judge_answer(raw: &str) -> PyResult<String> {
 #[pyfunction]
 #[pyo3(name = "plan_judged_write")]
 pub(crate) fn py_plan_judged_write(
-    text: &str,
-    embedding_json: &str,
-    candidates_json: &str,
+    text: &pyo3::Bound<'_, pyo3::types::PyString>,
+    embedding_json: &pyo3::Bound<'_, pyo3::types::PyString>,
+    candidates_json: &pyo3::Bound<'_, pyo3::types::PyString>,
 ) -> PyResult<String> {
+    let text = &*crate::python::lossy(text);
+    let embedding_json = crate::python::input(embedding_json)?;
+    let candidates_json = crate::python::input(candidates_json)?;
     crate::same_fact_judge::plan_judged_write_json(text, embedding_json, candidates_json)
         .map_err(to_pyerr)
 }
@@ -348,10 +356,13 @@ pub(crate) fn py_plan_judged_write(
 #[pyfunction]
 #[pyo3(name = "resolve_judged_write")]
 pub(crate) fn py_resolve_judged_write(
-    text: &str,
-    plan_json: &str,
-    verdicts_json: &str,
+    text: &pyo3::Bound<'_, pyo3::types::PyString>,
+    plan_json: &pyo3::Bound<'_, pyo3::types::PyString>,
+    verdicts_json: &pyo3::Bound<'_, pyo3::types::PyString>,
 ) -> PyResult<String> {
+    let text = &*crate::python::lossy(text);
+    let plan_json = crate::python::input(plan_json)?;
+    let verdicts_json = crate::python::input(verdicts_json)?;
     crate::same_fact_judge::resolve_judged_write_json(text, plan_json, verdicts_json)
         .map_err(to_pyerr)
 }
@@ -364,10 +375,13 @@ pub(crate) fn py_resolve_judged_write(
 #[pyfunction]
 #[pyo3(name = "plan_forget_judge")]
 pub(crate) fn py_plan_forget_judge(
-    text: &str,
-    embedding_json: &str,
-    entries_json: &str,
+    text: &pyo3::Bound<'_, pyo3::types::PyString>,
+    embedding_json: &pyo3::Bound<'_, pyo3::types::PyString>,
+    entries_json: &pyo3::Bound<'_, pyo3::types::PyString>,
 ) -> PyResult<String> {
+    let text = &*crate::python::lossy(text);
+    let embedding_json = crate::python::input(embedding_json)?;
+    let entries_json = crate::python::input(entries_json)?;
     crate::same_fact_judge::plan_forget_judge_json(text, embedding_json, entries_json)
         .map_err(to_pyerr)
 }
@@ -376,6 +390,8 @@ pub(crate) fn py_plan_forget_judge(
 /// ``{"id", "reason", "cosine"}``.
 #[pyfunction]
 #[pyo3(name = "resolve_forget_judge")]
-pub(crate) fn py_resolve_forget_judge(plan_json: &str, verdicts_json: &str) -> PyResult<String> {
+pub(crate) fn py_resolve_forget_judge(plan_json: &pyo3::Bound<'_, pyo3::types::PyString>, verdicts_json: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<String> {
+    let plan_json = crate::python::input(plan_json)?;
+    let verdicts_json = crate::python::input(verdicts_json)?;
     crate::same_fact_judge::resolve_forget_judge_json(plan_json, verdicts_json).map_err(to_pyerr)
 }
