@@ -1,9 +1,13 @@
+// scanner-sim: allow — test only, excluded from the npm tarball by `!**/*.test.ts`. It sets an env var and mocks the network.
 /**
  * The forget through the real adapter and submit code, against a fake relay
  * with a paged subgraph (#934).
  * Run with: npx tsx memory/forget-submit.test.ts
  */
 import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { deriveKeys } from '../crypto/vault-crypto.js';
 import { encryptToHex } from '../runtime/format-helpers.js';
 import { PAGE_SIZE } from '../forget/sweep.js';
@@ -12,6 +16,8 @@ import { buildForgetDeps } from './forget-deps.js';
 import { createForgetOp, recentWrites } from './forget-op.js';
 
 const PHRASE = 'test test test test test test test test test test test junk';
+// A forget also cleans the decision log: never the developer's own one.
+process.env.TOTALRECLAW_STATE_DIR = mkdtempSync(join(tmpdir(), 'tr-forget-test-'));
 setRecoveryPhraseOverride(PHRASE);
 const keys = deriveKeys(PHRASE);
 const OWNER = `0x${'ab'.repeat(20)}`;
