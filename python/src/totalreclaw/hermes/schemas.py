@@ -179,7 +179,8 @@ FORGET = {
         "totalreclaw_remember and replaces=<old fact id> instead, or leave "
         "it to automatic extraction. If you are unsure whether the user "
         "wants a memory removed, ask. A pinned memory is not deleted until "
-        "the user confirms: see confirm_token."
+        "the user confirms: see confirm_token. Do not save a note about "
+        "this request, and do not repeat what was removed."
     ),
     "parameters": {
         "type": "object",

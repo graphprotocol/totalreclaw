@@ -21,7 +21,7 @@ from tests.test_userop_write_path_646_650 import AUTH, KEY, S, deploy, make, one
 def _record(lost: list, **kw) -> userop._PendingRecord:
     fields = dict(
         hashes=["0x" + "11" * 32], nonce=5, sent_block=0, carried_factory=False,
-        fact_ids=["a"], accepted_at=0.0, on_lost=lost.append,
+        fact_ids=["a"], accepted_at=userop._now(), on_lost=lost.append,
         payloads=[b"p"], resend_ok=True, resends=0,
     )
     fields.update(kw)
@@ -36,8 +36,9 @@ def _record(lost: list, **kw) -> userop._PendingRecord:
         ({}, False, True, False),                 # only with proof
         ({"resend_ok": False}, True, True, False),
         ({}, True, False, False),                 # nobody can sign
+        ({"accepted_at": userop._now() - userop.STALE_MAX_AGE_S - 1}, True, True, False),  # too old
     ],
-    ids=["proven", "second-time", "no-proof", "not-resendable", "no-key"],
+    ids=["proven", "second-time", "no-proof", "not-resendable", "no-key", "too-old"],
 )
 def test_a_lost_write_is_queued_to_send_or_released(record, proven, can_send, sent_again):
     lost: list = []
