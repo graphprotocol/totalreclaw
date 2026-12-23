@@ -27,10 +27,12 @@ Object.assign(process.env, {
 });
 
 /** What the extraction model does, and the prompts it got. */
-let model: 'empty' | 'fact' | 'down' = 'empty';
+let model: 'empty' | 'fact' | 'down' | 'cut' = 'empty';
 let prompts: string[] = [];
 /** Set to hold the next model call until it is called. */
 let hold: ((release: () => void) => void) | null = null;
+/** Holds the model call whose prompt has `text`. */
+let gate: { text: string; open: Promise<void> } | null = null;
 const FACT = JSON.stringify({
   topics: ['friends'],
   facts: [{ text: 'My friend Ana lives in Faro', type: 'claim', source: 'user', scope: 'personal', importance: 8, action: 'ADD' }],
@@ -46,7 +48,9 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       hold = null;
       await new Promise<void>(taken);
     }
+    if (gate && prompts.at(-1)!.includes(gate.text)) await gate.open;
     if (model === 'down') return json({}, 401);
+    if (model === 'cut') return json({ choices: [{ message: { content: '{"topics":[' }, finish_reason: 'length' }] });
     return json({ choices: [{ message: { content: model === 'fact' ? FACT : '{"topics":[],"facts":[]}' } }] });
   }
   if (url.includes('/v1/billing/status')) {
@@ -90,7 +94,8 @@ plugin.register({
     agents: { defaults: { model: { primary: 'zai/glm-5.1' } } },
     models: { providers: { zai: { apiKey: 'test-key', baseUrl: 'http://llm.test', models: [{ id: 'glm-5.1' }] } } },
   },
-  pluginConfig: {},
+  // A Claude model by name: only there is a cut-off OpenAI-format reply told apart (#917).
+  pluginConfig: { extraction: { model: 'glm-claude-test' } },
   registerTool: noop, registerService: noop, registerCommand: noop, registerHttpRoute: noop, registerCli: noop,
   on: (name: string, fn: (event: unknown, ctx: unknown) => Promise<unknown>) => { hooks.set(name, fn); },
 } as unknown as Parameters<typeof plugin.register>[0]);
@@ -242,6 +247,56 @@ assert(prompts.filter((p) => p.startsWith('Extract ')).length === 5 && lines.som
 prompts = [];
 await hooks.get('agent_end')!({ messages: [...long], success: true }, { sessionKey: 'capped' });
 assert(tags(prompts).startsWith('n12'), `the next run goes on from there (${tags(prompts)})`);
+
+// After a reset the rest is read in the background: the hook does not wait for it.
+/** A session with one read turn and `n` unread ones of 5,000 characters after it. */
+const old = async (session: string, tag: string, n: number): Promise<Message[]> => {
+  await turn(session, `${tag}0`);
+  const messages = history.get(session)!;
+  for (let i = 1; i <= n; i++) messages.push({ role: 'user', content: `${tag}${i} is what ${'v'.repeat(5000)}` }, { role: 'assistant', content: 'ok then' });
+  return [...messages];
+};
+const parts = () => prompts.filter((p) => p.startsWith('Extract '));
+const until = async (done: () => boolean) => { for (let i = 0; i < 300 && !done(); i++) await new Promise((r) => setTimeout(r, 10)); };
+let open!: () => void;
+const bg = await old('bg', 'r', 24);
+gate = { text: 'r13 is what', open: new Promise<void>((r) => { open = r; }) };
+prompts = [];
+let returned = false;
+const resetting = hooks.get('before_reset')!({ messages: bg }, { sessionKey: 'bg' }).then(() => { returned = true; });
+await until(() => returned);
+assert(returned, 'before_reset: the hook returns while later parts are still being read');
+open();
+await resetting;
+await until(() => parts().length === 12);
+assert(parts().length === 12 && tags([parts().at(-1)!]) === 'r23,r24', `before_reset: the rest is read after the hook (${parts().length} parts)`);
+gate = null;
+const bg2 = await old('bg2', 't', 50);
+lines.length = 0;
+prompts = [];
+await hooks.get('before_reset')!({ messages: bg2 }, { sessionKey: 'bg2' });
+await until(() => lines.some((l) => l.includes('read 20 parts')));
+assert(parts().length === 20 && lines.filter((l) => l.includes('before_reset: read 20 parts; 20 messages not read')).length === 1, `before_reset: 20 parts in all, and the rest is logged (${parts().length})`);
+
+// The read place is found again when older messages appear in front of it.
+model = 'empty';
+await turn('moved', 'u1');
+await turn('moved', 'u2');
+prompts = [];
+await hooks.get('before_reset')!(
+  { messages: [{ role: 'user', content: 'e1 is what came before' }, { role: 'assistant', content: 'ok then' }, ...history.get('moved')!, { role: 'user', content: 'u3 is what I tell you now' }, { role: 'assistant', content: 'ok then' }] },
+  { sessionKey: 'moved' },
+);
+assert(tags(parts()) === 'u3', `before_reset: only the new turns, after older ones in front (${tags(parts())})`);
+
+// A reply that is always cut off is given up after two tries.
+await turn('cut', 'x0');
+model = 'cut';
+lines.length = 0;
+const tried: number[] = [];
+for (let i = 1; i <= 3; i++) tried.push((await turn('cut', `x${i}`)).length ? 1 : 0);
+assert(lines.filter((l) => /giving up on .* after 2 tries, reason=cut_off/.test(l)).length === 1 && tried.join('') === '111', `two tries, one line, then what is new (${tried.join('')})`);
+assert(tags(prompts) === 'x3', `the given up part is not read again (${tags(prompts)})`);
 
 // A used-up allowance: the model is not called.
 model = 'fact';

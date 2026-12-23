@@ -726,6 +726,7 @@ export class ExtractionFailedError extends Error {
 }
 
 function failureReason(message: string): string {
+  if (message.includes('cut off at a token limit')) return 'cut_off';
   if (/timeout|abort/i.test(message)) return 'timeout';
   const status = message.match(/\b([45]\d\d)\b/);
   return status ? `http_${status[1]}` : 'llm_error';

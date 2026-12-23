@@ -66,7 +66,7 @@
  * sees plaintext.
  */
 
-import { createFailureCounter, createSessionGate, createSessionMarks, MAX_HOOK_PARTS, MAX_TRIES, readBatch } from './extraction/session-gate.js';
+import { createFailureCounter, createSessionGate, createSessionMarks, CUT_OFF_TRIES, MAX_HOOK_PARTS, MAX_RESET_PARTS, MAX_TRIES, readBatch } from './extraction/session-gate.js';
 import {
   deriveKeys,
   deriveLshSeed,
@@ -364,7 +364,7 @@ function quotaUsedUp(): boolean {
  * failed part ends the run. Returns the texts of the facts handed to the store.
  */
 async function extractUnread(
-  hook: string,
+  hook: 'before_compaction' | 'before_reset',
   session: string,
   history: unknown[],
   extract: (part: unknown[]) => Promise<ExtractedFact[]>,
@@ -377,34 +377,56 @@ async function extractUnread(
   const texts: string[] = [];
   let parts = 0;
   let at = 0;
-  while (at < unread.length) {
-    if (quotaUsedUp()) {
-      logger.info(`${hook}: monthly allowance used up; ${unread.length - at} messages not read`);
-      break;
+  /** Reads parts until `limit` in all. True: stopped there, with messages left. */
+  const readParts = async (limit: number, mark: boolean): Promise<boolean> => {
+    while (at < unread.length) {
+      if (quotaUsedUp()) {
+        logger.info(`${hook}: monthly allowance used up; ${unread.length - at} messages not read`);
+        return false;
+      }
+      if (parts === limit) return true;
+      parts++;
+      const { batch, read } = readBatch(unread.slice(at), messageToText, (line) => logger.info(`${hook}: ${line}`));
+      try {
+        if (batch.length > 0) {
+          const { kept } = filterByImportance(await extract(batch), logger);
+          const maxFacts = getMaxFactsPerExtraction();
+          if (kept.length > maxFacts) logger.info(`${hook}: capped extraction from ${kept.length} to ${maxFacts} facts`);
+          const facts = kept.slice(0, maxFacts);
+          if (facts.length > 0) await storeExtractedFacts(facts, logger);
+          texts.push(...facts.map((f) => f.text));
+        }
+      } catch (err) {
+        logger.warn(`${hook}: ${failureLabel(err)}; ${unread.length - at} messages not read`);
+        return false;
+      }
+      at += read;
+      if (mark) sessionMarks.done(session, history, history.length - unread.length + at);
     }
-    if (parts++ === MAX_HOOK_PARTS) {
-      logger.info(`${hook}: read ${MAX_HOOK_PARTS} parts; ${unread.length - at} messages left for a later run`);
-      break;
-    }
-    const { batch, read } = readBatch(unread.slice(at), messageToText, (line) => logger.info(`${hook}: ${line}`));
+    return false;
+  };
+  if (!(await readParts(MAX_HOOK_PARTS, true))) return texts;
+  if (hook === 'before_compaction') {
+    logger.info(`${hook}: read ${MAX_HOOK_PARTS} parts; ${unread.length - at} messages left for a later run`);
+    return texts;
+  }
+  // A reset has no later run: go on without holding the hook, one reset after
+  // the other. No mark is set, it would replace the new conversation's one.
+  const hookTexts = [...texts];
+  resetReads = resetReads.then(async () => {
     try {
-      if (batch.length > 0) {
-        const { kept } = filterByImportance(await extract(batch), logger);
-        const maxFacts = getMaxFactsPerExtraction();
-        if (kept.length > maxFacts) logger.info(`${hook}: capped extraction from ${kept.length} to ${maxFacts} facts`);
-        const facts = kept.slice(0, maxFacts);
-        if (facts.length > 0) await storeExtractedFacts(facts, logger);
-        texts.push(...facts.map((f) => f.text));
+      if (await readParts(MAX_RESET_PARTS, false)) {
+        logger.info(`${hook}: read ${MAX_RESET_PARTS} parts; ${unread.length - at} messages not read`);
       }
     } catch (err) {
       logger.warn(`${hook}: ${failureLabel(err)}; ${unread.length - at} messages not read`);
-      break;
     }
-    at += read;
-    sessionMarks.done(session, history, history.length - unread.length + at);
-  }
-  return texts;
+  });
+  return hookTexts;
 }
+
+/** The background reads after resets, chained. */
+let resetReads: Promise<void> = Promise.resolve();
 
 const AUTO_EXTRACT_EVERY_TURNS_ENV = CONFIG.extractInterval;
 
@@ -4501,8 +4523,8 @@ const plugin = {
                 // A used-up allowance is no failure of this part: it is read later.
                 if (quotaUsedUp()) throw err;
                 const tries = extractionFailures.failed(session);
-                if (tries >= MAX_TRIES) {
-                  const reason = err instanceof ExtractionFailedError ? err.reason : 'store';
+                const reason = err instanceof ExtractionFailedError ? err.reason : 'store';
+                if (tries >= (reason === 'cut_off' ? CUT_OFF_TRIES : MAX_TRIES)) {
                   api.logger.warn(
                     `agent_end: giving up on ${batch.length} messages (${chars} characters) after ${tries} tries, reason=${reason}`,
                   );

@@ -92,7 +92,7 @@ import { failureLabel } from '../extraction/store-plan.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createFailureCounter, MAX_TRIES, readBatch } from '../extraction/session-gate.js';
+import { createFailureCounter, CUT_OFF_TRIES, MAX_TRIES, readBatch } from '../extraction/session-gate.js';
 import { fileURLToPath } from 'node:url';
 
 // ---------------------------------------------------------------------------
@@ -423,8 +423,8 @@ export function startTrajectoryPoller(
           }
           const tries = failures.failed(file);
           deps.logger.warn(`extractd: ${failureLabel(err)} (try ${tries})`);
-          if (tries < MAX_TRIES) continue;
           const reason = /reason=(\w+)/.exec(message)?.[1] ?? 'store';
+          if (tries < (reason === 'cut_off' ? CUT_OFF_TRIES : MAX_TRIES)) continue;
           deps.logger.warn(
             `extractd: ${path.basename(file)} -> giving up on ${batch.length} messages (${chars} characters) after ${tries} tries, reason=${reason}`,
           );

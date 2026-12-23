@@ -14,6 +14,8 @@ export const REPLY_CHARS = 2_000;
 export const MAX_SESSIONS = 200;
 /** Failures in a row before a part of a conversation is given up. */
 export const MAX_TRIES = 5;
+/** A reply that is cut off costs a full reply each time: given up sooner (as Hermes and MCP do). */
+export const CUT_OFF_TRIES = 2;
 
 /** What an earlier release read on the first run of a session. */
 const FIRST_RUN_MESSAGES = 6;
@@ -21,6 +23,8 @@ const FIRST_RUN_MESSAGES = 6;
 const MARK_MESSAGES = 3;
 /** A compaction or reset hook reads at most this many parts. */
 export const MAX_HOOK_PARTS = 5;
+/** After a reset the rest is read in the background: this many parts in all. */
+export const MAX_RESET_PARTS = 20;
 
 /**
  * One run at a time per session. A call that arrives while one is running
