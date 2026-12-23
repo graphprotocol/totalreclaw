@@ -1,5 +1,5 @@
 {
- "note": "Shapes of event.messages at agent_end, captured on a real gateway with a fake model and chat service; the text is made up. The newest user message has the host blocks, earlier ones do not.",
+ "note": "Messages of event.messages at agent_end, captured on real gateways with a fake model and chat service; the text is made up.",
  "hosts": {
   "2026.6.11": [
    [
@@ -8,7 +8,7 @@
      "content": [
       {
        "type": "text",
-       "text": "Conversation info (untrusted metadata):\n```json\n{\n  \"chat_id\": \"telegram:111\",\n  \"message_id\": \"100\",\n  \"sender_id\": \"111\",\n  \"sender\": \"Ann\",\n  \"timestamp\": \"Wed 2026-12-23 18:54:04 UTC\",\n  \"inbound_event_kind\": \"user_request\",\n  \"explicitly_mentioned_bot\": false\n}\n```\n\nSender (untrusted metadata):\n```json\n{\n  \"label\": \"Ann (111)\",\n  \"id\": \"111\",\n  \"name\": \"Ann\"\n}\n```\n\nI like green tea"
+       "text": "Conversation info (untrusted metadata):\n```json\n{\n  \"chat_id\": \"telegram:111\",\n  \"message_id\": \"100\",\n  \"sender_id\": \"111\",\n  \"sender\": \"Ann\",\n  \"timestamp\": \"Wed 2026-12-23 19:08:52 UTC\",\n  \"inbound_event_kind\": \"user_request\",\n  \"explicitly_mentioned_bot\": false\n}\n```\n\nSender (untrusted metadata):\n```json\n{\n  \"label\": \"Ann (111)\",\n  \"id\": \"111\",\n  \"name\": \"Ann\"\n}\n```\n\nturn-one"
       }
      ]
     },
@@ -28,7 +28,7 @@
      "content": [
       {
        "type": "text",
-       "text": "I like green tea"
+       "text": "turn-one"
       }
      ]
     },
@@ -46,7 +46,7 @@
      "content": [
       {
        "type": "text",
-       "text": "Conversation info (untrusted metadata):\n```json\n{\n  \"chat_id\": \"telegram:111\",\n  \"message_id\": \"102\",\n  \"sender_id\": \"111\",\n  \"sender\": \"Ann\",\n  \"timestamp\": \"Wed 2026-12-23 18:54:04 UTC\",\n  \"inbound_event_kind\": \"user_request\",\n  \"explicitly_mentioned_bot\": false\n}\n```\n\nSender (untrusted metadata):\n```json\n{\n  \"label\": \"Ann (111)\",\n  \"id\": \"111\",\n  \"name\": \"Ann\"\n}\n```\n\nmy cat is called Mo"
+       "text": "Conversation info (untrusted metadata):\n```json\n{\n  \"chat_id\": \"telegram:111\",\n  \"message_id\": \"102\",\n  \"sender_id\": \"111\",\n  \"sender\": \"Ann\",\n  \"timestamp\": \"Wed 2026-12-23 19:10:23 UTC\",\n  \"inbound_event_kind\": \"user_request\",\n  \"explicitly_mentioned_bot\": false\n}\n```\n\nSender (untrusted metadata):\n```json\n{\n  \"label\": \"Ann (111)\",\n  \"id\": \"111\",\n  \"name\": \"Ann\"\n}\n```\n\nConversation context (untrusted, chronological, selected for current message):\n#session:34f028d7 Wed 2026-12-23 19:09:01 UTC OpenClaw: done\n\nturn-two"
       }
      ]
     },
@@ -66,7 +66,7 @@
      "content": [
       {
        "type": "text",
-       "text": "I like green tea"
+       "text": "turn-one"
       }
      ]
     },
@@ -84,7 +84,7 @@
      "content": [
       {
        "type": "text",
-       "text": "my cat is called Mo"
+       "text": "turn-two"
       }
      ]
     },
@@ -102,7 +102,123 @@
      "content": [
       {
        "type": "text",
-       "text": "Conversation info (untrusted metadata):\n```json\n{\n  \"chat_id\": \"telegram:111\",\n  \"message_id\": \"104\",\n  \"sender_id\": \"111\",\n  \"sender\": \"Ann\",\n  \"timestamp\": \"Wed 2026-12-23 18:54:04 UTC\",\n  \"inbound_event_kind\": \"user_request\",\n  \"explicitly_mentioned_bot\": false\n}\n```\n\nSender (untrusted metadata):\n```json\n{\n  \"label\": \"Ann (111)\",\n  \"id\": \"111\",\n  \"name\": \"Ann\"\n}\n```\n\nwe meet on Fridays"
+       "text": "Conversation info (untrusted metadata):\n```json\n{\n  \"chat_id\": \"telegram:111\",\n  \"message_id\": \"104\",\n  \"sender_id\": \"111\",\n  \"sender\": \"Ann\",\n  \"timestamp\": \"Wed 2026-12-23 19:10:43 UTC\",\n  \"inbound_event_kind\": \"user_request\",\n  \"explicitly_mentioned_bot\": false\n}\n```\n\nSender (untrusted metadata):\n```json\n{\n  \"label\": \"Ann (111)\",\n  \"id\": \"111\",\n  \"name\": \"Ann\"\n}\n```\n\nConversation context (untrusted, chronological, selected for current message):\n#session:34f028d7 Wed 2026-12-23 19:09:01 UTC OpenClaw: done\n#102 Wed 2026-12-23 19:10:23 UTC Ann: turn-two\n#session:92579eb5 Wed 2026-12-23 19:10:25 UTC OpenClaw: done\n\nturn-three"
+      }
+     ]
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "done"
+      }
+     ]
+    }
+   ]
+  ],
+  "2026.12.18": [
+   [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "turn-one"
+      }
+     ]
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "done"
+      }
+     ]
+    }
+   ],
+   [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "turn-one"
+      }
+     ]
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "done"
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "turn-two"
+      }
+     ]
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "done"
+      }
+     ]
+    }
+   ],
+   [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "turn-one"
+      }
+     ]
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "done"
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "turn-two"
+      }
+     ]
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "done"
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "turn-three"
       }
      ]
     },

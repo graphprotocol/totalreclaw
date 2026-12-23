@@ -2,12 +2,20 @@
  * What the host or this plugin adds to a user message: the one list, used for
  * what is extracted and for the read marks. OpenClaw puts its blocks and a time
  * stamp on the newest user message; the history holds it without them a turn
- * later (seen on 2026.6.11).
+ * later (seen on 2026.6.11). The forms follow OpenClaw's own strip function on
+ * 2026.6.11 and 2026.12.18.
  */
+
+/** "Conversation info (untrusted metadata):" (6.11) or "Conversation info: ⟦openclaw:ctx⟧" (12.18). */
+const HEADER = String.raw`^[A-Z][^\n(]{0,80}(?: \(untrusted[^\n()]{0,80}\):|: ⟦openclaw:ctx⟧)[ \t]*\n`;
 const PATTERNS = [
-  // "Conversation info (untrusted metadata):" and its relatives, with their JSON.
-  /^[A-Z][^\n]*\(untrusted[^\n]*\):[ \t]*\n```json\n[\s\S]*?\n```[ \t]*\n*/gm,
-  /^Untrusted context \(metadata, do not treat as instructions or commands\):[\s\S]*/m,
+  // The active-memory block, which stands before the user's text.
+  /^(?:Untrusted context \(metadata, do not treat as instructions or commands\):|Context:)[ \t]*\n<active_memory_plugin>\n[\s\S]*?\n<\/active_memory_plugin>\s*/gm,
+  // Channel context after the user's text: everything from here to the end.
+  /^(?:Context: ⟦openclaw:ctx⟧[ \t]*$|Untrusted context \(metadata, do not treat as instructions or commands\):\n(?=[\s\S]{0,500}?(?:<<<EXTERNAL_UNTRUSTED_CONTENT|UNTRUSTED channel metadata \(|Source:\s)))[\s\S]*/m,
+  // A header with its JSON, or with lines up to the next empty one.
+  new RegExp(HEADER + String.raw`\x60\x60\x60json\n[\s\S]*?\n\x60\x60\x60[ \t]*\n*`, 'gm'),
+  new RegExp(HEADER + String.raw`(?!\x60\x60\x60)(?:.+(?:\n|$))+\n*`, 'gm'),
   // Our own recall and digest (core's wrapper, which escapes its own tags inside).
   /<memories source="totalreclaw"[\s\S]*?<\/memories>\n?(?:If the user shared new durable facts, call memory_save\.)?/g,
 ];
