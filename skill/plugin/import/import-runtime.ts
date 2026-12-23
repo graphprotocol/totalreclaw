@@ -554,8 +554,9 @@ async function runSmartImportPipeline(
       durationMs: totalDuration,
     };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    logger.warn(`Smart import: pipeline failed (${msg}), falling back to blind extraction`);
+    // The name only: the profile and triage parsers read what the model wrote.
+    const name = err instanceof Error ? err.name : typeof err;
+    logger.warn(`Smart import: pipeline failed (${name}), falling back to blind extraction`);
     return null;
   }
 }
@@ -631,16 +632,16 @@ async function handleBatchImport(
 
     // Smart import: skip chunks triaged as SKIP
     if (smartCtx) {
-      const { skipped, reason } = isChunkSkipped(globalIndex, smartCtx.decisions);
+      const { skipped } = isChunkSkipped(globalIndex, smartCtx.decisions);
       if (skipped) {
-        logger.info(`Import: skipping chunk ${globalIndex + 1}/${totalChunks}: "${chunk.title}" (${reason})`);
+        logger.info(`Import: skipping chunk ${globalIndex + 1}/${totalChunks} (triage: skip)`);
         chunksSkipped++;
         chunksProcessed++;
         continue;
       }
     }
 
-    logger.info(`Import: extracting facts from chunk ${globalIndex + 1}/${totalChunks}: "${chunk.title}"`);
+    logger.info(`Import: extracting facts from chunk ${globalIndex + 1}/${totalChunks}`);
 
     const messages = chunk.messages.map((m) => ({ role: m.role, content: m.text }));
     const facts = await extractFacts(
@@ -742,10 +743,10 @@ async function handleChunkImport(
 
     // Smart import: skip chunks triaged as SKIP
     if (smartCtx) {
-      const { skipped, reason } = isChunkSkipped(i, smartCtx.decisions);
+      const { skipped } = isChunkSkipped(i, smartCtx.decisions);
       if (skipped) {
         logger.info(
-          `Import: skipping chunk ${chunksProcessed}/${chunks.length}: "${chunk.title}" (${reason})`,
+          `Import: skipping chunk ${chunksProcessed}/${chunks.length} (triage: skip)`,
         );
         chunksSkipped++;
         continue;
@@ -753,7 +754,7 @@ async function handleChunkImport(
     }
 
     logger.info(
-      `Import: extracting facts from chunk ${chunksProcessed}/${chunks.length}: "${chunk.title}"`,
+      `Import: extracting facts from chunk ${chunksProcessed}/${chunks.length}`,
     );
 
     // Convert chunk messages to the format extractFacts() expects.

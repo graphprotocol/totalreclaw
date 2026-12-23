@@ -206,13 +206,13 @@
   },
   {
     "name": "totalreclaw_forget",
-    "description": "Remove memory. MUST call ONLY when user asks to forget/delete/remove.\nINVOKE WHEN USER SAYS:\n- \"forget X\" / \"delete that fact\"\n- \"that's wrong — remove it\"\n- \"don't remember X\"\nWHEN NOT TO USE:\n- user corrects a memory (new car) → NEVER forget the old one: totalreclaw_remember replaces=<old id>\n- unsure → ask; pinned → ask first\nDOES: memory_id → tombstone. query → tombstone ≤50 matches (self-hosted only; managed service needs an id).\nPARAMS: memory_id = the fact_id from a recall result, query.",
+    "description": "Remove memory. MUST call ONLY when user asks to forget/delete/remove.\nINVOKE WHEN USER SAYS:\n- \"forget X\" / \"delete that fact\"\n- \"that's wrong — remove it\"\n- \"don't remember X\"\nWHEN NOT TO USE:\n- user corrects a memory (new car) → NEVER forget the old one: totalreclaw_remember replaces=<old id>\n- unsure → ask; pinned → ask first\nPARAMS: memory_id = fact_id from a recall result.\nAFTER: tell the user user_note. Do not save a note about this request, and do not repeat what was removed.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "memory_id": {
           "type": "string",
-          "description": "The ID of a specific memory to forget (from a prior totalreclaw_recall result). Preferred over `query` — avoids over-deletion."
+          "description": "The ID of a specific memory to forget (from a prior totalreclaw_recall result). Required."
         },
         "fact_id": {
           "type": "string",
@@ -220,7 +220,7 @@
         },
         "query": {
           "type": "string",
-          "description": "Semantic search string — every matching memory (up to 50) is tombstoned. Use sparingly; confirm with the user first."
+          "description": "Not supported: forget needs a memory_id from totalreclaw_recall."
         },
         "scope": {
           "type": "string",
@@ -234,7 +234,7 @@
             "misc",
             "unspecified"
           ],
-          "description": "Optional v1 scope hint for query-based forgets. Not yet enforced server-side, but supplying it lets future versions restrict deletion to one life-domain (e.g. `scope=\"health\"` to forget only diet-related memories). No effect when `fact_id` is given."
+          "description": "Not used."
         },
         "confirm_token": {
           "type": "string",

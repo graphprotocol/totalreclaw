@@ -1458,7 +1458,12 @@ async def forget_fact(
         if not indexed:
             result["partial"] = True
         return result
-    except Exception:
+    except Exception as e:
+        # Not raised: callers read ``success``. The class only, no message.
+        logger.warning(
+            "forget_fact: tombstone for %s not confirmed (%s); the fact may still be active",
+            fact_id, type(e).__name__,
+        )
         return ForgetResult(success=False, fact_id=fact_id)
 
 
@@ -1564,11 +1569,25 @@ async def get_fact_pin_status(
         return False
     if blob_hex.startswith(("0x", "0X")):
         blob_hex = blob_hex[2:]
-    blob_b64 = base64.b64encode(bytes.fromhex(blob_hex)).decode("ascii")
-    decrypted = decrypt(blob_b64, keys.encryption_key)
+    try:
+        blob_b64 = base64.b64encode(bytes.fromhex(blob_hex)).decode("ascii")
+        decrypted = decrypt(blob_b64, keys.encryption_key)
+    except Exception as e:
+        raise _fact_ids.FactUnreadableError() from e
     if _core.is_pinned_claim(decrypted):
         return True
     return _has_raw_pin_sentinel(decrypted)
+
+
+async def fact_removed(fact_id: str, owner: str, relay: RelayClient) -> bool:
+    """True only when the subgraph has this account's row and it is removed
+    (inactive or a tombstone). A missing row is False: it may not be indexed
+    yet. Raises on a relay error."""
+    fact = await _fetch_fact_by_id(fact_id, owner, relay)
+    return bool(fact) and (
+        fact.get("isActive") is False
+        or is_stub_blob_hex(fact.get("encryptedBlob", "") or "")
+    )
 
 
 async def get_fact_state(

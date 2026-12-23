@@ -217,6 +217,7 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // Canonical extraction + compaction system prompts (core 2.2.0 hoist).
     m.add_function(wrap_pyfunction!(py_get_extraction_system_prompt, m)?)?;
+    m.add_function(wrap_pyfunction!(py_conversation_date_note, m)?)?;
     m.add_function(wrap_pyfunction!(py_get_compaction_system_prompt, m)?)?;
 
     // Topical dedup context for the extraction prompt (PRD-04 DEP-3).
@@ -229,6 +230,8 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Same-fact judge contract (prompt, parser, plan/resolve).
     m.add_function(wrap_pyfunction!(py_judge_prompt, m)?)?;
     m.add_function(wrap_pyfunction!(py_parse_judge_answer, m)?)?;
+    m.add_function(wrap_pyfunction!(py_update_check_prompt, m)?)?;
+    m.add_function(wrap_pyfunction!(py_parse_update_check, m)?)?;
     m.add_function(wrap_pyfunction!(py_plan_judged_write, m)?)?;
     m.add_function(wrap_pyfunction!(py_resolve_judged_write, m)?)?;
     m.add_function(wrap_pyfunction!(py_plan_forget_judge, m)?)?;

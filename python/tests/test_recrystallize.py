@@ -862,3 +862,34 @@ def test_pinned_blob_detection():
     assert _blob_is_pinned('{"st": "p"}')
     assert not _blob_is_pinned('{"pin_status": "unpinned"}')
     assert not _blob_is_pinned("not json")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stuck", ["a1", "cry"])
+async def test_execute_keeps_an_unwritten_tombstone_open(monkeypatch, tmp_path, _no_confirm, stuck):
+    """``forget`` does not raise when the tombstone is not written (busy
+    account, relay error). The id must not be checkpointed as done."""
+    import totalreclaw.recrystallize as rec
+    monkeypatch.setattr(rec, "RECRYSTALLIZE_STATE_DIR", tmp_path)
+
+    class _Refuses(_FakeClient):
+        async def forget(self, fact_id):
+            await super().forget(fact_id)
+            return fact_id != stuck
+
+    plan = _sample_plan()
+    with pytest.raises(RuntimeError, match="could not be forgotten"):
+        await execute_recrystallize(
+            _Refuses(), plan, write_side_fix_confirmed=True, confirm=True,
+        )
+    cp = RecrystallizeCheckpoint.load(OWNER)
+    done = [i for sc in cp.sessions.values()
+            for i in sc.old_fact_ids_tombstoned + sc.old_crystal_ids_tombstoned]
+    assert stuck not in done
+
+    client = _FakeClient()
+    cp2 = await execute_recrystallize(
+        client, _sample_plan(), write_side_fix_confirmed=True, confirm=True, checkpoint=cp,
+    )
+    assert cp2.status == "completed"
+    assert ("forget", stuck) in client.calls, "the resume tries it again"
