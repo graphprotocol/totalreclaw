@@ -4,9 +4,12 @@
 
 **Needs `@totalreclaw/core` 2.9.0-rc.2 or later** (the complete-forget functions); `package.json` requires it.
 
+### Fixed
+- **Text with a broken character is stored in a clean form** in the list of forgotten memories (#934).
+
 ### Security
 - The trajectory poller counts cut-off replies separately from outages, so an earlier outage no longer uses up the two tries for a cut-off batch.
-- **The local decision log no longer holds readable memory text ([#1020](https://github.com/graphprotocol/totalreclaw/issues/1020)).** A replaced memory in `~/.totalreclaw/decisions.jsonl` is stored encrypted with the vault key (`loser_claim_enc`). Rows written before are encrypted when the server starts with its credentials and on the next write. `totalreclaw_forget` removes the rows that hold the forgotten memory, including a copy under an older id. The file is 0600. Known limits: rows carry no account, so on a machine with two accounts, rows encrypted for one cannot be read back by the other; there is no lock between processes. The OpenClaw plugin still writes readable rows until its own change.
+- **The local decision log no longer holds readable memory text ([#1020](https://github.com/graphprotocol/totalreclaw/issues/1020)).** A replaced memory in `~/.totalreclaw/decisions.jsonl` is stored encrypted with the vault key (`loser_claim_enc`). Rows written before are encrypted when the server starts with its credentials and on the next write. `totalreclaw_forget` removes the rows that hold the forgotten memory, including a copy under an older id. The file is 0600. Known limits: rows carry no account, so on a machine with two accounts, rows encrypted for one cannot be read back by the other; there is no lock between processes.
 - **A recovery phrase with a wrong BIP-39 checksum is now refused ([#942](https://github.com/graphprotocol/totalreclaw/issues/942), [#926](https://github.com/graphprotocol/totalreclaw/issues/926)).** Such phrases used to produce keys that changed on every restart. The server now starts unconfigured, says why on every tool call, and does not register or write. A phrase in `credentials.json` can be replaced with `totalreclaw_pair` (`replace=true`, confirmed on the pairing page). A phrase in `TOTALRECLAW_RECOVERY_PHRASE` must be removed from the MCP configuration first.
 - **Error messages carry no text from the credentials file.** A file that is not valid JSON gets a fixed message, and an unknown `version` is shown only when it is a number.
 - **The server no longer derives keys from a password in managed mode.** The Argon2id branch in `subgraph/crypto.ts` is gone. Self-hosted mode keeps its key handling; only the error for a credentials file that is not JSON changed.
@@ -40,6 +43,7 @@
 - **Store-time dedup reads every embedding.** It cut a leading `0x` off the base64 ciphertext, which can start with those two characters.
 - **Self-hosted mode: `totalreclaw_forget` returns an error.** Self-hosted mode does not work (#951). The `query` forget, which removed up to 50 matches without asking, is gone.
 - Raise the viem minimum to 2.57.18.
+- Raise the `@totalreclaw/client` minimum to 1.4.0-rc.1 (used in self-hosted mode).
 
 ### Security
 - **A recalled memory is one line and cannot spell the data wrapper's tag (#924).** Line breaks and control characters in a memory become one space, and `<memories` / `</memories` is escaped also with spaces or invisible characters in between. Normal memories give the same bytes as before. The recall JSON (`content[0]` and `structuredContent`) starts with `source` and `note`, for hosts that show the model only the JSON. A managed recall that finds nothing answers like any other recall (with `structuredContent` and the reminder). One memory with an unreadable date or half a surrogate pair no longer empties the recall or drops out of it. This lowers the risk of injected text in a memory; it does not stop it.

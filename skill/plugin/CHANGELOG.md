@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [3.5.0] - unreleased
 
+### Security
+
+- **The local decision log no longer holds readable memory text (#1020).** A replaced memory in `~/.totalreclaw/decisions.jsonl` is stored encrypted with the vault key (`loser_claim_enc`). Rows written before are encrypted when the plugin derives its keys and on the next write. `tr forget` and `memory_forget` remove the rows that hold the forgotten memory, including a copy under an older id. `tr forget --json` and the tool answer count the rows that could not be opened (`decision_log_rows_not_opened`), and a failed encryption or removal is logged by its error name. The file is 0600. Known limits: rows carry no account, so on a machine with two accounts, rows encrypted for one cannot be read back by the other; there is no lock between processes.
+
 ### Changed
 
 - **Forgetting is complete (#934).** New agent tool `memory_forget`; `tr forget` does the same. A forget now also removes copies of the memory and cleans session summaries that repeat it, in one write, and says what remains when it could not finish. A pinned memory needs the user's yes in a later message (`tr forget` changes nothing for it). A confirmation counts only after a new message from the user. Pin, unpin, retype and set_scope do not copy a memory that is being forgotten. Not yet covered: a later extraction or import can store the fact again, and the forgotten list lasts only as long as the process. A used-up monthly allowance is named; when the confirmation of a write does not arrive, the answer is that the removal could not be confirmed. `tr forget --json` answers `"ok":false` for an incomplete forget. Self-hosted servers: `memory_forget` is not available. A yes for a pinned memory counts only after a later message of the same sender. Reads and the wait for a receipt have a time limit. `tr forget` exits with code 1 when the forget is not complete.

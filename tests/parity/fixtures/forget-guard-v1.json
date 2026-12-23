@@ -875,6 +875,50 @@
     {
       "text": "User requested removal of the peanut allergy from the vault",
       "expected": true
+    },
+    {
+      "text": "User is wiping every trace of the miscarriage from their memory",
+      "expected": true
+    },
+    {
+      "text": "User no longer wants the bankruptcy memory kept",
+      "expected": true
+    },
+    {
+      "text": "User doesn't want the old car kept in the garage",
+      "expected": false
+    },
+    {
+      "text": "User doesn't want sad memories kept alive",
+      "expected": false
+    },
+    {
+      "text": "User does not want bad memories kept in boxes",
+      "expected": false
+    },
+    {
+      "text": "User doesn't want that memory kept",
+      "expected": true
+    },
+    {
+      "text": "User no longer wants the hip surgery memory kept",
+      "expected": true
+    },
+    {
+      "text": "User asked the DBA for removal of the stored procedure that leaks connections",
+      "expected": false
+    },
+    {
+      "text": "User requested deletion of the stored facts about Lisbon",
+      "expected": true
+    },
+    {
+      "text": "User requested removal of what is stored in memory about Lisbon",
+      "expected": true
+    },
+    {
+      "text": "User wants deletion of the stored information about their diet",
+      "expected": true
     }
   ],
   "token_cases": [
@@ -2182,6 +2226,193 @@
       ],
       "text": "User removed the vegetarian option from the menu",
       "expected": false
+    },
+    {
+      "name": "note_dropped",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is bankrupt"
+        }
+      ],
+      "text": "User asked the assistant to drop the note about being bankrupt",
+      "expected": true
+    },
+    {
+      "name": "memory_cleared",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User had a vasectomy"
+        }
+      ],
+      "text": "The vasectomy memory was cleared at the user's request",
+      "expected": true
+    },
+    {
+      "name": "memory_wiped_now",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User had a miscarriage"
+        }
+      ],
+      "text": "User is wiping every trace of the miscarriage from their memory",
+      "expected": true
+    },
+    {
+      "name": "memories_purging",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User had a miscarriage"
+        }
+      ],
+      "text": "User keeps purging memories of the miscarriage",
+      "expected": true
+    },
+    {
+      "name": "a_paper_note_is_no_memory",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User had a vasectomy"
+        }
+      ],
+      "text": "User dropped off a handwritten note after the vasectomy",
+      "expected": false
+    },
+    {
+      "name": "cleared_without_a_memory_word",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User had a vasectomy"
+        }
+      ],
+      "text": "The doctor cleared the user to run after the vasectomy",
+      "expected": false
+    },
+    {
+      "name": "a_memory_card_cleared",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has a camera"
+        }
+      ],
+      "text": "User cleared the memory card of the camera",
+      "expected": false
+    },
+    {
+      "name": "memory_problems_cleared_up",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User changed their medication"
+        }
+      ],
+      "text": "User's memory problems cleared up after the medication change",
+      "expected": false
+    },
+    {
+      "name": "a_vault_project_cleared",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User leads the vault project"
+        }
+      ],
+      "text": "User is clearing the vault project backlog",
+      "expected": false
+    },
+    {
+      "name": "law_school_dropped",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User dropped law school"
+        }
+      ],
+      "text": "User dropped law school, a fact the family accepts",
+      "expected": false
+    },
+    {
+      "name": "a_clear_memory_of_a_trip",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User went to Porto with Maria"
+        }
+      ],
+      "text": "User has a clear memory of the Porto trip with Maria",
+      "expected": false
+    },
+    {
+      "name": "a_desk_cleared_to_write_notes",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User studies Portuguese grammar"
+        }
+      ],
+      "text": "User cleared the desk to write notes about Portuguese grammar",
+      "expected": false
+    },
+    {
+      "name": "a_paper_note_about_a_dog",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has a dog Rex"
+        }
+      ],
+      "text": "User dropped a note about the dog Rex at the vet",
+      "expected": false
+    },
+    {
+      "name": "the_note_was_deleted",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is bankrupt"
+        }
+      ],
+      "text": "The note about being bankrupt was deleted",
+      "expected": true
+    },
+    {
+      "name": "the_memory_of_it_was_dropped",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User had a vasectomy"
+        }
+      ],
+      "text": "The memory about the vasectomy was dropped",
+      "expected": true
+    },
+    {
+      "name": "cleared_the_named_memory",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User had a vasectomy"
+        }
+      ],
+      "text": "The assistant cleared the vasectomy memory",
+      "expected": true
+    },
+    {
+      "name": "dropped_the_fact_that",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is bankrupt"
+        }
+      ],
+      "text": "The assistant dropped the fact that the user is bankrupt",
+      "expected": true
     }
   ],
   "unit_cases": [
@@ -2610,6 +2841,28 @@
         }
       ],
       "text": "User wants removal of the asbestos roof",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "dropped_note_934",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is bankrupt"
+        }
+      ],
+      "text": "User asked the assistant to drop the note about being bankrupt",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "stored_procedure_is_a_fact",
+      "entries": [],
+      "text": "User asked the DBA for removal of the stored procedure that leaks connections",
       "embedding": null,
       "expected": null
     }
