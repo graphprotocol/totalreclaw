@@ -30,6 +30,7 @@ import time
 from typing import Callable, Optional, Sequence
 
 from .. import same_fact_judge as sfj
+from ..forget_guard import _cosine as cosine
 from .llm_client import LLMConfig, chat_completion, complete_with_extraction_fallback
 from .loop_runner import InterpreterShutdownError, is_interpreter_shutdown_error
 
@@ -326,8 +327,55 @@ async def judge_forget_decision(
     if plan["kind"] == "decided":
         return plan["match"]
     pairs = plan["pairs"]
-    verdicts = await judge_pairs(llm_config, [(p["text"], text) for p in pairs], budget)
-    if any(v is None for v in verdicts) and not any(v in _FORGET_BLOCKING for v in verdicts):
-        budget.fallback += 1
+    verdicts = await _forget_verdicts(llm_config, [p["text"] for p in pairs], text, budget)
     return sfj.resolve_forget_judge(plan, verdicts)
+
+
+async def _forget_verdicts(
+    llm_config: Optional[LLMConfig], forgotten: Sequence[str], text: str, budget: JudgeBudget
+) -> list[Optional[str]]:
+    """One verdict per forgotten text. A pair with no answer is asked once more:
+    without a verdict only the rules are left, and they miss a reworded fact."""
+    verdicts = await judge_pairs(llm_config, [(f, text) for f in forgotten], budget)
+    open_ = [i for i, v in enumerate(verdicts) if v is None]
+    if open_ and not any(v in _FORGET_BLOCKING for v in verdicts):
+        again = await judge_pairs(llm_config, [(forgotten[i], text) for i in open_], budget)
+        for i, v in zip(open_, again):
+            verdicts[i] = v
+        if any(v is None for v in verdicts) and not any(v in _FORGET_BLOCKING for v in verdicts):
+            budget.fallback += 1
+    return verdicts
+
+
+async def judge_forget_by_parts(
+    llm_config: Optional[LLMConfig],
+    text: str,
+    embedding: Optional[Sequence[float]],
+    part_embeddings: Sequence[Sequence[float]],
+    entries: Sequence[dict],
+    budget: JudgeBudget,
+) -> Optional[dict]:
+    """Judge *text* against the forgotten entries that only a part of it is close to.
+
+    The part finds the entry, the judge reads the whole text. Entries the whole
+    text is already close to are left out: :func:`judge_forget_decision` had
+    them. Returns ``None`` or the blocking match ``{id, reason, cosine}``.
+    """
+    close: list[tuple[float, dict]] = []
+    for e in entries:
+        emb = e.get("embedding")
+        if not emb or (embedding and (cosine(embedding, emb) or 0.0) >= sfj.JUDGE_FLOOR_FORGET):
+            continue
+        best = max((cosine(p, emb) or 0.0 for p in part_embeddings), default=0.0)
+        if best >= sfj.JUDGE_FLOOR_FORGET:
+            close.append((best, e))
+    close.sort(key=lambda c: -c[0])
+    close = close[: sfj.JUDGE_MAX_PAIRS_PER_FACT]
+    if not close:
+        return None
+    verdicts = await _forget_verdicts(llm_config, [e.get("text", "") for _, e in close], text, budget)
+    for (best, e), v in zip(close, verdicts):
+        if v in _FORGET_BLOCKING:
+            return {"id": e.get("id", ""), "reason": "judge, part", "cosine": best}
+    return None
 

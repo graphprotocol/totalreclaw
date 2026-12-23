@@ -370,6 +370,45 @@ def check_units(text: str) -> list[str]:
     return units[:MAX_CHECK_UNITS]
 
 
+#: Where a sentence splits into parts for :func:`check_parts`.
+_PART_SPLIT_RE = re.compile(
+    r"(?<=[.!?;])\s+|\s+\u2014\s+|,\s+"
+    r"|\s+(?=(?:and|but|while|because|after|before|since|so|which|who|when)\s)",
+    re.IGNORECASE,
+)
+#: Joining words at the start of a part.
+_PART_LEAD_RE = re.compile(
+    r"^(?:(?:and|but|while|because|after|before|since|so|which|who|when)\s+)+", re.IGNORECASE
+)
+#: Most parts :func:`check_parts` returns.
+MAX_CHECK_PARTS = 8
+
+
+def check_parts(text: str) -> list[str]:
+    """Parts of a sentence, only to find which forgotten facts *text* is close to.
+
+    One long sentence can restate a forgotten fact and add something else
+    ("User starts the day with a flat white and was comparing coffee prices"):
+    the rest lowers the cosine of the whole text below the judge's floor. A part
+    is a search key, never a verdict: the judge reads the whole text. A part that
+    lost its subject gets "User" back ("and does not eat meat"). Parts with fewer
+    than 2 content tokens are dropped. Returns ``[]`` unless *text* splits, and
+    at most ``MAX_CHECK_PARTS`` (the first ones).
+    """
+    if not isinstance(text, str) or not text.strip():
+        return []
+    pieces = [p.strip() for p in _PART_SPLIT_RE.split(text.strip()) if p.strip()]
+    if len(pieces) < 2:
+        return []
+    parts = []
+    for piece in pieces:
+        part = _PART_LEAD_RE.sub("", piece)
+        if len(_tokens_and_anchors(part)[0]) < 2:
+            continue
+        parts.append(part if re.match(r"(?:the )?user\b", part, re.IGNORECASE) else f"User {part}")
+    return parts[:MAX_CHECK_PARTS]
+
+
 def match_forgotten_units(
     text: str,
     embedding: Optional[Sequence[float]],
