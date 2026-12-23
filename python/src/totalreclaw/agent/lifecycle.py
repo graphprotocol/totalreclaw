@@ -3069,6 +3069,10 @@ def session_debrief(
             # this is a no-op when there's no active session.
             if not crystal.session_id and (session_id or state.session_id):
                 crystal.session_id = session_id or state.session_id
+            # The same rule as in ``screen_summary``, also for the id set here.
+            if crystal.session_id and (checked := pii_check(crystal.session_id)).decision == "block":
+                logger.info("Session Crystal: session id left out (category=%s)", checked.category)
+                crystal.session_id = ""
             fields = {
                 "importance": crystal.importance / 10.0,
                 "fact_type": "summary",

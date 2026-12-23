@@ -1732,6 +1732,10 @@ async function handleDebriefSubgraph(
     if (screened.notice) {
       return { content: [{ type: 'text', text: JSON.stringify({ success: false, ...screened.notice }) }] };
     }
+    if (screened.failed) {
+      const error = 'The sensitive-data check could not run on the list entries, so the summary was not stored.';
+      return { content: [{ type: 'text', text: JSON.stringify({ success: false, stored: 0, error }) }] };
+    }
 
     const forgottenReply = () => ({
       content: [{ type: 'text', text: JSON.stringify({ success: true, stored: 0, skipped_forgotten: 1, crystal: true }) }],
@@ -1758,7 +1762,7 @@ async function handleDebriefSubgraph(
       const batchResult = await sendTracked(state, [factPayload], undefined, { blocked: forgotten });
       console.error(`Crystal debrief stored (tx=${batchResult.txHash.slice(0, 10)}...)`);
       return {
-        content: [{ type: 'text', text: JSON.stringify({ success: batchResult.success, stored: batchResult.success ? 1 : 0, fact_id: factId, tx_hash: batchResult.txHash, crystal: true, ...(screened.removed ? { removed_sensitive: screened.removed } : {}) }) }],
+        content: [{ type: 'text', text: JSON.stringify({ success: batchResult.success, stored: batchResult.success ? 1 : 0, fact_id: factId, tx_hash: batchResult.txHash, crystal: true, ...(screened.removed ? { removed_sensitive: screened.removed, removed_categories: screened.categories } : {}) }) }],
       };
     } catch (error) {
       // Stopped right before the send: it was forgotten meanwhile.
