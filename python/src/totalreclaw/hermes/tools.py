@@ -19,7 +19,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable, Optional
 
-from ..fact_ids import payload_id_for
+from .. import credentials_wrap
+from ..credential_provider import get_credential_provider
+from ..fact_ids import FactNotFoundError, FactUnreadableError, payload_id_for
 from ..relay import ReadBlockState, RelayReadBlocked, RelayWriteQuotaExceeded
 from ..agent.read_block import read_block_tool_payload
 from ..agent.write_quota import (
@@ -27,7 +29,18 @@ from ..agent.write_quota import (
     lookup_write_quota_details,
     write_quota_tool_payload,
 )
-from ..phrase_account import new_phrase_account
+from ..phrase_account import (
+    INVALID_PHRASE_MESSAGE,
+    PHRASE_CHECKSUM_MESSAGE,
+    ENV_PHRASE_REFUSED_MESSAGE,
+    NON_CANONICAL_WARNING,
+    entered_phrase,
+    kept_text,
+    new_phrase_account,
+    not_configured_message,
+    phrase_status,
+    refused_phrase_of,
+)
 from ..pii import parse_allow_sensitive, screen_explicit
 
 if TYPE_CHECKING:
@@ -43,6 +56,23 @@ logger = logging.getLogger(__name__)
 #: ``"accept"`` to restore the fast return. Background writers (mirror,
 #: reconcile, auto-extraction, import) always use ``"accept"`` plus the gate.
 REMEMBER_TOOL_CONFIRM = "receipt"
+#: A write that replaces an old fact: the old one is removed only after this one
+#: executed on chain (#887).
+REPLACEMENT_CONFIRM = "executed"
+
+
+def _not_configured(state: "PluginState") -> str:
+    """The reply of a tool that needs an account. A refused stored phrase (#926)
+    says so, instead of reading as "no account"."""
+    return json.dumps({"error": not_configured_message(state)})
+
+
+def _phrase_warning(client) -> Optional[str]:
+    """The doctor's warning for a working phrase that is not in standard form."""
+    phrase = getattr(client, "_mnemonic", None)
+    if isinstance(phrase, str) and phrase and phrase_status(phrase) == "non_canonical_whitespace":
+        return NON_CANONICAL_WARNING
+    return None
 
 
 def _real_read_block(client) -> Optional[ReadBlockState]:
@@ -222,7 +252,7 @@ async def remember(
 
     client = state.get_client()
     if not client:
-        return json.dumps({"error": "TotalReclaw not configured. Call totalreclaw_pair to set up — browser-side crypto keeps the phrase out of this chat."})
+        return _not_configured(state)
 
     text = args.get("text", "").strip()
     if not text:
@@ -385,7 +415,7 @@ async def remember(
         if not embedding_ready:
             embedding = _embed_for_remember(text)
 
-        from totalreclaw.write_gate import check_store, record_write
+        from totalreclaw.write_gate import check_store, ledger_for, record_write
 
         # #646/#650: resolve the account's earlier accepted writes BEFORE the
         # duplicate gate decides, so a ledger entry for an op that turned out
@@ -393,6 +423,46 @@ async def remember(
         # pending; "an earlier write is still unresolved" surfaces as a typed
         # nothing-was-sent error below.
         await _settle_pending(client)
+
+        # A write that replaces something never reuses a stored match (#887):
+        # its removal may be on the way, also when the vault still shows it.
+        # Only this process knows that about the copy it wrote for this very
+        # replacement, so only that one is used again.
+        replaced_ids = (
+            [replaces_id] if replaces_id is not None
+            else gate_exclude_ids if kwargs.get("_from_mirror") else []
+        )
+        own = ledger_for(client).copy_for(replaced_ids, text) if replaced_ids else None
+        if own is not None and await _copy_is_gone(client, own):
+            ledger_for(client).drop_copy(own)  # removed elsewhere: write it again
+            own = None
+        if own is not None:
+            logger.info("totalreclaw_remember: repeat of a replacement, copy %s", own)
+            already = {"stored": False, "already_stored": True, "fact_id": own}
+            if replaces_id is None:
+                return json.dumps(already)  # the mirror checks the vault itself
+            try:
+                landed = (await client.get_fact_state(own)).get("active")
+            except Exception as e:  # noqa: BLE001
+                logger.debug("remember: new-entry lookup failed (%s)", type(e).__name__)
+                landed = False
+            if not landed:
+                return json.dumps({
+                    "stored": False,
+                    "unconfirmed": True,
+                    "replaced": False,
+                    "fact_id": own,
+                    "reason": (
+                        "The new memory is not confirmed in the vault yet. The old memory "
+                        f"{replaces_id} was kept. Once the new one shows up in "
+                        "totalreclaw_recall, call totalreclaw_remember again with the same "
+                        "text and the same replaces. " + _MAY_NOT_BE_SAVED
+                    ),
+                })
+            _record_curated(own, "replaces")
+            already["reason"] = "This memory is already stored."
+            await _forget_replaced(client, replaces_id, already)
+            return json.dumps(already)
 
         mode = gate_mode or ("exact_only" if force_write else "explicit")
         decision = await check_store(
@@ -437,6 +507,8 @@ async def remember(
             stopped = None  # confirmed: store it (the pin itself is not touched)
         else:
             stopped = _gate_response(decision)
+        if replaced_ids and decision.action == "skip":
+            stopped = None  # store a fresh copy, then remove the old one
         if stopped is not None:
             logger.info(
                 "totalreclaw_remember not written (%s duplicate of %s)",
@@ -475,6 +547,10 @@ async def remember(
             if kwargs.get("_from_mirror")
             else {"confirm": REMEMBER_TOOL_CONFIRM, "profile": "interactive"}
         )
+        # ``replaces``, or a mirrored edit (its old facts are excluded from
+        # the gate): an old fact is removed after this write, so wait for it.
+        if replaces_id is not None or (kwargs.get("_from_mirror") and gate_exclude_ids):
+            write_kw["confirm"] = REPLACEMENT_CONFIRM
         collect = kwargs.get("_collect")
         if collect is not None:
             # Batched mirror (see ``remember_many``): everything above ran for
@@ -504,6 +580,8 @@ async def remember(
             **write_kw,
         )
         record_write(client, fact_id, text, embedding)
+        if replaced_ids:
+            ledger_for(client).note_copy(replaced_ids, text, fact_id)
         if replaces_id is not None:
             _record_curated(fact_id, "replaces")
         result = {
@@ -514,24 +592,8 @@ async def remember(
             "importance": importance_val,
         }
         if replaces_id is not None:
-            # Store first, then tombstone the old fact. An update is not a user
-            # forget: the forget ledger does not get the old text.
-            try:
-                forgotten = await client.forget(
-                    replaces_id, suppress_reextraction=False, profile="interactive",
-                )
-                done = bool(forgotten["success"]) if forgotten is not None else False
-            except Exception as fe:
-                logger.warning("totalreclaw_remember: replaced memory not forgotten (%s)", type(fe).__name__)
-                done = False
-            if done:
-                result["replaced_fact_id"] = replaces_id
-            else:
-                result["replaced"] = False
-                result["replace_error"] = (
-                    "The new memory is stored, but the old one could not be removed. "
-                    "Call totalreclaw_forget with its fact_id if it should go."
-                )
+            # Store first, then tombstone the old fact.
+            await _forget_replaced(client, replaces_id, result)
         if _ledger_unsaved(client):
             result["note"] = (
                 "The list of forgotten memories on this computer could not be written yet, so "
@@ -565,6 +627,8 @@ async def remember(
 
             for fid in e.fact_ids:
                 _record_write(client, fid, text, embedding)
+                if replaced_ids:
+                    ledger_for(client).note_copy(replaced_ids, text, fid)
             logger.warning("totalreclaw_remember sent but not yet confirmed: %s", e)
             return json.dumps({
                 "stored": False,
@@ -572,7 +636,15 @@ async def remember(
                 "fact_id": e.fact_ids[0] if e.fact_ids else None,
                 "reason": (
                     "The write was sent but is not confirmed on-chain yet. It may "
-                    "already be stored: do not repeat it."
+                    "already be stored: "
+                    + (
+                        "do not repeat it yet, an earlier repeat can write it twice. "
+                        f"The old memory {replaces_id} was kept. Once the new one "
+                        "shows up in totalreclaw_recall, call totalreclaw_remember "
+                        "again with the same text and the same replaces. "
+                        + _MAY_NOT_BE_SAVED
+                        if args.get("replaces") else "do not repeat it."
+                    )
                 ),
             })
         logger.error("totalreclaw_remember failed: %s", e)
@@ -601,6 +673,49 @@ def mirror_write_outcome(out: dict) -> object:
     if out.get("blocked") in ("sensitive", "agent_self_directive"):
         return "skipped"
     return False
+
+
+#: An unconfirmed correction is not sent again by itself (#887).
+_MAY_NOT_BE_SAVED = (
+    "If it does not show up after a few minutes, it may not have been saved: "
+    "make the same call again."
+)
+
+
+async def _copy_is_gone(client, fact_id: str) -> bool:
+    """True when the vault shows the copy as removed and no write of it is
+    still pending. Anything unclear is False."""
+    from totalreclaw.userop import pending_records
+
+    try:
+        if any(fact_id in r.fact_ids for r in pending_records(client._wallet_address)):
+            return False
+        return await client.fact_removed(fact_id) is True
+    except Exception as e:  # noqa: BLE001
+        logger.debug("remember: copy lookup failed (%s)", type(e).__name__)
+        return False
+
+
+async def _forget_replaced(client, replaces_id: str, result: dict) -> None:
+    """Remove the fact a stored one replaces and say in ``result`` how it went.
+    An update is not a user forget: the forget ledger does not get the old text."""
+    try:
+        forgotten = await client.forget(
+            replaces_id, suppress_reextraction=False, profile="interactive",
+        )
+        done = bool(forgotten["success"]) if forgotten is not None else False
+    except Exception as fe:
+        logger.warning("totalreclaw_remember: replaced memory not forgotten (%s)", type(fe).__name__)
+        done = False
+    if done:
+        result["replaced_fact_id"] = replaces_id
+    else:
+        result["replaced"] = False
+        result["replace_error"] = (
+            "The new memory is stored, but the old one could not be removed. "
+            "Call totalreclaw_remember again with the same text and the same "
+            "replaces."
+        )
 
 
 def _record_curated(new_id, via: str) -> None:
@@ -747,7 +862,7 @@ async def recall(args: dict, state: "PluginState", **kwargs) -> str:
 
     client = state.get_client()
     if not client:
-        return json.dumps({"error": "TotalReclaw not configured. Call totalreclaw_pair to set up — browser-side crypto keeps the phrase out of this chat."})
+        return _not_configured(state)
 
     query = args.get("query", "").strip()
     if not query:
@@ -820,7 +935,7 @@ async def forget(args: dict, state: "PluginState", **kwargs) -> str:
     """Delete a memory from TotalReclaw."""
     client = state.get_client()
     if not client:
-        return json.dumps({"error": "TotalReclaw not configured. Call totalreclaw_pair to set up — browser-side crypto keeps the phrase out of this chat."})
+        return _not_configured(state)
 
     fact_id = args.get("fact_id", "").strip()
     if not fact_id:
@@ -835,6 +950,32 @@ async def forget(args: dict, state: "PluginState", **kwargs) -> str:
             notice = await pinned_change_notice(client, "forget", fact_id, args, kwargs)
             if notice is not None:
                 return json.dumps(notice)
+        # #886: a pin wins over an edit of Hermes' built-in memory. No agent can
+        # ask the user here, so a pinned fact is kept for good, and so is one
+        # that cannot be decrypted. A state that is unknown for now (not
+        # indexed yet, a failed read) deletes nothing and is tried again.
+        if kwargs.get("_from_mirror"):
+            try:
+                pinned = await client.get_fact_pin_status(fact_id)
+                reason = "existing_pinned"
+            except FactUnreadableError:
+                pinned, reason = True, "unreadable_row"
+            except FactNotFoundError:
+                return json.dumps({
+                    "deleted": False, "fact_id": fact_id, "not_found": True,
+                    "error": "pin state unknown: not indexed",
+                })
+            except Exception as e:  # noqa: BLE001
+                return json.dumps({
+                    "deleted": False, "fact_id": fact_id,
+                    "error": f"pin state unknown: read failed ({type(e).__name__})",
+                })
+            if pinned:
+                logger.info(
+                    "memory mirror: kept fact %s, the new entry is a separate fact (reason=%s)",
+                    fact_id, reason,
+                )
+                return json.dumps({"deleted": False, "fact_id": fact_id, "kept_pinned": True})
         # A user-asked forget also goes into the encrypted forget ledger, so
         # later auto-extraction doesn't re-create it (#605). The memory
         # mirror's forget (a USER.md line was edited, i.e. replaced) passes
@@ -877,7 +1018,7 @@ async def pin(args: dict, state: "PluginState", **kwargs) -> str:
     """
     client = state.get_client()
     if not client:
-        return json.dumps({"error": "TotalReclaw not configured. Call totalreclaw_pair to set up — browser-side crypto keeps the phrase out of this chat."})
+        return _not_configured(state)
 
     raw = args.get("fact_id")
     if not isinstance(raw, str):
@@ -918,7 +1059,7 @@ async def unpin(args: dict, state: "PluginState", **kwargs) -> str:
     """
     client = state.get_client()
     if not client:
-        return json.dumps({"error": "TotalReclaw not configured. Call totalreclaw_pair to set up — browser-side crypto keeps the phrase out of this chat."})
+        return _not_configured(state)
 
     raw = args.get("fact_id")
     if not isinstance(raw, str):
@@ -969,7 +1110,7 @@ async def retype(args: dict, state: "PluginState", **kwargs) -> str:
 
     client = state.get_client()
     if not client:
-        return json.dumps({"error": "TotalReclaw not configured. Call totalreclaw_pair to set up — browser-side crypto keeps the phrase out of this chat."})
+        return _not_configured(state)
 
     parsed = validate_retype_args(args)
     if not parsed.get("ok"):
@@ -1022,7 +1163,7 @@ async def set_scope(args: dict, state: "PluginState", **kwargs) -> str:
 
     client = state.get_client()
     if not client:
-        return json.dumps({"error": "TotalReclaw not configured. Call totalreclaw_pair to set up — browser-side crypto keeps the phrase out of this chat."})
+        return _not_configured(state)
 
     parsed = validate_set_scope_args(args)
     if not parsed.get("ok"):
@@ -1264,7 +1405,7 @@ async def export_all(args: dict, state: "PluginState", **kwargs) -> str:
     """
     client = state.get_client()
     if not client:
-        return json.dumps({"error": "TotalReclaw not configured. Call totalreclaw_pair to set up — browser-side crypto keeps the phrase out of this chat."})
+        return _not_configured(state)
 
     try:
         facts = await client.export_all()
@@ -1333,7 +1474,7 @@ async def status(args: dict, state: "PluginState", **kwargs) -> str:
     """Check TotalReclaw billing status."""
     client = state.get_client()
     if not client:
-        return json.dumps({"error": "TotalReclaw not configured. Call totalreclaw_pair to set up — browser-side crypto keeps the phrase out of this chat."})
+        return _not_configured(state)
 
     try:
         billing = await client.status()
@@ -1353,7 +1494,9 @@ async def status(args: dict, state: "PluginState", **kwargs) -> str:
         # episode record, not the live window, so an account that is still
         # denied reports ``paused: true`` during the re-probe gap too.
         read_blk = _real_read_block_record(client)
+        warning = _phrase_warning(client)
         return json.dumps({
+            **({"recovery_phrase_warning": warning} if warning else {}),
             "tier": billing.tier,
             "free_writes_used": billing.free_writes_used,
             "free_writes_limit": billing.free_writes_limit,
@@ -1462,6 +1605,13 @@ def setup(args: dict, state: "PluginState", **kwargs) -> str:
        Calling it from an agent-tool handler is forbidden; route the agent
        to ``totalreclaw_pair`` instead.
     """
+    # #926: with a refused stored phrase there is an account. Do not make a new
+    # phrase or write over the file; replacing goes through pairing.
+    refused = refused_phrase_of(state)
+    if refused:
+        return json.dumps({"error": (
+            ENV_PHRASE_REFUSED_MESSAGE if refused.from_env else refused.tool_message()
+        )})
     recovery_phrase = args.get("recovery_phrase", "").strip()
     generated = False
 
@@ -1475,6 +1625,18 @@ def setup(args: dict, state: "PluginState", **kwargs) -> str:
             return json.dumps({"error": f"Failed to generate recovery phrase: {e}"})
 
     try:
+        # A phrase that is being entered: standard form, then the check (#926).
+        recovery_phrase = entered_phrase(recovery_phrase)
+        status_of_phrase = phrase_status(recovery_phrase)
+        if status_of_phrase != "valid":
+            return json.dumps({"error": (
+                PHRASE_CHECKSUM_MESSAGE if status_of_phrase == "bad_checksum"
+                else INVALID_PHRASE_MESSAGE
+            )})
+        # A stored text in an unusual form stays as it is (#926). A locked
+        # keychain raises here, so nothing is written over it.
+        stored = credentials_wrap.resolve_mnemonic(get_credential_provider().load() or {})
+        recovery_phrase = kept_text(stored, recovery_phrase)
         state.configure(recovery_phrase)
         client = state.get_client()
         # The Smart Account address is resolved lazily on the first
@@ -1513,9 +1675,7 @@ async def upgrade(args: dict, state: "PluginState", **kwargs) -> str:
     """
     client = state.get_client()
     if not client:
-        return json.dumps(
-            {"error": "TotalReclaw not configured. Call totalreclaw_pair to set up — browser-side crypto keeps the phrase out of this chat."}
-        )
+        return _not_configured(state)
 
     try:
         # Ensure the relay has the resolved Smart Account address before
@@ -1575,9 +1735,7 @@ async def top_up(args: dict, state: "PluginState", **kwargs) -> str:
     """
     client = state.get_client()
     if not client:
-        return json.dumps(
-            {"error": "TotalReclaw not configured. Call totalreclaw_pair to set up — browser-side crypto keeps the phrase out of this chat."}
-        )
+        return _not_configured(state)
     pack = str(args.get("pack") or "").strip()
     if pack not in ("1000", "5000", "10000"):
         return json.dumps({"error": "Invalid or missing 'pack'. Choose 1000, 5000, or 10000 (memories)."})
@@ -1614,9 +1772,7 @@ async def debrief(args: dict, state: "PluginState", **kwargs) -> str:
     """
     client = state.get_client()
     if not client:
-        return json.dumps(
-            {"error": "TotalReclaw not configured. Call totalreclaw_pair to set up — browser-side crypto keeps the phrase out of this chat."}
-        )
+        return _not_configured(state)
 
     # Short-circuit guard so the tool returns a clear explanation to the
     # agent rather than an empty debrief. The explicit tool holds a stricter

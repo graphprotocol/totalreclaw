@@ -29,6 +29,7 @@ import logging
 import os
 import uuid
 
+from ..phrase_account import not_configured_message
 from . import consent_tokens
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -68,9 +69,8 @@ _EXPORT_URL_ALLOWLIST = (
     "anthropic.com",
 )
 
-_NOT_CONFIGURED = json.dumps(
-    {"error": "TotalReclaw not configured. Call totalreclaw_pair to set up — browser-side crypto keeps the phrase out of this chat."}
-)
+def _not_configured(state) -> str:
+    return json.dumps({"error": not_configured_message(state)})
 
 
 def _dispatch_module():
@@ -1085,7 +1085,7 @@ async def import_from(args: dict, state: "PluginState", **kwargs) -> str:
     _tools = _dispatch_module()
     client = state.get_client()
     if not client:
-        return _NOT_CONFIGURED
+        return _not_configured(state)
 
     source = args.get("source", "")
     file_path = args.get("file_path")
@@ -1193,7 +1193,7 @@ async def import_batch(args: dict, state: "PluginState", **kwargs) -> str:
     _tools = _dispatch_module()
     client = state.get_client()
     if not client:
-        return _NOT_CONFIGURED
+        return _not_configured(state)
 
     source = args.get("source", "")
     file_path = args.get("file_path")

@@ -62,7 +62,7 @@ pub fn wasm_get_compaction_system_prompt() -> String {
 #[wasm_bindgen(js_name = "buildDebriefPrompt")]
 pub fn wasm_build_debrief_prompt(stored_facts_json: &str) -> Result<String, JsError> {
     let facts: Vec<String> = serde_json::from_str(stored_facts_json)
-        .map_err(|e| JsError::new(&format!("invalid JSON array: {}", e)))?;
+        .map_err(|e| JsError::new(&format!("invalid JSON array: {}", crate::forget_guard::json_place(&e))))?;
     let refs: Vec<&str> = facts.iter().map(|s| s.as_str()).collect();
     Ok(debrief::build_debrief_prompt(&refs))
 }

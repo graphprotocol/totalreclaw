@@ -18,6 +18,8 @@ import time
 import uuid
 from typing import Optional, TYPE_CHECKING
 
+from ..phrase_account import refused_phrase_of
+
 if TYPE_CHECKING:
     from .state import PluginState
 
@@ -1124,6 +1126,12 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
         shown = getattr(state, "_totalreclaw_setup_nudge_shown", False)
         if not shown:
             state._totalreclaw_setup_nudge_shown = True
+            refused = refused_phrase_of(state)
+            if refused:  # #926: there is an account; never offer a new one.
+                return {"context": (
+                    "## TotalReclaw cannot use the stored recovery phrase\n"
+                    + refused.tool_message()
+                )}
             return {"context": _SETUP_NUDGE}
         return None
 

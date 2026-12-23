@@ -161,7 +161,7 @@ impl Default for RerankerConfig {
 }
 
 /// A candidate fact for reranking.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Candidate {
     /// Unique identifier for the fact.
     pub id: String,
@@ -186,8 +186,19 @@ pub struct Candidate {
     pub pinned: bool,
 }
 
+/// Ids and lengths only, never memory text (#1008).
+impl std::fmt::Debug for Candidate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Candidate")
+            .field("id", &self.id)
+            .field("text_len", &self.text.len())
+            .field("embedding_len", &self.embedding.len())
+            .finish_non_exhaustive()
+    }
+}
+
 /// A reranked result with scores.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct RankedResult {
     /// Unique identifier.
     pub id: String,
@@ -206,6 +217,17 @@ pub struct RankedResult {
     /// no source field). Useful for diagnostics / parity tests.
     #[serde(default, skip_serializing_if = "is_one_f64")]
     pub source_weight: f64,
+}
+
+/// Ids and lengths only, never memory text (#1008).
+impl std::fmt::Debug for RankedResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RankedResult")
+            .field("id", &self.id)
+            .field("text_len", &self.text.len())
+            .field("score", &self.score)
+            .finish_non_exhaustive()
+    }
 }
 
 fn is_one_f64(v: &f64) -> bool {

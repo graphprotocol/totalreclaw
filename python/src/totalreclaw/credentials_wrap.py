@@ -487,6 +487,23 @@ def wrap_credentials(creds: dict, *, account: Optional[str] = None) -> dict:
     return out
 
 
+def is_plaintext(creds: object) -> bool:
+    """True when the file itself holds a phrase or a key, whatever its
+    ``keychain_wrapped`` flag says."""
+    if not isinstance(creds, dict):
+        return False
+    values = [creds.get("mnemonic"), creds.get("recovery_phrase")]
+    signing, vault = creds.get("signing"), creds.get("vault")
+    if isinstance(signing, dict):
+        values.append(signing.get("private_key"))
+    if isinstance(vault, dict):
+        values.extend(vault.values())
+    return any(
+        isinstance(v, str) and v.strip() and not v.strip().startswith("__keychain__:")
+        for v in values
+    )
+
+
 def resolve_mnemonic(creds: dict) -> str:
     """Return the real mnemonic for *creds*.
 

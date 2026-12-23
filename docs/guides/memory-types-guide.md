@@ -170,7 +170,26 @@ The agent calls `totalreclaw_set_scope`.
 
 Say: *"forget what I said about the old project"* or *"delete my diet notes from last week"*.
 
-The agent calls `totalreclaw_forget`. On the managed service this writes a tombstone on-chain; on self-hosted it deletes the row.
+The agent calls `totalreclaw_forget` with the memory's id. What happens depends on the client.
+
+**MCP server (managed service), from the first release that needs the next `@totalreclaw/core` version.** One forget removes more than one row:
+
+- the memory itself and exact copies of it;
+- the sentences about it in session summaries (the rest of each summary is kept);
+- everything is sent as one on-chain operation, which can use up to 15 writes of your monthly allowance. The result says how many.
+
+The result also says whether the forget is complete. It is not complete when another memory still mentions the fact (for example a sentence that holds it next to other things), or when some memory could not be read. The agent then tells you, and can forget that one too or save it again without that part. A pinned memory is never changed without your yes. After a forget, the server does not store that fact again without asking you; this list is kept in memory only, so it is empty after a restart, when only notes about a deletion are still refused.
+
+**Other clients.** A forget writes one tombstone on-chain for one memory.
+
+**What a forget cannot do:**
+
+- The blockchain keeps the encrypted copy and its search tags, and some of its words may still be recoverable.
+- The current chat, your agent's transcripts and its memory files (`USER.md`, `MEMORY.md`) are outside the vault.
+- Another device that is running can write the content again.
+- The check compares words. Similar words can match by mistake, it works for English only, and in a language written without spaces between words a forget is never reported as complete.
+
+Self-hosted mode does not work yet, so a forget there returns an error.
 
 ---
 
