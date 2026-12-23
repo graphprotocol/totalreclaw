@@ -35,7 +35,7 @@ Once setup is done and tools are bound, come back here for the knobs.
 
 | Behavior | OpenClaw | Hermes | MCP (Claude Code, etc.) |
 |---|---|---|---|
-| Auto-recall on every message | yes (`before_agent_start`) | yes | no — explicit `totalreclaw_recall` |
+| Auto-recall on every message | yes (`before_prompt_build`) | yes | no — explicit `totalreclaw_recall` |
 | Auto-extract every N turns | yes (`agent_end`) | yes | no — explicit `totalreclaw_remember` |
 | Pre-compaction flush | yes | yes | no |
 | Session debrief | yes | yes | no (use `totalreclaw_debrief` tool) |

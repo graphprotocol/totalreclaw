@@ -83,6 +83,8 @@ export TOTALRECLAW_CREDENTIALS_PATH="$HOME/.config/totalreclaw/creds.json"
 
 ### `TOTALRECLAW_CACHE_PATH`
 
+The OpenClaw plugin no longer keeps a result cache; it deletes this file at start.
+
 **Optional.** Override the path to the client's encrypted on-disk cache (fact store, hot cache, etc.).
 
 ```bash
