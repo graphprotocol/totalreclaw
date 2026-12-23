@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
- * The plugin and the MCP server forget the same way (#934). MCP holds the
- * source; this copies it into skill/plugin/forget/. Only the imports change:
- * everything the files take from MCP comes from the plugin's `shims.ts`.
+ * The plugin and the MCP server forget the same way (#934), and read the
+ * session files under one lock (#1035). MCP holds the source; this copies it
+ * into skill/plugin/forget/. Only the imports change: everything the files take
+ * from MCP comes from the plugin's `shims.ts`.
  *
  *   node skill/scripts/sync-forget.mjs           write the copies
  *   node skill/scripts/sync-forget.mjs --check   fail when a copy differs
@@ -17,6 +18,7 @@ const FILES = {
   'sweep.ts': 'mcp/src/forget/sweep.ts',
   'submit-outcome.ts': 'mcp/src/forget/submit-outcome.ts',
   'recent-writes.ts': 'mcp/src/subgraph/recent-writes.ts',
+  'capture-state.ts': 'mcp/src/capture/capture-state.ts',
 };
 const check = process.argv.includes('--check');
 
