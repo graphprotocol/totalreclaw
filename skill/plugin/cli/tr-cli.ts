@@ -78,6 +78,7 @@ import { setBillingCacheReadOnly } from '../billing/billing-cache.js';
 // `totalreclaw_pin` / `totalreclaw_retype` / `totalreclaw_set_scope` tools.
 import { validatePinArgs, type PinOpDeps } from '../memory/pin.js';
 import { createForgetOp } from '../memory/forget-op.js';
+import { sealDecisionLog } from '../contradiction/contradiction-sync.js';
 import { buildForgetDeps } from '../memory/forget-deps.js';
 import { validateRetypeArgs, validateSetScopeArgs } from '../memory/retype-setscope.js';
 // runCurationOp + the Curation* types live in memory/curation-op.ts so the
@@ -245,6 +246,8 @@ async function buildContext(opts: { writes: boolean } = { writes: true }): Promi
 
   const keys = deriveKeys(mnemonic, existingSalt);
   const authKeyHex = keys.authKey.toString('hex');
+  // Rows an older release left readable in the decision log (#1020).
+  sealDecisionLog(keys.encryptionKey, (line) => process.stderr.write(`tr: ${line}\n`));
 
   const apiClient = createApiClient(SERVER_URL);
 
