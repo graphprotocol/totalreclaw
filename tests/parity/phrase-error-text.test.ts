@@ -71,5 +71,23 @@ for (const [name, call] of Object.entries(ALL)) {
   }
 }
 
+// A bad hex value is never quoted: it can be anything a caller passed as a key.
+const BAD_HEX = 'ZZ' + '00'.repeat(31);
+const HEX_CALLS: Record<string, () => unknown> = {
+  deriveLshSeed: () => wasm.deriveLshSeed(VECTOR, BAD_HEX),
+  computeAuthKeyHash: () => wasm.computeAuthKeyHash(BAD_HEX),
+  encrypt: () => wasm.encrypt('text', BAD_HEX),
+  decrypt: () => wasm.decrypt('text', BAD_HEX),
+  blindIndexer: () => new wasm.WasmBlindIndexer(BAD_HEX),
+  lshHasher: () => new wasm.WasmLshHasher(BAD_HEX, 8),
+  lshHasherWithParams: () => wasm.WasmLshHasher.withParams(BAD_HEX, 8, 1, 1),
+  signUserOpHash: () => wasm.signUserOp(BAD_HEX, '11'.repeat(32)),
+  signUserOpKey: () => wasm.signUserOp('11'.repeat(32), BAD_HEX),
+};
+for (const [name, call] of Object.entries(HEX_CALLS)) {
+  const message: string = thrown(call)?.message ?? '';
+  check(/invalid .*hex$/i.test(message), `${name}: a fixed hex error (got: ${message})`);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);
