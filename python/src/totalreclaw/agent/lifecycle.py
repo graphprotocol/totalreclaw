@@ -59,6 +59,7 @@ from .write_quota import (
     format_write_recovered_notice,
     lookup_write_quota_details,
 )
+from .. import forget_write
 from ..forget_guard import ForgetLedger, check_units, is_forget_request, match_forgotten_units
 from ..local_files import LocalVault
 from ..pii import check as pii_check, drop_sensitive_facts
@@ -526,21 +527,18 @@ def _restates_forgotten(
     restatement of a fact the user explicitly forgot (see
     :mod:`totalreclaw.forget_guard`). Write-time, client-side only.
     """
-    if is_forget_request(text):
-        return "forget-request note"
-    if ledger is None:
-        return None
-    try:
-        from totalreclaw.embedding import get_embedding
+    hit = forget_write.write_hit(text, embedding, _entries(ledger))
+    return forget_write.describe(hit) if hit else None
 
-        match = match_forgotten_units(text, embedding, ledger.entries(), get_embedding)
+
+def _entries(ledger: Optional[ForgetLedger]) -> list[dict]:
+    if ledger is None:
+        return []
+    try:
+        return ledger.entries()
     except Exception as e:
-        logger.debug("forget ledger match failed: %s", type(e).__name__)
-        return None
-    if match:
-        reason = f"{match.get('reason', '?')}, unit" if match.get("unit") else match.get("reason", "?")
-        return f"restates forgotten fact {match.get('id', '?')} ({reason})"
-    return None
+        logger.debug("forget ledger read failed: %s", type(e).__name__)
+        return []
 
 
 def _judged_restates_forgotten(
@@ -558,12 +556,12 @@ def _judged_restates_forgotten(
     the forgotten id and the verdict category only, never forgotten text.
     Any failure of the judge machinery falls back to the rules.
     """
-    entries: list[dict] = []
-    if ledger is not None:
-        try:
-            entries = ledger.entries()
-        except Exception as e:
-            logger.debug("forget ledger read failed: %s", type(e).__name__)
+    entries = _entries(ledger)
+    # What core finds is never the judge's call (#934): a forget request, a
+    # note about one, or a forgotten text inside this one.
+    hit = forget_write.core_check(text, None, entries)
+    if hit:
+        return forget_write.describe(hit)
     try:
         match = run_sync(judge_forget_decision(llm_config, text, embedding, entries, budget))
     except InterpreterShutdownError:
@@ -1385,6 +1383,7 @@ def _auto_extract_inner(
     # and the write below ends as a typed "not sent" error that queues the chunk.
     _settle_before_gate(client)
     forget_ledger = _forget_ledger(client)
+    checked_ids = {e.get("id") for e in _entries(forget_ledger)}
 
     judge_budget = JudgeBudget()
     if drained_source_at:
@@ -1533,6 +1532,10 @@ def _auto_extract_inner(
             if fact.action == "UPDATE" and fact.existing_fact_id:
                 # Only read by the retry queue (internal#804); the writer ignores it.
                 fact_dict["existingFactId"] = fact.existing_fact_id
+            entries = _entries(forget_ledger)
+            fact_dict = forget_write.drop_forgotten_entities(
+                forget_write.drop_forgotten_reason(fact_dict, entries), entries
+            )
             pending_store.append((fact, embedding, fact_dict))
 
         except InterpreterShutdownError:
@@ -1544,8 +1547,18 @@ def _auto_extract_inner(
 
     # Submit pending ADD/UPDATE facts in chunks of _LIFECYCLE_MAX_BATCH.
     wrote_ok = False
+    late_dropped = False
     for chunk_start in range(0, len(pending_store), _LIFECYCLE_MAX_BATCH):
         chunk = pending_store[chunk_start : chunk_start + _LIFECYCLE_MAX_BATCH]
+        # Check again just before submit, against what was forgotten since the
+        # facts were first checked (#934).
+        late = [e for e in _entries(forget_ledger) if e.get("id") not in checked_ids]
+        if late:
+            kept, dropped = forget_write.screen_writes([fd for (_, _, fd) in chunk], late)
+            late_dropped = late_dropped or bool(dropped)
+            chunk = [(chunk[i][0], chunk[i][1], fd) for i, fd in kept]
+            if not chunk:
+                continue
         chunk_dicts = [fd for (_, _, fd) in chunk]
 
         try:
@@ -1617,7 +1630,11 @@ def _auto_extract_inner(
             client, chunk, per_fact_results(fact_ids, len(chunk)), stored_texts, log_missing=True
         )
 
-    state.mark_messages_processed()
+    # A forget that landed during this run can drop a fact that another one was
+    # skipped as a duplicate of (#934): read these messages again next time.
+    # No loop: the next run knows the entry from its start.
+    if not late_dropped:
+        state.mark_messages_processed()
     logger.info(
         "auto-extract: %d proposals, %d pii-dropped, %d noop, %d gate-skipped, "
         "%d forget-skipped, %d stored, %d other %s",
@@ -2286,6 +2303,10 @@ def _decode_legacy_queued_importance(fact: dict) -> None:
 _MAYBE_OP_MAX_AGE_S = 24 * 3600
 
 
+#: Most drains that try to remove one forgotten queued fact.
+_MAX_FORGET_TRIES = 5
+
+
 def _parse_iso(ts: object) -> Optional[float]:
     import calendar
     import time as _time
@@ -2358,7 +2379,24 @@ def _resolve_maybe_entries(client, queue: PendingStoreQueue, entries: list[dict]
         verdict = verdicts[key]
         fact = entry.get("fact") or {}
         fact_id = maybe.get("fact_id") or ""
-        if verdict == "stored":
+        forgotten = (
+            _tombstone_forgotten_queued(client, fact_id, fact)
+            if verdict == "stored" and fact_id else None
+        )
+        if forgotten is False:
+            # Still on-chain: try again at the next drain, and leave the fact
+            # it was meant to replace alone.
+            entry["forget_tries"] = entry.get("forget_tries", 0) + 1
+            if entry["forget_tries"] < _MAX_FORGET_TRIES:
+                keep.append(entry)
+            else:
+                logger.warning(
+                    "pending store: giving up on removing forgotten fact %s after %d tries; "
+                    "it is still in the vault", fact_id, _MAX_FORGET_TRIES,
+                )
+        elif forgotten:
+            stored += 1
+        elif verdict == "stored":
             record_write(client, fact_id, fact.get("text") or "", None)
             stored += 1
             logger.info("pending store: a maybe-stored fact was confirmed on-chain; dropping its entry")
@@ -2386,8 +2424,51 @@ def _resolve_maybe_entries(client, queue: PendingStoreQueue, entries: list[dict]
                 keep.append(entry)
     if keep:
         queue.put_back(keep)
-        logger.info("pending store: %d maybe-stored fact(s) still unresolved; kept with no attempt counted", len(keep))
+        logger.info("pending store: %d maybe-stored fact(s) kept for later, with no attempt counted", len(keep))
     return out, stored
+
+
+def _tombstone_forgotten_queued(client, fact_id: str, fact: dict) -> Optional[bool]:
+    """A queued fact that reached the chain and restates one the user has
+    since forgotten: tombstone it (#934). ``True`` when tombstoned, ``False``
+    when the tombstone failed (logged), ``None`` when there is nothing to
+    remove: a ``request`` or ``note`` row stays, and the next forget lists it."""
+    entries = _entries(_forget_ledger(client))
+    text = fact.get("text") or ""
+    embedding = None
+    if entries and text:  # the rule that would have dropped it before the write
+        try:
+            from totalreclaw.embedding import get_embedding
+
+            embedding = get_embedding(text)
+        except Exception as e:  # noqa: BLE001
+            logger.debug("embed failed for a queued fact: %s", type(e).__name__)
+    hit = forget_write.write_hit(text, embedding, entries) if entries else None
+    if not hit or hit["decision"] != "restates":
+        return None
+    try:
+        if run_sync(client.fact_removed(fact_id)) is True:  # nothing left to remove
+            return True
+    except InterpreterShutdownError:
+        raise
+    except Exception as e:  # unknown: send the removal
+        if is_interpreter_shutdown_error(e):
+            raise InterpreterShutdownError(str(e)) from e
+        logger.debug("pending store: could not read a queued fact's state (%s)", type(e).__name__)
+    try:
+        written = run_sync(client.forget(fact_id))
+    except InterpreterShutdownError:
+        raise
+    except Exception as e:
+        if is_interpreter_shutdown_error(e):
+            raise InterpreterShutdownError(str(e)) from e
+        logger.warning("pending store: could not tombstone a forgotten fact (%s)", type(e).__name__)
+        return False
+    if not written:  # ``forget_fact`` logged why
+        logger.warning("pending store: a forgotten fact was not tombstoned; kept for the next try")
+        return False
+    logger.info("pending store: a queued fact the user forgot was on-chain; tombstoned")
+    return True
 
 
 def _tombstone_replaced_fact(
@@ -2537,6 +2618,12 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
         to_store_entries.append(entry)
         to_store_old.append(old_id)
 
+    # Directly before the submit: nothing the user forgot (#934). Queued
+    # Crystals were cleaned above.
+    kept, _ = forget_write.screen_writes(to_store, _entries(ledger), clean=False)
+    to_store = [fact for _, fact in kept]
+    to_store_entries = [to_store_entries[i] for i, _ in kept]
+    to_store_old = [to_store_old[i] for i, _ in kept]
     if not to_store:
         return 0
 
@@ -2704,7 +2791,18 @@ def _scrub_crystal(crystal, ledger: Optional[ForgetLedger]):
             embedding = None
         return _restates_forgotten(text, embedding, ledger) is None
 
-    sentences = [s for s in _SENTENCE_SPLIT.split(crystal.narrative.strip()) if s]
+    # First the parts that only mention a forgotten fact (#934, core
+    # ``clean_summary``), then the restatement rules per sentence.
+    lists = ("key_outcomes", "open_threads", "lessons", "topics_discussed", "files_affected")
+    meta = {n: getattr(crystal, n) for n in lists if getattr(crystal, n, None)}
+    cleaned = forget_write.clean_summary_parts(crystal.narrative.strip(), meta, _entries(ledger))
+    if cleaned is None:
+        return None
+    narrative, cleaned_meta = cleaned
+    for name in meta:
+        setattr(crystal, name, cleaned_meta.get(name) or [])
+
+    sentences = [s for s in _SENTENCE_SPLIT.split(narrative) if s]
     kept = [s for s in sentences if _keep(s)]
     dropped = len(sentences) - len(kept)
     for name in ("key_outcomes", "open_threads", "lessons", "topics_discussed"):
@@ -2760,6 +2858,7 @@ def session_debrief(
     host_type: str = "chat",
     gate_already_passed: bool = False,
     session_id: Optional[str] = None,
+    skip_reasons: Optional[list] = None,
     said_at: Optional[str] = None,
 ) -> list[str]:
     """Run session debrief: generate one Crystal summary and store it.
@@ -2777,6 +2876,8 @@ def session_debrief(
             against this run's possibly smaller fact list.
         session_id: tag the Crystal with this (original) session id instead of
             the active session's.
+        skip_reasons: collects why the Crystal was not stored (``sensitive`` or
+            ``forgotten``), for a caller that tells the user.
         said_at: ISO 8601 time the messages were said, for a deferred Crystal.
             ``None`` (the live path) uses the time of the last turn.
 
@@ -2822,10 +2923,14 @@ def session_debrief(
                 blocked.category,
             )
             crystal = None
+            if skip_reasons is not None:
+                skip_reasons.append("sensitive")
         if crystal:
             # The Crystal reads the whole conversation, including a fact the
             # user forgot mid-session (#605 / #640). Drop those parts.
             crystal = _scrub_crystal(crystal, _forget_ledger(client))
+            if crystal is None and skip_reasons is not None:
+                skip_reasons.append("forgotten")
         if crystal:
             # Tag the Crystal with the active conversation's session_id so it
             # groups with the same conversation's atomic facts in a vault reader
@@ -2840,6 +2945,15 @@ def session_debrief(
                 "scope": "unspecified",
                 "extra_metadata": crystal.to_metadata(),
             }
+            # Cleaned above; checked again directly before the submit (#934).
+            if not forget_write.screen_writes(
+                [{"text": crystal.narrative, "extra_metadata": fields["extra_metadata"]}],
+                _entries(_forget_ledger(client)),
+                clean=False,
+            )[0]:
+                if skip_reasons is not None:
+                    skip_reasons.append("forgotten")
+                return stored_fact_ids
             try:
                 fact_id = run_sync(
                     client.remember(crystal.narrative, source="hermes_debrief", **fields)

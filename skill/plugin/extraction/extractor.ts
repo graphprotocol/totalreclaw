@@ -579,7 +579,6 @@ export function parseFactsResponseForCompaction(
   response: string,
   logger?: ExtractorLogger,
 ): ExtractedFact[] {
-  const originalPreview = response.trim().slice(0, 200);
   let cleaned = response.trim();
 
   // Strip <think>...</think> and <thinking>...</thinking> tags
@@ -625,7 +624,7 @@ export function parseFactsResponseForCompaction(
 
   if (!parsed || typeof parsed !== 'object') {
     logger?.warn?.(
-      `parseFactsResponseForCompaction: could not parse LLM output as JSON object. Preview: ${JSON.stringify(originalPreview)}`,
+      `parseFactsResponseForCompaction: could not parse: LLM output is not JSON (${response.length} chars)`,
     );
     return [];
   }
@@ -814,7 +813,7 @@ export async function extractFactsForCompaction(
       const effectiveBump = f.importance >= 8 ? Math.min(bump, 1) : bump;
       f.importance = Math.min(10, f.importance + effectiveBump);
       logger?.debug?.(
-        `extractFactsForCompaction: lexical bump +${bump} for "${f.text.slice(0, 60)}..." (${oldImportance} → ${f.importance})`,
+        `extractFactsForCompaction: lexical bump +${bump} (${oldImportance} → ${f.importance})`,
       );
     }
   }
@@ -1229,7 +1228,6 @@ export function parseMergedResponseV1(
   response: string,
   logger?: ExtractorLogger,
 ): { topics: string[]; facts: ExtractedFact[] } {
-  const originalPreview = response.trim().slice(0, 200);
   let cleaned = response.trim();
   cleaned = cleaned.replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, '').trim();
   if (cleaned.startsWith('```')) {
@@ -1266,7 +1264,7 @@ export function parseMergedResponseV1(
 
   if (!parsed || typeof parsed !== 'object') {
     logger?.warn?.(
-      `parseFactsResponse: could not parse LLM output as JSON. Preview: ${JSON.stringify(originalPreview)}`,
+      `parseFactsResponse: could not parse: LLM output is not JSON (${response.length} chars)`,
     );
     return { topics: [], facts: [] };
   }
@@ -1641,7 +1639,7 @@ export async function extractFacts(
   );
   const { topics, facts: rawFacts } = parseMergedResponseV1(response, logger);
   if (topics.length > 0) {
-    logger?.debug?.(`extractFacts: topics = ${JSON.stringify(topics)}`);
+    logger?.debug?.(`extractFacts: ${topics.length} topics`);
   }
 
   // Provenance filter (tag-don't-drop)
@@ -1661,7 +1659,7 @@ export async function extractFacts(
       const effectiveBump = f.importance >= 8 ? Math.min(bump, 1) : bump;
       f.importance = Math.min(10, f.importance + effectiveBump);
       logger?.debug?.(
-        `extractFacts: lexical bump +${bump} for "${f.text.slice(0, 60)}..." (${oldImportance} → ${f.importance})`,
+        `extractFacts: lexical bump +${bump} (${oldImportance} → ${f.importance})`,
       );
     }
   }

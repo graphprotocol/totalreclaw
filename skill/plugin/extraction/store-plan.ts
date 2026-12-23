@@ -72,6 +72,13 @@ export interface PlanDeps {
  *   target is not replaced; the fact is then planned as an ADD.
  * - ADD → the store-time gate (`decideStoreTime`): store / skip / supersede.
  */
+/** What a log line may say about an error: its name and the HTTP status, never its message. */
+export function errLabel(err: unknown): string {
+  const status = (err as { status?: unknown } | null)?.status;
+  const name = err instanceof Error ? err.name : typeof err;
+  return typeof status === 'number' ? `${name} http=${status}` : name;
+}
+
 export async function planFactWrite(
   fact: ExtractedFact,
   embedding: number[] | null,
@@ -86,7 +93,7 @@ export async function planFactWrite(
     try {
       fact = { ...fact, existingFactId: deps.normalizeId(fact.existingFactId) };
     } catch (err) {
-      log(`Store plan: dropped a memory id that is not one of this account's (${err instanceof Error ? err.message : String(err)})`);
+      log(`Store plan: dropped a memory id that is not one of this account's (${errLabel(err)})`);
       fact = { ...fact, existingFactId: undefined };
     }
   }
@@ -97,7 +104,7 @@ export async function planFactWrite(
     if (!cached) {
       cached = deps.loadCandidates().catch((err) => {
         // Fail open for the gate: a read failure must not prevent storing.
-        log(`Store-time candidate load failed (proceeding): ${err instanceof Error ? err.message : String(err)}`);
+        log(`Store-time candidate load failed (proceeding): ${errLabel(err)}`);
         return null;
       });
     }
@@ -134,7 +141,7 @@ export async function planFactWrite(
     if (state === 'pinned') {
       log(`UPDATE target ${fact.existingFactId.slice(0, 10)}… is pinned: not replacing it, treating as ADD`);
     } else if (state === 'unknown') {
-      log(`UPDATE target ${fact.existingFactId.slice(0, 10)}… could not be read: not replacing it, treating as ADD`);
+      log(`An UPDATE target could not be read: not replacing it, treating as ADD`);
     } else {
       updateTarget = fact.existingFactId;
     }
@@ -153,7 +160,7 @@ export async function planFactWrite(
       deps.judge,
     );
   } catch (err) {
-    log(`Store-time gate failed (proceeding with store): ${err instanceof Error ? err.message : String(err)}`);
+    log(`Store-time gate failed (proceeding with store): ${errLabel(err)}`);
     return { kind: 'store' };
   }
 
