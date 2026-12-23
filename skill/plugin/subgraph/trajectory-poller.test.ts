@@ -292,6 +292,12 @@ async function withPoller(
   // Override HOME so findTrajectoryFiles walks the mock dir.
   const origHome = process.env.HOME;
   process.env.HOME = homeDir;
+  // The files a test wrote before the poller count as written while it ran
+  // (a position of 0), not as what was there before it started.
+  if (!fs.existsSync(stateFile)) {
+    const seeded = Object.fromEntries(findTrajectoryFiles(homeDir).map((f) => [f, { offset: 0, turnsAccum: 0 }]));
+    if (Object.keys(seeded).length > 0) saveState(stateFile, seeded, silentLogger);
+  }
   try {
     const deps: TrajectoryPollerDeps = {
       logger: silentLogger,
@@ -393,8 +399,82 @@ async function runTests(): Promise<void> {
       assertEq(firsts(), ['1,2,3'], 'one turn per poll: all three reach the model');
       for (let n = 4; n <= 9; n++) add(n, 5000);
       await h.pollOnce();
+      assertEq(firsts().slice(1), ['4,5', '6,7'], 'a backlog is read in parts, oldest first, several in one poll');
+    });
+  }
+
+  // What was there before the poller started is not read; a later file is read from its start.
+  {
+    const home = path.join(TMP, 'home-first');
+    const old = writeTrajectoryFile(home, 'sess-before', [['before 1', 'a'], ['before 2', 'b']]);
+    const stateFile = path.join(home, '.totalreclaw', 'extract-state.json');
+    // An empty state file keeps the helper from seeding positions.
+    saveState(stateFile, {}, silentLogger);
+    const seen: string[] = [];
+    await withPoller(home, {
+      runExtraction: async (messages) => { seen.push(...messages.filter((m) => m.role === 'user').map((m) => m.content)); return []; },
+    }, async (h) => {
       await h.pollOnce();
-      assertEq(firsts().slice(1), ['4,5', '6,7'], 'a backlog is read in parts, oldest first');
+      assertEq(seen, [], 'first run: an existing session starts at its end');
+      fs.appendFileSync(old, ['new 1', 'new 2'].map((t) =>
+        JSON.stringify({ type: 'prompt.submitted', data: { prompt: t } }) + '\n' +
+        JSON.stringify({ type: 'model.completed', data: { assistantTexts: ['ok'] } }) + '\n').join(''));
+      writeTrajectoryFile(home, 'sess-after', [['after 1', 'a']]);
+      await h.pollOnce();
+      const after = path.join(path.dirname(old), 'sess-after.trajectory.jsonl');
+      assertEq(loadState(stateFile, silentLogger)[after], { offset: 0, turnsAccum: 0 }, 'a file that waits for more turns has its position saved');
+      fs.appendFileSync(after,
+        JSON.stringify({ type: 'prompt.submitted', data: { prompt: 'after 2' } }) + '\n' +
+        JSON.stringify({ type: 'model.completed', data: { assistantTexts: ['ok'] } }) + '\n');
+      await h.pollOnce();
+      assertEq(seen.sort(), ['after 1', 'after 2', 'new 1', 'new 2'], 'what arrives later is read, from the start of a new file');
+      assert(!fs.existsSync(`${stateFile}.tmp`), 'the state file is written in one step');
+    });
+  }
+
+  // At most 5 parts in one poll; a skipped old file is logged once.
+  {
+    const home = path.join(TMP, 'home-cap');
+    const long = (n: number): [string, string] => [`user ${n} ${'y'.repeat(11_000)}`, 'ok'];
+    writeTrajectoryFile(home, 'sess-cap', [1, 2, 3, 4, 5, 6, 7, 8, 9].map(long));
+    const stale = writeTrajectoryFile(home, 'sess-old', [['stale 1', 'a'], ['stale 2', 'b']]);
+    const before = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+    fs.utimesSync(stale, before, before);
+    const lines: string[] = [];
+    let calls_ = 0;
+    await withPoller(home, {
+      getExtractInterval: () => 1,
+      logger: { info: (l) => lines.push(l), warn: (l) => lines.push(l), error: (l) => lines.push(l) },
+      runExtraction: async () => { calls_++; return []; },
+    }, async (h) => {
+      await h.pollOnce();
+      assertEq(calls_, 5, 'one poll reads at most 5 parts');
+      await h.pollOnce();
+      assertEq(calls_, 9, 'the next poll reads the rest');
+      assertEq(lines.filter((l) => l.includes('sess-old') && l.includes('older than 7 days')).length, 1, 'a skipped old file is logged once');
+    });
+  }
+
+  // A new poller waits for the poll of the one it replaces.
+  {
+    const home = path.join(TMP, 'home-restart');
+    writeTrajectoryFile(home, 'sess-restart', [['user 1', 'a'], ['user 2', 'b']]);
+    let open!: () => void;
+    const held = new Promise<void>((r) => { open = r; });
+    let calls_ = 0;
+    const slow = async () => { calls_++; await held; return []; };
+    await withPoller(home, { runExtraction: slow }, async (first) => {
+      const running = first.pollOnce();
+      while (calls_ === 0) await new Promise((r) => setTimeout(r, 5));
+      first.stop();
+      await withPoller(home, { runExtraction: slow }, async (second) => {
+        const next = second.pollOnce();
+        await new Promise((r) => setTimeout(r, 50));
+        assertEq(calls_, 1, 'the new poller does not start over a running poll');
+        open();
+        await Promise.all([running, next]);
+        assertEq(calls_, 1, 'and does not read the same messages again');
+      });
     });
   }
 

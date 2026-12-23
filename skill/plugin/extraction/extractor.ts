@@ -1507,6 +1507,7 @@ export async function comparativeRescoreV1(
   facts: ExtractedFact[],
   conversationText: string,
   logger?: ExtractorLogger,
+  switchOnOutage?: boolean,
 ): Promise<ExtractedFact[]> {
   // G-tuned behavior: force rescore when >= 5 facts
   if (facts.length < 2 || facts.length < 5) {
@@ -1539,6 +1540,7 @@ export async function comparativeRescoreV1(
       // a 60s ceiling) — the old {attempts:3, baseDelayMs:1000} override was a
       // stale rc.2 leftover that undercut the shared default.
       logger,
+      switchOnOutage,
     });
   } catch (err) {
     logger?.warn?.(`comparativeRescoreV1: chatCompletion threw: ${llmErrorLabel(err)}`);
@@ -1686,7 +1688,7 @@ export async function extractFacts(
   let facts = applyProvenanceFilterLax(rawFacts, conversationText);
 
   // Comparative rescore (forces re-rank when >= 5 facts)
-  facts = await comparativeRescoreV1(facts, conversationText, logger);
+  facts = await comparativeRescoreV1(facts, conversationText, logger, opts?.switchOnOutage);
 
   // Ensure every fact has a volatility (defensive: rescore may have skipped)
   facts = facts.map((f) => ({ ...f, volatility: f.volatility ?? defaultVolatility(f) }));

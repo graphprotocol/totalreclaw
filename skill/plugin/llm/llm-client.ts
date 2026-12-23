@@ -1095,22 +1095,26 @@ export async function chatCompletion(
       // ── Change to the primary model, and back (#929) ──
       // One try on a model that times out or answers 5xx, not five: this comes
       // before the retry below.
+      const down = timedOut || (parseHttpStatus(msg) ?? 0) >= 500;
       if (activeConfig.model !== config.model) {
-        // The primary fails too: go back at once.
-        logger?.warn?.(`chatCompletion: ${activeConfig.model} failed as well; back to ${config.model}`);
-        config.switchedUntil = 0;
-        activeConfig.model = config.model;
-        timeoutMs = timeoutFor(config.model);
-        if (!changedModel) {
-          changedModel = true;
-          attempt--;
-          continue;
+        // The primary is down too: go back at once. Anything else (a 429, a
+        // refused request) is retried on the primary like any call.
+        if (down) {
+          logger?.warn?.(`chatCompletion: ${activeConfig.model} failed as well; back to ${config.model}`);
+          config.switchedUntil = 0;
+          activeConfig.model = config.model;
+          timeoutMs = timeoutFor(config.model);
+          if (!changedModel) {
+            changedModel = true;
+            attempt--;
+            continue;
+          }
         }
       } else if (
         options?.switchOnOutage &&
         config.fallbackModel &&
         !changedModel &&
-        (timedOut || (parseHttpStatus(msg) ?? 0) >= 500)
+        down
       ) {
         logger?.warn?.(`chatCompletion: ${config.model} is not answering; using ${config.fallbackModel} for 30 minutes`);
         // `config` is the cached object, so later calls see the switch too.

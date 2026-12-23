@@ -27,6 +27,8 @@ Object.assign(process.env, {
 });
 
 /** What the extraction model does, and the prompts it got. */
+/** The two forms in which the relay refuses a write. */
+let refusal: 'http' | 'rpc' = 'http';
 let model: 'empty' | 'fact' | 'down' | 'cut' = 'empty';
 let prompts: string[] = [];
 /** Set to hold the next model call until it is called. */
@@ -59,7 +61,11 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (url.includes('/v1/register')) return json({ user_id: 'u-test', success: true });
   if (url.startsWith('http://relay.test/v1/bundler')) {
     // The monthly allowance is used up.
-    if (body.method === 'pm_sponsorUserOperation') return json({ error: 'quota_exceeded' }, 403);
+    if (body.method === 'pm_sponsorUserOperation') {
+      return refusal === 'http'
+        ? json({ error: 'quota_exceeded' }, 403)
+        : json({ jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'quota exceeded', data: { reason: 'quota_exceeded' } } });
+    }
     const result = body.method === 'pimlico_getUserOperationGasPrice'
       ? { fast: { maxFeePerGas: '0x1', maxPriorityFeePerGas: '0x1' } }
       : body.method === 'eth_estimateUserOperationGas'
@@ -298,6 +304,27 @@ for (let i = 1; i <= 3; i++) tried.push((await turn('cut', `x${i}`)).length ? 1 
 assert(lines.filter((l) => /giving up on .* after 2 tries, reason=cut_off/.test(l)).length === 1 && tried.join('') === '111', `two tries, one line, then what is new (${tried.join('')})`);
 assert(tags(prompts) === 'x3', `the given up part is not read again (${tags(prompts)})`);
 
+// A reset during the running extraction of the last turn waits for it: nothing is read twice.
+model = 'empty';
+await turn('over', 'v1');
+prompts = [];
+hold = (r) => { release = r; };
+const running = turn('over', 'v2');
+while (hold) await new Promise((r) => setTimeout(r, 10));
+const reset = hooks.get('before_reset')!({ messages: [...history.get('over')!] }, { sessionKey: 'over' });
+await new Promise((r) => setTimeout(r, 100));
+release();
+await Promise.all([running, reset]);
+assert(parts().filter((p) => p.includes('v2 is what')).length === 1, `one extraction of the last turn (${parts().length} prompts)`);
+
+// A part does not end between a prompt and its reply.
+await turn('pair', 'w0');
+const pair = history.get('pair')!;
+for (let i = 1; i <= 3; i++) pair.push({ role: 'user', content: `w${i} is what ${'p'.repeat(5000)}` }, { role: 'assistant', content: `reply to w${i} ${'r'.repeat(1900)}` });
+prompts = [];
+await hooks.get('before_compaction')!({ messages: [...pair] }, { sessionKey: 'pair' });
+assert(parts().every((p) => [...p.matchAll(/\b(w\d) is what/g)].every((m) => p.includes(`reply to ${m[1]} `))), `every prompt in a part has its reply (${parts().map((p) => tags([p])).join(' / ')})`);
+
 // A used-up allowance: the model is not called.
 model = 'fact';
 assert((await turn('quota', 'q1')).length > 0, 'the write that meets the limit');
@@ -309,6 +336,14 @@ const realNow = Date.now;
 Date.now = () => realNow() + 61 * 60 * 1000;
 model = 'empty';
 assert(tags(await turn('quota', 'q4')) === 'q1,q2,q3,q4', 'an hour later it tries again and reads what waited');
+
+// The other form of the refusal stops the model calls too.
+refusal = 'rpc';
+Date.now = () => realNow() + 2 * 61 * 60 * 1000;
+model = 'fact';
+assert((await turn('rpc', 'y1')).length > 0 && (await turn('rpc', 'y2')).length === 0, 'JSON-RPC refusal: while used up, no model call');
+refusal = 'http';
+Date.now = realNow;
 
 // Refusals are no failures of the part: it is never given up.
 model = 'fact';

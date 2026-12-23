@@ -373,6 +373,8 @@ async function extractUnread(
   // The host hands over its live array and does not wait: what arrives while
   // this runs must not count as read.
   history = [...history];
+  // An extraction of this session that is still running moves the mark first.
+  await extractionGate.idle(session);
   const unread = sessionMarks.pending(session, history);
   const texts: string[] = [];
   let parts = 0;
@@ -4538,7 +4540,7 @@ const plugin = {
             if (!ran) api.logger.info('agent_end: an extraction for this session is still running');
           }
         } catch (err: unknown) {
-          api.logger.error(`agent_end extraction failed: ${llmErrorLabel(err)}`);
+          api.logger.error(`agent_end extraction failed: ${failureLabel(err)}`);
           // Re-assert MEMORY.md header even on failure — last line of defense.
           ensureMemoryHeader(api.logger);
         }

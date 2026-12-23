@@ -30,9 +30,10 @@ export const MAX_RESET_PARTS = 20;
  * One run at a time per session. A call that arrives while one is running
  * returns false; the latest such call runs once when that one ends well.
  */
-export function createSessionGate(): (key: string, run: () => Promise<void>) => Promise<boolean> {
+export function createSessionGate() {
   const running = new Map<string, (() => Promise<void>) | undefined>();
-  return async (key, run) => {
+  const waiters = new Map<string, Array<() => void>>();
+  const gate = async (key: string, run: () => Promise<void>): Promise<boolean> => {
     if (running.has(key)) {
       running.set(key, run);
       return false;
@@ -48,8 +49,16 @@ export function createSessionGate(): (key: string, run: () => Promise<void>) => 
       return true;
     } finally {
       running.delete(key);
+      for (const wake of waiters.get(key) ?? []) wake();
+      waiters.delete(key);
     }
   };
+  /** Resolves when no run for this session is going. */
+  const idle = (key: string): Promise<void> =>
+    running.has(key)
+      ? new Promise((wake) => { waiters.set(key, [...(waiters.get(key) ?? []), wake]); })
+      : Promise.resolve();
+  return Object.assign(gate, { idle });
 }
 
 /** Returns true when the session unused longest was dropped to make room. */
@@ -73,7 +82,15 @@ export function readBatch(
   let chars = 0;
   let read = 0;
   let shortened = 0;
-  for (const raw of messages) {
+  /** What the message after `i` would add, when it is the reply to it. */
+  const replyLength = (i: number): number => {
+    for (let j = i + 1; j < messages.length; j++) {
+      const next = toText(messages[j]);
+      if (next) return next.role === 'assistant' ? Math.min(next.content.length, REPLY_CHARS) : 0;
+    }
+    return 0;
+  };
+  for (const [i, raw] of messages.entries()) {
     const turn = toText(raw);
     if (!turn) {
       read++;
@@ -84,7 +101,9 @@ export function readBatch(
     const content = turn.content.length > limit
       ? turn.content.slice(0, limit).replace(/[\uD800-\uDBFF]$/, '')
       : turn.content;
-    if (batch.length > 0 && chars + content.length > BATCH_CHARS) break;
+    // A part does not end between a prompt and its reply.
+    const needed = content.length + (turn.role === 'user' ? replyLength(i) : 0);
+    if (batch.length > 0 && chars + needed > BATCH_CHARS) break;
     if (content.length < turn.content.length) {
       if (turn.role === 'assistant') shortened++;
       else log?.(`a user message is too long: read the first ${limit} of ${turn.content.length} characters`);
