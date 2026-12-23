@@ -29,6 +29,10 @@ from totalreclaw.write_gate import ledger_for, results_to_candidates
 
 from tests.test_write_gate import LaggyClient, _plugin_state
 
+from tests.conftest import QUEUE_VAULT, queue_file, queue_text  # noqa: F401
+
+pytestmark = pytest.mark.usefixtures("queue_vault")
+
 CFG = LLMConfig(api_key="k", base_url="https://api.openai.com/v1", model="gpt-4o-mini", api_format="openai")
 OWNER = "0xabc0000000000000000000000000000000000001"
 T = 1_800_000_000.0  # the turn, epoch seconds
@@ -65,9 +69,9 @@ def queue(tmp_path, monkeypatch):
 
 
 def test_enqueue_stamps_source_at_and_drain_returns_it(queue):
-    pending_drain.enqueue_messages(OWNER, [{"role": "user", "content": "a"}], source_at="2026-12-01T03:59:00Z")
-    pending_drain.enqueue_messages(OWNER, [{"role": "user", "content": "b"}])
-    first, second = pending_drain.drain_pending([OWNER], with_meta=True)
+    pending_drain.enqueue_messages(OWNER, [{"role": "user", "content": "a"}], source_at="2026-12-01T03:59:00Z", vault=QUEUE_VAULT)
+    pending_drain.enqueue_messages(OWNER, [{"role": "user", "content": "b"}], vault=QUEUE_VAULT)
+    first, second = pending_drain.drain_pending([OWNER], with_meta=True, vault=QUEUE_VAULT)
     assert first["source_at"] == "2026-12-01T03:59:00Z"
     assert second["source_at"] == second["source_at"] and second["source_at"].endswith("Z")
 
@@ -77,7 +81,7 @@ def test_legacy_record_falls_back_to_queued_at(queue):
         "owner": OWNER, "queued_at": "2026-12-01T01:02:03Z", "session_id": "",
         "messages": [{"role": "user", "content": "old"}],
     }) + "\n")
-    (batch,) = pending_drain.drain_pending([OWNER], with_meta=True)
+    (batch,) = pending_drain.drain_pending([OWNER], with_meta=True, vault=QUEUE_VAULT)
     assert batch["source_at"] == "2026-12-01T01:02:03Z"
 
 
@@ -86,9 +90,9 @@ def test_rejournal_keeps_the_original_source_at(queue):
     from totalreclaw.hermes.state import PluginState
 
     pending_drain.enqueue_messages(
-        OWNER, [{"role": "user", "content": "a"}], session_id="s1", source_at="2020-01-01T00:00:00Z",
+        OWNER, [{"role": "user", "content": "a"}], session_id="s1", source_at="2020-01-01T00:00:00Z", vault=QUEUE_VAULT
     )
-    (batch,) = pending_drain.drain_pending([OWNER], with_meta=True)
+    (batch,) = pending_drain.drain_pending([OWNER], with_meta=True, vault=QUEUE_VAULT)
     msgs, sid, att, crystal, src = hooks._batch_fields(batch)
     assert src == "2020-01-01T00:00:00Z"
     with patch.object(hooks, "_owner_address", return_value=OWNER):
@@ -97,7 +101,7 @@ def test_rejournal_keeps_the_original_source_at(queue):
             fallback_sid=False, source_at=src,
         )
     assert token
-    (again,) = pending_drain.drain_pending([OWNER], with_meta=True)
+    (again,) = pending_drain.drain_pending([OWNER], with_meta=True, vault=QUEUE_VAULT)
     assert again["source_at"] == "2020-01-01T00:00:00Z"
 
 
@@ -107,7 +111,7 @@ def test_requeue_after_outage_keeps_source_at(queue):
         assert lifecycle.requeue_batch_after_outage(
             lifecycle_state, [{"role": "user", "content": "a"}], None, 0, source_at="2020-01-01T00:00:00Z",
         )
-    (batch,) = pending_drain.drain_pending([OWNER], with_meta=True)
+    (batch,) = pending_drain.drain_pending([OWNER], with_meta=True, vault=QUEUE_VAULT)
     assert batch["source_at"] == "2020-01-01T00:00:00Z"
 
 
