@@ -653,8 +653,9 @@ class TestImportDropsSensitive:
             "subtype": "session_crystal", "session_title": "Trip to Porto",
             "session_summary": "User reset the door PIN code", "topics_discussed": ["4821"],
         }}
-        stored, _, dropped, _ = await ImportEngine(client=client)._store_facts_chunked([split])
-        assert (stored, dropped) == (0, 1)
+        engine = ImportEngine(client=client)
+        stored, _, dups, _ = await engine._store_facts_chunked([split])
+        assert (stored, dups, sum(engine._sensitive.values())) == (0, 0, 1)
         client.remember.assert_not_called()
 
     async def test_chunk_extraction_path_drops_card_fact(self, caplog) -> None:
