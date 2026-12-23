@@ -54,8 +54,8 @@ export const CONFIRM_NEXT_STEP =
 
 /** Added to `next_step` when the text alone would not have been blocked. */
 export const REASON_NEXT_STEP =
-  'The sensitive part is not in text alone: show the user the other fields ' +
-  '(reasoning) too, and send them again unchanged.';
+  'The sensitive part is not in text alone: show the user every field ' +
+  'you sent (also reasoning, type and scope), and send them again unchanged.';
 
 type PiiFilterFn = (text: string) => string;
 
@@ -113,26 +113,29 @@ function checkFields(m: MemoryFields): { decision: PiiDecision; blocked: Blocked
   const fields = [m.text, m.reasoning, ...(m.others ?? [])].filter(
     (f, i): f is string => i === 0 || (typeof f === 'string' && f !== ''),
   );
-  // The reason is read next to the text: "PIN code" and "4821".
-  const joined = typeof m.reasoning === 'string' && m.reasoning ? [`${m.text}\n${m.reasoning}`] : [];
-  let flagged: PiiDecision | undefined;
-  for (const group of [fields, joined]) {
-    const results = group.map((field) => ({ field, result: piiDecision(field) }));
-    const blocked = results.filter((r) => r.result.decision === 'block');
-    if (blocked.length > 0) {
-      const each = new Map(blocked.map((b) => [b.result.category, b.result.message]));
-      return {
-        blocked,
-        decision: {
-          decision: 'block',
-          category: [...each.keys()].map(String).join(', '),
-          message: [...each.values()].filter(Boolean).join(' ') || undefined,
-        },
-      };
+  const results = fields.map((field) => ({ field, result: piiDecision(field) }));
+  if (typeof m.reasoning === 'string' && m.reasoning) {
+    // The reason is also read next to the text: "PIN code" and "4821".
+    const field = `${m.text}\n${m.reasoning}`;
+    const result = piiDecision(field);
+    if (!results.some((r) => r.result.decision === 'block' && r.result.category === result.category)) {
+      results.push({ field, result });
     }
-    flagged ??= results.find((r) => r.result.decision !== 'allow')?.result;
   }
-  return { decision: flagged ?? { decision: 'allow' }, blocked: [] };
+  const blocked = results.filter((r) => r.result.decision === 'block');
+  if (blocked.length === 0) {
+    const flagged = results.find((r) => r.result.decision !== 'allow')?.result;
+    return { decision: flagged ?? { decision: 'allow' }, blocked };
+  }
+  const each = new Map(blocked.map((b) => [b.result.category, b.result.message]));
+  return {
+    blocked,
+    decision: {
+      decision: 'block',
+      category: [...each.keys()].map(String).join(', '),
+      message: [...each.values()].filter(Boolean).join(' ') || undefined,
+    },
+  };
 }
 
 /**

@@ -199,6 +199,34 @@ class TestEveryStoredField:
         assert out["confirm_rejected"] == "value_mismatch"
         client.remember.assert_not_awaited()
 
+    async def test_a_yes_covers_every_blocked_field(self, store) -> None:
+        client = _remember_client()
+        state = _plugin_state(client)
+        first = await _remember({"text": CARD_TEXT, "reasoning": REASON}, state)
+        store.note_turn_completed()
+        out = await _remember({
+            "text": CARD_TEXT, "reasoning": "the card is 5555 5555 5555 4444",
+            "allow_sensitive": True, "confirm_token": first["confirm_token"],
+        }, state)
+        assert out["confirm_rejected"] == "value_mismatch"
+        client.remember.assert_not_awaited()
+
+    async def test_the_joined_reason_is_read_next_to_a_blocked_text(self, store) -> None:
+        client = _remember_client()
+        state = _plugin_state(client)
+        text = f"{CARD_TEXT}. Also my PIN code"
+        card_only = await _remember({"text": text, "reasoning": "ok"}, state)
+        assert card_only["category"] == "payment_card"
+        store.note_turn_completed()
+        args = {"text": text, "reasoning": "4821", "allow_sensitive": True}
+        # The yes was for the card, not for the PIN.
+        both = await _remember({**args, "confirm_token": card_only["confirm_token"]}, state)
+        assert both["category"] == "payment_card, password"
+        client.remember.assert_not_awaited()
+        store.note_turn_completed()
+        out = await _remember({**args, "confirm_token": both["confirm_token"]}, state)
+        assert out["stored"] is True
+
     async def test_a_yes_for_the_text_holds_when_the_harmless_reason_changes(self, store) -> None:
         client = _remember_client()
         state = _plugin_state(client)
@@ -525,24 +553,27 @@ class TestImportDropsSensitive:
         assert "import: dropped 1 sensitive fact(s) (categories=payment_card)" in caplog.text
         assert "4111" not in caplog.text
 
-    async def test_an_imported_summary_is_checked_as_a_whole(self) -> None:
+    async def test_an_imported_summary_loses_only_the_sensitive_list_item(self) -> None:
         from totalreclaw.import_engine import ImportEngine
 
         client = _import_client()
         session = "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
 
-        def summary(text: str) -> dict:
+        def summary(text: str = "Paid in cash.", title: str = "Trip to Porto") -> dict:
             return {"text": "Trip to Porto", "importance": 8, "fact_type": "summary", "extra_metadata": {
                 "subtype": "session_crystal", "session_id": session, "import_source": "gemini",
-                "session_summary": text, "topics_discussed": ["travel"],
+                "session_title": title, "session_summary": text,
+                "topics_discussed": ["travel", f"card {CARD}", 4111111111111111],
             }}
 
+        kept = summary()
         stored, _, dropped, _ = await ImportEngine(client=client)._store_facts_chunked(
-            [summary(f"Paid with {CARD}."), summary("Paid in cash.")]
+            [summary(text=f"Paid with {CARD}."), summary(title=f"Card {CARD}"), kept]
         )
-        assert (stored, dropped) == (1, 1)
+        assert (stored, dropped) == (1, 2)
         meta = client.remember.call_args.kwargs["extra_metadata"]
-        assert meta["session_summary"] == "Paid in cash."
+        assert meta == {**kept["extra_metadata"], "topics_discussed": ["travel"]}
+        assert len(kept["extra_metadata"]["topics_discussed"]) == 3, "the input is not changed"
 
     async def test_chunk_extraction_path_drops_card_fact(self, caplog) -> None:
         from tests.test_import_crystals import _GEMINI_ONE_CONVO
@@ -619,7 +650,7 @@ class TestAutomaticPathsStoreOnlyAllow:
         state = _plugin_state(client)
         for i in range(8):
             state.add_message("user" if i % 2 == 0 else "assistant", f"trip planning turn {i}")
-        crystal = Crystal(narrative="Planned the Porto trip.", key_outcomes=[f"Paid with {CARD}"])
+        crystal = Crystal(narrative=f"Paid with {CARD}", key_outcomes=["train booked"])
 
         async def fake_generate(*args, **kwargs):
             return crystal
@@ -636,22 +667,29 @@ class TestAutomaticPathsStoreOnlyAllow:
         assert "category=None" not in skip[0]
         assert "Paid with" not in skip[0] and CARD not in skip[0]
 
-    @pytest.mark.parametrize("field", ["topics_discussed", "files_affected", "lessons"])
-    def test_session_debrief_checks_every_list(self, field) -> None:
+    @pytest.mark.parametrize(
+        "field", ["topics_discussed", "files_affected", "lessons", "key_outcomes", "open_threads"],
+    )
+    @pytest.mark.parametrize("item", [f"card {CARD}", "ab" * 32], ids=["block", "flag"])
+    def test_session_debrief_removes_only_the_sensitive_list_item(self, field, item, caplog) -> None:
         from totalreclaw.agent.lifecycle import session_debrief
 
         client = _batch_client()
         state = _plugin_state(client)
         for i in range(8):
             state.add_message("user" if i % 2 == 0 else "assistant", f"trip planning turn {i}")
-        crystal = Crystal(narrative="Planned the Porto trip.", **{field: [f"card {CARD}"]})
+        crystal = Crystal(narrative="Planned the Porto trip.", **{field: ["first", item, "last"]})
 
         async def fake_generate(*args, **kwargs):
             return crystal
 
-        with patch("totalreclaw.agent.lifecycle.generate_crystal", new=fake_generate):
-            assert session_debrief(state, stored_fact_texts=[]) == []
-        client.remember.assert_not_called()
+        with patch("totalreclaw.agent.lifecycle.generate_crystal", new=fake_generate), \
+             caplog.at_level(logging.DEBUG):
+            assert session_debrief(state, stored_fact_texts=[]) == ["crystal-id-1"]
+        call = client.remember.call_args
+        assert call.args[0] == "Planned the Porto trip."
+        assert call.kwargs["extra_metadata"][field] == ["first", "last"]
+        assert item not in caplog.text
 
     def test_session_debrief_stores_clean_crystal(self) -> None:
         from totalreclaw.agent.lifecycle import session_debrief

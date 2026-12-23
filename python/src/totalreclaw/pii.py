@@ -88,32 +88,20 @@ def check(text: str) -> PiiResult:
 _CODE_KEYS = frozenset({"subtype", "session_id", "source_message_ids", "import_source"})
 
 
-def metadata_texts(metadata: Any) -> list[str]:
-    """The free text in a memory's ``metadata`` (a session summary's lists)."""
-    if isinstance(metadata, str):
-        return [metadata]
-    if isinstance(metadata, dict):
-        metadata = [v for k, v in metadata.items() if k not in _CODE_KEYS]
-    if isinstance(metadata, (list, tuple)):
-        return [text for value in metadata for text in metadata_texts(value)]
-    return []
-
-
 def _blocked_fields(
     text: str, reasoning: Optional[str], others: Iterable[str],
 ) -> tuple[list[tuple[str, PiiResult]], Optional[PiiResult]]:
     """``(field, result)`` for each blocked field, and the first flag."""
     fields = [text] + [f for f in (reasoning, *others) if f]
-    # The reason is read next to the text: "PIN code" and "4821".
-    joined = [f"{text}\n{reasoning}"] if reasoning else []
-    flagged: Optional[PiiResult] = None
-    for group in (fields, joined):
-        results = [(field, check(field)) for field in group]
-        blocked = [(f, r) for f, r in results if r.decision == "block"]
-        if blocked:
-            return blocked, None
-        flagged = flagged or next((r for _, r in results if not r.is_allow), None)
-    return [], flagged
+    results = [(field, check(field)) for field in fields]
+    if reasoning:
+        # The reason is also read next to the text: "PIN code" and "4821".
+        joined = f"{text}\n{reasoning}"
+        result = check(joined)
+        if result.category not in {r.category for _, r in results if r.decision == "block"}:
+            results.append((joined, result))
+    blocked = [(field, r) for field, r in results if r.decision == "block"]
+    return blocked, next((r for _, r in results if not r.is_allow), None)
 
 
 def _merged(blocked: list[tuple[str, PiiResult]], flagged: Optional[PiiResult]) -> PiiResult:
@@ -131,9 +119,33 @@ def check_memory(
     text: str, reasoning: Optional[str] = None, others: Iterable[str] = (),
 ) -> PiiResult:
     """:func:`check` over every free text that is stored with a memory. *others*:
-    entity names and roles, a session summary's metadata (:func:`metadata_texts`).
+    entity names and roles, a summary's title.
     The strictest decision wins; blocked fields of two categories name both."""
     return _merged(*_blocked_fields(text, reasoning, others))
+
+
+def screen_summary(text: str, metadata: Optional[dict]) -> tuple[PiiResult, dict]:
+    """Gate for an automatically written session summary.
+
+    Returns the :func:`check_memory` result for its text and its single strings
+    (title, summary text), and the metadata without the list items that are not
+    ``allow``: one file name or topic does not cost the whole summary."""
+    cleaned: dict = {}
+    single: list[str] = []
+    removed: set[str] = set()
+    for key, value in (metadata or {}).items():
+        if key not in _CODE_KEYS and isinstance(value, (list, tuple)):
+            results = [(item, check(str(item))) for item in value]
+            removed |= {str(r.category) for _, r in results if not r.is_allow}
+            value = [item for item, r in results if r.is_allow]
+        elif key not in _CODE_KEYS and value is not None:
+            single.append(str(value))
+        cleaned[key] = value
+    if removed:
+        logger.info(
+            "summary: removed sensitive list item(s) (categories=%s)", ",".join(sorted(removed)),
+        )
+    return check_memory(text, others=single), cleaned
 
 
 def auto_storable(text: str) -> bool:
@@ -167,8 +179,8 @@ CONFIRM_NEXT_STEP = (
 
 #: Added to ``next_step`` when the text alone would not have been blocked.
 REASON_NEXT_STEP = (
-    "The sensitive part is not in text alone: show the user the other fields "
-    "(reasoning) too, and send them again unchanged."
+    "The sensitive part is not in text alone: show the user every field "
+    "you sent (also reasoning, type and scope), and send them again unchanged."
 )
 
 #: ``next_step`` for a redeem that failed on ``value_mismatch`` (internal#848).

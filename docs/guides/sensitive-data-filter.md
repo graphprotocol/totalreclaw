@@ -25,7 +25,7 @@ The filter works on patterns. It can miss a secret written in an unusual way, so
 
 ## What happens
 
-- **Automatic memory** (Hermes extraction every few turns, the end-of-session summary, mirrors of Hermes' built-in memory tool): anything the filter catches is dropped. Only the category is logged, never the text.
+- **Automatic memory** (Hermes extraction every few turns, the end-of-session summary, mirrors of Hermes' built-in memory tool): anything the filter catches is dropped. In a session summary, a list entry (an outcome, a topic, a file name) is removed on its own; the summary is dropped only when its text or title is caught. Only the category is logged, never the text.
 - **When you ask the agent to remember something:**
   - a clear match (a valid card number, a checksum-valid recovery phrase, a named password…) is **not stored**. The agent tells you, in the words shown below, and stores it only if you confirm;
   - a weaker match (a hex string with no "private key" label, an SSN-shaped number with no "SSN" label, a failed check digit) is stored, because you asked.

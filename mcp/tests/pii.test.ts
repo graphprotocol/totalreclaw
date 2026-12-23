@@ -313,6 +313,10 @@ describe('every stored field is checked, not only the text', () => {
     later();
     expect(ask({ text: REASON_TEXT, reasoning: 'the card is 5555 5555 5555 4444' }, reason.confirm_token)).not.toBeNull();
     expect(ask({ text: CARD_TEXT }, text.confirm_token)).toBeNull();
+    // Both blocked: the yes covers both, not only the first.
+    const both = ask({ text: CARD_TEXT, reasoning: REASON })!;
+    later();
+    expect(ask({ text: CARD_TEXT, reasoning: 'the card is 5555 5555 5555 4444' }, both.confirm_token)).not.toBeNull();
   });
 
   test('two categories are both named in one question', () => {
@@ -323,6 +327,18 @@ describe('every stored field is checked, not only the text', () => {
     for (const t of [m.text, m.reasoning]) expect(notice.message).toContain(pii.piiDecision(t).message);
     later();
     expect(pii.screenExplicit(m, true, notice.confirm_token, store).notice).toBeNull();
+  });
+
+  test('the reason is also read next to a text that is already blocked', () => {
+    const store = new pii.ConfirmationStore();
+    const m = { text: `${CARD_TEXT}. Also my PIN code`, reasoning: '4821' };
+    const cardOnly = pii.screenExplicit({ ...m, reasoning: 'ok' }, false, undefined, store).notice!;
+    expect(cardOnly.category).toBe('payment_card');
+    later();
+    const both = pii.screenExplicit(m, true, cardOnly.confirm_token, store).notice!;
+    expect(both.category).toBe('payment_card, password');
+    later();
+    expect(pii.screenExplicit(m, true, both.confirm_token, store).notice).toBeNull();
   });
 
   test('the managed handler checks the whole item', () => {

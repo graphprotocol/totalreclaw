@@ -65,7 +65,7 @@ from ..forget_guard import (
     ForgetLedger, check_parts, check_units, is_forget_request, match_forgotten_units,
 )
 from ..local_files import LocalVault
-from ..pii import check as pii_check, check_memory, drop_sensitive_facts, metadata_texts
+from ..pii import check as pii_check, drop_sensitive_facts, screen_summary
 
 
 def per_fact_results(*args, **kwargs):
@@ -2942,12 +2942,15 @@ def session_debrief(
         ))
         blocked = None
         if crystal:
-            res = check_memory(crystal.narrative, others=metadata_texts(crystal.to_metadata()))
+            res, cleaned = screen_summary(crystal.narrative, crystal.to_metadata())
             if not res.is_allow:
                 blocked = res
+            for name, value in cleaned.items():
+                if isinstance(value, list):
+                    setattr(crystal, name, value)
         if crystal and blocked is not None:
             # PRD-04 DEP-4: the Crystal is written automatically, so it follows
-            # the auto-extraction rule — skip it if any part is not ``allow``.
+            # the auto-extraction rule — skip it if its text is not ``allow``.
             # Log the decision + category only, never the text (#731).
             logger.info(
                 "Session Crystal skipped: sensitive content (decision=%s category=%s)",
