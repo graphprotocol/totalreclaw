@@ -425,6 +425,16 @@ export const CONFIG = {
   embedderManifestUrlTemplate: process.env.TOTALRECLAW_EMBEDDER_MANIFEST_URL || '',
 } as const;
 
+/** OpenClaw's state folder and workspace override, from the variables it honours. */
+export function openclawDirs(): { stateDir: string; workspaceDir?: string } {
+  const profile = process.env.OPENCLAW_PROFILE?.trim();
+  const suffix = profile && profile.toLowerCase() !== 'default' ? `-${profile}` : '';
+  return {
+    stateDir: process.env.OPENCLAW_STATE_DIR?.trim() || path.join(home, `.openclaw${suffix}`),
+    workspaceDir: process.env.OPENCLAW_WORKSPACE_DIR?.trim() || undefined,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Server-side tuning resolution
 // ---------------------------------------------------------------------------
