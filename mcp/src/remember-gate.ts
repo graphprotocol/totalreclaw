@@ -119,7 +119,7 @@ export function gateStopResult(
     action: 'possible_duplicate',
     possible_duplicate: true,
     reason:
-      `A similar memory is already stored: "${m.text}". ` +
+      'A similar memory is already stored; its text is in existing_text. ' +
       `If the new text corrects or updates it, call ${toolName} again with replaces="${m.fact_id}". ` +
       'If it is a separate fact, call again with force=true. ' +
       'If it says the same thing, do nothing.' +
