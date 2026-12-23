@@ -1039,7 +1039,7 @@ export async function chatCompletion(
   // Read again after a change of model: Claude waits longer.
   const timeoutFor = (model: string) =>
     options?.timeoutMs ??
-    (config.apiFormat === 'anthropic' || isClaudeViaOpenAIFormat(model) ? ANTHROPIC_TIMEOUT_MS : 30_000);
+    (config.apiFormat === 'anthropic' || thinksWithinLimit(model) ? ANTHROPIC_TIMEOUT_MS : 30_000);
   let longWaits = 0;
   const logger = options?.logger;
   // Also seen by callers that pass no logger.
@@ -1131,7 +1131,7 @@ export async function chatCompletion(
       const down = timedOut || (parseHttpStatus(msg) ?? 0) >= 500;
       if (activeConfig.model !== config.model) {
         // The primary is down or refuses (401, 403, 404, model not found): go
-        // back at once. A rate limit keeps the switch and ends the call.
+        // back at once. A rate limit ends the switch too, and ends the call.
         if (down || !isRetryable(msg)) {
           logger?.warn?.(`chatCompletion: ${activeConfig.model} failed as well; back to ${config.model}`);
           config.switchedUntil = 0;
@@ -1370,6 +1370,11 @@ function isClaudeViaOpenAIFormat(model: string): boolean {
   return model.toLowerCase().includes('claude');
 }
 
+/** Models whose thinking counts toward the output limit: they need the high floor. */
+function thinksWithinLimit(model: string): boolean {
+  return isClaudeViaOpenAIFormat(model) || isOpenAIReasoningModel(model);
+}
+
 /** OpenAI-format models that answer 400 to a `temperature`: Claude via OpenRouter (#917) and OpenAI reasoning models. */
 function rejectsTemperature(model: string): boolean {
   return isClaudeViaOpenAIFormat(model) || isOpenAIReasoningModel(model);
@@ -1399,7 +1404,7 @@ export function buildOpenAIRequestBody(
     model: config.model,
     messages,
     ...(rejectsTemperature(config.model) ? {} : { temperature }),
-    max_completion_tokens: isClaudeViaOpenAIFormat(config.model) ? Math.max(maxTokens, ANTHROPIC_MIN_MAX_TOKENS) : maxTokens,
+    max_completion_tokens: thinksWithinLimit(config.model) ? Math.max(maxTokens, ANTHROPIC_MIN_MAX_TOKENS) : maxTokens,
   };
 
   // 3.3.12-rc.6: hint the provider to return strict JSON. Critical for
@@ -1457,7 +1462,7 @@ async function chatCompletionOpenAI(
     let res = await post();
     // OpenRouter holds credit for the whole limit and answers 402 when the balance cannot cover it.
     // Ask once more with the caller's own limit, so an account that worked before still does (#917).
-    if (res.status === 402 && isClaudeViaOpenAIFormat(config.model) && body.max_completion_tokens !== maxTokens) {
+    if (res.status === 402 && thinksWithinLimit(config.model) && body.max_completion_tokens !== maxTokens) {
       body.max_completion_tokens = maxTokens;
       res = await post();
     }
