@@ -30,14 +30,14 @@ use crate::bundle;
 pub(crate) fn py_derive_bundle_from_mnemonic(
     mnemonic: &Bound<'_, PyString>,
     chain_id: u64,
-    provisioned_by: &str,
-    smart_account: &str,
+    provisioned_by: &Bound<'_, PyString>,
+    smart_account: &Bound<'_, PyString>,
 ) -> PyResult<String> {
     let derived = bundle::derive_bundle_from_mnemonic(
         phrase_str(mnemonic)?,
         chain_id,
-        provisioned_by,
-        smart_account,
+        secret_str(provisioned_by, "invalid input: provisioned_by is not valid Unicode")?,
+        secret_str(smart_account, "invalid input: smart_account is not valid Unicode")?,
     )
     .map_err(to_pyerr)?;
     bundle::bundle_to_json(&derived).map_err(to_pyerr)
