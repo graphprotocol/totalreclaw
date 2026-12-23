@@ -124,7 +124,8 @@ export function createChatGate(opts: {
       const gid = key.groupId ?? groupId(c.channelId, c.conversationId);
       noteSeen(dir, gid, e.metadata?.channelName);
       if (gid && readAllowed(dir).allowed.has(gid)) return true;
-      if (sessionKey && key.form !== 'group') {
+      // A session of one group can get messages of another one.
+      if (sessionKey && !(key.form === 'group' && key.groupId === gid)) {
         try {
           addMark(dir, sessionKey, gid ?? `${String(c.channelId ?? '').toLowerCase()}:unknown`);
         } catch {
