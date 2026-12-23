@@ -500,7 +500,7 @@ export async function handleRemember(
       // PRD-04 DEP-4 block-and-tell, per fact. A blocked fact is reported in
       // its result slot with the block notice; the rest of the batch proceeds.
       const batchPii = screenExplicit(
-        { text: f.text, reasoning: f.reasoning, others: [f.type, f.scope] }, // stored as tags
+        { text: f.text, reasoning: f.reasoning, others: { type: f.type, scope: f.scope } }, // stored as tags
         allowSensitive,
         confirmToken,
       );
@@ -612,7 +612,7 @@ export async function handleRemember(
     {
       text: singleInput.fact,
       reasoning: topLevelReasoning ?? metaReasoning,
-      others: [singleInput.metadata?.type, topLevelScope ?? metaScope], // stored as tags
+      others: { type: singleInput.metadata?.type, scope: topLevelScope ?? metaScope }, // stored as tags
     },
     allowSensitive,
     confirmToken,

@@ -204,7 +204,7 @@ describe('#702 contract gaps', () => {
     expect(schema.oneOf).toBeUndefined();
     expect(schema.anyOf).toBeUndefined();
     expect(schema.allOf).toBeUndefined();
-    expect(Object.keys(schema.properties as object).sort()).toEqual(['crystal', 'facts']);
+    expect(Object.keys(schema.properties as object).sort()).toEqual(['allow_sensitive', 'confirm_token', 'crystal', 'facts']);
     expect(schema.required).toBeUndefined();
   });
 

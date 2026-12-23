@@ -68,6 +68,17 @@ export class ConfirmationStore {
     return last <= entry.turn;
   }
 
+  /** The sender of the newest user turn: who a call made now comes from. */
+  get currentSpeaker(): string | null {
+    return this.speaker;
+  }
+
+  /** Give an issued `token` to the one who asked. */
+  bind(token: unknown, speaker: string | null): void {
+    const entry = typeof token === 'string' ? this.tokens.get(token) : undefined;
+    if (entry) entry.speaker = speaker;
+  }
+
   /** Whose question `token` was; `undefined` for an unknown token. */
   speakerOf(token: unknown): string | null | undefined {
     return typeof token === 'string' ? this.tokens.get(token)?.speaker : undefined;

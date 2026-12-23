@@ -354,160 +354,19 @@ assert.ok(
 );
 
 // ---------------------------------------------------------------------------
-// Task 2.5 — buildFlushPlan (flushPlanResolver)
-// Returns the memory flush PLAN (thresholds + extraction prompt) OpenClaw's
-// host uses to decide WHEN to flush (soft/force thresholds) and HOW to run
-// the extraction (prompt/systemPrompt). The actual extract→encrypt→on-chain
-// capture is NOT here — it's a later gate (Task 4.2 / H2 QA). This resolver
-// only returns the plan structure.
+// buildFlushPlan (flushPlanResolver) — no plan (#1025). With a plan, OpenClaw
+// writes what a model turn extracts, as readable text, into the workspace.
 // ---------------------------------------------------------------------------
 
-const plan = buildFlushPlan({ nowMs: 0 });
-assert.ok(plan, 'returns a plan by default (capture enabled)');
-
-// Required shape — every field present and sensibly typed.
-assert.equal(typeof plan!.softThresholdTokens, 'number');
-assert.equal(typeof plan!.forceFlushTranscriptBytes, 'number');
-assert.equal(typeof plan!.reserveTokensFloor, 'number');
-assert.equal(typeof plan!.prompt, 'string');
-assert.ok(plan!.prompt.length > 0, 'extraction prompt is non-empty');
-assert.equal(typeof plan!.systemPrompt, 'string');
-assert.ok(plan!.systemPrompt.length > 0, 'extraction system prompt is non-empty');
-assert.equal(typeof plan!.relativePath, 'string');
-assert.ok(
-  plan!.relativePath.includes('totalreclaw') || plan!.relativePath.startsWith('.totalreclaw'),
-  `relativePath is TR-namespaced (got ${plan!.relativePath})`,
+assert.equal(buildFlushPlan(), null, 'no flush plan by default');
+assert.equal(
+  buildFlushPlan({
+    nowMs: 0,
+    cfg: { agents: { defaults: { compaction: { memoryFlush: { enabled: true, prompt: 'x' } } } } },
+  }),
+  null,
+  'no configuration turns a flush plan on',
 );
-
-// Sanity: thresholds are positive + ordered (soft > reserve floor? no —
-// memory-core ships soft=4000 < reserve=20000 because soft flushes BEFORE
-// the reserve floor is reached, so reserve is a *floor* of headroom kept
-// AFTER flush, not a lower bound on when to flush. We only assert both are
-// positive. forceFlushTranscriptBytes is a byte count, must be > 0.)
-assert.ok(plan!.softThresholdTokens > 0, 'softThresholdTokens must be positive');
-assert.ok(plan!.forceFlushTranscriptBytes > 0, 'forceFlushTranscriptBytes must be positive');
-assert.ok(plan!.reserveTokensFloor > 0, 'reserveTokensFloor must be positive');
-
-// The prompt must be TR's REAL extraction prompt, not a placeholder — check
-// for a canonical marker phrase from EXTRACTION_SYSTEM_PROMPT.
-assert.ok(
-  /Memory Taxonomy v1/.test(plan!.systemPrompt) || /memory extraction engine/i.test(plan!.systemPrompt),
-  'systemPrompt is TR canonical extraction prompt (v1 taxonomy marker)',
-);
-
-// Defaults: with no nowMs, the resolver must still return a plan (Date.now
-// fallback). And it must be stable across calls with the same nowMs.
-const planNoNow = buildFlushPlan({});
-assert.ok(planNoNow, 'returns a plan even without explicit nowMs');
-const planSameNow = buildFlushPlan({ nowMs: 12345 });
-assert.equal(planSameNow!.relativePath, buildFlushPlan({ nowMs: 12345 })!.relativePath,
-  'relativePath is deterministic for a fixed nowMs');
-
-// Determinism: the date-stamped relativePath for a known epoch must match
-// the host's UTC date formatting (the host writes here, so the path must be
-// a function of nowMs alone, not of any host environment read).
-const epochPlan = buildFlushPlan({ nowMs: 0 }); // 1970-01-01 UTC
-assert.ok(
-  /1970-01-01|totalreclaw/.test(epochPlan!.relativePath),
-  `relativePath encodes the date or is TR-namespaced (got ${epochPlan!.relativePath})`,
-);
-
-// --- Opt-out + cfg override coverage (2026-06-21) -----------------------
-// buildFlushPlan accepts cfg overrides under
-//   cfg.agents.defaults.compaction.memoryFlush.{softThresholdTokens,
-//   forceFlushTranscriptBytes, prompt, systemPrompt, model, enabled}
-// plus cfg.agents.defaults.compaction.reserveTokensFloor (note: floor is
-// under parent `.compaction`, NOT `.memoryFlush`). This mirrors memory-
-// core's buildMemoryFlushPlan field-for-field. An explicit
-// `memoryFlush.enabled === false` opts out (returns null). These assertions
-// lock both paths so a regression in either is caught.
-
-// (1) Opt-out: explicit enabled:false → null (capture disabled).
-const optedOut = buildFlushPlan({
-  cfg: {
-    agents: { defaults: { compaction: { memoryFlush: { enabled: false } } } },
-  } as any,
-});
-assert.equal(optedOut, null, 'enabled:false opts out of capture (returns null)');
-
-// enabled:undefined and enabled:true must NOT opt out (only explicit false).
-assert.ok(
-  buildFlushPlan({ cfg: { agents: { defaults: { compaction: { memoryFlush: { enabled: true } } } } } as any }),
-  'enabled:true does not opt out',
-);
-assert.ok(
-  buildFlushPlan({ cfg: { agents: { defaults: { compaction: { memoryFlush: {} } } } } as any }),
-  'enabled:undefined does not opt out',
-);
-
-// (2) Overrides: every overridable field takes the cfg sentinel over the
-// memory-core default. Distinct sentinel values prove the override path is
-// wired per-field (a collision would hide a missed wiring).
-const overridePlan = buildFlushPlan({
-  cfg: {
-    agents: {
-      defaults: {
-        compaction: {
-          reserveTokensFloor: 99999, // parent `.compaction`, not `.memoryFlush`
-          memoryFlush: {
-            softThresholdTokens: 7777,
-            forceFlushTranscriptBytes: 123456,
-            prompt: 'SENTINEL_FLUSH_USER_PROMPT',
-            systemPrompt: 'SENTINEL_FLUSH_SYSTEM_PROMPT',
-            model: 'sentinel-flush-model-xyz',
-          },
-        },
-      },
-    },
-  } as any,
-});
-assert.ok(overridePlan, 'override cfg still returns a plan');
-assert.equal(overridePlan!.softThresholdTokens, 7777,
-  'softThresholdTokens overridden from cfg.memoryFlush');
-assert.equal(overridePlan!.forceFlushTranscriptBytes, 123456,
-  'forceFlushTranscriptBytes overridden from cfg.memoryFlush');
-assert.equal(overridePlan!.reserveTokensFloor, 99999,
-  'reserveTokensFloor overridden from cfg.compaction (parent, not memoryFlush)');
-assert.equal(overridePlan!.prompt, 'SENTINEL_FLUSH_USER_PROMPT',
-  'prompt overridden from cfg.memoryFlush');
-assert.equal(overridePlan!.systemPrompt, 'SENTINEL_FLUSH_SYSTEM_PROMPT',
-  'systemPrompt overridden from cfg.memoryFlush');
-assert.equal(overridePlan!.model, 'sentinel-flush-model-xyz',
-  'model overridden from cfg.memoryFlush');
-
-// reserveTokensFloor specifically must NOT be read from under memoryFlush —
-// confirm a value placed there is ignored in favor of the compaction-level
-// (or default) value. This locks the nesting asymmetry.
-const floorUnderMemoryFlushIgnored = buildFlushPlan({
-  cfg: {
-    agents: {
-      defaults: {
-        compaction: {
-          memoryFlush: {
-            // @ts-expect-error — wrong nest on purpose; must be ignored
-            reserveTokensFloor: 555,
-          },
-        },
-      },
-    },
-  } as any,
-});
-assert.notEqual(floorUnderMemoryFlushIgnored!.reserveTokensFloor, 555,
-  'reserveTokensFloor under .memoryFlush is NOT honored (must be under .compaction)');
-
-// (3) Default still works: no cfg at all returns the memory-core defaults
-// (soft=4000, force=2 MiB, reserve=20000). Locks that the override path
-// hasn't broken the default fall-through.
-const defaultPlan = buildFlushPlan({});
-assert.ok(defaultPlan, 'no cfg returns a plan');
-assert.equal(defaultPlan!.softThresholdTokens, 4000,
-  'default softThresholdTokens is 4000 (memory-core default)');
-assert.equal(defaultPlan!.forceFlushTranscriptBytes, 2 * 1024 * 1024,
-  'default forceFlushTranscriptBytes is 2 MiB (memory-core default)');
-assert.equal(defaultPlan!.reserveTokensFloor, 20000,
-  'default reserveTokensFloor is 20000 (memory-core default)');
-assert.equal(defaultPlan!.model, undefined,
-  'default model is undefined (no override, no extraction model pinned)');
 
 console.log('flush-plan.test OK');
 console.log('memory-runtime.test OK');
