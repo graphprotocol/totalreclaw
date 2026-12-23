@@ -325,6 +325,15 @@ class Answers:
             self.given.add(key)
         return reason
 
+    def keep(self, result: dict) -> bool:
+        """For a result that stored nothing and asks no question: add a token
+        that carries the answers given, so the next call is not asked again."""
+        if not self.given:
+            return False
+        result["confirm_token"] = confirmations.issue("carried", None, self.conversation_id)
+        self.carry_to(result["confirm_token"])
+        return True
+
     def carry_to(self, token: str) -> None:
         for store in [confirmations, *_extra_stores]:
             store.carry(token, self.given, self.conversation_id)

@@ -38,6 +38,9 @@ NEXT_STEP = (
 )
 
 
+#: Its own question: a yes to it answers nothing else.
+REQUEST_CATEGORY = "forget_request"
+
 #: Why a text that reads as a forget request was not stored, and the way on.
 REQUEST_REASON = (
     "This reads as a request to forget something, so nothing was stored. To forget "
@@ -57,9 +60,9 @@ def request_notice(
     try:
         if answers is None:
             answers = Answers(confirm_token, conversation_id)
-        if answers.redeem(confirmations, CATEGORY, text) is None:
+        if answers.redeem(confirmations, REQUEST_CATEGORY, text) is None:
             return None
-        notice["confirm_token"] = confirmations.issue(CATEGORY, text, conversation_id)
+        notice["confirm_token"] = confirmations.issue(REQUEST_CATEGORY, text, conversation_id)
         notice["next_step"] = NEXT_STEP
     except Exception as exc:  # noqa: BLE001 - fail closed
         logger.warning("forgotten confirm: confirmation store error (%s)", type(exc).__name__)

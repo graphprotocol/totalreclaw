@@ -286,6 +286,13 @@ async def remember(
                 notice["next_step"] = f"{notice.get('next_step', '')} Keep allow_sensitive=true.".strip()
         return json.dumps(notice)
 
+    def _keep_answers(result: dict) -> str:
+        if answers.keep(result):
+            result["reason"] += " Pass this confirm_token with that call."
+            if pii_result.decision == "block":
+                result["reason"] += " Keep allow_sensitive=true."
+        return json.dumps(result)
+
     if pii_notice is not None:
         return _ask(pii_notice)
 
@@ -426,7 +433,7 @@ async def remember(
     if not force_write and replaces_id is None and state.manual_remember_is_dup_of_pending(text):
         state.increment_suppressed_writes()
         logger.info("totalreclaw_remember suppressed (duplicate of pending auto-extract)")
-        return json.dumps({
+        return _keep_answers({
             "stored": False,
             "suppressed": "duplicate_of_pending_auto_extract",
             "reason": (
@@ -561,6 +568,8 @@ async def remember(
                 "totalreclaw_remember not written (%s duplicate of %s)",
                 decision.match.kind, decision.match.fact_id,
             )
+            if decision.action == "confirm":
+                return _keep_answers(json.loads(stopped))
             return stopped
 
         if kwargs.get("_from_mirror"):

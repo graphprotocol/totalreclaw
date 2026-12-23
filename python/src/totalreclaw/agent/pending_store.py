@@ -338,14 +338,14 @@ class PendingStoreQueue:
         """One sentence about forgotten memories that are still stored, or
         ``None``. Each is reported once."""
         try:
-            if not any(_given_up(e) for e in self._load()):
+            if not any(self._file.stamp()):  # no file: no note, and no lock
                 return None
             with self._file.lock():
                 stored = self._load()
                 ids = [e["fact"][_GIVEN_UP_KEY] for e in stored if _given_up(e)]
                 if not ids or not self._save([e for e in stored if not _given_up(e)]):
                     return None
-        except LockBusy:
+        except (LockBusy, OSError):
             return None  # next turn
         return (
             f"TotalReclaw: {len(ids)} memory(ies) you asked to forget could not be removed and "
