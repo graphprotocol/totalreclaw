@@ -8,6 +8,8 @@ here logs memory text.
 from __future__ import annotations
 
 import asyncio
+import math
+import concurrent.futures
 from array import array
 import base64
 import hashlib
@@ -244,21 +246,30 @@ def _cosine(a: Optional[list], b: Optional[list]) -> Optional[float]:
 
 #: Longest a forget waits for the model to embed the memory it removes.
 _EMBED_TIMEOUT_S = 10.0
+#: The last such model call, which may still run after its forget gave up.
+_embed_call: Optional[concurrent.futures.Future] = None
 
 
 async def _embed_forgotten(text: str) -> Optional[list]:
     """The vector of a forgotten memory that has none, or None (word rules only)
     when the model is not on this computer, fails or is too slow. Never starts
     the model download."""
+    global _embed_call
     try:
         from . import embedding
         from .agent.recall import _run_daemon
 
-        if not embedding.is_model_available_locally():
+        if not embedding.model_files_cached():
             return None
-        running = asyncio.wrap_future(_run_daemon(embedding.get_embedding, text))
+        if _embed_call is not None and not _embed_call.done():
+            return None  # a hanging model is not waited for twice
+        _embed_call = _run_daemon(embedding.get_embedding, text)
+        running = asyncio.wrap_future(_embed_call)
+        # Read a late error, or asyncio logs it with a traceback.
+        running.add_done_callback(lambda f: f.cancelled() or f.exception())
         # Shielded: the thread cannot be stopped and sets its result later.
-        return await asyncio.wait_for(asyncio.shield(running), _EMBED_TIMEOUT_S)
+        vector = await asyncio.wait_for(asyncio.shield(running), _EMBED_TIMEOUT_S)
+        return vector if all(math.isfinite(x) for x in vector) else None
     except Exception as e:  # incl. the timeout
         logger.warning("forget: target not embedded (%s)", type(e).__name__)
         return None
