@@ -95,7 +95,8 @@ export function withListState<R extends { deleted?: boolean; complete?: boolean;
   } else if (state.partly) {
     out.list_partly_unreadable = true;
     out.next_step = then('An older list of forgotten memories cannot be read: tell the user that memories '
-      + 'forgotten earlier can be saved again.');
+      + 'forgotten earlier can be saved again, and to forget such a memory again. Deleting the '
+      + 'forget-ledger-*.unreadable-* file in the .totalreclaw folder ends this notice.');
   }
   return out;
 }

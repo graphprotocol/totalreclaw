@@ -345,8 +345,20 @@ function savedListOf(state: SubgraphState): SharedForgottenList {
     () => require('@totalreclaw/core') as unknown as LocalFileCore,
   );
 }
-const forgottenList = new AccountForgottenList(() => (subgraphState ? savedListOf(subgraphState) : null));
-const forgottenGate = new ForgottenGate(forgottenList, forgetCore);
+/**
+ * The list and the gate of one account. A call keeps those of the account it
+ * started with, so an account change while it runs does not swap them.
+ */
+const forgottenByState = new WeakMap<SubgraphState, { list: AccountForgottenList; gate: ForgottenGate }>();
+function forgottenOf(state: SubgraphState): { list: AccountForgottenList; gate: ForgottenGate } {
+  let own = forgottenByState.get(state);
+  if (!own) {
+    const list = new AccountForgottenList(() => savedListOf(state));
+    own = { list, gate: new ForgottenGate(list, forgetCore) };
+    forgottenByState.set(state, own);
+  }
+  return own;
+}
 /** One forget at a time: a second one must see what the first changed. */
 const oneForgetAtATime = createSerial();
 
@@ -360,8 +372,6 @@ const oneForgetAtATime = createSerial();
 function resetPerAccountState(): void {
   accountGeneration++;
   recentWrites.clear();
-  forgottenList.clear();
-  forgottenGate.clear();
   billingCache = null;
   billingFetchInProgress = false;
   resetLastBillingResponse();
@@ -542,10 +552,18 @@ const DATA_EDGE_REFRESH_RETRY = { attempts: 1, timeoutMs: 8000, backoffMs: [] as
  * since startup), re-read the address once and retry the same payloads on it.
  */
 function submitBatchForState(state: SubgraphState, payloads: Buffer[], beforeSend?: () => void) {
+  let sent = false;
   return submitWithDataEdgeRefresh({
     state,
     buildConfig: () => writeConfigFor(state),
-    submit: (config) => submitFactBatchOnChain(payloads, { ...config, beforeSend }),
+    submit: (config) => submitFactBatchOnChain(payloads, {
+      ...config,
+      beforeSend: () => {
+        sent = true;
+        beforeSend?.();
+      },
+    }),
+    sent: () => sent,
     refetch: () => lookupChainConfig(state, 'DataEdge re-read: ', DATA_EDGE_REFRESH_RETRY),
     envOverride: () => process.env.TOTALRECLAW_DATA_EDGE_ADDRESS,
   });
@@ -1118,13 +1136,13 @@ async function handleRememberSubgraph(
   for (const [itemIndex, item] of textsToStore.entries()) {
     if (!internalAuto) {
       let gateEmbedding: number[] | null = null;
-      if (forgottenList.size > 0) {
+      if (forgottenOf(state).list.size > 0) {
         try {
           gateEmbedding = await generateEmbedding(item.text);
           embeddings.set(item, gateEmbedding);
         } catch { /* the word rules still apply */ }
       }
-      const verdict = forgottenGate.check(item.text, gateEmbedding, confirmToken, item.reasoning);
+      const verdict = forgottenOf(state).gate.check(item.text, gateEmbedding, confirmToken, item.reasoning);
       if (verdict.kind === 'stop') {
         blockedResults.push({ index: itemIndex, result: { success: false, fact_id: '', action: 'skipped', ...verdict.result } });
         continue;
@@ -1249,11 +1267,11 @@ async function handleRememberSubgraph(
 
       // #934: an automatic write that would bring a forgotten fact back is
       // dropped; a forgotten reason is left out and the fact is kept.
-      if (internalAuto && checkWrite(forgetCore(), item.text, embedding, forgottenList.entries())) {
+      if (internalAuto && checkWrite(forgetCore(), item.text, embedding, forgottenOf(state).list.entries())) {
         results.push({ success: false, fact_id: '', action: 'skipped_forgotten' } as typeof results[number]);
         continue;
       }
-      if (internalAuto && item.reasoning && checkWrite(forgetCore(), item.reasoning, null, forgottenList.entries())) {
+      if (internalAuto && item.reasoning && checkWrite(forgetCore(), item.reasoning, null, forgottenOf(state).list.entries())) {
         item.reasoning = undefined;
       }
 
@@ -1592,7 +1610,7 @@ async function handleRememberSubgraph(
     // Checked again before each send: a forget may run while it is prepared.
     const out = await sendFactGroups({
       core: forgetCore(),
-      list: forgottenList,
+      list: forgottenOf(state).list,
       groups: factGroups,
       payloadCount: pendingPayloads.length,
       size: (i) => pendingPayloads[i].length,
@@ -1606,7 +1624,7 @@ async function handleRememberSubgraph(
       isBlocked: (id) => recentWrites.isBlocked(state.smartAccountAddress, id),
       dropped: drop,
       stored: (g) => {
-        forgottenGate.stored(g.item.text, g.item.reasoning);
+        forgottenOf(state).gate.stored(g.item.text, g.item.reasoning);
         sensitiveStored(g.item);
       },
       send: (keep, blocked) =>
@@ -1696,7 +1714,7 @@ async function handleRememberSubgraph(
 function summaryDepsFor(state: SubgraphState): SummaryDeps {
   return {
     core: forgetCore(),
-    list: forgottenList,
+    list: forgottenOf(state).list,
     owner: state.smartAccountAddress,
     embed: (text) => generateEmbedding(text),
     lsh: (embedding) => state.lshHasher.hash(embedding),
@@ -1753,6 +1771,10 @@ async function handleDebriefSubgraph(
     if (screened.notice) {
       return { content: [{ type: 'text', text: JSON.stringify({ success: false, ...screened.notice }) }] };
     }
+    if (screened.failed) {
+      const error = 'The sensitive-data check could not run on the list entries, so the summary was not stored.';
+      return { content: [{ type: 'text', text: JSON.stringify({ success: false, stored: 0, error }) }] };
+    }
 
     const forgottenReply = () => ({
       content: [{ type: 'text', text: JSON.stringify({ success: true, stored: 0, skipped_forgotten: 1, crystal: true }) }],
@@ -1773,13 +1795,13 @@ async function handleDebriefSubgraph(
       const { payload: factPayload, text, embedding, blob } = prepared;
       const factId = factPayload.id;
       const forgotten = () =>
-        mustDrop(forgetCore(), { text, embedding, summaryBlob: blob }, forgottenList.entries());
+        mustDrop(forgetCore(), { text, embedding, summaryBlob: blob }, forgottenOf(state).list.entries());
 
       if (forgotten()) return forgottenReply();
       const batchResult = await sendTracked(state, [factPayload], undefined, { blocked: forgotten });
       console.error(`Crystal debrief stored (tx=${batchResult.txHash.slice(0, 10)}...)`);
       return {
-        content: [{ type: 'text', text: JSON.stringify({ success: batchResult.success, stored: batchResult.success ? 1 : 0, fact_id: factId, tx_hash: batchResult.txHash, crystal: true, ...(screened.removed ? { removed_sensitive: screened.removed } : {}) }) }],
+        content: [{ type: 'text', text: JSON.stringify({ success: batchResult.success, stored: batchResult.success ? 1 : 0, fact_id: factId, tx_hash: batchResult.txHash, crystal: true, ...(screened.removed ? { removed_sensitive: screened.removed, removed_categories: screened.categories } : {}) }) }],
       };
     } catch (error) {
       // Stopped right before the send: it was forgotten meanwhile.
@@ -1855,7 +1877,7 @@ async function handleDebriefSubgraph(
       items,
       forgotten: ({ meta: m }) =>
         recentWrites.isBlocked(state.smartAccountAddress, m.factId) ||
-        mustDrop(forgetCore(), { text: m.text, embedding: m.embedding, summaryBlob: m.blob }, forgottenList.entries()),
+        mustDrop(forgetCore(), { text: m.text, embedding: m.embedding, summaryBlob: m.blob }, forgottenOf(state).list.entries()),
       dropped: (item) => {
         unsent.delete(item);
         skippedForgotten++;
@@ -2195,7 +2217,7 @@ async function handleForgetSubgraph(
         });
       }
       // The list of this account, also if the account changes while this runs.
-      const list = new AccountForgottenList(() => savedListOf(state));
+      const { list } = forgottenOf(state);
       // Not active, but forgotten before: go on, another forget of the
       // same id can remove what is left.
       if (lookup !== 'exists' && !mayForget(lookup, list, factId)) {
@@ -2334,7 +2356,7 @@ function buildPinDepsFromState(state: SubgraphState): PinOpDeps {
         core: forgetCore(),
         cache: recentWrites,
         owner: state.smartAccountAddress,
-        list: forgottenList,
+        list: forgottenOf(state).list,
         rewrite,
         submit: (beforeSend) => submitBatchForState(state, payloads, beforeSend),
         outcome: submitOutcome,
@@ -2590,10 +2612,10 @@ function unsupportedInSubgraph(message: string): ToolResponse {
 
 function subgraphBundle(state: SubgraphState): HandlerBundle {
   return {
-    totalreclaw_remember: async (args) => withForgottenCheck(await handleRememberSubgraph(state, args), forgottenList),
+    totalreclaw_remember: async (args) => withForgottenCheck(await handleRememberSubgraph(state, args), forgottenOf(state).list),
     totalreclaw_recall: (args) => handleRecallSubgraph(state, args),
     totalreclaw_forget: (args) => handleForgetSubgraph(state, args),
-    totalreclaw_debrief: async (args) => withForgottenCheck(await handleDebriefSubgraph(state, args), forgottenList),
+    totalreclaw_debrief: async (args) => withForgottenCheck(await handleDebriefSubgraph(state, args), forgottenOf(state).list),
     totalreclaw_pin: (args) => handlePinSubgraph(state, args),
     totalreclaw_unpin: (args) => handleUnpinSubgraph(state, args),
     totalreclaw_retype: (args) => handleRetypeWithDeps(args, buildMetadataOpDepsFromState(state)),

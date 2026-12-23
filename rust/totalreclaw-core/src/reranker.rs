@@ -168,6 +168,7 @@ pub struct Candidate {
     /// Decrypted plaintext of the fact.
     pub text: String,
     /// Embedding vector of the fact.
+    #[serde(deserialize_with = "vector_or_empty")]
     pub embedding: Vec<f32>,
     /// Timestamp (passed through to results).
     pub timestamp: String,
@@ -322,7 +323,9 @@ pub fn rerank_with_config(
     let mut cosine_scores: Vec<f64> = Vec::with_capacity(candidates.len());
     for candidate in candidates {
         let sim = cosine_similarity_f32(query_embedding, &candidate.embedding);
-        cosine_scores.push(sim);
+        // NaN has no order: the sort below could panic and one broken vector
+        // would fail the whole recall.
+        cosine_scores.push(if sim.is_finite() { sim } else { 0.0 });
     }
 
     // PRD-04 F1 / DEP-5 pin boost. A pinned candidate's BM25 and cosine
@@ -479,6 +482,29 @@ pub fn cosine_similarity_f32(a: &[f32], b: &[f32]) -> f64 {
     }
 }
 
+/// `deserialize_with` for the vector of one row in a list. A stored vector with
+/// a number that is not finite arrives as JSON with `null` elements
+/// (`JSON.stringify`): that vector is read as empty, so that one bad row does not
+/// stop the whole call.
+pub(crate) fn vector_or_empty<'de, D, T>(deserializer: D) -> std::result::Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    let elements = Vec::<Option<T>>::deserialize(deserializer)?;
+    Ok(elements.into_iter().collect::<Option<Vec<T>>>().unwrap_or_default())
+}
+
+/// The same for an optional vector: with a `null` element it is absent.
+pub(crate) fn vector_or_none<'de, D, T>(deserializer: D) -> std::result::Result<Option<Vec<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    let elements = Option::<Vec<Option<T>>>::deserialize(deserializer)?;
+    Ok(elements.and_then(|e| e.into_iter().collect()))
+}
+
 /// Compute 1-based ranks from scores (highest score = rank 1).
 ///
 /// Ties use **competition ranking** (aka "1224" ranking): candidates with
@@ -517,7 +543,7 @@ mod tests {
         let doc_tokens = tokenize("The user prefers dark mode in all applications");
 
         let mut df: HashMap<String, usize> = HashMap::new();
-        for t in &doc_tokens {
+        for t in doc_tokens.iter().collect::<HashSet<_>>() {
             *df.entry(t.clone()).or_insert(0) += 1;
         }
 
@@ -1533,5 +1559,54 @@ mod tests {
             rerank_with_config("beekeeping hobby", &[1.0, 0.0], &candidates, 3, config).unwrap();
         assert!(results.iter().all(|r| r.bm25_score >= 0.0));
         assert_eq!(results[0].id, "bees");
+    }
+
+    #[test]
+    fn test_bm25_repeated_word_with_source_weights() {
+        let config = RerankerConfig {
+            apply_source_weights: true,
+            ..RerankerConfig::default()
+        };
+        let results = rerank_with_config(
+            "beekeeping hobby",
+            &[1.0, 0.0],
+            &hobby_fixture(),
+            3,
+            config,
+        )
+        .unwrap();
+        assert_eq!(results[0].id, "bees");
+        assert!(results.iter().all(|r| r.bm25_score >= 0.0));
+    }
+
+    #[test]
+    fn test_bm25_pool_of_empty_texts() {
+        let candidates = vec![
+            cand("a", "", vec![1.0, 0.0], None),
+            cand("b", "", vec![0.0, 1.0], None),
+        ];
+        let results = rerank("bees", &[1.0, 0.0], &candidates, 2).unwrap();
+        assert_eq!(results.len(), 2);
+        assert!(results.iter().all(|r| r.bm25_score == 0.0 && r.score.is_finite()));
+    }
+
+    // === A broken stored vector must not stop a recall ===
+
+    #[test]
+    fn test_rerank_survives_not_finite_embeddings() {
+        let mut candidates: Vec<Candidate> = (0..60)
+            .map(|j| {
+                let id = format!("m{j:02}");
+                cand(&id, "tea time", vec![(j % 7) as f32 - 3.0, 1.0], None)
+            })
+            .collect();
+        for j in [7, 23, 41] {
+            candidates[j].embedding = vec![f32::NAN, 1.0];
+        }
+        let results = rerank("tea", &[1.0, 0.0], &candidates, 60).unwrap();
+        assert_eq!(results.len(), 60);
+        assert!(results
+            .iter()
+            .all(|r| r.score.is_finite() && r.cosine_score.is_finite()));
     }
 }

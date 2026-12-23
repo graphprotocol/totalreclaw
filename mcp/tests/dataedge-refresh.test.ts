@@ -74,7 +74,7 @@ afterAll(() => {
 function write(
   h: Harness,
   payloads: Buffer[],
-  opts: { acceptedEdge: string; refetch: () => Promise<FetchedChainConfig>; env?: string },
+  opts: { acceptedEdge: string; refetch: () => Promise<FetchedChainConfig>; env?: string; sent?: () => boolean },
 ) {
   return submitWithDataEdgeRefresh<SubgraphStoreConfig, { txHash: string }>({
     state: h.state,
@@ -93,6 +93,7 @@ function write(
     log: (l) => h.logs.push(l),
     now: () => h.clock.t,
     limiter: h.limiter,
+    sent: opts.sent,
   });
 }
 
@@ -253,6 +254,17 @@ describe('submitWithDataEdgeRefresh', () => {
     expect(h.sent[1].payloads.map(String)).toEqual(['tombstone:old-id', 'fact:new-id', 'fact:other-id']);
   });
 
+  // The relay refuses before any send, at the sponsor. Should it ever refuse the
+  // send itself, the rows are marked as sent and a second try could not be stopped.
+  test('a refusal after the send: no second try, later writes get the new address', async () => {
+    const h = harness();
+    await expect(
+      write(h, [payload('fact:new-id')], { acceptedEdge: NEW, refetch: async () => billing(NEW), sent: () => true }),
+    ).rejects.toThrow('Failed to send user operation');
+    expect(h.sent).toHaveLength(1);
+    expect(h.state.dataEdgeAddress).toBe(NEW);
+  });
+
   test('single-fact path (forget): same helper, same behaviour', async () => {
     const h = harness();
     const r = await write(h, [payload('tombstone:one')], { acceptedEdge: NEW, refetch: async () => billing(NEW) });
@@ -296,7 +308,9 @@ describe('index.ts wiring (it boots a server on import, so checked as source)', 
     const calls = src.match(/\bsubmitFact(Batch)?OnChain\(/g) ?? [];
     // Only the wrapper (submitBatchForState) calls them.
     expect(calls).toHaveLength(1);
-    expect(src).toContain('submit: (config) => submitFactBatchOnChain(payloads, { ...config, beforeSend })');
+    // `sent` is set right before the send, so a re-read never tries a sent write again.
+    expect(src).toMatch(/beforeSend: \(\) => \{\s*sent = true;\s*beforeSend\?\.\(\);/);
+    expect(src).toContain('sent: () => sent,');
   });
   test('the re-read is one billing attempt, with the env override passed through', () => {
     expect(src).toContain('const DATA_EDGE_REFRESH_RETRY = { attempts: 1');

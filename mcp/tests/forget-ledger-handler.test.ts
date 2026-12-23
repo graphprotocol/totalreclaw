@@ -11,6 +11,8 @@ import path from 'node:path';
 type Server = { callTool: (name: string, args: unknown) => Promise<{ content: Array<{ text: string }> }> };
 const mockCaptured: { server?: Server } = {};
 const mockRows = new Map<string, Record<string, unknown>>();
+/** Runs once inside the next embedding, i.e. while a tool call is under way. */
+const mockHooks: { duringEmbed?: () => Promise<void>; activator?: { reloadAfterPair(): Promise<void> } } = {};
 
 jest.mock('../src/server-setup', () => ({
   serveTotalReclawStdio: (deps: Server) => { mockCaptured.server = deps; },
@@ -32,8 +34,20 @@ jest.mock('../src/subgraph/store', () => ({
 }));
 jest.mock('../src/subgraph/embedding', () => ({
   ...jest.requireActual('../src/subgraph/embedding'),
-  generateEmbedding: async () => [1, ...new Array(639).fill(0)],
+  generateEmbedding: async () => {
+    const hook = mockHooks.duringEmbed;
+    mockHooks.duringEmbed = undefined;
+    await hook?.();
+    return [1, ...new Array(639).fill(0)];
+  },
 }));
+jest.mock('../src/credential-activation', () => {
+  const actual = jest.requireActual('../src/credential-activation');
+  return {
+    ...actual,
+    createCredentialActivator: (deps: unknown) => (mockHooks.activator = actual.createCredentialActivator(deps)),
+  };
+});
 jest.mock('../src/subgraph/search', () => ({
   ...jest.requireActual('../src/subgraph/search'),
   searchSubgraph: async () => [],
@@ -136,4 +150,28 @@ test('an older list that was set aside does not make later answers fail', async 
   expect(forgot).toMatchObject({ complete: true, list_partly_unreadable: true });
   const stored = await call(server, 'totalreclaw_remember', { fact: 'User drinks oat milk in the morning' });
   expect(stored.forgotten_check).toBeUndefined();
+}, 60_000);
+
+const OTHER_PHRASE = `${'legal winner thank year wave sausage worth useful '}legal winner thank yellow`;
+
+test('a call that started before an account change asks the list of its own account', async () => {
+  const server = await start();
+  await call(server, 'totalreclaw_forget', { fact_id: ID });
+  mockHooks.duringEmbed = async () => {
+    process.env.TOTALRECLAW_RECOVERY_PHRASE = OTHER_PHRASE;
+    await mockHooks.activator!.reloadAfterPair();
+  };
+  const asked = await call(server, 'totalreclaw_remember', { fact: FACT });
+  expect(mockHooks.duringEmbed).toBeUndefined();
+  expect(asked.confirmation_required).toBeDefined();
+}, 60_000);
+
+test.each([
+  ['in the fact', { fact: `${FACT} \ud83e` }],
+  ['in the reason', { fact: 'User drinks oat milk', reasoning: `${FACT} \ud83e` }],
+])('half a character %s does not hide a forgotten statement', async (_where, args) => {
+  const server = await start();
+  await call(server, 'totalreclaw_forget', { fact_id: ID });
+  const asked = await call(server, 'totalreclaw_remember', args);
+  expect(asked.confirmation_required).toBeDefined();
 }, 60_000);
