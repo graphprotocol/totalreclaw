@@ -821,6 +821,8 @@ async function submitFactOnChainLocked(
  * `groupResults` has one entry.
  */
 export interface BatchSubmitResult {
+  /** The payloads that were stored; only for a batch that was split. */
+  stored?: Buffer[];
   txHash: string;
   userOpHash: string;
   success: boolean;
@@ -892,6 +894,7 @@ export async function submitFactBatchOnChain(
       const errors = r.success ? [] : ['receipt.success=false'];
       return { ...r, errors, groupResults: [r] };
     }
+    const stored: Buffer[] = []; // for a caller that sends the rest again (#934)
     const storeFn = async (group: Buffer[]) => {
       const r = await runWithDataEdgeRetry(
         holder, sender, (cfg) => submitFactBatchOnChainLocked(group, cfg, eoa, sender, opts.beforeSend),
@@ -903,6 +906,7 @@ export async function submitFactBatchOnChain(
           `Group of ${group.length} mined but receipt.success=false (tx=${(r.txHash || '').slice(0, 10)}…)`,
         );
       }
+      stored.push(...group);
       return r;
     };
     const { results, errors } = await groupAndStoreAdaptive(
@@ -925,6 +929,7 @@ export async function submitFactBatchOnChain(
       batchSize,
       errors,
       groupResults: results,
+      stored,
     };
   });
 }

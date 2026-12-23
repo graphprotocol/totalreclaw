@@ -19,9 +19,11 @@ const wiring: Array<[string, string, RegExp]> = [
   ['memory_save asks', index, /guardedStore\(saveTool, forgottenList,/],
   ['memory_forget uses the saved list', index, /list: forgottenList\(\) \?\? undefined,/],
   ['the digest is not used after a forget', index, /forgottenAt: forgottenList\(\)\?\.changedAt,/],
-  ['the digest is compiled without forgotten rows', index, /forgotten: forgottenRow\(forgottenList\(\)\),/],
+  ['the digest is compiled without forgotten rows', index, /forgotten: forgottenRows\(forgottenList\(\)\),/],
   ['the hot cache is dropped', index, /pluginHotCache\?\.clearIfOlderThan\(forgottenList\(\)\?\.changedAt \?\? 0\)/],
-  ['automatic recall leaves forgotten rows out', index, /if \(recallForgot\?\.\(docJson\)\) continue;/],
+  ['automatic recall leaves forgotten rows out', index, /recallForgot\?\.has\(at\)\) continue;/],
+  ['pin and retype see the saved list', index, /\}, recentWrites, forgottenLists, forgottenList\(\)\);/],
+  ['the batch write can be stopped', index, /submitFactBatchOnChain\(pendingPayloads, batchConfig, \{ beforeSend \}\)/],
   ['tr remember refuses', cli, /ctx\.forgotten\.size > 0 && checkWrite\(guardCore\(\), text, null, ctx\.forgotten\.entries\(\)\)\) \{\s*die\(/],
   ['tr forget uses the saved list', cli, /list: ctx\.forgotten,/],
   ['an unsaved list is not complete', deps, /listSaved: \(\) => !a\.list \|\| \(a\.list\.flush\(\) && !a\.list\.unreadable\),/],
@@ -36,5 +38,26 @@ for (const [name, source, pattern] of wiring) {
     failed++;
     console.log(`not ok - ${name}: ${pattern}`);
   }
+}
+// The real handler, registered by the real plugin.
+try {
+  const { default: plugin } = await import('../index.js');
+  const { pinConfirmations } = await import('./pin-confirm.js');
+  const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+  const noop = (): void => {};
+  plugin.register({
+    logger: { info: noop, warn: noop, error: noop, debug: noop },
+    config: { agents: { defaults: { model: {} } }, models: { providers: {} } },
+    pluginConfig: {},
+    registerTool: noop, registerService: noop, registerCli: noop, registerCommand: noop, registerHttpRoute: noop,
+    on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => handlers.set(name, handler),
+  } as unknown as Parameters<typeof plugin.register>[0]);
+  const token = pinConfirmations.issue('c', 's');
+  await handlers.get('message_received')!({}, {}); // web chat: no sender
+  assert.equal(pinConfirmations.sameTurn(token), false);
+  console.log('ok - a message from the user starts a new turn');
+} catch (err) {
+  failed++;
+  console.log(`not ok - a message from the user starts a new turn: ${String(err).slice(0, 300)}`);
 }
 process.exit(failed ? 1 : 0);

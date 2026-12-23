@@ -7,6 +7,7 @@ import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createForgetOp, guardCuration, type ForgetOpDeps } from './forget-op.js';
+import { ForgottenList } from '../forget/guard.js';
 import { RecentWrites } from '../forget/recent-writes.js';
 import { pinConfirmations } from './pin-confirm.js';
 import type { FactPayload } from '../subgraph/subgraph-store.js';
@@ -193,6 +194,16 @@ tests.push(['a pin or retype does not write a forgotten text back', async () => 
   deps.encryptBlob!(JSON.stringify({ id: 'm', text: PIZZA, type: 'claim' }));
   await deps.submitBatch([]);
   assert.equal(sent, 1);
+}]);
+
+tests.push(['a pin or retype checks the saved list too', async () => {
+  const saved = new ForgottenList();
+  saved.add({ id: 'x', text: SCUBA });
+  const deps = guardCuration({
+    owner: OWNER, encryptBlob: hex, fetchFactById: async () => 'row', submitBatch: async () => null,
+  }, new RecentWrites(), new Map(), saved);
+  deps.encryptBlob!(JSON.stringify({ id: 'n', text: SCUBA, type: 'claim' }));
+  await assert.rejects(deps.submitBatch([]) as Promise<unknown>, /forgotten or replaced/);
 }]);
 
 let failed = 0;

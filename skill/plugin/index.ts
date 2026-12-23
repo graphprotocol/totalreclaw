@@ -121,7 +121,7 @@ import { JudgeCycle, pluginJudgeComplete } from './extraction/same-fact-judge.js
 import { planFactWrite, resolveReplacements, type FactPlan } from './extraction/store-plan.js';
 import { gateExplicitSave, type ReplaceLookup } from './memory/explicit-gate.js';
 import { buildReplaceLookup } from './memory/replace-lookup.js';
-import { guardCuration, recentWrites } from './memory/forget-op.js';
+import { forgottenLists, guardCuration, recentWrites } from './memory/forget-op.js';
 import { startTrajectoryPoller, type ExtractedFactLike } from './subgraph/trajectory-poller.js';
 import {
   clusterFacts,
@@ -173,7 +173,7 @@ import { PluginHotCache, type HotFact } from './memory/hot-cache-wrapper.js';
 import { buildNativeStore } from './memory/native-store.js';
 import { buildNativeCurate } from './memory/curation-runtime.js';
 import { buildNativeForget } from './memory/forget-runtime.js';
-import { forgottenListFor, forgottenRow, guardedStore, sendGuarded, writeGuard } from './memory/forget-write-guard.js';
+import { forgottenListFor, forgottenRows, guardedStore, sendGuarded, writeGuard } from './memory/forget-write-guard.js';
 import { pinConfirmations } from './memory/pin-confirm.js';
 import { CONFIG, setRecoveryPhraseOverride } from './config.js';
 import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.js';
@@ -1285,7 +1285,7 @@ function scheduleDigestRecompile(
       {
         searchSubgraphBroadened: async (o, n, a) => searchSubgraphBroadened(o, n, a),
         decryptFromHex: (hex, key) => decryptFromHex(hex, key),
-        forgotten: forgottenRow(forgottenList()),
+        forgotten: forgottenRows(forgottenList()),
       },
       logger,
     );
@@ -1633,6 +1633,7 @@ async function storeExtractedFacts(
      * tombstones its target, after the replacement passed every check.
      */
     skipStoreGate?: boolean;
+    askedIds?: string[];
     /** `false` = no same-fact judge calls (imports stay on the rules). Default: judged. */
     judge?: boolean;
   },
@@ -1640,7 +1641,7 @@ async function storeExtractedFacts(
   if (!encryptionKey || !dedupKey || !authKeyHex || !userId || !apiClient) return 0;
 
   // Nothing forgotten comes back (#934); an explicit save was asked about.
-  const guard = writeGuard(forgottenList(), !!opts?.skipStoreGate);
+  const guard = writeGuard(forgottenList(), opts?.askedIds);
   facts = guard.screen(facts);
 
   // Phase 1: Generate embeddings for all facts (needed for dedup + storage).
@@ -2613,7 +2614,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
             encryptedEmbedding,
           };
         },
-      });
+      }, recentWrites, forgottenLists, forgottenList());
     },
   });
 
@@ -4160,15 +4161,24 @@ const plugin = {
             // 5. Decrypt subgraph results and build reranker input.
             const rerankerCandidates: RerankerCandidate[] = [];
             const hookMetaMap = new Map<string, { importance: number; age: string; category?: string }>();
-            const recallForgot = forgottenRow(forgottenList()); // the subgraph may still list them
-
-            for (const result of subgraphResults) {
+            // The subgraph may still list forgotten rows. Checked in one go.
+            const plaintexts = subgraphResults.map((result) => {
               try {
-                const docJson = decryptFromHex(result.encryptedBlob, encryptionKey!);
+                return decryptFromHex(result.encryptedBlob, encryptionKey!);
+              } catch {
+                return null; // skipped below
+              }
+            });
+            const recallForgot = forgottenRows(forgottenList())?.(plaintexts.map((p) => p ?? ''));
+
+            for (const [at, result] of subgraphResults.entries()) {
+              try {
+                const docJson = plaintexts[at];
+                if (docJson === null) continue;
                 // Filter out digest infrastructure blobs — they have no user
                 // text and should never surface in recall results.
                 if (isDigestBlob(docJson)) continue;
-                if (recallForgot?.(docJson)) continue;
+                if (recallForgot?.has(at)) continue;
                 const doc = readClaimFromBlob(docJson);
 
                 let decryptedEmbedding: number[] | undefined;

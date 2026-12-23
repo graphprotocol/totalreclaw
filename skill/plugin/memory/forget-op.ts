@@ -65,7 +65,7 @@ export function guardCuration<D extends {
   fetchFactById(id: string): Promise<unknown>;
   submitBatch(payloads: Buffer[]): Promise<unknown>;
   encryptBlob?(plaintext: string): string;
-}>(deps: D, writes = recentWrites, lists = forgottenLists): D & { written?(rows: FactPayload[]): void } {
+}>(deps: D, writes = recentWrites, lists = forgottenLists, saved: ForgottenList | null = null): D & { written?(rows: FactPayload[]): void } {
   let target = '';
   let copy = ''; // the text of the new row
   const encrypt = deps.encryptBlob;
@@ -91,7 +91,8 @@ export function guardCuration<D extends {
     },
     submitBatch: async (payloads: Buffer[]) => {
       check();
-      if (copy && copiesForgotten(guardCore(), copy, listFor(lists, deps.owner).entries())) throw new Error(GONE);
+      const forgotten = [...(saved?.entries() ?? []), ...listFor(lists, deps.owner).entries()];
+      if (copy && copiesForgotten(guardCore(), copy, forgotten)) throw new Error(GONE);
       return deps.submitBatch(payloads);
     },
   };

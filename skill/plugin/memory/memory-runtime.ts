@@ -149,6 +149,8 @@ export interface TrMemorySaveInput {
   replaces?: string;
   /** `confirm_token` from a `confirmation_required` result (replacing a pinned fact). */
   confirmToken?: string;
+  /** Forgotten entries the user was already asked about (set by `guardedStore`). */
+  askedIds?: string[];
 }
 
 /**

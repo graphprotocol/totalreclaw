@@ -406,8 +406,8 @@ export interface FetchAllActiveClaimsDeps {
     authKeyHex: string,
   ) => Promise<Array<{ id: string; encryptedBlob: string; isActive?: boolean }>>;
   decryptFromHex: (hex: string, key: Buffer) => string;
-  /** True for a row that states a forgotten fact: the subgraph may still list it (#934). */
-  forgotten?: (plaintext: string) => boolean;
+  /** The positions of the rows that state a forgotten fact: the subgraph may still list them (#934). */
+  forgotten?: (plaintexts: string[]) => Set<number>;
 }
 
 export async function fetchAllActiveClaims(
@@ -428,7 +428,7 @@ export async function fetchAllActiveClaims(
   }
   if (!rows || rows.length === 0) return '[]';
 
-  const claimsOut: unknown[] = [];
+  const plaintexts: string[] = [];
   for (const row of rows) {
     if (row.isActive === false) continue;
     // Stub / tombstone blobs (encryptedBlob == "0x00") will always fail
@@ -437,16 +437,29 @@ export async function fetchAllActiveClaims(
     // 25 facts as stubs, so this matters for recompile cost too.
     if (isStubBlob(row.encryptedBlob)) continue;
     try {
-      const decrypted = deps.decryptFromHex(row.encryptedBlob, encryptionKey);
-      if (deps.forgotten) await new Promise((r) => setImmediate(r)); // a long list is slow per row
-      if (deps.forgotten?.(decrypted)) continue;
+      plaintexts.push(deps.decryptFromHex(row.encryptedBlob, encryptionKey));
+    } catch {
+      // Skip un-decryptable rows. Don't fail the whole compilation.
+    }
+  }
+  const forgot = new Set<number>();
+  if (deps.forgotten) {
+    for (let start = 0; start < plaintexts.length; start += 200) {
+      await new Promise((r) => setImmediate(r)); // a long list is slow: let others run
+      for (const at of deps.forgotten(plaintexts.slice(start, start + 200))) forgot.add(start + at);
+    }
+  }
+  const claimsOut: unknown[] = [];
+  for (const [at, decrypted] of plaintexts.entries()) {
+    if (forgot.has(at)) continue;
+    try {
       const canonicalJson = getWasm().parseClaimOrLegacy(decrypted);
       const claim = JSON.parse(canonicalJson) as { c?: string };
       // Skip infrastructure claims — digest and entity records aren't user memories.
       if (claim.c === 'dig' || claim.c === 'ent') continue;
       claimsOut.push(claim);
     } catch {
-      // Skip un-decryptable / un-parseable rows. Don't fail the whole compilation.
+      // Skip un-parseable rows. Don't fail the whole compilation.
     }
   }
   return JSON.stringify(claimsOut);

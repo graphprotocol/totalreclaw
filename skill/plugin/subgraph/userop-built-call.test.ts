@@ -58,7 +58,7 @@ async function write(
   payloads: Buffer[],
   deployed: boolean,
   more: boolean,
-  opts: { sponsor?: Record<string, unknown>; nonce?: unknown; sent?: any[]; aa25Once?: boolean; nextNonces?: unknown[]; price?: Record<string, unknown>; estimate?: Record<string, unknown> } = {},
+  opts: { sponsor?: Record<string, unknown>; nonce?: unknown; sent?: any[]; aa25Once?: boolean; nextNonces?: unknown[]; price?: Record<string, unknown>; estimate?: Record<string, unknown>; beforeSend?: () => void; results?: any[] } = {},
 ) {
   const sent: any[] = opts.sent ?? [];
   const extra = more ? OTHER_VALUES : {};
@@ -103,8 +103,11 @@ async function write(
       rpcUrl: 'http://rpc.invalid',
       walletAddress: SENDER,
     };
-    if (payloads.length === 1) await submitFactOnChain(payloads[0], config);
-    else await submitFactBatchOnChain(payloads, config);
+    const stop = opts.beforeSend;
+    const result = payloads.length === 1
+      ? await submitFactOnChain(payloads[0], config, stop)
+      : await submitFactBatchOnChain(payloads, config, { beforeSend: stop });
+    opts.results?.push(result);
   } finally {
     globalThis.fetch = original;
   }
@@ -114,6 +117,17 @@ async function write(
 const hex = (b: Uint8Array) => `0x${Buffer.from(b).toString('hex')}`;
 const ONE = [Buffer.from('fact-one')];
 const TWO = [Buffer.from('fact-one'), Buffer.from('fact-two')];
+
+// A forget can stop a write until the moment it is sent (#934).
+for (const [path, payloads] of [['single', ONE], ['batch', TWO]] as const) {
+  const sent: any[] = [];
+  const stopped = await write([...payloads], true, false, { sent, beforeSend: () => { throw new Error('stopped by a forget'); } })
+    .then(() => false, (e) => /stopped by a forget/.test(String(e)));
+  check(stopped && sent.length === 0, `${path}: beforeSend stops the send`);
+  const results: any[] = [];
+  await write([...payloads], true, false, { results });
+  if (path === 'batch') check(results[0]?.stored?.length === payloads.length, 'batch: the result names what was stored');
+}
 
 for (const [path, payloads] of [['single', ONE], ['batch', TWO]] as const) {
   for (const deployed of [false, true]) {
