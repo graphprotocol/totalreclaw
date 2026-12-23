@@ -122,6 +122,8 @@ import subprocess
 import sys
 from typing import Optional
 
+from .phrase_account import account_from_phrase
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -266,11 +268,7 @@ def account_for_mnemonic(mnemonic: str) -> str:
     BIP-44 path ``m/44'/60'/0'/0/0`` already used across the codebase
     (``client._get_eoa_account``, ``cli`` doctor, ``hermes`` validator).
     """
-    from eth_account import Account
-
-    Account.enable_unaudited_hdwallet_features()
-    acct = Account.from_mnemonic(mnemonic.strip(), account_path="m/44'/60'/0'/0/0")
-    return acct.address
+    return account_from_phrase(mnemonic.strip()).address
 
 
 # ---------------------------------------------------------------------------
@@ -298,11 +296,13 @@ def store_secret(account: str, secret: str) -> None:
             # it somehow does (corrupted install), fall back to plaintext
             # rather than shelling out with the secret in argv.
             raise KeychainUnavailable(UNAVAILABLE_MESSAGE)
+        return
     except KeychainUnavailable:
         raise
     except Exception:  # noqa: BLE001 — any backend error is a fallback signal
         logger.debug("credentials_wrap: keychain store failed (backend=%s)", backend)
-        raise KeychainUnavailable(UNAVAILABLE_MESSAGE)
+    # Raised outside the except block so no backend error is attached (#926).
+    raise KeychainUnavailable(UNAVAILABLE_MESSAGE) from None
 
 
 def load_secret(account: str) -> str:
@@ -325,7 +325,7 @@ def load_secret(account: str) -> str:
         raise
     except Exception:  # noqa: BLE001
         logger.debug("credentials_wrap: keychain load failed (backend=%s)", backend)
-        raise KeychainUnavailable(UNAVAILABLE_MESSAGE)
+    raise KeychainUnavailable(UNAVAILABLE_MESSAGE) from None
 
 
 def delete_secret(account: str) -> None:
@@ -509,7 +509,8 @@ def resolve_mnemonic(creds: dict) -> str:
     try:
         return load_secret(account)
     except Exception:  # noqa: BLE001 — entry gone / unavailable → clean error
-        raise KeychainEntryMissing(MISSING_MESSAGE)
+        pass
+    raise KeychainEntryMissing(MISSING_MESSAGE) from None
 
 
 # ---------------------------------------------------------------------------
@@ -582,4 +583,5 @@ def unwrap_bundle(smart_account: str) -> str:
     try:
         return load_secret(account)
     except Exception:  # noqa: BLE001 — entry gone / unavailable → clean error
-        raise KeychainEntryMissing(MISSING_MESSAGE)
+        pass
+    raise KeychainEntryMissing(MISSING_MESSAGE) from None

@@ -9,13 +9,14 @@ from __future__ import annotations
 import base64
 import json
 import struct
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import totalreclaw_core
 
 # Fixed production embedding dim — used to infer dtype on read (see
 # decrypt_embedding). Imported here rather than re-declared so there is a
 # single source of truth.
+from totalreclaw.phrase_account import call_core
 from totalreclaw.embedding import EMBEDDING_DIMS
 
 # ---------------------------------------------------------------------------
@@ -25,10 +26,10 @@ from totalreclaw.embedding import EMBEDDING_DIMS
 
 @dataclass(frozen=True)
 class DerivedKeys:
-    salt: bytes
-    auth_key: bytes
-    encryption_key: bytes
-    dedup_key: bytes
+    salt: bytes = field(repr=False)
+    auth_key: bytes = field(repr=False)
+    encryption_key: bytes = field(repr=False)
+    dedup_key: bytes = field(repr=False)
 
 
 def derive_keys_from_mnemonic(mnemonic: str) -> DerivedKeys:
@@ -36,7 +37,7 @@ def derive_keys_from_mnemonic(mnemonic: str) -> DerivedKeys:
 
     Delegates to totalreclaw_core (Rust/PyO3).
     """
-    result = totalreclaw_core.derive_keys_from_mnemonic(mnemonic)
+    result = call_core(totalreclaw_core.derive_keys_from_mnemonic, mnemonic)
     return DerivedKeys(
         salt=result["salt"],
         auth_key=result["auth_key"],
@@ -52,7 +53,7 @@ def compute_auth_key_hash(auth_key: bytes) -> str:
 
 def derive_lsh_seed(mnemonic: str, salt: bytes) -> bytes:
     """Derive the 32-byte LSH seed."""
-    return totalreclaw_core.derive_lsh_seed(mnemonic, salt)
+    return call_core(totalreclaw_core.derive_lsh_seed, mnemonic, salt)
 
 
 # ---------------------------------------------------------------------------

@@ -112,10 +112,9 @@ def test_public_release_uses_python_port_without_core(monkeypatch, case):
 
 
 @pytest.mark.parametrize("case", FIXTURE["request_cases"], ids=[c["text"][:40] or "empty" for c in FIXTURE["request_cases"]])
-def test_is_forget_request_cases(case):
-    folded = fg._fold(case["text"])
-    py = bool(case["text"].strip()) and any(r.search(folded) for r in fg._FORGET_REQUEST_RES)
-    assert py is case["expected"]
+def test_is_forget_request_cases(case, monkeypatch):
+    assert fg.is_forget_request(case["text"]) is case["expected"]
+    monkeypatch.setattr(fg, "_core", lambda: None)  # the Python port agrees
     assert fg.is_forget_request(case["text"]) is case["expected"]
 
 
