@@ -616,6 +616,113 @@ def test_a_forget_between_check_and_send_is_not_undone(env, path, caplog):  # no
     assert "scuba" not in caplog.text.lower(), "a log line holds memory text"
 
 
+def test_extraction_drops_a_forgotten_entity(forgot):
+    from totalreclaw.agent import lifecycle
+    from totalreclaw.agent.extraction import ExtractedEntity, ExtractedFact
+
+    client, state, vault = forgot
+    seen = _capture(client)
+    state.add_message("user", "I adopted a dog")
+    state.add_message("assistant", "Nice.")
+    dog = ExtractedEntity(name="dog", type="concept")
+
+    async def extract(*a, **kw):
+        return [ExtractedFact(
+            text=DOG, type="claim", importance=7, action="ADD", confidence=0.9,
+            source="user", scope="unspecified",
+            entities=[ExtractedEntity(name="scuba certification", type="concept"), dog],
+        )]
+
+    with patch("totalreclaw.agent.lifecycle.extract_facts_llm", new=extract):
+        lifecycle.auto_extract(state, mode="turn")
+    assert [(f["text"], f["entities"]) for f in seen] == [(DOG, [dog])]
+
+
+def test_a_late_forget_does_not_lose_the_fact_gated_behind_it(env):  # noqa: F811
+    from totalreclaw.agent import lifecycle
+
+    state, client, vault = env
+    sister = "User's sister wants to get a scuba diving certification"
+    state.add_message("user", "I and my sister want to learn diving")
+    state.add_message("assistant", "Nice.")
+    same = fake_embedding(SCUBA)  # the gate reads the second as a duplicate
+    real = lifecycle.decide_write
+
+    def forget_meanwhile(text, *a, **kw):
+        if text == SCUBA:
+            client.forget_ledger.record("s1", SCUBA, same)
+        return real(text, *a, **kw)
+
+    with _extract_returning([(SCUBA, "claim"), (sister, "claim")]), \
+            patch("totalreclaw.embedding.get_embedding", new=lambda t: same), \
+            patch.object(lifecycle, "decide_write", new=forget_meanwhile):
+        lifecycle.auto_extract(state, mode="turn")
+        assert _stored(vault) == [] and state.has_unprocessed_messages()
+        lifecycle.auto_extract(state, mode="turn")
+    assert _stored(vault) == [sister] and not state.has_unprocessed_messages()
+
+
+def _queued_on_chain(client, vault, tmp_path):
+    from totalreclaw.agent.pending_store import PendingStoreQueue
+
+    vault.facts["q1"] = {"text": SCUBA, "active": True}
+    client.resolve_maybe_op = AsyncMock(return_value="stored")
+    queue = PendingStoreQueue(tmp_path / "queue.sealed", bytes(range(32)))
+    queue.add([{"text": SCUBA}], reason="ambiguous", maybe_ops=[{"hashes": ["0x1"], "fact_id": "q1"}])
+    return queue
+
+
+def _drain(client, state, queue):
+    from totalreclaw.agent import lifecycle
+
+    entries = queue.take(10)
+    lifecycle._drain_entries(state, client, queue, entries)
+    queue.finish(entries)
+    return len(entries)
+
+
+def test_the_real_queue_keeps_a_refused_tombstone_for_five_drains(forgot, tmp_path, caplog):
+    from totalreclaw.operations import ForgetResult
+
+    client, state, vault = forgot
+    queue = _queued_on_chain(client, vault, tmp_path)
+    client.fact_removed = AsyncMock(return_value=False)
+    client.forget = AsyncMock(return_value=ForgetResult(success=False, fact_id="q1"))
+    with caplog.at_level("DEBUG"):
+        assert [_drain(client, state, queue) for _ in range(7)] == [1, 1, 1, 1, 1, 0, 0]
+    assert client.forget.await_count == 5
+    assert len([r for r in caplog.records if "giving up" in r.getMessage()]) == 1
+    assert "scuba" not in caplog.text.lower()
+
+
+def test_a_queued_fact_removed_already_is_dropped_without_a_tombstone(forgot, tmp_path):
+    client, state, vault = forgot
+    queue = _queued_on_chain(client, vault, tmp_path)
+    client.fact_removed = AsyncMock(return_value=True)
+    client.forget = AsyncMock()
+    assert [_drain(client, state, queue) for _ in range(2)] == [1, 0]
+    client.forget.assert_not_awaited()
+
+
+@pytest.mark.parametrize("path", ["extraction", "explicit"])
+def test_extraction_and_explicit_save_log_no_memory_text(forgot, path, caplog):
+    from totalreclaw.agent import lifecycle
+
+    client, state, vault = forgot
+    with caplog.at_level("DEBUG"):
+        if path == "extraction":
+            state.add_message("user", "about diving")
+            state.add_message("assistant", "Done.")
+            with _extract_returning([(SCUBA, "claim"), (NOTE, "claim")]):
+                lifecycle.auto_extract(state, mode="turn")
+        else:
+            out = _remember(state, SCUBA)
+            note_turn_completed()
+            _remember(state, SCUBA, args={"confirm_token": out["confirm_token"]})
+    ours = "\n".join(r.getMessage() for r in caplog.records if r.name.startswith("totalreclaw"))
+    assert "scuba" not in ours.lower(), "a log line holds memory text"
+
+
 def test_when_core_raises_a_fact_gets_the_older_rules_and_a_summary_is_not_stored(forgot, monkeypatch):
     from totalreclaw import forget_write
 
