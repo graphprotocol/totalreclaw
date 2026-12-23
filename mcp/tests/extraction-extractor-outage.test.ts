@@ -25,6 +25,8 @@ const MSGS = [
 ];
 const mocked = chatCompletion as jest.Mock;
 
+// 1302 is z.ai's rate limit, so it stays an outage. Its "no balance" answer is
+// also a 429 (code 1113) but counts as a refused model: see no-credit.test.ts.
 it('rethrows LLMUpstreamOutageError (z.ai 1302)', async () => {
   mocked.mockRejectedValueOnce(
     new LLMUpstreamOutageError('LLM upstream outage after 3 attempts: LLM API 429: {"code":"1302"}', 3, 429),
