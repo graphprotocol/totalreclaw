@@ -11,28 +11,35 @@ Where Hermes tells us what the chat is:
 - Hooks and tools read ``HERMES_SESSION_*`` through ``get_session_env``. These
   are context variables: a sub-agent runs in a copy of its parent's context and
   sees the parent's chat.
+- The session key names the chat too. A group in the key counts also when the
+  chat type says "dm": Hermes fills that in for a stored chat without a type.
 - A scheduled job has no chat. It follows the chat it was made in and every
   chat it delivers to.
+- A job without a known origin, and a worker of the task board, has nobody who
+  stands behind it: memory is off unless the owner set ``"jobs": true``.
 
-When both signals are there, both must agree that memory may be used. When the
-signal is missing on a chat platform, or something fails, memory is off.
+All signals must agree that memory may be used. When the signal is missing on a
+chat platform, or something fails, memory is off.
 """
 from __future__ import annotations
 
 import json
 import logging
 import os
+import sys
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Optional
 
 from totalreclaw.chat_groups import (
     DIRECT,
     GROUP,
+    LOCAL_PLATFORMS,
     UNKNOWN,
     Chat,
     classify,
     group_id as _group_id,
     is_allowed,
+    jobs_allowed,
     kind_of_id,
     note_seen,
 )
@@ -90,27 +97,45 @@ def _serves_chats() -> bool:
     return bool(session_context_engaged())
 
 
+def _id_from_key(platform: str, rest: list) -> str:
+    """The chat id in the end of a session key: ``[<workspace>:]<chat id>[:...]``."""
+    if platform == "slack":
+        return next((p for p in rest if p[:1].lower() in ("c", "d", "g")), "")
+    if rest and rest[0].lower() in ("group", "channel"):
+        rest = rest[1:]
+    # A Matrix room is ``!room:server``.
+    return ":".join(rest[:2] if rest and rest[0].startswith("!") else rest[:1])
+
+
 def _chat_from_key(key: str, chat_id: str) -> Optional[Chat]:
-    """Hermes keys are ``agent:<profile>:<platform>:<chat type>[:...]``."""
+    """Hermes keys are ``agent:<profile>:<platform>:<chat type>[:...]``. A
+    ``detached`` key names a conversation, not a chat."""
     parts = key.split(":")
-    if len(parts) < 4 or parts[0] != "agent":
+    if len(parts) < 4 or parts[0] != "agent" or parts[2] == "detached":
         return None
+    if not chat_id or chat_id.lower() not in key.lower():
+        chat_id = _id_from_key(parts[2].lower(), parts[4:])
     return classify(parts[2], parts[3], chat_id)
 
 
-def _chat_of(platform: str, chat_type: str, chat_id: str, key: str, local_source: str = "") -> Optional[Chat]:
-    """The chat these values describe; ``None`` when they say nothing."""
+def _chats_of(platform: str, chat_type: str, chat_id: str, key: str, source: str = "") -> list:
+    """Every chat these values describe; empty when they say nothing."""
+    by_key = _chat_from_key(key, chat_id)
     if platform:
         chat = classify(platform, chat_type, chat_id)
-        if chat.kind != UNKNOWN or chat_type:
-            return chat
-        return _chat_from_key(key, chat_id) or chat
-    chat = _chat_from_key(key, chat_id)
-    if chat is not None:
-        return chat
-    # Only the terminal UI, the desktop app and editors bind a session
-    # without a platform.
-    return Chat(DIRECT) if local_source or key else None
+        if by_key is None:
+            return [chat]
+        if chat.kind == UNKNOWN and not chat_type:
+            return [by_key]
+        return [chat, by_key]
+    if by_key is not None:
+        return [by_key]
+    # The terminal UI and the desktop app bind a source without a platform; an
+    # editor binds only its session id, in a process of its own.
+    if source.strip().lower() in LOCAL_PLATFORMS or (key and not source and "acp_adapter.server" in sys.modules):
+        return [Chat(DIRECT)]
+    # ``hermes --source <label>`` on the command line is not a session.
+    return [Chat(UNKNOWN)] if (source or key) and _serves_chats() else []
 
 
 def _chat_of_target(platform: Any, chat_id: Any) -> Chat:
@@ -136,25 +161,35 @@ def _cron_chats() -> list:
     job = get_job(run.job_id) if run else None
     if not job:
         return [Chat(UNKNOWN)]
-    places = [job.get("origin"), *_resolve_delivery_targets(job)]
-    return [_chat_of_target(p.get("platform"), p.get("chat_id")) for p in places if p]
+    origin = job.get("origin")
+    chats = [_chat_of_target(p.get("platform"), p.get("chat_id"))
+             for p in (origin, *_resolve_delivery_targets(job)) if p]
+    if not origin:  # made on the command line, over HTTP or by a board worker
+        chats.append(Chat(DIRECT if jobs_allowed() else UNKNOWN))
+    return chats
 
 
 def _chats(host: dict, identity: Optional[Mapping[str, Any]]) -> list:
     """Every chat that has a say in this call."""
+    # Set in every worker of the task board, and in all it starts. Nothing says
+    # who made the task, and a group can make one.
+    board = bool(os.environ.get("HERMES_KANBAN_TASK", "").strip())
+    if board and not jobs_allowed():
+        return [Chat(UNKNOWN)]
     ident = {k: str(v) for k, v in (identity or {}).items() if isinstance(v, (str, int)) and v}
     platform = ident.get("platform", "")
     if host["cron"] == "1" or platform == "cron":
         return _cron_chats()
-    chats = [_chat_of(
+    found = _chats_of(
         host["platform"], host["chat_type"], host["chat_id"], host["session_key"], host["source"],
-    )]
+    )
     if platform and platform != "subagent":
-        chats.append(_chat_of(
+        found += _chats_of(
             platform, ident.get("chat_type", ""), ident.get("chat_id", ""),
             ident.get("gateway_session_key", ""),
-        ))
-    found = [c for c in chats if c is not None]
+        )
+    if board:  # the owner's switch covers the missing chat, never a group
+        return [c for c in found if c.kind == GROUP or c.group_id] or [Chat(DIRECT)]
     if found:
         return found
     # Nothing is known. The command line is one process for one person; in a
@@ -186,9 +221,9 @@ def note_group() -> None:
         host = _host_session()
         if host["cron"] == "1" or not host["platform"]:
             return
-        chat = classify(host["platform"], host["chat_type"], host["chat_id"])
-        if chat.kind != DIRECT:
-            note_seen(chat.group_id, host["chat_name"])
+        for chat in _chats_of(host["platform"], host["chat_type"], host["chat_id"], host["session_key"]):
+            if chat.kind != DIRECT:
+                note_seen(chat.group_id, host["chat_name"])
     except Exception as exc:  # noqa: BLE001
         logger.debug("TotalReclaw: group not noted (%s)", type(exc).__name__)
 

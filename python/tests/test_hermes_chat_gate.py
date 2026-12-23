@@ -66,6 +66,7 @@ class Host:
 @pytest.fixture
 def host(monkeypatch, tmp_path):
     monkeypatch.setenv("TOTALRECLAW_STATE_DIR", str(tmp_path))
+    monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
     return Host(monkeypatch)
 
 
@@ -127,7 +128,6 @@ def test_a_chat_platform_without_a_type_is_off(host):
 @pytest.mark.parametrize("session", [
     {"HERMES_SESSION_SOURCE": "desktop", "HERMES_SESSION_KEY": "abc"},
     {"HERMES_SESSION_SOURCE": "tui"},
-    {"HERMES_SESSION_KEY": "editor-session"},
     {"HERMES_SESSION_PLATFORM": "api_server", "HERMES_SESSION_CHAT_ID": "desk"},
     {"HERMES_SESSION_PLATFORM": "local", "HERMES_SESSION_CHAT_TYPE": "dm"},
 ])
@@ -136,8 +136,28 @@ def test_the_owners_own_surfaces_are_on(host, session):
     assert chat_gate.decide().allowed
 
 
+def test_an_editor_is_on(host, monkeypatch):
+    """It binds only its session id. In a gateway that says nothing."""
+    host.vars = {"HERMES_SESSION_KEY": "editor-session"}
+    assert not chat_gate.decide().allowed
+    monkeypatch.setitem(sys.modules, "acp_adapter.server", types.ModuleType("acp_adapter.server"))
+    assert chat_gate.decide().allowed
+    assert chat_gate.decide({"platform": "acp"}).allowed
+
+
+def test_a_conversation_that_left_its_chat(host):
+    """Opened in the app after the chat moved on: Hermes binds the app's values."""
+    host.chat({"platform": "local", "chat_type": "dm", "chat_id": "s1"}, key="agent:main:detached:s1")
+    assert chat_gate.decide().allowed
+    host.vars = {"HERMES_SESSION_KEY": "agent:main:detached:s1"}
+    assert not chat_gate.decide().allowed
+
+
 def test_the_command_line_is_on(host):
     host.engaged = False
+    host.vars = {"HERMES_SESSION_SOURCE": "my-label"}
+    assert chat_gate.decide().allowed
+    host.vars = {}
     assert chat_gate.decide().allowed
     assert chat_gate.decide({"platform": "cli"}).allowed
 
@@ -147,6 +167,60 @@ def test_the_session_key_counts_when_the_platform_is_missing(host):
     assert not chat_gate.decide().allowed
     host.vars = {"HERMES_SESSION_KEY": "agent:work:telegram:dm:55"}
     assert chat_gate.decide().allowed
+
+
+def test_a_group_in_the_session_key_counts_also_with_a_type(host, tmp_path):
+    host.chat({"platform": "discord", "chat_type": "dm", "chat_id": "99"},
+              key="agent:main:discord:group:99")
+    assert not chat_gate.decide().allowed
+    chat_gate.note_group()
+    assert [e["id"] for e in chat_groups.seen_groups()] == ["discord:99"]
+    allow(tmp_path, "discord:99")
+    assert chat_gate.decide().allowed
+    host.vars = {}
+    ident = {"platform": "discord", "chat_type": "dm", "chat_id": "98",
+             "gateway_session_key": "agent:main:discord:group:98"}
+    assert not chat_gate.decide(ident).allowed
+
+
+@pytest.mark.parametrize("key, gid", [
+    ("agent:main:telegram:group:-1001:77", GID),
+    ("agent:main:slack:channel:T0AB:C0123", "slack:c0123"),
+    ("agent:main:slack:channel:C0123:1.2", "slack:c0123"),
+    ("agent:main:discord:thread:42:42", "discord:42"),
+    ("agent:main:signal:group:group:aBc=:u", "signal:abc="),
+    ("agent:main:matrix:room:!r:server.org:@u:server.org", "matrix:!r:server.org"),
+])
+def test_a_key_alone_names_the_group(host, tmp_path, key, gid):
+    host.vars = {"HERMES_SESSION_KEY": key}
+    assert chat_gate.decide() == chat_gate.Decision(False, "group", gid)
+    allow(tmp_path, gid)
+    assert chat_gate.decide().allowed
+
+
+@pytest.mark.parametrize("session", [
+    {"HERMES_SESSION_SOURCE": "kanban", "HERMES_SESSION_KEY": "s1"},
+    {"HERMES_SESSION_SOURCE": "telegram"},
+    {"HERMES_SESSION_SOURCE": "something-new", "HERMES_SESSION_KEY": "s1"},
+    {"HERMES_SESSION_KEY": "agent:main:other"},
+    {"HERMES_SESSION_PLATFORM": "kanban"},
+])
+def test_an_unknown_surface_is_off(host, session):
+    host.vars = session
+    assert not chat_gate.decide().allowed
+
+
+def test_the_key_names_another_chat(host, tmp_path):
+    host.chat({"platform": "discord", "chat_type": "dm", "chat_id": "55"}, key="agent:main:discord:group:99")
+    assert chat_gate.decide().group_id == "discord:99"
+
+
+def test_a_direct_chat_with_its_key_is_on(host):
+    for chat, key in ((DIRECT, "agent:main:telegram:dm:55"),
+                      ({"platform": "slack", "chat_type": "dm", "chat_id": "D1"}, "agent:main:slack:dm:T0AB:D1:1.2"),
+                      ({"platform": "whatsapp", "chat_type": "dm", "chat_id": "49151@lid"}, "agent:main:whatsapp:dm:49151")):
+        host.chat(chat, key=key)
+        assert chat_gate.decide().allowed, key
 
 
 def test_a_sub_agent_follows_its_parent(host):
@@ -160,7 +234,8 @@ def test_a_sub_agent_follows_its_parent(host):
 
 
 @pytest.mark.parametrize("origin, targets, on", [
-    (None, [], True),
+    (None, [], False),  # nobody knows who made it
+    (None, [DIRECT], False),
     (DIRECT, [DIRECT], True),
     (GROUP, [GROUP], False),
     (GROUP, [DIRECT], False),
@@ -179,6 +254,34 @@ def test_a_scheduled_job(host, origin, targets, on, child):
     host.child = child
     assert chat_gate.decide().allowed is on
     assert chat_gate.decide({"platform": "cron"}).allowed is on
+
+
+def test_the_owners_switch_for_jobs(host, tmp_path):
+    (tmp_path / "groups.json").write_text(json.dumps({"allowed": [], "jobs": True}))
+    host.cron(None)
+    assert chat_gate.decide().allowed
+    host.cron(GROUP, [GROUP])  # the switch does not allow a group
+    assert not chat_gate.decide().allowed
+    (tmp_path / "groups.json").write_text(json.dumps({"allowed": [], "jobs": "yes"}))
+    host.cron(None)
+    assert not chat_gate.decide().allowed
+
+
+def test_a_task_board_worker(host, monkeypatch, tmp_path):
+    """Nothing says who made the task; a group can make one."""
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "t1")
+    host.vars = {"HERMES_SESSION_KEY": "s1"}
+    assert not chat_gate.decide().allowed
+    assert not chat_gate.decide({"platform": "cli"}).allowed
+    host.vars, host.engaged = {}, False
+    assert not chat_gate.decide().allowed
+    (tmp_path / "groups.json").write_text(json.dumps({"allowed": [], "jobs": True}))
+    assert chat_gate.decide().allowed
+    host.vars, host.engaged = {"HERMES_SESSION_KEY": "s1"}, True
+    assert chat_gate.decide({"platform": "cli"}).allowed
+    for chat in (GROUP, {**GROUP, "chat_id": ""}):
+        host.chat(chat)
+        assert not chat_gate.decide().allowed
 
 
 def test_a_scheduled_job_of_an_allowed_group(host, tmp_path):

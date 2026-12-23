@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import tempfile
 import threading
 from dataclasses import dataclass
@@ -31,8 +32,13 @@ GROUP = "group"
 UNKNOWN = "unknown"
 
 #: Hosts' own surfaces, where only the owner of the machine or account writes.
-LOCAL_PLATFORMS = frozenset({
-    "acp", "api_server", "cli", "codex", "desktop", "gateway", "kanban", "local", "oneshot", "tool", "tui",
+LOCAL_PLATFORMS = frozenset({"acp", "api_server", "cli", "desktop", "local", "tui"})
+#: Platforms where "direct" means a chat with one person. Elsewhere the word can
+#: stand for another agent or an open topic, so there it does not count.
+PERSON_PLATFORMS = frozenset({
+    "bluebubbles", "buzz", "dingtalk", "discord", "email", "feishu", "google_chat", "irc", "line", "matrix",
+    "mattermost", "photon", "qqbot", "signal", "simplex", "slack", "sms", "teams", "telegram", "wecom",
+    "wecom_callback", "weixin", "whatsapp", "whatsapp_cloud", "yuanbao",
 })
 _DIRECT_TYPES = frozenset({"dm", "direct"})
 #: Platforms on which every address is one person.
@@ -57,9 +63,15 @@ def _clean(value: Any) -> str:
     return str(value).strip().lower() if value is not None else ""
 
 
+_ADDRESS_WORDS = re.compile(r"^(group|channel|room|conversation|chat):")
+
+
 def group_id(platform: Any, chat_id: Any) -> Optional[str]:
-    """``<platform>:<chat id>``, lower case; ``None`` when a part is missing."""
+    """``<platform>:<chat id>``, lower case; ``None`` when a part is missing.
+    The same group gets the same id on every host, so words such as ``group:``
+    in front of the id are removed."""
     p, c = _clean(platform), _clean(chat_id)
+    c = _ADDRESS_WORDS.sub("", c.removeprefix(f"{p}:"))
     return f"{p}:{c}" if p and c else None
 
 
@@ -68,6 +80,8 @@ def kind_of_id(platform: Any, chat_id: Any) -> Optional[str]:
     p, c = _clean(platform), _clean(chat_id)
     if not c:
         return None
+    if c.removeprefix(f"{p}:").startswith(("group:", "channel:")):
+        return GROUP
     if p in _PERSONAL_PLATFORMS:
         return DIRECT
     if p == "telegram":
@@ -80,6 +94,8 @@ def kind_of_id(platform: Any, chat_id: Any) -> Optional[str]:
         if c.endswith("@g.us"):
             return GROUP
         return DIRECT if c.endswith(("@s.whatsapp.net", "@lid")) else None
+    if p == "teams" and "@thread." in c:
+        return GROUP  # Hermes says "dm" when Teams sends no type
     return None
 
 
@@ -98,7 +114,7 @@ def classify(platform: Any, chat_type: Any, chat_id: Any) -> Chat:
     by_id = kind_of_id(p, chat_id)
     if by_id == GROUP:
         return Chat(GROUP, gid)
-    if p == "slack" and by_id != DIRECT:
+    if p not in PERSON_PLATFORMS or (p == "slack" and by_id != DIRECT):
         return Chat(UNKNOWN, gid)
     return Chat(DIRECT)
 
@@ -116,17 +132,20 @@ def seen_path() -> Path:
     return _state_dir() / SEEN_FILENAME
 
 
-def _read_list(path: Path, key: str) -> list:
-    """The list under *key*. Missing file: empty. Anything else that is not a
-    list raises ``ValueError`` or ``OSError``."""
+def _read(path: Path, key: str) -> dict:
+    """The file, with a list under *key*. Missing file: an empty list. Anything
+    else raises ``ValueError`` or ``OSError``."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return []
-    value = data.get(key) if isinstance(data, dict) else None
-    if not isinstance(value, list):
+        return {key: []}
+    if not isinstance(data, dict) or not isinstance(data.get(key), list):
         raise ValueError(f"{path.name} has no list {key!r}")
-    return value
+    return data
+
+
+def _read_list(path: Path, key: str) -> list:
+    return _read(path, key)[key]
 
 
 def allowed_groups() -> frozenset:
@@ -137,6 +156,14 @@ def allowed_groups() -> frozenset:
         logger.warning("TotalReclaw: %s cannot be read (%s); memory is off in all groups", GROUPS_FILENAME, type(exc).__name__)
         return frozenset()
     return frozenset(_clean(e) for e in entries if isinstance(e, str) and e.strip())
+
+
+def jobs_allowed() -> bool:
+    """The owner's switch ``"jobs": true`` for work that no chat stands behind."""
+    try:
+        return _read(groups_path(), "allowed").get("jobs") is True
+    except (OSError, ValueError, RecursionError):
+        return False
 
 
 def is_allowed(gid: Optional[str]) -> bool:
