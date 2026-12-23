@@ -203,6 +203,7 @@ class StoppedSession:
     """A session the run does not touch. Ids and core decisions only."""
 
     facts: list[tuple[str, str]]  # (fact id, reason)
+    written: int = 0  # facts of this session stored before it was stopped
 
 
 def stopped_lines(stopped: list[StoppedSession]) -> list[str]:
@@ -211,12 +212,16 @@ def stopped_lines(stopped: list[StoppedSession]) -> list[str]:
         return []
     lines = [
         "",
-        f"Stopped sessions: {len(stopped)} (nothing written or tombstoned; "
-        "old Crystals are kept)",
+        f"Stopped sessions: {len(stopped)} (nothing tombstoned; old Crystals are kept)",
     ]
     for n, s in enumerate(stopped, start=1):
         held = ", ".join(f"{fid} ({reason})" for fid, reason in s.facts)
         lines.append(f"  - session {n}: holds content you asked to forget: {held}")
+        if s.written:
+            lines.append(
+                f"    {s.written} other fact(s) of it were already written; a resume finishes "
+                "the session."
+            )
     lines.append("Forget or keep each listed fact, then run the tool again.")
     return lines
 
@@ -227,12 +232,18 @@ class _ForgottenInSession(Exception):
         self.facts = facts
 
 
-def _forgotten_facts(client: Any, facts: list[tuple[str, dict]]) -> list[tuple[str, str]]:
-    """``(fact id, reason)`` for each ``(id, payload)`` that may not be written."""
-    _, refused = forget_write.screen_writes(
+def _screen_facts(
+    client: Any, facts: list[tuple[str, dict]]
+) -> tuple[list[tuple[str, str]], list[tuple[str, dict]]]:
+    """``((fact id, reason) for each that may not be written, the rest as they
+    may be written)``."""
+    kept, refused = forget_write.screen_writes(
         [d for _, d in facts], forget_write.ledger_entries(client)
     )
-    return [(facts[d["index"]][0], d["decision"]) for d in refused]
+    return (
+        [(facts[d["index"]][0], d["decision"]) for d in refused],
+        [(facts[index][0], payload) for index, payload in kept],
+    )
 
 
 @dataclass
@@ -744,7 +755,7 @@ async def plan_recrystallize(
     )
     sessions = []
     for session in plan.corrected_sessions:
-        hits = _forgotten_facts(client, [
+        hits, _ = _screen_facts(client, [
             (f.fact_id, {"text": f.text, "embedding": f.embedding}) for f in session.facts
         ])
         if hits:
@@ -819,13 +830,14 @@ async def _rewrite_session_facts(
             )
         )
 
-    hits = _forgotten_facts(client, fact_dicts)
+    hits, _ = _screen_facts(client, fact_dicts)
     if hits:
         raise _ForgottenInSession(hits)
     for start in range(0, len(fact_dicts), MAX_BATCH_SIZE):
         batch = fact_dicts[start : start + MAX_BATCH_SIZE]
-        # Again directly before the submit.
-        hits = _forgotten_facts(client, batch)
+        # Again directly before the submit. What is sent is what passed: without
+        # a forgotten reason or entity.
+        hits, batch = _screen_facts(client, batch)
         if hits:
             raise _ForgottenInSession(hits)
         try:
@@ -1032,7 +1044,7 @@ async def execute_recrystallize(
                             client, session, sc.new_fact_ids_by_old_id, checkpoint.save,
                         )
                     except _ForgottenInSession as e:
-                        stopped.append(StoppedSession(e.facts))
+                        stopped.append(StoppedSession(e.facts, len(sc.new_fact_ids_by_old_id)))
                         _emit(f"[{i}/{total}] session stopped")
                         continue
                     if len(sc.new_fact_ids) < len(session.facts):

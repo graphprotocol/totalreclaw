@@ -147,7 +147,15 @@ async def forgotten_notice(
         entries = ledger.entries()
         if not entries:
             return None
-        embed = embed_fn or (lambda _t: None)
+        raw_embed = embed_fn or (lambda _t: None)
+        embedded: dict = {}
+
+        def embed(piece: str) -> Optional[Sequence[float]]:
+            # Once per line or unit, not once per ledger entry.
+            if piece not in embedded:
+                embedded[piece] = raw_embed(piece)
+            return embedded[piece]
+
         match = match or match_forgotten_units(text, embedding, entries, embed)
         if not match and llm_config is not None:
             from .agent.same_fact_judge_runner import judge_enabled

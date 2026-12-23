@@ -244,6 +244,6 @@ def test_half_an_emoji_does_not_stop_the_ledger(state):
 
 
 def test_half_an_emoji_is_still_recognised_when_it_is_said_again(state):
-    led = ForgetLedger.for_owner(OWNER, KEY)
+    led = ledger()
     assert led.record("f1", "User likes cut \ud83d")
     assert led.match("User likes cut \ud83d")
