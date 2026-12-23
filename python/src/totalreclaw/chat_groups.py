@@ -167,22 +167,22 @@ def _write_json(path: Path, data: dict) -> None:
 
 
 def _read_seen() -> dict:
-    """``groups-seen.json``. Every entry has a number ``n`` that is never used
-    again, so "allow 2" means the group the owner saw as 2."""
+    """``groups-seen.json``. Every entry has a number ``n``, so "allow 2" means
+    the group the owner saw as 2. A new group gets the highest number plus one;
+    the newest group is never the one that is dropped, so none is used twice."""
     try:
         data = json.loads(seen_path().read_text(encoding="utf-8"))
         entries = data["seen"]
         seen = [dict(e) for e in entries if isinstance(e, dict) and isinstance(e.get("id"), str)]
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         data, seen = {}, []
-    numbers = [e["n"] for e in seen if type(e.get("n")) is int]
-    following = max([data.get("next") if type(data.get("next")) is int else 1, *(n + 1 for n in numbers)])
+    following = 1 + max((e["n"] for e in seen if type(e.get("n")) is int), default=0)
     used: set = set()
     for e in seen:
         if type(e.get("n")) is not int or e["n"] in used:
             e["n"], following = following, following + 1
         used.add(e["n"])
-    return {"seen": seen, "next": following, "notice": data.get("notice")}
+    return {"seen": seen, "notice": data.get("notice")}
 
 
 def seen_groups() -> list[dict]:
@@ -211,8 +211,7 @@ def note_seen(gid: Optional[str], name: Any = None) -> None:
                 return
             entry = next((e for e in seen if e["id"] == gid), None)
             if entry is None:
-                entry = {"id": gid, "name": "", "n": data["next"]}
-                data["next"] += 1
+                entry = {"id": gid, "name": "", "n": 1 + max((e["n"] for e in seen), default=0)}
                 seen.append(entry)
             entry.update(date=today, name=label or str(entry.get("name") or ""))
             allowed = allowed_groups()

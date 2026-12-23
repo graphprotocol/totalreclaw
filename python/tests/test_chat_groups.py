@@ -165,6 +165,13 @@ def test_a_number_is_not_used_again(monkeypatch):
     assert [(e["n"], e["id"]) for e in cg.seen_groups()] == [(1, "telegram:-1"), (5, "telegram:-5")]
 
 
+def test_a_new_group_stays_on_a_list_full_of_allowed_ones(folder, monkeypatch):
+    monkeypatch.setattr(cg, "MAX_SEEN", 2)
+    (folder / "groups.json").write_text(json.dumps({"allowed": ["telegram:-1", "telegram:-2"]}))
+    _seen("A", "B", "C")
+    assert [(e["n"], e["name"]) for e in cg.seen_groups()] == [(2, "B"), (3, "C")]
+
+
 def test_a_file_without_numbers_gets_them(folder):
     (folder / "groups-seen.json").write_text(json.dumps(
         {"seen": [{"id": "telegram:-1", "name": "A", "date": "2026-12-01"}, {"id": "slack:c1", "name": "B", "date": "x"}]}))
