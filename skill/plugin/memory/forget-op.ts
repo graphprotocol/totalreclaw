@@ -159,6 +159,8 @@ export function createForgetOp(shared?: ForgottenList, writes = recentWrites, li
     );
     if ('response' in result) return JSON.parse(result.response.content[0].text) as ForgetResult;
     const { tombstonedTarget: _, ...report } = result;
+    // First: it saves what is waiting, which can take entries off the full list.
+    const saved = !deps.listSaved || deps.listSaved();
     const dropped = (deps.listDropped?.() ?? 0) - droppedBefore;
     if (dropped > 0) {
       Object.assign(report, {
@@ -167,7 +169,7 @@ export function createForgetOp(shared?: ForgottenList, writes = recentWrites, li
           + 'forgotten memories can be saved again from a later conversation.',
       });
     }
-    if (report.complete && deps.listSaved && !deps.listSaved()) {
+    if (report.complete && !saved) {
       return {
         fact_id: factId, ...report, complete: false, reason: 'ledger',
         user_note: deps.core.forgetUserNote(report.deleted, 'ledger'),

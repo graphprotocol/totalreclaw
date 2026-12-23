@@ -267,6 +267,18 @@ tests.push(['a full forgotten list says how many entries left it', async () => {
   assert.match(String(out.next_step), /2 oldest/);
 }]);
 
+tests.push(['entries that leave the list in the last save are told too', async () => {
+  const v = vault();
+  const target = v.add(SCUBA);
+  let dropped = 0;
+  const out = await createForgetOp()({
+    ...v.deps,
+    listDropped: () => dropped,
+    listSaved: () => { dropped = 1; return true; },
+  }, target);
+  assert.equal(out.list_dropped, 1, JSON.stringify(out));
+}]);
+
 tests.push(['a memory that ends in half an emoji is forgotten', async () => {
   const v = vault();
   const target = v.add(`${SCUBA} \ud83d`);
