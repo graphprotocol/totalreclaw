@@ -74,8 +74,6 @@ export interface ExplicitItem {
   embedding: number[];
   force: boolean;
   replaces?: string;
-  /** Log-safe stand-in for the text. */
-  logLabel?: string;
 }
 
 export type ExplicitItemOutcome =
@@ -108,7 +106,7 @@ export async function gateExplicitItem(
     const stop = gateStopResult(decision);
     if (stop) {
       deps.log?.(
-        `Store-time gate: ${String(stop.action)} for "${item.logLabel ?? ''}" ` +
+        `Store-time gate: ${String(stop.action)} ` +
           `(existing=${String(stop.existing_fact_id)}, match=${String(stop.match)}, sim=${String(stop.similarity)})`,
       );
       return { kind: 'stop', result: stop };

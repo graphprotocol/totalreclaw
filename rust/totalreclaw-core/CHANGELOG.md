@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- No JSON function puts its input into an error or a warning. The text names the field, the kind of error and the position (#1008). `confirm_indexed` errors no longer quote the response.
+- A digest prompt over 2000 bytes is cut at a character boundary. Before, a cut inside a non-ASCII character panicked, with memory text in the message.
+- `{:?}` of `WriteGateCandidate`, `WriteGateMatch`, `JudgePair` and `DedupContextItem` holds no memory text (#1008).
+- In Python, a memory text that is not valid Unicode is read with replaced characters, as in WASM: each half of an emoji is one U+FFFD (also in the forget functions, which gave three). `BlindIndexer.stem_tags`, `query_stem_tags`, `entity_tag` and `parse_gemini` read it the same way. A JSON argument that is not valid Unicode raises a fixed `ValueError`. Neither raises `UnicodeEncodeError`, which held the string (#1008).
+- `{:?}` on the claim, store and reranker types shows ids and lengths, not memory text (#1008).
+
 ## [2.9.0] - unreleased
 
 ### Security
