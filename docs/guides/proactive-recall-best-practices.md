@@ -18,7 +18,7 @@ There is **no per-turn automatic recall.** After turn 1, memories enter the conv
 
 ### OpenClaw plugin
 
-OpenClaw's `before_agent_start` hook auto-recalls before each message (see `skill/plugin/README.md`). This is broader than Hermes (per-message, not first-turn-only), but it is still **query-driven** by the current message.
+OpenClaw's `before_prompt_build` hook auto-recalls before each message (see `skill/plugin/README.md`). This is broader than Hermes (per-message, not first-turn-only), but it is still **query-driven** by the current message.
 
 ### MCP hosts (Claude Desktop, Claude Code)
 
@@ -44,7 +44,7 @@ If the first message has no topical hook ("continue", "where were we?", a bare g
 totalreclaw_recall(query="user preferences directives active projects recent commitments", top_k=8)
 ```
 
-Skip this when the first message already has clear topical signal — the automatic first-turn recall (Hermes) or `before_agent_start` (OpenClaw) already covered it. Don't duplicate it.
+Skip this when the first message already has clear topical signal — the automatic first-turn recall (Hermes) or `before_prompt_build` (OpenClaw) already covered it. Don't duplicate it.
 
 ### 2. Preference / directive check before acting on the user's behalf
 

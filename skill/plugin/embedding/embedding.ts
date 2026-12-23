@@ -144,7 +144,7 @@ let activeModel: ModelConfig | null = null;
  * Thrown by `generateEmbedding` when an interactive *query* embedding is
  * requested but the embedder bundle isn't ready yet and loading it would
  * require a cold ~700 MB download (issue #507). The recall call sites
- * (`before_agent_start` hook, recall tool) catch this and fall back to
+ * (`before_prompt_build` hook, recall tool) catch this and fall back to
  * word-only trapdoors, so the user's turn returns promptly instead of
  * blocking on the download. Distinct type so callers / tests can tell the
  * fast-fail path apart from a genuine transport/extraction failure.
