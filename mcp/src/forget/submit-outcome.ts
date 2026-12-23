@@ -68,6 +68,8 @@ export function submitOutcome(error: unknown): 'refused' | 'unknown' {
     if (e.userOpNotSent === true) return 'refused';
     // Accepted by the bundler: a later failure says nothing about the chain.
     if (e.userOpSent === true) return 'unknown';
+    // A rate limit: the request was not taken.
+    if (e.name === 'RelayBusyError') return 'refused';
     if (e.name === 'TimeoutError' || e.name === 'AbortError') return 'unknown';
     if (e.name === 'HttpRequestError') {
       const status = typeof e.status === 'number' ? e.status : 0;

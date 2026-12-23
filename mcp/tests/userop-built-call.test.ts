@@ -10,6 +10,8 @@ import { decodeFunctionData, encodeAbiParameters, parseAbi, recoverAddress, toHe
 import { entryPoint07Address, getUserOperationHash } from 'viem/account-abstraction';
 import { mnemonicToAccount } from 'viem/accounts';
 import { submitFactBatchOnChain, submitFactOnChain, getSubgraphConfig } from '../src/subgraph/store';
+import { submitOutcome } from '../src/forget/submit-outcome';
+import { shortErrorMessage } from '../src/tools/write-errors';
 
 // Public BIP-39 test vector.
 const PHRASE = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
@@ -50,6 +52,8 @@ interface Relay {
   fees?: Record<string, string>;
   methods: string[];
   sent: any[];
+  /** This method is answered 429 with a Retry-After of one hour. */
+  busy?: string;
 }
 
 function relayFetch(relay: Relay) {
@@ -94,6 +98,9 @@ function relayFetch(relay: Relay) {
   return async (_url: unknown, init: { body: string }) => {
     const req = JSON.parse(init.body);
     relay.methods.push(req.method);
+    if (req.method === relay.busy) {
+      return new Response('{"error":"rate limited"}', { status: 429, headers: { 'Retry-After': '3600' } });
+    }
     let value = result(req.method, req.params) as any;
     if (relay.extra && PAYMASTER_AND_GAS_METHODS.includes(req.method)) {
       value = { ...value, ...OTHER_VALUES };
@@ -264,5 +271,33 @@ describe('a number above 128 bits', () => {
     const { op } = await write(ONE, { deployed: true, extra: false, fees: { maxFeePerGas: widest } });
     expect(op.maxFeePerGas).toBe(widest);
     await expectOwnCall(op, ONE, true);
+  });
+});
+
+// The relay's rate limit can ask for an hour. The write does not sit it out.
+describe('a long Retry-After', () => {
+  test.each([
+    ['single', ONE, 'eth_sendUserOperation'],
+    ['batch', TWO, 'eth_sendUserOperation'],
+    ['batch, before the send', TWO, 'pm_getPaymasterStubData'],
+  ])('%s: one request, then "busy, nothing was sent"', async (_name, payloads, method) => {
+    const relay: Relay = { deployed: true, extra: false, methods: [], sent: [], busy: method };
+    global.fetch = relayFetch(relay) as unknown as typeof fetch;
+    const config = {
+      ...getSubgraphConfig(),
+      relayUrl: 'http://relay.invalid',
+      mnemonic: PHRASE,
+      chainId: 100,
+      dataEdgeAddress: DATA_EDGE,
+      entryPointAddress: entryPoint07Address,
+    };
+    const send = payloads.length === 1
+      ? submitFactOnChain(payloads[0], config)
+      : submitFactBatchOnChain(payloads, config);
+    const err = await send.then(() => null, (e: unknown) => e);
+    expect(submitOutcome(err)).toBe('refused');
+    expect(shortErrorMessage(err)).toBe('The service is busy. Nothing was sent. Try again in about 60 minutes.');
+    expect(relay.methods.filter((m) => m === method)).toHaveLength(1);
+    expect(relay.sent).toHaveLength(0);
   });
 });

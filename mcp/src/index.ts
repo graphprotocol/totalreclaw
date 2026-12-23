@@ -26,6 +26,7 @@ import { armSetupNote, withSetupNote } from './setup-note.js';
 import type { ToolContext, ToolResponse } from './tools/types.js';
 import { isQuotaExceededError, rethrowIfQuota, shortErrorMessage, logWriteError } from './tools/write-errors.js';
 import { forgetQuotaFields, quotaExceededMessage } from './quota-copy.js';
+import { forgetBusyFields } from './subgraph/relay-busy.js';
 import { pickMemoryId } from './tools/helpers.js';
 import { classifyForgetTarget, forgetNotFoundResponse, forgetLookupFailedResponse } from './tools/forget.js';
 import {
@@ -2143,6 +2144,7 @@ async function handleForgetSubgraph(
         fact_ids: deleted ? [factId] : [],
         ...report,
         ...forgetQuotaFields(result.reason, billingCache),
+        ...forgetBusyFields(result.reason, result.retry_after),
         ...(indexed ? {} : { partial: true }),
       });
     } catch (error) {
