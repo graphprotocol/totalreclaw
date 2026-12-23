@@ -140,6 +140,7 @@ class TestPiiModule:
 
 REASON_TEXT = "User pays by card at the market"
 REASON = f"the card is {CARD}"
+SPLIT_NOT_SEEN = [("Set a new PIN code for the phone", "4821"), ("4821", "my PIN code")]
 
 
 class TestEveryStoredField:
@@ -150,6 +151,13 @@ class TestEveryStoredField:
         assert pii.check_memory(REASON_TEXT, REASON).category == "payment_card"
         # Only the two together give the value away.
         assert pii.check_memory("User's PIN code", "4821").category == "password"
+        assert pii.check_memory("Set a new PIN code for the phone", "it is 4821").category == "password"
+        # Core's own window, as in one text: the keyword first, the value near it.
+        for text, reason in SPLIT_NOT_SEEN:
+            assert pii.check(f"{text} {reason}").is_allow
+            assert pii.check_memory(text, reason).is_allow
+        # The value whole in the text, whatever the reason says.
+        assert pii.check_memory("User's PIN code is 4821", "it changed").category == "password"
         assert pii.check_memory("User has a form", FLAG_TEXT).decision == "flag"
         assert pii.check_memory("User has a form", others=[CARD]).category == "payment_card"
         # A block in one field wins over a flag in another.
@@ -178,7 +186,7 @@ class TestEveryStoredField:
         with caplog.at_level(logging.DEBUG):
             out = await _remember(dict(args), state)
         assert out["blocked"] == "sensitive" and out["category"] == "payment_card"
-        assert out["next_step"].endswith(pii.REASON_NEXT_STEP)
+        assert out["next_step"].endswith(pii.fields_next_step(["reasoning"]))
         client.remember.assert_not_awaited()
         assert "4111" not in caplog.text
 
@@ -222,6 +230,7 @@ class TestEveryStoredField:
         # The yes was for the card, not for the PIN.
         both = await _remember({**args, "confirm_token": card_only["confirm_token"]}, state)
         assert both["category"] == "payment_card, password"
+        assert both["next_step"].endswith(pii.fields_next_step(["text", "text and reasoning together"]))
         client.remember.assert_not_awaited()
         store.note_turn_completed()
         out = await _remember({**args, "confirm_token": both["confirm_token"]}, state)
@@ -231,7 +240,7 @@ class TestEveryStoredField:
         client = _remember_client()
         state = _plugin_state(client)
         first = await _remember({"text": CARD_TEXT, "reasoning": "they asked"}, state)
-        assert not first["next_step"].endswith(pii.REASON_NEXT_STEP)
+        assert first["next_step"] == pii.CONFIRM_NEXT_STEP
         store.note_turn_completed()
         out = await _remember({
             "text": CARD_TEXT, "allow_sensitive": True, "confirm_token": first["confirm_token"],
