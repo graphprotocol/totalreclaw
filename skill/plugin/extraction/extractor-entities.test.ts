@@ -371,8 +371,8 @@ function makeCaptureLogger() {
     'parse-failure: warn-level log surfaces the failure',
   );
   assert(
-    cap.warns.some((m) => m.includes('rambled')),
-    'parse-failure: preview includes actual response content',
+    cap.warns.every((m) => !m.includes('rambled')) && cap.warns.some((m) => m.includes(`(${raw.length} chars)`)),
+    'parse-failure: log carries the length, not the response text',
   );
 }
 
