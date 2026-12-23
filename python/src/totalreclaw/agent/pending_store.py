@@ -258,7 +258,8 @@ class PendingStoreQueue:
         try:
             with self._file.lock():
                 held = self._unwritten()
-                entries = self._load() + held
+                # Copies: a claim that is not saved must not stay on a held entry.
+                entries = [dict(e) for e in self._load() + held]
                 now = time.time()
                 token = uuid.uuid4().hex
                 taken = [e for e in entries if not _claimed(e, now)][: max(limit, 0)]

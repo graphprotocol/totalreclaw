@@ -87,6 +87,7 @@ Failure semantics
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -97,6 +98,7 @@ from pathlib import Path
 from typing import ContextManager, Iterable, Optional, Union
 
 from ..local_files import (
+    STALE_TEMP_S,
     LocalVault,
     LockBusy,
     SealedFile,
@@ -108,6 +110,7 @@ from ..local_files import (
     open_regular,
     read_regular,
     remove_stale_temps,
+    warn_unreadable,
 )
 
 logger = logging.getLogger(__name__)
@@ -159,9 +162,14 @@ def is_durable(vault: Optional[LocalVault], path: Optional[Path] = None) -> bool
     """True when a batch queued with *vault* goes to disk. False without a key,
     with a core that cannot seal, and while the queue file is one written by a
     newer version."""
-    if vault is None or not can_seal(vault.eoa):
+    if vault is None:
         return False
-    return not _sealed(vault, path or _pending_path()).foreign_on_disk()
+    sealed = _sealed(vault, path or _pending_path())
+    if can_seal(vault.eoa) and not sealed.foreign_on_disk():
+        return True
+    if lexists(sealed.path):
+        warn_unreadable(sealed.path)
+    return False
 
 
 def clear_memory_queue() -> None:
@@ -271,6 +279,21 @@ def _identity(record: dict) -> str:
     return json.dumps({k: v for k, v in record.items() if k not in ("claim", "claims", "token")}, sort_keys=True)
 
 
+def _queued_at(record: dict) -> str:
+    return str(record.get("queued_at") or "")
+
+
+def _in_memory(accept: frozenset) -> list[dict]:
+    """The batches of *accept* held in memory. The caller holds ``_MEMORY_LOCK``."""
+    return [r for r in _MEMORY if str(r.get("owner") or "").lower() in accept]
+
+
+def _drop_from_memory(written: list[dict]) -> None:
+    """The caller holds ``_MEMORY_LOCK``."""
+    ids = {id(r) for r in written}
+    _MEMORY[:] = [r for r in _MEMORY if id(r) not in ids]
+
+
 def _cap(records: list[dict]) -> list[dict]:
     """Drop the oldest batches over the limits; the newest one always stays."""
     sizes = [len(json.dumps(r, ensure_ascii=False).encode("utf-8")) + 1 for r in records]
@@ -288,11 +311,13 @@ def _staged(pending: Path) -> Path:
 
 
 def _sweep_temps(vault: LocalVault, pending: Path) -> None:
-    """Remove temp files left by a killed write. The old plaintext rewrite temp
-    goes at once: its lines are all still in the queue file."""
+    """Remove temp files left by a killed write, the old plaintext rewrite temp
+    included. A fresh one may belong to a process that is writing now."""
     for stale in pending.parent.glob(".pending_extract.*.tmp"):
         if ".unreadable-" not in stale.name:
-            stale.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                if time.time() - stale.lstat().st_mtime > STALE_TEMP_S:
+                    stale.unlink()
     remove_stale_temps(_sealed(vault, pending).path)
 
 
@@ -352,7 +377,7 @@ def _import_staged(
     moved = {_identity(r) for r in records}
     added = [r for r in mine if _identity(r) not in moved]
     if added:
-        records = sorted(records + added, key=lambda r: str(r.get("queued_at") or ""))
+        records = _cap(sorted(records + added, key=_queued_at))
         _sealed(vault, pending).write_verified(_dump(records))
     if mine:
         logger.warning(
@@ -500,9 +525,15 @@ def enqueue_messages(
         if is_durable(vault, pending):
             try:
                 with file_lock(_lock_path(pending)):
-                    records = _load(vault, pending, _normalize_owners(owner))
+                    accept = _normalize_owners(owner)
+                    records = _load(vault, pending, accept)
                     if records is not None:
-                        _save(vault, pending, _cap(records + [record]))
+                        with _MEMORY_LOCK:
+                            held = _in_memory(accept | {vault.eoa.lower()})
+                            if held:
+                                records = sorted(records + held, key=_queued_at)
+                            _save(vault, pending, _cap(records + [record]))
+                            _drop_from_memory(held)
                         _note_write(True)
                         return "disk"
             except OSError as exc:
@@ -574,18 +605,27 @@ def _take(
     pending = path or _pending_path()
     if is_durable(vault, pending) and time.monotonic() >= _write_retry_at:
         try:
-            if not _nothing_on_disk(vault, pending):
+            mine = accept | {vault.eoa.lower()}
+            with _MEMORY_LOCK:
+                waiting = bool(_in_memory(mine))
+            if waiting or not _nothing_on_disk(vault, pending):
                 with file_lock(_lock_path(pending)):
                     records = _load(vault, pending, accept)
-                    chosen = pick(records or [], limit)
-                    if chosen:
-                        batches = mark(chosen)
-                        if remove:
-                            gone = {id(r) for r in chosen}
-                            records = [r for r in records if id(r) not in gone]
-                        _save(vault, pending, records)
-                        _note_write(True)
-                        taken = batches
+                    if records is not None:
+                        with _MEMORY_LOCK:
+                            held = _in_memory(mine)
+                            if held:  # copies: a failed write must leave them unclaimed
+                                records = sorted(records + [dict(r) for r in held], key=_queued_at)
+                            chosen = pick(records, limit)
+                            if chosen or held:
+                                batches = mark(chosen)
+                                if remove:
+                                    gone = {id(r) for r in chosen}
+                                    records = [r for r in records if id(r) not in gone]
+                                _save(vault, pending, _cap(records) if held else records)
+                                _drop_from_memory(held)
+                                _note_write(True)
+                                taken = batches
         except LockBusy as exc:
             logger.warning("TotalReclaw: %s; nothing taken from the pending queue", exc)
         except OSError as exc:

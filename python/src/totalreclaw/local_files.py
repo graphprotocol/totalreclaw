@@ -248,6 +248,19 @@ def remove_stale_temps(path: Path) -> None:
                 tmp.unlink()
 
 
+_WARNED_UNREADABLE: set[str] = set()
+
+
+def warn_unreadable(path: Path) -> None:
+    """Say once that the installed core cannot read *path*."""
+    if str(path) not in _WARNED_UNREADABLE:
+        _WARNED_UNREADABLE.add(str(path))
+        logger.warning(
+            "local files: %s cannot be read by the installed totalreclaw-core and is left as "
+            "it is. What it holds is not used until totalreclaw-core is updated.", path.name,
+        )
+
+
 def write_atomic(path: Path, data: bytes) -> None:
     """Replace *path* with *data*: unique 0600 temp file, fsync, rename, fsync
     the directory. Raises ``OSError``; the old file is then untouched."""
@@ -326,12 +339,14 @@ class SealedFile:
         except OSError:
             return False
 
-    def read(self) -> tuple[str, Optional[bytes]]:
+    def read(self, repair: bool = True) -> tuple[str, Optional[bytes]]:
         """``("ok", plaintext)``, ``("missing", None)``, or ``("blocked", None)``
         for a file that exists, cannot be used now and must not be overwritten.
         A file that was read and does not open is renamed aside and reads as
-        missing."""
-        remove_stale_temps(self.path)
+        missing. With ``repair`` false nothing is renamed or removed, so no
+        lock is needed."""
+        if repair:
+            remove_stale_temps(self.path)
         try:
             data = read_regular(self.path)
         except FileNotFoundError:
@@ -340,13 +355,13 @@ class SealedFile:
             logger.warning("local files: cannot read %s (%s); left as it is", self.path.name, type(e).__name__)
             return "blocked", None
         if self._foreign(data):
-            logger.warning(
-                "local files: %s needs a newer totalreclaw-core; leaving it untouched", self.path.name
-            )
+            warn_unreadable(self.path)
             return "blocked", None
         try:
             return "ok", bytes(_core().open_local_file(bytes(self._key), self._role, self._owner, data))
         except Exception:  # noqa: BLE001 - tampered, wrong key or not this file
+            if not repair:
+                return "blocked", None
             return ("missing", None) if set_aside(self.path) else ("blocked", None)
 
     def write(self, plaintext: bytes) -> None:
@@ -391,6 +406,11 @@ class EntryFile:
         self._repair = repair  # applied to imported entries
         self._lock_path = Path(path).with_name(Path(path).name + ".lock")
         self._bad_legacy_shape = False
+        # The staged old file already merged into the entries, as a digest. It
+        # is stored in the sealed file, so it is not merged a second time when
+        # it could not be removed.
+        self._imported: Optional[str] = None
+        self._old_digest: Optional[str] = None
         # A file that could neither be read nor renamed: never write over it.
         self._sealed_stuck = False
         self._legacy_stuck = False
@@ -445,7 +465,10 @@ class EntryFile:
         return [e for e in doc["entries"] if isinstance(e, dict)]
 
     def _dump(self, entries: list[dict]) -> bytes:
-        return json.dumps({"v": 1, "entries": entries}, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        doc: dict = {"v": 1, "entries": entries}
+        if self._imported and lexists(self._staged):
+            doc["imported"] = self._imported
+        return json.dumps(doc, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
     def _read_old(self, path: Path) -> Optional[list[dict]]:
         """The entries of a file in the older format. ``None`` when there is no
@@ -467,6 +490,7 @@ class EntryFile:
         except Exception:  # noqa: BLE001 - wrong key or damaged
             self._legacy_stuck = not set_aside(path, name_as=self._legacy)
             return None
+        self._old_digest = hashlib.sha256(data).hexdigest()
         entries = self._parse(plaintext)
         if entries is None:
             # The old format binds nothing to the file, so anything sealed with
@@ -480,7 +504,7 @@ class EntryFile:
         Writes replace the file, so a read never sees half of one."""
         if not self._sealed.sealable:
             return []
-        status, plaintext = self._sealed.read()
+        status, plaintext = self._sealed.read(repair=False)
         return (self._parse(plaintext) or []) if status == "ok" else []
 
     def load(self) -> list[dict]:
@@ -495,6 +519,8 @@ class EntryFile:
 
     def _load_locked(self) -> list[dict]:
         if not self._sealed.sealable:
+            if self._sealed.path != self._legacy and lexists(self._sealed.path):
+                warn_unreadable(self._sealed.path)
             self._sealed_stuck = False
             return self._read_old(self._legacy) or []
         status, plaintext = self._sealed.read()
@@ -503,17 +529,24 @@ class EntryFile:
         if status == "blocked":
             return []
         entries: list[dict] = []
+        self._imported = None
         if status == "ok":
             parsed = self._parse(plaintext)
             if parsed is None:
-                set_aside(self._sealed.path)
+                self._sealed_stuck = not set_aside(self._sealed.path)
+                if self._sealed_stuck:
+                    return []
+                status = "missing"
             else:
                 entries = parsed
+                self._imported = json.loads(plaintext).get("imported")
         # A leftover of an import that was cut short first, then the old file.
         if lexists(self._staged):
             entries, status, done = self._import(entries, status)
             if not done:
                 return entries
+        if self._legacy == self._sealed.path:  # no older file to import
+            return entries
         if lexists(self._legacy) and self._read_old(self._legacy) is not None:
             try:
                 os.replace(self._legacy, self._staged)
@@ -534,6 +567,15 @@ class EntryFile:
             if self._bad_legacy_shape:
                 set_aside(self._staged, name_as=self._legacy)
             return entries, status, not lexists(self._staged)
+        if self._old_digest == self._imported:  # merged before, only not removed
+            try:
+                self._staged.unlink(missing_ok=True)
+            except OSError as e:
+                logger.warning("local files: cannot remove %s (%s)", self._staged.name, type(e).__name__)
+                return entries, status, False
+            return entries, status, True
+        # Whatever is saved from here on holds these entries or dropped them.
+        self._imported = self._old_digest
         known = {self._identity(e) for e in entries}
         added = [self._repair(e) for e in old if self._identity(e) not in known]
         merged = sorted(entries + added, key=self._order) if added else entries
@@ -554,7 +596,8 @@ class EntryFile:
         """Replace the entries. Raises ``OSError`` when it cannot."""
         if self._sealed_stuck if self._sealed.sealable else self._legacy_stuck:
             raise OSError("an unreadable file is in the way")
-        if not entries and not keep_empty:
+        # An empty file is kept while it has to remember a merged old file.
+        if not entries and not keep_empty and not (self._imported and lexists(self._staged)):
             if self._sealed.foreign_on_disk():
                 raise OSError("file needs a newer totalreclaw-core")
             self.path.unlink(missing_ok=True)

@@ -31,6 +31,7 @@ import logging
 import math
 import os
 import re
+import threading
 import time
 import unicodedata
 from pathlib import Path
@@ -464,6 +465,7 @@ def _with_time(entry: dict) -> dict:
 #: Changes that could not be written, per ledger file: id -> entry, or ``None``
 #: for a released one. They count in every check of this process.
 _UNWRITTEN: dict[str, dict[str, Optional[dict]]] = {}
+_UNWRITTEN_LOCK = threading.Lock()
 
 
 class ForgetLedger:
@@ -492,7 +494,7 @@ class ForgetLedger:
     ) -> None:
         self._file = EntryFile(
             Path(path), Path(legacy_path or path), encryption_key, "forget-ledger", owner,
-            identity=lambda e: str(e.get("id")), order=lambda e: e.get("at") or 0,
+            identity=lambda e: str(self._payload_id(e.get("id"))), order=lambda e: e.get("at") or 0,
             repair=_with_time,
         )
         self._entries: Optional[list[dict]] = None
@@ -538,13 +540,15 @@ class ForgetLedger:
         return bool(_UNWRITTEN.get(str(self._file.path)))
 
     def _keep(self, changes: dict[str, Optional[dict]]) -> None:
-        kept = _UNWRITTEN.setdefault(str(self._file.path), {})
-        kept.update(changes)
-        for fact_id in list(kept)[: max(len(kept) - self.MAX_ENTRIES, 0)]:  # the oldest
-            kept.pop(fact_id, None)
+        with _UNWRITTEN_LOCK:
+            kept = _UNWRITTEN.setdefault(str(self._file.path), {})
+            kept.update(changes)
+            for fact_id in list(kept)[: max(len(kept) - self.MAX_ENTRIES, 0)]:  # the oldest
+                kept.pop(fact_id, None)
 
     def _with_unwritten(self, entries: list[dict]) -> list[dict]:
-        changes = dict(_UNWRITTEN.get(str(self._file.path)) or {})
+        with _UNWRITTEN_LOCK:
+            changes = dict(_UNWRITTEN.get(str(self._file.path)) or {})
         if not changes:
             return entries
         return [e for e in entries if e.get("id") not in changes] + [e for e in changes.values() if e]
@@ -568,9 +572,10 @@ class ForgetLedger:
             logger.warning("forget ledger: cannot read (%s)", type(e).__name__)
             return self._entries or []
         if self._entries is None or self._stamp != stamp or self._file.blocked:
+            # A blocked ledger is loaded again even with no file, which clears it.
             entries = [
                 {**e, "id": self._payload_id(e["id"])}
-                for e in (self._file.load() if any(stamp) else []) if e.get("id")
+                for e in (self._file.load() if any(stamp) or self._file.blocked else []) if e.get("id")
             ]
             try:
                 stamp = self._file.stamp()
@@ -593,15 +598,17 @@ class ForgetLedger:
     def _save(self, entries: list[dict]) -> bool:
         entries = entries[-self.MAX_ENTRIES:]
         changes = _UNWRITTEN.get(str(self._file.path)) or {}
-        included = dict(changes)  # the ones *entries* was built with
+        with _UNWRITTEN_LOCK:
+            included = dict(changes)  # the ones *entries* was built with
         try:
             self._file.save(entries, keep_empty=True)
             self._entries = entries
             self._stamp = self._file.stamp()
             ids = {e.get("id") for e in entries}
-            for fact_id, entry in included.items():
-                if (fact_id in ids) == (entry is not None) and changes.get(fact_id) is entry:
-                    changes.pop(fact_id, None)
+            with _UNWRITTEN_LOCK:
+                for fact_id, entry in included.items():
+                    if (fact_id in ids) == (entry is not None) and changes.get(fact_id) is entry:
+                        changes.pop(fact_id, None)
             return True
         except OSError as e:
             logger.warning("forget ledger: cannot write (%s)", type(e).__name__)
@@ -610,6 +617,7 @@ class ForgetLedger:
     # -- API ----------------------------------------------------------------
 
     def entries(self) -> list[dict]:
+        self._flush()
         return list(self._load())
 
     def __len__(self) -> int:

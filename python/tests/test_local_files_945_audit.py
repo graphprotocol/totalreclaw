@@ -143,7 +143,8 @@ def test_a_read_error_leaves_every_file_alone(state, monkeypatch):
     assert {p.name: p.read_bytes() for p in state.glob("*.sealed")} == before
     assert aside(state) == []
     # read again, not cached empty; the forget that could not be written counts
-    assert [e["id"] for e in live.entries()] == ["f1", "f2"] and live.unsaved
+    # and is written now
+    assert [e["id"] for e in live.entries()] == ["f1", "f2"] and not live.unsaved
     assert store().count() == 1 and len(claim()) == 1
 
 
@@ -354,7 +355,8 @@ def test_temp_files_of_killed_writes_are_removed(state):
     plain = state / ".pending_extract.zz.tmp"
     for path in (old, new, plain):
         path.write_text(SECRET)
-    os.utime(old, (time.time() - 7200,) * 2)
+    for path in (old, plain):
+        os.utime(path, (time.time() - 7200,) * 2)
     ledger().record("f1", "x")
     pd.has_pending(EOA, vault=VAULT)  # no queue file exists
     assert not old.exists() and new.exists() and not plain.exists()

@@ -7,6 +7,7 @@ import json
 import logging
 import multiprocessing
 import os
+import time
 import stat
 import subprocess
 import sys
@@ -171,6 +172,7 @@ def test_migrates_the_plaintext_queue_once(home):
     )
     stale = state_dir(home) / ".pending_extract.abc.tmp"
     stale.write_text(json.dumps(record(EOA, "first " + SECRET)))
+    os.utime(stale, (time.time() - 7200,) * 2)
     assert pd.count_pending([EOA, SA], vault=VAULT) == 2
     assert not legacy.exists() and not stale.exists()
     assert_no_text_on_disk(home)
@@ -429,7 +431,10 @@ def paths(home: Path, role: str) -> tuple[Path, Path]:
 
 
 def opened(role: str, path: Path) -> dict:
-    return json.loads(totalreclaw_core.open_local_file(KEY, role, EOA, path.read_bytes()))
+    """The sealed document, without the note of the old file merged into it."""
+    doc = json.loads(totalreclaw_core.open_local_file(KEY, role, EOA, path.read_bytes()))
+    doc.pop("imported", None)
+    return doc
 
 
 def test_file_names_use_the_lowercase_eoa(home):
