@@ -34,6 +34,33 @@ pub const EXTRACTION_SYSTEM_PROMPT: &str = include_str!("prompts/extraction.md")
 /// format-agnostic-parsing section for bullet lists / headers / prose.
 pub const COMPACTION_SYSTEM_PROMPT: &str = include_str!("prompts/compaction.md");
 
+/// The line that tells the extraction LLM when the conversation took place,
+/// for the start of the conversation text. Without it a memory keeps words like
+/// "tomorrow", which mean nothing when it is read weeks later.
+///
+/// `date` is `YYYY-MM-DD`, the user's local date when the messages were said
+/// (not the date of the extraction: queued and imported conversations are
+/// older). Anything else returns `""`, so a bad date adds nothing.
+///
+/// The wording is the one that was benchmarked. Measure again before changing it.
+pub fn conversation_date_note(date: &str) -> String {
+    let well_formed = date.len() == 10
+        && date.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            _ => b.is_ascii_digit(),
+        });
+    let day = match chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d") {
+        Ok(day) if well_formed => day.format("%A, %d %B %Y"),
+        _ => return String::new(),
+    };
+    format!(
+        "[This conversation took place on {day}. When a memory depends on when something \
+         happened or will happen, write the calendar date, worked out from this date, instead \
+         of words like today, tomorrow, next month or two weeks ago. If the date can't be \
+         worked out, say what the user said.]\n\n"
+    )
+}
+
 /// Return the canonical v1 extraction system prompt.
 ///
 /// This is the function cross-client consumers should call so the embedded
@@ -53,6 +80,20 @@ pub fn get_compaction_system_prompt() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conversation_date_note_matches_the_shared_vectors() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/parity/fixtures/conversation-date-note-v1.json"
+        ))
+        .unwrap();
+        let cases = fixture["cases"].as_array().unwrap();
+        assert!(cases.len() > 5);
+        for c in cases {
+            let date = c["date"].as_str().unwrap();
+            assert_eq!(conversation_date_note(date), c["note"].as_str().unwrap(), "{date:?}");
+        }
+    }
 
     #[test]
     fn extraction_prompt_is_nonempty() {

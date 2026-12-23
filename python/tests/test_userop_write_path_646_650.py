@@ -176,7 +176,7 @@ async def test_u6_dropped_predecessor_fresh_account_reattaches_factory(monkeypat
     await one(b"u6-a", fact_ids=["a"], on_lost=lambda ids: lost.append(ids))
     h = await one(b"u6-b", fact_ids=["b"])
     settle(w)
-    assert lost == [["a"]]
+    assert lost == []                                 # sent again: not released
     assert w.ops[h].factory is True and w.ops[h].nonce == 0
     assert any(r.levelno == logging.ERROR and "dropped" in r.getMessage() for r in caplog.records)
     assert w.chain_nonce(S) == 2
@@ -399,7 +399,7 @@ async def test_u24_foreign_replaces_our_accepted_single_write(monkeypatch, caplo
     w.inject_foreign(S, 5, fee_mult=1.5)
     h2 = await one(b"u24-b", fact_ids=["b"])
     settle(w)
-    assert lost == [["a"]]
+    assert lost == []                                 # sent again: not released
     assert w.ops[h].status == "replaced"
     assert any(r.levelno == logging.ERROR for r in caplog.records)
     assert w.executed_payloads.count(b"u24-a") == 1 and w.executed_payloads.count(b"u24-b") == 1
@@ -416,7 +416,7 @@ async def test_u24b_dead_verdict_when_foreign_already_mined(monkeypatch):
     w.advance(30)
     await one(b"u24c-b", fact_ids=["b"])
     settle(w)
-    assert lost == [["a"]]
+    assert lost == []                                 # sent again: not released
     assert w.executed_payloads.count(b"u24c-b") == 1
 
 
@@ -652,7 +652,7 @@ async def test_u32_stuck_predecessor_window_then_fast_fail_then_max_age(monkeypa
     assert lost == []                                 # stale does not call on_lost yet
     del w.status_overrides[h]
     await one(b"u32-d", fact_ids=["d"])               # gate: stale record is dead/gone
-    assert lost == [["a"]]
+    assert lost == []                                 # sent again: not released
     settle(w)
     # a stale record proven terminally dropped is sent again, like a live one
     assert w.executed_payloads.count(b"u32-a") == 1
@@ -964,7 +964,7 @@ async def test_replaced_then_not_found_is_not_released_until_proof(monkeypatch):
     w.advance(30)                                      # the foreign op mines: ours is dead
     await userop.settle_pending_writes(**kw)
     settle(w)
-    assert lost == [["a"]]
+    assert lost == [], "sent again, so not lost: the ledger entry stays"
     assert w.executed_payloads.count(b"pf-a") == 1, "re-sent once on proof"
     assert [r.resends for r in userop.pending_records(S)] == [1], "only the re-sent op is still tracked"
 
@@ -980,3 +980,37 @@ async def test_batch_record_gets_no_release_on_bare_not_found(monkeypatch):
     await userop.settle_pending_writes(
         sender=S, relay_url="http://relay.test", auth_key_hex=AUTH, wallet_address=S, chain_id=100)
     assert lost == [] and len(userop.pending_records(S)) == 1
+
+
+@pytest.mark.asyncio
+async def test_u40c_executed_mode_deadline_exit_raises_ambiguous(monkeypatch):
+    """#887: a caller that removes a fact next must not get a pending hash back."""
+    w = make(monkeypatch, mine_delay=100_000)
+    deploy(w)
+    with pytest.raises(UserOpAmbiguousError) as ei:
+        await one(b"u40c", confirm="executed", profile="interactive")
+    assert ei.value.fact_ids == ["u40c"]
+    (rec,) = userop.pending_records(S)
+    assert not rec.resend_ok, "the caller repeats it, so nothing else may"
+    assert w.send_count == 1
+
+
+@pytest.mark.asyncio
+async def test_a_lost_write_that_cannot_be_sent_again_is_released(monkeypatch):
+    w = make(monkeypatch, bundle_delay=1000)
+    deploy(w)
+    lost: list = []
+    await one(b"nr-a", fact_ids=["a"], on_lost=lambda ids: lost.append(ids))
+    w.inject_foreign(S, 5, fee_mult=1.5)
+    w.bundle_delay = 1
+    w.advance(30)
+
+    async def cannot(kw):
+        raise userop.WriteDeadlineError("nothing was sent")
+
+    monkeypatch.setattr(userop, "_once_with_refresh", cannot)
+    await userop.settle_pending_writes(
+        sender=S, relay_url="http://relay.test", auth_key_hex=AUTH, wallet_address=S,
+        chain_id=100, eoa_address="0x" + "22" * 20, eoa_private_key=KEY,
+    )
+    assert lost == [["a"]]

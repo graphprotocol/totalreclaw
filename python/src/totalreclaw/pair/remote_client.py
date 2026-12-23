@@ -44,6 +44,7 @@ from typing import Any, Awaitable, Callable, Optional
 from cryptography.exceptions import InvalidTag
 
 from ..phrase_account import entered_phrase, phrase_status
+from ..tls_info import log_tls_notice_once
 from .crypto import decrypt_pairing_payload, generate_gateway_keypair, GatewayKeypair
 
 
@@ -298,6 +299,7 @@ async def open_remote_pair_session(
     actual_client_id = client_id or _default_client_id()
     keypair = generate_gateway_keypair()
 
+    log_tls_notice_once()  # #925: no RelayClient exists yet during pairing
     ws = await websockets.connect(ws_url, open_timeout=10, close_timeout=5)
     try:
         open_frame: dict[str, Any] = {
