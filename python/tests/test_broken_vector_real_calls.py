@@ -1,8 +1,8 @@
-"""One stored vector with a number that is not finite, through the real calls.
+"""A vector with a number that is not finite, through the real calls.
 
 ``json.dumps`` writes NaN and infinity as tokens that are not JSON, so core
 refused the whole list: every forget failed and new facts were lost. The read
-now gives no vector for such a row.
+of a stored vector and the model call now refuse such a vector.
 """
 from __future__ import annotations
 
@@ -14,8 +14,7 @@ import struct
 
 import pytest
 
-from totalreclaw import same_fact_judge, write_gate
-from totalreclaw.agent import lifecycle
+from totalreclaw import embedding
 from totalreclaw.agent.lifecycle import auto_extract
 from totalreclaw.agent.loop_runner import run_sync
 from totalreclaw.crypto import decrypt_embedding, encrypt
@@ -25,6 +24,10 @@ from .test_complete_forget_934 import (  # noqa: F401  (env, seeded: fixtures)
 )
 
 NEW = "User plays the cello every evening"
+FOUR = [NEW, "User cycles to the office", "User is allergic to walnuts",
+        "User reads science fiction before bed"]
+#: The real function, before any fixture puts a fake in its place.
+REAL_GET_EMBEDDING = embedding.get_embedding
 BAD = [math.nan, math.inf, -math.inf]
 
 
@@ -106,11 +109,60 @@ def test_recall_remember_and_extraction(env, call, monkeypatch) -> None:
     assert len(vault.sends) == 1, out
 
 
-def test_a_new_vector_that_is_not_finite() -> None:
-    """The new fact's own vector does not come from a read."""
-    rows = [{"id": "a", "text": "tea time", "embedding": [1.0, 0.0]}]
-    broken = [math.nan, 1.0]
-    assert write_gate.decide_write("green tea", broken, rows).action == "store"
-    plan = same_fact_judge.plan_judged_write("green tea", broken, rows)
-    assert plan["decision"]["action"] == "store"
-    assert lifecycle._is_near_duplicate(broken, rows) is False
+def _model_breaks_on(monkeypatch, bad_text: str) -> None:
+    """The real ``get_embedding`` runs, on a model that gives NaN for one text."""
+    np = pytest.importorskip("numpy")
+
+    class Output:
+        name = "sentence_embedding"
+
+    class Session:
+        def get_outputs(self):
+            return [Output()]
+
+        def run(self, names, feed):
+            return [np.array([[math.nan] * 640])]
+
+    class Tokenizer:
+        eos_token_id = None
+
+        def __call__(self, text, **kw):
+            return {"input_ids": np.array([[1]]), "attention_mask": np.array([[1]])}
+
+    def get(text):
+        if text != bad_text:
+            return fake_embedding(text)
+        with monkeypatch.context() as m:
+            m.setattr(embedding, "_ensure_loaded", lambda: (Session(), Tokenizer()))
+            return REAL_GET_EMBEDDING(text)
+
+    monkeypatch.setattr(embedding, "get_embedding", get)
+    monkeypatch.setattr("totalreclaw.operations.get_embedding", get, raising=False)
+
+
+def test_the_model_call_refuses_a_vector_that_is_not_finite(monkeypatch) -> None:
+    _model_breaks_on(monkeypatch, NEW)
+    with pytest.raises(ValueError, match="not finite"):
+        embedding.get_embedding(NEW)
+
+
+def test_one_broken_new_vector_does_not_lose_the_other_facts(env, monkeypatch) -> None:
+    state, client, vault = env
+    _reads(vault, client, monkeypatch)
+    _model_breaks_on(monkeypatch, NEW)
+    state.add_message("user", "I play the cello, cycle, avoid walnuts and read.")
+    state.add_message("assistant", "Nice.")
+    with _extract_returning([(t, "claim") for t in FOUR]):
+        out = auto_extract(state)
+    assert sorted(out) == sorted(FOUR)
+
+
+def test_recall_with_a_broken_query_vector(env, monkeypatch) -> None:
+    from totalreclaw.hermes import tools
+
+    state, client, vault = env
+    vault.add(PIZZA)
+    _reads(vault, client, monkeypatch)
+    _model_breaks_on(monkeypatch, "favourite pizza topping")
+    out = json.loads(run_sync(tools.recall({"query": "favourite pizza topping"}, state)))
+    assert len(out.get("memories") or out.get("results") or []) == 1, out

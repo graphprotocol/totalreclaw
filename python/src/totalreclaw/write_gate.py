@@ -51,8 +51,6 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Optional
 
-from .vectors import finite_vector
-
 logger = logging.getLogger(__name__)
 
 #: Cosine threshold (core ``STORE_DEDUP_COSINE_THRESHOLD``).
@@ -271,7 +269,7 @@ def decide_write(
     if mode not in MODES:
         raise ValueError(f"decide_write: unknown mode {mode!r}")
     cands = _clean_candidates(candidates)
-    emb = finite_vector(embedding)
+    emb = [float(x) for x in embedding] if embedding else []
     core = _core()
     fn = getattr(core, "decide_write", None) if core else None
     if fn is not None:

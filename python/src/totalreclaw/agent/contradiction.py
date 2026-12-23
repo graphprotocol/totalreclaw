@@ -28,7 +28,6 @@ import time
 from typing import TYPE_CHECKING, Any, List, Optional
 
 from ..relay import RelayReadBlocked
-from ..vectors import finite_vector
 from .loop_runner import InterpreterShutdownError
 from . import pin_check
 
@@ -382,7 +381,7 @@ async def detect_and_resolve_contradictions(
             actions_json = totalreclaw_core.resolve_with_candidates(
                 new_claim_json,
                 new_claim_id,
-                json.dumps(finite_vector(embedding)),
+                json.dumps(embedding),
                 json.dumps(candidates, ensure_ascii=False, separators=(",", ":")),
                 weights_json,
                 CONTRADICTION_THRESHOLD_LOWER,
@@ -417,7 +416,7 @@ async def detect_and_resolve_contradictions(
                 high_actions = json.loads(totalreclaw_core.resolve_with_candidates(
                     new_claim_json,
                     new_claim_id,
-                    json.dumps(finite_vector(embedding)),
+                    json.dumps(embedding),
                     json.dumps(pinned_only, ensure_ascii=False, separators=(",", ":")),
                     weights_json,
                     CONTRADICTION_THRESHOLD_UPPER,
