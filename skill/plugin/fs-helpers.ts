@@ -43,7 +43,7 @@ import { envHomeDir } from './entry.js';
  *
  * `firstRunAnnouncementShown` is the one-shot flag for the plugin's
  * auto-generated-recovery-phrase banner. When `false`, the next
- * before_agent_start hook prepends a context block that reveals the
+ * before_prompt_build hook prepends a context block that reveals the
  * phrase to the user; the hook then flips the flag to `true` so the
  * banner never fires again unless credentials.json is regenerated.
  *
@@ -743,7 +743,7 @@ export interface BootstrapOutcome {
   mnemonic: string;
   /**
    * True when the user has NOT yet seen the auto-generated-phrase banner.
-   * The before_agent_start hook reads this to decide whether to prepend
+   * The before_prompt_build hook reads this to decide whether to prepend
    * the banner context; after injection, it calls
    * `markFirstRunAnnouncementShown` to flip the flag.
    */
@@ -882,7 +882,7 @@ export function autoBootstrapCredentials(
 
 /**
  * Flip `firstRunAnnouncementShown` to `true` on disk. Called by the
- * `before_agent_start` hook after it prepends the recovery-phrase
+ * `before_prompt_build` hook after it prepends the recovery-phrase
  * banner context so the banner fires exactly once per credentials.json
  * generation.
  *
@@ -1099,7 +1099,7 @@ export type OpenClawConfigPatchResult = 'patched' | 'unchanged' | 'skipped' | 'e
  *   Pre-existing values of both are left untouched. The remaining fixes are:
  *
  *   2. `plugins.entries.totalreclaw.hooks.allowConversationAccess = true`
- *      Grant the plugin access to `agent_end` and `before_agent_start`
+ *      Grant the plugin access to `agent_end` and `before_prompt_build`
  *      hooks. Without this flag OpenClaw 2026.5.x silently blocks both
  *      hooks for non-bundled plugins, disabling auto-extraction and
  *      recall injection.

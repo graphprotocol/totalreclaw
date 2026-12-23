@@ -35,7 +35,7 @@
  *                            HTTP routes (registerHttpRoute bundle).
  *
  * Hooks registered here:
- *   - `before_agent_start` — injects relevant memories into the agent's
+ *   - `before_prompt_build` — injects relevant memories into the agent's
  *     context (via the MemoryPluginCapability's promptBuilder) and a
  *     non-secret onboarding hint when the user has not paired yet.
  *   - `before_tool_call` — gates the native `memory_search` / `memory_get`
@@ -168,6 +168,7 @@ import {
   runNonInteractiveOnboard,
   type NonInteractiveOnboardResult,
 } from './pairing/onboarding-cli.js';
+import { createOncePerRun, recallQuery, type PromptBuildEvent } from './memory/prompt-build.js';
 import { PluginHotCache, type HotFact } from './memory/hot-cache-wrapper.js';
 import { buildNativeStore } from './memory/native-store.js';
 import { buildNativeCurate } from './memory/curation-runtime.js';
@@ -339,11 +340,11 @@ const MAX_FACTS_PER_EXTRACTION = 15;
 // The TOTALRECLAW_STORE_DEDUP env var was removed.
 const STORE_DEDUP_ENABLED = true;
 
-// One-time welcome-back message for returning Pro users (set during init, consumed by first before_agent_start)
+// One-time welcome-back message for returning Pro users (set during init, consumed by first before_prompt_build)
 let welcomeBackMessage: string | null = null;
 
 // B2: COSINE_THRESHOLD (above) is the single relevance gate for both
-// the before_agent_start hook and the recall tool.  The former "RELEVANCE_THRESHOLD"
+// the before_prompt_build hook and the recall tool.  The former "RELEVANCE_THRESHOLD"
 // (0.3) was too aggressive and silently suppressed auto-recall at session start.
 
 // ---------------------------------------------------------------------------
@@ -441,7 +442,7 @@ function getMaxFactsPerExtraction(): number {
 
 /**
  * Get how many facts a recall returns when the caller passes no limit
- * (memory_search without maxResults, and the before_agent_start auto-recall).
+ * (memory_search without maxResults, and the before_prompt_build auto-recall).
  * env `TOTALRECLAW_RECALL_TOP_K` > relay `features.recall_top_k` > 16 — see
  * `resolveRecallTopK`. An explicit caller limit always wins over this.
  */
@@ -451,7 +452,7 @@ function getRecallTopK(): number {
 
 /**
  * Ensure MEMORY.md has a TotalReclaw header so the agent knows encrypted
- * memories are injected automatically via the before_agent_start hook.
+ * memories are injected automatically via the before_prompt_build hook.
  *
  * Option 3 approach: don't delete or stub MEMORY.md — let the agent use it
  * for workspace-level notes, but make clear that user facts/preferences are
@@ -532,14 +533,14 @@ async function getFactCount(logger: OpenClawPluginApi['logger']): Promise<number
 /** True when recovery phrase is missing — tools return setup instructions. */
 let needsSetup = false;
 
-/** True on first before_agent_start after successful init — show welcome message once. */
+/** True on first before_prompt_build after successful init — show welcome message once. */
 let firstRunAfterInit = true;
 
 /**
  * Once-per-gateway-session flag for the 3.3.0-rc.2 first-run welcome banner.
- * The banner fires on the first `before_agent_start` after install when
+ * The banner fires on the first `before_prompt_build` after install when
  * credentials.json is absent/empty — exactly once per gateway process.
- * A second before_agent_start in the same session finds this flipped and
+ * A second before_prompt_build in the same session finds this flipped and
  * skips. A fresh gateway restart resets it back to `false`.
  */
 let firstRunWelcomeShown = false;
@@ -558,7 +559,7 @@ let firstRunWelcomeShown = false;
  *
  * Goal: nobody uses the staging relay for real data without seeing a clear
  * "staging, no SLA, may be wiped" warning.
- * One-shot at the first `before_agent_start` whose `prependContext` actually
+ * One-shot at the first `before_prompt_build` whose `prependContext` actually
  * lands on the LLM (3.3.4-rc.1 — see fix below). A fresh gateway restart
  * re-fires it once.
  *
@@ -1975,7 +1976,7 @@ async function storeExtractedFacts(
       }
     } catch (err: unknown) {
       // Check for 403 / quota exceeded — invalidate billing cache so next
-      // before_agent_start re-fetches and warns the user.
+      // before_prompt_build re-fetches and warns the user.
       const factErrMsg = err instanceof Error ? err.message : String(err);
       if (factErrMsg.includes('403') || factErrMsg.toLowerCase().includes('quota')) {
         invalidateBillingCache();
@@ -2761,7 +2762,7 @@ const plugin = {
       //
       //   2. plugins.entries.totalreclaw.hooks.allowConversationAccess = true
       //      Non-bundled plugins in 2026.5.x require this flag to receive
-      //      agent_end and before_agent_start hooks. Without it, auto-
+      //      agent_end and before_prompt_build hooks. Without it, auto-
       //      extraction and recall injection are silently disabled. #226.
       //
       //   3. channels.telegram.streaming.mode = "off" (only if unset)
@@ -3755,20 +3756,23 @@ const plugin = {
     );
 
     // ---------------------------------------------------------------
-    // Hook: before_agent_start
+    // Hook: before_prompt_build (#1016; before_agent_start is gone from
+    // current OpenClaw). Register one of the two only, or recall runs twice.
     // ---------------------------------------------------------------
 
-    api.on(
-      'before_agent_start',
-      async (event: unknown) => {
+    const oncePerRun = createOncePerRun<{ prependContext: string } | undefined>();
+    const buildRecallContext = async (event: unknown) => {
         try {
           // Prevent cleartext leakage from OpenClaw's native memory system.
           ensureMemoryHeader(api.logger);
 
-          const evt = event as { prompt?: string } | undefined;
+          const evt = { prompt: recallQuery(event as PromptBuildEvent | undefined) };
+
+          // Start the plugin on the first turn, also when its prompt is short.
+          await ensureInitialized(api.logger);
 
           // Skip trivial or missing prompts.
-          if (!evt?.prompt || evt.prompt.length < 5) {
+          if (evt.prompt.length < 5) {
             return undefined;
           }
 
@@ -3783,7 +3787,7 @@ const plugin = {
           // then returned `undefined` (e.g. zero memory matches on the first
           // turn — multiple paths around lines 6103-6325 do this), the
           // banner block was silently discarded AND the flag was already
-          // flipped, so subsequent before_agent_start invocations never
+          // flipped, so subsequent before_prompt_build invocations never
           // reconstructed it. Net effect: QA on 3.3.3-rc.1 (Pedro
           // 2026-04-30) saw NO banner emitted across an entire conversation
           // even though the build was bound to staging.
@@ -3853,8 +3857,6 @@ const plugin = {
             stagingBannerShown = true;
             return stagingBannerBlock;
           };
-
-          await ensureInitialized(api.logger);
 
           // 3.2.0 onboarding pending: emit a non-secret guidance banner so
           // the LLM knows how to respond when the user asks about setup.
@@ -4302,10 +4304,14 @@ const plugin = {
         } catch (err: unknown) {
           // The hook must NEVER throw -- log and return undefined.
           const message = err instanceof Error ? err.message : String(err);
-          api.logger.warn(`before_agent_start hook failed: ${message}`);
+          api.logger.warn(`before_prompt_build hook failed: ${message}`);
           return undefined;
         }
-      },
+    };
+
+    api.on(
+      'before_prompt_build',
+      (event: unknown, ctx: unknown) => oncePerRun(event, ctx, () => buildRecallContext(event)),
       { priority: 10 },
     );
 

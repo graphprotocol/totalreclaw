@@ -30,7 +30,7 @@
       "windows"
     ],
     "hooks": {
-      "before_agent_start": {
+      "before_prompt_build": {
         "priority": 10,
         "description": "Retrieve relevant memories before agent processes message"
       },
