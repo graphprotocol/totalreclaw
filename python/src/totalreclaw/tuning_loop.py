@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Optional
@@ -20,6 +21,8 @@ from typing import Any, Literal, Optional
 import totalreclaw_core as _core
 
 from .fact_ids import to_payload_id
+
+logger = logging.getLogger(__name__)
 
 FEEDBACK_LOG_MAX_LINES = 10_000
 TUNING_LOOP_MIN_INTERVAL_SECONDS = 3600
@@ -139,6 +142,44 @@ def append_feedback_log(entry: dict) -> None:
     except Exception:
         # Best effort: feedback logging is never fatal.
         pass
+
+
+def remove_decision_rows(fact_ids: list, owner: Optional[str] = None) -> None:
+    """Remove the decision-log rows whose loser or winner was forgotten (#1020).
+
+    The MCP server and the OpenClaw plugin write ``decisions.jsonl``; Hermes
+    only reads it. Never raises.
+    """
+    try:
+        path = decisions_log_path()
+        if not path.exists():
+            return
+        gone = set(fact_ids)
+
+        def keep(line: str) -> bool:
+            try:
+                row = json.loads(line)
+                named = (row.get("existing_claim_id"), row.get("new_claim_id"))
+                return not any(_payload_id(owner, i) in gone for i in named if isinstance(i, str))
+            except Exception:
+                return not any(i in line for i in gone)
+
+        lines = [line for line in path.read_text(encoding="utf-8").split("\n") if line]
+        kept = [line for line in lines if keep(line)]
+        if len(kept) == len(lines):
+            return
+        fd, tmp = tempfile.mkstemp(prefix=path.name + ".tmp-", dir=path.parent)  # 0600
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write("".join(line + "\n" for line in kept))
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+    except Exception:
+        logger.warning("decision log: rows of a forgotten memory could not be removed")
 
 
 def maybe_write_feedback_for_pin(

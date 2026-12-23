@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Security
+- **The local decision log no longer holds readable memory text ([#1020](https://github.com/graphprotocol/totalreclaw/issues/1020)).** A replaced memory in `~/.totalreclaw/decisions.jsonl` is stored encrypted with the vault key (`loser_claim_enc`). Rows written before are encrypted when the server starts with its credentials and on the next write. `totalreclaw_forget` removes the rows of a forgotten memory. The file is 0600. Rows carry no account: on a machine with two accounts, rows encrypted for one cannot be read back by the other. The OpenClaw plugin still writes readable rows until its own change.
+
 **Needs `@totalreclaw/core` 2.9.0-rc.1 or later** (the complete-forget functions); `package.json` requires it.
 
 ### Fixed

@@ -146,6 +146,7 @@ import { ForgottenGate, ForgottenList, checkWrite, mayForget, mustDrop } from '.
 import { isForgotten, prepareSummary, sendFactGroups, submitRewrite, type FactGroup, type SummaryDeps } from './forget/write-path.js';
 import { completeForget, createSerial, type SweepCore } from './forget/sweep.js';
 import { submitOutcome } from './forget/submit-outcome.js';
+import { removeDecisionRows, sealDecisionLog } from './decision-log.js';
 import { cosineSimilarity } from './subgraph/reranker.js';
 import { mergeBlockedResults } from './blocked-results.js';
 import {
@@ -2073,6 +2074,8 @@ async function handleForgetSubgraph(
       // Not active, but forgotten by this process: go on, another forget of the
       // same id can remove what is left.
       if (lookup !== 'exists' && !mayForget(lookup, forgottenList, factId)) {
+        // A replaced memory is not active, but the decision log still has it.
+        removeDecisionRows([factId], state.smartAccountAddress);
         return forgetNotFoundResponse(factId, lookup);
       }
 
@@ -2115,6 +2118,11 @@ async function handleForgetSubgraph(
       );
       if ('response' in result) return result.response;
 
+      // The decision log keeps replaced memories: theirs go too (#1020).
+      removeDecisionRows(
+        [...(result.deleted || forgottenList.get(factId) ? [factId] : []), ...result.also_removed],
+        state.smartAccountAddress,
+      );
       invalidateMemoryContextCache();
 
       // Read-after-write: poll the subgraph until the fact is no longer
@@ -2506,6 +2514,8 @@ const credentialActivator = createCredentialActivator<SubgraphState>({
     if (phase === 'reload' && next) armSetupNote();
     if (hadState) resetPerAccountState();
     subgraphState = next;
+    // Rows an older client left readable in the decision log (#1020).
+    if (next) sealDecisionLog(next.encryptionKey);
     currentMode = next ? 'subgraph' : 'unconfigured';
     if (hadState) onMutate();
   },

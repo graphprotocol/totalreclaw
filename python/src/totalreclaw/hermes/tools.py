@@ -24,6 +24,7 @@ from .. import credentials_wrap, forget_write
 from ..credential_provider import get_credential_provider
 from ..fact_ids import FactNotFoundError, FactUnreadableError, payload_id_for
 from ..relay import ReadBlockState, RelayReadBlocked, RelayWriteQuotaExceeded
+from ..tuning_loop import remove_decision_rows
 from ..agent.read_block import read_block_tool_payload
 from ..agent.write_quota import (
     format_write_quota_notice,
@@ -1064,6 +1065,9 @@ async def forget(args: dict, state: "PluginState", **kwargs) -> str:
             profile="interactive",
         )
         out = {"deleted": result["success"], "fact_id": fact_id}
+        # The local decision log can hold the memory, encrypted (#1020).
+        if result["success"] and not kwargs.get("_from_mirror"):
+            remove_decision_rows([fact_id], getattr(client, "_wallet_address", None))
         if result["success"] and not kwargs.get("_from_mirror") and _ledger_unsaved(client):
             out["note"] = (
                 "The memory was deleted, but the note that you forgot it could not be saved on "

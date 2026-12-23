@@ -108,3 +108,16 @@ describe('forget (spec sections 3 and 4)', () => {
     expect(forget).not.toContain('submitFactForState');
   });
 });
+
+describe('decision log (#1020)', () => {
+  test('a forget removes the rows of what it removed', () => {
+    const forget = body('handleForgetSubgraph');
+    expect(forget).toContain('removeDecisionRows([factId], state.smartAccountAddress)');
+    expect(forget).toContain('...result.also_removed');
+    expect(forget.indexOf('...result.also_removed')).toBeGreaterThan(forget.indexOf('completeForget('));
+  });
+
+  test('old rows are encrypted when credentials become active', () => {
+    expect(src).toContain('sealDecisionLog(next.encryptionKey)');
+  });
+});
