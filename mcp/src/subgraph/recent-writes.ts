@@ -254,8 +254,8 @@ export function recordSubmittedPayloads(
 }
 
 export class MemoryBeingForgottenError extends Error {
-  constructor() {
-    super('This memory was forgotten or replaced. Nothing was changed.');
+  constructor(message = 'This memory was forgotten or replaced. Nothing was changed.') {
+    super(message);
     this.name = 'MemoryBeingForgottenError';
   }
 }

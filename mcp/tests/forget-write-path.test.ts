@@ -266,9 +266,10 @@ describe('a rewrite (pin, unpin, retype, set_scope)', () => {
     cache: RecentWrites,
     submit: (b: () => void) => Promise<{ success: boolean }>,
     blob = copyOf(OTHER),
+    guard = core,
   ) =>
     submitRewrite({
-      core,
+      core: guard,
       cache,
       owner: OWNER,
       list,
@@ -276,6 +277,28 @@ describe('a rewrite (pin, unpin, retype, set_scope)', () => {
       submit,
       outcome: () => 'unknown',
     });
+
+  // The memory is still there, so the answer must not say it is gone.
+  const STILL_HOLDS = 'This memory still holds something you forgot. Forget it, or save it again without that part.';
+
+  test('a copy that cannot be checked is not written', async () => {
+    const list = new ForgottenList();
+    list.add({ id: 'another-id', text: SCUBA });
+    let sent = 0;
+    const broken: GuardCore = {
+      checkForgottenWrite: core.checkForgottenWrite,
+      cleanSummary: core.cleanSummary,
+      rowHits: () => {
+        throw new Error('core');
+      },
+    };
+    const send = async () => {
+      sent++;
+      return { success: true };
+    };
+    await expect(rewrite(list, new RecentWrites(), send, copyOf(OTHER), broken)).rejects.toBeInstanceOf(MemoryBeingForgottenError);
+    expect(sent).toBe(0);
+  });
 
   // A pin of a copy that the forget removed, after the answer of the forget.
   test('a row that states a forgotten memory is not written again, whatever its id', async () => {
@@ -286,6 +309,7 @@ describe('a rewrite (pin, unpin, retype, set_scope)', () => {
       sent++;
       return { success: true };
     };
+    await expect(rewrite(list, new RecentWrites(), send, copyOf(SCUBA))).rejects.toThrow(STILL_HOLDS);
     await expect(rewrite(list, new RecentWrites(), send, copyOf(SCUBA))).rejects.toBeInstanceOf(MemoryBeingForgottenError);
     expect(sent).toBe(0);
     await rewrite(list, new RecentWrites(), send, copyOf(OTHER));
@@ -307,7 +331,7 @@ describe('a rewrite (pin, unpin, retype, set_scope)', () => {
         },
         copyOf(SCUBA),
       ),
-    ).rejects.toBeInstanceOf(MemoryBeingForgottenError);
+    ).rejects.toThrow(STILL_HOLDS);
     expect(sent).toBe(0);
   });
 

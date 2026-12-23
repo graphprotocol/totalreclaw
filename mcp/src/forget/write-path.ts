@@ -4,7 +4,13 @@
  * index.ts boots a server on import. No fact text is logged.
  */
 
-import { sendUnblocked, submitTracked, type RecentWrites, type Rewrite } from '../subgraph/recent-writes.js';
+import {
+  MemoryBeingForgottenError,
+  sendUnblocked,
+  submitTracked,
+  type RecentWrites,
+  type Rewrite,
+} from '../subgraph/recent-writes.js';
 import type { FactPayload } from '../subgraph/protobuf.js';
 import {
   checkWrite,
@@ -104,6 +110,13 @@ export async function sendFactGroups<G extends FactGroup, R extends { success: b
   return { sent, result: out.result };
 }
 
+/** A copy that would hold forgotten text again. The memory it copies is still there. */
+class CopyHoldsForgottenError extends MemoryBeingForgottenError {
+  constructor() {
+    super('This memory still holds something you forgot. Forget it, or save it again without that part.');
+  }
+}
+
 /** A pin, unpin, retype or set_scope: it copies the memory it replaces. */
 export function submitRewrite<R extends { success: boolean }>(opts: {
   core: GuardCore;
@@ -121,7 +134,11 @@ export function submitRewrite<R extends { success: boolean }>(opts: {
     records: rewrite.records,
     replaces: rewrite.replaces,
     // By id and by text: a copy of a removed row has another id than the target.
-    blocked: () => list.get(rewrite.replaces) !== undefined || copiesForgotten(core, rewrite.blob, list.entries()),
+    blocked: () => {
+      if (list.get(rewrite.replaces) !== undefined) return true;
+      if (copiesForgotten(core, rewrite.blob, list.entries())) throw new CopyHoldsForgottenError();
+      return false;
+    },
     submit: opts.submit,
     outcome: opts.outcome,
   });
