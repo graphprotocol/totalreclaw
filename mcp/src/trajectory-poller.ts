@@ -48,6 +48,7 @@
  *   text free of trigger markers.
  */
 
+import { LLMTruncatedError } from './extraction/llm-client.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -139,6 +140,8 @@ export type PollerState = Record<
 
 /** Failed extraction attempts on one window before it is given up on. */
 export const OUTAGE_MAX_RETRIES = 5;
+/** The same limit for a window whose reply was cut off. */
+export const CUT_OFF_MAX_RETRIES = 2;
 
 /** Wait before outage retry number `retries` (1-based): 2, 4, 8, 16 min, capped at 30. */
 export function outageBackoffMs(retries: number): number {
@@ -351,7 +354,9 @@ export function startTrajectoryPoller(
           const errName = err instanceof Error ? err.name : 'Error';
           const base = path.basename(file);
           const retries = priorRetries + 1;
-          if (retries >= OUTAGE_MAX_RETRIES) {
+          // A cut-off reply costs a full reply each time: two cycles only (#917).
+          const limit = err instanceof LLMTruncatedError ? CUT_OFF_MAX_RETRIES : OUTAGE_MAX_RETRIES;
+          if (retries >= limit) {
             deps.logger.warn(
               `extractd: ${base}: extraction failed ${retries} times in a row (${errName}); giving up on ${batch.length} messages`,
             );
@@ -359,7 +364,7 @@ export function startTrajectoryPoller(
           } else {
             const waitMs = outageBackoffMs(retries);
             deps.logger.warn(
-              `extractd: ${base}: extraction failed (${errName}, attempt ${retries}/${OUTAGE_MAX_RETRIES}); keeping ${messages.length} messages, retry in ${Math.round(waitMs / 1000)}s`,
+              `extractd: ${base}: extraction failed (${errName}, attempt ${retries}/${limit}); keeping ${messages.length} messages, retry in ${Math.round(waitMs / 1000)}s`,
             );
             state[file] = {
               offset: lastEntry.offset,

@@ -1359,7 +1359,8 @@ async function chatCompletionOpenAI(
       // Never the same request again: once with twice the limit (#917).
       body.max_completion_tokens = (body.max_completion_tokens as number) * 2;
       const retry = await post().catch(() => null);
-      if (retry?.ok) json = (await retry.json()) as ChatCompletionResponse;
+      const second = retry?.ok ? ((await retry.json().catch(() => null)) as ChatCompletionResponse | null) : null;
+      if (second?.choices?.[0]?.finish_reason) json = second;
     }
     if (isClaudeViaOpenAIFormat(config.model) && json.choices?.[0]?.finish_reason === 'length') {
       throw new LLMTruncatedError(config.model, body.max_completion_tokens as number, 'length');
@@ -1470,7 +1471,9 @@ async function chatCompletionAnthropic(
     if (json.stop_reason === 'max_tokens') {
       body.max_tokens = (body.max_tokens as number) * 2;
       const retry = await post().catch(() => null);
-      if (retry?.ok) json = (await retry.json()) as AnthropicMessagesResponse;
+      // Only an answer with a stop reason replaces the cut-off one.
+      const second = retry?.ok ? ((await retry.json().catch(() => null)) as AnthropicMessagesResponse | null) : null;
+      if (second?.stop_reason) json = second;
     }
     if (json.stop_reason === 'max_tokens' || json.stop_reason === 'model_context_window_exceeded') {
       throw new LLMTruncatedError(config.model, body.max_tokens as number, json.stop_reason);

@@ -1894,8 +1894,10 @@ async def _call_openai(
             try:
                 retry = await client.post(f"{config.base_url}/chat/completions", headers=headers, json=body)
                 retry.raise_for_status()
-                data = retry.json()
-                choice = (data.get("choices") or [{}])[0]
+                second = retry.json()
+                # Only an answer with a stop reason replaces the cut-off one.
+                if (second.get("choices") or [{}])[0].get("finish_reason"):
+                    data, choice = second, second["choices"][0]
             except (httpx.HTTPError, ValueError):
                 pass  # refused or unreachable: the reply stays cut off
         if claude and choice.get("finish_reason") == "length":
@@ -2008,8 +2010,9 @@ async def _call_anthropic(
             try:
                 retry = await post()
                 retry.raise_for_status()
-                data = retry.json()
-                stop = data.get("stop_reason")
+                second = retry.json()
+                if second.get("stop_reason"):
+                    data, stop = second, second["stop_reason"]
             except (httpx.HTTPError, ValueError):
                 pass
         if stop in ("max_tokens", "model_context_window_exceeded"):

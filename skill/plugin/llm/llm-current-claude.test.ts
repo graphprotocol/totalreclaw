@@ -241,4 +241,21 @@ await ok('a cut-off reply: once more with twice the limit, never the same reques
   await assert.rejects(chatCompletion(anthropic, msgs, { maxTokens: 2000 }), LLMTruncatedError);
   assert.deepEqual(sent.map((b) => b.max_tokens), [16_000, 32_000]);
 });
+await ok('a good second answer is used, an empty one is still cut off (both formats)', async () => {
+  const openaiFormat: LLMClientConfig = { ...anthropic, model: 'anthropic/claude-sonnet-5.6', apiFormat: 'openai' };
+  for (const [config, cut, good] of [
+    [anthropic, text('', 'max_tokens'), text('ok', 'end_turn')],
+    [openaiFormat, choice('par', 'length'), choice('ok', 'stop')],
+  ] as const) {
+    for (const second of [good, { error: {} }]) {
+      const answers: unknown[] = [cut, second];
+      globalThis.fetch = (async () => {
+        const body = answers.shift();
+        return { ok: true, status: 200, json: async () => body } as unknown as Response;
+      }) as typeof fetch;
+      if (second === good) assert.equal(await chatCompletion(config, msgs), 'ok');
+      else await assert.rejects(chatCompletion(config, msgs), LLMTruncatedError);
+    }
+  }
+});
 console.log(`1..${n}`);

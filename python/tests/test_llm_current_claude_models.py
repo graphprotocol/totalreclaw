@@ -267,3 +267,19 @@ def test_cut_off_reply_is_retried_once_and_no_more(second):
     result, sent = _scripted([_CUT, second], ANTHROPIC)
     assert isinstance(result, LLMTruncatedError)
     assert [b["max_tokens"] for b in sent] == [16_000, 32_000]
+
+
+@pytest.mark.parametrize("second", ["good", "empty"])
+def test_openai_format_cut_off_reply_second_answer(second):
+    cut = (200, {"choices": [{"message": {"content": "par"}, "finish_reason": "length"}]})
+    good = (200, {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]})
+    result, sent = _scripted(
+        [cut, good if second == "good" else (200, {"error": {}})], _openai("anthropic/claude-sonnet-5.6")
+    )
+    assert result == "ok" if second == "good" else isinstance(result, LLMTruncatedError)
+    assert [b["max_completion_tokens"] for b in sent] == [16_000, 32_000]
+
+
+def test_second_answer_without_a_stop_reason_is_still_cut_off():
+    result, _ = _scripted([_CUT, (200, {"error": {}})], ANTHROPIC)
+    assert isinstance(result, LLMTruncatedError)

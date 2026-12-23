@@ -325,3 +325,19 @@ test('a cut-off reply: once more with twice the limit, never the same request', 
   await expect(chatCompletion(anthropic, MSGS, { maxTokens: 2000 })).rejects.toBeInstanceOf(LLMTruncatedError);
   expect(sent.map((b) => b.max_tokens)).toEqual([16_000, 32_000]);
 });
+
+test.each([
+  ['Anthropic', () => anthropic, { content: [], stop_reason: 'max_tokens' }, { content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn' }],
+  ['OpenAI', () => openai('anthropic/claude-sonnet-5.6'), { choices: [{ message: { content: 'par' }, finish_reason: 'length' }] }, { choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] }],
+])('%s format: a good second answer is used, an empty one is still cut off', async (_n, config, cut, good) => {
+  for (const second of [good, { error: {} }]) {
+    const answers = [cut, second];
+    global.fetch = jest.fn(async () => {
+      const body = answers.shift();
+      return { ok: true, status: 200, json: async () => body, text: async () => '' };
+    }) as unknown as typeof fetch;
+    const call = chatCompletion(config(), MSGS, { maxTokens: 2000 });
+    if (second === good) await expect(call).resolves.toBe('ok');
+    else await expect(call).rejects.toBeInstanceOf(LLMTruncatedError);
+  }
+});

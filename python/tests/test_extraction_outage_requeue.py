@@ -376,7 +376,7 @@ def test_cut_off_live_window_is_kept_and_counted(caplog):
         assert env.run() == []
     assert env.state.has_unprocessed_messages()
     assert env.state._extraction_outage_streak == 1
-    assert "reply was cut off (attempt 1/5, 2 messages kept" in caplog.text
+    assert "reply was cut off (attempt 1/2, 2 messages kept" in caplog.text
     assert "outage" not in caplog.text
 
 
@@ -428,3 +428,14 @@ def test_worker_goes_on_after_a_cut_off_batch(pending_path):
     assert landed == 2
     assert _calls_were_cut(env)[:2] == [True, False]
     assert not pending_path.exists() or not _drained(pending_path)
+
+
+def test_batch_that_is_always_cut_off_is_dropped_after_two_cycles(caplog):
+    env = _CutOffEnv()
+    env.turn(user=f"Tell me about the {CUT_MARKER} desert, all of it, please.")
+    with caplog.at_level(logging.INFO):
+        env.run()
+        env.run()
+    assert "gave up: the LLM reply was cut off on 2 attempts in a row" in caplog.text
+    assert len(env.llm_calls) == 2
+    assert not env.state.has_unprocessed_messages()
