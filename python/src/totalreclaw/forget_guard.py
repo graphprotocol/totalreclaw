@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
 
 from .fact_ids import to_payload_id
-from .local_files import EntryFile, LockBusy
+from .local_files import EntryFile, FileChanged, LockBusy
 
 logger = logging.getLogger(__name__)
 
@@ -540,6 +540,10 @@ _UNWRITTEN: dict[str, dict[str, Optional[dict]]] = {}
 _UNWRITTEN_LOCK = threading.Lock()
 
 
+#: Reads of a list another program keeps changing before the write waits.
+_SAVE_TRIES = 5
+
+
 class ForgetLedger:
     """Facts the user explicitly forgot, encrypted at rest on this machine.
 
@@ -630,7 +634,7 @@ class ForgetLedger:
             return
         try:
             with self._file.lock():
-                self._save(self._load())
+                self._save()
         except LockBusy:
             pass
 
@@ -668,29 +672,44 @@ class ForgetLedger:
             )
         return self._entries
 
-    def _save(self, entries: list[dict]) -> bool:
-        if len(entries) > self.MAX_ENTRIES:  # also a longer list of another client
-            logger.warning(
-                "forget ledger: the list is full; dropping the %d oldest entries",
-                len(entries) - self.MAX_ENTRIES,
-            )
-        entries = entries[-self.MAX_ENTRIES:]
-        changes = _UNWRITTEN.get(str(self._file.path)) or {}
-        with _UNWRITTEN_LOCK:
-            included = dict(changes)  # the ones *entries* was built with
+    def _save(self) -> bool:
+        """Write the list as loaded now, with what waits in memory.
+
+        The MCP server and the plugin write the same file without this lock.
+        Right before the rename the file is compared with what was read, and
+        when it changed the list is read again (#934)."""
         try:
-            self._file.save(entries, keep_empty=True)
-            self._entries = entries
-            self._stamp = self._file.stamp()
-            ids = {e.get("id") for e in entries}
-            with _UNWRITTEN_LOCK:
-                for fact_id, entry in included.items():
-                    if (fact_id in ids) == (entry is not None) and changes.get(fact_id) is entry:
-                        changes.pop(fact_id, None)
-            return True
+            for _ in range(_SAVE_TRIES):
+                try:
+                    seen = self._file.snapshot()
+                except OSError:
+                    seen = b""  # the load below marks the file as unreadable
+                entries = self._load()
+                if len(entries) > self.MAX_ENTRIES:  # also a longer list of another client
+                    logger.warning(
+                        "forget ledger: the list is full; dropping the %d oldest entries",
+                        len(entries) - self.MAX_ENTRIES,
+                    )
+                entries = entries[-self.MAX_ENTRIES:]
+                changes = _UNWRITTEN.get(str(self._file.path)) or {}
+                with _UNWRITTEN_LOCK:
+                    included = dict(changes)  # the ones *entries* was built with
+                try:
+                    self._file.save(entries, keep_empty=True, unchanged=lambda: self._file.snapshot() == seen)
+                except FileChanged:
+                    continue
+                self._entries = entries
+                self._stamp = self._file.stamp()
+                ids = {e.get("id") for e in entries}
+                with _UNWRITTEN_LOCK:
+                    for fact_id, entry in included.items():
+                        if (fact_id in ids) == (entry is not None) and changes.get(fact_id) is entry:
+                            changes.pop(fact_id, None)
+                return True
+            logger.warning("forget ledger: the file keeps changing; written at a later call")
         except OSError as e:
             logger.warning("forget ledger: cannot write (%s)", type(e).__name__)
-            return False
+        return False
 
     # -- API ----------------------------------------------------------------
 
@@ -716,7 +735,7 @@ class ForgetLedger:
         self._keep({fact_id: entry})
         try:
             with self._file.lock():
-                return self._save(self._load())
+                return self._save()
         except LockBusy as e:
             logger.warning("forget ledger: %s; entry not recorded yet", e)
             return False
@@ -745,7 +764,7 @@ class ForgetLedger:
                 entries, kept, gone = pick(self._load())
                 if len(kept) != len(entries):
                     self._keep(dict.fromkeys(gone))
-                    self._save(kept)
+                    self._save()
         except LockBusy as e:
             logger.warning("forget ledger: %s; release not written yet", e)
             entries, kept, gone = pick(self._load())
