@@ -200,3 +200,58 @@ def test_entry_queued_by_an_older_version(env, tmp_path, fact):
     q.add([fact], reason="write_quota"); client.fetch_recent_facts = None
     seen = _capture(client); _drain(client, state, q)
     assert "4111" not in flat(seen), seen
+
+
+def _queue_of(client, tmp_path, *facts):
+    q = client._pending_store = PendingStoreQueue(tmp_path / "q.sealed", bytes(range(32)))
+    q.add(list(facts), reason="write_quota")
+    client.fetch_recent_facts = None
+    return q
+
+
+def test_a_refused_entry_leaves_the_queue_and_a_clean_one_is_stored(env, tmp_path, caplog):
+    state, client, vault = env
+    vault.facts["s9"] = {"text": SCUBA, "active": True}
+    q = _queue_of(
+        client, tmp_path,
+        {"text": OTHER, "importance": 5, "reasoning": CARD, "existingFactId": "s9"},
+        {"text": "User keeps bees on the roof", "importance": 5})
+    seen = _capture(client)
+    with caplog.at_level("INFO", logger="totalreclaw"):
+        _drain(client, state, q)
+    assert [s["text"] for s in seen] == ["User keeps bees on the roof"] and q.count() == 0
+    assert caplog.text.count("dropping queued fact: sensitive") == 1 and "4111" not in caplog.text
+    assert vault.facts["s9"]["active"]  # the refused UPDATE replaced nothing
+    assert "1 waiting memory(ies) were not stored" in state.get_quota_warning()
+    assert "4111" not in state.get_quota_warning()
+    _drain(client, state, q)
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize("odd", [
+    {"entities": ["Lisbon"]}, {"entities": [None]}, {"entities": 5},
+    {"extra_metadata": ["x"]}, {"reasoning": ["x"]},
+], ids=["entity text", "entity null", "entities number", "metadata list", "reason list"])
+def test_an_odd_entry_does_not_stop_the_others(env, tmp_path, odd):
+    state, client, vault = env
+    q = _queue_of(
+        client, tmp_path, {"text": "User likes odd things", "importance": 5, **odd},
+        {"text": OTHER, "importance": 5})
+    seen = _capture(client)
+    for _ in range(6):
+        _drain(client, state, q)
+    assert [s["text"] for s in seen] == [OTHER] and q.count() == 0
+
+
+def test_an_entry_waits_while_the_check_cannot_run(env, tmp_path):
+    import totalreclaw_core
+
+    state, client, vault = env
+    q = _queue_of(client, tmp_path, {"text": OTHER, "importance": 5})
+    seen = _capture(client)
+    with patch.object(totalreclaw_core, "pii_filter", side_effect=RuntimeError("x")):
+        for _ in range(7):
+            _drain(client, state, q)
+    assert not seen and q.count() == 1
+    _drain(client, state, q)
+    assert [s["text"] for s in seen] == [OTHER] and q.count() == 0
