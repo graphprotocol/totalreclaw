@@ -149,6 +149,8 @@ There is no distinction between "imported" and "native" memories after import. T
 
 **Storage mode support:** On the **managed service**, import works in OpenClaw and Hermes and is a Pro feature; each imported memory is written on-chain via the relay and counts toward your monthly allowance. On a **self-hosted server**, import works through the MCP server with no tier limits.
 
+**Which files (Hermes):** import tools do not read files from the TotalReclaw folder (`~/.totalreclaw`, or the state folder or credentials file you configured), and they read normal files only (for ChatGPT, also an unpacked export folder). Keep your export somewhere else. Downloads use http and https only.
+
 ---
 
 ## Troubleshooting

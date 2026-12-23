@@ -29,6 +29,13 @@ This is the "post-AI" half of PQAI for an agent memory vault. The threat is not 
 | F. Keep the PII filter (core `pii.rs`) | Stops phrases and private keys from being **stored** as memories. | Exists. | Ongoing |
 | G. Encrypt the pending-extraction queue; separate keys for local files ([#945](https://github.com/graphprotocol/totalreclaw/issues/945)) | Takes raw conversation text off disk, and stops one key encrypting three different file types with no binding. Does not help against a same-user agent that holds the vault key. | Small to medium (one migration per file). | Before the external audit (the independent review recommends before launch). **Built for Hermes and core (#945); ships with the next core and Python releases.** |
 
+### Option A, as built
+
+- Core `recall_context` holds the wrapper, the same one MCP used: `wrap_recall_context`, `format_recall_block`. Two rules inside it: each run of line breaks and other control characters in a memory becomes one space, so a memory is one list line; a `<` that reads as `<memories` or `</memories` is escaped, also with spaces, `/` or invisible characters before or inside the word.
+- Hermes: automatic recall is wrapped; the `totalreclaw_recall` JSON starts with `source` and `note`. MCP: the same block as before for normal memories, and the recall JSON (`content[0]` and `structuredContent`) starts with `source` and `note` too.
+- **Honest limit: this lowers the risk of injected text, it does not stop it.** A memory can still ask for things in plain words, and a model may follow them. A look-alike tag made of other characters is not escaped.
+- Not marked yet: the OpenClaw plugin (its recall text is built in several places), NanoClaw's own automatic recall, the self-hosted MCP resource `memory://context/summary`, the facts Hermes adds to its compaction prompt, the extraction prompt's existing-memories block, results that quote a stored memory (duplicates, forget), and export.
+
 ## 3. Recommendation
 
 - **Recommended before launch: A, B and G.** All are small and lower real risk. A also removes a client inconsistency: one client marks recalls as data, the others do not. G removes findings an external auditor would raise at once.

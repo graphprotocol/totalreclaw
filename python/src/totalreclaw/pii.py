@@ -17,7 +17,7 @@ Semantics (PRD-04 Q2, "block-and-tell"):
   this, so the contract does not depend on the chat model's discretion.
 
 Logging rule: never log the screened text — log the decision and category
-only. :func:`log_label` gives a log-safe stand-in for the text.
+only.
 
 If the core binding is missing or raises, :func:`check` returns ``flag`` with
 category ``filter_error``: automatic extraction then drops the fact (never
@@ -308,13 +308,6 @@ def block_notice(
         if confirm_rejected:
             notice["confirm_rejected"] = confirm_rejected
     return notice
-
-
-def log_label(text: str, result: PiiResult, limit: int = 200) -> str:
-    """Log-safe stand-in: the text preview when allowed, else ``<redacted:category>``."""
-    if result.is_allow:
-        return text[:limit]
-    return f"<redacted:{result.category}>"
 
 
 def screen_explicit(
