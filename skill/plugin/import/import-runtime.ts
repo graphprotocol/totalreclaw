@@ -13,6 +13,7 @@
 // No environment-variable reads live here (env stays in config.ts / entry.ts per the
 // OpenClaw env-harvesting scanner rule).
 
+import { failureLabel } from '../extraction/store-plan.js';
 import { createRequire } from 'node:module';
 import crypto from 'node:crypto';
 import {
@@ -651,7 +652,7 @@ async function handleBatchImport(
       smartCtx?.enrichedSystemPrompt, // profile-enriched extraction prompt
     ).catch((err) => {
       // As before #929: a failed chunk yields no facts and the import goes on.
-      logger.warn(`Import: ${err instanceof Error ? err.message : String(err)}`);
+      logger.warn(`Import: ${failureLabel(err)}`);
       return [];
     });
     chunksProcessed++;
@@ -778,7 +779,7 @@ async function handleChunkImport(
       smartCtx?.enrichedSystemPrompt, // profile-enriched extraction prompt
     ).catch((err) => {
       // As before #929: a failed chunk yields no facts and the import goes on.
-      logger.warn(`Import: ${err instanceof Error ? err.message : String(err)}`);
+      logger.warn(`Import: ${failureLabel(err)}`);
       return [];
     });
 

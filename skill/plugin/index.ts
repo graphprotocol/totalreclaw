@@ -122,7 +122,7 @@ import { deduplicateBatch } from './extraction/semantic-dedup.js';
 import { blobIsPinned, countStoredFacts } from './extraction/write-gate.js';
 import { JudgeCycle, pluginJudgeComplete } from './extraction/same-fact-judge.js';
 import { llmErrorLabel } from './llm/llm-error-label.js';
-import { errLabel, planFactWrite, resolveReplacements, type FactPlan } from './extraction/store-plan.js';
+import { errLabel, failureLabel, planFactWrite, resolveReplacements, type FactPlan } from './extraction/store-plan.js';
 import { gateExplicitSave, type ReplaceLookup } from './memory/explicit-gate.js';
 import { buildReplaceLookup } from './memory/replace-lookup.js';
 import { guardCuration, recentWrites } from './memory/forget-op.js';
@@ -397,8 +397,7 @@ async function extractUnread(
         texts.push(...facts.map((f) => f.text));
       }
     } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err);
-      logger.warn(`${hook}: ${reason}; ${unread.length - at} messages not read`);
+      logger.warn(`${hook}: ${failureLabel(err)}; ${unread.length - at} messages not read`);
       break;
     }
     at += read;

@@ -70,22 +70,22 @@ export function readBatch(
   let read = 0;
   let shortened = 0;
   for (const raw of messages) {
-    const message = toText(raw);
-    if (!message) {
+    const turn = toText(raw);
+    if (!turn) {
       read++;
       continue;
     }
-    const limit = message.role === 'assistant' ? REPLY_CHARS : BATCH_CHARS;
+    const limit = turn.role === 'assistant' ? REPLY_CHARS : BATCH_CHARS;
     // Never cut inside an emoji: some model APIs refuse half a character.
-    const content = message.content.length > limit
-      ? message.content.slice(0, limit).replace(/[\uD800-\uDBFF]$/, '')
-      : message.content;
+    const content = turn.content.length > limit
+      ? turn.content.slice(0, limit).replace(/[\uD800-\uDBFF]$/, '')
+      : turn.content;
     if (batch.length > 0 && chars + content.length > BATCH_CHARS) break;
-    if (content.length < message.content.length) {
-      if (message.role === 'assistant') shortened++;
-      else log?.(`a user message is too long: read the first ${limit} of ${message.content.length} characters`);
+    if (content.length < turn.content.length) {
+      if (turn.role === 'assistant') shortened++;
+      else log?.(`a user message is too long: read the first ${limit} of ${turn.content.length} characters`);
     }
-    batch.push({ role: message.role, content });
+    batch.push({ role: turn.role, content });
     chars += content.length;
     read++;
   }

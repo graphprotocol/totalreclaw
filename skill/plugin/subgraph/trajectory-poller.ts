@@ -88,6 +88,7 @@
  *   text free of trigger markers.
  */
 
+import { failureLabel } from '../extraction/store-plan.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -417,11 +418,11 @@ export function startTrajectoryPoller(
           const message = err instanceof Error ? err.message : String(err);
           // A used-up allowance is no failure of this part.
           if (deps.isQuotaUsedUp?.()) {
-            deps.logger.warn(`extractd: ${message}`);
+            deps.logger.warn(`extractd: ${failureLabel(err)}`);
             continue;
           }
           const tries = failures.failed(file);
-          deps.logger.warn(`extractd: ${message} (try ${tries})`);
+          deps.logger.warn(`extractd: ${failureLabel(err)} (try ${tries})`);
           if (tries < MAX_TRIES) continue;
           const reason = /reason=(\w+)/.exec(message)?.[1] ?? 'store';
           deps.logger.warn(
