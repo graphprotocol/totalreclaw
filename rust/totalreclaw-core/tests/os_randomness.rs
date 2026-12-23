@@ -13,7 +13,8 @@ const ALLOWED_IMPORT: &str = "use rand::{rngs::OsRng, RngCore};";
 const EXCEPTIONS: &[(&str, &str, &str)] = &[];
 
 /// True for a line that names the `rand` family (`rand`, `rand_*`) as a crate,
-/// other than the allowed import.
+/// other than the allowed import, or that names `thread_rng`, which another
+/// crate can re-export.
 fn forbidden(line: &str) -> bool {
     let line = line.trim();
     if line == ALLOWED_IMPORT || line.starts_with("//") {
@@ -29,6 +30,9 @@ fn forbidden(line: &str) -> bool {
         rest = &rest[start..];
         let end = rest.find(|c| !ident(c)).unwrap_or(rest.len());
         let (name, after) = rest.split_at(end);
+        if name == "thread_rng" {
+            return true;
+        }
         if (name == "rand" || name.starts_with("rand_"))
             && (import || after.trim_start().starts_with("::"))
         {
@@ -70,6 +74,8 @@ fn only_the_allowed_import_passes() {
         "use rand_chacha::ChaCha20Rng;",
         "let x = ::rand :: random::<u8>();",
         "pub use rand::{rngs::OsRng, RngCore}; // re-export",
+        "use other_crate::thread_rng;",
+        "let mut r = thread_rng();",
     ] {
         assert!(forbidden(line), "passed: {line}");
     }
@@ -80,6 +86,8 @@ fn only_the_allowed_import_passes() {
         "let operand = operand::new();",
         "let random = random_id();",
         "// rand::random is not used here",
+        "// thread_rng is not used here",
+        "let thread_rng_count = 0;",
     ] {
         assert!(!forbidden(line), "refused: {line}");
     }

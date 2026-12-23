@@ -305,6 +305,8 @@ class TestPendingStoreQueue:
         assert "embedding" not in taken[0]["fact"]
         assert taken[0]["fact"]["fact_type"] == "preference"
         assert taken[0]["reason"] == "write_quota"
+        assert q.count() == 1 and q.take(10) == []  # claimed, still in the file
+        q.finish(taken)
         assert q.count() == 0
 
     def test_other_key_cannot_read_it(self, state_dir):
