@@ -1,0 +1,108 @@
+/**
+ * The plugin's complete forget (#934, spec sections 4 and 4.5). `memory_forget`
+ * and `tr forget` both call it; all I/O is injected. The sweep itself is the
+ * MCP server's (`../forget/`).
+ */
+
+import { ForgottenList, mayForget } from '../forget/guard.js';
+import { RecentWrites, recordSubmittedPayloads } from '../forget/recent-writes.js';
+import { submitOutcome } from '../forget/submit-outcome.js';
+import { completeForget, createSerial, type SweepCore, type SweepCrypto, type VaultRow } from '../forget/sweep.js';
+import { RelayReadBlocked } from '../forget/shims.js';
+import { ownPayloadId } from '../subgraph/fact-ids.js';
+import { PROTOBUF_VERSION_V4, type FactPayload } from '../subgraph/subgraph-store.js';
+
+export interface ForgetOpDeps {
+  /** Smart Account address. */
+  owner: string;
+  core: SweepCore;
+  crypto: SweepCrypto;
+  /** One page of active rows after `afterId`, ordered by id. Throws on any error. */
+  readPage(afterId: string | null): Promise<VaultRow[]>;
+  /** The row by payload id, active or not; `null` when there is none. Throws on any error. */
+  lookup(id: string): Promise<{ isActive?: boolean; encryptedBlob?: string | null } | null>;
+  /** One atomic UserOp. */
+  submit(payloads: FactPayload[]): Promise<{ success: boolean; txHash: string }>;
+  isQuotaError(error: unknown): boolean;
+  log?(line: string): void;
+}
+
+export type ForgetResult = Record<string, any>;
+
+/** As the MCP server writes them, but under the plugin's own name. */
+const named = (p: FactPayload): FactPayload => ({
+  ...p,
+  source: p.decayScore === 0 ? 'tombstone' : 'openclaw-plugin-forget',
+  agentId: 'openclaw-plugin',
+  ...(p.decayScore === 0 ? {} : { version: PROTOBUF_VERSION_V4 }),
+});
+
+/** The process's forgotten list and recent writes, with one forget at a time. */
+export function createForgetOp(list = new ForgottenList(), writes = new RecentWrites()) {
+  const oneAtATime = createSerial();
+
+  async function run(deps: ForgetOpDeps, factId: string, confirmToken: unknown): Promise<ForgetResult> {
+    const notRemoved = (reason: string, retryAfter?: number | null): ForgetResult => ({
+      deleted: false,
+      complete: false,
+      fact_id: factId,
+      reason,
+      user_note: deps.core.forgetUserNote(false, reason),
+      ...(retryAfter !== undefined && retryAfter !== null ? { retry_after: retryAfter } : {}),
+    });
+    let found: Awaited<ReturnType<ForgetOpDeps['lookup']>>;
+    try {
+      found = await deps.lookup(factId);
+    } catch (err) {
+      return notRemoved('reads_unavailable', err instanceof RelayReadBlocked ? err.retryAfterS : null);
+    }
+    const lookup = !found ? 'missing' : found.isActive === false ? 'inactive' : 'exists';
+    if (lookup !== 'exists' && !mayForget(lookup, list, factId)) {
+      return { deleted: false, fact_id: factId, not_found: true, error: 'Memory not found' };
+    }
+    const result = await completeForget(
+      {
+        owner: deps.owner,
+        core: deps.core,
+        list,
+        crypto: deps.crypto,
+        readPage: deps.readPage,
+        recentRows: () => writes.entriesFor(deps.owner),
+        isRemoved: (id) => writes.hides(deps.owner, id),
+        removedElsewhere: async (id) => {
+          const gone = (await deps.lookup(id))?.isActive === false;
+          if (gone) writes.recordTombstone(deps.owner, id);
+          return gone;
+        },
+        submit: async (payloads) => {
+          const batch = payloads.map(named);
+          const sent = await deps.submit(batch);
+          recordSubmittedPayloads(writes, deps.owner, batch, sent);
+          return sent;
+        },
+        pendingRows: () => writes.pendingFor(deps.owner),
+        block: (ids) => writes.blockUnsent(deps.owner, ids),
+        markRemoving: (ids) => writes.markRemoving(deps.owner, ids),
+        submitOutcome,
+        isQuotaError: deps.isQuotaError,
+        log: deps.log,
+      },
+      { id: factId, active: lookup === 'exists', encryptedBlob: found?.encryptedBlob, confirmToken },
+    );
+    if ('response' in result) return JSON.parse(result.response.content[0].text) as ForgetResult;
+    const { tombstonedTarget: _, ...report } = result;
+    return { fact_id: factId, ...report };
+  }
+
+  return function forget(deps: ForgetOpDeps, rawId: string, confirmToken?: unknown): Promise<ForgetResult> {
+    let factId: string;
+    try {
+      factId = ownPayloadId(deps.owner, rawId);
+    } catch {
+      return Promise.resolve({ deleted: false, error: "That is not one of this account's memory ids." });
+    }
+    // Held from before the first await: no pin or retype copies the target meanwhile.
+    const release = writes.markRemoving(deps.owner, [factId]);
+    return oneAtATime(() => run(deps, factId, confirmToken)).finally(release);
+  };
+}

@@ -1,0 +1,139 @@
+/**
+ * The plugin's forget against a fake vault, with the real core (#934).
+ * Run with: npx tsx memory/forget-op.test.ts
+ */
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { randomUUID } from 'node:crypto';
+import { createForgetOp, type ForgetOpDeps } from './forget-op.js';
+import { pinConfirmations } from './pin-confirm.js';
+import type { FactPayload } from '../subgraph/subgraph-store.js';
+
+const core = createRequire(import.meta.url)('@totalreclaw/core');
+const OWNER = `0x${'ab'.repeat(20)}`;
+const SCUBA = 'User wants to get a scuba diving certification';
+const PIZZA = "User's favourite pizza topping is mushroom";
+
+const hex = (s: string) => Buffer.from(s, 'utf8').toString('hex');
+const unhex = (h: string) => Buffer.from(h.replace(/^0x/, ''), 'hex').toString('utf8');
+
+function vault() {
+  const rows = new Map<string, { blob: string; active: boolean }>();
+  const sends: FactPayload[][] = [];
+  const state = { failRead: false };
+  const add = (text: string, extra: Record<string, unknown> = {}) => {
+    const id = randomUUID();
+    const blob = {
+      id, text, type: 'claim', source: 'user', schema_version: '1.0',
+      created_at: '2026-03-01T10:00:00.000Z', ...extra,
+    };
+    rows.set(id, { blob: hex(JSON.stringify(blob)), active: true });
+    return id;
+  };
+  const row = (id: string) => ({ id, encryptedBlob: rows.get(id)!.blob, createdAt: '1780000000' });
+  const deps: ForgetOpDeps = {
+    owner: OWNER,
+    core,
+    crypto: {
+      decryptBlob: unhex,
+      decryptEmbedding: () => [],
+      encryptBlob: hex,
+      encryptEmbedding: () => '',
+      embed: async () => [],
+      lshHash: () => [],
+      wordIndices: () => [],
+      fingerprint: (t) => hex(t),
+      cosine: () => 0,
+      newId: randomUUID,
+    },
+    readPage: async (after) => {
+      if (state.failRead) throw new Error('down');
+      return [...rows.keys()].filter((i) => rows.get(i)!.active && i > (after ?? '')).sort().map(row);
+    },
+    lookup: async (id) => {
+      const r = rows.get(id);
+      return r ? { isActive: r.active, encryptedBlob: r.blob } : null;
+    },
+    submit: async (payloads) => {
+      sends.push(payloads);
+      for (const p of payloads) {
+        if (p.decayScore === 0) {
+          const r = rows.get(p.id);
+          if (r) r.active = false;
+        } else rows.set(p.id, { blob: p.encryptedBlob, active: true });
+      }
+      return { success: true, txHash: '0x1' };
+    },
+    isQuotaError: () => false,
+  };
+  const texts = () => [...rows.values()].filter((r) => r.active).map((r) => JSON.parse(unhex(r.blob)).text).sort();
+  return { rows, sends, state, add, deps, texts };
+}
+
+const tests: Array<[string, () => Promise<void>]> = [
+  ['removes copies and cleans a summary in one batch', async () => {
+    const v = vault();
+    const target = v.add(SCUBA);
+    v.add(`${SCUBA}.`);
+    v.add(PIZZA);
+    v.add(`Planned a trip budget. ${SCUBA}.`, {
+      type: 'summary', source: 'derived', metadata: { subtype: 'session_crystal', session_id: 's1' },
+    });
+    const out = await createForgetOp()(v.deps, target);
+    assert.equal(out.deleted, true, JSON.stringify(out));
+    assert.equal(out.complete, true, JSON.stringify(out));
+    assert.equal(v.sends.length, 1);
+    assert.deepEqual(v.texts(), ['Planned a trip budget.', PIZZA].sort());
+    assert.ok(v.sends[0].every((p) => p.source !== 'mcp_forget' && p.agentId !== 'mcp-server'));
+    assert.ok(v.sends[0].filter((p) => p.decayScore > 0).every((p) => p.version === 4));
+  }],
+  ['a pinned memory needs a yes in a later user turn', async () => {
+    const v = vault();
+    const target = v.add(SCUBA, { pin_status: 'pinned' });
+    const forget = createForgetOp();
+    const first = await forget(v.deps, target);
+    assert.equal(first.confirmation_required, 'pinned_forget');
+    const sameTurn = await forget(v.deps, target, first.confirm_token);
+    assert.equal(sameTurn.confirmation_required, 'pinned_forget');
+    assert.equal(v.sends.length, 0);
+    pinConfirmations.noteUserTurn();
+    const realNow = Date.now;
+    Date.now = () => realNow() + 10_000;
+    try {
+      const out = await forget(v.deps, target, sameTurn.confirm_token);
+      assert.equal(out.deleted, true, JSON.stringify(out));
+    } finally {
+      Date.now = realNow;
+    }
+  }],
+  ['an unknown id and another account change nothing', async () => {
+    const v = vault();
+    v.add(SCUBA);
+    const forget = createForgetOp();
+    assert.equal((await forget(v.deps, randomUUID())).not_found, true);
+    const foreign = await forget(v.deps, `0x${'cd'.repeat(20)}:${randomUUID()}`);
+    assert.equal(foreign.deleted, false);
+    assert.equal(v.sends.length, 0);
+  }],
+  ['a failed vault read removes nothing', async () => {
+    const v = vault();
+    const target = v.add(SCUBA);
+    v.state.failRead = true;
+    const out = await createForgetOp()(v.deps, target);
+    assert.equal(out.deleted, false);
+    assert.equal(out.reason, 'reads_unavailable');
+    assert.equal(v.sends.length, 0);
+  }],
+];
+
+let failed = 0;
+for (const [name, run] of tests) {
+  try {
+    await run();
+    console.log(`ok - ${name}`);
+  } catch (err) {
+    failed++;
+    console.log(`not ok - ${name}: ${err instanceof Error ? err.message.slice(0, 300) : err}`);
+  }
+}
+process.exit(failed ? 1 : 0);
