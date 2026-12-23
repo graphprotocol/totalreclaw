@@ -45,7 +45,7 @@ fn to_pyerr(e: crate::Error) -> PyErr {
 /// surrogate, and PyO3's `&str` extraction then raises a `UnicodeEncodeError`
 /// that carries the whole string. Refuse with a fixed text instead, so nothing
 /// is ever read from replaced text.
-fn secret_str<'a>(text: &'a Bound<'_, PyString>, refusal: &'static str) -> PyResult<&'a str> {
+pub(crate) fn secret_str<'a>(text: &'a Bound<'_, PyString>, refusal: &'static str) -> PyResult<&'a str> {
     text.to_str().map_err(|_| PyValueError::new_err(refusal))
 }
 
@@ -158,6 +158,19 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_match_forgotten, m)?)?;
     m.add_function(wrap_pyfunction!(py_forget_release_ids, m)?)?;
     m.add_function(wrap_pyfunction!(py_is_forget_request, m)?)?;
+
+    // Complete forget (#934).
+    m.add_function(wrap_pyfunction!(py_mentions_forgotten, m)?)?;
+    m.add_function(wrap_pyfunction!(py_is_forgotten_note, m)?)?;
+    m.add_function(wrap_pyfunction!(py_split_units, m)?)?;
+    m.add_function(wrap_pyfunction!(py_check_forgotten_write, m)?)?;
+    m.add_function(wrap_pyfunction!(py_plan_forget_sweep, m)?)?;
+    m.add_function(wrap_pyfunction!(py_row_kind, m)?)?;
+    m.add_function(wrap_pyfunction!(py_row_hits, m)?)?;
+    m.add_function(wrap_pyfunction!(py_rows_hits, m)?)?;
+    m.add_function(wrap_pyfunction!(py_clean_summary, m)?)?;
+    m.add_function(wrap_pyfunction!(py_forget_user_note, m)?)?;
+    m.add_function(wrap_pyfunction!(py_forget_next_step, m)?)?;
 
     // Canonical extraction + compaction system prompts (core 2.2.0 hoist).
     m.add_function(wrap_pyfunction!(py_get_extraction_system_prompt, m)?)?;
@@ -283,6 +296,9 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Import plan gate (Pro-only on the managed service, #911)
     crate::import_gate::register_python_functions(m)?;
 
+    // Sealed local state files (#945)
+    crate::local_file::register_python_functions(m)?;
+
     // Memory Taxonomy v1 constants + guard
     crate::memory_types::register_python_functions(m)?;
 
@@ -304,6 +320,9 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_format_memory_date, m)?)?;
     m.add_function(wrap_pyfunction!(py_recall_context_header, m)?)?;
     m.add_function(wrap_pyfunction!(py_format_recall_context, m)?)?;
+    m.add_function(wrap_pyfunction!(py_neutralize_recall_tags, m)?)?;
+    m.add_function(wrap_pyfunction!(py_wrap_recall_context, m)?)?;
+    m.add_function(wrap_pyfunction!(py_format_recall_block, m)?)?;
 
     // Session segmentation (import Crystal grouping) — #368
     m.add_function(wrap_pyfunction!(py_segment_sessions, m)?)?;

@@ -20,6 +20,10 @@ import {
   readImportState,
   isImportStale,
   readMostRecentActiveImport,
+  claimImport,
+  isPlainImportId,
+  absoluteImportPath,
+  type ImportClaim,
   type ImportState,
 } from './import-state-manager.js';
 import {
@@ -99,6 +103,11 @@ export async function handlePluginImportFrom(
   params: Record<string, unknown>,
   logger: OpenClawPluginApi['logger'],
 ): Promise<Record<string, unknown>> {
+  // The id names files in the state folder: a plain name only.
+  if (params.resume_id !== undefined && !isPlainImportId(params.resume_id)) {
+    return { success: false, error: 'Invalid import id. Use the id that `import status` shows.' };
+  }
+
   const priorInProgress = _importInProgress;
   _importInProgress = true;
   const startTime = Date.now();
@@ -112,6 +121,7 @@ export async function handlePluginImportFrom(
 
   // Generate import_id up front so dry-run responses and background tasks share it.
   const importId = (params.resume_id as string | undefined) ?? crypto.randomUUID();
+  const statusAtStart = params.resume_id ? readImportState(importId)?.status : undefined;
 
   try {
     const { getAdapter } = await import('../import-adapters/index.js');
@@ -242,24 +252,46 @@ export async function handlePluginImportFrom(
         facts_extracted: 0,
         dups_skipped: 0,
         errors: [],
-        file_path: params.file_path as string | undefined,
+        file_path: absoluteImportPath(params.file_path as string | undefined),
         estimated_total_facts: estimatedTotalFacts,
         estimated_minutes: estimatedMinutes,
         estimated_completion_iso: new Date(now.getTime() + estimatedBatches * SECONDS_PER_BATCH * 1000).toISOString(),
         disclosure_confirmed: !!(params.disclosure_confirmed),
       };
-      writeImportState(initialState);
+      // One running copy per import (#970).
+      const claim = claimImport(importId);
+      const statusNow = readImportState(importId)?.status;
+      if (!claim || (statusAtStart === 'running' && statusNow && statusNow !== 'running')) {
+        claim?.release();
+        _importInProgress = priorInProgress;
+        return {
+          success: false,
+          blocked: true,
+          reason: claim ? 'already_finished' : 'already_running',
+          import_id: importId,
+          error: claim ? `This import is already ${statusNow}.` : 'This import is already running.',
+        };
+      }
+      try {
+        writeImportState(initialState);
+      } catch (err) {
+        claim.release();
+        throw err;
+      }
       logger.info(`Import ${importId}: background task started (${totalChunks} chunks, ~${estimatedMinutes}min)`);
 
       void handleChunkImport(
-        parseResult.chunks, parseResult.totalMessages, source, logger, startTime, parseResult.warnings, importId,
+        parseResult.chunks, parseResult.totalMessages, source, logger, startTime, parseResult.warnings, importId, claim,
       ).catch((err: unknown) => {
         const msg = err instanceof Error ? err.message : String(err);
         logger.warn(`Import ${importId}: background task failed: ${msg}`);
         const failedState = readImportState(importId);
-        if (failedState && failedState.status === 'running') {
+        if (claim.stillMine() && failedState && failedState.status === 'running') {
           writeImportState({ ...failedState, status: 'failed', errors: [...failedState.errors, msg] });
         }
+      }).finally(() => {
+        claim.release();
+        _importInProgress = false;
       });
 
       return {
@@ -375,6 +407,7 @@ function hasSmartImportSupport(): boolean {
 async function runSmartImportPipeline(
   chunks: import('../import-adapters/types.js').ConversationChunk[],
   logger: { info: (msg: string) => void; warn: (msg: string) => void },
+  progress: () => void = () => {},
 ): Promise<SmartImportContext | null> {
   // Guard: WASM must have smart import functions
   if (!hasSmartImportSupport()) {
@@ -409,6 +442,7 @@ async function runSmartImportPipeline(
     const partials: unknown[] = [];
 
     for (let i = 0; i < summaries.length; i += PROFILE_BATCH_SIZE) {
+      progress();
       const batch = summaries.slice(i, i + PROFILE_BATCH_SIZE);
       const prompt = wasm.buildProfileBatchPrompt(JSON.stringify(batch));
       const response = await chatCompletion(llmConfig, [
@@ -473,6 +507,7 @@ async function runSmartImportPipeline(
     const TRIAGE_BATCH_SIZE = 50;
 
     for (let i = 0; i < summaries.length; i += TRIAGE_BATCH_SIZE) {
+      progress();
       const batch = summaries.slice(i, i + TRIAGE_BATCH_SIZE);
       const triagePrompt = wasm.buildTriagePrompt(profileJson, JSON.stringify(batch));
       const triageResponse = await chatCompletion(llmConfig, [
@@ -669,6 +704,7 @@ async function handleChunkImport(
   startTime: number,
   warnings: string[],
   importId?: string,
+  claim?: ImportClaim,
 ): Promise<Record<string, unknown>> {
   let totalExtracted = 0;
   let totalStored = 0;
@@ -679,11 +715,19 @@ async function handleChunkImport(
   let storeError: string | undefined;
 
   // --- Smart Import: Profile + Triage ---
-  const smartCtx = await runSmartImportPipeline(chunks, logger);
+  const smartCtx = await runSmartImportPipeline(chunks, logger, () => claim?.progress());
 
   const CHECKPOINT_EVERY = 25; // write state file every N chunks
 
   for (let i = 0; i < chunks.length; i++) {
+    claim?.progress();
+    // Another process took the import over (this one was silent too long).
+    if (claim && !claim.stillMine()) {
+      logger.warn(`Import ${importId}: another process runs this import now, stopping`);
+      _importInProgress = false;
+      return { success: false, import_id: importId, reason: 'taken_over' };
+    }
+
     // Check abort flag from state file before each chunk (background task may be cancelled).
     if (importId) {
       const currentState = readImportState(importId);
@@ -749,7 +793,7 @@ async function handleChunkImport(
     }
 
     // Checkpoint state file periodically so _import_status reflects live progress.
-    if (importId && chunksProcessed % CHECKPOINT_EVERY === 0) {
+    if (importId && chunksProcessed % CHECKPOINT_EVERY === 0 && (!claim || claim.stillMine())) {
       const liveState = readImportState(importId);
       if (liveState) {
         const estimatedBatches = liveState.batch_total || 1;
@@ -781,7 +825,13 @@ async function handleChunkImport(
     warnings.push(`Import stopped early: ${storeError}. ${chunks.length - chunksProcessed} chunk(s) not processed.`);
   }
 
-  // Final state file write for background imports.
+  // Final state file write for background imports. A copy that was taken over
+  // during its last chunk leaves the state to the new owner.
+  if (claim && !claim.stillMine()) {
+    logger.warn(`Import ${importId}: another process runs this import now, stopping`);
+    _importInProgress = false;
+    return { success: false, import_id: importId, reason: 'taken_over' };
+  }
   if (importId) {
     const finalState = readImportState(importId);
     if (finalState) {
@@ -830,6 +880,8 @@ export async function handleImportStatus(
 ): Promise<Record<string, unknown>> {
   const importId = params.import_id as string | undefined;
 
+  if (importId === '') return { error: 'Invalid import id. Use the id that `import status` shows.' };
+
   let state: ImportState | null;
   if (importId) {
     state = readImportState(importId);
@@ -840,8 +892,19 @@ export async function handleImportStatus(
   }
 
   // 1h freshness guard: mark stale imports as failed and prompt user to resume.
-  if (state.status === 'running' && isImportStale(state)) {
-    writeImportState({ ...state, status: 'failed', errors: [...state.errors, 'Stale: no progress in 1h'] });
+  // Not while a live copy runs it (#970).
+  const claim = state.status === 'running' && isImportStale(state) ? claimImport(state.import_id) : null;
+  let stale = false;
+  if (claim) {
+    try {
+      state = readImportState(state.import_id) ?? state;
+      stale = state.status === 'running' && isImportStale(state);
+      if (stale) writeImportState({ ...state, status: 'failed', errors: [...state.errors, 'Stale: no progress in 1h'] });
+    } finally {
+      claim.release();
+    }
+  }
+  if (stale) {
     logger.info(`Import ${state.import_id}: marked stale (no progress in 1h)`);
     return {
       import_id: state.import_id,
