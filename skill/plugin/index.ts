@@ -121,9 +121,12 @@ import { rerank, detectQueryIntent, INTENT_WEIGHTS, type RerankerCandidate } fro
 import { deduplicateBatch } from './extraction/semantic-dedup.js';
 import { blobIsPinned, countStoredFacts } from './extraction/write-gate.js';
 import { JudgeCycle, pluginJudgeComplete } from './extraction/same-fact-judge.js';
+import { llmErrorLabel } from './llm/llm-error-label.js';
 import { errLabel, planFactWrite, resolveReplacements, type FactPlan } from './extraction/store-plan.js';
 import { gateExplicitSave, type ReplaceLookup } from './memory/explicit-gate.js';
 import { buildReplaceLookup } from './memory/replace-lookup.js';
+import { guardCuration, recentWrites } from './memory/forget-op.js';
+import { recordSubmittedPayloads } from './forget/recent-writes.js';
 import { startTrajectoryPoller, type ExtractedFactLike } from './subgraph/trajectory-poller.js';
 import {
   clusterFacts,
@@ -172,8 +175,11 @@ import {
   type NonInteractiveOnboardResult,
 } from './pairing/onboarding-cli.js';
 import { createOncePerRun, recallQuery, type PromptBuildEvent, keepNoticesUnlessDelivered, HOOK_BUDGET_MS, isFirstTurn, withDigest } from './memory/prompt-build.js';
+import { recallBlock, digestBlock } from './memory/recall-block.js';
 import { buildNativeStore } from './memory/native-store.js';
 import { buildNativeCurate } from './memory/curation-runtime.js';
+import { buildNativeForget } from './memory/forget-runtime.js';
+import { pinConfirmations } from './memory/pin-confirm.js';
 import { CONFIG, setRecoveryPhraseOverride } from './config.js';
 import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.js';
 import { buildRelayHeaders } from './billing/relay-headers.js';
@@ -248,6 +254,7 @@ import {
   setImportInProgress,
   getSmartImportWasm,
 } from './import/import-runtime.js';
+import { markGateway, requestGatewayRestart, restartWhenGateway } from './runtime/restart-request.js';
 import type { TrFact, TrPinnedFact, TrQuotaState } from './memory/memory-runtime.js';
 import { validateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
@@ -1733,6 +1740,7 @@ async function storeExtractedFacts(
   let skipped = 0;
   let failedFacts = 0;
   const pendingPayloads: Buffer[] = []; // Batched subgraph payloads
+  const written: FactPayload[] = []; // the facts among them, for a forget right after
   // Parallel to pendingPayloads: `batchSize` of a batch result counts tombstones too,
   // so the stored FACT count needs to know which payloads are facts.
   const payloadKinds: Array<'fact' | 'tombstone'> = [];
@@ -2003,7 +2011,7 @@ async function storeExtractedFacts(
       const contentFp = generateContentFingerprint(fact.text, dedupKey);
 
       if (isSubgraphMode()) {
-        const protobuf = encodeFactProtobuf({
+        const payload: FactPayload = {
           id: factId,
           timestamp: new Date().toISOString(),
           owner: subgraphOwner || userId!,
@@ -2015,8 +2023,9 @@ async function storeExtractedFacts(
           agentId: 'openclaw-plugin-auto',
           version: PROTOBUF_VERSION_V4,
           encryptedEmbedding: embeddingResult?.encryptedEmbedding,
-        });
-        pendingPayloads.push(protobuf);
+        };
+        written.push(payload);
+        pendingPayloads.push(encodeFactProtobuf(payload));
         payloadKinds.push('fact');
         preparedForSubgraph++;
         // The replacement passed every check: now queue the tombstone(s).
@@ -2074,6 +2083,7 @@ async function storeExtractedFacts(
     const batchConfig = { ...getSubgraphConfig(), authKeyHex: authKeyHex!, walletAddress: subgraphOwner ?? undefined };
     try {
       const submitResult = await submitFactBatchOnChain(pendingPayloads, batchConfig);
+      recordSubmittedPayloads(recentWrites, subgraphOwner || userId!, written, submitResult);
       // `batchSize` counts tombstones too; report the number of FACTS stored.
       stored += countStoredFacts({
         success: submitResult.success,
@@ -2611,7 +2621,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
       !(needsSetup || !encryptionKey || !authKeyHex || !subgraphOwner),
     buildDeps: (): PinOpDeps => {
       const owner = subgraphOwner!;
-      return {
+      return guardCuration({
         owner,
         sourceAgent: 'openclaw-plugin-curated',
         fetchFactById: (factId: string): Promise<SubgraphSearchFact | null> =>
@@ -2650,11 +2660,26 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
             encryptedEmbedding,
           };
         },
-      };
+      });
     },
   });
 
-  return { recall, getById, store, curate, quota, pinned };
+  const forget: TrNativeMemoryDeps['forget'] = buildNativeForget({
+    ensureInit: () => ensureInitialized(logger),
+    account: () =>
+      needsSetup || !isSubgraphMode() || !encryptionKey || !dedupKey || !authKeyHex || !subgraphOwner
+        ? null
+        : {
+            owner: subgraphOwner,
+            authKeyHex,
+            encryptionKey,
+            dedupKey,
+            lshHash: (embedding) => getLSHHasher(logger)?.hash(embedding) ?? [],
+            log: (m) => logger.warn(m),
+          },
+  });
+
+  return { recall, getById, store, curate, forget, quota, pinned };
 }
 
 // ---------------------------------------------------------------------------
@@ -2675,6 +2700,10 @@ const plugin = {
   configSchema: CONFIG_SCHEMA,
 
   register(api: OpenClawPluginApi) {
+    const thisGateway = () => ({
+      version: (api as { runtime?: { version?: string } }).runtime?.version,
+      restartOff: (api.config as { commands?: { restart?: boolean } } | undefined)?.commands?.restart === false,
+    });
     // Earlier versions kept recall results in a file, and served them after a forget.
     removeFileIfPresent(CONFIG.cachePath);
     // NOTE: the body of register() below is intentionally NOT re-indent
@@ -2871,11 +2900,10 @@ const plugin = {
           // every install. Auto-extraction QA reproduced it as 2/5
           // turns missed (hook silently no-op'd on turns 1-3).
           //
-          // Fix: when the patch wrote anything, fire SIGUSR1 to our own
-          // PID. The gateway accepts SIGUSR1 iff `commands.restart=true`
-          // (the default); see upstream `setGatewaySigusr1RestartPolicy`.
-          // The signal triggers an in-process restart that re-reads the
-          // freshly-patched openclaw.json and registers hook handlers
+          // Fix: when the patch wrote anything, ask the gateway to restart
+          // (see runtime/restart-request.ts). It accepts the request iff
+          // `commands.restart=true` (the default). The in-process restart
+          // re-reads the patched openclaw.json and registers hook handlers
           // with `allowConversationAccess=true` honoured.
           //
           // Idempotency: second boot reads the patched config and
@@ -2894,21 +2922,11 @@ const plugin = {
           // pattern.
           api.logger.warn(
             'TotalReclaw: updated openclaw.json with required 2026.5.x keys ' +
-              '(hooks.allowConversationAccess + channels.telegram.streaming.mode). ' +
-              'Auto-restarting gateway via SIGUSR1 to apply.',
+              '(hooks.allowConversationAccess + channels.telegram.streaming.mode).',
           );
-          setTimeout(() => {
-            try {
-              process.kill(process.pid, 'SIGUSR1');
-            } catch (err) {
-              const msg = err instanceof Error ? err.message : String(err);
-              api.logger.warn(
-                `TotalReclaw: auto-restart SIGUSR1 emit failed (${msg}). ` +
-                  'Run `/totalreclaw-restart` or restart the gateway manually ' +
-                  'for the patched config to take effect.',
-              );
-            }
-          }, 250);
+          // Sent when the service starts, which happens in the gateway only.
+          api.logger.warn('TotalReclaw: the gateway must restart to apply this.');
+          restartWhenGateway();
         } else if (patchResult === 'error') {
           api.logger.warn(
             'TotalReclaw: failed to auto-patch openclaw.json for OpenClaw 2026.5.x ' +
@@ -3019,6 +3037,16 @@ const plugin = {
       id: 'totalreclaw',
       start: () => {
         api.logger.info('TotalReclaw plugin loaded');
+        // Deferred so that start-up finishes before the restart begins.
+        setTimeout(() => {
+          const manual = 'Restart the gateway for the patched config to take effect.';
+          try {
+            if (!markGateway(thisGateway(), nodePath.join(nodePath.dirname(CREDENTIALS_PATH), 'last-auto-restart'))) api.logger.warn(`TotalReclaw: ${manual}`);
+          } catch (err) {
+            const name = (err as NodeJS.ErrnoException).code ?? (err instanceof Error ? err.name : typeof err);
+            api.logger.warn(`TotalReclaw: restart request failed (${name}). ${manual}`);
+          }
+        }, 250);
         poller = startTrajectoryPoller({
           logger: api.logger,
           ensureInitialized: () => ensureInitialized(api.logger),
@@ -3672,12 +3700,9 @@ const plugin = {
       // auth check — the 5-tier fallback in `restart-auth.ts` decides
       // allow / reject per the same matrix as rc.1.
       //
-      // If allow → fire `process.kill(process.pid, 'SIGUSR1')`. The
-      // gateway accepts SIGUSR1 iff `commands.restart=true` (the
-      // default) — see upstream `setGatewaySigusr1RestartPolicy`.
-      // (The SIGUSR1 policy still keys on `commands.restart`, NOT on
-      // the plugin command name — gateways only honour one restart
-      // signal.)
+      // If allow → `requestGatewayRestart()`. The gateway accepts it iff
+      // `commands.restart=true` (the default), whatever the plugin command
+      // is called.
       //
       // If reject → return a short non-shaming message via
       // `rejectMessageFor` that points the user at the right config
@@ -3744,19 +3769,21 @@ const plugin = {
             `TotalReclaw: /totalreclaw-restart allowed (channel=${channel || '<none>'} sender=${senderId || '<none>'} tier=${verdict.reason})`,
           );
 
-          // Trigger the gateway's SIGUSR1 restart path. Wrap in
-          // try/catch — `process.kill` can throw if the gateway is
-          // already shutting down (rare but seen in the wild).
+          // `process.kill` can throw if the gateway is already shutting down
+          // (rare but seen in the wild).
           try {
-            process.kill(process.pid, 'SIGUSR1');
+            if (!requestGatewayRestart(thisGateway())) {
+              return { text: 'This process cannot restart OpenClaw. Restart the gateway yourself.' };
+            }
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
-            api.logger.warn(`TotalReclaw: /totalreclaw-restart SIGUSR1 emit failed: ${msg}`);
+            const name = (err as NodeJS.ErrnoException).code ?? (err instanceof Error ? err.name : typeof err);
+            api.logger.warn(`TotalReclaw: /totalreclaw-restart failed: ${name}`);
             return {
-              text: `Restart request acknowledged but the gateway didn't accept the signal (${msg}). Try \`docker restart <container>\` if running in Docker.`,
+              text: `Restart request acknowledged but the gateway didn't accept it (${msg}). Try \`docker restart <container>\` if running in Docker.`,
             };
           }
-          return { text: 'Restarting OpenClaw — back in a few seconds.' };
+          return { text: 'Restarting OpenClaw. This can take a minute or two. If it is not back then, restart it.' };
         },
       });
     }
@@ -3777,11 +3804,13 @@ const plugin = {
     api.on(
       'message_received',
       async (event: unknown, ctx: unknown) => {
+        const evt = event as { from?: string } | undefined;
+        const c = ctx as { channelId?: string } | undefined;
+        const sender = String(evt?.from ?? '').trim();
+        const channel = String(c?.channelId ?? '').trim();
+        // Before any check: web chat may have no sender.
+        pinConfirmations.noteUserTurn(`${channel}\n${sender}`);
         try {
-          const evt = event as { from?: string } | undefined;
-          const c = ctx as { channelId?: string } | undefined;
-          const sender = (evt?.from ?? '').toString().trim();
-          const channel = (c?.channelId ?? '').toString().trim();
           if (!sender || !channel) return undefined;
           const trackerPath = resolveTrackerPath(CREDENTIALS_PATH);
           recordInboundUser(trackerPath, channel, sender);
@@ -4082,7 +4111,7 @@ const plugin = {
                 });
                 if (injectResult.promptText) {
                   api.logger.info(`Digest injection: state=${injectResult.state}`);
-                  addDigest(`## Your Memory\n\n${injectResult.promptText}`);
+                  addDigest(digestBlock(getSmartImportWasm(), injectResult.promptText));
                 }
               } catch (err) {
                 // Never block session start on digest failure.
@@ -4217,10 +4246,8 @@ const plugin = {
                 created_at: m.createdAt ?? 0,
               };
             });
-            const contextString = getSmartImportWasm().formatRecallContext(
-              JSON.stringify(recallItems),
-              BigInt(Math.floor(Date.now() / 1000)),
-            );
+            const contextString = recallBlock(getSmartImportWasm(), recallItems);
+            if (!contextString) return undefined;
 
             return { prependContext: consumeBannerForPrepend() + contextString + welcomeBack + billingWarning };
           }
@@ -4325,10 +4352,8 @@ const plugin = {
             text: m.text,
             created_at: m.createdAt ?? 0,
           }));
-          const contextString = getSmartImportWasm().formatRecallContext(
-            JSON.stringify(srvRecallItems),
-            BigInt(Math.floor(Date.now() / 1000)),
-          );
+          const contextString = recallBlock(getSmartImportWasm(), srvRecallItems);
+          if (!contextString) return undefined;
 
           return { prependContext: consumeBannerForPrepend() + contextString + welcomeBack + billingWarning };
         } catch (err: unknown) {
@@ -4492,8 +4517,7 @@ const plugin = {
             if (!ran) api.logger.info('agent_end: an extraction for this session is still running');
           }
         } catch (err: unknown) {
-          const message = err instanceof Error ? err.message : String(err);
-          api.logger.error(`agent_end extraction failed: ${message}`);
+          api.logger.error(`agent_end extraction failed: ${llmErrorLabel(err)}`);
           // Re-assert MEMORY.md header even on failure — last line of defense.
           ensureMemoryHeader(api.logger);
         }
@@ -4555,11 +4579,10 @@ const plugin = {
               api.logger.info('Session Crystal stored');
             }
           } catch (debriefErr: unknown) {
-            api.logger.warn(`before_compaction Crystal failed: ${debriefErr instanceof Error ? debriefErr.message : String(debriefErr)}`);
+            api.logger.warn(`before_compaction Crystal failed: ${llmErrorLabel(debriefErr)}`);
           }
         } catch (err: unknown) {
-          const message = err instanceof Error ? err.message : String(err);
-          api.logger.warn(`before_compaction extraction failed: ${message}`);
+          api.logger.warn(`before_compaction extraction failed: ${llmErrorLabel(err)}`);
         }
       },
       { priority: 5 },
@@ -4617,11 +4640,10 @@ const plugin = {
               api.logger.info('Session Crystal stored');
             }
           } catch (debriefErr: unknown) {
-            api.logger.warn(`before_reset Crystal failed: ${debriefErr instanceof Error ? debriefErr.message : String(debriefErr)}`);
+            api.logger.warn(`before_reset Crystal failed: ${llmErrorLabel(debriefErr)}`);
           }
         } catch (err: unknown) {
-          const message = err instanceof Error ? err.message : String(err);
-          api.logger.warn(`before_reset extraction failed: ${message}`);
+          api.logger.warn(`before_reset extraction failed: ${llmErrorLabel(err)}`);
         }
       },
       { priority: 5 },

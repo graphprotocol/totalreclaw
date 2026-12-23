@@ -22,9 +22,9 @@
  * the channel-layer auth check is skipped, and this module's
  * `resolveRestartAuth` decides allow-vs-reject using a five-tier
  * fallback. If the result is `allow`, the caller fires
- * `process.kill(process.pid, 'SIGUSR1')` — which the gateway accepts
- * iff `commands.restart=true` (the default; the SIGUSR1 policy keys on
- * the gateway-level config flag, NOT on the plugin command name).
+ * `requestGatewayRestart()` — which the gateway accepts
+ * iff `commands.restart=true` (the default; the policy keys on the
+ * gateway-level config flag, NOT on the plugin command name).
  *
  * Tier order (highest priority first):
  *   1. `commands.ownerAllowFrom` explicitly lists invoker → allow

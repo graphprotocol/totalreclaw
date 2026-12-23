@@ -9,6 +9,8 @@
  * @huggingface/transformers). No API key needed for embeddings.
  */
 
+import { llmErrorLabel } from './llm-error-label.js';
+
 import { CONFIG } from '../config.js';
 
 // ---------------------------------------------------------------------------
@@ -836,8 +838,8 @@ export const DEFAULT_RETRY_BUDGET_MS: number = CONFIG.llmRetryBudgetMs;
 export class LLMUpstreamOutageError extends Error {
   readonly attempts: number;
   readonly lastStatus?: number;
-  constructor(message: string, attempts: number, lastStatus?: number) {
-    super(message);
+  constructor(message: string, attempts: number, lastStatus?: number, cause?: unknown) {
+    super(message, cause === undefined ? undefined : { cause });
     this.name = 'LLMUpstreamOutageError';
     this.attempts = attempts;
     this.lastStatus = lastStatus;
@@ -929,7 +931,7 @@ function stampHttpError(
  */
 function wrapLlmError(err: unknown): Error {
   const msg = err instanceof Error ? err.message : String(err);
-  const wrapped: HttpError = new Error(`LLM call failed: ${msg}`);
+  const wrapped: HttpError = new Error(`LLM call failed: ${msg}`, { cause: err });
   if (err && typeof err === 'object') {
     const src = err as HttpError;
     if (src.httpStatus !== undefined) wrapped.httpStatus = src.httpStatus;
@@ -1021,9 +1023,9 @@ export async function chatCompletion(
   let longWaits = 0;
   const logger = options?.logger;
   // Also seen by callers that pass no logger.
-  const warn = (message: string): void => {
-    if (logger?.warn) logger.warn(`chatCompletion: ${message}`);
-    else console.warn(`TotalReclaw: ${message}`);
+  const warn = (text: string): void => {
+    if (logger?.warn) logger.warn(`chatCompletion: ${text}`);
+    else console.warn(`TotalReclaw: ${text}`);
   };
 
   // We mutate `activeConfig.baseUrl` in the zai fallback branch so the
@@ -1129,7 +1131,7 @@ export async function chatCompletion(
         // Fail-fast OR last attempt — rethrow.
         if (attempt > 1 || !retryable) {
           if (retryable) {
-            logger?.warn?.(`chatCompletion: giving up after ${attempt} attempts: ${msg.slice(0, 200)}`);
+            logger?.warn?.(`chatCompletion: giving up after ${attempt} attempts: ${llmErrorLabel(err)}`);
           }
           // Structured outage error when the retryable error budget is
           // fully exhausted — lets downstream recognize vs bail silently.
@@ -1138,6 +1140,7 @@ export async function chatCompletion(
               `LLM upstream outage after ${attempt} attempts: ${msg.slice(0, 200)}`,
               attempt,
               lastStatus,
+              err,
             );
           }
         }
@@ -1160,12 +1163,13 @@ export async function chatCompletion(
       // extractor re-queues the batch for the background poller (Part 1.4).
       if (retryAfterMs !== null && retryAfterMs > capMs) {
         logger?.warn?.(
-          `chatCompletion: Retry-After ${retryAfterMs}ms exceeds ${capMs}ms ceiling; surfacing outage after ${attempt} attempts (will re-queue): ${msg.slice(0, 160)}`,
+          `chatCompletion: Retry-After ${retryAfterMs}ms exceeds ${capMs}ms ceiling; surfacing outage after ${attempt} attempts (will re-queue): ${llmErrorLabel(err)}`,
         );
         throw new LLMUpstreamOutageError(
           `LLM upstream outage (Retry-After ${retryAfterMs}ms > ${capMs}ms ceiling after ${attempt} attempts): ${msg.slice(0, 200)}`,
           attempt,
           lastStatus,
+          err,
         );
       }
 
@@ -1174,12 +1178,13 @@ export async function chatCompletion(
       // Respect the cumulative retry-budget cap.
       if (cumulativeDelayMs + delayMs > budgetMs) {
         logger?.warn?.(
-          `chatCompletion: retry budget exhausted (${cumulativeDelayMs}ms used + ${delayMs}ms next > ${budgetMs}ms budget); surfacing outage after ${attempt} attempts: ${msg.slice(0, 160)}`,
+          `chatCompletion: retry budget exhausted (${cumulativeDelayMs}ms used + ${delayMs}ms next > ${budgetMs}ms budget); surfacing outage after ${attempt} attempts: ${llmErrorLabel(err)}`,
         );
         throw new LLMUpstreamOutageError(
           `LLM upstream outage (budget ${budgetMs}ms exhausted after ${attempt} attempts): ${msg.slice(0, 200)}`,
           attempt,
           lastStatus,
+          err,
         );
       }
       cumulativeDelayMs += delayMs;
@@ -1189,11 +1194,11 @@ export async function chatCompletion(
       const waitLabel = retryAfterMs !== null ? `${delayMs}ms (Retry-After honored)` : `${delayMs}ms`;
       if (attempt === 1) {
         logger?.info?.(
-          `chatCompletion: retrying after transient failure (attempt ${attempt}/${attempts}, wait ${waitLabel}): ${msg.slice(0, 160)}`,
+          `chatCompletion: retrying after transient failure (attempt ${attempt}/${attempts}, wait ${waitLabel}): ${llmErrorLabel(err)}`,
         );
       } else {
         logger?.debug?.(
-          `chatCompletion: retry attempt ${attempt}/${attempts} (wait ${waitLabel}): ${msg.slice(0, 160)}`,
+          `chatCompletion: retry attempt ${attempt}/${attempts} (wait ${waitLabel}): ${llmErrorLabel(err)}`,
         );
       }
       await new Promise((resolve) => setTimeout(resolve, delayMs));
@@ -1378,6 +1383,15 @@ export function buildOpenAIRequestBody(
   return body;
 }
 
+/** The host of a base URL, for logs: a proxy may carry its key in the path. */
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return 'unknown';
+  }
+}
+
 async function chatCompletionOpenAI(
   config: LLMClientConfig,
   messages: ChatMessage[],
@@ -1448,7 +1462,7 @@ async function chatCompletionOpenAI(
         }
       };
       warn(
-        `[totalreclaw][llm-client] provider=${config.baseUrl} model=${config.model} ` +
+        `[totalreclaw][llm-client] provider=${hostOf(config.baseUrl)} model=${config.model} ` +
           `returned empty content (status=200). ` +
           `If using z.ai/GLM/OpenAI-compat, check response_format hint is being sent.`,
       );

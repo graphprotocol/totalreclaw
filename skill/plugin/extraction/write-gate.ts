@@ -294,9 +294,12 @@ export interface GateStop {
 /** Copy approved in plan section 10 (OpenClaw rows, `<tool>` = `memory_save`). */
 export const ALREADY_STORED_TEXT = 'This memory is already stored. Nothing was written.';
 
+// A stored memory quoted inside our own words: one line, and it cannot end the quote.
+const quoted = (s: string) => s.replace(/[\s\u0085]+/g, ' ').replace(/"/g, "'").replace(/</g, '&lt;');
+
 export function possibleDuplicateText(existingText: string, factId: string, toolName = 'memory_save'): string {
   return (
-    `A similar memory is already stored: "${existingText}". ` +
+    `A similar memory is already stored: "${quoted(existingText)}". ` +
     `If the new text corrects or updates it, call ${toolName} again with replaces="${factId}". ` +
     'If it is a separate fact, call again with force=true. ' +
     'If it says the same thing, do nothing.'

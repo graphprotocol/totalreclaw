@@ -181,6 +181,33 @@ await check('no log call prints a slice of a text, a title or an entity name', '
 // Log lines that print an error message or a reason. None of them gets memory
 // text or model output; a new one has to be looked at before it is added here.
 const ALLOWED = new Set([
+  "index.ts: *\\n",
+  "index.ts: import failed: *\\n",
+  "index.ts: import status failed: *\\n",
+  "index.ts: import abort failed: *\\n",
+  "cli/tr-cli-export-helper.ts: [warn] subgraph request failed: *\\n",
+  "cli/tr-cli.ts: tr: *\\n",
+  "cli/tr-cli.ts: tr: fatal: *\\n",
+  "pairing/onboarding-cli.ts: \\n*\\n",
+  "pairing/pair-cli-relay.ts: \\nFailed to open relay pairing session: *\\n",
+  "pairing/pair-cli.ts: \\nFailed to create pairing session: *\\n",
+  "index.ts: openclaw totalreclaw upgrade failed: *",
+  "index.ts: *: refused to tombstone *: *",
+  "index.ts: TotalReclaw: import auto-resume failed: *",
+  "index.ts: onboarding --json: scope-address derivation failed: *",
+  "index.ts: relay pair-cli: scope-address derivation failed (will retry lazily): *",
+  "index.ts: pair: scope_address derivation failed (will retry lazily): *",
+  "import/import-runtime.ts: Import plan check failed: *",
+  "memory/explicit-gate.ts: Replace id refused: *",
+  "memory/explicit-gate.ts: Replace existence check failed: *",
+  "pairing/onboarding-cli.ts: pair-only delegation crashed: *",
+  "pairing/pair-cli-relay.ts: pair-cli (relay): scope_address derivation failed (will retry lazily): *",
+  "runtime/format-helpers.ts: TotalReclaw: host autodetect crashed: * — falling back to localhost",
+  "setup/skill-register.ts: TotalReclaw: skill auto-register skipped — could not create *: *",
+  "setup/skill-register.ts: TotalReclaw: skill auto-register failed for *: *",
+  "subgraph/subgraph-search.ts: [TotalReclaw] Subgraph query exception: *",
+  "subgraph/trajectory-poller.ts: extractd: state load failed (resetting): *",
+  "subgraph/trajectory-poller.ts: extractd: state save failed: *",
   "contradiction/contradiction-sync.ts: Contradiction: subgraph query failed for one entity: *",
   "contradiction/contradiction-sync.ts: Contradiction: candidate retrieval failed: *",
   "contradiction/contradiction-sync.ts: Tuning loop: failed to parse feedback.jsonl: *",
@@ -207,9 +234,7 @@ const ALLOWED = new Set([
   "index.ts: native recall: embedding/LSH generation failed (using word-only trapdoors): *",
   "index.ts: TotalReclaw: configureEmbedder failed (will use defaults): *",
   "index.ts: TotalReclaw: embedder prefetch failed (non-fatal \u2014 will retry on first generateEmbedding): *",
-  "index.ts: TotalReclaw: auto-restart SIGUSR1 emit failed (*). ",
   "index.ts: TotalReclaw: could not read OpenClaw profile JSONs (*) \u2014 falling through to env vars",
-  "index.ts: TotalReclaw: /totalreclaw-restart SIGUSR1 emit failed: *",
   "index.ts: message_received tracker write failed: *",
   "index.ts: before_tool_call: state resolution failed: *",
   "index.ts: First-run welcome check failed: *",
@@ -227,9 +252,36 @@ const ALLOWED = new Set([
   "subgraph/trajectory-poller.ts: extractd: poll iteration failed: *",
 ]);
 
+for (const [name, run] of runs) {
+  await check(`${name}: a failed call logs the status, never the provider answer`, 'http=400 type=invalid_request_error', async () => {
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(`{"error":{"type":"invalid_request_error","message":"${TEXT}"}}`, { status: 400 })) as typeof fetch;
+    try {
+      await run();
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+}
+
+await check('no log call in extraction/ or llm/ prints an error message', 'scanned', () => {
+  const bad =
+    /(?:\b(?:console|logger\??|opts\.logger\??)\??\.\w+(?:\?\.)?|\b(?:opts\.|deps\.)?log(?:\?\.)?|\bwarn|\bstderr\.write)\((?:[^()]|\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))*?(?:\.message\b|String\((?:e|err|error|\w+Err)\)|\$\{\s*\w*[Mm](?:sg|essage)\b)/;
+  for (const dir of ['extraction', 'llm']) {
+    for (const f of fs.readdirSync(path.join(import.meta.dirname, dir))) {
+      if (!f.endsWith('.ts') || f.endsWith('.test.ts')) continue;
+      take(`scanned ${f}`);
+      // The one exception: the cut-off error, whose message is fixed text.
+      const src = fs.readFileSync(path.join(import.meta.dirname, dir, f), 'utf-8').replace(/instanceof LLMTruncatedError\) \{\s*warn\(err\.message\);/, '');
+      if (bad.test(src)) take(`error message logged (${SECRET}): ${f}`);
+    }
+  }
+});
+
 await check('every log line with a message or a reason is on the allow list', 'scanned', () => {
   const risky =
-    /(?:\b(?:console|logger\??|api\.logger)\??\.\w+|\b(?:deps\.)?log\??\.?)\([^;]*?\$\{\s*(?:\w*[Mm]sg|\w*[Rr]eason|\w*[Ee]rr(?:or)?\.message)\b[^;]*;/g;
+    /(?:\b(?:console|logger\??|api\.logger)\??\.\w+(?:\?\.)?|\b(?:deps\.)?log(?:\?\.)?|\bstderr\.write)\([^;]*?(?:\$\{\s*(?:\w*[Mm]sg|\w*[Mm]essage|\w*[Rr]eason|\w*[Ee]rr(?:or)?\.message)\b|instanceof\s+Error\s*\?\s*\w+\.message)[^;]*;/g;
   const files = (fs.readdirSync(import.meta.dirname, { recursive: true }) as string[]).filter(
     (f) => f.endsWith('.ts') && !f.endsWith('.test.ts') && !/node_modules|dist|e2e/.test(f),
   );

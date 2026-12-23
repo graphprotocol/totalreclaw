@@ -6,6 +6,7 @@
  */
 
 import { chatCompletion, resolveLLMConfig } from '../llm/llm-client.js';
+import { llmErrorLabel } from '../llm/llm-error-label.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -808,7 +809,7 @@ export async function extractFactsForCompaction(
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    logger?.warn?.(`extractFactsForCompaction: chatCompletion threw: ${msg}`);
+    logger?.warn?.(`extractFactsForCompaction: chatCompletion threw: ${llmErrorLabel(err)}`);
     throw new ExtractionFailedError(failureReason(msg));
   }
 
@@ -1539,8 +1540,7 @@ export async function comparativeRescoreV1(
       logger,
     });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    logger?.warn?.(`comparativeRescoreV1: chatCompletion threw: ${msg}`);
+    logger?.warn?.(`comparativeRescoreV1: chatCompletion threw: ${llmErrorLabel(err)}`);
     return facts.map((f) => ({ ...f, volatility: defaultVolatility(f) }));
   }
 
@@ -1664,7 +1664,7 @@ export async function extractFacts(
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    logger?.warn?.(`extractFacts: chatCompletion threw: ${msg}`);
+    logger?.warn?.(`extractFacts: chatCompletion threw: ${llmErrorLabel(err)}`);
     throw new ExtractionFailedError(failureReason(msg));
   }
 
