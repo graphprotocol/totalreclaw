@@ -257,7 +257,7 @@ test('a claim that vanishes while it is read does not move on to the next number
 });
 
 test('a claim without a process id above 0 is not live', () => {
-  for (const [i, content] of ['', '-1 x', '0 x', 'abc x', '1.5 x'].entries()) {
+  for (const [i, content] of ['-1 x', '0 x', 'abc x', '1.5 x'].entries()) {
     fs.writeFileSync(path.join(tmpDir, `p-${i}.claim.1`), content);
     const claim = claimImport(`p-${i}`);
     assert.ok(claim, `content "${content}"`);
@@ -471,4 +471,87 @@ test('import status leaves a stale-looking import that a live copy runs', async 
   assert.equal(dead.stale, true);
   assert.equal(readImportState('s-1')!.status, 'failed');
   assert.deepEqual(fs.readdirSync(tmpDir), ['s-1.json'], 'the claim is released');
+});
+
+test('a claim taken over while the old one changes is given up', () => {
+  const old = path.join(tmpDir, 't-9.claim.1');
+  const dead = String(2 ** 22 + 1);
+  for (const change of [
+    () => fs.writeFileSync(old, `${process.ppid} newer`), // released and taken again
+    () => fs.rmSync(old), // released
+  ]) {
+    fs.writeFileSync(old, dead);
+    const real = fsDefault.linkSync;
+    fsDefault.linkSync = ((from: fs.PathLike, to: fs.PathLike) => {
+      change();
+      real(from, to);
+    }) as typeof fsDefault.linkSync;
+    syncBuiltinESMExports();
+    try {
+      assert.equal(claimImport('t-9'), null);
+      assert.deepEqual(fs.readdirSync(tmpDir).filter((f) => f !== 't-9.claim.1'), []);
+    } finally {
+      fsDefault.linkSync = real;
+      syncBuiltinESMExports();
+    }
+    fs.rmSync(old, { force: true });
+  }
+});
+
+test('a claim is refreshed only while the import moves', () => {
+  const realSetInterval = globalThis.setInterval;
+  const realNow = Date.now;
+  let refresh: (() => void) | undefined;
+  globalThis.setInterval = ((fn: () => void) => {
+    refresh = fn;
+    return { unref: () => {} };
+  }) as unknown as typeof setInterval;
+  try {
+    const claim = claimImport('g-1')!;
+    const file = path.join(tmpDir, 'g-1.claim.1');
+    const age = () => {
+      const then = new Date(realNow() - 10 * 60_000);
+      fs.utimesSync(file, then, then);
+    };
+    const refreshed = () => realNow() - fs.statSync(file).mtimeMs < 60_000;
+    age();
+    Date.now = () => realNow() + 59 * 60_000;
+    refresh!();
+    Date.now = realNow;
+    assert.ok(refreshed(), 'refreshed within the hour');
+    age();
+    Date.now = () => realNow() + 61 * 60_000;
+    refresh!();
+    assert.ok(!refreshed(), 'nothing moved for an hour');
+    claim.progress();
+    refresh!();
+    Date.now = realNow;
+    assert.ok(fs.statSync(file).mtimeMs > realNow() - 60_000, 'it moves again');
+    claim.release();
+  } finally {
+    Date.now = realNow;
+    globalThis.setInterval = realSetInterval;
+  }
+});
+
+test('the chunk loop reports progress for every chunk', () => {
+  const source = fs.readFileSync(new URL('./import-runtime.ts', import.meta.url), 'utf-8');
+  assert.match(source, /for \(let i = 0; i < chunks\.length; i\+\+\) \{\s*claim\?\.progress\(\);/);
+});
+
+test('an empty claim file that is new counts as live', () => {
+  const file = path.join(tmpDir, 'e-1.claim.1');
+  fs.writeFileSync(file, '');
+  assert.equal(claimImport('e-1'), null);
+  const then = new Date(Date.now() - 60_000);
+  fs.utimesSync(file, then, then);
+  const claim = claimImport('e-1');
+  assert.ok(claim, 'an old empty claim is not live');
+  claim.release();
+});
+
+test('import status refuses an empty id', async () => {
+  writeImportState(makeState({ import_id: 'v-1' }));
+  const result = await handleImportStatus({ import_id: '' }, logger);
+  assert.match(String(result.error), /Invalid import id/);
 });

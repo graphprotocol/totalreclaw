@@ -407,6 +407,7 @@ function hasSmartImportSupport(): boolean {
 async function runSmartImportPipeline(
   chunks: import('../import-adapters/types.js').ConversationChunk[],
   logger: { info: (msg: string) => void; warn: (msg: string) => void },
+  progress: () => void = () => {},
 ): Promise<SmartImportContext | null> {
   // Guard: WASM must have smart import functions
   if (!hasSmartImportSupport()) {
@@ -441,6 +442,7 @@ async function runSmartImportPipeline(
     const partials: unknown[] = [];
 
     for (let i = 0; i < summaries.length; i += PROFILE_BATCH_SIZE) {
+      progress();
       const batch = summaries.slice(i, i + PROFILE_BATCH_SIZE);
       const prompt = wasm.buildProfileBatchPrompt(JSON.stringify(batch));
       const response = await chatCompletion(llmConfig, [
@@ -505,6 +507,7 @@ async function runSmartImportPipeline(
     const TRIAGE_BATCH_SIZE = 50;
 
     for (let i = 0; i < summaries.length; i += TRIAGE_BATCH_SIZE) {
+      progress();
       const batch = summaries.slice(i, i + TRIAGE_BATCH_SIZE);
       const triagePrompt = wasm.buildTriagePrompt(profileJson, JSON.stringify(batch));
       const triageResponse = await chatCompletion(llmConfig, [
@@ -712,11 +715,12 @@ async function handleChunkImport(
   let storeError: string | undefined;
 
   // --- Smart Import: Profile + Triage ---
-  const smartCtx = await runSmartImportPipeline(chunks, logger);
+  const smartCtx = await runSmartImportPipeline(chunks, logger, () => claim?.progress());
 
   const CHECKPOINT_EVERY = 25; // write state file every N chunks
 
   for (let i = 0; i < chunks.length; i++) {
+    claim?.progress();
     // Another process took the import over (this one was silent too long).
     if (claim && !claim.stillMine()) {
       logger.warn(`Import ${importId}: another process runs this import now, stopping`);
@@ -789,7 +793,7 @@ async function handleChunkImport(
     }
 
     // Checkpoint state file periodically so _import_status reflects live progress.
-    if (importId && chunksProcessed % CHECKPOINT_EVERY === 0) {
+    if (importId && chunksProcessed % CHECKPOINT_EVERY === 0 && (!claim || claim.stillMine())) {
       const liveState = readImportState(importId);
       if (liveState) {
         const estimatedBatches = liveState.batch_total || 1;
@@ -875,6 +879,8 @@ export async function handleImportStatus(
   logger: OpenClawPluginApi['logger'],
 ): Promise<Record<string, unknown>> {
   const importId = params.import_id as string | undefined;
+
+  if (importId === '') return { error: 'Invalid import id. Use the id that `import status` shows.' };
 
   let state: ImportState | null;
   if (importId) {

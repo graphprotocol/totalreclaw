@@ -114,6 +114,10 @@ export function readImportState(importId: string): ImportState | null {
 
 const CLAIM_REFRESH_MS = 30_000;
 const CLAIM_STALE_MS = 5 * 60_000;
+/** An import that has not moved for this long is no longer refreshed. */
+const CLAIM_IDLE_MS = 60 * 60_000;
+/** A claim without hard links is empty for a moment after it appears. */
+const CLAIM_WRITING_MS = 10_000;
 /** Claim file to the content this process wrote in it. */
 const heldClaims = new Map<string, string>();
 
@@ -130,14 +134,19 @@ export function importFileGone(state: ImportState): boolean {
 export interface ImportClaim {
   /** False once another process has taken the import over. */
   stillMine(): boolean;
+  /** The import moved. */
+  progress(): void;
   release(): void;
 }
 
 /** 'gone' when the file was removed while we read it. */
 function claimState(file: string): 'live' | 'dead' | 'gone' {
   try {
-    if (Date.now() - fs.statSync(file).mtimeMs > CLAIM_STALE_MS) return 'dead';
-    const pid = Number(fs.readFileSync(file, 'utf-8').split(' ')[0]);
+    const age = Date.now() - fs.statSync(file).mtimeMs;
+    if (age > CLAIM_STALE_MS) return 'dead';
+    const content = fs.readFileSync(file, 'utf-8');
+    if (content === '' && age < CLAIM_WRITING_MS) return 'live';
+    const pid = Number(content.split(' ')[0]);
     if (!Number.isInteger(pid) || pid <= 0) return 'dead';
     // A restarted gateway can get its old process id back.
     if (pid === process.pid) return heldClaims.has(file) ? 'live' : 'dead';
@@ -183,10 +192,19 @@ export function claimImport(importId: string): ImportClaim | null {
       .filter((f) => f.startsWith(prefix))
       .map((f) => Number(f.slice(prefix.length)))
       .sort((a, b) => a - b);
+  const read = (n: number): string | null => {
+    try {
+      return fs.readFileSync(file(n), 'utf-8');
+    } catch {
+      return null;
+    }
+  };
   let old = numbers();
   let last = old[old.length - 1] ?? 0;
   // The newest claim can be released while we read it: list again.
+  let seen: string | null = null;
   for (let tries = 0; last; tries++) {
+    seen = read(last);
     const state = claimState(file(last));
     if (state === 'live') return null;
     if (state === 'dead') break;
@@ -206,13 +224,22 @@ export function claimImport(importId: string): ImportClaim | null {
     }
   };
   if (!createClaim(mine, content)) return null;
+  // Only the dead claim that we saw is taken over. If it changed meanwhile,
+  // another copy was here: give ours up.
+  if (last && (read(last) !== seen || claimState(file(last)) !== 'dead')) {
+    fs.rmSync(mine, { force: true });
+    return null;
+  }
   for (const n of old) fs.rmSync(file(n), { force: true });
   heldClaims.set(mine, content);
+  let movedAt = Date.now();
   const timer = setInterval(() => {
     if (!isMine()) {
       clearInterval(timer);
       return;
     }
+    // A hung import must become stale.
+    if (Date.now() - movedAt > CLAIM_IDLE_MS) return;
     try {
       const now = new Date();
       fs.utimesSync(mine, now, now);
@@ -225,6 +252,9 @@ export function claimImport(importId: string): ImportClaim | null {
     stillMine: () => {
       const all = numbers();
       return all[all.length - 1] === next && isMine();
+    },
+    progress: () => {
+      movedAt = Date.now();
     },
     release: () => {
       clearInterval(timer);
