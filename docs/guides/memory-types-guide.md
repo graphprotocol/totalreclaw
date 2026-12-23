@@ -63,7 +63,7 @@ A future-facing intent — something you are going to do.
 
 - "I'll ship v2 on Friday."
 - "I'm going to start training for a marathon next month."
-- "I'll call the dentist tomorrow."
+- "I'll call the dentist tomorrow." (In Hermes, automatic extraction saves the calendar date, not "tomorrow".)
 
 A `commitment` about an event that already happened becomes an `episode` (see below).
 
