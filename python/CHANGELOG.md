@@ -28,6 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The import of the old plaintext queue will be removed in Hermes 2.9.0. Lines it cannot use are kept sealed.
   - The queue is now bounded: 500 batches and 8 MiB; the oldest are dropped with a warning. Before, it had no limit.
   - State files are 0600. A state directory the client creates is 0700; an existing one keeps its mode.
+### Added
+
+- **`totalreclaw doctor` says whether the connection to the relay can be post-quantum (#925).** Its first line reports whether the interpreter's OpenSSL (3.5 or newer) can offer `X25519MLKEM768`; the connection uses it only if the relay offers it too. On an older OpenSSL the client also logs one INFO line per process (`TOTALRECLAW_TLS_NOTICE=0` silences it). An advisory: nothing is blocked and the exit code does not change. Guide: `docs/guides/hermes-setup.md`, "Post-quantum TLS".
+- **`totalreclaw doctor` warns when the credentials file is plaintext (#924).** An agent with a shell or file tool can read it. It looks at every field that can hold a secret, and names older copies beside the file (`credentials.json.bak`, `.unreadable-<time>`) that hold one. The warning also says that the keychain or a secret provider does not fully protect against an agent that runs as your user. The exit code does not change.
 
 ### Changed
 

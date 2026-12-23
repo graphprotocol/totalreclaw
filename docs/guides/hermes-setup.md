@@ -476,6 +476,38 @@ If the user asks for a specific model to extract or store memories, call `totalr
 
 ---
 
+## Post-quantum TLS
+
+The connection to the relay can use the hybrid post-quantum key exchange
+`X25519MLKEM768`. This protects what travels over that connection against
+someone who records it now and breaks it with a quantum computer later. Stored
+memories are already encrypted with symmetric keys, so this is not urgent for
+them.
+
+The Python client uses the OpenSSL that its interpreter is linked to. OpenSSL
+3.5 or newer offers the hybrid group by default. With an older OpenSSL, assume
+that the connection uses classical TLS. Everything else works the same.
+
+**Check:** run `totalreclaw doctor` with the Python that runs Hermes. The first
+line says what that Python's OpenSSL can offer. The connection uses the hybrid
+group only if the relay, or the proxy in front of it, offers it too.
+The client also logs one line per process on an older OpenSSL;
+`TOTALRECLAW_TLS_NOTICE=0` silences it. The check reads the library version
+only. A system crypto policy can still remove the group.
+
+**Fix,** in order of preference:
+
+1. Use an operating system that ships OpenSSL 3.5 or newer, for example Debian
+   13 or Ubuntu 26.04.
+2. Run Hermes on a uv-managed Python (`uv python install 3.13`), which brings
+   its own OpenSSL 3.5.
+3. In a container, use a base image with OpenSSL 3.5 or newer. Check it with
+   `python -c "import ssl; print(ssl.OPENSSL_VERSION)"`.
+
+Do not disable certificate verification or replace the TLS library to get this.
+
+---
+
 ## Memory provider modes
 
 Two TotalReclaw paths exist into Hermes; they coexist but serve different surfaces.
