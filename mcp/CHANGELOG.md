@@ -4,10 +4,16 @@
 
 ### Fixed
 - **Automatic extraction works with current Claude models ([#917](https://github.com/graphprotocol/totalreclaw/issues/917)).** With the Anthropic API format, every model gets the same rule (there is no list of models, so this also covers Anthropic-compatible third-party endpoints): no `temperature` and no `thinking` field is sent, and `max_tokens` is at least 16,000, because current models think before they answer and thinking counts toward that limit. A reply that is cut off at the limit is now an error in the log (model and limit, no memory text), not an empty result. The trajectory poller keeps the messages and tries again with its usual backoff. With an OpenAI-format API, `temperature` is also left out for models whose name contains "claude" and for OpenAI reasoning models (`o*`, `gpt-5*`, in upper or lower case). Without `temperature: 0` the model's wording can differ more between runs; the store-time near-duplicate check covers this. A `stop_reason` of `model_context_window_exceeded` is the same error. A `refusal` is logged as one warning with that reason code; the answer is handled as before. On an OpenAI-format API (OpenRouter), a model whose name contains "claude" gets the same 16,000 minimum, and `finish_reason: "length"` is a failed call. If the higher limit gets a 402 (not enough credit for it), the request is sent once more with the old limit. A call to a Claude model (the Anthropic API format, or a name that contains "claude") now waits 120 seconds instead of 30. A call that waited more than 30 seconds, whether it ended in a timeout or a slow 429, 502, 503 or 504, is repeated once at most.
+
+- **Pin and unpin keep the original `created_at` (#954).** They stamped the memory with the time of the change. Retype and set-scope now also keep the date of memories in a pre-v1 format. The new row's public outer timestamp is the old row's `createdAt` from the subgraph, never the date in the encrypted blob. Retype and set-scope keep the entity search tags, and the confidence and entities of pre-v1 memories. Pin, unpin, retype and set-scope keep `embedding_model_id` and the fields of v1 memories marked "1.x".
+
 - **A fresh `npm install` in `mcp/` loads again.** The `overrides.permissionless.ox` pin held `ox` at 0.14, and current `viem` releases need 0.16, so tests failed with `Cannot find module 'ox/MlDsa65'`. The override is removed. It only affected installs of this folder, not installs of the published package.
 
 ### Changed
 - Raise the viem minimum to 2.57.18.
+
+### Security
+- **The client signs only a sponsored call that it built itself.** A write stops, and nothing is signed, if the finished operation has no paymaster address.
 
 ## [3.8.0] - 2026-12-16
 

@@ -16,14 +16,13 @@ import { TOMBSTONE_BLOB_HEX, type RecentWriteInput } from '../subgraph/recent-wr
 import { encodeFactProtobuf } from '../subgraph/store.js';
 import { liveDecayScore } from '../subgraph/decay.js';
 import {
-  MEMORY_CLAIM_V1_SCHEMA_VERSION,
   VALID_MEMORY_TYPES_V1,
   type MemoryTypeV1,
   type MemorySource,
   type MemoryScope,
   type MemoryVolatility,
 } from '../v1-types.js';
-import { buildV1ClaimBlob, type PinStatus } from '../claims-helper.js';
+import { buildV1ClaimBlob, publicDate, isV1RewriteBlob, type PinStatus } from '../claims-helper.js';
 import type { MemoryEntityV1 } from '../v1-types.js';
 import { rethrowIfQuota, shortErrorMessage, logWriteError } from './write-errors.js';
 import { pinConfirmation, pinConfirmTokenSchema, type PinConfirmInput, type PinConfirmationFields } from '../pin-confirm.js';
@@ -174,6 +173,22 @@ export interface MetadataOpResult extends Partial<PinConfirmationFields> {
   partial?: boolean;
 }
 
+/** Entities of a v0 short-key blob (`{n, tp, r}`) in the v1 shape. */
+function v0Entities(raw: unknown): MemoryEntityV1[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: MemoryEntityV1[] = [];
+  for (const e of raw as Array<{ n?: unknown; tp?: unknown; r?: unknown } | null>) {
+    if (typeof e?.n !== 'string' || !e.n) continue;
+    const entity: MemoryEntityV1 = {
+      name: e.n,
+      type: (typeof e.tp === 'string' ? e.tp : 'concept') as MemoryEntityV1['type'],
+    };
+    if (typeof e.r === 'string' && e.r) entity.role = e.r;
+    out.push(entity);
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 /**
  * Parse a decrypted blob into a MemoryClaimV1-shaped object. Handles three
  * input formats:
@@ -203,6 +218,8 @@ export function extractV1Fields(decrypted: string): {
   metadata?: Record<string, unknown>;
   /** Top-level `agent_name` provenance label (string passthrough). */
   agentName?: string;
+  /** Embedder identity tag (string passthrough). */
+  embeddingModelId?: string;
 } {
   try {
     const decodedClaim = JSON.parse(decrypted) as Record<string, unknown>;
@@ -210,13 +227,7 @@ export function extractV1Fields(decrypted: string): {
     // v1 canonical path — presence of top-level text+type (closed enum) is
     // the signature; `schema_version` is omitted when equal to the default
     // (Rust `skip_serializing_if`), so we don't require it.
-    if (
-      typeof decodedClaim.text === 'string' &&
-      typeof decodedClaim.type === 'string' &&
-      (VALID_MEMORY_TYPES_V1 as readonly string[]).includes(String(decodedClaim.type)) &&
-      (typeof decodedClaim.schema_version !== 'string' ||
-        decodedClaim.schema_version === MEMORY_CLAIM_V1_SCHEMA_VERSION)
-    ) {
+    if (isV1RewriteBlob(decodedClaim)) {
       return {
         text: String(decodedClaim.text),
         type: (VALID_MEMORY_TYPES_V1 as readonly string[]).includes(String(decodedClaim.type))
@@ -241,6 +252,10 @@ export function extractV1Fields(decrypted: string): {
         expiresAt: typeof decodedClaim.expires_at === 'string' ? decodedClaim.expires_at : undefined,
         agentName:
           typeof decodedClaim.agent_name === 'string' && decodedClaim.agent_name ? decodedClaim.agent_name : undefined,
+        embeddingModelId:
+          typeof decodedClaim.embedding_model_id === 'string' && decodedClaim.embedding_model_id
+            ? decodedClaim.embedding_model_id
+            : undefined,
         metadata:
           decodedClaim.metadata && typeof decodedClaim.metadata === 'object' && !Array.isArray(decodedClaim.metadata)
             ? (decodedClaim.metadata as Record<string, unknown>)
@@ -267,8 +282,11 @@ export function extractV1Fields(decrypted: string): {
         source: 'user-inferred',
         importance:
           typeof decodedClaim.i === 'number' ? Math.max(1, Math.min(10, Math.round(decodedClaim.i))) : undefined,
+        confidence: typeof decodedClaim.cf === 'number' ? Math.max(0, Math.min(1, decodedClaim.cf)) : undefined,
+        entities: v0Entities(decodedClaim.e),
         // v0 canonical blobs mark a pin with st === 'p' (same as the pin tool's reader).
         pinStatus: decodedClaim.st === 'p' ? 'pinned' : undefined,
+        createdAt: typeof decodedClaim.ea === 'string' ? decodedClaim.ea : undefined,
       };
     }
 
@@ -292,6 +310,7 @@ export function extractV1Fields(decrypted: string): {
         type: typeLegacyToV1[legacyType] ?? 'claim',
         source: 'user-inferred',
         importance: Math.max(1, Math.min(10, Math.round(impFloat * 10))),
+        createdAt: typeof meta.created_at === 'string' ? meta.created_at : undefined,
       };
     }
   } catch {
@@ -313,13 +332,14 @@ export function extractV1Fields(decrypted: string): {
  */
 export function carriedFields(
   e: ReturnType<typeof extractV1Fields>,
-): Pick<Parameters<typeof buildV1ClaimBlob>[0], 'pinStatus' | 'entities' | 'expiresAt' | 'metadata' | 'agentName'> {
+): Pick<Parameters<typeof buildV1ClaimBlob>[0], 'pinStatus' | 'entities' | 'expiresAt' | 'metadata' | 'agentName' | 'embeddingModelId'> {
   return {
     pinStatus: e.pinStatus,
     entities: e.entities,
     expiresAt: e.expiresAt,
     metadata: e.metadata,
     agentName: e.agentName,
+    embeddingModelId: e.embeddingModelId,
   };
 }
 
@@ -403,9 +423,10 @@ export async function executeMetadataOp<T>(
 
   // 4. Build new v1 blob with the override
   let newBlobPlain: string;
+  const timestamp = publicDate(existing.createdAt, new Date().toISOString());
   try {
     const input = buildOverride(extracted, nextValue);
-    newBlobPlain = buildV1ClaimBlob(input);
+    newBlobPlain = buildV1ClaimBlob({ ...input, createdAt: input.createdAt ?? timestamp });
   } catch (err) {
     return {
       success: false,
@@ -430,7 +451,7 @@ export async function executeMetadataOp<T>(
   //    new fact id so it's findable in recall).
   let trapdoors: { blindIndices: string[]; encryptedEmbedding?: string };
   try {
-    trapdoors = await deps.generateIndices(extracted.text, []);
+    trapdoors = await deps.generateIndices(extracted.text, (extracted.entities ?? []).map((e) => e.name).filter(Boolean));
   } catch {
     trapdoors = { blindIndices: [] };
   }
@@ -451,7 +472,8 @@ export async function executeMetadataOp<T>(
   const newFactId = crypto.randomUUID();
   const newPayload: FactPayloadMinimal = {
     id: newFactId,
-    timestamp: new Date().toISOString(),
+    // The old row's public createdAt: the subgraph's "originally created" (#954).
+    timestamp,
     owner: deps.owner,
     encryptedBlob: newBlobHex,
     blindIndices: trapdoors.blindIndices,
