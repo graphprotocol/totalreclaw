@@ -808,13 +808,15 @@ async function getClient(): Promise<TotalReclaw> {
     return clientState.client;
   }
 
+  const credentialsPath = process.env.TOTALRECLAW_CREDENTIALS_PATH || '/workspace/.totalreclaw/credentials.json';
+  // The file is read first: `client.init()` downloads the embedding model on a
+  // first run (~344 MB), and a broken file is reported without it (#980).
+  const credentials = (await credentialsExist(credentialsPath)) ? await loadCredentials(credentialsPath) : undefined;
+
   const client = new TotalReclaw({ serverUrl: SERVER_URL });
   await client.init();
 
-  const credentialsPath = process.env.TOTALRECLAW_CREDENTIALS_PATH || '/workspace/.totalreclaw/credentials.json';
-
-  if (await credentialsExist(credentialsPath)) {
-    const credentials = await loadCredentials(credentialsPath);
+  if (credentials) {
     await client.login(credentials.userId, MASTER_PASSWORD || 'default-password', credentials.salt);
     clientState.userId = credentials.userId;
     clientState.salt = credentials.salt;
