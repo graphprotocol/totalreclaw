@@ -18,9 +18,11 @@ const OWNER = `0x${'ab'.repeat(20)}`;
 const SCUBA = 'User wants to get a scuba diving certification';
 const id = (n: number) => `${n.toString(16).padStart(8, '0')}-1111-4222-8333-444455556666`;
 
-// The submit code waits for a receipt in real time; do not.
+// The submit code waits for a receipt in real time; do not. Its limit on the
+// whole wait (minutes) stays real, or it would end every wait at once.
 const realTimeout = globalThis.setTimeout;
-globalThis.setTimeout = ((fn: () => void, _ms?: number) => realTimeout(fn, 0)) as typeof setTimeout;
+globalThis.setTimeout = ((fn: () => void, ms?: number) =>
+  realTimeout(fn, (ms ?? 0) >= 120_000 ? ms : 0)) as typeof setTimeout;
 
 type Mode = 'ok' | 'no receipt' | 'revert' | 'quota' | 'too big' | 'send lost' | 'send refused';
 
