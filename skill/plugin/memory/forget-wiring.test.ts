@@ -10,6 +10,7 @@ const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf
 const index = read('../index.ts');
 const cli = read('../cli/tr-cli.ts');
 const deps = read('./forget-deps.ts');
+const tools = read('./tools.ts');
 
 const wiring: Array<[string, string, RegExp]> = [
   ['extraction screens its facts', index, /facts = guard\.screen\(facts\);/],
@@ -18,23 +19,29 @@ const wiring: Array<[string, string, RegExp]> = [
   ['the batch is sent guarded', index, /await sendGuarded\(\{\s*guard,/],
   ['memory_save asks', index, /guardedStore\(saveTool, forgottenList,/],
   ['memory_save hands on what was asked about', read('./native-store.ts'), /ctx\.gate \? \{ skipStoreGate: true, \.\.\.asked \} : asked\)/],
+  ['one count line for what automatic extraction left out', index, /if \(guard\.leftOut > 0 && sourceOverride !== 'explicit'\) \{\s*logger\.info\(`forget check: left out \$\{guard\.leftOut\} extracted memories`\);/],
   ['extraction gets what was asked about', index, /writeGuard\(forgottenList\(\), opts\?\.askedIds\)/],
   ['the digest store is stopped by a forget', index, /beforeSend: digestStop\(forgottenList, canonicalClaimJson\),/],
   ['tr pin, retype and set_scope check the list', cli, /guardCuration\(buildCurationDeps\(ctx\), new RecentWrites\(\), ctx\.forgotten\)/],
-  ['pin and retype check at the send', index, /submitFactBatchOnChain\(payloads, config, \{ beforeSend \}\)/],
-  ['the same for the tr commands', cli, /submitFactBatchOnChain\(payloads, config, \{ beforeSend \}\)/],
+  ['pin and retype check at the send', index, /await submitAsOne\(payloads, config, beforeSend\)/],
+  ['the same for the tr commands', cli, /await submitAsOne\(payloads, config, beforeSend\)/],
   ['tr remember checks again before the send', cli, /submitFactBatchOnChain\(\[protobuf\], config, \{\s*beforeSend:/],
   ['memory_forget uses the saved list', index, /list: forgottenList\(\) \?\? undefined,/],
   ['the digest is not used after a forget', index, /forgottenAt: forgottenList\(\)\?\.changedAt,/],
   ['the digest is compiled without forgotten rows', index, /forgotten: forgottenRows\(forgottenList\(\)\),/],
-  ['automatic recall leaves forgotten and just removed rows out', index, /recallForgot\?\.has\(at\) \|\| recentWrites\.hides\([^\n]*toPayloadId/],
+  ['automatic recall leaves forgotten and just removed rows out', index, /justRemoved\([^\n]*recentWrites\)\) continue;[\s\S]*?\(id\) => recallBlobs\.get\(id\) \?\? ''/],
   ['the existing-memories block hides them', index, /hiddenRows\(subgraphOwner \|\| userId, rows, forgottenList\(\), recentWrites\)/],
-  ['search hides them', index, /hiddenRows\(subgraphOwner \|\| userId!, rows, forgottenList\(\), recentWrites\)/],
+  ['search hides them', index, /justRemoved\([^\n]*recentWrites\)\) continue;[\s\S]*?\(id\) => blobs\.get\(id\) \?\? ''/],
   ['get hides it', index, /hiddenRows\(subgraphOwner, \[row\], forgottenList\(\), recentWrites\)/],
   ['pin and retype see the saved list', index, /\}, recentWrites, forgottenList\(\)\);/],
   ['the batch write can be stopped', index, /submitFactBatchOnChain\(pendingPayloads, batchConfig, \{ beforeSend \}\)/],
   ['tr remember refuses', cli, /ctx\.forgotten\.size > 0 && checkWrite\(guardCore\(\), text, null, ctx\.forgotten\.entries\(\)\)\) \{\s*die\(/],
   ['tr forget uses the saved list', cli, /list: ctx\.forgotten,/],
+  ['the digest read fails loudly', index, /searchSubgraphBroadened\(o, n, a, \{ strict: true \}\)/],
+  ['a forgotten reason is left out before the blob is built', index, /guard\.withoutForgottenReason\(/],
+  ['the curate tool passes the note on', tools, /message \+= ` \$\{result\.forgotten_check\}`/],
+  ['the tr commands print the note', cli, /if \(result\.forgotten_check\) log\(result\.forgotten_check\)/],
+  ['tr remember says when the list cannot be read', cli, /const checkOff = ctx\.forgotten\.unreadable \? CHECK_OFF : undefined/],
   ['an unsaved list is not complete', deps, /listSaved: \(\) => !a\.list \|\| \(a\.list\.flush\(\) && !a\.list\.unreadable\),/],
 ];
 

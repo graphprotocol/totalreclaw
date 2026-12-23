@@ -76,6 +76,7 @@ import { fileURLToPath } from 'node:url';
 import {
   captureLock,
   lockPathFor,
+  LOCK_STALE_MS,
   POLL_HUNG_MS,
   readCaptureState,
   rememberPlaces,
@@ -198,6 +199,8 @@ const STATE_FILE = path.join(os.homedir(), '.totalreclaw', 'extract-state.json')
  * re-scanned, and skip the extraction path entirely.
  */
 const STALE_TRAJECTORY_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+/** A session that began this long before the last renewal of a replaced holder counts as new. */
+const TAKEOVER_MARGIN_MS = 60_000;
 
 /**
  * Module-global handle to the currently-running poller (rc.20, #402).
@@ -278,13 +281,16 @@ export function startTrajectoryPoller(
   let initialTimeout: ReturnType<typeof setTimeout> | undefined;
 
   let stopped = false;
-  /**
-   * Since when the poller reads: its start, or the first poll after a time in
-   * which it did not (not paired, no model, another program read). Only a
-   * session that began later is read from its beginning (#929). Null: not
-   * reading.
-   */
-  let since: number | null = Date.now();
+  // Only a session that began after `since` is read from its beginning (#929):
+  // the start of this poller at first, later when it started to read again.
+  let since = Date.now();
+  let readBefore = false;
+  // Not paired, an import or no model since the last read.
+  let blocked = false;
+  // When the holder that this poller replaced last renewed its lock.
+  let replacedAt: number | undefined;
+  // A running program takes over at most this long after that renewal.
+  const takeoverMs = LOCK_STALE_MS + 2 * pollIntervalMs;
   /** The positions, read once after the lock was taken. */
   let marks: PollerState | null = null;
   /** The last save failed: no model call until one works. */
@@ -297,12 +303,6 @@ export function startTrajectoryPoller(
     unsaved = !saveState(stateFile, state, deps.logger, lock.isMine);
     return !unsaved;
   };
-  /** Not reading: what is said now stays out. */
-  const pause = (): void => {
-    since = null;
-    marks = null;
-  };
-
   /** Gives every session file that has none a position, and saves at once. */
   const markFiles = (state: PollerState, files: string[], from: number): boolean => {
     const unmarked = files.filter((file) => !state[file]);
@@ -320,7 +320,7 @@ export function startTrajectoryPoller(
   const stop = (): void => {
     // A session that began since the last poll must not look, at the next
     // start, like one that was held while the poller was off.
-    if (!stopped && since !== null && marks && lock.isMine()) markFiles(marks, findTrajectoryFiles(), since);
+    if (!stopped && !blocked && marks && lock.isMine()) markFiles(marks, findTrajectoryFiles(), since);
     stopped = true;
     if (timer) clearInterval(timer);
     if (initialTimeout) clearTimeout(initialTimeout);
@@ -360,24 +360,50 @@ export function startTrajectoryPoller(
       }
       await deps.ensureInitialized();
       if (deps.isPairingPending() || deps.hasModel?.() === false) {
-        pause();
+        blocked = true;
+        marks = null;
         lock.release();
         return;
       }
       // Lost since the last poll: the positions may be another program's by now.
-      if (marks && !lock.isMine()) pause();
+      if (marks && !lock.isMine()) marks = null;
       if (!lock.take()) {
-        pause();
+        marks = null;
         return;
       }
-      since ??= Date.now();
-      if (deps.isImportActive()) return;
+      replacedAt = lock.replaced() ?? replacedAt;
+      if (deps.isImportActive()) {
+        blocked = true;
+        return;
+      }
+      if (!marks || blocked) {
+        // After a crash, a session that began just then is read from its start.
+        // Else, and after a time of not reading, what was said stays out.
+        if (blocked) since = Date.now();
+        else if (replacedAt !== undefined && Date.now() - replacedAt <= takeoverMs) since = replacedAt - TAKEOVER_MARGIN_MS;
+        else if (readBefore) since = Date.now();
+        if (!unsaved) marks = null; // read again
+      }
+      blocked = false;
 
       marks ??= loadState(stateFile, deps.logger) ?? null;
       if (!marks) return;
+      readBefore = true;
       const state = marks;
       const files = findTrajectoryFiles();
       if (!markFiles(state, files, since)) return;
+      // A window another reader stored in part is not extracted again: its
+      // facts that are left were in that program's memory only.
+      let dropped = 0;
+      for (const [file, entry] of Object.entries(state)) {
+        if (!entry.waiting?.partly) continue;
+        state[file] = { offset: entry.waiting.end, seq: entry.waiting.endSeq, turnsAccum: 0 };
+        dropped += entry.waiting.count;
+      }
+      if (dropped > 0) {
+        deps.logger.warn(`extractd: gave up on ${dropped} waiting facts of another reader`);
+        if (!save(state)) return;
+      }
       if (files.length === 0) return;
 
       // The hook reads these turns. Keep the lock, so that no other program
@@ -389,6 +415,7 @@ export function startTrajectoryPoller(
           try {
             const { newOffset } = parseNewMessages(file, state[file].offset);
             if (newOffset === state[file].offset) continue;
+            rememberPlaces(file, state[file].offset, newOffset);
             state[file] = { offset: newOffset, turnsAccum: 0 };
             moved = true;
           } catch (err) {
@@ -422,6 +449,7 @@ export function startTrajectoryPoller(
         if (Date.now() - stat.mtimeMs > STALE_TRAJECTORY_AGE_MS) {
           if (state[file].offset < stat.size) {
             deps.logger.info(`extractd: ${path.basename(file)} is older than 7 days; ${stat.size - state[file].offset} bytes not read`);
+            rememberPlaces(file, stat.size, stat.size);
             state[file] = { offset: stat.size, turnsAccum: 0 };
             stateChanged = true;
           }
@@ -432,7 +460,7 @@ export function startTrajectoryPoller(
         let ready = false;
         while (extractionsThisPoll < MAX_EXTRACTIONS_PER_POLL && !stopped && !unsaved) {
           // Again just before the read: OpenClaw may have cut the file (#1035).
-          if (updateMarks(state, [file], since) && !save(state)) break;
+          if (updateMarks(state, [file], since, true) && !save(state)) break;
           const lastEntry = state[file];
           const { messages, ends, newOffset } = parseNewMessages(file, lastEntry.offset);
           rememberPlaces(file, lastEntry.offset, newOffset);

@@ -32,6 +32,8 @@ export interface CaptureLock {
   isMine(): boolean;
   /** Remove the lock when it is ours. */
   release(): void;
+  /** When the holder that the last take() replaced had renewed its lock. */
+  replaced(): number | undefined;
 }
 
 export interface CaptureLockTimes {
@@ -106,7 +108,10 @@ export function captureLock(lockFile: string, times: CaptureLockTimes = {}): Cap
     }
   };
 
+  let replacedAt: number | undefined;
+
   const take = (): boolean => {
+    replacedAt = undefined;
     if (isMine()) {
       renew();
       return true;
@@ -124,8 +129,11 @@ export function captureLock(lockFile: string, times: CaptureLockTimes = {}): Cap
     }
     try {
       if (!isFree()) return false;
+      const left = lookAt(lockFile)?.renewedMs;
       fs.rmSync(lockFile, { force: true });
-      return createExclusive(lockFile, body());
+      if (!createExclusive(lockFile, body())) return false;
+      replacedAt = left;
+      return true;
     } finally {
       fs.rmSync(guard, { force: true });
     }
@@ -139,7 +147,7 @@ export function captureLock(lockFile: string, times: CaptureLockTimes = {}): Cap
     }
   };
 
-  return { take, renew, isMine, release };
+  return { take, renew, isMine, release, replaced: () => replacedAt };
 }
 
 // ---------------------------------------------------------------------------
@@ -369,20 +377,30 @@ function beganAt(chat: string, stat: fs.Stats): number | undefined {
   }
 }
 
+/**
+ * Where the place after event `order` is now, when `offset` no longer is it.
+ * The start of a file stays the start: a cut only takes lines from the front.
+ */
+function placeNow(chat: string, offset: number, order: number | undefined): number {
+  return offset > 0 && order !== undefined && orderAt(chat, offset) !== order ? placeAfter(chat, order) : offset;
+}
+
 /** Move a mark of a file that was cut at the front to the same place in the text. True when it moved. */
 function follow(chat: string, mark: CaptureMark): boolean {
-  let moved = false;
-  if (mark.seq !== undefined && orderAt(chat, mark.offset) !== mark.seq) {
-    mark.offset = placeAfter(chat, mark.seq);
-    moved = true;
-  }
+  const offset = placeNow(chat, mark.offset, mark.seq);
+  let moved = offset !== mark.offset;
+  mark.offset = offset;
   const waiting = mark.waiting;
-  if (waiting?.endSeq !== undefined && orderAt(chat, waiting.end) !== waiting.endSeq) {
-    waiting.end = placeAfter(chat, waiting.endSeq);
-    moved = true;
+  if (waiting) {
+    const end = placeNow(chat, waiting.end, waiting.endSeq);
+    moved ||= end !== waiting.end;
+    waiting.end = end;
   }
   return moved;
 }
+
+/** The size of each file at the last look: only a smaller one can have been cut unnoticed. */
+const sizes = new Map<string, number>();
 
 /**
  * Bring the marks up to the chats on disk. A chat without a mark gets position
@@ -390,26 +408,35 @@ function follow(chat: string, mark: CaptureMark): boolean {
  * any other one starts at its end, so what was said before stays out. A mark
  * of a file that was cut at the front follows its event; one without a number
  * that is behind the end goes to the end. True when a mark changed: save the
- * state then, at once. Call for a chat again just before it is read.
+ * state then, at once. Call for a chat again, with `reading`, just before it is
+ * read: that looks at the place even when the file did not get smaller.
  */
-export function updateMarks(state: Record<string, CaptureMark>, chats: string[], since: number): boolean {
+export function updateMarks(
+  state: Record<string, CaptureMark>,
+  chats: string[],
+  since: number,
+  reading = false,
+): boolean {
   let changed = false;
   for (const chat of chats) {
     try {
       const stat = fs.statSync(chat);
+      const shrank = stat.size < (sizes.get(chat) ?? 0);
+      sizes.set(chat, stat.size);
       let mark = state[chat];
+      let created = false;
       if (!mark) {
         const began = beganAt(chat, stat);
         if (began === undefined) continue;
         mark = state[chat] = { offset: began > since ? 0 : stat.size, turnsAccum: 0 };
-        changed = true;
-      } else if (follow(chat, mark)) {
+        changed = created = true;
+      } else if ((reading || shrank || mark.offset > stat.size) && follow(chat, mark)) {
         changed = true;
       } else if (mark.offset > stat.size) {
         mark = state[chat] = { offset: stat.size, turnsAccum: 0 };
-        changed = true;
+        changed = created = true;
       }
-      if (mark.seq === undefined) {
+      if (mark.seq === undefined && (reading || created)) {
         const seq = orderAt(chat, mark.offset);
         if (seq !== undefined) {
           mark.seq = seq;

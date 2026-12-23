@@ -20,6 +20,14 @@ from .test_forget_write_guards_934 import (  # noqa: F401
 PLAIN = "User likes jazz"
 
 
+@pytest.fixture(autouse=True)
+def _execute_on(monkeypatch):
+    """The write mode is switched off in the package (#1068); test it anyway."""
+    import totalreclaw.crystals.recrystallize as module
+
+    monkeypatch.setattr(module, "_EXECUTE_ENABLED", True)
+
+
 def _pinned_gate(match_id=lambda: "pin-1"):
     async def check(client_, text, emb, mode="explicit", exclude_ids=(), **kw):
         if mode == "exact_only":

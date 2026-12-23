@@ -139,6 +139,22 @@ export function normalizeReplaces(raw: unknown): string | undefined {
   return t.length > 0 ? t : undefined;
 }
 
+/**
+ * Why the arguments of a remember call cannot be followed, or `null`. Without
+ * this, one of the two forms would be used, or `replaces` dropped, without a word.
+ */
+export function rememberInputError(args: unknown): string | null {
+  const input = (args ?? {}) as { fact?: unknown; facts?: unknown; replaces?: unknown };
+  const facts = Array.isArray(input.facts) ? (input.facts as Array<{ replaces?: unknown } | null>) : [];
+  if (facts.length > 0 && typeof input.fact === 'string' && input.fact.trim()) {
+    return 'Provide either `fact` or `facts`, not both. Nothing was stored.';
+  }
+  if ([input, ...facts].some((i) => i?.replaces != null && typeof i.replaces !== 'string')) {
+    return '`replaces` must be the id of a stored memory, as text. Nothing was stored.';
+  }
+  return null;
+}
+
 /** `force` input: true only for a real boolean true or the string "true". */
 export function normalizeForce(raw: unknown): boolean {
   return raw === true || raw === 'true';

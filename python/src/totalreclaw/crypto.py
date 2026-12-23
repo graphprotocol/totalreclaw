@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import struct
 from dataclasses import dataclass, field
 
@@ -171,7 +172,19 @@ def decrypt_embedding(
 
     This guarantees every pre-existing f32 embedding on-chain still decodes
     (2560B -> f32) while new 640-dim writes are f16 (1280B).
+
+    Raises ``ValueError`` for a vector with a number that is not finite: core
+    refuses such a value in its input, so one stored row would fail every
+    forget and write. Callers go on without a vector.
     """
+    vector = _decode_embedding(encrypted_embedding, encryption_key)
+    if not all(math.isfinite(v) for v in vector):
+        raise ValueError("embedding holds a number that is not finite")
+    return vector
+
+
+def _decode_embedding(encrypted_embedding: str, encryption_key: bytes) -> list[float]:
+    """The stored numbers, in any of the formats above."""
     decrypted_payload = decrypt(encrypted_embedding, encryption_key)
 
     # #479 Part B: universal decode. Prefer the core decoder when available;

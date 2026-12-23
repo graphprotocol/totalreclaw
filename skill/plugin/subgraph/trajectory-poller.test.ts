@@ -535,6 +535,30 @@ async function runTests(): Promise<void> {
     }
   }
 
+  // A position of an earlier release with turns already counted.
+  {
+    const home = path.join(TMP, 'home-accum');
+    const file = writeTrajectoryFile(home, 'sess-accum', [['user 1', 'a']]);
+    saveState(path.join(home, '.totalreclaw', 'extract-state.json'), { [file]: { offset: 0, turnsAccum: 1 } }, silentLogger);
+    await withPoller(home, {}, async (h, calls) => {
+      await h.pollOnce();
+      assertEq(calls.extraction, 1, 'turns counted earlier still count: one new turn reaches the interval of 2');
+    });
+  }
+
+  // A line cut inside a character of several bytes is read when it is whole.
+  {
+    const file = path.join(TMP, 'multibyte.trajectory.jsonl');
+    const line = (t: string) => Buffer.from(JSON.stringify({ type: 'prompt.submitted', data: { prompt: t } }) + '\n');
+    const second = line('Zoë 🙂 lives here');
+    const cut = second.indexOf(Buffer.from('🙂')) + 2;
+    fs.writeFileSync(file, Buffer.concat([line('first'), second.subarray(0, cut)]));
+    const before = parseNewMessages(file, 0);
+    fs.appendFileSync(file, second.subarray(cut));
+    const later = parseNewMessages(file, before.newOffset);
+    assertEq([before.messages.map((m) => m.content), later.messages.map((m) => m.content)], [['first'], ['Zoë 🙂 lives here']], 'a cut multi-byte line is read whole, once');
+  }
+
   // At most 5 parts in one poll; a skipped old file is logged once.
   {
     const home = path.join(TMP, 'home-cap');
@@ -613,7 +637,7 @@ async function runTests(): Promise<void> {
       fs.utimesSync(r.lockFile, old, old);
       await withPoller(r.home, r.read, async (h) => {
         await h.pollOnce();
-        assertEq(r.seen, ['a2'], 'crash: the position goes on, without NaN for a missing turnsAccum');
+        assertEq(r.seen.sort(), ['a2', 'later 1'], 'crash: the position goes on, and a session that began since is read');
       });
     }
 
@@ -765,6 +789,47 @@ async function runTests(): Promise<void> {
       hook = false;
       await h.pollOnce();
       assertEq(seen, [], 'hook captures: the poller reads nothing of it, also not later');
+    });
+  }
+
+  // After a holder that crashed a moment ago, a session that began just then is read from its start.
+  {
+    const home = path.join(TMP, 'home-takeover');
+    const stateDir = path.join(home, '.totalreclaw');
+    const at = (minutesAgo: number, sid: string) => {
+      const file = writeTrajectoryFile(home, sid, [[`said ${minutesAgo}`, 'a']]);
+      const ts = new Date(Date.now() - minutesAgo * 60_000).toISOString();
+      fs.writeFileSync(file, fs.readFileSync(file, 'utf-8').replace(/"ts":"[^"]*"/g, `"ts":"${ts}"`));
+    };
+    const seen: string[] = [];
+    fs.mkdirSync(stateDir, { recursive: true });
+    saveState(path.join(stateDir, 'extract-state.json'), {}, silentLogger);
+    at(4, 'sess-then');
+    at(20, 'sess-long-ago');
+    const lockFile = path.join(stateDir, 'extract-state.lock');
+    fs.writeFileSync(lockFile, JSON.stringify({ pid: 999999999, token: 'gone' }));
+    const renewed = new Date(Date.now() - 5 * 60_000);
+    fs.utimesSync(lockFile, renewed, renewed);
+    await withPoller(home, {
+      getExtractInterval: () => 1,
+      runExtraction: async (messages) => { seen.push(...messages.filter((m) => m.role === 'user').map((m) => m.content)); return []; },
+    }, async (h) => {
+      await h.pollOnce();
+      assertEq(seen, ['said 4'], 'takeover: what began while the crashed holder ran is read');
+    });
+  }
+
+  // Facts another reader had partly stored are not extracted again.
+  {
+    const home = path.join(TMP, 'home-partly');
+    const file = writeTrajectoryFile(home, 'sess-partly', [['user 1', 'a'], ['user 2', 'b']]);
+    const size = fs.statSync(file).size;
+    saveState(path.join(home, '.totalreclaw', 'extract-state.json'), {
+      [file]: { offset: 0, turnsAccum: 0, waiting: { since: Date.now(), end: size, count: 1, partly: true } },
+    }, silentLogger);
+    await withPoller(home, {}, async (h, calls) => {
+      await h.pollOnce();
+      assertEq(calls.extraction, 0, 'a partly stored window of another reader is left out');
     });
   }
 

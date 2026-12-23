@@ -126,6 +126,7 @@ import { errLabel, failureLabel, planFactWrite, resolveReplacements, type FactPl
 import { gateExplicitSave, type ReplaceLookup } from './memory/explicit-gate.js';
 import { buildReplaceLookup } from './memory/replace-lookup.js';
 import { guardCuration, recentWrites } from './memory/forget-op.js';
+import { submitAsOne } from './memory/forget-deps.js';
 import { startTrajectoryPoller, type ExtractedFactLike } from './subgraph/trajectory-poller.js';
 import {
   clusterFacts,
@@ -179,7 +180,7 @@ import { recallBlock, digestBlock } from './memory/recall-block.js';
 import { buildNativeStore } from './memory/native-store.js';
 import { buildNativeCurate } from './memory/curation-runtime.js';
 import { buildNativeForget } from './memory/forget-runtime.js';
-import { accountAddress, digestStop, forgottenListFor, forgottenRows, guardedStore, hiddenRows, sendGuarded, writeGuard } from './memory/forget-write-guard.js';
+import { accountAddress, digestStop, forgottenListFor, forgottenRows, guardedStore, hiddenRows, justRemoved, rankAllowed, sendGuarded, writeGuard } from './memory/forget-write-guard.js';
 import { pinConfirmations } from './memory/pin-confirm.js';
 import { CONFIG, openclawDirs, setRecoveryPhraseOverride } from './config.js';
 import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.js';
@@ -189,6 +190,8 @@ import {
   setBillingCacheReadOnly,
   invalidateBillingCache,
   writeBillingCache,
+  billingAnswerThisMonth,
+  markAllowanceUsedUp,
   cachedPlanTier,
   resolveRecallTopK,
   type BillingCache,
@@ -349,9 +352,25 @@ let turnsSinceLastExtraction = 0;
 /** The agent_end hook fires in this process, so it captures the turns (#929). */
 let agentEndCaptures = false;
 /** One `agent_end` extraction at a time per session (#929). */
-const extractionGate = createSessionGate();
+const extractionGate = createSessionGate((err) => markLogger?.warn(`agent_end: ${failureLabel(err)}`));
 /** Where each session was last extracted (#929). */
 let markLogger: OpenClawPluginApi['logger'] | undefined;
+let lastUnnamed = '';
+/**
+ * The session an event belongs to. A host that names none: the first words of
+ * the conversation name it, so it has a mark too. '' when there are neither.
+ */
+function sessionOf(ctx: unknown, messages: unknown[] = []): string {
+  const c = ctx as { sessionKey?: string; sessionId?: string } | undefined;
+  const named = c?.sessionKey || c?.sessionId;
+  if (named) return named;
+  for (const message of messages) {
+    const turn = messageToText(message);
+    if (turn) return (lastUnnamed = `first:${crypto.createHash('sha256').update(turn.content).digest('base64')}`);
+  }
+  // A compaction or reset without messages: the one seen last.
+  return messages.length ? '' : lastUnnamed;
+}
 const sessionMarks = createSessionMarks((m) => messageToText(m), (line) => markLogger?.info(`extraction: ${line}`));
 const extractionFailures = createFailureCounter();
 /** When the relay last refused a write because the monthly allowance is used up. */
@@ -365,7 +384,7 @@ let quotaRefusedAt = 0;
 function quotaUsedUp(): boolean {
   if (!quotaRefusedAt) return false;
   if (Date.now() - quotaRefusedAt < 60 * 60 * 1000) return true;
-  const cache = readBillingCache();
+  const cache = billingAnswerThisMonth();
   return cache?.tier === 'free' && cache.free_writes_limit > 0 && cache.free_writes_used >= cache.free_writes_limit;
 }
 
@@ -389,9 +408,7 @@ async function extractUnread(
     logger.info(`${hook}: no model for extraction; nothing read`);
     return [];
   }
-  // An extraction of this session that is still running moves the mark first.
-  await extractionGate.idle(session);
-  const unread = sessionMarks.pending(session, history);
+  let unread: unknown[] = [];
   const texts: string[] = [];
   let parts = 0;
   let at = 0;
@@ -423,7 +440,14 @@ async function extractUnread(
     }
     return false;
   };
-  if (!(await readParts(MAX_HOOK_PARTS, true))) return texts;
+  // The session's one extraction: it waits for a running one, and an
+  // `agent_end` that arrives meanwhile runs after it.
+  let more = false;
+  await extractionGate.exclusive(session, async () => {
+    unread = sessionMarks.pending(session, history);
+    more = await readParts(MAX_HOOK_PARTS, true);
+  });
+  if (!more) return texts;
   if (hook === 'before_compaction') {
     logger.info(`${hook}: read ${MAX_HOOK_PARTS} parts; ${unread.length - at} messages left for a later run`);
     return texts;
@@ -1390,7 +1414,7 @@ function scheduleDigestRecompile(
       encKey,
       DIGEST_FETCH_LIMIT,
       {
-        searchSubgraphBroadened: async (o, n, a) => searchSubgraphBroadened(o, n, a),
+        searchSubgraphBroadened: async (o, n, a) => searchSubgraphBroadened(o, n, a, { strict: true }),
         decryptFromHex: (hex, key) => decryptFromHex(hex, key),
         forgotten: forgottenRows(forgottenList()),
       },
@@ -1953,9 +1977,10 @@ async function storeExtractedFacts(
       // Defensive: if the extraction hook didn't populate `fact.source`
       // (e.g. explicit tool path, legacy caller), default to 'user-inferred'
       // so v1 schema validation passes.
-      const factForBlob: ExtractedFact = fact.source
+      // A forgotten reason is left out here; the fact stays (#934).
+      const factForBlob: ExtractedFact = guard.withoutForgottenReason(fact.source
         ? fact
-        : { ...fact, source: 'user-inferred' };
+        : { ...fact, source: 'user-inferred' });
       const blobPlaintext = buildCanonicalClaim({
         fact: factForBlob,
         importance: effectiveImportance,
@@ -2119,7 +2144,8 @@ async function storeExtractedFacts(
       // before_prompt_build re-fetches and warns the user.
       const factErrMsg = err instanceof Error ? err.message : String(err);
       if (factErrMsg.includes('403') || factErrMsg.toLowerCase().includes('quota')) {
-        invalidateBillingCache();
+        if (factErrMsg.includes('quota_exceeded')) markAllowanceUsedUp();
+          else invalidateBillingCache();
         logger.warn(`Quota exceeded — billing cache invalidated. ${factErrMsg}`);
         break; // Stop trying to store remaining facts — they'll all fail too
       }
@@ -2172,14 +2198,16 @@ async function storeExtractedFacts(
         // cache here too so the next session re-fetches and warns, matching
         // the old per-fact loop's behavior (#531 review follow-up).
         if (submitResult.errors.some((e) => e.includes('403') || e.toLowerCase().includes('quota'))) {
-          invalidateBillingCache();
+          if (submitResult.errors.some((e) => e.includes('quota_exceeded'))) markAllowanceUsedUp();
+          else invalidateBillingCache();
         }
       }
     } catch (err: unknown) {
       const errMsg = err instanceof Error ? err.message : String(err);
       if (errMsg.includes('quota_exceeded')) quotaRefusedAt = Date.now();
       if (errMsg.includes('403') || errMsg.toLowerCase().includes('quota')) {
-        invalidateBillingCache();
+        if (errMsg.includes('quota_exceeded')) markAllowanceUsedUp();
+          else invalidateBillingCache();
         batchError = `Quota exceeded — billing cache invalidated. ${errMsg}`;
         logger.warn(batchError);
       } else {
@@ -2196,6 +2224,11 @@ async function storeExtractedFacts(
     logger.info(
       `Same-fact judge: judged=${judgeCycle.stats.judged} superseded=${judgeCycle.stats.superseded} fallback=${judgeCycle.stats.fallback}`,
     );
+  }
+
+  // Before the throws: the count is also wanted when the batch fails.
+  if (guard.leftOut > 0 && sourceOverride !== 'explicit') {
+    logger.info(`forget check: left out ${guard.leftOut} extracted memories`);
   }
 
   // If ANY batch failed, throw — even if some facts were stored earlier.
@@ -2354,6 +2387,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
 
     // 4. Build reranker candidates from the decrypted subgraph results.
     const rerankerCandidates: RerankerCandidate[] = [];
+    const blobs = new Map<string, string>();
 
     if (isSubgraphMode()) {
       // --- Subgraph search path (the canonical path for managed installs) ---
@@ -2381,11 +2415,12 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
           return { id: result.id, plaintext: '' }; // skipped below
         }
       });
-      const hidden = hiddenRows(subgraphOwner || userId!, rows, forgottenList(), recentWrites);
+      for (const row of rows) blobs.set(row.id, row.plaintext);
       for (const [at, result] of subgraphResults.entries()) {
         try {
           const docJson = rows[at].plaintext;
-          if (!docJson || hidden.has(at) || isDigestBlob(docJson)) continue;
+          // Forgotten ones are checked after the ranking.
+          if (!docJson || isDigestBlob(docJson) || justRemoved(subgraphOwner || userId!, result.id, recentWrites)) continue;
           const doc = readClaimFromBlob(docJson);
 
           let decryptedEmbedding: number[] | undefined;
@@ -2481,16 +2516,21 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
 
     // 5. Re-rank with BM25 + cosine + intent-weighted RRF fusion.
     const queryIntent = detectQueryIntent(query);
-    const reranked = rerank(
-      query,
-      queryEmbedding ?? [],
+    const reranked = rankAllowed(
       rerankerCandidates,
-      k,
-      INTENT_WEIGHTS[queryIntent],
-      // applySourceWeights=false — matches the recall tool's current
-      // behavior. TODO(task 2.7b / H1 gate): flip to true for the native
-      // path so Retrieval v2 Tier 1 source weighting takes effect.
-      false,
+      (pool) => rerank(
+        query,
+        queryEmbedding ?? [],
+        pool,
+        k,
+        INTENT_WEIGHTS[queryIntent],
+        // applySourceWeights=false — matches the recall tool's current
+        // behavior. TODO(task 2.7b / H1 gate): flip to true for the native
+        // path so Retrieval v2 Tier 1 source weighting takes effect.
+        false,
+      ),
+      (id) => blobs.get(id) ?? '',
+      forgottenList(),
     );
 
     // 6. Map RerankerResult -> TrFact. The score field is rrfScore (the
@@ -2717,7 +2757,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
           encryptToHex(plaintext, encryptionKey!),
         submitBatch: async (payloads: Buffer[], beforeSend?: () => void) => {
           const config = { ...getSubgraphConfig(), authKeyHex: authKeyHex!, walletAddress: owner };
-          const result = await submitFactBatchOnChain(payloads, config, { beforeSend });
+          const result = await submitAsOne(payloads, config, beforeSend);
           return { txHash: result.txHash, success: result.success };
         },
         generateIndices: async (text: string, entityNames: string[]) => {
@@ -3158,7 +3198,7 @@ const plugin = {
           getDedupCandidates: (limit, messages) => fetchExistingMemoriesForExtraction(api.logger, limit, messages),
           runExtraction: (messages, mode, existing, extra) =>
             extractFacts(messages, mode, existing as never[], extra as undefined, api.logger, {
-              allMessages: true, switchOnOutage: true, // the poller passes one batch of what is new
+              allMessages: true, switchOnOutage: true, maxFacts: getMaxFactsPerExtraction(), // the poller passes one batch of what is new
             }) as Promise<ExtractedFactLike[]>,
           filterByImportance: (facts) => filterByImportance(facts as never, api.logger),
           persistFacts: (facts) => storeExtractedFacts(facts as never, api.logger),
@@ -4290,7 +4330,7 @@ const plugin = {
                 return null; // skipped below
               }
             });
-            const recallForgot = forgottenRows(forgottenList())?.(plaintexts.map((p) => p ?? ''));
+            const recallBlobs = new Map(subgraphResults.map((r, at) => [r.id, plaintexts[at] ?? '']));
 
             for (const [at, result] of subgraphResults.entries()) {
               try {
@@ -4299,7 +4339,7 @@ const plugin = {
                 // Filter out digest infrastructure blobs — they have no user
                 // text and should never surface in recall results.
                 if (isDigestBlob(docJson)) continue;
-                if (recallForgot?.has(at) || recentWrites.hides(subgraphOwner || userId!, toPayloadId(subgraphOwner, result.id))) continue;
+                if (justRemoved(subgraphOwner || userId!, result.id, recentWrites)) continue;
                 const doc = readClaimFromBlob(docJson);
 
                 let decryptedEmbedding: number[] | undefined;
@@ -4336,13 +4376,18 @@ const plugin = {
 
             // 6. Re-rank with BM25 + cosine + intent-weighted RRF fusion.
             const hookQueryIntent = detectQueryIntent(evt.prompt);
-            const reranked = rerank(
-              evt.prompt,
-              queryEmbedding ?? [],
+            const reranked = rankAllowed(
               rerankerCandidates,
-              Math.min(getRecallTopK(), 20),
-              INTENT_WEIGHTS[hookQueryIntent],
-              /* applySourceWeights (Retrieval v2 Tier 1) */ false,
+              (pool) => rerank(
+                evt.prompt,
+                queryEmbedding ?? [],
+                pool,
+                Math.min(getRecallTopK(), 20),
+                INTENT_WEIGHTS[hookQueryIntent],
+                /* applySourceWeights (Retrieval v2 Tier 1) */ false,
+              ),
+              (id) => recallBlobs.get(id) ?? '',
+              forgottenList(),
             );
 
             if (reranked.length === 0) return undefined;
@@ -4531,6 +4576,10 @@ const plugin = {
           await ensureInitialized(api.logger);
           if (needsSetup) return { memoryHandled: true };
 
+          markLogger = api.logger;
+          // For a compaction or reset without messages (#1056).
+          sessionMarks.hold(sessionOf(ctx, evt.messages), evt.messages);
+
           // C3: Throttle auto-extraction to every N turns (configurable via env).
           // Phase 2.2.5: every branch of the extraction pipeline now logs its
           // outcome. Prior to 2.2.5, only the "stored N facts" happy path
@@ -4546,7 +4595,7 @@ const plugin = {
           );
           markLogger = api.logger;
           if (turnsSinceLastExtraction >= extractInterval) {
-            const session = (ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default';
+            const session = sessionOf(ctx, (event as { messages?: unknown[] } | undefined)?.messages);
             const ran = await extractionGate(session, async () => {
               // Turns that arrive while this runs stay counted for the next run.
               const turnsCovered = turnsSinceLastExtraction;
@@ -4585,7 +4634,7 @@ const plugin = {
                 existingMemories,
                 undefined,
                 api.logger,
-                { allMessages: true, switchOnOutage: true },
+                { allMessages: true, switchOnOutage: true, maxFacts: getMaxFactsPerExtraction() },
               );
               api.logger.info(
                 `agent_end: extractFacts returned ${rawFacts.length} raw facts`,
@@ -4654,28 +4703,32 @@ const plugin = {
       async (event: unknown, ctx: unknown) => {
         try {
           const evt = event as { messages?: unknown[]; messageCount?: number } | undefined;
-          if (!evt?.messages || evt.messages.length < 2) return;
 
           await ensureInitialized(api.logger);
           if (needsSetup) return;
           markLogger = api.logger;
+          const session = sessionOf(ctx, (event as { messages?: unknown[] } | undefined)?.messages);
+          // Some hosts send counts only: then what `agent_end` saw is read (#1056).
+          const kept = sessionMarks.held(session);
+          const messages = evt?.messages?.length ? evt.messages : kept;
+          if (messages.length < (messages === kept ? 1 : 2)) return;
           if (quotaUsedUp()) {
             api.logger.info('before_compaction: monthly allowance used up; not extracting');
             return;
           }
 
           api.logger.info(
-            `pre_compaction: using compaction-aware extraction (importance >= 5), processing ${evt.messages.length} messages`,
+            `pre_compaction: using compaction-aware extraction (importance >= 5), processing ${messages.length} messages`,
           );
 
           const existingMemories = isLlmDedupEnabled()
-            ? await fetchExistingMemoriesForExtraction(api.logger, 50, evt.messages)
+            ? await fetchExistingMemoriesForExtraction(api.logger, 50, messages)
             : [];
           const storedTexts = await extractUnread(
             'before_compaction',
-            (ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default',
-            evt.messages,
-            (part) => extractFactsForCompaction(part, existingMemories, api.logger, { allMessages: true }),
+            session,
+            messages,
+            (part) => extractFactsForCompaction(part, existingMemories, api.logger, { allMessages: true, maxFacts: getMaxFactsPerExtraction() }),
             api.logger,
           );
           turnsSinceLastExtraction = 0; // Reset C3 counter on compaction.
@@ -4683,7 +4736,8 @@ const plugin = {
           // Session Crystal (am-1) — one structured summary replaces 5 free-form debrief items.
           // Stored as v1 summary + metadata.subtype="session_crystal" for filtered recall.
           try {
-            const crystal = await extractCrystal(evt.messages, storedTexts, 'coding');
+            // Kept turns are only the end of the conversation: no summary of the session from them.
+            const crystal = messages === kept ? null : await extractCrystal(messages, storedTexts, 'coding');
             if (crystal) {
               const crystalFact: ExtractedFact = {
                 text: crystal.narrative,
@@ -4715,28 +4769,32 @@ const plugin = {
       async (event: unknown, ctx: unknown) => {
         try {
           const evt = event as { messages?: unknown[]; reason?: string } | undefined;
-          if (!evt?.messages || evt.messages.length < 2) return;
 
           await ensureInitialized(api.logger);
           if (needsSetup) return;
           markLogger = api.logger;
+          const session = sessionOf(ctx, (event as { messages?: unknown[] } | undefined)?.messages);
+          // Some hosts send counts only: then what `agent_end` saw is read (#1056).
+          const kept = sessionMarks.held(session, true);
+          const messages = evt?.messages?.length ? evt.messages : kept;
+          if (messages.length < (messages === kept ? 1 : 2)) return;
           if (quotaUsedUp()) {
             api.logger.info('before_reset: monthly allowance used up; not extracting');
             return;
           }
 
           api.logger.info(
-            `Pre-reset extraction (${evt.reason ?? 'unknown'}): processing ${evt.messages.length} messages`,
+            `Pre-reset extraction (${evt?.reason ?? 'unknown'}): processing ${messages.length} messages`,
           );
 
           const existingMemories = isLlmDedupEnabled()
-            ? await fetchExistingMemoriesForExtraction(api.logger, 50, evt.messages)
+            ? await fetchExistingMemoriesForExtraction(api.logger, 50, messages)
             : [];
           const storedTexts = await extractUnread(
             'before_reset',
-            (ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default',
-            evt.messages,
-            (part) => extractFacts(part, 'full', existingMemories, undefined, api.logger, { allMessages: true, switchOnOutage: true }),
+            session,
+            messages,
+            (part) => extractFacts(part, 'full', existingMemories, undefined, api.logger, { allMessages: true, switchOnOutage: true, maxFacts: getMaxFactsPerExtraction() }),
             api.logger,
           );
           turnsSinceLastExtraction = 0; // Reset C3 counter on reset.
@@ -4744,7 +4802,8 @@ const plugin = {
           // Session Crystal (am-1) — one structured summary replaces 5 free-form debrief items.
           // Stored as v1 summary + metadata.subtype="session_crystal" for filtered recall.
           try {
-            const crystal = await extractCrystal(evt.messages, storedTexts, 'coding');
+            // Kept turns are only the end of the conversation: no summary of the session from them.
+            const crystal = messages === kept ? null : await extractCrystal(messages, storedTexts, 'coding');
             if (crystal) {
               const crystalFact: ExtractedFact = {
                 text: crystal.narrative,
