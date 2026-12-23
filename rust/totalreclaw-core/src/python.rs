@@ -230,6 +230,8 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Same-fact judge contract (prompt, parser, plan/resolve).
     m.add_function(wrap_pyfunction!(py_judge_prompt, m)?)?;
     m.add_function(wrap_pyfunction!(py_parse_judge_answer, m)?)?;
+    m.add_function(wrap_pyfunction!(py_update_check_prompt, m)?)?;
+    m.add_function(wrap_pyfunction!(py_parse_update_check, m)?)?;
     m.add_function(wrap_pyfunction!(py_plan_judged_write, m)?)?;
     m.add_function(wrap_pyfunction!(py_resolve_judged_write, m)?)?;
     m.add_function(wrap_pyfunction!(py_plan_forget_judge, m)?)?;

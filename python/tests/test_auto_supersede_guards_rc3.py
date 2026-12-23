@@ -83,7 +83,7 @@ def _forced_supersede(target_id, relation, cosine=0.73):
     ``_apply_judged_write`` directly with a candidate text that is not longer
     than the stored one (the core turns SUPERSET into a skip then). The
     end-to-end tests below use the real ``judge_write_decision`` instead."""
-    async def decide(llm_config, text, embedding, candidates, budget):
+    async def decide(llm_config, text, embedding, candidates, budget, **_):
         text_of = {c["id"]: c["text"] for c in candidates}
         return {
             "action": "supersede",

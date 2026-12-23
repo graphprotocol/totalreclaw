@@ -133,37 +133,58 @@ def _cand(fid, text, emb, created_at=None):
 
 
 class _Judge:
-    def __init__(self, verdicts):
+    def __init__(self, verdicts, check="CHANGED"):
         self.verdicts = verdicts  # existing text -> relation
+        self.check = check  # answer to the second question about an UPDATE
+        self.second_questions = 0
 
     async def __call__(self, config, system, user, **kw):
         import re
 
+        if re.search(r"^STORED: ", user, re.M):
+            self.second_questions += 1
+            return json.dumps({"check": self.check})
         existing = re.search(r"^EXISTING: (.*)$", user, re.M).group(1)
         return json.dumps({"relation": self.verdicts.get(existing, "UNRELATED")})
 
 
-def _apply(cands, verdicts, source_at=None, caplog=None):
+def _apply(cands, verdicts, source_at=None, caplog=None, check="CHANGED"):
     fact = ExtractedFact(text=CAND_TEXT, type="claim", importance=7, action="ADD", source="user")
     budget = runner.JudgeBudget()
     pending: list = []
     claimed: set = set()
-    with patch.object(runner, "chat_completion", new=_Judge(verdicts)):
+    judge = _Judge(verdicts, check)
+    with patch.object(runner, "chat_completion", new=judge):
         action = lifecycle._apply_judged_write(
             _Vault(), fact, EMB, cands, [], pending, claimed, CFG, budget, source_at=source_at,
         )
+    assert judge.second_questions == budget.update_checks
     return action, fact, claimed, budget
 
 
 def test_stale_update_is_skipped_for_a_drained_batch(caplog):
     newer = _cand("x", "Miso is a short-haired tabby", NEAR, created_at=T + 300)
     with caplog.at_level(logging.INFO):
-        action, fact, claimed, budget = _apply([newer], {"Miso is a short-haired tabby": "UPDATE"}, _iso(T))
+        action, fact, claimed, budget = _apply(
+            [newer], {"Miso is a short-haired tabby": "UPDATE"}, _iso(T), check="SEPARATE",
+        )
     assert action == "skip"
     assert fact.action == "ADD" and fact.existing_fact_id is None and not claimed
     assert budget.stale_skipped == 1
+    assert budget.update_checks == 0  # its SEPARATE would store the older statement
     assert "Judge: stale fact skipped; x is newer than the source turn (relation=UPDATE" in caplog.text
     assert budget.summary().endswith("stale-skipped=1")
+
+
+def test_the_drain_sets_the_time_and_no_second_question_is_asked():
+    """As in production: the time comes from the drain, not from an argument."""
+    newer = _cand("x", "Miso is a short-haired tabby", NEAR, created_at=T + 300)
+    token = lifecycle._FACT_TIME_STAMP.set(_iso(T))
+    try:
+        action, *_, budget = _apply([newer], {"Miso is a short-haired tabby": "UPDATE"}, check="SEPARATE")
+    finally:
+        lifecycle._FACT_TIME_STAMP.reset(token)
+    assert action == "skip" and budget.update_checks == 0
 
 
 def test_live_path_unchanged_without_source_at():
