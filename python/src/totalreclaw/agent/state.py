@@ -19,7 +19,13 @@ from pathlib import Path
 from typing import Optional
 
 from ..relay import ReadBlockState
-from totalreclaw.phrase_account import RefusedPhrase, phrase_problem
+from totalreclaw.phrase_account import (
+    DAMAGED_BUNDLE_MESSAGE,
+    INVALID_PHRASE_MESSAGE,
+    RefusedPhrase,
+    phrase_problem,
+    phrase_status,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -369,10 +375,14 @@ class AgentState:
             if self._refuse_stored_phrase(mnemonic, True, previous_refusal):
                 return
             try:
-                self.configure(mnemonic, persist=persist)
-            except CredentialsNotKept:
-                # The variable holds the phrase: run from it, leave the file.
-                self.configure(mnemonic, persist=False)
+                try:
+                    self.configure(mnemonic, persist=persist)
+                except CredentialsNotKept:
+                    # The variable holds the phrase: run from it, leave the file.
+                    self.configure(mnemonic, persist=False)
+            except ValueError:
+                if not self._record_unusable_phrase(mnemonic, True, previous_refusal):
+                    raise
             return
 
         # cred-3 stage 3 — route credential discovery through the
@@ -391,7 +401,13 @@ class AgentState:
         # both carry the same dict shape once loaded).
         version = creds.get("version")
         if version == 2:
-            self._configure_from_v2_credentials(creds)
+            try:
+                self._configure_from_v2_credentials(creds)
+            except (ValueError, TypeError, KeyError):
+                # A damaged bundle: stay unconfigured so that the plugin loads
+                # and pairing can replace it. The exception is not logged: it
+                # can hold key material.
+                self._record_refusal(DAMAGED_BUNDLE_MESSAGE, False, previous_refusal)
             return
         if version is not None:
             # A number as it is; for anything else only its type (#926).
@@ -426,7 +442,31 @@ class AgentState:
         if mnemonic:
             if self._refuse_stored_phrase(mnemonic, False, previous_refusal):
                 return
-            self.configure(mnemonic, persist=persist)
+            try:
+                self.configure(mnemonic, persist=persist)
+            except ValueError:
+                if not self._record_unusable_phrase(mnemonic, False, previous_refusal):
+                    raise
+
+    def _record_refusal(
+        self, message: str, from_env: bool, previous: Optional[RefusedPhrase]
+    ) -> None:
+        self._refused_phrase = RefusedPhrase(message, from_env)
+        if previous != self._refused_phrase:
+            logger.warning("TotalReclaw: %s", message)
+
+    def _record_unusable_phrase(
+        self, mnemonic: str, from_env: bool, previous: Optional[RefusedPhrase]
+    ) -> bool:
+        """After :meth:`configure` failed: record a phrase that is not valid.
+        ``False`` for a valid phrase, where something else failed."""
+        try:
+            if phrase_status(mnemonic.strip()) == "valid":
+                return False
+        except ValueError:  # a text core cannot read
+            pass
+        self._record_refusal(INVALID_PHRASE_MESSAGE, from_env, previous)
+        return True
 
     def _refuse_stored_phrase(
         self, mnemonic: str, from_env: bool, previous: Optional[RefusedPhrase]
@@ -438,17 +478,18 @@ class AgentState:
         """
         if not isinstance(mnemonic, str):
             return False
-        problem = phrase_problem(mnemonic.strip())
+        try:
+            problem = phrase_problem(mnemonic.strip())
+        except ValueError:  # a text core cannot read
+            problem = INVALID_PHRASE_MESSAGE
         if problem is None:
             return False
-        self._refused_phrase = RefusedPhrase(problem, from_env)
-        if previous != self._refused_phrase:
-            logger.warning("TotalReclaw: %s", problem)
+        self._record_refusal(problem, from_env, previous)
         return True
 
     @property
     def refused_phrase(self) -> Optional[RefusedPhrase]:
-        """The refusal of the stored phrase, while there is no client."""
+        """The refusal of the stored phrase or bundle, while there is no client."""
         if self._client is not None:
             return None
         return getattr(self, "_refused_phrase", None)
@@ -467,8 +508,9 @@ class AgentState:
         it is an operational condition (temporarily can't reach the
         secret), not evidence of a corrupted credential file. A malformed
         bundle (bad hex, address/private-key mismatch, unknown
-        ``signing.kind``, …), by contrast, propagates loudly: that IS
-        evidence of corruption or tampering and must never be papered over.
+        ``signing.kind``, …) raises here: that IS evidence of corruption or
+        tampering. The automatic start records it as a refusal (#926), so
+        that the plugin loads and says so.
         """
         import json as _json
 

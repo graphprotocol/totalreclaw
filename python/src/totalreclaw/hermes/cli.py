@@ -367,6 +367,9 @@ def _run_restore(io: _IO, credentials_path: Path) -> int:
             )
         return 1
 
+    from totalreclaw.hermes.auto_migrate import stored_text_for
+
+    phrase = stored_text_for(phrase, credentials_path)
     try:
         copies = _write_credentials(credentials_path, phrase)
     except (OSError, CredentialsNotKept) as e:

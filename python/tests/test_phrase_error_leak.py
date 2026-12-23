@@ -99,18 +99,12 @@ def test_refused_phrase_is_in_no_error_or_log(entry, form, caplog, capsys):
 @pytest.mark.parametrize("form", REFUSED)
 def test_env_var_phrase_is_in_no_error_or_log(form, monkeypatch, caplog, capsys):
     monkeypatch.setenv("TOTALRECLAW_RECOVERY_PHRASE", REFUSED[form])
-    if form in ("double_space", "newline", "tab"):
-        # A refused stored phrase: the start stays unconfigured (#926 §4.1).
-        state = AgentState()
-        assert not state.is_configured()
-        output = capsys.readouterr()
-        reply = state.refused_phrase.tool_message()
-        assert not leaked(reply, caplog.text, output.out, output.err)
-        return
-    with pytest.raises(ValueError) as caught:
-        AgentState()
+    # A refused stored phrase: the start stays unconfigured (#926 §4.1).
+    state = AgentState()
+    assert not state.is_configured()
     output = capsys.readouterr()
-    assert_clean(caught.value, caplog.text, output.out, output.err)
+    reply = state.refused_phrase.tool_message()
+    assert not leaked(reply, caplog.text, output.out, output.err)
 
 
 @pytest.mark.parametrize("form", REFUSED)
@@ -561,8 +555,12 @@ def test_keychain_entry_that_is_not_a_bundle(stored, monkeypatch, caplog):
         {"version": 2, "keychain_wrapped": True, "account": {"smart_account": "0x" + "1" * 40}},
     )
     monkeypatch.setattr(credentials_wrap, "unwrap_bundle", lambda _: stored)
-    with pytest.raises(ValueError) as info:
-        AgentState()
+    # The start stays unconfigured and says why.
+    state = AgentState()
+    assert not state.is_configured()
+    assert not leaked(state.refused_phrase.tool_message(), caplog.text)
     # The fixed error, not the decode error (which is a ValueError too).
+    with pytest.raises(ValueError) as info:
+        state._configure_from_v2_credentials(credential_provider.get_credential_provider().load())
     assert str(info.value) == "The keychain entry for this bundle is not a JSON object."
     assert_clean(info.value, caplog.text)

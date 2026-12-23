@@ -276,6 +276,10 @@ BIP-39 checksum:
 
 A phrase you type or pair is put into standard form before it is checked.
 
+A stored phrase with an unknown word, in upper case or with the wrong number of
+words, and a damaged key bundle, are handled the same way: the plugin loads,
+says why, and you can pair again with `replace`.
+
 Stored credentials are never treated as "no account". If Hermes cannot load them
 (a refused phrase, or a locked or missing keychain entry), pairing needs
 `replace` and your confirmation on the pairing page. Pairing and `hermes setup`

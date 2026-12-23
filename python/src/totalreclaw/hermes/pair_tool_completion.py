@@ -80,10 +80,12 @@ def complete_pairing(
         credentials_file_holds_account,
         finish_credentials_replace,
         preserve_credentials_before_replace,
+        stored_text_for,
     )
 
     sid_frag = _session_id_fragment(session)
     try:
+        phrase = stored_text_for(phrase)
         # This path has no replace mode (pair_tool refuses it), but a stored
         # account can appear after the session was opened. Keep it first.
         if credentials_file_holds_account():

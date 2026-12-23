@@ -335,6 +335,25 @@ def credentials_file_holds_account() -> bool:
     return any(creds.get(key) for key in ("mnemonic", "recovery_phrase", "version"))
 
 
+def stored_text_for(phrase: str, path: Optional[Path] = None) -> str:
+    """The stored phrase text to keep when ``phrase`` is entered again (see
+    :func:`totalreclaw.phrase_account.kept_text`). With a keychain the copy of
+    ``credentials.json`` holds only a marker, so this is what saves the text."""
+    from totalreclaw import credentials_wrap
+    from totalreclaw.credential_provider import (
+        FileCredentialProvider,
+        get_credential_provider,
+    )
+    from totalreclaw.phrase_account import kept_text
+
+    provider = FileCredentialProvider(path) if path else get_credential_provider()
+    try:
+        stored = credentials_wrap.resolve_mnemonic(provider.load() or {})
+    except credentials_wrap.KeychainEntryMissing:
+        return phrase
+    return kept_text(stored, phrase)
+
+
 def preserve_credentials_before_replace(
     path: Optional[Path] = None,
 ) -> Optional[ReplacePreservation]:

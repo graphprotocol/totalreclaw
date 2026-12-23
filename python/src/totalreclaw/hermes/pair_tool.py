@@ -305,8 +305,9 @@ def _run_relay_pair_on_thread(
 
     def _configure_from_phrase(token_tag: str, phrase: str) -> dict:
         """Synchronous credential write — runs on the thread's executor."""
-        from .auto_migrate import credentials_file_holds_account
+        from .auto_migrate import credentials_file_holds_account, stored_text_for
 
+        phrase = stored_text_for(phrase)
         kept = None
         # A replace session is here only after the user confirmed on the
         # pairing page. A stored account that appeared later is kept too.

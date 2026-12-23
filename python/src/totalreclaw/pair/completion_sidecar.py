@@ -525,8 +525,12 @@ async def _drive_full_pair_session(
         # Local import to avoid pulling agent + client modules into
         # spawn-time path.
         from totalreclaw.agent.state import AgentState
-        from totalreclaw.hermes.auto_migrate import credentials_file_holds_account
+        from totalreclaw.hermes.auto_migrate import (
+            credentials_file_holds_account,
+            stored_text_for,
+        )
 
+        phrase = stored_text_for(phrase)
         kept = None
         # A replace session is here only after the user confirmed on the
         # pairing page (await_phrase_upload checks first). A stored account

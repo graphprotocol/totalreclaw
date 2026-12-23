@@ -19,6 +19,7 @@ from totalreclaw import credential_provider
 from totalreclaw import credentials_wrap as cw
 from totalreclaw.agent.state import AgentState
 from totalreclaw.hermes import pair_tool, pair_tool_completion, tools
+from totalreclaw.phrase_account import INVALID_PHRASE_MESSAGE
 from totalreclaw.hermes import cli as hermes_cli
 from totalreclaw.hermes.state import PluginState
 
@@ -186,3 +187,146 @@ def test_the_setup_function_keeps_a_stored_text_in_an_unusual_form(creds):
     assert answer["configured"] is True
     assert json.loads(creds.read_text()) == json.loads(text)
     assert state.get_client()._keys == before
+
+
+# -- A keychain: the copy holds only the marker, so the entry must keep its text
+
+NO_BREAK = PHRASE.replace(" ", "\u00a0")
+
+
+@pytest.fixture
+def keychain(creds, monkeypatch) -> dict:
+    monkeypatch.delenv(cw.ENV_NO_KEYCHAIN)
+    entries: dict = {}
+
+    def load(account):
+        if account not in entries:
+            raise cw.KeychainEntryMissing(cw.MISSING_MESSAGE)
+        return entries[account]
+
+    monkeypatch.setattr(cw, "detect_backend", lambda: "test")
+    monkeypatch.setattr(cw, "store_secret", entries.__setitem__)
+    monkeypatch.setattr(cw, "load_secret", load)
+    return entries
+
+
+def _pair(state):
+    result = pair_tool_completion.complete_pairing(PHRASE, object(), state)
+    assert result.state == "active", result.error
+
+
+def _restore(state):
+    channel = hermes_cli._IO(
+        stdin=io.StringIO(PHRASE + "\n\n"), stdout=io.StringIO(), stderr=io.StringIO()
+    )
+    path = Path(os.environ["HOME"]) / ".totalreclaw" / "credentials.json"
+    assert hermes_cli._run_restore(channel, path) == 0
+
+
+@pytest.mark.parametrize("enter", [_pair, _restore], ids=["pairing", "setup"])
+def test_entering_the_same_phrase_keeps_the_stored_text(enter, creds, keychain, monkeypatch):
+    monkeypatch.setattr(hermes_cli, "_try_eager_resolve_scope_address", lambda *a: None)
+    creds.write_text(json.dumps(cw.wrap_credentials({"mnemonic": NO_BREAK})))
+    assert list(keychain.values()) == [NO_BREAK]
+
+    enter(PluginState())
+
+    assert list(keychain.values()) == [NO_BREAK]
+
+
+def test_entering_the_phrase_replaces_a_stored_text_that_cannot_be_used(creds, keychain):
+    creds.write_text(json.dumps(cw.wrap_credentials({"mnemonic": PHRASE.upper()})))
+    _pair(_unloaded_state())
+    assert list(keychain.values()) == [PHRASE]
+
+
+# -- A stored phrase or bundle that cannot be used loads unconfigured
+
+UNUSABLE = {
+    "unknown_word": PHRASE.replace("about", "aboutx"),
+    "upper_case": PHRASE.upper(),
+    "eleven_words": " ".join(["abandon"] * 11),
+}
+
+
+@pytest.mark.parametrize("name", UNUSABLE)
+async def test_an_unusable_phrase_in_the_file_can_be_replaced(name, creds, sessions, caplog):
+    text = _write(creds, {"mnemonic": UNUSABLE[name]})
+
+    state = PluginState()
+
+    assert not state.is_configured()
+    assert state.refused_phrase.message == INVALID_PHRASE_MESSAGE
+    answer = json.loads(await pair_tool.pair({}, state))
+    assert "replace=true" in answer["message"]
+    await pair_tool.pair({"replace": True}, state)
+    assert sessions == [True]
+    assert creds.read_text() == text
+    assert "abandon" not in caplog.text.lower() + json.dumps(answer).lower()
+
+
+@pytest.mark.parametrize("name", UNUSABLE)
+async def test_an_unusable_phrase_in_the_variable_refuses_pairing(
+    name, creds, sessions, monkeypatch
+):
+    monkeypatch.setenv("TOTALRECLAW_RECOVERY_PHRASE", UNUSABLE[name])
+    state = PluginState()
+    assert not state.is_configured()
+    answer = json.loads(await pair_tool.pair({"replace": True}, state))
+    assert "TOTALRECLAW_RECOVERY_PHRASE" in answer["error"]
+    assert sessions == []
+    assert not creds.exists()
+
+
+DAMAGED = {
+    "empty_bundle": {"version": 2},
+    "wrapped_without_account": {"version": 2, "keychain_wrapped": True},
+    "bad_field": {"version": 2, "schema": "derived-bundle-v1", "vault": {"auth_key": "zz"}},
+}
+
+
+@pytest.mark.parametrize("name", DAMAGED)
+async def test_a_damaged_bundle_can_be_replaced(name, creds, sessions):
+    text = _write(creds, DAMAGED[name])
+
+    state = PluginState()
+
+    assert not state.is_configured()
+    assert "key bundle" in state.refused_phrase.message
+    await pair_tool.pair({"replace": True}, state)
+    assert sessions == [True]
+    assert creds.read_text() == text
+
+
+# -- The completion and setup paths, when something goes wrong or moves
+
+
+def test_a_failed_write_in_local_pairing_is_an_error_and_leaves_no_copy(creds, monkeypatch):
+    state = _unloaded_state()
+    text = _write(creds, ACCOUNTS["refused"])
+
+    def fail(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(credential_provider, "atomic_write_text", fail)
+    result = pair_tool_completion.complete_pairing(OTHER, object(), state)
+
+    assert result.state == "error"
+    assert creds.read_text() == text
+    assert _copies(creds) == []
+
+
+def test_setup_copies_the_file_it_was_given_and_moves_its_backup(creds, tmp_path):
+    _write(creds, ACCOUNTS["marker"])
+    given = tmp_path / "elsewhere" / "credentials.json"
+    given.parent.mkdir()
+    old = _write(given, ACCOUNTS["refused"])
+    given.with_name("credentials.json.bak").write_text("older")
+
+    hermes_cli._write_credentials(given, OTHER)
+
+    assert _copies(given) == [old]
+    assert _copies(creds) == []
+    assert not given.with_name("credentials.json.bak").exists()
+    moved = given.parent.glob("credentials.json.bak.replaced-*")
+    assert [p.read_text() for p in moved] == ["older"]

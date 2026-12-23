@@ -49,9 +49,16 @@ NOT_CONFIGURED_MESSAGE = (
 )
 
 
+DAMAGED_BUNDLE_MESSAGE = (
+    "The stored key bundle is damaged or of a kind TotalReclaw cannot use. "
+    "Nothing was changed."
+)
+
+
 @dataclass(frozen=True)
 class RefusedPhrase:
-    """A stored phrase that was refused at start. The account exists."""
+    """A stored phrase or key bundle that was refused at start. The account
+    exists."""
 
     message: str
     from_env: bool
@@ -117,6 +124,27 @@ def phrase_problem(phrase: str) -> Optional[str]:
     if unicodedata.normalize("NFKD", phrase) != call_core(totalreclaw_core.canonical_phrase, phrase):
         return NON_CANONICAL_MESSAGE
     return None
+
+
+def kept_text(stored: str, phrase: str) -> str:
+    """``stored`` if it can be used and its standard form is that of ``phrase``,
+    else ``phrase``.
+
+    A stored text in an unusual form derives its own vault keys, so entering the
+    same phrase again must not write the standard form over it (#926).
+    """
+    stored = stored.strip()
+    try:
+        if (
+            stored
+            and phrase_status(stored) != "invalid"
+            and phrase_problem(stored) is None
+            and entered_phrase(stored) == entered_phrase(phrase)
+        ):
+            return stored
+    except ValueError:  # a text core cannot read
+        pass
+    return phrase
 
 
 def account_from_phrase(phrase: str) -> Any:

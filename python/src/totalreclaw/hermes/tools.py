@@ -35,6 +35,7 @@ from ..phrase_account import (
     ENV_PHRASE_REFUSED_MESSAGE,
     NON_CANONICAL_WARNING,
     entered_phrase,
+    kept_text,
     new_phrase_account,
     not_configured_message,
     phrase_status,
@@ -1511,13 +1512,10 @@ def setup(args: dict, state: "PluginState", **kwargs) -> str:
                 PHRASE_CHECKSUM_MESSAGE if status_of_phrase == "bad_checksum"
                 else INVALID_PHRASE_MESSAGE
             )})
-        # A stored text in an unusual form whose standard form is this phrase
-        # stays as it is: the vault keys come from that text (#926).
-        stored = credentials_wrap.resolve_mnemonic(
-            get_credential_provider().load() or {}
-        ).strip()
-        if stored and entered_phrase(stored) == recovery_phrase:
-            recovery_phrase = stored
+        # A stored text in an unusual form stays as it is (#926). A locked
+        # keychain raises here, so nothing is written over it.
+        stored = credentials_wrap.resolve_mnemonic(get_credential_provider().load() or {})
+        recovery_phrase = kept_text(stored, recovery_phrase)
         state.configure(recovery_phrase)
         client = state.get_client()
         # The Smart Account address is resolved lazily on the first
