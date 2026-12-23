@@ -889,6 +889,22 @@
       "expected": false
     },
     {
+      "text": "User doesn't want sad memories kept alive",
+      "expected": false
+    },
+    {
+      "text": "User does not want bad memories kept in boxes",
+      "expected": false
+    },
+    {
+      "text": "User doesn't want that memory kept",
+      "expected": true
+    },
+    {
+      "text": "User no longer wants the hip surgery memory kept",
+      "expected": true
+    },
+    {
       "text": "User asked the DBA for removal of the stored procedure that leaks connections",
       "expected": false
     },

@@ -73,6 +73,8 @@ const ID_KEYS: [&str; 5] = [
     "superseded_by",
     "supersedes",
 ];
+/// Keys that name the writer, at the top level or in the metadata.
+const WRITER_KEYS: [&str; 2] = ["agent_name", "import_source"];
 /// Top-level keys whose value is a fixed code, a date or a model id.
 const CODE_KEYS: [&str; 12] = [
     "type",
@@ -259,6 +261,8 @@ struct Row {
     text: String,
     /// Every string that can hold memory content, `text` first.
     checked: Vec<String>,
+    /// The writer's names, which are in `checked` too.
+    writer: Vec<String>,
     /// No text, or a string that could not be decoded.
     unreadable: bool,
     created_at: i64,
@@ -336,6 +340,7 @@ fn read_row(blob: &str) -> Row {
             pinned: false,
             text: blob.to_string(),
             checked: vec![blob.to_string()],
+            writer: Vec::new(),
             unreadable: true,
             created_at: i64::MIN,
         };
@@ -368,6 +373,10 @@ fn read_row(blob: &str) -> Row {
         unreadable: !readable || text.is_none(),
         text: text.unwrap_or_default(),
         checked,
+        writer: [&obj, &meta]
+            .into_iter()
+            .flat_map(|o| WRITER_KEYS.iter().filter_map(|k| string(o, k)))
+            .collect(),
         created_at,
     }
 }
@@ -507,8 +516,7 @@ impl Cleaner<'_> {
             let mut meta_changed = false;
             for key in keys {
                 // The names of the writer stay.
-                let writer = matches!(key.as_str(), "agent_name" | "import_source");
-                if writer || !Level::Metadata.holds_content(&key) {
+                if WRITER_KEYS.contains(&key.as_str()) || !Level::Metadata.holds_content(&key) {
                     continue;
                 }
                 meta_changed |= self.string_key(&mut meta, &key);
@@ -601,6 +609,24 @@ impl Cleaner<'_> {
     }
 }
 
+/// The first sentence with a content word in `metadata.session_summary`.
+fn first_sentence(obj: &Object) -> Option<String> {
+    let summary = string(&metadata(obj)?, "session_summary")?;
+    split_units(&summary)
+        .into_iter()
+        .find(|u| !guard::guard_tokens(u).is_empty())
+        .map(str::to_string)
+}
+
+/// True when an earlier forget took the title of this summary: it replaced a
+/// row, and its text is what [`clean_summary`] puts in the place of a title.
+fn lost_its_title(blob: &str) -> bool {
+    object(blob).is_some_and(|obj| {
+        string(&obj, "superseded_by").is_some_and(|old| !old.is_empty())
+            && first_sentence(&obj).is_some_and(|s| string(&obj, text_key(&obj)) == Some(s))
+    })
+}
+
 /// A summary without the sentences, list items and entities that hit a
 /// forgotten entry. In a summary with a hit, list
 /// items and entity names made only of a forgotten fact's words go too. Keys
@@ -645,11 +671,7 @@ pub fn clean_summary(blob: &str, entries: &[ForgottenEntry]) -> Option<CleanedSu
     if lost_title {
         // An imported summary has its title as `text` and its sentences in
         // the metadata: a hit on the title alone does not remove them.
-        let first = string(&metadata(&obj)?, "session_summary")?;
-        let first = split_units(&first)
-            .into_iter()
-            .find(|u| !guard::guard_tokens(u).is_empty())?;
-        obj.insert(text.to_string(), raw(&first)?);
+        obj.insert(text.to_string(), raw(&first_sentence(&obj)?)?);
     }
 
     if !changed {
@@ -741,7 +763,8 @@ struct MayMention {
     cleaned: bool,
     cosine: Option<f64>,
     created_at: i64,
-    /// The vector says that the text is close to the fact.
+    /// Listed without its words: the vector says that the text is close to the
+    /// fact, or an earlier forget took the title.
     close: bool,
     /// Telling words of the fact that the vector cannot judge.
     words: Vec<usize>,
@@ -750,10 +773,29 @@ struct MayMention {
 impl MayMention {
     /// `None` when nothing suggests that `row` speaks of the fact. The vector
     /// covers `text` only: it does not judge a word that is only elsewhere.
-    fn new(id: &str, row: &Row, cosine: Option<f64>, telling: &[&String]) -> Option<Self> {
+    /// The writer's name is no mention. `known`: listed whatever they say.
+    fn new(
+        id: &str,
+        row: &Row,
+        cosine: Option<f64>,
+        telling: &[&String],
+        known: bool,
+    ) -> Option<Self> {
         let text = Haystack::new(&row.text);
-        let others: Vec<Haystack<'_>> = row.checked.iter().map(|s| Haystack::new(s)).collect();
-        let mut close = cosine.is_some_and(|c| c >= SIMILAR_MIN_COSINE);
+        let mut writer: Vec<&String> = row.writer.iter().collect();
+        let others: Vec<Haystack<'_>> = row
+            .checked
+            .iter()
+            .filter(|s| match writer.iter().position(|w| w == s) {
+                Some(at) => {
+                    writer.swap_remove(at);
+                    false
+                }
+                None => true,
+            })
+            .map(|s| Haystack::new(s))
+            .collect();
+        let mut close = known || cosine.is_some_and(|c| c >= SIMILAR_MIN_COSINE);
         let mut words = Vec::new();
         for (index, word) in telling.iter().enumerate() {
             match cosine {
@@ -774,14 +816,15 @@ impl MayMention {
 }
 
 /// The summaries to list, the most likely first. A word that the vector cannot
-/// judge counts only when few summaries have it.
+/// judge counts only when few summaries have it. A cleaned one held the fact:
+/// it is always listed.
 fn may_mention(mut found: Vec<MayMention>, summaries: usize) -> Vec<RemainingRow> {
     let mut having: BTreeMap<usize, usize> = BTreeMap::new();
-    for word in found.iter().flat_map(|m| &m.words) {
+    for word in found.iter().filter(|m| !m.cleaned).flat_map(|m| &m.words) {
         *having.entry(*word).or_default() += 1;
     }
     let few = (summaries / 50).max(3);
-    found.retain(|m| m.close || m.words.iter().any(|w| having[w] <= few));
+    found.retain(|m| m.close || m.cleaned || m.words.iter().any(|w| having[w] <= few));
     let score = |m: &MayMention| m.cosine.unwrap_or(0.0);
     found.sort_by(|a, b| {
         (b.cleaned.cmp(&a.cleaned))
@@ -808,7 +851,9 @@ fn replaces_one_of(blob: &str, ids: &HashSet<&str>) -> bool {
 /// removed only when it is an exact copy: every other hit goes to
 /// `remaining`. A summary that may speak of the fact in other words is listed
 /// there too, and is never changed for that. So is a cleaned summary whose
-/// title was the fact: what is left can be about it in words no rule knows.
+/// title was the fact: what is left can be about it in words no rule knows. A
+/// repeat (`target_active` false) cannot know which fact a title was: it lists
+/// any summary that lost its title, within [`MAX_MAY_MENTION`].
 /// Order in the batch: target, digest, copies, then summaries, newest first. What does not fit goes to `remaining`, and a second forget of
 /// the same id continues. A pinned fact or summary is never changed; a digest
 /// is removed whether pinned or not, since it is compiled again.
@@ -878,7 +923,9 @@ pub fn plan_forget_sweep(
                 } else if hit || row_vetoed(&row, &needles) || states_a_part(&row, &parts) {
                     plan.remaining.push(remaining(&input.id, &row));
                 } else if !row.unreadable && !replaces_one_of(&input.blob, &ids) {
-                    maybe.extend(MayMention::new(&input.id, &row, cosine, &telling));
+                    // Not on a first forget: no title was taken for this fact yet.
+                    let known = !target_active && !still_there && lost_its_title(&input.blob);
+                    maybe.extend(MayMention::new(&input.id, &row, cosine, &telling, known));
                 }
             }
             RowKind::Fact => {
@@ -948,7 +995,7 @@ pub fn plan_forget_sweep(
                     } else {
                         // The vector is of the text before the cleaning.
                         maybe.extend(
-                            MayMention::new(&input.id, &left, None, &telling)
+                            MayMention::new(&input.id, &left, None, &telling, false)
                                 .map(|m| MayMention { cleaned: true, ..m }),
                         );
                     }
@@ -1004,8 +1051,8 @@ fn other_content(blob: &str) -> Vec<String> {
     obj.remove(text_key(&obj));
     // The writer's name (clients put it at the top level and in the metadata)
     // and v0 codes and ids: agent, conversation, replaced rows, valid from.
-    for code in ["agent_name", "import_source", "sa", "sc", "sup", "sby", "vf"] {
-        obj.remove(code);
+    for code in WRITER_KEYS.iter().chain(&["sa", "sc", "sup", "sby", "vf"]) {
+        obj.remove(*code);
     }
     let entities = entities_key(&obj);
     if let Some(mut items) = field::<Vec<Object>>(&obj, entities) {
@@ -1018,8 +1065,9 @@ fn other_content(blob: &str) -> Vec<String> {
         }
     }
     if let Some(mut meta) = metadata(&obj) {
-        meta.remove("agent_name");
-        meta.remove("import_source");
+        for key in WRITER_KEYS {
+            meta.remove(key);
+        }
         if let Some(value) = raw(&meta) {
             obj.insert("metadata".to_string(), value);
         }
@@ -1077,7 +1125,7 @@ pub fn forget_next_step(has_remaining: bool, has_similar: bool, is_summary: bool
         "Tell the user `user_note`. Do not save a note about this request, and do not repeat what was removed.",
     );
     if has_remaining {
-        out.push_str(" Forget the same id again; it may remove more. Then read each memory in `remaining`. One can be about something else: leave that one as it is. If one says the same thing, forget it. If it also holds other things, save it again without that part, with replaces. Ask the user if you are not sure.");
+        out.push_str(" Read each memory in `remaining`. One can be about something else: leave that one as it is. If one says the same thing, forget it. If it also holds other things, save it again without that part, with replaces. Ask the user if you are not sure. Forget the same id again after that: it may remove more, and can list others.");
     }
     if has_similar {
         out.push_str(" Read `similar`. If one says the same thing in other words, forget it.");

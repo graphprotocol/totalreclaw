@@ -3613,6 +3613,197 @@
     "remaining": [],
     "similar": []
    }
+  },
+  {
+   "name": "a_cleaned_summary_is_listed_when_many_have_its_word",
+   "target": {
+    "id": "t",
+    "text": "User is allergic to peanuts"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"b\",\"text\":\"User is allergic to peanuts. Tried peanut-free brownies.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": 0.9
+    },
+    {
+     "id": "a",
+     "blob": "{\"id\":\"b\",\"text\":\"Trip plan a\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\",\"topics_discussed\":[\"peanut butter\"]}}",
+     "cosine": null
+    },
+    {
+     "id": "b",
+     "blob": "{\"id\":\"b\",\"text\":\"Trip plan b\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\",\"topics_discussed\":[\"peanut butter\"]}}",
+     "cosine": null
+    },
+    {
+     "id": "c",
+     "blob": "{\"id\":\"b\",\"text\":\"Trip plan c\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\",\"topics_discussed\":[\"peanut butter\"]}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [
+     {
+      "id": "s",
+      "dropped": [
+       "User is allergic to peanuts."
+      ]
+     }
+    ],
+    "emptied": [],
+    "remaining": [
+     {
+      "id": "s",
+      "kind": "summary",
+      "pinned": false
+     },
+     {
+      "id": "a",
+      "kind": "summary",
+      "pinned": false
+     },
+     {
+      "id": "b",
+      "kind": "summary",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "a_second_forget_lists_a_summary_that_lost_its_title",
+   "target": {
+    "id": "t",
+    "text": "User has HIV"
+   },
+   "target_active": false,
+   "rows": [
+    {
+     "id": "n",
+     "blob": "{\"id\":\"b\",\"text\":\"The user takes antiretroviral drugs every day.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"superseded_by\":\"s\",\"metadata\":{\"subtype\":\"session_crystal\",\"session_summary\":\"The user takes antiretroviral drugs every day. They see the clinic in May.\"}}",
+     "cosine": 0.4
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [
+     {
+      "id": "n",
+      "kind": "summary",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "a_forget_of_another_fact_does_not_list_it",
+   "target": {
+    "id": "t",
+    "text": "User has a cat"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "n",
+     "blob": "{\"id\":\"b\",\"text\":\"The user takes antiretroviral drugs every day.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"superseded_by\":\"s\",\"metadata\":{\"subtype\":\"session_crystal\",\"session_summary\":\"The user takes antiretroviral drugs every day. They see the clinic in May.\"}}",
+     "cosine": 0.4
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "a_second_forget_does_not_list_an_own_title",
+   "target": {
+    "id": "t",
+    "text": "User has HIV"
+   },
+   "target_active": false,
+   "rows": [
+    {
+     "id": "n",
+     "blob": "{\"id\":\"b\",\"text\":\"Trip plan\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"superseded_by\":\"s\",\"metadata\":{\"subtype\":\"session_crystal\",\"session_summary\":\"They booked a hotel.\"}}",
+     "cosine": 0.4
+    },
+    {
+     "id": "m",
+     "blob": "{\"id\":\"b\",\"text\":\"They booked a hotel.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\",\"session_summary\":\"They booked a hotel.\"}}",
+     "cosine": 0.4
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "the_writers_name_is_no_mention",
+   "target": {
+    "id": "t",
+    "text": "User pays for Claude"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "a",
+     "blob": "{\"id\":\"b\",\"text\":\"Trip plan a\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\",\"import_source\":\"claude\"}}",
+     "cosine": null
+    },
+    {
+     "id": "b",
+     "blob": "{\"id\":\"b\",\"text\":\"Trip plan b\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"agent_name\":\"Claude\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": null
+    },
+    {
+     "id": "c",
+     "blob": "{\"id\":\"b\",\"text\":\"Trip plan c\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\",\"import_source\":\"claude\",\"topics_discussed\":[\"claude\"]}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [
+     {
+      "id": "c",
+      "kind": "summary",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
   }
  ],
  "clean_cases": [
@@ -4511,7 +4702,7 @@
    "has_remaining": true,
    "has_similar": false,
    "is_summary": false,
-   "expected": "Tell the user `user_note`. Do not save a note about this request, and do not repeat what was removed. Forget the same id again; it may remove more. Then read each memory in `remaining`. One can be about something else: leave that one as it is. If one says the same thing, forget it. If it also holds other things, save it again without that part, with replaces. Ask the user if you are not sure."
+   "expected": "Tell the user `user_note`. Do not save a note about this request, and do not repeat what was removed. Read each memory in `remaining`. One can be about something else: leave that one as it is. If one says the same thing, forget it. If it also holds other things, save it again without that part, with replaces. Ask the user if you are not sure. Forget the same id again after that: it may remove more, and can list others."
   },
   {
    "has_remaining": false,
@@ -4529,7 +4720,7 @@
    "has_remaining": true,
    "has_similar": true,
    "is_summary": false,
-   "expected": "Tell the user `user_note`. Do not save a note about this request, and do not repeat what was removed. Forget the same id again; it may remove more. Then read each memory in `remaining`. One can be about something else: leave that one as it is. If one says the same thing, forget it. If it also holds other things, save it again without that part, with replaces. Ask the user if you are not sure. Read `similar`. If one says the same thing in other words, forget it."
+   "expected": "Tell the user `user_note`. Do not save a note about this request, and do not repeat what was removed. Read each memory in `remaining`. One can be about something else: leave that one as it is. If one says the same thing, forget it. If it also holds other things, save it again without that part, with replaces. Ask the user if you are not sure. Forget the same id again after that: it may remove more, and can list others. Read `similar`. If one says the same thing in other words, forget it."
   }
  ],
  "plan_output_cases": [
