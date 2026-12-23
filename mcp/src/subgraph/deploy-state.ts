@@ -73,8 +73,9 @@ export async function withDeployRetry<T>(
   try {
     return await submit(sending);
   } catch (error) {
-    // The simulator said both: it exists and it does not. Read the chain next time.
-    if (deployRefusal(error) === 'not-deployed' && created.get(key) === 'aa10') created.delete(key);
+    // Twice "not deployed": the node is not only behind. The simulator was wrong,
+    // or the chain dropped the creation. Read the chain next time.
+    if (deployRefusal(error) === 'not-deployed') created.delete(key);
     throw error;
   }
 }
