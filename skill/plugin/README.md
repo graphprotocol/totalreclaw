@@ -109,7 +109,7 @@ You'll see a QR code, a 6-digit secondary code, and a URL. Scan the QR with your
 
 The phrase never enters the LLM, the chat transcript, or the relay server in plaintext. The pairing URL embeds the gateway's ephemeral public key in the URL fragment -- this is TLS-MITM resistant and invisible to any server on the path. See `CHANGELOG.md` §3.3.0 for the full threat model.
 
-Browser support: Safari 17+, Chrome 123+, Firefox 130+ (these ship WebCrypto x25519 + ChaCha20-Poly1305).
+Browser support: Safari 17.2+, Chrome 133+, Firefox 130+ (these ship WebCrypto x25519 + AES-GCM).
 
 **Legacy / self-hosted:** set the env var directly (useful for containers / CI):
 

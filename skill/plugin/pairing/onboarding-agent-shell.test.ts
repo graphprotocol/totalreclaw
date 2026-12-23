@@ -1,7 +1,7 @@
 /**
  * The wizard prints the recovery phrase, so it runs for a person only (#984).
  * A terminal is not enough: OpenClaw can give the agent's shell one, and marks
- * that shell with OPENCLAW_SHELL.
+ * the shells of its exec tool with OPENCLAW_SHELL.
  */
 
 import test from 'node:test';
@@ -15,7 +15,7 @@ import { atOwnTerminal, registerOnboardingCli } from './onboarding-cli.js';
 test('a person has a terminal and no OpenClaw shell marker', () => {
   const tty = { isTTY: true };
   assert.equal(atOwnTerminal({}, tty, tty), true);
-  assert.equal(atOwnTerminal({ OPENCLAW_SHELL: '' }, tty, tty), true);
+  assert.equal(atOwnTerminal({ OPENCLAW_SHELL: '' }, tty, tty), false, 'the marker counts, not its value');
   assert.equal(atOwnTerminal({}, {}, tty), false);
   assert.equal(atOwnTerminal({}, tty, {}), false);
   for (const marker of ['exec', 'acp-client', 'tui-local']) {
@@ -23,7 +23,8 @@ test('a person has a terminal and no OpenClaw shell marker', () => {
   }
 });
 
-test('onboard in the agent shell, with a terminal: refused, nothing printed or written', async () => {
+/** Run `onboard` with this marker and terminal; it has to refuse. */
+async function refused(marker: string | undefined, isTTY: boolean): Promise<string> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-agent-shell-'));
   const actions: Array<(opts: object) => Promise<void>> = [];
   const command: Record<string, unknown> = {};
@@ -53,9 +54,10 @@ test('onboard in the agent shell, with a terminal: refused, nothing printed or w
   let code: unknown;
   let timer: NodeJS.Timeout | undefined;
   try {
-    process.env.OPENCLAW_SHELL = 'exec';
-    process.stdin.isTTY = true;
-    process.stdout.isTTY = true;
+    if (marker === undefined) delete process.env.OPENCLAW_SHELL;
+    else process.env.OPENCLAW_SHELL = marker;
+    process.stdin.isTTY = isTTY;
+    process.stdout.isTTY = isTTY;
     process.stdout.write = ((chunk: unknown) => ((out += String(chunk)), true)) as typeof process.stdout.write;
     process.stderr.write = ((chunk: unknown) => ((err += String(chunk)), true)) as typeof process.stderr.write;
     process.exit = ((c?: number) => {
@@ -79,7 +81,22 @@ test('onboard in the agent shell, with a terminal: refused, nothing printed or w
   }
   assert.equal(code, 1);
   assert.equal(out, '');
-  assert.match(err, /your own terminal/);
   assert.deepEqual(fs.readdirSync(dir), []);
   fs.rmSync(dir, { recursive: true, force: true });
+  // Two ways out for a person, whatever the cause.
+  assert.match(err, /your own terminal/);
+  assert.match(err, /openclaw totalreclaw pair/);
+  return err;
+}
+
+test('onboard in the agent shell, with a terminal: refused, nothing printed or written', async () => {
+  const err = await refused('exec', true);
+  assert.match(err, /OpenClaw started this terminal/);
+  assert.doesNotMatch(err, /not a terminal/);
+});
+
+test('onboard without a terminal: refused, and the text says so', async () => {
+  const err = await refused(undefined, false);
+  assert.match(err, /input or output is not a terminal/);
+  assert.doesNotMatch(err, /OpenClaw started/);
 });
