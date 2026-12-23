@@ -194,8 +194,11 @@ so remove it from the MCP configuration and restart first.
 
 `credentials.json` can be the only copy of your phrase. `setup` and pairing with
 `replace=true` keep the old file as `credentials.json.replaced-<time>` (mode
-0600) before writing over it, and write nothing if the copy fails. A copy can
-hold your phrase in plain text: delete it when you no longer need it.
+0600) before writing over it, and write nothing if the copy fails. After `setup`
+has written the new file and read it back, it removes the copies that hold only
+the same phrase, and exact duplicates. It prints the path of each copy that
+stays. A copy can hold a phrase in plain text: delete it when you no longer need
+it.
 
 ## Credential Material
 

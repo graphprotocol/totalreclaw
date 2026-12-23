@@ -37,7 +37,7 @@ import { wordlist } from '@scure/bip39/wordlists/english.js';
 import * as wasm from '@totalreclaw/core';
 
 import { PHRASE_CHECKSUM_MESSAGE, enteredPhrase, phraseStatus } from '../subgraph/phrase.js';
-import { keepExistingCredentials } from '../subgraph/credentials-copy.js';
+import { keepExistingCredentials, pruneCredentialCopies } from '../subgraph/credentials-copy.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -145,8 +145,12 @@ export interface SavedCredentials {
   mnemonic?: string;
 }
 
-/** Returns where the old file was copied, if there was one. */
-export function saveCredentials(credentials: SavedCredentials, filePath?: string): string | undefined {
+/**
+ * Write the credentials file. An old file is copied aside first; the copies
+ * that are not needed are removed after the new file is read back. Returns the
+ * copies of old files that stay.
+ */
+export function saveCredentials(credentials: SavedCredentials, filePath?: string): string[] {
   const targetPath = filePath || CREDENTIALS_PATH;
   const dir = path.dirname(targetPath);
 
@@ -155,11 +159,16 @@ export function saveCredentials(credentials: SavedCredentials, filePath?: string
   }
 
   const kept = keepExistingCredentials(targetPath);
-  fs.writeFileSync(targetPath, JSON.stringify(credentials, null, 2) + '\n', {
+  const text = JSON.stringify(credentials, null, 2) + '\n';
+  fs.writeFileSync(targetPath, text, {
     encoding: 'utf-8',
     mode: 0o600, // Owner read/write only
   });
-  return kept;
+  if (fs.readFileSync(targetPath, 'utf-8') !== text) {
+    throw new Error(`${targetPath} could not be read back after writing. No copy of an old file was removed.`);
+  }
+  if (credentials.mnemonic) return pruneCredentialCopies(targetPath, credentials.mnemonic);
+  return kept ? [kept] : [];
 }
 
 export function loadCredentials(filePath?: string): SavedCredentials {
@@ -309,8 +318,12 @@ export async function runSetup(): Promise<void> {
       mnemonic,
     };
 
-    const kept = saveCredentials(credentials);
-    if (kept) console.log(`\nA copy of the old credentials file is at ${kept}`);
+    const copies = saveCredentials(credentials);
+    if (copies.length > 0) {
+      console.log('\nCopies of old credentials files are kept at:');
+      for (const copy of copies) console.log(`  ${copy}`);
+      console.log('They can hold another recovery phrase in plain text. Delete them when you no longer need them.');
+    }
     console.log(`\nCredentials saved to ${CREDENTIALS_PATH}`);
     console.log('(Recovery phrase saved securely in credentials.json with owner-only permissions.)');
 

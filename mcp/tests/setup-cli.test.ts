@@ -102,41 +102,95 @@ describe('Setup CLI - a credentials file that cannot be read', () => {
     const kept = saveCredentials(CREDS, file);
 
     expect(copies()).toHaveLength(1);
-    expect(kept).toBe(path.join(dir, copies()[0]));
-    expect(fs.readFileSync(kept!).equals(content)).toBe(true);
-    expect(fs.statSync(kept!).mode & 0o777).toBe(0o600);
+    expect(kept).toEqual([path.join(dir, copies()[0])]);
+    expect(fs.readFileSync(kept[0]).equals(content)).toBe(true);
+    expect(fs.statSync(kept[0]).mode & 0o777).toBe(0o600);
     expect(loadCredentials(file)).toEqual(CREDS);
   });
 
+  const OTHER = 'legal winner thank year wave sausage worth useful legal winner thank yellow';
+  const holding = (phrase: string, extra = {}) => JSON.stringify({ mnemonic: phrase, ...extra });
+  const copyOf = (name: string, content: string): string => {
+    const at = path.join(dir, `credentials.json.replaced-${name}`);
+    fs.writeFileSync(at, content, { mode: 0o600 });
+    return at;
+  };
+  const STAMP_1 = '20260101T000000.000Z-aaaaaa';
+  const STAMP_2 = '20260201T000000.000Z-bbbbbb';
+
   it.each([
     ['empty', ''],
-    ['readable', `{"mnemonic":"${TEST_MNEMONIC}"}`],
+    ['of another phrase', holding(OTHER)],
+    ['with a second phrase beside this one', holding(TEST_MNEMONIC, { recovery_phrase: OTHER })],
+    ['with this phrase in another form', holding(TEST_MNEMONIC.replace(' ', '  '))],
   ])('keeps a copy of a file that is %s', (_label, content) => {
     fs.writeFileSync(file, content);
 
     const kept = saveCredentials(CREDS, file);
 
-    expect(copies()).toHaveLength(1);
-    expect(fs.readFileSync(kept!, 'utf-8')).toBe(content);
+    expect(kept).toHaveLength(1);
+    expect(fs.readFileSync(kept[0], 'utf-8')).toBe(content);
     expect(loadCredentials(file)).toEqual(CREDS);
   });
 
-  it('makes no copy when there is no file', () => {
-    expect(saveCredentials(CREDS, file)).toBeUndefined();
+  it.each([
+    ['mnemonic', holding(TEST_MNEMONIC, { userId: 'old' })],
+    ['recovery_phrase', JSON.stringify({ recovery_phrase: TEST_MNEMONIC })],
+  ])('keeps no copy when the new file holds the same phrase (%s)', (_label, content) => {
+    fs.writeFileSync(file, content);
+
+    expect(saveCredentials(CREDS, file)).toEqual([]);
 
     expect(copies()).toEqual([]);
     expect(loadCredentials(file)).toEqual(CREDS);
   });
 
-  it('never writes over an earlier copy', () => {
-    for (const content of ['first {', 'second {']) {
-      fs.writeFileSync(file, content);
+  it('makes no copy when there is no file', () => {
+    expect(saveCredentials(CREDS, file)).toEqual([]);
+
+    expect(copies()).toEqual([]);
+    expect(loadCredentials(file)).toEqual(CREDS);
+  });
+
+  it('removes earlier copies of the current phrase, and lists those of another', () => {
+    copyOf(STAMP_1, holding(TEST_MNEMONIC));
+    const other = copyOf(STAMP_2, holding(OTHER));
+
+    expect(saveCredentials(CREDS, file)).toEqual([other]);
+
+    expect(copies()).toEqual([path.basename(other)]);
+  });
+
+  it('keeps only the newest of copies with the same bytes', () => {
+    copyOf(STAMP_1, 'first {');
+    const newest = copyOf(STAMP_2, 'first {');
+    const different = copyOf('20260301T000000.000Z-cccccc', 'second {');
+
+    expect(saveCredentials(CREDS, file).sort()).toEqual([newest, different].sort());
+
+    expect(copies().sort()).toEqual([path.basename(newest), path.basename(different)].sort());
+  });
+
+  it('removes nothing when the new file does not read back', () => {
+    const old = copyOf(STAMP_1, holding(TEST_MNEMONIC));
+    fs.writeFileSync(file, holding(TEST_MNEMONIC));
+    const realFs = jest.requireActual('node:fs') as typeof fs;
+    const read = realFs.readFileSync;
+    jest.spyOn(realFs, 'readFileSync').mockImplementation(((p: any, o?: any) =>
+      p === file && o === 'utf-8' ? '{' : read(p, o)) as typeof fs.readFileSync);
+
+    let message = '';
+    try {
       saveCredentials(CREDS, file);
+    } catch (err) {
+      message = (err as Error).message;
     }
-    expect(copies().map((f) => fs.readFileSync(path.join(dir, f), 'utf-8')).sort()).toEqual([
-      'first {',
-      'second {',
-    ]);
+    jest.restoreAllMocks();
+
+    expect(message).toContain('could not be read back');
+    expect(message).not.toContain('abandon');
+    expect(fs.existsSync(old)).toBe(true);
+    expect(copies()).toHaveLength(2);
   });
 
   it('writes nothing when the copy cannot be made, and says so without the content', () => {
