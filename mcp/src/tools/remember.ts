@@ -18,6 +18,7 @@ import {
   normalizeReplaces,
   pinnedReplaceResult,
   replacesNotFoundResult,
+  rememberInputError,
   type GateCandidate,
   type GateDecision,
 } from '../remember-gate.js';
@@ -451,6 +452,9 @@ export async function handleRemember(
 ): Promise<{ content: Array<{ type: string; text: string }> }> {
   const client = ctx.client as TotalReclaw;
   const input = args as Record<string, unknown>;
+
+  const inputError = rememberInputError(input);
+  if (inputError) return toolError(inputError);
 
   // Determine if this is batch or single mode
   const isBatch = Array.isArray(input?.facts) && (input.facts as unknown[]).length > 0;

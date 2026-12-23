@@ -83,7 +83,7 @@ function readable(value: unknown): boolean {
  * Half a surrogate pair, which core cannot read, becomes U+FFFD, as
  * `String.toWellFormed` does, so the memory is not left out.
  */
-function wellFormed(value: string): string {
+export function wellFormed(value: string): string {
   return typeof value === 'string' ? value.replace(/\p{Surrogate}/gu, '\ufffd') : value;
 }
 

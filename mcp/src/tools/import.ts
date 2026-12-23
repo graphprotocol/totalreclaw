@@ -104,8 +104,9 @@ function parseJsonContent(content: string): { facts: ParsedFact[]; errors: strin
         id: item.id,
       });
     }
-  } catch (e) {
-    errors.push(`JSON parse error: ${e instanceof Error ? e.message : 'Unknown error'}`);
+  } catch {
+    // A parser message quotes the content, so it is not passed on.
+    errors.push('JSON parse error: the content is not valid JSON');
   }
 
   return { facts, errors };
@@ -279,7 +280,8 @@ export async function handleImport(
   }
 
   const result: ImportOutput = {
-    success: true,
+    // False when there were errors and nothing was stored.
+    success: factsImported > 0 || errors.length === 0,
     facts_imported: factsImported,
     facts_skipped: factsSkipped,
     facts_merged: factsMerged,

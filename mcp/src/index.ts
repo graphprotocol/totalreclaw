@@ -41,7 +41,7 @@ import {
   invalidateMemoryContextCache,
 } from './resources/index.js';
 import { serveTotalReclawStdio, type createTotalReclawServer } from './server-setup.js';
-import { buildRecallResponse, recallDate } from './recall-format.js';
+import { buildRecallResponse, recallDate, wellFormed } from './recall-format.js';
 import { createRecallTimer } from './recall-timing.js';
 import {
   createCallToolHandler,
@@ -148,6 +148,7 @@ import { ForgottenGate, ForgottenList, checkWrite, mayForget, mustDrop } from '.
 import { batchFailure, isForgotten, prepareSummary, removalFailure, reportBatches, sendFactGroups, submitRewrite, writeFailure, type FactGroup, type FactResult, type SummaryDeps, type WriteFailure } from './forget/write-path.js';
 
 const FACT_TOO_LARGE = 'This fact is too long to store. Split it into shorter facts and save those.';
+const WRITE_NOT_ACCEPTED = 'The write was not accepted, so nothing was stored.';
 import { completeForget, createSerial, type SweepCore } from './forget/sweep.js';
 import { submitOutcome } from './forget/submit-outcome.js';
 import { removeDecisionRows, sealDecisionLog } from './decision-log.js';
@@ -158,6 +159,7 @@ import {
   normalizeForce,
   normalizeReplaces,
   replacesNotFoundResult,
+  rememberInputError,
 } from './remember-gate.js';
 import { decideAutoItem, type AutoCore } from './subgraph/auto-remember.js';
 import { resolveJudgeComplete, newBudget as newJudgeBudget } from './extraction/same-fact-judge.js';
@@ -991,6 +993,10 @@ async function handleRememberSubgraph(
   const judgeBudget = newJudgeBudget();
 
   // Support both single fact and batch mode (single only for subgraph for now)
+  const inputError = rememberInputError(input);
+  if (inputError) {
+    return { content: [{ type: 'text', text: JSON.stringify({ success: false, error: inputError }) }] };
+  }
   const factText = (input?.fact as string) || '';
   const factsArray = input?.facts as Array<{
     text: string;
@@ -1709,7 +1715,7 @@ async function handleDebriefSubgraph(
     const strList = (key: string): string[] => {
       const v = (raw as Record<string, unknown>)[key];
       if (!Array.isArray(v)) return [];
-      return v.map((x) => String(x).trim()).filter((x) => x.length > 0).slice(0, 10);
+      return v.map((x) => wellFormed(String(x).trim().slice(0, 512))).filter((x) => x.length > 0).slice(0, 10);
     };
     let importance = typeof raw?.importance === 'number' ? raw.importance : 8;
     importance = Math.max(1, Math.min(10, Math.round(importance)));
@@ -1722,7 +1728,7 @@ async function handleDebriefSubgraph(
     };
     const filesAffected = strList('files_affected');
     if (filesAffected.length > 0) crystalMetadata.files_affected = filesAffected;
-    if (typeof raw?.session_id === 'string' && raw.session_id) crystalMetadata.session_id = raw.session_id;
+    if (typeof raw?.session_id === 'string' && raw.session_id) crystalMetadata.session_id = wellFormed(raw.session_id.slice(0, 256));
 
     // Asked before the summary is embedded or cleaned: a blocked text stops here.
     const screened = screenDebrief(narrative, crystalMetadata, allowSensitive, input.confirm_token);
@@ -1759,7 +1765,7 @@ async function handleDebriefSubgraph(
       const batchResult = await sendTracked(state, [factPayload], undefined, { blocked: forgotten });
       console.error(`Crystal debrief stored (tx=${batchResult.txHash.slice(0, 10)}...)`);
       return {
-        content: [{ type: 'text', text: JSON.stringify({ success: batchResult.success, stored: batchResult.success ? 1 : 0, fact_id: factId, tx_hash: batchResult.txHash, crystal: true, ...(screened.removed ? { removed_sensitive: screened.removed, removed_categories: screened.categories } : {}) }) }],
+        content: [{ type: 'text', text: JSON.stringify({ success: batchResult.success, ...(batchResult.success ? {} : { error: WRITE_NOT_ACCEPTED }), stored: batchResult.success ? 1 : 0, fact_id: factId, tx_hash: batchResult.txHash, crystal: true, ...(screened.removed ? { removed_sensitive: screened.removed, removed_categories: screened.categories } : {}) }) }],
       };
     } catch (error) {
       // Stopped right before the send: it was forgotten meanwhile.
@@ -1795,7 +1801,7 @@ async function handleDebriefSubgraph(
   // #934: items left out because they are about something this process forgot.
   let skippedForgotten = 0;
 
-  const results: Array<{ success: boolean; fact_id: string; tx_hash?: string; error?: string }> = [];
+  const results: Array<{ success: boolean; fact_id: string; index?: number; tx_hash?: string; error?: string }> = [];
   let batchError: string | undefined;
 
   for (const item of validated) {
@@ -1824,6 +1830,10 @@ async function handleDebriefSubgraph(
       pendingFactMeta.push({ factId: payload.id, text, embedding, blob });
     } catch (error) {
       console.error(`Failed to prepare debrief item: ${error instanceof Error ? error.message : String(error)}`);
+      // The place of the item in `facts`, as for a sensitive one. No error text:
+      // it can quote the item.
+      const index = factsInput.findIndex((s) => String((s as { text?: unknown } | null)?.text).startsWith(item.text));
+      results.push({ success: false, fact_id: '', index, error: 'This item could not be prepared and was not stored.' });
     }
   }
 
@@ -1846,7 +1856,7 @@ async function handleDebriefSubgraph(
     if (out) {
       const batchResult = out.result;
       for (const { meta } of out.sent) {
-        results.push({ success: batchResult.success, fact_id: meta.factId, tx_hash: batchResult.txHash });
+        results.push({ success: batchResult.success, fact_id: meta.factId, tx_hash: batchResult.txHash, ...(batchResult.success ? {} : { error: WRITE_NOT_ACCEPTED }) });
       }
       console.error(`Debrief: submitted ${batchResult.batchSize} items (tx=${batchResult.txHash.slice(0, 10)}...)`);
     }
@@ -1860,8 +1870,10 @@ async function handleDebriefSubgraph(
   }
 
   const stored = results.filter((r) => r.success).length;
+  const success = stored > 0 || skippedForgotten === validated.length;
+  const error = batchError ?? (success ? undefined : results.find((r) => r.error)?.error);
   return {
-    content: [{ type: 'text', text: JSON.stringify({ success: stored > 0 || skippedForgotten === validated.length, stored, total: validated.length, results, ...(skippedForgotten ? { skipped_forgotten: skippedForgotten } : {}), ...(batchError ? { error: batchError } : {}) }) }],
+    content: [{ type: 'text', text: JSON.stringify({ success, stored, total: validated.length, results, ...(skippedForgotten ? { skipped_forgotten: skippedForgotten } : {}), ...(error ? { error } : {}) }) }],
   };
 }
 
@@ -2305,6 +2317,7 @@ function buildPinDepsFromState(state: SubgraphState): PinOpDeps {
         owner: state.smartAccountAddress,
         list: forgottenList,
         rewrite,
+        payloadBytes: payloads.reduce((n, p) => n + p.length, 0),
         submit: (beforeSend) => submitBatchForState(state, payloads, beforeSend),
         outcome: submitOutcome,
       });
