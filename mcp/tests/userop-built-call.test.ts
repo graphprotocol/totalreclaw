@@ -11,7 +11,7 @@ import { entryPoint07Address, getUserOperationHash } from 'viem/account-abstract
 import { mnemonicToAccount } from 'viem/accounts';
 import { submitFactBatchOnChain, submitFactOnChain, getSubgraphConfig } from '../src/subgraph/store';
 import { submitOutcome } from '../src/forget/submit-outcome';
-import { shortErrorMessage } from '../src/tools/write-errors';
+import { isQuotaExceededError, shortErrorMessage } from '../src/tools/write-errors';
 
 // Public BIP-39 test vector.
 const PHRASE = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
@@ -56,6 +56,10 @@ interface Relay {
   busy?: string;
   /** Answers to the sends of the operation, one per try: a status with a Retry-After of one hour, or no answer. */
   sendTries?: Array<429 | 502 | 503 | 'lost' | 'timeout'>;
+  /** Answers per method, one per request: a status and its Retry-After, or `'none'` for no receipt yet. */
+  answers?: Record<string, Array<[number, string] | 'none'>>;
+  /** Body of the answers of `answers`. */
+  body?: string;
 }
 
 function relayFetch(relay: Relay) {
@@ -100,6 +104,15 @@ function relayFetch(relay: Relay) {
   return async (_url: unknown, init: { body: string }) => {
     const req = JSON.parse(init.body);
     relay.methods.push(req.method);
+    const next = relay.answers?.[req.method]?.shift();
+    if (next === 'none') {
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: null }), {
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (next !== undefined) {
+      return new Response(relay.body ?? '{}', { status: next[0], headers: { 'Retry-After': next[1] } });
+    }
     const tried = req.method === 'eth_sendUserOperation' ? relay.sendTries?.shift() : undefined;
     if (tried === 'lost') throw new TypeError('fetch failed');
     if (tried === 'timeout') throw new DOMException('This operation was aborted', 'AbortError');
@@ -289,6 +302,8 @@ describe('a long Retry-After', () => {
     ['single', ONE, 'eth_sendUserOperation'],
     ['batch', TWO, 'eth_sendUserOperation'],
     ['batch, before the send', TWO, 'pm_getPaymasterStubData'],
+    ['batch, a chain read', TWO, 'eth_call'],
+    ['single, a chain read', ONE, 'eth_getCode'],
   ])('%s: one request, then "busy, nothing was sent"', async (_name, payloads, method) => {
     const relay: Relay = { deployed: true, extra: false, methods: [], sent: [], busy: method };
     global.fetch = relayFetch(relay) as unknown as typeof fetch;
@@ -346,5 +361,72 @@ describe('the send of an operation that may have arrived', () => {
     expect(sends).toBe(1);
     expect(submitOutcome(err)).toBe('unknown');
     expect(shortErrorMessage(err)).not.toContain('Nothing was sent');
+  });
+});
+
+// The operation is accepted, and viem ends the wait for its receipt after 120 s.
+// The 30 s of a write do not apply to it.
+describe('a busy answer while waiting for the receipt', () => {
+  afterEach(() => { jest.useRealTimers(); });
+  const RECEIPT = 'eth_getUserOperationReceipt';
+
+  const settle = async (answers: NonNullable<Relay['answers']>, body?: string) => {
+    jest.useFakeTimers();
+    const relay: Relay = { deployed: true, extra: false, methods: [], sent: [], answers, body };
+    global.fetch = relayFetch(relay) as unknown as typeof fetch;
+    const config = {
+      ...getSubgraphConfig(),
+      relayUrl: 'http://relay.invalid',
+      mnemonic: PHRASE,
+      chainId: 100,
+      dataEdgeAddress: DATA_EDGE,
+      entryPointAddress: entryPoint07Address,
+    };
+    let result: unknown;
+    void submitFactBatchOnChain(TWO, config).then(
+      (r) => { result = r; },
+      (e: unknown) => { result = e; },
+    );
+    for (let s = 0; s < 300 && result === undefined; s++) await jest.advanceTimersByTimeAsync(1000);
+    return { result, relay };
+  };
+
+  test('a wait of more than 120 s: sent, and not confirmed', async () => {
+    const { result, relay } = await settle({ [RECEIPT]: [[429, '121']] });
+    expect(submitOutcome(result)).toBe('unknown');
+    expect(shortErrorMessage(result)).toContain('was not confirmed');
+    expect(relay.sent).toHaveLength(1);
+  });
+
+  test('a short wait before the send is waited out, and the write goes through', async () => {
+    const { result, relay } = await settle({ pm_getPaymasterStubData: [[429, '2']] });
+    expect(result).toMatchObject({ success: true });
+    expect(relay.methods.filter((m) => m === 'pm_getPaymasterStubData')).toHaveLength(2);
+    expect(relay.sent).toHaveLength(1);
+  });
+
+  test('a quota answer behind a long 429 is still a quota answer', async () => {
+    const { result, relay } = await settle({ pm_getPaymasterStubData: [[429, '3600']] }, '{"error_code":"quota_exceeded"}');
+    expect(isQuotaExceededError(result)).toBe(true);
+    expect(relay.sent).toHaveLength(0);
+  });
+
+  test.each<[string, NonNullable<Relay['answers']>]>([
+    ['20 s at the paymaster, 10 s at the gas price, 1 s at the receipt', {
+      pm_getPaymasterStubData: [[429, '20']],
+      pimlico_getUserOperationGasPrice: [[429, '10']],
+      [RECEIPT]: [[429, '1']],
+    }],
+    ['one 429 with 35 s', { [RECEIPT]: [[429, '35']] }],
+    ['one 503 with 35 s', { [RECEIPT]: [[503, '35']] }],
+    ['28 s at the gas price, then 4 s at the receipt', {
+      pimlico_getUserOperationGasPrice: [[429, '28']],
+      [RECEIPT]: ['none', [429, '4']],
+    }],
+    ['nine waits of 4 s', { [RECEIPT]: Array.from({ length: 9 }, () => ['none', [429, '4']] as const).flat() as Array<[number, string] | 'none'> }],
+  ])('%s: written', async (_name, answers) => {
+    const { result, relay } = await settle(answers);
+    expect(result).toMatchObject({ success: true });
+    expect(relay.sent).toHaveLength(1);
   });
 });

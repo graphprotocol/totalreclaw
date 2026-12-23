@@ -4,41 +4,68 @@
  * viem's HTTP transport waits as long as the header says before it sends a
  * request again, so a rate limit of an hour held the tool call for an hour.
  * {@link boundedFetch} allows {@link MAX_RETRY_WAIT_S} seconds of such waits
- * for one write, and then throws {@link RelayBusyError}.
+ * for one write, and then throws {@link RelayBusyError}. The requests for the
+ * receipt of an accepted operation are not part of it: viem ends that wait by
+ * itself, and cutting it short reports a stored memory as not confirmed.
  */
 
 import { HttpRequestError } from 'viem';
 
 export const MAX_RETRY_WAIT_S = 30;
+/** viem waits this long for a receipt, so a longer wait cannot end well. */
+const MAX_RECEIPT_WAIT_S = 120;
+/** A longer `Retry-After` is read as this: the answer is busy either way. */
+const MAX_SHOWN_WAIT_S = 86_400;
 
 export class RelayBusyError extends HttpRequestError {
   // viem sends an error with a code it does not know, and no status, only once.
   readonly code = -32099;
-  constructor(readonly retryAfterS: number, url: string, readonly httpStatus = 429) {
+  /**
+   * The start of the answer's body, for the checks that read what the relay
+   * said (quota, refused sponsorship). Not enumerable and not part of the
+   * message: it goes into no log and no answer.
+   */
+  declare readonly answer: string;
+
+  constructor(readonly retryAfterS: number, url: string, readonly httpStatus = 429, answer = '') {
     super({ url, details: `retry after ${retryAfterS} s` });
     this.name = 'RelayBusyError';
+    Object.defineProperty(this, 'answer', { value: answer });
   }
 }
 
-/** Seconds, from either form of the header. Read the way viem reads it. */
+/**
+ * Seconds, from either form of the header, read the way viem reads it. A
+ * negative wait or a text that is neither form is no wait.
+ */
 function retryAfterSeconds(value: string | null): number | null {
   if (!value) return null;
   const seconds = Number.parseInt(value, 10);
-  if (!Number.isNaN(seconds)) return seconds;
+  if (!Number.isNaN(seconds)) return seconds < 0 ? null : Math.min(seconds, MAX_SHOWN_WAIT_S);
   const ms = Date.parse(value) - Date.now();
-  return ms > 0 ? Math.ceil(ms / 1000) : null;
+  return ms > 0 ? Math.min(Math.ceil(ms / 1000), MAX_SHOWN_WAIT_S) : null;
 }
 
-/** `fetch` for the transports of one write. Make a new one for each write. */
+/**
+ * `fetch` for the transports of one write. Make a new one for each write.
+ * Once it has answered "busy" it sends nothing more, whatever the caller does.
+ */
 export function boundedFetch(): typeof fetch {
   let left = MAX_RETRY_WAIT_S;
+  let busy: RelayBusyError | undefined;
   return async (input, init) => {
+    if (busy) throw new RelayBusyError(busy.retryAfterS, String(input), busy.httpStatus, busy.answer);
     const res = await fetch(input, init);
     if (res.status === 429 || res.status === 503) {
       const wait = retryAfterSeconds(res.headers.get('Retry-After'));
       if (wait !== null) {
-        if (wait > left) throw new RelayBusyError(wait, String(input), res.status);
-        left -= wait;
+        const receipt = typeof init?.body === 'string' && init.body.includes('"eth_getUserOperationReceipt"');
+        if (wait > (receipt ? MAX_RECEIPT_WAIT_S : left)) {
+          const answer = await res.text().then((text) => text.slice(0, 300), () => '');
+          busy = new RelayBusyError(wait, String(input), res.status, answer);
+          throw busy;
+        }
+        if (!receipt) left -= wait;
       }
     }
     return res;
@@ -83,7 +110,8 @@ export function busyMessage(busy: { retryAfterS: number; sent: boolean }): strin
 
 /** What a forget that met a busy service adds to its answer. */
 export function forgetBusyFields(reason: string | undefined, retryAfterS: number | undefined) {
-  return reason === 'write_failed' && retryAfterS !== undefined
-    ? { error: 'service_busy', message: busyMessage({ retryAfterS, sent: false }) }
+  const sent = reason === 'write_unknown';
+  return (sent || reason === 'write_failed') && retryAfterS !== undefined
+    ? { error: 'service_busy', message: busyMessage({ retryAfterS, sent }) }
     : {};
 }

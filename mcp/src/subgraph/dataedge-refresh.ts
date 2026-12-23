@@ -39,12 +39,13 @@ export function isSponsorshipCallNotAllowed(error: unknown): boolean {
   let cur: unknown = error;
   for (let depth = 0; cur && typeof cur === 'object' && depth < 8 && !seen.has(cur); depth++) {
     seen.add(cur);
-    const rec = cur as { data?: unknown; message?: unknown; details?: unknown; shortMessage?: unknown; cause?: unknown };
+    // `answer`: the body behind a busy answer (subgraph/relay-busy.ts).
+    const rec = cur as { data?: unknown; message?: unknown; details?: unknown; shortMessage?: unknown; answer?: unknown; cause?: unknown };
     const data = rec.data;
     if (data && typeof data === 'object' && (data as { reason?: unknown }).reason === 'sponsorship_call_not_allowed') {
       return true;
     }
-    for (const t of [rec.message, rec.details, rec.shortMessage]) {
+    for (const t of [rec.message, rec.details, rec.shortMessage, rec.answer]) {
       if (typeof t === 'string' && (t.includes('sponsorship_call_not_allowed') || t.includes(STABLE_MESSAGE))) {
         return true;
       }

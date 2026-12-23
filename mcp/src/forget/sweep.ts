@@ -374,7 +374,7 @@ const tombstoned = (batch: FactPayload[]): string[] =>
 
 type Sent =
   | { result: 'written'; txHash: string }
-  | { result: 'unknown' }
+  | { result: 'unknown'; busyS?: number }
   | { result: 'refused'; quota: boolean; busyS?: number };
 
 async function send(deps: SweepDeps, payloads: FactPayload[]): Promise<Sent> {
@@ -385,7 +385,7 @@ async function send(deps: SweepDeps, payloads: FactPayload[]): Promise<Sent> {
     const outcome = deps.submitOutcome(err);
     deps.log?.(`[forget] batch of ${payloads.length} not written (outcome=${outcome})`);
     return outcome === 'unknown'
-      ? { result: 'unknown' }
+      ? { result: 'unknown', busyS: busyIn(err)?.retryAfterS }
       : { result: 'refused', quota: deps.isQuotaError(err), busyS: busyIn(err)?.retryAfterS };
   }
 }
@@ -613,7 +613,9 @@ async function removeAlone(
       tombstonedTarget: target.active,
     });
   }
-  if (sent.result === 'unknown') return outcome(deps.core, { ...base, deleted: false, reason: 'write_unknown' });
+  if (sent.result === 'unknown') {
+    return outcome(deps.core, { ...base, deleted: false, reason: 'write_unknown', retryAfter: sent.busyS });
+  }
   const failure: ForgetReason = sent.quota ? 'quota' : 'write_failed';
   // Certainly not written: the target alone, once. Not while the service is busy.
   if (target.active && ids.length > 1 && sent.busyS === undefined) {
@@ -621,10 +623,12 @@ async function removeAlone(
     if (sent.result === 'written') {
       return removed([target.id], { writesUsed: 1, txHash: sent.txHash, tombstonedTarget: true }, failure);
     }
-    if (sent.result === 'unknown') return outcome(deps.core, { ...base, deleted: false, reason: 'write_unknown' });
+    if (sent.result === 'unknown') {
+      return outcome(deps.core, { ...base, deleted: false, reason: 'write_unknown', retryAfter: sent.busyS });
+    }
   }
   if (!target.active) return removed([], {}, failure);
-  return outcome(deps.core, { ...base, deleted: false, reason: failure, retryAfter: sent.result === 'refused' ? sent.busyS : undefined });
+  return outcome(deps.core, { ...base, deleted: false, reason: failure, retryAfter: sent.busyS });
 }
 
 export async function completeForget(
@@ -889,6 +893,7 @@ async function sweep(
       txHash = sent.txHash;
     } else if (sent.result === 'unknown') {
       failure = 'write_unknown';
+      busyS = sent.busyS;
     } else {
       failure = sent.quota ? 'quota' : 'write_failed';
       busyS = sent.busyS;
@@ -900,6 +905,9 @@ async function sweep(
           txHash = sent.txHash;
         } else if (sent.result === 'unknown') {
           failure = 'write_unknown';
+          busyS = sent.busyS;
+        } else {
+          busyS = sent.busyS;
         }
       }
     }
