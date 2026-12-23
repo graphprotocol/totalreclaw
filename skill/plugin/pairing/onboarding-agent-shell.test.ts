@@ -51,6 +51,7 @@ test('onboard in the agent shell, with a terminal: refused, nothing printed or w
   let out = '';
   let err = '';
   let code: unknown;
+  let timer: NodeJS.Timeout | undefined;
   try {
     process.env.OPENCLAW_SHELL = 'exec';
     process.stdin.isTTY = true;
@@ -61,8 +62,13 @@ test('onboard in the agent shell, with a terminal: refused, nothing printed or w
       code = c;
       throw new Error('exit');
     }) as typeof process.exit;
-    await assert.rejects(actions[0]({}), /exit/);
+    // A wizard that starts waits for input: end it, or the failure is never reported.
+    const started = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error('the wizard started')), 5000);
+    });
+    await assert.rejects(Promise.race([actions[0]({}), started]), /^Error: exit$/);
   } finally {
+    clearTimeout(timer);
     process.exit = real.exit;
     process.stdout.write = real.out;
     process.stderr.write = real.err;
