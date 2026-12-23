@@ -14,7 +14,7 @@ import { toPayloadId } from '../subgraph/fact-ids.js';
 import { liveDecayScore } from '../subgraph/decay.js';
 import { TOMBSTONE_BLOB_HEX } from '../subgraph/recent-writes.js';
 import type { FactPayload } from '../subgraph/protobuf.js';
-import { checkWrite, type ForgottenEntry, type ForgottenList, type GuardCore } from './guard.js';
+import { readable, checkWrite, type ForgottenEntry, type ForgottenList, type GuardCore } from './guard.js';
 
 export const PAGE_SIZE = 1000;
 /** A page of full rows is heavy: one that fails is read once more this small. */
@@ -765,7 +765,7 @@ async function sweep(
         deps.log?.(`[forget] target not embedded (${err instanceof Error ? err.name : 'error'})`);
       }
     }
-    entry = { id: target.id, text, ...(embedding ? { embedding } : {}) };
+    entry = readable({ id: target.id, text, ...(embedding ? { embedding } : {}) });
   }
   // Listed before the write, so that nothing stores it again meanwhile.
   const added = deps.list.add(entry);

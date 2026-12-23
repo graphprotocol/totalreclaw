@@ -171,3 +171,23 @@ describe('automatic writes', () => {
     spy.mockRestore();
   });
 });
+
+describe('text with a broken character', () => {
+  test('it is stored in a clean form, and the other entries are still checked', () => {
+    const { list } = setup();
+    list.add(forgotten());
+    list.add({ id: 'f-2', text: 'User likes the beach \ud83d' });
+    expect(list.get('f-2')?.text).toBe('User likes the beach ');
+    list.add({ id: 'f-3', text: 'User likes the sea \ud83c\udf0a' });
+    expect(list.get('f-3')?.text).toBe('User likes the sea \ud83c\udf0a');
+    expect(checkWrite(core, SCUBA, null, list.entries())?.id).toBe('f-1');
+  });
+
+  test('a vector that core cannot read is left out of its entry alone', () => {
+    const { list } = setup();
+    list.add(forgotten());
+    list.add({ id: 'f-2', text: 'User drinks oat milk', embedding: [NaN, 1] });
+    expect(list.get('f-2')?.embedding).toBeUndefined();
+    expect(checkWrite(core, SCUBA, [1, 0], list.entries())?.id).toBe('f-1');
+  });
+});
