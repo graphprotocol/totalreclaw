@@ -505,6 +505,19 @@ def test_more_than_three_forgotten_facts_are_not_released_at_once(env):  # noqa:
     text = "\n".join(["Profile", *texts])
     out = _remember(state, text)
     assert [r["fact_id"] for r in out["restates"]] == [out["fact_id"]], out
+    assert out["restates_total"] == 4 and "4 things" in out["message"], out
     note_turn_completed()
     out = _remember(state, text, args={"confirm_token": out["confirm_token"]})
     assert out["stored"] is True and len(_ledger_ids(client)) == 3, out
+
+
+def test_a_copy_forgotten_between_question_and_yes_needs_a_new_yes(env):  # noqa: F811
+    state, client, vault = env
+    home = "User lives in Porto with Maria"
+    client.forget_ledger.record("h1", home, fake_embedding(home))
+    asked = _remember(state, home)
+    note_turn_completed()
+    client.forget_ledger.record("h9", home, fake_embedding(home))
+    out = _remember(state, home, args={"confirm_token": asked["confirm_token"]})
+    assert out["stored"] is False, out
+    assert sorted(r["fact_id"] for r in out["restates"]) == ["h1", "h9"], out

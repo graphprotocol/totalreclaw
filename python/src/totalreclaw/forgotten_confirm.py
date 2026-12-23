@@ -26,6 +26,11 @@ CATEGORY = "restates_forgotten"
 #: Most forgotten facts one question releases.
 MAX_NAMED = 3
 MESSAGE = "This restates something you asked me to forget. Store it anyway?"
+#: When there are too many to name: say how many there are.
+MANY_MESSAGE = (
+    "This restates {total} things you asked me to forget, and only one is listed. "
+    "Store it anyway?"
+)
 NEXT_STEP = (
     "Relay message to the user and wait for their answer. Only if they confirm "
     "in a later message, call totalreclaw_remember again with the same text "
@@ -155,6 +160,7 @@ async def forgotten_notice(
     if not match:
         return None
     named = [match.get("id")]
+    total = 1  # forgotten texts this one restates
     try:
         # Every entry this text restates is named by the question, and the yes
         # releases exactly those: the token is bound to them.
@@ -165,9 +171,10 @@ async def forgotten_notice(
             or any(match_forgotten_units(line, None, [e], embed) for line in lines)
         }
         named = sorted(i for i in named if i)
+        total = len({e.get("text") for e in entries if e.get("id") in named})
         if len(named) > MAX_NAMED:  # too many to ask at once: only the one found
             named = [i for i in named if i == match.get("id")]
-        bound = "\x00".join([text, *named])
+        bound = "\x00".join([text, str(total), *named])
         if confirm_token:
             reason = confirmations.redeem(confirm_token, CATEGORY, bound, conversation_id)
             if reason is None:
@@ -193,6 +200,10 @@ async def forgotten_notice(
         ],
         "message": MESSAGE,
     }
+    shown = len({r["text"] for r in notice["restates"]})
+    if total > shown:
+        notice["restates_total"] = total
+        notice["message"] = MANY_MESSAGE.format(total=total)
     if token is not None:
         notice["confirm_token"] = token
         notice["next_step"] = NEXT_STEP + " Name the texts in restates to the user."
