@@ -213,10 +213,16 @@ def test_the_adapter_reads_only_the_folder_it_was_given(home):
 
 @pytest.mark.parametrize("tool", TOOLS)
 @pytest.mark.parametrize("member", ["symlink", "hard_link", "pipe", "folder"])
-async def test_every_file_of_a_folder_passes_the_rule(tool, member, home, engine_calls):
-    folder = home.parent / "out" / "export"
+@pytest.mark.parametrize("position", [0, 1])
+@pytest.mark.parametrize("name", ["export", "export [1]"])
+async def test_every_file_of_a_folder_passes_the_rule(
+    tool, member, name, position, home, engine_calls
+):
+    folder = home.parent / "out" / name
     folder.mkdir()
-    inside = folder / "conversations-000.json"
+    # One ordinary file next to the other one: each file is checked, not the first.
+    _file(folder / f"conversations-00{1 - position}.json").write_text("[]")
+    inside = folder / f"conversations-00{position}.json"
     stored = _file(home / ".totalreclaw" / "credentials.json")
     if member == "symlink":
         _link(os.symlink, stored, inside)

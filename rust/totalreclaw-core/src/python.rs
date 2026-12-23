@@ -41,6 +41,49 @@ fn to_pyerr(e: crate::Error) -> PyErr {
     PyValueError::new_err(e.to_string())
 }
 
+/// Text from Python, read as WASM reads it: each lone surrogate is one U+FFFD,
+/// and two halves of a pair are the character. PyO3's `to_string_lossy` gives
+/// three U+FFFD for each half.
+pub(crate) fn lossy<'a>(value: &'a pyo3::Bound<'_, pyo3::types::PyString>) -> std::borrow::Cow<'a, str> {
+    use pyo3::types::{PyAnyMethods, PyBytesMethods, PyStringMethods};
+    if let Ok(text) = value.to_str() {
+        return text.into();
+    }
+    // The C encoder, so that a `str` subclass cannot put its own `encode` here.
+    // SAFETY: `value` is a live str; the two names are NUL-terminated; the call
+    // returns a new reference or null with an exception set.
+    let encoded = unsafe {
+        pyo3::Bound::from_owned_ptr_or_err(
+            value.py(),
+            pyo3::ffi::PyUnicode_AsEncodedString(
+                value.as_ptr(),
+                pyo3::ffi::c_str!("utf-16-le").as_ptr(),
+                pyo3::ffi::c_str!("surrogatepass").as_ptr(),
+            ),
+        )
+    };
+    let encoded = encoded
+        .ok()
+        .and_then(|bytes| bytes.downcast_into::<pyo3::types::PyBytes>().ok());
+    // Only running out of memory can get here. The message holds no text.
+    let Some(encoded) = encoded else {
+        panic!("utf-16 encoding of a str failed")
+    };
+    let units: Vec<u16> = encoded
+        .as_bytes()
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+    String::from_utf16_lossy(&units).into()
+}
+
+/// A JSON or blob argument. Python's own error object would hold the string.
+pub(crate) fn input<'a>(
+    value: &'a pyo3::Bound<'_, pyo3::types::PyString>,
+) -> pyo3::PyResult<&'a str> {
+    secret_str(value, "invalid input: not valid Unicode")
+}
+
 /// Read an argument that holds secrets. A Python `str` can hold a lone
 /// surrogate, and PyO3's `&str` extraction then raises a `UnicodeEncodeError`
 /// that carries the whole string. Refuse with a fixed text instead, so nothing
@@ -343,6 +386,77 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
 mod tests {
     use super::*;
     use crate::digest;
+    use pyo3::types::PyString;
+
+    fn with_py<R>(call: impl FnOnce(Python<'_>) -> R) -> R {
+        pyo3::prepare_freethreaded_python();
+        Python::with_gil(call)
+    }
+
+    // The bindings take Python strings. These shadow them with `&str` ones.
+
+    fn py_normalize_entity_name(text: &str) -> String {
+        with_py(|py| super::py_normalize_entity_name(&PyString::new(py, text)))
+    }
+
+    fn py_deterministic_entity_id(text: &str) -> String {
+        with_py(|py| super::py_deterministic_entity_id(&PyString::new(py, text)))
+    }
+
+    fn py_parse_claim_or_legacy(text: &str) -> PyResult<String> {
+        with_py(|py| super::py_parse_claim_or_legacy(&PyString::new(py, text)))
+    }
+
+    fn py_canonicalize_claim(text: &str) -> PyResult<String> {
+        with_py(|py| super::py_canonicalize_claim(&PyString::new(py, text)))
+    }
+
+    fn py_build_digest_prompt(text: &str) -> PyResult<String> {
+        with_py(|py| super::py_build_digest_prompt(&PyString::new(py, text)))
+    }
+
+    fn py_parse_digest_response(text: &str) -> PyResult<String> {
+        with_py(|py| super::py_parse_digest_response(&PyString::new(py, text)))
+    }
+
+    fn py_validate_memory_claim_v1(text: &str) -> PyResult<String> {
+        with_py(|py| super::py_validate_memory_claim_v1(&PyString::new(py, text)))
+    }
+
+    fn py_build_template_digest(claims: &str, now: i64) -> PyResult<String> {
+        with_py(|py| super::py_build_template_digest(&PyString::new(py, claims), now))
+    }
+
+    fn py_assemble_digest_from_llm(parsed: &str, claims: &str, now: i64) -> PyResult<String> {
+        with_py(|py| {
+            super::py_assemble_digest_from_llm(
+                &PyString::new(py, parsed),
+                &PyString::new(py, claims),
+                now,
+            )
+        })
+    }
+
+    fn py_rerank(query: &str, embedding: Vec<f32>, candidates: &str, top_k: usize) -> PyResult<String> {
+        with_py(|py| {
+            let (query, candidates) = (PyString::new(py, query), PyString::new(py, candidates));
+            super::py_rerank(&query, embedding, &candidates, top_k)
+        })
+    }
+
+    fn py_rerank_with_config(
+        query: &str,
+        embedding: Vec<f32>,
+        candidates: &str,
+        top_k: usize,
+        weights: bool,
+        pin_boost: Option<f64>,
+    ) -> PyResult<String> {
+        with_py(|py| {
+            let (query, candidates) = (PyString::new(py, query), PyString::new(py, candidates));
+            super::py_rerank_with_config(&query, embedding, &candidates, top_k, weights, pin_boost)
+        })
+    }
 
     fn sample_claim_json() -> &'static str {
         r#"{"t":"prefers PostgreSQL","c":"pref","cf":0.9,"i":8,"sa":"oc","e":[{"n":"PostgreSQL","tp":"tool"}]}"#

@@ -77,7 +77,7 @@ fn default_corroboration() -> u32 {
     1
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct EntityRef {
     #[serde(rename = "n")]
     pub name: String,
@@ -87,7 +87,16 @@ pub struct EntityRef {
     pub role: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Ids and lengths only, never memory text (#1008).
+impl std::fmt::Debug for EntityRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EntityRef")
+            .field("name_len", &self.name.len())
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Claim {
     #[serde(rename = "t")]
     pub text: String,
@@ -121,7 +130,17 @@ pub struct Claim {
     pub status: ClaimStatus,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Ids and lengths only, never memory text (#1008).
+impl std::fmt::Debug for Claim {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Claim")
+            .field("text_len", &self.text.len())
+            .field("entities", &self.entities.len())
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entity {
     pub id: String,
     pub name: String,
@@ -133,12 +152,32 @@ pub struct Entity {
     pub last_seen: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Ids and lengths only, never memory text (#1008).
+impl std::fmt::Debug for Entity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Entity")
+            .field("id", &self.id)
+            .field("name_len", &self.name.len())
+            .field("claim_ids", &self.claim_ids)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct DigestClaim {
     pub text: String,
     pub category: ClaimCategory,
     pub confidence: f64,
     pub age: String,
+}
+
+/// Ids and lengths only, never memory text (#1008).
+impl std::fmt::Debug for DigestClaim {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DigestClaim")
+            .field("text_len", &self.text.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Tie-zone score tolerance for contradiction resolution.
@@ -540,7 +579,7 @@ pub fn parse_claim_or_legacy(decrypted: &str) -> Claim {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Digest {
     pub version: u64,
     pub compiled_at: String,
@@ -553,6 +592,19 @@ pub struct Digest {
     pub active_projects: Vec<String>,
     pub active_contradictions: u32,
     pub prompt_text: String,
+}
+
+/// Ids and lengths only, never memory text (#1008).
+impl std::fmt::Debug for Digest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Digest")
+            .field("version", &self.version)
+            .field("fact_count", &self.fact_count)
+            .field("identity_len", &self.identity.len())
+            .field("top_claims", &self.top_claims.len())
+            .field("prompt_text_len", &self.prompt_text.len())
+            .finish_non_exhaustive()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -679,7 +731,7 @@ impl PinStatus {
 pub type MemoryEntityType = EntityType;
 
 /// Structured entity reference inside a v1 claim.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct MemoryEntityV1 {
     /// Prefer proper nouns; specific not generic.
     pub name: String,
@@ -688,6 +740,15 @@ pub struct MemoryEntityV1 {
     /// Optional semantic role (e.g. "chooser", "employer", "rejected").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
+}
+
+/// Ids and lengths only, never memory text (#1008).
+impl std::fmt::Debug for MemoryEntityV1 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemoryEntityV1")
+            .field("name_len", &self.name.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Sentinel value for [`MemoryMetadataV1::subtype`] identifying a session-end
@@ -712,7 +773,7 @@ pub const MEMORY_METADATA_SUBTYPE_SESSION_CRYSTAL: &str = "session_crystal";
 /// correctly. v1 readers MUST tolerate every field absent. Unknown JSON keys
 /// inside the `metadata` object are silently dropped on parse (forward-compat
 /// for future client extensions); known fields round-trip losslessly.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryMetadataV1 {
     /// Discriminator for client-specific metadata flavors. The only
     /// documented value today is `"session_crystal"` (see
@@ -760,6 +821,16 @@ pub struct MemoryMetadataV1 {
     /// claims without this key parse fine via serde default (back-compat).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub import_source: Option<String>,
+}
+
+/// Ids and lengths only, never memory text (#1008).
+impl std::fmt::Debug for MemoryMetadataV1 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemoryMetadataV1")
+            .field("session_id_len", &self.session_id.as_ref().map(String::len))
+            .field("context_len", &self.context.as_ref().map(String::len))
+            .finish_non_exhaustive()
+    }
 }
 
 impl MemoryMetadataV1 {
@@ -829,7 +900,7 @@ fn is_empty_entities_v1(v: &[MemoryEntityV1]) -> bool {
 /// `Updatable`) and are preserved on round-trip.
 ///
 /// See `docs/specs/totalreclaw/memory-taxonomy-v1.md` for field semantics.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct MemoryClaimV1 {
     // ── REQUIRED ─────────────────────────────────────────────────
     /// UUIDv7 (time-ordered, no separate created_at needed for sort).
@@ -901,6 +972,17 @@ pub struct MemoryClaimV1 {
     /// memory-taxonomy-v1.md §6 cross-client guarantees.
     #[serde(default, skip_serializing_if = "is_default_metadata_v1")]
     pub metadata: Option<MemoryMetadataV1>,
+}
+
+/// Ids and lengths only, never memory text (#1008).
+impl std::fmt::Debug for MemoryClaimV1 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemoryClaimV1")
+            .field("id", &self.id)
+            .field("text_len", &self.text.len())
+            .field("entities", &self.entities.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl MemoryTypeV1 {

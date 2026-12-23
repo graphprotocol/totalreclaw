@@ -525,13 +525,20 @@ async def _drive_full_pair_session(
         # Local import to avoid pulling agent + client modules into
         # spawn-time path.
         from totalreclaw.agent.state import AgentState
+        from totalreclaw.hermes.auto_migrate import (
+            credentials_file_holds_account,
+            stored_text_for,
+        )
 
+        phrase = stored_text_for(phrase)
         kept = None
-        if replace:
-            # Only reached once the user confirmed the replacement on the
-            # pairing page (await_phrase_upload checks first). Outside the
-            # try: if the outgoing credentials cannot be kept, raise so the
-            # relay is nacked and nothing is overwritten.
+        # A replace session is here only after the user confirmed on the
+        # pairing page (await_phrase_upload checks first). A stored account
+        # that appeared later is kept too.
+        replacing = replace or credentials_file_holds_account()
+        if replacing:
+            # Outside the try: if the outgoing credentials cannot be kept,
+            # raise so the relay is nacked and nothing is overwritten.
             from totalreclaw.hermes.auto_migrate import (
                 preserve_credentials_before_replace,
             )
@@ -540,8 +547,8 @@ async def _drive_full_pair_session(
 
         state = AgentState()
         try:
-            state.configure(phrase, require_save=True) if replace else state.configure(phrase)
-            if replace:
+            state.configure(phrase, require_save=True) if replacing else state.configure(phrase)
+            if replacing:
                 from totalreclaw.hermes.auto_migrate import (
                     finish_credentials_replace,
                 )
@@ -557,7 +564,7 @@ async def _drive_full_pair_session(
             paired_client = client
             return {"state": "active", "account_id": eoa}
         except Exception as err:
-            if replace:
+            if replacing:
                 from totalreclaw.hermes.auto_migrate import (
                     abort_credentials_replace,
                 )
@@ -586,13 +593,15 @@ async def _drive_full_pair_session(
         from totalreclaw.hermes.auto_migrate import (
             bundle_secret_subtree_json,
             abort_credentials_replace,
+            credentials_file_holds_account,
             finish_credentials_replace,
             preserve_credentials_before_replace,
             v2_credentials_dict,
         )
 
         kept = None
-        if replace:
+        replacing = replace or credentials_file_holds_account()
+        if replacing:
             # Same as the phrase path: keep the outgoing credentials first,
             # or fail the pairing without touching them.
             kept = preserve_credentials_before_replace()
@@ -635,7 +644,7 @@ async def _drive_full_pair_session(
             # external mode: read-only by design (the secret manager owns
             # the source of truth) — same no-additional-write contract
             # AgentState.configure() already has for the legacy path.
-            if replace:
+            if replacing:
                 finish_credentials_replace(kept)
 
             state = AgentState()
@@ -651,7 +660,7 @@ async def _drive_full_pair_session(
             )
             return {"state": "active", "account_id": address}
         except Exception as err:
-            if replace:
+            if replacing:
                 abort_credentials_replace(kept)
             # Exception-class-only logging (2026-08-03 fix, coordinator
             # review on #592) — never %r/exc_info here. This branch

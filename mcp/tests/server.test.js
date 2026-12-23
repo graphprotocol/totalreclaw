@@ -342,78 +342,24 @@ ID: \`fact-123\`
   });
 });
 
-describe('handleForget', () => {
-  it('should forget by fact_id', async () => {
-    const mockClient = createMockClient();
-    const { handleForget } = require('../dist/tools/forget.js');
-    const result = await handleForget({ client: mockClient }, { fact_id: 'fact-123' });
+describe('handleForget (self-hosted)', () => {
+  // Self-hosted mode does not work (#951): a forget is an error and nothing is
+  // deleted. The `query` forget that removed up to 50 matches is gone.
+  it.each([[{ fact_id: 'fact-123' }], [{ memory_id: 'fact-123' }], [{ query: 'coffee' }], [{}], [undefined]])(
+    'returns an error and deletes nothing: %j',
+    async (args) => {
+      const mockClient = createMockClient();
+      const { handleForget } = require('../dist/tools/forget.js');
+      const result = await handleForget({ client: mockClient }, args);
 
-    const parsed = JSON.parse(result.content[0].text);
-    expect(parsed.deleted_count).toBe(1);
-    expect(parsed.fact_ids).toContain('fact-123');
-    expect(mockClient.forget).toHaveBeenCalledWith('fact-123');
-  });
-
-  it('should forget by query', async () => {
-    const mockClient = createMockClient({
-      recall: jest.fn().mockResolvedValue([
-        {
-          fact: {
-            id: 'fact-1',
-            text: 'Old coffee preference',
-            embedding: [],
-            metadata: { tags: ['namespace:default'] },
-            decayScore: 0.5,
-            createdAt: new Date(),
-          },
-          score: 0.9,
-          vectorScore: 0.9,
-          textScore: 0.9,
-          decayAdjustedScore: 0.5,
-        },
-        {
-          fact: {
-            id: 'fact-2',
-            text: 'Another coffee note',
-            embedding: [],
-            metadata: { tags: ['namespace:default'] },
-            decayScore: 0.5,
-            createdAt: new Date(),
-          },
-          score: 0.85,
-          vectorScore: 0.85,
-          textScore: 0.85,
-          decayAdjustedScore: 0.5,
-        },
-      ]),
-    });
-    const { handleForget } = require('../dist/tools/forget.js');
-    const result = await handleForget({ client: mockClient }, { query: 'coffee' });
-
-    const parsed = JSON.parse(result.content[0].text);
-    expect(parsed.deleted_count).toBe(2);
-  });
-
-  it('should require fact_id or query', async () => {
-    const mockClient = createMockClient();
-    const { handleForget } = require('../dist/tools/forget.js');
-    const result = await handleForget({ client: mockClient }, {});
-
-    const parsed = JSON.parse(result.content[0].text);
-    expect(parsed.deleted_count).toBe(0);
-    expect(parsed.error).toContain('fact_id or query');
-  });
-
-  it('should handle forget errors gracefully', async () => {
-    const mockClient = createMockClient({
-      forget: jest.fn().mockRejectedValue(new Error('Storage error')),
-    });
-    const { handleForget } = require('../dist/tools/forget.js');
-    const result = await handleForget({ client: mockClient }, { fact_id: 'fact-123' });
-
-    const parsed = JSON.parse(result.content[0].text);
-    expect(parsed.error).toContain('Failed to forget');
-  });
+      const parsed = JSON.parse(result.content[0].text);
+      expect(parsed.deleted_count).toBe(0);
+      expect(parsed.fact_ids).toEqual([]);
+      expect(parsed.error).toContain('not available in self-hosted mode');
+      expect(mockClient.forget).not.toHaveBeenCalled();
+      expect(mockClient.recall).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('handleRemember extended', () => {

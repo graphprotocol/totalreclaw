@@ -44,7 +44,7 @@ pub fn wasm_generate_search_trapdoors_keyed(
     lsh_hasher: &WasmLshHasher,
 ) -> Result<JsValue, JsError> {
     let entity_names: Vec<String> = serde_wasm_bindgen::from_value(entity_names)
-        .map_err(|e| JsError::new(&e.to_string()))?;
+        .map_err(|_| JsError::new("entity_names must be an array of strings"))?;
     let trapdoors = search::generate_search_trapdoors_keyed(
         query,
         &entity_names,
@@ -100,7 +100,7 @@ pub fn wasm_decrypt_and_rerank(
     top_k: usize,
 ) -> Result<JsValue, JsError> {
     let facts: Vec<search::SubgraphFact> = serde_json::from_str(facts_json)
-        .map_err(|e| JsError::new(&format!("Invalid SubgraphFact array JSON: {}", e)))?;
+        .map_err(|e| JsError::new(&format!("Invalid SubgraphFact array JSON: {}", crate::forget_guard::json_place(&e))))?;
     let results =
         search::decrypt_and_rerank(&facts, query, query_embedding, encryption_key_hex, top_k)
             .map_err(to_js_error)?;
@@ -174,9 +174,9 @@ pub fn wasm_generate_expansion_trapdoors(
     lsh_hasher: &WasmLshHasher,
 ) -> Result<JsValue, JsError> {
     let queries: Vec<String> = serde_json::from_str(queries_json)
-        .map_err(|e| JsError::new(&format!("Invalid queries JSON: {}", e)))?;
+        .map_err(|e| JsError::new(&format!("Invalid queries JSON: {}", crate::forget_guard::json_place(&e))))?;
     let embeddings: Vec<Vec<f32>> = serde_json::from_str(embeddings_json)
-        .map_err(|e| JsError::new(&format!("Invalid embeddings JSON: {}", e)))?;
+        .map_err(|e| JsError::new(&format!("Invalid embeddings JSON: {}", crate::forget_guard::json_place(&e))))?;
     let query_refs: Vec<&str> = queries.iter().map(|s| s.as_str()).collect();
     let embedding_refs: Vec<&[f32]> = embeddings.iter().map(|v| v.as_slice()).collect();
     let result =
@@ -195,7 +195,7 @@ pub fn wasm_generate_expansion_trapdoors(
 #[wasm_bindgen(js_name = "mergeExpansionResults")]
 pub fn wasm_merge_expansion_results(fact_sets_json: &str, rrf_k: f64) -> Result<JsValue, JsError> {
     let fact_sets: Vec<Vec<search::SubgraphFact>> = serde_json::from_str(fact_sets_json)
-        .map_err(|e| JsError::new(&format!("Invalid fact_sets JSON: {}", e)))?;
+        .map_err(|e| JsError::new(&format!("Invalid fact_sets JSON: {}", crate::forget_guard::json_place(&e))))?;
     let set_refs: Vec<&[search::SubgraphFact]> = fact_sets.iter().map(|v| v.as_slice()).collect();
     let config = search::ExpansionConfig { rrf_k };
     let merged = search::merge_expansion_results(&set_refs, &config);

@@ -46,7 +46,12 @@ from pathlib import Path
 from typing import Optional
 
 from totalreclaw.onboarding import CANONICAL_CREDENTIALS_PATH, detect_first_run
-from totalreclaw.phrase_account import account_from_phrase
+from totalreclaw.phrase_account import (
+    NON_CANONICAL_WARNING,
+    account_from_phrase,
+    phrase_problem,
+    phrase_status,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -210,8 +215,19 @@ def run_doctor(credentials_path: Optional[Path] = None, relay_url: Optional[str]
             issues += 1
         else:
             try:
-                account_from_phrase(mnemonic.strip())
-                print(_ok("Recovery phrase is a valid BIP-39 12-word mnemonic"))
+                stored = mnemonic.strip()
+                problem = phrase_problem(stored)
+                if problem:
+                    print(_fail(problem))
+                    issues += 1
+                else:
+                    status = phrase_status(stored)
+                    # eth_account is the client's own EOA path: keep proving it.
+                    account_from_phrase(stored)
+                    if status == "non_canonical_whitespace":
+                        print(_warn(NON_CANONICAL_WARNING))
+                    else:
+                        print(_ok("Recovery phrase is a valid BIP-39 phrase"))
             except Exception:
                 print(_fail("Recovery phrase validation failed (not a valid BIP-39 mnemonic)"))
                 issues += 1
