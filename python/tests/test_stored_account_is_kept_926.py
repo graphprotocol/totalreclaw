@@ -11,7 +11,9 @@ import io
 import json
 import os
 import stat
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,6 +24,7 @@ from totalreclaw.hermes import pair_tool, pair_tool_completion, tools
 from totalreclaw.phrase_account import INVALID_PHRASE_MESSAGE
 from totalreclaw.hermes import cli as hermes_cli
 from totalreclaw.hermes.state import PluginState
+from totalreclaw.pair import completion_sidecar, registration, remote_client
 
 PHRASE = "abandon " * 11 + "about"
 OTHER = "legal winner thank year wave sausage worth useful legal winner thank yellow"
@@ -210,33 +213,87 @@ def keychain(creds, monkeypatch) -> dict:
     return entries
 
 
-def _pair(state):
-    result = pair_tool_completion.complete_pairing(PHRASE, object(), state)
+def _fake_relay_upload(monkeypatch, phrase: str) -> tuple:
+    """The relay hands ``phrase`` to the completion handler of the caller."""
+    done, results = threading.Event(), []
+
+    async def open_session(**_kwargs):
+        return SimpleNamespace(
+            url="https://pair.example/x", pin="123456", token="tok12345",
+            expires_at="2030-01-01T00:00:00Z",
+        )
+
+    async def upload(_session, *, complete_pairing, **_kwargs):
+        try:
+            results.append(await complete_pairing(phrase))
+            return results[-1]
+        finally:
+            done.set()
+
+    monkeypatch.setattr(remote_client, "open_remote_pair_session", open_session)
+    monkeypatch.setattr(remote_client, "await_phrase_upload", upload)
+    monkeypatch.setattr(registration, "register_vault_sync", lambda _client: False)
+    return done, results
+
+
+def _local(state, phrase, monkeypatch):
+    result = pair_tool_completion.complete_pairing(phrase, object(), state)
     assert result.state == "active", result.error
 
 
-def _restore(state):
+def _relay_thread(state, phrase, monkeypatch):
+    done, results = _fake_relay_upload(monkeypatch, phrase)
+    pair_tool._run_relay_pair_on_thread(state, "either", replace=True)
+    assert done.wait(10)
+    assert [r["state"] for r in results] == ["active"]
+
+
+def _sidecar(state, phrase, monkeypatch):
+    _done, results = _fake_relay_upload(monkeypatch, phrase)
+    asyncio.run(
+        completion_sidecar._drive_full_pair_session(
+            handshake_id="h1", mode=None, relay_url=None, replace=True
+        )
+    )
+    assert [r["state"] for r in results] == ["active"]
+
+
+def _restore(state, phrase, monkeypatch):
+    monkeypatch.setattr(hermes_cli, "_try_eager_resolve_scope_address", lambda *a: None)
     channel = hermes_cli._IO(
-        stdin=io.StringIO(PHRASE + "\n\n"), stdout=io.StringIO(), stderr=io.StringIO()
+        stdin=io.StringIO(phrase + "\n\n"), stdout=io.StringIO(), stderr=io.StringIO()
     )
     path = Path(os.environ["HOME"]) / ".totalreclaw" / "credentials.json"
     assert hermes_cli._run_restore(channel, path) == 0
 
 
-@pytest.mark.parametrize("enter", [_pair, _restore], ids=["pairing", "setup"])
+ENTER = [_local, _relay_thread, _sidecar, _restore]
+
+
+@pytest.mark.parametrize("enter", ENTER)
 def test_entering_the_same_phrase_keeps_the_stored_text(enter, creds, keychain, monkeypatch):
-    monkeypatch.setattr(hermes_cli, "_try_eager_resolve_scope_address", lambda *a: None)
     creds.write_text(json.dumps(cw.wrap_credentials({"mnemonic": NO_BREAK})))
     assert list(keychain.values()) == [NO_BREAK]
 
-    enter(PluginState())
+    enter(PluginState(), PHRASE, monkeypatch)
 
     assert list(keychain.values()) == [NO_BREAK]
+
+
+@pytest.mark.parametrize("enter", ENTER)
+def test_entering_another_phrase_writes_the_new_one(enter, creds, monkeypatch):
+    _write(creds, {"mnemonic": PHRASE})
+    state = PluginState()
+    assert state.is_configured()
+
+    enter(state, OTHER, monkeypatch)
+
+    assert json.loads(creds.read_text())["mnemonic"] == OTHER
 
 
 def test_entering_the_phrase_replaces_a_stored_text_that_cannot_be_used(creds, keychain):
     creds.write_text(json.dumps(cw.wrap_credentials({"mnemonic": PHRASE.upper()})))
-    _pair(_unloaded_state())
+    _local(_unloaded_state(), PHRASE, None)
     assert list(keychain.values()) == [PHRASE]
 
 
