@@ -94,7 +94,10 @@ export function rankAllowed<C extends { id: string }, R extends { id: string }>(
     if (hits.size === 0) return ranked;
     const out = new Set([...hits].map((i) => unseen[i].id));
     for (const r of unseen) if (!out.has(r.id)) allowed.add(r.id);
-    pool = pool.filter((c) => !out.has(c.id));
+    const rest = pool.filter((c) => !out.has(c.id));
+    // A hit that is not in the pool cannot be taken out of it.
+    if (rest.length === pool.length) return ranked.filter((r) => !out.has(r.id));
+    pool = rest;
   }
 }
 
@@ -351,8 +354,24 @@ export async function sendGuarded<R extends {
   }
 }
 
-const CHECK_OFF =
+export const CHECK_OFF =
   'The list of forgotten memories cannot be read, so this save was not checked against all of it. Tell the user.';
+
+/**
+ * For taking an entry off the list. Unlike `copiesForgotten`, a core error
+ * means no: an entry is kept when in doubt.
+ */
+function surelyStates(text: string, entry: ForgottenEntry): boolean {
+  const blob = JSON.stringify({
+    id: 'new', text, type: 'claim', source: 'user',
+    created_at: new Date().toISOString(), schema_version: '1.0',
+  });
+  try {
+    return (guardCore() as GuardCore).rowHits(blob, JSON.stringify([entry]));
+  } catch {
+    return false;
+  }
+}
 
 /** `memory_save` asks before it brings a forgotten fact back. */
 export function guardedStore(
@@ -383,8 +402,10 @@ export function guardedStore(
     }
     // A yes counts only from a later user turn.
     const token = pinConfirmations.sameTurn(input.confirmToken) ? undefined : input.confirmToken;
-    const vector = await account.embed(input.text).catch(() => null);
-    const verdict = gate.check(input.text, vector, token, input.reasoning);
+    // Core refuses half a character: the question would be skipped.
+    const text = input.text.replace(/\p{Surrogate}/gu, '');
+    const vector = await account.embed(text).catch(() => null);
+    const verdict = gate.check(text, vector, token, input.reasoning);
     if (verdict.kind === 'stop') {
       const { confirmation_required: asks, ...details } = verdict.result as Record<string, unknown>;
       return {
@@ -407,15 +428,11 @@ export function guardedStore(
     const askedIds = forgotten.entries().map((e) => e.id);
     const result = await store({ ...input, askedIds });
     if (result.ok && result.stored > 0) {
-      gate.stored(input.text, input.reasoning);
+      gate.stored(text, input.reasoning);
       // A confirmed save: every entry it states goes, or search would hide it.
       if (verdict.releaseIds.length > 0) {
-        const blob = JSON.stringify({
-          id: 'new', text: input.text, type: 'claim', source: 'user',
-          created_at: new Date().toISOString(), schema_version: '1.0',
-        });
         const stated = words(forgotten.entries())
-          .filter((e) => askedIds.includes(e.id) && copiesForgotten(guardCore(), blob, [e]));
+          .filter((e) => askedIds.includes(e.id) && surelyStates(text, e));
         for (const id of [...verdict.releaseIds, ...stated.map((e) => e.id)]) forgotten.remove(id);
       }
     }

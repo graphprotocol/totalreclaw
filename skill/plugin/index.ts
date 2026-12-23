@@ -2197,6 +2197,11 @@ async function storeExtractedFacts(
     );
   }
 
+  // Before the throws: the count is also wanted when the batch fails.
+  if (guard.leftOut > 0 && sourceOverride !== 'explicit') {
+    logger.info(`forget check: left out ${guard.leftOut} extracted memories`);
+  }
+
   // If ANY batch failed, throw — even if some facts were stored earlier.
   // A failed/timed-out UserOp may still linger in the bundler mempool as a
   // "nonce zombie." If we return normally, the caller's next storeExtractedFacts
@@ -2209,9 +2214,6 @@ async function storeExtractedFacts(
     throw new Error(`Memory storage failed: ${failedFacts} fact(s) failed to store`);
   }
 
-  if (guard.leftOut > 0 && sourceOverride !== 'explicit') {
-    logger.info(`forget check: left out ${guard.leftOut} extracted memories`);
-  }
   return stored;
 }
 

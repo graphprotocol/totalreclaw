@@ -4,6 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SharedForgottenList } from './forget-ledger.js';
@@ -73,6 +74,45 @@ const tests: Array<[string, () => Promise<void> | void]> = [
       Date.now = realNow;
     }
     assert.deepEqual(l.entries().map((e) => e.id), ['f5']);
+  }],
+  ['a core error after a confirmed save keeps the entries', async () => {
+    const real = createRequire(import.meta.url)('@totalreclaw/core');
+    const rowHits = real.rowHits;
+    const l = list(SCUBA, 'User keeps bees behind the mill');
+    const store = guardedStore(async () => ({ ok: true, stored: 1 }), () => l);
+    const first = await store({ text: SCUBA });
+    pinConfirmations.noteUserTurn();
+    const realNow = Date.now;
+    Date.now = () => realNow() + 10_000;
+    real.rowHits = () => { throw new Error('core'); };
+    try {
+      await store({ text: SCUBA, confirmToken: String(first.details?.confirm_token) });
+    } finally {
+      real.rowHits = rowHits;
+      Date.now = realNow;
+    }
+    // Only the entry that was asked about goes.
+    assert.deepEqual(l.entries().map((e) => e.id), ['f1']);
+  }],
+  ['a confirmed text with half a character releases only what it states', async () => {
+    const l = list(SCUBA, 'User keeps bees behind the mill');
+    const store = guardedStore(async () => ({ ok: true, stored: 1 }), () => l);
+    const text = `${SCUBA} \ud83d`;
+    const first = await store({ text });
+    pinConfirmations.noteUserTurn();
+    const realNow = Date.now;
+    Date.now = () => realNow() + 10_000;
+    try {
+      const out = await store({ text, confirmToken: String(first.details?.confirm_token) });
+      assert.equal(out.stored, 1, JSON.stringify(out));
+    } finally {
+      Date.now = realNow;
+    }
+    assert.deepEqual(l.entries().map((e) => e.id), ['f1']);
+  }],
+  ['ranking ends when a hit is not in the pool', () => {
+    const out = rankAllowed([{ id: 'a' }], () => [{ id: 'elsewhere' }], () => doc(SCUBA), list(SCUBA));
+    assert.deepEqual(out, []);
   }],
   ['the list warns again after it could be read', () => {
     const dir = newDir();
