@@ -480,7 +480,7 @@ The id is `<platform>:<chat id>`. Upper and lower case do not matter. Leave out 
 
 `jobs` differs between agents: in Hermes a job between direct chats has memory without it; in OpenClaw every scheduled job needs it.
 
-Everybody in an allowed group who can talk to the agent can read, change and add to your memory.
+Everybody in an allowed group who can talk to the agent can read, change and add to your memory. If you allow a Discord text channel, this also includes everybody who speaks in a voice channel that is linked to it.
 
 **Hermes' own notes:** Hermes can still write to its `USER.md` and `MEMORY.md` in a group. TotalReclaw does not copy a note that was written in a group that is not allowed, also not later. If Hermes changes such a note or merges it with another one in a direct chat, the new text is copied.
 
