@@ -335,6 +335,25 @@ def _ends_in_abbreviation(part: str) -> bool:
     return last.lower() in _ABBREVIATIONS or re.fullmatch(r"[A-Z]\.", last) is not None
 
 
+def _merge_abbreviations(pieces: Sequence[str]) -> list[str]:
+    """Merge a fragment that ends mid-abbreviation or on an initial ("Dr.",
+    "p.m.", "J.") into the next piece, so "We met Dr. Smith at 5 p.m.
+    yesterday." stays one unit and does not eat the unit cap."""
+    merged: list[str] = []
+    carry = ""
+    for part in pieces:
+        part = part.strip()
+        if not part:
+            continue
+        part = f"{carry} {part}".strip() if carry else part
+        carry = part if _ends_in_abbreviation(part) else ""
+        if not carry:
+            merged.append(part)
+    if carry:
+        merged.append(carry)
+    return merged
+
+
 def check_units(text: str) -> list[str]:
     """Sentence units of a compound *text* for the forget check (internal#833).
 
@@ -349,21 +368,7 @@ def check_units(text: str) -> list[str]:
     """
     if not isinstance(text, str) or not text.strip():
         return []
-    # Merge a fragment that ends mid-abbreviation or on an initial ("Dr.",
-    # "p.m.", "J.") into the next piece, so "We met Dr. Smith at 5 p.m.
-    # yesterday." stays one unit and does not eat the unit cap.
-    merged: list[str] = []
-    carry = ""
-    for part in _UNIT_SPLIT_RE.split(text.strip()):
-        part = part.strip()
-        if not part:
-            continue
-        part = f"{carry} {part}".strip() if carry else part
-        carry = part if _ends_in_abbreviation(part) else ""
-        if not carry:
-            merged.append(part)
-    if carry:
-        merged.append(carry)
+    merged = _merge_abbreviations(_UNIT_SPLIT_RE.split(text.strip()))
     units = [p for p in merged if _tokens_and_anchors(p)[0]]
     if len(units) < 2:
         return []
@@ -393,11 +398,12 @@ def check_parts(text: str) -> list[str]:
     is a search key, never a verdict: the judge reads the whole text. A part that
     lost its subject gets "User" back ("and does not eat meat"). Parts with fewer
     than 2 content tokens are dropped. Returns ``[]`` unless *text* splits, and
-    at most ``MAX_CHECK_PARTS`` (the first ones).
+    at most ``MAX_CHECK_PARTS`` (the first ones). The joining words are English;
+    other languages split at commas and sentence ends only.
     """
     if not isinstance(text, str) or not text.strip():
         return []
-    pieces = [p.strip() for p in _PART_SPLIT_RE.split(text.strip()) if p.strip()]
+    pieces = _merge_abbreviations(_PART_SPLIT_RE.split(text.strip()))
     if len(pieces) < 2:
         return []
     parts = []

@@ -623,6 +623,8 @@ def _judged_by_parts(
     text: str, embedding: Optional[list[float]], entries: list[dict], llm_config, budget: JudgeBudget
 ) -> Optional[dict]:
     """The forgotten entry *text* restates in one part of a sentence, or ``None``."""
+    if budget.cap_reason is not None or not any(e.get("embedding") for e in entries):
+        return None
     try:
         from totalreclaw.embedding import get_embedding
 

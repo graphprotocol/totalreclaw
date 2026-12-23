@@ -99,6 +99,26 @@ def test_two_missing_answers_count_as_one_fallback(check):
     assert why is None and len(asked) == 2 and budget.fallback == 1
 
 
+def test_only_one_second_question_per_cycle(check):
+    budget = JudgeBudget()
+    assert len(check([None, None], whole=0.7, budget=budget)[1]) == 2
+    assert len(check([None], whole=0.7, budget=budget)[1]) == 1
+    assert budget.fallback == 2
+
+
+def test_no_second_question_and_no_parts_when_the_budget_is_used_up(check):
+    budget = JudgeBudget(max_calls=0)
+    assert budget.reserve() is None
+    assert len(check([None], whole=0.7, budget=budget)[1]) == 1
+    assert check([], budget=budget)[1] == []
+
+
+def test_check_parts_keeps_an_abbreviation_together():
+    assert check_parts("User met Dr. Smith in 2019 and moved to Lisbon") == [
+        "User met Dr. Smith in 2019", "User moved to Lisbon",
+    ]
+
+
 def test_an_embedding_failure_keeps_the_fact(check, monkeypatch):
     def run_with_broken_embedding():
         def broken(_):

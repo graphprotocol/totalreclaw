@@ -106,6 +106,8 @@ class JudgeBudget:
         #: Replacements not made because the two facts were separate ones. Shown
         #: in the summary only when non-zero.
         self.kept_both = 0
+        #: A forget question without an answer was asked again in this cycle.
+        self.forget_retried = False
         #: Why :meth:`reserve` last refused a call (``calls`` or ``deadline``),
         #: and whether the one cap-hit log line of this cycle was written.
         self.cap_reason: Optional[str] = None
@@ -334,14 +336,19 @@ async def judge_forget_decision(
 async def _forget_verdicts(
     llm_config: Optional[LLMConfig], forgotten: Sequence[str], text: str, budget: JudgeBudget
 ) -> list[Optional[str]]:
-    """One verdict per forgotten text. A pair with no answer is asked once more:
-    without a verdict only the rules are left, and they miss a reworded fact."""
+    """One verdict per forgotten text. A pair with no answer is asked once more
+    (one such round per cycle): without a verdict only the rules are left, and
+    they miss a reworded fact."""
     verdicts = await judge_pairs(llm_config, [(f, text) for f in forgotten], budget)
     open_ = [i for i, v in enumerate(verdicts) if v is None]
     if open_ and not any(v in _FORGET_BLOCKING for v in verdicts):
-        again = await judge_pairs(llm_config, [(forgotten[i], text) for i in open_], budget)
-        for i, v in zip(open_, again):
-            verdicts[i] = v
+        # Once per cycle: with a slow model, a second wait for every fact would
+        # leave the later facts no time for their first question.
+        if not budget.forget_retried and budget.cap_reason is None:
+            budget.forget_retried = True
+            again = await judge_pairs(llm_config, [(forgotten[i], text) for i in open_], budget)
+            for i, v in zip(open_, again):
+                verdicts[i] = v
         if any(v is None for v in verdicts) and not any(v in _FORGET_BLOCKING for v in verdicts):
             budget.fallback += 1
     return verdicts
