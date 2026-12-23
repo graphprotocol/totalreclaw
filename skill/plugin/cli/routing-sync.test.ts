@@ -98,10 +98,11 @@ async function run(argv: string[], billing: Billing, opts: { refuse?: string } =
       return json(answer.body, answer.status);
     }
     if (url.includes('/v1/subgraph')) {
-      const { variables } = JSON.parse(String(init?.body ?? '{}'));
-      const facts = variables?.ids
-        ? [{ id: variables.ids[0], owner: variables.owner, encryptedBlob: '0x' + storedBlob(pinned), decayScore: '1', timestamp: '1', createdAt: '1', isActive: true }]
-        : [];
+      const { query, variables } = JSON.parse(String(init?.body ?? '{}'));
+      const row = (id: string) => ({ id, owner: variables.owner, encryptedBlob: '0x' + storedBlob(pinned), decayScore: '1', timestamp: '1', createdAt: '1', isActive: true });
+      // `forget` also walks the vault: its one row, then an empty page.
+      const sweep = String(query).includes('ForgetSweepRows') && !variables.lastId;
+      const facts = variables?.ids ? [row(variables.ids[0])] : sweep ? [row(FACT_ID)] : [];
       return json({ data: { facts } });
     }
     const req = JSON.parse(String(init?.body ?? '{}'));
