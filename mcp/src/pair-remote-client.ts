@@ -61,6 +61,7 @@ import {
   type GatewayKeypair,
 } from './pair-crypto.js';
 import { parseBundleV1, type DerivedBundleV1 } from './subgraph/bundle.js';
+import { PHRASE_CHECKSUM_MESSAGE, enteredPhrase, phraseStatus } from './subgraph/phrase.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -188,10 +189,8 @@ export type PhraseValidator = (phrase: string) => boolean;
  */
 const KNOWN_PAYLOAD_TYPES = new Set(['legacy-mnemonic', 'derived-bundle-v1']);
 
-function defaultBip39CountValidator(phrase: string): boolean {
-  const words = phrase.split(' ');
-  if (words.length !== 12 && words.length !== 24) return false;
-  return words.every((w) => /^[a-z]+$/.test(w));
+function defaultPhraseValidator(phrase: string): boolean {
+  return phraseStatus(phrase) === 'valid';
 }
 
 function defaultPin(): string {
@@ -375,7 +374,7 @@ export async function awaitPhraseUpload(
   session: RemotePairSession,
   opts: AwaitPhraseUploadOptions,
 ): Promise<RelayCompletionResult> {
-  const validate = opts.phraseValidator ?? defaultBip39CountValidator;
+  const validate = opts.phraseValidator ?? defaultPhraseValidator;
   const timeoutMs = opts.timeoutMs ?? DEFAULT_AWAIT_TIMEOUT_MS;
   const ws = session._ws;
 
@@ -513,13 +512,7 @@ export async function awaitPhraseUpload(
   } else {
     let mnemonic: string;
     try {
-      mnemonic = plaintext
-        .toString('utf-8')
-        .normalize('NFKC')
-        .toLowerCase()
-        .trim()
-        .split(/\s+/)
-        .join(' ');
+      mnemonic = enteredPhrase(plaintext.toString('utf-8'));
     } catch (err) {
       safeSend(ws, { type: 'nack', error: 'bad_utf8' });
       safeClose(ws);
@@ -531,7 +524,11 @@ export async function awaitPhraseUpload(
     if (!validate(mnemonic)) {
       safeSend(ws, { type: 'nack', error: 'invalid_mnemonic' });
       safeClose(ws);
-      throw new Error('pair-remote-client: phrase failed BIP-39 validation');
+      throw new Error(
+        phraseStatus(mnemonic) === 'bad_checksum'
+          ? `pair-remote-client: ${PHRASE_CHECKSUM_MESSAGE}`
+          : 'pair-remote-client: phrase failed BIP-39 validation',
+      );
     }
 
     // Start the (network-bound) address lookup now so it overlaps the
