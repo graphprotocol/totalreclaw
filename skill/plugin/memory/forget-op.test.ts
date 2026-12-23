@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { createForgetOp, type ForgetOpDeps } from './forget-op.js';
 import { pinConfirmations } from './pin-confirm.js';
 import type { FactPayload } from '../subgraph/subgraph-store.js';
@@ -125,6 +126,11 @@ const tests: Array<[string, () => Promise<void>]> = [
     assert.equal(v.sends.length, 0);
   }],
 ];
+
+tests.push(['the sweep is sent as one operation, never split', async () => {
+  const source = readFileSync(new URL('./forget-deps.ts', import.meta.url), 'utf8');
+  assert.match(source, /\{ atomic: true \}/);
+}]);
 
 let failed = 0;
 for (const [name, run] of tests) {

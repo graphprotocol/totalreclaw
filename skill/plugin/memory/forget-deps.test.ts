@@ -4,7 +4,6 @@
  * Run with: npx tsx memory/forget-deps.test.ts
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { lookupForgetTarget, readForgetPage } from '../subgraph/forget-read.js';
 import { RelayReadBlocked } from '../forget/shims.js';
 
@@ -39,9 +38,5 @@ await test('an error answer is not an empty vault', async () => {
 await test('a missing row is null', async () => {
   answer({ data: { facts: [] } });
   assert.equal(await lookupForgetTarget(OWNER, 'aa', '0b9f2c1e-1111-4222-8333-444455556666'), null);
-});
-await test('the forget submits atomically', () => {
-  const src = readFileSync(new URL('./forget-deps.ts', import.meta.url), 'utf8');
-  assert.match(src, /\{ atomic: true \}/);
 });
 process.exit(failed ? 1 : 0);
