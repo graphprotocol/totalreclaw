@@ -473,7 +473,9 @@ def _readable(entry: dict) -> dict:
     text, embedding = entry.get("text"), entry.get("embedding")
     out = {**entry, "id": str(entry.get("id") or ""), "text": _whole(text) if isinstance(text, str) else ""}
     out.pop("embedding", None)
-    if isinstance(embedding, list) and all(type(x) in (int, float) for x in embedding):
+    if isinstance(embedding, list) and all(
+        type(x) in (int, float) and -1e6 < x < 1e6 for x in embedding  # no NaN, no Infinity
+    ):
         out["embedding"] = embedding
     return out
 
@@ -663,6 +665,7 @@ class ForgetLedger:
         entry: dict[str, Any] = {"id": fact_id, "text": _whole(text), "at": int(time.time())}
         if embedding:
             entry["embedding"] = [round(float(x), 6) for x in embedding]
+        entry = _readable(entry)
         # In memory first: a check in another thread must know it while this one
         # waits for the lock. A successful write takes it out again.
         self._keep({fact_id: entry})

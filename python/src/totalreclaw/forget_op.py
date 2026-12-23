@@ -45,6 +45,7 @@ from .embedding import get_embedding_dims
 from . import userop
 from .forget_guard import ForgetLedger, _whole
 from .operations import _has_raw_pin_sentinel, live_decay_score
+from .tuning_loop import remove_decision_rows
 from .protobuf import (
     PROTOBUF_VERSION_V4,
     FactPayload,
@@ -289,6 +290,18 @@ def _result(fact_id: str, *, deleted: bool, reason: Optional[str], next_step: st
     out["user_note"] = forget_user_note(deleted, reason)
     out["next_step"] = next_step
     return out
+
+
+async def _clean_decision_log(client: Any, fact_ids: list[str], text: Optional[str] = None) -> None:
+    """Remove the decision-log rows of forgotten memories."""
+    if not fact_ids:
+        return
+    unopened = await asyncio.to_thread(
+        remove_decision_rows, fact_ids, client._wallet_address, text,
+        lambda enc: decrypt(enc, client._keys.encryption_key),
+    )
+    if unopened:
+        logger.warning("forget: %d decision log rows could not be opened and stay", unopened)
 
 
 def _nothing_removed(fact_id: str, reason: str, **extra) -> dict:
@@ -585,6 +598,15 @@ async def _forget(
     if waiting_target is not None and known is None:
         known = {"id": fact_id, "text": waiting_target.text}
     if target is None and known is None:
+        # A memory that is no longer active can still be in the decision log. A
+        # missing one is left alone: it may only not be indexed yet.
+        try:
+            inactive = fact_id in gone or (await _states_by_id(client, [fact_id])).get(fact_id) is False
+        except Exception as e:
+            logger.warning("forget: state read failed (%s)", type(e).__name__)
+            inactive = False
+        if inactive:
+            await _clean_decision_log(client, [fact_id])
         return {"deleted": False, "fact_id": fact_id, "error": "Memory not found"}
 
     held = target or waiting_target
@@ -822,6 +844,13 @@ async def _forget(
                 remaining.setdefault(other, {
                     "id": other, "text": row.text, "kind": row_kind(row.blob), "pinned": row.pinned,
                 })
+
+    # The local decision log can hold this memory, encrypted (#1020). The
+    # target counts while the forget list holds it, also when the write is open.
+    listed = deleted or (entry is not None and _ledger_entry(ledger, fact_id) is not None)
+    await _clean_decision_log(
+        client, ([fact_id] if listed else []) + gone_now, entry["text"] if listed and entry else None,
+    )
 
     unread = (set(plan["unreadable"]) | unreadable) - set(gone_now)
     if failure is not None:

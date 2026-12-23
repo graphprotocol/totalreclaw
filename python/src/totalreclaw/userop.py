@@ -1143,7 +1143,8 @@ async def _call_on_lost(cb: Optional[Callable[[list[str]], Any]], fact_ids: list
 async def _resend_or_release(rec: _PendingRecord, lost_sink: Optional[list], proven: bool) -> None:
     """A lost write is either queued in ``lost_sink`` to be sent again (same
     fact ids, so ``on_lost`` waits) or released through ``on_lost`` now."""
-    if lost_sink is not None and rec.resend_ok and rec.resends < 1 and proven:
+    fresh = _now() - rec.accepted_at <= STALE_MAX_AGE_S  # as for a stale one
+    if lost_sink is not None and rec.resend_ok and rec.resends < 1 and proven and fresh:
         lost_sink.append(rec)
     else:
         await _call_on_lost(rec.on_lost, rec.fact_ids)

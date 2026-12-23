@@ -517,6 +517,10 @@ class RecentWriteLedger:
         if again and self._restates_forgotten(again):
             return False
         with self._lock:
+            # As above, under the lock that claims.
+            if (ids & self._blocked or ids & self._forgetting
+                    or ids & self._forgotten.keys()):
+                return False
             self._claimed.update(i for i in fact_ids if i in self._blobs)
             return True
 
