@@ -1065,12 +1065,19 @@ async def search_facts(
         variables: dict = {"owner": owner, "first": DEFAULT_PAGE_SIZE}
         variables.update({f"t{i}": chunk for i, chunk in enumerate(group)})
         try:
-            data = parse_subgraph_data(
-                await _bounded(_grouped_search_query(len(group)), variables)
-            )
-            rows = [data.get(f"c{i}") for i in range(len(group))]
-            if not all(isinstance(r, list) for r in rows):
-                raise SubgraphQueryError("grouped search answer is incomplete")
+            async with sem:
+                # Another group may have failed while this one waited.
+                skip = group_failed
+                if not skip:
+                    answer = await relay.query_subgraph(
+                        _grouped_search_query(len(group)), variables
+                    )
+            if not skip:
+                data = parse_subgraph_data(answer)
+                rows = [data.get(f"c{i}") for i in range(len(group))]
+                if not all(isinstance(r, list) for r in rows):
+                    raise SubgraphQueryError("grouped search answer is incomplete")
+                return [{"data": {"blindIndexes": r}} for r in rows]
         except RelayReadBlocked:
             raise
         except Exception as e:  # noqa: BLE001 - anything but a read refusal
@@ -1087,13 +1094,8 @@ async def search_facts(
                 broadened_task = asyncio.ensure_future(
                     relay.query_subgraph(broadened_query, broadened_vars)
                 )
-            try:
-                return await _single_pages(group)
-            except BaseException:
-                if group is groups[0]:
-                    broadened_task.cancel()
-                raise
-        return [{"data": {"blindIndexes": r}} for r in rows]
+            return await _single_pages(group)
+        return await _single_pages(group)
 
     groups = [
         chunks[i : i + SEARCH_SUBQUERIES_PER_REQUEST]
@@ -1102,33 +1104,34 @@ async def search_facts(
     # One failed group and no other group is tried: in an outage each would
     # wait out the relay's timeout twice.
     group_failed = fell_back = False
-    # The first request goes alone, so a read denial stops the fan-out (#662).
-    first_pages: list = await _group_pages(groups[0])
-    _raise_if_fatal(first_pages)
-    other_groups = groups[1:]
-    if fell_back:
+    try:
+        # The first request goes alone, so a read denial stops the fan-out (#662).
+        first_pages: list = await _group_pages(groups[0])
+        _raise_if_fatal(first_pages)
         errors = [_page_error(p) for p in first_pages]
-        if all(errors):
-            # Neither the group nor any of its chunks answered: ask no other
-            # chunk. The broadened query alone may still give recent memories.
-            (answer,) = await asyncio.gather(broadened_task, return_exceptions=True)
-            _raise_if_fatal([answer])
-            if isinstance(answer, Exception) or _recall_rows(answer, "facts")[1]:
-                logger.warning("Search stopped, no query answered: %s", type(errors[-1]).__name__)
-                raise errors[-1]
-            other_groups = []
-    *group_results, broadened_result = await asyncio.gather(
-        *map(_group_pages, other_groups),
-        broadened_task
-        if broadened_task is not None
-        else _bounded(broadened_query, broadened_vars),
-        return_exceptions=True,
-    )
-    _raise_if_fatal([*group_results, broadened_result])
+        # Neither the group nor any of its chunks answered: ask no other chunk.
+        # The broadened query alone may still give recent memories.
+        dead = fell_back and all(errors)
+        other_groups = [] if dead else groups[1:]
+        *group_results, broadened = await asyncio.gather(
+            *map(_group_pages, other_groups),
+            broadened_task
+            if broadened_task is not None
+            else _bounded(broadened_query, broadened_vars),
+            return_exceptions=True,
+        )
+    finally:
+        # Left by a refusal or a cancel: end the task and take its result.
+        if broadened_task is not None:
+            broadened_task.cancel()
+            await asyncio.gather(broadened_task, return_exceptions=True)
+    _raise_if_fatal([*group_results, broadened])
+    if dead and (isinstance(broadened, Exception) or _recall_rows(broadened, "facts")[1]):
+        logger.warning("Search stopped, no query answered: %s", type(errors[-1]).__name__)
+        raise errors[-1]
     for group, result in zip(other_groups, group_results):
         first_pages += [result] * len(group) if isinstance(result, Exception) else result
     _raise_if_fatal(first_pages)
-    broadened = broadened_result
 
     hit_ids: dict[str, None] = {}  # ordered set: batch order, first hit wins
     payloads: dict[str, dict] = {}

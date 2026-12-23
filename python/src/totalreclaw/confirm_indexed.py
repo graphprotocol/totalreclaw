@@ -136,8 +136,11 @@ async def confirm_indexed_many(
     deployment does not have would otherwise poll for the whole budget.
 
     ``unmined=True``: the write was only just accepted by the bundler, so the
-    poll at time zero cannot succeed and is left out (#936). Every later poll,
-    and the give-up, happen at the same times as without it.
+    poll at time zero cannot succeed and is left out (#936). Later polls happen
+    at the same times as without it.
+
+    A poll that fails does not count towards the give-up: only an answer that
+    has no row does.
     """
     poll_ms = poll_interval_ms if poll_interval_ms is not None else _default_poll_ms()
     total_ms = timeout_ms if timeout_ms is not None else _default_timeout_ms()
@@ -150,8 +153,8 @@ async def confirm_indexed_many(
     deadline = _now() + total_ms / 1000.0
     attempts = 0
     interval = poll_ms / 1000.0
+    missing_answers = 0
     if unmined:
-        attempts = 1  # the poll that is left out
         await _sleep(min(interval, total_ms / 1000.0))
         interval *= 2
     while pending:
@@ -170,6 +173,8 @@ async def confirm_indexed_many(
                         seen.add(f)
                     if state == expect:
                         pending.remove(f)
+            if any(f not in seen for f in pending):
+                missing_answers += 1
             if not pending:
                 logger.debug(
                     "confirm_indexed: %s expect=%s resolved after %d attempts",
@@ -189,12 +194,12 @@ async def confirm_indexed_many(
         except Exception as exc:  # pragma: no cover — best-effort polling
             logger.debug("confirm_indexed: poll attempt failed: %s", exc)
 
-        if expect == "inactive" and attempts >= MISSING_GIVE_UP_POLLS and any(
+        if expect == "inactive" and missing_answers >= MISSING_GIVE_UP_POLLS and any(
             f not in seen for f in pending
         ):
             logger.info(
-                "confirm_indexed: %s expect=inactive — no row after %d attempts; giving up",
-                label, attempts,
+                "confirm_indexed: %s expect=inactive — no row in %d answers; giving up",
+                label, missing_answers,
             )
             return False
         # Sleep before the next attempt — but only if there's still budget.

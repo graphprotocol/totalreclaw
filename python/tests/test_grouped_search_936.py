@@ -3,6 +3,7 @@ with the same candidates, in the same order, as one request per chunk."""
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import random
 
@@ -216,8 +217,7 @@ def test_a_cancelled_search_cancels_the_broadened_query(vault, monkeypatch):
         search.cancel()
         with pytest.raises(asyncio.CancelledError):
             await search
-        await asyncio.sleep(0.05)
-        # Seen before asyncio.run closes, which would cancel a task left behind.
+        # No wait: the search has seen the task end before it raised.
         assert sum(_is_broadened(g) for g in cancelled) == 1
 
     asyncio.run(run())
@@ -244,7 +244,8 @@ def test_a_forget_does_not_poll_at_time_zero(vault, monkeypatch):
 # -- the confirm poll ----------------------------------------------------------
 
 
-def _poll_times(monkeypatch, *, visible_after: float, unmined: bool, expect="inactive", seen=True):
+def _poll_times(monkeypatch, *, visible_after: float, unmined: bool, expect="inactive", seen=True,
+                failing_polls=0, timeout_ms=None):
     clock = [0.0]
     polls: list = []
 
@@ -257,6 +258,8 @@ def _poll_times(monkeypatch, *, visible_after: float, unmined: bool, expect="ina
     class Relay:
         async def query_subgraph(self, gql, variables, chain=None):
             polls.append(clock[0])
+            if len(polls) <= failing_polls:
+                raise _timeout()
             if not seen:
                 return {"data": {"facts": []}}
             active = clock[0] < visible_after
@@ -266,6 +269,7 @@ def _poll_times(monkeypatch, *, visible_after: float, unmined: bool, expect="ina
 
     done = asyncio.run(ci.confirm_indexed(
         "11111111-1111-4111-8111-111111111111", Relay(), owner=SA, expect=expect, unmined=unmined,
+        timeout_ms=timeout_ms,
     ))
     return done, polls, clock[0]
 
@@ -278,11 +282,22 @@ def test_an_unmined_write_is_confirmed_at_the_same_time_with_one_poll_less(monke
     assert new_polls == polls[1:]
 
 
-def test_an_unmined_forget_of_a_missing_fact_gives_up_at_the_same_time(monkeypatch):
-    done, polls, at = _poll_times(monkeypatch, visible_after=99, unmined=False, seen=False)
-    new_done, new_polls, new_at = _poll_times(monkeypatch, visible_after=99, unmined=True, seen=False)
-    assert (new_done, new_at) == (done, at) == (False, at)
-    assert new_polls == polls[1:]
+@pytest.mark.parametrize("unmined, expected", [(False, [0, 1, 3]), (True, [1, 3, 7])])
+def test_a_forget_of_a_missing_fact_gives_up_after_three_real_polls(monkeypatch, unmined, expected):
+    done, polls, at = _poll_times(monkeypatch, visible_after=99, unmined=unmined, seen=False)
+    assert (done, polls, at) == (False, expected, expected[-1])
+
+
+def test_a_failed_poll_is_not_a_missing_answer(monkeypatch):
+    done, polls, _ = _poll_times(
+        monkeypatch, visible_after=99, unmined=True, seen=False, failing_polls=2)
+    assert (done, polls) == (False, [1, 3, 7, 15, 30])
+
+
+def test_a_budget_shorter_than_the_first_interval_still_gets_one_poll(monkeypatch):
+    done, polls, _ = _poll_times(
+        monkeypatch, visible_after=99, unmined=True, seen=False, timeout_ms=500)
+    assert (done, polls) == (False, [0.5])
 
 
 # -- an outage: one grouped try, then single queries, then stop ----------------
@@ -301,6 +316,7 @@ def _record(vault, monkeypatch, fail):
 
     async def relay_query(gql, variables, chain=None):
         calls.append((gql, variables))
+        await asyncio.sleep(0)  # as over a network: others run meanwhile
         if fail(gql):
             raise _timeout()
         return await edge.query(gql, variables)
@@ -371,3 +387,84 @@ def test_one_answering_chunk_of_the_fallback_keeps_the_other_groups_asked(vault,
     assert run()
     assert [v["trapdoors"] for _, v in calls if "trapdoors" in v] == every_chunk
     assert sum(_is_broadened(g) for g, _ in calls) == 1
+
+
+def test_one_chunk_is_never_grouped(vault, monkeypatch):
+    monkeypatch.setattr(operations, "DEFAULT_TRAPDOOR_BATCH_SIZE", 10_000)
+    run, calls = _record(vault, monkeypatch, lambda gql: False)
+    assert run()
+    assert not any("SearchByBlindIndexGroup" in g for g, _ in calls)
+    assert sum("trapdoors" in v for _, v in calls) == 1
+
+
+def test_an_outage_after_the_first_group_sends_no_grouped_request_for_queued_groups(vault, monkeypatch):
+    monkeypatch.setattr(operations, "SEARCH_SUBQUERIES_PER_REQUEST", 2)
+    monkeypatch.setattr(operations, "SEARCH_QUERY_CONCURRENCY", 1)
+    run, calls = _record(vault, monkeypatch, lambda gql: False)
+    healthy = [r.id for r in run()]
+    groups = sum("SearchByBlindIndexGroup" in g for g, _ in calls)
+    every_chunk = [c for call in calls for c in _chunks_of(*call)]
+    assert groups > 3
+
+    sent: list = []
+
+    def fail(gql):
+        if "SearchByBlindIndexGroup" not in gql:
+            return False
+        sent.append(gql)
+        return len(sent) > 1  # the first group answers, then the outage starts
+
+    run, calls = _record(vault, monkeypatch, fail)
+    assert [r.id for r in run()] == healthy
+    assert len(sent) == 2
+    singles = [v["trapdoors"] for _, v in calls if "trapdoors" in v]
+    assert sorted(singles) == sorted(every_chunk[2:])
+
+
+def test_a_refusal_after_the_broadened_query_failed_leaves_no_task_behind(vault):
+    edge, client = vault
+    unretrieved: list = []
+
+    async def relay_query(gql, variables, chain=None):
+        if "SearchByBlindIndexGroup" in gql:
+            raise _timeout()
+        if _is_broadened(gql):
+            raise _timeout()
+        await asyncio.sleep(0)
+        raise _http_error(429, RelayRateLimited)
+
+    async def run():
+        asyncio.get_running_loop().set_exception_handler(lambda _, c: unretrieved.append(c))
+        client._relay.query_subgraph = relay_query
+        with pytest.raises(RelayRateLimited):
+            await client.recall(
+                _LONG_QUERY, query_embedding=_embedding(_LONG_QUERY), top_k=20, max_candidates=100)
+        gc.collect()
+
+    asyncio.run(run())
+    assert unretrieved == []
+
+
+def test_a_refusal_ends_a_broadened_query_that_still_runs(vault):
+    edge, client = vault
+    ended: list = []
+
+    async def relay_query(gql, variables, chain=None):
+        if "SearchByBlindIndexGroup" in gql:
+            raise _timeout()
+        if _is_broadened(gql):
+            try:
+                await asyncio.sleep(60)
+            finally:
+                ended.append(gql)
+        await asyncio.sleep(0)
+        raise _http_error(429, RelayRateLimited)
+
+    async def run():
+        client._relay.query_subgraph = relay_query
+        with pytest.raises(RelayRateLimited):
+            await client.recall(
+                _LONG_QUERY, query_embedding=_embedding(_LONG_QUERY), top_k=20, max_candidates=100)
+        assert len(ended) == 1
+
+    asyncio.run(run())
