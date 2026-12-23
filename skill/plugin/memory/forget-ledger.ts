@@ -11,10 +11,7 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
-import {
-  chmodSync, closeSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync,
-  statSync, unlinkSync, writeFileSync,
-} from 'node:fs';
+import { chmodSync, closeSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { basename, dirname, join } from 'node:path';
 import { ForgottenList, readable, type ForgottenEntry } from '../forget/guard.js';
@@ -81,6 +78,11 @@ export class SharedForgottenList extends ForgottenList {
     this.owner = eoa.toLowerCase();
     this.key = encryptionKey.toString('hex');
     this.path = join(dir, `forget-ledger-${this.owner}.sealed`);
+    // Hermes before 2.9 wrote this one. It is not read here; a newer Hermes merges it.
+    const old = join(dir, `forgotten-${this.owner}.enc`);
+    if (existsSync(old)) {
+      console.warn(`TotalReclaw: ${old} is an old list of forgotten memories and is not checked. Run a current Hermes once to merge it.`);
+    }
   }
 
   private core(): LocalFileCore {
@@ -128,6 +130,7 @@ export class SharedForgottenList extends ForgottenList {
         return this.cache.entries;
       }
       this.blocked = false;
+      this.warned = false;
       const { v: _v, entries, ...extra } = doc;
       this.extra = extra;
       this.cache = { stamp, entries: entries!.filter(usable).map(clean) };
@@ -248,6 +251,7 @@ export class SharedForgottenList extends ForgottenList {
           continue;
         }
         renameSync(tmp, this.path);
+        this.warned = false;
         this.dropped += entries.length - kept.length;
         this.cache = { stamp, entries: kept };
         for (const [id, change] of included) {

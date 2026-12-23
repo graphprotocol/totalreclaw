@@ -30,7 +30,7 @@ export const MAX_RESET_PARTS = 20;
  * One run at a time per session. A call that arrives while one is running
  * returns false; the latest such call runs once when that one ends well.
  */
-export function createSessionGate() {
+export function createSessionGate(onQueuedError?: (err: unknown) => void) {
   const running = new Map<string, (() => Promise<void>) | undefined>();
   const waiters = new Map<string, Array<() => void>>();
   const gate = async (key: string, run: () => Promise<void>): Promise<boolean> => {
@@ -58,7 +58,25 @@ export function createSessionGate() {
     running.has(key)
       ? new Promise((wake) => { waiters.set(key, [...(waiters.get(key) ?? []), wake]); })
       : Promise.resolve();
-  return Object.assign(gate, { idle });
+  /** Runs `run` as this session's extraction, after the one that is going. */
+  const exclusive = async (key: string, run: () => Promise<void>): Promise<void> => {
+    while (running.has(key)) await idle(key);
+    // Only its own run: what waits behind it neither holds nor fails this caller.
+    await new Promise<void>((done, failed) => {
+      let own = true;
+      gate(key, async () => {
+        try {
+          await run();
+          own = false;
+          done();
+        } catch (err) {
+          failed(err);
+          throw err;
+        }
+      }).catch((err) => { if (!own) onQueuedError?.(err); });
+    });
+  };
+  return Object.assign(gate, { idle, exclusive });
 }
 
 /** Returns true when the session unused longest was dropped to make room. */
@@ -191,7 +209,8 @@ export function createSessionMarks(toText: (message: unknown) => unknown, log?: 
     log?.('the history changed since it was last read; reading only the newest messages');
     return newestPart(texts);
   };
-  return {
+  const held = new Map<string, unknown[]>();
+  const marked = {
     pending(key: string, messages: unknown[]): unknown[] {
       const texts = textsOf(messages);
       let mark = marks.get(key);
@@ -202,16 +221,37 @@ export function createSessionMarks(toText: (message: unknown) => unknown, log?: 
         }
         mark = markAt(texts, from);
       }
-      if (remember(marks, key, mark)) {
+      // Without a session id no mark is kept: two sessions would share one.
+      if (key && remember(marks, key, mark)) {
         log?.(`more than ${MAX_SESSIONS} sessions: forgot how far the one unused longest was read`);
       }
       return messages.slice(readUpTo(texts, mark));
     },
     /** The first `count` messages of the history have been read. */
     done(key: string, messages: unknown[], count: number = messages.length): void {
-      remember(marks, key, markAt(textsOf(messages), count));
+      if (key) remember(marks, key, markAt(textsOf(messages), count));
+    },
+    /**
+     * Keeps what is unread of this history, with the messages that mark the
+     * place before it, for a compaction or reset that brings none (#1056).
+     * In memory only, and only the role and text.
+     */
+    hold(key: string, messages: unknown[]): void {
+      const texts = textsOf(messages);
+      let from = messages.length - marked.pending(key, messages).length;
+      for (let found = 0; from > 0 && found < MARK_MESSAGES; from--) {
+        if (texts[from - 1]) found++;
+      }
+      if (key) remember(held, key, texts.slice(from).filter(Boolean));
+    },
+    /** What `hold` kept; with `drop` it is forgotten (a reset ends the conversation). */
+    held(key: string, drop = false): unknown[] {
+      const messages = held.get(key) ?? [];
+      if (drop) held.delete(key);
+      return messages;
     },
   };
+  return marked;
 }
 
 /**
