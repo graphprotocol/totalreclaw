@@ -126,6 +126,24 @@ def test_core_parse():
         assert CORE["parse"](case["raw"]) == case["expected"], case["raw"]
 
 
+def _core_json(name):
+    return lambda *a: json.loads(getattr(totalreclaw_core, name)(*a))
+
+
+@pytest.mark.parametrize("prompt, parse", [
+    pytest.param(sfj._py_update_check_prompt, sfj._py_parse_update_check, id="python_fallback"),
+    pytest.param(sfj.update_check_prompt, sfj.parse_update_check, id="public_wrapper"),
+    pytest.param(_core_json("update_check_prompt"), _core_json("parse_update_check"), id="core",
+                 marks=pytest.mark.skipif(not hasattr(totalreclaw_core, "update_check_prompt"),
+                                          reason="installed totalreclaw_core predates the update check")),
+])
+def test_update_check(prompt, parse):
+    for case in FIXTURE["update_check"]["prompt"]:
+        assert prompt(case["existing"], case["candidate"]) == _expected("prompt", case), case["name"]
+    for case in FIXTURE["update_check"]["parse"]:
+        assert parse(case["raw"]) == case["expected"], case["raw"]
+
+
 def test_eval_prompt_drift_python_port():
     ev = FIXTURE["eval_pair"]
     got = sfj._py_judge_prompt(ev["existing"], ev["candidate"])
