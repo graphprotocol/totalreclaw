@@ -305,7 +305,9 @@ export function screenDebrief(
   const cleaned: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(metadata)) {
     if (Array.isArray(value)) {
-      const kept = value.filter((v) => piiDecision(String(v)).decision === 'allow');
+      let kept = value.filter((v) => piiDecision(String(v)).decision === 'allow');
+      // Two harmless entries can hold one value: "PIN code" and "4821".
+      if (kept.length > 1 && piiDecision(kept.map(String).join('\n')).decision !== 'allow') kept = [];
       removed += value.length - kept.length;
       cleaned[key] = kept;
     } else if (key === 'session_id' && piiDecision(String(value)).decision === 'block') {

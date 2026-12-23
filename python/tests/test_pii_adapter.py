@@ -540,6 +540,15 @@ def _import_client() -> MagicMock:
     return client
 
 
+def test_a_value_split_over_two_summary_entries_costs_that_list_only() -> None:
+    result, meta = pii.screen_summary(
+        "Planned the trip.",
+        {"lessons": [f"card {CARD}", "the PIN code", "4821"], "open_threads": ["book", "pay"]},
+    )
+    assert result.is_allow
+    assert meta == {"lessons": [], "open_threads": ["book", "pay"]}
+
+
 class TestImportDropsSensitive:
     @pytest.fixture(autouse=True)
     def _emb(self, monkeypatch):

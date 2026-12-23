@@ -373,6 +373,9 @@ describe('totalreclaw_debrief is checked too', () => {
       removed: 2,
       metadata: { ...metadata, key_outcomes: ['trip booked'], files_affected: ['src/a.ts'] },
     });
+    // A value split over two entries costs that list, not the summary.
+    expect(pii.screenDebrief('Planned the trip.', { lessons: ['the PIN code', '4821'], open_threads: ['book'] }, false))
+      .toEqual({ notice: null, removed: 2, metadata: { lessons: [], open_threads: ['book'] } });
     expect(pii.screenDebrief('Planned the trip.', { session_id: CARD }, false).metadata).toEqual({});
     expect(loggedText()).not.toContain(CARD);
   });

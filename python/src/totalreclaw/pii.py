@@ -138,6 +138,11 @@ def screen_summary(text: str, metadata: Optional[dict]) -> tuple[PiiResult, dict
             results = [(item, check(str(item))) for item in value]
             removed |= {str(r.category) for _, r in results if not r.is_allow}
             value = [item for item, r in results if r.is_allow]
+            # Two harmless entries can hold one value: "PIN code" and "4821".
+            joined = check("\n".join(str(item) for item in value))
+            if len(value) > 1 and not joined.is_allow:
+                removed.add(str(joined.category))
+                value = []
         elif key not in _CODE_KEYS and value is not None:
             single.append(str(value))
         cleaned[key] = value
