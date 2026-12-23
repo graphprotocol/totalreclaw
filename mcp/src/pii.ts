@@ -15,7 +15,7 @@
  *     earlier block (see {@link screenExplicit} and {@link ConfirmationStore}).
  *
  * Logging rule: never log the screened text. Log the decision and category
- * only; {@link logLabel} gives a log-safe stand-in.
+ * only.
  *
  * If the core binding throws, {@link piiDecision} returns `flag` with category
  * `filter_error`: automatic extraction then drops the fact, while an explicit
@@ -97,12 +97,6 @@ export function piiDecision(text: string): PiiDecision {
 export function parseAllowSensitive(value: unknown): boolean {
   if (value === true) return true;
   return typeof value === 'string' && value.trim().toLowerCase() === 'true';
-}
-
-/** Log-safe stand-in: a text preview when allowed, else `<redacted:category>`. */
-export function logLabel(text: string, d: PiiDecision, limit = 60): string {
-  if (d.decision === 'allow') return text.slice(0, limit);
-  return `<redacted:${d.category}>`;
 }
 
 // ── Confirmation tokens ──────────────────────────────────────────────────────

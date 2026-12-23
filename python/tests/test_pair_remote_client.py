@@ -213,6 +213,54 @@ async def test_await_phrase_upload_invalid_phrase_sends_nack():
         await relay.stop()
 
 
+async def _upload(phrase: str):
+    """Send ``phrase`` through the default check; return (relay, handler calls)."""
+    relay = RelayStub(token="tok-926")
+    relay.set_phrase(phrase)
+    await relay.start()
+    received: list[str] = []
+
+    async def complete(value: str) -> dict:
+        received.append(value)
+        return {"state": "active"}
+
+    try:
+        session = await open_remote_pair_session(
+            relay_base_url=relay.url, pin="111111", client_id="gw-926"
+        )
+        try:
+            await await_phrase_upload(session, complete_pairing=complete)
+        except RuntimeError:
+            pass
+        await asyncio.sleep(0.1)
+    finally:
+        await relay.stop()
+    return relay, received
+
+
+@pytest.mark.asyncio
+async def test_a_wrong_checksum_is_nacked_before_the_handler():
+    """#926: core's check, not a word count."""
+    relay, received = await _upload(" ".join(["abandon"] * 12))
+    assert received == []
+    assert relay.nack_received.get("error") == "invalid_mnemonic"
+
+
+@pytest.mark.asyncio
+async def test_a_pasted_phrase_reaches_the_handler_in_standard_form():
+    words = "abandon " * 11 + "about"
+    relay, received = await _upload("\ufeff " + words.upper().replace(" ", "\u00a0\t") + " ")
+    assert received == [words]
+    assert relay.ack_received is not None
+
+
+@pytest.mark.asyncio
+async def test_a_15_word_phrase_is_accepted():
+    words = "abandon " * 14 + "address"
+    relay, received = await _upload(words)
+    assert received == [words]
+
+
 @pytest.mark.asyncio
 async def test_url_scheme_conversion_wss_to_https():
     """wss:// relay base → https:// user URL (production shape)."""

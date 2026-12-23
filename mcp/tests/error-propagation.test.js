@@ -140,64 +140,6 @@ describe('Error Propagation', () => {
     });
   });
 
-  describe('handleForget error paths', () => {
-    const { handleForget } = require('../dist/tools/forget.js');
-
-    it('catches error from client.forget (by fact_id)', async () => {
-      const mockClient = createMockClient({
-        forget: jest.fn().mockRejectedValue(new Error('Storage error')),
-      });
-      const result = await handleForget({ client: mockClient }, { fact_id: 'fact-123' }, 'default');
-      const parsed = JSON.parse(result.content[0].text);
-      expect(parsed.error).toContain('Failed to forget');
-      expect(parsed.deleted_count).toBe(0);
-    });
-
-    it('catches error from client.recall when forgetting by query', async () => {
-      const mockClient = createMockClient({
-        recall: jest.fn().mockRejectedValue(new Error('Recall failed during forget')),
-      });
-      const result = await handleForget({ client: mockClient }, { query: 'old stuff' }, 'default');
-      const parsed = JSON.parse(result.content[0].text);
-      expect(parsed.error).toContain('Failed to forget');
-      expect(parsed.deleted_count).toBe(0);
-    });
-
-    it('partial failure during query-based forget: skips failed items', async () => {
-      let forgetCount = 0;
-      const mockClient = createMockClient({
-        recall: jest.fn().mockResolvedValue([
-          {
-            fact: {
-              id: 'fact-1', text: 'A', embedding: [],
-              metadata: { tags: ['namespace:default'] }, decayScore: 0.5, createdAt: new Date(),
-            },
-            score: 0.9, vectorScore: 0.9, textScore: 0.9, decayAdjustedScore: 0.5,
-          },
-          {
-            fact: {
-              id: 'fact-2', text: 'B', embedding: [],
-              metadata: { tags: ['namespace:default'] }, decayScore: 0.5, createdAt: new Date(),
-            },
-            score: 0.8, vectorScore: 0.8, textScore: 0.8, decayAdjustedScore: 0.5,
-          },
-        ]),
-        forget: jest.fn().mockImplementation((id) => {
-          forgetCount++;
-          if (id === 'fact-2') return Promise.reject(new Error('Cannot delete'));
-          return Promise.resolve();
-        }),
-      });
-
-      const result = await handleForget({ client: mockClient }, { query: 'test' }, 'default');
-      const parsed = JSON.parse(result.content[0].text);
-      // fact-1 succeeds, fact-2 fails silently
-      expect(parsed.deleted_count).toBe(1);
-      expect(parsed.fact_ids).toContain('fact-1');
-      expect(parsed.fact_ids).not.toContain('fact-2');
-    });
-  });
-
   describe('handleExport error paths', () => {
     const { handleExport } = require('../dist/tools/export.js');
 

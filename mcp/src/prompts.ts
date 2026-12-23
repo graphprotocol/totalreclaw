@@ -146,8 +146,8 @@ INVOKE WHEN USER SAYS:
 WHEN NOT TO USE:
 - user corrects a memory (new car) → NEVER forget the old one: totalreclaw_remember replaces=<old id>
 - unsure → ask; pinned → ask first
-DOES: memory_id → tombstone. query → tombstone ≤50 matches (self-hosted only; managed service needs an id).
-PARAMS: memory_id = the fact_id from a recall result, query.`;
+PARAMS: memory_id = fact_id from a recall result.
+AFTER: tell the user user_note. Do not save a note about this request, and do not repeat what was removed.`;
 
 export const EXPORT_TOOL_DESCRIPTION = `Export decrypted vault — one-click backup. Self-hosted only (refused on the managed service).
 INVOKE WHEN USER SAYS:
