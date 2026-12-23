@@ -172,6 +172,7 @@ import {
   type NonInteractiveOnboardResult,
 } from './pairing/onboarding-cli.js';
 import { createOncePerRun, recallQuery, type PromptBuildEvent, keepNoticesUnlessDelivered, HOOK_BUDGET_MS, isFirstTurn, withDigest } from './memory/prompt-build.js';
+import { recallBlock, digestBlock } from './memory/recall-block.js';
 import { buildNativeStore } from './memory/native-store.js';
 import { buildNativeCurate } from './memory/curation-runtime.js';
 import { buildNativeForget } from './memory/forget-runtime.js';
@@ -4033,7 +4034,7 @@ const plugin = {
                 });
                 if (injectResult.promptText) {
                   api.logger.info(`Digest injection: state=${injectResult.state}`);
-                  addDigest(`## Your Memory\n\n${injectResult.promptText}`);
+                  addDigest(digestBlock(getSmartImportWasm(), injectResult.promptText));
                 }
               } catch (err) {
                 // Never block session start on digest failure.
@@ -4168,10 +4169,8 @@ const plugin = {
                 created_at: m.createdAt ?? 0,
               };
             });
-            const contextString = getSmartImportWasm().formatRecallContext(
-              JSON.stringify(recallItems),
-              BigInt(Math.floor(Date.now() / 1000)),
-            );
+            const contextString = recallBlock(getSmartImportWasm(), recallItems);
+            if (!contextString) return undefined;
 
             return { prependContext: consumeBannerForPrepend() + contextString + welcomeBack + billingWarning };
           }
@@ -4276,10 +4275,8 @@ const plugin = {
             text: m.text,
             created_at: m.createdAt ?? 0,
           }));
-          const contextString = getSmartImportWasm().formatRecallContext(
-            JSON.stringify(srvRecallItems),
-            BigInt(Math.floor(Date.now() / 1000)),
-          );
+          const contextString = recallBlock(getSmartImportWasm(), srvRecallItems);
+          if (!contextString) return undefined;
 
           return { prependContext: consumeBannerForPrepend() + contextString + welcomeBack + billingWarning };
         } catch (err: unknown) {
