@@ -65,7 +65,7 @@ from ..forget_guard import (
     ForgetLedger, check_parts, check_units, is_forget_request, match_forgotten_units,
 )
 from ..local_files import LocalVault
-from ..pii import check as pii_check, drop_sensitive_facts, screen_summary
+from ..pii import check as pii_check, check_memory, drop_sensitive_facts, screen_summary
 
 
 def per_fact_results(*args, **kwargs):
@@ -2607,6 +2607,21 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
         if not isinstance(old_id, str) or not old_id:
             old_id = None
         _decode_legacy_queued_importance(fact)
+        # An older version can have queued it with fewer checks (#1042).
+        res, meta = screen_summary(fact.get("text") or "", fact.get("extra_metadata"))
+        if res.is_allow:
+            entities = [
+                e if isinstance(e, dict) else vars(e) for e in fact.get("entities") or []
+            ]
+            res = check_memory(
+                fact.get("text") or "", fact.get("reasoning"),
+                [str(e[key]) for e in entities for key in ("name", "role") if e.get(key)],
+            )
+        if not res.is_allow:
+            logger.info("pending store: dropping queued fact: sensitive (category=%s)", res.category)
+            continue
+        if fact.get("extra_metadata"):
+            fact["extra_metadata"] = meta
         if _is_session_crystal(fact):
             # Stored the way session_debrief stores it: forget scrub per
             # sentence, no write gate, no embedding (#749).
