@@ -26,3 +26,20 @@ def test_block(case):
     items = json.dumps(case["items"])
     assert core.wrap_recall_context(items, case["now_unix"]) == case["wrapped"]
     assert core.format_recall_block(items, case["now_unix"]) == case["block"]
+
+
+@pytest.mark.parametrize("case", FIXTURE["bad_item_cases"], ids=lambda c: c["name"])
+def test_a_bad_item_is_left_out_alone(case):
+    assert core.wrap_recall_context(case["items_json"], case["now_unix"]) == case["wrapped"]
+
+
+def test_text_that_is_not_valid_unicode():
+    """Never an error that quotes the input."""
+    assert core.neutralize_recall_tags("a \ud800 b").startswith("a ")
+    items = '[{"text":"SECRET \ud800"}]'  # the character itself, not an escape
+    for fn in (core.wrap_recall_context, core.format_recall_block, core.format_recall_context):
+        with pytest.raises(ValueError) as err:
+            fn(items, 0)
+        assert str(err.value) == "invalid input: not valid Unicode"
+        assert not isinstance(err.value, UnicodeError)
+

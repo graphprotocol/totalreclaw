@@ -21,6 +21,7 @@
 
 use chrono::{TimeZone, Utc};
 use serde::Deserialize;
+use serde_json::value::RawValue;
 
 /// Unix seconds → `"YYYY-MM-DD"` (UTC).
 ///
@@ -136,13 +137,13 @@ fn is_invisible(c: char) -> bool {
 }
 
 /// Whether the text after a `<` reads as the wrapper's tag: past any spaces,
-/// `/` and invisible characters comes the word "memories" (ASCII
+/// slashes and invisible characters comes the word "memories" (ASCII
 /// case-insensitive, invisible characters inside it ignored), and no ASCII
 /// letter, digit or `_` right after it.
 fn reads_as_recall_tag(after: &str) -> bool {
     let mut rest = after
         .chars()
-        .skip_while(|&c| c == '/' || c.is_whitespace() || is_invisible(c))
+        .skip_while(|&c| matches!(c, '/' | '\\') || c.is_whitespace() || is_invisible(c))
         .filter(|&c| !is_invisible(c));
     "memories"
         .chars()
@@ -157,7 +158,7 @@ fn reads_as_recall_tag(after: &str) -> bool {
 /// 1. Each run of line breaks and other control characters becomes one space,
 ///    so a memory is always one list line.
 /// 2. A `<` that reads as the start of `<memories` or `</memories` becomes
-///    `&lt;`, also with spaces, `/` or invisible characters in between.
+///    `&lt;`, also with spaces, slashes or invisible characters in between.
 ///
 /// Every other string is returned byte for byte.
 pub fn neutralize_recall_tags(text: &str) -> String {
@@ -185,12 +186,22 @@ pub fn neutralize_recall_tags(text: &str) -> String {
     out
 }
 
+/// The items of the JSON array that can be read.
+fn readable_items(items_json: &str) -> Vec<RecallItem> {
+    let raw: Vec<&RawValue> = serde_json::from_str(items_json).unwrap_or_default();
+    raw.iter()
+        .filter_map(|item| serde_json::from_str(item.get()).ok())
+        .collect()
+}
+
 /// The block of [`format_recall_context`] wrapped as data, with every category
 /// and text passed through [`neutralize_recall_tags`].
 ///
-/// Returns `""` when there is nothing to show: no items, or unreadable JSON.
+/// Items are read one by one: one that cannot be read (a broken character, a
+/// null, a date that is not a whole number) is left out, the rest is shown.
+/// Returns `""` when there is nothing to show: no readable item, or no array.
 pub fn wrap_recall_context(items_json: &str, now_unix: i64) -> String {
-    let mut items: Vec<RecallItem> = serde_json::from_str(items_json).unwrap_or_default();
+    let mut items = readable_items(items_json);
     if items.is_empty() {
         return String::new();
     }
@@ -373,6 +384,25 @@ mod tests {
             assert_eq!(
                 format_recall_block(&items, now),
                 case["block"].as_str().unwrap(),
+                "{}",
+                case["name"]
+            );
+        }
+    }
+
+    #[test]
+    fn a_bad_item_is_left_out_alone() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/parity/fixtures/recall-block-v1.json"
+        ))
+        .unwrap();
+        for case in fixture["bad_item_cases"].as_array().unwrap() {
+            assert_eq!(
+                wrap_recall_context(
+                    case["items_json"].as_str().unwrap(),
+                    case["now_unix"].as_i64().unwrap()
+                ),
+                case["wrapped"].as_str().unwrap(),
                 "{}",
                 case["name"]
             );
