@@ -223,7 +223,7 @@ export async function compileDigestCore(input: CompileDigestCoreInput): Promise<
       const prompt = core.buildDigestPrompt(claimsJson);
       const raw = await llmFn(prompt);
       if (!raw || typeof raw !== 'string' || raw.trim().length === 0) {
-        throw new Error('LLM returned empty response');
+        throw Object.assign(new Error('LLM returned empty response'), { name: 'EmptyLlmResponse' });
       }
       const parsedResponse = core.parseDigestResponse(raw);
       return core.assembleDigestFromLlm(parsedResponse, claimsJson, nowBig);

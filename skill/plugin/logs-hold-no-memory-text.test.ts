@@ -177,5 +177,69 @@ await check('no log call prints a slice of a text, a title or an entity name', '
   }
 });
 
+// Log lines that print an error message or a reason. None of them gets memory
+// text or model output; a new one has to be looked at before it is added here.
+const ALLOWED = new Set([
+  "contradiction/contradiction-sync.ts: Contradiction: subgraph query failed for one entity: *",
+  "contradiction/contradiction-sync.ts: Contradiction: candidate retrieval failed: *",
+  "contradiction/contradiction-sync.ts: Tuning loop: failed to parse feedback.jsonl: *",
+  "contradiction/contradiction-sync.ts: Tuning loop: feedbackToCounterexample failed: *",
+  "contradiction/contradiction-sync.ts: Tuning loop: applyFeedback failed: *",
+  "digest/digest-sync.ts: Digest: subgraph query failed: *",
+  "digest/digest-sync.ts: Digest: fetchAllActiveClaims subgraph query failed: *",
+  "digest/digest-sync.ts: Digest: tombstone of previous *\u2026 failed: *",
+  "digest/digest-sync.ts: Digest: recompile failed: *",
+  "embedding/download-ux.ts: [TotalReclaw] *: attempt * failed (*). Retrying in *s\u2026",
+  "import/import-runtime.ts: Import *: background task failed: *",
+  "import/import-runtime.ts: Import failed: *",
+  "index.ts: Failed to fetch fact count (using *): *",
+  "index.ts: Smart Account derivation failed: * \u2014 subgraph reads/writes will be skipped this session ",
+  "index.ts: Import *: *",
+  "index.ts: Import *: auto-resume failed: *",
+  "index.ts: Hot-reload from credentials.json failed: *",
+  "index.ts: LSH hasher initialization failed (will use word-only indices): *",
+  "index.ts: Embedding/LSH generation failed (falling back to word-only indices): *",
+  "index.ts: Digest: tuning loop threw: *",
+  "index.ts: Digest: background recompile threw: *",
+  "index.ts: Quota exceeded \u2014 billing cache invalidated. *",
+  "index.ts: Failed to store a fact (*): *",
+  "index.ts: native recall: embedding/LSH generation failed (using word-only trapdoors): *",
+  "index.ts: TotalReclaw: configureEmbedder failed (will use defaults): *",
+  "index.ts: TotalReclaw: embedder prefetch failed (non-fatal \u2014 will retry on first generateEmbedding): *",
+  "index.ts: TotalReclaw: auto-restart SIGUSR1 emit failed (*). ",
+  "index.ts: TotalReclaw: could not read OpenClaw profile JSONs (*) \u2014 falling through to env vars",
+  "index.ts: TotalReclaw: /totalreclaw-restart SIGUSR1 emit failed: *",
+  "index.ts: message_received tracker write failed: *",
+  "index.ts: before_tool_call: state resolution failed: *",
+  "index.ts: First-run welcome check failed: *",
+  "index.ts: TotalReclaw: native memory capability registration failed \u2014 agent memory_search/memory_get/memory_save UNAVAILABLE until fixed: *",
+  "index.ts: TotalReclaw: skill auto-register failed (non-fatal): *",
+  "index.ts: TotalReclaw: register() threw: *",
+  "pairing/onboarding-cli.ts: onboarding wizard crashed: *",
+  "pairing/pair-cli-relay.ts: pair-cli (relay): /v1/register failed (best-effort, will retry on plugin load): *",
+  "pairing/pair-cli-relay.ts: pair-cli (relay): completePairing failed: *",
+  "pairing/pair-cli.ts: pair-cli crashed: *",
+  "pairing/pair-http.ts: pair-http: session * decrypt failed: *",
+  "pairing/pair-http.ts: pair-http: completePairing threw: *",
+  "pairing/pair-http.ts: pair-http /init: relay session open failed: *",
+  "pairing/pair-http.ts: pair-http /init: session * failed: *",
+  "subgraph/trajectory-poller.ts: extractd: poll iteration failed: *",
+]);
+
+await check('every log line with a message or a reason is on the allow list', 'scanned', () => {
+  const risky =
+    /(?:\b(?:console|logger\??|api\.logger)\??\.\w+|\b(?:deps\.)?log\??\.?)\([^;]*?\$\{\s*(?:\w*[Mm]sg|\w*[Rr]eason|\w*[Ee]rr(?:or)?\.message)\b[^;]*;/g;
+  const files = (fs.readdirSync(import.meta.dirname, { recursive: true }) as string[]).filter(
+    (f) => f.endsWith('.ts') && !f.endsWith('.test.ts') && !/node_modules|dist|e2e/.test(f),
+  );
+  take(`scanned ${files.length} files`);
+  for (const f of files) {
+    for (const m of fs.readFileSync(path.join(import.meta.dirname, f), 'utf-8').matchAll(risky)) {
+      const line = `${f}: ${m[0].match(/[`'](.*?)[`']/s)?.[1].replace(/\$\{[^}]*\}/g, '*')}`;
+      if (!ALLOWED.has(line)) take(`not on the allow list (${SECRET}): ${line}`);
+    }
+  }
+});
+
 report(`# ${n - failed}/${n} passed\n`);
 process.exit(failed ? 1 : 0);

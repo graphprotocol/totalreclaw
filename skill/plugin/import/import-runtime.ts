@@ -554,8 +554,9 @@ async function runSmartImportPipeline(
       durationMs: totalDuration,
     };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    logger.warn(`Smart import: pipeline failed (${msg}), falling back to blind extraction`);
+    // The name only: the profile and triage parsers read what the model wrote.
+    const name = err instanceof Error ? err.name : typeof err;
+    logger.warn(`Smart import: pipeline failed (${name}), falling back to blind extraction`);
     return null;
   }
 }

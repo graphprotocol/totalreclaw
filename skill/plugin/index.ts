@@ -118,7 +118,7 @@ import { rerank, cosineSimilarity, detectQueryIntent, INTENT_WEIGHTS, type Reran
 import { deduplicateBatch } from './extraction/semantic-dedup.js';
 import { blobIsPinned, countStoredFacts } from './extraction/write-gate.js';
 import { JudgeCycle, pluginJudgeComplete } from './extraction/same-fact-judge.js';
-import { planFactWrite, resolveReplacements, type FactPlan } from './extraction/store-plan.js';
+import { errLabel, planFactWrite, resolveReplacements, type FactPlan } from './extraction/store-plan.js';
 import { gateExplicitSave, type ReplaceLookup } from './memory/explicit-gate.js';
 import { buildReplaceLookup } from './memory/replace-lookup.js';
 import { startTrajectoryPoller, type ExtractedFactLike } from './subgraph/trajectory-poller.js';
@@ -1568,7 +1568,7 @@ async function fetchExistingMemoriesForExtraction(
 
     return results;
   } catch (err) {
-    logger.warn(`Failed to fetch existing memories for extraction context: ${err instanceof Error ? err.name : typeof err}`);
+    logger.warn(`Failed to fetch existing memories for extraction context: ${errLabel(err)}`);
     return [];
   }
 }
@@ -1709,11 +1709,13 @@ async function storeExtractedFacts(
       payloadKinds.push('tombstone');
       logger.info(`${why}: queued tombstone for ${id}`);
     } else if (apiClient && authKeyHex) {
+      // Enough to match a server log or an export, without printing the id.
+      const idTag = crypto.createHash('sha256').update(id).digest('hex').slice(0, 8);
       try {
         await apiClient.deleteFact(id, authKeyHex);
-        logger.info(`${why}: removed one fact`);
+        logger.info(`${why}: removed one fact (id#${idTag})`);
       } catch (delErr) {
-        logger.warn(`${why}: delete failed: ${delErr instanceof Error ? delErr.name : typeof delErr}`);
+        logger.warn(`${why}: delete failed (id#${idTag}): ${errLabel(delErr)}`);
       }
     }
   };
