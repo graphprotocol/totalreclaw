@@ -61,6 +61,8 @@ async function pluginChild(mode: string): Promise<void> {
     return json({ data: { facts: [] } });
   }) as typeof fetch;
 
+  let restarts = 0;
+  process.on('SIGUSR2', () => restarts++);
   const { default: plugin } = await import('../index.js');
   const actions = new Map<string, (...a: unknown[]) => unknown>();
   class Cmd {
@@ -85,6 +87,7 @@ async function pluginChild(mode: string): Promise<void> {
   plugin.register({
     logger: { info, warn: noop, error: noop, debug: noop },
     config: { agents: { defaults: { model: {} } }, models: { providers: {} } },
+    runtime: { version: '2026.12.18' },
     pluginConfig: {},
     registerTool: noop, on: noop, registerCommand: noop, registerHttpRoute: noop,
     registerService: (s: typeof service) => { service = s; },
@@ -97,7 +100,7 @@ async function pluginChild(mode: string): Promise<void> {
     await actions.get(mode)!(...ACTIONS[mode]);
   }
   await sleep(800);
-  process.stderr.write(`\nresumed=${resumed} poller=${pollerTimers}\n`);
+  process.stderr.write(`\nresumed=${resumed} poller=${pollerTimers} restarts=${restarts}\n`);
   process.exit(0);
 }
 
@@ -197,8 +200,11 @@ async function parent(): Promise<void> {
   for (const mode of [...Object.keys(ACTIONS), 'register only', 'gateway']) {
     const { home, file, state } = makeHome();
     fs.writeFileSync(state, runningState(file));
+    // A config that the plugin has to patch, so that a restart is wanted.
+    fs.mkdirSync(path.join(home, '.openclaw'));
+    fs.writeFileSync(path.join(home, '.openclaw', 'openclaw.json'), '{}');
     const err = await run(home, ['plugin', mode]);
-    const want = mode === 'gateway' ? /resumed=1 poller=1/ : /resumed=0 poller=0/;
+    const want = mode === 'gateway' ? /resumed=1 poller=1 restarts=1/ : /resumed=0 poller=0 restarts=0/;
     assert(want.test(err), `${mode}: ${mode === 'gateway' ? 'resumes the import and polls' : 'starts no background work'}`, err);
     fs.rmSync(home, { recursive: true, force: true });
   }

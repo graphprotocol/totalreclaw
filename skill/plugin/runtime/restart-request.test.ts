@@ -16,32 +16,48 @@ function host(...listening: string[]) {
   };
 }
 
+const old = { version: '2026.6.11' };
+const late = { version: '2026.12.18' };
+
 // Outside the gateway nothing is sent, whoever listens.
 const outside = host('SIGUSR1', 'SIGUSR2');
-assert.equal(requestGatewayRestart(outside), false);
+assert.equal(requestGatewayRestart(late, outside), false);
 restartWhenGateway();
 assert.deepEqual(outside.sent, []);
 
 // The wanted restart goes out once, when the service starts.
 const gateway = host('SIGUSR2');
-assert.equal(markGateway(gateway), true);
-assert.equal(markGateway(gateway), true);
+assert.equal(markGateway(late, gateway), true);
+assert.equal(markGateway(late, gateway), true);
 assert.deepEqual(gateway.sent, ['SIGUSR2']);
 
-for (const [listening, sent] of [
-  [['SIGUSR1'], ['SIGUSR1']],
-  [['SIGUSR2'], ['SIGUSR2']],
-  [['SIGUSR1', 'SIGUSR2'], ['SIGUSR1']],
-  [[], []],
-] as Array<[string[], string[]]>) {
-  const fake = host(...listening);
-  assert.equal(requestGatewayRestart(fake), sent.length > 0, listening.join());
-  assert.deepEqual(fake.sent, sent, listening.join());
+// The version picks the signal, not whoever listens.
+for (const [version, sent] of [
+  ['2026.6.11', 'SIGUSR1'],
+  ['2026.9.5', 'SIGUSR1'],
+  ['2026.9.6', 'SIGUSR2'],
+  ['2026.12.18', 'SIGUSR2'],
+  ['2027.1.1-beta.1', 'SIGUSR2'],
+]) {
+  const fake = host('SIGUSR1', 'SIGUSR2');
+  assert.equal(requestGatewayRestart({ version }, fake), true, version);
+  assert.deepEqual(fake.sent, [sent], version);
 }
 
-// A wanted restart without a listener is reported.
+// No listener for that signal, an unknown version, or restarts switched off: nothing.
+for (const [gw, fake] of [
+  [late, host('SIGUSR1')],
+  [old, host('SIGUSR2')],
+  [{}, host('SIGUSR1', 'SIGUSR2')],
+  [{ ...late, restartOff: true }, host('SIGUSR2')],
+] as const) {
+  assert.equal(requestGatewayRestart(gw, fake), false);
+  assert.deepEqual(fake.sent, []);
+}
+
+// A wanted restart that cannot happen is reported.
 restartWhenGateway();
-assert.equal(markGateway(host()), false);
+assert.equal(markGateway(late, host()), false);
 
 // No other place sends a signal to this process.
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');

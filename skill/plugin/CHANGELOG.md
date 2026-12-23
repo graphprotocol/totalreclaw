@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- **The plugin asks for a restart only when the gateway can handle it.** Otherwise it tells you to restart the gateway. On OpenClaw 2026.12 the automatic restart after a config change works again.
+- **The plugin asks for a restart only when the gateway can handle it.** Otherwise it tells you to restart the gateway, also with `commands.restart: false`. On OpenClaw 2026.9.6 and later the automatic restart after a config change works again.
 - **The pairing page names the right browser versions (#927).** The "browser not supported" message now says Chrome 133+, Firefox 130+, Safari 17.2+. Text only.
 - **`import status` no longer starts a second copy of a running import (#970).** Every `openclaw totalreclaw` command that set up the plugin also resumed a running import and started the background poller. Both now start only in the gateway, when OpenClaw starts the plugin's service. An import also has at most one running copy, also with two processes: a claim file next to its state file holds the owner's process id and a time that is refreshed. A second copy is refused with `already_running`. A crashed import resumes at the next gateway start. The import file is now saved with its full path, so the gateway can resume an import that was started with a relative path; if the file is gone, the import is marked failed with the reason. `--resume` takes a plain import id only. A copy that was taken over no longer writes the final status, a resume never marks an import failed while a live copy runs it, and the state file is written through a temporary file.
 - **Import does not read files from the TotalReclaw folder.** It reads only regular files.

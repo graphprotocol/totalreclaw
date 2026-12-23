@@ -2605,6 +2605,10 @@ const plugin = {
   configSchema: CONFIG_SCHEMA,
 
   register(api: OpenClawPluginApi) {
+    const thisGateway = () => ({
+      version: (api as { runtime?: { version?: string } }).runtime?.version,
+      restartOff: (api.config as { commands?: { restart?: boolean } } | undefined)?.commands?.restart === false,
+    });
     // NOTE: the body of register() below is intentionally NOT re-indent
     // under this `try` block — re-indenting would touch every line in a
     // 3,500-line function and obscure the actual hotfix diff. The closing
@@ -2818,7 +2822,7 @@ const plugin = {
               '(hooks.allowConversationAccess + channels.telegram.streaming.mode).',
           );
           // Sent when the service starts, which happens in the gateway only.
-          api.logger.warn('TotalReclaw: the gateway restarts to apply this. If it does not, restart it.');
+          api.logger.warn('TotalReclaw: the gateway must restart to apply this.');
           restartWhenGateway();
         } else if (patchResult === 'error') {
           api.logger.warn(
@@ -2934,9 +2938,9 @@ const plugin = {
         setTimeout(() => {
           const manual = 'Restart the gateway for the patched config to take effect.';
           try {
-            if (!markGateway()) api.logger.warn(`TotalReclaw: ${manual}`);
+            if (!markGateway(thisGateway())) api.logger.warn(`TotalReclaw: ${manual}`);
           } catch (err) {
-            const name = err instanceof Error ? err.name : typeof err;
+            const name = (err as NodeJS.ErrnoException).code ?? (err instanceof Error ? err.name : typeof err);
             api.logger.warn(`TotalReclaw: restart request failed (${name}). ${manual}`);
           }
         }, 250);
@@ -3662,17 +3666,18 @@ const plugin = {
           // `process.kill` can throw if the gateway is already shutting down
           // (rare but seen in the wild).
           try {
-            if (!requestGatewayRestart()) {
+            if (!requestGatewayRestart(thisGateway())) {
               return { text: 'This process cannot restart OpenClaw. Restart the gateway yourself.' };
             }
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
-            api.logger.warn(`TotalReclaw: /totalreclaw-restart failed: ${err instanceof Error ? err.name : typeof err}`);
+            const name = (err as NodeJS.ErrnoException).code ?? (err instanceof Error ? err.name : typeof err);
+            api.logger.warn(`TotalReclaw: /totalreclaw-restart failed: ${name}`);
             return {
               text: `Restart request acknowledged but the gateway didn't accept it (${msg}). Try \`docker restart <container>\` if running in Docker.`,
             };
           }
-          return { text: 'Restarting OpenClaw — back in a few seconds.' };
+          return { text: 'Restarting OpenClaw. If it is not back in a few seconds, restart it.' };
         },
       });
     }

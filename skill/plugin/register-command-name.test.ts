@@ -105,7 +105,7 @@ if (restartBlocks.length === 1) {
   );
 
   assert(
-    block.includes('requestGatewayRestart()'),
+    block.includes('requestGatewayRestart(thisGateway())'),
     'index.ts: restart-auth block still asks for a restart on allow',
   );
 }
