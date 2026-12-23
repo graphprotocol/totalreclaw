@@ -125,7 +125,7 @@ When `deleted` is true, add: **"An encrypted copy stays on the public blockchain
 `next_step` is for the agent, also from core:
 
 - always: "Tell the user `user_note`. Do not save a note about this request, and do not repeat what was removed." The tool description says this too.
-- `remaining`: "Read each memory in `remaining`. One can be about something else: leave that one as it is. If one says the same thing, forget it. If it also holds other things, save it again without that part, with replaces. Ask the user if you are not sure. Forget the same id again after that: it may remove more, and can list others."
+- `remaining`: "Read each memory in `remaining`. One can be about something else: leave that one as it is. If one says the same thing, forget it. If it also holds other things, save it again without that part, with replaces. Ask the user if you are not sure. Forget the same id again after that: it may remove more, and can list others. Stop when it removes nothing and lists nothing that says the same thing, even if `complete` is still false."
 - `similar`: "Read `similar`. If one says the same thing in other words, forget it."
 - summary target: "Only this summary was removed. Facts from that session are still stored."
 
