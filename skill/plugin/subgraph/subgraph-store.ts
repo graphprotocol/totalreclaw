@@ -25,6 +25,7 @@ import { CONFIG, getDataEdgeAddressOverride } from '../config.js';
 import { buildRelayHeaders } from '../billing/relay-headers.js';
 import { rpcRequest, rpcWithRetry } from '../billing/relay.js';
 import { refetchDataEdgeAddress } from '../billing/dataedge-refresh.js';
+import { isDataEdgeAddress } from '../billing/routing.js';
 import { signUserOp } from '../crypto/vault-crypto.js';
 import {
   MAX_BATCH_BYTES,
@@ -393,35 +394,65 @@ async function getInitCode(
   return { factory, factoryData };
 }
 
+/** The only fields of a sponsor answer that go into the operation. */
+const SPONSOR_FIELDS = [
+  'callGasLimit',
+  'verificationGasLimit',
+  'preVerificationGas',
+  'maxFeePerGas',
+  'maxPriorityFeePerGas',
+  'paymaster',
+  'paymasterData',
+  'paymasterVerificationGasLimit',
+  'paymasterPostOpGasLimit',
+] as const;
+
+/** A 20-byte address. All zeros means "no paymaster" to the EntryPoint. */
+const PAYMASTER_ADDRESS = /^0x(?!0{40})[0-9a-fA-F]{40}$/;
+const HEX_NUMBER = /^0x[0-9a-fA-F]{1,64}$/;
+const HEX_BYTES = /^0x(?:[0-9a-fA-F]{2})*$/;
+const NUMBER_FIELDS = [
+  'callGasLimit',
+  'verificationGasLimit',
+  'preVerificationGas',
+  'maxFeePerGas',
+  'maxPriorityFeePerGas',
+  'paymasterVerificationGasLimit',
+  'paymasterPostOpGasLimit',
+] as const;
+
 /**
- * Re-assert the initCode decision after sponsorship (#391, AA24 guard).
- *
- * ERC-4337 v0.7 `pm_sponsorUserOperation` is documented (Pimlico) to return
- * ONLY gas-limit + paymaster fields — it does not echo `factory`/`factoryData`
- * back. But the response is merged with a bare `Object.assign`, so a relay
- * proxy or paymaster change that echoes `factory: null` (or junk) would
- * silently strip the initCode from a counterfactual UserOp — the bytes that
- * get hashed + signed would then omit the fields the EntryPoint validates,
- * reproducing the AA24 signature-error ship-stopper (first write from a fresh
- * pair stores 0 facts). Rather than trust every sponsor response forever,
- * re-apply the deployment decision `getInitCode` made for THIS attempt:
- * an undeployed sender gets its computed initCode restored; a deployed (or
- * AA10 force-deployed) sender gets any sponsor-added factory fields removed
- * (a stray `factory: null` key would otherwise change the hashed JSON and
- * trip bundler serde).
+ * The client signs only the call that it built itself: sender, nonce, callData,
+ * factory and factoryData stay as built. This also keeps the initCode of a
+ * first write through sponsorship (#391, AA24).
  */
-function reassertInitCodeAfterSponsorship(
-  op: Record<string, any>,
-  factory: string | null,
-  factoryData: string | null,
-): void {
-  if (factory) {
-    if (op.factory !== factory) op.factory = factory;
-    if (op.factoryData !== factoryData) op.factoryData = factoryData;
-  } else {
-    delete op.factory;
-    delete op.factoryData;
+function applySponsorship(op: Record<string, any>, sponsorResult: Record<string, any> | null): void {
+  const refused = () => new Error('The relay did not sponsor this write. Nothing was signed.');
+  for (const field of SPONSOR_FIELDS) {
+    const value = sponsorResult?.[field];
+    if (value != null) op[field] = value;
   }
+  if (typeof op.paymaster !== 'string' || !PAYMASTER_ADDRESS.test(op.paymaster)) throw refused();
+  // The finished operation is checked: a gas price or estimate value stays in it
+  // when the sponsor answer does not set that field.
+  for (const field of NUMBER_FIELDS) {
+    const value = op[field];
+    // The two paymaster limits are absent until a sponsor answer sets them.
+    if (value === undefined && field.startsWith('paymaster')) continue;
+    // EntryPoint v0.7 packs gas and fee values in 128 bits.
+    if (typeof value !== 'string' || !HEX_NUMBER.test(value) || BigInt(value) >= 1n << 128n) throw refused();
+  }
+  const data = op.paymasterData;
+  if (data !== undefined && (typeof data !== 'string' || !HEX_BYTES.test(data))) throw refused();
+}
+
+/** A nonce answer must be a hex value of nonce key 0 (below 2^64). Empty means 0. */
+function checkedNonce(answer: unknown): string {
+  const nonce = !answer || answer === '0x' ? '0x0' : answer;
+  if (typeof nonce !== 'string' || !/^0x[0-9a-fA-F]{1,64}$/.test(nonce) || BigInt(nonce) >= 1n << 64n) {
+    throw new Error('The account nonce is not usable. Nothing was signed.');
+  }
+  return nonce;
 }
 
 // ---------------------------------------------------------------------------
@@ -497,6 +528,7 @@ async function runWithDataEdgeRetry<T>(
       relayUrl: used.relayUrl,
       walletAddress: sender,
       authKeyHex: used.authKeyHex,
+      expectedChainId: used.chainId,
     });
     if (!fresh || fresh.address.toLowerCase() === (used.dataEdgeAddress ?? '').toLowerCase()) throw err;
 
@@ -521,6 +553,13 @@ async function runWithDataEdgeRetry<T>(
 // On-chain submission (ERC-4337 UserOps via relay.ts network site)
 // ---------------------------------------------------------------------------
 
+/** A malformed or zero `TOTALRECLAW_DATA_EDGE_ADDRESS` must not reach the calldata. */
+function assertDataEdgeOverride(): void {
+  if (CONFIG.dataEdgeAddress && !isDataEdgeAddress(CONFIG.dataEdgeAddress)) {
+    throw new Error('TOTALRECLAW_DATA_EDGE_ADDRESS is not a contract address. Nothing was written.');
+  }
+}
+
 /**
  * Submit a fact on-chain via ERC-4337 UserOp through the relay server.
  *
@@ -536,6 +575,7 @@ export async function submitFactOnChain(
   protobufPayload: Buffer,
   config: SubgraphStoreConfig,
 ): Promise<{ txHash: string; userOpHash: string; success: boolean }> {
+  assertDataEdgeOverride();
   if (!config.relayUrl) {
     throw new Error('Relay URL (TOTALRECLAW_SERVER_URL) is required for on-chain submission');
   }
@@ -650,7 +690,7 @@ async function submitFactOnChainLocked(
       }
 
       // Fetch fresh nonce for each attempt
-      const nonce = await fetchNonce();
+      const nonce = checkedNonce(await fetchNonce());
 
       // 6. Build unsigned UserOp (v0.7 fields, camelCase for Rust JSON serde)
       const unsignedOp: Record<string, any> = {
@@ -673,9 +713,7 @@ async function submitFactOnChainLocked(
       // This is where AA10 "sender already constructed" can occur if initCode
       // is present but the sender is already deployed.
       const sponsorResult = await rpc('pm_sponsorUserOperation', [unsignedOp, entryPoint]);
-      Object.assign(unsignedOp, sponsorResult);
-      // #391 AA24 guard: the sponsor response must not strip (or add) initCode.
-      reassertInitCodeAfterSponsorship(unsignedOp, factory, factoryData);
+      applySponsorship(unsignedOp, sponsorResult);
 
       // 8. Hash and sign the UserOp via WASM
       const opJson = JSON.stringify(unsignedOp);
@@ -783,6 +821,7 @@ export async function submitFactBatchOnChain(
     return { ...result, batchSize: 1, errors: [], groupResults: [{ ...result, batchSize: 1 }] };
   }
 
+  assertDataEdgeOverride();
   if (!config.relayUrl) {
     throw new Error('Relay URL (TOTALRECLAW_SERVER_URL) is required for on-chain submission');
   }
@@ -942,7 +981,7 @@ async function submitFactBatchOnChainLocked(
       }
 
       // Fetch fresh nonce for each attempt
-      const nonce = await fetchNonce();
+      const nonce = checkedNonce(await fetchNonce());
 
       // Build unsigned UserOp
       const unsignedOp: Record<string, any> = {
@@ -979,9 +1018,7 @@ async function submitFactBatchOnChainLocked(
       // This is where AA10 "sender already constructed" can occur if initCode
       // is present but the sender is already deployed.
       const sponsorResult = await rpc('pm_sponsorUserOperation', [unsignedOp, entryPoint]);
-      Object.assign(unsignedOp, sponsorResult);
-      // #391 AA24 guard: the sponsor response must not strip (or add) initCode.
-      reassertInitCodeAfterSponsorship(unsignedOp, factory, factoryData);
+      applySponsorship(unsignedOp, sponsorResult);
 
       // Hash and sign via WASM
       const opJson = JSON.stringify(unsignedOp);

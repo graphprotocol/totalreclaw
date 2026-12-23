@@ -3,7 +3,7 @@ import type { ToolContext } from './types.js';
 import { RECALL_TOOL_DESCRIPTION } from '../prompts.js';
 import { readBlobUnified } from '../claims-helper.js';
 import { DEFAULT_RECALL_TOP_K, getRecallTopK } from '../recall-top-k.js';
-import { buildRecallResponse } from '../recall-format.js';
+import { buildRecallResponse, recallDate } from '../recall-format.js';
 import type { ToolResponse } from './types.js';
 import { createRecallTimer } from '../recall-timing.js';
 
@@ -147,7 +147,6 @@ export async function handleRecall(
     const memories = weighted.map(({ r, category, source, scope, weightedScore, sourceWeight }) => {
       const ageMs = Date.now() - r.fact.createdAt.getTime();
       const ageDays = Math.floor(ageMs / (1000 * 60 * 60 * 24));
-      const createdAtUnix = BigInt(Math.floor(r.fact.createdAt.getTime() / 1000));
       return {
         fact_id: r.fact.id,
         memory_id: r.fact.id,
@@ -161,7 +160,7 @@ export async function handleRecall(
         importance: Math.round((r.fact.metadata.importance ?? 0.5) * 10),
         age_days: ageDays,
         decay_score: r.decayAdjustedScore,
-        date: core.formatMemoryDate(createdAtUnix),
+        date: recallDate(Math.floor(r.fact.createdAt.getTime() / 1000), (unix) => core.formatMemoryDate(unix)),
       };
     });
 

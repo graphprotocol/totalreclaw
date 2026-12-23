@@ -224,9 +224,20 @@ Every client must:
 1. **Classify it.** Match `error_code` then `error` by string equality, on status 403 only. Anything else (another 403 code such as `call_target_not_allowed`, a non-JSON body, a 5xx) stays a plain HTTP error.
 2. **Report per-fact outcomes on a batch.** Which facts landed before the refusal, so the caller neither drops stored facts nor re-stores them. The same applies to a batch that partly fails for any other reason, and to a batch where a group was skipped (#751, #753).
 3. **Tell the user.** An explicit write tool returns a structured result (`error_code: "quota_exceeded"`, plus tier / usage / reset date from `/v1/billing/status` and `upgrade_url`), never the raw HTTP text. A background write (auto-extraction, mirrors) injects a notice into the next turn, at most once per session.
-4. **Not lose automatic writes.** Keep refused auto-extracted facts and the session summary (Crystal) on the device (encrypted) and store them once a write succeeds again (reset or upgrade). Facts are deduplicated against the vault first. Each keeps the time it was refused as `created_at`, so it groups with its conversation. A queued Crystal is stored as it would have been at session end, minus any part the user has forgotten since.
+4. **Not lose automatic writes.** Keep refused auto-extracted facts and the session summary (Crystal) on the device (sealed with core `seal_local_file`, never in plaintext; #945) and store them once a write succeeds again (reset or upgrade). Facts are deduplicated against the vault first. Each keeps the time it was refused as `created_at`, so it groups with its conversation. A queued Crystal is stored as it would have been at session end, minus any part the user has forgotten since.
 
 Python/Hermes is the reference implementation (#747, #749, #753): `relay.RelayWriteQuotaExceeded` / `raise_for_bundler_status`, `TotalReclaw.remember_batch` (`batch_results` on `BatchIds`, `RelayWriteQuotaExceeded` and `BatchStoreError`; `client.per_fact_results`), `agent/pending_store.py`, `agent/write_quota.py`, `agent/lifecycle.py::drain_pending_stores`. MCP returns a structured tool error and has no auto-extraction to queue. The OpenClaw plugin misreports it (#550). ZeroClaw maps it to `QuotaExceeded`.
+
+### Rewriting an existing memory (pin, unpin, retype, set-scope)
+
+A rewrite makes a new claim that supersedes the old one. Only the requested field changes.
+
+- Keep the blob's `created_at` (pre-v1 blobs: `ea`, or `metadata.created_at`) as it is stored. A rewrite does not parse or judge it. If the blob has none, use the new row's outer date.
+- Keep `metadata`, `expires_at` and `agent_name`. A memory without `agent_name` stays without one.
+- The new row's outer protobuf timestamp is the old row's `createdAt` from the subgraph, or now if it has none. Never the date from the encrypted blob: the outer field is plaintext on chain, and the blob date can be an older one (a queued or imported fact).
+- The tombstone keeps the time of the write. The block `timestamp` says when the change happened; use it for "what is new" questions such as digest staleness.
+- No client enforces `expires_at` yet. A reader that does must ignore it while a memory is pinned.
+- A rewrite reads any v1 blob: `text` plus `schema_version` "1.x", or no `schema_version` and a v1 `type` (the Rust core leaves "1.0" out). Pre-v1 short type codes map as in `mcp/src/tools/retype.ts`. `embedding_model_id` is kept too.
 
 ### Session Debrief
 

@@ -7,9 +7,10 @@
  * `memory_get` tools (backed by the MemoryPluginCapability + TrMemorySearchManager
  * adapter registered in `index.ts`). This CLI no longer ships a recall path.
  *
- * What's still CLI-only (no native agent-facing surface):
- *   - explicit write (`tr remember`) — the conventional memory contract has no
- *     agent-facing write tool; auto-extraction stores facts via hooks.
+ * What the CLI offers (run as `node <plugin dir>/dist/cli/tr-cli.js <command>`;
+ * in the list below `tr` stands for that, never for the coreutils binary):
+ *   - explicit write (`tr remember`), for manual use. The agent uses the
+ *     `memory_save` tool.
  *   - curation (`tr pin` / `tr unpin` / `tr retype` / `tr set_scope`) + lifecycle
  *     (`tr forget`, `tr export`). Curation landed in #563 — the pure operations
  *     already existed in memory/, this CLI is the wiring that calls them.
@@ -67,6 +68,8 @@ import {
   type FactPayload,
 } from '../subgraph/subgraph-store.js';
 import { exportAllFacts } from './tr-cli-export-helper.js';
+import { applyWriteRouting, fetchBillingStatus } from '../billing/routing.js';
+import { setBillingCacheReadOnly } from '../billing/billing-cache.js';
 
 // Curation (#563): pin / unpin / retype / set_scope. The pure operations +
 // their tests already existed in memory/ — this CLI surface is the WIRING that
@@ -106,7 +109,11 @@ const STATE_PATH = CONFIG.onboardingStatePath;
 // rewrites this constant at the start of every npm/ClawHub publish.
 const PLUGIN_VERSION = '3.5.0';
 
+/** Set by `main()` when the command line has `--json`. */
+let jsonErrors = false;
+
 function die(msg: string, code = 1): never {
+  if (jsonErrors) process.stdout.write(JSON.stringify({ ok: false, error: msg }) + '\n');
   process.stderr.write(`tr: ${msg}\n`);
   process.exit(code);
 }
@@ -188,7 +195,10 @@ interface CliContext {
  */
 export function resolveCliMnemonicOrDie(creds: Record<string, unknown> | null): string {
   if (!creds) {
-    die('TotalReclaw is not set up. Run: node ~/.openclaw/extensions/totalreclaw/dist/cli/tr-cli.js pair --json');
+    die(
+      'TotalReclaw is not set up. Agent: GET http://localhost:<gateway-port>/plugin/totalreclaw/pair/init and give the user the url and pin. ' +
+        'User: run `openclaw totalreclaw pair` in your own terminal.',
+    );
   }
 
   const mnemonic =
@@ -197,7 +207,7 @@ export function resolveCliMnemonicOrDie(creds: Record<string, unknown> | null): 
     '';
 
   if (!mnemonic) {
-    die('No recovery phrase in credentials.json. Run: tr pair --json');
+    die('No recovery phrase in credentials.json. Run: openclaw totalreclaw pair');
   }
 
   if (isKeychainMarker(mnemonic)) {
@@ -207,7 +217,7 @@ export function resolveCliMnemonicOrDie(creds: Record<string, unknown> | null): 
   return mnemonic;
 }
 
-async function buildContext(): Promise<CliContext> {
+async function buildContext(opts: { writes: boolean } = { writes: true }): Promise<CliContext> {
   const creds = loadCredentialsJson(CREDENTIALS_PATH);
   const mnemonic = resolveCliMnemonicOrDie(creds);
 
@@ -266,6 +276,19 @@ async function buildContext(): Promise<CliContext> {
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     die(`Failed to derive Smart Account address: ${msg}`);
+  }
+
+  // Which contract and chain to write to (#642). Fails closed. Reading
+  // (`export`) needs neither.
+  if (opts.writes) {
+    try {
+      applyWriteRouting(
+        await fetchBillingStatus({ relayUrl: SERVER_URL, walletAddress, authKeyHex }),
+        (message) => process.stderr.write(`tr: ${message}\n`),
+      );
+    } catch (err) {
+      die(err instanceof Error ? err.message : String(err));
+    }
   }
 
   return {
@@ -357,7 +380,7 @@ async function cmdRemember(rawArgs: string[]): Promise<void> {
   const [jsonMode, args] = popFlag(rawArgs, '--json');
   const text = args.join(' ').trim();
   if (!text) {
-    die('Usage: tr remember [--json] <text>');
+    die('Usage: node <plugin dir>/dist/cli/tr-cli.js remember [--json] <text>');
   }
 
   const ctx = await buildContext();
@@ -443,7 +466,7 @@ async function cmdForget(rawArgs: string[]): Promise<void> {
   const [jsonMode, args] = popFlag(rawArgs, '--json');
   const inputId = (args[0] ?? '').trim();
   if (!inputId) {
-    die('Usage: tr forget [--json] <factId>');
+    die('Usage: node <plugin dir>/dist/cli/tr-cli.js forget [--json] <factId>');
   }
 
   const ctx = await buildContext();
@@ -457,7 +480,7 @@ async function cmdForget(rawArgs: string[]): Promise<void> {
   } catch {
     die(
       `forget failed: "${inputId.slice(0, 60)}" is not one of this account's memory ids. ` +
-        `Ask the agent to look it up via memory_search (or tr export) and pass a result's id.`,
+        `Ask the agent to look it up via memory_search (or node <plugin dir>/dist/cli/tr-cli.js export) and pass a result's id.`,
     );
   }
   // UUID-v4-ish shape check — same validation the old totalreclaw_forget
@@ -466,7 +489,7 @@ async function cmdForget(rawArgs: string[]): Promise<void> {
   if (!/^[0-9a-f-]{8,}$/i.test(factId)) {
     die(
       `forget failed: "${inputId.slice(0, 60)}" doesn't look like a memory ID. ` +
-        `Ask the agent to look it up via memory_search (or tr export) and pass a result's id.`,
+        `Ask the agent to look it up via memory_search (or node <plugin dir>/dist/cli/tr-cli.js export) and pass a result's id.`,
     );
   }
 
@@ -544,10 +567,10 @@ async function cmdExport(rawArgs: string[]): Promise<void> {
   const [format, _argsAfterFormat] = popOptionFlag(argsAfterJson, '--format', 'json');
 
   if (format !== 'json' && format !== 'markdown') {
-    die('Usage: tr export [--json] [--format json|markdown]');
+    die('Usage: node <plugin dir>/dist/cli/tr-cli.js export [--json] [--format json|markdown]');
   }
 
-  const ctx = await buildContext();
+  const ctx = await buildContext({ writes: false });
 
   // Delegate the subgraph paginate + decrypt loop to a helper module —
   // tr-cli.ts already includes `fs.readFileSync` (status command), and
@@ -618,7 +641,7 @@ function curationUsage(op: CurationOp): string {
     : op === 'retype' ? '<factId> <type>'
     : op === 'set_scope' ? '<factId> <scope>'
     : '<factId>';
-  return `Usage: tr ${op} [--json] ${tail}`;
+  return `Usage: node <plugin dir>/dist/cli/tr-cli.js ${op} [--json] ${tail}`;
 }
 
 /**
@@ -650,7 +673,7 @@ export function parseCurationCliArgs(op: CurationOp, argv: string[]): CurationPa
       ok: false,
       error:
         `"${factId.slice(0, 60)}" doesn't look like a memory ID. ` +
-        `Ask the agent to look it up via memory_search (or tr export) and pass a result's id.`,
+        `Ask the agent to look it up via memory_search (or node <plugin dir>/dist/cli/tr-cli.js export) and pass a result's id.`,
     };
   }
 
@@ -804,7 +827,10 @@ async function cmdSetScope(rawArgs: string[]): Promise<void> {
 // Dispatch
 // ---------------------------------------------------------------------------
 
-async function main(): Promise<void> {
+export async function main(): Promise<void> {
+  // The CLI may point at another relay than the gateway (#642).
+  setBillingCacheReadOnly();
+  jsonErrors = process.argv.includes('--json');
   const args = process.argv.slice(2);
   const cmd = args[0];
 
@@ -829,9 +855,9 @@ async function main(): Promise<void> {
       // a clear pointer instead of falling through to "unknown command"
       // so agents / users running stale prompts get actionable guidance.
       die(
-        'tr recall was retired — recall is now native. ' +
+        'The recall subcommand was retired — recall is now native. ' +
           'The agent reads memories via the memory_search tool automatically; ' +
-          'use `tr export` to dump every memory outside the agent.',
+          'use `node <plugin dir>/dist/cli/tr-cli.js export` to dump every memory outside the agent.',
       );
 
     case 'forget':
@@ -867,7 +893,7 @@ async function main(): Promise<void> {
       // plugin runtime). Point users at the registerCli surface instead
       // of silently no-op'ing or falling through to "unknown command".
       die(
-        `${cmd} is not available on the standalone \`tr\` binary. ` +
+        `${cmd} is not available on this standalone CLI. ` +
           `Run it on the gateway host via:\n` +
           `  openclaw totalreclaw ${cmd === 'import' ? 'import from <source>' : 'upgrade'}${cmd === 'import' ? ' [--file <path>] [--dry-run] [--json]' : ' [--json]'}\n` +
           (cmd === 'import'
@@ -882,22 +908,22 @@ async function main(): Promise<void> {
     case '-h':
       process.stdout.write(
         `TotalReclaw CLI v${PLUGIN_VERSION} (recall is native — memory_search tool)\n\n` +
-        'Usage:\n' +
-        '  tr status [--json]                          — onboarding + plugin load state\n' +
-        '  tr pair [--json]                            — start a relay pairing session\n' +
-        '  tr remember [--json] <text>                 — store a memory (on-chain UserOp)\n' +
-        '  tr forget [--json] <factId>                 — tombstone a memory on-chain (ONLY when the user asks to forget; to correct a memory use memory_save with replaces)\n' +
-        '  tr pin [--json] <factId> [--reason <text>]  — pin a memory (nothing supersedes it)\n' +
-        '  tr unpin [--json] <factId>                  — remove a pin (allow auto-supersede again)\n' +
-        '  tr retype [--json] <factId> <type>          — change type (claim|preference|directive|commitment|episode|summary)\n' +
-        '  tr set_scope [--json] <factId> <scope>      — change scope (work|personal|health|family|creative|finance|misc|unspecified)\n' +
-        '  tr export [--json] [--format json|markdown] — dump every memory in the vault\n\n' +
+        'Usage (run as `node <plugin dir>/dist/cli/tr-cli.js <command>`):\n' +
+        '  status [--json]                          — onboarding + plugin load state\n' +
+        '  pair [--json]                            — start a relay pairing session\n' +
+        '  remember [--json] <text>                 — store a memory (on-chain UserOp)\n' +
+        '  forget [--json] <factId>                 — tombstone a memory on-chain (ONLY when the user asks to forget; to correct a memory use memory_save with replaces)\n' +
+        '  pin [--json] <factId> [--reason <text>]  — pin a memory (nothing supersedes it)\n' +
+        '  unpin [--json] <factId>                  — remove a pin (allow auto-supersede again)\n' +
+        '  retype [--json] <factId> <type>          — change type (claim|preference|directive|commitment|episode|summary)\n' +
+        '  set_scope [--json] <factId> <scope>      — change scope (work|personal|health|family|creative|finance|misc|unspecified)\n' +
+        '  export [--json] [--format json|markdown] — dump every memory in the vault\n\n' +
         'Curation (pin/unpin/retype/set_scope): look up the factId via memory_search (or\n' +
-        '        tr export) first. Each is an on-chain supersession — tombstones the old fact,\n' +
+        '        the export command) first. Each is an on-chain supersession — tombstones the old fact,\n' +
         '        writes a fresh one with the changed field, returns {"ok":true,"new_fact_id":...,"tx_hash":...}.\n\n' +
         'Recall: NOT a CLI command. The agent recalls via the bundled memory_search tool.\n' +
-        '        To dump memories outside the agent, use `tr export`.\n\n' +
-        'Import + Upgrade: NOT on the standalone `tr` binary. They run inside the gateway\n' +
+        '        To dump memories outside the agent, use the export command.\n\n' +
+        'Import + Upgrade: NOT on the standalone CLI. They run inside the gateway\n' +
         '        process via the `openclaw totalreclaw` subcommand chain:\n' +
         '          openclaw totalreclaw import from <source> [--file <path>] [--dry-run] [--json]\n' +
         '          openclaw totalreclaw import status [--id <importId>] [--json]\n' +
@@ -917,12 +943,13 @@ async function main(): Promise<void> {
         '  export:    {"count":N,"facts":[{"id":"...","text":"...","metadata":{...},"created_at":"..."}]}\n\n' +
         'Environment:\n' +
         '  TOTALRECLAW_SERVER_URL           — relay URL (default: api.totalreclaw.xyz; staging: api-staging.totalreclaw.xyz)\n' +
-        '  TOTALRECLAW_CREDENTIALS_PATH     — override credentials.json path\n',
+        '  TOTALRECLAW_CREDENTIALS_PATH     — override credentials.json path\n' +
+        '  TOTALRECLAW_DATA_EDGE_ADDRESS    — DataEdge contract to write to (default: from the relay)\n',
       );
       break;
 
     default:
-      die(`Unknown command: ${cmd}. Run \`tr --help\` for usage.`);
+      die(`Unknown command: ${cmd}. Run \`node <plugin dir>/dist/cli/tr-cli.js --help\` for usage.`);
   }
 }
 

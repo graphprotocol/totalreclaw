@@ -11,7 +11,7 @@ import base64
 import logging
 import re
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
@@ -65,6 +65,10 @@ from .claims_helper import (
     is_digest_blob,
     is_stub_blob_hex,
     read_blob_unified,
+    original_created_at,
+    public_date,
+    carried_identity,
+    is_v1_rewrite_blob,
     read_claim_from_blob,
 )
 from .entity_extract import extract_query_entities
@@ -228,7 +232,7 @@ class WalletContext:
 
     keys: DerivedKeys
     owner: str
-    eoa_private_key: Optional[bytes] = None
+    eoa_private_key: Optional[bytes] = field(default=None, repr=False)
     eoa_address: Optional[str] = None
     sender: Optional[str] = None
     chain_id: int = 84532
@@ -1250,7 +1254,7 @@ async def search_facts(
                 )
             )
         except Exception as e:
-            logger.warning("Failed to decrypt candidate %s: %s", fact_id, e)
+            logger.warning("Failed to decrypt candidate %s: %s", fact_id, type(e).__name__)
             continue
 
     if skipped_stub_ids:
@@ -1636,13 +1640,7 @@ def _project_source_to_v1(
     attribute names.
     """
     # v1 source: schema_version "1.x" + long-form fields.
-    schema_version = source_claim.get("schema_version")
-    if (
-        isinstance(source_claim.get("text"), str)
-        and isinstance(source_claim.get("type"), str)
-        and isinstance(schema_version, str)
-        and schema_version.startswith("1.")
-    ):
+    if is_v1_rewrite_blob(source_claim):
         v1_type = source_claim["type"]
         if v1_type not in VALID_MEMORY_TYPES:
             v1_type = "claim"
@@ -1861,13 +1859,7 @@ async def _change_claim_status(
     except (ValueError, TypeError):
         raw_claim_obj = None
 
-    is_v1_source = (
-        isinstance(raw_claim_obj, dict)
-        and isinstance(raw_claim_obj.get("text"), str)
-        and isinstance(raw_claim_obj.get("type"), str)
-        and isinstance(raw_claim_obj.get("schema_version"), str)
-        and raw_claim_obj["schema_version"].startswith("1.")
-    )
+    is_v1_source = is_v1_rewrite_blob(raw_claim_obj)
 
     # Derive ``current_status`` + short-key projection for idempotency.
     if is_v1_source:
@@ -1935,10 +1927,13 @@ async def _change_claim_status(
         volatility=v1_view["volatility"],
     )
 
+    original_timestamp = public_date(fact.get("createdAt"), timestamp)
     new_blob_plaintext = build_canonical_claim_v1(
         projected_fact,
+        **carried_identity(decrypted_plaintext),
+            env_agent_name=False,
         importance=v1_view["importance"],
-        created_at=timestamp,
+        created_at=original_created_at(decrypted_plaintext) or original_timestamp,
         superseded_by=fact_id,
         claim_id=new_fact_id,
         pin_status=pin_status_wire,
@@ -1973,7 +1968,8 @@ async def _change_claim_status(
 
     payload = FactPayload(
         id=new_fact_id,
-        timestamp=timestamp,
+        # The old row's public createdAt: the subgraph's "originally created" (#954).
+        timestamp=original_timestamp,
         owner=owner,
         encrypted_blob=encrypted_hex,
         blind_indices=new_blind_indices,

@@ -306,8 +306,9 @@ def test_exception_chunk_excluded_from_diagnostics() -> None:
 
     result = _run(engine._process_chunk_batch(_parsed([_chunk("Raises")]), 0, 1, 0))
 
-    # Existing behaviour: per-chunk error names the chunk + the exception.
-    assert any("Extraction failed" in e and "Raises" in e for e in result.errors)
+    # The per-chunk error gives the chunk number and the exception type, not the title.
+    assert any("Extraction failed for chunk 0" in e and "RuntimeError" in e for e in result.errors)
+    assert not any("Raises" in e for e in result.errors)
     # New behaviour: the raised chunk is NOT silently bucketed as a 0-fact diag.
     assert result.chunk_diagnostics is None or result.chunk_diagnostics == []
 

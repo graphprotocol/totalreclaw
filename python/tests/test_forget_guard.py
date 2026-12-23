@@ -8,6 +8,7 @@ exports ``match_forgotten`` (core >= 2.7.0, or a wheel built from this tree).
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
@@ -112,10 +113,9 @@ def test_public_release_uses_python_port_without_core(monkeypatch, case):
 
 
 @pytest.mark.parametrize("case", FIXTURE["request_cases"], ids=[c["text"][:40] or "empty" for c in FIXTURE["request_cases"]])
-def test_is_forget_request_cases(case):
-    folded = fg._fold(case["text"])
-    py = bool(case["text"].strip()) and any(r.search(folded) for r in fg._FORGET_REQUEST_RES)
-    assert py is case["expected"]
+def test_is_forget_request_cases(case, monkeypatch):
+    assert fg.is_forget_request(case["text"]) is case["expected"]
+    monkeypatch.setattr(fg, "_core", lambda: None)  # the Python port agrees
     assert fg.is_forget_request(case["text"]) is case["expected"]
 
 
@@ -304,3 +304,25 @@ async def test_client_forget_failure_records_nothing(tmp_path, monkeypatch):
     with patch("totalreclaw.client.forget_fact", new=AsyncMock(return_value=False)):
         assert (await c.forget("f1", suppress_reextraction=True))["success"] is False
     assert len(c.forget_ledger) == 0
+
+
+@pytest.mark.asyncio
+async def test_client_forget_writes_the_ledger_off_the_event_loop(tmp_path, monkeypatch):
+    # On the loop a busy lock is hardly waited for (#945).
+    monkeypatch.setenv("TOTALRECLAW_STATE_DIR", str(tmp_path))
+    c = _client()
+    fact = _subgraph_fact("f1", "User is vegetarian", c.keys)
+    c._relay.query_subgraph = AsyncMock(return_value={"data": {"facts": [fact]}})
+    on_loop = []
+
+    def record(*args, **kwargs):
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(True)
+        except RuntimeError:
+            on_loop.append(False)
+
+    monkeypatch.setattr(c.forget_ledger, "record", record)
+    with patch("totalreclaw.client.forget_fact", new=AsyncMock(return_value=True)):
+        await c.forget("f1", suppress_reextraction=True)
+    assert on_loop == [False]

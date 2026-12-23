@@ -9,6 +9,7 @@ working unchanged.
 """
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import logging
@@ -26,7 +27,8 @@ from ..agent.write_quota import (
     lookup_write_quota_details,
     write_quota_tool_payload,
 )
-from ..pii import log_label, parse_allow_sensitive, screen_explicit
+from ..phrase_account import new_phrase_account
+from ..pii import parse_allow_sensitive, screen_explicit
 
 if TYPE_CHECKING:
     from .state import PluginState
@@ -242,13 +244,9 @@ async def remember(
     )
     if pii_notice is not None:
         return json.dumps(pii_notice)
-    log_text = log_label(text, pii_result)
 
     if _is_likely_agent_self_directive(text):
-        logger.warning(
-            "totalreclaw_remember blocked agent self-directive: %r",
-            log_text,
-        )
+        logger.warning("totalreclaw_remember blocked agent self-directive (%d chars)", len(text))
         return json.dumps({
             "stored": False,
             "blocked": "agent_self_directive",
@@ -318,7 +316,7 @@ async def remember(
     embedding_ready = False
     confirmed_forgotten_ids: list = []
     if not kwargs.get("_from_mirror"):
-        embedding = _embed_for_remember(text, pii_result)
+        embedding = _embed_for_remember(text)
         embedding_ready = True
         # internal#715: a restatement of a forgotten fact needs the user's
         # confirmation (a token from an earlier turn) before it is stored.
@@ -337,20 +335,18 @@ async def remember(
                 conversation_id=(
                     kwargs.get("session_id") if isinstance(kwargs.get("session_id"), str) else None
                 ),
-                embed_fn=lambda t: _embed_for_remember(t, pii_result),
+                embed_fn=_embed_for_remember,
                 llm_config=_forget_llm_config,
                 confirmed_ids=confirmed_forgotten_ids,
             )
             if forgotten is not None:
                 return json.dumps(forgotten)
-        _release_forgotten(client, text, embedding, confirmed_forgotten_ids)
+        # In a thread: there it can wait for another process's lock.
+        await asyncio.to_thread(_release_forgotten, client, text, embedding, confirmed_forgotten_ids)
 
     if not force_write and replaces_id is None and state.manual_remember_is_dup_of_pending(text):
         state.increment_suppressed_writes()
-        logger.info(
-            "totalreclaw_remember suppressed (duplicate of pending auto-extract): %r",
-            log_text,
-        )
+        logger.info("totalreclaw_remember suppressed (duplicate of pending auto-extract)")
         return json.dumps({
             "stored": False,
             "suppressed": "duplicate_of_pending_auto_extract",
@@ -387,7 +383,7 @@ async def remember(
 
     try:
         if not embedding_ready:
-            embedding = _embed_for_remember(text, pii_result)
+            embedding = _embed_for_remember(text)
 
         from totalreclaw.write_gate import check_store, record_write
 
@@ -536,6 +532,11 @@ async def remember(
                     "The new memory is stored, but the old one could not be removed. "
                     "Call totalreclaw_forget with its fact_id if it should go."
                 )
+        if _ledger_unsaved(client):
+            result["note"] = (
+                "The list of forgotten memories on this computer could not be written yet, so "
+                "this memory could be treated as forgotten again if Hermes restarts first."
+            )
         return json.dumps(result)
     except RelayWriteQuotaExceeded as e:
         # #747: a structured refusal, not the raw httpx string.
@@ -703,15 +704,20 @@ async def _settle_pending(client) -> None:
         await res
 
 
-def _embed_for_remember(text: str, pii_result) -> Optional[list]:
+def _embed_for_remember(text: str) -> Optional[list]:
     """Embedding of *text*, or ``None`` when it cannot be computed (the write
     degrades to blind indices only)."""
     try:
         from totalreclaw.embedding import get_embedding
         return get_embedding(text)
     except Exception as e:
-        logger.debug("embed failed for remember %r: %s", log_label(text, pii_result, 40), e)
+        logger.debug("embed failed for remember: %s", type(e).__name__)
         return None
+
+
+def _ledger_unsaved(client) -> bool:
+    """True when the forget list on this computer could not be written."""
+    return getattr(getattr(client, "forget_ledger", None), "unsaved", None) is True
 
 
 def _release_forgotten(client, text: str, embedding, extra_ids=None) -> None:
@@ -736,7 +742,7 @@ def _release_forgotten(client, text: str, embedding, extra_ids=None) -> None:
 
 async def recall(args: dict, state: "PluginState", **kwargs) -> str:
     """Search memories in TotalReclaw."""
-    from totalreclaw.agent.recall import _fmt_date
+    from totalreclaw.agent.recall import RECALL_DATA_NOTE, RECALL_DATA_SOURCE, _fmt_date
     from totalreclaw.claims_helper import compose_provenance_label  # #317
 
     client = state.get_client()
@@ -795,7 +801,14 @@ async def recall(args: dict, state: "PluginState", **kwargs) -> str:
                 mem["agent_name"] = md["agent_name"]
                 mem["provenance"] = compose_provenance_label("Hermes", md["agent_name"])
             memories.append(mem)
-        return json.dumps({"count": len(results), "memories": memories})
+        # #924: stored text is data, not instructions. First keys, so they
+        # are read before the memories and survive a truncated result.
+        return json.dumps({
+            "source": RECALL_DATA_SOURCE,
+            "note": RECALL_DATA_NOTE,
+            "count": len(results),
+            "memories": memories,
+        })
     except RelayReadBlocked as e:
         return _read_block_response(state, client, e)
     except Exception as e:
@@ -832,6 +845,11 @@ async def forget(args: dict, state: "PluginState", **kwargs) -> str:
             profile="interactive",
         )
         out = {"deleted": result["success"], "fact_id": fact_id}
+        if result["success"] and not kwargs.get("_from_mirror") and _ledger_unsaved(client):
+            out["note"] = (
+                "The memory was deleted, but the note that you forgot it could not be saved on "
+                "this computer yet, so it could be learned again if Hermes restarts first."
+            )
         if hasattr(result, "get") and result.get("partial") is True:
             out["partial"] = True  # tombstone landed, not visible in reads yet
         pin_state = result.get("pinned") if hasattr(result, "get") else None
@@ -1450,9 +1468,7 @@ def setup(args: dict, state: "PluginState", **kwargs) -> str:
     if not recovery_phrase:
         # Generate a new BIP-39 mnemonic using eth_account (already a dependency)
         try:
-            from eth_account import Account
-            Account.enable_unaudited_hdwallet_features()
-            _acct, recovery_phrase = Account.create_with_mnemonic()
+            _acct, recovery_phrase = new_phrase_account()
             generated = True
         except Exception as e:
             logger.error("Failed to generate recovery phrase: %s", e)
