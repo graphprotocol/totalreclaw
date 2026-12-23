@@ -1782,9 +1782,9 @@ class TotalReclaw:
             snapshot = await fetch_fact_plaintext(
                 fact_id, self._wallet_address, self._relay, self._keys
             )
-        # Until the removal is confirmed below, "going back" to this fact
-        # must not count on it (#887).
-        mark = ledger_for(self).mark_removal_unsure(fact_id)
+        # From here the fact may disappear, also while the vault still shows
+        # it: a replacement must not reuse it (#887).
+        ledger_for(self).drop_copy(fact_id)
         outcome = await forget_fact(
             fact_id,
             self._wallet_address,
@@ -1798,8 +1798,6 @@ class TotalReclaw:
             deadline_s=deadline_s,
         )
         success = bool(outcome)
-        if getattr(outcome, "nothing_sent", False):
-            ledger_for(self).removal_not_sent(fact_id, mark)
         if suppress_reextraction and success and not snapshot:
             # Not indexed yet (or not on the deployment that answered): this
             # process wrote it moments ago, so the write ledger has its text.

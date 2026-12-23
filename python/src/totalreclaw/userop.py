@@ -134,8 +134,6 @@ class NothingSentError(RuntimeError):
     again later. Callers that need to tell "nothing sent" from "maybe stored"
     catch this class (and :class:`UserOpAmbiguousError`)."""
 
-    nothing_sent = True
-
 
 class PredecessorPendingError(NothingSentError):
     """An earlier accepted op of this account is still unresolved, so a new
@@ -1376,6 +1374,14 @@ async def settle_pending_writes(
         ))
 
 
+def _parked_again(sender: str, rec) -> bool:
+    """True when the re-send of ``rec`` left an attempt that is still tracked."""
+    return any(
+        p.resends > rec.resends and set(p.fact_ids) == set(rec.fact_ids)
+        for p in pending_records(sender)
+    )
+
+
 async def _resend_lost(lost: list, base: dict) -> None:
     """Send again (once) the writes a gate PROVED replaced (dead) or dropped
     (gone): their nonce went to another op, or the bundler dropped them and the
@@ -1396,11 +1402,12 @@ async def _resend_lost(lost: list, base: dict) -> None:
             if new is not None:
                 base["data_edge_address"] = new     # later re-sends go straight there
         except asyncio.CancelledError:
-            await _release(lost[i:])
+            # A send that was cut short is parked and may still be mined.
+            await _release(lost[i + 1:] if _parked_again(base["sender"], rec) else lost[i:])
             raise
         except Exception as e:  # noqa: BLE001
             logger.error("re-send of lost write %s failed (facts %s): %s", rec.hashes[-1], rec.fact_ids, str(e)[:200])
-            if not isinstance(e, UserOpAmbiguousError):
+            if not isinstance(e, UserOpAmbiguousError) and not _parked_again(base["sender"], rec):
                 await _release([rec])
 
 
@@ -1808,8 +1815,6 @@ async def _submit_userop_once(
     key = sender.lower()
     lock = await _get_sender_lock(sender)
     await _acquire_sender_lock(lock, deadline)
-    # Attempts of this call the bundler holds, or may hold.
-    in_flight: list[_Attempt] = []
     try:
         async with httpx.AsyncClient(timeout=30.0) as http:
             if batch:
@@ -1823,6 +1828,7 @@ async def _submit_userop_once(
 
             await _settle_pending(http, ctx, deadline, lost_sink)
 
+            in_flight: list[_Attempt] = []
             pinned: Optional[int] = None
             gone_confirmed = False
             sends = 0
@@ -2105,10 +2111,6 @@ async def _submit_userop_once(
             if last_exc is not None:
                 raise last_exc
             raise WriteDeadlineError("The write could not be started; nothing was sent.")
-    except Exception as e:
-        if not in_flight:
-            e.nothing_sent = True  # nothing of this call can still be mined
-        raise
     finally:
         lock.release()
 

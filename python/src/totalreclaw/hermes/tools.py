@@ -402,6 +402,43 @@ async def remember(
         # nothing-was-sent error below.
         await _settle_pending(client)
 
+        # A write that replaces something never reuses a stored match (#887):
+        # its removal may be on the way, also when the vault still shows it.
+        # Only this process knows that about the copy it wrote for this very
+        # replacement, so only that one is used again.
+        replaced_ids = (
+            [replaces_id] if replaces_id is not None
+            else gate_exclude_ids if kwargs.get("_from_mirror") else []
+        )
+        own = ledger_for(client).copy_for(replaced_ids, text) if replaced_ids else None
+        if own is not None:
+            logger.info("totalreclaw_remember: repeat of a replacement, copy %s", own)
+            already = {"stored": False, "already_stored": True, "fact_id": own}
+            if replaces_id is None:
+                return json.dumps(already)  # the mirror checks the vault itself
+            try:
+                landed = (await client.get_fact_state(own)).get("active")
+            except Exception as e:  # noqa: BLE001
+                logger.debug("remember: new-entry lookup failed (%s)", type(e).__name__)
+                landed = False
+            if not landed:
+                return json.dumps({
+                    "stored": False,
+                    "unconfirmed": True,
+                    "replaced": False,
+                    "fact_id": own,
+                    "reason": (
+                        "The new memory is not confirmed in the vault yet. The old memory "
+                        f"{replaces_id} was kept. Once the new one shows up in "
+                        "totalreclaw_recall, call totalreclaw_remember again with the same "
+                        "text and the same replaces. " + _MAY_NOT_BE_SAVED
+                    ),
+                })
+            _record_curated(own, "replaces")
+            already["reason"] = "This memory is already stored."
+            await _forget_replaced(client, replaces_id, already)
+            return json.dumps(already)
+
         mode = gate_mode or ("exact_only" if force_write else "explicit")
         decision = await check_store(
             client, text, embedding, mode=mode, exclude_ids=gate_exclude_ids,
@@ -445,56 +482,13 @@ async def remember(
             stopped = None  # confirmed: store it (the pin itself is not touched)
         else:
             stopped = _gate_response(decision)
+        if replaced_ids and decision.action == "skip":
+            stopped = None  # store a fresh copy, then remove the old one
         if stopped is not None:
             logger.info(
                 "totalreclaw_remember not written (%s duplicate of %s)",
                 decision.match.kind, decision.match.fact_id,
             )
-            # A repeat of an unconfirmed ``replaces``: once the vault shows the
-            # new fact, this call removes the old one.
-            if replaces_id is not None and decision.action == "skip":
-                try:
-                    landed = (await client.get_fact_state(decision.match.fact_id)).get("active")
-                except Exception as e:  # noqa: BLE001
-                    logger.debug("remember: new-entry lookup failed (%s)", type(e).__name__)
-                    landed = False
-                # The vault showing it is not enough: its own removal may still
-                # be on the way, and removing the old memory now could leave
-                # neither. It counts only when this process wrote it and tried
-                # no removal of it that is unconfirmed. A restart knows neither.
-                ledger = ledger_for(client)
-                match_id = decision.match.fact_id
-                stays = match_id in {c["id"] for c in ledger.candidates()}
-                if landed and (not stays or ledger.removal_unsure(match_id)):
-                    return json.dumps({
-                        "stored": False,
-                        "unconfirmed": True,
-                        "reason": (
-                            "The new memory shows in the vault, but it is not "
-                            f"certain that it will stay there, so {replaces_id} "
-                            "was kept. Do not repeat this call. Only if "
-                            "totalreclaw_recall still shows both after a few "
-                            f"minutes, totalreclaw_forget can remove {replaces_id}."
-                        ),
-                    })
-                if landed:
-                    _record_curated(decision.match.fact_id, "replaces")
-                    out = json.loads(stopped)
-                    out["reason"] = "This memory is already stored."
-                    await _forget_replaced(client, replaces_id, out)
-                    return json.dumps(out)
-                return json.dumps({
-                    "stored": False,
-                    "unconfirmed": True,
-                    "replaced": False,
-                    "fact_id": decision.match.fact_id,
-                    "reason": (
-                        "The new memory is not confirmed in the vault yet. The old memory "
-                        f"{replaces_id} was kept. Once the new one shows up in "
-                        "totalreclaw_recall, call totalreclaw_remember again with the same "
-                        "text and the same replaces. " + _MAY_NOT_BE_SAVED
-                    ),
-                })
             return stopped
 
         if kwargs.get("_from_mirror"):
@@ -561,6 +555,8 @@ async def remember(
             **write_kw,
         )
         record_write(client, fact_id, text, embedding)
+        if replaced_ids:
+            ledger_for(client).note_copy(replaced_ids, text, fact_id)
         if replaces_id is not None:
             _record_curated(fact_id, "replaces")
         result = {
@@ -601,6 +597,8 @@ async def remember(
 
             for fid in e.fact_ids:
                 _record_write(client, fid, text, embedding)
+                if replaced_ids:
+                    ledger_for(client).note_copy(replaced_ids, text, fid)
             logger.warning("totalreclaw_remember sent but not yet confirmed: %s", e)
             return json.dumps({
                 "stored": False,

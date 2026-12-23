@@ -260,9 +260,6 @@ class ForgetResult(dict):
     siblings.
     """
 
-    #: A failed removal of which nothing can still be mined (``forget_fact``).
-    nothing_sent = False
-
     def __bool__(self) -> bool:  # noqa: D401 - trivial
         return bool(self.get("success", False))
 
@@ -1371,9 +1368,7 @@ async def forget_fact(
             "forget_fact: tombstone for %s not confirmed (%s); the fact may still be active",
             fact_id, type(e).__name__,
         )
-        failed = ForgetResult(success=False, fact_id=fact_id)
-        failed.nothing_sent = getattr(e, "nothing_sent", False)
-        return failed
+        return ForgetResult(success=False, fact_id=fact_id)
 
 
 # ---------------------------------------------------------------------------

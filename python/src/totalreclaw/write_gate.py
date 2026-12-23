@@ -304,36 +304,42 @@ class RecentWriteLedger:
         self._lock = threading.Lock()
         self._entries: "OrderedDict[str, tuple[float, dict]]" = OrderedDict()
         self._forgotten: "OrderedDict[str, float]" = OrderedDict()
-        # Ids with a removal that was tried and not confirmed; oldest first.
-        self._unsure: "OrderedDict[str, object]" = OrderedDict()
+        # (replaced id, new text) -> the copy written for it; oldest first.
+        self._copies: "OrderedDict[tuple[str, str], str]" = OrderedDict()
 
-    def mark_removal_unsure(self, fact_id: str) -> Optional[object]:
-        """A tombstone for ``fact_id`` is about to be sent. Until
-        :meth:`forget` confirms it, the fact may disappear at any time, also
-        while the vault still shows it. Kept for the life of the process: a
-        parked tombstone can be sent again much later.
-
-        Returns a token for :meth:`removal_not_sent` when this call set the
-        mark, ``None`` when an earlier removal had already set it."""
-        token = object()
+    def note_copy(self, replaced_ids: Iterable[str], text: str, new_id: str) -> None:
+        """This process wrote ``new_id`` as ``text`` to replace ``replaced_ids``.
+        A repeat of that replacement uses this copy instead of writing another
+        one. Dropped when the replaced fact is removed, and as soon as a
+        removal of the copy is sent."""
+        wanted = normalize_fact_text(text)
+        if not new_id or not wanted:
+            return
         with self._lock:
-            fresh = fact_id not in self._unsure
-            self._unsure.pop(fact_id, None)
-            self._unsure[fact_id] = token
-            while len(self._unsure) > self._max:
-                self._unsure.popitem(last=False)
-        return token if fresh else None
+            for old_id in replaced_ids:
+                self._copies.pop((old_id, wanted), None)
+                self._copies[(old_id, wanted)] = new_id
+            while len(self._copies) > self._max:
+                self._copies.popitem(last=False)
 
-    def removal_not_sent(self, fact_id: str, token: Optional[object]) -> None:
-        """That removal ended before anything was sent. Clear the mark, unless
-        another removal of the same fact set it too."""
+    def copy_for(self, replaced_ids: Iterable[str], text: str) -> Optional[str]:
+        wanted = normalize_fact_text(text)
         with self._lock:
-            if token is not None and self._unsure.get(fact_id) is token:
-                del self._unsure[fact_id]
+            for old_id in replaced_ids:
+                new_id = self._copies.get((old_id, wanted))
+                if new_id:
+                    return new_id
+        return None
 
-    def removal_unsure(self, fact_id: str) -> bool:
+    def drop_copy(self, new_id: str) -> None:
         with self._lock:
-            return fact_id in self._unsure
+            for key in [k for k, v in self._copies.items() if v == new_id]:
+                del self._copies[key]
+
+    def _drop_notes(self, fact_id: str) -> None:
+        """Drop every note that names ``fact_id``. Hold ``_lock``."""
+        for key in [k for k, v in self._copies.items() if fact_id in (k[0], v)]:
+            del self._copies[key]
 
     def _prune(self, now: float) -> None:
         cutoff = now - self._ttl
@@ -374,7 +380,7 @@ class RecentWriteLedger:
             return
         now = self._clock()
         with self._lock:
-            self._unsure.pop(fact_id, None)
+            self._drop_notes(fact_id)
             self._entries.pop(fact_id, None)
             self._forgotten.pop(fact_id, None)
             self._forgotten[fact_id] = now
@@ -385,6 +391,7 @@ class RecentWriteLedger:
         and wrote ``new_id`` with the same text."""
         now = self._clock()
         with self._lock:
+            self._drop_notes(old_id)
             item = self._entries.pop(old_id, None)
             self._forgotten.pop(old_id, None)
             self._forgotten[old_id] = now

@@ -353,7 +353,7 @@ def test_a_not_found_write_in_the_ledger_is_not_taken_as_stored(stack):
 
 def test_a_failed_vault_read_is_not_taken_as_stored(stack):
     w, client, state = stack
-    ledger_for(client).record("landed-id", NEW_LINE, None)
+    ledger_for(client).note_copy([OLD_ID], NEW_LINE, "landed-id")
     client.get_fact_state = AsyncMock(side_effect=RuntimeError("reads down"))
     _mirror_replace(state)
     client.get_fact_state.assert_awaited()
@@ -389,7 +389,7 @@ async def test_unconfirmed_replaces_names_the_old_id_and_a_repeat_finishes_it(st
 @pytest.mark.asyncio
 async def test_already_stored_with_replaces_keeps_the_old_fact_until_the_vault_shows_the_new(stack):
     w, client, state = stack
-    ledger_for(client).record("landing-id", NEW_LINE, None)
+    ledger_for(client).note_copy([OLD_ID], NEW_LINE, "landing-id")
     out = json.loads(await tools.remember({"text": NEW_LINE, "replaces": OLD_ID}, state))
     _assert_kept_and_unconfirmed(out)
     client.forget.assert_not_awaited()
@@ -398,7 +398,7 @@ async def test_already_stored_with_replaces_keeps_the_old_fact_until_the_vault_s
 @pytest.mark.asyncio
 async def test_already_stored_with_replaces_and_a_failed_vault_read_removes_nothing(stack):
     w, client, state = stack
-    ledger_for(client).record("landed-id", NEW_LINE, None)
+    ledger_for(client).note_copy([OLD_ID], NEW_LINE, "landed-id")
     client.get_fact_state = AsyncMock(
         side_effect=[{"active": True, "pinned": False}, RuntimeError("reads down")]
     )
@@ -466,7 +466,7 @@ async def test_the_repeat_that_removes_the_old_fact_protects_the_new_one(stack, 
     w, client, state = stack
     curated: list = []
     monkeypatch.setattr(tools, "_record_curated", lambda fid, why: curated.append((fid, why)))
-    ledger_for(client).record("third-id", NEW_LINE, None)
+    ledger_for(client).note_copy([OLD_ID], NEW_LINE, "third-id")
     client.get_fact_state = AsyncMock(return_value={"active": True, "pinned": False})
     out = json.loads(await tools.remember({"text": NEW_LINE, "replaces": OLD_ID}, state))
     assert out["fact_id"] == "third-id" and out["replaced_fact_id"] == OLD_ID
@@ -607,7 +607,7 @@ def _vault(w: World, key: bytes, lag: float) -> dict[str, str]:
     return facts
 
 
-@pytest.mark.parametrize("between", ["same process", "restart"])
+@pytest.mark.parametrize("between", ["same process", "restart", "second process"])
 @pytest.mark.parametrize("lag", [0, 30, 60, 120])
 def test_going_back_while_the_removal_is_unknown_never_empties_the_vault(
     stack, monkeypatch, tmp_path, lag, between
@@ -677,8 +677,9 @@ def test_going_back_while_the_removal_is_unknown_never_empties_the_vault(
             w.before_send = [lambda world: None, second_send]
             new = call(NEW_LINE, replaces=old)["fact_id"]
             w.send_faults, w.status_lies = [], {}
-            if between == "restart":  # nothing in memory survives it
-                userop._reset_write_state_for_tests()
+            if between != "same process":  # a new client knows nothing
+                if between == "restart":
+                    userop._reset_write_state_for_tests()
                 client, active = new_client()
                 state.get_client.return_value = client
             w.advance(wait)
@@ -695,17 +696,70 @@ def test_going_back_while_the_removal_is_unknown_never_empties_the_vault(
     assert empty == []
 
 
+# -- a replacement never reuses a stored match ---------------------------------
+
+
+def _sent_ids(w: World) -> set[str]:
+    return {_fields(p)[1].decode() for op in w.ops.values() for p in op.payloads}
+
+
 @pytest.mark.asyncio
-async def test_a_match_this_process_did_not_write_keeps_the_old_memory(stack):
-    """After a restart nothing says whether a removal of the matched memory is
-    still on its way, so the old memory stays (#887)."""
+async def test_a_replacement_stores_a_fresh_copy_of_a_stored_match(stack):
+    """The match may have its own removal on the way (#887)."""
     w, client, state = stack
     client.get_fact_state = AsyncMock(return_value={"active": True, "pinned": False})
-    out = json.loads(
-        await tools.remember({"text": OLD_LINE, "replaces": OTHER_ID}, state)
-    )
+    out = json.loads(await tools.remember({"text": OLD_LINE, "replaces": OTHER_ID}, state))
+    assert out["stored"] is True and out["fact_id"] != OLD_ID
+    assert _sent_ids(w) == {out["fact_id"]}
+    assert client.forget.await_args.args == (OTHER_ID,)
+
+
+@pytest.mark.parametrize("fate", sorted(NOT_LANDED) + ["removal fails"])
+def test_ten_repeats_of_an_edit_write_one_copy(stack, fate):
+    w, client, state = stack
+    client.get_fact_state = AsyncMock(return_value={"active": True, "pinned": False})
+    if fate == "removal fails":
+        client.forget = AsyncMock(return_value={"success": False, "fact_id": OLD_ID})
+    else:
+        _configure(w, {"mine_delay": 100_000})
+    for _ in range(10):
+        _mirror_replace(state)
+    assert len(_sent_ids(w)) == 1
+
+
+@pytest.mark.asyncio
+async def test_ten_repeats_of_an_unconfirmed_replaces_write_one_copy(stack):
+    w, client, state = stack
+    w.mine_delay = 100_000
+    for _ in range(10):
+        out = json.loads(await tools.remember({"text": NEW_LINE, "replaces": OLD_ID}, state))
+        assert out.get("stored") is not True
+    assert len(_sent_ids(w)) == 1
     client.forget.assert_not_awaited()
-    assert out["stored"] is False and out["unconfirmed"] is True
-    assert "call totalreclaw_remember again" not in out["reason"]
-    assert f"totalreclaw_forget can remove {OTHER_ID}" in out["reason"]
-    assert "after a few minutes" in out["reason"]
+
+
+def test_the_copy_is_not_reused_once_its_removal_is_sent_or_it_is_lost(stack):
+    _, client, _ = stack
+    ledger = ledger_for(client)
+    ledger.note_copy([OLD_ID], NEW_LINE, "copy")
+    assert ledger.copy_for([OLD_ID], NEW_LINE) == "copy"
+    ledger.drop_copy("copy")  # client.forget, before it sends
+    assert ledger.copy_for([OLD_ID], NEW_LINE) is None
+    for gone in ("copy", OLD_ID):  # proven lost, or the replacement is complete
+        ledger.note_copy([OLD_ID], NEW_LINE, "copy")
+        ledger.forget(gone)
+        assert ledger.copy_for([OLD_ID], NEW_LINE) is None
+    ledger.note_copy([OLD_ID], NEW_LINE, "copy")
+    ledger.rename("copy", "pinned-copy")  # a pin rewrote it
+    assert ledger.copy_for([OLD_ID], NEW_LINE) is None
+
+
+@pytest.mark.asyncio
+async def test_forget_drops_the_copy_even_when_it_is_not_confirmed(stack, monkeypatch):
+    w, client, _ = stack
+    del client.forget  # the real one
+    ledger_for(client).note_copy([OTHER_ID], NEW_LINE, OLD_ID)
+    lock = await userop._get_sender_lock(SA)
+    async with lock:
+        assert not await client.forget(OLD_ID, deadline_s=0)
+    assert ledger_for(client).copy_for([OTHER_ID], NEW_LINE) is None
