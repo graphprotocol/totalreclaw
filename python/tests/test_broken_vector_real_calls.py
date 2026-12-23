@@ -11,6 +11,8 @@ import json
 import math
 import socket
 import struct
+from contextlib import contextmanager
+from unittest.mock import patch
 
 import pytest
 
@@ -109,8 +111,13 @@ def test_recall_remember_and_extraction(env, call, monkeypatch) -> None:
     assert len(vault.sends) == 1, out
 
 
-def _model_breaks_on(monkeypatch, bad_text: str) -> None:
-    """The real ``get_embedding`` runs, on a model that gives NaN for one text."""
+@contextmanager
+def _model_breaks_on(bad_text: str):
+    """The real ``get_embedding`` runs, on a model that gives NaN for one text.
+
+    A context inside the test: it has to end before ``env`` removes its own
+    fake, or the undo would put that fake back for good.
+    """
     np = pytest.importorskip("numpy")
 
     class Output:
@@ -132,27 +139,25 @@ def _model_breaks_on(monkeypatch, bad_text: str) -> None:
     def get(text):
         if text != bad_text:
             return fake_embedding(text)
-        with monkeypatch.context() as m:
-            m.setattr(embedding, "_ensure_loaded", lambda: (Session(), Tokenizer()))
+        with patch.object(embedding, "_ensure_loaded", lambda: (Session(), Tokenizer())):
             return REAL_GET_EMBEDDING(text)
 
-    monkeypatch.setattr(embedding, "get_embedding", get)
-    monkeypatch.setattr("totalreclaw.operations.get_embedding", get, raising=False)
+    with patch.object(embedding, "get_embedding", get), \
+         patch("totalreclaw.operations.get_embedding", new=get, create=True):
+        yield
 
 
-def test_the_model_call_refuses_a_vector_that_is_not_finite(monkeypatch) -> None:
-    _model_breaks_on(monkeypatch, NEW)
-    with pytest.raises(ValueError, match="not finite"):
+def test_the_model_call_refuses_a_vector_that_is_not_finite() -> None:
+    with _model_breaks_on(NEW), pytest.raises(ValueError, match="not finite"):
         embedding.get_embedding(NEW)
 
 
 def test_one_broken_new_vector_does_not_lose_the_other_facts(env, monkeypatch) -> None:
     state, client, vault = env
     _reads(vault, client, monkeypatch)
-    _model_breaks_on(monkeypatch, NEW)
     state.add_message("user", "I play the cello, cycle, avoid walnuts and read.")
     state.add_message("assistant", "Nice.")
-    with _extract_returning([(t, "claim") for t in FOUR]):
+    with _model_breaks_on(NEW), _extract_returning([(t, "claim") for t in FOUR]):
         out = auto_extract(state)
     assert sorted(out) == sorted(FOUR)
 
@@ -163,6 +168,6 @@ def test_recall_with_a_broken_query_vector(env, monkeypatch) -> None:
     state, client, vault = env
     vault.add(PIZZA)
     _reads(vault, client, monkeypatch)
-    _model_breaks_on(monkeypatch, "favourite pizza topping")
-    out = json.loads(run_sync(tools.recall({"query": "favourite pizza topping"}, state)))
+    with _model_breaks_on("favourite pizza topping"):
+        out = json.loads(run_sync(tools.recall({"query": "favourite pizza topping"}, state)))
     assert len(out.get("memories") or out.get("results") or []) == 1, out
