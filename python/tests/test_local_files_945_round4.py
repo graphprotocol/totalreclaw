@@ -215,3 +215,29 @@ def test_an_import_keeps_the_queue_within_its_limit(state, monkeypatch):
     (state / ".pending_extract.jsonl").write_text("".join(line + "\n" for line in lines))
     assert pd.has_pending(EOA, vault=VAULT)
     assert texts(state) == ["2", "3"]
+
+
+def test_a_forget_made_during_a_read_is_seen_and_kept(state, monkeypatch):
+    assert ledger().record("a", "ta")
+    mine = ledger()
+    real = local_files.EntryFile.load
+
+    def load(self):
+        out = real(self)
+        monkeypatch.setattr(local_files.EntryFile, "load", real)
+        assert ledger().record("b", "tb")
+        return out
+
+    monkeypatch.setattr(local_files.EntryFile, "load", load)
+    mine.entries()
+    assert sorted(e["id"] for e in mine.entries()) == ["a", "b"]
+    assert mine.record("c", "tc")
+    assert sorted(e["id"] for e in ledger().entries()) == ["a", "b", "c"]
+
+
+def test_half_an_emoji_does_not_stop_the_ledger(state):
+    old_file(state, "forgotten", [{"id": "f1", "text": "cut \ud83d", "at": 1}])
+    led = ledger()
+    assert led.record("f2", "also cut \ud83d")
+    assert sorted(e["id"] for e in ledger().entries()) == ["f1", "f2"]
+    assert led.match("something else") is None

@@ -454,8 +454,14 @@ def _state_dir() -> Path:
     return Path(override) if override else Path.home() / ".totalreclaw"
 
 
+def _whole(text: Any) -> Any:
+    """*text* with half a surrogate pair replaced: it cannot be written."""
+    return text.encode("utf-8", "replace").decode("utf-8") if isinstance(text, str) else text
+
+
 def _with_time(entry: dict) -> dict:
     """An old entry whose ``at`` is not a number gets the time of the import."""
+    entry = {**entry, "text": _whole(entry.get("text"))}
     at = entry.get("at")
     if isinstance(at, (int, float)) and not isinstance(at, bool):
         return entry
@@ -578,7 +584,8 @@ class ForgetLedger:
                 for e in (self._file.load() if any(stamp) or self._file.blocked else []) if e.get("id")
             ]
             try:
-                stamp = self._file.stamp()
+                if self._file.stamp() != stamp:
+                    stamp = None  # changed during the read (or an import): read again next time
             except OSError:
                 stamp = None
             if self._file.blocked:
@@ -629,7 +636,7 @@ class ForgetLedger:
         process and is written at a later call."""
         if not fact_id or not text or not text.strip():
             return False
-        entry: dict[str, Any] = {"id": fact_id, "text": text, "at": int(time.time())}
+        entry: dict[str, Any] = {"id": fact_id, "text": _whole(text), "at": int(time.time())}
         if embedding:
             entry["embedding"] = [round(float(x), 6) for x in embedding]
         # In memory first: a check in another thread must know it while this one
