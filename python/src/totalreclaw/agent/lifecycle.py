@@ -41,6 +41,7 @@ from .llm_client import detect_llm_config
 from .same_fact_judge_runner import (
     JudgeBudget,
     judge_enabled,
+    close_by_parts,
     judge_forget_by_parts,
     judge_forget_decision,
     judge_write_decision,
@@ -645,39 +646,62 @@ def _judged_forget_prepass(
     for idx in items:
         check(idx, lambda t, e: _judged_restates_forgotten(t, e, ledger, llm_config, budget))
 
-    def by_parts(text: str, embedding: Optional[list[float]]) -> Optional[str]:
-        match = _judged_by_parts(text, embedding, _entries(ledger), llm_config, budget)
-        if not match:
-            return None
-        return f"restates forgotten fact {match['id'] or '?'} ({match['reason']}, cosine={match['cosine']:.2f})"
-
+    entries = _entries(ledger)
+    close: list[tuple[int, list[tuple[float, dict]]]] = []
+    if any(e.get("embedding") for e in entries):
+        for idx, (text, embedding) in items.items():
+            found = [] if idx in why else _close_parts(text, embedding, entries)
+            if found:
+                close.append((idx, found))
+    # The limit is small: the closest parts are asked about first.
+    close.sort(key=lambda c: -c[1][0][0])
+    unchecked = 0
     with budget.part_calls():
-        for idx in items:
-            if idx not in why:
-                check(idx, by_parts)
+        for idx, found in close:
+            if budget.cap_reason == "deadline":
+                unchecked += 1
+                continue
+            refused = budget.refused
+
+            def by_parts(text: str, _embedding: Optional[list[float]]) -> Optional[str]:
+                match = run_sync(judge_forget_by_parts(llm_config, text, found, budget))
+                if not match:
+                    return None
+                return (
+                    f"restates forgotten fact {match['id'] or '?'} "
+                    f"({match['reason']}, cosine={match['cosine']:.2f})"
+                )
+
+            check(idx, by_parts)
+            if idx not in why and budget.refused > refused:
+                unchecked += 1
+    if unchecked:
+        budget.parts_unchecked += unchecked
+        logger.info(
+            "same-fact judge: %d fact(s) got no question about their sentence parts "
+            "(limit of calls or time); that check does not block them",
+            unchecked,
+        )
     return why
 
 
-def _judged_by_parts(
-    text: str, embedding: Optional[list[float]], entries: list[dict], llm_config, budget: JudgeBudget
-) -> Optional[dict]:
-    """The forgotten entry *text* restates in one part of a sentence, or ``None``."""
-    if budget.cap_reason is not None or not any(e.get("embedding") for e in entries):
-        return None
+def _close_parts(
+    text: str, embedding: Optional[list[float]], entries: list[dict]
+) -> list[tuple[float, dict]]:
+    """:func:`close_by_parts` for *text*; empty when it has no parts or the
+    parts cannot be embedded."""
     try:
         from totalreclaw.embedding import get_embedding
 
         parts = [get_embedding(p) for p in check_parts(text)]
-        if not parts:
-            return None
-        return run_sync(judge_forget_by_parts(llm_config, text, embedding, parts, entries, budget))
+        return close_by_parts(embedding, parts, entries) if parts else []
     except InterpreterShutdownError:
         raise
     except Exception as e:
         if is_interpreter_shutdown_error(e):
             raise InterpreterShutdownError(str(e)) from e
         logger.debug("forget check by parts failed (%s)", type(e).__name__)
-        return None
+        return []
 
 
 #: Unprocessed-message count above which auto-extraction stops waiting for

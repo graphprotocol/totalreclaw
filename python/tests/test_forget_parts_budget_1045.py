@@ -63,3 +63,46 @@ def test_ordinary_facts_with_close_parts_leave_the_calls_for_a_reworded_one(env,
     stored = [f["text"] for fid, f in vault.facts.items() if fid.startswith("new-")]
     assert REWORDED not in stored and sorted(stored) == sorted(ORDINARY)
     assert asked[0] == REWORDED and len(asked) == 1 + runner.JUDGE_MAX_PART_CALLS
+
+
+def _prepass(monkeypatch, items, parts, budget, answer):
+    """The forget check of *items* with the real budget; *parts* maps a text to
+    how close its first part is to the forgotten fact. Returns why, asked."""
+    asked: list[str] = []
+
+    async def judge(llm_config, existing, candidate, timeout, gate):
+        asked.append(candidate)
+        return answer(candidate)
+
+    firsts = {check_parts(t)[0]: cos for t, cos in parts.items()}
+    monkeypatch.setattr(
+        "totalreclaw.embedding.get_embedding", lambda t: _at(firsts.get(t, 0.1), 2))
+    monkeypatch.setattr(runner, "_judge_one", judge)
+    monkeypatch.setattr(
+        lifecycle, "_entries",
+        lambda ledger: [{"id": "f1", "text": FORGOTTEN, "embedding": _at(1.0, 1)}])
+    whole = {i: (t, _at(0.1, 3)) for i, t in enumerate(items)}
+    return lifecycle._judged_forget_prepass(whole, None, object(), budget), asked
+
+
+def test_the_closest_parts_are_asked_first_and_the_rest_is_counted(monkeypatch, caplog):
+    cos = {t: 0.70 + i / 100 for i, t in enumerate(ORDINARY[:6])}
+    budget = runner.JudgeBudget()
+    with caplog.at_level("INFO"):
+        why, asked = _prepass(monkeypatch, ORDINARY[:6], cos, budget, lambda c: "UNRELATED")
+    assert why == {} and asked == list(reversed(ORDINARY[2:6]))
+    assert budget.parts_unchecked == 2 and "parts-unchecked=2" in budget.summary()
+    assert budget.calls == 0
+    lines = [r.getMessage() for r in caplog.records if "sentence parts" in r.getMessage()]
+    assert len(lines) == 1 and "2 fact(s)" in lines[0]
+    assert not any(t[:20] in caplog.text for t in [FORGOTTEN, *ORDINARY[:6]])
+
+
+def test_no_question_about_parts_when_little_time_is_left(monkeypatch):
+    now = [0.0]
+    budget = runner.JudgeBudget(clock=lambda: now[0])
+    assert budget.reserve()  # the cycle's time starts
+    now[0] = runner.JUDGE_CYCLE_BUDGET_S - runner.JUDGE_PART_RESERVE_S + 1
+    why, asked = _prepass(monkeypatch, ORDINARY[:1], {ORDINARY[0]: 0.8}, budget, lambda c: "SAME")
+    assert why == {} and asked == [] and budget.parts_unchecked == 1
+    assert budget.reserve(), "the later questions still get a call"
