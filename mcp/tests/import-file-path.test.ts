@@ -8,7 +8,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { IMPORT_REFUSED, isTotalReclawFile } from '../src/import-paths';
+import { IMPORT_NOT_A_FILE, IMPORT_REFUSED, importPathRefusal } from '../src/import-paths';
+import { handleImportBatch } from '../src/tools/import-batch';
 import { handleImportFrom } from '../src/tools/import-from';
 
 jest.mock('@totalreclaw/client', () => ({ TotalReclaw: jest.fn() }));
@@ -52,6 +53,8 @@ describe('import file paths', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
+  const isTotalReclawFile = (p: string) => importPathRefusal(p) === IMPORT_REFUSED;
+
   test('a file in the folder, at any depth, also written with ~', () => {
     expect(isTotalReclawFile(path.join(own, 'credentials.json'))).toBe(true);
     expect(isTotalReclawFile(path.join(own, 'sub', 'notes.json'))).toBe(true);
@@ -88,36 +91,69 @@ describe('import file paths', () => {
     expect(isTotalReclawFile(path.join(own, 'credentials.json'))).toBe(true);
   });
 
-  test('other files, and files that are not there, pass', () => {
-    expect(isTotalReclawFile(file(path.join(home, 'Downloads', 'export.json')))).toBe(false);
-    expect(isTotalReclawFile(file(path.join(home, '.totalreclaw-export', 'a.json')))).toBe(false);
-    expect(isTotalReclawFile(path.join(root, 'missing.json'))).toBe(false);
+  test('copies next to a configured credentials file', () => {
+    const creds = file(path.join(root, 'elsewhere', 'creds.json'));
+    const copies = ['creds.json.bak', 'creds.json.replaced-1700000000', 'CREDS.JSON.old'].map((n) =>
+      file(path.join(root, 'elsewhere', n)),
+    );
+    const neighbour = file(path.join(root, 'elsewhere', 'notes.json'));
+    const sameName = file(path.join(root, 'other', 'creds.json.bak'));
+    process.env.TOTALRECLAW_CREDENTIALS_PATH = creds;
+    expect(copies.map(isTotalReclawFile)).toEqual([true, true, true]);
+    expect(isTotalReclawFile(link(copies[0], path.join(root, 'export.json')))).toBe(true);
+    expect(importPathRefusal(neighbour)).toBeNull();
+    expect(importPathRefusal(sameName)).toBeNull();
   });
 
-  const run = async (args: Record<string, unknown>) => {
-    const res = await handleImportFrom({ client: {} } as never, args);
+  test('only a normal file, and nothing under the system folders', () => {
+    expect(importPathRefusal(path.join(home))).toBe(IMPORT_NOT_A_FILE);
+    expect(importPathRefusal('/dev/null')).toBe(IMPORT_NOT_A_FILE);
+    if (fs.existsSync('/proc/self/status')) {
+      expect(importPathRefusal('/proc/self/status')).toBe(IMPORT_NOT_A_FILE);
+      expect(importPathRefusal(link('/proc/self/status', path.join(root, 'status.json')))).toBe(IMPORT_NOT_A_FILE);
+      // A way round through /proc to an ordinary file is judged by where it ends.
+      expect(importPathRefusal(`/proc/self/root${path.join(own, 'credentials.json')}`)).toBe(IMPORT_REFUSED);
+    }
+  });
+
+  test('other files, and files that are not there, pass', () => {
+    expect(importPathRefusal(file(path.join(home, 'Downloads', 'export.json')))).toBeNull();
+    expect(importPathRefusal(file(path.join(home, '.totalreclaw-export', 'a.json')))).toBeNull();
+    expect(importPathRefusal(path.join(root, 'missing.json'))).toBeNull();
+  });
+
+  const run = async (handler: typeof handleImportFrom, args: Record<string, unknown>) => {
+    const res = await handler({ client: {} } as never, args);
     return JSON.parse(res.content[0].text) as { success: boolean; error?: string };
   };
+  const linkToCredentials = () => link(path.join(own, 'credentials.json'), path.join(root, 'export.json'));
 
-  test.each(['mem0', 'mcp-memory', 'chatgpt', 'claude', 'gemini'])(
-    'totalreclaw_import_from refuses such a path before an adapter sees it: %s',
-    async (source) => {
-      const toFile = link(path.join(own, 'credentials.json'), path.join(root, 'export.json'));
-      expect(await run({ source, file_path: toFile, dry_run: true })).toEqual({
+  describe.each([
+    ['totalreclaw_import_from', handleImportFrom, ['mem0', 'mcp-memory', 'chatgpt', 'claude', 'gemini']],
+    ['totalreclaw_import_batch', handleImportBatch, ['chatgpt', 'claude', 'gemini']],
+  ] as const)('%s', (_tool, handler, sources) => {
+    test.each(sources)('refuses such a path before an adapter sees it: %s', async (source) => {
+      expect(await run(handler, { source, file_path: linkToCredentials(), dry_run: true })).toEqual({
         success: false,
         error: IMPORT_REFUSED,
       });
-    },
-  );
+      expect((await run(handler, { source, file_path: home })).error).toBe(IMPORT_NOT_A_FILE);
+    });
 
-  test("the MCP memory adapter's default file is checked too", async () => {
-    fs.mkdirSync(path.join(home, '.mcp-memory'));
-    link(path.join(own, 'credentials.json'), path.join(home, '.mcp-memory', 'memory.jsonl'));
-    expect((await run({ source: 'mcp-memory', dry_run: true })).error).toBe(IMPORT_REFUSED);
+    test('another path goes on to the adapter', async () => {
+      const ok = file(path.join(home, 'export.json'));
+      const { error } = await run(handler, { source: 'claude', file_path: ok, dry_run: true });
+      expect([IMPORT_REFUSED, IMPORT_NOT_A_FILE]).not.toContain(error);
+    });
   });
 
-  test('another path goes on to the adapter', async () => {
-    const ok = file(path.join(home, 'export.json'));
-    expect((await run({ source: 'claude', file_path: ok, dry_run: true })).error).not.toBe(IMPORT_REFUSED);
+  test("the MCP memory adapter's default file is checked too, also for an empty path", async () => {
+    fs.mkdirSync(path.join(home, '.mcp-memory'));
+    link(path.join(own, 'credentials.json'), path.join(home, '.mcp-memory', 'memory.jsonl'));
+    for (const file_path of [undefined, '']) {
+      expect((await run(handleImportFrom, { source: 'mcp-memory', file_path, dry_run: true })).error).toBe(
+        IMPORT_REFUSED,
+      );
+    }
   });
 });
