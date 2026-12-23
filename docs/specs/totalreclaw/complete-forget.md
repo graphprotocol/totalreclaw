@@ -349,10 +349,11 @@ Not covered: the vault app's delete, which still removes one row.
 - Content that exists only inside a fact with several topics cannot be forgotten by id. The agent saves that fact again without it, with `replaces`: no ledger entry, no sweep, no `complete`.
 - After a summary is forgotten, OpenClaw can still use the old digest for a short time, until the subgraph has indexed the removal.
 
-- Some word forms do not meet: "skied" and "skiing" do not meet "sky", and "agreed" does not meet "agrees". "meet" and "meetings" do not meet.
+- "skied", "skiing" and "skis" meet "sky" (a false match, which can drop a sentence from a summary). Some forms of a word do not meet: "agreed" and "agrees" or "agree", "meet" and "meetings".
 - A sentence with initials is not split at their full stops, so more text can go from a summary; what went is in `dropped`.
 - A summary with half an emoji (a lone surrogate) cannot be read: it is never rewritten.
 - A summary save that a forget stops before it leaves is dropped whole, not cleaned. A summary with a sentence like "User asked to forget the meeting on Friday" is not stored at all.
+- A forget that fails can still stop a waiting write that holds the content; anything else in that fact is then not stored.
 - MCP checks `reasoning` with the core word rules only. A receipt that is read late can clear a removal mark, so a pin of a removed row other than the target can copy it until the index catches up.
 
 ## 11. Self-hosted mode
