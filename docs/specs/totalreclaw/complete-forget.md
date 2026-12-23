@@ -353,7 +353,9 @@ Not covered: the vault app's delete, which still removes one row.
 - A sentence with initials is not split at their full stops, so more text can go from a summary; what went is in `dropped`.
 - A summary with half an emoji (a lone surrogate) cannot be read: it is never rewritten.
 - A summary save that a forget stops before it leaves is dropped whole, not cleaned. A summary with a sentence like "User asked to forget the meeting on Friday" is not stored at all.
-- A forget that fails can still stop a waiting write that holds the content; anything else in that fact is then not stored.
+- A forget that fails can still stop a waiting write that holds the content; anything else in that fact is then not stored. Hermes names it in `not_stored`.
+- Without the embedding model a cleaned summary loses its vector, so recall finds it less well.
+- With more than about 30 digest rows the batch of a summary forget is refused. There is normally one.
 - MCP checks `reasoning` with the core word rules only. A receipt that is read late can clear a removal mark, so a pin of a removed row other than the target can copy it until the index catches up.
 
 ## 11. Self-hosted mode
