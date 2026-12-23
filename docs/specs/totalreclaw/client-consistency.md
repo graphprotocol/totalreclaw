@@ -260,6 +260,7 @@ Rules:
 - A rewrite writes a new 0600 file, syncs it, reads it back and renames it over the log. A failure keeps the old file. Only "file not found" means an empty log.
 - A client that cannot open `loser_claim_enc` skips the row and keeps it.
 - A forget the user asked for removes each row whose `existing_claim_id` is forgotten, or whose replaced memory is an exact copy of the forgotten text (core `normalize_fact_text`). The winner's id does not count: its row holds another memory. A row that cannot be opened stays and is counted.
+- A removal by automatic extraction (an LLM `DELETE`) is not such a forget: its rows stay (open).
 
 Test vector: `tests/parity/fixtures/decision-log-v1.json`. Known limits: rows carry no account, and there is no lock, so a row added during another process's rewrite can be lost.
 
