@@ -44,11 +44,40 @@ pub(crate) fn py_recall_context_header(now_unix: i64) -> String {
 /// ``now_unix``: current time as Unix seconds (used in the header date).
 #[pyfunction]
 #[pyo3(name = "format_recall_context")]
-pub(crate) fn py_format_recall_context(items_json: &pyo3::Bound<'_, pyo3::types::PyString>, now_unix: i64) -> pyo3::PyResult<String> {
-    let items_json = crate::python::input(items_json)?;
-    Ok({
-    recall_context::format_recall_context(items_json, now_unix)
-    })
+pub(crate) fn py_format_recall_context(
+    items_json: &Bound<'_, PyString>,
+    now_unix: i64,
+) -> PyResult<String> {
+    Ok(recall_context::format_recall_context(input(items_json)?, now_unix))
+}
+
+/// Escape ``<memories`` and ``</memories`` in one memory string (#924).
+#[pyfunction]
+#[pyo3(name = "neutralize_recall_tags")]
+pub(crate) fn py_neutralize_recall_tags(text: &Bound<'_, PyString>) -> String {
+    recall_context::neutralize_recall_tags(&text.to_string_lossy())
+}
+
+/// ``format_recall_context`` wrapped as data, with the wrapper tags escaped in
+/// every item. ``""`` for no items or unreadable JSON (#924).
+#[pyfunction]
+#[pyo3(name = "wrap_recall_context")]
+pub(crate) fn py_wrap_recall_context(
+    items_json: &Bound<'_, PyString>,
+    now_unix: i64,
+) -> PyResult<String> {
+    Ok(recall_context::wrap_recall_context(input(items_json)?, now_unix))
+}
+
+/// The wrapped block plus the store-new-facts reminder line, as MCP's recall
+/// tool returns it. The reminder alone when there is nothing to show (#924).
+#[pyfunction]
+#[pyo3(name = "format_recall_block")]
+pub(crate) fn py_format_recall_block(
+    items_json: &Bound<'_, PyString>,
+    now_unix: i64,
+) -> PyResult<String> {
+    Ok(recall_context::format_recall_block(input(items_json)?, now_unix))
 }
 
 // ---------------------------------------------------------------------------
@@ -101,7 +130,7 @@ pub(crate) fn py_confirm_indexed_query() -> &'static str {
 #[pyfunction]
 #[pyo3(name = "confirm_indexed_parse")]
 pub(crate) fn py_confirm_indexed_parse(response_json: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<bool> {
-    let response_json = crate::python::input(response_json)?;
+    let response_json = input(response_json)?;
     confirm::parse_indexed_response(response_json).map_err(to_pyerr)
 }
 
@@ -164,7 +193,7 @@ pub(crate) fn py_confirm_lookup_query() -> &'static str {
 #[pyfunction]
 #[pyo3(name = "confirm_lookup_parse")]
 pub(crate) fn py_confirm_lookup_parse(owner: &str, id: &str, response_json: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<&'static str> {
-    let response_json = crate::python::input(response_json)?;
+    let response_json = input(response_json)?;
     confirm::parse_lookup_response(owner, id, response_json)
         .map(|s| s.as_str())
         .map_err(to_pyerr)
@@ -177,6 +206,6 @@ pub(crate) fn py_confirm_lookup_parse(owner: &str, id: &str, response_json: &pyo
 #[pyfunction]
 #[pyo3(name = "select_fact_row")]
 pub(crate) fn py_select_fact_row(owner: &str, id: &str, response_json: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<Option<String>> {
-    let response_json = crate::python::input(response_json)?;
+    let response_json = input(response_json)?;
     confirm::select_fact_row(owner, id, response_json).map_err(to_pyerr)
 }

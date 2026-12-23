@@ -134,6 +134,32 @@ pub fn wasm_format_recall_context(items_json: &str, now_unix: i64) -> String {
     crate::recall_context::format_recall_context(items_json, now_unix)
 }
 
+/// Escape `<memories` and `</memories` in one memory string (#924).
+///
+/// Maps to [`crate::recall_context::neutralize_recall_tags`].
+#[wasm_bindgen(js_name = "neutralizeRecallTags")]
+pub fn wasm_neutralize_recall_tags(text: &str) -> String {
+    crate::recall_context::neutralize_recall_tags(text)
+}
+
+/// `formatRecallContext` wrapped as data, with the wrapper tags escaped in
+/// every item. `""` for no items or unreadable JSON (#924).
+///
+/// Maps to [`crate::recall_context::wrap_recall_context`].
+#[wasm_bindgen(js_name = "wrapRecallContext")]
+pub fn wasm_wrap_recall_context(items_json: &str, now_unix: i64) -> String {
+    crate::recall_context::wrap_recall_context(items_json, now_unix)
+}
+
+/// The wrapped block plus the store-new-facts reminder line; the reminder alone
+/// when there is nothing to show (#924).
+///
+/// Maps to [`crate::recall_context::format_recall_block`].
+#[wasm_bindgen(js_name = "formatRecallBlock")]
+pub fn wasm_format_recall_block(items_json: &str, now_unix: i64) -> String {
+    crate::recall_context::format_recall_block(items_json, now_unix)
+}
+
 // ---------------------------------------------------------------------------
 // Session segmentation (import Crystal grouping) — #368 core hoist
 // ---------------------------------------------------------------------------

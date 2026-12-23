@@ -122,6 +122,10 @@ TEXT = [
     ("deterministic_entity_id", ["x"], [0]),
     ("parse_claim_or_legacy", ["x"], [0]),
     ("decide_write", ["x", EMB, "[]", "auto"], [0]),
+    ("neutralize_recall_tags", ["x"], [0]),
+    ("format_recall_context", ["[]", 0], [0]),
+    ("wrap_recall_context", ["[]", 0], [0]),
+    ("format_recall_block", ["[]", 0], [0]),
 ]
 
 
