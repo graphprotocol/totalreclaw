@@ -123,3 +123,9 @@ def test_wrapping_removes_the_second_name_only_when_it_is_the_same(monkeypatch, 
     out = cw.wrap_credentials({"mnemonic": PHRASE, "recovery_phrase": other}, account=ADDR)
     assert cw.is_marker(out["mnemonic"])
     assert out.get("recovery_phrase") == (None if other == PHRASE else other)
+
+
+@pytest.mark.parametrize("data", [["a", "list"], "text", 7])
+def test_a_file_that_is_not_an_object_does_not_crash_doctor(tmp_path, capsys, data):
+    out = _doctor(tmp_path, capsys, data)
+    assert "not a JSON object" in out

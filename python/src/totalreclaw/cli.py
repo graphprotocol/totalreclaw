@@ -222,6 +222,8 @@ def run_doctor(credentials_path: Optional[Path] = None, relay_url: Optional[str]
         data = json.loads(raw) if raw.strip() else {}
     except Exception:
         data = {}
+    if not isinstance(data, dict):  # already reported above
+        data = {}
 
     # cred-2 (internal#262): the mnemonic field may be a keychain marker —
     # resolve it to the real phrase before validating. On a wrapped file
