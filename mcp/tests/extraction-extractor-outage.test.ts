@@ -11,7 +11,12 @@ jest.mock('../src/extraction/llm-client.js', () => {
     })),
   };
 });
-import { chatCompletion, LLMTruncatedError, LLMUpstreamOutageError } from '../src/extraction/llm-client.js';
+import {
+  chatCompletion,
+  LLMTruncatedError,
+  LLMUpstreamOutageError,
+  NoAnswerError,
+} from '../src/extraction/llm-client.js';
 import { extractFacts } from '../src/extraction/extractor.js';
 
 const MSGS = [
@@ -27,9 +32,9 @@ it('rethrows LLMUpstreamOutageError (z.ai 1302)', async () => {
   await expect(extractFacts(MSGS, 'turn')).rejects.toBeInstanceOf(LLMUpstreamOutageError);
 });
 
-it('still returns [] for a non-retryable error', async () => {
+it('rejects for a failed call that is not retried, so the window is not taken as read (#1061)', async () => {
   mocked.mockRejectedValueOnce(new Error('LLM API 400: bad request'));
-  await expect(extractFacts(MSGS, 'turn')).resolves.toEqual([]);
+  await expect(extractFacts(MSGS, 'turn')).rejects.toBeInstanceOf(NoAnswerError);
 });
 
 it('returns [] for a zero-facts answer', async () => {
