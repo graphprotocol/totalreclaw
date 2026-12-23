@@ -42,6 +42,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Log lines no longer contain memory text. A wrong choice in the setup menu is reported as `invalid-choice`, without what was typed.
 - **Pin, unpin, retype and set-scope keep what the memory already had (#954).** They rebuilt the memory without its `metadata` (session id, import source, session summary fields), `agent_name` and `expires_at` (retype and set-scope also lost these), and gave it a new `created_at`. All of these are now carried over. The new row's public outer timestamp is the old row's `createdAt` from the subgraph, never the date in the encrypted blob. The digest now counts a memory as new when its block time is after the last compile. Memories already rewritten this way cannot be repaired. Retype and set-scope no longer turn a pre-v1 preference, episode or summary into a claim, unpin a pre-v1 memory, or raise its source to `user`. Rewrites of v1 memories without `schema_version` keep all their fields.
 
 - **An UPDATE with an id no longer loses the old fact.** Its tombstone used to be queued before the replacement was checked; a near-duplicate skip or an entity-contradiction `skip_new` then dropped the replacement and the old fact was gone with nothing stored. The tombstone is now queued only after the replacement passed every check, an UPDATE with an id skips the near-duplicate gate, and a contradiction `skip_new` drops every tombstone of that fact (earlier ones used to stay queued).
