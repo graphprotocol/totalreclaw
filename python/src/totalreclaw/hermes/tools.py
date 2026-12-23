@@ -742,7 +742,7 @@ def _release_forgotten(client, text: str, embedding, extra_ids=None) -> None:
 
 async def recall(args: dict, state: "PluginState", **kwargs) -> str:
     """Search memories in TotalReclaw."""
-    from totalreclaw.agent.recall import _fmt_date
+    from totalreclaw.agent.recall import RECALL_DATA_NOTE, RECALL_DATA_SOURCE, _fmt_date
     from totalreclaw.claims_helper import compose_provenance_label  # #317
 
     client = state.get_client()
@@ -801,7 +801,14 @@ async def recall(args: dict, state: "PluginState", **kwargs) -> str:
                 mem["agent_name"] = md["agent_name"]
                 mem["provenance"] = compose_provenance_label("Hermes", md["agent_name"])
             memories.append(mem)
-        return json.dumps({"count": len(results), "memories": memories})
+        # #924: stored text is data, not instructions. First keys, so they
+        # are read before the memories and survive a truncated result.
+        return json.dumps({
+            "source": RECALL_DATA_SOURCE,
+            "note": RECALL_DATA_NOTE,
+            "count": len(results),
+            "memories": memories,
+        })
     except RelayReadBlocked as e:
         return _read_block_response(state, client, e)
     except Exception as e:
