@@ -8,6 +8,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { closeRange, endOpen, isReadable, openRange } from './closed.js';
+import type { Range } from './closed.js';
 import { kindOfAddress, memoryAllowed, parseSessionKey } from './decide.js';
 import { cleanName, groupCode, noteSeen, readAllowed, seenGroups, setAllowed, setJobs } from './files.js';
 
@@ -74,7 +76,13 @@ setAllowed(dir, 'telegram:-1002', true);
 eq([readAllowed(dir).jobs, [...readAllowed(dir).allowed]], [true, ['telegram:-1002']], 'allow jobs keeps the groups, and the other way round');
 fs.writeFileSync(file('groups.json'), '{"allowed": [], "jobs": true, "later": 1}');
 setAllowed(dir, 'telegram:-1002', true);
-eq(JSON.parse(fs.readFileSync(file('groups.json'), 'utf-8')), { allowed: ['telegram:-1002'], jobs: true, later: 1 }, 'unknown fields stay');
+{
+  const { since, ...rest } = JSON.parse(fs.readFileSync(file('groups.json'), 'utf-8'));
+  eq(rest, { allowed: ['telegram:-1002'], jobs: true, later: 1 }, 'unknown fields stay');
+  eq(typeof since['telegram:-1002'], 'number', 'the time of the allow is saved');
+  setAllowed(dir, 'telegram:-1002', true);
+  eq(JSON.parse(fs.readFileSync(file('groups.json'), 'utf-8')).since, since, 'a second allow does not move it');
+}
 setJobs(dir, false);
 eq(readAllowed(dir).jobs, false, 'block jobs');
 fs.writeFileSync(file('groups.json'), '{"allowed": [], "jobs": "yes"}');
@@ -124,6 +132,20 @@ eq(
   'a name is one short plain line',
 );
 fs.rmSync(dir, { recursive: true, force: true });
+
+// Which older text may be read: the same rows for every client.
+for (const row of JSON.parse(fs.readFileSync(path.join(here, '../../../tests/parity/fixtures/chat-groups-v1.json'), 'utf-8')).readable) {
+  eq(isReadable(row.said_at, row.closed as Range[], row.allowed_since), row.read, `readable: ${row.name}`);
+}
+eq(isReadable('1970-01-01T00:00:02Z', [], 1000), true, 'a time as text');
+eq(openRange(openRange([], 500), 100), [[100, null]], 'one open range, from the earlier start');
+eq(closeRange([[500, null]], 550, 900), [[500, 900]], 'the open range ends');
+eq(endOpen([[1, 2], [500, null]], 700), [[1, 2], [500, 700]], 'a turn that never ended stops at the next one');
+{
+  let many: Range[] = [];
+  for (let i = 0; i < 40; i++) many = closeRange(many, i * 10, i * 10 + 1);
+  eq([many.length, isReadable(15, many, 0), isReadable(395, many, 0)], [20, false, true], 'old ranges join, which closes more, never less');
+}
 
 console.log(`# ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);
