@@ -132,6 +132,42 @@ assert((await manager.search('x')).length === 0, 'host search without a session:
 assert((await manager.readFile({ relPath: 'totalreclaw/abc' })).text === '', 'host read without a session: nothing');
 assert(calls.length === 0, 'and no relay call');
 
+// A compaction or reset that brings no messages reads the turns kept from
+// `agent_end` (#1056). Nothing of a chat without memory is kept there, and
+// blocking a group drops what was.
+{
+  const turn = (text: string) => [{ role: 'user', content: text }, { role: 'assistant', content: 'ok' }];
+  const allowed = (groups: string[]) => fs.writeFileSync(path.join(dir, 'groups.json'), JSON.stringify({ allowed: groups }));
+  for (const name of ['before_compaction', 'before_reset']) {
+    // Said in a group that was not allowed.
+    await hooks.get('agent_end')!({ messages: turn(`nn said in a group, ${name}`), success: true }, hookCtx(GROUP));
+    allowed(['telegram:-100']);
+    prompts = [];
+    await hooks.get(name)!({ messageCount: 2 }, hookCtx(GROUP));
+    assert(prompts.length === 0, `${name}: nothing was kept from a group turn`);
+    // Kept while allowed (the model fails), then blocked.
+    reply = 'not an answer';
+    await hooks.get('agent_end')!({ messages: turn(`oo kept while allowed, ${name}`), success: true }, hookCtx(GROUP));
+    reply = '{"topics":[],"facts":[]}';
+    allowed([]);
+    await hooks.get(name)!({ messageCount: 2 }, hookCtx(GROUP));
+    allowed(['telegram:-100']);
+    prompts = [];
+    await hooks.get(name)!({ messageCount: 2 }, hookCtx(GROUP));
+    assert(prompts.length === 0, `${name}: blocking the group dropped the kept turns`);
+    allowed([]);
+  }
+  // The same calls read kept turns where memory is on.
+  reply = 'not an answer';
+  await hooks.get('agent_end')!({ messages: turn('pp kept in a direct chat'), success: true }, hookCtx('agent:main:telegram:direct:88'));
+  reply = '{"topics":[],"facts":[]}';
+  prompts = [];
+  await hooks.get('before_compaction')!({ messageCount: 2 }, hookCtx('agent:main:telegram:direct:88'));
+  assert(prompts.join().includes('pp kept'), 'a direct chat: the kept turns are read');
+  calls = [];
+  prompts = [];
+}
+
 // Unknown things are off.
 assert((await answer(factories[0]({}))).error === 'memory_off', 'a tool without a session key');
 unreadable = true;
