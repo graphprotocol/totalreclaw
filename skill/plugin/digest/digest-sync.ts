@@ -276,7 +276,7 @@ export async function loadLatestDigest(
   }
   if (!results || results.length === 0) return null;
 
-  // Pick the highest createdAt (client-generated Unix seconds) among rows
+  // Pick the newest block `timestamp` (createdAt as a fallback) among rows
   // with a real (non-stub) blob. Stub blobs are supersede tombstones —
   // see `isStubBlob` above; attempting to decrypt one produces a noisy
   // `Digest: decrypt failed … Encrypted data too short` WARN. We filter
@@ -289,7 +289,7 @@ export async function loadLatestDigest(
       stubCount++;
       continue;
     }
-    const createdAt = parseInt(r.createdAt ?? r.timestamp ?? '0', 10) || 0;
+    const createdAt = parseInt(r.timestamp ?? r.createdAt ?? '0', 10) || 0;
     if (!best || createdAt > best.createdAt) {
       best = { id: r.id, encryptedBlob: r.encryptedBlob, createdAt };
     }
@@ -321,8 +321,8 @@ export async function loadLatestDigest(
  * Probe the subgraph for recency + new-claim signals in one query.
  *
  * Fetches the 10 most-recent active facts (sorted by timestamp DESC from the
- * broadened query), reads each row's `createdAt` (client-generated Unix
- * seconds), and returns:
+ * broadened query), reads each row's block `timestamp` (Unix seconds; a
+ * rewritten fact keeps its old `createdAt`, #954), and returns:
  *
  *   - `maxCreatedAt`: the largest createdAt across the 10 rows (or 0 if none)
  *   - `countNewerThan(digestVersion)`: how many of the 10 have createdAt
@@ -337,6 +337,8 @@ export async function loadLatestDigest(
 export interface DigestRecencyProbe {
   maxCreatedAt: number;
   countNewerThan(digestVersion: number): number;
+  /** The same probe without one row: the digest's own is not a new memory. */
+  excluding(id: string): DigestRecencyProbe;
 }
 
 export interface GetDigestRecencyProbeDeps {
@@ -348,38 +350,43 @@ export interface GetDigestRecencyProbeDeps {
   ) => Promise<Array<any>>;
 }
 
-/** How many recent facts we fetch to drive the recompile guard. */
-export const DIGEST_RECENCY_PROBE_LIMIT = 10;
+/** How long after `compiled_at` a fact may still be missing from the digest. */
+export const DIGEST_INDEXING_MARGIN_SECONDS = 300;
+
+/**
+ * How many recent facts we fetch to drive the recompile guard. More than the 10
+ * new facts that force a recompile, because the digest's own row is left out.
+ */
+export const DIGEST_RECENCY_PROBE_LIMIT = 12;
 
 export async function getDigestRecencyProbe(
   owner: string,
   authKeyHex: string,
   deps: GetDigestRecencyProbeDeps,
 ): Promise<DigestRecencyProbe> {
-  let results: Array<{ createdAt?: string; timestamp?: string }> = [];
+  let results: Array<{ id?: string; createdAt?: string; timestamp?: string }> = [];
   try {
     results = await deps.searchSubgraphBroadened(owner, DIGEST_RECENCY_PROBE_LIMIT, authKeyHex);
   } catch {
-    return { maxCreatedAt: 0, countNewerThan: () => 0 };
+    results = [];
   }
-  if (!results || results.length === 0) {
-    return { maxCreatedAt: 0, countNewerThan: () => 0 };
-  }
+  return recencyProbe(results ?? []);
+}
 
-  const createdAts: number[] = [];
-  for (const r of results) {
-    const ts = parseInt(r.createdAt ?? r.timestamp ?? '0', 10);
-    if (!Number.isNaN(ts) && ts > 0) createdAts.push(ts);
+function recencyProbe(rows: Array<{ id?: string; createdAt?: string; timestamp?: string }>): DigestRecencyProbe {
+  const times: number[] = [];
+  for (const r of rows) {
+    const ts = parseInt(r.timestamp ?? r.createdAt ?? '0', 10);
+    if (!Number.isNaN(ts) && ts > 0) times.push(ts);
   }
-  const maxCreatedAt = createdAts.length > 0 ? Math.max(...createdAts) : 0;
-
   return {
-    maxCreatedAt,
+    maxCreatedAt: times.length > 0 ? Math.max(...times) : 0,
     countNewerThan(digestVersion: number): number {
       let n = 0;
-      for (const ca of createdAts) if (ca > digestVersion) n++;
+      for (const t of times) if (t > digestVersion) n++;
       return n;
     },
+    excluding: (id) => recencyProbe(rows.filter((r) => r.id !== id)),
   };
 }
 
@@ -570,15 +577,22 @@ export async function maybeInjectDigest(
     return { promptText: null, state: 'first-compile' };
   }
 
-  const digestVersion = typeof loaded.digest.version === 'number'
-    ? loaded.digest.version
-    : parseInt(String(loaded.digest.version ?? 0), 10) || 0;
+  // A memory is new when its block time is later than the digest's compile.
+  // The digest reads the facts and is mined afterwards, so go by `compiled_at`,
+  // minus time for indexing. `compiled_at` is the host's clock: if that is
+  // ahead, the block of the digest row is the earlier and counts.
+  // `digest.version` is no use: a pin or retype keeps the old date (#954).
   const compiledAt = typeof loaded.digest.compiled_at === 'string' ? loaded.digest.compiled_at : '';
+  const compiledMs = Date.parse(compiledAt);
+  const since = Number.isFinite(compiledMs)
+    ? Math.min(Math.floor(compiledMs / 1000), loaded.createdAt || Infinity) - DIGEST_INDEXING_MARGIN_SECONDS
+    : loaded.createdAt;
+  const others = probe.excluding(loaded.claimId);
 
   const state = evaluateDigestState({
-    digestVersion,
-    currentMaxCreatedAt: probe.maxCreatedAt,
-    countNewClaims: probe.countNewerThan(digestVersion),
+    digestVersion: since,
+    currentMaxCreatedAt: others.maxCreatedAt,
+    countNewClaims: others.countNewerThan(since),
     hoursSinceCompilation: hoursSince(compiledAt, nowMs),
   });
 
@@ -587,8 +601,8 @@ export async function maybeInjectDigest(
     // moved since the last recompile we scheduled. Otherwise we're re-firing
     // for the same content while the previous write is still propagating
     // through subgraph indexing — see `_lastRecompileSignature` above.
-    if (probe.maxCreatedAt !== _lastRecompileSignature) {
-      _lastRecompileSignature = probe.maxCreatedAt;
+    if (others.maxCreatedAt !== _lastRecompileSignature) {
+      _lastRecompileSignature = others.maxCreatedAt;
       recompileFn(loaded.claimId);
     } else {
       logger.info('Digest: skip recompile — claim set unchanged');

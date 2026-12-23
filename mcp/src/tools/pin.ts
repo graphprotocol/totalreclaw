@@ -15,7 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { ToolContext } from './types.js';
 import { resolveMemoryId } from './helpers.js';
-import { buildV1ClaimBlob, readBlobUnified, type PinStatus } from '../claims-helper.js';
+import { buildV1ClaimBlob, publicDate, isV1RewriteBlob, readBlobUnified, storedCreatedAt, type PinStatus } from '../claims-helper.js';
 import { findLoserClaimInDecisionLog } from '../decision-log-reader.js';
 import { ownPayloadIdOrRefusal, toPayloadId } from '../subgraph/fact-ids.js';
 import type {
@@ -259,7 +259,7 @@ export const pinToolDefinition = {
         type: 'string',
         description:
           'Optional ISO 8601 timestamp at which the pin should lapse. ' +
-          'Recorded on the new claim; enforcement (auto-unpin after expiry) lives in a future revision.',
+          'Not used yet: enforcement (auto-unpin after expiry) lives in a future revision.',
       },
     },
     // No `required`: the handler accepts either `memory_id` or its `fact_id`
@@ -344,12 +344,7 @@ export function parseBlobForPin(decrypted: string): ParsedBlob {
   // dereference `claim.t` / `claim.e` keep working — the actual REWRITE path
   // in executePinOperation uses `plaintext` directly (re-parsed via
   // projectToV1) so no data loss.
-  if (
-    typeof decodedClaim.text === 'string' &&
-    typeof decodedClaim.type === 'string' &&
-    typeof decodedClaim.schema_version === 'string' &&
-    decodedClaim.schema_version.startsWith('1.')
-  ) {
+  if (isV1RewriteBlob(decodedClaim)) {
     const rawPin = typeof decodedClaim.pin_status === 'string' ? decodedClaim.pin_status : undefined;
     const human: HumanStatus = rawPin === 'pinned' ? 'pinned' : 'active';
     // Build a v0-shape projection for legacy callers (tests, etc) that inspect
@@ -464,6 +459,16 @@ function projectToV1(
   // full surface; if it's v0 / legacy it returns only `{text, importance,
   // category, metadata}` and we upgrade.
   const unified = readBlobUnified(plaintext);
+  // `readBlobUnified` (recall, export) knows only "1.0"; a rewrite takes any 1.x.
+  if (!unified.v1) {
+    let blob: unknown;
+    try {
+      blob = JSON.parse(plaintext);
+    } catch {
+      blob = undefined;
+    }
+    if (isV1RewriteBlob(blob)) return extractV1Fields(plaintext);
+  }
   if (unified.v1) {
     return {
       text: unified.text,
@@ -543,6 +548,7 @@ function projectToV1(
     type: v1Type,
     source: v1Source,
     importance,
+    confidence: typeof parsed.claim.cf === 'number' ? (parsed.claim.cf as number) : undefined,
     entities,
   };
 }
@@ -727,6 +733,8 @@ export async function executePinOperation(
 
   const v1View = projectToV1(plaintext, parsed, deps.sourceAgent);
 
+  const timestamp = publicDate(existing.createdAt, new Date().toISOString());
+
   let canonicalJson: string;
   try {
     canonicalJson = buildV1ClaimBlob({
@@ -740,10 +748,11 @@ export async function executePinOperation(
       entities: v1View.entities,
       importance: v1View.importance,
       confidence: v1View.confidence,
-      createdAt: new Date().toISOString(),
+      // The blob keeps its own date, whatever its shape (#954).
+      createdAt: storedCreatedAt(plaintext) ?? timestamp,
       supersededBy: factId,
-      // Keep expiry, provenance metadata and agent_name across the rewrite (same as retype / set_scope).
-      ...(({ expiresAt, metadata, agentName }) => ({ expiresAt, metadata, agentName }))(
+      // Keep expiry, provenance metadata, agent_name and embedding model across the rewrite (same as retype / set_scope).
+      ...(({ expiresAt, metadata, agentName, embeddingModelId }) => ({ expiresAt, metadata, agentName, embeddingModelId }))(
         carriedFields(extractV1Fields(plaintext)),
       ),
       pinStatus,
@@ -801,7 +810,8 @@ export async function executePinOperation(
 
   const newPayload: FactPayloadMinimal = {
     id: newFactId,
-    timestamp: new Date().toISOString(),
+    // The old row's public createdAt: the subgraph's "originally created" (#954).
+    timestamp,
     owner: deps.owner,
     encryptedBlob: newBlobHex,
     blindIndices: regenerated.blindIndices,

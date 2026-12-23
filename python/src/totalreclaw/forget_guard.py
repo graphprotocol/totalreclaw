@@ -56,7 +56,7 @@ RELEASE_MIN_COSINE = 0.60
 #: Mirrors ``totalreclaw_core::forget_guard::CLAUSE_CONJUNCTIONS`` (whole words).
 _CLAUSE_CONJUNCTIONS = frozenset(("and", "but", "so", "because", "while", "which", "who"))
 #: Mirrors ``CLAUSE_PUNCTUATION``.
-_CLAUSE_PUNCTUATION_RE = re.compile("[()\\[\\]{},;:.!?\u2014\u2013]")
+_CLAUSE_PUNCTUATION_RE = re.compile("[()\\[\\]{},;:.!?\u2014\u2013\n\r]")
 
 #: Mirrors ``totalreclaw_core::forget_guard::RELATION_WORDS``. Keep sorted.
 RELATION_WORDS = frozenset((
@@ -96,9 +96,17 @@ _FORGET_REQUEST_PATTERNS = (
     r"\b(?:forget|forgot|forgotten|delete|deleted|remove|removed|erase|erased|purge|purged|wipe|wiped|drop|dropped|clear|cleared)\b[^.;]{0,60}?\bfrom\s+(?:the\s+|your\s+|my\s+|its\s+|their\s+)?(?:memory|memories|vault|records)\b",
     r"\b(?:that|this|the)\s+(?:memory|memories|record|entry|fact)\b[^.;]{0,40}?\b(?:forgotten|deleted|removed|erased|purged|wiped)\b",
     r"\b(?:no\s+longer|doesn['’]?t|does\s+not|don['’]?t|do\s+not)\s+wants?\b[^.;]{0,40}?\b(?:remembered|stored|saved|kept\s+in\s+memory)\b",
-    r"\b(?:asked|requested|wants|wanted)\b[^.;]{0,30}?\b(?:removal|deletion|erasure)\s+of\b",
 )
 _FORGET_REQUEST_RES = tuple(re.compile(p, re.IGNORECASE) for p in _FORGET_REQUEST_PATTERNS)
+#: "requested deletion of X" counts only when the same sentence names a memory.
+_REMOVAL_RE = re.compile(
+    r"\b(?:asked|requested|wants|wanted)\b[^.;]{0,30}?\b(?:removal|deletion|erasure)\s+of\b",
+    re.IGNORECASE,
+)
+_REMOVAL_MEMORY_WORD_RE = re.compile(
+    r"\b(?:memory|memories|record|records|entry|entries|fact|facts|vault|remembered|stored)\b",
+    re.IGNORECASE,
+)
 
 
 def _core():
@@ -428,7 +436,10 @@ def is_forget_request(text: str) -> bool:
         except Exception as e:  # pragma: no cover - defensive; fall back
             logger.debug("core is_forget_request failed, using Python port: %s", e)
     folded = _fold(text)
-    return any(r.search(folded) for r in _FORGET_REQUEST_RES)
+    return any(r.search(folded) for r in _FORGET_REQUEST_RES) or any(
+        _REMOVAL_RE.search(s) and _REMOVAL_MEMORY_WORD_RE.search(s)
+        for s in re.split(r"[.;!?\n]", folded)
+    )
 
 
 # ---------------------------------------------------------------------------
