@@ -256,7 +256,7 @@ export function createChatGate(opts: {
       if (!decision.on) {
         const all = !(await chat(ctx)).on;
         update(key, (ranges) => openRange(ranges, all ? 0 : from));
-      } else update(key, (ranges) => endOpen(ranges, from ? from - 1 : Date.now() - 60_000));
+      } else update(key, (ranges) => endOpen(ranges, Math.max(from - 1, Date.now() - 60_000)));
       return decision;
     },
 
