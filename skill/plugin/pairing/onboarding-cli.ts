@@ -27,7 +27,8 @@
  *     stack, which this module intentionally avoids.
  *
  * Architectural constraints:
- *   - No network. No `process.env` reads. No outbound markers in comments
+ *   - No network. The only `process.env` read is the OpenClaw shell marker
+ *     that `onboard` checks (see `atOwnTerminal`). No outbound markers in comments
  *     — see skill/scripts/check-scanner.mjs. The module imports nothing
  *     that contains a network surface.
  *   - Minimal deps. Uses `@scure/bip39` (already a transitive dep via
@@ -151,7 +152,8 @@ export const COPY = {
   statusHeader: 'TotalReclaw status\n',
   statusFresh:
     '  onboarding: not complete\n' +
-    '  next step:  run `openclaw totalreclaw onboard` on this machine\n' +
+    '  next step:  run `openclaw totalreclaw onboard` on this machine, or\n' +
+    '              `openclaw totalreclaw pair` to finish in a browser\n' +
     '  note:       your recovery phrase will be shown on the terminal, never in chat.\n',
   statusActive:
     '  onboarding: complete\n' +
@@ -668,6 +670,20 @@ export async function runNonInteractiveOnboard(
   return onboardResult;
 }
 
+/**
+ * True when a person runs the command in their own terminal. OpenClaw marks
+ * the shells of its exec tool, its TUI and its ACP client with OPENCLAW_SHELL,
+ * also one that has a terminal. Not every shell an agent can reach has the
+ * marker, so this is a second layer, not a barrier.
+ */
+export function atOwnTerminal(
+  env: NodeJS.ProcessEnv,
+  stdin: { isTTY?: boolean },
+  stdout: { isTTY?: boolean },
+): boolean {
+  return env.OPENCLAW_SHELL === undefined && stdin.isTTY === true && stdout.isTTY === true;
+}
+
 // ---------------------------------------------------------------------------
 // CLI registration
 // ---------------------------------------------------------------------------
@@ -859,10 +875,16 @@ export function registerOnboardingCli(
       }
 
       // The wizard prints the phrase, so it runs only in the user's own
-      // terminal: never to a pipe or a file (#984).
-      if (!process.stdin.isTTY || !process.stdout.isTTY) {
+      // terminal: never to a pipe, a file or the agent's shell (#984).
+      if (!atOwnTerminal(process.env, process.stdin, process.stdout)) {
+        const cause =
+          process.env.OPENCLAW_SHELL === undefined
+            ? 'input or output is not a terminal here'
+            : 'OpenClaw started this terminal';
         process.stderr.write(
-          'onboard needs your own terminal, and nothing was changed. ' +
+          `onboard stops: ${cause}, and nothing was changed. ` +
+            'Run it in your own terminal, one that you opened yourself, ' +
+            'or run `openclaw totalreclaw pair` and finish in a browser. ' +
             'An agent uses the gateway route /plugin/totalreclaw/pair/init instead.\n',
         );
         process.exit(1);

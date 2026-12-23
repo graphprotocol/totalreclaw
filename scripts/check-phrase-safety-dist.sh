@@ -108,8 +108,6 @@ ALLOWED_LINES=(
     '1|skill-nanoclaw/dist/onboarding/first-run.js|{ "mnemonic": "word1 word2 ... word12", "scope_address": "0x..." }'
     '1|mcp/dist/index.js|mnemonic: state.mnemonic,'
     '1|mcp/dist/subgraph/chain-config.js|overrides.mnemonic = input.mnemonic;'
-    '1|mcp/dist/subgraph/credentials.js|return { kind: '\''mnemonic'\'', mnemonic: envPhrase.trim() };'
-    '1|mcp/dist/subgraph/credentials.js|return { kind: '\''mnemonic'\'', mnemonic: trimmed };'
     '1|mcp/dist/subgraph/credentials.js|return { kind: '\''mnemonic'\'', mnemonic: phrase };'
     '1|mcp/dist/subgraph/credentials.js|return { kind: '\''mnemonic'\'', mnemonic: phrase, phraseWarning: '\''non_canonical_whitespace'\'' };'
     '1|mcp/dist/subgraph/credentials.js|return storedPhraseCredential(phrase, '\''env'\'') ?? { kind: '\''mnemonic'\'', mnemonic: phrase };'
