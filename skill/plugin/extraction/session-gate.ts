@@ -147,7 +147,8 @@ export function createSessionMarks(toText: (message: unknown) => unknown, log?: 
     log?.('the history changed since it was last read; reading it from the start');
     return 0;
   };
-  return {
+  const held = new Map<string, unknown[]>();
+  const marked = {
     pending(key: string, messages: unknown[]): unknown[] {
       const texts = textsOf(messages);
       let mark = marks.get(key);
@@ -168,7 +169,27 @@ export function createSessionMarks(toText: (message: unknown) => unknown, log?: 
     done(key: string, messages: unknown[], count: number = messages.length): void {
       if (key) remember(marks, key, { count, hash: tail(textsOf(messages), count) });
     },
+    /**
+     * Keeps what is unread of this history, with the messages that mark the
+     * place before it, for a compaction or reset that brings none (#1056).
+     * In memory only, and only the role and text.
+     */
+    hold(key: string, messages: unknown[]): void {
+      const texts = textsOf(messages);
+      let from = messages.length - marked.pending(key, messages).length;
+      for (let found = 0; from > 0 && found < MARK_MESSAGES; from--) {
+        if (texts[from - 1]) found++;
+      }
+      if (key) remember(held, key, texts.slice(from).filter(Boolean));
+    },
+    /** What `hold` kept; with `drop` it is forgotten (a reset ends the conversation). */
+    held(key: string, drop = false): unknown[] {
+      const messages = held.get(key) ?? [];
+      if (drop) held.delete(key);
+      return messages;
+    },
   };
+  return marked;
 }
 
 /**

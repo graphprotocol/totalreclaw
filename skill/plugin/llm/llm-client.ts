@@ -1131,7 +1131,7 @@ export async function chatCompletion(
       const down = timedOut || (parseHttpStatus(msg) ?? 0) >= 500;
       if (activeConfig.model !== config.model) {
         // The primary is down or refuses (401, 403, 404, model not found): go
-        // back at once. A rate limit keeps the switch and ends the call.
+        // back at once. A rate limit ends the switch too, and ends the call.
         if (down || !isRetryable(msg)) {
           logger?.warn?.(`chatCompletion: ${activeConfig.model} failed as well; back to ${config.model}`);
           config.switchedUntil = 0;
