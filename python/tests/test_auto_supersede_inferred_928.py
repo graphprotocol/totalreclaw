@@ -531,3 +531,34 @@ def test_a_demoted_update_is_stored_with_the_judge_off(monkeypatch):
     with patch("totalreclaw.embedding.get_embedding", return_value=_vec(1.0, 0.1)):
         assert _extract(state, [_note(NOTE_928, "UPDATE", old)]) == [NOTE_928]
     assert client.forgotten == [] and old in client.facts
+
+
+def test_a_kept_note_refused_for_quota_is_stored_by_the_drain(tmp_path, judge):
+    from totalreclaw.agent.pending_store import PendingStoreQueue
+
+    from tests.test_write_quota_747 import _quota_error
+
+    client = SourceClient()
+    old = client.seed(EXISTING_928, source=USER_SAID)
+    client.facts[old]["embedding"] = _vec(1.0, 0.0)
+    client.pending_store = PendingStoreQueue(tmp_path / "q.sealed", bytes(range(32)))
+
+    async def recent(**k):
+        return [{"id": old, "text": EXISTING_928, "embedding": _vec(1.0, 0.0), "pinned": False}]
+
+    client.fetch_recent_facts = recent
+    real = client.remember_batch
+
+    async def refused(*a, **k):
+        raise _quota_error()
+
+    client.remember_batch = refused
+    judge.script = {(EXISTING_928, FIRST_928): "UPDATE"}
+    state = _plugin_state(client)
+    with patch("totalreclaw.embedding.get_embedding", return_value=_vec(1.0, 0.1)):
+        _extract(state, [_note(FIRST_928)])
+        assert client.pending_store.count() == 1
+        client.remember_batch = real
+        assert lifecycle.drain_pending_stores(state, client) == 1
+    assert client.forgotten == [] and old in client.facts
+    assert FIRST_928 in [f["text"] for f in client.facts.values()]

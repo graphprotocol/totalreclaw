@@ -21,6 +21,7 @@ import os
 import re
 import threading
 import time
+from types import SimpleNamespace
 import uuid
 import types
 import unicodedata
@@ -1844,7 +1845,12 @@ def _apply_judged_write(
                 match_id, reason, relation, sim,
             )
             fact._kept_target = match_id
-            return "store"
+            if reason != "inferred_source":
+                return "store"
+            seen = set(claimed_old_ids) | {match_id}
+            again = _apply_judged_write(client, fact, embedding, existing_memories, in_batch, pending_store, seen, llm_config, budget, source_at)
+            claimed_old_ids.update(seen - {match_id})
+            return again
         pinned: Optional[bool]
         try:
             pinned = bool(run_sync(client.get_fact_pin_status(match_id)))
@@ -1999,7 +2005,7 @@ def _source_of(fact) -> str:
 
 def _is_inferred(fact) -> bool:
     """True for a candidate the extractor inferred about the user (internal#928)."""
-    return _source_of(fact) == INFERRED_SOURCE
+    return _source_of(fact) not in ("", USER_SAID_SOURCE)
 
 
 def _target_source(client, fact, target_id: str) -> Optional[str]:
@@ -2074,7 +2080,7 @@ def _protected_target_reason(
     source = _source_of(fact)
     if source == "assistant":
         return "assistant_source"
-    if source == INFERRED_SOURCE:
+    if source not in ("", USER_SAID_SOURCE):
         stored = target_source() if callable(target_source) else target_source
         if stored is None:
             return "target_source_unknown"
@@ -2134,7 +2140,8 @@ def _demote_protected_targets(
         budget.protected_skipped += 1
         fact.action = "NOOP" if fact.action == "DELETE" else "ADD"
         fact.existing_fact_id = None
-        fact._kept_target = target_id
+        if reason in ("inferred_source", "target_source_unknown"):
+            fact._kept_target = target_id
 
 
 def _demote_stale_targets(
@@ -2834,10 +2841,9 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
         ]
         # An UPDATE is a near duplicate of the fact it replaces: leave that
         # fact out of the gate, as the live path stores UPDATEs ungated.
-        decision = decide_write(
-            text, embedding,
-            merge_candidates(client, recent, in_batch, exclude_ids=[i for i in (old_id, kept_id) if i]),
-            mode="auto",
+        decision = _rules_for(
+            SimpleNamespace(text=text, _kept_target=kept_id), embedding,
+            merge_candidates(client, recent, in_batch, exclude_ids=[old_id] if old_id else ()),
         )
         if not decision.store:
             logger.info(
