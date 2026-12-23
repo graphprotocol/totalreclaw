@@ -105,8 +105,8 @@ if (restartBlocks.length === 1) {
   );
 
   assert(
-    block.includes('SIGUSR1'),
-    'index.ts: restart-auth block still fires SIGUSR1 on allow',
+    block.includes('requestGatewayRestart()'),
+    'index.ts: restart-auth block still asks for a restart on allow',
   );
 }
 

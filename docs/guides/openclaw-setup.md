@@ -101,7 +101,7 @@ Do NOT pre-narrate diagnostics that succeed. Do NOT narrate retries that succeed
 
 ### Restart is agent-driven, never user-manual (read before Step 4)
 
-The plugin self-reloads: after install it writes the gateway config it needs and signals `SIGUSR1` to its own PID so the gateway picks it up without a manual restart. **If `memory_search` / `memory_get` are not bound** (tools didn't take effect on first load), issue the literal slash command `/totalreclaw-restart` **autonomously** — announce it in one line, never ask the user to authorize it, never stall, never `kill` / `docker restart` / prompt the user to restart. The user should never perform a manual restart. (The legacy `totalreclaw_pair` tool, `hybrid-primary` framing, `.pair-pending.json`, `before_agent_start` injection, and the CLI `recall` subcommand are all retired — do not invoke them. The `/pair/init` route is the pair path; `memory_search` is recall.)
+The plugin self-reloads: after install it writes the gateway config it needs and asks the gateway to restart, so no manual restart is needed. If the log or `/totalreclaw-restart` says the gateway cannot be restarted from the plugin, ask the user to restart it. **If `memory_search` / `memory_get` are not bound** (tools didn't take effect on first load), issue the literal slash command `/totalreclaw-restart` **autonomously** — announce it in one line, never ask the user to authorize it, never stall, never `kill` / `docker restart` / prompt the user to restart. The user should never perform a manual restart. (The legacy `totalreclaw_pair` tool, `hybrid-primary` framing, `.pair-pending.json`, `before_agent_start` injection, and the CLI `recall` subcommand are all retired — do not invoke them. The `/pair/init` route is the pair path; `memory_search` is recall.)
 
 ### ⛔ FORBIDDEN actions during install + pair (hard rules from Pedro's QA history)
 
@@ -303,7 +303,7 @@ If you can't or won't use the chat flow (self-hosted only — managed services d
 ```bash
 openclaw plugins install @totalreclaw/totalreclaw            # stable
 # Or for an RC: @totalreclaw/totalreclaw@rc
-# The plugin self-restarts the gateway via SIGUSR1 when needed. You should not need
+# The plugin asks the gateway to restart when needed. You should not need
 # to run `openclaw gateway restart` or `docker restart` yourself; if a restart appears
 # stuck, file an issue rather than hand-restarting.
 # Verify with: `openclaw plugins list | grep totalreclaw`.

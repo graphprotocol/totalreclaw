@@ -242,6 +242,7 @@ import {
   isImportInProgress,
   setImportInProgress,
 } from './import/import-runtime.js';
+import { markGateway, requestGatewayRestart, restartWhenGateway } from './runtime/restart-request.js';
 import type { TrFact, TrPinnedFact, TrQuotaState } from './memory/memory-runtime.js';
 import { validateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
@@ -2790,11 +2791,10 @@ const plugin = {
           // every install. Auto-extraction QA reproduced it as 2/5
           // turns missed (hook silently no-op'd on turns 1-3).
           //
-          // Fix: when the patch wrote anything, fire SIGUSR1 to our own
-          // PID. The gateway accepts SIGUSR1 iff `commands.restart=true`
-          // (the default); see upstream `setGatewaySigusr1RestartPolicy`.
-          // The signal triggers an in-process restart that re-reads the
-          // freshly-patched openclaw.json and registers hook handlers
+          // Fix: when the patch wrote anything, ask the gateway to restart
+          // (see runtime/restart-request.ts). It accepts the request iff
+          // `commands.restart=true` (the default). The in-process restart
+          // re-reads the patched openclaw.json and registers hook handlers
           // with `allowConversationAccess=true` honoured.
           //
           // Idempotency: second boot reads the patched config and
@@ -2813,21 +2813,11 @@ const plugin = {
           // pattern.
           api.logger.warn(
             'TotalReclaw: updated openclaw.json with required 2026.5.x keys ' +
-              '(hooks.allowConversationAccess + channels.telegram.streaming.mode). ' +
-              'Auto-restarting gateway via SIGUSR1 to apply.',
+              '(hooks.allowConversationAccess + channels.telegram.streaming.mode).',
           );
-          setTimeout(() => {
-            try {
-              process.kill(process.pid, 'SIGUSR1');
-            } catch (err) {
-              const msg = err instanceof Error ? err.message : String(err);
-              api.logger.warn(
-                `TotalReclaw: auto-restart SIGUSR1 emit failed (${msg}). ` +
-                  'Run `/totalreclaw-restart` or restart the gateway manually ' +
-                  'for the patched config to take effect.',
-              );
-            }
-          }, 250);
+          // Sent when the service starts, which happens in the gateway only.
+          api.logger.warn('TotalReclaw: the gateway restarts to apply this. If it does not, restart it.');
+          restartWhenGateway();
         } else if (patchResult === 'error') {
           api.logger.warn(
             'TotalReclaw: failed to auto-patch openclaw.json for OpenClaw 2026.5.x ' +
@@ -2938,6 +2928,16 @@ const plugin = {
       id: 'totalreclaw',
       start: () => {
         api.logger.info('TotalReclaw plugin loaded');
+        // Deferred so that start-up finishes before the restart begins.
+        setTimeout(() => {
+          const manual = 'Restart the gateway for the patched config to take effect.';
+          try {
+            if (!markGateway()) api.logger.warn(`TotalReclaw: ${manual}`);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            api.logger.warn(`TotalReclaw: restart request failed (${msg}). ${manual}`);
+          }
+        }, 250);
         poller = startTrajectoryPoller({
           logger: api.logger,
           ensureInitialized: () => ensureInitialized(api.logger),
@@ -3588,12 +3588,9 @@ const plugin = {
       // auth check — the 5-tier fallback in `restart-auth.ts` decides
       // allow / reject per the same matrix as rc.1.
       //
-      // If allow → fire `process.kill(process.pid, 'SIGUSR1')`. The
-      // gateway accepts SIGUSR1 iff `commands.restart=true` (the
-      // default) — see upstream `setGatewaySigusr1RestartPolicy`.
-      // (The SIGUSR1 policy still keys on `commands.restart`, NOT on
-      // the plugin command name — gateways only honour one restart
-      // signal.)
+      // If allow → `requestGatewayRestart()`. The gateway accepts it iff
+      // `commands.restart=true` (the default), whatever the plugin command
+      // is called.
       //
       // If reject → return a short non-shaming message via
       // `rejectMessageFor` that points the user at the right config
@@ -3660,16 +3657,17 @@ const plugin = {
             `TotalReclaw: /totalreclaw-restart allowed (channel=${channel || '<none>'} sender=${senderId || '<none>'} tier=${verdict.reason})`,
           );
 
-          // Trigger the gateway's SIGUSR1 restart path. Wrap in
-          // try/catch — `process.kill` can throw if the gateway is
-          // already shutting down (rare but seen in the wild).
+          // `process.kill` can throw if the gateway is already shutting down
+          // (rare but seen in the wild).
           try {
-            process.kill(process.pid, 'SIGUSR1');
+            if (!requestGatewayRestart()) {
+              return { text: 'This process cannot restart OpenClaw. Restart the gateway yourself.' };
+            }
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
-            api.logger.warn(`TotalReclaw: /totalreclaw-restart SIGUSR1 emit failed: ${msg}`);
+            api.logger.warn(`TotalReclaw: /totalreclaw-restart failed: ${msg}`);
             return {
-              text: `Restart request acknowledged but the gateway didn't accept the signal (${msg}). Try \`docker restart <container>\` if running in Docker.`,
+              text: `Restart request acknowledged but the gateway didn't accept it (${msg}). Try \`docker restart <container>\` if running in Docker.`,
             };
           }
           return { text: 'Restarting OpenClaw — back in a few seconds.' };
