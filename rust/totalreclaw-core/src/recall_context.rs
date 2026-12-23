@@ -102,10 +102,10 @@ fn render_recall_context(items: &[RecallItem], now_unix: i64) -> String {
 // acts again in every later session. The wrapper tells the model that what is
 // inside is data. It lowers the success rate of such text; it does not stop it.
 //
-// Known limits (pinned in `recall-block-v1.json`): only `<memories` and
-// `</memories` are escaped, so a look-alike with a space or an invisible
-// character inside stays as written, and a line break in a memory can start a
-// line that looks like a second memory.
+// Two rules: a memory is one list line, and nothing in it reads as the
+// wrapper's tag. Known limits (pinned in `recall-block-v1.json`): the text is
+// still free to ask for things, and a look-alike made of other characters (a
+// fullwidth bracket, letters from another alphabet) is not escaped.
 
 /// Value of the wrapper's `source` attribute.
 pub const RECALL_DATA_SOURCE: &str = "totalreclaw";
@@ -120,33 +120,68 @@ pub const RECALL_DATA_CLOSE: &str = "</memories>";
 pub const RECALL_REMINDER: &str =
     "If the user shared new durable facts, call totalreclaw_remember.";
 
-/// Stop memory text from closing or opening the wrapper early: the `<` of
-/// `<memories` or `</memories` (ASCII case-insensitive, not followed by an
-/// ASCII letter, digit or `_`) becomes `&lt;`. Everything else is unchanged.
+/// A line break or other control character.
+fn breaks_line(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
+/// A character that shows nothing (Unicode `Default_Ignorable_Code_Point`).
+fn is_invisible(c: char) -> bool {
+    matches!(c,
+        '\u{AD}' | '\u{34F}' | '\u{61C}' | '\u{115F}'..='\u{1160}' | '\u{17B4}'..='\u{17B5}'
+        | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+        | '\u{2060}'..='\u{206F}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}'
+        | '\u{FFA0}' | '\u{FFF0}'..='\u{FFF8}' | '\u{1BCA0}'..='\u{1BCA3}'
+        | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}')
+}
+
+/// Whether the text after a `<` reads as the wrapper's tag: past any spaces,
+/// `/` and invisible characters comes the word "memories" (ASCII
+/// case-insensitive, invisible characters inside it ignored), and no ASCII
+/// letter, digit or `_` right after it.
+fn reads_as_recall_tag(after: &str) -> bool {
+    let mut rest = after
+        .chars()
+        .skip_while(|&c| c == '/' || c.is_whitespace() || is_invisible(c))
+        .filter(|&c| !is_invisible(c));
+    "memories"
+        .chars()
+        .all(|want| rest.next().is_some_and(|c| c.eq_ignore_ascii_case(&want)))
+        && !rest
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Make one memory string safe to put inside the wrapper.
+///
+/// 1. Each run of line breaks and other control characters becomes one space,
+///    so a memory is always one list line.
+/// 2. A `<` that reads as the start of `<memories` or `</memories` becomes
+///    `&lt;`, also with spaces, `/` or invisible characters in between.
+///
+/// Every other string is returned byte for byte.
 pub fn neutralize_recall_tags(text: &str) -> String {
-    const NAME: &[u8] = b"memories";
-    let bytes = text.as_bytes();
-    let mut out = String::with_capacity(text.len());
-    let mut copied = 0;
-    for (at, _) in text.match_indices('<') {
-        let mut start = at + 1;
-        if bytes.get(start) == Some(&b'/') {
-            start += 1;
+    let mut line = String::with_capacity(text.len());
+    let mut in_run = false;
+    for c in text.chars() {
+        if !breaks_line(c) {
+            line.push(c);
+        } else if !in_run {
+            line.push(' ');
         }
-        let end = start + NAME.len();
-        let named = bytes
-            .get(start..end)
-            .is_some_and(|b| b.eq_ignore_ascii_case(NAME));
-        let longer_word = bytes
-            .get(end)
-            .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_');
-        if named && !longer_word {
-            out.push_str(&text[copied..at]);
+        in_run = breaks_line(c);
+    }
+
+    let mut out = String::with_capacity(line.len());
+    let mut copied = 0;
+    for (at, _) in line.match_indices('<') {
+        if reads_as_recall_tag(&line[at + 1..]) {
+            out.push_str(&line[copied..at]);
             out.push_str("&lt;");
             copied = at + 1;
         }
     }
-    out.push_str(&text[copied..]);
+    out.push_str(&line[copied..]);
     out
 }
 
