@@ -69,6 +69,8 @@ interface Run {
   /** The fact texts of every call to persist. */
   writes: string[][];
   persistImpl?: (facts: ExtractedFactLike[]) => void;
+  /** The gate of the server: no model, or a refused one. */
+  gate?: Pick<TrajectoryPollerDeps, 'hasModel' | 'reopenModel'>;
   errors: string[];
   /** The ids looked up, and what the vault says. */
   lookups: string[];
@@ -103,6 +105,7 @@ function setup(interval = 2): Run & { poll: Poll } {
         ensureInitialized: async () => {},
         isPairingPending: () => false,
         isImportActive: () => false,
+        ...run.gate,
         getExtractInterval: () => interval,
         getMaxFactsPerExtraction: () => 10,
         isDedupEnabled: () => false,
@@ -167,6 +170,93 @@ describe('a chat the provider refuses', () => {
     expect(read.filter((tag) => tag === 'refused').length).toBeGreaterThan(1);
     const state = readState(r.stateFile);
     expect(state[path.join(sessionsDir(r.home), 'a.trajectory.jsonl')]?.offset ?? 0).toBe(0);
+  });
+});
+
+describe('with the gate of the server', () => {
+  it.each([
+    [403, true],
+    [401, false],
+  ])('HTTP %i for one chat, after another was answered: counted as a try = %s', async (status, counted) => {
+    const r = setup();
+    const a = writeFile(r.home, 'a', 2, 'refused ');
+    const b = writeFile(r.home, 'b', 2, 'b ');
+    writeFile(r.home, 'c', 2, 'c ');
+    let closed = false;
+    r.gate = { hasModel: () => !closed, reopenModel: () => { closed = false; } };
+    const read: string[] = [];
+    r.extractor = async (messages) => {
+      const tag = messages[0].content.split(' ')[0];
+      read.push(tag);
+      if (tag === 'refused') {
+        closed = true;
+        throw new NoAnswerError('model_refused', status);
+      }
+      return [];
+    };
+    let round = 0;
+    await r.poll(1, 6, () => {
+      round++;
+      if (round === 2) closed = false; // the pause is over
+      if (round === 5) appendTurns(b, 3, 4, 'b ');
+    });
+    // Nothing is read during the pause; then the others come first.
+    expect(read.slice(0, 4)).toEqual(['refused', 'b', 'c', 'refused']);
+    expect(read.slice(4)).toEqual(counted ? ['b'] : []);
+    expect(closed).toBe(!counted);
+    expect(readState(r.stateFile)[a]?.failures ?? 0).toBe(counted ? 1 : 0);
+  });
+
+  it('facts that wait for their write are still written while the gate is closed', async () => {
+    let now = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const r = setup();
+      const a = writeFile(r.home, 'a', 2);
+      let closed = false;
+      r.gate = { hasModel: () => !closed };
+      let fail = true;
+      r.persistImpl = () => {
+        if (fail) throw new Error('relay down');
+      };
+      await r.poll(1, 2, () => {
+        closed = true;
+        fail = false;
+        writeFile(r.home, 'later', 2);
+        now += 31 * 60 * 1000;
+      });
+      expect(r.writes).toHaveLength(2);
+      expect(r.calls).toHaveLength(1);
+      expect(readState(r.stateFile)[a].offset).toBe(fs.statSync(a).size);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('facts whose write fails for 24 hours are given up while the gate is closed', async () => {
+    let now = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const r = setup();
+      const a = writeFile(r.home, 'a', 2);
+      let closed = false;
+      r.gate = { hasModel: () => !closed };
+      r.persistImpl = () => {
+        throw new Error('relay down');
+      };
+      let round = 0;
+      await r.poll(1, 4, () => {
+        round++;
+        closed = true;
+        now += round === 1 ? 31 * 60 * 1000 : 25 * 60 * 60 * 1000;
+      });
+      // Tried again without a model, then given up: nothing more is held.
+      expect(r.writes).toHaveLength(2);
+      expect(r.warns.join('\n')).toContain('gave up on 1 waiting facts (after 24 hours)');
+      expect(readState(r.stateFile)[a].offset).toBe(fs.statSync(a).size);
+    } finally {
+      clock.mockRestore();
+    }
   });
 });
 

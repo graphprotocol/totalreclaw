@@ -79,6 +79,8 @@ export interface TrajectoryPollerDeps {
 
   /** False when no extraction model is configured, or the provider refused it. Asked at every poll. */
   hasModel?: () => boolean;
+  /** Lifts the pause of a refusal that turned out to be about one chat. */
+  reopenModel?: () => void;
 
   /** True when an import is mid-flight — skip to avoid re-import loops. */
   isImportActive: () => boolean;
@@ -272,11 +274,12 @@ export function startTrajectoryPoller(
     unconfirmed: Map<ExtractedFactLike, string>;
   }
   const held = new Map<string, Held>();
-  // The order of the refusals of this run, per file. A refused file is read
-  // after the others, so that a provider that refuses one chat does not keep
-  // the rest unread.
-  const refused = new Map<string, number>();
+  // The files the provider refused in this run. A refused file is read after
+  // the others, so that a provider that refuses one chat does not keep the rest
+  // unread. `answers` is the count of answered chats at its first refusal.
+  const refused = new Map<string, { order: number; answers: number }>();
   let refusals = 0;
+  let answers = 0;
 
   const pollAndExtract = async (): Promise<void> => {
     if (polling) return;
@@ -296,14 +299,17 @@ export function startTrajectoryPoller(
       if (deps.isImportActive()) return;
       // Before the state is read: the OpenClaw plugin moves through the same
       // state file, and a mark that this process moves hides the text from it.
-      if (deps.hasModel && !deps.hasModel()) return;
+      // Facts that are already read wait only for their write, which needs no
+      // model: they alone are still tried.
+      const closed = deps.hasModel ? !deps.hasModel() : false;
+      if (closed && held.size === 0) return;
 
       const state = loadState(stateFile, deps.logger);
       // Facts that waited too long, and those of a partly stored window that a
       // restart dropped from memory, are given up: the mark moves past them.
       for (const [file, entry] of Object.entries(state)) {
         const waiting = entry.waiting;
-        if (!waiting) continue;
+        if (!waiting || (closed && !held.has(file))) continue;
         const expired = Date.now() - waiting.since >= HELD_MAX_MS;
         if (!expired && !(waiting.partly && !held.has(file))) continue;
         deps.logger.warn(
@@ -313,7 +319,7 @@ export function startTrajectoryPoller(
         state[file] = { offset: waiting.end, turnsAccum: 0 };
         saveState(stateFile, state, deps.logger);
       }
-      const files = findTrajectoryFiles().sort((a, b) => (refused.get(a) ?? 0) - (refused.get(b) ?? 0));
+      const files = findTrajectoryFiles().sort((a, b) => (refused.get(a)?.order ?? 0) - (refused.get(b)?.order ?? 0));
       if (files.length === 0) return;
 
       const extractInterval = deps.getExtractInterval();
@@ -421,6 +427,13 @@ export function startTrajectoryPoller(
       };
 
       for (const file of files) {
+        if (closed) {
+          const entry = state[file];
+          const waiting = held.get(file);
+          const due = entry && (entry.retryAt === undefined || Date.now() >= entry.retryAt);
+          if (waiting && due && waiting.offset === entry.offset) await retry(file, waiting);
+          continue;
+        }
         // Stale-file skip: trajectory files untouched for STALE_TRAJECTORY_AGE_MS
         // are likely abandoned sessions (old test runs, dead chats). Skip them
         // entirely — don't burn LLM budget on extraction from stale content
@@ -522,12 +535,21 @@ export function startTrajectoryPoller(
         let rawFacts: ExtractedFactLike[];
         try {
           rawFacts = await deps.runExtraction(batch, mode, existing, undefined);
+          answers++;
           refused.delete(file);
         } catch (err) {
           // No model, or one that was refused: that says nothing about the chat.
           // Not a try, the mark stays, and hasModel() holds the next calls back.
-          if (err instanceof NoAnswerError && !err.counted) {
-            if (err.reason === 'model_refused') refused.set(file, ++refusals);
+          let thisChatOnly = false;
+          if (err instanceof NoAnswerError && err.reason === 'model_refused') {
+            const before = refused.get(file);
+            // A 403 again, and another chat was answered since the first one:
+            // the provider refuses this text (a moderation, say), not the key.
+            thisChatOnly = err.status === 403 && before !== undefined && answers > before.answers;
+            refused.set(file, { order: ++refusals, answers: before?.answers ?? answers });
+            if (thisChatOnly) deps.reopenModel?.();
+          }
+          if (err instanceof NoAnswerError && !err.counted && !thisChatOnly) {
             inFlight = null;
             continue;
           }
@@ -552,6 +574,7 @@ export function startTrajectoryPoller(
             const why = outage ? `an outage of 24 hours (${errName})` : `extraction failed ${tries} times in a row (${errName})`;
             deps.logger.warn(`extractd: ${base}: ${why}; giving up on ${batch.length} messages`);
             state[file] = { offset: batchEnd, turnsAccum: 0 };
+            refused.delete(file);
           } else {
             const waitMs = outageBackoffMs(tries);
             deps.logger.warn(

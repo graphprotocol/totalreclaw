@@ -2907,6 +2907,7 @@ function startPollerSafely(): void {
       // No import-flow tracking in mcp-server today.
       isImportActive: () => false,
       hasModel: () => captureState!()?.enabled !== false,
+      reopenModel: () => llmClient.forgetModelRefused(),
       getExtractInterval: () => {
         const raw = process.env.TOTALRECLAW_EXTRACT_INTERVAL;
         const parsed = raw ? parseInt(raw, 10) : NaN;
