@@ -1623,7 +1623,8 @@ def blob_source(decrypted: str) -> str:
     if not is_v1_rewrite_blob(obj):
         return "user-inferred"
     source = obj.get("source")
-    return source if isinstance(source, str) and source in VALID_MEMORY_SOURCES else "user-inferred"
+    source = source.strip().lower() if isinstance(source, str) else ""
+    return source if source in VALID_MEMORY_SOURCES else "user-inferred"
 
 
 async def get_fact_source(

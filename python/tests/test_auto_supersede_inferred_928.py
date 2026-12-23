@@ -476,3 +476,58 @@ async def test_issue_928_client_delegates(monkeypatch):
     monkeypatch.setattr(client_mod, "get_fact_source", spy)
     assert await c.get_fact_source("f1") == "user"
     spy.assert_awaited_once_with(fact_id="f1", keys=c._keys, owner=OWNER, relay=c._relay)
+
+
+# -- a kept fact must not be lost as its own target's near duplicate -----------
+
+
+def _near_pair():
+    return [{"id": "old", "text": EXISTING_928, "embedding": _vec(1.0, 0.0), "pinned": False}]
+
+
+def test_a_demoted_note_is_not_dropped_as_the_target_s_near_duplicate():
+    fact = _note(FIRST_928)
+    assert not lifecycle._rules_for(fact, _vec(1.0, 0.1), _near_pair()).store
+    fact._kept_target = "old"
+    assert lifecycle._rules_for(fact, _vec(1.0, 0.1), _near_pair()).store
+
+
+def test_a_demoted_note_is_still_dropped_as_an_exact_or_another_fact_s_duplicate():
+    fact = _note(EXISTING_928)
+    fact._kept_target = "old"
+    assert not lifecycle._rules_for(fact, _vec(1.0, 0.0), _near_pair()).store
+    other = _note(FIRST_928)
+    other._kept_target = "old"
+    twin = {"id": "new", "text": "another note", "embedding": _vec(1.0, 0.1), "pinned": False}
+    assert not lifecycle._rules_for(other, _vec(1.0, 0.1), [*_near_pair(), twin]).store
+
+
+@pytest.mark.parametrize("fails", ["no verdict", "judge raises"])
+def test_a_demoted_note_is_stored_when_the_judge_gives_no_answer(monkeypatch, fails):
+    client = SourceClient()
+    old = client.seed(EXISTING_928)
+    client.facts[old]["embedding"] = _vec(1.0, 0.0)
+
+    async def nothing(*a, **k):
+        if fails == "judge raises":
+            raise RuntimeError("x")
+        return [None] * len(a[1])
+
+    monkeypatch.setattr(runner, "judge_pairs", nothing)
+    fact = _note(FIRST_928)
+    fact._kept_target = old
+    stored = [dict(client.facts[old], id=old)]
+    action = lifecycle._apply_judged_write(
+        client, fact, _vec(1.0, 0.1), stored, [], [], set(), CFG, lifecycle.JudgeBudget())
+    assert action == "store"
+
+
+def test_a_demoted_update_is_stored_with_the_judge_off(monkeypatch):
+    monkeypatch.setenv(runner.KILL_SWITCH_ENV, "off")
+    client = SourceClient()
+    old = client.seed(EXISTING_928, source=USER_SAID)
+    client.facts[old]["embedding"] = _vec(1.0, 0.0)
+    state = _plugin_state(client)
+    with patch("totalreclaw.embedding.get_embedding", return_value=_vec(1.0, 0.1)):
+        assert _extract(state, [_note(NOTE_928, "UPDATE", old)]) == [NOTE_928]
+    assert client.forgotten == [] and old in client.facts

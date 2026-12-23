@@ -1571,11 +1571,8 @@ def _auto_extract_inner(
                     for i, (pf, pe, _) in enumerate(pending_store)
                 ]
                 if not judge_on:
-                    decision = decide_write(
-                        fact.text,
-                        embedding,
-                        merge_candidates(client, existing_memories, in_batch),
-                        mode="auto",
+                    decision = _rules_for(
+                        fact, embedding, merge_candidates(client, existing_memories, in_batch),
                     )
                     if not decision.store:
                         logger.info(
@@ -1617,6 +1614,8 @@ def _auto_extract_inner(
             if fact.action == "UPDATE" and fact.existing_fact_id:
                 # Only read by the retry queue (internal#804); the writer ignores it.
                 fact_dict["existingFactId"] = fact.existing_fact_id
+            elif getattr(fact, "_kept_target", None):
+                fact_dict["keptFactId"] = fact._kept_target  # for the retry queue too
             entries = _entries(forget_ledger)
             fact_dict = forget_write.drop_forgotten_entities(
                 forget_write.drop_forgotten_reason(fact_dict, entries), entries
@@ -1787,7 +1786,7 @@ def _apply_judged_write(
         if is_interpreter_shutdown_error(e):
             raise InterpreterShutdownError(str(e)) from e
         logger.debug("write judge failed (%s); using the rules", type(e).__name__)
-        rules = decide_write(fact.text, embedding, candidates, mode="auto")
+        rules = _rules_for(fact, embedding, candidates)
         if not rules.store:
             logger.info("Skipping %s duplicate of %s", rules.match.kind, rules.match.fact_id)
             return "skip"
@@ -1809,6 +1808,16 @@ def _apply_judged_write(
                 stale_id, stale_verdict, sim,
             )
             return "skip"
+    # No verdict on the kept fact: the rules must not drop the note as its
+    # near duplicate (internal#928).
+    if (
+        action == "skip"
+        and match_id == getattr(fact, "_kept_target", None)
+        and match.get("kind") != "exact"
+        and relation not in ("SAME", "SUBSET")
+        and _rules_for(fact, embedding, candidates).store
+    ):
+        return "store"
     if action == "skip":
         logger.info(
             "Skipping %s duplicate of %s (relation=%s, cosine=%s, judged=%s)",
@@ -1834,6 +1843,7 @@ def _apply_judged_write(
                 "Judge: supersede of %s not applied (reason=%s, relation=%s, cosine=%s); storing as new",
                 match_id, reason, relation, sim,
             )
+            fact._kept_target = match_id
             return "store"
         pinned: Optional[bool]
         try:
@@ -1984,7 +1994,7 @@ _NOT_USER_SAID = frozenset(("user-inferred", "assistant", "external", "derived")
 
 def _source_of(fact) -> str:
     """Lower-case ``source`` of a candidate fact, or ``""``."""
-    return str(getattr(fact, "source", "") or "").lower()
+    return str(getattr(fact, "source", "") or "").strip().lower()
 
 
 def _is_inferred(fact) -> bool:
@@ -2068,7 +2078,7 @@ def _protected_target_reason(
         stored = target_source() if callable(target_source) else target_source
         if stored is None:
             return "target_source_unknown"
-        if str(stored).lower() not in _NOT_USER_SAID:
+        if str(stored).strip().lower() not in _NOT_USER_SAID:
             return "inferred_source"
     if relation == "SUPERSET" and target_text:
         old_runs = _DIGIT_RUN_RE.findall(unicodedata.normalize("NFKC", target_text))
@@ -2080,6 +2090,19 @@ def _protected_target_reason(
             if any(run not in new_stream for run in old_runs):
                 return "payload_missing"
     return None
+
+
+def _rules_for(fact, embedding, candidates: list[dict]):
+    """``decide_write`` for an automatic write. A fact that was kept from
+    replacing ``fact._kept_target`` is not dropped as that fact's near duplicate:
+    with no judge it would be lost for ever (internal#928). An exact copy still
+    is."""
+    decision = decide_write(fact.text, embedding, candidates, mode="auto")
+    kept = getattr(fact, "_kept_target", None)
+    if kept and not decision.store and decision.match.kind != "exact" and decision.match.fact_id == kept:
+        others = [c for c in candidates if c.get("id") != kept]
+        return decide_write(fact.text, embedding, others, mode="auto")
+    return decision
 
 
 def _demote_protected_targets(
@@ -2111,6 +2134,7 @@ def _demote_protected_targets(
         budget.protected_skipped += 1
         fact.action = "NOOP" if fact.action == "DELETE" else "ADD"
         fact.existing_fact_id = None
+        fact._kept_target = target_id
 
 
 def _demote_stale_targets(
@@ -2762,6 +2786,9 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
         old_id = fact.pop("existingFactId", None)
         if not isinstance(old_id, str) or not old_id:
             old_id = None
+        kept_id = fact.pop("keptFactId", None)
+        if not isinstance(kept_id, str):
+            kept_id = None
         _decode_legacy_queued_importance(fact)
         # An older version can have queued it with fewer checks (#1042).
         try:
@@ -2809,7 +2836,7 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
         # fact out of the gate, as the live path stores UPDATEs ungated.
         decision = decide_write(
             text, embedding,
-            merge_candidates(client, recent, in_batch, exclude_ids=[old_id] if old_id else ()),
+            merge_candidates(client, recent, in_batch, exclude_ids=[i for i in (old_id, kept_id) if i]),
             mode="auto",
         )
         if not decision.store:
