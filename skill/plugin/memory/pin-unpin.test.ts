@@ -24,7 +24,7 @@ import {
   runCurationOp,
   type CurationParsedArgs,
 } from './curation-op.js';
-import { buildCanonicalClaim, computeEntityTrapdoor } from '../extraction/claims-helper.js';
+import { buildCanonicalClaim, computeEntityTrapdoor, publicDate, readCarriedFields } from '../extraction/claims-helper.js';
 import {
   appendDecisionLog,
   decisionsLogPath,
@@ -1406,6 +1406,21 @@ async function runTests(): Promise<void> {
 
   // Cleanup: remove the temp state dir.
   try { fs.rmSync(TEST_STATE_DIR, { recursive: true, force: true }); } catch {}
+
+  // ── #954: a v1 blob without schema_version keeps its pin and fields ──────
+  {
+    const blob = JSON.stringify({
+      text: 'x y z', type: 'summary', source: 'derived', pin_status: 'pinned',
+      created_at: '2025-01-02T03:04:05.000Z', agent_name: 'John', metadata: { session_id: 's' },
+      expires_at: '2030-01-01T00:00:00.000Z', scope: 'work',
+    });
+    const parsed = parseBlobForPin(blob);
+    assertEq(parsed.currentStatus, 'pinned', '#954 no schema_version: pinned');
+    assertEq(parsed.source.kind, 'v1', '#954 no schema_version: read as v1');
+    assertEq(readCarriedFields(blob).agentName, 'John', '#954 no schema_version: name carried');
+    assertEq(readCarriedFields(blob).metadata, { session_id: 's' }, '#954 no schema_version: metadata carried');
+    assertEq(publicDate('1e20', 'now'), 'now', '#954: a date out of range is now');
+  }
 
   // ── Summary ────────────────────────────────────────────────────────────────
   console.log(`\n# ${passed}/${passed + failed} passed`);

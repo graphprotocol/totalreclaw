@@ -1179,3 +1179,33 @@ def test_rewrite_takes_no_agent_name_from_the_environment(monkeypatch):
     assert "agent_name" not in json.loads(
         build_canonical_claim_v1(fact, importance=5, env_agent_name=False)
     )
+
+
+# #954: older blob shapes through the rewrite projectors
+
+
+@pytest.mark.parametrize(
+    "code,expected",
+    [("fact", "claim"), ("claim", "claim"), ("ctx", "claim"), ("dec", "claim"), ("pref", "preference"),
+     ("rule", "directive"), ("goal", "commitment"), ("epi", "episode"), ("sum", "summary")],
+)
+def test_v0_short_type_codes(code, expected):
+    from totalreclaw.retype_setscope import _project_from_decrypted
+
+    out = _project_from_decrypted(json.dumps({"t": "x y z", "c": code, "st": "p"}))
+    assert (out["type"], out["pin_status"], out["source"]) == (expected, "pinned", "user-inferred")
+
+
+@pytest.mark.parametrize("version", [None, "1.1"])
+def test_v1_blob_without_schema_version(version):
+    from totalreclaw.claims_helper import carried_identity
+    from totalreclaw.operations import _project_source_to_v1
+    from totalreclaw.retype_setscope import _project_from_decrypted
+
+    obj = {"text": "x y z", "type": "preference", "source": "user", "reasoning": "why",
+           "agent_name": "John", "embedding_model_id": "harrier-640"}
+    if version:
+        obj["schema_version"] = version
+    assert _project_from_decrypted(json.dumps(obj))["reasoning"] == "why"
+    assert _project_source_to_v1(obj, "python-client")["source"] == "user"
+    assert carried_identity(json.dumps(obj)) == {"agent_name": "John", "embedding_model_id": "harrier-640"}

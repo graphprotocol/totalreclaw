@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Pin, unpin, retype and set-scope keep the original `created_at` (#954).** They stamped the memory with the time of the change, and retype and set-scope dropped `expires_at` and `agent_name`. All three are kept, and a memory without an agent name stays without one. The new row's public outer timestamp is the old row's `createdAt` from the subgraph, never the date in the encrypted blob.
+- **Pin, unpin, retype and set-scope keep the original `created_at` (#954).** They stamped the memory with the time of the change, and retype and set-scope dropped `expires_at` and `agent_name`. All three are kept, and a memory without an agent name stays without one. The new row's public outer timestamp is the old row's `createdAt` from the subgraph, never the date in the encrypted blob. Retype no longer turns a pre-v1 preference, episode or summary into a claim. Rewrites of v1 memories without `schema_version` keep all their fields, and `embedding_model_id` is kept.
 
 - **The pairing-QR test checks structure instead of a byte snapshot.** `tests/test_pair_qr.py` no longer pins one `qrcode` version's output, so qrcode 8.3's new mask choice (same URL, different but valid pattern) no longer fails CI. No package change.
 

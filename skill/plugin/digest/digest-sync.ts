@@ -353,8 +353,11 @@ export interface GetDigestRecencyProbeDeps {
 /** How long after `compiled_at` a fact may still be missing from the digest. */
 export const DIGEST_INDEXING_MARGIN_SECONDS = 300;
 
-/** How many recent facts we fetch to drive the recompile guard. */
-export const DIGEST_RECENCY_PROBE_LIMIT = 10;
+/**
+ * How many recent facts we fetch to drive the recompile guard. More than the 10
+ * new facts that force a recompile, because the digest's own row is left out.
+ */
+export const DIGEST_RECENCY_PROBE_LIMIT = 12;
 
 export async function getDigestRecencyProbe(
   owner: string,

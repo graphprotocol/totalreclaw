@@ -68,6 +68,7 @@ from .claims_helper import (
     original_created_at,
     public_date,
     carried_identity,
+    is_v1_rewrite_blob,
     read_claim_from_blob,
 )
 from .entity_extract import extract_query_entities
@@ -1639,13 +1640,7 @@ def _project_source_to_v1(
     attribute names.
     """
     # v1 source: schema_version "1.x" + long-form fields.
-    schema_version = source_claim.get("schema_version")
-    if (
-        isinstance(source_claim.get("text"), str)
-        and isinstance(source_claim.get("type"), str)
-        and isinstance(schema_version, str)
-        and schema_version.startswith("1.")
-    ):
+    if is_v1_rewrite_blob(source_claim):
         v1_type = source_claim["type"]
         if v1_type not in VALID_MEMORY_TYPES:
             v1_type = "claim"
@@ -1864,13 +1859,7 @@ async def _change_claim_status(
     except (ValueError, TypeError):
         raw_claim_obj = None
 
-    is_v1_source = (
-        isinstance(raw_claim_obj, dict)
-        and isinstance(raw_claim_obj.get("text"), str)
-        and isinstance(raw_claim_obj.get("type"), str)
-        and isinstance(raw_claim_obj.get("schema_version"), str)
-        and raw_claim_obj["schema_version"].startswith("1.")
-    )
+    is_v1_source = is_v1_rewrite_blob(raw_claim_obj)
 
     # Derive ``current_status`` + short-key projection for idempotency.
     if is_v1_source:

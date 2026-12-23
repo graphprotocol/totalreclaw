@@ -1106,6 +1106,19 @@ function fakeDigestBlob(digestVersion: number, compiledAt: string): string {
 // Summary
 // ---------------------------------------------------------------------------
 
+// ── #954: the digest's own row does not hold the new-fact count under 10 ─────
+{
+  const rows = [
+    { id: 'digest', timestamp: '2000' },
+    ...Array.from({ length: 11 }, (_, i) => ({ id: `f${i}`, timestamp: String(1999 - i) })),
+  ];
+  const { getDigestRecencyProbe } = await import('./digest-sync.js');
+  const probe = await getDigestRecencyProbe('o', 'k', {
+    searchSubgraphBroadened: async (_o: string, n: number) => rows.slice(0, n),
+  });
+  assert(probe.excluding('digest').countNewerThan(1) >= 10, '#954 digest: 10 new facts are counted beside the digest row');
+}
+
 console.log(`\n# ${passed}/${passed + failed} passed`);
 if (failed > 0) {
   console.log('\nSOME TESTS FAILED');

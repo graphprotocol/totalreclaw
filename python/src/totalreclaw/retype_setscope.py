@@ -55,7 +55,6 @@ from datetime import datetime, timezone
 from typing import Any, Optional, TypedDict
 
 from .memory_types import (
-    V0_TO_V1_TYPE,
     VALID_MEMORY_SCOPES,
     VALID_MEMORY_SOURCES,
     VALID_MEMORY_TYPES,
@@ -68,6 +67,8 @@ from .claims_helper import (
     original_created_at,
     public_date,
     carried_identity,
+    is_v1_rewrite_blob,
+    V0_CATEGORY_TO_V1_TYPE,
     compute_entity_trapdoors,
 )
 from .crypto import (
@@ -135,13 +136,7 @@ def _project_from_decrypted(decrypted: str) -> Optional[ProjectedFact]:
         return None
 
     # 1. v1 JSON payload — long-form fields + ``schema_version`` "1.x"
-    schema_version = obj.get("schema_version")
-    if (
-        isinstance(obj.get("text"), str)
-        and isinstance(obj.get("type"), str)
-        and isinstance(schema_version, str)
-        and schema_version.startswith("1.")
-    ):
+    if is_v1_rewrite_blob(obj):
         v1_type = obj["type"] if obj["type"] in VALID_MEMORY_TYPES else "claim"
         raw_source = obj.get("source")
         v1_source = (
@@ -210,7 +205,7 @@ def _project_from_decrypted(decrypted: str) -> Optional[ProjectedFact]:
     c_val = obj.get("c")
     if isinstance(t_val, str) and isinstance(c_val, str):
         v0_type_token = c_val
-        v1_type = V0_TO_V1_TYPE.get(v0_type_token, "claim")
+        v1_type = V0_CATEGORY_TO_V1_TYPE.get(v0_type_token, "claim")
         raw_imp = obj.get("i")
         try:
             importance = int(raw_imp) if isinstance(raw_imp, (int, float)) else 5

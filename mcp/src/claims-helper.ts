@@ -23,7 +23,7 @@ import type {
   MemoryEntityV1,
   MemoryClaimV1,
 } from './v1-types.js';
-import { MEMORY_CLAIM_V1_SCHEMA_VERSION } from './v1-types.js';
+import { MEMORY_CLAIM_V1_SCHEMA_VERSION, VALID_MEMORY_TYPES_V1 } from './v1-types.js';
 
 // The core WASM package ships as CJS. Jest (ts-jest) compiles MCP sources to
 // commonjs so a plain `require` works there; TSC with `NodeNext` rewrites
@@ -368,6 +368,8 @@ export interface BuildV1ClaimInput {
   metadata?: Record<string, unknown>;
   /** Top-level additive blob key (Hermes provenance label); re-attached after validation, like Python. */
   agentName?: string;
+  /** Embedder identity tag the OpenClaw plugin writes; attached after validation. */
+  embeddingModelId?: string;
 }
 
 /**
@@ -378,7 +380,22 @@ export interface BuildV1ClaimInput {
  */
 export function publicDate(createdAt: string | undefined, now: string): string {
   const seconds = Number(createdAt);
-  return Number.isFinite(seconds) && seconds > 0 ? new Date(seconds * 1000).toISOString() : now;
+  // 8.64e12 seconds is the last instant a Date can hold.
+  return seconds > 0 && seconds <= 8.64e12 ? new Date(seconds * 1000).toISOString() : now;
+}
+
+/**
+ * Is this a v1 blob, for a rewrite (pin, unpin, retype, set_scope)? `text` plus
+ * a `schema_version` of "1.x", or none at all with a v1 `type`: the Rust core
+ * leaves the version out when it is "1.0".
+ */
+export function isV1RewriteBlob(obj: unknown): boolean {
+  const blob = obj as { text?: unknown; type?: unknown; schema_version?: unknown } | null;
+  if (typeof blob?.text !== 'string' || typeof blob.type !== 'string') return false;
+  if (blob.schema_version === undefined || blob.schema_version === null) {
+    return (VALID_MEMORY_TYPES_V1 as readonly string[]).includes(blob.type);
+  }
+  return typeof blob.schema_version === 'string' && blob.schema_version.startsWith('1.');
 }
 
 /** The date stored in a decrypted blob (`created_at`, `ea` or `metadata.created_at`), unchanged. */
@@ -441,6 +458,7 @@ export function buildV1ClaimBlob(input: BuildV1ClaimInput): string {
   const parsed = JSON.parse(validated) as Record<string, unknown>;
   parsed.schema_version = MEMORY_CLAIM_V1_SCHEMA_VERSION;
   if (typeof input.agentName === 'string' && input.agentName) parsed.agent_name = input.agentName;
+  if (input.embeddingModelId) parsed.embedding_model_id = input.embeddingModelId;
   // am-1: re-attach Crystal metadata after validation (same plugin-extra pattern).
   if (input.metadata && typeof input.metadata === 'object') {
     parsed.metadata = input.metadata;

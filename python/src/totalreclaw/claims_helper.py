@@ -232,17 +232,49 @@ def public_date(created_at: Any, now: str) -> str:
     return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
+#: Type codes of v0 short-key blobs (the ``c`` field). Same table as the MCP
+#: server's ``cMap``.
+V0_CATEGORY_TO_V1_TYPE: Dict[str, str] = {
+    "fact": "claim",
+    "claim": "claim",
+    "ctx": "claim",
+    "dec": "claim",
+    "pref": "preference",
+    "rule": "directive",
+    "goal": "commitment",
+    "epi": "episode",
+    "sum": "summary",
+}
+
+
+def is_v1_rewrite_blob(obj: Any) -> bool:
+    """Is this a v1 blob, for a rewrite (pin, unpin, retype, set_scope)?
+
+    ``text`` plus a ``schema_version`` of "1.x", or none at all with a v1
+    ``type``: the Rust core leaves the version out when it is "1.0".
+    """
+    if not isinstance(obj, dict):
+        return False
+    if not (isinstance(obj.get("text"), str) and isinstance(obj.get("type"), str)):
+        return False
+    version = obj.get("schema_version")
+    if version is None:
+        return obj["type"] in VALID_MEMORY_TYPES
+    return isinstance(version, str) and version.startswith("1.")
+
+
 def carried_identity(decrypted: str) -> Dict[str, Optional[str]]:
-    """``expires_at`` and ``agent_name`` of a v1 blob, for a rewrite (#954)."""
+    """``expires_at``, ``agent_name`` and ``embedding_model_id`` of a v1 blob,
+    for a rewrite (#954)."""
     try:
         obj = json.loads(decrypted)
     except (ValueError, TypeError):
         return {}
-    if not isinstance(obj, dict) or not str(obj.get("schema_version", "")).startswith("1."):
+    if not is_v1_rewrite_blob(obj):
         return {}
     return {
         key: obj[key]
-        for key in ("expires_at", "agent_name")
+        for key in ("expires_at", "agent_name", "embedding_model_id")
         if isinstance(obj.get(key), str) and obj[key]
     }
 
@@ -258,6 +290,7 @@ def build_canonical_claim_v1(
     extra_metadata: Optional[Dict[str, Any]] = None,
     agent_name: Optional[str] = None,
     env_agent_name: bool = True,
+    embedding_model_id: Optional[str] = None,
 ) -> str:
     """Build a v1 ``MemoryClaimV1`` JSON blob.
 
@@ -386,6 +419,8 @@ def build_canonical_claim_v1(
     canonical["schema_version"] = V1_SCHEMA_VERSION
     if volatility and volatility in VALID_MEMORY_VOLATILITIES:
         canonical["volatility"] = volatility
+    if embedding_model_id:
+        canonical["embedding_model_id"] = embedding_model_id
     # Issue #317 — agent-instance provenance. ``agent_name`` is ADDITIVE
     # metadata (a different axis from the v1 ``source`` field, which stays
     # user/assistant/external/…). Carried as a top-level blob key, re-attached

@@ -413,3 +413,43 @@ describe('extractV1Fields — created_at of pre-v1 blobs (#954)', () => {
     expect(extractV1Fields(JSON.stringify({ text: 'x', metadata: { created_at: ORIGINAL } })).createdAt).toBe(ORIGINAL);
   });
 });
+
+describe('rewrite of older blob shapes (#954)', () => {
+  const rewrite = async (blob: Record<string, unknown>) => {
+    const names: string[][] = [];
+    let written: Record<string, unknown> = {};
+    const deps = makeDeps({
+      async fetchFactById(id) {
+        return { id, encryptedBlob: JSON.stringify(blob), encryptedEmbedding: null, decayScore: '0.8', timestamp: '1700000000', isActive: true };
+      },
+      async generateIndices(_text: string, entityNames: string[]) {
+        names.push(entityNames);
+        return { blindIndices: ['a'] };
+      },
+      encryptBlob(pt: string) {
+        written = JSON.parse(pt);
+        return Buffer.from(pt).toString('hex');
+      },
+    });
+    const res = await executeSetScope('old-id', 'work', deps);
+    expect(res.error).toBeUndefined();
+    return { written, names };
+  };
+
+  test('a v1 blob keeps its entity trapdoors and embedding model', async () => {
+    const { written, names } = await rewrite({
+      text: 'x y z', type: 'claim', source: 'user', schema_version: '1.1', reasoning: 'why',
+      entities: [{ name: 'PostgreSQL', type: 'tool' }], embedding_model_id: 'harrier-640',
+    });
+    expect(names).toEqual([['PostgreSQL']]);
+    expect(written.reasoning).toBe('why');
+    expect(written.embedding_model_id).toBe('harrier-640');
+  });
+
+  test('a v0 blob keeps its entities and confidence', async () => {
+    const { written, names } = await rewrite({ t: 'x y z', c: 'pref', cf: 0.4, e: [{ n: 'Vim', tp: 'tool', r: 'editor' }] });
+    expect(written.confidence).toBe(0.4);
+    expect(written.entities).toEqual([{ name: 'Vim', type: 'tool', role: 'editor' }]);
+    expect(names).toEqual([['Vim']]);
+  });
+});

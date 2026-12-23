@@ -852,3 +852,36 @@ describe('executePinOperation — created_at (#954)', () => {
     expect(stamp >= before && stamp < '2099').toBe(true);
   });
 });
+
+describe('pin rewrite of v1 blobs without schema_version "1.0" (#954)', () => {
+  const blob = (version: string | undefined, pin_status?: string) =>
+    JSON.stringify({
+      text: 'x y z', type: 'preference', source: 'user', pin_status, schema_version: version,
+      reasoning: 'why', scope: 'work', agent_name: 'John', embedding_model_id: 'harrier-640',
+    });
+  const run = async (stored: string, to: 'pinned' | 'active') => {
+    let written: Record<string, unknown> = {};
+    const deps = makeDeps({
+      async fetchFactById(id: string) {
+        return { ...makeFact(id, stored), createdAt: '1e20' };
+      },
+      encryptBlob: (pt: string) => {
+        written = JSON.parse(pt);
+        return Buffer.from(pt).toString('hex');
+      },
+    });
+    return { result: await executePinOperation('old-id', to, deps), written };
+  };
+
+  test.each([undefined, '1.1'])('schema_version %s: pin keeps the fields', async (version) => {
+    const { result, written } = await run(blob(version), 'pinned');
+    expect(result.error).toBeUndefined();
+    expect(written).toMatchObject({ reasoning: 'why', scope: 'work', agent_name: 'John', embedding_model_id: 'harrier-640' });
+  });
+
+  test.each([undefined, '1.1'])('schema_version %s: unpin sees the pin', async (version) => {
+    const { result } = await run(blob(version, 'pinned'), 'active');
+    expect(result.idempotent).toBeFalsy();
+    expect(result.confirmation_required).toBe('pinned_unpin');
+  });
+});

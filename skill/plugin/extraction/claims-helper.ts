@@ -359,8 +359,34 @@ export interface BuildV1ClaimBlobInput {
  */
 export function publicDate(createdAt: string | undefined, now: string): string {
   const seconds = Number(createdAt);
-  return Number.isFinite(seconds) && seconds > 0 ? new Date(seconds * 1000).toISOString() : now;
+  // 8.64e12 seconds is the last instant a Date can hold.
+  return seconds > 0 && seconds <= 8.64e12 ? new Date(seconds * 1000).toISOString() : now;
 }
+
+/**
+ * Is this a v1 blob, for a rewrite (pin, unpin, retype, set_scope)? `text` plus
+ * a `schema_version` of "1.x", or none at all with a v1 `type`: the Rust core
+ * leaves the version out when it is "1.0".
+ */
+export function isV1RewriteBlob(obj: unknown): boolean {
+  const blob = obj as { text?: unknown; type?: unknown; schema_version?: unknown } | null;
+  if (typeof blob?.text !== 'string' || typeof blob.type !== 'string') return false;
+  if (blob.schema_version === undefined || blob.schema_version === null) return isValidMemoryType(blob.type);
+  return typeof blob.schema_version === 'string' && blob.schema_version.startsWith('1.');
+}
+
+/** Type codes of v0 short-key blobs (`c`). Same table as the MCP server's `cMap`. */
+export const V0_CATEGORY_TO_V1_TYPE: Record<string, MemoryType> = {
+  fact: 'claim',
+  claim: 'claim',
+  ctx: 'claim',
+  dec: 'claim',
+  pref: 'preference',
+  rule: 'directive',
+  goal: 'commitment',
+  epi: 'episode',
+  sum: 'summary',
+};
 
 /**
  * What a rewrite of an existing fact (pin, unpin, retype, set_scope) must keep
@@ -381,7 +407,7 @@ export function readCarriedFields(
     blob?.metadata && typeof blob.metadata === 'object' && !Array.isArray(blob.metadata)
       ? (blob.metadata as Record<string, unknown>)
       : undefined;
-  if (str(blob?.schema_version)?.startsWith('1.')) {
+  if (isV1RewriteBlob(blob)) {
     return {
       createdAt: str(blob.created_at),
       expiresAt: str(blob.expires_at),
@@ -526,7 +552,7 @@ export interface V1BlobReadResult {
 export function readV1Blob(decrypted: string): V1BlobReadResult | null {
   try {
     const decodedBlob = JSON.parse(decrypted) as Record<string, unknown>;
-    if (typeof decodedBlob.schema_version !== 'string' || !decodedBlob.schema_version.startsWith('1.')) {
+    if (!isV1RewriteBlob(decodedBlob)) {
       return null;
     }
 

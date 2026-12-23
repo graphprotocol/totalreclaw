@@ -25,6 +25,7 @@ CONFIG.serverUrl = 'https://relay.test';
 CONFIG.pageSize = 50;
 
 const { searchSubgraph, searchSubgraphBroadened, fetchFactById, fetchFactByIdAnyState } = await import('./subgraph-search.js');
+const { getDigestRecencyProbe } = await import('../digest/digest-sync.js');
 const { confirmIndexed } = await import('./confirm-indexed.js');
 const { ownPayloadId, toPayloadId, lookupIds, byPayloadId } = await import('./fact-ids.js');
 const { executePinOperation } = await import('../memory/pin.js');
@@ -279,6 +280,10 @@ for (const mode of ['V1', 'V2'] as Mode[]) {
       eq(hits.map((h) => h.id), [ID], tag('searchSubgraph returns payload ids'));
       const broad = await searchSubgraphBroadened(OWNER, 10);
       eq(broad.map((h) => h.id), [ID], tag('searchSubgraphBroadened returns payload ids'));
+      // #954: the digest leaves its own row out by id, so both reads need one form.
+      const probe = await getDigestRecencyProbe(OWNER, '', { searchSubgraphBroadened });
+      check(probe.maxCreatedAt > 0, tag('digest probe sees the row'));
+      eq(probe.excluding(hits[0].id).maxCreatedAt, 0, tag('digest probe excludes a row by the id of the other search'));
 
       for (const [label, input] of [
         ['bare', ID],

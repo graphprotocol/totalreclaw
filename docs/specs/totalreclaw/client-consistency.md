@@ -236,7 +236,8 @@ A rewrite makes a new claim that supersedes the old one. Only the requested fiel
 - Keep `metadata`, `expires_at` and `agent_name`. A memory without `agent_name` stays without one.
 - The new row's outer protobuf timestamp is the old row's `createdAt` from the subgraph, or now if it has none. Never the date from the encrypted blob: the outer field is plaintext on chain, and the blob date can be an older one (a queued or imported fact).
 - The tombstone keeps the time of the write. The block `timestamp` says when the change happened; use it for "what is new" questions such as digest staleness.
-- Readers ignore `expires_at` while a memory is pinned.
+- No client enforces `expires_at` yet. A reader that does must ignore it while a memory is pinned.
+- A rewrite reads any v1 blob: `text` plus `schema_version` "1.x", or no `schema_version` and a v1 `type` (the Rust core leaves "1.0" out). Pre-v1 short type codes map as in `mcp/src/tools/retype.ts`. `embedding_model_id` is kept too.
 
 ### Session Debrief
 

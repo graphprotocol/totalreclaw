@@ -647,6 +647,48 @@ const outerTimestamp = (p: Buffer): string => p.subarray(4 + p[1], 4 + p[1] + p[
   }
 }
 
+// ── #954: pre-v1 rewrites keep the type, the pin and do not raise the source ──
+{
+  const codes: Array<[string, string]> = [
+    ['fact', 'claim'], ['claim', 'claim'], ['ctx', 'claim'], ['dec', 'claim'], ['pref', 'preference'],
+    ['rule', 'directive'], ['goal', 'commitment'], ['epi', 'episode'], ['sum', 'summary'],
+  ];
+  for (const [code, type] of codes) {
+    const deps = buildMockDeps({
+      existingV1Blob: JSON.stringify({ t: 'x y z', c: code, i: 7, st: 'p', sa: 'openclaw-plugin' }),
+    });
+    const r = await setScope('src-954', 'work', deps);
+    assert(r.success === true, `#954 v0 ${code}: success`);
+    const out = JSON.parse(decodePayload(deps._captured.payloads![1]));
+    assert(out.type === type, `#954 v0 ${code}: type is ${type} (got ${out.type})`);
+    assert(out.pin_status === 'pinned', `#954 v0 ${code}: pin kept`);
+    assert(out.source === 'user-inferred', `#954 v0 ${code}: unknown source is user-inferred (got ${out.source})`);
+  }
+}
+
+// ── #954: a v1 blob without schema_version (Rust core leaves "1.0" out) ──────
+{
+  const source = JSON.stringify({
+    id: 'src-954', text: 'I prefer PostgreSQL over MySQL', type: 'preference', source: 'user',
+    scope: 'work', volatility: 'stable', reasoning: 'it has JSONB', created_at: '2025-01-02T03:04:05.000Z',
+    expires_at: '2030-01-01T00:00:00.000Z', agent_name: 'John', metadata: { session_id: 's' },
+    entities: [{ name: 'PostgreSQL', type: 'tool' }],
+  });
+  for (const op of ['retype', 'set_scope'] as const) {
+    const deps = buildMockDeps({ existingV1Blob: source });
+    const r = op === 'retype'
+      ? await retype('src-954', 'claim', deps)
+      : await setScope('src-954', 'health', deps);
+    assert(r.success === true, `#954 no schema_version ${op}: success (${r.error})`);
+    if (!r.success) continue;
+    const out = JSON.parse(decodePayload(deps._captured.payloads![1]));
+    assert(out.reasoning === 'it has JSONB' && out.volatility === 'stable', `#954 no schema_version ${op}: fields kept`);
+    assert(out.created_at === '2025-01-02T03:04:05.000Z', `#954 no schema_version ${op}: created_at kept`);
+    assert(out.expires_at === '2030-01-01T00:00:00.000Z' && out.agent_name === 'John', `#954 no schema_version ${op}: expiry and name kept`);
+    assert(out.metadata?.session_id === 's' && out.entities?.[0]?.name === 'PostgreSQL', `#954 no schema_version ${op}: metadata and entities kept`);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------

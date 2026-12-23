@@ -17,6 +17,7 @@ import {
   publicDate,
   mapTypeToCategory,
   readV1Blob,
+  isV1RewriteBlob,
   type PinStatus,
 } from '../extraction/claims-helper.js';
 import {
@@ -170,12 +171,7 @@ export function parseBlobForPin(decrypted: string): ParsedBlob {
 
   // v1 payload (plugin v3.0.0+): long-form fields + schema_version "1.x".
   // Preserve the v1 structure so the pin path can emit v1 on output.
-  if (
-    typeof parsed.text === 'string' &&
-    typeof parsed.type === 'string' &&
-    typeof parsed.schema_version === 'string' &&
-    parsed.schema_version.startsWith('1.')
-  ) {
+  if (isV1RewriteBlob(parsed)) {
     const v1 = readV1Blob(decrypted);
     if (v1) {
       // Current status = pinStatus if present, else active.
