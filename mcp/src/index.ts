@@ -141,7 +141,7 @@ import {
   readClaimFromBlob,
   blobIsPinned,
 } from './claims-helper.js';
-import { parseAllowSensitive, screenExplicit, logLabel } from './pii.js';
+import { parseAllowSensitive, screenExplicit } from './pii.js';
 import { ForgottenGate, ForgottenList, checkWrite, mayForget, mustDrop } from './forget/guard.js';
 import { isForgotten, prepareSummary, sendFactGroups, submitRewrite, type FactGroup, type SummaryDeps } from './forget/write-path.js';
 import { completeForget, createSerial, type SweepCore } from './forget/sweep.js';
@@ -1072,7 +1072,6 @@ async function handleRememberSubgraph(
   const confirmToken = input?.confirm_token;
   const blockedResults: Array<{ index: number; result: Record<string, unknown> }> = [];
   const screenedItems: typeof textsToStore = [];
-  const itemLogText = new Map<(typeof textsToStore)[number], string>();
   // #934: what this process forgot must not come back. The explicit path asks
   // first (before the screen, so that two confirmations cannot loop); the
   // poller path is checked in the loop below.
@@ -1099,7 +1098,6 @@ async function handleRememberSubgraph(
       blockedResults.push({ index: itemIndex, result: { success: false, fact_id: '', action: 'skipped', ...screened.notice } });
     } else {
       screenedItems.push(item);
-      itemLogText.set(item, logLabel(item.text, screened.decision));
     }
   }
   if (screenedItems.length === 0) {
@@ -1258,7 +1256,6 @@ async function handleRememberSubgraph(
                 embedding,
                 force: item.force,
                 replaces: itemReplaces,
-                logLabel: itemLogText.get(item),
               },
               input?.confirm_token,
               getStoreDedupThreshold(),
@@ -1412,8 +1409,8 @@ async function handleRememberSubgraph(
       } catch (crErr) {
         // detectAndResolveContradictions is supposed to never throw — if it
         // does, we log and continue with pre-Phase-2 behaviour.
-        const msg = crErr instanceof Error ? crErr.message : String(crErr);
-        console.error(`Contradiction detection failed (proceeding with store): ${msg}`);
+        const name = crErr instanceof Error ? crErr.name : typeof crErr;
+        console.error(`Contradiction detection failed (proceeding with store): ${name}`);
       }
 
       if (contradictionSkipNew) {
