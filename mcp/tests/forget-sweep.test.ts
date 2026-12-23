@@ -4,6 +4,7 @@
  * decrypt.
  */
 
+import { RelayBusyError } from '../src/subgraph/relay-busy';
 import { RpcRequestError, TimeoutError } from 'viem';
 import { buildV1ClaimBlob } from '../src/claims-helper';
 import { ForgottenList, type ForgottenEntry } from '../src/forget/guard';
@@ -893,7 +894,48 @@ describe('a batch that is not written', () => {
     expect(out.remaining.map((r) => r.id).sort()).toEqual(['b-copy', 'd-crystal']);
     expect(out.also_removed).toEqual([]);
     expect(out.rewritten).toEqual([]);
-    expect(out.user_note).toContain('still mention it');
+    // rc.2: "still mention it"; later cores: "may also mention it".
+    expect(out.user_note).toMatch(/some other memories .*mention it/);
+  });
+
+  test('a busy service: one send, retry_after, the target stays', async () => {
+    const busy = new RelayBusyError(3600, 'http://relay.invalid');
+    const f = fake(vault(), { results: [busy] });
+    const out = await forget(f, { id: 'a-target' });
+    expect(out).toMatchObject({ deleted: false, reason: 'write_failed', retry_after: 3600 });
+    expect(f.submits).toHaveLength(1);
+    expect(f.list.size).toBe(0);
+  });
+
+  test('a 503 on the send: unknown, with when to look again', async () => {
+    const busy = markUserOpSent(new RelayBusyError(600, 'http://relay.invalid', 503)) as Error;
+    const f = fake(vault(), { results: [busy] });
+    const out = await forget(f, { id: 'a-target' });
+    expect(f.submits).toHaveLength(1);
+    expect(out).toMatchObject({ deleted: false, reason: 'write_unknown', retry_after: 600 });
+  });
+
+  test('refused, then busy for the target alone: retry_after is kept', async () => {
+    const f = fake(vault(), { results: [rpcError(), new RelayBusyError(600, 'http://relay.invalid')] });
+    const out = await forget(f, { id: 'a-target' });
+    expect(f.submits).toHaveLength(2);
+    expect(out).toMatchObject({ deleted: false, reason: 'write_failed', retry_after: 600 });
+  });
+
+  const summaryAndDigest = () => [
+    row('d-crystal', crystalBlob('d-crystal')),
+    row('e-digest', JSON.stringify({ c: 'dig', t: 'digest', d: {} })),
+  ];
+  const later = () => new RelayBusyError(600, 'http://relay.invalid');
+
+  test.each<[string, () => Error[], string]>([
+    ['busy at once', () => [later()], 'write_failed'],
+    ['refused, then busy for the target alone', () => [rpcError(), later()], 'write_failed'],
+    ['not confirmed', () => [markUserOpSent(later()) as Error], 'write_unknown'],
+  ])('a summary target, removed alone, %s: retry_after', async (_name, results, reason) => {
+    const f = fake(summaryAndDigest(), { results: results() });
+    const out = await forget(f, { id: 'd-crystal' });
+    expect(out).toMatchObject({ deleted: false, reason, retry_after: 600 });
   });
 
   test('refused for the allowance: reason quota, also when the target alone is refused', async () => {
@@ -932,5 +974,101 @@ describe('a batch that is not written', () => {
     expect(out).toMatchObject({ deleted: false, complete: false, reason: 'write_unknown', writes_used: 0 });
     expect(out.user_note).toBe('I could not confirm the removal. Ask me again in a minute.');
     expect(f.list.size).toBe(1);
+  });
+});
+
+// Core after 2.9.0-rc.2 can name a summary in `rewrite` and, with the cleaned
+// text, in `remaining`. rc.2 never does, so the fake adds it: both cores run
+// the same tests.
+describe('a cleaned summary that is also in remaining (#934)', () => {
+  const CLEANED = 'They also booked a dentist visit in May.';
+  const OLD = JSON.parse(crystalBlob('d-crystal')).text as string;
+  const both: SweepCore = {
+    ...core,
+    planForgetSweep: (target, active, rows) => {
+      const plan = JSON.parse(core.planForgetSweep(target, active, rows));
+      for (const r of plan.rewrite as Array<{ id: string; blob: string }>) {
+        if (plan.remaining.some((x: { id: string }) => x.id === r.id)) continue;
+        plan.remaining.push({ id: r.id, text: JSON.parse(r.blob).text, kind: 'summary', pinned: false });
+      }
+      return JSON.stringify(plan);
+    },
+  };
+  const listed = (out: SweepOutcome) => out.remaining.map((r) => [r.id, r.text]).sort();
+  const successor = () =>
+    crystalBlob('n-clean', {
+      superseded_by: 'd-crystal',
+      text: CLEANED,
+      metadata: { subtype: 'session_crystal', session_id: 'sess-1', topics_discussed: ['dentist'] },
+    });
+  const own = (over: Partial<SweepDeps>) => {
+    const f = fake([row('a-target', factBlob('a-target', SCUBA))], { core: both, ...over });
+    f.recent = [row('d-crystal', crystalBlob('d-crystal'))];
+    return f;
+  };
+
+  test('written: listed once, under the id it has now', async () => {
+    const f = fake(vault(), { core: both });
+    const out = await forget(f, { id: 'a-target' });
+    expect(out.rewritten.map((r) => r.new_id)).toEqual(['new-1']);
+    expect(listed(out)).toEqual([['new-1', CLEANED]]);
+    expect(out).toMatchObject({ deleted: true, complete: false, reason: 'remaining', remaining_count: 1 });
+  });
+
+  test('cleaned by an earlier forget: listed once, under the id of that copy', async () => {
+    const f = fake([...vault(), row('n-clean', successor())], { core: both });
+    const out = await forget(f, { id: 'a-target' });
+    expect(out.rewritten.map((r) => r.new_id)).toEqual(['n-clean']);
+    expect(listed(out)).toEqual([['n-clean', CLEANED]]);
+  });
+
+  test('batch refused: listed once, with the text it still has', async () => {
+    const f = fake(vault(), { core: both, results: [rpcError()] });
+    const out = await forget(f, { id: 'a-target' });
+    expect(listed(out)).toEqual([['b-copy', SCUBA], ['d-crystal', OLD]]);
+    expect(out).toMatchObject({ reason: 'write_failed', remaining_count: 2 });
+  });
+
+  test('cleaned by an earlier forget, batch refused: the old id with the old text, once', async () => {
+    const f = fake([...vault(), row('n-clean', successor())], { core: both, results: [rpcError()] });
+    const out = await forget(f, { id: 'a-target' });
+    // The batch only removed the old one: no second copy was sent.
+    expect(f.submits[0].map((p) => p.id)).not.toContain('new-1');
+    expect(listed(out)).toEqual([['b-copy', SCUBA], ['d-crystal', OLD]]);
+    expect(out).toMatchObject({ reason: 'write_failed', remaining_count: 2, rewritten: [] });
+  });
+
+  test('its cleaned copy is under way: listed once, with the text it still has', async () => {
+    const f = fake(vault(), { core: both });
+    f.pending = [row('n-maybe', successor())];
+    const out = await forget(f, { id: 'a-target' });
+    expect(listed(out).filter(([id]) => id === 'd-crystal')).toEqual([['d-crystal', OLD]]);
+    expect(new Set(out.remaining.map((r) => r.id)).size).toBe(out.remaining.length);
+    expect(out.remaining_count).toBe(out.remaining.length);
+  });
+
+  test('its state cannot be read: listed once, with the text it still has', async () => {
+    const out = await forget(own({ removedElsewhere: async () => { throw new Error('read failed'); } }), { id: 'a-target' });
+    expect(listed(out)).toEqual([['d-crystal', OLD]]);
+  });
+
+  test('it cannot be rewritten: listed once, with the text it still has', async () => {
+    const f = fake(vault(), { core: both });
+    f.deps.crypto.encryptBlob = () => { throw new Error('encrypt failed'); };
+    const out = await forget(f, { id: 'a-target' });
+    expect(listed(out)).toEqual([['d-crystal', OLD]]);
+  });
+
+  test('deleted on another device: not listed', async () => {
+    const out = await forget(own({ removedElsewhere: async () => true }), { id: 'a-target' });
+    expect(out).toMatchObject({ complete: true, remaining: [], remaining_count: 0 });
+  });
+
+  test('nothing is left of it after the whole list: removed, not listed', async () => {
+    const f = fake(vault(), { core: both });
+    f.list.add({ id: 'earlier', text: 'User booked a dentist visit' });
+    const out = await forget(f, { id: 'a-target' });
+    expect(out.rewritten).toEqual([expect.objectContaining({ id: 'd-crystal', new_id: null })]);
+    expect(out).toMatchObject({ complete: true, remaining: [], remaining_count: 0 });
   });
 });
