@@ -1767,7 +1767,11 @@ def _finalize_one_conversation(state: "PluginState", deadline: Optional[float] =
             return eligible
     started = _clock()
     try:
-        _session_debrief(state, stored_fact_texts=stored_fact_texts)
+        # The pin check ends with the finalize budget; what it cannot check waits.
+        _session_debrief(
+            state, stored_fact_texts=stored_fact_texts,
+            pin_deadline=time.monotonic() + max(0.0, deadline - _clock()),
+        )
         if eligible:
             _stage_seconds["crystal"] = max(_stage_seconds.get("crystal", 0.0), _clock() - started)
     except Exception as e:
