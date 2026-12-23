@@ -549,6 +549,56 @@ def test_a_value_split_over_two_summary_entries_costs_that_list_only() -> None:
     assert meta == {"lessons": [], "open_threads": ["book", "pay"]}
 
 
+def test_a_value_split_over_the_summary_text_and_an_entry_blocks_the_summary() -> None:
+    result, _ = pii.screen_summary("User reset the door PIN code", {"key_outcomes": ["4821"]})
+    assert result.decision == "block"
+    assert result.category == "password"
+    result, _ = pii.screen_summary("User reset the door PIN code", {"key_outcomes": ["done"]})
+    assert result.is_allow
+
+
+def test_a_filter_that_fails_on_the_joined_summary_is_not_a_pass(monkeypatch) -> None:
+    def fake(text: str) -> pii.PiiResult:
+        if "alpha" in text and "beta" in text:
+            return pii.PiiResult(decision="flag", category=pii.FILTER_ERROR_CATEGORY)
+        return pii.PiiResult(decision="allow")
+
+    monkeypatch.setattr(pii, "check", fake)
+    result, _ = pii.screen_summary("alpha", {"lessons": ["beta"]})
+    assert (result.decision, result.category) == ("flag", pii.FILTER_ERROR_CATEGORY)
+
+
+def test_a_merely_flagged_joined_summary_is_stored(monkeypatch) -> None:
+    def fake(text: str) -> pii.PiiResult:
+        if "alpha" in text and "beta" in text:
+            return pii.PiiResult(decision="flag", category="government_id")
+        return pii.PiiResult(decision="allow")
+
+    monkeypatch.setattr(pii, "check", fake)
+    result, meta = pii.screen_summary("alpha", {"lessons": ["beta"]})
+    assert result.is_allow and meta == {"lessons": ["beta"]}
+
+
+def test_a_filter_that_fails_on_one_entry_drops_that_entry(monkeypatch) -> None:
+    def fake(text: str) -> pii.PiiResult:
+        if "boom" in text:
+            return pii.PiiResult(decision="flag", category=pii.FILTER_ERROR_CATEGORY)
+        return pii.PiiResult(decision="allow")
+
+    monkeypatch.setattr(pii, "check", fake)
+    result, meta = pii.screen_summary("Planned the trip.", {"lessons": ["book", "boom", "pay"]})
+    assert result.is_allow
+    assert meta == {"lessons": ["book", "pay"]}
+
+
+def test_a_summary_session_id_is_dropped_only_on_a_clear_match() -> None:
+    hex_id = "ab" * 32  # flagged, not blocked: a real id can look like this
+    _, meta = pii.screen_summary("Planned the trip.", {"session_id": CARD})
+    assert "session_id" not in meta
+    _, meta = pii.screen_summary("Planned the trip.", {"session_id": hex_id})
+    assert meta == {"session_id": hex_id}
+
+
 class TestImportDropsSensitive:
     @pytest.fixture(autouse=True)
     def _emb(self, monkeypatch):
@@ -593,6 +643,20 @@ class TestImportDropsSensitive:
         meta = client.remember.call_args.kwargs["extra_metadata"]
         assert meta == {**kept["extra_metadata"], "topics_discussed": ["travel"]}
         assert len(kept["extra_metadata"]["topics_discussed"]) == 3, "the input is not changed"
+
+    async def test_an_imported_summary_is_read_together_with_its_entries(self) -> None:
+        from totalreclaw.import_engine import ImportEngine
+
+        client = _import_client()
+        # An imported Crystal: the title is the text, the narrative a single field.
+        split = {"text": "Trip to Porto", "importance": 8, "fact_type": "summary", "extra_metadata": {
+            "subtype": "session_crystal", "session_title": "Trip to Porto",
+            "session_summary": "User reset the door PIN code", "topics_discussed": ["4821"],
+        }}
+        engine = ImportEngine(client=client)
+        stored, _, dups, _ = await engine._store_facts_chunked([split])
+        assert (stored, dups, sum(engine._sensitive.values())) == (0, 0, 1)
+        client.remember.assert_not_called()
 
     async def test_chunk_extraction_path_drops_card_fact(self, caplog) -> None:
         from tests.test_import_crystals import _GEMINI_ONE_CONVO
@@ -709,6 +773,33 @@ class TestAutomaticPathsStoreOnlyAllow:
         assert call.args[0] == "Planned the Porto trip."
         assert call.kwargs["extra_metadata"][field] == ["first", "last"]
         assert item not in caplog.text
+
+    def _debrief(self, crystal: Crystal, **kwargs):
+        from totalreclaw.agent.lifecycle import session_debrief
+
+        client = _batch_client()
+        state = _plugin_state(client)
+        for i in range(8):
+            state.add_message("user" if i % 2 == 0 else "assistant", f"trip planning turn {i}")
+
+        async def fake_generate(*args, **kw):
+            return crystal
+
+        with patch("totalreclaw.agent.lifecycle.generate_crystal", new=fake_generate):
+            return session_debrief(state, stored_fact_texts=[], **kwargs), client
+
+    def test_session_debrief_skips_a_value_split_over_narrative_and_entry(self) -> None:
+        ids, client = self._debrief(Crystal(narrative="User reset the door PIN code", key_outcomes=["4821"]))
+        assert ids == []
+        client.remember.assert_not_called()
+
+    def test_session_debrief_leaves_out_a_blocked_session_id(self, caplog) -> None:
+        caplog.set_level(logging.INFO)
+        ids, client = self._debrief(Crystal(narrative="Planned the Porto trip."), session_id=CARD)
+        assert ids == ["crystal-id-1"]
+        assert "session_id" not in client.remember.call_args.kwargs["extra_metadata"]
+        assert "session id left out (category=payment_card)" in caplog.text
+        assert CARD not in caplog.text
 
     def test_session_debrief_stores_clean_crystal(self) -> None:
         from totalreclaw.agent.lifecycle import session_debrief

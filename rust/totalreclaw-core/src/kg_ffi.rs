@@ -23,6 +23,7 @@ use crate::feedback_log;
 pub struct DetectContradictionsItem {
     pub claim: claims::Claim,
     pub id: String,
+    #[serde(deserialize_with = "crate::reranker::vector_or_empty")]
     pub embedding: Vec<f32>,
 }
 
