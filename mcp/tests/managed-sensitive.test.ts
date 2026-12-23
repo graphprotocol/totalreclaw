@@ -95,7 +95,11 @@ test('debrief: a sensitive list entry never reaches the prepared memory', async 
 
 test('debrief: a sensitive item of facts[] is reported, the others go on', async () => {
   const out = await call(h.handleDebriefSubgraph, { facts: [{ text: `card is ${CARD}` }, { text: 'User moved to Porto' }] });
-  expect(out.results).toMatchObject([{ success: false, index: 0, blocked: 'sensitive' }]);
+  // The preparation of the other one fails here, so it is reported too.
+  expect(out.results).toMatchObject([
+    { success: false, index: 0, blocked: 'sensitive' },
+    { success: false, index: 1, error: expect.stringContaining('not stored') },
+  ]);
   expect(prepared.map((b) => JSON.parse(b).text)).toEqual(['User moved to Porto']);
 });
 
