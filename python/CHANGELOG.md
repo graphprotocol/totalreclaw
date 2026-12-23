@@ -52,6 +52,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A save that did not get an answer is checked against the forgotten list before it is sent again (#934).**
+- **More forget fixes (#934).** A memory that ends in half an emoji can be forgotten. One unreadable entry in the forgotten list no longer switches the check off for the others. A summary that is still being saved is not reported as "not found" by a second forget. The answer never names the forgotten text as "not stored", lists each memory once, and says how many old entries a full forgotten list (500) drops.
 - **A `USER.md` edit that changes only punctuation, case or spaces no longer removes a similar memory.** The same holds for `MEMORY.md`.
 - **Every Hermes write path now checks the forgotten list directly before it writes (#934).** Auto-extraction, queued writes, session summaries, imports, the built-in memory copy, internal notes, recrystallize and `totalreclaw_remember`. A session summary is cleaned first. A note about a forget request is not stored. Internal writes never take an entry off the forgotten list. Recrystallize does not touch a session that holds a matching fact, and lists it by id, also in the dry run; the other sessions run. A queued fact that is already on chain is removed only when it restates a forgotten one. Forgetting itself still removes one memory. Needs a `totalreclaw-core` with the #934 functions: with an older one the client does not load. The import summary counts these facts with the ones already stored.
 - **When a text holds more than three forgotten facts, the question says how many (#934).** The answer lists one of them and `restates_total`; a yes takes only the listed one off the forgotten list.

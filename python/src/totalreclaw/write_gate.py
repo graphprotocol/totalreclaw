@@ -288,8 +288,9 @@ def decide_write(
 # Recent-write ledger
 # ---------------------------------------------------------------------------
 
-#: How long the blob of a write that was never sent stays.
-UNSENT_TTL_SECONDS = 24 * 3600
+#: How long the blob of a write stays: a lost one can be sent again for a day
+#: (userop.STALE_MAX_AGE_S), counted from after the send, hence the extra hour.
+UNSENT_TTL_SECONDS = 25 * 3600
 #: Stored writes whose blob is kept until the subgraph lists them.
 BLOB_MAX_ENTRIES = 2000
 BLOB_PRUNE_SECONDS = 1.0
@@ -408,11 +409,10 @@ class RecentWriteLedger:
             # way must stay known, or a forget calls itself complete.
             over = len(self._blobs) - len(self._unsent & self._blobs.keys()) - BLOB_MAX_ENTRIES
             for key in list(self._blobs):
-                ttl = self._ttl
-                if key in self._unsent:
-                    if key not in self._claimed:  # a re-send can follow, and must be blockable
-                        ttl = UNSENT_TTL_SECONDS
-                elif over > 0:
+                # An accepted write can be lost and sent again for a day
+                # (userop.STALE_MAX_AGE_S): a forget must know it until then.
+                ttl = UNSENT_TTL_SECONDS
+                if key not in self._unsent and over > 0:
                     over -= 1
                     ttl = 0
                 if self._blobs[key][0] <= now - ttl:
@@ -514,7 +514,26 @@ class RecentWriteLedger:
             if (ids & self._blocked or ids & self._forgetting
                     or ids & self._forgotten.keys()):
                 return False
+            again = [self._blobs[i][2] for i in ids & self._claimed if i in self._blobs]
+        # A second send: the list may have changed since, also by another process.
+        if again and self._restates_forgotten(again):
+            return False
+        with self._lock:
             self._claimed.update(i for i in fact_ids if i in self._blobs)
+            return True
+
+    def _restates_forgotten(self, blobs: list[str]) -> bool:
+        entries = self.forget_list.entries() if getattr(self, "forget_list", None) else []
+        if not entries:
+            return False
+        try:
+            import totalreclaw_core
+
+            return bool(json.loads(totalreclaw_core.rows_hits(
+                json.dumps([{"id": str(n), "blob": b} for n, b in enumerate(blobs)]), json.dumps(entries)
+            )))
+        except Exception as e:  # not sent
+            logger.warning("forget check of a re-send failed (%s)", type(e).__name__)
             return True
 
     def block(self, fact_ids: Iterable[str]) -> set[str]:

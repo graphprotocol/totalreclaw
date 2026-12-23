@@ -42,7 +42,8 @@ from .crypto import (
     generate_content_fingerprint,
 )
 from .embedding import get_embedding_dims
-from .forget_guard import ForgetLedger
+from . import userop
+from .forget_guard import ForgetLedger, _whole
 from .operations import _has_raw_pin_sentinel, live_decay_score
 from .protobuf import (
     PROTOBUF_VERSION_V4,
@@ -73,8 +74,8 @@ _ROWS_HITS_CHUNK = 200
 #: Calls in one forget batch, the limit core plans a fact forget with.
 _MAX_CALLS = 15
 _LIST_FULL_NOTE = (
-    " The forget list is full: tell the user that the oldest forgotten memory can"
-    " be saved again from a later conversation."
+    " The forget list is full: tell the user that the {n} oldest forgotten memories"
+    " can be saved again from a later conversation."
 )
 
 _ROWS_QUERY = """
@@ -111,6 +112,9 @@ _SUMMARY_NOTE = (
     " A session summary in `remaining` was not changed. If the user wants, forget "
     "that summary as a whole by its id."
 )
+
+#: A summary target leaves no forget-list entry, so the same id finds nothing more.
+_BY_ID_NOTE = " Forget each memory listed in `remaining` by its own id."
 
 _NOT_STORED_NOTE = (
     " What is in `not_stored` was being saved at the same time and was not "
@@ -525,7 +529,10 @@ async def _forget(
     # What the subgraph does not list yet, and not what it still lists although
     # this process removed it.
     gone = writes.forgotten_ids()
-    rows = {i: r for i, r in rows.items() if i not in gone}
+    # One id with two contents is listed as unreadable and not touched: a
+    # removal could hit the other one.
+    unreadable |= conflicts
+    rows = {i: r for i, r in rows.items() if i not in gone and i not in conflicts}
     unreadable -= gone
     listed_ids = set(rows)
     # A target with a stub blob has no text and no known pin state.
@@ -533,7 +540,7 @@ async def _forget(
     if fact_id not in gone and fact_id not in rows and fact_id in on_chain:
         unreadable.add(fact_id)
     for new_id, blob, timestamp in writes.blobs():
-        if new_id not in rows and new_id not in gone:
+        if new_id not in rows and new_id not in gone and new_id not in conflicts:
             rows[new_id] = _Row(blob, None, timestamp)
     own = {item["id"]: item for item in writes.candidates()}
     for new_id, item in own.items():
@@ -565,7 +572,11 @@ async def _forget(
     # A target the vault does not list counts only when a confirmed write of
     # this process put it in the write ledger (as before #934): after a switch
     # of subgraph, a row that is merely not listed must not be removed.
-    target = rows.get(fact_id) if fact_id in listed_ids or fact_id in own else None
+    # So does one that was accepted and is not mined: it can be sent again.
+    accepted = {
+        i for rec in userop.pending_records(client._wallet_address) for i in rec.fact_ids
+    } - set(pending)
+    target = rows.get(fact_id) if fact_id in listed_ids or fact_id in own or fact_id in accepted else None
     saved = _ledger_entry(ledger, fact_id)
     known = saved or writes.kept_target(fact_id)
     if fact_id in unreadable:
@@ -586,7 +597,8 @@ async def _forget(
             return notice
 
     summary = held is not None and row_kind(held.blob) != "fact"
-    added = full = False
+    added = False
+    dropped = 0  # old entries the full forget list loses
     ledger_ok = True
     entry: Optional[dict] = None
     plan: dict = {
@@ -615,13 +627,15 @@ async def _forget(
             })
         del plan["tombstone"][_MAX_CALLS:]
     else:
-        text = held.text if held else known["text"]
+        # Half an emoji is replaced: core refuses a text that holds one.
+        text = _whole(held.text if held else known["text"])
         embedding = held.embedding if held else None
         embedding = embedding or (known or {}).get("embedding")
         if not text.strip():
             return _nothing_removed(fact_id, "unreadable")
         added = saved is None
-        full = added and ledger is not None and len(ledger.entries()) >= ledger.MAX_ENTRIES
+        if added and ledger is not None:
+            dropped = max(len(ledger.entries()) + 1 - ledger.MAX_ENTRIES, 0)
         ledger_ok = _ledger_add(ledger, fact_id, text, embedding)
         entry = {"id": fact_id, "text": text}
         if embedding:
@@ -654,8 +668,10 @@ async def _forget(
         if waiting_target is not None:
             hits.add(fact_id)
         sent_hits = {i: pending[i] for i in writes.block(hits)}
-        stopped = [pending[i].text for i in hits if i not in sent_hits]
-        mixed = _not_plain_copies(entry, {i: pending[i] for i in hits if i not in sent_hits})
+        # The target's own text is not named: the user asked to forget it.
+        others = [i for i in hits if i not in sent_hits and i != fact_id]
+        stopped = [pending[i].text for i in others]
+        mixed = _not_plain_copies(entry, {i: pending[i] for i in others})
     # A summary whose replacement may still land: neither removed nor written
     # again, or it could end up twice, or not at all.
     may_replace = {_superseded_by(r.blob) for r in pending.values()}
@@ -698,6 +714,11 @@ async def _forget(
         payloads += [encode_tombstone_protobuf(item["id"], client._wallet_address), payload]
 
     under_way = fact_id in sent_hits  # the target itself may still be stored
+    if under_way and fact_id in tombstones:
+        # A removal now could be applied before the row it removes, and would
+        # mark it as gone for this process.
+        tombstones.remove(fact_id)
+        payloads = payloads[1:]
     removed = list(dict.fromkeys(tombstones + list(replaced) + [fact_id]))
     failure: Optional[str] = None
     sent = 0
@@ -758,26 +779,37 @@ async def _forget(
     if not deleted and added and failure != "write_unknown" and not under_way:
         ledger.release_ids([fact_id])
 
-    remaining = [dict(r) for r in plan["remaining"]]
-    listed = {r["id"] for r in remaining}
+    # By id, so that each is listed once: core can name a summary in `rewrite`
+    # and also in `remaining`.
+    remaining = {r["id"]: dict(r) for r in plan["remaining"]}
+    for old, (new_id, blob, _, _) in done_rewrites.items():
+        if remaining.pop(old, None) is not None:  # the cleaned copy still is listed
+            remaining[new_id] = {
+                "id": new_id, "text": read_claim_from_blob(blob).get("text") or "",
+                "kind": row_kind(blob), "pinned": rows[old].pinned,
+            }
+    for old in done:
+        if remaining.pop(old, None) is None:
+            continue
+        # Its replacement was written by an earlier attempt: list that one.
+        for i, r in rows.items():
+            if i not in gone_now and _superseded_by(r.blob) == old:
+                remaining[i] = {"id": i, "text": r.text, "kind": row_kind(r.blob), "pinned": r.pinned}
     if failure is not None:
         # What the plan would have removed or cleaned is still there.
         for other in tombstones + list(replaced):
             row = rows.get(other)
-            if other == fact_id or other in gone_now or other in listed or row is None:
+            if other == fact_id or other in gone_now or other in remaining or row is None:
                 continue
             kind = row_kind(row.blob)
-            remaining.append({
+            remaining[other] = {
                 "id": other, "text": "" if kind == "digest" else row.text,
                 "kind": kind, "pinned": row.pinned,
-            })
-            listed.add(other)
+            }
     for other, row in sent_hits.items():
-        if other not in listed:
-            remaining.append({
-                "id": other, "text": row.text, "kind": row_kind(row.blob), "pinned": row.pinned,
-            })
-            listed.add(other)
+        remaining.setdefault(other, {
+            "id": other, "text": row.text, "kind": row_kind(row.blob), "pinned": row.pinned,
+        })
     unconfirmed = set(sent_hits) | waiting
     if deleted:
         meanwhile, still_open = _written_meanwhile(
@@ -786,8 +818,8 @@ async def _forget(
         unconfirmed |= still_open
         new_ids = {v[0] for v in done_rewrites.values()}
         for other, row in meanwhile.items():
-            if other not in new_ids and other not in listed:
-                remaining.append({
+            if other not in new_ids:
+                remaining.setdefault(other, {
                     "id": other, "text": row.text, "kind": row_kind(row.blob), "pinned": row.pinned,
                 })
 
@@ -809,18 +841,21 @@ async def _forget(
         {"id": old, "new_id": value[0], "dropped": value[3]} for old, value in done_rewrites.items()
     ] + [{"id": e["id"], "new_id": None, "dropped": e["dropped"]} for e in emptied]
     similar = [{"id": s["id"], "text": s["text"]} for s in plan["similar"]]
+    remaining = list(remaining.values())
     next_step = forget_next_step(bool(remaining), bool(similar), summary)
     if rewritten:
         next_step += _DROPPED_NOTE
     if any(r["kind"] == "summary" for r in remaining):
         next_step += _SUMMARY_NOTE
+    if summary and remaining:
+        next_step += _BY_ID_NOTE
     # What was stopped stays unsent. After a forget that worked, a plain copy
     # is no loss; a memory that holds more than the content is.
     lost = stopped if failure is not None else mixed
     if lost:
         next_step += _NOT_STORED_NOTE
-    if full:
-        next_step += _LIST_FULL_NOTE
+    if dropped:
+        next_step += _LIST_FULL_NOTE.format(n=dropped)
     emptied_ids = {e["id"] for e in emptied}
     out = _result(
         fact_id, deleted=deleted, reason=reason, next_step=next_step,

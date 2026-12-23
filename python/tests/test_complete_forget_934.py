@@ -1127,8 +1127,10 @@ def test_the_limit_counts_only_stored_writes():
     left = tick()
     assert set(waiting) <= left and len(left) == 2500 + write_gate.BLOB_MAX_ENTRIES
     assert "s39" not in left and "s40" in left, "the oldest stored ones go first"
+    # A stored write can be lost and sent again for a day: it stays as long as
+    # one that waits.
     now[0] += write_gate.LEDGER_TTL_SECONDS + 1
-    assert tick() == set(waiting[15:]), "stored and claimed ones expire, waiting ones stay a day"
+    assert tick() == left
     now[0] += write_gate.UNSENT_TTL_SECONDS
     assert tick() == set()
 

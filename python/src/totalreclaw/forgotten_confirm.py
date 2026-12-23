@@ -182,6 +182,8 @@ async def forgotten_notice(
         total = len({e.get("text") for e in entries if e.get("id") in named})
         if len(named) > MAX_NAMED:  # too many to ask at once: only the one found
             named = [i for i in named if i == match.get("id")]
+        if note_of is not None:  # a yes releases nothing: repeat no forgotten text
+            named, total = [], 0
         bound = "\x00".join([text, str(total), *named])
         if confirm_token:
             reason = confirmations.redeem(confirm_token, CATEGORY, bound, conversation_id)
@@ -214,5 +216,7 @@ async def forgotten_notice(
         notice["message"] = MANY_MESSAGE.format(total=total)
     if token is not None:
         notice["confirm_token"] = token
-        notice["next_step"] = NEXT_STEP + " Name the texts in restates to the user."
+        notice["next_step"] = NEXT_STEP
+        if notice["restates"]:
+            notice["next_step"] += " Name the texts in restates to the user."
     return notice
