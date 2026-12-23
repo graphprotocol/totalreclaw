@@ -118,9 +118,12 @@ import { rerank, detectQueryIntent, INTENT_WEIGHTS, type RerankerCandidate } fro
 import { deduplicateBatch } from './extraction/semantic-dedup.js';
 import { blobIsPinned, countStoredFacts } from './extraction/write-gate.js';
 import { JudgeCycle, pluginJudgeComplete } from './extraction/same-fact-judge.js';
+import { llmErrorLabel } from './llm/llm-error-label.js';
 import { errLabel, planFactWrite, resolveReplacements, type FactPlan } from './extraction/store-plan.js';
 import { gateExplicitSave, type ReplaceLookup } from './memory/explicit-gate.js';
 import { buildReplaceLookup } from './memory/replace-lookup.js';
+import { guardCuration, recentWrites } from './memory/forget-op.js';
+import { recordSubmittedPayloads } from './forget/recent-writes.js';
 import { startTrajectoryPoller, type ExtractedFactLike } from './subgraph/trajectory-poller.js';
 import {
   clusterFacts,
@@ -171,6 +174,8 @@ import {
 import { createOncePerRun, recallQuery, type PromptBuildEvent, keepNoticesUnlessDelivered, HOOK_BUDGET_MS, isFirstTurn, withDigest } from './memory/prompt-build.js';
 import { buildNativeStore } from './memory/native-store.js';
 import { buildNativeCurate } from './memory/curation-runtime.js';
+import { buildNativeForget } from './memory/forget-runtime.js';
+import { pinConfirmations } from './memory/pin-confirm.js';
 import { CONFIG, setRecoveryPhraseOverride } from './config.js';
 import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.js';
 import { buildRelayHeaders } from './billing/relay-headers.js';
@@ -1662,6 +1667,7 @@ async function storeExtractedFacts(
   let skipped = 0;
   let failedFacts = 0;
   const pendingPayloads: Buffer[] = []; // Batched subgraph payloads
+  const written: FactPayload[] = []; // the facts among them, for a forget right after
   // Parallel to pendingPayloads: `batchSize` of a batch result counts tombstones too,
   // so the stored FACT count needs to know which payloads are facts.
   const payloadKinds: Array<'fact' | 'tombstone'> = [];
@@ -1932,7 +1938,7 @@ async function storeExtractedFacts(
       const contentFp = generateContentFingerprint(fact.text, dedupKey);
 
       if (isSubgraphMode()) {
-        const protobuf = encodeFactProtobuf({
+        const payload: FactPayload = {
           id: factId,
           timestamp: new Date().toISOString(),
           owner: subgraphOwner || userId!,
@@ -1944,8 +1950,9 @@ async function storeExtractedFacts(
           agentId: 'openclaw-plugin-auto',
           version: PROTOBUF_VERSION_V4,
           encryptedEmbedding: embeddingResult?.encryptedEmbedding,
-        });
-        pendingPayloads.push(protobuf);
+        };
+        written.push(payload);
+        pendingPayloads.push(encodeFactProtobuf(payload));
         payloadKinds.push('fact');
         preparedForSubgraph++;
         // The replacement passed every check: now queue the tombstone(s).
@@ -2003,6 +2010,7 @@ async function storeExtractedFacts(
     const batchConfig = { ...getSubgraphConfig(), authKeyHex: authKeyHex!, walletAddress: subgraphOwner ?? undefined };
     try {
       const submitResult = await submitFactBatchOnChain(pendingPayloads, batchConfig);
+      recordSubmittedPayloads(recentWrites, subgraphOwner || userId!, written, submitResult);
       // `batchSize` counts tombstones too; report the number of FACTS stored.
       stored += countStoredFacts({
         success: submitResult.success,
@@ -2538,7 +2546,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
       !(needsSetup || !encryptionKey || !authKeyHex || !subgraphOwner),
     buildDeps: (): PinOpDeps => {
       const owner = subgraphOwner!;
-      return {
+      return guardCuration({
         owner,
         sourceAgent: 'openclaw-plugin-curated',
         fetchFactById: (factId: string): Promise<SubgraphSearchFact | null> =>
@@ -2577,11 +2585,26 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
             encryptedEmbedding,
           };
         },
-      };
+      });
     },
   });
 
-  return { recall, getById, store, curate, quota, pinned };
+  const forget: TrNativeMemoryDeps['forget'] = buildNativeForget({
+    ensureInit: () => ensureInitialized(logger),
+    account: () =>
+      needsSetup || !isSubgraphMode() || !encryptionKey || !dedupKey || !authKeyHex || !subgraphOwner
+        ? null
+        : {
+            owner: subgraphOwner,
+            authKeyHex,
+            encryptionKey,
+            dedupKey,
+            lshHash: (embedding) => getLSHHasher(logger)?.hash(embedding) ?? [],
+            log: (m) => logger.warn(m),
+          },
+  });
+
+  return { recall, getById, store, curate, forget, quota, pinned };
 }
 
 // ---------------------------------------------------------------------------
@@ -3703,11 +3726,13 @@ const plugin = {
     api.on(
       'message_received',
       async (event: unknown, ctx: unknown) => {
+        const evt = event as { from?: string } | undefined;
+        const c = ctx as { channelId?: string } | undefined;
+        const sender = String(evt?.from ?? '').trim();
+        const channel = String(c?.channelId ?? '').trim();
+        // Before any check: web chat may have no sender.
+        pinConfirmations.noteUserTurn(`${channel}\n${sender}`);
         try {
-          const evt = event as { from?: string } | undefined;
-          const c = ctx as { channelId?: string } | undefined;
-          const sender = (evt?.from ?? '').toString().trim();
-          const channel = (c?.channelId ?? '').toString().trim();
           if (!sender || !channel) return undefined;
           const trackerPath = resolveTrackerPath(CREDENTIALS_PATH);
           recordInboundUser(trackerPath, channel, sender);
@@ -4372,8 +4397,7 @@ const plugin = {
             turnsSinceLastExtraction = 0;
           }
         } catch (err: unknown) {
-          const message = err instanceof Error ? err.message : String(err);
-          api.logger.error(`agent_end extraction failed: ${message}`);
+          api.logger.error(`agent_end extraction failed: ${llmErrorLabel(err)}`);
           // Re-assert MEMORY.md header even on failure — last line of defense.
           ensureMemoryHeader(api.logger);
         }
@@ -4436,11 +4460,10 @@ const plugin = {
               api.logger.info('Session Crystal stored');
             }
           } catch (debriefErr: unknown) {
-            api.logger.warn(`before_compaction Crystal failed: ${debriefErr instanceof Error ? debriefErr.message : String(debriefErr)}`);
+            api.logger.warn(`before_compaction Crystal failed: ${llmErrorLabel(debriefErr)}`);
           }
         } catch (err: unknown) {
-          const message = err instanceof Error ? err.message : String(err);
-          api.logger.warn(`before_compaction extraction failed: ${message}`);
+          api.logger.warn(`before_compaction extraction failed: ${llmErrorLabel(err)}`);
         }
       },
       { priority: 5 },
@@ -4499,11 +4522,10 @@ const plugin = {
               api.logger.info('Session Crystal stored');
             }
           } catch (debriefErr: unknown) {
-            api.logger.warn(`before_reset Crystal failed: ${debriefErr instanceof Error ? debriefErr.message : String(debriefErr)}`);
+            api.logger.warn(`before_reset Crystal failed: ${llmErrorLabel(debriefErr)}`);
           }
         } catch (err: unknown) {
-          const message = err instanceof Error ? err.message : String(err);
-          api.logger.warn(`before_reset extraction failed: ${message}`);
+          api.logger.warn(`before_reset extraction failed: ${llmErrorLabel(err)}`);
         }
       },
       { priority: 5 },
