@@ -65,3 +65,61 @@ def test_nothing_said_without_plaintext(monkeypatch, tmp_path, capsys, data):
 def test_the_advisory_does_not_change_the_exit_code(monkeypatch, tmp_path, capsys):
     code, out = _healthy_doctor(monkeypatch, tmp_path, capsys, creds=True)
     assert SENTENCE in out and code == 0
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"mnemonic": cw.MARKER_PREFIX + ADDR, "recovery_phrase": PHRASE, "keychain_wrapped": True},
+        {**_BUNDLE, "keychain_wrapped": True},
+        {**_BUNDLE, "signing": {}, "vault": {"encryption_key": "ee" * 32}, "keychain_wrapped": True},
+        {**_BUNDLE, "signing": {}, "mnemonic": PHRASE, "keychain_wrapped": True},
+    ],
+    ids=["second-name", "key-despite-flag", "vault-key-despite-flag", "phrase-beside-bundle"],
+)
+def test_any_field_that_holds_a_secret_counts(monkeypatch, tmp_path, capsys, data):
+    monkeypatch.setattr(cw, "detect_backend", lambda: "test-fake")
+    monkeypatch.setattr(cw, "load_secret", lambda account: PHRASE)
+    monkeypatch.delenv(cw.ENV_NO_KEYCHAIN, raising=False)
+    out = _doctor(tmp_path, capsys, data)
+    assert SENTENCE in out
+    assert "abandon abandon" not in out and "ee" * 32 not in out
+
+
+_WRAPPED = {"mnemonic": cw.MARKER_PREFIX + ADDR, "keychain_wrapped": True}
+
+
+@pytest.mark.parametrize(
+    "name, content",
+    [
+        ("credentials.json.bak", json.dumps({"mnemonic": PHRASE})),
+        ("credentials.json.bak.replaced-20260101T000000000Z-ab12cd", json.dumps(_BUNDLE)),
+        ("credentials.json.unreadable-20260101T000000000Z-ab12cd", PHRASE),
+    ],
+    ids=["bak", "rotated-bak", "unreadable"],
+)
+def test_a_copy_with_a_secret_is_named(monkeypatch, tmp_path, capsys, name, content):
+    monkeypatch.setattr(cw, "detect_backend", lambda: "test-fake")
+    monkeypatch.setattr(cw, "load_secret", lambda account: PHRASE)
+    monkeypatch.delenv(cw.ENV_NO_KEYCHAIN, raising=False)
+    (tmp_path / name).write_text(content)
+    out = _doctor(tmp_path, capsys, _WRAPPED)
+    line = next(l for l in out.splitlines() if "Other copies" in l)
+    assert "[WARN]" in line and name in line
+    assert "abandon abandon" not in out and "ee" * 32 not in out
+
+
+def test_a_copy_without_a_secret_is_not_named(tmp_path, capsys):
+    (tmp_path / "credentials.json.bak").write_text(json.dumps(_WRAPPED))
+    (tmp_path / "credentials.json.lock").write_text("")
+    assert "Other copies" not in _doctor(tmp_path, capsys, {})
+
+
+@pytest.mark.parametrize("other", [PHRASE, "another value"], ids=["same", "different"])
+def test_wrapping_removes_the_second_name_only_when_it_is_the_same(monkeypatch, other):
+    monkeypatch.setattr(cw, "detect_backend", lambda: "test-fake")
+    monkeypatch.setattr(cw, "store_secret", lambda account, secret: None)
+    monkeypatch.delenv(cw.ENV_NO_KEYCHAIN, raising=False)
+    out = cw.wrap_credentials({"mnemonic": PHRASE, "recovery_phrase": other}, account=ADDR)
+    assert cw.is_marker(out["mnemonic"])
+    assert out.get("recovery_phrase") == (None if other == PHRASE else other)

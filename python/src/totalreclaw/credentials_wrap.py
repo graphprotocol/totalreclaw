@@ -483,19 +483,30 @@ def wrap_credentials(creds: dict, *, account: Optional[str] = None) -> dict:
         return creds
     out = dict(creds)
     out[key] = marker_for(account)
+    # The same phrase under the other name would stay in plain text. A
+    # different value is left: it may be the only copy of another phrase.
+    for other in ("mnemonic", "recovery_phrase"):
+        if other != key and isinstance(out.get(other), str) and out[other].strip() == value:
+            del out[other]
     out["keychain_wrapped"] = True
     return out
 
 
 def is_plaintext(creds: object) -> bool:
-    """True when the credentials file itself holds the phrase or the keys:
-    a derived bundle or a phrase that is not wrapped in the OS keychain."""
+    """True when the file itself holds a phrase or a key, whatever its
+    ``keychain_wrapped`` flag says."""
     if not isinstance(creds, dict):
         return False
-    if creds.get("version") == 2:
-        return creds.get("keychain_wrapped") is not True
-    _key, value = _extract_raw(creds)
-    return bool(value) and not value.startswith("__keychain__:")
+    values = [creds.get("mnemonic"), creds.get("recovery_phrase")]
+    signing, vault = creds.get("signing"), creds.get("vault")
+    if isinstance(signing, dict):
+        values.append(signing.get("private_key"))
+    if isinstance(vault, dict):
+        values.extend(vault.values())
+    return any(
+        isinstance(v, str) and v.strip() and not v.strip().startswith("__keychain__:")
+        for v in values
+    )
 
 
 def resolve_mnemonic(creds: dict) -> str:

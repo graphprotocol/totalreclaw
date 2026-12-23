@@ -130,6 +130,31 @@ def run_setup(
 # ---------------------------------------------------------------------------
 
 
+def _copies_with_secrets(path: Path) -> list[str]:
+    """Names of ``<credentials>.*`` files (``.bak``, ``.unreadable-<time>``, …)
+    that hold a secret, or cannot be read and so may. Contents are not shown."""
+    from totalreclaw.credentials_wrap import is_plaintext
+
+    found = []
+    try:
+        copies = sorted(path.parent.glob(f"{path.name}.*"))
+    except OSError:
+        return []
+    for copy in copies:
+        try:
+            if not copy.is_file():
+                continue
+            data = copy.read_bytes()
+            if not data.strip():
+                continue
+            parsed = json.loads(data.decode("utf-8"))
+        except (OSError, ValueError):
+            parsed = None
+        if not isinstance(parsed, dict) or is_plaintext(parsed):
+            found.append(copy.name)
+    return found
+
+
 def run_doctor(credentials_path: Optional[Path] = None, relay_url: Optional[str] = None) -> int:
     """Walk through a fixed checklist and print pass/fail for each step."""
     path = credentials_path if credentials_path is not None else CANONICAL_CREDENTIALS_PATH
@@ -177,6 +202,15 @@ def run_doctor(credentials_path: Optional[Path] = None, relay_url: Optional[str]
             print(_fail("credentials.json is corrupt: not UTF-8 text"))
             issues += 1
             setup_started = False
+
+    # #924: older copies beside the file can still hold the phrase.
+    copies = _copies_with_secrets(path)
+    if copies:
+        print(_warn(
+            "Other copies beside it may hold a secret in plaintext: "
+            + ", ".join(copies)
+        ))
+        print("        Delete them once your recovery phrase is saved somewhere else.")
 
     if not setup_started:
         # No point running the rest of the checks; user needs to set up first.

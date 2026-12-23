@@ -155,3 +155,14 @@ def test_no_notice(monkeypatch, caplog, pair, env):
     with caplog.at_level(logging.INFO, logger="totalreclaw.tls_info"):
         RelayClient(relay_url="http://relay.test")
     assert _notices(caplog) == []
+
+
+@pytest.mark.parametrize("place", ["relay", "pair"])
+def test_each_place_logs_on_its_own(monkeypatch, caplog, place):
+    _openssl(monkeypatch, _OLD)
+    with caplog.at_level(logging.INFO, logger="totalreclaw.tls_info"):
+        if place == "relay":
+            RelayClient(relay_url="http://relay.test")
+        else:
+            _open_pair_session(monkeypatch)
+    assert len(_notices(caplog)) == 1
