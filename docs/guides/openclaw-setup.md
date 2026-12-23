@@ -344,7 +344,7 @@ If you were on plugin 3.3.1-rc.2 or Hermes 2.3.1rc2, after upgrading also run `p
 |------|-------------|
 | **Auto-recall** | Searches your vault before every message, injects relevant memories into context. |
 | **Auto-extract** | Every 3 turns, extracts important facts (preferences, decisions, context) and stores them encrypted. |
-| **Pre-compaction flush** | Saves pending facts when OpenClaw gives the plugin the messages before a compaction. Most compactions, automatic ones too, give none, so saving relies on the extraction every 3 turns. |
+| **Pre-compaction flush** | Saves what is not saved yet before a compaction. Most compactions, automatic ones too, give the plugin no messages; it then reads the turns it saw since the last extraction. A restart of the gateway in between loses them. |
 | **Session debrief** | At session end, captures up to 5 session-level summaries. |
 | **Quota warning at ≥80%** | When monthly free-tier memories cross 80%, a one-line warning is injected at conversation start so you know before you hit the limit. |
 
