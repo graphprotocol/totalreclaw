@@ -263,7 +263,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write
+      id-token: write  # OIDC trusted publishing
     steps:
       - uses: actions/checkout@v5
 
@@ -323,18 +323,27 @@ jobs:
           fi
           echo "OK: $NAME@$VERSION not yet published, proceeding"
 
+      - name: Pin npm to 11 (required for tokenless OIDC publish)
+        if: inputs.dry-run == false
+        # Same reason and same pin as publish-core.
+        run: |
+          npm install -g npm@11
+          npm --version
+
       - name: Publish
         if: inputs.dry-run == false
+        # OIDC trusted publishing, as in publish-core. Requires a Trusted
+        # Publisher config for @totalreclaw/client on npmjs.com pointing at this
+        # workflow file. NO `NODE_AUTH_TOKEN` env: it would switch npm back to
+        # the expired token (E404).
         run: |
           cd client
           TAG="latest"
           if [ "${{ inputs.release-type }}" = "rc" ]; then
             TAG="rc"
           fi
-          echo "Publishing with dist-tag: $TAG"
-          npm publish --access public --tag "$TAG"
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          echo "Publishing with dist-tag: $TAG (OIDC trusted publishing)"
+          npm publish --access public --tag "$TAG" --provenance
 
       - name: Report version
         run: |

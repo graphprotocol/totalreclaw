@@ -52,13 +52,17 @@ export const WELCOME =
 export const BRANCH_QUESTION =
   "Let's set up your account. Do you already have a recovery phrase, or should we generate a new one?";
 
+const PAIR_ROUTE =
+  'To pair from here, GET http://localhost:<gateway-port>/plugin/totalreclaw/pair/init and give the user the url and pin.\n';
+
 export const LOCAL_MODE_INSTRUCTIONS =
-  'If you have one, run: openclaw plugin totalreclaw onboard restore\n' +
-  'If you need a new one, run: openclaw plugin totalreclaw onboard generate';
+  PAIR_ROUTE +
+  'Or the user runs this in their own terminal (never run it yourself): openclaw totalreclaw onboard';
 
 export const REMOTE_MODE_INSTRUCTIONS =
-  'Run: openclaw plugin totalreclaw pair start\n' +
-  'This opens a browser page with a QR code. Scan it (or open the URL) to complete setup securely — your recovery phrase never passes through the chat.';
+  PAIR_ROUTE +
+  'Or the user runs this in their own terminal: openclaw totalreclaw pair\n' +
+  'The url opens a browser page that completes setup securely — your recovery phrase never passes through the chat.';
 
 export const STORAGE_GUIDANCE =
   'Your recovery phrase is 12 words. Store it somewhere safe — a password manager works well. Use it only for TotalReclaw. Don\'t reuse it anywhere else. Don\'t put funds on it.';

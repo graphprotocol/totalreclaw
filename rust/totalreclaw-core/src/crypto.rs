@@ -127,12 +127,19 @@ pub fn phrase_status(phrase: &str) -> PhraseStatus {
 // ---------------------------------------------------------------------------
 
 /// Derived key material from a BIP-39 mnemonic.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct DerivedKeys {
     pub auth_key: [u8; 32],
     pub encryption_key: [u8; 32],
     pub dedup_key: [u8; 32],
     pub salt: [u8; 32],
+}
+
+/// Every field is secret: `{:?}` shows none of them.
+impl std::fmt::Debug for DerivedKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DerivedKeys").finish_non_exhaustive()
+    }
 }
 
 /// Derive the 64-byte BIP-39 seed from a mnemonic phrase (strict mode).
@@ -331,8 +338,21 @@ fn hkdf_sha256(ikm: &[u8], salt: &[u8], info: &[u8]) -> Result<[u8; 32]> {
 ///
 /// Uses a random 24-byte nonce.
 pub fn encrypt(plaintext: &str, encryption_key: &[u8; 32]) -> Result<String> {
+    encrypt_with_fill(plaintext, encryption_key, |nonce| {
+        OsRng.try_fill_bytes(nonce)
+    })
+}
+
+/// [`encrypt`] with the random source as an argument, so that a test can make it
+/// fail. Without a nonce nothing is encrypted.
+fn encrypt_with_fill<E>(
+    plaintext: &str,
+    encryption_key: &[u8; 32],
+    fill: impl FnOnce(&mut [u8]) -> std::result::Result<(), E>,
+) -> Result<String> {
     let mut nonce_bytes = [0u8; NONCE_LENGTH];
-    OsRng.fill_bytes(&mut nonce_bytes);
+    fill(&mut nonce_bytes)
+        .map_err(|_| Error::Crypto("the system gave no random bytes".into()))?;
     encrypt_with_nonce(plaintext, encryption_key, &nonce_bytes)
 }
 
@@ -634,5 +654,14 @@ mod tests {
         all.push(lsh_seed.clone().try_into().unwrap());
         let unique: std::collections::HashSet<[u8; 32]> = all.iter().copied().collect();
         assert_eq!(unique.len(), all.len());
+    }
+
+    #[test]
+    fn encrypt_stops_when_the_random_source_fails() {
+        let failed = super::encrypt_with_fill("text", &[7u8; 32], |nonce| {
+            nonce.fill(9);
+            Err(())
+        });
+        assert!(matches!(failed, Err(crate::Error::Crypto(_))), "{failed:?}");
     }
 }
