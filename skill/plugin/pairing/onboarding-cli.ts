@@ -203,24 +203,31 @@ export interface WizardDeps {
 // ---------------------------------------------------------------------------
 
 /**
- * Build a WizardIo backed by `process.stdin` / `process.stdout`. Hidden
+ * Build a WizardIo backed by a terminal (stdin / stdout). Hidden
  * input (for the import path) is implemented via direct raw-mode manipulation
  * of the TTY, which is the standard node technique when no prompter library
  * is available. Falls back to non-hidden input if the process is not
  * attached to a TTY (e.g. CI / piped stdin) — the caller's responsibility
  * to decide whether that is OK.
  */
-export function buildDefaultIo(): WizardIo {
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  const stdout = process.stdout;
+export function buildDefaultIo(
+  stdin: NodeJS.ReadStream = process.stdin,
+  stdout: NodeJS.WriteStream = process.stdout,
+): WizardIo {
   const stderr = process.stderr;
 
   async function ask(question: string): Promise<string> {
-    return (await rl.question(question)).trim();
+    // One interface per question: an open one echoes what the hidden prompt
+    // reads, and keeps it for the next question.
+    const rl = readline.createInterface({ input: stdin, output: stdout });
+    try {
+      return (await rl.question(question)).trim();
+    } finally {
+      rl.close();
+    }
   }
 
   async function askHidden(question: string): Promise<string> {
-    const stdin = process.stdin;
     const isTTY = (stdin as NodeJS.ReadStream & { isTTY?: boolean }).isTTY === true;
     if (!isTTY || typeof stdin.setRawMode !== 'function') {
       // No TTY — fall back to visible input with a note. Safer than refusing.
@@ -272,7 +279,7 @@ export function buildDefaultIo(): WizardIo {
     stderr,
     ask,
     askHidden,
-    close: () => rl.close(),
+    close: () => {},
   };
 }
 
@@ -534,13 +541,6 @@ export interface NonInteractiveOnboardInputs {
   /** Required for mode=restore. 12 or 24 BIP-39 words. */
   phrase?: string;
   /**
-   * If true, the JSON payload includes the plaintext phrase. Default
-   * false — the agent-driven flow returns only the derived scope address
-   * and the user is directed to `~/.totalreclaw/credentials.json` for
-   * their phrase. Explicitly opt-in via `--emit-phrase` in the CLI.
-   */
-  emitPhrase?: boolean;
-  /**
    * Function that derives the scope/Smart Account address from a
    * mnemonic. Supplied by `index.ts` so this module doesn't pull the
    * viem / onnxruntime stack into its import graph.
@@ -557,8 +557,6 @@ export interface NonInteractiveOnboardInputs {
 export interface NonInteractiveOnboardResult {
   ok: boolean;
   action: 'generate' | 'restore';
-  /** Only present when ok=true and mode=generate and emitPhrase=true. */
-  mnemonic?: string;
   /** Derived scope address, when deriveScopeAddress is provided. */
   scope_address?: string;
   /** Path where the credentials file was written. */
@@ -575,7 +573,8 @@ export interface NonInteractiveOnboardResult {
  * CLI can render a clear JSON error.
  *
  * Security:
- *   - Never writes the phrase to stdout unless `emitPhrase === true`.
+ *   - The result never holds the phrase; the user reads it in
+ *     credentials.json (#984).
  *   - Writes credentials.json with mode 0600 via `writeCredentialsJson`.
  *   - Does NOT prompt the user. Does NOT call readline.
  */
@@ -665,7 +664,6 @@ export async function runNonInteractiveOnboard(
     credentials_path: inputs.credentialsPath,
   };
   if (scopeAddress) onboardResult.scope_address = scopeAddress;
-  if (inputs.emitPhrase) onboardResult.mnemonic = mnemonic;
   void state; // Touch for clarity — state is persisted via writeCredsAndState.
   return onboardResult;
 }
@@ -688,9 +686,6 @@ export async function runNonInteractiveOnboard(
  *   --mode <generate|restore>
  *                          Skip the menu prompt.
  *   --phrase <12-or-24>    Required for --mode restore. `-` reads stdin.
- *   --emit-phrase          Include the plaintext phrase in the JSON payload
- *                          (NOT recommended — the phrase lives in
- *                          credentials.json; prefer reading it there).
  *
  * 3.3.1-rc.18 — `onboard` accepts:
  *   --pair-only            Phrase-safe agent-shell flag (issue #95).
@@ -732,7 +727,6 @@ export function registerOnboardingCli(
     .option('--json', 'Emit the result as a structured JSON payload. Only valid with --non-interactive.')
     .option('--mode <mode>', 'generate | restore — skip the menu prompt')
     .option('--phrase <phrase>', 'Recovery phrase for --mode restore. `-` reads from stdin.')
-    .option('--emit-phrase', 'Include the plaintext phrase in the JSON payload (not recommended). Default: false.')
     .option('--pair-only', 'Phrase-safe agent-invocation mode (issue #95). Emits ONLY {v,pair_url,pin,expires_at_ms} JSON to stdout via the pair flow. Phrase never touches stdout/stderr/logger. An agent uses the gateway route /plugin/totalreclaw/pair/init instead: this command can be stopped before pairing ends.')
     .action(async (...actionArgs: unknown[]) => {
       // commander: (options, cmd)
@@ -741,7 +735,6 @@ export function registerOnboardingCli(
         json?: boolean;
         mode?: string;
         phrase?: string;
-        emitPhrase?: boolean;
         pairOnly?: boolean;
       };
 
@@ -839,29 +832,13 @@ export function registerOnboardingCli(
           statePath: opts.statePath,
           mode,
           phrase,
-          emitPhrase: cliOpts.emitPhrase === true,
           deriveScopeAddress: opts.deriveScopeAddress,
         });
 
         if (cliOpts.json) {
-          // 3.3.1-rc.18 (issue #95) — emit deprecation on stderr when
-          // the JSON payload is about to include the plaintext phrase.
-          // stderr is intentional: stdout must remain a single
-          // machine-parseable JSON line.
-          if (cliOpts.emitPhrase && onboardResult.ok && onboardResult.mnemonic) {
-            process.stderr.write(PHRASE_PRINT_DEPRECATION_WARNING);
-          }
           process.stdout.write(JSON.stringify(onboardResult) + '\n');
         } else {
           if (onboardResult.ok) {
-            if (onboardResult.mnemonic) {
-              process.stderr.write(PHRASE_PRINT_DEPRECATION_WARNING);
-              process.stderr.write(
-                'WARNING: --emit-phrase was set. The plaintext recovery phrase was returned.\n' +
-                  'For agent-driven flows, prefer reading ~/.totalreclaw/credentials.json directly ' +
-                  'in the user\'s terminal instead of echoing the phrase.\n',
-              );
-            }
             process.stdout.write(
               `onboarding: ok  action=${onboardResult.action}  ` +
                 (onboardResult.scope_address ? `scope_address=${onboardResult.scope_address}  ` : '') +
@@ -881,7 +858,17 @@ export function registerOnboardingCli(
         process.exit(1);
       }
 
-      // Interactive path — original 3.2.0 behaviour preserved in full.
+      // The wizard prints the phrase, so it runs only in the user's own
+      // terminal: never to a pipe or a file (#984).
+      if (!process.stdin.isTTY || !process.stdout.isTTY) {
+        process.stderr.write(
+          'onboard needs your own terminal, and nothing was changed. ' +
+            'An agent uses the gateway route /plugin/totalreclaw/pair/init instead.\n',
+        );
+        process.exit(1);
+      }
+
+      // Interactive path.
       const io = buildDefaultIo();
       try {
         const wizardResult = await runOnboardingWizard({

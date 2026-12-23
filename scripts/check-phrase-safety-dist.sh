@@ -16,23 +16,21 @@
 #
 # WHAT IT SCANS
 # -------------
-# Every `.js` file under each compiled dist/ tree we ship to a registry:
+# Every `.js`, `.mjs` and `.cjs` file under each compiled dist/ tree we ship to a registry:
 #   - mcp/dist/                  (npm: @totalreclaw/mcp-server)
 #   - skill/plugin/dist/         (npm: @totalreclaw/totalreclaw)
 #   - skill-nanoclaw/dist/       (npm: @totalreclaw/skill-nanoclaw)
 #   - client/dist/               (npm: @totalreclaw/client)
 #
-# Build outputs are scanned only if they exist (the script does not invoke
-# `npm run build` itself; CI is responsible for ordering).
+# The script does not build; CI builds all four first. With `CI` set, a missing
+# tree fails. Without it, a missing tree is skipped. An empty tree, a file that
+# cannot be read and an error of `grep` or `find` always fail.
 #
 # WHAT IT FLAGS
 # -------------
 # Any line that emits `recovery_phrase` or `mnemonic` AS AN OBJECT KEY in
 # the JS — i.e. the shape that JSON.stringify() writes into a tool result
-# payload. Allowed-context filters whitelist legitimate disk persistence
-# (`credentials.json` reads / writes, the `SavedCredentials` shape) and
-# top-level utility code (`generateMnemonic`, `validateMnemonic`,
-# `mnemonicToAccount`, env-var handlers).
+# payload. Legitimate lines are listed one by one in ALLOWED_LINES.
 #
 # Comment-only lines and source-map files are skipped.
 #
@@ -43,7 +41,7 @@
 #
 # Exit codes:
 #   0 — clean (no violations)
-#   1 — at least one phrase-emission shape outside the safety whitelist
+#   1 — a phrase-emission shape that is not listed, or a tree it could not read
 
 set -euo pipefail
 
@@ -58,6 +56,8 @@ DIST_PATHS=(
     "skill/plugin/dist"
     "skill-nanoclaw/dist"
     "client/dist"
+    # shipped next to dist/
+    "skill/plugin/postinstall.mjs"
 )
 
 # Forbidden emission patterns. Each pattern is an extended-regex matched
@@ -72,7 +72,7 @@ EMISSION_PATTERNS=(
     # `"recovery_phrase": <expr>` (JS quoted key)
     '"recovery_phrase"[[:space:]]*:'
     # `<obj>.recovery_phrase = <expr>` (assignment to a result object)
-    '\.recovery_phrase[[:space:]]*='
+    '\.recovery_phrase[[:space:]]*=[^=]'
     # `mnemonic: <expr>` (unquoted key — needs allow-context filter
     # because legitimate persistence uses this key too)
     '\bmnemonic[[:space:]]*:'
@@ -80,38 +80,58 @@ EMISSION_PATTERNS=(
     '"mnemonic"[[:space:]]*:'
     # `<obj>.mnemonic = <expr>` (assignment)
     '\.mnemonic[[:space:]]*=[^=]'
+    # the short form of a key, in an object or on its own line
+    '(,|(^|[^$])[{])[[:space:]]*(mnemonic|recovery_phrase)[[:space:]]*[,}]'
+    '^[[:space:]]*(mnemonic|recovery_phrase),?[[:space:]]*$'
+    # single quotes, and a key in brackets
+    "'(mnemonic|recovery_phrase)'[[:space:]]*:"
+    "\[[\"'](mnemonic|recovery_phrase)[\"']\][[:space:]]*(=[^=]|:)"
 )
 
-# Allow-context regex: when one of these tokens is present on the SAME
-# line, the line is NOT a tool-response emission and is skipped. This
-# whitelists:
-#   - SavedCredentials shape (disk-persistence object)
-#   - readFileSync / writeFileSync (disk I/O for credentials.json)
-#   - generateMnemonic / validateMnemonic / mnemonicToAccount /
-#     mnemonicToSeedSync (BIP-39 utility entrypoints; not a payload)
-#   - process.env / TOTALRECLAW_RECOVERY_PHRASE (env-var handling, not a
-#     payload — this is how the user injects the phrase)
-#   - subgraphState.mnemonic / state.mnemonic / parsed.mnemonic (in-memory
-#     references that are READING from a stored object, not WRITING the
-#     key into a tool response)
-#   - description / inputSchema (tool schema metadata; the deleted tool's
-#     schema describing `recovery_phrase` as an input is gone, but if any
-#     OTHER tool legitimately documents the key in its description it's
-#     not a payload emission)
-#   - cli/setup (the standalone setup CLI runs in the user's terminal,
-#     not in LLM context — see CLAUDE.md phrase-safety rule)
-#   - explicit `= undefined` (defensive nulling)
-#   - kind: 'mnemonic' (Option E Phase 2 / #581, P2-13): `mcp/src/subgraph
-#     /credentials.ts`'s `ResolvedCredential` discriminated union
-#     (`{ kind: 'mnemonic', mnemonic: ... } | { kind: 'bundle', bundle: ... }`)
-#     is INTERNAL credential-resolution plumbing consumed only by
-#     `index.ts`'s `main()`, which unpacks it into `SubgraphState` —
-#     never serialised into a tool response. The `kind: 'mnemonic'` tag on
-#     the same line is a distinctive marker no tool-response object in this
-#     codebase pairs with a `mnemonic` field, so allowing it here cannot
-#     mask a real leak. Mirrors the equivalent allowance added to
-#     mcp/tests/phrase-safety-dist.test.ts's own FORBIDDEN_PATTERNS.
-ALLOW_CONTEXT_RE='credentials\.json|writeFileSync|readFileSync|CREDENTIALS_PATH|SavedCredentials|generateMnemonic|validateMnemonic|mnemonicToAccount|mnemonicToSeedSync|process\.env|TOTALRECLAW_RECOVERY_PHRASE|subgraphState\.mnemonic|state\.mnemonic|parsed\.mnemonic|trimmed\.mnemonic|input\?\.\s*mnemonic|input\.mnemonic|description[[:space:]]*:|inputSchema|cli/setup|=[[:space:]]*undefined|kind[[:space:]]*:[[:space:]]*.mnemonic.'
+# Lines that were read and are allowed, each as `count|file|line without
+# indent` (#984). The whole line must match, in that file only, and at most
+# `count` times. They read or write credentials.json or keep the phrase in
+# memory; none is a tool or command output. The NanoClaw line is a placeholder
+# in setup instructions. Three lines of mcp credentials.js hand the stored
+# phrase from the resolver to the server's own start, which derives the keys
+# (#926, #942); it does not reach a tool answer or a log.
+ALLOWED_LINES=(
+    '1|skill/plugin/dist/cli/tr-cli.js|(typeof creds.recovery_phrase === '\''string'\'' && creds.recovery_phrase.trim()) ||'
+    '1|skill/plugin/dist/fs-helpers.js|const alias = typeof creds.recovery_phrase === '\''string'\'' ? creds.recovery_phrase.trim() : '\'''\'';'
+    '1|skill/plugin/dist/fs-helpers.js|const updated = { ...parsed, mnemonic: existingMnemonic };'
+    '1|skill/plugin/dist/fs-helpers.js|mnemonic: existingMnemonic,'
+    '2|skill/plugin/dist/fs-helpers.js|mnemonic: newMnemonic,'
+    '1|skill/plugin/dist/index.js|(typeof existing?.recovery_phrase === '\''string'\'' && existing.recovery_phrase.trim()) ||'
+    '1|skill/plugin/dist/index.js|credsToSave.mnemonic = masterPassword;'
+    '1|skill/plugin/dist/pairing/onboarding-cli.js|(typeof creds?.recovery_phrase === '\''string'\'' && creds.recovery_phrase.trim().length > 0);'
+    '1|skill/plugin/dist/subgraph/subgraph-store.js|mnemonic: CONFIG.recoveryPhrase,'
+    '1|skill-nanoclaw/dist/onboarding/first-run.js|{ "mnemonic": "word1 word2 ... word12", "scope_address": "0x..." }'
+    '1|mcp/dist/index.js|mnemonic: state.mnemonic,'
+    '1|mcp/dist/subgraph/chain-config.js|overrides.mnemonic = input.mnemonic;'
+    '1|mcp/dist/subgraph/credentials.js|return { kind: '\''mnemonic'\'', mnemonic: envPhrase.trim() };'
+    '1|mcp/dist/subgraph/credentials.js|return { kind: '\''mnemonic'\'', mnemonic: trimmed };'
+    '1|mcp/dist/subgraph/credentials.js|return { kind: '\''mnemonic'\'', mnemonic: phrase };'
+    '1|mcp/dist/subgraph/credentials.js|return { kind: '\''mnemonic'\'', mnemonic: phrase, phraseWarning: '\''non_canonical_whitespace'\'' };'
+    '1|mcp/dist/subgraph/credentials.js|return storedPhraseCredential(phrase, '\''env'\'') ?? { kind: '\''mnemonic'\'', mnemonic: phrase };'
+    '1|mcp/dist/subgraph/store.js|mnemonic: process.env.TOTALRECLAW_RECOVERY_PHRASE || '\'''\'','
+    '1|mcp/dist/cli/setup.js|mnemonic,'
+    '1|mcp/dist/index.js|mnemonic,'
+    '1|mcp/dist/pair-remote-client.js|result = await opts.completePairing({ mnemonic, session });'
+    '1|mcp/dist/tools/pair.js|completePairing: async ({ mnemonic }) => {'
+    '1|mcp/dist/tools/pair.js|mnemonic,'
+    '1|skill/plugin/dist/index.js|completePairing: async ({ mnemonic }) => {'
+    '1|skill/plugin/dist/index.js|const next = { ...stripAccountFields(creds), mnemonic };'
+    '1|skill/plugin/dist/pairing/onboarding-cli.js|function writeCredsAndState(credentialsPath, statePath, mnemonic, createdBy) {'
+    '1|skill/plugin/dist/pairing/onboarding-cli.js|const creds = { mnemonic };'
+    '1|skill/plugin/dist/pairing/onboarding-cli.js|const state = writeCredsAndState(credentialsPath, statePath, mnemonic, '\''generate'\'');'
+    '1|skill/plugin/dist/pairing/onboarding-cli.js|state = writeCredsAndState(inputs.credentialsPath, inputs.statePath, mnemonic, action === '\''generate'\'' ? '\''generate'\'' : '\''import'\'');'
+    '1|skill/plugin/dist/pairing/pair-cli-relay.js|completePairing: async ({ mnemonic }) => {'
+    '1|skill/plugin/dist/pairing/pair-cli-relay.js|const next = { ...base, mnemonic, salt: saltB64 };'
+    '1|skill/plugin/dist/pairing/pair-http.js|finish = await cfg.completePairing({ mnemonic, session });'
+    '1|skill/plugin/dist/pairing/pair-http.js|completePairing: async ({ mnemonic }) => {'
+    '1|skill/plugin/dist/pairing/pair-http.js|return cfg.completePairing({ mnemonic, session: sessionLike });'
+    '1|skill/plugin/dist/pairing/pair-remote-client.js|completion = await opts.completePairing({ mnemonic, session });'
+)
 
 # Partial-phrase patterns (#670). `totalreclaw_account` returned
 # `recovery_phrase_hint: "<first> ... <last>"`, built by splitting
@@ -133,70 +153,126 @@ SLICE_PATTERNS=(
 
 violations=0
 debug="${PHRASE_SAFETY_DIST_DEBUG:-0}"
+used=()
 
+fail() {
+    echo "PHRASE-SAFETY-DIST VIOLATION $1"
+    violations=$((violations + 1))
+}
+
+# Every .js, .mjs and .cjs file of a tree, links followed.
+dist_files() {
+    find -L "$1" -type f \( -name '*.js' -o -name '*.mjs' -o -name '*.cjs' \)
+}
+
+# Sets `code` to what a line holds besides the comments it starts with.
+code_part() {
+    code="$1"
+    while true; do
+        case "$code" in
+            "//"*) code="" ;;
+            "/*"*|"*"*)
+                if [[ "$code" == *"*/"* ]]; then
+                    code="${code#*\*/}"
+                    code="${code#"${code%%[![:space:]]*}"}"
+                    continue
+                fi
+                code=""
+                ;;
+        esac
+        return 0
+    done
+}
+
+# matches <file> <pattern>...: `line:content` of every matching line that is
+# more than a comment. -a reads a file with a NUL byte as text. Returns 2 when
+# grep could not look.
+matches() {
+    local file="$1" rc=0 out hit stripped
+    shift
+    local args=()
+    for pat in "$@"; do args+=(-e "$pat"); done
+    out="$(grep -anE "${args[@]}" "$file")" || rc=$?
+    [[ "$rc" -le 1 ]] || return 2
+    while IFS= read -r hit; do
+        [[ -n "$hit" ]] || continue
+        stripped="$(echo "${hit#*:}" | sed -e 's/^[[:space:]]*//')"
+        code_part "$stripped"
+        [[ -n "$code" ]] || continue
+        if [[ "$code" != "$stripped" ]]; then
+            # The match must be in the code, not in the comment before it.
+            rc=0
+            grep -aqE "${args[@]}" <<< "$code" || rc=$?
+            [[ "$rc" -le 1 ]] || return 2
+            [[ "$rc" == 0 ]] || continue
+        fi
+        echo "${hit%%:*}:$stripped"
+    done <<< "$out"
+}
+
+# True when the line is in ALLOWED_LINES and its count is not used up.
+allowed() {
+    local i entry count
+    for i in "${!ALLOWED_LINES[@]}"; do
+        entry="${ALLOWED_LINES[$i]}"
+        count="${entry%%|*}"
+        [[ "${entry#*|}" == "$1|$2" ]] || continue
+        used[$i]=$((${used[$i]:-0} + 1))
+        [[ "${used[$i]}" -le "$count" ]]
+        return
+    done
+    return 1
+}
+
+count=0
 for dist_dir in "${DIST_PATHS[@]}"; do
-    if [[ ! -d "$dist_dir" ]]; then
-        if [[ "$debug" == "1" ]]; then
+    if [[ ! -e "$dist_dir" ]]; then
+        # In CI every listed tree must have been built.
+        if [[ -n "${CI:-}" ]]; then
+            fail ": $dist_dir is not built (CI must build it before this scan)"
+        elif [[ "$debug" == "1" ]]; then
             echo "Skipping $dist_dir (not built)"
         fi
         continue
     fi
 
+    if ! files="$(dist_files "$dist_dir")"; then
+        fail ": $dist_dir could not be listed"
+    fi
+    if [[ -z "$files" ]]; then
+        fail ": $dist_dir holds no compiled file"
+        continue
+    fi
+
     while IFS= read -r jsfile; do
-        for pat in "${EMISSION_PATTERNS[@]}"; do
-            # `grep -nE -H` prints `path:line:matched`. We then strip
-            # comment-only lines and allow-context lines.
-            while IFS= read -r hit; do
-                [[ -n "$hit" ]] || continue
-                # `hit` is `path:line:content`. Extract content for
-                # context check (everything after the SECOND colon).
-                rest_after_path="${hit#*:}"      # strip "path:"
-                content="${rest_after_path#*:}"  # strip "line:"
-
-                # Skip comment-only lines (compiled JS may include
-                # // ... comments preserved from TS).
-                stripped="$(echo "$content" | sed -e 's/^[[:space:]]*//' )"
-                case "$stripped" in
-                    "//"*|"/*"*|"*"*)
-                        if [[ "$debug" == "1" ]]; then
-                            echo "  SKIP-COMMENT: $hit"
-                        fi
-                        continue
-                        ;;
-                esac
-
-                # Whitelist check.
-                if echo "$content" | grep -iqE "$ALLOW_CONTEXT_RE"; then
-                    if [[ "$debug" == "1" ]]; then
-                        echo "  ALLOW: $hit"
-                    fi
-                    continue
+        [[ -n "$jsfile" ]] || continue
+        count=$((count + 1))
+        if ! emitted="$(matches "$jsfile" "${EMISSION_PATTERNS[@]}")" ||
+            ! sliced="$(matches "$jsfile" "${SLICE_PATTERNS[@]}")"; then
+            fail ": $jsfile could not be searched"
+            continue
+        fi
+        while IFS= read -r hit; do
+            [[ -n "$hit" ]] || continue
+            # Not in a subshell: `allowed` counts.
+            if allowed "$jsfile" "${hit#*:}"; then
+                if [[ "$debug" == "1" ]]; then
+                    echo "  ALLOW-LINE: $jsfile:$hit"
                 fi
-
-                echo "PHRASE-SAFETY-DIST VIOLATION [$pat]: $hit"
-                violations=$((violations + 1))
-            done < <(grep -nHE "$pat" "$jsfile" 2>/dev/null || true)
-        done
-        for pat in "${SLICE_PATTERNS[@]}"; do
-            while IFS= read -r hit; do
-                [[ -n "$hit" ]] || continue
-                rest_after_path="${hit#*:}"
-                content="${rest_after_path#*:}"
-                stripped="$(echo "$content" | sed -e 's/^[[:space:]]*//' )"
-                case "$stripped" in
-                    "//"*|"/*"*|"*"*)
-                        if [[ "$debug" == "1" ]]; then
-                            echo "  SKIP-COMMENT: $hit"
-                        fi
-                        continue
-                        ;;
-                esac
-                echo "PHRASE-SAFETY-DIST VIOLATION [partial-phrase: $pat]: $hit"
-                violations=$((violations + 1))
-            done < <(grep -nHE "$pat" "$jsfile" 2>/dev/null || true)
-        done
-    done < <(find "$dist_dir" -type f -name '*.js' 2>/dev/null | sort)
+                continue
+            fi
+            fail ": $jsfile:$hit"
+        done <<< "$emitted"
+        while IFS= read -r hit; do
+            [[ -n "$hit" ]] || continue
+            fail "[partial-phrase]: $jsfile:$hit"
+        done <<< "$sliced"
+    done <<< "$(sort <<< "$files")"
 done
+
+if [[ "$count" -eq 0 ]]; then
+    fail ": no compiled file was scanned"
+fi
 
 if [[ "$violations" -gt 0 ]]; then
     cat <<EOF
@@ -216,18 +292,12 @@ LLM context. Setup must follow the URL-driven install flow documented at
 docs/guides/claude-code-setup.md (parity with OpenClaw + Hermes).
 
 If a hit is a legitimate edge case (e.g. a NEW persisted-credential shape),
-extend ALLOW_CONTEXT_RE in scripts/check-phrase-safety-dist.sh — do NOT
-delete the rule.
+add that exact line to ALLOWED_LINES in scripts/check-phrase-safety-dist.sh.
+Do NOT delete the rule. Raise a count only after reading the new use.
 
 EOF
     exit 1
 fi
 
-count=0
-for dist_dir in "${DIST_PATHS[@]}"; do
-    if [[ -d "$dist_dir" ]]; then
-        count=$((count + $(find "$dist_dir" -type f -name '*.js' 2>/dev/null | wc -l | tr -d ' ')))
-    fi
-done
 echo "Phrase-safety dist scan: $count compiled .js file(s) clean across ${#DIST_PATHS[@]} dist tree(s)."
 exit 0
