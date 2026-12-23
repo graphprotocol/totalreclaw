@@ -345,7 +345,7 @@ pub fn merge_expansion_results(
 /// Deduplicates by fact ID and filters out inactive facts.
 pub fn parse_search_response(response_json: &str) -> Result<Vec<SubgraphFact>> {
     let data: SearchData = serde_json::from_str(response_json)
-        .map_err(|e| crate::Error::Parse(format!("failed to parse search response: {}", e)))?;
+        .map_err(|e| crate::Error::Parse(format!("failed to parse search response: {}", crate::forget_guard::json_place(&e))))?;
 
     let mut seen: HashMap<String, ()> = HashMap::new();
     let mut results = Vec::new();
@@ -370,7 +370,7 @@ pub fn parse_search_response(response_json: &str) -> Result<Vec<SubgraphFact>> {
 /// Filters out inactive facts.
 pub fn parse_broadened_response(response_json: &str) -> Result<Vec<SubgraphFact>> {
     let data: ExportData = serde_json::from_str(response_json)
-        .map_err(|e| crate::Error::Parse(format!("failed to parse broadened response: {}", e)))?;
+        .map_err(|e| crate::Error::Parse(format!("failed to parse broadened response: {}", crate::forget_guard::json_place(&e))))?;
 
     Ok(data
         .facts

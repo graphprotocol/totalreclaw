@@ -38,12 +38,12 @@ import logging
 import os
 import re
 import secrets
-import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
 from cryptography.exceptions import InvalidTag
 
+from ..phrase_account import entered_phrase, phrase_status
 from ..tls_info import log_tls_notice_once
 from .crypto import decrypt_pairing_payload, generate_gateway_keypair, GatewayKeypair
 
@@ -416,9 +416,9 @@ async def await_phrase_upload(
     then nacks loudly with ``unsupported_payload_type`` rather than being
     silently mishandled as a phrase.
 
-    ``phrase_validator`` checks BIP-39 word-count / casing. Defaults to the
-    same 12/24-word lowercase-ASCII check the local HTTP server uses. Only
-    applies to the ``legacy-mnemonic`` path.
+    ``phrase_validator`` checks the phrase (words, count, checksum). Defaults to core's
+    status check, the same as the local HTTP server. Only applies to the
+    ``legacy-mnemonic`` path.
 
     ``resolve_wallet_address`` (optional, totalreclaw-relay#79) maps the
     validated phrase to the paired Smart Account address. It is started in
@@ -439,10 +439,7 @@ async def await_phrase_upload(
     """
 
     def _default_validate(p: str) -> bool:
-        words = p.strip().split(" ")
-        if len(words) not in (12, 24):
-            return False
-        return all(w.isascii() and w.isalpha() and w.islower() for w in words)
+        return phrase_status(p) == "valid"
 
     validate = phrase_validator or _default_validate
     ws = session._ws
@@ -626,8 +623,7 @@ async def await_phrase_upload(
         plaintext = b"\x00" * len(plaintext)  # noqa: F841 — best-effort scrub
         if decoded is None:
             await _refuse_bad_utf8(ws)
-        phrase = unicodedata.normalize("NFKC", decoded).strip().lower()
-        phrase = " ".join(phrase.split())
+        phrase = entered_phrase(decoded)
 
         if not validate(phrase):
             try:

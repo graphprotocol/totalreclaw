@@ -6,8 +6,11 @@ the plugin (TypeScript) and Hermes (Python) share the same state format.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import re
+import tempfile
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -70,20 +73,63 @@ def _coerce_state(data: dict) -> "ImportState":
     return ImportState(**{k: v for k, v in data.items() if k in allowed})
 
 
+# A name that comes from a tool call becomes part of a file name, so it must be
+# plain. ``fullmatch``: ``$`` would also accept a trailing line break.
+_PLAIN_ID = re.compile(r"[A-Za-z0-9_-]+")
+INVALID_IMPORT_ID_MESSAGE = "Invalid import id. Import tools accept only a plain import id."
+
+
+# Names of the other files in the state folder. An import id must not start with
+# one: its record would replace such a file.
+_REGISTRY_PREFIX = "imported-conversations-"
+_NUDGE_SENTINEL_NAME = "import-onboarding-nudge-shown"
+_RESERVED_PREFIXES = (_REGISTRY_PREFIX, _NUDGE_SENTINEL_NAME)
+
+
+def is_plain_import_id(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and _PLAIN_ID.fullmatch(value) is not None
+        # Lower case: some file systems ignore case.
+        and not value.lower().startswith(_RESERVED_PREFIXES)
+    )
+
+
 def _state_path(import_id: str) -> Path:
+    if not is_plain_import_id(import_id):
+        raise ValueError(INVALID_IMPORT_ID_MESSAGE)
     return IMPORT_STATE_DIR / f"{import_id}.json"
 
 
+def _write_private(path: Path, text: str) -> None:
+    """Write ``path`` in one step: folder 0700, file 0600."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        os.chmod(path.parent, 0o700)
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=".", suffix=".tmp")
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(temporary, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+        raise
+
+
 def write_import_state(state: ImportState) -> None:
-    IMPORT_STATE_DIR.mkdir(parents=True, exist_ok=True)
+    path = _state_path(state.import_id)
     from datetime import timezone, datetime
     state.last_updated = datetime.now(timezone.utc).isoformat()
-    _state_path(state.import_id).write_text(json.dumps(asdict(state), indent=2), encoding="utf-8")
+    _write_private(path, json.dumps(asdict(state), indent=2))
 
 
 def read_import_state(import_id: str) -> Optional[ImportState]:
     try:
         data = json.loads(_state_path(import_id).read_text(encoding="utf-8"))
+        # A record answers only to its own id: a write goes to the id inside.
+        if data.get("import_id") != import_id:
+            return None
         return _coerce_state(data)
     except Exception:
         return None
@@ -164,7 +210,11 @@ def iter_import_state_records() -> Iterator[ImportState]:
             data = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if not isinstance(data, dict):
+        if (
+            not isinstance(data, dict)
+            or data.get("import_id") != p.stem
+            or not is_plain_import_id(p.stem)
+        ):
             continue
         try:
             yield _coerce_state(data)
@@ -246,9 +296,6 @@ def mark_import_announced(import_id: str) -> None:
 
 # ── imp-2 (#244): one-time import-onboarding nudge bookkeeping ────────────
 
-_NUDGE_SENTINEL_NAME = "import-onboarding-nudge-shown"
-
-
 def import_nudge_shown() -> bool:
     """True once the one-time import-discovery nudge has been emitted."""
     return (IMPORT_STATE_DIR / _NUDGE_SENTINEL_NAME).exists()
@@ -257,8 +304,7 @@ def import_nudge_shown() -> bool:
 def mark_import_nudge_shown() -> None:
     """Latch the one-time import-discovery nudge (never emitted again)."""
     try:
-        IMPORT_STATE_DIR.mkdir(parents=True, exist_ok=True)
-        (IMPORT_STATE_DIR / _NUDGE_SENTINEL_NAME).write_text("1")
+        _write_private(IMPORT_STATE_DIR / _NUDGE_SENTINEL_NAME, "1")
     except OSError:
         pass  # best-effort — a missed latch means one extra nudge, not a failure
 
@@ -286,6 +332,8 @@ def any_import_exists() -> bool:
 def _imported_conversations_path(source: str):
     # Reference IMPORT_STATE_DIR late (module global) so tests that
     # monkeypatch it take effect — same pattern as the state helpers.
+    if not is_plain_import_id(source):
+        raise ValueError("Invalid import source.")
     return IMPORT_STATE_DIR / f"imported-conversations-{source}.json"
 
 
@@ -317,11 +365,8 @@ def record_imported_conversations(source: str, ids) -> None:
     if not new_ids:
         return
     try:
-        IMPORT_STATE_DIR.mkdir(parents=True, exist_ok=True)
-        existing = load_imported_conversations(source)
-        merged = sorted(existing | new_ids)
-        _imported_conversations_path(source).write_text(
-            json.dumps(merged), encoding="utf-8"
-        )
-    except OSError:
+        path = _imported_conversations_path(source)
+        merged = sorted(load_imported_conversations(source) | new_ids)
+        _write_private(path, json.dumps(merged))
+    except (OSError, ValueError):
         pass

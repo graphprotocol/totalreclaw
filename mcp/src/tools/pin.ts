@@ -27,7 +27,12 @@ import type {
 } from '../v1-types.js';
 import { LEGACY_TYPE_TO_V1 } from '../v1-types.js';
 import type { SubgraphSearchFact } from '../subgraph/search.js';
-import { TOMBSTONE_BLOB_HEX, type RecentWriteInput } from '../subgraph/recent-writes.js';
+import {
+  MemoryBeingForgottenError,
+  TOMBSTONE_BLOB_HEX,
+  type RecentWriteInput,
+  type Rewrite,
+} from '../subgraph/recent-writes.js';
 import { encodeFactProtobuf } from '../subgraph/store.js';
 import { liveDecayScore } from '../subgraph/decay.js';
 import { carriedFields, extractV1Fields } from './retype.js';
@@ -561,7 +566,11 @@ export interface PinOpDeps {
   fetchFactById: (factId: string) => Promise<SubgraphSearchFact | null>;
   decryptBlob: (hexEncryptedBlob: string) => string;
   encryptBlob: (plaintext: string) => string; // returns hex
-  submitBatch: (protobufPayloads: Buffer[]) => Promise<{ txHash: string; success: boolean }>;
+  /**
+   * One UserOp. `rewrite` names the memory the new row copies, so that a
+   * forget running beside it stops the write (#934).
+   */
+  submitBatch: (protobufPayloads: Buffer[], rewrite: Rewrite) => Promise<{ txHash: string; success: boolean }>;
   /**
    * Regenerate blind indices + encrypted embedding for the pinned claim.
    * The new fact needs trapdoors pointing to its content so trapdoor-based
@@ -836,7 +845,11 @@ export async function executePinOperation(
 
   // 7. Submit both in a single batch UserOp
   try {
-    const { txHash, success } = await deps.submitBatch(payloads);
+    const { txHash, success } = await deps.submitBatch(payloads, {
+      replaces: factId,
+      records: [tombstonePayload, newPayload],
+      blob: canonicalJson,
+    });
     if (!success) {
       return {
         success: false,
@@ -874,6 +887,9 @@ export async function executePinOperation(
       ...(indexed ? {} : { partial: true }),
     };
   } catch (err) {
+    if (err instanceof MemoryBeingForgottenError) {
+      return { success: false, fact_id: factId, previous_status: parsed.currentStatus, error: err.message };
+    }
     rethrowIfQuota(err);
     logWriteError('Pin batch submission failed', err);
     return {

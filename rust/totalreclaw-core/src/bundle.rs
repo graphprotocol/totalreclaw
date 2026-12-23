@@ -296,6 +296,7 @@ struct BundleWire {
     version: u32,
     schema: String,
     vault: VaultKeys,
+    #[serde(deserialize_with = "signing_member")]
     signing: SigningMaterial,
     account: AccountRef,
     provisioned_at: String,
@@ -400,7 +401,7 @@ pub fn bundle_to_json(bundle: &DerivedBundleV1) -> Result<String> {
 /// `signing.address` that does not match `address(signing.private_key)`.
 /// Runs every invariant in derived-bundle-v1.md §4.7 via [`validate_bundle_v1`].
 pub fn parse_bundle_v1(json: &str) -> Result<DerivedBundleV1> {
-    let wire: BundleWire = serde_json::from_str(json).map_err(|e| bundle_json_error(json, e))?;
+    let wire: BundleWire = serde_json::from_str(json).map_err(bundle_json_error)?;
 
     if wire.version != BUNDLE_VERSION {
         return Err(Error::Parse(format!(
@@ -427,22 +428,25 @@ pub fn parse_bundle_v1(json: &str) -> Result<DerivedBundleV1> {
     Ok(bundle)
 }
 
-/// Whether the `signing` object, read on its own, fails with the same error.
-/// serde gives errors from inside that tagged object no field context.
-fn fails_in_signing(json: &str, error_text: &str) -> bool {
-    let same = |text: &str| text.split(" at line ").next() == error_text.split(" at line ").next();
-    serde_json::from_str::<serde_json::Value>(json)
-        .ok()
-        .and_then(|value| value.get("signing").cloned())
-        .and_then(|signing| serde_json::from_value::<SigningMaterial>(signing).err())
-        .is_some_and(|error| same(&error.to_string()))
+/// Marks errors from inside `signing`: serde gives them no field context.
+const IN_SIGNING: &str = "in signing: ";
+
+fn signing_member<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<SigningMaterial, D::Error> {
+    SigningMaterial::deserialize(deserializer)
+        .map_err(|e| serde::de::Error::custom(format_args!("{IN_SIGNING}{e}")))
 }
 
 /// serde_json's own messages quote input values and unknown keys, so a secret
 /// pasted into the wrong place would come back in the error. Keep what is wrong
 /// and where. Keep the full text only when this module wrote every part of it.
-fn bundle_json_error(json: &str, error: serde_json::Error) -> Error {
-    let text = error.to_string();
+fn bundle_json_error(error: serde_json::Error) -> Error {
+    let full = error.to_string();
+    let (member, text) = match full.strip_prefix(IN_SIGNING) {
+        Some(inner) => (" in `signing`", inner),
+        None => ("", full.as_str()),
+    };
     let ours = [
         // The name in these two is one of this module's own field names.
         "missing field `",
@@ -464,11 +468,6 @@ fn bundle_json_error(json: &str, error: serde_json::Error) -> Error {
         .into_iter()
         .find(|kind| text.starts_with(kind))
         .unwrap_or("invalid JSON")
-    };
-    let member = if fails_in_signing(json, &text) {
-        " in `signing`"
-    } else {
-        ""
     };
     // Some errors carry no position (line 0).
     let place = match error.line() {
