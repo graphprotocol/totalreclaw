@@ -38,6 +38,15 @@ pub fn wasm_get_extraction_system_prompt() -> String {
     crate::prompts::get_extraction_system_prompt().to_string()
 }
 
+/// The line that tells the extraction LLM when the conversation took place.
+///
+/// `date`: `YYYY-MM-DD`, the user's local date when the messages were said.
+/// Returns `""` for anything else.
+#[wasm_bindgen(js_name = "conversationDateNote")]
+pub fn wasm_conversation_date_note(date: &str) -> String {
+    crate::prompts::conversation_date_note(date)
+}
+
 /// Get the canonical v1 compaction system prompt.
 ///
 /// Used on end-of-context surfaces where the importance floor is 5 rather
