@@ -92,7 +92,7 @@ Create a routine that periodically prompts your agent to review recent conversat
 }
 ```
 
-> **Note:** IronClaw does not have OpenClaw-style lifecycle hooks (`agent_end`, `before_agent_start`). The MCP server's prompt layer handles conversation-start recall automatically, but end-of-conversation extraction depends on either the agent's own initiative or a routine like the one above.
+> **Note:** IronClaw does not have OpenClaw-style lifecycle hooks (`agent_end`, `before_prompt_build`). The MCP server's prompt layer handles conversation-start recall automatically, but end-of-conversation extraction depends on either the agent's own initiative or a routine like the one above.
 
 ### Message-triggered extraction (if supported)
 
