@@ -28,7 +28,7 @@ impl WasmLshHasher {
     #[wasm_bindgen(constructor)]
     pub fn new(seed_hex: &str, dims: usize) -> Result<WasmLshHasher, JsError> {
         let seed =
-            hex::decode(seed_hex).map_err(|e| JsError::new(&format!("invalid seed hex: {}", e)))?;
+            hex::decode(seed_hex).map_err(|_| JsError::new("invalid seed hex"))?;
         let inner = lsh::LshHasher::new(&seed, dims).map_err(to_js_error)?;
         Ok(WasmLshHasher { inner })
     }
@@ -47,7 +47,7 @@ impl WasmLshHasher {
         n_bits: usize,
     ) -> Result<WasmLshHasher, JsError> {
         let seed =
-            hex::decode(seed_hex).map_err(|e| JsError::new(&format!("invalid seed hex: {}", e)))?;
+            hex::decode(seed_hex).map_err(|_| JsError::new("invalid seed hex"))?;
         let inner =
             lsh::LshHasher::with_params(&seed, dims, n_tables, n_bits).map_err(to_js_error)?;
         Ok(WasmLshHasher { inner })

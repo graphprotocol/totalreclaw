@@ -37,6 +37,10 @@ from totalreclaw.agent.pending_drain import (
     has_pending,
 )
 
+from tests.conftest import QUEUE_VAULT, queue_file, queue_text  # noqa: F401
+
+pytestmark = pytest.mark.usefixtures("queue_vault")
+
 
 @pytest.fixture
 def pending_path(tmp_path, monkeypatch):
@@ -54,13 +58,13 @@ def test_has_pending_accepts_owner_set(pending_path):
     eoa = "0xc8d4183100000000000000000000000000000000"
     sa = "0x22636a7300000000000000000000000000000000"
 
-    enqueue_messages(eoa, [{"role": "user", "content": "from-eoa"}])
+    enqueue_messages(eoa, [{"role": "user", "content": "from-eoa"}], vault=QUEUE_VAULT)
 
     # Single-string API: SA only — must miss (legacy behavior).
-    assert has_pending(sa) is False
+    assert has_pending(sa, vault=QUEUE_VAULT) is False
     # Set API: any of {EOA, SA} — must hit.
-    assert has_pending([eoa, sa]) is True
-    assert has_pending((sa, eoa)) is True
+    assert has_pending([eoa, sa], vault=QUEUE_VAULT) is True
+    assert has_pending((sa, eoa), vault=QUEUE_VAULT) is True
 
 
 def test_drain_pending_accepts_owner_set_returns_eoa_batch(pending_path):
@@ -70,9 +74,9 @@ def test_drain_pending_accepts_owner_set_returns_eoa_batch(pending_path):
         {"role": "user", "content": "Hi I'm Pedro from Porto."},
         {"role": "assistant", "content": "Got it."},
     ]
-    enqueue_messages(eoa, msgs)
+    enqueue_messages(eoa, msgs, vault=QUEUE_VAULT)
 
-    drained = drain_pending([eoa, sa])
+    drained = drain_pending([eoa, sa], vault=QUEUE_VAULT)
     assert len(drained) == 1
     assert drained[0] == msgs
     # Queue is consumed.
@@ -83,9 +87,9 @@ def test_drain_pending_accepts_owner_set_returns_sa_batch(pending_path):
     eoa = "0xc8d4183100000000000000000000000000000000"
     sa = "0x22636a7300000000000000000000000000000000"
     msgs = [{"role": "user", "content": "queued under SA"}]
-    enqueue_messages(sa, msgs)
+    enqueue_messages(sa, msgs, vault=QUEUE_VAULT)
 
-    drained = drain_pending([eoa, sa])
+    drained = drain_pending([eoa, sa], vault=QUEUE_VAULT)
     assert len(drained) == 1
     assert drained[0] == msgs
 
@@ -93,10 +97,10 @@ def test_drain_pending_accepts_owner_set_returns_sa_batch(pending_path):
 def test_drain_pending_set_drains_both_sides(pending_path):
     eoa = "0xc8d4183100000000000000000000000000000000"
     sa = "0x22636a7300000000000000000000000000000000"
-    enqueue_messages(eoa, [{"role": "user", "content": "from-eoa"}])
-    enqueue_messages(sa, [{"role": "user", "content": "from-sa"}])
+    enqueue_messages(eoa, [{"role": "user", "content": "from-eoa"}], vault=QUEUE_VAULT)
+    enqueue_messages(sa, [{"role": "user", "content": "from-sa"}], vault=QUEUE_VAULT)
 
-    drained = drain_pending([eoa, sa])
+    drained = drain_pending([eoa, sa], vault=QUEUE_VAULT)
     assert len(drained) == 2
     contents = sorted(b[0]["content"] for b in drained)
     assert contents == ["from-eoa", "from-sa"]
@@ -106,14 +110,14 @@ def test_drain_pending_set_excludes_other_users(pending_path):
     eoa = "0xc8d4183100000000000000000000000000000000"
     sa = "0x22636a7300000000000000000000000000000000"
     other = "0x9999999900000000000000000000000000000000"
-    enqueue_messages(eoa, [{"role": "user", "content": "us-eoa"}])
-    enqueue_messages(other, [{"role": "user", "content": "them"}])
+    enqueue_messages(eoa, [{"role": "user", "content": "us-eoa"}], vault=QUEUE_VAULT)
+    enqueue_messages(other, [{"role": "user", "content": "them"}], vault=QUEUE_VAULT)
 
-    drained = drain_pending([eoa, sa])
+    drained = drain_pending([eoa, sa], vault=QUEUE_VAULT)
     assert len(drained) == 1
     assert drained[0][0]["content"] == "us-eoa"
     # Other user's batch survives.
-    assert has_pending(other) is True
+    assert has_pending(other, vault=QUEUE_VAULT) is True
 
 
 def test_normalize_owners_lowercases_inputs(pending_path):
@@ -123,10 +127,10 @@ def test_normalize_owners_lowercases_inputs(pending_path):
     checksum-cased addresses."""
     eoa_lc = "0xc8d4183100000000000000000000000000000000"
     eoa_ck = "0xC8D4183100000000000000000000000000000000"
-    enqueue_messages(eoa_lc, [{"role": "user", "content": "msg"}])
+    enqueue_messages(eoa_lc, [{"role": "user", "content": "msg"}], vault=QUEUE_VAULT)
 
-    assert has_pending([eoa_ck]) is True
-    drained = drain_pending([eoa_ck])
+    assert has_pending([eoa_ck], vault=QUEUE_VAULT) is True
+    drained = drain_pending([eoa_ck], vault=QUEUE_VAULT)
     assert len(drained) == 1
 
 
@@ -138,21 +142,21 @@ def test_normalize_owners_lowercases_inputs(pending_path):
 def test_single_string_api_still_works(pending_path):
     eoa = "0xc8d4183100000000000000000000000000000000"
     msgs = [{"role": "user", "content": "msg"}]
-    enqueue_messages(eoa, msgs)
+    enqueue_messages(eoa, msgs, vault=QUEUE_VAULT)
 
-    assert has_pending(eoa) is True
-    drained = drain_pending(eoa)
+    assert has_pending(eoa, vault=QUEUE_VAULT) is True
+    drained = drain_pending(eoa, vault=QUEUE_VAULT)
     assert drained == [msgs]
 
 
 def test_empty_owner_set_is_safe(pending_path):
     eoa = "0xc8d4183100000000000000000000000000000000"
-    enqueue_messages(eoa, [{"role": "user", "content": "msg"}])
+    enqueue_messages(eoa, [{"role": "user", "content": "msg"}], vault=QUEUE_VAULT)
     # Empty iterable / empty string both treated as "no owner" — never matches.
-    assert has_pending([]) is False
-    assert drain_pending([]) == []
-    assert has_pending("") is False
-    assert drain_pending("") == []
+    assert has_pending([], vault=QUEUE_VAULT) is False
+    assert drain_pending([], vault=QUEUE_VAULT) == []
+    assert has_pending("", vault=QUEUE_VAULT) is False
+    assert drain_pending("", vault=QUEUE_VAULT) == []
 
 
 # ---------------------------------------------------------------------------
@@ -273,7 +277,7 @@ def test_on_session_start_drains_eoa_queue_when_sa_eagerly_resolved(
         [
             {"role": "user", "content": "queued from prior session"},
             {"role": "assistant", "content": "queued reply"},
-        ],
+        ], vault=QUEUE_VAULT
     )
 
     # New session: ``_sa_address`` is already set when on_session_start fires.

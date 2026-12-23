@@ -16,6 +16,10 @@ from totalreclaw.agent import pending_drain
 from totalreclaw.hermes import hooks
 from totalreclaw.hermes.state import PluginState
 
+from tests.conftest import QUEUE_VAULT, queue_file, queue_text  # noqa: F401
+
+pytestmark = pytest.mark.usefixtures("queue_vault")
+
 OWNER = "0xabc0000000000000000000000000000000000001"
 
 
@@ -62,7 +66,7 @@ def _state(n_turns: int = 5) -> PluginState:
 
 
 def _queued() -> list:
-    return pending_drain.drain_pending([OWNER], with_meta=True)
+    return pending_drain.drain_pending([OWNER], with_meta=True, vault=QUEUE_VAULT)
 
 
 def _run_finalize(state, **patches):
@@ -111,7 +115,7 @@ def test_warm_extract_fits_and_journal_is_cleared(clock, queue):
 
     def slow_extract(state, **kw):
         # journal-first: the batch is on disk while extraction runs
-        assert queue.exists() and "token" in queue.read_text()
+        assert queue_file(queue).exists() and "token" in queue_text(queue)
         clock.advance(2.0)
         state.mark_messages_processed()
         return ["a fact"]
@@ -125,7 +129,7 @@ def test_warm_extract_fits_and_journal_is_cleared(clock, queue):
     _run_finalize(_st := _state(), _auto_extract=slow_extract, _session_debrief=debrief)
     assert clock() - t0 <= 8.0
     debrief.assert_called_once()
-    assert not queue.exists()  # landed -> no leftover record
+    assert not queue_file(queue).exists()  # landed -> no leftover record
 
 
 def test_crystal_that_no_longer_fits_is_queued(clock, queue):
@@ -169,7 +173,7 @@ def test_drain_journals_batches_and_replays_crystal(clock, queue):
     seen = {}
 
     def extract(state, **kw):
-        seen["on_disk"] = queue.exists()  # re-journaled before the LLM call
+        seen["on_disk"] = queue_file(queue).exists()  # re-journaled before the LLM call
         return ["fact"]
 
     debrief = MagicMock(return_value=["c"])
@@ -180,14 +184,14 @@ def test_drain_journals_batches_and_replays_crystal(clock, queue):
         hooks._drain_into_state(st, batches)
     assert seen["on_disk"] is True
     debrief.assert_called_once()
-    assert not queue.exists()
+    assert not queue_file(queue).exists()
 
 
 def test_discard_record_removes_only_its_token(queue):
-    pending_drain.enqueue_messages(OWNER, [{"role": "user", "content": "a"}], path=queue, token="t1")
-    pending_drain.enqueue_messages(OWNER, [{"role": "user", "content": "b"}], path=queue, token="t2")
-    assert pending_drain.discard_record("t1", path=queue) is True
-    left = pending_drain.drain_pending([OWNER], path=queue)
+    pending_drain.enqueue_messages(OWNER, [{"role": "user", "content": "a"}], path=queue, token="t1", vault=QUEUE_VAULT)
+    pending_drain.enqueue_messages(OWNER, [{"role": "user", "content": "b"}], path=queue, token="t2", vault=QUEUE_VAULT)
+    assert pending_drain.discard_record("t1", path=queue, vault=QUEUE_VAULT) is True
+    left = pending_drain.drain_pending([OWNER], path=queue, vault=QUEUE_VAULT)
     assert left == [[{"role": "user", "content": "b"}]]
 
 
@@ -313,7 +317,7 @@ def test_empty_batch_does_not_rejournal_forever(clock, queue):
     st = _state(n_turns=0)
     _drain(st, [{"messages": [{"role": "user"}], "session_id": "x"}],
            _auto_extract=MagicMock(), _session_debrief=MagicMock())
-    assert not queue.exists()
+    assert not queue_file(queue).exists()
 
 
 def test_deferred_crystal_not_stored_twice_in_process(clock, queue):

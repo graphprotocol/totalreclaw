@@ -48,9 +48,18 @@ pub fn load_credentials() -> Result<Option<Credentials>> {
         return Ok(None);
     }
     let data = std::fs::read_to_string(&path)?;
-    let creds: Credentials =
-        serde_json::from_str(&data).map_err(|e| crate::Error::Serialization(e.to_string()))?;
-    Ok(Some(creds))
+    parse_credentials(&data).map(Some)
+}
+
+fn parse_credentials(data: &str) -> Result<Credentials> {
+    // serde's own text quotes a value of the wrong type, which can be the phrase.
+    serde_json::from_str(data).map_err(|e| {
+        crate::Error::Serialization(format!(
+            "credentials.json is not valid: line {}, column {}",
+            e.line(),
+            e.column()
+        ))
+    })
 }
 
 /// Save credentials to disk.
@@ -184,5 +193,39 @@ mod dirs {
         std::env::var_os("HOME")
             .or_else(|| std::env::var_os("USERPROFILE"))
             .map(PathBuf::from)
+    }
+}
+
+#[cfg(test)]
+mod generated_phrase_tests {
+    #[test]
+    fn every_generated_phrase_is_new() {
+        let all: std::collections::HashSet<String> =
+            (0..32).map(|_| super::generate_mnemonic()).collect();
+        assert_eq!(all.len(), 32);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_credentials;
+
+    /// serde quotes a value of the wrong type, and the value here can be the
+    /// phrase itself.
+    #[test]
+    fn a_bad_credentials_file_is_not_quoted_in_the_error() {
+        let words = ["legal", "winner", "thank", "year", "wave", "sausage"];
+        let phrase = words.join(" ");
+        for data in [
+            format!("\"{phrase}\""),
+            format!("[\"{phrase}\", 1]"),
+            format!("{{\"recovery_phrase\": 1, \"{phrase}\": 2}}"),
+            format!("{{\n  \"recovery_phrase\": \"{phrase}\""),
+        ] {
+            let error = parse_credentials(&data).err().expect("must be refused");
+            let text = format!("{error} {error:?}");
+            assert!(words.iter().all(|w| !text.contains(w)), "{text}");
+            assert!(text.contains("line ") && text.contains("column "), "{text}");
+        }
     }
 }

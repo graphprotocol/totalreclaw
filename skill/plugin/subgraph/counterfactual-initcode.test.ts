@@ -29,7 +29,7 @@
  *      `hashUserOp` of the FINAL UserOp (i.e. the signature covers the
  *      initCode + paymaster fields).
  *
- * Scenario 2 then proves `reassertInitCodeAfterSponsorship` restores the
+ * Scenario 2 then proves `applySponsorship` keeps the
  * initCode when a sponsor response clobbers it with nulls.
  *
  * Run with: npx tsx counterfactual-initcode.test.ts
@@ -273,7 +273,7 @@ try {
 
 // ---------------------------------------------------------------------------
 // Scenario 2: a sponsor response that CLOBBERS factory/factoryData must be
-// restored before signing (reassertInitCodeAfterSponsorship's whole purpose).
+// kept out of the signed operation (applySponsorship).
 // Without the guard, the sponsored UserOp would ship WITHOUT initCode → AA24.
 // ---------------------------------------------------------------------------
 
