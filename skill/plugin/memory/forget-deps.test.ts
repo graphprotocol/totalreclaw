@@ -25,18 +25,32 @@ const answer = (body: unknown, status = 200) => {
 await test('a refused read throws', async () => {
   for (const status of [403, 429]) {
     answer({}, status);
-    await assert.rejects(readForgetPage(OWNER, 'aa', null), RelayReadBlocked);
+    await assert.rejects(readForgetPage(OWNER, 'aa', null, 1000), RelayReadBlocked);
     await assert.rejects(lookupForgetTarget(OWNER, 'aa', 'f-1'), RelayReadBlocked);
   }
 });
 await test('an error answer is not an empty vault', async () => {
   for (const [body, status] of [[{}, 500], [{ errors: [{ message: 'x' }] }, 200], [{ data: {} }, 200]] as const) {
     answer(body, status);
-    await assert.rejects(readForgetPage(OWNER, 'aa', null));
+    await assert.rejects(readForgetPage(OWNER, 'aa', null, 1000));
   }
 });
 await test('a missing row is null', async () => {
   answer({ data: { facts: [] } });
   assert.equal(await lookupForgetTarget(OWNER, 'aa', '0b9f2c1e-1111-4222-8333-444455556666'), null);
+});
+await test('the vault read asks for the page size it is given, with a time limit', async () => {
+  let asked: { size?: number; signal?: unknown } = {};
+  globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+    asked = { size: JSON.parse(init!.body as string).variables.first, signal: init!.signal };
+    return new Response(JSON.stringify({ data: { facts: [] } }));
+  }) as typeof fetch;
+  const { buildForgetDeps } = await import('./forget-deps.js');
+  await buildForgetDeps({
+    owner: OWNER, authKeyHex: 'a', encryptionKey: Buffer.alloc(32), dedupKey: Buffer.alloc(32),
+    lshHash: () => [],
+  }).readPage(null, 100);
+  assert.equal(asked.size, 100);
+  assert.ok(asked.signal, 'no signal on the read');
 });
 process.exit(failed ? 1 : 0);

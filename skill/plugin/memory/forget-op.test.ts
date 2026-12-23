@@ -243,26 +243,6 @@ tests.push(['an unknown id is answered with what to do next', async () => {
   assert.match(String(out.next_step), /memory_search/);
 }]);
 
-tests.push(['the vault read asks for the page size it is given, with a time limit', async () => {
-  const original = globalThis.fetch;
-  let asked: { size?: number; signal?: unknown } = {};
-  globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
-    asked = { size: JSON.parse(init!.body as string).variables.first, signal: init!.signal };
-    return new Response(JSON.stringify({ data: { facts: [] } }));
-  }) as typeof fetch;
-  try {
-    const { buildForgetDeps } = await import('./forget-deps.js');
-    await buildForgetDeps({
-      owner: OWNER, authKeyHex: 'a', encryptionKey: Buffer.alloc(32), dedupKey: Buffer.alloc(32),
-      lshHash: () => [],
-    }).readPage(null, 100);
-  } finally {
-    globalThis.fetch = original;
-  }
-  assert.equal(asked.size, 100);
-  assert.ok(asked.signal, 'no signal on the read');
-}]);
-
 let failed = 0;
 for (const [name, run] of tests) {
   try {
