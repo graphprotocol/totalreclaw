@@ -2,7 +2,7 @@
 
 import { boundedFetch, busyIn, busyMessage, forgetBusyFields, RelayBusyError } from '../src/subgraph/relay-busy';
 import { shortErrorMessage } from '../src/tools/write-errors';
-import { markUserOpSent, submitOutcome } from '../src/forget/submit-outcome';
+import { markUserOpSent, submitOutcome, userOpSends } from '../src/forget/submit-outcome';
 
 const realFetch = global.fetch;
 afterEach(() => { global.fetch = realFetch; });
@@ -45,6 +45,16 @@ describe('what the busy answer says', () => {
     expect(submitOutcome(wrapped())).toBe('refused');
     expect(shortErrorMessage(wrapped())).toBe('The service is busy. Nothing was sent. Try again in about 60 minutes.');
     expect(busyMessage({ retryAfterS: 45, sent: false })).toContain('about 45 seconds');
+  });
+
+  test('a 429 on a second send does not cover for the first one', async () => {
+    const sends = userOpSends();
+    const request = () => sends.onFetchRequest({} as Request, { body: '{"method":"eth_sendUserOperation"}' });
+    await request();
+    await request();
+    const err = sends.mark(wrapped());
+    expect(submitOutcome(err)).toBe('unknown');
+    expect(shortErrorMessage(err)).not.toContain('Nothing was sent');
   });
 
   test('after the send it does not say nothing was sent', () => {

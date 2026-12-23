@@ -54,6 +54,8 @@ interface Relay {
   sent: any[];
   /** This method is answered 429 with a Retry-After of one hour. */
   busy?: string;
+  /** Answers to the sends of the operation, one per try: a status with a Retry-After of one hour, or no answer. */
+  sendTries?: Array<429 | 502 | 503 | 'lost' | 'timeout'>;
 }
 
 function relayFetch(relay: Relay) {
@@ -98,6 +100,13 @@ function relayFetch(relay: Relay) {
   return async (_url: unknown, init: { body: string }) => {
     const req = JSON.parse(init.body);
     relay.methods.push(req.method);
+    const tried = req.method === 'eth_sendUserOperation' ? relay.sendTries?.shift() : undefined;
+    if (tried === 'lost') throw new TypeError('fetch failed');
+    if (tried === 'timeout') throw new DOMException('This operation was aborted', 'AbortError');
+    if (tried !== undefined) {
+      const headers: Record<string, string> = tried === 502 ? {} : { 'Retry-After': '3600' };
+      return new Response('{}', { status: tried, headers });
+    }
     if (req.method === relay.busy) {
       return new Response('{"error":"rate limited"}', { status: 429, headers: { 'Retry-After': '3600' } });
     }
@@ -299,5 +308,43 @@ describe('a long Retry-After', () => {
     expect(shortErrorMessage(err)).toBe('The service is busy. Nothing was sent. Try again in about 60 minutes.');
     expect(relay.methods.filter((m) => m === method)).toHaveLength(1);
     expect(relay.sent).toHaveLength(0);
+  });
+});
+
+// A 429 says the request was not taken. Other answers, or none, do not.
+describe('the send of an operation that may have arrived', () => {
+  const run = async (payloads: Buffer[], sendTries: NonNullable<Relay['sendTries']>) => {
+    const relay: Relay = { deployed: true, extra: false, methods: [], sent: [], sendTries };
+    global.fetch = relayFetch(relay) as unknown as typeof fetch;
+    const config = {
+      ...getSubgraphConfig(),
+      relayUrl: 'http://relay.invalid',
+      mnemonic: PHRASE,
+      chainId: 100,
+      dataEdgeAddress: DATA_EDGE,
+      entryPointAddress: entryPoint07Address,
+    };
+    const send = payloads.length === 1
+      ? submitFactOnChain(payloads[0], config)
+      : submitFactBatchOnChain(payloads, config);
+    const err = await send.then(() => null, (e: unknown) => e);
+    return { err, sends: relay.methods.filter((m) => m === 'eth_sendUserOperation').length };
+  };
+  const UNCONFIRMED = 'The service is busy and the write was not confirmed. Check again in about 60 minutes.';
+
+  test.each([['single', ONE], ['batch', TWO]])('%s: a 503 with Retry-After on the send', async (_name, payloads) => {
+    const { err, sends } = await run(payloads, [503]);
+    expect(sends).toBe(1);
+    expect(submitOutcome(err)).toBe('unknown');
+    expect(shortErrorMessage(err)).toBe(UNCONFIRMED);
+  });
+
+  // viem sends an operation once (`retryCount: 0`), so no later 429 can cover
+  // for a try that may have arrived. A viem that resends would fail here.
+  test.each(['timeout', 'lost', 502] as const)('%s on the send: not sent again, not confirmed', async (first) => {
+    const { err, sends } = await run(TWO, [first, 429]);
+    expect(sends).toBe(1);
+    expect(submitOutcome(err)).toBe('unknown');
+    expect(shortErrorMessage(err)).not.toContain('Nothing was sent');
   });
 });

@@ -14,7 +14,7 @@ export const MAX_RETRY_WAIT_S = 30;
 export class RelayBusyError extends HttpRequestError {
   // viem sends an error with a code it does not know, and no status, only once.
   readonly code = -32099;
-  constructor(readonly retryAfterS: number, url: string) {
+  constructor(readonly retryAfterS: number, url: string, readonly httpStatus = 429) {
     super({ url, details: `retry after ${retryAfterS} s` });
     this.name = 'RelayBusyError';
   }
@@ -37,7 +37,7 @@ export function boundedFetch(): typeof fetch {
     if (res.status === 429 || res.status === 503) {
       const wait = retryAfterSeconds(res.headers.get('Retry-After'));
       if (wait !== null) {
-        if (wait > left) throw new RelayBusyError(wait, String(input));
+        if (wait > left) throw new RelayBusyError(wait, String(input), res.status);
         left -= wait;
       }
     }
@@ -56,6 +56,21 @@ export function busyIn(error: unknown): { retryAfterS: number; sent: boolean } |
     cur = e.cause;
   }
   return null;
+}
+
+/**
+ * True when the busy answer behind `error` does not say that the request was
+ * turned away: a proxy can answer 503 after it passed the request on. Only a
+ * 429 does.
+ */
+export function busyMayHaveArrived(error: unknown): boolean {
+  let cur: unknown = error;
+  for (let depth = 0; cur && typeof cur === 'object' && depth < 10; depth++) {
+    const e = cur as { name?: unknown; httpStatus?: unknown; cause?: unknown };
+    if (e.name === 'RelayBusyError') return e.httpStatus !== 429;
+    cur = e.cause;
+  }
+  return false;
 }
 
 export function busyMessage(busy: { retryAfterS: number; sent: boolean }): string {
