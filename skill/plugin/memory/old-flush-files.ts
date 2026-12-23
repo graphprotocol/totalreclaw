@@ -4,8 +4,9 @@
  * nothing reads them.
  *
  * They are not deleted: after a manual compaction one can be the only copy of
- * what was said. They are made private, and the user is told once. Rights are
- * never changed through a link: such a folder is only named.
+ * what was said. They are made private, and the user is told once. When the
+ * workspace or its `.totalreclaw` folder is a link, rights are not changed: the
+ * folder is only named.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -67,10 +68,9 @@ export function flushWorkspaces(opts: {
   return [...new Set(out)];
 }
 
-/** Whether `.totalreclaw`, or a `workspace-*` folder itself, is a link. */
+/** Whether the workspace or its `.totalreclaw` folder is a link. */
 function behindLink(workspace: string): boolean {
-  if (path.basename(workspace).startsWith('workspace-') && fs.lstatSync(workspace).isSymbolicLink()) return true;
-  return fs.lstatSync(path.join(workspace, '.totalreclaw')).isSymbolicLink();
+  return [workspace, path.join(workspace, '.totalreclaw')].some((p) => fs.lstatSync(p).isSymbolicLink());
 }
 
 /** Makes old flush files private and names their folders once. Never throws. */
@@ -81,6 +81,7 @@ export function tidyOldFlushFiles(opts: {
   log: (line: string) => void;
 }): void {
   const found: string[] = [];
+  const linked = new Set<string>();
   for (const workspace of new Set(opts.workspaces)) {
     const folder = path.join(workspace, '.totalreclaw', 'flush');
     try {
@@ -89,7 +90,10 @@ export function tidyOldFlushFiles(opts: {
       const files = fs.readdirSync(folder).filter((name) => DATED.test(name));
       if (files.length === 0) continue;
       found.push(folder);
-      if (behindLink(workspace)) continue;
+      if (behindLink(workspace)) {
+        linked.add(folder);
+        continue;
+      }
       fs.chmodSync(folder, 0o700);
       for (const name of files) {
         const file = path.join(folder, name);
@@ -112,8 +116,9 @@ export function tidyOldFlushFiles(opts: {
   }
   const fresh = found.filter((folder) => !told.includes(folder));
   if (fresh.length === 0) return;
+  const named = fresh.map((folder) => (linked.has(folder) ? `${folder} (left readable: it is behind a link)` : folder));
   opts.log(
-    `Older releases left readable memory text in ${fresh.join(', ')}. ` +
+    `Older releases left readable memory text in ${named.join(', ')}. ` +
       'Nothing reads these files, and forgetting a memory does not change them. You can delete them.',
   );
   try {

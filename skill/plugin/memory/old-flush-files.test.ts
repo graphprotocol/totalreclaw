@@ -66,16 +66,28 @@ const behind = seed('linked-target');
 fs.mkdirSync(at('dot-link'));
 fs.symlinkSync(path.join(targetWs, '.totalreclaw'), at('dot-link', '.totalreclaw'));
 fs.symlinkSync(targetWs, at('workspace-linked'));
+fs.symlinkSync(targetWs, at('linked-default'));
 for (const [linked, label] of [
   [at('dot-link'), 'a linked .totalreclaw'],
   [at('workspace-linked'), 'a linked workspace-* entry'],
+  [at('linked-default'), 'a linked workspace of any name'],
 ]) {
   run([linked]);
   assert.equal(mode(behind.folder), 0o755, `${label}: folder rights`);
   assert.equal(mode(behind.file), 0o644, `${label}: file rights`);
   assert.equal(lines.length, 1, `${label}: the folder is named`);
-  assert.ok(lines[0].includes(path.join(linked, '.totalreclaw', 'flush')), lines[0]);
+  assert.ok(
+    lines[0].includes(`${path.join(linked, '.totalreclaw', 'flush')} (left readable: it is behind a link)`),
+    lines[0],
+  );
 }
+
+// A real `workspace-*` folder, as OpenClaw lays it out, is made private.
+const real = seed('workspace-real');
+run([at('workspace-real')]);
+assert.equal(mode(real.folder), 0o700);
+assert.equal(mode(real.file), 0o600);
+assert.ok(!lines[0].includes('left readable'), lines[0]);
 
 // A failed chmod names the folder.
 const stuck = seed('stuck');
