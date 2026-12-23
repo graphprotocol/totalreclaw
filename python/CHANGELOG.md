@@ -69,7 +69,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - One more short LLM call per update: at most 4 per cycle, next to the 8 judge calls and inside the same 20 seconds. Without a clear answer the fact is replaced, as before. `TOTALRECLAW_SAME_FACT_JUDGE=off` turns this off with the judge.
   - The cycle summary line shows `kept-both=N` when it happened, and `unchecked=N` for replacements made without the question because a limit was reached.
   - Not covered: a new fact that says most of an old one but leaves out a detail still replaces it.
-- **A fact such as "User wants removal of the asbestos roof" is no longer refused as a forget request (#934).** "Removal / deletion / erasure of" now counts only when the same sentence names a memory, in core and in the Python copy. "Entries" also counts as such a word.
+- **A fact such as "User wants removal of the asbestos roof" is no longer refused as a forget request (#934).** "Removal / deletion / erasure of" now counts only when the same sentence names a memory, in core and in the Python copy. "Entries" also counts as such a word, and "stored" alone does not ("removal of the stored procedure").
 
 ### Changed
 
