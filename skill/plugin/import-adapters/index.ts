@@ -13,6 +13,9 @@ import { ChatGPTAdapter } from './chatgpt-adapter.js';
 import { ClaudeAdapter } from './claude-adapter.js';
 import { GeminiAdapter } from './gemini-adapter.js';
 import type { BaseImportAdapter } from './base-adapter.js';
+import { importPathRefusal } from './import-path.js';
+
+const DEFAULT_MCP_MEMORY_PATH = '~/.mcp-memory/memory.jsonl';
 
 const ADAPTERS: Partial<Record<ImportSource, () => BaseImportAdapter>> = {
   'mem0': () => new Mem0Adapter(),
@@ -27,5 +30,18 @@ export function getAdapter(source: ImportSource): BaseImportAdapter {
   if (!factory) {
     throw new Error(`Unknown import source: ${source}. Valid sources: ${Object.keys(ADAPTERS).join(', ')}`);
   }
-  return factory();
+  return guarded(factory());
+}
+
+/** Every import command reads through here: the file is checked before it is opened. */
+function guarded(adapter: BaseImportAdapter): BaseImportAdapter {
+  const parse = adapter.parse.bind(adapter);
+  adapter.parse = async (input, onProgress) => {
+    // Without content or a path, the MCP memory adapter reads its default file.
+    const file = input.file_path ?? (adapter.source === 'mcp-memory' && !input.content ? DEFAULT_MCP_MEMORY_PATH : undefined);
+    const refusal = file ? importPathRefusal(file) : null;
+    if (refusal) return { facts: [], chunks: [], totalMessages: 0, warnings: [], errors: [refusal] };
+    return parse(input, onProgress);
+  };
+  return adapter;
 }
