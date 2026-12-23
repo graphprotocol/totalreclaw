@@ -204,6 +204,8 @@ import {
   stripAccountFields,
   loadCredentialsJson,
   writeCredentialsJson,
+  isOtherCredentialsFile,
+  type CredentialsFile,
   deleteCredentialsFile,
   isRunningInDocker,
   resolveOnboardingState,
@@ -336,6 +338,9 @@ let userId: string | null = null;
 let subgraphOwner: string | null = null; // Smart Account address for subgraph queries
 let apiClient: ReturnType<typeof createApiClient> | null = null;
 let initPromise: Promise<void> | null = null;
+
+/** The credentials file is not of the phrase in use: it is left as it is. */
+let credentialsFileLeft = false;
 
 // The managed service saves and searches under the Smart Account address only.
 const OWNER_RETRY_MS = 30_000;
@@ -855,7 +860,13 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
   let existingUserId: string | undefined;
 
   const creds = loadCredentialsJson(CREDENTIALS_PATH);
-  if (creds) {
+  credentialsFileLeft = isOtherCredentialsFile(CREDENTIALS_PATH, masterPassword);
+  if (credentialsFileLeft) {
+    logger.warn(
+      'TotalReclaw: credentials.json holds another account or an unknown format. It is left as it is; ' +
+        'TOTALRECLAW_RECOVERY_PHRASE is used in memory only.',
+    );
+  } else if (creds) {
     try {
       // Salt may be stored as base64 (plugin-written) or hex (MCP setup-written).
       // Detect format: hex strings are 64 chars of [0-9a-f], base64 uses [A-Z+/=].
@@ -929,7 +940,8 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
 
     // Persist credentials so we can resume later.
     // Include the mnemonic so hot-reload works without env var.
-    const credsToSave: Record<string, string> = {
+    const credsToSave: CredentialsFile = {
+      ...creds,
       userId,
       salt: keys.salt.toString('base64'),
     };
@@ -937,7 +949,7 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
     if (masterPassword) {
       credsToSave.mnemonic = masterPassword;
     }
-    writeCredentialsJson(CREDENTIALS_PATH, credsToSave);
+    if (!credentialsFileLeft) writeCredentialsJson(CREDENTIALS_PATH, credsToSave);
 
     logger.info(`Registered new user: ${userId}`);
   }
@@ -4030,7 +4042,7 @@ const plugin = {
       async (event: unknown) => {
         const evt = event as { toolName?: string } | undefined;
         const toolName = evt?.toolName;
-        if (!toolName || !isGatedToolName(toolName)) {
+        if (!toolName || !isGatedToolName(toolName) || credentialsFileLeft) {
           return undefined;
         }
         let state: OnboardingState | null = null;
@@ -4999,6 +5011,7 @@ export function __resetForTesting(): void {
   subgraphOwner = null;
   ownerLookup = null;
   ownerLookupAt = 0;
+  credentialsFileLeft = false;
   apiClient = null;
   initPromise = null;
   lshHasher = null;

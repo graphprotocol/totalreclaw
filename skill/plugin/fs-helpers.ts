@@ -305,6 +305,30 @@ export function hasExistingAccount(credentialsPath: string): boolean {
   }
 }
 
+/**
+ * True when the file is not one the account of `phrase` may write or take a
+ * user id from: another phrase, a keychain marker, a key bundle, or content
+ * that cannot be read. A file without a phrase but with a user id stays in use,
+ * as before.
+ */
+export function isOtherCredentialsFile(credentialsPath: string, phrase: string): boolean {
+  let parsed: unknown;
+  try {
+    const raw = fs.readFileSync(credentialsPath, 'utf-8');
+    if (!raw.trim()) return false;
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return true;
+  const creds = parsed as Record<string, unknown>;
+  const words = (v: unknown): string => (typeof v === 'string' ? v.trim().toLowerCase().split(/\s+/).join(' ') : '');
+  const own = words(creds.mnemonic) || words(creds.recovery_phrase);
+  if (own) return own !== words(phrase);
+  if (['account', 'vault', 'signing', 'schema', 'version'].some((k) => creds[k] !== undefined)) return true;
+  return !creds.userId && hasExistingAccount(credentialsPath);
+}
+
 /** Fields that identify an account. A replace drops all of them so nothing
  *  from the outgoing account (e.g. its `userId`) lands next to the new phrase. */
 export function stripAccountFields(creds: CredentialsFile): CredentialsFile {
