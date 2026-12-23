@@ -177,7 +177,8 @@ The `reasoning` of a memory is stored with it, so it is checked too: an automati
 Both use `~/.totalreclaw/forget-ledger-<eoa>.sealed`, with the EOA in lowercase, so clients on one machine share it. The older name `forgotten-<eoa>.enc` is only imported, then removed. The plugin derives the EOA once at start, as in `subgraph-store.ts:794`.
 
 - **Key and format come from #945:** core `sealLocalFile`, role `forget-ledger`. The plugin uses the same names, format and lock, and never ships the old format.
-- **Lock:** a `<name>.lock` sentinel around read, change and write, as in `pairing/pair-session-store.ts:262` and `pair/session_store.py:253`. Write a temporary file with a unique name, then rename.
+- **Lock:** around read, change and write. Write a temporary file with a unique name, then rename. Hermes takes `flock` on `<name>.lock`. Node has no `flock`, so the plugin takes its own sentinel `<name>.node-lock`, and reads the file again right before the rename: when it changed since the first read, it merges and saves again.
+  Known limit: the two locks do not exclude each other. A save by Hermes in the instant between that last read and the rename is lost, and so is a plugin save that lands between Hermes's read and rename.
 - **Generation:** modification time in milliseconds, file size, and a counter that this process raises on each own write.
 - **500 entries:** today the oldest is lost silently. Instead, entries beyond the newest 500 lose only their embedding. No expiry.
 - **Unreadable file:** never overwrite it, and never treat it as empty. It is renamed to `<name>.unreadable-<hash>` (a file from a newer version is left as it is). The ledger's `unreadable` is then true, also after a restart, and `record()` returns false when it could not write. Store as usual, so that a damaged ledger does not stop all saving. A forget checks both: it returns `reason: "ledger"` and never `complete: true`.
