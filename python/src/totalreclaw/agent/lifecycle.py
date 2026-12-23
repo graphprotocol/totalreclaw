@@ -24,7 +24,7 @@ import time
 import uuid
 import types
 import unicodedata
-from typing import Optional, TYPE_CHECKING
+from typing import Callable, Optional, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .state import AgentState
@@ -605,8 +605,6 @@ def _judged_restates_forgotten(
                 logger.debug("forget judge failed on a unit (%s); using the rules", type(e).__name__)
                 match = match_forgotten_units(text, embedding, entries, _embed)
                 unit_hit = bool(match and match.get("unit"))
-    if not match and entries:
-        match = _judged_by_parts(text, embedding, entries, llm_config, budget)
     if not match:
         return None
     reason = match.get("reason", "?")
@@ -617,6 +615,47 @@ def _judged_restates_forgotten(
     cosine = match.get("cosine")
     sim = f", cosine={cosine:.2f}" if isinstance(cosine, (int, float)) else ""
     return f"restates forgotten fact {match.get('id', '?')} ({reason}{sim})"
+
+
+def _judged_forget_prepass(
+    items: dict[int, tuple[str, Optional[list[float]]]],
+    ledger: Optional[ForgetLedger],
+    llm_config,
+    budget: JudgeBudget,
+) -> dict[int, str]:
+    """Why each of *items* (index: text, embedding) must not be stored.
+
+    Every text is checked whole and by sentence first; only then come the
+    questions about sentence parts, which have a small cap of their own.
+    """
+    why: dict[int, str] = {}
+
+    def check(idx: int, one: Callable[[str, Optional[list[float]]], Optional[str]]) -> None:
+        try:
+            hit = one(*items[idx])
+            if hit:
+                why[idx] = hit
+        except InterpreterShutdownError:
+            raise
+        except Exception as e:
+            if is_interpreter_shutdown_error(e):
+                raise InterpreterShutdownError(str(e)) from e
+            logger.warning("Forget guard failed for a fact (%s); continuing", type(e).__name__)
+
+    for idx in items:
+        check(idx, lambda t, e: _judged_restates_forgotten(t, e, ledger, llm_config, budget))
+
+    def by_parts(text: str, embedding: Optional[list[float]]) -> Optional[str]:
+        match = _judged_by_parts(text, embedding, _entries(ledger), llm_config, budget)
+        if not match:
+            return None
+        return f"restates forgotten fact {match['id'] or '?'} ({match['reason']}, cosine={match['cosine']:.2f})"
+
+    with budget.part_calls():
+        for idx in items:
+            if idx not in why:
+                check(idx, by_parts)
+    return why
 
 
 def _judged_by_parts(
@@ -1440,27 +1479,21 @@ def _auto_extract_inner(
     pre_forget_why: dict[int, str] = {}
     if judge_on:
         for idx, pre_fact in enumerate(facts):
+            if pre_fact.action not in ("ADD", "UPDATE"):
+                continue
+            pre_emb = None
             try:
-                if pre_fact.action not in ("ADD", "UPDATE"):
-                    continue
-                pre_emb = None
-                try:
-                    from totalreclaw.embedding import get_embedding
-                    pre_emb = get_embedding(pre_fact.text)
-                except Exception as e:
-                    logger.debug("embed failed for a fact: %s", type(e).__name__)
-                pre_embeddings[idx] = pre_emb
-                pre_why = _judged_restates_forgotten(
-                    pre_fact.text, pre_emb, forget_ledger, pin_llm_config, judge_budget,
-                )
-                if pre_why:
-                    pre_forget_why[idx] = pre_why
-            except InterpreterShutdownError:
-                raise
+                from totalreclaw.embedding import get_embedding
+                pre_emb = get_embedding(pre_fact.text)
             except Exception as e:
                 if is_interpreter_shutdown_error(e):
                     raise InterpreterShutdownError(str(e)) from e
-                logger.warning("Forget guard failed for a fact (%s); continuing", type(e).__name__)
+                logger.debug("embed failed for a fact: %s", type(e).__name__)
+            pre_embeddings[idx] = pre_emb
+        pre_forget_why = _judged_forget_prepass(
+            {i: (facts[i].text, emb) for i, emb in pre_embeddings.items()},
+            forget_ledger, pin_llm_config, judge_budget,
+        )
 
     for fact_idx, fact in enumerate(facts):
         try:

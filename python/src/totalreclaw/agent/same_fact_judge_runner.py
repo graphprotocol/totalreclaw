@@ -27,7 +27,8 @@ import asyncio
 import logging
 import os
 import time
-from typing import Callable, Optional, Sequence
+from contextlib import contextmanager
+from typing import Callable, Iterator, Optional, Sequence
 
 from .. import same_fact_judge as sfj
 from ..forget_guard import _cosine as cosine
@@ -50,6 +51,9 @@ JUDGE_MIN_REMAINING_S = 0.5
 JUDGE_MAX_CALLS_PER_CYCLE = 8
 #: Second questions about an ``UPDATE`` per cycle, not counted in the cap above.
 JUDGE_MAX_UPDATE_CHECKS = 4
+#: Forget questions about a part of a sentence per cycle, not counted in the cap
+#: above: they must not use up the calls of the other questions.
+JUDGE_MAX_PART_CALLS = 4
 #: Max calls in flight at once.
 JUDGE_MAX_PARALLEL = 4
 #: Output token limit of one call.
@@ -125,6 +129,20 @@ class JudgeBudget:
             return None
         self.calls += 1
         return timeout
+
+    @contextmanager
+    def part_calls(self) -> Iterator[None]:
+        """Inside, :meth:`reserve` counts against the small cap of the questions
+        about sentence parts. The cycle deadline stays shared."""
+        saved = self.calls, self.max_calls, self.cap_reason, self._cap_logged
+        self.calls, self.max_calls = 0, JUDGE_MAX_PART_CALLS
+        if self.cap_reason == "calls":
+            self.cap_reason = None
+        self._cap_logged = True  # the line is about the main cap
+        try:
+            yield
+        finally:
+            self.calls, self.max_calls, self.cap_reason, self._cap_logged = saved
 
     def reserve_update_check(self) -> Optional[float]:
         """Like :meth:`reserve`, for the second question about an ``UPDATE``. It

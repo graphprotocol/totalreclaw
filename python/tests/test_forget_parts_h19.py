@@ -42,7 +42,7 @@ def check(monkeypatch):
             lifecycle, "_entries", lambda ledger: [{"id": "f1", "text": FORGOTTEN, "embedding": [1.0, 0.0]}]
         )
         budget = budget or JudgeBudget()
-        why = lifecycle._judged_restates_forgotten(text, _at(whole), None, object(), budget)
+        why = lifecycle._judged_forget_prepass({0: (text, _at(whole))}, None, object(), budget).get(0)
         return why, asked, budget
 
     return run
@@ -106,10 +106,17 @@ def test_only_one_second_question_per_cycle(check):
     assert budget.fallback == 2
 
 
-def test_no_second_question_and_no_parts_when_the_budget_is_used_up(check):
+def test_a_used_up_call_cap_still_leaves_the_questions_about_parts(check):
     budget = JudgeBudget(max_calls=0)
     assert budget.reserve() is None
     assert len(check([None], whole=0.7, budget=budget)[1]) == 1
+    assert len(check(["RELATED"], budget=budget)[1]) == 1
+    assert (budget.max_calls, budget.cap_reason) == (0, "calls")
+
+
+def test_no_parts_after_the_deadline(check):
+    budget = JudgeBudget(cycle_budget_s=0)
+    assert budget.reserve() is None
     assert check([], budget=budget)[1] == []
 
 
