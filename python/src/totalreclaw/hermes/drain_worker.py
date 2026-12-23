@@ -40,7 +40,13 @@ from datetime import datetime, timezone
 from typing import Callable, Optional
 
 from totalreclaw import read_backoff
-from totalreclaw.agent.pending_drain import claim_pending, has_pending, pending_summary, release_record
+from totalreclaw.agent.pending_drain import (
+    claim_pending,
+    has_pending,
+    pending_summary,
+    release_record,
+    take_dropped_notice,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -57,14 +63,21 @@ DEFAULT_MAX_REQUEUE_RETRIES = 5
 
 #: Queues whose user was told that conversations wait for a working model; one
 #: notice per process, again after a batch landed.
-_told_waiting: set[str] = set()
+_told_waiting = False
+
+
+def _push_dropped(state) -> None:
+    notice = take_dropped_notice()
+    if notice:
+        state.push_quota_notice(notice)
 
 
 def tell_waiting(state) -> None:
     """Say once that queued conversations wait for a working model (#1063)."""
+    global _told_waiting
     if _told_waiting:
         return
-    _told_waiting.add("told")
+    _told_waiting = True
     text = (
         "TotalReclaw: earlier conversations wait for automatic memory extraction, because "
         "the extraction model could not be used (no model set, or the call failed). They "
@@ -121,8 +134,9 @@ def make_worker_state(live):
     st._quota_warning = None
     st._extraction_deferred = False
     st._extraction_outage_streak = 0
+    st._extraction_cut_off_streak = 0
     st._extraction_requeued = False
-    st._extraction_llm_outage = False
+    st._extraction_works = None
     st._extraction_llm_cut_off = False
     st._extraction_give_back = None
     return st
@@ -346,7 +360,12 @@ class DrainWorker:
         if why is not None:
             tell_waiting(live_state)
         elif landed:
-            _told_waiting.clear()
+            global _told_waiting
+            _told_waiting = False
+        # ``totalreclaw_remember`` asks the live state whether extraction works.
+        if isinstance(wstate._extraction_works, bool):
+            live_state._extraction_works = wstate._extraction_works
+        _push_dropped(live_state)
         left, oldest = pending_summary(owners, vault=vault)
         logger.info(
             "pending-extract: drained 1, %d left, oldest %dm", left, _oldest_minutes(oldest),

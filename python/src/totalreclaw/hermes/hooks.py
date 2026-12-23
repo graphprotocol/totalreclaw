@@ -51,6 +51,7 @@ from totalreclaw.agent.pending_drain import (
     has_pending,
     holding as _holding_claim,
     release_record,
+    take_dropped_notice,
 )
 from totalreclaw.agent.recall import auto_recall
 from totalreclaw.pii import note_turn_completed as _pii_note_turn_completed
@@ -650,7 +651,7 @@ def on_session_start(state: "PluginState", **kwargs) -> None:
                         "TotalReclaw: drained %d message(s) from prior interpreter-shutdown race.",
                         recovered_count,
                     )
-                    state.set_quota_warning(
+                    state.push_quota_notice(
                         f"TotalReclaw: caught up on auto-extraction for {recovered_count} "
                         f"message(s) deferred from a prior CLI session."
                     )
@@ -844,10 +845,13 @@ def _drain_into_state(state: "PluginState", batches: list, more=None) -> int:
         total = _drain_batches(state, batches, more)
         if isinstance(getattr(state, "_extraction_give_back", None), str):
             _tell_waiting(state)
+        dropped = take_dropped_notice()
+        if dropped:
+            state.push_quota_notice(dropped)
     finally:
         try:
             state._extraction_outage_streak = 0
-            state._extraction_llm_outage = False
+            state._extraction_cut_off_streak = 0
             state._requeue_crystal = False
         except Exception:
             pass
@@ -954,9 +958,9 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
 
         try:
             state._extraction_requeued = False
-            state._extraction_llm_outage = False
             state._extraction_llm_cut_off = False
-            state._extraction_outage_streak = attempts
+            state._extraction_outage_streak = 0
+            state._extraction_cut_off_streak = attempts
             state._requeue_crystal = want_crystal
             state._requeue_in_memory = False
             state._extraction_drain = True
@@ -977,17 +981,19 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
                 ) or []
         except Exception as exc:
             logger.warning("TotalReclaw: drain-side auto_extract failed: %s", exc)
+            # Nothing says the batch was looked at: it stays queued (#1063).
+            _set_flag(state, "_extraction_give_back", "error")
         finally:
             _set_flag(state, "_extraction_drain", False)
 
         why = getattr(state, "_extraction_give_back", None)
         if isinstance(why, str):
             for token in tokens[idx:]:
-                # A refused request can be about this conversation: the others
-                # go first next time.
                 release_record(
                     token, vault=_local_vault(state),
-                    to_back=why == "error" and token == tokens[idx],
+                    # A request that fails may fail for this conversation
+                    # only: the others go first next time.
+                    to_back=why != "unavailable" and token == tokens[idx],
                 )
             if isolate:
                 state.clear_messages()
@@ -1186,12 +1192,18 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
     # Inject quota warning (once per session)
     try:
         queue = getattr(state.get_client(), "pending_store", None)
-        if isinstance(queue, PendingStoreQueue):
-            for notice in (queue.take_unsaved_notice(), queue.take_given_up_notice()):
+    except Exception:
+        queue = None
+    if isinstance(queue, PendingStoreQueue):
+        # One at a time: a notice is gone once taken, so it is queued before
+        # the next one can fail.
+        for take in (queue.take_unsaved_notice, queue.take_given_up_notice):
+            try:
+                notice = take()
                 if notice:
                     state.push_quota_notice(notice)
-    except Exception:
-        pass
+            except Exception as e:
+                logger.debug("pending store notice failed (%s)", type(e).__name__)
     quota_warning = state.get_quota_warning()
     if quota_warning:
         context_parts.append(quota_warning)

@@ -351,7 +351,7 @@ def test_cut_off_live_window_is_kept_and_counted(caplog):
     with caplog.at_level(logging.INFO):
         assert env.run() == []
     assert env.state.has_unprocessed_messages()
-    assert env.state._extraction_outage_streak == 1
+    assert env.state._extraction_cut_off_streak == 1
     assert "reply was cut off (attempt 1/2, 2 messages kept" in caplog.text
     assert "outage" not in caplog.text
 

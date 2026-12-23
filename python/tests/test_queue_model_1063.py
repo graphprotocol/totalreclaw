@@ -13,7 +13,7 @@ from totalreclaw.hermes import drain_worker, hooks
 
 from .test_defer_extraction_reads_paused import ASSIST4, USER4, _Env, _fact
 
-from tests.conftest import QUEUE_VAULT, queue_file  # noqa: F401
+from tests.conftest import QUEUE_VAULT, queue_file, queue_text  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("queue_vault")
 
@@ -34,7 +34,10 @@ class _ModelEnv(_Env):
 def env(tmp_path, monkeypatch):
     path = tmp_path / ".pending_extract.jsonl"
     monkeypatch.setattr(pending_drain, "_pending_path", lambda: path)
-    monkeypatch.setattr(drain_worker, "_told_waiting", set())
+    monkeypatch.setattr(drain_worker, "_told_waiting", False)
+    monkeypatch.setattr(pending_drain, "_told_dropped", False)
+    monkeypatch.setattr(pending_drain, "_dropped", [])
+    monkeypatch.setattr(pending_drain, "_unreleased", {})
     e = _ModelEnv()
     e.path = path
 
@@ -163,3 +166,76 @@ def test_remember_is_left_to_auto_extraction_only_when_it_works(env, answer, sup
         out = json.loads(asyncio.run(tools.remember({"text": said}, env.state)))
     assert bool(out.get("suppressed")) is suppressed, out
     assert env.client.remember.await_count == (0 if suppressed else 1)
+
+
+@pytest.mark.parametrize("bad", ["empty", "error", "outage"])
+def test_one_bad_conversation_does_not_block_the_others(env, bad):
+    real = env.fake_llm
+
+    async def llm(messages, *a, outcome=None, **k):
+        env.answer = bad if messages[0]["content"].startswith("0 ") else "ok"
+        return await real(messages, *a, outcome=outcome, **k)
+
+    _queue(3)
+    with patch("totalreclaw.agent.lifecycle.extract_facts_llm", new=llm):
+        for _ in range(3):
+            _work(env, max_requeue_retries=1)
+    assert [b["session_id"] for b in _queued(env)] == ["s0"]
+
+
+@pytest.mark.parametrize("llm", [None, "raise"])
+def test_a_batch_stays_queued_when_nothing_says_it_was_looked_at(env, llm):
+    async def fake(*a, **k):
+        if llm == "raise":
+            raise RuntimeError("boom")
+        return []
+
+    _queue(1)
+    with patch("totalreclaw.agent.lifecycle.extract_facts_llm", new=fake):
+        assert _work(env) == 0
+    assert len(_queued(env)) == 1
+
+
+@pytest.mark.parametrize("answer, works", [("error", False), ("ok", True)])
+def test_the_drain_tells_the_live_session_whether_extraction_works(env, answer, works):
+    env.state._extraction_works = not works
+    env.answer = answer
+    _queue(1)
+    _work(env)
+    assert env.state._extraction_works is works
+
+
+def test_a_give_back_that_did_not_take_is_done_before_the_next_claim(env, monkeypatch):
+    _queue(1)
+    (batch,) = pending_drain.claim_pending("0xabc", vault=QUEUE_VAULT)
+    lock = pending_drain.file_lock
+
+    def busy(*a, **k):
+        raise pending_drain.LockBusy("busy")
+
+    monkeypatch.setattr(pending_drain, "file_lock", busy)
+    assert not pending_drain.release_record(batch["token"], vault=QUEUE_VAULT)
+    monkeypatch.setattr(pending_drain, "file_lock", lock)
+    assert len(pending_drain.claim_pending("0xabc", vault=QUEUE_VAULT)) == 1
+    assert json.loads(queue_text(env.path).splitlines()[0])["claims"] == 1
+
+
+def test_the_user_is_told_once_when_the_queue_limit_drops_conversations(env, monkeypatch):
+    monkeypatch.setattr(pending_drain, "MAX_RECORDS", 1)
+    env.answer = "unavailable"
+    _queue(3)
+    _work(env)
+    assert "were dropped" in _notice(env)
+    env.state.clear_quota_warning()
+    _queue(1)
+    _work(env)
+    assert "were dropped" not in _notice(env)
+
+
+def test_outages_do_not_use_up_the_tries_of_a_cut_off_reply(env, caplog):
+    with caplog.at_level(logging.WARNING):
+        for answer in ("outage", "outage", "truncated"):
+            env.answer = answer
+            env.turn()
+            env.run()
+    assert "gave up" not in caplog.text

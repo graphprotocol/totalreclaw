@@ -24,7 +24,7 @@ import time
 import uuid
 import types
 import unicodedata
-from typing import Optional, TYPE_CHECKING
+from typing import Callable, Optional, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .state import AgentState
@@ -41,6 +41,7 @@ from .llm_client import detect_llm_config
 from .same_fact_judge_runner import (
     JudgeBudget,
     judge_enabled,
+    close_by_parts,
     judge_forget_by_parts,
     judge_forget_decision,
     judge_write_decision,
@@ -605,8 +606,6 @@ def _judged_restates_forgotten(
                 logger.debug("forget judge failed on a unit (%s); using the rules", type(e).__name__)
                 match = match_forgotten_units(text, embedding, entries, _embed)
                 unit_hit = bool(match and match.get("unit"))
-    if not match and entries:
-        match = _judged_by_parts(text, embedding, entries, llm_config, budget)
     if not match:
         return None
     reason = match.get("reason", "?")
@@ -619,26 +618,90 @@ def _judged_restates_forgotten(
     return f"restates forgotten fact {match.get('id', '?')} ({reason}{sim})"
 
 
-def _judged_by_parts(
-    text: str, embedding: Optional[list[float]], entries: list[dict], llm_config, budget: JudgeBudget
-) -> Optional[dict]:
-    """The forgotten entry *text* restates in one part of a sentence, or ``None``."""
-    if budget.cap_reason is not None or not any(e.get("embedding") for e in entries):
-        return None
+def _judged_forget_prepass(
+    items: dict[int, tuple[str, Optional[list[float]]]],
+    ledger: Optional[ForgetLedger],
+    llm_config,
+    budget: JudgeBudget,
+) -> dict[int, str]:
+    """Why each of *items* (index: text, embedding) must not be stored.
+
+    Every text is checked whole and by sentence first; only then come the
+    questions about sentence parts, which have a small cap of their own.
+    """
+    why: dict[int, str] = {}
+
+    def check(idx: int, one: Callable[[str, Optional[list[float]]], Optional[str]]) -> None:
+        try:
+            hit = one(*items[idx])
+            if hit:
+                why[idx] = hit
+        except InterpreterShutdownError:
+            raise
+        except Exception as e:
+            if is_interpreter_shutdown_error(e):
+                raise InterpreterShutdownError(str(e)) from e
+            logger.warning("Forget guard failed for a fact (%s); continuing", type(e).__name__)
+
+    for idx in items:
+        check(idx, lambda t, e: _judged_restates_forgotten(t, e, ledger, llm_config, budget))
+
+    entries = _entries(ledger)
+    close: list[tuple[int, list[tuple[float, dict]]]] = []
+    if any(e.get("embedding") for e in entries):
+        for idx, (text, embedding) in items.items():
+            found = [] if idx in why else _close_parts(text, embedding, entries)
+            if found:
+                close.append((idx, found))
+    # The limit is small: the closest parts are asked about first.
+    close.sort(key=lambda c: -c[1][0][0])
+    unchecked = 0
+    with budget.part_calls():
+        for idx, found in close:
+            if budget.cap_reason == "deadline":
+                unchecked += 1
+                continue
+            refused = budget.refused
+
+            def by_parts(text: str, _embedding: Optional[list[float]]) -> Optional[str]:
+                match = run_sync(judge_forget_by_parts(llm_config, text, found, budget))
+                if not match:
+                    return None
+                return (
+                    f"restates forgotten fact {match['id'] or '?'} "
+                    f"({match['reason']}, cosine={match['cosine']:.2f})"
+                )
+
+            check(idx, by_parts)
+            if idx not in why and budget.refused > refused:
+                unchecked += 1
+    if unchecked:
+        budget.parts_unchecked += unchecked
+        logger.info(
+            "same-fact judge: %d fact(s) got no question about their sentence parts "
+            "(limit of calls or time); that check does not block them",
+            unchecked,
+        )
+    return why
+
+
+def _close_parts(
+    text: str, embedding: Optional[list[float]], entries: list[dict]
+) -> list[tuple[float, dict]]:
+    """:func:`close_by_parts` for *text*; empty when it has no parts or the
+    parts cannot be embedded."""
     try:
         from totalreclaw.embedding import get_embedding
 
         parts = [get_embedding(p) for p in check_parts(text)]
-        if not parts:
-            return None
-        return run_sync(judge_forget_by_parts(llm_config, text, embedding, parts, entries, budget))
+        return close_by_parts(embedding, parts, entries) if parts else []
     except InterpreterShutdownError:
         raise
     except Exception as e:
         if is_interpreter_shutdown_error(e):
             raise InterpreterShutdownError(str(e)) from e
         logger.debug("forget check by parts failed (%s)", type(e).__name__)
-        return None
+        return []
 
 
 #: Unprocessed-message count above which auto-extraction stops waiting for
@@ -776,17 +839,19 @@ def _enqueue_unprocessed(
         return None
 
 
-def _outage_streak(state) -> int:
+def _outage_streak(state, name: str = "_extraction_outage_streak") -> int:
     """Consecutive LLM-outage cycles of the active slot (0 when unset or not a
     plain non-negative int, so a ``MagicMock`` state stays safe)."""
-    v = getattr(state, "_extraction_outage_streak", 0)
+    v = getattr(state, name, 0)
     return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
 
 
 def _counted_tries(state) -> int:
-    """The tries a re-queued batch keeps. Only a drained batch has any: a live
-    window's streak counts outages, which are no tries (#1063)."""
-    return _outage_streak(state) if getattr(state, "_extraction_drain", False) is True else 0
+    """The tries a re-queued batch keeps: its cut-off replies, carried while it
+    is drained. Outages are no tries (#1063)."""
+    if getattr(state, "_extraction_drain", False) is not True:
+        return 0
+    return _outage_streak(state, "_extraction_cut_off_streak")
 
 
 def _set_flag(state, name: str, value) -> None:
@@ -809,11 +874,14 @@ def _requeue_after_llm_outage(
     Only a cut-off reply counts as a try and ends, after
     ``LLM_CUT_OFF_MAX_ATTEMPTS``, in dropping the window (WARNING).
     """
-    attempt = _outage_streak(state) + 1
+    # Two streaks: outages must not use up the tries of a cut-off reply.
+    counter = "_extraction_cut_off_streak" if cut_off else "_extraction_outage_streak"
+    attempt = _outage_streak(state, counter) + 1
     n = len(messages)
     reason = "the LLM reply was cut off" if cut_off else "LLM upstream outage"
     tried = f"attempt {attempt}/{LLM_CUT_OFF_MAX_ATTEMPTS}" if cut_off else f"{attempt} in a row"
-    _set_flag(state, "_extraction_llm_cut_off" if cut_off else "_extraction_llm_outage", True)
+    if cut_off:
+        _set_flag(state, "_extraction_llm_cut_off", True)
     _set_flag(state, "_extraction_requeued", False)
     if cut_off and attempt >= LLM_CUT_OFF_MAX_ATTEMPTS:
         logger.warning(
@@ -843,7 +911,7 @@ def _requeue_after_llm_outage(
         )
         state.mark_messages_processed()
         streak = 0
-    _set_flag(state, "_extraction_outage_streak", streak)
+    _set_flag(state, counter, streak)
 
 
 def _queue_window(
@@ -1049,11 +1117,10 @@ def auto_extract(
             is queued again. ``None`` (the live path) changes nothing.
 
     An LLM upstream outage (the extraction call stayed rate-limited or down
-    through its retry budget) never marks the window processed: it is kept
-    for up to ``LLM_OUTAGE_LIVE_RETRIES`` more cycles, then queued with an
-    attempt count, and dropped with a WARNING after
-    ``LLM_OUTAGE_MAX_ATTEMPTS`` failed cycles (internal #604). A zero-facts
-    answer or a non-retryable error still marks the window processed.
+    through its retry budget) never marks the window processed and never drops
+    it: it is kept for up to ``LLM_OUTAGE_LIVE_RETRIES`` more cycles, then
+    queued (internal #604, #1063). A zero-facts answer or a non-retryable error
+    still marks a live window processed.
 
     Returns:
         List of stored fact texts (for debrief context).
@@ -1196,7 +1263,6 @@ def _auto_extract_inner(
     """Inner auto_extract body — kept separate so the outer wrapper can
     catch ``InterpreterShutdownError`` from any nested ``run_sync``."""
     on_paused = _ON_PAUSED_POLICY.get()
-    _set_flag(state, "_extraction_llm_outage", False)
     _set_flag(state, "_extraction_llm_cut_off", False)
 
     # Existing memories for the LLM dedup context (PRD-04 DEP-3) and the
@@ -1297,8 +1363,8 @@ def _auto_extract_inner(
     _set_flag(state, "_extraction_works", llm in ("ok", "skipped"))
     # A queued batch and no working model: nothing was looked at. The drain
     # gives its claim back and stops; no try is counted (#1063).
-    if getattr(state, "_extraction_drain", False) is True and llm in (*_NO_MODEL, "outage"):
-        _set_flag(state, "_extraction_give_back", llm)
+    if getattr(state, "_extraction_drain", False) is True and llm not in ("ok", "skipped", "truncated"):
+        _set_flag(state, "_extraction_give_back", llm or "error")
         return []
 
     # LLM upstream outage (internal #604) or a cut-off reply (#917): the window
@@ -1310,6 +1376,7 @@ def _auto_extract_inner(
         )
         return []
     _set_flag(state, "_extraction_outage_streak", 0)
+    _set_flag(state, "_extraction_cut_off_streak", 0)
 
     if not facts and outcome.get("llm") == "unavailable":
         facts = heuristic_fallback_facts(messages, max_facts, existing_memories)
@@ -1432,27 +1499,21 @@ def _auto_extract_inner(
     pre_forget_why: dict[int, str] = {}
     if judge_on:
         for idx, pre_fact in enumerate(facts):
+            if pre_fact.action not in ("ADD", "UPDATE"):
+                continue
+            pre_emb = None
             try:
-                if pre_fact.action not in ("ADD", "UPDATE"):
-                    continue
-                pre_emb = None
-                try:
-                    from totalreclaw.embedding import get_embedding
-                    pre_emb = get_embedding(pre_fact.text)
-                except Exception as e:
-                    logger.debug("embed failed for a fact: %s", type(e).__name__)
-                pre_embeddings[idx] = pre_emb
-                pre_why = _judged_restates_forgotten(
-                    pre_fact.text, pre_emb, forget_ledger, pin_llm_config, judge_budget,
-                )
-                if pre_why:
-                    pre_forget_why[idx] = pre_why
-            except InterpreterShutdownError:
-                raise
+                from totalreclaw.embedding import get_embedding
+                pre_emb = get_embedding(pre_fact.text)
             except Exception as e:
                 if is_interpreter_shutdown_error(e):
                     raise InterpreterShutdownError(str(e)) from e
-                logger.warning("Forget guard failed for a fact (%s); continuing", type(e).__name__)
+                logger.debug("embed failed for a fact: %s", type(e).__name__)
+            pre_embeddings[idx] = pre_emb
+        pre_forget_why = _judged_forget_prepass(
+            {i: (facts[i].text, emb) for i, emb in pre_embeddings.items()},
+            forget_ledger, pin_llm_config, judge_budget,
+        )
 
     for fact_idx, fact in enumerate(facts):
         try:
