@@ -100,7 +100,7 @@ class _OutageEnv(_Env):
         self.error = False
 
     async def fake_llm(self, messages, mode="turn", existing_memories=None,
-                       llm_config=None, dedup_context=None, outcome=None):
+                       llm_config=None, dedup_context=None, outcome=None, said_at=None):
         self.llm_calls.append({"messages": list(messages), "mode": mode, "ctx": dedup_context})
         if self.outage:
             outcome["llm"] = "outage"

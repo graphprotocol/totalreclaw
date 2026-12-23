@@ -38,6 +38,15 @@ pub fn wasm_get_extraction_system_prompt() -> String {
     crate::prompts::get_extraction_system_prompt().to_string()
 }
 
+/// The line that tells the extraction LLM when the conversation took place.
+///
+/// `date`: `YYYY-MM-DD`, the user's local date when the messages were said.
+/// Returns `""` for anything else.
+#[wasm_bindgen(js_name = "conversationDateNote")]
+pub fn wasm_conversation_date_note(date: &str) -> String {
+    crate::prompts::conversation_date_note(date)
+}
+
 /// Get the canonical v1 compaction system prompt.
 ///
 /// Used on end-of-context surfaces where the importance floor is 5 rather
@@ -129,6 +138,20 @@ pub fn wasm_judge_prompt(existing: &str, candidate: &str) -> Result<String, JsEr
 #[wasm_bindgen(js_name = "parseJudgeAnswer")]
 pub fn wasm_parse_judge_answer(raw: &str) -> Result<String, JsError> {
     crate::same_fact_judge::parse_judge_answer_json(raw).map_err(|e| JsError::new(&e.to_string()))
+}
+
+/// The second question about an `UPDATE` verdict: JSON `{system, user}`.
+#[wasm_bindgen(js_name = "updateCheckPrompt")]
+pub fn wasm_update_check_prompt(existing: &str, candidate: &str) -> Result<String, JsError> {
+    crate::same_fact_judge::update_check_prompt_json(existing, candidate)
+        .map_err(|e| JsError::new(&e.to_string()))
+}
+
+/// Parse its reply. Returns JSON: `"CHANGED"`, `"COVERED"`, `"SEPARATE"` or
+/// `null`.
+#[wasm_bindgen(js_name = "parseUpdateCheck")]
+pub fn wasm_parse_update_check(raw: &str) -> Result<String, JsError> {
+    crate::same_fact_judge::parse_update_check_json(raw).map_err(|e| JsError::new(&e.to_string()))
 }
 
 /// Pick the pairs the LLM should judge for a new fact (auto mode).

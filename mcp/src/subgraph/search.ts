@@ -119,6 +119,64 @@ async function gqlQuery<T>(
   }
 }
 
+/** A row of {@link readActiveRowsPage}. */
+export interface ActiveRow {
+  id: string;
+  encryptedBlob: string;
+  encryptedEmbedding: string | null;
+  createdAt: string | null;
+  timestamp: string | null;
+}
+
+/** One page of a forget's vault read must not hang the tool call. */
+const PAGE_READ_TIMEOUT_MS = 30_000;
+
+/**
+ * One page of every ACTIVE row of `owner`, ordered by id, after `afterId`
+ * (a raw subgraph id). For the forget sweep (#934), which must not take a
+ * failed read for an empty vault: it throws on an HTTP error, a network error,
+ * a GraphQL error and an answer without data.
+ */
+export async function readActiveRowsPage(
+  owner: string,
+  afterId: string | null,
+  pageSize: number,
+  relayUrl?: string,
+  authKeyHex?: string,
+): Promise<ActiveRow[]> {
+  const paused = getReadBlock(owner);
+  if (paused) throw paused.error;
+  const endpoint =
+    process.env.TOTALRECLAW_SUBGRAPH_URL || `${relayUrl ?? getSubgraphConfig().relayUrl}/v1/subgraph`;
+  const after = afterId !== null;
+  const query = `query ForgetSweepRows($owner: Bytes!, $first: Int!${after ? ', $lastId: String!' : ''}) {
+    facts(where: { owner: $owner, isActive: true${after ? ', id_gt: $lastId' : ''} }, first: $first, orderBy: id, orderDirection: asc) {
+      id encryptedBlob encryptedEmbedding createdAt timestamp
+    }
+  }`;
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: buildSubgraphHeaders({ walletAddress: owner, authKeyHex }),
+    body: JSON.stringify({
+      query,
+      variables: { owner: owner.toLowerCase(), first: pageSize, ...(after ? { lastId: afterId } : {}) },
+    }),
+    signal: AbortSignal.timeout(PAGE_READ_TIMEOUT_MS),
+  });
+  if (!response.ok) {
+    const bodyText = await Promise.resolve(response.text?.()).catch(() => '') ?? '';
+    const err = classifySubgraphError(response.status, bodyText, response.headers?.get?.('retry-after') ?? null);
+    if (err instanceof RelayReadBlocked) setReadBlock(err, owner);
+    throw err;
+  }
+  clearReadBlock(owner);
+  const json = await response.json() as { data?: { facts?: ActiveRow[] }; errors?: unknown[] };
+  if (json.errors || !Array.isArray(json.data?.facts)) {
+    throw new Error('subgraph query failed');
+  }
+  return json.data.facts;
+}
+
 /**
  * For the callers that treat a relay failure as "no data" (id lookup, fact
  * counts): swallow a plain non-2xx error as before, but let a read denial
@@ -665,8 +723,15 @@ export async function fetchFactForForget(
     method: 'POST',
     headers,
     body: JSON.stringify({ query, variables: { ids, owner: owner.toLowerCase() } }),
+    signal: AbortSignal.timeout(PAGE_READ_TIMEOUT_MS),
   });
   if (!response.ok) {
+    const bodyText = await Promise.resolve(response.text?.()).catch(() => '') ?? '';
+    const err = classifySubgraphError(response.status, bodyText, response.headers?.get?.('retry-after') ?? null);
+    if (err instanceof RelayReadBlocked) {
+      setReadBlock(err, owner);
+      throw err;
+    }
     throw new Error(`fact lookup failed: HTTP ${response.status}`);
   }
   const json = (await response.json()) as {

@@ -29,6 +29,7 @@ import logging
 import os
 import uuid
 
+from ..phrase_account import not_configured_message
 from . import consent_tokens
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -68,9 +69,8 @@ _EXPORT_URL_ALLOWLIST = (
     "anthropic.com",
 )
 
-_NOT_CONFIGURED = json.dumps(
-    {"error": "TotalReclaw not configured. Call totalreclaw_pair to set up — browser-side crypto keeps the phrase out of this chat."}
-)
+def _not_configured(state) -> str:
+    return json.dumps({"error": not_configured_message(state)})
 
 
 def _dispatch_module():
@@ -112,6 +112,7 @@ def _make_extractor(state: "PluginState"):
     from totalreclaw.agent.extraction import (
         EXTRACTION_SYSTEM_PROMPT,
         _truncate_messages,
+        conversation_date_note,
         parse_facts_response,
     )
     from totalreclaw.agent.llm_client import detect_llm_config, chat_completion
@@ -140,13 +141,14 @@ def _make_extractor(state: "PluginState"):
         if len(conversation_text) < 20:
             return []
 
-        context_note = ""
-        if timestamp:
-            context_note = f"\n\n(Conversation timestamp: {timestamp})"
+        # No timestamp, no note: "now" would date an old chat wrongly.
+        date_note = conversation_date_note(timestamp) if timestamp else ""
+        if timestamp and not date_note:
+            date_note = f"(Conversation timestamp: {timestamp})\n\n"
 
         user_prompt = (
-            f"Extract ALL valuable long-term memories from this conversation:{context_note}\n\n"
-            f"{conversation_text}"
+            f"Extract ALL valuable long-term memories from this conversation:\n\n"
+            f"{date_note}{conversation_text}"
         )
 
         system_prompt = enriched_system_prompt or EXTRACTION_SYSTEM_PROMPT
@@ -1083,7 +1085,7 @@ async def import_from(args: dict, state: "PluginState", **kwargs) -> str:
     _tools = _dispatch_module()
     client = state.get_client()
     if not client:
-        return _NOT_CONFIGURED
+        return _not_configured(state)
 
     source = args.get("source", "")
     file_path = args.get("file_path")
@@ -1191,7 +1193,7 @@ async def import_batch(args: dict, state: "PluginState", **kwargs) -> str:
     _tools = _dispatch_module()
     client = state.get_client()
     if not client:
-        return _NOT_CONFIGURED
+        return _not_configured(state)
 
     source = args.get("source", "")
     file_path = args.get("file_path")
