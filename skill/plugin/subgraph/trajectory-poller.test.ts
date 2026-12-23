@@ -445,6 +445,87 @@ async function runTests(): Promise<void> {
     });
   }
 
+  // What was said while the poller did not read stays out; a restart loses nothing.
+  {
+    const turn = (t: string) =>
+      JSON.stringify({ type: 'prompt.submitted', data: { prompt: t } }) + '\n' +
+      JSON.stringify({ type: 'model.completed', data: { assistantTexts: ['ok'] } }) + '\n';
+    const run = async (name: string, gates: Partial<TrajectoryPollerDeps>) => {
+      const home = path.join(TMP, `home-rule-${name}`);
+      const seen: string[] = [];
+      const read: Partial<TrajectoryPollerDeps> = {
+        getExtractInterval: () => 1,
+        runExtraction: async (messages) => { seen.push(...messages.filter((m) => m.role === 'user').map((m) => m.content)); return []; },
+        ...gates,
+      };
+      return { home, seen, read, sessions: path.join(home, '.openclaw', 'agents', 'main', 'sessions') };
+    };
+
+    // Restart: a session with a position goes on there, and one that began just
+    // before the stop is read from its beginning.
+    {
+      const r = await run('restart', {});
+      const a = writeTrajectoryFile(r.home, 'a', [['a1', 'x']]);
+      let born = '';
+      await withPoller(r.home, r.read, async (h) => {
+        await h.pollOnce();
+        born = writeTrajectoryFile(r.home, 'born', [['born 1', 'x']]);
+      });
+      fs.appendFileSync(a, turn('a2'));
+      const whileOff = writeTrajectoryFile(r.home, 'off', [['off 1', 'x']]);
+      r.seen.length = 0;
+      await withPoller(r.home, r.read, async (h) => {
+        await h.pollOnce();
+        assertEq(r.seen.sort(), ['a2', 'born 1'], 'restart: positions go on, a session from while it was off stays out');
+        fs.appendFileSync(whileOff, turn('off 2'));
+        fs.appendFileSync(born, turn('born 2'));
+        r.seen.length = 0;
+        await h.pollOnce();
+        assertEq(r.seen.sort(), ['born 2', 'off 2'], 'and what is said from then on is read');
+      });
+    }
+
+    // Not paired, or no model: not reading. The same as being off.
+    for (const [name, gate] of [['unpaired', 'isPairingPending'], ['nomodel2', 'hasModel']] as const) {
+      let blocked = false;
+      const r = await run(name, {
+        [gate]: () => (gate === 'hasModel' ? !blocked : blocked),
+      } as Partial<TrajectoryPollerDeps>);
+      writeTrajectoryFile(r.home, 'a', [['a1', 'x']]);
+      await withPoller(r.home, r.read, async (h) => {
+        await h.pollOnce();
+        r.seen.length = 0;
+        blocked = true;
+        await h.pollOnce();
+        const held = writeTrajectoryFile(r.home, 'held', [['held 1', 'x']]);
+        await h.pollOnce();
+        blocked = false;
+        await h.pollOnce();
+        fs.appendFileSync(held, turn('held 2'));
+        await h.pollOnce();
+        assertEq(r.seen, ['held 2'], `${name}: what was said meanwhile stays out`);
+      });
+    }
+
+    // A new session's position is saved by the poll that sees it, before any model call.
+    {
+      const r = await run('saved', {});
+      const stateFile = path.join(r.home, '.totalreclaw', 'extract-state.json');
+      writeTrajectoryFile(r.home, 'a', [['a1', 'x']]);
+      let atModelCall: unknown;
+      let second = '';
+      await withPoller(r.home, {
+        ...r.read,
+        runExtraction: async () => { atModelCall = loadState(stateFile, silentLogger)[second]; return []; },
+      }, async (h) => {
+        await h.pollOnce();
+        second = writeTrajectoryFile(r.home, 'b', [['b1', 'x']]);
+        await h.pollOnce();
+        assertEq(atModelCall, { offset: 0, turnsAccum: 0 }, 'the position is saved before the model call');
+      });
+    }
+  }
+
   // At most 5 parts in one poll; a skipped old file is logged once.
   {
     const home = path.join(TMP, 'home-cap');

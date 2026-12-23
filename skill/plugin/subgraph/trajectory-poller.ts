@@ -274,10 +274,33 @@ export function startTrajectoryPoller(
   let initialTimeout: ReturnType<typeof setTimeout> | undefined;
 
   let stopped = false;
-  /** The first scan of the session files: what exists then starts at its end. */
-  let firstScan = true;
+  /**
+   * True until the poller has looked at the session files, and again after a
+   * time in which it did not read (not paired, no model): a file without a
+   * position then starts at its end, so what was said meanwhile stays out. A
+   * file that appears while the poller reads starts at 0 (#929).
+   */
+  let starting = true;
+  /** The positions of the poll that is running. */
+  let liveState: PollerState | null = null;
+
+  /** Gives every session file that has none a position, and saves at once. */
+  const markNewFiles = (state: PollerState, files: string[]): void => {
+    let added = false;
+    for (const file of files) {
+      if (state[file]) continue;
+      try {
+        state[file] = { offset: starting ? fs.statSync(file).size : 0, turnsAccum: 0 };
+        added = true;
+      } catch { /* gone again */ }
+    }
+    if (added) saveState(stateFile, state, deps.logger);
+  };
 
   const stop = (): void => {
+    // A session that began since the last poll must not look, at the next
+    // start, like one that was held while the poller was off.
+    if (!stopped && !starting) markNewFiles(liveState ?? loadState(stateFile, deps.logger), findTrajectoryFiles());
     stopped = true;
     if (timer) clearInterval(timer);
     if (initialTimeout) clearTimeout(initialTimeout);
@@ -313,16 +336,18 @@ export function startTrajectoryPoller(
         return;
       }
       await deps.ensureInitialized();
-      if (deps.isPairingPending()) return;
+      if (deps.isPairingPending() || deps.hasModel?.() === false) {
+        starting = true;
+        return;
+      }
       if (deps.isImportActive()) return;
-      if (deps.hasModel?.() === false) return;
 
       const state = loadState(stateFile, deps.logger);
       const files = findTrajectoryFiles();
-      // Without any saved position (a new install, a lost state file).
-      const first = firstScan && Object.keys(state).length === 0;
-      firstScan = false;
+      markNewFiles(state, files);
+      starting = false;
       if (files.length === 0) return;
+      liveState = state;
 
       const extractInterval = deps.getExtractInterval();
       let stateChanged = false;
@@ -341,12 +366,7 @@ export function startTrajectoryPoller(
         } catch {
           continue;
         }
-        if (!state[file]) {
-          // What was there before the poller started is not read; a file that
-          // appears later is read from its start (#929).
-          state[file] = { offset: first ? stat.size : 0, turnsAccum: 0 };
-          stateChanged = true;
-        }
+        if (!state[file]) continue;
         // Untouched for STALE_TRAJECTORY_AGE_MS: an abandoned session.
         if (Date.now() - stat.mtimeMs > STALE_TRAJECTORY_AGE_MS) {
           if (state[file].offset < stat.size) {
@@ -437,6 +457,8 @@ export function startTrajectoryPoller(
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       deps.logger.error(`extractd: poll iteration failed: ${msg}`);
+    } finally {
+      liveState = null;
     }
   };
 
