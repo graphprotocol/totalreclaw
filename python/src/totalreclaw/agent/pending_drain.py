@@ -65,8 +65,8 @@ next-session drain can stamp re-extracted facts with the ORIGINAL
 session, not the draining one. Absent on records written before #494 —
 drain treats a missing/empty value as "no override" (legacy behavior).
 
-``attempts`` (issue #604) counts failed extraction cycles caused by an LLM
-upstream outage. It is written only when > 0; a missing, malformed, bool or
+``attempts`` (issue #604) counts extraction replies that were cut off; an
+outage is no try (#1063). It is written only when > 0; a missing, malformed, bool or
 negative value reads back as 0, so older records stay valid.
 
 Owner-keying lets a multi-account host (rare today; possible with future
@@ -294,6 +294,24 @@ def _drop_from_memory(written: list[dict]) -> None:
     _MEMORY[:] = [r for r in _MEMORY if id(r) not in ids]
 
 
+#: Batches the queue limit dropped and the user was not told about yet.
+_dropped: list[int] = []
+_told_dropped = False
+
+
+def take_dropped_notice() -> Optional[str]:
+    """One notice per process once the queue limit dropped batches: none of
+    them had been extracted (#1063)."""
+    global _told_dropped
+    if not _dropped or _told_dropped:
+        return None
+    _told_dropped = True
+    return (
+        "TotalReclaw: the queue of conversations waiting for memory extraction is full. "
+        "The oldest were dropped and will not be added to memory."
+    )
+
+
 def _cap(records: list[dict]) -> list[dict]:
     """Drop the oldest batches over the limits; the newest one always stays."""
     sizes = [len(json.dumps(r, ensure_ascii=False).encode("utf-8")) + 1 for r in records]
@@ -303,6 +321,7 @@ def _cap(records: list[dict]) -> list[dict]:
         start += 1
     if start:
         logger.warning("TotalReclaw: pending queue full; dropping the %d oldest batch(es)", start)
+        _dropped.append(start)
     return records[start:]
 
 
@@ -640,6 +659,11 @@ def _take(
     return taken
 
 
+RELEASE_TRIES = 3
+#: token -> arguments of a give-back that the stored queue did not take.
+_unreleased: dict[str, tuple] = {}
+
+
 def claim_pending(
     owner: OwnerSpec, path: Optional[Path] = None, limit: Optional[int] = None,
     vault: Optional[LocalVault] = None,
@@ -657,6 +681,9 @@ def claim_pending(
     ``limit`` takes only the oldest ``limit`` batches (#835). Never raises for
     a missing, busy or unreadable file.
     """
+    for token, args in list(_unreleased.items()):
+        del _unreleased[token]
+        release_record(token, *args)
     return _take(owner, path, limit, vault, remove=False)
 
 
@@ -678,11 +705,16 @@ def drain_pending(
     return batches if with_meta else [b["messages"] for b in batches]
 
 
-def _change(token: str, path: Optional[Path], vault: Optional[LocalVault], edit) -> bool:
+def _change(
+    token: str, path: Optional[Path], vault: Optional[LocalVault], edit, to_back: bool = False,
+    failed: Optional[list] = None,
+) -> bool:
     """Apply *edit* (record -> record or ``None`` to remove) to the record(s)
-    tagged *token*. True when one was found and the change is stored."""
+    tagged *token*. True when one was found and the change is stored.
+    ``to_back`` moves them behind the other records. ``failed`` gets an item
+    when the stored queue could not be changed."""
     def apply(records: list[dict]) -> tuple[list[dict], bool]:
-        out, found = [], False
+        out, moved, found = [], [], False
         for r in records:
             if r.get("token") != token:
                 out.append(r)
@@ -690,8 +722,8 @@ def _change(token: str, path: Optional[Path], vault: Optional[LocalVault], edit)
             found = True
             new = edit(r)
             if new is not None:
-                out.append(new)
-        return out, found
+                (moved if to_back else out).append(new)
+        return out + moved, found
 
     if not token:
         return False
@@ -712,9 +744,13 @@ def _change(token: str, path: Optional[Path], vault: Optional[LocalVault], edit)
                 done = True
     except LockBusy as exc:
         logger.warning("TotalReclaw: %s; the pending record is tried again later", exc)
+        if failed is not None:
+            failed.append(True)
     except Exception as exc:
         _note_write(False)
         logger.warning("TotalReclaw: failed to change pending record: %s", type(exc).__name__)
+        if failed is not None:
+            failed.append(True)
     return done
 
 
@@ -732,9 +768,10 @@ def discard_record(
 
 def release_record(
     token: str, path: Optional[Path] = None, vault: Optional[LocalVault] = None,
-    attempts: Optional[int] = None,
+    attempts: Optional[int] = None, to_back: bool = False,
 ) -> bool:
-    """Give up the claim on ``token`` without doing the work, in place."""
+    """Give up the claim on ``token`` without doing the work, in place, or
+    behind the other batches with ``to_back``."""
     def edit(r: dict) -> dict:
         if "claim" in r:  # given back on purpose: that claim ended
             r = {**r, "claims": _claims(r) - 1}
@@ -743,7 +780,14 @@ def release_record(
             r["attempts"] = attempts
         return r
 
-    return _change(token, path, vault, edit)
+    for _ in range(RELEASE_TRIES):
+        failed: list = []
+        done = _change(token, path, vault, edit, to_back, failed)
+        if not failed:
+            return done
+    # Still claimed, and the claim counts: given back before the next claim.
+    _unreleased[token] = (path, vault, attempts, to_back)
+    return False
 
 
 def holding(
