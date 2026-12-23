@@ -5,7 +5,7 @@
  */
 import { groupId, isJobTurn, kindOfAddress, memoryAllowed, parseSessionKey } from './decide.js';
 import type { Decision, SessionEntry, TurnContext } from './decide.js';
-import { addMark, clearMark, noteSeen, readAllowed, readMarks } from './files.js';
+import { addMark, clearMark, noteSeen, readAllowed, readFloor, readMarks, setFloor } from './files.js';
 
 const GROUP_NOTE =
   'I do not use memory in group chats, so I did not save that. Tell me in our direct chat. ' +
@@ -113,10 +113,55 @@ export function createChatGate(opts: {
     inputProvenance: ctx.inputProvenance,
   });
 
+  /** Floors that could not be written: kept for this process. */
+  const floors = new Map<string, number>();
+  const floorOf = (key: string): number | undefined => {
+    const inMemory = floors.get(key);
+    try {
+      const stored = readFloor(dir, key);
+      return stored === undefined ? inMemory : Math.max(stored, inMemory ?? 0);
+    } catch {
+      return Number.MAX_SAFE_INTEGER;
+    }
+  };
+
+  /** The group's name, as the stored session has it. */
+  async function noteName(gid: string, sessionKey: string): Promise<void> {
+    const entry = (await opts.entry(sessionKey)) as Loose | undefined;
+    if (entry?.subject) noteSeen(dir, gid, entry.subject);
+  }
+
   return {
     check,
     /** A hook of a turn. */
-    hook: (ctx: unknown): Promise<Decision> => check(fromHook((ctx ?? {}) as Loose), (ctx as Loose)?.sessionId),
+    hook: async (ctx: unknown): Promise<Decision> => {
+      const c = (ctx ?? {}) as Loose;
+      const decision = await check(fromHook(c), c.sessionId);
+      if (!decision.on && decision.groupId && c.sessionKey) await noteName(decision.groupId, c.sessionKey).catch(() => {});
+      return decision;
+    },
+
+    /** A turn without memory just ended: nothing from before now is read later. */
+    closed(sessionKey: string): void {
+      const now = Date.now();
+      floors.set(sessionKey, now);
+      try {
+        setFloor(dir, sessionKey, now);
+      } catch {
+        opts.log('the list of sessions with a group message cannot be written');
+      }
+    },
+
+    /**
+     * The history without what was said up to the last turn without memory. The
+     * places stay (an emptied message), so that the read marks still count. A
+     * message without a time counts as old.
+     */
+    readable(sessionKey: string, messages: unknown[]): unknown[] {
+      const floor = floorOf(sessionKey);
+      if (floor === undefined) return messages;
+      return messages.map((m) => (Number((m as Loose)?.timestamp) > floor ? m : {}));
+    },
     /** A tool call, checked when the tool runs. */
     tool: (ctx: unknown): Promise<Decision> => {
       const c = (ctx ?? {}) as Loose;
@@ -183,6 +228,7 @@ export function createChatGate(opts: {
     reset(ctx: unknown): void {
       const sessionKey = (ctx as Loose)?.sessionKey;
       if (!sessionKey) return;
+      floors.delete(sessionKey);
       try {
         clearMark(dir, sessionKey);
       } catch {

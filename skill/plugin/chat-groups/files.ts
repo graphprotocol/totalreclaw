@@ -196,33 +196,50 @@ export function noteSeen(dir: string, gid: string | undefined, name?: unknown, n
 
 export const MARKS_FILE = 'groups-marks.json';
 
-/**
- * Sessions that a group message reached since their last reset, with the
- * groups. No file: none. A file that cannot be read throws, so memory is off.
- */
-export function readMarks(dir: string): Record<string, string[]> {
+interface Marks {
+  /** Sessions that a group message reached since their last reset, with the groups. */
+  marks: Record<string, string[]>;
+  /** When each session last had a turn without memory (ms). Nothing from before is read. */
+  floors?: Record<string, number>;
+}
+
+const isRecord = (v: unknown): boolean => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** No file: empty. A file that cannot be read throws, so memory is off. */
+function readMarksFile(dir: string): Marks {
   let text: string;
   try {
     text = fs.readFileSync(path.join(dir, MARKS_FILE), 'utf-8');
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return {};
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { marks: {} };
     throw err;
   }
-  const marks = (JSON.parse(text) as { marks?: unknown })?.marks;
-  if (!marks || typeof marks !== 'object' || Array.isArray(marks)) throw new Error('no marks');
-  return marks as Record<string, string[]>;
+  const data = JSON.parse(text) as Marks;
+  if (!isRecord(data?.marks) || (data.floors !== undefined && !isRecord(data.floors))) throw new Error('no marks');
+  return data;
 }
+
+export const readMarks = (dir: string): Record<string, string[]> => readMarksFile(dir).marks;
 
 export function addMark(dir: string, sessionKey: string, gid: string): void {
-  const marks = readMarks(dir);
-  const groups = marks[sessionKey] ?? [];
+  const data = readMarksFile(dir);
+  const groups = data.marks[sessionKey] ?? [];
   if (groups.includes(gid)) return;
-  writeJson(path.join(dir, MARKS_FILE), { marks: { ...marks, [sessionKey]: [...groups, gid] } });
+  writeJson(path.join(dir, MARKS_FILE), { ...data, marks: { ...data.marks, [sessionKey]: [...groups, gid] } });
 }
 
+export const readFloor = (dir: string, sessionKey: string): number | undefined => readMarksFile(dir).floors?.[sessionKey];
+
+export function setFloor(dir: string, sessionKey: string, at: number): void {
+  const data = readMarksFile(dir);
+  writeJson(path.join(dir, MARKS_FILE), { ...data, floors: { ...data.floors, [sessionKey]: at } });
+}
+
+/** A reset: the next history of this session starts empty. */
 export function clearMark(dir: string, sessionKey: string): void {
-  const marks = readMarks(dir);
-  if (!(sessionKey in marks)) return;
-  delete marks[sessionKey];
-  writeJson(path.join(dir, MARKS_FILE), { marks });
+  const data = readMarksFile(dir);
+  if (!(sessionKey in data.marks) && data.floors?.[sessionKey] === undefined) return;
+  delete data.marks[sessionKey];
+  delete data.floors?.[sessionKey];
+  writeJson(path.join(dir, MARKS_FILE), data);
 }

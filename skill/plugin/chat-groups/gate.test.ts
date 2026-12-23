@@ -179,6 +179,29 @@ assert(calls.length === 0, 'and no relay call');
   prompts = [];
 }
 
+// What was said while a group was off is not read after it is allowed, also when
+// the host changed the text so that the read mark is not found.
+{
+  const allowed = (groups: string[]) => fs.writeFileSync(path.join(dir, 'groups.json'), JSON.stringify({ allowed: groups }));
+  const at = (text: string, time: number) => [{ role: 'user', content: text, timestamp: time }, { role: 'assistant', content: 'ok', timestamp: time }];
+  const G2 = 'agent:main:telegram:group:-200';
+  const said = Date.now() - 1000;
+  await hooks.get('agent_end')!({ messages: at('a prefix the host drops later: ss said while off', said), success: true }, hookCtx(G2));
+  allowed(['telegram:-200']);
+  prompts = [];
+  const history = [...at('ss said while off', said), ...at('tt said after allow', Date.now() + 1000)];
+  await hooks.get('agent_end')!({ messages: history, success: true }, hookCtx(G2));
+  assert(prompts.join().includes('tt said') && !prompts.join().includes('ss said'), 'only what came after');
+  for (const name of ['before_compaction', 'before_reset']) {
+    prompts = [];
+    await hooks.get(name)!({ messages: [...at(`uu said while off, ${name}`, said), ...at('vv', said)] }, hookCtx(G2));
+    assert(!prompts.join().includes('uu said'), `${name}: the same`);
+  }
+  allowed([]);
+  calls = [];
+  prompts = [];
+}
+
 // Unknown things are off.
 assert((await answer(factories[0]({}))).error === 'memory_off', 'a tool without a session key');
 unreadable = true;
@@ -235,7 +258,9 @@ allow([]);
 await hooks.get('agent_end')!({ messages: turn('jj waits for a second try'), success: true }, hookCtx(GROUP));
 allow(['telegram:-100']);
 prompts = [];
-await hooks.get('agent_end')!({ messages: [...turn('jj waits for a second try'), ...turn('kk comes after')], success: true }, hookCtx(GROUP));
+// The host gives every message a time.
+const later = turn('kk comes after').map((m) => ({ ...m, timestamp: Date.now() + 1000 }));
+await hooks.get('agent_end')!({ messages: [...turn('jj waits for a second try'), ...later], success: true }, hookCtx(GROUP));
 assert(prompts.join().includes('kk comes') && !prompts.join().includes('jj waits'), 'what waited is gone');
 allow([]);
 
@@ -247,7 +272,7 @@ during = () => void hooks.get('message_received')!(
 );
 logs = [];
 prompts = [];
-await hooks.get('agent_end')!({ messages: turn('mm I live in Lisbon'), success: true }, hookCtx(MAIN, { chatId: '55' }));
+await hooks.get('agent_end')!({ messages: turn('mm I live in Lisbon').map((m) => ({ ...m, timestamp: Date.now() + 1000 })), success: true }, hookCtx(MAIN, { chatId: '55' }));
 assert(prompts.length === 1 && !logs.some((l) => /agent_end: stored|storing|extraction failed/i.test(l)), 'not stored');
 during = undefined;
 reply = '{"topics":[],"facts":[]}';

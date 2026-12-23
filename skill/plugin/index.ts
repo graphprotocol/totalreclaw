@@ -385,7 +385,10 @@ async function skipHistory(ctx: unknown, messages?: unknown[]): Promise<void> {
   await extractionGate.idle(session);
   extractionFailures.clear(session);
   if (history) sessionMarks.done(session, history);
+  closeHistory(session);
 }
+/** Set by `register`: nothing said up to now is read later in this session. */
+let closeHistory: (session: string) => void = () => {};
 
 async function extractUnread(
   hook: 'before_compaction' | 'before_reset',
@@ -3922,6 +3925,12 @@ const plugin = {
       entry: sessionEntryReader(api),
       log: (line) => api.logger.warn(`TotalReclaw: ${line}`),
     });
+    closeHistory = (session) => chatGate.closed(session);
+    /** The event with only the messages that may be read (group rule). */
+    const readableEvent = <E extends { messages?: unknown[] } | undefined>(e: E, ctx: unknown): E => {
+      const key = (ctx as { sessionKey?: string } | undefined)?.sessionKey;
+      return e?.messages && key ? ({ ...e, messages: chatGate.readable(key, e.messages) } as E) : e;
+    };
 
     api.on(
       'message_received',
@@ -4546,7 +4555,7 @@ const plugin = {
             return { memoryHandled: true };
           }
 
-          const evt = event as { messages?: unknown[]; success?: boolean } | undefined;
+          let evt = event as { messages?: unknown[]; success?: boolean } | undefined;
           // Nothing of a turn without memory is kept, also not for later.
           if (!(await chatGate.hook(ctx)).on) {
             await skipHistory(ctx, evt?.messages);
@@ -4567,10 +4576,11 @@ const plugin = {
 
           await ensureInitialized(api.logger);
           if (needsSetup) return { memoryHandled: true };
+          evt = readableEvent(evt, ctx)!;
 
           markLogger = api.logger;
           // For a compaction or reset without messages (#1056).
-          sessionMarks.hold((ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default', evt.messages);
+          sessionMarks.hold((ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default', evt.messages!);
 
           // C3: Throttle auto-extraction to every N turns (configurable via env).
           // Phase 2.2.5: every branch of the extraction pipeline now logs its
@@ -4599,6 +4609,7 @@ const plugin = {
                 extractionFailures.clear(session);
                 sessionMarks.held(session, true);
                 sessionMarks.done(session, evt.messages!);
+                closeHistory(session);
                 cycleDone();
                 return true;
               };
@@ -4717,7 +4728,8 @@ const plugin = {
           const session = (ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default';
           // Some hosts send counts only: then what `agent_end` saw is read (#1056).
           const kept = sessionMarks.held(session);
-          const messages = evt?.messages?.length ? evt.messages : kept;
+          // Kept turns were filtered when they were kept.
+          const messages = evt?.messages?.length ? readableEvent(evt, ctx)!.messages! : kept;
           if (messages.length < (messages === kept ? 1 : 2)) return;
           if (quotaUsedUp()) {
             api.logger.info('before_compaction: monthly allowance used up; not extracting');
@@ -4778,6 +4790,8 @@ const plugin = {
         try {
           const evt = event as { messages?: unknown[]; reason?: string } | undefined;
           const on = (await chatGate.hook(ctx)).on;
+          // Read before the reset forgets where this session was without memory.
+          const readable = readableEvent(evt, ctx);
           // The next history of this session starts empty.
           chatGate.reset(ctx);
           if (!on) {
@@ -4791,7 +4805,8 @@ const plugin = {
           const session = (ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default';
           // Some hosts send counts only: then what `agent_end` saw is read (#1056).
           const kept = sessionMarks.held(session, true);
-          const messages = evt?.messages?.length ? evt.messages : kept;
+          // Kept turns were filtered when they were kept.
+          const messages = evt?.messages?.length ? readable!.messages! : kept;
           if (messages.length < (messages === kept ? 1 : 2)) return;
           if (quotaUsedUp()) {
             api.logger.info('before_reset: monthly allowance used up; not extracting');
