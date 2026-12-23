@@ -157,6 +157,11 @@ def test_an_editor_is_on(host, monkeypatch):
     assert chat_gate.decide({"platform": "acp"}).allowed
 
 
+def test_an_unknown_source_beats_a_local_platform(host):
+    host.vars = {"HERMES_SESSION_SOURCE": "my-label"}
+    assert not chat_gate.decide(platform="local").allowed
+
+
 def test_a_conversation_that_left_its_chat(host):
     """Opened in the app after the chat moved on: Hermes binds the app's values,
     and does not say whether that chat was a group."""

@@ -408,3 +408,8 @@ def test_a_broken_file_is_logged_once(folder, caplog):
     path.write_text("{")
     cg.allowed_groups()
     assert caplog.text.count("cannot be read") == 2
+
+
+def test_a_key_without_a_chat_names_none():
+    for word in ("main", "detached", "subagent", "cron"):
+        assert cg.chat_of_key(f"agent:main:{word}:s1") is None
