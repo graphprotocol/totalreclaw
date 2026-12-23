@@ -1336,7 +1336,7 @@ def _default_session_id() -> str:
 def build_arg_parser() -> Any:
     """Build the operator CLI arg parser.
 
-    Dry-run is the DEFAULT; ``--execute`` opts into writes. Staging is the
+    Only the dry run works; ``--execute`` is refused (#1068). Staging is the
     DEFAULT relay; ``--i-understand-this-is-production`` is required to target
     prod (hard project rule: tests hit staging only).
     """
@@ -1362,7 +1362,7 @@ def build_arg_parser() -> Any:
     p.add_argument(
         "--execute",
         action="store_true",
-        help="Perform on-chain writes/tombstones. Omit for a dry-run (default).",
+        help="Switched off (issue #1068). The tool only does a dry run.",
     )
     p.add_argument(
         "--write-side-fix-confirmed",
@@ -1395,17 +1395,23 @@ def _recovery_phrase_from_env(env_var: str) -> Optional[str]:
 
 
 async def _main_async(args: Any) -> int:
-    """CLI body — dry-run by default, ``--execute`` opts into on-chain writes.
+    """CLI body: the dry run only. ``--execute`` is refused (#1068).
 
     Flow: construct the client from the recovery-phrase env var → run the
-    dry-run planner → print ``plan.summary_lines()``. If ``--execute`` (and the
-    guards pass), confirm interactively (unless ``--yes``) and run
-    :func:`execute_recrystallize`, resuming from any existing checkpoint.
+    dry-run planner → print ``plan.summary_lines()``.
 
     The recovery phrase is read ONLY from the env var (never a CLI arg) and is
-    never printed. Returns a process exit code (0 = success / clean quota
-    pause; non-zero on refusal or error).
+    never printed. Returns a process exit code (0 = success; non-zero on
+    refusal or error).
     """
+    if args.execute:
+        logger.error(
+            "--execute is switched off because the write mode is not safe to run "
+            "yet, see https://github.com/graphprotocol/totalreclaw/issues/1068. "
+            "Run without --execute for a dry run."
+        )
+        return 2
+
     # Guard: prod requires explicit opt-in.
     if (
         args.server_url == PRODUCTION_RELAY_URL
@@ -1445,43 +1451,7 @@ async def _main_async(args: Any) -> int:
         for line in plan.summary_lines():
             print(line)
 
-        if not args.execute:
-            print("\n(dry-run — no writes. Re-run with --execute to apply.)")
-            return 0
-
-        if not args.write_side_fix_confirmed:
-            logger.error(
-                "--execute requires --write-side-fix-confirmed (attest the "
-                "target client runs the #429/#434 write-side fix)."
-            )
-            return 2
-
-        if not args.yes:
-            print(
-                f"\nAbout to rewrite {plan.estimate.atomic_facts} facts + "
-                f"tombstone {plan.estimate.tombstones} on {args.server_url}."
-            )
-            answer = input("Type 'yes' to proceed: ").strip().lower()
-            if answer != "yes":
-                print("Aborted.")
-                return 1
-
-        checkpoint = RecrystallizeCheckpoint.load(plan.owner)
-        try:
-            await execute_recrystallize(
-                client,
-                plan,
-                write_side_fix_confirmed=True,
-                confirm=True,
-                checkpoint=checkpoint,
-                progress=lambda m: print(m, flush=True),
-            )
-        except QuotaPaused:
-            print(
-                "\nPaused on quota. Re-run the same command after the monthly "
-                "quota resets to resume from the checkpoint."
-            )
-            return 0
+        print("\n(dry-run — no writes.)")
         return 0
     finally:
         await client.close()

@@ -1,6 +1,6 @@
 # Re-crystallize / Re-key Backfill — Design Spec
 
-**Status:** Write path IMPLEMENTED + staging-E2E-validated (#438 → `feat/438-recrystallize-write-path`). The dry-run planner, checkpoint persistence, and the guarded on-chain write/tombstone loop all ship in `python/src/totalreclaw/recrystallize.py`. Not yet run against any real user vault (Phase B/C, gated on Pedro).
+**Status:** Dry run only. The write path is implemented, but the command line refuses `--execute` until [#1068](https://github.com/graphprotocol/totalreclaw/issues/1068) is fixed: an interrupted run does not resume correctly and stores copies twice, and a rewritten memory loses fields. Do not run it on a user's vault. The commands below that use `--execute` describe the intended design.
 **Owner:** Pedro (product) / coordinator (architect)
 **Depends on:** Hermes write-side `session_id` fix (#429 + #434, both merged) shipping in an RC that the target user is running.
 **Scope:** Managed Service (on-chain) vaults only. Self-hosted is out of scope (no session-collapse bug there).
