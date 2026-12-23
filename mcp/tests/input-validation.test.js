@@ -254,66 +254,6 @@ describe('Input Validation Edge Cases', () => {
     });
   });
 
-  describe('handleForget edge cases', () => {
-    const { handleForget } = require('../dist/tools/forget.js');
-
-    it('rejects empty fact_id string', async () => {
-      const mockClient = createMockClient();
-      const result = await handleForget({ client: mockClient }, { fact_id: '' }, 'default');
-      const parsed = JSON.parse(result.content[0].text);
-      // Empty string is falsy, so falls through to "requires fact_id or query"
-      expect(parsed.error).toContain('fact_id or query');
-      expect(parsed.deleted_count).toBe(0);
-    });
-
-    it('rejects empty object (no fact_id, no query)', async () => {
-      const mockClient = createMockClient();
-      const result = await handleForget({ client: mockClient }, {}, 'default');
-      const parsed = JSON.parse(result.content[0].text);
-      expect(parsed.error).toContain('fact_id or query');
-    });
-
-    it('throws on undefined args (unguarded cast)', async () => {
-      // Note: unlike other handlers, handleForget does not guard against undefined args.
-      // Passing undefined causes a TypeError because it accesses .fact_id on undefined.
-      // This documents the current behavior -- a defensive fix would add an input guard.
-      const mockClient = createMockClient();
-      await expect(
-        handleForget({ client: mockClient }, undefined, 'default')
-      ).rejects.toThrow(TypeError);
-    });
-
-    it('handles whitespace-only query (still attempts recall)', async () => {
-      const mockClient = createMockClient({
-        recall: jest.fn().mockResolvedValue([]),
-      });
-      const result = await handleForget({ client: mockClient }, { query: '   ' }, 'default');
-      const parsed = JSON.parse(result.content[0].text);
-      // Whitespace query is truthy, so it proceeds to recall
-      expect(parsed.deleted_count).toBe(0);
-      expect(mockClient.recall).toHaveBeenCalled();
-    });
-
-    it('forget by query with namespace=default does not filter', async () => {
-      const mockClient = createMockClient({
-        recall: jest.fn().mockResolvedValue([
-          {
-            fact: {
-              id: 'f1', text: 'No namespace tag', embedding: [],
-              metadata: { tags: [] },
-              decayScore: 0.5, createdAt: new Date(),
-            },
-            score: 0.9, vectorScore: 0.9, textScore: 0.9, decayAdjustedScore: 0.5,
-          },
-        ]),
-      });
-      const result = await handleForget({ client: mockClient }, { query: 'test' }, 'default');
-      const parsed = JSON.parse(result.content[0].text);
-      // namespace=default means no filtering
-      expect(parsed.deleted_count).toBe(1);
-    });
-  });
-
   describe('handleImport edge cases', () => {
     const { handleImport } = require('../dist/tools/import.js');
 

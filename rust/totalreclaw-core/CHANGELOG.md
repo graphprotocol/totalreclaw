@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- No JSON function puts its input into an error or a warning. The text names the field, the kind of error and the position (#1008). `confirm_indexed` errors no longer quote the response.
+- A digest prompt over 2000 bytes is cut at a character boundary. Before, a cut inside a non-ASCII character panicked, with memory text in the message.
+- `{:?}` of `WriteGateCandidate`, `WriteGateMatch`, `JudgePair` and `DedupContextItem` holds no memory text (#1008).
+- In Python, a memory text that is not valid Unicode is read with replaced characters, as in WASM: each half of an emoji is one U+FFFD (also in the forget functions, which gave three). `BlindIndexer.stem_tags`, `query_stem_tags`, `entity_tag` and `parse_gemini` read it the same way. A JSON argument that is not valid Unicode raises a fixed `ValueError`. Neither raises `UnicodeEncodeError`, which held the string (#1008).
+- `{:?}` on the claim, store and reranker types shows ids and lengths, not memory text (#1008).
+
 ## [2.9.0] - unreleased
 
 ### Security
@@ -21,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`conversation_date_note(date)`**: the line that tells the extraction LLM when the conversation took place, for the start of the conversation text, so memories hold calendar dates instead of "tomorrow". `date` is `YYYY-MM-DD`, the user's local date; anything else returns `""`. Bindings: WASM `conversationDateNote`, PyO3 `conversation_date_note`. Vectors: `tests/parity/fixtures/conversation-date-note-v1.json`. Hermes uses it; MCP and the OpenClaw plugin do not yet.
 - **Recovery-phrase status and canonical form (#926, #944).** Core only; no client uses it yet.
   - `crypto::phrase_status(phrase)` returns `valid`, `non_canonical_whitespace`, `bad_checksum` or `invalid`. It accepts 12, 15, 18, 21 and 24 English words and carries no part of the phrase. `non_canonical_whitespace` means the canonical form is valid but the text differs from it by more than ordinary whitespace at its ends: unusual spacing, U+0085 (JavaScript `trim()` keeps it), or NFKD compatibility characters such as fullwidth letters.
   - `crypto::canonical_phrase(phrase)`: NFKD, split on whitespace (`char::is_whitespace`), join with single spaces. No case folding; zero-width characters are kept. For phrases that are being entered. Do not apply it to a stored phrase before deriving.

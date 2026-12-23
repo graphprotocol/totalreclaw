@@ -42,3 +42,8 @@ export function quotaExceededMessage(s: QuotaSnapshot | null | undefined): strin
     : `for a higher monthly limit with the totalreclaw_upgrade tool.`;
   return `Monthly Free limit reached (${lim} memories). The counter resets on the 1st of the month. Upgrade to Pro ${upgradeTarget}`;
 }
+
+/** What a forget that ran out of allowance adds to its answer (#934). */
+export function forgetQuotaFields(reason: string | undefined, s: QuotaSnapshot | null | undefined) {
+  return reason === 'quota' ? { error: 'quota_exceeded', message: quotaExceededMessage(s) } : {};
+}

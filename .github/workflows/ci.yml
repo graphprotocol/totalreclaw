@@ -392,6 +392,8 @@ jobs:
           git diff --exit-code -- tests/parity/fixtures/recall-block-v1.json
       - name: Run tests
         run: cd rust/totalreclaw-core && cargo test
+      - name: Run the unit tests of the Python bindings
+        run: cd rust/totalreclaw-core && cargo test --features python --lib
 
   python-tests:
     name: Python Client Tests
@@ -416,6 +418,8 @@ jobs:
           pip install -e ".[dev]" playwright
           # Chromium for tests/test_pair_page_csp_browser.py (skips itself if absent).
           python -m playwright install --with-deps chromium
+          # #925: show in the build log whether this interpreter is hybrid-capable.
+          python -c "from totalreclaw.tls_info import tls_pq_status; print(tls_pq_status())"
           python -m pytest tests/ -v --ignore=tests/test_staging_integration.py --ignore=tests/cross_client_e2e.py --ignore=tests/test_cross_client.py -x
       - name: Outer protobuf fields 9/11 absent — Python calldata parity (PRD-04 F8 / DEP-6)
         run: cd python && python -m pytest ../tests/parity/test_outer_protobuf_parity.py -v -p no:cacheprovider
@@ -429,6 +433,8 @@ jobs:
         run: cd python && python -m pytest ../tests/parity/test_query_blind_indices_parity.py -v -p no:cacheprovider
       - name: Phrase errors hold no part of the phrase — PyO3 (#926)
         run: cd python && python -m pytest ../tests/parity/test_phrase_error_text.py -v -p no:cacheprovider
+      - name: JSON function errors hold no input — PyO3 (#1008)
+        run: cd python && python -m pytest ../tests/parity/test_json_error_text.py -q -p no:cacheprovider
       - name: Phrase status and unchanged derivation — PyO3 parity (#926, #944)
         run: cd python && python -m pytest ../tests/parity/test_phrase_status_parity.py -v -p no:cacheprovider
       - name: Phrase status fixtures are reproducible from the independent generator (#926)
@@ -444,6 +450,8 @@ jobs:
         run: cd python && python -m pytest ../tests/parity/test_forget_sweep_parity.py -v -p no:cacheprovider
       - name: Recalled memories marked as data — PyO3 parity (#924)
         run: cd python && python -m pytest ../tests/parity/test_recall_block_parity.py -v -p no:cacheprovider
+      - name: Conversation date note — PyO3 parity
+        run: cd python && python -m pytest ../tests/parity/test_conversation_date_note_parity.py -v -p no:cacheprovider
       # Hermes runs its own bundled Python 3.14. Install the client there with
       # --only-binary :all:, reusing the abi3 core wheel built above, so any
       # dependency (core included) that would need a compiler on 3.14 fails
@@ -532,6 +540,8 @@ jobs:
         run: cd tests/parity && npx tsx query-blind-indices-parity.test.ts
       - name: Phrase errors hold no part of the phrase — WASM (#926)
         run: cd tests/parity && npx tsx phrase-error-text.test.ts
+      - name: JSON function errors hold no input — WASM (#1008)
+        run: cd tests/parity && npx tsx json-error-text.test.ts
       - name: Phrase status and unchanged derivation — WASM parity (#926, #944)
         run: cd tests/parity && npx tsx phrase-status-parity.test.ts
       # Without this, a PR could change a derivation and the frozen fixture
@@ -549,6 +559,8 @@ jobs:
         run: cd tests/parity && npx tsx forget-sweep-parity.test.ts
       - name: Recalled memories marked as data — WASM parity (#924)
         run: cd tests/parity && npx tsx recall-block-parity.test.ts
+      - name: Conversation date note — WASM parity
+        run: cd tests/parity && npx tsx conversation-date-note-parity.test.ts
       - name: Topical dedup-context parity (TS/WASM side, PRD-04 DEP-3)
         run: cd tests/parity && npx tsx dedup-context-parity.test.ts
       - name: Store-time write gate parity (TS/WASM side)

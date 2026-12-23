@@ -3,8 +3,7 @@ import path from 'node:path';
 import {
   RecentWrites,
   recordSubmittedPayloads,
-  TOMBSTONE_BLOB_HEX,
-} from '../src/subgraph/recent-writes';
+  TOMBSTONE_BLOB_HEX, submitTracked } from '../src/subgraph/recent-writes';
 
 const OWNER = '0xAbC0000000000000000000000000000000000001';
 const OTHER = '0x0000000000000000000000000000000000000002';
@@ -40,12 +39,46 @@ describe('RecentWrites', () => {
     expect(c.isTombstoned(OWNER, 'b')).toBe(false);
   });
 
-  test('max entries drops the oldest', () => {
-    const c = new RecentWrites({ maxEntries: 2 });
-    for (const id of ['a', 'b', 'c']) c.recordWrite(OWNER, { id, encryptedBlob: 'aa', decayScore: 1, timestamp: 'x' });
-    expect(c.get(OWNER, 'a')).toBeNull();
-    expect(c.get(OWNER, 'b')).not.toBeNull();
-    expect(c.get(OWNER, 'c')).not.toBeNull();
+  // #934: a row that fell off the list could stay after a forget said complete.
+  test('no number limit: every written row and removal stays for the whole TTL', () => {
+    const c = new RecentWrites();
+    for (let i = 0; i < 600; i++) {
+      c.recordWrite(OWNER, { id: `w-${i}`, encryptedBlob: 'aa', decayScore: 1, timestamp: 'x' });
+      c.recordTombstone(OWNER, `t-${i}`);
+    }
+    expect(c.entriesFor(OWNER)).toHaveLength(600);
+    expect(c.isTombstoned(OWNER, 't-0')).toBe(true);
+  });
+
+  // #934: a row that may still be stored must stay visible to a forget.
+  test('every row that waits or is under way is listed', () => {
+    const c = new RecentWrites();
+    for (const id of ['a', 'b', 'c']) c.recordPending(OWNER, { id, encryptedBlob: 'aa', decayScore: 1, timestamp: 'x' });
+    expect(c.pendingFor(OWNER).map((r) => r.id)).toEqual(['a', 'b', 'c']);
+  });
+
+  test('a row outlives the TTL while its send runs, then expires if the outcome stays unknown', async () => {
+    let t = 0;
+    const c = new RecentWrites({ ttlMs: 1000, now: () => t });
+    let fail!: (e: Error) => void;
+    const sending = submitTracked({
+      cache: c,
+      owner: OWNER,
+      records: [{ id: 'slow', encryptedBlob: 'aa', decayScore: 1, timestamp: 'x' }],
+      outcome: () => 'unknown',
+      submit: (beforeSend) => {
+        beforeSend();
+        return new Promise<{ success: boolean }>((_resolve, reject) => (fail = reject));
+      },
+    });
+    t = 500;
+    c.recordPending(OWNER, { id: 'later', encryptedBlob: 'aa', decayScore: 1, timestamp: 'x' });
+    t = 2000;
+    // Both still wait or are under way: neither is past anything yet.
+    expect(c.pendingFor(OWNER).map((r) => r.id)).toEqual(['slow', 'later']);
+    fail(new Error('receipt timeout'));
+    await expect(sending).rejects.toThrow('receipt timeout');
+    expect(c.pendingFor(OWNER).map((r) => r.id)).toEqual(['later']);
   });
 
   test('tombstone evicts and marks; a later write clears the mark', () => {

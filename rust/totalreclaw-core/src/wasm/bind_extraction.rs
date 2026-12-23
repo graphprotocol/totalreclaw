@@ -38,6 +38,15 @@ pub fn wasm_get_extraction_system_prompt() -> String {
     crate::prompts::get_extraction_system_prompt().to_string()
 }
 
+/// The line that tells the extraction LLM when the conversation took place.
+///
+/// `date`: `YYYY-MM-DD`, the user's local date when the messages were said.
+/// Returns `""` for anything else.
+#[wasm_bindgen(js_name = "conversationDateNote")]
+pub fn wasm_conversation_date_note(date: &str) -> String {
+    crate::prompts::conversation_date_note(date)
+}
+
 /// Get the canonical v1 compaction system prompt.
 ///
 /// Used on end-of-context surfaces where the importance floor is 5 rather
@@ -53,7 +62,7 @@ pub fn wasm_get_compaction_system_prompt() -> String {
 #[wasm_bindgen(js_name = "buildDebriefPrompt")]
 pub fn wasm_build_debrief_prompt(stored_facts_json: &str) -> Result<String, JsError> {
     let facts: Vec<String> = serde_json::from_str(stored_facts_json)
-        .map_err(|e| JsError::new(&format!("invalid JSON array: {}", e)))?;
+        .map_err(|e| JsError::new(&format!("invalid JSON array: {}", crate::forget_guard::json_place(&e))))?;
     let refs: Vec<&str> = facts.iter().map(|s| s.as_str()).collect();
     Ok(debrief::build_debrief_prompt(&refs))
 }

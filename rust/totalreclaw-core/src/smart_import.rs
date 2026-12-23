@@ -605,7 +605,7 @@ mod wasm_bindings {
     #[wasm_bindgen(js_name = "chunksToSummaries")]
     pub fn wasm_chunks_to_summaries(chunks_json: &str) -> Result<JsValue, JsError> {
         let chunks: Vec<ConversationChunk> = serde_json::from_str(chunks_json)
-            .map_err(|e| JsError::new(&format!("Invalid chunks JSON: {}", e)))?;
+            .map_err(|e| JsError::new(&format!("Invalid chunks JSON: {}", crate::forget_guard::json_place(&e))))?;
         let summaries = chunks_to_summaries(&chunks);
         serde_wasm_bindgen::to_value(&summaries).map_err(|e| JsError::new(&e.to_string()))
     }
@@ -617,7 +617,7 @@ mod wasm_bindings {
     #[wasm_bindgen(js_name = "buildProfileBatchPrompt")]
     pub fn wasm_build_profile_batch_prompt(summaries_json: &str) -> Result<String, JsError> {
         let summaries: Vec<ChunkSummary> = serde_json::from_str(summaries_json)
-            .map_err(|e| JsError::new(&format!("Invalid summaries JSON: {}", e)))?;
+            .map_err(|e| JsError::new(&format!("Invalid summaries JSON: {}", crate::forget_guard::json_place(&e))))?;
         Ok(build_profile_batch_prompt(&summaries))
     }
 
@@ -638,7 +638,7 @@ mod wasm_bindings {
     #[wasm_bindgen(js_name = "buildProfileMergePrompt")]
     pub fn wasm_build_profile_merge_prompt(partials_json: &str) -> Result<String, JsError> {
         let partials: Vec<PartialProfile> = serde_json::from_str(partials_json)
-            .map_err(|e| JsError::new(&format!("Invalid partials JSON: {}", e)))?;
+            .map_err(|e| JsError::new(&format!("Invalid partials JSON: {}", crate::forget_guard::json_place(&e))))?;
         Ok(build_profile_merge_prompt(&partials))
     }
 
@@ -663,9 +663,9 @@ mod wasm_bindings {
         summaries_json: &str,
     ) -> Result<String, JsError> {
         let profile: UserProfile = serde_json::from_str(profile_json)
-            .map_err(|e| JsError::new(&format!("Invalid profile JSON: {}", e)))?;
+            .map_err(|e| JsError::new(&format!("Invalid profile JSON: {}", crate::forget_guard::json_place(&e))))?;
         let summaries: Vec<ChunkSummary> = serde_json::from_str(summaries_json)
-            .map_err(|e| JsError::new(&format!("Invalid summaries JSON: {}", e)))?;
+            .map_err(|e| JsError::new(&format!("Invalid summaries JSON: {}", crate::forget_guard::json_place(&e))))?;
         Ok(build_triage_prompt(&profile, &summaries))
     }
 
@@ -690,7 +690,7 @@ mod wasm_bindings {
         base_prompt: &str,
     ) -> Result<String, JsError> {
         let profile: UserProfile = serde_json::from_str(profile_json)
-            .map_err(|e| JsError::new(&format!("Invalid profile JSON: {}", e)))?;
+            .map_err(|e| JsError::new(&format!("Invalid profile JSON: {}", crate::forget_guard::json_place(&e))))?;
         Ok(enrich_extraction_prompt(&profile, base_prompt))
     }
 }
@@ -709,9 +709,10 @@ mod wasm_bindings {
 #[cfg(feature = "python")]
 #[pyo3::prelude::pyfunction]
 #[pyo3(name = "chunks_to_summaries")]
-fn py_chunks_to_summaries(chunks_json: &str) -> pyo3::PyResult<String> {
+fn py_chunks_to_summaries(chunks_json: &pyo3::Bound<'_, pyo3::types::PyString>) -> pyo3::PyResult<String> {
+    let chunks_json = crate::python::input(chunks_json)?;
     let chunks: Vec<ConversationChunk> = serde_json::from_str(chunks_json)
-        .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("Invalid chunks JSON: {}", e)))?;
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("Invalid chunks JSON: {}", crate::forget_guard::json_place(&e))))?;
     let summaries = chunks_to_summaries(&chunks);
     serde_json::to_string(&summaries)
         .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))
@@ -727,9 +728,10 @@ fn py_chunks_to_summaries(chunks_json: &str) -> pyo3::PyResult<String> {
 #[cfg(feature = "python")]
 #[pyo3::prelude::pyfunction]
 #[pyo3(name = "build_profile_batch_prompt")]
-fn py_build_profile_batch_prompt(summaries_json: &str) -> pyo3::PyResult<String> {
+fn py_build_profile_batch_prompt(summaries_json: &pyo3::Bound<'_, pyo3::types::PyString>) -> pyo3::PyResult<String> {
+    let summaries_json = crate::python::input(summaries_json)?;
     let summaries: Vec<ChunkSummary> = serde_json::from_str(summaries_json)
-        .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("Invalid summaries JSON: {}", e)))?;
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("Invalid summaries JSON: {}", crate::forget_guard::json_place(&e))))?;
     Ok(build_profile_batch_prompt(&summaries))
 }
 
@@ -743,7 +745,8 @@ fn py_build_profile_batch_prompt(summaries_json: &str) -> pyo3::PyResult<String>
 #[cfg(feature = "python")]
 #[pyo3::prelude::pyfunction]
 #[pyo3(name = "parse_profile_batch_response")]
-fn py_parse_profile_batch_response(llm_output: &str) -> pyo3::PyResult<String> {
+fn py_parse_profile_batch_response(llm_output: &pyo3::Bound<'_, pyo3::types::PyString>) -> pyo3::PyResult<String> {
+    let llm_output = &*crate::python::lossy(llm_output);
     let profile = parse_profile_batch_response(llm_output);
     serde_json::to_string(&profile)
         .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))
@@ -759,9 +762,10 @@ fn py_parse_profile_batch_response(llm_output: &str) -> pyo3::PyResult<String> {
 #[cfg(feature = "python")]
 #[pyo3::prelude::pyfunction]
 #[pyo3(name = "build_profile_merge_prompt")]
-fn py_build_profile_merge_prompt(partials_json: &str) -> pyo3::PyResult<String> {
+fn py_build_profile_merge_prompt(partials_json: &pyo3::Bound<'_, pyo3::types::PyString>) -> pyo3::PyResult<String> {
+    let partials_json = crate::python::input(partials_json)?;
     let partials: Vec<PartialProfile> = serde_json::from_str(partials_json)
-        .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("Invalid partials JSON: {}", e)))?;
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("Invalid partials JSON: {}", crate::forget_guard::json_place(&e))))?;
     Ok(build_profile_merge_prompt(&partials))
 }
 
@@ -775,7 +779,8 @@ fn py_build_profile_merge_prompt(partials_json: &str) -> pyo3::PyResult<String> 
 #[cfg(feature = "python")]
 #[pyo3::prelude::pyfunction]
 #[pyo3(name = "parse_profile_response")]
-fn py_parse_profile_response(llm_output: &str) -> pyo3::PyResult<String> {
+fn py_parse_profile_response(llm_output: &pyo3::Bound<'_, pyo3::types::PyString>) -> pyo3::PyResult<String> {
+    let llm_output = &*crate::python::lossy(llm_output);
     let profile = parse_profile_response(llm_output);
     serde_json::to_string(&profile)
         .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))
@@ -792,11 +797,13 @@ fn py_parse_profile_response(llm_output: &str) -> pyo3::PyResult<String> {
 #[cfg(feature = "python")]
 #[pyo3::prelude::pyfunction]
 #[pyo3(name = "build_triage_prompt")]
-fn py_build_triage_prompt(profile_json: &str, summaries_json: &str) -> pyo3::PyResult<String> {
+fn py_build_triage_prompt(profile_json: &pyo3::Bound<'_, pyo3::types::PyString>, summaries_json: &pyo3::Bound<'_, pyo3::types::PyString>) -> pyo3::PyResult<String> {
+    let profile_json = crate::python::input(profile_json)?;
+    let summaries_json = crate::python::input(summaries_json)?;
     let profile: UserProfile = serde_json::from_str(profile_json)
-        .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("Invalid profile JSON: {}", e)))?;
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("Invalid profile JSON: {}", crate::forget_guard::json_place(&e))))?;
     let summaries: Vec<ChunkSummary> = serde_json::from_str(summaries_json)
-        .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("Invalid summaries JSON: {}", e)))?;
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("Invalid summaries JSON: {}", crate::forget_guard::json_place(&e))))?;
     Ok(build_triage_prompt(&profile, &summaries))
 }
 
@@ -810,7 +817,8 @@ fn py_build_triage_prompt(profile_json: &str, summaries_json: &str) -> pyo3::PyR
 #[cfg(feature = "python")]
 #[pyo3::prelude::pyfunction]
 #[pyo3(name = "parse_triage_response")]
-fn py_parse_triage_response(llm_output: &str) -> pyo3::PyResult<String> {
+fn py_parse_triage_response(llm_output: &pyo3::Bound<'_, pyo3::types::PyString>) -> pyo3::PyResult<String> {
+    let llm_output = &*crate::python::lossy(llm_output);
     let decisions = parse_triage_response(llm_output);
     serde_json::to_string(&decisions)
         .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))
@@ -827,9 +835,11 @@ fn py_parse_triage_response(llm_output: &str) -> pyo3::PyResult<String> {
 #[cfg(feature = "python")]
 #[pyo3::prelude::pyfunction]
 #[pyo3(name = "enrich_extraction_prompt")]
-fn py_enrich_extraction_prompt(profile_json: &str, base_prompt: &str) -> pyo3::PyResult<String> {
+fn py_enrich_extraction_prompt(profile_json: &pyo3::Bound<'_, pyo3::types::PyString>, base_prompt: &pyo3::Bound<'_, pyo3::types::PyString>) -> pyo3::PyResult<String> {
+    let profile_json = crate::python::input(profile_json)?;
+    let base_prompt = &*crate::python::lossy(base_prompt);
     let profile: UserProfile = serde_json::from_str(profile_json)
-        .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("Invalid profile JSON: {}", e)))?;
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("Invalid profile JSON: {}", crate::forget_guard::json_place(&e))))?;
     Ok(enrich_extraction_prompt(&profile, base_prompt))
 }
 

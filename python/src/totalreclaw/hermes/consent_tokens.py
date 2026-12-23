@@ -85,10 +85,10 @@ def mint(kind: str, subject: str) -> str:
     token (which the caller MUST return only in the tool response)."""
     token = uuid.uuid4().hex[:16]
     try:
-        d = _state_dir()
-        d.mkdir(parents=True, exist_ok=True)
+        from totalreclaw.imports.state import _write_private
+
         cleanup_expired(kind)
-        _sidecar_path(kind, token).write_text(json.dumps({
+        _write_private(_sidecar_path(kind, token), json.dumps({
             "kind": kind,
             "subject": subject,
             "minted_at": datetime.now(timezone.utc).isoformat(),
