@@ -132,7 +132,8 @@ export function removeDecisionRows({ ids, owner, text, open }: ForgottenInLog): 
     const gone = new Set(ids);
     const lines = readLog().split('\n').filter((l) => l.length > 0);
     if (lines.length === 0) return { unopened };
-    const norm = (value: string): string => getWasm().normalizeFactText(value);
+    // Half a character is dropped on both sides, as the forgotten list does.
+    const norm = (value: string): string => getWasm().normalizeFactText(value.replace(/\p{Surrogate}/gu, ''));
     const forgotten = text ? norm(text) : '';
     const statesIt = (row: Record<string, unknown>): boolean => {
       if (!forgotten) return false;
