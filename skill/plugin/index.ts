@@ -2936,8 +2936,8 @@ const plugin = {
           try {
             if (!markGateway()) api.logger.warn(`TotalReclaw: ${manual}`);
           } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            api.logger.warn(`TotalReclaw: restart request failed (${msg}). ${manual}`);
+            const name = err instanceof Error ? err.name : typeof err;
+            api.logger.warn(`TotalReclaw: restart request failed (${name}). ${manual}`);
           }
         }, 250);
         poller = startTrajectoryPoller({
@@ -3667,7 +3667,7 @@ const plugin = {
             }
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
-            api.logger.warn(`TotalReclaw: /totalreclaw-restart failed: ${msg}`);
+            api.logger.warn(`TotalReclaw: /totalreclaw-restart failed: ${err instanceof Error ? err.name : typeof err}`);
             return {
               text: `Restart request acknowledged but the gateway didn't accept it (${msg}). Try \`docker restart <container>\` if running in Docker.`,
             };
