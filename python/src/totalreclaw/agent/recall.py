@@ -84,7 +84,7 @@ _HIDDEN = (
 )
 # A "<" that reads as the start of the wrapper's opening or closing tag.
 _RECALL_TAG = re.compile(
-    f"<(?=[/{_SPACE}{_HIDDEN}]*"
+    f"<(?=[/\\\\{_SPACE}{_HIDDEN}]*"
     + f"[{_HIDDEN}]*".join(f"[{c.upper()}{c}]" for c in "memories")
     + f"(?![{_HIDDEN}]*[A-Za-z0-9_]))"
 )
@@ -99,6 +99,15 @@ def _prompt_safe(value) -> str:
     """``str(value)`` without lone surrogates: core rejects the whole item
     list on one, and the host cannot encode it."""
     return str(value).encode("utf-8", "replace").decode("utf-8")
+
+
+def _unix_or_zero(value) -> int:
+    """Whole Unix seconds, or 0 (no date): one odd date must not hide every memory."""
+    try:
+        seconds = int(float(value or 0))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    return seconds if 0 < seconds < 2**62 else 0
 
 
 def _wrap_recall_context(items: list, now_unix: int) -> str:
@@ -136,7 +145,7 @@ def _format_recall_context(results) -> str:
         {
             "category": _prompt_safe(r.category),
             "text": _prompt_safe(r.text),
-            "created_at": int(float(getattr(r, "created_at", None) or 0)),
+            "created_at": _unix_or_zero(getattr(r, "created_at", None)),
         }
         for r in results
     ]

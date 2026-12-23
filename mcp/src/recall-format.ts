@@ -65,11 +65,19 @@ const HIDDEN =
   String.raw`\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}`;
 /** A `<` that reads as the start of the wrapper's opening or closing tag. */
 const WRAPPER_TAG = new RegExp(
-  `<(?=[/${SPACE}${HIDDEN}]*` +
+  `<(?=[/\\\\${SPACE}${HIDDEN}]*` +
     Array.from('memories', (c) => `[${c.toUpperCase()}${c}]`).join(`[${HIDDEN}]*`) +
     `(?![${HIDDEN}]*[A-Za-z0-9_]))`,
   'gu',
 );
+
+/** Half a surrogate pair. Core cannot read an item that holds one. */
+const BROKEN_CHARACTER = /\p{Surrogate}/u;
+
+/** Core leaves out an item it cannot read; so does the copy below. */
+function readable(value: unknown): boolean {
+  return typeof value === 'string' && !BROKEN_CHARACTER.test(value);
+}
 
 /** Core `neutralizeRecallTags`, for a core that predates it. */
 function neutralizeWrapperTags(text: string): string {
@@ -90,18 +98,21 @@ export function formatRecallBlock(
     category: it.type,
     text: it.text,
     created_at:
-      typeof it.createdAtUnix === 'number' && Number.isFinite(it.createdAtUnix) && it.createdAtUnix > 0
+      typeof it.createdAtUnix === 'number' && it.createdAtUnix > 0 && it.createdAtUnix <= Number.MAX_SAFE_INTEGER
         ? Math.floor(it.createdAtUnix)
         : 0,
   }));
   const now = BigInt(Math.floor(nowUnix));
   if (core.formatRecallBlock) return core.formatRecallBlock(JSON.stringify(coreItems), now);
 
-  const safeItems = coreItems.map((it) => ({
-    ...it,
-    category: neutralizeWrapperTags(it.category),
-    text: neutralizeWrapperTags(it.text),
-  }));
+  const safeItems = coreItems
+    .filter((it) => readable(it.category) && readable(it.text))
+    .map((it) => ({
+      ...it,
+      category: neutralizeWrapperTags(it.category),
+      text: neutralizeWrapperTags(it.text),
+    }));
+  if (safeItems.length === 0) return RECALL_REMINDER;
   const block = core.formatRecallContext(JSON.stringify(safeItems), now);
   return `${RECALL_DATA_OPEN}\n${block}\n${RECALL_DATA_CLOSE}\n${RECALL_REMINDER}`;
 }

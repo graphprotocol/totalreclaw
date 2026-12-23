@@ -230,6 +230,22 @@ describe('shared recall-block fixture (#924)', () => {
     expect(block).toContain(`- [claim] ${expected}\n${RECALL_DATA_CLOSE}`);
   });
 
+  it('leaves out only what cannot be read, and shows an odd date as none', () => {
+    const block = formatRecallBlock(
+      [
+        { type: 'claim', text: 'kept before' },
+        { type: 'claim', text: null as unknown as string },
+        { type: 'claim', text: 'broken \ud800' },
+        { type: 'claim', text: 'kept, odd date', createdAtUnix: 1e30 },
+      ],
+      NOW,
+      olderCore,
+    );
+    expect(block).toContain(`- [claim] kept before\n- [claim] kept, odd date\n${RECALL_DATA_CLOSE}`);
+    expect(block).not.toContain('broken');
+    expect(formatRecallBlock([{ type: 'claim', text: '\ud800' }], NOW, olderCore)).toBe(RECALL_REMINDER);
+  });
+
   it('uses the core wrapper when the installed core has it', () => {
     const core = {
       formatRecallContext: jest.fn(() => 'unused'),

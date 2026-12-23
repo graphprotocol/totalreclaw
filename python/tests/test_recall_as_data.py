@@ -123,3 +123,11 @@ def test_fallback_and_core_agree_on_random_strings():
         text = "".join(rng.choice(pieces) for _ in range(rng.randint(1, 10)))
         assert recall_mod._neutralize(text) == totalreclaw_core.neutralize_recall_tags(text), repr(text)
 
+
+@pytest.mark.parametrize("odd", [float("inf"), float("nan"), 1e30, "soon"])
+def test_an_odd_date_does_not_hide_every_memory(odd, core_variant):
+    out = recall_mod._format_recall_context(
+        [_result("kept one", created_at=odd), _result("kept two")]
+    )
+    assert "- [claim] kept one\n- [claim] kept two\n" in out
+
