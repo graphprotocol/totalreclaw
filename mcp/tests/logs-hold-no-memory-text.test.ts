@@ -51,7 +51,8 @@ describe.each([
 ])('%s', (_name, run) => {
   test('an answer that is not JSON', async () => {
     llm.mockResolvedValue(`${TEXT} {broken`);
-    await run();
+    // extractFacts rejects such an answer (#1061); the error must not hold the text either.
+    await run().catch((error) => expect(String(error).toLowerCase()).not.toContain(SECRET));
     expectClean('not JSON');
   });
 
@@ -118,7 +119,8 @@ test.each([
   global.fetch = (async () =>
     new Response(`{"error":{"type":"invalid_request_error","message":"${TEXT}"}}`, { status: 400 })) as typeof fetch;
   try {
-    await run();
+    // extractFacts rejects a failed call (#1061); the error must not hold the answer either.
+    await run().catch((error) => expect(String(error).toLowerCase()).not.toContain(SECRET));
   } finally {
     global.fetch = realFetch;
   }

@@ -188,7 +188,7 @@ async def test_sidecar_handshake_reports_relay_metadata(
 
     captured: dict[str, str] = {}
 
-    def fake_configure(self, mnemonic: str) -> None:
+    def fake_configure(self, mnemonic: str, **_kwargs) -> None:
         captured["mnemonic"] = mnemonic
 
     def fake_get_client(self):

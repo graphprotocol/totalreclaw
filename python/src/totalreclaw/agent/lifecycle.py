@@ -2197,6 +2197,18 @@ def _announce_write_quota(
         logger.debug("write quota notice not queued: %s", e)
 
 
+def _surely_not_stored(exc: BaseException, n: int) -> list[int]:
+    """Positions of a failed ``remember_batch`` of *n* facts that are proven not
+    stored, besides ``unsent``."""
+    for e in (exc, exc.__cause__):
+        if getattr(e, "nothing_sent", False) is True:
+            return list(range(n))  # failed before any group was started
+        found = getattr(e, "not_stored", None)
+        if isinstance(found, list):
+            return found
+    return []
+
+
 def _queue_unconfirmed_chunk(client, chunk: list, results: list, exc: BaseException) -> set[int]:
     """Queue the facts of a failed auto-extraction chunk whose outcome is not a
     plain failure (#646/#650). Returns the chunk positions that were handled.
@@ -2205,9 +2217,14 @@ def _queue_unconfirmed_chunk(client, chunk: list, results: list, exc: BaseExcept
       is queued as ``not_sent`` and retried later with no attempt counted;
     * op sent, fate open (``maybe_ops``): the fact MAY be stored. It is recorded
       in the write ledger (so the write gate will not store it again) and queued
-      as ``maybe_stored`` with the op's hashes; the drain resolves the op first.
+      as ``maybe_stored`` with the op's hashes; the drain resolves the op first;
+    * another failure with proof that nothing was stored
+      (``BatchStoreError.not_stored``, or a failure before any group started):
+      queued the same way (#1063). Any other error is left alone, so nothing is
+      stored twice.
     """
     unsent, maybe_ops = _batch_outcome_flags(exc)
+    unsent = sorted(set(unsent) | set(_surely_not_stored(exc, len(chunk))))
     if not unsent and not maybe_ops:
         return set()
     queue = _pending_store(client)
@@ -3030,12 +3047,16 @@ def session_debrief(
         return []
 
     stored_fact_ids: list[str] = []
+    model_failed: list[str] = []
     try:
         crystal = run_sync(generate_crystal(
             all_messages, stored_fact_texts, host_type=host_type,
             skip_depth_gate=gate_already_passed,
             said_at=said_at or _last_message_time(state),
+            failures=model_failed,
         ))
+        if model_failed and skip_reasons is not None:
+            skip_reasons.append("model")
         blocked = None
         if crystal:
             res, cleaned = screen_summary(crystal.narrative, crystal.to_metadata())
