@@ -4528,6 +4528,10 @@ const plugin = {
           await ensureInitialized(api.logger);
           if (needsSetup) return { memoryHandled: true };
 
+          markLogger = api.logger;
+          // For a compaction or reset without messages (#1056).
+          sessionMarks.hold((ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default', evt.messages);
+
           // C3: Throttle auto-extraction to every N turns (configurable via env).
           // Phase 2.2.5: every branch of the extraction pipeline now logs its
           // outcome. Prior to 2.2.5, only the "stored N facts" happy path
@@ -4650,27 +4654,31 @@ const plugin = {
       async (event: unknown, ctx: unknown) => {
         try {
           const evt = event as { messages?: unknown[]; messageCount?: number } | undefined;
-          if (!evt?.messages || evt.messages.length < 2) return;
 
           await ensureInitialized(api.logger);
           if (needsSetup) return;
           markLogger = api.logger;
+          const session = (ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default';
+          // Some hosts send counts only: then what `agent_end` saw is read (#1056).
+          const kept = sessionMarks.held(session);
+          const messages = evt?.messages?.length ? evt.messages : kept;
+          if (messages.length < (messages === kept ? 1 : 2)) return;
           if (quotaUsedUp()) {
             api.logger.info('before_compaction: monthly allowance used up; not extracting');
             return;
           }
 
           api.logger.info(
-            `pre_compaction: using compaction-aware extraction (importance >= 5), processing ${evt.messages.length} messages`,
+            `pre_compaction: using compaction-aware extraction (importance >= 5), processing ${messages.length} messages`,
           );
 
           const existingMemories = isLlmDedupEnabled()
-            ? await fetchExistingMemoriesForExtraction(api.logger, 50, evt.messages)
+            ? await fetchExistingMemoriesForExtraction(api.logger, 50, messages)
             : [];
           const storedTexts = await extractUnread(
             'before_compaction',
-            (ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default',
-            evt.messages,
+            session,
+            messages,
             (part) => extractFactsForCompaction(part, existingMemories, api.logger, { allMessages: true }),
             api.logger,
           );
@@ -4679,7 +4687,8 @@ const plugin = {
           // Session Crystal (am-1) — one structured summary replaces 5 free-form debrief items.
           // Stored as v1 summary + metadata.subtype="session_crystal" for filtered recall.
           try {
-            const crystal = await extractCrystal(evt.messages, storedTexts, 'coding');
+            // Kept turns are only the end of the conversation: no summary of the session from them.
+            const crystal = messages === kept ? null : await extractCrystal(messages, storedTexts, 'coding');
             if (crystal) {
               const crystalFact: ExtractedFact = {
                 text: crystal.narrative,
@@ -4711,27 +4720,31 @@ const plugin = {
       async (event: unknown, ctx: unknown) => {
         try {
           const evt = event as { messages?: unknown[]; reason?: string } | undefined;
-          if (!evt?.messages || evt.messages.length < 2) return;
 
           await ensureInitialized(api.logger);
           if (needsSetup) return;
           markLogger = api.logger;
+          const session = (ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default';
+          // Some hosts send counts only: then what `agent_end` saw is read (#1056).
+          const kept = sessionMarks.held(session, true);
+          const messages = evt?.messages?.length ? evt.messages : kept;
+          if (messages.length < (messages === kept ? 1 : 2)) return;
           if (quotaUsedUp()) {
             api.logger.info('before_reset: monthly allowance used up; not extracting');
             return;
           }
 
           api.logger.info(
-            `Pre-reset extraction (${evt.reason ?? 'unknown'}): processing ${evt.messages.length} messages`,
+            `Pre-reset extraction (${evt?.reason ?? 'unknown'}): processing ${messages.length} messages`,
           );
 
           const existingMemories = isLlmDedupEnabled()
-            ? await fetchExistingMemoriesForExtraction(api.logger, 50, evt.messages)
+            ? await fetchExistingMemoriesForExtraction(api.logger, 50, messages)
             : [];
           const storedTexts = await extractUnread(
             'before_reset',
-            (ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default',
-            evt.messages,
+            session,
+            messages,
             (part) => extractFacts(part, 'full', existingMemories, undefined, api.logger, { allMessages: true, switchOnOutage: true }),
             api.logger,
           );
@@ -4740,7 +4753,8 @@ const plugin = {
           // Session Crystal (am-1) — one structured summary replaces 5 free-form debrief items.
           // Stored as v1 summary + metadata.subtype="session_crystal" for filtered recall.
           try {
-            const crystal = await extractCrystal(evt.messages, storedTexts, 'coding');
+            // Kept turns are only the end of the conversation: no summary of the session from them.
+            const crystal = messages === kept ? null : await extractCrystal(messages, storedTexts, 'coding');
             if (crystal) {
               const crystalFact: ExtractedFact = {
                 text: crystal.narrative,
