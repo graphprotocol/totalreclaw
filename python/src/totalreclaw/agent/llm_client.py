@@ -1889,6 +1889,16 @@ async def _call_openai(
         data = resp.json()
         choice = (data.get("choices") or [{}])[0]
         if claude and choice.get("finish_reason") == "length":
+            # Never the same request again: once with twice the limit (#917).
+            body["max_completion_tokens"] *= 2
+            try:
+                retry = await client.post(f"{config.base_url}/chat/completions", headers=headers, json=body)
+                retry.raise_for_status()
+                data = retry.json()
+                choice = (data.get("choices") or [{}])[0]
+            except (httpx.HTTPError, ValueError):
+                pass  # refused or unreachable: the reply stays cut off
+        if claude and choice.get("finish_reason") == "length":
             error = LLMTruncatedError(config.model, body["max_completion_tokens"], "length")
             logger.warning("%s", error)
             raise error
@@ -1991,6 +2001,17 @@ async def _call_anthropic(
         resp.raise_for_status()
         data = resp.json()
         stop = data.get("stop_reason")
+        if stop == "max_tokens":
+            # Never the same request again: once with twice the limit. A model
+            # that refuses that leaves the reply cut off (#917).
+            body = {**body, "max_tokens": body["max_tokens"] * 2}
+            try:
+                retry = await post()
+                retry.raise_for_status()
+                data = retry.json()
+                stop = data.get("stop_reason")
+            except (httpx.HTTPError, ValueError):
+                pass
         if stop in ("max_tokens", "model_context_window_exceeded"):
             error = LLMTruncatedError(config.model, body["max_tokens"], stop)
             logger.warning("%s", error)

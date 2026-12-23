@@ -1354,7 +1354,13 @@ async function chatCompletionOpenAI(
       );
     }
 
-    const json = (await res.json()) as ChatCompletionResponse;
+    let json = (await res.json()) as ChatCompletionResponse;
+    if (isClaudeViaOpenAIFormat(config.model) && json.choices?.[0]?.finish_reason === 'length') {
+      // Never the same request again: once with twice the limit (#917).
+      body.max_completion_tokens = (body.max_completion_tokens as number) * 2;
+      const retry = await post().catch(() => null);
+      if (retry?.ok) json = (await retry.json()) as ChatCompletionResponse;
+    }
     if (isClaudeViaOpenAIFormat(config.model) && json.choices?.[0]?.finish_reason === 'length') {
       throw new LLMTruncatedError(config.model, body.max_completion_tokens as number, 'length');
     }
@@ -1458,7 +1464,14 @@ async function chatCompletionAnthropic(
       );
     }
 
-    const json = (await res.json()) as AnthropicMessagesResponse;
+    let json = (await res.json()) as AnthropicMessagesResponse;
+    // A cut-off reply: never the same request again. Once with twice the limit;
+    // a model that refuses that leaves the reply cut off (#917).
+    if (json.stop_reason === 'max_tokens') {
+      body.max_tokens = (body.max_tokens as number) * 2;
+      const retry = await post().catch(() => null);
+      if (retry?.ok) json = (await retry.json()) as AnthropicMessagesResponse;
+    }
     if (json.stop_reason === 'max_tokens' || json.stop_reason === 'model_context_window_exceeded') {
       throw new LLMTruncatedError(config.model, body.max_tokens as number, json.stop_reason);
     }

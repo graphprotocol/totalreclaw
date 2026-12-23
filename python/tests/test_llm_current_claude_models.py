@@ -90,7 +90,8 @@ def test_anthropic_cut_off_reply_raises_and_logs_model_and_limit(reply, caplog):
     with caplog.at_level(logging.DEBUG), pytest.raises(LLMTruncatedError) as err:
         _run(reply, ANTHROPIC)
     assert "claude-sonnet-5-6" in caplog.text
-    assert "16000" in caplog.text
+    # max_tokens is asked once more, doubled; a full context window is not.
+    assert ("32000" if reply["stop_reason"] == "max_tokens" else "16000") in caplog.text
     (warning,) = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
     assert f"reason={reply['stop_reason']}" in warning
     assert "SECRET-MEMORY" not in caplog.text + str(err.value)
@@ -249,3 +250,20 @@ def test_400_naming_max_tokens_asks_once_more_with_the_callers_own_limit():
     result, sent = _scripted([too_big, ok], ANTHROPIC, max_tokens=2000)
     assert result == "ok"
     assert [b["max_tokens"] for b in sent] == [16_000, 2000]
+
+
+_CUT = (200, {"content": [], "stop_reason": "max_tokens"})
+
+
+def test_cut_off_reply_is_asked_once_more_with_twice_the_limit():
+    ok = (200, {"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn"})
+    result, sent = _scripted([_CUT, ok], ANTHROPIC)
+    assert result == "ok"
+    assert [b["max_tokens"] for b in sent] == [16_000, 32_000]
+
+
+@pytest.mark.parametrize("second", [_CUT, (400, {}), (500, {})])
+def test_cut_off_reply_is_retried_once_and_no_more(second):
+    result, sent = _scripted([_CUT, second], ANTHROPIC)
+    assert isinstance(result, LLMTruncatedError)
+    assert [b["max_tokens"] for b in sent] == [16_000, 32_000]

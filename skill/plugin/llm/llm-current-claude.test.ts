@@ -55,9 +55,11 @@ await ok('Anthropic: a cut-off reply is an error, logged with model and limit, w
     const warns: string[] = [];
     const err = await chatCompletion(anthropic, msgs, { logger: { warn: (m: string) => warns.push(m) } }).catch((e) => e);
     assert.ok(err instanceof LLMTruncatedError);
-    assert.equal(sent.length, 1);
+    // max_tokens is asked once more with twice the limit; a full context window is not.
+    const once = json.stop_reason !== 'max_tokens';
+    assert.equal(sent.length, once ? 1 : 2);
     assert.equal(warns.length, 1);
-    assert.match(warns[0]!, /claude-sonnet-5-6.*16000/);
+    assert.match(warns[0]!, once ? /claude-sonnet-5-6.*16000/ : /claude-sonnet-5-6.*32000/);
     assert.ok(warns[0]!.includes(`reason=${json.stop_reason}`));
     assert.equal(`${warns.join('\n')}\n${(err as Error).message}`.includes('SECRET-MEMORY'), false);
   }
@@ -72,7 +74,7 @@ await ok('Anthropic: a cut-off reply is logged even when the caller passes no lo
   } finally {
     console.warn = real;
   }
-  assert.match(warns.join('\n'), /claude-sonnet-5-6.*16000/);
+  assert.match(warns.join('\n'), /claude-sonnet-5-6.*32000/);
 });
 await ok('Anthropic: a refusal is one warning with the reason code, and the answer is handled as before', async () => {
   reply(text('SECRET-MEMORY', 'refusal'));
@@ -109,7 +111,7 @@ await ok('anthropic/ via OpenAI format: finish_reason "length" is a failed call'
   const warns: string[] = [];
   const err = await chatCompletion(claude, msgs, { logger: { warn: (m: string) => warns.push(m) } }).catch((e) => e);
   assert.ok(err instanceof LLMTruncatedError);
-  assert.equal(sent.length, 1);
+  assert.deepEqual(sent.map((b) => b.max_completion_tokens), [16_000, 32_000]);
   assert.equal(`${warns.join('\n')}\n${(err as Error).message}`.includes('SECRET-MEMORY'), false);
 });
 await ok('any model name that contains "claude" gets the Claude rules', async () => {
@@ -233,5 +235,10 @@ await ok('a 400 that names max_tokens: asked once more with the caller\'s own li
   }) as typeof fetch;
   assert.equal(await chatCompletion(anthropic, msgs, { maxTokens: 2000 }), 'ok');
   assert.deepEqual(sent.map((b) => b.max_tokens), [16_000, 2000]);
+});
+await ok('a cut-off reply: once more with twice the limit, never the same request', async () => {
+  reply(text('', 'max_tokens'));
+  await assert.rejects(chatCompletion(anthropic, msgs, { maxTokens: 2000 }), LLMTruncatedError);
+  assert.deepEqual(sent.map((b) => b.max_tokens), [16_000, 32_000]);
 });
 console.log(`1..${n}`);

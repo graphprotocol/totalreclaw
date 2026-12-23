@@ -83,10 +83,12 @@ describe('Anthropic format', () => {
     const warns: string[] = [];
     const err = await chatCompletion(anthropic, MSGS, { logger: { warn: (m) => warns.push(m) } }).catch((e) => e);
     expect(err).toBeInstanceOf(LLMTruncatedError);
-    expect(sent).toHaveLength(1); // not retried: the same request would be cut off again
+    // max_tokens is asked once more with twice the limit; a full context window is not.
+    const once = (json as { stop_reason: string }).stop_reason !== 'max_tokens';
+    expect(sent.map((b) => b.max_tokens)).toEqual(once ? [16_000] : [16_000, 32_000]);
     const logged = warns.join('\n');
     expect(logged).toContain('claude-sonnet-5-6');
-    expect(logged).toContain('16000');
+    expect(logged).toContain(once ? '16000' : '32000');
     expect(warns).toHaveLength(1);
     expect(logged).toContain(`reason=${(json as { stop_reason: string }).stop_reason}`);
     expect(`${logged}\n${(err as Error).message}`).not.toContain('SECRET-MEMORY');
@@ -155,7 +157,7 @@ describe('Claude behind an OpenAI-format API (anthropic/...)', () => {
     const warns: string[] = [];
     const err = await chatCompletion(claude, MSGS, { logger: { warn: (m) => warns.push(m) } }).catch((e) => e);
     expect(err).toBeInstanceOf(LLMTruncatedError);
-    expect(sent).toHaveLength(1);
+    expect(sent.map((b) => b.max_completion_tokens)).toEqual([16_000, 32_000]);
     expect(warns.join('\n')).toContain('anthropic/claude-sonnet-5.6');
     expect(`${warns.join('\n')}\n${(err as Error).message}`).not.toContain('SECRET-MEMORY');
   });
@@ -312,4 +314,14 @@ test('a 400 that names max_tokens: asked once more with the caller\'s own limit'
   }) as unknown as typeof fetch;
   await expect(chatCompletion(anthropic, MSGS, { maxTokens: 2000 })).resolves.toBe('ok');
   expect(sent.map((b) => b.max_tokens)).toEqual([16_000, 2000]);
+});
+
+test('a cut-off reply: once more with twice the limit, never the same request', async () => {
+  const cut = { content: [], stop_reason: 'max_tokens' };
+  global.fetch = jest.fn(async (_url: unknown, init?: { body?: unknown }) => {
+    sent.push(JSON.parse(String(init?.body)));
+    return { ok: true, status: 200, json: async () => cut, text: async () => '' };
+  }) as unknown as typeof fetch;
+  await expect(chatCompletion(anthropic, MSGS, { maxTokens: 2000 })).rejects.toBeInstanceOf(LLMTruncatedError);
+  expect(sent.map((b) => b.max_tokens)).toEqual([16_000, 32_000]);
 });
