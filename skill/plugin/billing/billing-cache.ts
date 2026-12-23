@@ -179,6 +179,15 @@ export function readBillingCache(): BillingCache | null {
 }
 
 /**
+ * The last billing answer of this calendar month, however old: a used-up
+ * allowance stays used up until the month ends (#929). Applies no routing.
+ */
+export function billingAnswerThisMonth(): BillingCache | null {
+  const raw = readCacheFile();
+  return raw?.checked_at && new Date(raw.checked_at).toISOString().slice(0, 7) === new Date().toISOString().slice(0, 7) ? raw : null;
+}
+
+/**
  * The cached plan, for the import gate when billing did not answer. Applies no
  * routing. `null` in a process that is not the gateway: the cache may be from
  * another relay (#642).

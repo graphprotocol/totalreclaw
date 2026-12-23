@@ -58,7 +58,12 @@ export function createSessionGate() {
     running.has(key)
       ? new Promise((wake) => { waiters.set(key, [...(waiters.get(key) ?? []), wake]); })
       : Promise.resolve();
-  return Object.assign(gate, { idle });
+  /** Runs `run` as this session's extraction, after the one that is going. */
+  const exclusive = async (key: string, run: () => Promise<void>): Promise<void> => {
+    while (running.has(key)) await idle(key);
+    await gate(key, run);
+  };
+  return Object.assign(gate, { idle, exclusive });
 }
 
 /** Returns true when the session unused longest was dropped to make room. */
@@ -153,14 +158,15 @@ export function createSessionMarks(toText: (message: unknown) => unknown, log?: 
         }
         mark = { count: from, hash: tail(texts, from) };
       }
-      if (remember(marks, key, mark)) {
+      // Without a session id no mark is kept: two sessions would share one.
+      if (key && remember(marks, key, mark)) {
         log?.(`more than ${MAX_SESSIONS} sessions: forgot how far the one unused longest was read`);
       }
       return messages.slice(readUpTo(texts, mark));
     },
     /** The first `count` messages of the history have been read. */
     done(key: string, messages: unknown[], count: number = messages.length): void {
-      remember(marks, key, { count, hash: tail(textsOf(messages), count) });
+      if (key) remember(marks, key, { count, hash: tail(textsOf(messages), count) });
     },
   };
 }

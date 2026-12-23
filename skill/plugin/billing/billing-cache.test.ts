@@ -24,7 +24,7 @@ process.env.HOME = TEST_HOME;
 
 // Dynamic imports AFTER HOME override so CONFIG.billingCachePath picks up
 // the test location. Node ESM caches by URL; these are the first imports.
-const { readBillingCache, writeBillingCache, BILLING_CACHE_PATH, BILLING_CACHE_TTL } =
+const { readBillingCache, writeBillingCache, billingAnswerThisMonth, BILLING_CACHE_PATH, BILLING_CACHE_TTL } =
   await import('./billing-cache.js');
 const { CONFIG, __resetChainIdOverrideForTests, __resetDataEdgeAddressOverrideForTests } =
   await import('../config.js');
@@ -482,6 +482,19 @@ function resetCache(): void {
   writeBillingCache(noRouting);
   resetBillingCacheReadOnlyForTests();
   assert(getSubgraphConfig().dataEdgeAddress === WASM_DEFAULT_DATA_EDGE, 'read-only: the pair of the shared cache is not borrowed');
+}
+
+// ---------------------------------------------------------------------------
+// An old answer of this month still says whether the allowance is used up (#929)
+// ---------------------------------------------------------------------------
+
+{
+  const startOfMonth = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1)).getTime();
+  const answer = (checked_at: number) => ({ tier: 'free', free_writes_used: 250, free_writes_limit: 250, checked_at });
+  writeBillingCache(answer(startOfMonth));
+  assertEq(billingAnswerThisMonth()?.free_writes_used, 250, 'this month: read at any age');
+  writeBillingCache(answer(startOfMonth - 1));
+  assertEq(billingAnswerThisMonth(), null, 'last month: not read');
 }
 
 // ---------------------------------------------------------------------------

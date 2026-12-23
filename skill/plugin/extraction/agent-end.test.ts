@@ -317,6 +317,37 @@ release();
 await Promise.all([running, reset]);
 assert(parts().filter((p) => p.includes('v2 is what')).length === 1, `one extraction of the last turn (${parts().length} prompts)`);
 
+// A turn that ends while a hook reads waits for it: nothing is read twice.
+await turn('over2', 'y0');
+const over2 = history.get('over2')!;
+over2.push({ role: 'user', content: 'y1 is what I tell you now' }, { role: 'assistant', content: 'ok then' });
+prompts = [];
+const sent: string[] = [];
+hold = (r) => { release = r; };
+const compacting = hooks.get('before_compaction')!({ messages: [...over2] }, { sessionKey: 'over2' });
+while (hold) await new Promise((r) => setTimeout(r, 10));
+sent.push(...prompts);
+const next2 = turn('over2', 'y2');
+await new Promise((r) => setTimeout(r, 100));
+release();
+await compacting;
+sent.push(...(await next2));
+const extracted = sent.filter((p) => p.startsWith('Extract '));
+assert(extracted.filter((p) => p.includes('y1 is what')).length === 1 && extracted.some((p) => p.includes('y2 is what')), `a hook holds the session's extraction (${extracted.map((p) => tags([p])).join(' / ')})`);
+assert(extracted.every((p) => /Return at most \d+ memories/.test(p)), 'the model is asked for no more facts than are stored');
+
+// Without a `sessionKey` the `sessionId` names the session.
+const byId = async (sessionId: string, messages: unknown[]) => {
+  prompts = [];
+  await hooks.get('agent_end')!({ messages, success: true }, { sessionId });
+  return prompts.filter((p) => p.startsWith('Extract ')).join(' ');
+};
+const said = (tag: string) => [{ role: 'user', content: `${tag} is what I tell you now` }, { role: 'assistant', content: 'ok then' }];
+await byId('id-a', said('q1'));
+await byId('id-b', said('q2'));
+const again = await byId('id-a', [...said('q1'), ...said('q3')]);
+assert(again.includes('q3 is what') && !again.includes('q1 is what'), `two sessions named by id keep their own marks (${tags([again])})`);
+
 // A part does not end between a prompt and its reply.
 await turn('pair', 'w0');
 const pair = history.get('pair')!;

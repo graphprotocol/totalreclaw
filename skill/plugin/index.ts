@@ -189,6 +189,7 @@ import {
   setBillingCacheReadOnly,
   invalidateBillingCache,
   writeBillingCache,
+  billingAnswerThisMonth,
   cachedPlanTier,
   resolveRecallTopK,
   type BillingCache,
@@ -349,6 +350,11 @@ let turnsSinceLastExtraction = 0;
 const extractionGate = createSessionGate();
 /** Where each session was last extracted (#929). */
 let markLogger: OpenClawPluginApi['logger'] | undefined;
+/** The session an event belongs to; '' when the host names none. */
+function sessionOf(ctx: unknown): string {
+  const c = ctx as { sessionKey?: string; sessionId?: string } | undefined;
+  return c?.sessionKey ?? c?.sessionId ?? '';
+}
 const sessionMarks = createSessionMarks((m) => messageToText(m), (line) => markLogger?.info(`extraction: ${line}`));
 const extractionFailures = createFailureCounter();
 /** When the relay last refused a write because the monthly allowance is used up. */
@@ -362,7 +368,7 @@ let quotaRefusedAt = 0;
 function quotaUsedUp(): boolean {
   if (!quotaRefusedAt) return false;
   if (Date.now() - quotaRefusedAt < 60 * 60 * 1000) return true;
-  const cache = readBillingCache();
+  const cache = billingAnswerThisMonth();
   return cache?.tier === 'free' && cache.free_writes_limit > 0 && cache.free_writes_used >= cache.free_writes_limit;
 }
 
@@ -386,9 +392,7 @@ async function extractUnread(
     logger.info(`${hook}: no model for extraction; nothing read`);
     return [];
   }
-  // An extraction of this session that is still running moves the mark first.
-  await extractionGate.idle(session);
-  const unread = sessionMarks.pending(session, history);
+  let unread: unknown[] = [];
   const texts: string[] = [];
   let parts = 0;
   let at = 0;
@@ -420,7 +424,14 @@ async function extractUnread(
     }
     return false;
   };
-  if (!(await readParts(MAX_HOOK_PARTS, true))) return texts;
+  // The session's one extraction: it waits for a running one, and an
+  // `agent_end` that arrives meanwhile runs after it.
+  let more = false;
+  await extractionGate.exclusive(session, async () => {
+    unread = sessionMarks.pending(session, history);
+    more = await readParts(MAX_HOOK_PARTS, true);
+  });
+  if (!more) return texts;
   if (hook === 'before_compaction') {
     logger.info(`${hook}: read ${MAX_HOOK_PARTS} parts; ${unread.length - at} messages left for a later run`);
     return texts;
@@ -3139,7 +3150,7 @@ const plugin = {
           getDedupCandidates: (limit, messages) => fetchExistingMemoriesForExtraction(api.logger, limit, messages),
           runExtraction: (messages, mode, existing, extra) =>
             extractFacts(messages, mode, existing as never[], extra as undefined, api.logger, {
-              allMessages: true, switchOnOutage: true, // the poller passes one batch of what is new
+              allMessages: true, switchOnOutage: true, maxFacts: getMaxFactsPerExtraction(), // the poller passes one batch of what is new
             }) as Promise<ExtractedFactLike[]>,
           filterByImportance: (facts) => filterByImportance(facts as never, api.logger),
           persistFacts: (facts) => storeExtractedFacts(facts as never, api.logger),
@@ -4526,7 +4537,7 @@ const plugin = {
           );
           markLogger = api.logger;
           if (turnsSinceLastExtraction >= extractInterval) {
-            const session = (ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default';
+            const session = sessionOf(ctx);
             const ran = await extractionGate(session, async () => {
               // Turns that arrive while this runs stay counted for the next run.
               const turnsCovered = turnsSinceLastExtraction;
@@ -4565,7 +4576,7 @@ const plugin = {
                 existingMemories,
                 undefined,
                 api.logger,
-                { allMessages: true, switchOnOutage: true },
+                { allMessages: true, switchOnOutage: true, maxFacts: getMaxFactsPerExtraction() },
               );
               api.logger.info(
                 `agent_end: extractFacts returned ${rawFacts.length} raw facts`,
@@ -4653,9 +4664,9 @@ const plugin = {
             : [];
           const storedTexts = await extractUnread(
             'before_compaction',
-            (ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default',
+            sessionOf(ctx),
             evt.messages,
-            (part) => extractFactsForCompaction(part, existingMemories, api.logger, { allMessages: true }),
+            (part) => extractFactsForCompaction(part, existingMemories, api.logger, { allMessages: true, maxFacts: getMaxFactsPerExtraction() }),
             api.logger,
           );
           turnsSinceLastExtraction = 0; // Reset C3 counter on compaction.
@@ -4714,9 +4725,9 @@ const plugin = {
             : [];
           const storedTexts = await extractUnread(
             'before_reset',
-            (ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default',
+            sessionOf(ctx),
             evt.messages,
-            (part) => extractFacts(part, 'full', existingMemories, undefined, api.logger, { allMessages: true, switchOnOutage: true }),
+            (part) => extractFacts(part, 'full', existingMemories, undefined, api.logger, { allMessages: true, switchOnOutage: true, maxFacts: getMaxFactsPerExtraction() }),
             api.logger,
           );
           turnsSinceLastExtraction = 0; // Reset C3 counter on reset.

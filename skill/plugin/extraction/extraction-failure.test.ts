@@ -322,6 +322,13 @@ for (const content of ['{"error":"overloaded"}', '{"memories":[]}', '{"topics":[
   models = [];
   await EXTRACTORS[0][1]();
   assert(models.join() === PRIMARY, `its own short limit does not end the 30 minutes (${models.join()})`);
+
+  // Both models time out: one try each, and the call ends.
+  init();
+  reply = () => 'timeout';
+  models = [];
+  const reason = await reasonOf(EXTRACTORS[0][1]);
+  assert(reason === 'timeout' && models.join() === `${CHEAP},${PRIMARY},${CHEAP}`, `both time out: the call ends (${reason}: ${models.join()})`);
 }
 
 // ── The switch and the #917 timeouts ───────────────────────────────────────
@@ -349,8 +356,9 @@ assert(
   'index.ts: the poller that start() runs knows when the quota is used up',
 );
 
+const agentEnd = index.slice(index.indexOf("'agent_end',"));
 assert(
-  index.indexOf('sessionMarks.pending(session') < index.indexOf('if (quotaUsedUp()) {'),
+  agentEnd.indexOf('sessionMarks.pending(session') < agentEnd.indexOf('if (quotaUsedUp()) {'),
   'index.ts: a new session gets its mark while the allowance is used up',
 );
 
