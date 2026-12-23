@@ -1287,17 +1287,38 @@ def _texts(state) -> list:
     return [m["content"] for m in state.get_all_messages() if m["role"] == "user"]
 
 
-def test_a_turn_that_began_before_the_allow_is_not_saved(host, state, work, tmp_path):
+def test_a_turn_that_began_before_the_allow_is_not_saved(host, state, work, tmp_path, monkeypatch):
     host.chat(GROUP, key="agent:main:telegram:group:-1001")
     provider = mp.TotalReclawMemoryProvider(state)
     provider.initialize("g", **GROUP)
     hooks.pre_llm_call(state, user_message="before", session_id="g", platform="telegram")
     allow(tmp_path, GID)  # by hand, without a time
-    provider.sync_turn("before", "ok", session_id="g")
+    with monkeypatch.context() as m:
+        m.setattr(state, "add_message", lambda *a, **k: pytest.fail("buffered"))
+        provider.sync_turn("before", "ok", session_id="g")
     provider.sync_turn("before", "ok", session_id="g2")  # a new session id after a compaction
     assert state.get_all_messages() == []
     _turn(state, provider, "after")
     assert _texts(state) == ["after"]
+
+
+def test_the_times_of_old_conversations_go(host, monkeypatch):
+    monkeypatch.setattr(chat_gate, "_MAX_TURNS", 3)
+    for n in range(5):
+        chat_gate.turn_began(f"s{n}")
+    assert list(chat_gate._said_at) == ["s2", "s3", "s4"]
+
+
+def test_a_job_between_two_groups(host, state, work, tmp_path):
+    """Its messages belong to both."""
+    allow(tmp_path, GID, "telegram:-7")
+    host.cron(GROUP, [{**GROUP, "chat_id": "-7"}])
+    provider = mp.TotalReclawMemoryProvider(state)
+    provider.initialize("j", platform="cron")
+    provider.sync_turn("the report", "ok", session_id="j")
+    assert len(state.get_all_messages()) == 2
+    allow(tmp_path, "telegram:-7")
+    assert state.get_all_messages() == []
 
 
 def test_the_time_of_the_message_counts(host, state, work, tmp_path):
@@ -1432,6 +1453,18 @@ def test_what_waits_goes_to_the_queue(host, state, work, tmp_path, monkeypatch, 
     assert sealed_queue.waiting() == 0
 
 
+def test_the_queue_takes_only_what_was_not_read_and_the_buffer_keeps_the_rest(host, state, work, tmp_path, sealed_queue):
+    _allowed_group_turns(host, state, tmp_path)
+    state.mark_messages_processed()
+    state.add_message("user", "new", groups={GID: 5})
+    _broken(tmp_path)
+    assert [m["content"] for m in state.held_messages(unprocessed=True)] == ["new"]
+    hooks._drain_into_state(state, [{"messages": [{"role": "user", "content": "direct"}]}])
+    allow(tmp_path, GID)
+    assert "question 0" in _texts(state) and "new" in _texts(state)  # still there for the summary
+    assert sealed_queue.drain(state) == ["new"]
+
+
 def test_the_list_breaks_while_a_batch_is_read(host, state, work, tmp_path, monkeypatch, sealed_queue):
     _allowed_group_turns(host, state, tmp_path)
     hooks._defer_conversation(state, state.get_all_messages(), True)
@@ -1513,6 +1546,20 @@ def test_a_block_stops_a_running_extraction(host, state, writes, tmp_path, monke
     writes.lifecycle.auto_extract(state, llm_config=MagicMock())
     assert writes.stored == stored and writes.queue.count() == queued
     assert writes.forgotten == ([] if change else ["f1"])
+
+
+def test_without_a_queue_the_messages_are_read_again(host, state, writes, tmp_path, monkeypatch):
+    async def extract(*a, **k):
+        _broken(tmp_path)
+        return [writes.fact(text="The train leaves at nine on Friday", type="claim", importance=8, action="ADD")]
+
+    state._client.pending_store = None
+    monkeypatch.setattr(writes.lifecycle, "extract_facts_llm", extract)
+    allow(tmp_path, GID)
+    state.add_message("user", "The train leaves at nine on Friday", groups={GID: 5})
+    writes.lifecycle.auto_extract(state, llm_config=MagicMock())
+    allow(tmp_path, GID)
+    assert writes.stored == [] and state.has_unprocessed_messages()
 
 
 @pytest.mark.parametrize("change, stored, queued", [("block", 0, 0), ("break", 0, 1), (None, 1, 0)])

@@ -390,8 +390,10 @@ def test_the_owners_answer(folder):
 
 def test_the_earliest_time_counts():
     messages = [{"groups": {"a:1": 7}}, {"groups": {"a:1": 5, "a:2": 9}}, {"content": "direct"}]
-    assert cg.groups_of(messages) == {"a:1": 5, "a:2": 9}
-    assert cg.groups_of([*messages, {"groups": {"a:1": None}}])["a:1"] is None
+    for order in (messages, messages[::-1]):
+        assert cg.groups_of(order) == {"a:1": 5, "a:2": 9}
+        assert cg.groups_of([{"groups": {"a:1": None}}, *order])["a:1"] is None
+        assert cg.groups_of([*order, {"groups": {"a:1": None}}])["a:1"] is None
 
 
 def test_a_broken_file_is_logged_once(folder, caplog):
