@@ -66,6 +66,7 @@
  * sees plaintext.
  */
 
+import { createFailureCounter, createSessionGate, createSessionMarks, CUT_OFF_TRIES, MAX_HOOK_PARTS, MAX_RESET_PARTS, MAX_TRIES, readBatch } from './extraction/session-gate.js';
 import {
   deriveKeys,
   deriveLshSeed,
@@ -79,6 +80,8 @@ import {
 import { createApiClient, type StoreFactPayload } from './billing/api-client.js';
 import {
   extractFacts,
+  ExtractionFailedError,
+  messageToText,
   extractCrystal,
   isValidMemoryType,
   parseEntity,
@@ -119,11 +122,10 @@ import { deduplicateBatch } from './extraction/semantic-dedup.js';
 import { blobIsPinned, countStoredFacts } from './extraction/write-gate.js';
 import { JudgeCycle, pluginJudgeComplete } from './extraction/same-fact-judge.js';
 import { llmErrorLabel } from './llm/llm-error-label.js';
-import { errLabel, planFactWrite, resolveReplacements, type FactPlan } from './extraction/store-plan.js';
+import { errLabel, failureLabel, planFactWrite, resolveReplacements, type FactPlan } from './extraction/store-plan.js';
 import { gateExplicitSave, type ReplaceLookup } from './memory/explicit-gate.js';
 import { buildReplaceLookup } from './memory/replace-lookup.js';
 import { guardCuration, recentWrites } from './memory/forget-op.js';
-import { recordSubmittedPayloads } from './forget/recent-writes.js';
 import { startTrajectoryPoller, type ExtractedFactLike } from './subgraph/trajectory-poller.js';
 import {
   clusterFacts,
@@ -177,6 +179,7 @@ import { recallBlock, digestBlock } from './memory/recall-block.js';
 import { buildNativeStore } from './memory/native-store.js';
 import { buildNativeCurate } from './memory/curation-runtime.js';
 import { buildNativeForget } from './memory/forget-runtime.js';
+import { accountAddress, digestStop, forgottenListFor, forgottenRows, guardedStore, hiddenRows, sendGuarded, writeGuard } from './memory/forget-write-guard.js';
 import { pinConfirmations } from './memory/pin-confirm.js';
 import { CONFIG, openclawDirs, setRecoveryPhraseOverride } from './config.js';
 import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.js';
@@ -292,6 +295,12 @@ const __cjsRequire = createRequire(import.meta.url);
 /** Path where we persist userId + salt across restarts. */
 const CREDENTIALS_PATH = CONFIG.credentialsPath;
 
+/** The saved list of forgotten facts, once the account is known (#934). */
+const forgottenList = () =>
+  encryptionKey && CONFIG.recoveryPhrase
+    ? forgottenListFor(nodePath.dirname(CREDENTIALS_PATH), accountAddress(CONFIG.recoveryPhrase), encryptionKey)
+    : null;
+
 // ---------------------------------------------------------------------------
 // 3.3.0 — pairing URL resolution
 // ---------------------------------------------------------------------------
@@ -336,6 +345,103 @@ let lshInitFailed = false; // If true, skip LSH on future calls (provider doesn'
 
 // Auto-extract throttle (C3): only extract every N turns in agent_end hook
 let turnsSinceLastExtraction = 0;
+/** One `agent_end` extraction at a time per session (#929). */
+const extractionGate = createSessionGate();
+/** Where each session was last extracted (#929). */
+let markLogger: OpenClawPluginApi['logger'] | undefined;
+const sessionMarks = createSessionMarks((m) => messageToText(m), (line) => markLogger?.info(`extraction: ${line}`));
+const extractionFailures = createFailureCounter();
+/** When the relay last refused a write because the monthly allowance is used up. */
+let quotaRefusedAt = 0;
+
+/**
+ * No model call while the allowance is used up: nothing could be stored. A Free
+ * account says so in the billing cache; else one try per hour finds out (Pro
+ * has a grace above its limit, and an upgrade or a new month ends it).
+ */
+function quotaUsedUp(): boolean {
+  if (!quotaRefusedAt) return false;
+  if (Date.now() - quotaRefusedAt < 60 * 60 * 1000) return true;
+  const cache = readBillingCache();
+  return cache?.tier === 'free' && cache.free_writes_limit > 0 && cache.free_writes_used >= cache.free_writes_limit;
+}
+
+/**
+ * For `before_compaction` and `before_reset`, the last chance before messages
+ * go: extract everything the session has not had read, one part at a time. A
+ * failed part ends the run. Returns the texts of the facts handed to the store.
+ */
+async function extractUnread(
+  hook: 'before_compaction' | 'before_reset',
+  session: string,
+  history: unknown[],
+  extract: (part: unknown[]) => Promise<ExtractedFact[]>,
+  logger: OpenClawPluginApi['logger'],
+): Promise<string[]> {
+  // The host hands over its live array and does not wait: what arrives while
+  // this runs must not count as read.
+  history = [...history];
+  // Without a model nothing is read, so no mark may move.
+  if (!resolveLLMConfig()) {
+    logger.info(`${hook}: no model for extraction; nothing read`);
+    return [];
+  }
+  // An extraction of this session that is still running moves the mark first.
+  await extractionGate.idle(session);
+  const unread = sessionMarks.pending(session, history);
+  const texts: string[] = [];
+  let parts = 0;
+  let at = 0;
+  /** Reads parts until `limit` in all. True: stopped there, with messages left. */
+  const readParts = async (limit: number, mark: boolean): Promise<boolean> => {
+    while (at < unread.length) {
+      if (quotaUsedUp()) {
+        logger.info(`${hook}: monthly allowance used up; ${unread.length - at} messages not read`);
+        return false;
+      }
+      if (parts === limit) return true;
+      parts++;
+      const { batch, read } = readBatch(unread.slice(at), messageToText, (line) => logger.info(`${hook}: ${line}`));
+      try {
+        if (batch.length > 0) {
+          const { kept } = filterByImportance(await extract(batch), logger);
+          const maxFacts = getMaxFactsPerExtraction();
+          if (kept.length > maxFacts) logger.info(`${hook}: capped extraction from ${kept.length} to ${maxFacts} facts`);
+          const facts = kept.slice(0, maxFacts);
+          if (facts.length > 0) await storeExtractedFacts(facts, logger);
+          texts.push(...facts.map((f) => f.text));
+        }
+      } catch (err) {
+        logger.warn(`${hook}: ${failureLabel(err)}; ${unread.length - at} messages not read`);
+        return false;
+      }
+      at += read;
+      if (mark) sessionMarks.done(session, history, history.length - unread.length + at);
+    }
+    return false;
+  };
+  if (!(await readParts(MAX_HOOK_PARTS, true))) return texts;
+  if (hook === 'before_compaction') {
+    logger.info(`${hook}: read ${MAX_HOOK_PARTS} parts; ${unread.length - at} messages left for a later run`);
+    return texts;
+  }
+  // A reset has no later run: go on without holding the hook, one reset after
+  // the other. No mark is set, it would replace the new conversation's one.
+  const hookTexts = [...texts];
+  resetReads = resetReads.then(async () => {
+    try {
+      if (await readParts(MAX_RESET_PARTS, false)) {
+        logger.info(`${hook}: read ${MAX_RESET_PARTS} parts; ${unread.length - at} messages not read`);
+      }
+    } catch (err) {
+      logger.warn(`${hook}: ${failureLabel(err)}; ${unread.length - at} messages not read`);
+    }
+  });
+  return hookTexts;
+}
+
+/** The background reads after resets, chained. */
+let resetReads: Promise<void> = Promise.resolve();
 
 const AUTO_EXTRACT_EVERY_TURNS_ENV = CONFIG.extractInterval;
 
@@ -1283,6 +1389,7 @@ function scheduleDigestRecompile(
       {
         searchSubgraphBroadened: async (o, n, a) => searchSubgraphBroadened(o, n, a),
         decryptFromHex: (hex, key) => decryptFromHex(hex, key),
+        forgotten: forgottenRows(forgottenList()),
       },
       logger,
     );
@@ -1293,6 +1400,7 @@ function scheduleDigestRecompile(
       if (!apiClient) throw new Error('apiClient not initialized');
       const encryptedBlob = encryptToHex(canonicalClaimJson, encKey);
       const contentFp = generateContentFingerprint(canonicalClaimJson, dedupKey!);
+      digestStop(forgottenList, canonicalClaimJson)();
       const payload: StoreFactPayload = {
         id: crypto.randomUUID(),
         timestamp: compiledAt,
@@ -1323,7 +1431,9 @@ function scheduleDigestRecompile(
       version: PROTOBUF_VERSION_V4,
     });
     const config = { ...getSubgraphConfig(), authKeyHex: authKey, walletAddress: ownerForBatch };
-    const batchResult = await submitFactBatchOnChain([protobuf], config);
+    const batchResult = await submitFactBatchOnChain([protobuf], config, {
+      beforeSend: digestStop(forgottenList, canonicalClaimJson),
+    });
     if (!batchResult.success) {
       throw new Error('Digest store UserOp did not succeed on-chain');
     }
@@ -1554,13 +1664,18 @@ async function fetchExistingMemoriesForExtraction(
         limit,
         authKeyHex,
       );
+      const rows: Array<{ id: string; plaintext: string }> = [];
       for (const r of rawResults) {
         try {
-          const docJson = decryptFromHex(r.encryptedBlob, encryptionKey);
-          if (isDigestBlob(docJson)) continue;
-          const doc = readClaimFromBlob(docJson);
-          results.push({ id: r.id, text: doc.text });
+          rows.push({ id: r.id, plaintext: decryptFromHex(r.encryptedBlob, encryptionKey) });
         } catch { /* skip undecryptable */ }
+      }
+      const hidden = hiddenRows(subgraphOwner || userId, rows, forgottenList(), recentWrites);
+      for (const [at, r] of rows.entries()) {
+        try {
+          if (hidden.has(at) || isDigestBlob(r.plaintext)) continue;
+          results.push({ id: r.id, text: readClaimFromBlob(r.plaintext).text });
+        } catch { /* skip unreadable */ }
       }
     } else if (apiClient) {
       const candidates = await apiClient.search(userId, trapdoors, limit, authKeyHex);
@@ -1630,11 +1745,16 @@ async function storeExtractedFacts(
      * tombstones its target, after the replacement passed every check.
      */
     skipStoreGate?: boolean;
+    askedIds?: string[];
     /** `false` = no same-fact judge calls (imports stay on the rules). Default: judged. */
     judge?: boolean;
   },
 ): Promise<number> {
   if (!encryptionKey || !dedupKey || !authKeyHex || !userId || !apiClient) return 0;
+
+  // Nothing forgotten comes back (#934); an explicit save was asked about.
+  const guard = writeGuard(forgottenList(), opts?.askedIds);
+  facts = guard.screen(facts);
 
   // Phase 1: Generate embeddings for all facts (needed for dedup + storage).
   const embeddingMap = new Map<string, number[]>();
@@ -1845,6 +1965,10 @@ async function storeExtractedFacts(
       });
 
       const factId = crypto.randomUUID();
+      if (guard.blocks(factForBlob, embeddingResult?.embedding ?? null, blobPlaintext)) {
+        skipped++;
+        continue;
+      }
 
       // Phase 2 Slice 2d: contradiction detection + auto-resolution.
       //
@@ -1957,6 +2081,7 @@ async function storeExtractedFacts(
           encryptedEmbedding: embeddingResult?.encryptedEmbedding,
         };
         written.push(payload);
+        const from = pendingPayloads.length;
         pendingPayloads.push(encodeFactProtobuf(payload));
         payloadKinds.push('fact');
         preparedForSubgraph++;
@@ -1964,6 +2089,7 @@ async function storeExtractedFacts(
         for (const oldId of resolved.tombstones) {
           await tombstoneFact(oldId, plan.replaceId === oldId ? `Replace (${plan.replaceSource})` : 'Auto-resolve');
         }
+        guard.queued(factId, from, pendingPayloads.length, factForBlob, embeddingResult?.embedding ?? null, blobPlaintext);
         superseded += resolved.tombstones.length;
       } else {
         const payload: StoreFactPayload = {
@@ -2011,11 +2137,19 @@ async function storeExtractedFacts(
   // stored total (never the input length), so a partially failed batch
   // reports only what landed on-chain.
   let batchError: string | undefined;
+  guard.recheck(pendingPayloads, payloadKinds, written); // forgotten while we worked
   if (pendingPayloads.length > 0 && isSubgraphMode()) {
     const batchConfig = { ...getSubgraphConfig(), authKeyHex: authKeyHex!, walletAddress: subgraphOwner ?? undefined };
     try {
-      const submitResult = await submitFactBatchOnChain(pendingPayloads, batchConfig);
-      recordSubmittedPayloads(recentWrites, subgraphOwner || userId!, written, submitResult);
+      const submitResult = await sendGuarded({
+        guard,
+        cache: recentWrites,
+        owner: subgraphOwner || userId!,
+        payloads: pendingPayloads,
+        kinds: payloadKinds,
+        written,
+        submit: (beforeSend) => submitFactBatchOnChain(pendingPayloads, batchConfig, { beforeSend }),
+      }) ?? { success: true, batchSize: 0, groupResults: [], errors: [] };
       // `batchSize` counts tombstones too; report the number of FACTS stored.
       stored += countStoredFacts({
         success: submitResult.success,
@@ -2027,6 +2161,7 @@ async function storeExtractedFacts(
         logger.info(`Batch group of ${g.batchSize}: submitted on-chain (tx=${g.txHash.slice(0, 10)}…)`);
       }
       if (!submitResult.success) {
+        if (submitResult.errors.some((e) => e.includes('quota_exceeded'))) quotaRefusedAt = Date.now();
         batchError = `On-chain batch submission partially failed (${submitResult.batchSize}/${pendingPayloads.length} stored): ${submitResult.errors.join('; ')}`;
         logger.warn(batchError);
         // A mid-batch 403/quota (earlier groups landed, a later one hit the
@@ -2039,6 +2174,7 @@ async function storeExtractedFacts(
       }
     } catch (err: unknown) {
       const errMsg = err instanceof Error ? err.message : String(err);
+      if (errMsg.includes('quota_exceeded')) quotaRefusedAt = Date.now();
       if (errMsg.includes('403') || errMsg.toLowerCase().includes('quota')) {
         invalidateBillingCache();
         batchError = `Quota exceeded — billing cache invalidated. ${errMsg}`;
@@ -2234,10 +2370,19 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
         // best-effort
       }
 
-      for (const result of subgraphResults) {
+      // Forgotten, or removed a moment ago; the index may still list them.
+      const rows = subgraphResults.map((result) => {
         try {
-          const docJson = decryptFromHex(result.encryptedBlob, encryptionKey);
-          if (isDigestBlob(docJson)) continue;
+          return { id: result.id, plaintext: decryptFromHex(result.encryptedBlob, encryptionKey!) };
+        } catch {
+          return { id: result.id, plaintext: '' }; // skipped below
+        }
+      });
+      const hidden = hiddenRows(subgraphOwner || userId!, rows, forgottenList(), recentWrites);
+      for (const [at, result] of subgraphResults.entries()) {
+        try {
+          const docJson = rows[at].plaintext;
+          if (!docJson || hidden.has(at) || isDigestBlob(docJson)) continue;
           const doc = readClaimFromBlob(docJson);
 
           let decryptedEmbedding: number[] | undefined;
@@ -2380,7 +2525,8 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
         const fetchedFact = await fetchFactById(subgraphOwner, id, authKeyHex);
         if (!fetchedFact) return null;
         const docJson = decryptFromHex(fetchedFact.encryptedBlob, encryptionKey);
-        if (isDigestBlob(docJson)) return null;
+        const row = { id: fetchedFact.id, plaintext: docJson };
+        if (hiddenRows(subgraphOwner, [row], forgottenList(), recentWrites).size || isDigestBlob(docJson)) return null;
         const doc = readClaimFromBlob(docJson);
         // The caller may have passed either id form; the result carries the payload id.
         return { id: fetchedFact.id, plaintext: doc.text };
@@ -2457,7 +2603,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
   // over this module's live singletons; `isPaired` is read AFTER ensureInit
   // (inside buildNativeStore) so a hot-reload-completed pairing is honored,
   // and mirrors storeExtractedFacts' own precondition (index.ts l.1506).
-  const store: TrNativeMemoryDeps['store'] = buildNativeStore({
+  const saveTool: TrNativeMemoryDeps['store'] = buildNativeStore({
     ensureInit: () => ensureInitialized(logger),
     isPaired: () =>
       !(needsSetup || !encryptionKey || !dedupKey || !authKeyHex || !userId || !apiClient),
@@ -2517,6 +2663,10 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
         input,
       ),
   });
+  const store = guardedStore(saveTool, forgottenList, {
+    ensureInit: () => ensureInitialized(logger),
+    embed: (text) => generateEmbedding(text),
+  });
 
   // -------------------------------------------------------------------
   // curate(): the CURATION closure (#573). Routes pin / unpin / retype /
@@ -2562,9 +2712,9 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
           decryptFromHex(hexEncryptedBlob, encryptionKey!),
         encryptBlob: (plaintext: string): string =>
           encryptToHex(plaintext, encryptionKey!),
-        submitBatch: async (payloads: Buffer[]) => {
+        submitBatch: async (payloads: Buffer[], beforeSend?: () => void) => {
           const config = { ...getSubgraphConfig(), authKeyHex: authKeyHex!, walletAddress: owner };
-          const result = await submitFactBatchOnChain(payloads, config);
+          const result = await submitFactBatchOnChain(payloads, config, { beforeSend });
           return { txHash: result.txHash, success: result.success };
         },
         generateIndices: async (text: string, entityNames: string[]) => {
@@ -2590,7 +2740,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
             encryptedEmbedding,
           };
         },
-      });
+      }, recentWrites, forgottenList());
     },
   });
 
@@ -2605,6 +2755,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
             encryptionKey,
             dedupKey,
             lshHash: (embedding) => getLSHHasher(logger)?.hash(embedding) ?? [],
+            list: forgottenList() ?? undefined,
             log: (m) => logger.warn(m),
           },
   });
@@ -2994,14 +3145,18 @@ const plugin = {
           ensureInitialized: () => ensureInitialized(api.logger),
           isPairingPending: () => needsSetup,
           isImportActive: () => isImportInProgress(),
+          hasModel: () => resolveLLMConfig() !== null,
           getExtractInterval,
           getMaxFactsPerExtraction,
           isDedupEnabled: isLlmDedupEnabled,
           getDedupCandidates: (limit, messages) => fetchExistingMemoriesForExtraction(api.logger, limit, messages),
           runExtraction: (messages, mode, existing, extra) =>
-            extractFacts(messages, mode, existing as never[], extra as undefined, api.logger) as Promise<ExtractedFactLike[]>,
+            extractFacts(messages, mode, existing as never[], extra as undefined, api.logger, {
+              allMessages: true, switchOnOutage: true, // the poller passes one batch of what is new
+            }) as Promise<ExtractedFactLike[]>,
           filterByImportance: (facts) => filterByImportance(facts as never, api.logger),
           persistFacts: (facts) => storeExtractedFacts(facts as never, api.logger),
+          isQuotaUsedUp: quotaUsedUp,
         });
         void resumeInterruptedImport(api.logger).catch((err: unknown) => {
           api.logger.warn(`TotalReclaw: import auto-resume failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -4046,6 +4201,7 @@ const plugin = {
                     searchSubgraphBroadened: async (o, n, a) => searchSubgraphBroadened(o, n, a),
                   },
                   recompileFn: (prev) => scheduleDigestRecompile(prev, api.logger),
+                  forgottenAt: forgottenList()?.changedAt,
                   logger: api.logger,
                 });
                 if (injectResult.promptText) {
@@ -4120,13 +4276,24 @@ const plugin = {
             // 5. Decrypt subgraph results and build reranker input.
             const rerankerCandidates: RerankerCandidate[] = [];
             const hookMetaMap = new Map<string, { importance: number; age: string; category?: string }>();
-
-            for (const result of subgraphResults) {
+            // The subgraph may still list forgotten rows. Checked in one go.
+            const plaintexts = subgraphResults.map((result) => {
               try {
-                const docJson = decryptFromHex(result.encryptedBlob, encryptionKey!);
+                return decryptFromHex(result.encryptedBlob, encryptionKey!);
+              } catch {
+                return null; // skipped below
+              }
+            });
+            const recallForgot = forgottenRows(forgottenList())?.(plaintexts.map((p) => p ?? ''));
+
+            for (const [at, result] of subgraphResults.entries()) {
+              try {
+                const docJson = plaintexts[at];
+                if (docJson === null) continue;
                 // Filter out digest infrastructure blobs — they have no user
                 // text and should never surface in recall results.
                 if (isDigestBlob(docJson)) continue;
+                if (recallForgot?.has(at) || recentWrites.hides(subgraphOwner || userId!, toPayloadId(subgraphOwner, result.id))) continue;
                 const doc = readClaimFromBlob(docJson);
 
                 let decryptedEmbedding: number[] | undefined;
@@ -4323,7 +4490,7 @@ const plugin = {
 
     api.on(
       'agent_end',
-      async (event: unknown) => {
+      async (event: unknown, ctx: unknown) => {
         // CRITICAL: Always return { memoryHandled: true } so OpenClaw's default
         // memory system does NOT fall back to writing plaintext MEMORY.md.
         // Losing facts on error is acceptable; leaking them in cleartext is not.
@@ -4370,47 +4537,98 @@ const plugin = {
           api.logger.info(
             `agent_end: turn ${turnsSinceLastExtraction}/${extractInterval} (messages=${evt.messages.length})`,
           );
+          markLogger = api.logger;
           if (turnsSinceLastExtraction >= extractInterval) {
-            const existingMemories = isLlmDedupEnabled()
-              ? await fetchExistingMemoriesForExtraction(api.logger, 20, evt.messages)
-              : [];
-            const rawFacts = await extractFacts(
-              evt.messages,
-              'turn',
-              existingMemories,
-              undefined,
-              api.logger,
-            );
-            api.logger.info(
-              `agent_end: extractFacts returned ${rawFacts.length} raw facts`,
-            );
-            const { kept: importanceFiltered, dropped } = filterByImportance(
-              rawFacts,
-              api.logger,
-            );
-            api.logger.info(
-              `agent_end: after importance filter: kept=${importanceFiltered.length}, dropped=${dropped}`,
-            );
-            const maxFacts = getMaxFactsPerExtraction();
-            if (importanceFiltered.length > maxFacts) {
-              api.logger.info(
-                `Capped extraction from ${importanceFiltered.length} to ${maxFacts} facts`,
+            const session = (ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default';
+            const ran = await extractionGate(session, async () => {
+              // Turns that arrive while this runs stay counted for the next run.
+              const turnsCovered = turnsSinceLastExtraction;
+              const cycleDone = () => {
+                turnsSinceLastExtraction = Math.max(0, turnsSinceLastExtraction - turnsCovered);
+              };
+              // A new session gets its mark now, so nothing is left out later.
+              sessionMarks.pending(session, evt.messages!);
+              if (quotaUsedUp()) {
+                api.logger.info('agent_end: monthly allowance used up; not extracting');
+                cycleDone();
+                return;
+              }
+              if (!resolveLLMConfig()) {
+                api.logger.info('agent_end: no model for extraction; not read');
+                cycleDone();
+                return;
+              }
+              if (!extractionFailures.ready(session)) {
+                api.logger.info('agent_end: waiting after a failed extraction');
+                cycleDone();
+                return;
+              }
+              // Everything since the last success, oldest first; the rest next cycle.
+              const history = evt.messages!;
+              const unread = sessionMarks.pending(session, history);
+              const { batch, read, chars } = readBatch(unread, messageToText, (line) => api.logger.info(`agent_end: ${line}`));
+              const upTo = history.length - unread.length + read;
+              try {
+              const existingMemories = isLlmDedupEnabled()
+                ? await fetchExistingMemoriesForExtraction(api.logger, 20, evt.messages)
+                : [];
+              const rawFacts = await extractFacts(
+                batch,
+                'turn',
+                existingMemories,
+                undefined,
+                api.logger,
+                { allMessages: true, switchOnOutage: true },
               );
-            }
-            const facts = importanceFiltered.slice(0, maxFacts);
-            if (facts.length > 0) {
-              await storeExtractedFacts(facts, api.logger);
-              api.logger.info(`agent_end: stored ${facts.length} facts to encrypted vault`);
-            } else {
-              // Phase 2.2.5: no longer silent when extraction produces nothing.
               api.logger.info(
-                `agent_end: extraction produced 0 storable facts (raw=${rawFacts.length}, after-importance=${importanceFiltered.length})`,
+                `agent_end: extractFacts returned ${rawFacts.length} raw facts`,
               );
-            }
-            turnsSinceLastExtraction = 0;
+              const { kept: importanceFiltered, dropped } = filterByImportance(
+                rawFacts,
+                api.logger,
+              );
+              api.logger.info(
+                `agent_end: after importance filter: kept=${importanceFiltered.length}, dropped=${dropped}`,
+              );
+              const maxFacts = getMaxFactsPerExtraction();
+              if (importanceFiltered.length > maxFacts) {
+                api.logger.info(
+                  `Capped extraction from ${importanceFiltered.length} to ${maxFacts} facts`,
+                );
+              }
+              const facts = importanceFiltered.slice(0, maxFacts);
+              if (facts.length > 0) {
+                await storeExtractedFacts(facts, api.logger);
+                api.logger.info(`agent_end: stored ${facts.length} facts to encrypted vault`);
+              } else {
+                // Phase 2.2.5: no longer silent when extraction produces nothing.
+                api.logger.info(
+                  `agent_end: extraction produced 0 storable facts (raw=${rawFacts.length}, after-importance=${importanceFiltered.length})`,
+                );
+              }
+                extractionFailures.clear(session);
+                sessionMarks.done(session, history, upTo);
+              } catch (err) {
+                cycleDone();
+                // A used-up allowance is no failure of this part: it is read later.
+                if (quotaUsedUp()) throw err;
+                const tries = extractionFailures.failed(session);
+                const reason = err instanceof ExtractionFailedError ? err.reason : 'store';
+                if (tries >= (reason === 'cut_off' ? CUT_OFF_TRIES : MAX_TRIES)) {
+                  api.logger.warn(
+                    `agent_end: giving up on ${batch.length} messages (${chars} characters) after ${tries} tries, reason=${reason}`,
+                  );
+                  extractionFailures.clear(session);
+                  sessionMarks.done(session, history, upTo);
+                }
+                throw err;
+              }
+              cycleDone();
+            });
+            if (!ran) api.logger.info('agent_end: an extraction for this session is still running');
           }
         } catch (err: unknown) {
-          api.logger.error(`agent_end extraction failed: ${llmErrorLabel(err)}`);
+          api.logger.error(`agent_end extraction failed: ${failureLabel(err)}`);
           // Re-assert MEMORY.md header even on failure — last line of defense.
           ensureMemoryHeader(api.logger);
         }
@@ -4426,13 +4644,18 @@ const plugin = {
 
     api.on(
       'before_compaction',
-      async (event: unknown) => {
+      async (event: unknown, ctx: unknown) => {
         try {
           const evt = event as { messages?: unknown[]; messageCount?: number } | undefined;
           if (!evt?.messages || evt.messages.length < 2) return;
 
           await ensureInitialized(api.logger);
           if (needsSetup) return;
+          markLogger = api.logger;
+          if (quotaUsedUp()) {
+            api.logger.info('before_compaction: monthly allowance used up; not extracting');
+            return;
+          }
 
           api.logger.info(
             `pre_compaction: using compaction-aware extraction (importance >= 5), processing ${evt.messages.length} messages`,
@@ -4441,24 +4664,18 @@ const plugin = {
           const existingMemories = isLlmDedupEnabled()
             ? await fetchExistingMemoriesForExtraction(api.logger, 50, evt.messages)
             : [];
-          const rawCompactFacts = await extractFactsForCompaction(evt.messages, existingMemories, api.logger);
-          const { kept: compactImportanceFiltered } = filterByImportance(rawCompactFacts, api.logger);
-          const maxFactsCompact = getMaxFactsPerExtraction();
-          if (compactImportanceFiltered.length > maxFactsCompact) {
-            api.logger.info(
-              `Capped compaction extraction from ${compactImportanceFiltered.length} to ${maxFactsCompact} facts`,
-            );
-          }
-          const facts = compactImportanceFiltered.slice(0, maxFactsCompact);
-          if (facts.length > 0) {
-            await storeExtractedFacts(facts, api.logger);
-          }
+          const storedTexts = await extractUnread(
+            'before_compaction',
+            (ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default',
+            evt.messages,
+            (part) => extractFactsForCompaction(part, existingMemories, api.logger, { allMessages: true }),
+            api.logger,
+          );
           turnsSinceLastExtraction = 0; // Reset C3 counter on compaction.
 
           // Session Crystal (am-1) — one structured summary replaces 5 free-form debrief items.
           // Stored as v1 summary + metadata.subtype="session_crystal" for filtered recall.
           try {
-            const storedTexts = facts.map((f) => f.text);
             const crystal = await extractCrystal(evt.messages, storedTexts, 'coding');
             if (crystal) {
               const crystalFact: ExtractedFact = {
@@ -4488,13 +4705,18 @@ const plugin = {
 
     api.on(
       'before_reset',
-      async (event: unknown) => {
+      async (event: unknown, ctx: unknown) => {
         try {
           const evt = event as { messages?: unknown[]; reason?: string } | undefined;
           if (!evt?.messages || evt.messages.length < 2) return;
 
           await ensureInitialized(api.logger);
           if (needsSetup) return;
+          markLogger = api.logger;
+          if (quotaUsedUp()) {
+            api.logger.info('before_reset: monthly allowance used up; not extracting');
+            return;
+          }
 
           api.logger.info(
             `Pre-reset extraction (${evt.reason ?? 'unknown'}): processing ${evt.messages.length} messages`,
@@ -4503,24 +4725,18 @@ const plugin = {
           const existingMemories = isLlmDedupEnabled()
             ? await fetchExistingMemoriesForExtraction(api.logger, 50, evt.messages)
             : [];
-          const rawResetFacts = await extractFacts(evt.messages, 'full', existingMemories);
-          const { kept: resetImportanceFiltered } = filterByImportance(rawResetFacts, api.logger);
-          const maxFactsReset = getMaxFactsPerExtraction();
-          if (resetImportanceFiltered.length > maxFactsReset) {
-            api.logger.info(
-              `Capped reset extraction from ${resetImportanceFiltered.length} to ${maxFactsReset} facts`,
-            );
-          }
-          const facts = resetImportanceFiltered.slice(0, maxFactsReset);
-          if (facts.length > 0) {
-            await storeExtractedFacts(facts, api.logger);
-          }
+          const storedTexts = await extractUnread(
+            'before_reset',
+            (ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default',
+            evt.messages,
+            (part) => extractFacts(part, 'full', existingMemories, undefined, api.logger, { allMessages: true, switchOnOutage: true }),
+            api.logger,
+          );
           turnsSinceLastExtraction = 0; // Reset C3 counter on reset.
 
           // Session Crystal (am-1) — one structured summary replaces 5 free-form debrief items.
           // Stored as v1 summary + metadata.subtype="session_crystal" for filtered recall.
           try {
-            const storedTexts = facts.map((f) => f.text);
             const crystal = await extractCrystal(evt.messages, storedTexts, 'coding');
             if (crystal) {
               const crystalFact: ExtractedFact = {
@@ -4663,4 +4879,5 @@ export function __resetForTesting(): void {
   cachedFactCount = null;
   lastFactCountFetch = 0;
   turnsSinceLastExtraction = 0;
+  quotaRefusedAt = 0;
 }

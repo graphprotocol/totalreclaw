@@ -44,6 +44,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
+import { dirname } from 'node:path';
 
 import { CONFIG, setRecoveryPhraseOverride } from '../config.js';
 import { loadCredentialsJson } from '../fs-helpers.js';
@@ -77,9 +78,14 @@ import { setBillingCacheReadOnly } from '../billing/billing-cache.js';
 // `buildPinDepsFromState` (mcp/src/index.ts); argument shapes follow the MCP
 // `totalreclaw_pin` / `totalreclaw_retype` / `totalreclaw_set_scope` tools.
 import { validatePinArgs, type PinOpDeps } from '../memory/pin.js';
-import { createForgetOp } from '../memory/forget-op.js';
+import { createForgetOp, guardCuration } from '../memory/forget-op.js';
 import { sealDecisionLog } from '../contradiction/contradiction-sync.js';
 import { buildForgetDeps } from '../memory/forget-deps.js';
+import { RecentWrites } from '../forget/recent-writes.js';
+import { reportForget } from './forget-report.js';
+import { accountAddress, forgottenListFor, guardCore } from '../memory/forget-write-guard.js';
+import type { SharedForgottenList } from '../memory/forget-ledger.js';
+import { checkWrite } from '../forget/guard.js';
 import { validateRetypeArgs, validateSetScopeArgs } from '../memory/retype-setscope.js';
 // runCurationOp + the Curation* types live in memory/curation-op.ts so the
 // agent-tool path (memory/tools.ts → index.ts) reuses the SAME normalizer the
@@ -158,6 +164,8 @@ function toHexBlob(plaintext: string, encryptionKey: Buffer): string {
 // ---------------------------------------------------------------------------
 
 interface CliContext {
+  /** The saved list of forgotten facts (#934). */
+  forgotten: SharedForgottenList;
   authKeyHex: string;
   encryptionKey: Buffer;
   dedupKey: Buffer;
@@ -297,6 +305,7 @@ async function buildContext(opts: { writes: boolean } = { writes: true }): Promi
   }
 
   return {
+    forgotten: forgottenListFor(dirname(CREDENTIALS_PATH), accountAddress(mnemonic), keys.encryptionKey),
     authKeyHex,
     encryptionKey: keys.encryptionKey,
     dedupKey: keys.dedupKey,
@@ -390,6 +399,11 @@ async function cmdRemember(rawArgs: string[]): Promise<void> {
 
   const ctx = await buildContext();
 
+  // No model here, so the word check only: anything it finds is refused (#934).
+  if (ctx.forgotten.size > 0 && checkWrite(guardCore(), text, null, ctx.forgotten.entries())) {
+    die('remember refused: this restates something you asked to forget. Ask the agent to save it (memory_save).');
+  }
+
   // Build a Memory Taxonomy v1 claim blob (matches storeExtractedFacts shape).
   const now = new Date().toISOString();
   const factId = randomUUID();
@@ -438,7 +452,14 @@ async function cmdRemember(rawArgs: string[]): Promise<void> {
       authKeyHex: ctx.authKeyHex,
       walletAddress: ctx.walletAddress,
     };
-    const submitResult = await submitFactBatchOnChain([protobuf], config);
+    // Again right before the send: a forget may have run meanwhile.
+    const submitResult = await submitFactBatchOnChain([protobuf], config, {
+      beforeSend: () => {
+        if (ctx.forgotten.size > 0 && checkWrite(guardCore(), text, null, ctx.forgotten.entries())) {
+          throw new Error('this restates something you asked to forget');
+        }
+      },
+    });
 
     if (!submitResult.success) {
       die(
@@ -508,25 +529,13 @@ async function cmdForget(rawArgs: string[]): Promise<void> {
         encryptionKey: ctx.encryptionKey,
         dedupKey: ctx.dedupKey,
         lshHash: (embedding) => new LSHHasher(ctx.lshSeed, getEmbeddingDims()).hash(embedding),
+        list: ctx.forgotten,
         log: (line) => process.stderr.write(`tr: ${line}\n`),
       }),
       factId,
     );
-    if (result.confirmation_required) {
-      die('forget failed: this memory is pinned, nothing was changed. Ask the agent to forget it (memory_forget).');
-    }
-    if (!result.deleted) {
-      const why = result.reason === 'quota' ? ' Your monthly memory allowance is used up.' : '';
-      die(`forget failed: ${result.user_note ?? result.error ?? 'nothing was changed'}${why}`);
-    }
-    if (result.complete !== true) process.exitCode = 1; // a script must not read this as done
-    if (jsonMode) {
-      const { confirm_token: _, ...report } = result;
-      log(JSON.stringify({ ok: result.complete === true, id: factId, ...report }));
-    } else {
-      const head = result.complete === true ? `ok — forgot ${factId}` : `incomplete — removed ${factId}, not everything`;
-      log(`${head}${result.user_note ? `. ${result.user_note}` : ''}`);
-    }
+    const failure = reportForget(result, factId, jsonMode, log);
+    if (failure) die(failure);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     die(`forget failed: ${msg}`);
@@ -710,13 +719,13 @@ export function buildCurationDeps(ctx: CliContext): PinOpDeps {
       const b64 = encrypt(plaintext, ctx.encryptionKey);
       return Buffer.from(b64, 'base64').toString('hex');
     },
-    submitBatch: async (payloads: Buffer[]) => {
+    submitBatch: async (payloads: Buffer[], beforeSend?: () => void) => {
       const config = {
         ...getSubgraphConfig(),
         authKeyHex: ctx.authKeyHex,
         walletAddress: ctx.walletAddress,
       };
-      const result = await submitFactBatchOnChain(payloads, config);
+      const result = await submitFactBatchOnChain(payloads, config, { beforeSend });
       return { txHash: result.txHash, success: result.success };
     },
     generateIndices: async (text: string, entityNames: string[]) => {
@@ -754,7 +763,8 @@ async function cmdCuration(op: CurationOp, rawArgs: string[]): Promise<void> {
   }
 
   const ctx = await buildContext();
-  const deps = buildCurationDeps(ctx);
+  // Never copies a forgotten memory (#934).
+  const deps = guardCuration(buildCurationDeps(ctx), new RecentWrites(), ctx.forgotten);
   const result = await runCurationOp(parsed.args, deps);
 
   if (!result.ok) {

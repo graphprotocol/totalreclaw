@@ -40,7 +40,7 @@ The agent exports `TOTALRECLAW_SERVER_URL=https://api-staging.totalreclaw.xyz` i
 
 ## Forgetting a memory
 
-Ask your agent to forget it. The `memory_forget` tool removes the memory, copies of it and repeats in session summaries, and tells you if anything is left. A pinned memory is removed only after you say yes. `tr-cli.js forget <id>` does the same, but changes nothing for a pinned memory. A later conversation or import can still store the same fact again. Self-hosted servers do not have this yet.
+Ask your agent to forget it. The `memory_forget` tool removes the memory, copies of it and repeats in session summaries, and tells you if anything is left. A pinned memory is removed only after you say yes. `tr-cli.js forget <id>` does the same, but changes nothing for a pinned memory. The plugin keeps an encrypted list of what you forgot (`~/.totalreclaw/forget-ledger-*.sealed`), so it is not saved again by itself; if you ask the agent to save it, it asks you first. The list stays on that machine. Self-hosted servers do not have this yet.
 
 ## What this is and where it comes from
 
