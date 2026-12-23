@@ -176,6 +176,10 @@ export function createSessionMarks(toText: (message: unknown) => unknown, log?: 
       }
       remember(held, key, texts.slice(from).filter(Boolean));
     },
+    /** Forget every kept turn: a group was just blocked. */
+    dropHeld(): void {
+      held.clear();
+    },
     /** What `hold` kept; with `drop` it is forgotten (a reset ends the conversation). */
     held(key: string, drop = false): unknown[] {
       const messages = held.get(key) ?? [];

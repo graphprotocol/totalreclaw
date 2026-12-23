@@ -36,7 +36,9 @@ export function cleanName(name: unknown): string {
   return String(name ?? '')
     .replace(/[\p{C}\p{Zl}\p{Zp}]/gu, ' ')
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S*|www\.\S*/gi, ' ')
-    .replace(/[<>[\]()`*_~|#"\\{}]/g, ' ')
+    .replace(/[<>[\]()`*_~|#"\\{}@/]/g, ' ')
+    // A dot between words would make a link in a chat app.
+    .replace(/\.(?=\S)/g, '. ')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, MAX_NAME);
@@ -153,6 +155,41 @@ export function setJobs(dir: string, allow: boolean): void {
   });
 }
 
+/** The list file as this version and others wrote it. */
+function readSeen(file: string): { data: Record<string, unknown>; seen: SeenGroup[] } {
+  let found: ReturnType<typeof readFile>;
+  try {
+    found = readFile(file, 'seen');
+  } catch (err) {
+    // A file that cannot be read as a list is kept aside and a new list starts.
+    // Anything else (no permission, a folder) is not ours to move.
+    if ((err as NodeJS.ErrnoException).code) throw err;
+    fs.renameSync(file, `${file}.broken-${Date.now()}`);
+    found = { data: {}, list: [] };
+  }
+  return {
+    data: found.data,
+    seen: found.list.filter((e): e is SeenGroup => typeof (e as SeenGroup | null)?.id === 'string'),
+  };
+}
+
+/** Write the list; an entry without a number gets the next free one. */
+function writeSeen(file: string, data: Record<string, unknown>, seen: SeenGroup[]): SeenGroup[] {
+  let next = Math.max(Number(data.next) || 1, ...seen.map((e) => (Number(e.n) || 0) + 1));
+  const numbered = seen.map((e) => (e.n ? e : { ...e, n: next++ }));
+  writeJson(file, { ...data, seen: numbered, next });
+  return numbered;
+}
+
+/** Run `work` on the list file while holding its lock. */
+function withSeen<T>(dir: string, work: (file: string, data: Record<string, unknown>, seen: SeenGroup[]) => T): T {
+  const file = path.join(dir, SEEN_FILE);
+  return withLock(file, () => {
+    const { data, seen } = readSeen(file);
+    return work(file, data, seen);
+  });
+}
+
 /** Groups that sent a message. Empty when unreadable. */
 export function seenGroups(dir: string): SeenGroup[] {
   try {
@@ -162,6 +199,37 @@ export function seenGroups(dir: string): SeenGroup[] {
   } catch {
     return [];
   }
+}
+
+/** The owner's list, every entry with its number. Throws when it cannot be read. */
+export function listSeen(dir: string): SeenGroup[] {
+  return withSeen(dir, (file, data, seen) =>
+    seen.some((e) => !e.n) ? writeSeen(file, data, seen) : seen,
+  ).slice(0, MAX_SEEN);
+}
+
+/** Take a group off the list. Its number is not used again. */
+export function removeSeen(dir: string, gid: string): void {
+  const id = normalizeId(gid);
+  withSeen(dir, (file, data, seen) => {
+    const next = Math.max(Number(data.next) || 1, ...seen.map((e) => (Number(e.n) || 0) + 1));
+    writeSeen(file, { ...data, next }, seen.filter((e) => normalizeId(e.id) !== id));
+  });
+}
+
+/** Was the owner told about the rule, by this client or another one? */
+export function noticeGiven(dir: string): boolean {
+  try {
+    return !!readFile(path.join(dir, SEEN_FILE), 'seen').data.notice;
+  } catch {
+    return false;
+  }
+}
+
+export function setNoticeGiven(dir: string, now = new Date()): void {
+  withSeen(dir, (file, data, seen) => {
+    writeSeen(file, { ...data, notice: now.toISOString().slice(0, 10) }, seen);
+  });
 }
 
 /**
@@ -174,20 +242,15 @@ export function seenGroups(dir: string): SeenGroup[] {
 export function noteSeen(dir: string, gid: string | undefined, name?: unknown, now = new Date()): void {
   if (!gid || gid.length > MAX_ID) return;
   const id = normalizeId(gid);
-  const file = path.join(dir, SEEN_FILE);
   try {
-    withLock(file, () => {
-      const { data, list } = readFile(file, 'seen');
-      const seen = list.filter((e): e is SeenGroup => typeof (e as SeenGroup | null)?.id === 'string');
+    withSeen(dir, (file, data, seen) => {
       const at = seen.findIndex((e) => normalizeId(e.id) === id);
       if (at < 0 && seen.length >= MAX_SEEN) return;
       const old = seen[at];
       const date = now.toISOString().slice(0, 10);
       const entry: SeenGroup = { ...old, id, name: cleanName(name) || old?.name || '', first: old?.first ?? date, date };
       if (old && old.name === entry.name && old.date === date && old.n) return;
-      let next = Math.max(Number(data.next) || 1, ...seen.map((e) => (Number(e.n) || 0) + 1));
-      const all = at < 0 ? [...seen, entry] : seen.map((e, i) => (i === at ? entry : e));
-      writeJson(file, { ...data, seen: all.map((e) => (e.n ? e : { ...e, n: next++ })), next });
+      writeSeen(file, data, at < 0 ? [...seen, entry] : seen.map((e, i) => (i === at ? entry : e)));
     });
   } catch {
     // The list is a help, never a reason to fail a turn.
