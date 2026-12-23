@@ -15,6 +15,7 @@
 // the bare `require` global is undefined there (issue #124). Same pattern
 // as crypto / lsh / claims-helper / consolidation / digest-sync.
 import { markNotSent, markUserOpSent, type SentUserOpError } from '../forget/submit-outcome.js';
+import type { BeforeSend } from '../forget/recent-writes.js';
 import { createRequire } from 'node:module';
 const requireWasm = createRequire(import.meta.url);
 let _wasm: typeof import('@totalreclaw/core') | null = null;
@@ -591,7 +592,8 @@ export const RETRY_WAIT = { ms: 15_000 };
  * marked as sent, and a forget during the wait could not stop a second one
  * (#934, #1060).
  *
- * AA25 (the nonce was taken): also after a send, as before (#407).
+ * AA25 (the nonce was taken): also after a refused send (#407). The rows are
+ * then released first, so that a forget can stop the second one.
  */
 function mayTryAgain(message: string, sent: boolean): boolean {
   if (/\bAA10\b|\bAA20\b|already being processed/i.test(message)) return !sent;
@@ -802,6 +804,8 @@ async function submitFactOnChainLocked(
       if (!(err as SentUserOpError)?.userOpSent) markNotSent(err);
       const msg = err instanceof Error ? err.message : String(err);
       if (mayTryAgain(msg, sending)) {
+        // A clear refusal: nothing is under way, so a forget can stop these rows again.
+        if (sending && !(err as SentUserOpError)?.userOpSent) (beforeSend as BeforeSend | undefined)?.refused?.();
         lastErr = err;
         console.error(`AA10/AA20/AA25 detected (attempt ${attempt}/${maxAttempts}), retrying...`);
         // On AA10, force-mark sender as deployed so next retry omits initCode
@@ -1120,6 +1124,8 @@ async function submitFactBatchOnChainLocked(
       if (!(err as SentUserOpError)?.userOpSent) markNotSent(err);
       const msg = err instanceof Error ? err.message : String(err);
       if (mayTryAgain(msg, sending)) {
+        // A clear refusal: nothing is under way, so a forget can stop these rows again.
+        if (sending && !(err as SentUserOpError)?.userOpSent) (beforeSend as BeforeSend | undefined)?.refused?.();
         lastErr = err;
         console.error(`AA10/AA20/AA25 detected (batch, attempt ${attempt}/${maxAttempts}), retrying...`);
         // On AA10, force-mark sender as deployed so next retry omits initCode

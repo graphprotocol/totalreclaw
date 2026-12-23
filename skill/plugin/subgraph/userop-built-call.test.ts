@@ -10,6 +10,8 @@
  */
 
 import { submitFactOnChain, submitFactBatchOnChain, RETRY_WAIT } from './subgraph-store.js';
+import { RecentWrites, submitTracked, MemoryBeingForgottenError } from '../forget/recent-writes.js';
+import { submitOutcome } from '../forget/submit-outcome.js';
 import { signUserOp } from '../crypto/vault-crypto.js';
 
 const core = await import('@totalreclaw/core');
@@ -317,6 +319,35 @@ for (const code of ['AA10 sender already constructed', 'AA20 account not deploye
     error = err instanceof Error ? err.message : String(err);
   }
   check(error === 'forgotten meanwhile' && asked === 1 && sent.length === 0, 'a forget before the second try stops it');
+}
+
+// A forget between a refused send and the second try stops the second send.
+{
+  const cache = new RecentWrites();
+  const methods: string[] = [];
+  let blocked: Set<string> | undefined;
+  methods.push = (...seen: string[]) => {
+    if (seen[0] === 'eth_sendUserOperation' && !methods.includes('eth_sendUserOperation')) {
+      setTimeout(() => { blocked = cache.blockUnsent('0xabc', ['new0']); }, 20);
+    }
+    return Array.prototype.push.apply(methods, seen);
+  };
+  RETRY_WAIT.ms = 100;
+  let error: unknown;
+  await submitTracked({
+    cache,
+    owner: '0xabc',
+    records: [{ id: 'new0', encryptedBlob: 'aa', decayScore: 1, timestamp: '2026-01-02T03:04:05.000Z' }],
+    outcome: submitOutcome,
+    submit: async (beforeSend) => {
+      await write([...ONE], true, false, { methods, beforeSend, errors: { eth_sendUserOperation: ['AA25 invalid account nonce'] } });
+      return { success: true };
+    },
+  }).catch((err) => { error = err; });
+  RETRY_WAIT.ms = 1;
+  check(!!blocked?.has('new0'), 'a forget after a refused send still finds the row');
+  check(error instanceof MemoryBeingForgottenError, 'and the second try is stopped');
+  check(methods.filter((m) => m === 'eth_sendUserOperation').length === 1, 'and nothing more is sent');
 }
 
 // AA25 is still retried with a fresh nonce.

@@ -133,6 +133,11 @@ export class RecentWrites {
     for (const id of factIds) this.sent.add(this.key(owner, id));
   }
 
+  /** The send of these rows was refused: they have not left after all. */
+  unmarkSent(owner: string, factIds: string[]): void {
+    for (const id of factIds) this.sent.delete(this.key(owner, id));
+  }
+
   /** Stop the pending rows among `factIds` that have not left. Returns their ids. */
   blockUnsent(owner: string, factIds: string[]): Set<string> {
     this.prune();
@@ -297,6 +302,12 @@ export async function sendUnblocked<T, R>(opts: {
 }
 
 /**
+ * `refused` is for a submit that sends a second time: call it after a clear
+ * refusal of the send, so that a forget can stop the rows during the wait.
+ */
+export type BeforeSend = (() => void) & { refused?: () => void };
+
+/**
  * Send a batch that writes new rows. The rows are pending while it is sent,
  * and stay pending when the outcome is unknown. `submit` must call
  * `beforeSend` right before each send of the UserOp: it stops a rewrite
@@ -327,10 +338,14 @@ export async function submitTracked<R extends { success: boolean }>(opts: {
   for (const p of fresh) cache.recordPending(owner, p);
   // False while nothing has left: an error then means nothing was written.
   let left = false;
-  const beforeSend = () => {
+  const beforeSend: BeforeSend = () => {
     check();
     left = true;
     cache.markSent(owner, fresh.map((p) => p.id));
+  };
+  beforeSend.refused = () => {
+    left = false;
+    cache.unmarkSent(owner, fresh.map((p) => p.id));
   };
   const drop = () => fresh.forEach((p) => cache.dropPending(owner, p.id));
   let result: R;
