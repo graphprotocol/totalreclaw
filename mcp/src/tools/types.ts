@@ -15,6 +15,8 @@
 
 import type { TotalReclaw } from '@totalreclaw/client';
 
+import type { PhraseWarning } from '../subgraph/phrase.js';
+
 export interface ToolContext {
   /** Self-hosted (HTTP mode) client. Undefined in managed-service mode. */
   client?: TotalReclaw;
@@ -29,6 +31,11 @@ export interface ToolContext {
    * derived from the recovery phrase in any way (#670).
    */
   credentialStatus?: string;
+  /**
+   * Fixed warning codes about how the recovery phrase is stored (#926), for
+   * `totalreclaw_status`. A code says nothing about the words.
+   */
+  phraseWarnings?: PhraseWarning[];
   /** Lazily fetch the owner's on-chain fact count (account tool). */
   getFactCount?: () => Promise<number>;
 }

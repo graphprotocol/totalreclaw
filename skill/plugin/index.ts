@@ -35,7 +35,7 @@
  *                            HTTP routes (registerHttpRoute bundle).
  *
  * Hooks registered here:
- *   - `before_agent_start` — injects relevant memories into the agent's
+ *   - `before_prompt_build` — injects relevant memories into the agent's
  *     context (via the MemoryPluginCapability's promptBuilder) and a
  *     non-secret onboarding hint when the user has not paired yet.
  *   - `before_tool_call` — gates the native `memory_search` / `memory_get`
@@ -114,11 +114,11 @@ import {
   encodeEmbeddingPayload,
   decodeEmbeddingFromHex,
 } from './embedding/embedding-codec.js';
-import { rerank, cosineSimilarity, detectQueryIntent, INTENT_WEIGHTS, type RerankerCandidate } from './embedding/reranker.js';
+import { rerank, detectQueryIntent, INTENT_WEIGHTS, type RerankerCandidate } from './embedding/reranker.js';
 import { deduplicateBatch } from './extraction/semantic-dedup.js';
 import { blobIsPinned, countStoredFacts } from './extraction/write-gate.js';
 import { JudgeCycle, pluginJudgeComplete } from './extraction/same-fact-judge.js';
-import { planFactWrite, resolveReplacements, type FactPlan } from './extraction/store-plan.js';
+import { errLabel, planFactWrite, resolveReplacements, type FactPlan } from './extraction/store-plan.js';
 import { gateExplicitSave, type ReplaceLookup } from './memory/explicit-gate.js';
 import { buildReplaceLookup } from './memory/replace-lookup.js';
 import { startTrajectoryPoller, type ExtractedFactLike } from './subgraph/trajectory-poller.js';
@@ -158,7 +158,7 @@ import {
   type ResolutionDecision as ContradictionDecision,
 } from './contradiction/contradiction-sync.js';
 import { isOwnerAddress, ownPayloadId, toPayloadId } from './subgraph/fact-ids.js';
-import { searchSubgraph, searchSubgraphBroadened, getSubgraphFactCount, fetchFactById, fetchFactByIdAnyState, type SubgraphSearchFact } from './subgraph/subgraph-search.js';
+import { searchSubgraph, searchSubgraphBroadened, getSubgraphFactCount, queryFailures, fetchFactById, fetchFactByIdAnyState, type SubgraphSearchFact } from './subgraph/subgraph-search.js';
 import {
   executePinOperation,
   validatePinArgs,
@@ -168,7 +168,7 @@ import {
   runNonInteractiveOnboard,
   type NonInteractiveOnboardResult,
 } from './pairing/onboarding-cli.js';
-import { PluginHotCache, type HotFact } from './memory/hot-cache-wrapper.js';
+import { createOncePerRun, recallQuery, type PromptBuildEvent, keepNoticesUnlessDelivered, HOOK_BUDGET_MS, isFirstTurn, withDigest } from './memory/prompt-build.js';
 import { buildNativeStore } from './memory/native-store.js';
 import { buildNativeCurate } from './memory/curation-runtime.js';
 import { CONFIG, setRecoveryPhraseOverride } from './config.js';
@@ -200,6 +200,8 @@ import {
   detectPartialInstall,
   clearPartialInstallMarker,
   patchOpenClawConfig,
+  conversationAccessRefused,
+  removeFileIfPresent,
   checkCredentialsFileMode,
   type OnboardingState,
 } from './fs-helpers.js';
@@ -241,6 +243,7 @@ import {
   configureImportRuntime,
   isImportInProgress,
   setImportInProgress,
+  getSmartImportWasm,
 } from './import/import-runtime.js';
 import type { TrFact, TrPinnedFact, TrQuotaState } from './memory/memory-runtime.js';
 import { validateMnemonic } from '@scure/bip39';
@@ -317,15 +320,10 @@ let lshHasher: LSHHasher | null = null;
 let lshInitFailed = false; // If true, skip LSH on future calls (provider doesn't support embeddings)
 
 // Hot cache for managed service (subgraph mode) — lazily initialized
-let pluginHotCache: PluginHotCache | null = null;
 
 // Two-tier search state (C1): skip redundant searches when query is semantically similar
-let lastSearchTimestamp = 0;
-let lastQueryEmbedding: number[] | null = null;
 
 // Feature flags — configurable for A/B testing
-const CACHE_TTL_MS = CONFIG.cacheTtlMs;
-const SEMANTIC_SKIP_THRESHOLD = CONFIG.semanticSkipThreshold;
 
 // Auto-extract throttle (C3): only extract every N turns in agent_end hook
 let turnsSinceLastExtraction = 0;
@@ -339,11 +337,11 @@ const MAX_FACTS_PER_EXTRACTION = 15;
 // The TOTALRECLAW_STORE_DEDUP env var was removed.
 const STORE_DEDUP_ENABLED = true;
 
-// One-time welcome-back message for returning Pro users (set during init, consumed by first before_agent_start)
+// One-time welcome-back message for returning Pro users (set during init, consumed by first before_prompt_build)
 let welcomeBackMessage: string | null = null;
 
 // B2: COSINE_THRESHOLD (above) is the single relevance gate for both
-// the before_agent_start hook and the recall tool.  The former "RELEVANCE_THRESHOLD"
+// the before_prompt_build hook and the recall tool.  The former "RELEVANCE_THRESHOLD"
 // (0.3) was too aggressive and silently suppressed auto-recall at session start.
 
 // ---------------------------------------------------------------------------
@@ -441,7 +439,7 @@ function getMaxFactsPerExtraction(): number {
 
 /**
  * Get how many facts a recall returns when the caller passes no limit
- * (memory_search without maxResults, and the before_agent_start auto-recall).
+ * (memory_search without maxResults, and the before_prompt_build auto-recall).
  * env `TOTALRECLAW_RECALL_TOP_K` > relay `features.recall_top_k` > 16 — see
  * `resolveRecallTopK`. An explicit caller limit always wins over this.
  */
@@ -451,7 +449,7 @@ function getRecallTopK(): number {
 
 /**
  * Ensure MEMORY.md has a TotalReclaw header so the agent knows encrypted
- * memories are injected automatically via the before_agent_start hook.
+ * memories are injected automatically via the before_prompt_build hook.
  *
  * Option 3 approach: don't delete or stub MEMORY.md — let the agent use it
  * for workspace-level notes, but make clear that user facts/preferences are
@@ -532,14 +530,14 @@ async function getFactCount(logger: OpenClawPluginApi['logger']): Promise<number
 /** True when recovery phrase is missing — tools return setup instructions. */
 let needsSetup = false;
 
-/** True on first before_agent_start after successful init — show welcome message once. */
+/** True on first before_prompt_build after successful init — show welcome message once. */
 let firstRunAfterInit = true;
 
 /**
  * Once-per-gateway-session flag for the 3.3.0-rc.2 first-run welcome banner.
- * The banner fires on the first `before_agent_start` after install when
+ * The banner fires on the first `before_prompt_build` after install when
  * credentials.json is absent/empty — exactly once per gateway process.
- * A second before_agent_start in the same session finds this flipped and
+ * A second before_prompt_build in the same session finds this flipped and
  * skips. A fresh gateway restart resets it back to `false`.
  */
 let firstRunWelcomeShown = false;
@@ -558,7 +556,7 @@ let firstRunWelcomeShown = false;
  *
  * Goal: nobody uses the staging relay for real data without seeing a clear
  * "staging, no SLA, may be wiped" warning.
- * One-shot at the first `before_agent_start` whose `prependContext` actually
+ * One-shot at the first `before_prompt_build` whose `prependContext` actually
  * lands on the LLM (3.3.4-rc.1 — see fix below). A fresh gateway restart
  * re-fires it once.
  *
@@ -1006,7 +1004,6 @@ async function forceReinitialization(mnemonic: string, logger: OpenClawPluginApi
   lshInitFailed = false;
   masterPasswordCache = null;
   saltCache = null;
-  pluginHotCache = null;
   firstRunAfterInit = true;
 
   // Re-run initialization — will register fresh and persist new credentials.
@@ -1568,7 +1565,7 @@ async function fetchExistingMemoriesForExtraction(
 
     return results;
   } catch (err) {
-    logger.warn(`Failed to fetch existing memories for extraction context: ${err instanceof Error ? err.message : String(err)}`);
+    logger.warn(`Failed to fetch existing memories for extraction context: ${errLabel(err)}`);
     return [];
   }
 }
@@ -1709,11 +1706,13 @@ async function storeExtractedFacts(
       payloadKinds.push('tombstone');
       logger.info(`${why}: queued tombstone for ${id}`);
     } else if (apiClient && authKeyHex) {
+      // Enough to match a server log or an export, without printing the id.
+      const idTag = crypto.createHash('sha256').update(id).digest('hex').slice(0, 8);
       try {
         await apiClient.deleteFact(id, authKeyHex);
-        logger.info(`${why}: removed ${id}`);
+        logger.info(`${why}: removed one fact (id#${idTag})`);
       } catch (delErr) {
-        logger.warn(`${why}: delete failed for ${id}: ${delErr instanceof Error ? delErr.message : String(delErr)}`);
+        logger.warn(`${why}: delete failed (id#${idTag}): ${errLabel(delErr)}`);
       }
     }
   };
@@ -1781,7 +1780,7 @@ async function storeExtractedFacts(
         } else if (plan.reason === 'pinned_target') {
           logger.info(`LLM dedup: DELETE target ${plan.matchId} is pinned — not deleted`);
         } else if (plan.reason === 'target_unreadable') {
-          logger.info(`LLM dedup: DELETE target ${plan.matchId} could not be read (no row, inactive or unreadable) — not deleted`);
+          logger.info(`LLM dedup: a DELETE target could not be read (no row, inactive or unreadable) — not deleted`);
         } else {
           logger.info(
             `Store-time dedup: skipping a fact (sim=${(plan.similarity ?? 0).toFixed(3)}, existing ID=${plan.matchId})`,
@@ -1887,8 +1886,8 @@ async function storeExtractedFacts(
         } catch (crErr) {
           // detectAndResolveContradictions is supposed to never throw — if
           // it does, we log and continue with Phase 1 behaviour.
-          const msg = crErr instanceof Error ? crErr.message : String(crErr);
-          logger.warn(`Contradiction detection failed (proceeding with store): ${msg}`);
+          const name = crErr instanceof Error ? crErr.name : typeof crErr;
+          logger.warn(`Contradiction detection failed (proceeding with store): ${name}`);
           decisions = [];
         }
 
@@ -1975,7 +1974,7 @@ async function storeExtractedFacts(
       }
     } catch (err: unknown) {
       // Check for 403 / quota exceeded — invalidate billing cache so next
-      // before_agent_start re-fetches and warns the user.
+      // before_prompt_build re-fetches and warns the user.
       const factErrMsg = err instanceof Error ? err.message : String(err);
       if (factErrMsg.includes('403') || factErrMsg.toLowerCase().includes('quota')) {
         invalidateBillingCache();
@@ -2602,6 +2601,8 @@ const plugin = {
   configSchema: CONFIG_SCHEMA,
 
   register(api: OpenClawPluginApi) {
+    // Earlier versions kept recall results in a file, and served them after a forget.
+    removeFileIfPresent(CONFIG.cachePath);
     // NOTE: the body of register() below is intentionally NOT re-indent
     // under this `try` block — re-indenting would touch every line in a
     // 3,500-line function and obscure the actual hotfix diff. The closing
@@ -2761,7 +2762,7 @@ const plugin = {
       //
       //   2. plugins.entries.totalreclaw.hooks.allowConversationAccess = true
       //      Non-bundled plugins in 2026.5.x require this flag to receive
-      //      agent_end and before_agent_start hooks. Without it, auto-
+      //      agent_end and before_prompt_build hooks. Without it, auto-
       //      extraction and recall injection are silently disabled. #226.
       //
       //   3. channels.telegram.streaming.mode = "off" (only if unset)
@@ -2780,6 +2781,12 @@ const plugin = {
         // (#402) patchOpenClawConfig no longer consumes it (the Fix #6 installs
         // self-heal it fed was retired).
         const patchResult = patchOpenClawConfig(undefined, pluginVersion ?? undefined);
+        if (conversationAccessRefused()) {
+          api.logger.warn(
+            'TotalReclaw: plugins.entries.totalreclaw.hooks.allowConversationAccess is false in openclaw.json. ' +
+              'OpenClaw may block automatic recall and memory extraction until you remove it or set it to true.',
+          );
+        }
         if (patchResult === 'patched') {
           // 3.3.12-rc.6 (auto-QA finding 2026-05-09): previously we only
           // warned the user to manually restart. That created a silent
@@ -3755,20 +3762,32 @@ const plugin = {
     );
 
     // ---------------------------------------------------------------
-    // Hook: before_agent_start
+    // Hook: before_prompt_build (#1016; before_agent_start is gone from
+    // current OpenClaw). Register one of the two only, or recall runs twice.
     // ---------------------------------------------------------------
 
-    api.on(
-      'before_agent_start',
-      async (event: unknown) => {
+    const oncePerRun = createOncePerRun<{ prependContext: string } | undefined>();
+    const buildRecallContext = async (
+      event: unknown,
+      keep: (restore: () => void) => void,
+      addDigest: (block: string) => void,
+      dontKeep: () => void,
+    ) => {
         try {
           // Prevent cleartext leakage from OpenClaw's native memory system.
           ensureMemoryHeader(api.logger);
 
-          const evt = event as { prompt?: string } | undefined;
+          const evt = { prompt: recallQuery(event as PromptBuildEvent | undefined) };
+
+          // Start the plugin on the first turn, also when its prompt is short.
+          await ensureInitialized(api.logger);
+
+          // Taken after init, which sets the welcome-back text.
+          const notices = { stagingBannerShown, firstRunWelcomeShown, firstRunAfterInit, welcomeBackMessage };
+          keep(() => ({ stagingBannerShown, firstRunWelcomeShown, firstRunAfterInit, welcomeBackMessage } = notices));
 
           // Skip trivial or missing prompts.
-          if (!evt?.prompt || evt.prompt.length < 5) {
+          if (evt.prompt.length < 5) {
             return undefined;
           }
 
@@ -3783,7 +3802,7 @@ const plugin = {
           // then returned `undefined` (e.g. zero memory matches on the first
           // turn — multiple paths around lines 6103-6325 do this), the
           // banner block was silently discarded AND the flag was already
-          // flipped, so subsequent before_agent_start invocations never
+          // flipped, so subsequent before_prompt_build invocations never
           // reconstructed it. Net effect: QA on 3.3.3-rc.1 (Pedro
           // 2026-04-30) saw NO banner emitted across an entire conversation
           // even though the build was bound to staging.
@@ -3853,8 +3872,6 @@ const plugin = {
             stagingBannerShown = true;
             return stagingBannerBlock;
           };
-
-          await ensureInitialized(api.logger);
 
           // 3.2.0 onboarding pending: emit a non-secret guidance banner so
           // the LLM knows how to respond when the user asks about setup.
@@ -3960,16 +3977,15 @@ const plugin = {
           }
 
           if (isSubgraphMode()) {
-            // --- Subgraph mode: digest fast path → hot cache → background refresh ---
+            // --- Subgraph mode: digest, then a new search on every turn ---
 
-            // Digest fast path (Stage 3b). When a digest exists and the mode is
-            // not 'off', inject its pre-compiled promptText instead of running
-            // the per-query search. A stale digest triggers a background
-            // recompile (non-blocking). Failures fall through to the legacy
-            // path silently.
+            // The digest never replaces the search (#1016): a fact newer than the
+            // digest, or left out of it, must still be found. Its text goes in
+            // front of the results on the first turn of a session only. A stale
+            // digest triggers a background recompile (non-blocking).
             const digestMode = resolveDigestMode();
             logDigestModeOnce(digestMode, api.logger);
-            if (digestMode !== 'off' && encryptionKey && authKeyHex && (subgraphOwner || userId)) {
+            if (isFirstTurn(event as PromptBuildEvent) && digestMode !== 'off' && encryptionKey && authKeyHex && (subgraphOwner || userId)) {
               try {
                 const injectResult = await maybeInjectDigest({
                   owner: subgraphOwner || userId!,
@@ -3989,30 +4005,16 @@ const plugin = {
                 });
                 if (injectResult.promptText) {
                   api.logger.info(`Digest injection: state=${injectResult.state}`);
-                  return {
-                    prependContext:
-                      consumeBannerForPrepend() +
-                      `## Your Memory\n\n${injectResult.promptText}` + welcomeBack + billingWarning,
-                  };
+                  addDigest(`## Your Memory\n\n${injectResult.promptText}`);
                 }
               } catch (err) {
                 // Never block session start on digest failure.
-                const msg = err instanceof Error ? err.message : String(err);
-                api.logger.warn(`Digest fast path failed: ${msg}`);
+                const name = err instanceof Error ? err.name : typeof err;
+                api.logger.warn(`Digest fast path failed: ${name}`);
               }
             }
 
-            // Initialize hot cache if needed.
-            if (!pluginHotCache && encryptionKey) {
-              const config = getSubgraphConfig();
-              pluginHotCache = new PluginHotCache(config.cachePath, encryptionKey.toString('hex'));
-              pluginHotCache.load();
-            }
-
-            // Try to return cached facts instantly.
-            const cachedFacts = pluginHotCache?.getHotFacts() ?? [];
-
-            // Query subgraph in parallel for fresh results.
+            // Recall results always come from a new search (#1016): nothing is cached.
             // 1. Generate word trapdoors from the user prompt.
             const wordTrapdoors = generateQueryBlindIndices(evt.prompt);
 
@@ -4029,47 +4031,25 @@ const plugin = {
               // Embedding/LSH failed -- proceed with word-only trapdoors.
             }
 
-            // Two-tier search (C1): if cache is fresh AND query is semantically similar, return cached
-            const now = Date.now();
-            const cacheAge = now - lastSearchTimestamp;
-            if (cacheAge < CACHE_TTL_MS && cachedFacts.length > 0 && queryEmbedding && lastQueryEmbedding) {
-              const querySimilarity = cosineSimilarity(queryEmbedding, lastQueryEmbedding);
-              if (querySimilarity > SEMANTIC_SKIP_THRESHOLD) {
-                const lines = cachedFacts.slice(0, 8).map((f, i) =>
-                  `${i + 1}. ${f.text} (importance: ${f.importance}/10, cached)`,
-                );
-                return { prependContext: consumeBannerForPrepend() + `## Relevant Memories\n\n${lines.join('\n')}` + welcomeBack + billingWarning };
-              }
-            }
-
             // 3. Merge trapdoors — always include word trapdoors for small-dataset coverage.
             // LSH alone has low collision probability on <100 facts, causing 0 matches.
             const allTrapdoors = [...wordTrapdoors, ...lshTrapdoors];
 
-            // If we have cached facts and no trapdoors, return cached facts.
-            if (allTrapdoors.length === 0 && cachedFacts.length > 0) {
-              const lines = cachedFacts.slice(0, 8).map((f, i) =>
-                `${i + 1}. ${f.text} (importance: ${f.importance}/10, cached)`,
-              );
-              return { prependContext: consumeBannerForPrepend() + `## Relevant Memories\n\n${lines.join('\n')}` + welcomeBack + billingWarning };
-            }
-
             if (allTrapdoors.length === 0) return undefined;
 
-            // 4. Query subgraph for fresh results.
+            // 4. Query subgraph. A failed search is logged, and its block is not kept.
+            const failedBefore = queryFailures().count;
+            const searchFailed = (name: string) => {
+              api.logger.warn(`Automatic recall: search failed: ${name}`);
+              dontKeep();
+            };
             let subgraphResults: Awaited<ReturnType<typeof searchSubgraph>> = [];
             try {
               const factCount = await getSubgraphFactCount(subgraphOwner || userId!, authKeyHex!);
               const pool = computeCandidatePool(factCount);
               subgraphResults = await searchSubgraph(subgraphOwner || userId!, allTrapdoors, pool, authKeyHex!);
-            } catch {
-              // Subgraph query failed -- fall back to cached facts if available.
-              if (cachedFacts.length > 0) {
-                const lines = cachedFacts.slice(0, 8).map((f, i) =>
-                  `${i + 1}. ${f.text} (importance: ${f.importance}/10, cached)`,
-                );
-                return { prependContext: consumeBannerForPrepend() + `## Relevant Memories\n\n${lines.join('\n')}` + welcomeBack + billingWarning };
-              }
+            } catch (err) {
+              searchFailed(err instanceof Error ? err.name : typeof err);
               return undefined;
             }
 
@@ -4087,16 +4067,10 @@ const plugin = {
                 }
               }
             } catch { /* best-effort */ }
+            // The queries report a failure by returning nothing.
+            if (queryFailures().count > failedBefore) searchFailed(queryFailures().name);
 
-            if (subgraphResults.length === 0 && cachedFacts.length === 0) return undefined;
-
-            // If subgraph returned no results but we have cache, use cache.
-            if (subgraphResults.length === 0) {
-              const lines = cachedFacts.slice(0, 8).map((f, i) =>
-                `${i + 1}. ${f.text} (importance: ${f.importance}/10, cached)`,
-              );
-              return { prependContext: consumeBannerForPrepend() + `## Relevant Memories\n\n${lines.join('\n')}` + welcomeBack + billingWarning };
-            }
+            if (subgraphResults.length === 0) return undefined;
 
             // 5. Decrypt subgraph results and build reranker input.
             const rerankerCandidates: RerankerCandidate[] = [];
@@ -4152,25 +4126,6 @@ const plugin = {
               INTENT_WEIGHTS[hookQueryIntent],
               /* applySourceWeights (Retrieval v2 Tier 1) */ false,
             );
-
-            // Update hot cache with reranked results.
-            try {
-              if (pluginHotCache) {
-                const hotFacts: HotFact[] = rerankerCandidates.map((c) => {
-                  const meta = hookMetaMap.get(c.id);
-                  return { id: c.id, text: c.text, importance: meta?.importance ?? 5 };
-                });
-                pluginHotCache.setHotFacts(hotFacts);
-                pluginHotCache.setLastQueryEmbedding(queryEmbedding);
-                pluginHotCache.flush();
-              }
-            } catch {
-              // Hot cache update is best-effort.
-            }
-
-            // Record search state for two-tier cache (C1).
-            lastSearchTimestamp = Date.now();
-            lastQueryEmbedding = queryEmbedding;
 
             if (reranked.length === 0) return undefined;
 
@@ -4301,12 +4256,24 @@ const plugin = {
           return { prependContext: consumeBannerForPrepend() + contextString + welcomeBack + billingWarning };
         } catch (err: unknown) {
           // The hook must NEVER throw -- log and return undefined.
-          const message = err instanceof Error ? err.message : String(err);
-          api.logger.warn(`before_agent_start hook failed: ${message}`);
+          // The name only: a message here can carry memory text (see logs-hold-no-memory-text.test.ts).
+          const name = err instanceof Error ? err.name : typeof err;
+          api.logger.warn(`before_prompt_build hook failed: ${name}`);
           return undefined;
         }
-      },
-      { priority: 10 },
+    };
+
+    api.on(
+      'before_prompt_build',
+      (event: unknown, ctx: unknown) =>
+        oncePerRun(event, ctx, async (dontKeep) => {
+          let digest = '';
+          const found = await keepNoticesUnlessDelivered((keep) =>
+            buildRecallContext(event, keep, (block) => (digest = block), dontKeep),
+          );
+          return withDigest(found, digest);
+        }),
+      { priority: 10, timeoutMs: HOOK_BUDGET_MS },
     );
 
     // ---------------------------------------------------------------
@@ -4657,8 +4624,5 @@ export function __resetForTesting(): void {
   saltCache = null;
   cachedFactCount = null;
   lastFactCountFetch = 0;
-  pluginHotCache = null;
-  lastSearchTimestamp = 0;
-  lastQueryEmbedding = null;
   turnsSinceLastExtraction = 0;
 }

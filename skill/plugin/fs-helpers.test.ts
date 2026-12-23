@@ -23,6 +23,7 @@ import {
   deleteFileIfExists,
   readPluginVersion,
   patchOpenClawConfig,
+  conversationAccessRefused,
   checkCredentialsFileMode,
   type CredentialsFile,
 } from './fs-helpers.js';
@@ -526,6 +527,24 @@ const TEST_HEADER = '# Memory\n\n> TotalReclaw is active. Test header.\n\n';
     true,
     'patchOpenClawConfig: hooks still written without installs (no validator gate)',
   );
+}
+
+{
+  // A user's `false` stays; only an unset value is written (#1016 review).
+  const cfgPath = path.join(TMP, 'openclaw-access-refused.json');
+  fs.writeFileSync(
+    cfgPath,
+    JSON.stringify({ plugins: { entries: { totalreclaw: { hooks: { allowConversationAccess: false } } } } }),
+  );
+  patchOpenClawConfig(cfgPath);
+  const after = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+  assertEq(
+    after.plugins.entries.totalreclaw.hooks.allowConversationAccess,
+    false,
+    'patchOpenClawConfig: a user-set false is not overwritten',
+  );
+  assertEq(conversationAccessRefused(cfgPath), true, 'conversationAccessRefused: true for a user-set false');
+  assertEq(conversationAccessRefused(path.join(TMP, 'absent.json')), false, 'conversationAccessRefused: false without a config');
 }
 
 {

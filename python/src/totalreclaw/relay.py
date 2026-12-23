@@ -25,7 +25,7 @@ use the client (QA-V1CLEAN-VPS-20260418).
 
 The fix below keeps the convenience of a cached client but keys the cache
 by the currently-running event loop, so each loop gets its own, correctly
-loop-bound client. Old clients from orphaned loops are dropped.
+loop-bound client. Entries of closed loops are dropped.
 """
 from __future__ import annotations
 import asyncio
@@ -36,6 +36,7 @@ import math
 import os
 import threading
 import time
+import weakref
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, ClassVar, Optional
@@ -704,12 +705,14 @@ class RelayClient:
             env_session = os.environ.get("TOTALRECLAW_SESSION_ID")
             resolved_session = env_session if env_session else None
         self._base_session_id: Optional[str] = resolved_session or None
-        # Cache httpx.AsyncClient per event loop. Sharing one client across
-        # loops is the root cause of "Event loop is closed" in v2.0.1 — see
-        # the module docstring. Keying by ``id(loop)`` means each loop gets
-        # its own client, correctly bound, and orphaned clients (from
-        # short-lived sync loops) are dropped transparently.
-        self._http_per_loop: dict[int, httpx.AsyncClient] = {}
+        # One httpx.AsyncClient per event loop: a client shared across loops is
+        # what caused "Event loop is closed" in v2.0.1 (module docstring). Keyed
+        # by the loop itself, never by ``id(loop)``, which a new loop can reuse.
+        self._http_per_loop: weakref.WeakKeyDictionary[
+            asyncio.AbstractEventLoop, httpx.AsyncClient
+        ] = weakref.WeakKeyDictionary()
+        # A client assigned outside any loop (tests): every loop uses it.
+        self._http_override: Optional[httpx.AsyncClient] = None
         # Client-wide read pause (#662) — see ``read_block`` / ``_set_read_block``.
         # In-memory only; not persisted across a daemon restart (Decision #2,
         # read-error-surfacing.md).
@@ -721,64 +724,56 @@ class RelayClient:
     async def _get_http(self) -> httpx.AsyncClient:
         """Return an ``httpx.AsyncClient`` bound to the current event loop.
 
-        If the loop we're running on already has a cached client, reuse it
-        (connection pooling is preserved within a loop). Otherwise build a
-        fresh one. We never try to carry an httpx client across loops —
-        that's the bug we're fixing.
+        A client is never carried to another loop.
         """
+        if self._http_override is not None and not self._http_override.is_closed:
+            return self._http_override
         loop = asyncio.get_running_loop()
-        loop_id = id(loop)
-        cached = self._http_per_loop.get(loop_id)
-        if cached is not None and not cached.is_closed:
-            return cached
-        if cached is not None and cached.is_closed:
-            # Best-effort cleanup of the stale entry — the client already
-            # released its own sockets when it closed, but we still want
-            # the dict key gone so it doesn't grow unbounded.
-            self._http_per_loop.pop(loop_id, None)
-        client = httpx.AsyncClient(timeout=30.0)
-        self._http_per_loop[loop_id] = client
+        client = self._http_per_loop.get(loop)
+        if client is None or client.is_closed:
+            # ``keyrefs`` is a snapshot, so another thread may add its own entry.
+            for ref in self._http_per_loop.keyrefs():
+                other = ref()
+                if other is not None and other.is_closed():
+                    self._http_per_loop.pop(other, None)
+            client = self._http_per_loop[loop] = self._new_http(loop)
         return client
 
-    # Backward-compat shim: some legacy callers and tests read / write
-    # ``self._http`` directly (particularly tests that monkeypatch the
-    # transport). Expose it as a property mapped to the current loop's
-    # cached client so the old API keeps working.
+    @staticmethod
+    def _new_http(loop: asyncio.AbstractEventLoop) -> httpx.AsyncClient:
+        """Connections are kept open only on our own long-lived loop.
+
+        A host may run a call on a throwaway thread whose loop it never closes
+        (Hermes tool threads). An open connection there holds that loop, its
+        files and this cache entry for good.
+        """
+        from .agent.loop_runner import is_runner_loop
+
+        if is_runner_loop(loop):
+            return httpx.AsyncClient(timeout=30.0)
+        return httpx.AsyncClient(timeout=30.0, limits=httpx.Limits(max_keepalive_connections=0))
+
+    # Some tests read and write ``self._http`` to put in their own transport.
     @property
     def _http(self) -> Optional[httpx.AsyncClient]:
+        if self._http_override is not None:
+            return self._http_override
         try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            # No running loop — return whichever entry exists (usually a
-            # test setting up state before a call). ``None`` if empty.
-            if self._http_per_loop:
-                return next(iter(self._http_per_loop.values()))
+            return self._http_per_loop.get(asyncio.get_running_loop())
+        except RuntimeError:  # no running loop
             return None
-        return self._http_per_loop.get(id(loop))
 
     @_http.setter
     def _http(self, value: Optional[httpx.AsyncClient]) -> None:
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
-            # Outside any loop — apply to all cache entries so tests that
-            # assign a mock transport before making an async call see the
-            # replacement from whichever loop their call runs on.
-            if value is None:
-                self._http_per_loop.clear()
-            else:
-                # Can't bind without a loop, but the caller explicitly set
-                # a value — trust it for the next .get on any loop.
-                # This path is only really used by tests that assign a
-                # MockTransport-backed client; using ``0`` as a sentinel
-                # key means ``_get_http`` will find+reuse it on first call
-                # inside a loop as long as it isn't closed.
-                self._http_per_loop[0] = value
+            self._http_override = value
             return
         if value is None:
-            self._http_per_loop.pop(id(loop), None)
+            self._http_per_loop.pop(loop, None)
         else:
-            self._http_per_loop[id(loop)] = value
+            self._http_per_loop[loop] = value
 
     # ------------------------------------------------------------------
     # Public seam for the high-level client.
@@ -1173,23 +1168,16 @@ class RelayClient:
         return CheckoutResponse(checkout_url=checkout_url, session_id=data.get("session_id"))
 
     async def close(self):
-        """Close any cached httpx clients across all loops we've touched.
+        """Close this loop's client, and one assigned outside any loop.
 
-        Best-effort: clients from other loops cannot be closed from here
-        (aclose is loop-bound), so we only close the one for the
-        currently-running loop and drop references to the rest so they
-        get garbage-collected. In practice tests call ``close()`` on the
-        same loop they used to create the client, so this works.
+        ``aclose`` is loop-bound, so other loops' clients stay with their loops.
         """
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = None
-        current_id = id(loop) if loop is not None else None
-        for loop_id, client in list(self._http_per_loop.items()):
-            if loop_id == current_id and not client.is_closed:
+        # Taken out before the await: a call made meanwhile gets a new client.
+        own = self._http_per_loop.pop(asyncio.get_running_loop(), None)
+        override, self._http_override = self._http_override, None
+        for client in (own, override):
+            if client is not None and not client.is_closed:
                 try:
                     await client.aclose()
                 except Exception:  # pragma: no cover — best-effort teardown
                     pass
-            self._http_per_loop.pop(loop_id, None)
