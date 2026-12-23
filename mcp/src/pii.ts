@@ -299,8 +299,9 @@ export function screenExplicit(
  * usual question, also when only the text read together with the entries holds
  * a value. A list entry (outcome, file name, …) that is not `allow` is removed
  * on its own, and so is a blocked `session_id`: one file name does not cost the
- * whole summary. `failed`: the filter itself did not run on an entry, so the
- * caller stores nothing rather than a summary without its lists.
+ * whole summary. `failed`: the filter itself did not run on an entry, or on the
+ * text read together with the entries, so the caller stores nothing rather than
+ * a summary without its lists. `categories`: what was left out.
  */
 export function screenDebrief(
   text: string,
@@ -308,12 +309,20 @@ export function screenDebrief(
   allowSensitive: boolean,
   confirmToken?: unknown,
   store: ConfirmationStore = confirmations,
-): { notice: SensitiveBlockNotice | null; metadata: Record<string, unknown>; removed: number; failed: boolean } {
+): {
+  notice: SensitiveBlockNotice | null;
+  metadata: Record<string, unknown>;
+  removed: number;
+  categories: string[];
+  failed: boolean;
+} {
   let removed = 0;
   let failed = false;
+  const categories = new Set<string>();
   const storable = (value: string): boolean => {
     const result = piiDecision(value);
     if (result.category === FILTER_ERROR_CATEGORY) failed = true;
+    if (result.decision !== 'allow') categories.add(String(result.category));
     return result.decision === 'allow';
   };
   const cleaned: Record<string, unknown> = {};
@@ -326,18 +335,26 @@ export function screenDebrief(
       removed += value.length - kept.length;
       cleaned[key] = kept;
       entries.push(...kept.map(String));
-    } else if (key === 'session_id' && piiDecision(String(value)).decision === 'block') {
-      removed += 1;
     } else {
-      cleaned[key] = value;
+      const id = key === 'session_id' ? piiDecision(String(value)) : undefined;
+      if (id?.decision === 'block') {
+        removed += 1;
+        categories.add(String(id.category));
+      } else {
+        cleaned[key] = value;
+      }
     }
+  }
+  // A check that cannot run on the text read together with the entries is not a pass.
+  if (entries.length > 0 && piiDecision([text, ...entries].join('\n')).category === FILTER_ERROR_CATEGORY) {
+    failed = true;
   }
   const { notice } = screenExplicit({ text, entries }, allowSensitive, confirmToken, store);
   if (notice?.next_step) {
     notice.next_step = notice.next_step.replace('totalreclaw_remember', 'totalreclaw_debrief');
   }
   if (removed > 0) console.error(`[pii] debrief: removed ${removed} sensitive part(s) of a summary`);
-  return { notice, metadata: cleaned, removed, failed };
+  return { notice, metadata: cleaned, removed, categories: [...categories], failed };
 }
 
 /**

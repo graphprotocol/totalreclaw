@@ -131,7 +131,8 @@ def screen_summary(text: str, metadata: Optional[dict]) -> tuple[PiiResult, dict
     (title, summary text), and the metadata without the list items that are not
     ``allow``: one file name or topic does not cost the whole summary. The
     result is also a block when only the text read together with the kept list
-    items holds a value. A blocked ``session_id`` is left out."""
+    items holds a value, and not ``allow`` when the filter cannot run on that.
+    A blocked ``session_id`` is left out."""
     cleaned: dict = {}
     single: list[str] = []
     entries: list[str] = []
@@ -161,7 +162,8 @@ def screen_summary(text: str, metadata: Optional[dict]) -> tuple[PiiResult, dict
     if entries and result.decision != "block":
         # They go into one memory: "PIN code" and "4821".
         together = check("\n".join([text, *entries]))
-        if together.decision == "block":
+        # A check that cannot run is not a pass.
+        if together.decision == "block" or together.category == FILTER_ERROR_CATEGORY:
             result = together
     return result, cleaned
 

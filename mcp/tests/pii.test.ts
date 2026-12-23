@@ -371,12 +371,13 @@ describe('totalreclaw_debrief is checked too', () => {
     expect(pii.screenDebrief('Planned the Porto trip.', metadata, false)).toEqual({
       notice: null,
       removed: 2,
+      categories: ['payment_card', expect.any(String)],
       failed: false,
       metadata: { ...metadata, key_outcomes: ['trip booked'], files_affected: ['src/a.ts'] },
     });
     // A value split over two entries costs that list, not the summary.
     expect(pii.screenDebrief('Planned the trip.', { lessons: ['the PIN code', '4821'], open_threads: ['book'] }, false))
-      .toEqual({ notice: null, removed: 2, failed: false, metadata: { lessons: [], open_threads: ['book'] } });
+      .toEqual({ notice: null, removed: 2, categories: ['password'], failed: false, metadata: { lessons: [], open_threads: ['book'] } });
     expect(pii.screenDebrief('Planned the trip.', { session_id: CARD }, false).metadata).toEqual({});
     expect(loggedText()).not.toContain(CARD);
   });
@@ -490,6 +491,24 @@ describe('follow-up of the debrief check', () => {
     });
     // Without the entry the narrative is stored.
     expect(pii.screenDebrief(narrative, { lessons: ['test first'] }, false).notice).toBeNull();
+  });
+
+  test('a value split over two lists asks', () => {
+    const metadata = { key_outcomes: ['the PIN code'], lessons: ['4821'] };
+    expect(pii.screenDebrief('Planned the trip.', metadata, false).notice)
+      .toMatchObject({ blocked: 'sensitive', category: 'password' });
+  });
+
+  test('a filter that fails on the text read together with the entries is reported', () => {
+    pii._setPiiFilterForTests((text) => {
+      if (text.includes('alpha') && text.includes('beta')) throw new Error('no filter');
+      return JSON.stringify({ decision: 'allow' });
+    });
+    // Each part passes alone: the narrative with an entry, two entries of one list, two lists.
+    expect(pii.screenDebrief('alpha', { lessons: ['beta'] }, false).failed).toBe(true);
+    expect(pii.screenDebrief('Planned.', { lessons: ['alpha', 'beta'] }, false).failed).toBe(true);
+    expect(pii.screenDebrief('Planned.', { lessons: ['alpha'], open_threads: ['beta'] }, false).failed).toBe(true);
+    pii._setPiiFilterForTests(null);
   });
 
   test('a filter that fails on a list is reported, so no half summary is stored', () => {
