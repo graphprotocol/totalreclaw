@@ -82,6 +82,8 @@ class _Env:
 
     async def fake_llm(self, messages, mode="turn", existing_memories=None, llm_config=None, dedup_context=None, outcome=None, said_at=None):
         self.llm_calls.append({"messages": list(messages), "mode": mode, "ctx": dedup_context})
+        if outcome is not None:
+            outcome["llm"] = "ok"
         return list(self.llm_facts)
 
     def run(self, **kw):

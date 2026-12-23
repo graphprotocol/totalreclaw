@@ -5,9 +5,11 @@
 **Needs `@totalreclaw/core` 2.9.0-rc.3 or later** (the complete-forget functions); `package.json` requires it.
 
 ### Fixed
+- **`setup` removes its copy of the old credentials file only when the new file holds the same server address and user id too** (#942).
 - **Text with a broken character is stored in a clean form** in the list of forgotten memories (#934).
 
 ### Security
+- **`show-phrase` and `setup` work only in your own terminal (#984).** `npx @totalreclaw/mcp-server show-phrase` printed the recovery phrase wherever its output went. It now refuses when input or output is not a terminal, and in a shell that OpenClaw or a coding agent marks as its own. It exits with 1 and shows nothing of the phrase. `setup` and `totalreclaw-setup` have the same rule, because they print a new phrase and echo a typed one; pairing in the browser is the other way. Not every shell an agent can reach is marked. When the account file holds no phrase (a keychain marker or a `version: 2` file), `show-phrase` says so instead of printing the marker or asking you to run `setup` again.
 - **The sensitive-data check also covers the reason of a memory.** It looked only at the text. It now checks every free text that is stored: the reason, and in self-hosted mode the type and scope. The reason is also read together with the text. `totalreclaw_remember` asks and names the category and the field; the trajectory poller skips the memory.
 - **`totalreclaw_debrief` runs the sensitive-data check.** A sensitive narrative (or item of `facts`) is not stored: the tool answers like `totalreclaw_remember` and takes the new parameters `allow_sensitive` and `confirm_token`. A sensitive list entry (an outcome, a file name) is removed, the rest of the summary is stored, and the result adds `removed_sensitive`. The narrative is also read together with the entries that stay. If the check itself cannot run on an entry, nothing is stored and the answer says so.
 - The trajectory poller counts cut-off replies separately from outages, so an earlier outage no longer uses up the two tries for a cut-off batch.

@@ -635,10 +635,11 @@ class TestImportDropsSensitive:
             }}
 
         kept = summary()
-        stored, _, dropped, _ = await ImportEngine(client=client)._store_facts_chunked(
+        engine = ImportEngine(client=client)
+        stored, _, dups, _ = await engine._store_facts_chunked(
             [summary(text=f"Paid with {CARD}."), summary(title=f"Card {CARD}"), kept]
         )
-        assert (stored, dropped) == (1, 2)
+        assert (stored, dups, engine._sensitive) == (1, 0, {"payment_card": 2})
         meta = client.remember.call_args.kwargs["extra_metadata"]
         assert meta == {**kept["extra_metadata"], "topics_discussed": ["travel"]}
         assert len(kept["extra_metadata"]["topics_discussed"]) == 3, "the input is not changed"
