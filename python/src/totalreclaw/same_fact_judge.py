@@ -30,6 +30,7 @@ from typing import Any, Iterable, Optional, Sequence
 
 from . import forget_guard as _fg
 from . import write_gate as _wg
+from .vectors import finite_vector
 
 logger = logging.getLogger(__name__)
 
@@ -328,7 +329,7 @@ def plan_judged_write(
     :func:`resolve_judged_write`; ``fallback`` is ``decide_write``'s answer).
     """
     cands = _candidates_for_judge(candidates)
-    emb = [float(x) for x in embedding] if embedding else []
+    emb = finite_vector(embedding)
     fn = _core_fn("plan_judged_write")
     if fn is not None:
         return json.loads(fn(text or "", json.dumps(emb), json.dumps(cands)))

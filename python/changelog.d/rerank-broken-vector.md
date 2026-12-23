@@ -1,3 +1,3 @@
 ### Fixed
 
-- **One broken stored vector no longer fails a recall.** A vector with a number that is not finite is passed to the ranking as no vector, so that memory is ranked by its words.
+- **One broken stored vector no longer breaks recall or the checks before a write.** A vector with a number that is not finite is passed to core as no vector, in the ranking, the duplicate check, the write gate, the same-fact judge and the check against pinned memories. That memory is compared by its words.

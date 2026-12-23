@@ -35,11 +35,12 @@ compat surface has been removed -- no internal caller used it.
 from __future__ import annotations
 
 import json
-import math
 from dataclasses import dataclass
 from typing import Optional
 
 import totalreclaw_core
+
+from totalreclaw.vectors import finite_vector
 
 
 # ---------------------------------------------------------------------------
@@ -180,11 +181,7 @@ def rerank(
         core_obj: dict = {
             "id": c.id,
             "text": c.text,
-            # json.dumps writes NaN, which is not JSON: one broken stored
-            # vector would fail the whole recall.
-            "embedding": list(c.embedding)
-            if c.embedding and all(math.isfinite(x) for x in c.embedding)
-            else [],
+            "embedding": finite_vector(c.embedding),
             "timestamp": str(c.created_at) if c.created_at is not None else "",
         }
         if c.source:

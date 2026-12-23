@@ -67,6 +67,7 @@ from ..forget_guard import (
 )
 from ..local_files import LocalVault
 from ..pii import check as pii_check, drop_sensitive_facts, screen_summary
+from ..vectors import finite_vector
 
 
 def per_fact_results(*args, **kwargs):
@@ -475,9 +476,9 @@ def _is_near_duplicate(
         import json as _json
         import totalreclaw_core
 
-        new_embedding_json = _json.dumps(embedding)
+        new_embedding_json = _json.dumps(finite_vector(embedding))
         existing_json = _json.dumps([
-            {"id": m.get("id", ""), "embedding": m["embedding"]}
+            {"id": m.get("id", ""), "embedding": finite_vector(m["embedding"])}
             for m in existing_with_emb
         ])
         result = totalreclaw_core.find_best_near_duplicate(
