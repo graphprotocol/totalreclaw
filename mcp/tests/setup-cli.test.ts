@@ -31,6 +31,7 @@ import {
   loadCredentials,
   type SavedCredentials,
 } from '../src/cli/setup.js';
+import { copyCredentialsAside } from '../src/subgraph/credentials-copy.js';
 
 // ---------------------------------------------------------------------------
 // Test Constants
@@ -102,41 +103,153 @@ describe('Setup CLI - a credentials file that cannot be read', () => {
     const kept = saveCredentials(CREDS, file);
 
     expect(copies()).toHaveLength(1);
-    expect(kept).toBe(path.join(dir, copies()[0]));
-    expect(fs.readFileSync(kept!).equals(content)).toBe(true);
-    expect(fs.statSync(kept!).mode & 0o777).toBe(0o600);
+    expect(kept).toEqual([path.join(dir, copies()[0])]);
+    expect(fs.readFileSync(kept[0]).equals(content)).toBe(true);
+    expect(fs.statSync(kept[0]).mode & 0o777).toBe(0o600);
     expect(loadCredentials(file)).toEqual(CREDS);
   });
 
+  const OTHER = 'legal winner thank year wave sausage worth useful legal winner thank yellow';
+  const holding = (phrase: string, extra = {}) => JSON.stringify({ mnemonic: phrase, ...extra });
+  const copyOf = (name: string, content: string): string => {
+    const at = path.join(dir, `credentials.json.replaced-${name}`);
+    fs.writeFileSync(at, content, { mode: 0o600 });
+    return at;
+  };
+  const STAMP_1 = '20260101T000000.000Z-aaaaaa';
+  const STAMP_2 = '20260201T000000.000Z-bbbbbb';
+
   it.each([
     ['empty', ''],
-    ['readable', `{"mnemonic":"${TEST_MNEMONIC}"}`],
+    ['of another phrase', holding(OTHER)],
+    ['with a second phrase beside this one', holding(TEST_MNEMONIC, { recovery_phrase: OTHER })],
+    ['with this phrase in another form', holding(TEST_MNEMONIC.replace(' ', '  '))],
   ])('keeps a copy of a file that is %s', (_label, content) => {
     fs.writeFileSync(file, content);
 
     const kept = saveCredentials(CREDS, file);
 
-    expect(copies()).toHaveLength(1);
-    expect(fs.readFileSync(kept!, 'utf-8')).toBe(content);
+    expect(kept).toHaveLength(1);
+    expect(fs.readFileSync(kept[0], 'utf-8')).toBe(content);
     expect(loadCredentials(file)).toEqual(CREDS);
   });
 
-  it('makes no copy when there is no file', () => {
-    expect(saveCredentials(CREDS, file)).toBeUndefined();
+  it.each([
+    ['mnemonic', holding(TEST_MNEMONIC, { userId: 'old' })],
+    ['recovery_phrase', JSON.stringify({ recovery_phrase: TEST_MNEMONIC })],
+  ])('keeps no copy when the new file holds the same phrase (%s)', (_label, content) => {
+    fs.writeFileSync(file, content);
+
+    expect(saveCredentials(CREDS, file)).toEqual([]);
 
     expect(copies()).toEqual([]);
     expect(loadCredentials(file)).toEqual(CREDS);
   });
 
-  it('never writes over an earlier copy', () => {
-    for (const content of ['first {', 'second {']) {
-      fs.writeFileSync(file, content);
+  it('makes no copy when there is no file', () => {
+    expect(saveCredentials(CREDS, file)).toEqual([]);
+
+    expect(copies()).toEqual([]);
+    expect(loadCredentials(file)).toEqual(CREDS);
+  });
+
+  it('a second setup with the same phrase leaves one file', () => {
+    saveCredentials(CREDS, file);
+
+    expect(saveCredentials(CREDS, file)).toEqual([]);
+
+    expect(fs.readdirSync(dir)).toEqual(['credentials.json']);
+  });
+
+  it('leaves older copies alone and names them, also of the same phrase', () => {
+    const same = copyOf(STAMP_1, holding(TEST_MNEMONIC));
+    const other = copyOf(STAMP_2, holding(OTHER));
+    fs.writeFileSync(file, holding(TEST_MNEMONIC));
+
+    expect(saveCredentials(CREDS, file)).toEqual([same, other]);
+  });
+
+  // A pairing copies the old file, waits for the network, then writes.
+  it('keeps the copy of a pairing that is still waiting', () => {
+    fs.writeFileSync(file, holding(TEST_MNEMONIC));
+    const pairingCopy = copyCredentialsAside(file);
+
+    saveCredentials(CREDS, file);
+    fs.writeFileSync(file, holding(OTHER));
+
+    expect(fs.readFileSync(pairingCopy, 'utf-8')).toBe(holding(TEST_MNEMONIC));
+  });
+
+  it('keeps the first phrase when a second setup runs before the first removes its copy', () => {
+    fs.writeFileSync(file, holding(TEST_MNEMONIC));
+    const realFs = jest.requireActual('node:fs') as typeof fs;
+    const unlink = realFs.unlinkSync;
+    jest.spyOn(realFs, 'unlinkSync').mockImplementationOnce((p) => {
+      saveCredentials({ ...CREDS, mnemonic: OTHER }, file);
+      unlink(p);
+    });
+
+    saveCredentials(CREDS, file);
+    jest.restoreAllMocks();
+
+    const onDisk = fs.readdirSync(dir).map((n) => fs.readFileSync(path.join(dir, n), 'utf-8'));
+    expect(onDisk.some((t) => t.includes(TEST_MNEMONIC))).toBe(true);
+    expect(loadCredentials(file).mnemonic).toBe(OTHER);
+  });
+
+  it('writes through a link to an old copy and neither removes nor lists that file', () => {
+    const target = copyOf(STAMP_1, holding(TEST_MNEMONIC));
+    fs.symlinkSync(target, file);
+
+    expect(saveCredentials(CREDS, file)).toEqual([]);
+
+    expect(fs.lstatSync(file).isSymbolicLink()).toBe(true);
+    expect(fs.existsSync(target)).toBe(true);
+    expect(loadCredentials(file)).toEqual(CREDS);
+  });
+
+  it.each([
+    ['another field', holding(TEST_MNEMONIC, { signingKey: 'x' })],
+    ['another salt', holding(TEST_MNEMONIC, { salt: 'ff'.repeat(32) })],
+    ['the phrase named twice', `{"mnemonic":"${OTHER}","mnemonic":"${TEST_MNEMONIC}"}`],
+  ])('keeps the copy of a file with %s', (_label, content) => {
+    fs.writeFileSync(file, content);
+
+    const kept = saveCredentials(CREDS, file);
+
+    expect(kept).toHaveLength(1);
+    expect(fs.readFileSync(kept[0], 'utf-8')).toBe(content);
+  });
+
+  it('leaves the new file with mode 0600 also over a 0644 file', () => {
+    fs.writeFileSync(file, holding(TEST_MNEMONIC), { mode: 0o644 });
+
+    saveCredentials(CREDS, file);
+
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+  });
+
+  it('removes nothing when the new file does not read back, and says where the old one is', () => {
+    const old = copyOf(STAMP_1, holding(TEST_MNEMONIC));
+    fs.writeFileSync(file, holding(TEST_MNEMONIC));
+    const realFs = jest.requireActual('node:fs') as typeof fs;
+    const read = realFs.readFileSync;
+    jest.spyOn(realFs, 'readFileSync').mockImplementation(((p: any, o?: any) =>
+      p === file && o === 'utf-8' ? '{' : read(p, o)) as typeof fs.readFileSync);
+
+    let message = '';
+    try {
       saveCredentials(CREDS, file);
+    } catch (err) {
+      message = (err as Error).message;
     }
-    expect(copies().map((f) => fs.readFileSync(path.join(dir, f), 'utf-8')).sort()).toEqual([
-      'first {',
-      'second {',
-    ]);
+    jest.restoreAllMocks();
+
+    expect(message).toContain('could not be read back');
+    expect(message).toContain('The previous file is kept at');
+    expect(message).not.toContain('abandon');
+    expect(fs.existsSync(old)).toBe(true);
+    expect(copies()).toHaveLength(2);
   });
 
   it('writes nothing when the copy cannot be made, and says so without the content', () => {
