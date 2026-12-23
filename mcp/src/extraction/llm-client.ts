@@ -204,6 +204,14 @@ export function deriveCheapModel(provider: string, primaryModel: string): string
 // Module-level state
 // ---------------------------------------------------------------------------
 
+/** No extraction model is configured. Not the same as "nothing to extract". */
+export class LLMNotConfiguredError extends Error {
+  constructor() {
+    super('no extraction model is configured');
+    this.name = 'LLMNotConfiguredError';
+  }
+}
+
 let _cachedConfig: LLMClientConfig | null = null;
 let _initialized = false;
 let _logger: { warn: (msg: string) => void; info?: (msg: string) => void } | null = null;

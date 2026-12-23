@@ -52,7 +52,7 @@
  *   text free of trigger markers.
  */
 
-import { LLMTruncatedError } from './extraction/llm-client.js';
+import { LLMNotConfiguredError, LLMTruncatedError } from './extraction/llm-client.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -76,6 +76,9 @@ export interface TrajectoryPollerDeps {
 
   /** True when the user has not paired yet — skip extraction. */
   isPairingPending: () => boolean;
+
+  /** False when no extraction model is configured. Asked at every poll. */
+  hasModel?: () => boolean;
 
   /** True when an import is mid-flight — skip to avoid re-import loops. */
   isImportActive: () => boolean;
@@ -285,6 +288,9 @@ export function startTrajectoryPoller(
       await deps.ensureInitialized();
       if (deps.isPairingPending()) return;
       if (deps.isImportActive()) return;
+      // Before the state is read: the OpenClaw plugin moves through the same
+      // state file, and a mark that this process moves hides the text from it.
+      if (deps.hasModel && !deps.hasModel()) return;
 
       const state = loadState(stateFile, deps.logger);
       // Facts that waited too long, and those of a partly stored window that a
@@ -511,6 +517,8 @@ export function startTrajectoryPoller(
         try {
           rawFacts = await deps.runExtraction(batch, mode, existing, undefined);
         } catch (err) {
+          // The model went away since the check: not a try, and the mark stays.
+          if (err instanceof LLMNotConfiguredError) continue;
           // The extraction attempt failed (an LLM outage that outlasted the
           // client's own retries). Do not consume the window: keep the offset
           // and retry after a backoff, up to OUTAGE_MAX_RETRIES attempts.

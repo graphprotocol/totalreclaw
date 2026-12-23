@@ -18,7 +18,13 @@
  * `role` and `content` fields.
  */
 
-import { chatCompletion, resolveLLMConfig, LLMTruncatedError, LLMUpstreamOutageError } from './llm-client.js';
+import {
+  chatCompletion,
+  resolveLLMConfig,
+  LLMNotConfiguredError,
+  LLMTruncatedError,
+  LLMUpstreamOutageError,
+} from './llm-client.js';
 import { llmErrorLabel } from './llm-error-label.js';
 
 // ---------------------------------------------------------------------------
@@ -1415,10 +1421,8 @@ export async function extractFacts(
   logger?: ExtractorLogger,
 ): Promise<ExtractedFact[]> {
   const config = resolveLLMConfig();
-  if (!config) {
-    logger?.info?.('extractFacts: no LLM config resolved (skipping extraction)');
-    return [];
-  }
+  // Never an empty list: the caller would move past text that nothing has read (#1061).
+  if (!config) throw new LLMNotConfiguredError();
 
   const parsed = rawMessages
     .map(messageToText)
