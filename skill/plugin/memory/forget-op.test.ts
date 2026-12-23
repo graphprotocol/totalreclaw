@@ -6,7 +6,8 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { createForgetOp, type ForgetOpDeps } from './forget-op.js';
+import { createForgetOp, guardCuration, type ForgetOpDeps } from './forget-op.js';
+import { RecentWrites } from '../forget/recent-writes.js';
 import { pinConfirmations } from './pin-confirm.js';
 import type { FactPayload } from '../subgraph/subgraph-store.js';
 
@@ -130,6 +131,29 @@ const tests: Array<[string, () => Promise<void>]> = [
 tests.push(['the sweep is sent as one operation, never split', async () => {
   const source = readFileSync(new URL('./forget-deps.ts', import.meta.url), 'utf8');
   assert.match(source, /\{ atomic: true \}/);
+}]);
+
+tests.push(['what one account forgot is not listed for another', async () => {
+  const forget = createForgetOp();
+  const a = vault();
+  const target = a.add(SCUBA);
+  await forget(a.deps, target);
+  const b = vault();
+  b.deps.owner = `0x${'cd'.repeat(20)}`;
+  // Listed ids may be swept again; an id the second account never had is not one.
+  const out = await forget(b.deps, target);
+  assert.equal(out.not_found, true, JSON.stringify(out));
+}]);
+
+tests.push(['a pin or retype lists what it wrote', async () => {
+  const writes = new RecentWrites();
+  const deps = guardCuration({ owner: OWNER, fetchFactById: async () => null, submitBatch: async () => null }, writes);
+  const row = { id: randomUUID(), timestamp: new Date().toISOString(), encryptedBlob: hex('x'), decayScore: 1 };
+  deps.written!([row as FactPayload]);
+  assert.deepEqual(writes.entriesFor(OWNER).map((r) => r.id), [row.id]);
+  for (const file of ['pin.ts', 'retype-setscope.ts']) {
+    assert.match(readFileSync(new URL(`./${file}`, import.meta.url), 'utf8'), /deps\.written\?\.\(\[tombstonePayload, newPayload\]\)/);
+  }
 }]);
 
 let failed = 0;

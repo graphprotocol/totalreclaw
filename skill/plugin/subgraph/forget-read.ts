@@ -8,10 +8,9 @@ import { buildRelayHeaders } from '../billing/relay-headers.js';
 import { relayFetch } from '../billing/relay.js';
 import { lookupIds, selectFactRow } from './fact-ids.js';
 import { RelayReadBlocked } from '../forget/shims.js';
-import type { VaultRow } from '../forget/sweep.js';
+import { PAGE_SIZE, type VaultRow } from '../forget/sweep.js';
 
 const FIELDS = 'id owner encryptedBlob encryptedEmbedding createdAt timestamp isActive';
-export const FORGET_PAGE_SIZE = 500;
 
 async function query(
   authKeyHex: string,
@@ -49,7 +48,8 @@ export function readForgetPage(owner: string, authKeyHex: string, afterId: strin
     `query ForgetSweepRows($owner: Bytes!, $first: Int!${after ? ', $lastId: String!' : ''}) {
       facts(where: { owner: $owner, isActive: true${after ? ', id_gt: $lastId' : ''} }, first: $first, orderBy: id, orderDirection: asc) { ${FIELDS} }
     }`,
-    { owner: owner.toLowerCase(), first: FORGET_PAGE_SIZE, ...(after ? { lastId: afterId } : {}) },
+    // The sweep stops at the first page shorter than this.
+    { owner: owner.toLowerCase(), first: PAGE_SIZE, ...(after ? { lastId: afterId } : {}) },
   );
 }
 

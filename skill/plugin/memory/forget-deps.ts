@@ -10,6 +10,7 @@ import { cosineSimilarity } from '../embedding/reranker.js';
 import { decryptFromHex, encryptToHex } from '../runtime/format-helpers.js';
 import { lookupForgetTarget, readForgetPage } from '../subgraph/forget-read.js';
 import { encodeFactProtobuf, getSubgraphConfig, submitFactBatchOnChain } from '../subgraph/subgraph-store.js';
+import { markUserOpSent } from '../forget/submit-outcome.js';
 import type { SweepCore } from '../forget/sweep.js';
 import type { SharedForgottenList } from './forget-ledger.js';
 
@@ -49,16 +50,17 @@ export function buildForgetDeps(a: ForgetAccount): ForgetOpDeps {
     },
     readPage: (after) => readForgetPage(a.owner, a.authKeyHex, after),
     lookup: (id) => lookupForgetTarget(a.owner, a.authKeyHex, id),
-    submit: (payloads) =>
-      submitFactBatchOnChain(
+    submit: async (payloads) => {
+      const result = await submitFactBatchOnChain(
         payloads.map(encodeFactProtobuf),
         { ...getSubgraphConfig(), authKeyHex: a.authKeyHex, walletAddress: a.owner },
         { atomic: true },
-      ),
-    isQuotaError: (err) => {
-      const message = err instanceof Error ? err.message : String(err);
-      return message.includes('403') || message.toLowerCase().includes('quota');
+      );
+      // No receipt is not a revert: the operation may still land.
+      if (!result.success && !result.txHash) throw markUserOpSent(new Error('no receipt for the UserOp'));
+      return result;
     },
+    isQuotaError: (err) => /HTTP 403\b|quota/i.test(err instanceof Error ? err.message : String(err)),
     log: a.log,
     list: a.list,
     listSaved: () => !a.list || (a.list.flush() && !a.list.unreadable),

@@ -49,6 +49,29 @@ const tests: Array<[string, () => void]> = [
     assert.equal(list.flush(), true);
     assert.equal(open(d).get('a')?.text, 'x');
   }],
+  ['a save by Hermes between the read and the rename is merged, not lost', () => {
+    const d = dir();
+    const list = open(d);
+    const real = (list as any).core();
+    let outside = 0;
+    (list as any).core = () => ({
+      ...real,
+      openLocalFile: real.openLocalFile,
+      localFileVersion: real.localFileVersion,
+      sealLocalFile: (...args: Parameters<typeof real.sealLocalFile>) => {
+        // Another writer, which does not take this lock, saves now.
+        if (outside++ === 0) {
+          const doc = { v: 1, entries: [{ id: 'hermes', text: 'y', at: 1 }] };
+          writeFileSync(file(d), real.sealLocalFile(KEY.toString('hex'), 'forget-ledger', EOA.toLowerCase(), Buffer.from(JSON.stringify(doc))));
+        }
+        return real.sealLocalFile(...args);
+      },
+    });
+    list.add({ id: 'a', text: 'x' });
+    assert.deepEqual(open(d).entries().map((e) => e.id).sort(), ['a', 'hermes']);
+    assert.equal(list.unsaved, false);
+    assert.deepEqual(readdirSync(d).filter((n) => n.endsWith('.tmp')), []);
+  }],
   ['a lock left behind is taken over', () => {
     const d = dir();
     writeFileSync(lock(d), '');

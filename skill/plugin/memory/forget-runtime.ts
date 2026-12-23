@@ -17,7 +17,7 @@ export function buildNativeForget(ctx: NativeForgetCtx): TrForgetFn {
     try {
       await ctx.ensureInit();
       const account = ctx.account();
-      if (!account) return { deleted: false, error: 'Forget is not available: pair TotalReclaw first.' };
+      if (!account) return { deleted: false, error: 'Forget is not available: it needs a paired account on the managed service.' };
       return await forget(buildForgetDeps(account), memoryId, confirmToken);
     } catch (err) {
       return { deleted: false, error: `Forget failed: ${err instanceof Error ? err.message.slice(0, 200) : 'unknown error'}` };

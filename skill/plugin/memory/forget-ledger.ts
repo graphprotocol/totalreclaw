@@ -25,6 +25,7 @@ const EMBEDDED_MAX = 500;
 const LOCK_STALE_MS = 10_000;
 const LOCK_TRIES = 20;
 const LOCK_WAIT_MS = 10;
+const SAVE_TRIES = 3;
 
 interface Saved extends ForgottenEntry {
   at: number;
@@ -119,6 +120,15 @@ export class SharedForgottenList extends ForgottenList {
     this.cache = { stamp: '-', entries: [] };
   }
 
+  private fileBytes(): Buffer | null {
+    try {
+      return readFileSync(this.path);
+    } catch (err) {
+      if (missing(err)) return null;
+      throw err;
+    }
+  }
+
   private view(): Saved[] {
     const stored = this.stored();
     if (this.changes.size === 0) return stored;
@@ -153,24 +163,36 @@ export class SharedForgottenList extends ForgottenList {
       mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
       release = this.lock();
       if (!release) return false;
-      const included = [...this.changes];
-      this.cache.stamp = '';
-      const entries = this.view();
-      if (this.blocked) return false;
-      const oldest = entries.length - EMBEDDED_MAX;
-      const kept = entries.map((e, i) => (i < oldest ? { id: e.id, text: e.text, at: e.at } : e));
-      const sealed = this.core().sealLocalFile(
-        this.key, ROLE, this.owner, Buffer.from(JSON.stringify({ v: 1, entries: kept }), 'utf8'),
-      );
-      const tmp = `${this.path}.${randomBytes(8).toString('hex')}.tmp`;
-      writeFileSync(tmp, sealed, { mode: 0o600 });
-      renameSync(tmp, this.path);
-      this.writes++;
-      this.cache = { stamp: this.stamp(), entries: kept };
-      for (const [id, change] of included) {
-        if (this.changes.get(id) === change) this.changes.delete(id);
+      // Hermes does not take this lock: if the file changed since it was read,
+      // read and merge again. A save in the instant before the rename is lost.
+      for (let attempt = 0; attempt < SAVE_TRIES; attempt++) {
+        const included = [...this.changes];
+        this.cache.stamp = '';
+        const seen = this.fileBytes();
+        const entries = this.view();
+        if (this.blocked) return false;
+        const oldest = entries.length - EMBEDDED_MAX;
+        const kept = entries.map((e, i) => (i < oldest ? { id: e.id, text: e.text, at: e.at } : e));
+        const sealed = this.core().sealLocalFile(
+          this.key, ROLE, this.owner, Buffer.from(JSON.stringify({ v: 1, entries: kept }), 'utf8'),
+        );
+        const tmp = `${this.path}.${randomBytes(8).toString('hex')}.tmp`;
+        writeFileSync(tmp, sealed, { mode: 0o600 });
+        // `view` sets an unreadable file aside, which leaves no file.
+        const now = this.fileBytes();
+        if (now !== null && (seen === null || !now.equals(seen))) {
+          unlinkSync(tmp);
+          continue;
+        }
+        renameSync(tmp, this.path);
+        this.writes++;
+        this.cache = { stamp: this.stamp(), entries: kept };
+        for (const [id, change] of included) {
+          if (this.changes.get(id) === change) this.changes.delete(id);
+        }
+        return this.changes.size === 0;
       }
-      return this.changes.size === 0;
+      return false;
     } catch {
       return false;
     } finally {
