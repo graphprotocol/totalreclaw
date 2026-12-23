@@ -110,10 +110,19 @@ jobs:
         run: bash scripts/check-phrase-safety.sh
       - name: Run phrase-safety regression suite
         run: bash tests/phrase-safety/run-regression.sh
-      - name: Build mcp/dist (required for dist scan)
-        run: cd mcp && rm -f package-lock.json && npm install --legacy-peer-deps && npm run build
+      - name: Build the shipped dist trees (required for dist scan)
+        env:
+          ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+        run: |
+          for pkg in mcp skill/plugin client skill-nanoclaw; do
+            (cd "$pkg" && rm -f package-lock.json && npm install --legacy-peer-deps --ignore-scripts --no-audit --no-fund && npm run build)
+          done
+      - name: Run dist scan regression suite
+        run: bash tests/phrase-safety/run-dist-regression.sh
       - name: Run phrase-safety dist scan (compiled JS payloads)
         run: bash scripts/check-phrase-safety-dist.sh
+      - name: Run the built plugin commands and search their output for the phrase
+        run: node tests/phrase-safety/run-built-commands.mjs
 
   url-binding-guard:
     # Self-test for scripts/check-url-binding.cjs, the publish-time relay-URL
@@ -265,6 +274,20 @@ jobs:
       # the regression at PR time, never publish-time.
       - name: ESM-shape smoke (issue #124 — bare require regression)
         run: cd skill/plugin && npm run smoke:dist
+
+      # The embedder's libraries come with the downloaded bundle, never with the
+      # plugin. OpenClaw reads every installed file at each plugin load (#1046).
+      - name: Packed plugin installs without the embedder libraries or viem
+        run: |
+          mkdir "$RUNNER_TEMP/packed"
+          (cd skill/plugin && npm pack --pack-destination "$RUNNER_TEMP/packed")
+          cd "$RUNNER_TEMP/packed"
+          npm install --omit=dev --no-audit --no-fund ./*.tgz
+          test -e node_modules/@totalreclaw/totalreclaw/dist/index.js
+          for p in onnxruntime-node onnxruntime-web onnxruntime-common @huggingface/transformers viem; do
+            test -z "$(find ./node_modules -type d -path "*/node_modules/$p" -print -quit)" || { echo "$p is installed with the plugin"; exit 1; }
+          done
+          du -sh node_modules
 
   mcp-tests:
     name: MCP Server Tests
