@@ -555,6 +555,55 @@ def test_going_back_after_a_failed_removal_leaves_a_similar_memory(env):
     assert OLD_LINE in vault.facts.values()
 
 
+OLD_PUNCT = "User lives in Lisbon and works at Acme."
+SIMILAR = "User's brother lives in Lisbon and works at Acme."
+
+
+def _edit_with_a_similar_memory(env, filename, new_line):
+    """One pass after the only built-in line changes from ``OLD_PUNCT`` to
+    *new_line*; the vault also holds a close but different memory."""
+    state = _state()
+    path = env / "memories" / filename
+    path.write_text(OLD_PUNCT, encoding="utf-8")
+    vault = Vault(state, facts={"other": SIMILAR})
+    vault.run(state)
+
+    async def recall(query, **kw):
+        return [
+            RerankerResult(id=i, text=t, cosine_sim=0.95 if i == "other" else 0.5)
+            for i, t in vault.facts.items()
+        ]
+
+    state._client.recall = AsyncMock(side_effect=recall)
+    state._client.get_fact_state = AsyncMock(return_value={"active": True})
+    path.write_text(new_line, encoding="utf-8")
+    with patch("totalreclaw.hermes.tools.remember", side_effect=vault.remember), \
+         patch("totalreclaw.hermes.tools.forget", side_effect=vault.forget), \
+         patch("totalreclaw.embedding.get_embedding", return_value=[1.0]):
+        mr.reconcile(state, force=True)
+    return vault
+
+
+@pytest.mark.parametrize("filename", ["USER.md", "MEMORY.md"])
+@pytest.mark.parametrize("new_line", [
+    OLD_PUNCT.rstrip("."),
+    OLD_PUNCT.rstrip(".") + "!",
+    OLD_PUNCT.lower(),
+    OLD_PUNCT.replace(" ", "  ", 1),
+], ids=["no-full-stop", "exclamation", "case", "spaces"])
+def test_a_punctuation_case_or_space_edit_leaves_a_similar_memory(env, filename, new_line):
+    vault = _edit_with_a_similar_memory(env, filename, new_line)
+    assert vault.facts["other"] == SIMILAR and SIMILAR not in vault.forgotten
+
+
+@pytest.mark.parametrize("filename", ["USER.md", "MEMORY.md"])
+def test_a_real_change_still_replaces(env, filename):
+    changed = OLD_PUNCT.replace("Lisbon", "Porto")
+    vault = _edit_with_a_similar_memory(env, filename, changed)
+    assert vault.forgotten == [OLD_PUNCT]
+    assert vault.facts["other"] == SIMILAR and changed in vault.facts.values()
+
+
 def test_mirror_without_snapshot_still_works(env):
     state = _state()
     provider = TotalReclawMemoryProvider(state)

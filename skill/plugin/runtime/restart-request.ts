@@ -8,6 +8,9 @@
  * service `start()` calls `markGateway()`, after the gateway has registered
  * its own listeners. Returns false when nothing was sent.
  */
+import { mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+
 type Host = Pick<NodeJS.Process, 'listenerCount' | 'kill' | 'pid'>;
 
 export interface Gateway {
@@ -27,9 +30,14 @@ function restartSignal(version = ''): 'SIGUSR1' | 'SIGUSR2' | undefined {
   return late ? 'SIGUSR2' : 'SIGUSR1';
 }
 
-export function requestGatewayRestart(gateway: Gateway, host: Host = process): boolean {
+function usableSignal(gateway: Gateway, host: Host) {
   const signal = restartSignal(gateway.version);
-  if (!inGateway || gateway.restartOff || !signal || !host.listenerCount(signal)) return false;
+  return inGateway && !gateway.restartOff && signal && host.listenerCount(signal) ? signal : undefined;
+}
+
+export function requestGatewayRestart(gateway: Gateway, host: Host = process): boolean {
+  const signal = usableSignal(gateway, host);
+  if (!signal) return false;
   host.kill(host.pid, signal);
   return true;
 }
@@ -39,10 +47,27 @@ export function restartWhenGateway(): void {
   wanted = true;
 }
 
-/** For the service `start()`. Returns false when a wanted restart was not possible. */
-export function markGateway(gateway: Gateway, host: Host = process): boolean {
+const PAUSE_MS = 10 * 60_000;
+
+function restartedLately(stamp: string): boolean {
+  try {
+    return Math.abs(Date.now() - statSync(stamp).mtimeMs) < PAUSE_MS;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * For the service `start()`. Returns false when a wanted restart was not sent.
+ * `stamp` is a file that limits the automatic restart to one in 10 minutes, so
+ * that a config that loses its patched key at each start cannot cause a loop.
+ */
+export function markGateway(gateway: Gateway, stamp: string, host: Host = process): boolean {
   inGateway = true;
   if (!wanted) return true;
   wanted = false;
+  if (!usableSignal(gateway, host) || restartedLately(stamp)) return false;
+  mkdirSync(dirname(stamp), { recursive: true, mode: 0o700 });
+  writeFileSync(stamp, '', { mode: 0o600 });
   return requestGatewayRestart(gateway, host);
 }

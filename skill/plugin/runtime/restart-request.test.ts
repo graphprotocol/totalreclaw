@@ -1,6 +1,7 @@
 /** The plugin asks for a restart only when the gateway can handle it. */
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -16,6 +17,8 @@ function host(...listening: string[]) {
   };
 }
 
+const tmp = mkdtempSync(join(tmpdir(), 'tr-restart-'));
+const stamp = join(tmp, 'state', 'last-auto-restart');
 const old = { version: '2026.6.11' };
 const late = { version: '2026.12.18' };
 
@@ -27,9 +30,21 @@ assert.deepEqual(outside.sent, []);
 
 // The wanted restart goes out once, when the service starts.
 const gateway = host('SIGUSR2');
-assert.equal(markGateway(late, gateway), true);
-assert.equal(markGateway(late, gateway), true);
+assert.equal(markGateway(late, stamp, gateway), true);
+assert.equal(markGateway(late, stamp, gateway), true);
 assert.deepEqual(gateway.sent, ['SIGUSR2']);
+
+// One automatic restart in 10 minutes, also across processes (the stamp is on disk).
+restartWhenGateway();
+assert.equal(markGateway(late, stamp, gateway), false);
+assert.deepEqual(gateway.sent, ['SIGUSR2']);
+const before = new Date(Date.now() - 11 * 60_000);
+utimesSync(stamp, before, before);
+restartWhenGateway();
+assert.equal(markGateway(late, stamp, gateway), true);
+assert.deepEqual(gateway.sent, ['SIGUSR2', 'SIGUSR2']);
+// The command is not limited.
+assert.equal(requestGatewayRestart(late, gateway), true);
 
 // The version picks the signal, not whoever listens.
 for (const [version, sent] of [
@@ -57,7 +72,8 @@ for (const [gw, fake] of [
 
 // A wanted restart that cannot happen is reported.
 restartWhenGateway();
-assert.equal(markGateway(late, host()), false);
+assert.equal(markGateway(late, stamp, host()), false);
+rmSync(tmp, { recursive: true, force: true });
 
 // No other place sends a signal to this process.
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
