@@ -663,10 +663,8 @@ pub fn match_forgotten_json(
     embedding_json: &str,
     entries_json: &str,
 ) -> Result<String, String> {
-    let embedding: Option<Vec<f64>> =
-        serde_json::from_str(embedding_json).map_err(|e| format!("bad embedding JSON: {e}"))?;
-    let entries: Vec<ForgottenEntry> =
-        serde_json::from_str(entries_json).map_err(|e| format!("bad entries JSON: {e}"))?;
+    let embedding: Option<Vec<f64>> = parse_private("embedding", embedding_json)?;
+    let entries: Vec<ForgottenEntry> = parse_private("entries", entries_json)?;
     let found = match_forgotten(text, embedding.as_deref(), &entries);
     serde_json::to_string(&found).map_err(|e| e.to_string())
 }
@@ -679,10 +677,8 @@ pub fn forget_release_ids_json(
     embedding_json: &str,
     entries_json: &str,
 ) -> Result<String, String> {
-    let embedding: Option<Vec<f64>> =
-        serde_json::from_str(embedding_json).map_err(|e| format!("bad embedding JSON: {e}"))?;
-    let entries: Vec<ForgottenEntry> =
-        serde_json::from_str(entries_json).map_err(|e| format!("bad entries JSON: {e}"))?;
+    let embedding: Option<Vec<f64>> = parse_private("embedding", embedding_json)?;
+    let entries: Vec<ForgottenEntry> = parse_private("entries", entries_json)?;
     let ids = forget_release_ids(text, embedding.as_deref(), &entries);
     serde_json::to_string(&ids).map_err(|e| e.to_string())
 }
@@ -1316,14 +1312,17 @@ pub(crate) fn parse_private<T: serde::de::DeserializeOwned>(
     what: &str,
     json: &str,
 ) -> Result<T, String> {
-    serde_json::from_str(json).map_err(|e| {
-        format!(
-            "bad {what} JSON: {:?} error at line {} column {}",
-            e.classify(),
-            e.line(),
-            e.column()
-        )
-    })
+    serde_json::from_str(json).map_err(|e| format!("bad {what} JSON: {}", json_place(&e)))
+}
+
+/// What is wrong and where, and no input. serde's own message can quote a value.
+pub(crate) fn json_place(e: &serde_json::Error) -> String {
+    format!(
+        "{:?} error at line {} column {}",
+        e.classify(),
+        e.line(),
+        e.column()
+    )
 }
 
 /// JSON wrapper of [`mentions_forgotten`]: `"null"` or the entry id.
@@ -1707,6 +1706,33 @@ mod tests {
         assert_eq!(out, r#"{"id":"f1","reason":"exact","cosine":null}"#);
         assert_eq!(match_forgotten_json("x", "null", "[]").unwrap(), "null");
         assert!(match_forgotten_json("x", "nope", "[]").is_err());
+    }
+
+    /// serde quotes a value of the wrong type: (embedding_json, entries_json).
+    const WRONG_TYPES: [(&str, &str); 3] = [
+        ("\"Zyxqvian\"", "[]"),
+        ("null", "\"Zyxqvian\""),
+        ("null", r#"[{"id":"t","text":"x","embedding":"Zyxqvian"}]"#),
+    ];
+
+    fn holds_no_input<T: std::fmt::Debug>(result: Result<T, String>) {
+        let error = result.unwrap_err();
+        assert!(!error.contains("Zyxqvian"), "{error}");
+        assert!(error.contains("line 1 column "), "{error}");
+    }
+
+    #[test]
+    fn match_forgotten_error_holds_no_input() {
+        for (embedding, entries) in WRONG_TYPES {
+            holds_no_input(match_forgotten_json("x", embedding, entries));
+        }
+    }
+
+    #[test]
+    fn forget_release_ids_error_holds_no_input() {
+        for (embedding, entries) in WRONG_TYPES {
+            holds_no_input(forget_release_ids_json("x", embedding, entries));
+        }
     }
 
     #[test]

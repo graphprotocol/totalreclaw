@@ -43,7 +43,7 @@ pub fn wasm_encode_single_call_to(
 #[wasm_bindgen(js_name = "encodeBatchCall")]
 pub fn wasm_encode_batch_call(payloads_json: &str) -> Result<Vec<u8>, JsError> {
     let hex_strings: Vec<String> = serde_json::from_str(payloads_json)
-        .map_err(|e| JsError::new(&format!("Invalid payloads JSON: {}", e)))?;
+        .map_err(|e| JsError::new(&format!("Invalid payloads JSON: {}", crate::forget_guard::json_place(&e))))?;
     let payloads: Vec<Vec<u8>> = hex_strings
         .iter()
         .map(|h| hex::decode(h.trim_start_matches("0x")).unwrap_or_default())
@@ -59,7 +59,7 @@ pub fn wasm_encode_batch_call_to(
     data_edge_address: &str,
 ) -> Result<Vec<u8>, JsError> {
     let hex_strings: Vec<String> = serde_json::from_str(payloads_json)
-        .map_err(|e| JsError::new(&format!("Invalid payloads JSON: {}", e)))?;
+        .map_err(|e| JsError::new(&format!("Invalid payloads JSON: {}", crate::forget_guard::json_place(&e))))?;
     let payloads: Vec<Vec<u8>> = hex_strings
         .iter()
         .map(|h| hex::decode(h.trim_start_matches("0x")).unwrap_or_default())
@@ -82,7 +82,7 @@ pub fn wasm_hash_userop(
     chain_id: u64,
 ) -> Result<String, JsError> {
     let op: userop::UserOperationV7 = serde_json::from_str(userop_json)
-        .map_err(|e| JsError::new(&format!("Invalid UserOp JSON: {}", e)))?;
+        .map_err(|e| JsError::new(&format!("Invalid UserOp JSON: {}", crate::forget_guard::json_place(&e))))?;
     let hash =
         userop::hash_userop(&op, entrypoint, chain_id).map_err(|e| JsError::new(&e.to_string()))?;
     Ok(hex::encode(hash))
@@ -97,7 +97,7 @@ pub fn wasm_hash_userop(
 #[wasm_bindgen(js_name = "signUserOp")]
 pub fn wasm_sign_userop(hash_hex: &str, private_key_hex: &str) -> Result<String, JsError> {
     let hash_bytes = hex::decode(hash_hex.trim_start_matches("0x"))
-        .map_err(|e| JsError::new(&format!("Invalid hash hex: {}", e)))?;
+        .map_err(|_| JsError::new("Invalid hash hex"))?;
     let mut hash = [0u8; 32];
     if hash_bytes.len() != 32 {
         return Err(JsError::new(&format!(
@@ -108,7 +108,7 @@ pub fn wasm_sign_userop(hash_hex: &str, private_key_hex: &str) -> Result<String,
     hash.copy_from_slice(&hash_bytes);
 
     let pk_bytes = hex::decode(private_key_hex.trim_start_matches("0x"))
-        .map_err(|e| JsError::new(&format!("Invalid private key hex: {}", e)))?;
+        .map_err(|_| JsError::new("Invalid private key hex"))?;
     let mut pk = [0u8; 32];
     if pk_bytes.len() != 32 {
         return Err(JsError::new(&format!(

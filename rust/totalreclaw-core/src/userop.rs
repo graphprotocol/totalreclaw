@@ -288,7 +288,7 @@ pub fn hash_userop(
     let mut outer = Vec::with_capacity(96);
     outer.extend_from_slice(&inner_hash);
     let ep_bytes = hex::decode(entrypoint.trim_start_matches("0x"))
-        .map_err(|e| Error::Crypto(e.to_string()))?;
+        .map_err(|_| Error::Crypto("invalid entry point hex".into()))?;
     outer.extend_from_slice(&[0u8; 12]);
     outer.extend_from_slice(&ep_bytes);
     let mut chain_bytes = [0u8; 32];

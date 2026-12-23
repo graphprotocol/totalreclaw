@@ -22,10 +22,11 @@ use super::*;
 #[pyfunction]
 #[pyo3(name = "generate_search_trapdoors")]
 pub(crate) fn py_generate_search_trapdoors(
-    query: &str,
+    query: &pyo3::Bound<'_, pyo3::types::PyString>,
     query_embedding: Vec<f32>,
     lsh_hasher: &PyLshHasher,
 ) -> PyResult<Vec<String>> {
+    let query = &*crate::python::lossy(query);
     search::generate_search_trapdoors(query, &query_embedding, &lsh_hasher.inner).map_err(to_pyerr)
 }
 
@@ -35,12 +36,14 @@ pub(crate) fn py_generate_search_trapdoors(
 #[pyfunction]
 #[pyo3(name = "generate_search_trapdoors_keyed")]
 pub(crate) fn py_generate_search_trapdoors_keyed(
-    query: &str,
-    entity_names: Vec<String>,
+    query: &pyo3::Bound<'_, pyo3::types::PyString>,
+    entity_names: Vec<pyo3::Bound<'_, pyo3::types::PyString>>,
     query_embedding: Vec<f32>,
     indexer: &PyBlindIndexer,
     lsh_hasher: &PyLshHasher,
 ) -> PyResult<Vec<String>> {
+    let query = &*crate::python::lossy(query);
+    let entity_names: Vec<String> = entity_names.iter().map(|s| crate::python::lossy(s).into_owned()).collect();
     search::generate_search_trapdoors_keyed(
         query,
         &entity_names,
@@ -61,7 +64,8 @@ pub(crate) fn py_generate_search_trapdoors_keyed(
 #[cfg(feature = "managed")]
 #[pyfunction]
 #[pyo3(name = "parse_search_response")]
-pub(crate) fn py_parse_search_response(response_json: &str) -> PyResult<String> {
+pub(crate) fn py_parse_search_response(response_json: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<String> {
+    let response_json = crate::python::input(response_json)?;
     let facts = search::parse_search_response(response_json).map_err(to_pyerr)?;
     serde_json::to_string(&facts)
         .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))
@@ -77,7 +81,8 @@ pub(crate) fn py_parse_search_response(response_json: &str) -> PyResult<String> 
 #[cfg(feature = "managed")]
 #[pyfunction]
 #[pyo3(name = "parse_broadened_response")]
-pub(crate) fn py_parse_broadened_response(response_json: &str) -> PyResult<String> {
+pub(crate) fn py_parse_broadened_response(response_json: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<String> {
+    let response_json = crate::python::input(response_json)?;
     let facts = search::parse_broadened_response(response_json).map_err(to_pyerr)?;
     serde_json::to_string(&facts)
         .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))
@@ -98,15 +103,17 @@ pub(crate) fn py_parse_broadened_response(response_json: &str) -> PyResult<Strin
 #[pyfunction]
 #[pyo3(name = "decrypt_and_rerank")]
 pub(crate) fn py_decrypt_and_rerank(
-    facts_json: &str,
-    query: &str,
+    facts_json: &pyo3::Bound<'_, pyo3::types::PyString>,
+    query: &pyo3::Bound<'_, pyo3::types::PyString>,
     query_embedding: Vec<f32>,
     encryption_key: &[u8],
     top_k: usize,
 ) -> PyResult<String> {
+    let facts_json = crate::python::input(facts_json)?;
+    let query = &*crate::python::lossy(query);
     let key = bytes_to_array32(encryption_key)?;
     let facts: Vec<search::SubgraphFact> = serde_json::from_str(facts_json)
-        .map_err(|e| PyValueError::new_err(format!("Invalid SubgraphFact array JSON: {}", e)))?;
+        .map_err(|e| PyValueError::new_err(format!("Invalid SubgraphFact array JSON: {}", crate::forget_guard::json_place(&e))))?;
     let results = search::decrypt_and_rerank_with_key(&facts, query, &query_embedding, &key, top_k)
         .map_err(to_pyerr)?;
     serde_json::to_string(&results)
@@ -164,10 +171,11 @@ pub(crate) fn py_hex_blob_to_base64(hex_blob: &str) -> Option<String> {
 #[pyfunction]
 #[pyo3(name = "generate_expansion_trapdoors")]
 pub(crate) fn py_generate_expansion_trapdoors(
-    queries: Vec<String>,
+    queries: Vec<pyo3::Bound<'_, pyo3::types::PyString>>,
     embeddings: Vec<Vec<f32>>,
     lsh_hasher: &PyLshHasher,
 ) -> PyResult<Vec<Vec<String>>> {
+    let queries: Vec<String> = queries.iter().map(|s| crate::python::lossy(s).into_owned()).collect();
     let query_refs: Vec<&str> = queries.iter().map(|s| s.as_str()).collect();
     let embedding_refs: Vec<&[f32]> = embeddings.iter().map(|v| v.as_slice()).collect();
     search::generate_expansion_trapdoors(&query_refs, &embedding_refs, &lsh_hasher.inner)
@@ -187,9 +195,10 @@ pub(crate) fn py_generate_expansion_trapdoors(
 #[cfg(feature = "managed")]
 #[pyfunction]
 #[pyo3(name = "merge_expansion_results")]
-pub(crate) fn py_merge_expansion_results(fact_sets_json: &str, rrf_k: f64) -> PyResult<String> {
+pub(crate) fn py_merge_expansion_results(fact_sets_json: &pyo3::Bound<'_, pyo3::types::PyString>, rrf_k: f64) -> PyResult<String> {
+    let fact_sets_json = crate::python::input(fact_sets_json)?;
     let fact_sets: Vec<Vec<search::SubgraphFact>> = serde_json::from_str(fact_sets_json)
-        .map_err(|e| PyValueError::new_err(format!("Invalid fact_sets JSON: {}", e)))?;
+        .map_err(|e| PyValueError::new_err(format!("Invalid fact_sets JSON: {}", crate::forget_guard::json_place(&e))))?;
     let set_refs: Vec<&[search::SubgraphFact]> = fact_sets.iter().map(|v| v.as_slice()).collect();
     let config = search::ExpansionConfig { rrf_k };
     let merged = search::merge_expansion_results(&set_refs, &config);
