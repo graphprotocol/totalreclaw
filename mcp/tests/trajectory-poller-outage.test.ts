@@ -59,7 +59,13 @@ function writeFile(home: string, sid: string, turns: number, tag = ''): string {
   const file = path.join(sessionsDir(home), `${sid}.trajectory.jsonl`);
   fs.writeFileSync(file, '');
   appendTurns(file, 1, turns, tag);
+  markAtBeginning(home, file);
   return file;
+}
+
+/** A chat that the reader already knows: without a mark it would start at its end. */
+function markAtBeginning(home: string, file: string): void {
+  presetState(path.join(home, '.totalreclaw', 'extract-state.json'), { [file]: { offset: 0, turnsAccum: 0 } });
 }
 
 interface Run {
@@ -78,7 +84,9 @@ interface Run {
   extractor: (messages: Msg[], mode: string) => Promise<ExtractedFactLike[]>;
 }
 
-type Poll = (concurrent?: number, rounds?: number, between?: () => void) => Promise<void>;
+/** `between` gets the marks that the poller holds in memory. */
+type Poll = (concurrent?: number, rounds?: number, between?: (marks: Marks) => void) => Promise<void>;
+type Marks = Record<string, any>;
 
 function setup(interval = 2): Run & { poll: Poll } {
   const home = TMP;
@@ -128,7 +136,7 @@ function setup(interval = 2): Run & { poll: Poll } {
       const h = startTrajectoryPoller(deps, { pollIntervalMs: 3_600_000, stateFile });
       try {
         for (let i = 0; i < rounds; i++) {
-          if (i > 0) between?.();
+          if (i > 0) between?.(h.marks()!);
           await Promise.all(Array.from({ length: concurrent }, () => h.pollOnce()));
         }
       } finally {
@@ -146,7 +154,8 @@ const readState = (stateFile: string): Record<string, Record<string, number>> =>
 
 function presetState(stateFile: string, entries: Record<string, unknown>): void {
   fs.mkdirSync(path.dirname(stateFile), { recursive: true });
-  fs.writeFileSync(stateFile, JSON.stringify(entries));
+  const before = fs.existsSync(stateFile) ? readState(stateFile) : {};
+  fs.writeFileSync(stateFile, JSON.stringify({ ...before, ...entries }));
 }
 
 describe('outage retry', () => {
@@ -223,7 +232,7 @@ describe('outage retry', () => {
       expect(st[a].offset).toBe(0);
       expect(st[a].outageRetries).toBe(1);
     } else {
-      expect(st[b]).toBeUndefined();
+      expect(st[b].offset).toBe(0);
     }
   });
 
@@ -231,7 +240,7 @@ describe('outage retry', () => {
     const r = setup();
     const file = writeFile(r.home, 's1', 2);
     r.persistImpl = () => { throw new Error('relay down'); };
-    const due = () => presetState(r.stateFile, { [file]: { ...readState(r.stateFile)[file], retryAt: 1 } });
+    const due = (marks: Marks) => { marks[file].retryAt = 1; };
     await r.poll(1, 4, due);
     expect(r.writes.length).toBe(4);
     expect(r.calls.length).toBe(1);
@@ -255,25 +264,24 @@ describe('outage retry', () => {
     const file = writeFile(r.home, 's1', 2);
     r.persistImpl = () => { if (r.writes.length === 1) throw new Error('relay down'); };
     const old = new Date(Date.now() - 30 * 24 * 3600 * 1000);
-    await r.poll(1, 2, () => {
+    await r.poll(1, 2, (marks) => {
       fs.utimesSync(file, old, old);
-      presetState(r.stateFile, { [file]: { ...readState(r.stateFile)[file], retryAt: 1 } });
+      marks[file].retryAt = 1;
     });
     expect(r.writes.length).toBe(2);
     expect(readState(r.stateFile)[file].offset).toBeGreaterThan(0);
   });
 
   // Makes a held window due, then polls again in the same poller.
-  const again = (r: Run, file: string) => () => {
-    const entry = readState(r.stateFile)[file];
-    if (entry.retryAt) presetState(r.stateFile, { [file]: { ...entry, retryAt: 1 } });
+  const again = (file: string) => (marks: Marks) => {
+    if (marks[file].retryAt) marks[file].retryAt = 1;
   };
 
   it('writes that are refused are given up after 10, with one error', async () => {
     const r = setup();
     const file = writeFile(r.home, 's1', 2);
     r.persistImpl = (facts) => { throw new FactsNotStoredError(facts, { why: 'refused' }); };
-    await r.poll(1, PERSIST_MAX_REFUSALS + 3, again(r, file));
+    await r.poll(1, PERSIST_MAX_REFUSALS + 3, again(file));
     expect(PERSIST_MAX_REFUSALS).toBe(10);
     expect(r.writes.length).toBe(10);
     expect(r.calls.length).toBe(1);
@@ -285,7 +293,7 @@ describe('outage retry', () => {
     const r = setup();
     const file = writeFile(r.home, 's1', 2);
     r.persistImpl = (facts) => { throw new FactsNotStoredError(facts, { why, retryAfterS: 60 }); };
-    await r.poll(1, PERSIST_MAX_REFUSALS + 3, again(r, file));
+    await r.poll(1, PERSIST_MAX_REFUSALS + 3, again(file));
     expect(r.writes.length).toBe(PERSIST_MAX_REFUSALS + 3);
     expect(r.errors).toEqual([]);
     expect(readState(r.stateFile)[file].offset).toBe(0);
@@ -327,7 +335,7 @@ describe('outage retry', () => {
     const file = writeFile(r.home, 's1', 2);
     oneUnconfirmed(r);
     r.isStored = async () => true;
-    await r.poll(1, 2, again(r, file));
+    await r.poll(1, 2, again(file));
     expect(r.lookups).toEqual(['id-two']);
     expect(r.writes).toEqual([['two', 'three'], ['three']]);
   });
@@ -336,7 +344,7 @@ describe('outage retry', () => {
     const r = setup();
     const file = writeFile(r.home, 's1', 2);
     oneUnconfirmed(r);
-    await r.poll(1, 2, again(r, file));
+    await r.poll(1, 2, again(file));
     expect(r.lookups).toEqual(['id-two']);
     expect(r.writes).toEqual([['two', 'three'], ['two', 'three']]);
     expect(readState(r.stateFile)[file].offset).toBeGreaterThan(0);
@@ -348,7 +356,7 @@ describe('outage retry', () => {
     oneUnconfirmed(r);
     r.isStored = async () => { throw new Error('read refused'); };
     const before = Date.now();
-    await r.poll(1, 3, again(r, file));
+    await r.poll(1, 3, again(file));
     expect(r.lookups).toEqual(['id-two', 'id-two']);
     expect(r.writes.length).toBe(1);
     expect(readState(r.stateFile)[file]).toMatchObject({ offset: 0 });
@@ -360,25 +368,24 @@ describe('outage retry', () => {
     const file = writeFile(r.home, 's1', 2);
     r.persistImpl = (facts) => { throw new FactsNotStoredError(facts, { why: 'other' }, new Map([[facts[0], 'id-a']])); };
     r.isStored = async () => true;
-    await r.poll(1, 2, again(r, file));
+    await r.poll(1, 2, again(file));
     expect(r.writes.length).toBe(1);
     expect(readState(r.stateFile)[file]).toEqual({ offset: fs.statSync(file).size, turnsAccum: 0 });
   });
 
   /** As `again`, and the facts have been waiting for `ms`. */
-  const aged = (r: Run, file: string, ms: number) => () => {
-    const entry = readState(r.stateFile)[file] as any;
+  const aged = (file: string, ms: number) => (marks: Marks) => {
+    const entry = marks[file];
     if (!entry.waiting) return;
-    presetState(r.stateFile, {
-      [file]: { ...entry, retryAt: 1, waiting: { ...entry.waiting, since: Date.now() - ms } },
-    });
+    entry.retryAt = 1;
+    entry.waiting.since = Date.now() - ms;
   };
 
   it.each(['quota', 'busy', 'other'] as const)('a write not made (%s) is given up after 24 hours', async (why) => {
     const r = setup();
     const file = writeFile(r.home, 's1', 2);
     r.persistImpl = (facts) => { throw new FactsNotStoredError(facts, { why }); };
-    await r.poll(1, 2, aged(r, file, HELD_MAX_MS));
+    await r.poll(1, 2, aged(file, HELD_MAX_MS));
     expect(HELD_MAX_MS).toBe(24 * 60 * 60 * 1000);
     expect(r.writes.length).toBe(1);
     expect(r.warns.filter((w) => w.includes('gave up'))).toEqual([
@@ -391,7 +398,7 @@ describe('outage retry', () => {
     const r = setup();
     const file = writeFile(r.home, 's1', 2);
     r.persistImpl = () => { if (r.writes.length === 1) throw new Error('relay down'); };
-    await r.poll(1, 2, aged(r, file, HELD_MAX_MS - 60_000));
+    await r.poll(1, 2, aged(file, HELD_MAX_MS - 60_000));
     expect(r.writes.length).toBe(2);
   });
 
@@ -485,6 +492,7 @@ describe('window slicing, stage isolation, reentrancy, truncation', () => {
     const r = setup();
     const file = path.join(sessionsDir(r.home), 'big.trajectory.jsonl');
     fs.writeFileSync(file, '');
+    markAtBeginning(r.home, file);
     const big = 'x'.repeat(2500);
     const lines: string[] = [];
     for (let i = 1; i <= 10; i++) {
@@ -540,9 +548,9 @@ describe('window slicing, stage isolation, reentrancy, truncation', () => {
       if (r.writes.length === 1) throw new FactsNotStoredError([{ text: 'two', importance: 0.8 }]);
     };
     let offsetWhileHeld = -1;
-    await r.poll(1, 2, () => {
+    await r.poll(1, 2, (marks) => {
       offsetWhileHeld = readState(r.stateFile)[file].offset;
-      presetState(r.stateFile, { [file]: { offset: 0, turnsAccum: 0, persistRetries: 1, retryAt: 1 } });
+      marks[file] = { offset: 0, turnsAccum: 0, persistRetries: 1, retryAt: 1 };
     });
     expect(offsetWhileHeld).toBe(0);
     expect(r.writes).toEqual([['one', 'two'], ['two']]);
@@ -563,21 +571,23 @@ describe('window slicing, stage isolation, reentrancy, truncation', () => {
     expect(r.calls.length).toBe(1);
   });
 
-  it('a file that shrank below the stored offset restarts from 0', async () => {
+  it('a mark behind the end of the file goes to the end: old text is not read again', async () => {
     const r = setup();
     const file = writeFile(r.home, 's1', 2);
     presetState(r.stateFile, { [file]: { offset: 999_999, turnsAccum: 0, outageRetries: 2, retryAt: 1 } });
     await r.poll();
-    expect(r.calls.length).toBe(0);
-    expect(readState(r.stateFile)[file]).toEqual({ offset: 0, turnsAccum: 0 });
+    expect(readState(r.stateFile)[file]).toEqual({ offset: fs.statSync(file).size, turnsAccum: 0 });
+    appendTurns(file, 3, 4);
     await r.poll();
     expect(r.calls.length).toBe(1);
+    expect(r.calls[0].messages[0].content).toBe('user 3');
   });
 
   it('an oversized single message is sent budget-sized and logged as a warning', async () => {
     const r = setup();
     const file = path.join(sessionsDir(r.home), 'huge.trajectory.jsonl');
     fs.writeFileSync(file, '');
+    markAtBeginning(r.home, file);
     fs.appendFileSync(file, [
       JSON.stringify({ type: 'prompt.submitted', data: { prompt: 'z'.repeat(30_000) } }),
       JSON.stringify({ type: 'model.completed', data: { assistantTexts: ['ok'] } }),

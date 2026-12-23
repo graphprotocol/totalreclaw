@@ -235,8 +235,11 @@ describe('trajectory-poller (ported from skill/plugin)', () => {
     {
       const stateFile = path.join(TMP, 'corrupt-state.json');
       fs.writeFileSync(stateFile, 'this is not json');
+      const origHomedir = os.homedir;
+      (os as unknown as { homedir: () => string }).homedir = () => path.join(TMP, 'empty-home');
       const loaded = loadState(stateFile, silentLogger);
-      assertEq(loaded, {}, 'loadState: corrupt file returns empty state (warns + recovers)');
+      (os as unknown as { homedir: () => string }).homedir = origHomedir;
+      assertEq(loaded, {}, 'loadState: corrupt file and no chats returns empty state (warns + recovers)');
     }
 
     // -------------------------------------------------------------------
@@ -328,6 +331,9 @@ describe('trajectory-poller (ported from skill/plugin)', () => {
       }
       lines.push(JSON.stringify({ type: 'session.ended' }));
       fs.writeFileSync(file, lines.join('\n') + '\n');
+      // A chat that the reader already knows: without a mark it would start at its end.
+      const stateFile = path.join(home, '.totalreclaw', 'extract-state.json');
+      saveState(stateFile, { ...loadState(stateFile, silentLogger), [file]: { offset: 0, turnsAccum: 0 } }, silentLogger);
       return file;
     }
 

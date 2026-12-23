@@ -5,6 +5,8 @@
 **Needs `@totalreclaw/core` 2.9.0-rc.3 or later** (the complete-forget functions); `package.json` requires it.
 
 ### Fixed
+- **Only one program at a time reads the session files (part of #1035).** Several MCP servers on one machine read the same OpenClaw chats and wrote the same `~/.totalreclaw/extract-state.json`, so a chat could be saved twice, and one server could give up the waiting facts of another. One server now holds a lock; another takes over when it is gone. The OpenClaw plugin does not use the lock yet.
+- **A damaged `extract-state.json` no longer stops the automatic capture or makes it read old chats again.** The file is checked, written in one step and private (0600); chats without a usable mark continue from their end.
 - **Text with a broken character is stored in a clean form** in the list of forgotten memories (#934).
 
 ### Security

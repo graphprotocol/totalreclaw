@@ -1,0 +1,299 @@
+/**
+ * The reader of the session files: which chats are read after a start, and that
+ * two programs on one machine never read the same message.
+ */
+import { spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { startTrajectoryPoller, type TrajectoryPollerDeps } from '../src/trajectory-poller';
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** A pid that no process has (above the largest pid of Linux and macOS). */
+const NO_PID = 2 ** 22 + 1;
+
+let home: string;
+let stateFile: string;
+let lockFile: string;
+const origHomedir = os.homedir;
+
+beforeEach(() => {
+  home = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-reader-'));
+  stateFile = path.join(home, '.totalreclaw', 'extract-state.json');
+  lockFile = path.join(home, '.totalreclaw', 'extract-state.lock');
+  (os as unknown as { homedir: () => string }).homedir = () => home;
+});
+afterEach(() => {
+  (os as unknown as { homedir: () => string }).homedir = origHomedir;
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+/** Append turns `from`..`to` to the chat `id`; returns the user messages. */
+function chat(id: string, from: number, to: number): string[] {
+  const dir = path.join(home, '.openclaw', 'agents', 'main', 'sessions');
+  fs.mkdirSync(dir, { recursive: true });
+  const texts: string[] = [];
+  let lines = '';
+  for (let i = from; i <= to; i++) {
+    texts.push(`${id} message ${i}`);
+    // Real lines carry the time of the event.
+    const ts = new Date().toISOString();
+    lines += `${JSON.stringify({ type: 'prompt.submitted', ts, data: { prompt: `${id} message ${i}` } })}\n`;
+    lines += `${JSON.stringify({ type: 'model.completed', data: { assistantTexts: ['ok'] } })}\n`;
+  }
+  fs.appendFileSync(path.join(dir, `${id}.trajectory.jsonl`), lines);
+  return texts;
+}
+
+describe('which chats are read', () => {
+  let read: string[];
+  let paired: boolean;
+  const handles: Array<ReturnType<typeof startTrajectoryPoller>> = [];
+
+  beforeEach(() => {
+    read = [];
+    paired = true;
+  });
+  afterEach(() => {
+    for (const handle of handles.splice(0)) handle.stop();
+  });
+
+  const start = () => {
+    const deps: TrajectoryPollerDeps = {
+      logger: { info: () => {}, warn: () => {}, error: () => {} },
+      ensureInitialized: async () => {},
+      isPairingPending: () => !paired,
+      isImportActive: () => false,
+      getExtractInterval: () => 1,
+      getMaxFactsPerExtraction: () => 10,
+      isDedupEnabled: () => false,
+      getDedupCandidates: async () => [],
+      runExtraction: async (messages) => {
+        read.push(...messages.filter((m) => m.role === 'user').map((m) => m.content));
+        return [];
+      },
+      filterByImportance: (facts) => ({ kept: facts, dropped: 0 }),
+      persistFacts: async (facts) => facts.length,
+      isStored: async () => false,
+    };
+    const handle = startTrajectoryPoller(deps, { pollIntervalMs: 3_600_000, stateFile });
+    handles.push(handle);
+    return handle;
+  };
+  /** One poll reads at most one chat. */
+  const polls = async (handle: ReturnType<typeof start>, count = 4) => {
+    await sleep(5); // a chat written before the first poll is older than the start
+    for (let i = 0; i < count; i++) await handle.pollOnce();
+  };
+  /** The program is gone without a stop: its lock stays, with a pid that nobody has. */
+  const crash = () => {
+    fs.writeFileSync(lockFile, JSON.stringify({ pid: NO_PID, token: 'gone', since: 0 }));
+    const then = new Date(Date.now() - 4 * 60_000);
+    fs.utimesSync(lockFile, then, then);
+  };
+
+  it('a chat from before the first start stays out; one that appears later is read from its beginning', async () => {
+    chat('old', 1, 2);
+    const poller = start();
+    await polls(poller);
+    const fresh = chat('new', 1, 2);
+    await polls(poller);
+    expect(read).toEqual(fresh);
+  });
+
+  it('a new chat gets its mark at the poll that sees it, also below the turn limit', async () => {
+    const poller = start();
+    await polls(poller, 1);
+    const dir = path.join(home, '.openclaw', 'agents', 'main', 'sessions');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'half.trajectory.jsonl');
+    fs.writeFileSync(file, `${JSON.stringify({ type: 'prompt.submitted', ts: new Date().toISOString(), data: { prompt: 'hello' } })}\n`);
+    await polls(poller, 1);
+    expect(JSON.parse(fs.readFileSync(stateFile, 'utf-8'))[file]).toEqual({ offset: 0, turnsAccum: 0 });
+  });
+
+  it('after a normal stop, a chat that appeared before the stop is read; one from the time off is not', async () => {
+    chat('known', 1, 1);
+    const first = start();
+    await polls(first);
+    const late = chat('late', 1, 2);
+    first.stop();
+    chat('while-off', 1, 2);
+    const meanwhile = chat('known', 2, 2);
+    // Off for a day: the files are older, the marks decide.
+    await polls(start());
+    expect(read.sort()).toEqual([...late, ...meanwhile].sort());
+  });
+
+  it('after a crash, the program that takes over starts: unmarked chats at their end, marked ones at the mark', async () => {
+    chat('known', 1, 1);
+    await polls(start());
+    crash();
+    chat('unseen', 1, 2);
+    const meanwhile = chat('known', 2, 2);
+    await polls(start());
+    expect(read).toEqual(meanwhile);
+  });
+
+  it('chats from the time without pairing stay out; one that appears after pairing is read', async () => {
+    const poller = start();
+    await polls(poller, 1);
+    paired = false;
+    await polls(poller, 1);
+    expect(fs.existsSync(lockFile)).toBe(false);
+    chat('unpaired', 1, 2);
+    paired = true;
+    await polls(poller);
+    const later = chat('later', 1, 2);
+    await polls(poller);
+    expect(read).toEqual(later);
+  });
+
+  it('a program that does not hold the lock reads nothing and writes nothing', async () => {
+    await polls(start(), 1);
+    const second = start();
+    chat('new', 1, 2);
+    const before = fs.readFileSync(lockFile, 'utf-8');
+    await polls(second);
+    expect(read).toEqual([]);
+    expect(fs.readFileSync(lockFile, 'utf-8')).toBe(before);
+  });
+
+  it('a holder that lost the lock during the model call stores nothing and leaves the state file', async () => {
+    let stored = 0;
+    const deps: TrajectoryPollerDeps = {
+      logger: { info: () => {}, warn: () => {}, error: () => {} },
+      ensureInitialized: async () => {},
+      isPairingPending: () => false,
+      isImportActive: () => false,
+      getExtractInterval: () => 1,
+      getMaxFactsPerExtraction: () => 10,
+      isDedupEnabled: () => false,
+      getDedupCandidates: async () => [],
+      runExtraction: async () => {
+        fs.writeFileSync(lockFile, JSON.stringify({ pid: process.pid, token: 'other', since: 0 }));
+        return [{ text: 'a fact', importance: 8 }];
+      },
+      filterByImportance: (facts) => ({ kept: facts, dropped: 0 }),
+      persistFacts: async (facts) => (stored += facts.length),
+      isStored: async () => false,
+    };
+    const handle = startTrajectoryPoller(deps, { pollIntervalMs: 3_600_000, stateFile });
+    handles.push(handle);
+    await handle.pollOnce();
+    chat('new', 1, 2);
+    await handle.pollOnce();
+    expect(stored).toBe(0);
+    const marks = JSON.parse(fs.readFileSync(stateFile, 'utf-8'));
+    expect(Object.values(marks)).toEqual([{ offset: 0, turnsAccum: 0 }]);
+  });
+});
+
+describe('a state file that cannot be written', () => {
+  it('stops the model calls until a save works', async () => {
+    let calls = 0;
+    const deps: TrajectoryPollerDeps = {
+      logger: { info: () => {}, warn: () => {}, error: () => {} },
+      ensureInitialized: async () => {},
+      isPairingPending: () => false,
+      isImportActive: () => false,
+      getExtractInterval: () => 1,
+      getMaxFactsPerExtraction: () => 10,
+      isDedupEnabled: () => false,
+      getDedupCandidates: async () => [],
+      runExtraction: async () => {
+        calls++;
+        return [];
+      },
+      filterByImportance: (facts) => ({ kept: facts, dropped: 0 }),
+      persistFacts: async (facts) => facts.length,
+      isStored: async () => false,
+    };
+    const handle = startTrajectoryPoller(deps, { pollIntervalMs: 3_600_000, stateFile });
+    try {
+      await handle.pollOnce();
+      fs.mkdirSync(stateFile); // nothing can be renamed over a folder
+      chat('a', 1, 2);
+      chat('b', 1, 2);
+      await handle.pollOnce();
+      await handle.pollOnce();
+      expect(calls).toBe(0);
+      fs.rmdirSync(stateFile);
+      await handle.pollOnce();
+      expect(calls).toBe(1);
+    } finally {
+      handle.stop();
+    }
+  });
+});
+
+describe('two real processes', () => {
+  const running: ChildProcess[] = [];
+  let log: string;
+  beforeEach(() => {
+    log = path.join(home, 'stored.log');
+  });
+  afterEach(() => {
+    for (const child of running.splice(0)) child.kill('SIGKILL');
+  });
+
+  const start = (): ChildProcess => {
+    const child = spawn(process.execPath, [path.join(__dirname, 'helpers', 'poller-process.cjs'), stateFile, log], {
+      env: { ...process.env, HOME: home },
+      stdio: 'ignore',
+    });
+    running.push(child);
+    return child;
+  };
+  const stored = () =>
+    (fs.existsSync(log) ? fs.readFileSync(log, 'utf-8').split('\n').filter(Boolean) : []).map((line) => {
+      const [pid, text] = line.split('\t');
+      return { pid: Number(pid), text };
+    });
+  const until = async (count: number) => {
+    for (let i = 0; i < 800 && stored().length < count; i++) await sleep(25);
+    await sleep(600); // long enough for a second copy to appear
+  };
+  /** Two processes, one of them with the lock. */
+  const two = async () => {
+    start();
+    start();
+    for (let i = 0; i < 400 && !fs.existsSync(lockFile); i++) await sleep(25);
+    await sleep(800); // the other one has started and waits
+  };
+
+  it('no message is extracted twice', async () => {
+    await two();
+    const texts = ['s1', 's2', 's3', 's4'].flatMap((id) => chat(id, 1, 2));
+    await until(texts.length);
+    texts.push(...chat('s1', 3, 4), ...chat('s2', 3, 3));
+    await until(texts.length);
+    expect(stored().map((s) => s.text).sort()).toEqual(texts.sort());
+    expect(new Set(stored().map((s) => s.pid)).size).toBe(1);
+  }, 60_000);
+
+  it('a killed holder is replaced, and a finished chat stays finished', async () => {
+    await two();
+    const old = chat('s1', 1, 2);
+    await until(old.length);
+    const holder = JSON.parse(fs.readFileSync(lockFile, 'utf-8')).pid;
+    const other = running.find((c) => c.pid !== holder)!;
+    running.find((c) => c.pid === holder)!.kill('SIGKILL');
+    for (let i = 0; i < 400 && JSON.parse(fs.readFileSync(lockFile, 'utf-8')).pid !== other.pid; i++) await sleep(25);
+    await sleep(200);
+    const fresh = chat('s2', 1, 2);
+    await until(old.length + fresh.length);
+    expect(stored().map((s) => s.text).sort()).toEqual([...old, ...fresh].sort());
+    expect(stored().filter((s) => fresh.includes(s.text)).every((s) => s.pid === other.pid)).toBe(true);
+  }, 60_000);
+
+  it('a normal end by signal gives the lock up', async () => {
+    const child = start();
+    for (let i = 0; i < 400 && !fs.existsSync(lockFile); i++) await sleep(25);
+    await sleep(200);
+    child.kill('SIGTERM');
+    const code = await new Promise((resolve) => child.on('exit', (_c, signal) => resolve(signal)));
+    expect(code).toBe('SIGTERM');
+    expect(fs.existsSync(lockFile)).toBe(false);
+  }, 60_000);
+});
