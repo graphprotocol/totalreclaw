@@ -20,9 +20,25 @@ type Core = { wrapRecallContext: (itemsJson: string, nowUnix: bigint) => string 
 // Half a surrogate pair, which core cannot read, would drop the whole memory.
 const wellFormed = (s: string) => s.replace(/\p{Surrogate}/gu, '\ufffd');
 
+// The category keys the plugin writes; a stored blob can carry anything else.
+const CATEGORIES = new Set(['claim', 'fact', 'pref', 'dec', 'epi', 'goal', 'ctx', 'sum', 'rule']);
+
 function wrap(core: Core, items: RecallItem[]): string {
+  if (typeof core.wrapRecallContext !== 'function') {
+    // The hook logs the name, so the name says what is wrong.
+    const err = new Error('@totalreclaw/core has no wrapRecallContext');
+    err.name = 'CoreWithoutRecallWrapper';
+    throw err;
+  }
   return core.wrapRecallContext(
-    JSON.stringify(items.map((it) => ({ ...it, text: wellFormed(it.text) }))),
+    JSON.stringify(
+      items.map((it) => ({
+        category: CATEGORIES.has(it.category) ? it.category : 'claim',
+        text: wellFormed(it.text),
+        // Core takes whole seconds only.
+        created_at: Math.floor(it.created_at) || 0,
+      })),
+    ),
     BigInt(Math.floor(Date.now() / 1000)),
   );
 }

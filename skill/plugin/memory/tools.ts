@@ -735,6 +735,8 @@ export function createMemorySaveTool(store: TrMemorySaveFn): AgentToolLike {
             ? `Saved ${result.stored} memor${result.stored === 1 ? 'y' : 'ies'} to the encrypted vault.`
             : result.message ?? 'Nothing was written.';
         return jsonResult({
+          // The answer quotes a stored memory.
+          ...(result.details?.existing_text !== undefined ? RECALL_MARKS : {}),
           ok: result.ok,
           stored: result.stored,
           ...(result.action ? { action: result.action } : {}),

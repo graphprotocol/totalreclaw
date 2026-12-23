@@ -222,6 +222,7 @@ assert.equal(lastReadArgs!.lines, 10, 'lines is forwarded');
 // Return shape: AgentToolResult with the memory-core get payload shape
 // { path, text, truncated?, from?, lines?, nextFrom? }.
 const getPayload = JSON.parse(getResult.content[0].text);
+assert.deepEqual(Object.keys(getPayload).slice(0, 2), ['source', 'note']);
 assert.equal(getPayload.path, 'totalreclaw://facts/f1');
 assert.equal(typeof getPayload.text, 'string');
 assert.ok(getPayload.text.length > 0, 'get payload has non-empty text');

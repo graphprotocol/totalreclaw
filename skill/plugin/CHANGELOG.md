@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- **Recalled memories are marked as data, not instructions (#924).** The automatic recall block and the memory digest are wrapped, one line per memory, and `memory_search` / `memory_get` answers start with `source` and `note`. This lowers the risk of injected text; it does not stop it.
+- **Recalled memories are marked as data, not instructions (#924).** The automatic recall block and the memory digest are wrapped, one line per memory, and `memory_search` / `memory_get` answers, and `memory_save` answers that quote a stored memory, start with `source` and `note`. The memory manager OpenClaw gets marks its results too. This lowers the risk of injected text; it does not stop it.
 - **Automatic recall works again (#1016).** Two faults stopped it. OpenClaw 2026.11 and 2026.12 no longer have the `before_agent_start` hook the plugin used, so there was no automatic recall, digest, welcome or allowance notice; it now uses `before_prompt_build`, which 2026.5.5 and 2026.6.11 also have. And on every version, a recall that found memories failed with `getSmartImportWasm is not defined` (also in 3.4.5 and 3.5.0-rc.1); a test now fails on any undefined name.
   - The search runs on every turn. The memory digest no longer replaces it: a new account saw "No memories stored yet" for up to 24 h, and facts newer than the digest were not recalled. A digest with facts is put in front of the results on the first turn of a session.
   - When the hook fires again for the same run, the same block is returned for up to five minutes, so recall runs once and one-time notices are used once. This needs a run id or message id from OpenClaw. A run whose search failed searches again.
@@ -34,7 +34,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Dependencies
 
-- **`@totalreclaw/core` → `^2.8.0`**, for the same-fact judge functions (rc.1) and the query stop-word filter (rc.3).
+- **`@totalreclaw/core` → `2.9.0-rc.2`**, for the recall wrapper. `2.8.0` brought the same-fact judge functions (rc.1) and the query stop-word filter (rc.3).
 - **`@totalreclaw/core` 2.6.0-rc.1 → 2.7.0.** Outputs verified byte-identical; `liveDecayScore` stays a local copy.
 
 ### Changed
