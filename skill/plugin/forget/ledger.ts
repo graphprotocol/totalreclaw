@@ -13,7 +13,7 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
-import { chmodSync, closeSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, existsSync } from 'node:fs';
+import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { ForgottenList, readable, type ForgottenEntry } from './guard.js';
 
@@ -21,11 +21,12 @@ const ROLE = 'forget-ledger';
 /** The same limit as Hermes: past it the oldest entries leave the list. */
 const MAX_ENTRIES = 500;
 const LOCK_STALE_MS = 10_000;
-const LOCK_TRIES = 20;
+// The waits block the only thread: kept short.
+const LOCK_TRIES = 5;
 const LOCK_WAIT_MS = 10;
 const SAVE_TRIES = 3;
 const BUSY_PAUSE_MS = 5_000;
-const REREAD_WAIT_MS = 100;
+const REREAD_WAIT_MS = 20;
 const RETRY_BLOCKED_MS = 5_000;
 const NO_READ_WARNING =
   'TotalReclaw: the list of forgotten memories cannot be read. The facts in it are not checked.';
@@ -42,6 +43,62 @@ export interface LocalFileCore {
   sealLocalFile(key: string, role: string, owner: string, plaintext: Uint8Array): Uint8Array;
   openLocalFile(key: string, role: string, owner: string, data: Uint8Array): Uint8Array;
   localFileVersion(data: Uint8Array): number | undefined;
+}
+
+/** Make a rename durable; not every system can sync a folder. */
+function syncDir(dir: string): void {
+  try {
+    const fd = openSync(dir, 'r');
+    try {
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    // the file itself is synced
+  }
+}
+
+/** What a forget answers about the saved list. */
+export interface ForgetListState {
+  /** False when something is not on the disk. */
+  saved: boolean;
+  /** Entries this forget pushed off the full list. */
+  dropped: number;
+  /** An older list was set aside and is not checked. */
+  partly: boolean;
+}
+
+const NOT_SAVED = 'The list of forgotten memories could not be saved, so this memory can be saved again later. Tell the user.';
+
+type ListReport = { list_saved?: false; list_dropped?: number; list_partly_unreadable?: true };
+
+/** `ledgerNote`: core's sentence for a removal that is done but not listed. */
+export function withListState<R extends { deleted?: boolean; complete?: boolean; reason?: string; user_note?: string; next_step?: string }>(
+  report: R, state: ForgetListState, ledgerNote: (deleted: boolean) => string,
+): R & ListReport {
+  const out: R & ListReport = { ...report };
+  const then = (text: string) => [out.next_step, text].filter(Boolean).join(' ');
+  if (state.dropped > 0) {
+    out.list_dropped = state.dropped;
+    out.next_step = then(`The forget list is full: tell the user that the ${state.dropped} oldest `
+      + 'forgotten memories can be saved again from a later conversation.');
+  }
+  if (!state.saved) {
+    out.list_saved = false;
+    if (out.complete) {
+      out.complete = false;
+      out.reason = 'ledger';
+      out.user_note = ledgerNote(!!out.deleted);
+    } else {
+      out.user_note = [out.user_note, NOT_SAVED].filter(Boolean).join(' ');
+    }
+  } else if (state.partly) {
+    out.list_partly_unreadable = true;
+    out.next_step = then('An older list of forgotten memories cannot be read: tell the user that memories '
+      + 'forgotten earlier can be saved again.');
+  }
+  return out;
 }
 
 /** Core refuses a whole list over one bad entry: keep it in a readable form. */
@@ -68,6 +125,7 @@ export class SharedForgottenList extends ForgottenList {
   /** After a lock that stayed busy: no more waiting on it for a while. */
   private busyUntil = 0;
   private warned = false;
+  private setAsideHere = false;
   private tried = '';
   private retryAt = 0;
   /** Entries this process's saves took off the full list. */
@@ -170,6 +228,7 @@ export class SharedForgottenList extends ForgottenList {
     if (!this.fileBytes()?.equals(data)) return;
     chmodSync(this.path, 0o600);
     renameSync(this.path, aside);
+    this.setAsideHere = true;
     this.blocked = false;
     this.extra = {};
     this.cache = { stamp: '-', entries: [] };
@@ -234,7 +293,14 @@ export class SharedForgottenList extends ForgottenList {
         );
         const tmp = `${this.path}.${randomBytes(8).toString('hex')}.tmp`;
         try {
-          writeFileSync(tmp, sealed, { mode: 0o600 });
+          // On the disk before the rename: a power loss must not leave an empty list.
+          const fd = openSync(tmp, 'w', 0o600);
+          try {
+            writeFileSync(fd, sealed);
+            fsyncSync(fd);
+          } finally {
+            closeSync(fd);
+          }
         } catch (err) {
           unlinkSync(tmp);
           throw err;
@@ -248,6 +314,7 @@ export class SharedForgottenList extends ForgottenList {
           continue;
         }
         renameSync(tmp, this.path);
+        syncDir(dirname(this.path));
         this.warned = false;
         this.dropped += entries.length - kept.length;
         this.cache = { stamp, entries: kept };
@@ -272,7 +339,18 @@ export class SharedForgottenList extends ForgottenList {
     return this.changes.size > 0;
   }
 
-  /** True when some forgotten facts cannot be read from disk. */
+  /** True when the list in use now cannot be read, so it is not written either. */
+  get blockedNow(): boolean {
+    this.stored();
+    return this.blocked;
+  }
+
+  /** As `blockedNow`, or this process set the list aside: saves say so. */
+  get cannotRead(): boolean {
+    return this.blockedNow || this.setAsideHere;
+  }
+
+  /** True when some forgotten facts cannot be read from disk, also older ones. */
   get unreadable(): boolean {
     this.stored();
     if (this.blocked) return true;

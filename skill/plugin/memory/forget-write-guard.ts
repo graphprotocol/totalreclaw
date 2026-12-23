@@ -386,7 +386,7 @@ export function guardedStore(
   const save: TrMemorySaveFn = async (input) => {
     await account.ensureInit(); // before this, there is no list to read
     const forgotten = list();
-    if (forgotten && (forgotten as Partial<SharedForgottenList>).unreadable) {
+    if (forgotten && (forgotten as Partial<SharedForgottenList>).cannotRead) {
       const result = await ask(forgotten, input);
       return { ...result, details: { ...result.details, forgotten_check: CHECK_OFF } };
     }

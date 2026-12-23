@@ -8,8 +8,25 @@ import { ForgottenList, type ForgottenEntry } from './guard.js';
 import type { SharedForgottenList } from './ledger.js';
 
 export class AccountForgottenList extends ForgottenList {
-  constructor(private readonly account: () => SharedForgottenList | null) {
+  private failed = false;
+
+  constructor(private readonly open: () => SharedForgottenList | null) {
     super();
+  }
+
+  /** A list that cannot be opened stops no save: memory only, and it says so. */
+  private account(): SharedForgottenList | null {
+    try {
+      const list = this.open();
+      this.failed = false;
+      return list;
+    } catch (err) {
+      if (!this.failed) {
+        console.error(`[forget] the list of forgotten memories cannot be opened (${err instanceof Error ? err.name : 'error'})`);
+      }
+      this.failed = true;
+      return null;
+    }
   }
 
   /** False when the id was already listed. */
@@ -42,15 +59,22 @@ export class AccountForgottenList extends ForgottenList {
     super.clear();
   }
 
-  /** True when nothing waits to be saved and all of the file can be read. */
+  /** True when nothing waits to be saved and the list in use can be read. */
   isSaved(): boolean {
     const saved = this.account();
-    return !saved || (saved.flush() && !saved.unreadable);
+    return !this.failed && (!saved || (saved.flush() && !saved.blockedNow));
   }
 
-  /** True when some forgotten memories cannot be read from disk. */
+  /** True when a save could not be checked against the whole list. */
+  get cannotRead(): boolean {
+    const saved = this.account();
+    return this.failed || (saved?.cannotRead ?? false);
+  }
+
+  /** True when some forgotten memories cannot be read from disk, also older ones. */
   get unreadable(): boolean {
-    return this.account()?.unreadable ?? false;
+    const saved = this.account();
+    return this.failed || (saved?.unreadable ?? false);
   }
 
   /** Entries this process took off the full list. */
@@ -66,7 +90,7 @@ const CHECK_OFF =
 
 /** A save goes on when the list cannot be read; the answer says so. */
 export function withForgottenCheck<R extends ToolAnswer>(answer: R, list: AccountForgottenList): R {
-  if (!list.unreadable) return answer;
+  if (!list.cannotRead) return answer;
   const [first, ...rest] = answer.content;
   const body = JSON.parse(first.text) as Record<string, unknown>;
   return { ...answer, content: [{ ...first, text: JSON.stringify({ ...body, forgotten_check: CHECK_OFF }) }, ...rest] };

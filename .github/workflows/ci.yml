@@ -141,6 +141,10 @@ jobs:
           node-version: '22'
       - name: Run guard tests
         run: node --test scripts/check-url-binding.test.cjs
+      # Here because this job always runs: a change under mcp/ alone would
+      # otherwise leave the generated copy in the plugin stale (#934).
+      - name: Forget sources in step with mcp/
+        run: node skill/scripts/sync-forget.mjs --check
 
   client-tests:
     name: Client Tests (TypeScript)

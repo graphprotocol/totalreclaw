@@ -146,7 +146,7 @@ import {
 import { blockedDebriefItem, parseAllowSensitive, screenDebrief, screenExplicit, sensitiveStored, confirmations } from './pii.js';
 import { ForgottenGate, checkWrite, mayForget, mustDrop } from './forget/guard.js';
 import { AccountForgottenList, withForgottenCheck } from './forget/account-list.js';
-import { sharedForgottenList, type LocalFileCore, type SharedForgottenList } from './forget/ledger.js';
+import { sharedForgottenList, withListState, type LocalFileCore, type SharedForgottenList } from './forget/ledger.js';
 import { batchFailure, isForgotten, prepareSummary, removalFailure, reportBatches, sendFactGroups, submitRewrite, writeFailure, type FactGroup, type FactResult, type SummaryDeps, type WriteFailure } from './forget/write-path.js';
 
 const FACT_TOO_LARGE = 'This fact is too long to store. Split it into shorter facts and save those.';
@@ -1666,6 +1666,9 @@ async function handleRememberSubgraph(
   const place = (r: (typeof results)[number]) => positions.get(r) ?? byFactId.get(r.fact_id) ?? 0;
   results.sort((a, b) => place(a) - place(b));
   const answers = mergeBlockedResults(results, blockedResults);
+  // The automatic capture answers nobody: one line, without text (#1075).
+  const leftOut = internalAuto ? results.filter((r) => r.action === 'skipped_forgotten').length : 0;
+  if (leftOut > 0) console.error(`[forget] left out ${leftOut} captured memories that state forgotten ones`);
 
   return {
     content: [{
@@ -2276,23 +2279,16 @@ async function handleForgetSubgraph(
       const { deleted, tombstonedTarget: _t, ...report } = result;
       // First: it saves what is waiting, which can take entries off the full list.
       const saved = list.isSaved();
-      const dropped = list.dropped - droppedBefore;
-      if (dropped > 0) {
-        Object.assign(report, {
-          list_dropped: dropped,
-          next_step: `${report.next_step ?? ''} The forget list is full: tell the user that the ${dropped} oldest `
-            + 'forgotten memories can be saved again from a later conversation.',
-        });
-      }
-      if (report.complete && !saved) {
-        Object.assign(report, {
-          complete: false, reason: 'ledger', user_note: forgetCore().forgetUserNote(deleted, 'ledger'),
-        });
-      }
+      const shown = withListState(
+        { deleted, ...report },
+        { saved, dropped: list.dropped - droppedBefore, partly: list.unreadable },
+        (gone) => forgetCore().forgetUserNote(gone, 'ledger'),
+      );
+      const { deleted: _d, ...answer } = shown;
       return respond({
         deleted_count: deleted ? 1 : 0,
         fact_ids: deleted ? [factId] : [],
-        ...report,
+        ...answer,
         ...forgetQuotaFields(result.reason, billingCache),
         ...forgetBusyFields(result.reason, result.retry_after),
         ...(indexed ? {} : { partial: true }),

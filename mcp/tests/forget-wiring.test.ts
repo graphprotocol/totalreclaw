@@ -106,7 +106,7 @@ describe('the shared forgotten list (#1075)', () => {
     const forget = body('handleForgetSubgraph');
     expect(forget).toContain('new AccountForgottenList(() => savedListOf(state))');
     expect(forget).toContain('const saved = list.isSaved();');
-    expect(forget).toContain("reason: 'ledger'");
+    expect(forget).toContain('withListState(');
   });
 });
 
