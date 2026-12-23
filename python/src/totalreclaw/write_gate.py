@@ -305,18 +305,31 @@ class RecentWriteLedger:
         self._entries: "OrderedDict[str, tuple[float, dict]]" = OrderedDict()
         self._forgotten: "OrderedDict[str, float]" = OrderedDict()
         # Ids with a removal that was tried and not confirmed; oldest first.
-        self._unsure: "OrderedDict[str, None]" = OrderedDict()
+        self._unsure: "OrderedDict[str, object]" = OrderedDict()
 
-    def mark_removal_unsure(self, fact_id: str) -> None:
+    def mark_removal_unsure(self, fact_id: str) -> Optional[object]:
         """A tombstone for ``fact_id`` is about to be sent. Until
         :meth:`forget` confirms it, the fact may disappear at any time, also
         while the vault still shows it. Kept for the life of the process: a
-        parked tombstone can be sent again much later."""
+        parked tombstone can be sent again much later.
+
+        Returns a token for :meth:`removal_not_sent` when this call set the
+        mark, ``None`` when an earlier removal had already set it."""
+        token = object()
         with self._lock:
+            fresh = fact_id not in self._unsure
             self._unsure.pop(fact_id, None)
-            self._unsure[fact_id] = None
+            self._unsure[fact_id] = token
             while len(self._unsure) > self._max:
                 self._unsure.popitem(last=False)
+        return token if fresh else None
+
+    def removal_not_sent(self, fact_id: str, token: Optional[object]) -> None:
+        """That removal ended before anything was sent. Clear the mark, unless
+        another removal of the same fact set it too."""
+        with self._lock:
+            if token is not None and self._unsure.get(fact_id) is token:
+                del self._unsure[fact_id]
 
     def removal_unsure(self, fact_id: str) -> bool:
         with self._lock:

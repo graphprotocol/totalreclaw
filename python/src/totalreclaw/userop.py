@@ -134,6 +134,8 @@ class NothingSentError(RuntimeError):
     again later. Callers that need to tell "nothing sent" from "maybe stored"
     catch this class (and :class:`UserOpAmbiguousError`)."""
 
+    nothing_sent = True
+
 
 class PredecessorPendingError(NothingSentError):
     """An earlier accepted op of this account is still unresolved, so a new
@@ -1806,6 +1808,8 @@ async def _submit_userop_once(
     key = sender.lower()
     lock = await _get_sender_lock(sender)
     await _acquire_sender_lock(lock, deadline)
+    # Attempts of this call the bundler holds, or may hold.
+    in_flight: list[_Attempt] = []
     try:
         async with httpx.AsyncClient(timeout=30.0) as http:
             if batch:
@@ -1819,7 +1823,6 @@ async def _submit_userop_once(
 
             await _settle_pending(http, ctx, deadline, lost_sink)
 
-            in_flight: list[_Attempt] = []
             pinned: Optional[int] = None
             gone_confirmed = False
             sends = 0
@@ -2102,6 +2105,10 @@ async def _submit_userop_once(
             if last_exc is not None:
                 raise last_exc
             raise WriteDeadlineError("The write could not be started; nothing was sent.")
+    except Exception as e:
+        if not in_flight:
+            e.nothing_sent = True  # nothing of this call can still be mined
+        raise
     finally:
         lock.release()
 
