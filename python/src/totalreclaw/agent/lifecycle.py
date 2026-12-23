@@ -1663,7 +1663,10 @@ def _apply_judged_write(
         client, existing_memories, in_batch, exclude_ids=claimed_old_ids,
     )
     try:
-        decision = run_sync(judge_write_decision(llm_config, fact.text, embedding, candidates, budget))
+        decision = run_sync(judge_write_decision(
+            llm_config, fact.text, embedding, candidates, budget,
+            is_stale=lambda pairs: bool(source_at and _stale_pair(source_at, pairs, candidates)),
+        ))
     except InterpreterShutdownError:
         raise
     except Exception as e:

@@ -140,6 +140,20 @@ pub fn wasm_parse_judge_answer(raw: &str) -> Result<String, JsError> {
     crate::same_fact_judge::parse_judge_answer_json(raw).map_err(|e| JsError::new(&e.to_string()))
 }
 
+/// The second question about an `UPDATE` verdict: JSON `{system, user}`.
+#[wasm_bindgen(js_name = "updateCheckPrompt")]
+pub fn wasm_update_check_prompt(existing: &str, candidate: &str) -> Result<String, JsError> {
+    crate::same_fact_judge::update_check_prompt_json(existing, candidate)
+        .map_err(|e| JsError::new(&e.to_string()))
+}
+
+/// Parse its reply. Returns JSON: `"CHANGED"`, `"COVERED"`, `"SEPARATE"` or
+/// `null`.
+#[wasm_bindgen(js_name = "parseUpdateCheck")]
+pub fn wasm_parse_update_check(raw: &str) -> Result<String, JsError> {
+    crate::same_fact_judge::parse_update_check_json(raw).map_err(|e| JsError::new(&e.to_string()))
+}
+
 /// Pick the pairs the LLM should judge for a new fact (auto mode).
 ///
 /// `candidatesJson`: JSON array of `{id, text, embedding?, pinned?, pending?}`.
