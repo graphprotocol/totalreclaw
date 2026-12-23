@@ -21,6 +21,19 @@ from .test_complete_forget_934 import (  # noqa: F401 - fixtures
 )
 
 
+@pytest.fixture(autouse=True)
+def _write_state():
+    """These tests run the real send code; its per-account state must not reach
+    other tests (the same account is used there)."""
+    def reset():
+        userop._reset_write_state_for_tests()
+        userop._reset_sender_locks_for_tests()
+        userop._reset_deployed_cache_for_tests()
+    reset()
+    yield
+    reset()
+
+
 def states(vault, word="scuba"):
     """Active rows (truth, not what the subgraph lists) that state the content."""
     return [i for i, r in vault.rows.items() if r["active"] and word in json.dumps(vault.open(i)).lower()]
@@ -47,22 +60,25 @@ class ChainVault:
 
 @pytest.fixture
 def chain(env, monkeypatch):
-    state, client, vault = env
-    w = World()
-    VirtualClock(monkeypatch, w)
-    acct = w.acct(SA)
-    acct.code_history.append((0, True)); acct.nonce_history.append((0, 5))
-    cv = ChainVault(vault, w)
-    real_q = vault.query_subgraph
+    # A context of its own: it is undone before ``env`` puts back what it
+    # patched, so its fake senders do not stay in place for later tests.
+    with monkeypatch.context() as m:
+        state, client, vault = env
+        w = World()
+        VirtualClock(m, w)
+        acct = w.acct(SA)
+        acct.code_history.append((0, True)); acct.nonce_history.append((0, 5))
+        cv = ChainVault(vault, w)
+        real_q = vault.query_subgraph
 
-    async def q(*a, **k):
-        w.tick(); cv.sync()
-        return await real_q(*a, **k)
-    client._relay.query_subgraph = q
-    monkeypatch.setattr(forget_op, "build_and_send_userop_batch", userop.build_and_send_userop_batch)
-    monkeypatch.setattr("totalreclaw.operations.build_and_send_userop", userop.build_and_send_userop)
-    monkeypatch.setattr("totalreclaw.operations.build_and_send_userop_batch", userop.build_and_send_userop_batch)
-    return state, client, vault, w, cv
+        async def q(*a, **k):
+            w.tick(); cv.sync()
+            return await real_q(*a, **k)
+        client._relay.query_subgraph = q
+        m.setattr(forget_op, "build_and_send_userop_batch", userop.build_and_send_userop_batch)
+        m.setattr("totalreclaw.operations.build_and_send_userop", userop.build_and_send_userop)
+        m.setattr("totalreclaw.operations.build_and_send_userop_batch", userop.build_and_send_userop_batch)
+        yield state, client, vault, w, cv
 
 
 def limit_quota(w, limit):
