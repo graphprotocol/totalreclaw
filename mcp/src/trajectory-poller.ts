@@ -54,7 +54,7 @@
  *   text free of trigger markers.
  */
 
-import { LLMNotConfiguredError, LLMTruncatedError } from './extraction/llm-client.js';
+import { LLMTruncatedError, LLMUpstreamOutageError, NoAnswerError } from './extraction/llm-client.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -88,7 +88,7 @@ export interface TrajectoryPollerDeps {
   /** True when the user has not paired yet — skip extraction. */
   isPairingPending: () => boolean;
 
-  /** False when no extraction model is configured. Asked at every poll. */
+  /** False when no extraction model is configured, or the provider refused it. Asked at every poll. */
   hasModel?: () => boolean;
 
   /** True when an import is mid-flight — skip to avoid re-import loops. */
@@ -152,12 +152,13 @@ export type ExtractedFactLike = {
  * message. `turnsAccum` is kept for state-file compatibility and is
  * always written as 0 now: turns are recounted from `offset` on every
  * poll, so an old file with a non-zero value still loads (and the value
- * is ignored). `outageRetries` / `retryAt` (epoch ms) are set while a
- * window waits for an LLM outage to clear.
+ * is ignored). `retryAt` (epoch ms) is set while a window waits for another
+ * try. `outageRetries` / `outageSince` count an outage, `failures` the other
+ * failed calls, `cutOffs` the replies cut off at a length limit.
  */
 export type PollerState = Record<
   string,
-  { offset: number; turnsAccum: number; outageRetries?: number; cutOffs?: number; persistRetries?: number; persistRefusals?: number;
+  { offset: number; turnsAccum: number; outageRetries?: number; outageSince?: number; failures?: number; cutOffs?: number; persistRetries?: number; persistRefusals?: number;
     retryAt?: number;
     /**
      * Set while facts of a window are not stored: since when, the mark once
@@ -195,12 +196,12 @@ export const HELD_MAX_MS = 24 * 60 * 60 * 1000;
 /** Wait before the next write after the monthly limit refused one. */
 export const QUOTA_WAIT_MS = 6 * 60 * 60 * 1000;
 
-/** Failed extraction attempts on one window before it is given up on. */
+/** Failed extraction calls on one window before it is given up on. An outage is not counted here: it gets 24 hours. */
 export const OUTAGE_MAX_RETRIES = 5;
 /** The same limit for a window whose reply was cut off. */
 export const CUT_OFF_MAX_RETRIES = 2;
 
-/** Wait before outage retry number `retries` (1-based): 2, 4, 8, 16 min, capped at 30. */
+/** Wait before extraction retry number `retries` (1-based): 2, 4, 8, 16 min, capped at 30. */
 export function outageBackoffMs(retries: number): number {
   return Math.min(120_000 * 2 ** (retries - 1), 1_800_000);
 }
@@ -564,7 +565,7 @@ export function startTrajectoryPoller(
           }
 
           extractionsThisPoll++;
-          const priorRetries = lastEntry.outageRetries ?? 0;
+          const failedBefore = (lastEntry.outageRetries ?? 0) + (lastEntry.failures ?? 0) + (lastEntry.cutOffs ?? 0);
 
           // Take a slice that fits ONE extraction prompt (extractFacts keeps only
           // ~12k chars and drops the rest). The offset moves only past the
@@ -587,42 +588,49 @@ export function startTrajectoryPoller(
             `extractd: ${path.basename(file)} -> ${turns}/${extractInterval} turns; running extraction (${batch.length} messages)`,
           );
           const existing = deps.isDedupEnabled() ? await deps.getDedupCandidates(20, batch) : [];
-          const mode = priorRetries > 0 || (lastEntry.cutOffs ?? 0) > 0 || batch.length > TURN_MODE_MAX_MESSAGES ? 'full' : 'turn';
+          const mode = failedBefore > 0 || batch.length > TURN_MODE_MAX_MESSAGES ? 'full' : 'turn';
           let rawFacts: ExtractedFactLike[];
           try {
             rawFacts = await deps.runExtraction(batch, mode, existing, undefined);
           } catch (err) {
-            // The model went away since the check: not a try, and the mark stays.
-            if (err instanceof LLMNotConfiguredError) continue;
-            // The extraction attempt failed (an LLM outage that outlasted the
-            // client's own retries). Do not consume the window: keep the offset
-            // and retry after a backoff, up to OUTAGE_MAX_RETRIES attempts.
-            // Only runExtraction is covered: dedup / filter / persist failures
-            // go to the poll-level catch and neither consume nor count a retry.
+            // No model, or one that was refused: that says nothing about the chat.
+            // Not a try, the mark stays, and hasModel() holds the next calls back.
+            if (err instanceof NoAnswerError && !err.counted) {
+              inFlight = null;
+              continue;
+            }
+            // The extraction attempt failed. Do not consume the window: keep the
+            // offset and retry after a backoff. An outage is tried for 24 hours,
+            // another failed call OUTAGE_MAX_RETRIES times. Only runExtraction is
+            // covered: dedup / filter / persist failures go to the per-file
+            // catch and neither consume nor count a retry.
             const errName = err instanceof Error ? err.name : 'Error';
             const base = path.basename(file);
-            // Cut-off replies are counted on their own: an outage before must not
-            // use up the two tries (#917).
+            // Each kind is counted on its own: an outage before must not use up
+            // the tries of a cut-off reply (#917) or of a failed call.
+            const outage = err instanceof LLMUpstreamOutageError;
             const cutOff = err instanceof LLMTruncatedError;
+            const outageRetries = (lastEntry.outageRetries ?? 0) + (outage ? 1 : 0);
+            const outageSince = lastEntry.outageSince ?? (outage ? Date.now() : undefined);
             const cutOffs = (lastEntry.cutOffs ?? 0) + (cutOff ? 1 : 0);
-            const retries = priorRetries + (cutOff ? 0 : 1);
-            const tries = cutOff ? cutOffs : retries;
+            const failures = (lastEntry.failures ?? 0) + (outage || cutOff ? 0 : 1);
+            const tries = outage ? outageRetries : cutOff ? cutOffs : failures;
             const limit = cutOff ? CUT_OFF_MAX_RETRIES : OUTAGE_MAX_RETRIES;
             if (!stillMine()) return;
-            if (tries >= limit) {
-              deps.logger.warn(
-                `extractd: ${base}: extraction failed ${tries} times in a row (${errName}); giving up on ${batch.length} messages`,
-              );
+            if (outage ? Date.now() - outageSince! >= HELD_MAX_MS : tries >= limit) {
+              const why = outage ? `an outage of 24 hours (${errName})` : `extraction failed ${tries} times in a row (${errName})`;
+              deps.logger.warn(`extractd: ${base}: ${why}; giving up on ${batch.length} messages`);
               state[file] = { offset: batchEnd, turnsAccum: 0 };
             } else {
               const waitMs = outageBackoffMs(tries);
               deps.logger.warn(
-                `extractd: ${base}: extraction failed (${errName}, attempt ${tries}/${limit}); keeping ${messages.length} messages, retry in ${Math.round(waitMs / 1000)}s`,
+                `extractd: ${base}: extraction failed (${errName}, attempt ${tries}${outage ? '' : `/${limit}`}); keeping ${messages.length} messages, retry in ${Math.round(waitMs / 1000)}s`,
               );
               state[file] = {
                 offset: lastEntry.offset,
                 turnsAccum: 0,
-                outageRetries: retries,
+                ...(outageRetries > 0 ? { outageRetries, outageSince } : {}),
+                ...(failures > 0 ? { failures } : {}),
                 ...(cutOffs > 0 ? { cutOffs } : {}),
                 retryAt: Date.now() + waitMs,
               };

@@ -121,6 +121,14 @@ The server only ever sees ciphertext and hashed tokens.
 
 In managed mode the server also reads the OpenClaw chat files on this computer (`~/.openclaw/agents/*/sessions/`) every minute and stores what it finds in them. This needs a model: a key in OpenClaw's auth profiles, or an API key environment variable such as `OPENAI_API_KEY`. Without one the server does not read the chats and does not change the shared mark in `~/.totalreclaw/extract-state.json`, and `totalreclaw_status` says that the automatic capture is off. A key added later to the auth profiles is found without a restart.
 
+The mark moves only when the model has read the text:
+
+- The provider refuses the call (HTTP 401, 402, 403 or 404: key, credit or model name): nothing is marked, `totalreclaw_status` says why, and the server asks again after 30 minutes, or at once when the key or model changes.
+- Another failed call, an empty or refused answer or an answer that cannot be read: the part is tried 5 times over about half an hour, then given up with one log line.
+- An outage (rate limit, server error, time-out, no connection): the part is retried for 24 hours, at most every 30 minutes.
+
+`totalreclaw_status` names the last failure.
+
 ## Available Tools
 
 All 18 tools are invoked by the host agent from natural language context. Tool schemas include v1 taxonomy fields (`type`, `source`, `scope`, `reasoning`).

@@ -21,8 +21,10 @@
 import {
   chatCompletion,
   resolveLLMConfig,
-  LLMNotConfiguredError,
   LLMTruncatedError,
+  NoAnswerError,
+  noteExtraction,
+  noteModelRefused,
   LLMUpstreamOutageError,
 } from './llm-client.js';
 import { llmErrorLabel } from './llm-error-label.js';
@@ -1075,6 +1077,8 @@ export const EXTRACTION_SYSTEM_PROMPT_V1_MERGED = EXTRACTION_SYSTEM_PROMPT;
 export function parseMergedResponseV1(
   response: string,
   logger?: ExtractorLogger,
+  /** Throw `NoAnswerError` for an answer that cannot be read, instead of "no facts". */
+  strict = false,
 ): { topics: string[]; facts: ExtractedFact[] } {
   let cleaned = response.trim();
   cleaned = cleaned.replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, '').trim();
@@ -1089,15 +1093,20 @@ export function parseMergedResponseV1(
   let parsed = tryParse(cleaned);
   let recoveryUsed: 'none' | 'bracket-scan' = 'none';
   if (parsed === undefined) {
+    // Strict takes only the outermost value of the kind that opens first: in a
+    // cut-off answer the topics list alone would pass for "no facts".
+    const bracket = cleaned.indexOf('[');
+    const brace = cleaned.indexOf('{');
+    const arrayFirst = bracket >= 0 && (brace < 0 || bracket < brace);
     // First try an outermost-array greedy match (legacy bare-array format).
-    const arrMatch = cleaned.match(/\[[\s\S]*\]/);
+    const arrMatch = strict && !arrayFirst ? null : cleaned.match(/\[[\s\S]*\]/);
     if (arrMatch) {
       parsed = tryParse(arrMatch[0]);
       if (parsed !== undefined) recoveryUsed = 'bracket-scan';
     }
     if (parsed === undefined) {
       // Fall back to an outermost-object greedy match (merged-topic format).
-      const objMatch = cleaned.match(/\{[\s\S]*\}/);
+      const objMatch = strict && arrayFirst ? null : cleaned.match(/\{[\s\S]*\}/);
       if (objMatch) {
         parsed = tryParse(objMatch[0]);
         if (parsed !== undefined) recoveryUsed = 'bracket-scan';
@@ -1114,6 +1123,7 @@ export function parseMergedResponseV1(
     logger?.warn?.(
       `parseFactsResponse: could not parse: LLM output is not JSON (${response.length} chars)`,
     );
+    if (strict) throw new NoAnswerError('unreadable');
     return { topics: [], facts: [] };
   }
 
@@ -1142,6 +1152,9 @@ export function parseMergedResponseV1(
     : [];
 
   const rawFacts = parsedObj.facts;
+  // JSON, but not an answer to the question (a list of words, no facts list) is not "no facts".
+  const unreadable = !Array.isArray(rawFacts) || (rawFacts.length > 0 && !rawFacts.some((f) => f && typeof f === 'object'));
+  if (strict && unreadable) throw new NoAnswerError('unreadable');
   if (!Array.isArray(rawFacts)) return { topics, facts: [] };
 
   const validActions: ExtractionAction[] = ['ADD', 'UPDATE', 'DELETE', 'NOOP'];
@@ -1405,13 +1418,13 @@ export async function comparativeRescoreV1(
  * and optional `reasoning` fields populated. The caller should hand the
  * result to `storeExtractedFacts` which emits a v1 canonical claim blob.
  *
- * Resolves `[]` for a zero-facts answer and for non-retryable errors. An LLM
- * upstream outage (rate limit, 5xx or timeout that outlasted the client's own
- * retries) REJECTS with `LLMUpstreamOutageError`, and a reply cut off at
- * `max_tokens` with `LLMTruncatedError`, so the caller can keep the window and
- * retry later instead of treating it as "nothing to extract". The
- * only caller is the trajectory poller (via the dep in index.ts), which
- * handles the throw.
+ * Resolves `[]` only for a readable answer without facts, or for text that is
+ * too short. Everything else REJECTS, so the caller keeps the window instead of
+ * treating it as read: `NoAnswerError` (no model, a refused model, a failed
+ * call, an empty, refused or unreadable answer), `LLMUpstreamOutageError` (rate
+ * limit, 5xx, timeout, no connection) and `LLMTruncatedError` (cut off at a
+ * token limit). The only caller is the trajectory poller (via the dep in
+ * index.ts), which handles the throw.
  */
 export async function extractFacts(
   rawMessages: unknown[],
@@ -1422,7 +1435,11 @@ export async function extractFacts(
 ): Promise<ExtractedFact[]> {
   const config = resolveLLMConfig();
   // Never an empty list: the caller would move past text that nothing has read (#1061).
-  if (!config) throw new LLMNotConfiguredError();
+  if (!config) throw new NoAnswerError('no_model');
+  const noAnswer = (error: Error): never => {
+    noteExtraction(error);
+    throw error;
+  };
 
   const parsed = rawMessages
     .map(messageToText)
@@ -1469,30 +1486,49 @@ export async function extractFacts(
       // 1s → 2s → 4s backoff recovers virtually all transient rate-limit
       // hiccups. The per-attempt timeout is chatCompletion's default for the API format.
       retry: { attempts: 3, baseDelayMs: 1000 },
+      strictAnswer: true,
       logger,
     });
   } catch (err) {
     if (err instanceof LLMUpstreamOutageError) {
       logger?.warn?.(`extractFacts: LLM upstream outage, window kept for retry: ${llmErrorLabel(err)}`);
-      throw err;
+      return noAnswer(err);
     }
-    if (err instanceof LLMTruncatedError) {
+    if (err instanceof LLMTruncatedError || err instanceof NoAnswerError) {
       logger?.warn?.(`extractFacts: window kept for retry: ${llmErrorLabel(err)}`);
-      throw err;
+      return noAnswer(err);
     }
     logger?.warn?.(`extractFacts: chatCompletion threw: ${llmErrorLabel(err)}`);
-    return [];
+    // The status the client put in front of the provider's text, never a number from that text.
+    const message = err instanceof Error ? err.message : '';
+    const status = Number(/^(?:LLM call failed: )?(?:LLM|Anthropic) API (\d{3}):/.exec(message)?.[1]) || undefined;
+    if (status && status >= 401 && status <= 404) {
+      noteModelRefused(config, status);
+      return noAnswer(new NoAnswerError('model_refused', status));
+    }
+    // A server error or no connection says nothing about the text either: it waits like an outage.
+    if ((status && (status >= 500 || status === 408)) || /^(?:LLM call failed: )?fetch failed/.test(message)) {
+      return noAnswer(new LLMUpstreamOutageError(message.slice(0, 200), 1, status, err));
+    }
+    return noAnswer(new NoAnswerError('failed', status));
   }
 
   if (!response) {
     logger?.info?.('extractFacts: chatCompletion returned null/empty response');
-    return [];
+    return noAnswer(new NoAnswerError('empty'));
   }
 
   logger?.debug?.(
     `extractFacts: LLM returned ${response.length} chars; parsing merged response`,
   );
-  const { topics, facts: rawFacts } = parseMergedResponseV1(response, logger);
+  let parsedAnswer: ReturnType<typeof parseMergedResponseV1>;
+  try {
+    parsedAnswer = parseMergedResponseV1(response, logger, true);
+  } catch (err) {
+    return noAnswer(err as Error);
+  }
+  noteExtraction(null);
+  const { topics, facts: rawFacts } = parsedAnswer;
   if (topics.length > 0) {
     logger?.debug?.(`extractFacts: ${topics.length} topics`);
   }
