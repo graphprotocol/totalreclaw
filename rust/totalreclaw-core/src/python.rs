@@ -320,6 +320,9 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_format_memory_date, m)?)?;
     m.add_function(wrap_pyfunction!(py_recall_context_header, m)?)?;
     m.add_function(wrap_pyfunction!(py_format_recall_context, m)?)?;
+    m.add_function(wrap_pyfunction!(py_neutralize_recall_tags, m)?)?;
+    m.add_function(wrap_pyfunction!(py_wrap_recall_context, m)?)?;
+    m.add_function(wrap_pyfunction!(py_format_recall_block, m)?)?;
 
     // Session segmentation (import Crystal grouping) — #368
     m.add_function(wrap_pyfunction!(py_segment_sessions, m)?)?;

@@ -14,6 +14,7 @@ from totalreclaw.agent import extraction as ex
 from totalreclaw.agent import lifecycle, llm_client, recall
 from totalreclaw.agent.lifecycle import _process_batch_results, auto_extract
 from totalreclaw.agent.pending_drain import drain_pending
+from tests.conftest import QUEUE_VAULT
 from totalreclaw.hermes import import_tools, tools
 from totalreclaw.hermes.state import PluginState
 from totalreclaw.imports.adapters.types import AdapterParseResult, ConversationChunk
@@ -126,8 +127,8 @@ def test_import_run(logs):
 def test_pending_queue_with_a_broken_line(logs, tmp_path):
     queue = tmp_path / "pending.jsonl"
     queue.write_text(f'{{"messages": ["I live in {SECRET}\n', encoding="utf-8")
-    drain_pending("0xowner", path=queue)
-    assert "malformed pending line" in logs.text
+    drain_pending("0xowner", path=queue, vault=QUEUE_VAULT)
+    assert "unreadable line(s)" in logs.text
     _assert_clean(logs)
 
 

@@ -1415,7 +1415,7 @@ async def chat_completion(
                 # Non-retryable HTTP error (400/401/403/404/etc.) — propagate
                 # as-is so callers can distinguish config errors from outages.
                 logger.warning(
-                    "LLM call failed (non-retryable): %s", err_str,
+                    "LLM call failed (non-retryable %s)", err_str,
                 )
                 raise
 
