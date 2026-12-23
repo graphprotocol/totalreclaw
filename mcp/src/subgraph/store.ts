@@ -24,6 +24,7 @@ import { gnosis, baseSepolia, foundry } from 'viem/chains';
 import { createSmartAccountClient } from 'permissionless';
 import { toSimpleSmartAccount } from 'permissionless/accounts';
 import { createPimlicoClient } from 'permissionless/clients/pimlico';
+import { boundedFetch } from './relay-busy.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -178,9 +179,10 @@ export async function submitFactOnChain(
   if (config.walletAddress) headers['X-Wallet-Address'] = config.walletAddress;
 
   const sends = userOpSends(config.beforeSend);
+  const fetchFn = boundedFetch();
   const authTransport = Object.keys(headers).length > 0
-    ? http(bundlerRpcUrl, { fetchOptions: { headers }, onFetchRequest: sends.onFetchRequest })
-    : http(bundlerRpcUrl, { onFetchRequest: sends.onFetchRequest });
+    ? http(bundlerRpcUrl, { fetchFn, fetchOptions: { headers }, onFetchRequest: sends.onFetchRequest })
+    : http(bundlerRpcUrl, { fetchFn, onFetchRequest: sends.onFetchRequest });
 
   // 1. Resolve the owner signer — mnemonic-derived EOA (BIP-44
   //    m/44'/60'/0'/0/0) or bundle-mode `ownerPrivateKeyHex` directly.
@@ -189,7 +191,7 @@ export async function submitFactOnChain(
   // 2. Create a public client for chain reads (use default RPC, not bundler proxy)
   const publicClient = createPublicClient({
     chain,
-    transport: http(),
+    transport: http(undefined, { fetchFn }),
   });
 
   // 3. Create Pimlico client for bundler + paymaster operations (via relay)
@@ -304,14 +306,15 @@ export async function submitFactBatchOnChain(
   if (config.walletAddress) headers['X-Wallet-Address'] = config.walletAddress;
 
   const sends = userOpSends(config.beforeSend);
+  const fetchFn = boundedFetch();
   const authTransport = Object.keys(headers).length > 0
-    ? http(bundlerRpcUrl, { fetchOptions: { headers }, onFetchRequest: sends.onFetchRequest })
-    : http(bundlerRpcUrl, { onFetchRequest: sends.onFetchRequest });
+    ? http(bundlerRpcUrl, { fetchFn, fetchOptions: { headers }, onFetchRequest: sends.onFetchRequest })
+    : http(bundlerRpcUrl, { fetchFn, onFetchRequest: sends.onFetchRequest });
 
   const ownerAccount = resolveOwnerAccount(config);
   const publicClient = createPublicClient({
     chain,
-    transport: http(),
+    transport: http(undefined, { fetchFn }),
   });
 
   const pimlicoClient = createPimlicoClient({

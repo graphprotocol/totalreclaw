@@ -18,6 +18,8 @@ import {
   type TrajectoryPollerDeps,
 } from '../src/trajectory-poller.js';
 
+import { LLMTruncatedError } from '../src/extraction/llm-client.js';
+
 type Msg = { role: 'user' | 'assistant'; content: string };
 
 const OUTAGE = (): Error =>
@@ -317,5 +319,20 @@ describe('window slicing, stage isolation, reentrancy, truncation', () => {
     expect(r.calls[0].messages.length).toBe(1);
     expect(r.warns.some((w) => w.includes('huge.trajectory.jsonl') && w.includes('30000 chars'))).toBe(true);
     expect(r.warns.some((w) => w.includes('zzzz'))).toBe(false);
+  });
+});
+
+describe('cut-off reply', () => {
+  it('drops the window after two cycles and says so', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 2);
+    r.extractor = async () => { throw new LLMTruncatedError('claude-sonnet-5-6', 32_000); };
+    await r.poll();
+    expect(readState(r.stateFile)[file].offset).toBe(0);
+    presetState(r.stateFile, { [file]: { offset: 0, turnsAccum: 0, outageRetries: 1, retryAt: 1 } });
+    await r.poll();
+    expect(r.calls.length).toBe(2);
+    expect(readState(r.stateFile)[file].offset).toBe(fs.statSync(file).size);
+    expect(r.warns.some((w) => w.includes('2 times in a row (LLMTruncatedError); giving up on'))).toBe(true);
   });
 });

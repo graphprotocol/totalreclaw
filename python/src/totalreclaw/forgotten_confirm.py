@@ -16,7 +16,7 @@ import logging
 from typing import Any, Callable, Optional, Sequence
 
 from .forget_guard import ForgetLedger, check_units, match_forgotten_units
-from .pii import confirmations
+from .pii import Answers, confirmations
 
 logger = logging.getLogger(__name__)
 
@@ -48,13 +48,16 @@ REQUEST_REASON = (
 
 def request_notice(
     text: str, confirm_token: Optional[str] = None, conversation_id: Optional[str] = None,
+    answers: Optional[Answers] = None,
 ) -> Optional[dict]:
     """``None`` when the user confirmed that *text*, which reads as a forget
     request, is a memory to keep; else the refusal. Same token and turn rule as
     :func:`forgotten_notice`."""
     notice = {"stored": False, "skipped": "forget_note", "reason": REQUEST_REASON}
     try:
-        if confirm_token and confirmations.redeem(confirm_token, CATEGORY, text, conversation_id) is None:
+        if answers is None:
+            answers = Answers(confirm_token, conversation_id)
+        if answers.redeem(confirmations, CATEGORY, text) is None:
             return None
         notice["confirm_token"] = confirmations.issue(CATEGORY, text, conversation_id)
         notice["next_step"] = NEXT_STEP
@@ -121,6 +124,7 @@ async def forgotten_notice(
     confirmed_ids: Optional[list] = None,
     note_of: Optional[str] = None,
     restates_id: Optional[str] = None,
+    answers: Optional[Answers] = None,
 ) -> Optional[dict]:
     """``None`` when the write may proceed, else the confirmation-required
     tool result. Fails open when the ledger is absent or unreadable (the
@@ -183,8 +187,10 @@ async def forgotten_notice(
         if len(named) > MAX_NAMED:  # too many to ask at once: only the one found
             named = [i for i in named if i == match.get("id")]
         bound = "\x00".join([text, str(total), *named])
+        if answers is None:
+            answers = Answers(confirm_token, conversation_id)
         if confirm_token:
-            reason = confirmations.redeem(confirm_token, CATEGORY, bound, conversation_id)
+            reason = answers.redeem(confirmations, CATEGORY, bound)
             if reason is None:
                 if confirmed_ids is not None:
                     confirmed_ids.extend(named)

@@ -22,7 +22,7 @@
 
 | Parameter | Value | Notes |
 |-----------|-------|-------|
-| Trigger | First turn of each session | Hook: `before_agent_start` / `pre_llm_call` |
+| Trigger | First turn of each session | Hook: `before_prompt_build` (OpenClaw) / `before-agent-start` (NanoClaw) / `pre_llm_call` (Hermes) |
 | top_k | 16 (default) | After reranking. Server-driven via `billing.features.recall_top_k`; env override `TOTALRECLAW_RECALL_TOP_K`; an explicit caller `k` always wins (public #365) |
 | Query | Raw user message | No preprocessing |
 
@@ -242,6 +242,26 @@ A rewrite makes a new claim that supersedes the old one. Only the requested fiel
 - The tombstone keeps the time of the write. The block `timestamp` says when the change happened; use it for "what is new" questions such as digest staleness.
 - No client enforces `expires_at` yet. A reader that does must ignore it while a memory is pinned.
 - A rewrite reads any v1 blob: `text` plus `schema_version` "1.x", or no `schema_version` and a v1 `type` (the Rust core leaves "1.0" out). Pre-v1 short type codes map as in `mcp/src/tools/retype.ts`. `embedding_model_id` is kept too.
+
+### Local decision log (`decisions.jsonl`, #1020)
+
+One JSON object per line, in `~/.totalreclaw/` (or `TOTALRECLAW_STATE_DIR`), mode 0600. The MCP server and the OpenClaw plugin write it; all clients share it.
+
+| Field | Content |
+|-------|---------|
+| `ts`, `action`, `reason`, `mode`, `similarity`, `scores`, `components` | When and why. Readable. |
+| `entity_id`, `new_claim_id` (winner), `existing_claim_id` (loser) | Ids. Readable. |
+| `loser_claim_enc` | The replaced memory: its claim JSON, encrypted with the vault encrypt (base64). |
+| `loser_claim_json` | Old rows only: the same, readable. Never write it. |
+
+Rules:
+
+- A client with the key encrypts old rows when it starts and on the next write. Without a key it leaves the text out. A line that is not a JSON object is dropped.
+- A rewrite writes a new 0600 file, syncs it, reads it back and renames it over the log. A failure keeps the old file. Only "file not found" means an empty log.
+- A client that cannot open `loser_claim_enc` skips the row and keeps it.
+- A forget the user asked for removes each row whose `existing_claim_id` is forgotten, or whose replaced memory is an exact copy of the forgotten text (core `normalize_fact_text`). The winner's id does not count: its row holds another memory. A row that cannot be opened stays and is counted.
+
+Test vector: `tests/parity/fixtures/decision-log-v1.json`. Known limits: rows carry no account, and there is no lock, so a row added during another process's rewrite can be lost.
 
 ### Session Debrief
 
