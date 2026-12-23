@@ -26,7 +26,7 @@ import pytest
 import totalreclaw_core
 from totalreclaw import pii
 from totalreclaw.agent.debrief import Crystal
-from totalreclaw.agent.extraction import ExtractedFact
+from totalreclaw.agent.extraction import ExtractedEntity, ExtractedFact
 from totalreclaw.hermes.memory_provider import TotalReclawMemoryProvider
 from totalreclaw.hermes.state import PluginState
 
@@ -136,6 +136,91 @@ class TestPiiModule:
 # ---------------------------------------------------------------------------
 # Hermes totalreclaw_remember (explicit)
 # ---------------------------------------------------------------------------
+
+
+REASON_TEXT = "User pays by card at the market"
+REASON = f"the card is {CARD}"
+
+
+class TestEveryStoredField:
+    """The text is not the only free text that is stored with a memory."""
+
+    def test_each_field_and_the_joined_reason(self) -> None:
+        assert pii.check_memory("User moved", "closer to work").is_allow
+        assert pii.check_memory(REASON_TEXT, REASON).category == "payment_card"
+        # Only the two together give the value away.
+        assert pii.check_memory("User's PIN code", "4821").category == "password"
+        assert pii.check_memory("User has a form", FLAG_TEXT).decision == "flag"
+        assert pii.check_memory("User has a form", others=[CARD]).category == "payment_card"
+        # A block in one field wins over a flag in another.
+        assert pii.check_memory(FLAG_TEXT, REASON).decision == "block"
+
+    @pytest.mark.parametrize("field", [
+        {"reasoning": REASON},
+        {"entities": [ExtractedEntity(name=CARD, type="concept")]},
+        {"entities": [ExtractedEntity(name="Visa", type="concept", role=REASON)]},
+        {"reasoning": FLAG_TEXT},
+    ], ids=["reason", "entity_name", "entity_role", "flagged_reason"])
+    def test_auto_extraction_drops_the_fact(self, field, caplog) -> None:
+        fact = ExtractedFact(text=REASON_TEXT, type="claim", importance=8, action="ADD", **field)
+        clean = ExtractedFact(
+            text=CLEAN_TEXT, type="claim", importance=8, action="ADD", reasoning="moved to Porto",
+            entities=[ExtractedEntity(name="Ana Sousa", type="person", role="doctor")],
+        )
+        with caplog.at_level(logging.DEBUG):
+            assert pii.drop_sensitive_facts([fact, clean]) == [clean]
+        assert "4111" not in caplog.text and "123-45" not in caplog.text
+
+    async def test_explicit_reason_asks_and_names_the_category(self, store, caplog) -> None:
+        client = _remember_client()
+        state = _plugin_state(client)
+        args = {"text": REASON_TEXT, "reasoning": REASON}
+        with caplog.at_level(logging.DEBUG):
+            out = await _remember(dict(args), state)
+        assert out["blocked"] == "sensitive" and out["category"] == "payment_card"
+        assert out["next_step"].endswith(pii.REASON_NEXT_STEP)
+        client.remember.assert_not_awaited()
+        assert "4111" not in caplog.text
+
+        store.note_turn_completed()
+        args.update(allow_sensitive=True, confirm_token=out["confirm_token"])
+        assert (await _remember(args, state))["stored"] is True
+        assert client.remember.await_args.kwargs["reasoning"] == REASON
+
+    async def test_a_yes_covers_only_that_reason(self, store) -> None:
+        client = _remember_client()
+        state = _plugin_state(client)
+        first = await _remember({"text": REASON_TEXT, "reasoning": REASON}, state)
+        store.note_turn_completed()
+        out = await _remember({
+            "text": REASON_TEXT, "reasoning": "the card is 5555 5555 5555 4444",
+            "allow_sensitive": True, "confirm_token": first["confirm_token"],
+        }, state)
+        assert out["confirm_rejected"] == "value_mismatch"
+        client.remember.assert_not_awaited()
+
+    async def test_a_yes_for_the_text_holds_when_the_harmless_reason_changes(self, store) -> None:
+        client = _remember_client()
+        state = _plugin_state(client)
+        first = await _remember({"text": CARD_TEXT, "reasoning": "they asked"}, state)
+        assert not first["next_step"].endswith(pii.REASON_NEXT_STEP)
+        store.note_turn_completed()
+        out = await _remember({
+            "text": CARD_TEXT, "allow_sensitive": True, "confirm_token": first["confirm_token"],
+        }, state)
+        assert out["stored"] is True
+
+    async def test_two_categories_are_both_named_in_one_question(self, store) -> None:
+        client = _remember_client()
+        state = _plugin_state(client)
+        args = {"text": CARD_TEXT, "reasoning": "User's PIN code is 4821"}
+        out = await _remember(dict(args), state)
+        assert out["category"] == "payment_card, password"
+        for text in (CARD_TEXT, args["reasoning"]):
+            assert pii.check(text).message in out["message"]
+        store.note_turn_completed()
+        args.update(allow_sensitive=True, confirm_token=out["confirm_token"])
+        assert (await _remember(args, state))["stored"] is True
 
 
 class TestRememberBlockAndTell:
@@ -440,6 +525,25 @@ class TestImportDropsSensitive:
         assert "import: dropped 1 sensitive fact(s) (categories=payment_card)" in caplog.text
         assert "4111" not in caplog.text
 
+    async def test_an_imported_summary_is_checked_as_a_whole(self) -> None:
+        from totalreclaw.import_engine import ImportEngine
+
+        client = _import_client()
+        session = "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+
+        def summary(text: str) -> dict:
+            return {"text": "Trip to Porto", "importance": 8, "fact_type": "summary", "extra_metadata": {
+                "subtype": "session_crystal", "session_id": session, "import_source": "gemini",
+                "session_summary": text, "topics_discussed": ["travel"],
+            }}
+
+        stored, _, dropped, _ = await ImportEngine(client=client)._store_facts_chunked(
+            [summary(f"Paid with {CARD}."), summary("Paid in cash.")]
+        )
+        assert (stored, dropped) == (1, 1)
+        meta = client.remember.call_args.kwargs["extra_metadata"]
+        assert meta["session_summary"] == "Paid in cash."
+
     async def test_chunk_extraction_path_drops_card_fact(self, caplog) -> None:
         from tests.test_import_crystals import _GEMINI_ONE_CONVO
         from totalreclaw.import_engine import ImportEngine
@@ -531,6 +635,23 @@ class TestAutomaticPathsStoreOnlyAllow:
         assert "decision=" in skip[0] and "category=" in skip[0]
         assert "category=None" not in skip[0]
         assert "Paid with" not in skip[0] and CARD not in skip[0]
+
+    @pytest.mark.parametrize("field", ["topics_discussed", "files_affected", "lessons"])
+    def test_session_debrief_checks_every_list(self, field) -> None:
+        from totalreclaw.agent.lifecycle import session_debrief
+
+        client = _batch_client()
+        state = _plugin_state(client)
+        for i in range(8):
+            state.add_message("user" if i % 2 == 0 else "assistant", f"trip planning turn {i}")
+        crystal = Crystal(narrative="Planned the Porto trip.", **{field: [f"card {CARD}"]})
+
+        async def fake_generate(*args, **kwargs):
+            return crystal
+
+        with patch("totalreclaw.agent.lifecycle.generate_crystal", new=fake_generate):
+            assert session_debrief(state, stored_fact_texts=[]) == []
+        client.remember.assert_not_called()
 
     def test_session_debrief_stores_clean_crystal(self) -> None:
         from totalreclaw.agent.lifecycle import session_debrief

@@ -298,6 +298,8 @@ Test vector: `tests/parity/fixtures/decision-log-v1.json`. Known limits: rows ca
 
 PRD-04 DEP-4. Every client screens candidate memory text with core `pii_filter` (WASM `piiFilter`, PyO3 `pii_filter`) before storing it. Never re-implement the patterns client-side.
 
+**Which fields.** Every free text that is stored with the memory: the text, `reasoning`, entity names and roles, and the metadata of a session summary (not ids and fixed codes). Self-hosted MCP also stores `type` and `scope` as given, so it checks them too. Each field is checked alone. If none is blocked, text and `reasoning` are also checked joined with a line break. The strictest decision counts (`block`, then `flag`). One helper per client does this: `check_memory` in `python/src/totalreclaw/pii.py`, `memoryDecision` in `mcp/src/pii.ts`.
+
 | Decision | Automatic writes (turn extraction, session Crystal, background mirrors, MCP trajectory poller) | Explicit `totalreclaw_remember` |
 |----------|------|------|
 | `allow` | store | store |
@@ -305,9 +307,9 @@ PRD-04 DEP-4. Every client screens candidate memory text with core `pii_filter` 
 | `block` | drop | do not store; return block-and-tell. Store only when the call carries `allow_sensitive: true` |
 
 - **Binding output** (byte-identical in WASM and PyO3): `{"decision":"allow"}` or `{"decision":"block"|"flag","category":"<tag>","message":"<text>"}`. Tags: `private_key`, `seed_phrase`, `api_key`, `auth_token`, `password`, `payment_card`, `bank_account`, `government_id`. `message` is the user-facing text; relay it verbatim.
-- **Block-and-tell result** (single-fact remember, Hermes and MCP): `{"stored": false, "blocked": "sensitive", "category": "<tag>", "message": "<text>", "override": "allow_sensitive"}`, keys in this order. MCP `facts[]` batches keep their envelope, store the other facts, and add `sensitive_blocked: [<notice + "index">]`; blocked facts count as `skipped`.
+- **Block-and-tell result** (single-fact remember, Hermes and MCP): `{"stored": false, "blocked": "sensitive", "category": "<tag>", "message": "<text>", "override": "allow_sensitive"}`, keys in this order. Fields blocked for different categories give one result: the tags joined with ", ", the messages with a space. MCP `facts[]` batches keep their envelope, store the other facts, and add `sensitive_blocked: [<notice + "index">]`; blocked facts count as `skipped`.
 - **`allow_sensitive`** is strict: only boolean `true` or the string `"true"` overrides.
-- **`confirm_token` binding:** a token authorizes exactly the normalized text it was issued for (NFKC, case-folded, whitespace-collapsed; MCP uses `toLowerCase()`, slightly weaker than Python `casefold()` on exotic input) and, where the client has conversation ids, the issuing conversation (MCP: value only). Any other value or conversation re-blocks with a fresh token.
+- **`confirm_token` binding:** a token authorizes exactly the normalized value of the blocked field or fields it was issued for (a field that was not blocked can change; NFKC, case-folded, whitespace-collapsed; MCP uses `toLowerCase()`, slightly weaker than Python `casefold()` on exotic input) and, where the client has conversation ids, the issuing conversation (MCP: value only). Any other value or conversation re-blocks with a fresh token.
 - **Logs** carry the decision and category only, never the screened text.
 - **Filter failure** (binding missing or throwing): treat the text as `flag` with category `filter_error`. Automatic paths drop it; an explicit remember stores it.
 - **Parity:** `tests/parity/pii/corpus.json` — the Rust, WASM and PyO3 runners assert identical decisions. The extraction and compaction prompts carry the matching Rule 7.

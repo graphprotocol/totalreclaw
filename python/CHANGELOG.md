@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **The sensitive-data check also covers the reason of a memory.** It looked only at the text. It now checks every free text that is stored: the reason, the names and roles of entities, and every list of a session summary, also in imports. The reason is also read together with the text. An explicit `totalreclaw_remember` asks and names the category; automatic extraction and imports skip the memory.
 - **A forget also removes the memory from the local decision log ([#1020](https://github.com/graphprotocol/totalreclaw/issues/1020)).** `~/.totalreclaw/decisions.jsonl` is written by the MCP server and the OpenClaw plugin; `totalreclaw_forget` now removes the rows that hold the forgotten memory, including a copy under an older id.
 - Import tools accept only a plain import id.
 - Import tools do not read files from the TotalReclaw folder. They read normal files only (for ChatGPT, also an unpacked export folder), and downloads use http and https only.

@@ -52,6 +52,11 @@ export const CONFIRM_NEXT_STEP =
   'in a later message, call totalreclaw_remember again with ' +
   'allow_sensitive=true and this confirm_token.';
 
+/** Added to `next_step` when the text alone would not have been blocked. */
+export const REASON_NEXT_STEP =
+  'The sensitive part is not in text alone: show the user the other fields ' +
+  '(reasoning) too, and send them again unchanged.';
+
 type PiiFilterFn = (text: string) => string;
 
 let _filterOverride: PiiFilterFn | null = null;
@@ -88,6 +93,54 @@ export function piiDecision(text: string): PiiDecision {
     );
     return { decision: 'flag', category: FILTER_ERROR_CATEGORY };
   }
+}
+
+/** What is stored with a memory besides its text. */
+export interface MemoryFields {
+  text: string;
+  /** Stored with the fact, so it is checked like the text. */
+  reasoning?: unknown;
+  /** Other free text that is stored (entity names and roles, tags). */
+  others?: unknown[];
+}
+
+interface BlockedField {
+  field: string;
+  result: PiiDecision;
+}
+
+function checkFields(m: MemoryFields): { decision: PiiDecision; blocked: BlockedField[] } {
+  const fields = [m.text, m.reasoning, ...(m.others ?? [])].filter(
+    (f, i): f is string => i === 0 || (typeof f === 'string' && f !== ''),
+  );
+  // The reason is read next to the text: "PIN code" and "4821".
+  const joined = typeof m.reasoning === 'string' && m.reasoning ? [`${m.text}\n${m.reasoning}`] : [];
+  let flagged: PiiDecision | undefined;
+  for (const group of [fields, joined]) {
+    const results = group.map((field) => ({ field, result: piiDecision(field) }));
+    const blocked = results.filter((r) => r.result.decision === 'block');
+    if (blocked.length > 0) {
+      const each = new Map(blocked.map((b) => [b.result.category, b.result.message]));
+      return {
+        blocked,
+        decision: {
+          decision: 'block',
+          category: [...each.keys()].map(String).join(', '),
+          message: [...each.values()].filter(Boolean).join(' ') || undefined,
+        },
+      };
+    }
+    flagged ??= results.find((r) => r.result.decision !== 'allow')?.result;
+  }
+  return { decision: flagged ?? { decision: 'allow' }, blocked: [] };
+}
+
+/**
+ * {@link piiDecision} over every free text that is stored with a memory. The
+ * strictest decision wins; blocked fields of two categories name both.
+ */
+export function memoryDecision(m: MemoryFields): PiiDecision {
+  return checkFields(m).decision;
 }
 
 /**
@@ -185,18 +238,23 @@ export function sensitiveBlockNotice(d: PiiDecision, confirmToken?: string): Sen
 }
 
 /**
- * Gate for one explicit remember text. Returns the decision and a notice to
- * return instead of storing, or `notice: null` when the write may proceed.
- * `allowSensitive` overrides a block only with a valid `confirmToken`.
+ * Gate for one explicit remember: its text and what is stored with it. Returns
+ * the decision and a notice to return instead of storing, or `notice: null`
+ * when the write may proceed. `allowSensitive` overrides a block only with a
+ * valid `confirmToken`. The token covers the blocked fields: a harmless one can
+ * change.
  */
 export function screenExplicit(
-  text: string,
+  memory: string | MemoryFields,
   allowSensitive: boolean,
   confirmToken?: unknown,
   store: ConfirmationStore = confirmations,
 ): { decision: PiiDecision; notice: SensitiveBlockNotice | null } {
-  const decision = piiDecision(text);
-  if (decision.decision === 'block') {
+  const m = typeof memory === 'string' ? { text: memory } : memory;
+  const { decision, blocked } = checkFields(m);
+  if (blocked.length > 0) {
+    const text = blocked.map((b) => b.field).join('\n');
+    const inReason = blocked.some((b) => b.field !== m.text);
     try {
       if (allowSensitive) {
         const reason = store.redeem(confirmToken, decision.category, text);
@@ -208,7 +266,9 @@ export function screenExplicit(
       } else {
         console.error(`[pii] remember blocked: sensitive text (category=${decision.category})`);
       }
-      return { decision, notice: sensitiveBlockNotice(decision, store.issue(decision.category, text)) };
+      const notice = sensitiveBlockNotice(decision, store.issue(decision.category, text));
+      if (inReason) notice.next_step = `${notice.next_step} ${REASON_NEXT_STEP}`;
+      return { decision, notice };
     } catch (err) {
       // Fail closed: never store, never throw.
       console.error(`[pii] remember blocked: confirmation store error (${err instanceof Error ? err.name : 'error'})`);
@@ -222,16 +282,17 @@ export function screenExplicit(
 }
 
 /**
- * Gate for automatic extraction: keep only `allow` items. Returns the kept
+ * Gate for automatic extraction: keep only items whose text and reason are
+ * `allow` (the poller stores no entities). Returns the kept
  * items and the categories of the dropped ones (for logging).
  */
-export function filterForAutoExtraction<T extends { text: string }>(
+export function filterForAutoExtraction<T extends { text: string; reasoning?: unknown }>(
   items: T[],
 ): { kept: T[]; droppedCategories: string[] } {
   const kept: T[] = [];
   const droppedCategories: string[] = [];
   for (const item of items) {
-    const d = piiDecision(String(item.text ?? ''));
+    const d = memoryDecision({ text: String(item.text ?? ''), reasoning: item.reasoning });
     if (d.decision === 'allow') {
       kept.push(item);
     } else {

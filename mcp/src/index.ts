@@ -1104,7 +1104,7 @@ async function handleRememberSubgraph(
       }
       forgetState.set(item, verdict);
     }
-    const screened = screenExplicit(item.text, allowSensitive, confirmToken);
+    const screened = screenExplicit(item, allowSensitive, confirmToken);
     if (screened.notice) {
       blockedResults.push({ index: itemIndex, result: { success: false, fact_id: '', action: 'skipped', ...screened.notice } });
     } else {

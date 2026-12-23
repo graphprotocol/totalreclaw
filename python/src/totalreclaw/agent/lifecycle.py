@@ -62,7 +62,7 @@ from .write_quota import (
 from .. import forget_write
 from ..forget_guard import ForgetLedger, check_units, is_forget_request, match_forgotten_units
 from ..local_files import LocalVault
-from ..pii import check as pii_check, drop_sensitive_facts
+from ..pii import check as pii_check, check_memory, drop_sensitive_facts, metadata_texts
 
 
 def per_fact_results(*args, **kwargs):
@@ -2915,11 +2915,9 @@ def session_debrief(
         ))
         blocked = None
         if crystal:
-            for part in [crystal.narrative, *crystal.key_outcomes, *crystal.open_threads, *crystal.lessons]:
-                res = pii_check(part)
-                if not res.is_allow:
-                    blocked = res
-                    break
+            res = check_memory(crystal.narrative, others=metadata_texts(crystal.to_metadata()))
+            if not res.is_allow:
+                blocked = res
         if crystal and blocked is not None:
             # PRD-04 DEP-4: the Crystal is written automatically, so it follows
             # the auto-extraction rule — skip it if any part is not ``allow``.
