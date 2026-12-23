@@ -478,7 +478,7 @@ def _is_near_duplicate(
 
         new_embedding_json = _json.dumps(finite_vector(embedding))
         existing_json = _json.dumps([
-            {"id": m.get("id", ""), "embedding": finite_vector(m["embedding"])}
+            {"id": m.get("id", ""), "embedding": m["embedding"]}
             for m in existing_with_emb
         ])
         result = totalreclaw_core.find_best_near_duplicate(

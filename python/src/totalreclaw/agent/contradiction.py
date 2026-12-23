@@ -368,7 +368,7 @@ async def detect_and_resolve_contradictions(
                     candidates.append({
                         "claim": existing_short,
                         "id": result.id,
-                        "embedding": finite_vector(result.embedding),
+                        "embedding": list(result.embedding),
                     })
                 except Exception as exc:
                     log.debug("Failed to build a contradiction candidate (%s)", type(exc).__name__)

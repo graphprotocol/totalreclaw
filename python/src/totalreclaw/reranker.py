@@ -40,8 +40,6 @@ from typing import Optional
 
 import totalreclaw_core
 
-from totalreclaw.vectors import finite_vector
-
 
 # ---------------------------------------------------------------------------
 # Cosine Similarity (delegated to core)
@@ -181,7 +179,7 @@ def rerank(
         core_obj: dict = {
             "id": c.id,
             "text": c.text,
-            "embedding": finite_vector(c.embedding),
+            "embedding": list(c.embedding) if c.embedding else [],
             "timestamp": str(c.created_at) if c.created_at is not None else "",
         }
         if c.source:

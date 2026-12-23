@@ -248,7 +248,7 @@ def _clean_candidates(candidates: Iterable[Any]) -> list[dict]:
         out.append({
             "id": str(c.get("id") or ""),
             "text": str(c.get("text") or ""),
-            "embedding": finite_vector(emb) or None,
+            "embedding": [float(x) for x in emb] if emb else None,
             "pinned": bool(c.get("pinned")),
         })
     return out
