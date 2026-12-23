@@ -138,6 +138,11 @@ def screen_summary(text: str, metadata: Optional[dict]) -> tuple[PiiResult, dict
             results = [(item, check(str(item))) for item in value]
             removed |= {str(r.category) for _, r in results if not r.is_allow}
             value = [item for item, r in results if r.is_allow]
+            # Two harmless entries can hold one value: "PIN code" and "4821".
+            joined = check("\n".join(str(item) for item in value))
+            if len(value) > 1 and not joined.is_allow:
+                removed.add(str(joined.category))
+                value = []
         elif key not in _CODE_KEYS and value is not None:
             single.append(str(value))
         cleaned[key] = value
@@ -177,11 +182,13 @@ CONFIRM_NEXT_STEP = (
     "was stored while stored is false."
 )
 
-#: Added to ``next_step`` when the text alone would not have been blocked.
-REASON_NEXT_STEP = (
-    "The sensitive part is not in text alone: show the user every field "
-    "you sent (also reasoning, type and scope), and send them again unchanged."
-)
+def fields_next_step(fields: list[str]) -> str:
+    """Added to ``next_step`` when a field besides the text was blocked."""
+    return (
+        f"Sensitive part: {', '.join(fields)}. Show the user what you sent there, "
+        "and send it again unchanged."
+    )
+
 
 #: ``next_step`` for a redeem that failed on ``value_mismatch`` (internal#848).
 VALUE_MISMATCH_NEXT_STEP = (
@@ -504,13 +511,14 @@ def screen_explicit(
     blocked, flagged = _blocked_fields(text, reasoning, ())
     result = _merged(blocked, flagged)
     if blocked:
-        in_reason = any(field != text for field, _ in blocked)
+        known = {reasoning: "reasoning", text: "text"}
+        names = [known.get(field, "text and reasoning together") for field, _ in blocked]
         text = "\n".join(field for field, _ in blocked)
 
         def notice(token: Optional[str] = None, rejected: Optional[str] = None) -> dict:
             out = block_notice(result, token, rejected)
-            if in_reason and token is not None:
-                out["next_step"] = f"{out['next_step']} {REASON_NEXT_STEP}"
+            if token is not None and any(name != "text" for name in names):
+                out["next_step"] = f"{out['next_step']} {fields_next_step(names)}"
             return out
 
         rejected: Optional[str] = None

@@ -594,6 +594,7 @@ function assertDataEdgeOverride(): void {
 export async function submitFactOnChain(
   protobufPayload: Buffer,
   config: SubgraphStoreConfig,
+  beforeSend?: () => void,
 ): Promise<{ txHash: string; userOpHash: string; success: boolean }> {
   assertDataEdgeOverride();
   if (!config.relayUrl) {
@@ -612,7 +613,7 @@ export async function submitFactOnChain(
 
   const holder: DataEdgeRetryHolder = { config, refetched: false };
   return withSenderLock(sender, () => runWithDataEdgeRetry(
-    holder, sender, (cfg) => submitFactOnChainLocked(protobufPayload, cfg, eoa, sender),
+    holder, sender, (cfg) => submitFactOnChainLocked(protobufPayload, cfg, eoa, sender, beforeSend),
   ));
 }
 
@@ -652,6 +653,7 @@ async function submitFactOnChainLocked(
   config: SubgraphStoreConfig,
   eoa: { private_key: string; address: string },
   sender: string,
+  beforeSend?: () => void,
 ): Promise<{ txHash: string; userOpHash: string; success: boolean }> {
   const bundlerUrl = `${config.relayUrl}/v1/bundler`;
   const overrides: Record<string, string> = {
@@ -773,6 +775,7 @@ async function submitFactOnChainLocked(
       unsignedOp.signature = `0x${sigHex}`;
 
       // 9. Submit the signed UserOp
+      beforeSend?.();
       userOpHash = await rpc('eth_sendUserOperation', [unsignedOp, entryPoint]).catch(sendFailed);
       // Success — break out of retry loop
       break;
@@ -843,6 +846,8 @@ async function submitFactOnChainLocked(
  * `groupResults` has one entry.
  */
 export interface BatchSubmitResult {
+  /** The payloads that were stored; only for a batch that was split. */
+  stored?: Buffer[];
   txHash: string;
   userOpHash: string;
   success: boolean;
@@ -857,7 +862,8 @@ export async function submitFactBatchOnChain(
   protobufPayloads: Buffer[],
   config: SubgraphStoreConfig,
   /** `atomic`: one UserOp, never split. A forget must not land by halves (#934). */
-  opts: { atomic?: boolean } = {},
+  /** `beforeSend` runs right before each UserOp is sent and throws to stop it. */
+  opts: { atomic?: boolean; beforeSend?: () => void } = {},
 ): Promise<BatchSubmitResult> {
   if (!protobufPayloads.length) {
     return { txHash: '', userOpHash: '', success: true, batchSize: 0, errors: [], groupResults: [] };
@@ -865,7 +871,7 @@ export async function submitFactBatchOnChain(
 
   // Single fact — use standard path (avoids multicall overhead)
   if (protobufPayloads.length === 1) {
-    const result = await submitFactOnChain(protobufPayloads[0], config);
+    const result = await submitFactOnChain(protobufPayloads[0], config, opts.beforeSend);
     return { ...result, batchSize: 1, errors: [], groupResults: [{ ...result, batchSize: 1 }] };
   }
 
@@ -908,14 +914,15 @@ export async function submitFactBatchOnChain(
     const holder: DataEdgeRetryHolder = { config, refetched: false };
     if (opts.atomic) {
       const r = await runWithDataEdgeRetry(
-        holder, sender, (cfg) => submitFactBatchOnChainLocked(protobufPayloads, cfg, eoa, sender),
+        holder, sender, (cfg) => submitFactBatchOnChainLocked(protobufPayloads, cfg, eoa, sender, opts.beforeSend),
       );
       const errors = r.success ? [] : ['receipt.success=false'];
       return { ...r, errors, groupResults: [r] };
     }
+    const stored: Buffer[] = []; // for a caller that sends the rest again (#934)
     const storeFn = async (group: Buffer[]) => {
       const r = await runWithDataEdgeRetry(
-        holder, sender, (cfg) => submitFactBatchOnChainLocked(group, cfg, eoa, sender),
+        holder, sender, (cfg) => submitFactBatchOnChainLocked(group, cfg, eoa, sender, opts.beforeSend),
       );
       if (!r.success) {
         // Mined-but-reverted receipt — NOT a sim-time size revert (isSimRevertError
@@ -924,6 +931,7 @@ export async function submitFactBatchOnChain(
           `Group of ${group.length} mined but receipt.success=false (tx=${(r.txHash || '').slice(0, 10)}…)`,
         );
       }
+      stored.push(...group);
       return r;
     };
     const { results, errors } = await groupAndStoreAdaptive(
@@ -946,6 +954,7 @@ export async function submitFactBatchOnChain(
       batchSize,
       errors,
       groupResults: results,
+      stored,
     };
   });
 }
@@ -955,6 +964,7 @@ async function submitFactBatchOnChainLocked(
   config: SubgraphStoreConfig,
   eoa: { private_key: string; address: string },
   sender: string,
+  beforeSend?: () => void,
 ): Promise<{ txHash: string; userOpHash: string; success: boolean; batchSize: number }> {
   const bundlerUrl = `${config.relayUrl}/v1/bundler`;
   const overrides: Record<string, string> = {
@@ -1082,6 +1092,7 @@ async function submitFactBatchOnChainLocked(
       unsignedOp.signature = `0x${sigHex}`;
 
       // Submit the signed UserOp
+      beforeSend?.();
       userOpHash = await rpc('eth_sendUserOperation', [unsignedOp, entryPoint]).catch(sendFailed);
       // Success — break out of retry loop
       break;
