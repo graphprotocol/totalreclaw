@@ -19,6 +19,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable, Optional
 
+from .. import credentials_wrap
+from ..credential_provider import get_credential_provider
 from ..fact_ids import payload_id_for
 from ..relay import ReadBlockState, RelayReadBlocked, RelayWriteQuotaExceeded
 from ..agent.read_block import read_block_tool_payload
@@ -27,7 +29,18 @@ from ..agent.write_quota import (
     lookup_write_quota_details,
     write_quota_tool_payload,
 )
-from ..phrase_account import new_phrase_account
+from ..phrase_account import (
+    INVALID_PHRASE_MESSAGE,
+    PHRASE_CHECKSUM_MESSAGE,
+    ENV_PHRASE_REFUSED_MESSAGE,
+    NON_CANONICAL_WARNING,
+    entered_phrase,
+    kept_text,
+    new_phrase_account,
+    not_configured_message,
+    phrase_status,
+    refused_phrase_of,
+)
 from ..pii import parse_allow_sensitive, screen_explicit
 
 if TYPE_CHECKING:
@@ -43,6 +56,20 @@ logger = logging.getLogger(__name__)
 #: ``"accept"`` to restore the fast return. Background writers (mirror,
 #: reconcile, auto-extraction, import) always use ``"accept"`` plus the gate.
 REMEMBER_TOOL_CONFIRM = "receipt"
+
+
+def _not_configured(state: "PluginState") -> str:
+    """The reply of a tool that needs an account. A refused stored phrase (#926)
+    says so, instead of reading as "no account"."""
+    return json.dumps({"error": not_configured_message(state)})
+
+
+def _phrase_warning(client) -> Optional[str]:
+    """The doctor's warning for a working phrase that is not in standard form."""
+    phrase = getattr(client, "_mnemonic", None)
+    if isinstance(phrase, str) and phrase and phrase_status(phrase) == "non_canonical_whitespace":
+        return NON_CANONICAL_WARNING
+    return None
 
 
 def _real_read_block(client) -> Optional[ReadBlockState]:
@@ -222,7 +249,7 @@ async def remember(
 
     client = state.get_client()
     if not client:
-        return json.dumps({"error": "TotalReclaw not configured. Call totalreclaw_pair to set up — browser-side crypto keeps the phrase out of this chat."})
+        return _not_configured(state)
 
     text = args.get("text", "").strip()
     if not text:
@@ -747,7 +774,7 @@ async def recall(args: dict, state: "PluginState", **kwargs) -> str:
 
     client = state.get_client()
     if not client:
-        return json.dumps({"error": "TotalReclaw not configured. Call totalreclaw_pair to set up — browser-side crypto keeps the phrase out of this chat."})
+        return _not_configured(state)
 
     query = args.get("query", "").strip()
     if not query:
@@ -820,7 +847,7 @@ async def forget(args: dict, state: "PluginState", **kwargs) -> str:
     """Delete a memory from TotalReclaw."""
     client = state.get_client()
     if not client:
-        return json.dumps({"error": "TotalReclaw not configured. Call totalreclaw_pair to set up — browser-side crypto keeps the phrase out of this chat."})
+        return _not_configured(state)
 
     fact_id = args.get("fact_id", "").strip()
     if not fact_id:
@@ -877,7 +904,7 @@ async def pin(args: dict, state: "PluginState", **kwargs) -> str:
     """
     client = state.get_client()
     if not client:
-        return json.dumps({"error": "TotalReclaw not configured. Call totalreclaw_pair to set up — browser-side crypto keeps the phrase out of this chat."})
+        return _not_configured(state)
 
     raw = args.get("fact_id")
     if not isinstance(raw, str):
@@ -918,7 +945,7 @@ async def unpin(args: dict, state: "PluginState", **kwargs) -> str:
     """
     client = state.get_client()
     if not client:
-        return json.dumps({"error": "TotalReclaw not configured. Call totalreclaw_pair to set up — browser-side crypto keeps the phrase out of this chat."})
+        return _not_configured(state)
 
     raw = args.get("fact_id")
     if not isinstance(raw, str):
@@ -969,7 +996,7 @@ async def retype(args: dict, state: "PluginState", **kwargs) -> str:
 
     client = state.get_client()
     if not client:
-        return json.dumps({"error": "TotalReclaw not configured. Call totalreclaw_pair to set up — browser-side crypto keeps the phrase out of this chat."})
+        return _not_configured(state)
 
     parsed = validate_retype_args(args)
     if not parsed.get("ok"):
@@ -1022,7 +1049,7 @@ async def set_scope(args: dict, state: "PluginState", **kwargs) -> str:
 
     client = state.get_client()
     if not client:
-        return json.dumps({"error": "TotalReclaw not configured. Call totalreclaw_pair to set up — browser-side crypto keeps the phrase out of this chat."})
+        return _not_configured(state)
 
     parsed = validate_set_scope_args(args)
     if not parsed.get("ok"):
@@ -1264,7 +1291,7 @@ async def export_all(args: dict, state: "PluginState", **kwargs) -> str:
     """
     client = state.get_client()
     if not client:
-        return json.dumps({"error": "TotalReclaw not configured. Call totalreclaw_pair to set up — browser-side crypto keeps the phrase out of this chat."})
+        return _not_configured(state)
 
     try:
         facts = await client.export_all()
@@ -1333,7 +1360,7 @@ async def status(args: dict, state: "PluginState", **kwargs) -> str:
     """Check TotalReclaw billing status."""
     client = state.get_client()
     if not client:
-        return json.dumps({"error": "TotalReclaw not configured. Call totalreclaw_pair to set up — browser-side crypto keeps the phrase out of this chat."})
+        return _not_configured(state)
 
     try:
         billing = await client.status()
@@ -1353,7 +1380,9 @@ async def status(args: dict, state: "PluginState", **kwargs) -> str:
         # episode record, not the live window, so an account that is still
         # denied reports ``paused: true`` during the re-probe gap too.
         read_blk = _real_read_block_record(client)
+        warning = _phrase_warning(client)
         return json.dumps({
+            **({"recovery_phrase_warning": warning} if warning else {}),
             "tier": billing.tier,
             "free_writes_used": billing.free_writes_used,
             "free_writes_limit": billing.free_writes_limit,
@@ -1462,6 +1491,13 @@ def setup(args: dict, state: "PluginState", **kwargs) -> str:
        Calling it from an agent-tool handler is forbidden; route the agent
        to ``totalreclaw_pair`` instead.
     """
+    # #926: with a refused stored phrase there is an account. Do not make a new
+    # phrase or write over the file; replacing goes through pairing.
+    refused = refused_phrase_of(state)
+    if refused:
+        return json.dumps({"error": (
+            ENV_PHRASE_REFUSED_MESSAGE if refused.from_env else refused.tool_message()
+        )})
     recovery_phrase = args.get("recovery_phrase", "").strip()
     generated = False
 
@@ -1475,6 +1511,18 @@ def setup(args: dict, state: "PluginState", **kwargs) -> str:
             return json.dumps({"error": f"Failed to generate recovery phrase: {e}"})
 
     try:
+        # A phrase that is being entered: standard form, then the check (#926).
+        recovery_phrase = entered_phrase(recovery_phrase)
+        status_of_phrase = phrase_status(recovery_phrase)
+        if status_of_phrase != "valid":
+            return json.dumps({"error": (
+                PHRASE_CHECKSUM_MESSAGE if status_of_phrase == "bad_checksum"
+                else INVALID_PHRASE_MESSAGE
+            )})
+        # A stored text in an unusual form stays as it is (#926). A locked
+        # keychain raises here, so nothing is written over it.
+        stored = credentials_wrap.resolve_mnemonic(get_credential_provider().load() or {})
+        recovery_phrase = kept_text(stored, recovery_phrase)
         state.configure(recovery_phrase)
         client = state.get_client()
         # The Smart Account address is resolved lazily on the first
@@ -1513,9 +1561,7 @@ async def upgrade(args: dict, state: "PluginState", **kwargs) -> str:
     """
     client = state.get_client()
     if not client:
-        return json.dumps(
-            {"error": "TotalReclaw not configured. Call totalreclaw_pair to set up — browser-side crypto keeps the phrase out of this chat."}
-        )
+        return _not_configured(state)
 
     try:
         # Ensure the relay has the resolved Smart Account address before
@@ -1575,9 +1621,7 @@ async def top_up(args: dict, state: "PluginState", **kwargs) -> str:
     """
     client = state.get_client()
     if not client:
-        return json.dumps(
-            {"error": "TotalReclaw not configured. Call totalreclaw_pair to set up — browser-side crypto keeps the phrase out of this chat."}
-        )
+        return _not_configured(state)
     pack = str(args.get("pack") or "").strip()
     if pack not in ("1000", "5000", "10000"):
         return json.dumps({"error": "Invalid or missing 'pack'. Choose 1000, 5000, or 10000 (memories)."})
@@ -1614,9 +1658,7 @@ async def debrief(args: dict, state: "PluginState", **kwargs) -> str:
     """
     client = state.get_client()
     if not client:
-        return json.dumps(
-            {"error": "TotalReclaw not configured. Call totalreclaw_pair to set up — browser-side crypto keeps the phrase out of this chat."}
-        )
+        return _not_configured(state)
 
     # Short-circuit guard so the tool returns a clear explanation to the
     # agent rather than an empty debrief. The explicit tool holds a stricter
