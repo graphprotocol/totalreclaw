@@ -330,7 +330,7 @@ async function cmdStatus(jsonMode: boolean): Promise<void> {
     printStatus(CREDENTIALS_PATH, STATE_PATH, process.stdout);
     process.stdout.write(
       `\n  plugin:      loaded (version=${PLUGIN_VERSION})\n` +
-      `  hooks:       before_agent_start, agent_end, message_received, before_reset\n`,
+      `  hooks:       before_prompt_build, agent_end, message_received, before_reset\n`,
     );
   }
 }
