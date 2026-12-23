@@ -143,7 +143,15 @@ export type ExtractedFactLike = {
  */
 export type PollerState = Record<
   string,
-  { offset: number; turnsAccum: number; outageRetries?: number; persistRetries?: number; persistRefusals?: number; retryAt?: number }
+  { offset: number; turnsAccum: number; outageRetries?: number; persistRetries?: number; persistRefusals?: number;
+    retryAt?: number;
+    /**
+     * Set while facts of a window are not stored: since when, the mark once
+     * they are, and how many. `partly`: some of the window may be in the vault,
+     * so it is not extracted again after a restart.
+     */
+    waiting?: { since: number; end: number; count: number; partly?: boolean };
+  }
 >;
 
 /** `persistFacts` throws this when some facts are neither stored nor refused for good. */
@@ -153,6 +161,8 @@ export class FactsNotStoredError extends Error {
     readonly failure: WriteFailure = { why: 'other' },
     /** Those of `remaining` that were sent without a clear answer, with their ids. */
     readonly unconfirmed: Map<ExtractedFactLike, string> = new Map(),
+    /** Some other fact of the same write is stored, or settled for good. */
+    readonly someStored = false,
   ) {
     super(`${remaining.length} facts were not stored`);
     this.name = 'FactsNotStoredError';
@@ -164,6 +174,9 @@ export const UNCONFIRMED_WAIT_MS = 30 * 60 * 1000;
 
 /** Writes of one window that may be refused before it is given up on. */
 export const PERSIST_MAX_REFUSALS = 10;
+
+/** Longest time facts wait to be written, whatever holds them back. */
+export const HELD_MAX_MS = 24 * 60 * 60 * 1000;
 
 /** Wait before the next write after the monthly limit refused one. */
 export const QUOTA_WAIT_MS = 6 * 60 * 60 * 1000;
@@ -274,6 +287,20 @@ export function startTrajectoryPoller(
       if (deps.isImportActive()) return;
 
       const state = loadState(stateFile, deps.logger);
+      // Facts that waited too long, and those of a partly stored window that a
+      // restart dropped from memory, are given up: the mark moves past them.
+      for (const [file, entry] of Object.entries(state)) {
+        const waiting = entry.waiting;
+        if (!waiting) continue;
+        const expired = Date.now() - waiting.since >= HELD_MAX_MS;
+        if (!expired && !(waiting.partly && !held.has(file))) continue;
+        deps.logger.warn(
+          `extractd: ${path.basename(file)}: gave up on ${waiting.count} waiting facts (${expired ? 'after 24 hours' : 'after a restart'})`,
+        );
+        held.delete(file);
+        state[file] = { offset: waiting.end, turnsAccum: 0 };
+        saveState(stateFile, state, deps.logger);
+      }
       const files = findTrajectoryFiles();
       if (files.length === 0) return;
 
@@ -291,9 +318,9 @@ export function startTrajectoryPoller(
 
       // Store the facts of a window and move the mark past it. What is not
       // stored is held and tried again: the messages would be lost. The mark
-      // stays until all of it is stored. Only writes that are refused end the
-      // trying, after PERSIST_MAX_REFUSALS of them; an outage, a busy service
-      // and the monthly limit are waited out.
+      // stays until all of it is stored. The trying ends after
+      // PERSIST_MAX_REFUSALS refused writes, and in any case after
+      // HELD_MAX_MS (see giveUp below).
       const store = async (file: string, facts: ExtractedFactLike[], offset: number, batchEnd: number) => {
         stateChanged = true;
         try {
@@ -318,7 +345,8 @@ export function startTrajectoryPoller(
             failure.why === 'quota'
               ? QUOTA_WAIT_MS
               : failure.why === 'busy'
-                ? (failure.retryAfterS ?? 0) * 1000
+                ? // At least the stated time: a short one is not retried every poll for a day.
+                  Math.max((failure.retryAfterS ?? 0) * 1000, outageBackoffMs(retries))
                 : outageBackoffMs(retries);
           if (unconfirmed.size > 0) waitMs = Math.max(waitMs, UNCONFIRMED_WAIT_MS);
           held.set(file, { offset, batchEnd, facts: remaining, unconfirmed });
@@ -331,13 +359,23 @@ export function startTrajectoryPoller(
           deps.logger.warn(
             `extractd: ${path.basename(file)}: ${remaining.length} facts not stored (${why}); retry in ${Math.round(waitMs / 1000)}s`,
           );
+          const before = state[file]?.waiting;
+          const partly = !!before?.partly || !!notStored?.someStored || unconfirmed.size > 0;
           state[file] = {
             offset,
             turnsAccum: 0,
             persistRetries: retries,
             ...(refusals > 0 ? { persistRefusals: refusals } : {}),
             retryAt: Date.now() + waitMs,
+            waiting: {
+              since: before?.since ?? Date.now(),
+              end: batchEnd,
+              count: remaining.length,
+              ...(partly ? { partly } : {}),
+            },
           };
+          // Now, not at the end of the poll: a stop in between must not lose `partly`.
+          saveState(stateFile, state, deps.logger);
           return;
         }
         held.delete(file);

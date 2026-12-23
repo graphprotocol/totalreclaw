@@ -8,7 +8,7 @@ import { ForgottenGate, ForgottenList, mayForget, type GuardCore } from '../src/
 import {
   isForgotten,
   prepareSummary,
-  batchFailure, writeFailure,
+  batchFailure, writeFailure, removalFailure, MAX_BATCH_CALLS,
   MAX_BATCH_BYTES,
   reportBatches,
   sendFactGroups,
@@ -589,6 +589,44 @@ describe('one call is cut into UserOps by size', () => {
   });
 });
 
+describe('one operation has at most 30 calls', () => {
+  test('the limit is the one of core', () => {
+    const rust = require('fs').readFileSync(
+      require('path').join(__dirname, '../../rust/totalreclaw-core/src/userop.rs'),
+      'utf8',
+    ) as string;
+    expect(Number(/pub const MAX_BATCH_SIZE: usize = (\d+);/.exec(rust)![1])).toBe(MAX_BATCH_CALLS);
+  });
+
+  test('five small facts with eight tombstones each: cut by count, each fact with its own', async () => {
+    const groups = Array.from({ length: 5 }, (_v, n) => group(`f${n}`, n * 9, n * 9 + 9));
+    const r = await sendSized(Array(45).fill(100), groups);
+    expect(r.sends.map((s) => s.length)).toEqual([27, 18]);
+    expect(r.stored).toHaveLength(5);
+  });
+
+  test('tombstones of no fact are cut too, and say when they do not land', async () => {
+    const r = await sendSized(Array(40).fill(100), [group('f0', 0, 1)], [true, refused()]);
+    expect(r.sends.map((s) => s.length)).toEqual([30, 10]);
+    expect(r.out!.removalsFailed).toBe(true);
+    expect(report(r.out!).failed).toBeUndefined();
+    expect(removalFailure(r.out!.error, () => '')).toContain('may still be there. no');
+  });
+
+  test.each<[string, Error | boolean]>([['refused', refused()], ['reverted', false]])(
+    'an operation with tombstones only that is %s is reported',
+    async (_what, result) => {
+      const r = await sendSized([100, 100], [], [result]);
+      expect(r.out!.removalsFailed).toBe(true);
+    },
+  );
+
+  test('all landed: nothing to report', async () => {
+    const r = await sendSized(Array(40).fill(100), [group('f0', 0, 1)]);
+    expect(r.out!).not.toHaveProperty('removalsFailed');
+  });
+});
+
 describe('what the call says when not every fact is stored', () => {
   const some = { stored: 3, notStored: 10, unconfirmed: 2 };
   const none = { stored: 0, notStored: 15, unconfirmed: 0 };
@@ -629,6 +667,7 @@ describe('what the call says when not every fact is stored', () => {
     ['a busy service', new RelayBusyError(600, 'http://relay.invalid'), { why: 'busy', retryAfterS: 600 }],
     ['a revert', undefined, { why: 'refused' }],
     ['a 403', refused(), { why: 'refused' }],
+    ['a 429 with no time to wait', Object.assign(new Error('slow down'), { name: 'HttpRequestError', status: 429 }), { why: 'busy' }],
     ['a bundler error', Object.assign(new Error('AA25'), { name: 'RpcRequestError', code: -32500 }), { why: 'refused' }],
     ['no receipt', lost(), { why: 'other' }],
     ['a 502', Object.assign(new Error('bad gateway'), { name: 'HttpRequestError', status: 502 }), { why: 'other' }],

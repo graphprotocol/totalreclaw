@@ -177,6 +177,21 @@ test('a refused second operation: the poller keeps exactly the facts from it on'
   expect(error.unconfirmed.size).toBe(0);
 });
 
+test('the write says whether something of it is stored, and the forget guard is asked again', async () => {
+  failOn(0, refusal());
+  expect((await notStored(facts(6))).someStored).toBe(false);
+
+  mockSubmit.mockReset();
+  failOn(1, refusal());
+  const error = await notStored(facts(6));
+  expect(error.someStored).toBe(true);
+
+  // Forgotten while it waited: the repeat leaves it out.
+  mockSubmit.mockReset().mockResolvedValue({ txHash: '0xabcdef0123456789', success: true });
+  mockCaptured.list!.add({ id: 'gone-2', text: (error.remaining[0] as { text: string }).text });
+  await expect(mockCaptured.poller!.persistFacts(error.remaining)).resolves.toBe(error.remaining.length - 1);
+});
+
 test('a spent allowance after a stored operation: incomplete, and nothing says to send now', async () => {
   failOn(1, refusal('quota_exceeded'));
   const answer = await remember(facts(6));

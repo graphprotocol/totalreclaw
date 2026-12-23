@@ -14,6 +14,7 @@ import {
   OUTAGE_MAX_RETRIES,
   outageBackoffMs,
   FactsNotStoredError,
+  HELD_MAX_MS,
   PERSIST_MAX_REFUSALS,
   QUOTA_WAIT_MS,
   UNCONFIRMED_WAIT_MS,
@@ -280,7 +281,7 @@ describe('outage retry', () => {
     expect(readState(r.stateFile)[file]).toEqual({ offset: fs.statSync(file).size, turnsAccum: 0 });
   });
 
-  it.each(['quota', 'busy', 'other'] as const)('a write not made (%s) is never given up', async (why) => {
+  it.each(['quota', 'busy', 'other'] as const)('a write not made (%s) is not given up for its tries', async (why) => {
     const r = setup();
     const file = writeFile(r.home, 's1', 2);
     r.persistImpl = (facts) => { throw new FactsNotStoredError(facts, { why, retryAfterS: 60 }); };
@@ -362,6 +363,76 @@ describe('outage retry', () => {
     await r.poll(1, 2, again(r, file));
     expect(r.writes.length).toBe(1);
     expect(readState(r.stateFile)[file]).toEqual({ offset: fs.statSync(file).size, turnsAccum: 0 });
+  });
+
+  /** As `again`, and the facts have been waiting for `ms`. */
+  const aged = (r: Run, file: string, ms: number) => () => {
+    const entry = readState(r.stateFile)[file] as any;
+    if (!entry.waiting) return;
+    presetState(r.stateFile, {
+      [file]: { ...entry, retryAt: 1, waiting: { ...entry.waiting, since: Date.now() - ms } },
+    });
+  };
+
+  it.each(['quota', 'busy', 'other'] as const)('a write not made (%s) is given up after 24 hours', async (why) => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 2);
+    r.persistImpl = (facts) => { throw new FactsNotStoredError(facts, { why }); };
+    await r.poll(1, 2, aged(r, file, HELD_MAX_MS));
+    expect(HELD_MAX_MS).toBe(24 * 60 * 60 * 1000);
+    expect(r.writes.length).toBe(1);
+    expect(r.warns.filter((w) => w.includes('gave up'))).toEqual([
+      expect.stringMatching(/: gave up on 1 waiting facts \(after 24 hours\)$/),
+    ]);
+    expect(readState(r.stateFile)[file]).toEqual({ offset: fs.statSync(file).size, turnsAccum: 0 });
+  });
+
+  it('shortly before 24 hours the fact still waits, and is written', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 2);
+    r.persistImpl = () => { if (r.writes.length === 1) throw new Error('relay down'); };
+    await r.poll(1, 2, aged(r, file, HELD_MAX_MS - 60_000));
+    expect(r.writes.length).toBe(2);
+  });
+
+  it('the 24 hours count from the first failed write', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 2);
+    r.persistImpl = () => { throw new Error('relay down'); };
+    await r.poll();
+    const since = (readState(r.stateFile)[file] as any).waiting.since;
+    presetState(r.stateFile, { [file]: { ...readState(r.stateFile)[file], retryAt: 1 } });
+    await r.poll();
+    expect((readState(r.stateFile)[file] as any).waiting.since).toBe(since);
+  });
+
+  // A second `poll` is a new poller: what the first one held is gone.
+  it.each<[string, (facts: ExtractedFactLike[]) => FactsNotStoredError]>([
+    ['some facts stored', (facts) => new FactsNotStoredError(facts, { why: 'other' }, new Map(), true)],
+    ['a fact that may be stored', (facts) => new FactsNotStoredError(facts, { why: 'other' }, new Map([[facts[0], 'id']]))],
+  ])('after a restart a window with %s is not extracted again', async (_what, error) => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 2);
+    r.persistImpl = (facts) => { throw error(facts); };
+    await r.poll();
+    await r.poll();
+    expect(r.calls.length).toBe(1);
+    expect(r.writes.length).toBe(1);
+    expect(r.warns.filter((w) => w.includes('gave up'))).toEqual([
+      expect.stringMatching(/: gave up on 1 waiting facts \(after a restart\)$/),
+    ]);
+    expect(readState(r.stateFile)[file]).toEqual({ offset: fs.statSync(file).size, turnsAccum: 0 });
+  });
+
+  it('after a restart a window with nothing stored is extracted again', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 2);
+    r.persistImpl = () => { if (r.writes.length === 1) throw new Error('relay down'); };
+    await r.poll();
+    presetState(r.stateFile, { [file]: { ...readState(r.stateFile)[file], retryAt: 1 } });
+    await r.poll();
+    expect(r.calls.length).toBe(2);
+    expect(r.writes.length).toBe(2);
   });
 
   it('outageBackoffMs doubles from 2 min and caps at 30 min', () => {

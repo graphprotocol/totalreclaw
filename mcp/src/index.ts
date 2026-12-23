@@ -145,7 +145,7 @@ import {
 } from './claims-helper.js';
 import { parseAllowSensitive, screenExplicit } from './pii.js';
 import { ForgottenGate, ForgottenList, checkWrite, mayForget, mustDrop } from './forget/guard.js';
-import { batchFailure, isForgotten, prepareSummary, reportBatches, sendFactGroups, submitRewrite, writeFailure, type FactGroup, type FactResult, type SummaryDeps, type WriteFailure } from './forget/write-path.js';
+import { batchFailure, isForgotten, prepareSummary, removalFailure, reportBatches, sendFactGroups, submitRewrite, writeFailure, type FactGroup, type FactResult, type SummaryDeps, type WriteFailure } from './forget/write-path.js';
 
 const FACT_TOO_LARGE = 'This fact is too long to store. Split it into shorter facts and save those.';
 import { completeForget, createSerial, type SweepCore } from './forget/sweep.js';
@@ -1597,9 +1597,15 @@ async function handleRememberSubgraph(
       // The whole call refused for the quota: the same answer as for one operation.
       if (out.batches.length === 0) rethrowIfQuota(out.error);
       const report = reportBatches({ out, meta: metaOf, index: inputIndex, notWritten });
-      if (report.failed) {
+      if (report.failed || out.removalsFailed) {
         if (out.error !== undefined) logWriteError('Batch submission failed', out.error);
+        else console.error('Batch submission failed: the operation reverted on-chain');
         opts.onWriteFailure?.(writeFailure(out.error));
+      }
+      if (!report.failed && out.removalsFailed) {
+        batchError = removalFailure(out.error, () => quotaExceededMessage(billingCache));
+      }
+      if (report.failed) {
         const failure = batchFailure(
           out.error,
           { results: report.results, failed: report.failed },
@@ -2918,17 +2924,19 @@ function startPollerSafely(): void {
         const parsed = JSON.parse(inner) as {
           created?: number;
           error?: string;
-          results?: Array<{ status?: string; index?: number; fact_id?: string }>;
+          results?: Array<{ success?: boolean; status?: string; index?: number; fact_id?: string }>;
         };
         // A status is a fact that did not land, not one refused for good.
         const open = (parsed.results ?? []).filter(
           (r) => (r.status === 'not_stored' || r.status === 'unconfirmed') && r.index !== undefined,
         );
-        if (open.length > 0 || parsed.error) {
+        // An error without any result is a call that was not taken at all.
+        if (open.length > 0 || (parsed.error && !parsed.results?.length)) {
           throw new FactsNotStoredError(
             open.length > 0 ? open.map((r) => facts[r.index!]) : facts,
             failure,
             new Map(open.filter((r) => r.status === 'unconfirmed').map((r) => [facts[r.index!], r.fact_id!])),
+            (parsed.results ?? []).some((r) => r.success),
           );
         }
         return typeof parsed.created === 'number' ? parsed.created : 0;

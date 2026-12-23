@@ -62,6 +62,8 @@ export interface FactGroup extends ForgottenCheck {
  * which it does not export to JavaScript. A test holds the two equal.
  */
 export const MAX_BATCH_BYTES = 32_000;
+/** Calls of one UserOp: core's `userop::MAX_BATCH_SIZE`, which refuses more. A test holds them equal. */
+export const MAX_BATCH_CALLS = 30;
 /** Above this a fact cannot be sent at all: the bundler takes 120,000 bytes of calldata. */
 export const MAX_FACT_BYTES = 115_000;
 
@@ -73,8 +75,8 @@ interface Unit<G> {
 
 /**
  * Cut the payloads of one call into UserOps of at most {@link MAX_BATCH_BYTES}.
- * A fact is never apart from the tombstone it replaces. A single unit over
- * the number goes alone.
+ * and {@link MAX_BATCH_CALLS} calls. A fact is never apart from the tombstone
+ * it replaces. A single unit over the bytes goes alone.
  */
 function cutBatches<G extends FactGroup>(groups: G[], payloadCount: number, size: (index: number) => number): {
   batches: Unit<G>[][];
@@ -95,23 +97,27 @@ function cutBatches<G extends FactGroup>(groups: G[], payloadCount: number, size
   }
   const grouped = new Set(units.flatMap((u) => u.indices));
   const loose = Array.from({ length: payloadCount }, (_v, i) => i).filter((i) => !grouped.has(i));
-  if (loose.length > 0) units.push({ groups: [], indices: loose });
+  // Each tombstone outside every group is a unit of its own, so that they cut too.
+  for (const i of loose) units.push({ groups: [], indices: [i] });
 
   const batches: Unit<G>[][] = [];
   const tooLarge: G[] = [];
   let bytes = 0;
+  let calls = 0;
   for (const unit of units) {
     const unitBytes = unit.indices.reduce((n, i) => n + size(i), 0);
-    if (unit.groups.length > 0 && unitBytes > MAX_FACT_BYTES) {
+    if (unit.groups.length > 0 && (unitBytes > MAX_FACT_BYTES || unit.indices.length > MAX_BATCH_CALLS)) {
       tooLarge.push(...unit.groups);
       continue;
     }
-    if (batches.length === 0 || bytes + unitBytes > MAX_BATCH_BYTES) {
+    if (batches.length === 0 || bytes + unitBytes > MAX_BATCH_BYTES || calls + unit.indices.length > MAX_BATCH_CALLS) {
       batches.push([]);
       bytes = 0;
+      calls = 0;
     }
     batches[batches.length - 1].push(unit);
     bytes += unitBytes;
+    calls += unit.indices.length;
   }
   return { batches, tooLarge };
 }
@@ -158,6 +164,9 @@ export async function sendFactGroups<G extends FactGroup, R extends { success: b
 
   const done: Array<{ sent: G[]; result: R }> = [];
   const from = (n: number): G[] => batches.slice(n).flatMap((b) => b.flatMap((u) => u.groups)).filter((g) => !gone.has(g));
+  /** A removal outside every group did not land, in operation `n` or after it. */
+  const removalsFrom = (n: number) =>
+    batches.slice(n).some((b) => b.some((u) => u.groups.length === 0)) ? { removalsFailed: true } : {};
   for (let n = 0; n < batches.length; n++) {
     const indices = new Set(batches[n].flatMap((u) => u.indices));
     let out: { sent: Array<G | null>; result: R } | null;
@@ -183,12 +192,12 @@ export async function sendFactGroups<G extends FactGroup, R extends { success: b
     } catch (error) {
       const tried = batches[n].flatMap((u) => u.groups).filter((g) => !gone.has(g));
       const unknown = submitOutcome(error) === 'unknown' ? tried : [];
-      return { batches: done, unsent: from(unknown.length > 0 ? n + 1 : n), unknown, error };
+      return { batches: done, unsent: from(unknown.length > 0 ? n + 1 : n), unknown, error, ...removalsFrom(n) };
     }
     if (!out) continue;
     const sent = out.sent.filter((g): g is G => g !== null);
     done.push({ sent, result: out.result });
-    if (!out.result.success) return { batches: done, unsent: from(n + 1), unknown: [] };
+    if (!out.result.success) return { batches: done, unsent: from(n + 1), unknown: [], ...removalsFrom(n) };
     for (const g of sent) {
       for (const id of g.releaseIds ?? []) list.remove(id);
       opts.stored(g);
@@ -203,6 +212,8 @@ export interface BatchesOut<G, R> {
   /** Sent without a clear answer: they may be stored. */
   unknown: G[];
   error?: unknown;
+  /** Set when tombstones that belong to no fact did not land. */
+  removalsFailed?: boolean;
 }
 
 export interface FactResult {
@@ -266,6 +277,19 @@ export function reportBatches<G extends FactGroup>(opts: {
   return { results, failed };
 }
 
+/** Why an operation did not land, in words. `error` is undefined when it reverted. */
+function causeOf(error: unknown, quotaMessage: () => string, earlier: boolean): string {
+  if (isQuotaExceededError(error)) return quotaMessage();
+  const busy = busyIn(error);
+  if (busy) return busyMessage(busy, earlier);
+  return error === undefined ? 'The write failed on-chain.' : shortErrorMessage(error);
+}
+
+/** What a call says when every fact is stored but tombstones that go with it are not. */
+export function removalFailure(error: unknown, quotaMessage: () => string): string {
+  return `An older memory that was to be removed with this write may still be there. ${causeOf(error, quotaMessage, true)}`;
+}
+
 const UNCONFIRMED_TEXT = 'May be stored; check with totalreclaw_recall before you save it again.';
 
 /**
@@ -280,14 +304,7 @@ export function batchFailure(
 ): { error: string; message?: string; upgrade_url?: string } {
   const { stored, notStored, unconfirmed } = report.failed;
   const quota = isQuotaExceededError(error);
-  const busy = busyIn(error);
-  const cause = quota
-    ? quotaMessage()
-    : busy
-      ? busyMessage(busy, stored > 0)
-      : error === undefined
-        ? 'The write failed on-chain.'
-        : shortErrorMessage(error);
+  const cause = causeOf(error, quotaMessage, stored > 0);
   const notSent =
     unconfirmed > 0
       ? 'Not sent, because an earlier write was not confirmed. Send it again.'
@@ -331,7 +348,19 @@ export function writeFailure(error: unknown): WriteFailure {
   if (isQuotaExceededError(error)) return { why: 'quota' };
   const busy = busyIn(error);
   if (busy) return { why: 'busy', retryAfterS: busy.retryAfterS };
+  // A rate limit without a time to wait is a busy service too, not a refusal.
+  if (isRateLimit(error)) return { why: 'busy' };
   return { why: error === undefined || isRefusal(error) ? 'refused' : 'other' };
+}
+
+function isRateLimit(error: unknown): boolean {
+  let cur: unknown = error;
+  for (let depth = 0; cur && typeof cur === 'object' && depth < 10; depth++) {
+    const e = cur as { status?: unknown; cause?: unknown };
+    if (e.status === 429) return true;
+    cur = e.cause;
+  }
+  return false;
 }
 
 /** An answer that says no. A lost connection, a timeout or a 5xx is not one. */
