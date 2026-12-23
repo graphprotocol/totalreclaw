@@ -37,7 +37,7 @@ import { wordlist } from '@scure/bip39/wordlists/english.js';
 import * as wasm from '@totalreclaw/core';
 
 import { PHRASE_CHECKSUM_MESSAGE, enteredPhrase, phraseStatus } from '../subgraph/phrase.js';
-import { keepUnreadableCredentials } from '../subgraph/credentials-copy.js';
+import { keepExistingCredentials } from '../subgraph/credentials-copy.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -145,7 +145,7 @@ export interface SavedCredentials {
   mnemonic?: string;
 }
 
-/** Returns where the old file was copied, if it could not be read. */
+/** Returns where the old file was copied, if there was one. */
 export function saveCredentials(credentials: SavedCredentials, filePath?: string): string | undefined {
   const targetPath = filePath || CREDENTIALS_PATH;
   const dir = path.dirname(targetPath);
@@ -154,7 +154,7 @@ export function saveCredentials(credentials: SavedCredentials, filePath?: string
     fs.mkdirSync(dir, { recursive: true });
   }
 
-  const kept = keepUnreadableCredentials(targetPath);
+  const kept = keepExistingCredentials(targetPath);
   fs.writeFileSync(targetPath, JSON.stringify(credentials, null, 2) + '\n', {
     encoding: 'utf-8',
     mode: 0o600, // Owner read/write only
@@ -310,7 +310,7 @@ export async function runSetup(): Promise<void> {
     };
 
     const kept = saveCredentials(credentials);
-    if (kept) console.log(`\nThe old credentials file could not be read. A copy is at ${kept}`);
+    if (kept) console.log(`\nA copy of the old credentials file is at ${kept}`);
     console.log(`\nCredentials saved to ${CREDENTIALS_PATH}`);
     console.log('(Recovery phrase saved securely in credentials.json with owner-only permissions.)');
 

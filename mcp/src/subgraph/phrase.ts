@@ -25,8 +25,9 @@ export const PHRASE_CHECKSUM_MESSAGE =
 
 /** Added for a stored phrase: earlier runs used a new random salt each time (#942). */
 export const PHRASE_LOST_MEMORIES_MESSAGE =
-  'Memories written with this phrase on this machine cannot be read after a restart. ' +
-  'Create a new phrase. Keep a copy of the old one.';
+  'Memories written with this phrase in this MCP server cannot be read after a restart. ' +
+  'Create a new phrase. Keep a copy of the old one. If another TotalReclaw app uses the ' +
+  'same credentials file, keep that file.';
 
 export const NON_CANONICAL_MESSAGE =
   'Your recovery phrase is stored with extra spaces, tabs or line breaks between the words, ' +

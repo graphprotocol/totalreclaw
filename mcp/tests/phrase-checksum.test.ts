@@ -131,8 +131,9 @@ describe('#942: a phrase with a bad checksum', () => {
 
   it('the message asks the user to keep the old phrase', () => {
     expect(PHRASE_LOST_MEMORIES_MESSAGE).toBe(
-      'Memories written with this phrase on this machine cannot be read after a restart. ' +
-        'Create a new phrase. Keep a copy of the old one.',
+      'Memories written with this phrase in this MCP server cannot be read after a restart. ' +
+      'Create a new phrase. Keep a copy of the old one. If another TotalReclaw app uses the ' +
+      'same credentials file, keep that file.',
     );
   });
 

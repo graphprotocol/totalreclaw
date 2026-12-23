@@ -246,9 +246,12 @@ describe('setup wizard, existing phrase', () => {
 const DIST_ENTRY = path.join(__dirname, '..', 'dist', 'index.js');
 
 /** A running server, initialised, in a throwaway HOME. */
-async function startServer(env: Record<string, string>) {
-  const home = fs.mkdtempSync(path.join(mockHome, 'start-'));
-  const child = spawn(process.execPath, [DIST_ENTRY], {
+async function startServer(
+  env: Record<string, string>,
+  { home = fs.mkdtempSync(path.join(mockHome, 'start-')), preload = '' } = {},
+) {
+  const args = preload ? ['--require', preload, DIST_ENTRY] : [DIST_ENTRY];
+  const child = spawn(process.execPath, args, {
     env: { PATH: process.env.PATH ?? '', HOME: home, ...env },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
@@ -348,6 +351,75 @@ describe('built self-hosted server with a credentials file that is not JSON', ()
       expect(server.stderr()).not.toContain('MARKER');
     } finally {
       server.stop();
+    }
+  }, 120_000);
+});
+
+describe('built server with a refused phrase in credentials.json', () => {
+  it('stays unconfigured, offers replace, sends nothing and leaves the file', async () => {
+    const requests: string[] = [];
+    const server = http.createServer((req, res) => {
+      requests.push(req.url ?? '');
+      res.writeHead(500).end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const home = fs.mkdtempSync(path.join(mockHome, 'refused-'));
+    const credentialsPath = path.join(home, '.totalreclaw', 'credentials.json');
+    const content = JSON.stringify({ mnemonic: BAD_CHECKSUM });
+    fs.mkdirSync(path.dirname(credentialsPath));
+    fs.writeFileSync(credentialsPath, content);
+    const running = await startServer(
+      { TOTALRECLAW_SERVER_URL: `http://127.0.0.1:${(server.address() as { port: number }).port}` },
+      { home },
+    );
+    try {
+      const recall = JSON.parse(await running.call('totalreclaw_recall', { query: 'anything' }));
+      expect(recall.reason).toBe('bad_checksum');
+      expect(recall.message).toContain(PHRASE_CHECKSUM_MESSAGE);
+      expect(recall.message).toContain('replace=true');
+      expect(running.stderr()).not.toContain('abandon');
+      expect(fs.readFileSync(credentialsPath, 'utf-8')).toBe(content);
+      expect(requests).toEqual([]);
+    } finally {
+      running.stop();
+      server.close();
+    }
+  }, 120_000);
+});
+
+describe('built server with a phrase that has no-break spaces', () => {
+  it('starts configured and reports the warning', async () => {
+    // Stands in for the relay and the chain: the child sends nothing outside.
+    const preload = path.join(mockHome, 'fake-network.cjs');
+    fs.writeFileSync(
+      preload,
+      `global.fetch = async (input, init) => {
+         const url = String(input.url || input);
+         const body = init && init.body ? JSON.parse(init.body) : {};
+         const reply = (value) => new Response(JSON.stringify(value), {
+           status: 200, headers: { 'content-type': 'application/json' } });
+         if (body.jsonrpc) {
+           return reply({ jsonrpc: '2.0', id: body.id, result: '0x' + '0'.repeat(24) + '11'.repeat(20) });
+         }
+         if (url.startsWith('http://relay.test/v1/register')) return reply({ user_id: 'u1' });
+         if (url.startsWith('http://relay.test/v1/billing/status')) {
+           return reply({ tier: 'free', free_writes_used: 0, free_writes_limit: 250, expires_at: null,
+                          chain_id: 100, data_edge_address: '0x' + '22'.repeat(20) });
+         }
+         return new Response('{}', { status: 404 });
+       };`,
+    );
+    const running = await startServer(
+      { TOTALRECLAW_RECOVERY_PHRASE: VALID.split(' ').join('\u00A0'), TOTALRECLAW_SERVER_URL: 'http://relay.test' },
+      { preload },
+    );
+    try {
+      const status = JSON.parse(await running.call('totalreclaw_status', {}));
+      expect(status.warnings).toEqual(['non_canonical_whitespace']);
+      expect(status.formatted).toContain(NON_CANONICAL_WARNING);
+      expect(running.stderr()).not.toContain('abandon');
+    } finally {
+      running.stop();
     }
   }, 120_000);
 });

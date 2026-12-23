@@ -218,7 +218,7 @@ This applies only where §3.3 says a working vault can exist: **self-hosted plug
    4. Import the export. **This step needs an importer first.** `openclaw totalreclaw import` cannot read this file: its sources are mem0, mcp-memory, chatgpt, claude and gemini. The MCP server's self-hosted `totalreclaw_import` parses a JSON list of objects with a `text` field, which is this file's shape, but nobody has tested it for this recipe. Until an importer is built or that path is proven, keep the old phrase and the old `credentials.json`. Self-hosted imports are not Pro-gated (CLAUDE.md, #911).
    A dedicated tool is not worth it for the expected population. Revisit if users report it.
 4. **MCP managed** (§3.2): no legacy mode. The facts cannot be read after a restart. The error says so plainly and asks the user to keep the old phrase:
-   > Memories written with this phrase on this machine cannot be read after a restart. Create a new phrase. Keep a copy of the old one.
+   > Memories written with this phrase in this MCP server cannot be read after a restart. Create a new phrase. Keep a copy of the old one. If another TotalReclaw app uses the same credentials file, keep that file.
 
 **Escape hatch:** `TOTALRECLAW_ALLOW_LEGACY_WEAK_PHRASE=1` lifts the write block in legacy-weak-phrase mode for one release. It never allows a new setup. Log a warning on every start while it is set. Remove it in the release after.
 

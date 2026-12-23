@@ -192,12 +192,10 @@ again (`totalreclaw_pair` with `replace=true`; the pairing page asks you to
 confirm). A refused `TOTALRECLAW_RECOVERY_PHRASE` takes precedence over pairing,
 so remove it from the MCP configuration and restart first.
 
-`credentials.json` can be the only copy of your phrase. If it is not UTF-8 text
-or not a JSON object, `setup` copies it to `credentials.json.unreadable-<time>`
-(mode 0600) before writing over it, and writes nothing if the copy fails.
-Pairing with `replace=true` keeps the old file as
-`credentials.json.replaced-<time>`. A copy can hold your phrase in plain text:
-delete it when you no longer need it.
+`credentials.json` can be the only copy of your phrase. `setup` and pairing with
+`replace=true` keep the old file as `credentials.json.replaced-<time>` (mode
+0600) before writing over it, and write nothing if the copy fails. A copy can
+hold your phrase in plain text: delete it when you no longer need it.
 
 ## Credential Material
 

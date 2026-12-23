@@ -88,7 +88,7 @@ describe('Setup CLI - a credentials file that cannot be read', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  const copies = () => fs.readdirSync(dir).filter((f) => f.startsWith('credentials.json.unreadable-'));
+  const copies = () => fs.readdirSync(dir).filter((f) => f.startsWith('credentials.json.replaced-'));
 
   it.each([
     ['not UTF-8', Buffer.from(TEST_MNEMONIC, 'utf16le')],
@@ -109,12 +109,19 @@ describe('Setup CLI - a credentials file that cannot be read', () => {
   });
 
   it.each([
-    ['there is no file', undefined],
-    ['the file is empty', ''],
-    ['the file is readable', '{"userId":"old"}'],
-  ])('makes no copy when %s', (_label, content) => {
-    if (content !== undefined) fs.writeFileSync(file, content);
+    ['empty', ''],
+    ['readable', `{"mnemonic":"${TEST_MNEMONIC}"}`],
+  ])('keeps a copy of a file that is %s', (_label, content) => {
+    fs.writeFileSync(file, content);
 
+    const kept = saveCredentials(CREDS, file);
+
+    expect(copies()).toHaveLength(1);
+    expect(fs.readFileSync(kept!, 'utf-8')).toBe(content);
+    expect(loadCredentials(file)).toEqual(CREDS);
+  });
+
+  it('makes no copy when there is no file', () => {
     expect(saveCredentials(CREDS, file)).toBeUndefined();
 
     expect(copies()).toEqual([]);

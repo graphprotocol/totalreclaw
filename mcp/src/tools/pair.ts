@@ -283,7 +283,7 @@ export function preserveCredentialsBeforeReplace(
   now: Date = new Date(),
 ): string | undefined {
   if (!fs.existsSync(credentialsPath)) return undefined;
-  return copyCredentialsAside(credentialsPath, 'replaced', now);
+  return copyCredentialsAside(credentialsPath, now);
 }
 
 /**
