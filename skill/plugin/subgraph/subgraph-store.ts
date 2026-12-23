@@ -566,9 +566,10 @@ const notSent = (err: unknown): never => {
  * operation. Without one it may have been accepted (#934, spec 4.1).
  */
 const sendFailed = (err: unknown): never => {
-  const answered =
+  // "Already being processed": the bundler has the operation, so it may land.
+  const answered = !/already being processed/i.test(err instanceof Error ? err.message : '') && (
     typeof (err as { rpcCode?: unknown })?.rpcCode === 'number' ||
-    /HTTP 4(?!08)\d\d\b/.test(err instanceof Error ? err.message : '');
+    /HTTP 4(?!08)\d\d\b/.test(err instanceof Error ? err.message : ''));
   if (answered) markNotSent(err);
   else markUserOpSent(err);
   throw err;
@@ -590,7 +591,8 @@ export const RETRY_WAIT = { ms: 15_000 };
  * AA10 (the account exists, or its creation is queued) and AA20 (the bundler
  * does not see it yet): only when no send was made. After a send the rows are
  * marked as sent, and a forget during the wait could not stop a second one
- * (#934, #1060).
+ * (#934, #1060). `sent` is false for a caller with no check before the send
+ * (a removal): nothing there can be forgotten in the wait.
  *
  * AA25 (the nonce was taken): also after a refused send (#407). The rows are
  * then released first, so that a forget can stop the second one.
@@ -794,8 +796,8 @@ async function submitFactOnChainLocked(
       unsignedOp.signature = `0x${sigHex}`;
 
       // 9. Submit the signed UserOp
-      sending = true;
       beforeSend?.();
+      sending = true;
       userOpHash = await rpc('eth_sendUserOperation', [unsignedOp, entryPoint]).catch(sendFailed);
       // Success — break out of retry loop
       break;
@@ -803,7 +805,7 @@ async function submitFactOnChainLocked(
       // Not from the send itself (`sendFailed` marked those): nothing left.
       if (!(err as SentUserOpError)?.userOpSent) markNotSent(err);
       const msg = err instanceof Error ? err.message : String(err);
-      if (mayTryAgain(msg, sending)) {
+      if (mayTryAgain(msg, sending && !!beforeSend)) {
         // A clear refusal: nothing is under way, so a forget can stop these rows again.
         if (sending && !(err as SentUserOpError)?.userOpSent) (beforeSend as BeforeSend | undefined)?.refused?.();
         lastErr = err;
@@ -1114,8 +1116,8 @@ async function submitFactBatchOnChainLocked(
       unsignedOp.signature = `0x${sigHex}`;
 
       // Submit the signed UserOp
-      sending = true;
       beforeSend?.();
+      sending = true;
       userOpHash = await rpc('eth_sendUserOperation', [unsignedOp, entryPoint]).catch(sendFailed);
       // Success — break out of retry loop
       break;
@@ -1123,7 +1125,7 @@ async function submitFactBatchOnChainLocked(
       // Not from the send itself (`sendFailed` marked those): nothing left.
       if (!(err as SentUserOpError)?.userOpSent) markNotSent(err);
       const msg = err instanceof Error ? err.message : String(err);
-      if (mayTryAgain(msg, sending)) {
+      if (mayTryAgain(msg, sending && !!beforeSend)) {
         // A clear refusal: nothing is under way, so a forget can stop these rows again.
         if (sending && !(err as SentUserOpError)?.userOpSent) (beforeSend as BeforeSend | undefined)?.refused?.();
         lastErr = err;

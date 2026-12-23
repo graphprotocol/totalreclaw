@@ -10,7 +10,8 @@
  */
 
 import { submitFactOnChain, submitFactBatchOnChain, RETRY_WAIT } from './subgraph-store.js';
-import { RecentWrites, submitTracked, MemoryBeingForgottenError } from '../forget/recent-writes.js';
+import { RecentWrites } from '../forget/recent-writes.js';
+import { sendGuarded } from '../memory/forget-write-guard.js';
 import { submitOutcome } from '../forget/submit-outcome.js';
 import { signUserOp } from '../crypto/vault-crypto.js';
 
@@ -295,7 +296,7 @@ for (const code of ['AA10 sender already constructed', 'AA20 account not deploye
     const methods: string[] = [];
     let error = '';
     try {
-      await write([...payloads], true, false, { methods, errors: { eth_sendUserOperation: [code] } });
+      await write([...payloads], true, false, { methods, beforeSend: () => {}, errors: { eth_sendUserOperation: [code] } });
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
     }
@@ -321,33 +322,76 @@ for (const code of ['AA10 sender already constructed', 'AA20 account not deploye
   check(error === 'forgotten meanwhile' && asked === 1 && sent.length === 0, 'a forget before the second try stops it');
 }
 
-// A forget between a refused send and the second try stops the second send.
-{
+// A forget between a refused send and the second try, through the real save
+// path (`sendGuarded`, which wraps the check before each send).
+const AA25 = 'AA25 invalid account nonce';
+async function forgetAfterRefusal(rows: number, answers: string[], victim: string) {
   const cache = new RecentWrites();
   const methods: string[] = [];
+  const sends = () => methods.filter((m) => m === 'eth_sendUserOperation').length;
   let blocked: Set<string> | undefined;
   methods.push = (...seen: string[]) => {
-    if (seen[0] === 'eth_sendUserOperation' && !methods.includes('eth_sendUserOperation')) {
-      setTimeout(() => { blocked = cache.blockUnsent('0xabc', ['new0']); }, 20);
+    if (seen[0] === 'eth_sendUserOperation' && sends() === answers.length - 1) {
+      setTimeout(() => { blocked = cache.blockUnsent('0xabc', [victim]); }, 40);
     }
     return Array.prototype.push.apply(methods, seen);
   };
-  RETRY_WAIT.ms = 100;
-  let error: unknown;
-  await submitTracked({
-    cache,
-    owner: '0xabc',
-    records: [{ id: 'new0', encryptedBlob: 'aa', decayScore: 1, timestamp: '2026-01-02T03:04:05.000Z' }],
-    outcome: submitOutcome,
-    submit: async (beforeSend) => {
-      await write([...ONE], true, false, { methods, beforeSend, errors: { eth_sendUserOperation: ['AA25 invalid account nonce'] } });
-      return { success: true };
+  const written = Array.from({ length: rows }, (_, i) => ({ id: `row${i}`, encryptedBlob: 'aa', decayScore: 1, timestamp: '2026-01-02T03:04:05.000Z' }));
+  const payloads = written.map((row) => Buffer.from(row.id));
+  const guard: any = {
+    recheck: (p: any[], k: any[], w: any[], stopped: (id: string) => boolean) => {
+      for (let i = w.length - 1; i >= 0; i--) if (stopped(w[i].id)) { w.splice(i, 1); p.splice(i, 1); k.splice(i, 1); }
     },
-  }).catch((err) => { error = err; });
+    stale: () => false,
+    settle: () => ({ payloads: [], kinds: [], records: [] }),
+  };
+  const sent: any[] = [];
+  RETRY_WAIT.ms = 200;
+  await sendGuarded({
+    guard, cache, owner: '0xabc', payloads, written, kinds: payloads.map(() => 'fact'),
+    submit: (beforeSend) => write([...payloads], true, false, { methods, sent, beforeSend, errors: { eth_sendUserOperation: [...answers] } })
+      .then(() => ({ success: true, batchSize: payloads.length, txHash: '0xabc' })),
+  });
   RETRY_WAIT.ms = 1;
-  check(!!blocked?.has('new0'), 'a forget after a refused send still finds the row');
-  check(error instanceof MemoryBeingForgottenError, 'and the second try is stopped');
-  check(methods.filter((m) => m === 'eth_sendUserOperation').length === 1, 'and nothing more is sent');
+  return { blocked: !!blocked?.has(victim), sends: sends(), stored: payloads.map(String) };
+}
+
+{
+  const one = await forgetAfterRefusal(1, [AA25], 'row0');
+  check(one.blocked && one.sends === 1 && one.stored.length === 0, `AA25, one row: the forget stops the second try (${JSON.stringify(one)})`);
+  const two = await forgetAfterRefusal(2, [AA25], 'row0');
+  check(two.blocked && two.stored.join() === 'row1', `AA25, two rows: only the other one is saved (${JSON.stringify(two)})`);
+  // The first UserOp landed: a refusal of the second must not release its rows.
+  const landed = await forgetAfterRefusal(40, ['', AA25], 'row0');
+  check(!landed.blocked, 'AA25 on a second UserOp: a saved row is not taken for one that never left');
+}
+
+// "Already being processed": the operation is with the bundler. Not sent again,
+// and not reported as never written.
+for (const [size, payloads] of [['single', ONE], ['batch', TWO]] as const) {
+  const methods: string[] = [];
+  let error: unknown;
+  await write([...payloads], true, false, { methods, beforeSend: () => {}, errors: { eth_sendUserOperation: ['User operation already being processed'] } })
+    .catch((err) => { error = err; });
+  check(methods.filter((m) => m === 'eth_sendUserOperation').length === 1, `${size}: already being processed: not sent again`);
+  check(submitOutcome(error) === 'unknown', `${size}: already being processed: may have landed`);
+}
+
+// A removal passes no check of its own, so it is tried again after AA10 also from the send.
+{
+  const methods: string[] = [];
+  await write([...ONE], true, false, { methods, errors: { eth_sendUserOperation: ['AA10 sender already constructed'] } });
+  check(methods.filter((m) => m === 'eth_sendUserOperation').length === 2, 'no check before the send: AA10 from the send is tried again');
+}
+
+// A batch refused with the code inside a simulation text is not split.
+for (const code of ['AA10 sender already constructed', 'AA20 account not deployed']) {
+  const methods: string[] = [];
+  await write([...TWO], true, false, {
+    methods, beforeSend: () => {},
+    errors: { eth_sendUserOperation: [`UserOperation reverted during simulation with reason: ${code}`] },
+  }).catch(() => {});
+  check(methods.filter((m) => m === 'eth_sendUserOperation').length === 1, `batch, ${code.slice(0, 4)} in a simulation text: not split and sent again`);
 }
 
 // AA25 is still retried with a fresh nonce.

@@ -339,12 +339,17 @@ export async function submitTracked<R extends { success: boolean }>(opts: {
   for (const p of fresh) cache.recordPending(owner, p);
   // False while nothing has left: an error then means nothing was written.
   let left = false;
+  // Sends not refused. A save can be more than one UserOp.
+  let out = 0;
   const beforeSend: BeforeSend = () => {
     check();
+    out++;
     left = true;
     cache.markSent(owner, fresh.map((p) => p.id));
   };
   beforeSend.refused = () => {
+    // An earlier one may have landed: then nothing is released.
+    if (--out > 0) return;
     left = false;
     cache.unmarkSent(owner, fresh.map((p) => p.id));
   };
