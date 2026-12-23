@@ -11,7 +11,7 @@
  * every check.
  */
 
-import { errLabel } from '../extraction/store-plan.js';
+import { llmErrorLabel } from '../llm/llm-error-label.js';
 import type { DecryptedCandidate } from '../extraction/consolidation.js';
 import { decideExplicitWrite, gateStop } from '../extraction/write-gate.js';
 import { pinReplaceConfirmation, type ConfirmationStore } from './pin-confirm.js';
@@ -148,7 +148,7 @@ export async function gateExplicitSave(
     }
   } catch (err) {
     // Fail open: a gate failure must not prevent storing the fact.
-    deps.log?.(`Explicit write gate failed (proceeding with store): ${errLabel(err)}`);
+    deps.log?.(`Explicit write gate failed (proceeding with store): ${llmErrorLabel(err)}`);
   }
   return { kind: 'proceed', replaceId };
 }

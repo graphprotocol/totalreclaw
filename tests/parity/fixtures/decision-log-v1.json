@@ -1,0 +1,43 @@
+{
+  "key_hex": "0707070707070707070707070707070707070707070707070707070707070707",
+  "owner": "0x1234567890abcdef1234567890abcdef12345678",
+  "claim_json": "{\"t\":\"I use Neovim as my editor\",\"c\":\"pref\"}",
+  "loser_claim_enc": "WgXZB6H44WoBX0pWdlLR/OR2fevky5Za2tiMKpN1YTd3mMp/tpyXISg1yoR6SqTYvPXXEvIyVTRXX4HfogRquwOohnWefvSXCoqQG3zRThV0USnj",
+  "lines": {
+    "loser_is_l": "{\"ts\":1777000000,\"entity_id\":\"e\",\"new_claim_id\":\"w\",\"existing_claim_id\":\"l\",\"similarity\":0.5,\"action\":\"supersede_existing\",\"mode\":\"active\",\"loser_claim_enc\":\"oco0Lj9HqkYaUO8SnH8fE8eOW6uTy1yUwrqH+DVRwTnH8j3LiV2Ietgbq4DCIP6ZetYgkfd0WZ2VOdlOphlw08Fts2TNIlIWSR//cVNVl+zPjj3Y\"}",
+    "same_text_other_id": "{\"ts\":1777000000,\"entity_id\":\"e\",\"new_claim_id\":\"l\",\"existing_claim_id\":\"older\",\"similarity\":0.5,\"action\":\"supersede_existing\",\"mode\":\"active\",\"loser_claim_enc\":\"9CJkH/EEfW+mhhgheLEbJu5W+WlJKj/tW9Ub/H1zWAFTfp7AEJ+eH7+OJSW/z4JVPlBp/TZNSN9NgmUsNwpRZzXj0TLSXXK5VK/yYdEgRo7ckAUIeA==\"}",
+    "same_text_readable": "{\"ts\":1777000000,\"entity_id\":\"e\",\"new_claim_id\":\"w2\",\"existing_claim_id\":\"plain\",\"similarity\":0.5,\"action\":\"supersede_existing\",\"mode\":\"active\",\"loser_claim_json\":\"{\\\"t\\\":\\\"I use Neovim as my editor\\\",\\\"c\\\":\\\"pref\\\"}\"}",
+    "winner_is_l": "{\"ts\":1777000000,\"entity_id\":\"e\",\"new_claim_id\":\"l\",\"existing_claim_id\":\"kept\",\"similarity\":0.5,\"action\":\"supersede_existing\",\"mode\":\"active\",\"loser_claim_enc\":\"KVHxZlcm764vAGx34TKmmdcSYLPcCG8sL6Sys/028boUXZZE996xTs8SxmZg6RIMF4G1y+hxqVAKYYMk+dUgLg2LWQMbLgA52waL0jEcQA==\"}",
+    "other_account": "{\"ts\":1777000000,\"entity_id\":\"e\",\"new_claim_id\":\"w3\",\"existing_claim_id\":\"theirs\",\"similarity\":0.5,\"action\":\"supersede_existing\",\"mode\":\"active\",\"loser_claim_enc\":\"U+DAUG5qU9n5GEpjBO2Rcutwv+NZkbT6MNFxtKBfDyoIWUJbkSgL67lohhS2yoF7D1wWXCNei/YKPFNDYibqOk9MMrA808Zvcv3S/NptoxzGTVFZ\"}",
+    "v2_loser": "{\"ts\":1777000000,\"entity_id\":\"e\",\"new_claim_id\":\"w4\",\"existing_claim_id\":\"0x1234567890abcdef1234567890abcdef12345678:l\",\"similarity\":0.5,\"action\":\"supersede_existing\",\"mode\":\"active\"}",
+    "not_an_object": "...editor\",\"mode\":\"active\"}"
+  },
+  "forget_cases": [
+    {
+      "name": "by id and by text; the winner's id does not count",
+      "ids": [
+        "l"
+      ],
+      "text": "I use Neovim as my editor",
+      "kept": [
+        "winner_is_l",
+        "other_account"
+      ],
+      "unopened": 1
+    },
+    {
+      "name": "by id only, the text being unknown",
+      "ids": [
+        "l"
+      ],
+      "text": null,
+      "kept": [
+        "same_text_other_id",
+        "same_text_readable",
+        "winner_is_l",
+        "other_account"
+      ],
+      "unopened": 0
+    }
+  ]
+}

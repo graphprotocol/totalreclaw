@@ -8,7 +8,9 @@
  */
 
 import { llmErrorLabel } from './llm-error-label.js';
-import { chatCompletion, resolveLLMConfig, type LLMClientConfig, type ChatCompletionOptions } from './llm-client.js';
+import { chatCompletion, resolveLLMConfig, isOpenAIReasoningModel, type LLMClientConfig, type ChatCompletionOptions } from './llm-client.js';
+
+export { isOpenAIReasoningModel };
 
 export const JUDGE_LIMITS = {
   callTimeoutMs: 8_000,
@@ -150,18 +152,6 @@ export function currentFormatMode(): FormatMode {
 const FORMAT_REJECTED = /^LLM call failed: LLM API (400|422):/;
 const NAMES_TEMPERATURE = /temperature/i;
 const LADDER: readonly FormatMode[] = ['json_schema', 'json_object', 'none'];
-
-/**
- * An OpenAI reasoning model (`o1`, `o3`, `gpt-5*`). Model ids on OpenRouter are vendor-prefixed
- * (`openai/gpt-5-mini`): the part after the last `/` is matched, and only for `openai/` or no prefix,
- * so `anthropic/...` or `meta/...` ids never match.
- */
-export function isOpenAIReasoningModel(model: string): boolean {
-  const i = model.lastIndexOf('/');
-  const vendor = i >= 0 ? model.slice(0, i) : '';
-  const name = i >= 0 ? model.slice(i + 1) : model;
-  return (vendor === '' || vendor === 'openai') && /^(o\d|gpt-5)/.test(name);
-}
 
 /**
  * Real completion over the server's LLM config: temperature 0, 2000 max

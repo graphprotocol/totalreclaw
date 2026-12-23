@@ -180,6 +180,17 @@ await check('no log call prints a slice of a text, a title or an entity name', '
 // Log lines that print an error message or a reason. None of them gets memory
 // text or model output; a new one has to be looked at before it is added here.
 const ALLOWED = new Set([
+  "index.ts: *\\n",
+  "index.ts: import failed: *\\n",
+  "index.ts: import status failed: *\\n",
+  "index.ts: import abort failed: *\\n",
+  "cli/tr-cli-export-helper.ts: [warn] subgraph request failed: *\\n",
+  "cli/tr-cli.ts: tr: *\\n",
+  "cli/tr-cli.ts: tr: fatal: *\\n",
+  "pairing/onboarding-cli.ts: \\n*\\n",
+  "pairing/pair-cli-relay.ts: \\nFailed to open relay pairing session: *\\n",
+  "pairing/pair-cli.ts: \\nFailed to create pairing session: *\\n",
+  "index.ts: openclaw totalreclaw upgrade failed: *",
   "index.ts: *: refused to tombstone *: *",
   "index.ts: TotalReclaw: import auto-resume failed: *",
   "index.ts: onboarding --json: scope-address derivation failed: *",
@@ -242,9 +253,36 @@ const ALLOWED = new Set([
   "subgraph/trajectory-poller.ts: extractd: poll iteration failed: *",
 ]);
 
+for (const [name, run] of runs) {
+  await check(`${name}: a failed call logs the status, never the provider answer`, 'http=400 type=invalid_request_error', async () => {
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(`{"error":{"type":"invalid_request_error","message":"${TEXT}"}}`, { status: 400 })) as typeof fetch;
+    try {
+      await run();
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+}
+
+await check('no log call in extraction/ or llm/ prints an error message', 'scanned', () => {
+  const bad =
+    /(?:\b(?:console|logger\??|opts\.logger\??)\??\.\w+(?:\?\.)?|\b(?:opts\.|deps\.)?log(?:\?\.)?|\bwarn|\bstderr\.write)\((?:[^()]|\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))*?(?:\.message\b|String\((?:e|err|error|\w+Err)\)|\$\{\s*\w*[Mm](?:sg|essage)\b)/;
+  for (const dir of ['extraction', 'llm']) {
+    for (const f of fs.readdirSync(path.join(import.meta.dirname, dir))) {
+      if (!f.endsWith('.ts') || f.endsWith('.test.ts')) continue;
+      take(`scanned ${f}`);
+      // The one exception: the cut-off error, whose message is fixed text.
+      const src = fs.readFileSync(path.join(import.meta.dirname, dir, f), 'utf-8').replace(/instanceof LLMTruncatedError\) \{\s*warn\(err\.message\);/, '');
+      if (bad.test(src)) take(`error message logged (${SECRET}): ${f}`);
+    }
+  }
+});
+
 await check('every log line with a message or a reason is on the allow list', 'scanned', () => {
   const risky =
-    /(?:\b(?:console|logger\??|api\.logger)\??\.\w+(?:\?\.)?|\b(?:deps\.)?log(?:\?\.)?)\([^;]*?(?:\$\{\s*(?:\w*[Mm]sg|\w*[Rr]eason|\w*[Ee]rr(?:or)?\.message)\b|instanceof\s+Error\s*\?\s*\w+\.message)[^;]*;/g;
+    /(?:\b(?:console|logger\??|api\.logger)\??\.\w+(?:\?\.)?|\b(?:deps\.)?log(?:\?\.)?|\bstderr\.write)\([^;]*?(?:\$\{\s*(?:\w*[Mm]sg|\w*[Mm]essage|\w*[Rr]eason|\w*[Ee]rr(?:or)?\.message)\b|instanceof\s+Error\s*\?\s*\w+\.message)[^;]*;/g;
   const files = (fs.readdirSync(import.meta.dirname, { recursive: true }) as string[]).filter(
     (f) => f.endsWith('.ts') && !f.endsWith('.test.ts') && !/node_modules|dist|e2e/.test(f),
   );

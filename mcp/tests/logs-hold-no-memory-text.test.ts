@@ -109,12 +109,38 @@ test('no log call prints a slice of a text, a title or an entity name', () => {
   expect(hits).toEqual([]);
 });
 
-test('a failed LLM call is logged as type and status, never the provider answer', async () => {
-  const { llmErrorLabel } = await import('../src/extraction/llm-error-label.js');
-  const err = new Error('LLM call failed: LLM API 500: PROVIDER-ANSWER quoting the conversation');
-  expect(llmErrorLabel(err)).toBe('Error http=500');
+test.each([
+  ['extractFacts', () => extractFacts(MSGS, 'full', undefined, undefined, logger)],
+  ['extractFactsForCompaction', () => extractFactsForCompaction(MSGS, undefined, logger)],
+])('%s: a failed call logs the status, never the provider answer', async (_name, run) => {
+  llm.mockImplementation(jest.requireActual('../src/extraction/llm-client.js').chatCompletion);
+  const realFetch = global.fetch;
+  global.fetch = (async () =>
+    new Response(`{"error":{"type":"invalid_request_error","message":"${TEXT}"}}`, { status: 400 })) as typeof fetch;
+  try {
+    await run();
+  } finally {
+    global.fetch = realFetch;
+  }
+  expectClean('http=400 type=invalid_request_error');
+});
+
+test('a failure without a status keeps its system code and kind', () => {
+  const { llmErrorLabel } = jest.requireActual('../src/extraction/llm-error-label.js');
+  const low = new TypeError('fetch failed', { cause: Object.assign(new Error('x'), { code: 'ENOTFOUND' }) });
+  expect(llmErrorLabel(new Error('LLM call failed: fetch failed', { cause: low }))).toBe('Error code=ENOTFOUND network');
+  const timeout = new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+  expect(llmErrorLabel(new Error('LLM call failed: x', { cause: timeout }))).toBe('Error timeout');
+  expect(llmErrorLabel(new Error('x', { cause: new SyntaxError(SECRET) }))).toBe('Error bad response');
+  expect(llmErrorLabel(Object.assign(new Error('x'), { name: `a\n${SECRET}`, code: SECRET }))).toBe('Error');
+});
+
+test('no log call in the extraction folder prints an error message', () => {
   const src = path.join(__dirname, '..', 'src', 'extraction');
-  const bad = /(?:logger\??\.\w+(?:\?\.)?|\blog(?:\?\.)?)\([^;]*?(?:chatCompletion|call failed)[^;]*?(?:\bmsg\b|\.message\b)[^;]*;/;
-  const hits = fs.readdirSync(src).filter((f) => bad.test(fs.readFileSync(path.join(src, f), 'utf-8')));
+  // A log call, its arguments (nested brackets included), then a message.
+  // The one exception: the cut-off error, whose message is fixed text.
+  const bad =
+    /(?:\b(?:console|logger\??|opts\.logger\??)\??\.\w+(?:\?\.)?|\b(?:opts\.)?log(?:\?\.)?|\bwarn|\bstderr\.write)\((?:[^()]|\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))*?(?:\.message\b|String\((?:e|err|error|\w+Err)\)|\$\{\s*\w*[Mm](?:sg|essage)\b)/;
+  const hits = fs.readdirSync(src).filter((f) => bad.test(fs.readFileSync(path.join(src, f), 'utf-8').replace(/instanceof LLMTruncatedError\) \{\s*warn\(err\.message\);/, '')));
   expect(hits).toEqual([]);
 });

@@ -48,6 +48,7 @@
  *   text free of trigger markers.
  */
 
+import { LLMTruncatedError } from './extraction/llm-client.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -134,11 +135,13 @@ export type ExtractedFactLike = {
  */
 export type PollerState = Record<
   string,
-  { offset: number; turnsAccum: number; outageRetries?: number; retryAt?: number }
+  { offset: number; turnsAccum: number; outageRetries?: number; cutOffs?: number; retryAt?: number }
 >;
 
 /** Failed extraction attempts on one window before it is given up on. */
 export const OUTAGE_MAX_RETRIES = 5;
+/** The same limit for a window whose reply was cut off. */
+export const CUT_OFF_MAX_RETRIES = 2;
 
 /** Wait before outage retry number `retries` (1-based): 2, 4, 8, 16 min, capped at 30. */
 export function outageBackoffMs(retries: number): number {
@@ -207,8 +210,9 @@ export function startTrajectoryPoller(
 ): TrajectoryPollerHandle {
   const pollIntervalMs = opts.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
   const stateFile = opts.stateFile ?? STATE_FILE;
-  // Reentrancy guard: a poll can outlast the interval (an LLM attempt takes up
-  // to ~97 s), and state is saved only at the end of an iteration.
+  // Reentrancy guard: a poll can outlast the interval (an extraction can take
+  // about 4 minutes: two 120 s attempts), and state is saved only at the end of
+  // an iteration.
   let polling = false;
   // Newest end offset already logged as "deferred" per file (log-noise guard only).
   const lastSeen = new Map<string, number>();
@@ -337,7 +341,7 @@ export function startTrajectoryPoller(
           `extractd: ${path.basename(file)} -> ${turns}/${extractInterval} turns; running extraction (${batch.length} messages)`,
         );
         const existing = deps.isDedupEnabled() ? await deps.getDedupCandidates(20, batch) : [];
-        const mode = priorRetries > 0 || batch.length > TURN_MODE_MAX_MESSAGES ? 'full' : 'turn';
+        const mode = priorRetries > 0 || (lastEntry.cutOffs ?? 0) > 0 || batch.length > TURN_MODE_MAX_MESSAGES ? 'full' : 'turn';
         let rawFacts: ExtractedFactLike[];
         try {
           rawFacts = await deps.runExtraction(batch, mode, existing, undefined);
@@ -349,21 +353,28 @@ export function startTrajectoryPoller(
           // go to the poll-level catch and neither consume nor count a retry.
           const errName = err instanceof Error ? err.name : 'Error';
           const base = path.basename(file);
-          const retries = priorRetries + 1;
-          if (retries >= OUTAGE_MAX_RETRIES) {
+          // Cut-off replies are counted on their own: an outage before must not
+          // use up the two tries (#917).
+          const cutOff = err instanceof LLMTruncatedError;
+          const cutOffs = (lastEntry.cutOffs ?? 0) + (cutOff ? 1 : 0);
+          const retries = priorRetries + (cutOff ? 0 : 1);
+          const tries = cutOff ? cutOffs : retries;
+          const limit = cutOff ? CUT_OFF_MAX_RETRIES : OUTAGE_MAX_RETRIES;
+          if (tries >= limit) {
             deps.logger.warn(
-              `extractd: ${base}: extraction failed ${retries} times in a row (${errName}); giving up on ${batch.length} messages`,
+              `extractd: ${base}: extraction failed ${tries} times in a row (${errName}); giving up on ${batch.length} messages`,
             );
             state[file] = { offset: batchEnd, turnsAccum: 0 };
           } else {
-            const waitMs = outageBackoffMs(retries);
+            const waitMs = outageBackoffMs(tries);
             deps.logger.warn(
-              `extractd: ${base}: extraction failed (${errName}, attempt ${retries}/${OUTAGE_MAX_RETRIES}); keeping ${messages.length} messages, retry in ${Math.round(waitMs / 1000)}s`,
+              `extractd: ${base}: extraction failed (${errName}, attempt ${tries}/${limit}); keeping ${messages.length} messages, retry in ${Math.round(waitMs / 1000)}s`,
             );
             state[file] = {
               offset: lastEntry.offset,
               turnsAccum: 0,
               outageRetries: retries,
+              ...(cutOffs > 0 ? { cutOffs } : {}),
               retryAt: Date.now() + waitMs,
             };
           }
