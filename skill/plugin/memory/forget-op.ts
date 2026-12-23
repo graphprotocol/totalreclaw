@@ -47,13 +47,15 @@ export function guardCuration<D extends {
   owner: string;
   fetchFactById(id: string): Promise<unknown>;
   submitBatch(payloads: Buffer[]): Promise<unknown>;
-}>(deps: D, writes = recentWrites): D {
+}>(deps: D, writes = recentWrites): D & { written?(rows: FactPayload[]): void } {
   let target = '';
   const check = () => {
     if (writes.isRemoving(deps.owner, target) || writes.isTombstoned(deps.owner, target)) throw new Error(GONE);
   };
   return {
     ...deps,
+    // A forget must see the new row before the subgraph does.
+    written: (rows: FactPayload[]) => recordSubmittedPayloads(writes, deps.owner, rows, { success: true }),
     fetchFactById: async (id: string) => {
       target = id;
       check();
@@ -66,11 +68,20 @@ export function guardCuration<D extends {
   };
 }
 
-/** The process's forgotten list and recent writes, with one forget at a time. */
-export function createForgetOp(list = new ForgottenList(), writes = recentWrites) {
+/** The process's forgotten lists (one per account) and recent writes, with one forget at a time. */
+export function createForgetOp(shared?: ForgottenList, writes = recentWrites) {
   const oneAtATime = createSerial();
+  const lists = new Map<string, ForgottenList>();
+  const listOf = (owner: string): ForgottenList => {
+    if (shared) return shared;
+    const key = owner.toLowerCase();
+    const list = lists.get(key) ?? new ForgottenList();
+    lists.set(key, list);
+    return list;
+  };
 
   async function run(deps: ForgetOpDeps, factId: string, confirmToken: unknown): Promise<ForgetResult> {
+    const list = listOf(deps.owner);
     const notRemoved = (reason: string, retryAfter?: number | null): ForgetResult => ({
       deleted: false,
       complete: false,

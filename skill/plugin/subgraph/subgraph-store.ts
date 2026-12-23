@@ -14,6 +14,7 @@
 // Lazy-load WASM via createRequire — the shipped bundle is ESM-only and
 // the bare `require` global is undefined there (issue #124). Same pattern
 // as crypto / lsh / claims-helper / consolidation / digest-sync.
+import { markNotSent, markUserOpSent, type SentUserOpError } from '../forget/submit-outcome.js';
 import { createRequire } from 'node:module';
 const requireWasm = createRequire(import.meta.url);
 let _wasm: typeof import('@totalreclaw/core') | null = null;
@@ -523,6 +524,24 @@ async function runWithDataEdgeRetry<T>(
 // On-chain submission (ERC-4337 UserOps via relay.ts network site)
 // ---------------------------------------------------------------------------
 
+const notSent = (err: unknown): never => {
+  markNotSent(err);
+  throw err;
+};
+
+/**
+ * An answer from the bundler (a JSON-RPC error, or HTTP 4xx) refused the
+ * operation. Without one it may have been accepted (#934, spec 4.1).
+ */
+const sendFailed = (err: unknown): never => {
+  const answered =
+    typeof (err as { rpcCode?: unknown })?.rpcCode === 'number' ||
+    /HTTP 4(?!08)\d\d\b/.test(err instanceof Error ? err.message : '');
+  if (answered) markNotSent(err);
+  else markUserOpSent(err);
+  throw err;
+};
+
 /** A malformed or zero `TOTALRECLAW_DATA_EDGE_ADDRESS` must not reach the calldata. */
 function assertDataEdgeOverride(): void {
   if (CONFIG.dataEdgeAddress && !isDataEdgeAddress(CONFIG.dataEdgeAddress)) {
@@ -601,7 +620,7 @@ async function submitFactOnChainLocked(
   const callData = `0x${Buffer.from(calldataBytes).toString('hex')}`;
 
   // 3. Get gas prices from Pimlico
-  const gasPrices = await rpc('pimlico_getUserOperationGasPrice', []);
+  const gasPrices = await rpc('pimlico_getUserOperationGasPrice', []).catch(notSent);
   const fast = gasPrices.fast;
 
   const rpcUrl = config.rpcUrl || CONFIG.rpcUrl || getDefaultRpcUrl(config.chainId);
@@ -694,10 +713,12 @@ async function submitFactOnChainLocked(
       unsignedOp.signature = `0x${sigHex}`;
 
       // 9. Submit the signed UserOp
-      userOpHash = await rpc('eth_sendUserOperation', [unsignedOp, entryPoint]);
+      userOpHash = await rpc('eth_sendUserOperation', [unsignedOp, entryPoint]).catch(sendFailed);
       // Success — break out of retry loop
       break;
     } catch (err: unknown) {
+      // Not from the send itself (`sendFailed` marked those): nothing left.
+      if (!(err as SentUserOpError)?.userOpSent) markNotSent(err);
       const msg = err instanceof Error ? err.message : String(err);
       // AA10 "sender already constructed" or AA25 invalid nonce → retry
       if (/AA25|AA10|invalid account nonce|already being processed/i.test(msg)) {
@@ -911,7 +932,7 @@ async function submitFactBatchOnChainLocked(
   const callData = `0x${Buffer.from(calldataBytes).toString('hex')}`;
 
   // Get gas prices
-  const gasPrices = await rpc('pimlico_getUserOperationGasPrice', []);
+  const gasPrices = await rpc('pimlico_getUserOperationGasPrice', []).catch(notSent);
   const fast = gasPrices.fast;
 
   const rpcUrl = config.rpcUrl || CONFIG.rpcUrl || getDefaultRpcUrl(config.chainId);
@@ -1010,10 +1031,12 @@ async function submitFactBatchOnChainLocked(
       unsignedOp.signature = `0x${sigHex}`;
 
       // Submit the signed UserOp
-      userOpHash = await rpc('eth_sendUserOperation', [unsignedOp, entryPoint]);
+      userOpHash = await rpc('eth_sendUserOperation', [unsignedOp, entryPoint]).catch(sendFailed);
       // Success — break out of retry loop
       break;
     } catch (err: unknown) {
+      // Not from the send itself (`sendFailed` marked those): nothing left.
+      if (!(err as SentUserOpError)?.userOpSent) markNotSent(err);
       const msg = err instanceof Error ? err.message : String(err);
       // AA10 "sender already constructed" or AA25 invalid nonce → retry
       if (/AA25|AA10|invalid account nonce|already being processed/i.test(msg)) {

@@ -24,7 +24,7 @@
  *   tr status [--json]          — print onboarding + credentials state
  *   tr pair [--json]            — start a relay pairing session, print URL+PIN+QR
  *   tr remember [--json] <text> — store a memory in the encrypted vault (on-chain)
- *   tr forget [--json] <factId> — tombstone a memory on-chain (find the id via memory_search)
+ *   tr forget [--json] <factId> — forget a memory and its copies (find the id via memory_search)
  *   tr pin [--json] <factId> [--reason <text>]   — pin a memory so nothing supersedes it
  *   tr unpin [--json] <factId>                     — remove a pin (allow auto-supersede again)
  *   tr retype [--json] <factId> <type>             — change a memory's type (claim|preference|directive|commitment|episode|summary)
@@ -517,9 +517,10 @@ async function cmdForget(rawArgs: string[]): Promise<void> {
     }
     if (jsonMode) {
       const { confirm_token: _, ...report } = result;
-      log(JSON.stringify({ ok: true, id: factId, ...report }));
+      log(JSON.stringify({ ok: result.complete === true, id: factId, ...report }));
     } else {
-      log(`ok — forgot ${factId}${result.user_note ? `. ${result.user_note}` : ''}`);
+      const head = result.complete === true ? `ok — forgot ${factId}` : `incomplete — removed ${factId}, not everything`;
+      log(`${head}${result.user_note ? `. ${result.user_note}` : ''}`);
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -881,7 +882,7 @@ export async function main(): Promise<void> {
         '  status [--json]                          — onboarding + plugin load state\n' +
         '  pair [--json]                            — start a relay pairing session\n' +
         '  remember [--json] <text>                 — store a memory (on-chain UserOp)\n' +
-        '  forget [--json] <factId>                 — tombstone a memory on-chain (ONLY when the user asks to forget; to correct a memory use memory_save with replaces)\n' +
+        '  forget [--json] <factId>                 — forget a memory and its copies (ONLY when the user asks to forget; to correct a memory use memory_save with replaces)\n' +
         '  pin [--json] <factId> [--reason <text>]  — pin a memory (nothing supersedes it)\n' +
         '  unpin [--json] <factId>                  — remove a pin (allow auto-supersede again)\n' +
         '  retype [--json] <factId> <type>          — change type (claim|preference|directive|commitment|episode|summary)\n' +
@@ -905,7 +906,7 @@ export async function main(): Promise<void> {
         '  status:    {"version":"...","onboarded":bool,"next_step":"pair|none","tool_count":N,"hybrid_mode":bool}\n' +
         '  pair:      {"url":"...","pin":"123456","expires_at":"..."}\n' +
         '  remember:  {"ok":true,"id":"...","claim_count":N}\n' +
-        '  forget:    {"ok":true,"id":"...","tx_hash":"0x..."}\n' +
+        '  forget:    {"ok":true,"id":"...","complete":true,"also_removed":[...],"tx_hash":"0x..."} (ok is false when incomplete)\n' +
         '  pin/unpin: {"ok":true,"op":"pin","fact_id":"...","new_fact_id":"...","new_status":"pinned","tx_hash":"0x..."}\n' +
         '  retype:    {"ok":true,"op":"retype","fact_id":"...","new_type":"preference","tx_hash":"0x..."}\n' +
         '  set_scope: {"ok":true,"op":"set_scope","fact_id":"...","new_scope":"work","tx_hash":"0x..."}\n' +

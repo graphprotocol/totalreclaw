@@ -431,6 +431,8 @@ export interface PinOpDeps {
   decryptBlob: (hexEncryptedBlob: string) => string;
   encryptBlob: (plaintext: string) => string; // returns hex
   submitBatch: (protobufPayloads: Buffer[]) => Promise<{ txHash: string; success: boolean }>;
+  /** The rows of a submitted batch (the forget's recent writes). */
+  written?: (rows: FactPayload[]) => void;
   /**
    * Regenerate blind indices + encrypted embedding for the pinned claim text.
    * The new fact must have its own trapdoors pointing to its content so
@@ -714,6 +716,7 @@ export async function executePinOperation(
         tx_hash: txHash,
       };
     }
+    deps.written?.([tombstonePayload, newPayload]);
     // Read-after-write: poll the subgraph until the new (pinned/unpinned)
     // fact id is indexed and active. On timeout, surface `partial: true`
     // so a follow-up recall/export that races against indexer lag can

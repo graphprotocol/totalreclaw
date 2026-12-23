@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- **Forgetting is complete (#934).** New agent tool `memory_forget`; `tr forget` does the same. A forget now also removes copies of the memory and cleans session summaries that repeat it, in one write, and says what remains when it could not finish. A pinned memory needs the user's yes in a later message (`tr forget` changes nothing for it). Pin, unpin, retype and set_scope do not copy a memory that is being forgotten. Not yet covered: a later extraction or import can store the fact again, and the forgotten list lasts only as long as the process. Needs `@totalreclaw/core` with the forget functions. Self-hosted servers: `memory_forget` is not available.
+- **Forgetting is complete (#934).** New agent tool `memory_forget`; `tr forget` does the same. A forget now also removes copies of the memory and cleans session summaries that repeat it, in one write, and says what remains when it could not finish. A pinned memory needs the user's yes in a later message (`tr forget` changes nothing for it). Pin, unpin, retype and set_scope do not copy a memory that is being forgotten. Not yet covered: a later extraction or import can store the fact again, and the forgotten list lasts only as long as the process. A used-up monthly allowance is named; when the confirmation of a write does not arrive, the answer is that the removal could not be confirmed. `tr forget --json` answers `"ok":false` for an incomplete forget. Self-hosted servers: `memory_forget` is not available.
 
 ### Fixed
 
@@ -25,6 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Dependencies
 
+- **`@totalreclaw/core` → `2.9.0-rc.1`**, for the forget functions (#934).
 - **`@totalreclaw/core` → `^2.8.0`**, for the same-fact judge functions (rc.1) and the query stop-word filter (rc.3).
 - **`@totalreclaw/core` 2.6.0-rc.1 → 2.7.0.** Outputs verified byte-identical; `liveDecayScore` stays a local copy.
 
