@@ -206,6 +206,15 @@ class BundleDataEdgeUnresolvedError(RuntimeError):
     """
 
 
+def _drop_copy_note(client, fact_id: str) -> None:
+    """Before a rewrite removes ``fact_id``: a replacement must not reuse it,
+    also while the vault still shows it (#887)."""
+    try:
+        ledger_for(client).drop_copy(_fact_ids.own_payload_id(client._wallet_address, fact_id))
+    except ValueError:  # not this account's id: the rewrite refuses it
+        pass
+
+
 def _ledger_rename(client, fact_id: str, result, pinned) -> None:
     """Keep the store-time write gate's ledger in step with a rewrite
     (pin / unpin / retype / set_scope tombstone ``fact_id`` and write a new
@@ -1853,6 +1862,7 @@ class TotalReclaw:
         await self._ensure_address()
         await self._ensure_registered()
         chain_id = await self._ensure_chain_id()
+        _drop_copy_note(self, fact_id)
         result = await pin_fact(
             fact_id=fact_id,
             keys=self._keys,
@@ -1880,6 +1890,7 @@ class TotalReclaw:
         await self._ensure_address()
         await self._ensure_registered()
         chain_id = await self._ensure_chain_id()
+        _drop_copy_note(self, fact_id)
         result = await unpin_fact(
             fact_id=fact_id,
             keys=self._keys,
@@ -1944,6 +1955,7 @@ class TotalReclaw:
         await self._ensure_address()
         await self._ensure_registered()
         chain_id = await self._ensure_chain_id()
+        _drop_copy_note(self, fact_id)
         result = await execute_retype(
             fact_id=fact_id,
             new_type=new_type,
@@ -1973,6 +1985,7 @@ class TotalReclaw:
         await self._ensure_address()
         await self._ensure_registered()
         chain_id = await self._ensure_chain_id()
+        _drop_copy_note(self, fact_id)
         result = await execute_set_scope(
             fact_id=fact_id,
             new_scope=new_scope,

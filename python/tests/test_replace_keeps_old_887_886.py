@@ -745,10 +745,11 @@ def test_the_copy_is_not_reused_once_its_removal_is_sent_or_it_is_lost(stack):
     assert ledger.copy_for([OLD_ID], NEW_LINE) == "copy"
     ledger.drop_copy("copy")  # client.forget, before it sends
     assert ledger.copy_for([OLD_ID], NEW_LINE) is None
-    for gone in ("copy", OLD_ID):  # proven lost, or the replacement is complete
-        ledger.note_copy([OLD_ID], NEW_LINE, "copy")
-        ledger.forget(gone)
-        assert ledger.copy_for([OLD_ID], NEW_LINE) is None
+    ledger.note_copy([OLD_ID], NEW_LINE, "copy")
+    ledger.forget(OLD_ID)  # the replacement is complete: reads may still lag
+    assert ledger.copy_for([OLD_ID], NEW_LINE) == "copy"
+    ledger.forget("copy")  # proven lost, or removed
+    assert ledger.copy_for([OLD_ID], NEW_LINE) is None
     ledger.note_copy([OLD_ID], NEW_LINE, "copy")
     ledger.rename("copy", "pinned-copy")  # a pin rewrote it
     assert ledger.copy_for([OLD_ID], NEW_LINE) is None
@@ -763,3 +764,42 @@ async def test_forget_drops_the_copy_even_when_it_is_not_confirmed(stack, monkey
     async with lock:
         assert not await client.forget(OLD_ID, deadline_s=0)
     assert ledger_for(client).copy_for([OTHER_ID], NEW_LINE) is None
+
+
+@pytest.mark.asyncio
+async def test_a_repeat_after_the_replacement_completed_writes_no_second_copy(stack):
+    """Reads lag, so the old fact still shows when the call is repeated."""
+    w, client, state = stack
+
+    async def _removed(fact_id, **kwargs):
+        ledger_for(client).forget(fact_id)
+        return {"success": True, "fact_id": fact_id}
+
+    client.forget = AsyncMock(side_effect=_removed)
+    client.get_fact_state = AsyncMock(return_value={"active": True, "pinned": False})
+    first = json.loads(await tools.remember({"text": NEW_LINE, "replaces": OLD_ID}, state))
+    again = json.loads(await tools.remember({"text": NEW_LINE, "replaces": OLD_ID}, state))
+    assert first["stored"] is True and again["fact_id"] == first["fact_id"]
+    assert len(_sent_ids(w)) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method, inner, args", [
+    ("pin_fact", "pin_fact", ()),
+    ("unpin_fact", "unpin_fact", ()),
+    ("retype", "execute_retype", ("preference",)),
+    ("set_scope", "execute_set_scope", ("work",)),
+])
+async def test_a_rewrite_drops_the_copy_before_it_sends(stack, monkeypatch, method, inner, args):
+    _, client, _ = stack
+    ledger_for(client).note_copy([OTHER_ID], NEW_LINE, OLD_ID)
+    seen: list = []
+
+    async def _lost(**kwargs):
+        seen.append(ledger_for(client).copy_for([OTHER_ID], NEW_LINE))
+        raise RuntimeError("answer lost")
+
+    monkeypatch.setattr(f"totalreclaw.client.{inner}", _lost)
+    with pytest.raises(RuntimeError):
+        await getattr(client, method)(OLD_ID, *args)
+    assert seen == [None]

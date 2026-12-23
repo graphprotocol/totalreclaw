@@ -310,8 +310,9 @@ class RecentWriteLedger:
     def note_copy(self, replaced_ids: Iterable[str], text: str, new_id: str) -> None:
         """This process wrote ``new_id`` as ``text`` to replace ``replaced_ids``.
         A repeat of that replacement uses this copy instead of writing another
-        one. Dropped when the replaced fact is removed, and as soon as a
-        removal of the copy is sent."""
+        one. Kept after the replacement is complete (reads may still show the
+        old fact) and dropped before a removal of the copy is sent. A ledger
+        belongs to one client, so to one account."""
         wanted = normalize_fact_text(text)
         if not new_id or not wanted:
             return
@@ -333,12 +334,11 @@ class RecentWriteLedger:
 
     def drop_copy(self, new_id: str) -> None:
         with self._lock:
-            for key in [k for k, v in self._copies.items() if v == new_id]:
-                del self._copies[key]
+            self._drop_notes(new_id)
 
-    def _drop_notes(self, fact_id: str) -> None:
-        """Drop every note that names ``fact_id``. Hold ``_lock``."""
-        for key in [k for k, v in self._copies.items() if fact_id in (k[0], v)]:
+    def _drop_notes(self, new_id: str) -> None:
+        """Drop the notes whose copy is ``new_id``. Hold ``_lock``."""
+        for key in [k for k, v in self._copies.items() if v == new_id]:
             del self._copies[key]
 
     def _prune(self, now: float) -> None:
