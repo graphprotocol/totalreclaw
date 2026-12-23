@@ -258,14 +258,23 @@ impl std::fmt::Display for MemoryCategory {
 /// positional `(content, source)` strings. The category is mapped to the
 /// on-chain `zeroclaw_{category}` source tag internally, exactly as the
 /// single-item path does.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct BatchStoreItem {
     pub content: String,
     pub category: MemoryCategory,
 }
 
+/// Ids and lengths only, never memory text (#1008).
+impl std::fmt::Debug for BatchStoreItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BatchStoreItem")
+            .field("content_len", &self.content.len())
+            .finish_non_exhaustive()
+    }
+}
+
 /// A memory entry (matches ZeroClaw's `MemoryEntry`).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct MemoryEntry {
     pub id: String,
     pub key: String,
@@ -274,6 +283,18 @@ pub struct MemoryEntry {
     pub timestamp: String,
     pub session_id: Option<String>,
     pub score: Option<f64>,
+}
+
+/// Ids and lengths only, never memory text (#1008).
+impl std::fmt::Debug for MemoryEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemoryEntry")
+            .field("id", &self.id)
+            .field("key_len", &self.key.len())
+            .field("content_len", &self.content.len())
+            .field("score", &self.score)
+            .finish_non_exhaustive()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1143,5 +1164,30 @@ mod recall_tests {
 
         let ids: Vec<_> = out.iter().map(|c| c.id.clone()).collect();
         assert_eq!(ids, vec!["good"]);
+    }
+}
+
+#[cfg(test)]
+mod debug_output_tests {
+    use super::*;
+
+    #[test]
+    fn debug_of_memory_types_hides_the_text() {
+        let entry = MemoryEntry {
+            id: "id-1".into(),
+            key: "zzmarkerzz".into(),
+            content: "zzmarkerzz".into(),
+            category: MemoryCategory::Core,
+            timestamp: String::new(),
+            session_id: None,
+            score: None,
+        };
+        let item = BatchStoreItem {
+            content: "zzmarkerzz".into(),
+            category: MemoryCategory::Core,
+        };
+        let text = format!("{entry:?}{entry:#?}{item:?}");
+        assert!(!text.contains("zzmarkerzz"), "memory text is in the Debug output");
+        assert!(text.contains("id-1"));
     }
 }

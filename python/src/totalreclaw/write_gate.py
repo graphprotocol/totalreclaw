@@ -305,31 +305,35 @@ class RecentWriteLedger:
         self._entries: "OrderedDict[str, tuple[float, dict]]" = OrderedDict()
         self._forgotten: "OrderedDict[str, float]" = OrderedDict()
         # (replaced id, new text) -> the copy written for it; oldest first.
-        self._copies: "OrderedDict[tuple[str, str], str]" = OrderedDict()
+        self._copies: "OrderedDict[tuple[str, str], tuple[float, str]]" = OrderedDict()
 
     def note_copy(self, replaced_ids: Iterable[str], text: str, new_id: str) -> None:
         """This process wrote ``new_id`` as ``text`` to replace ``replaced_ids``.
         A repeat of that replacement uses this copy instead of writing another
         one. Kept after the replacement is complete (reads may still show the
-        old fact) and dropped before a removal of the copy is sent. A ledger
+        old fact), as long as a recent write, and dropped before a removal of
+        the copy is sent. A ledger
         belongs to one client, so to one account."""
         wanted = normalize_fact_text(text)
         if not new_id or not wanted:
             return
+        now = self._clock()
         with self._lock:
             for old_id in replaced_ids:
                 self._copies.pop((old_id, wanted), None)
-                self._copies[(old_id, wanted)] = new_id
+                self._copies[(old_id, wanted)] = (now, new_id)
             while len(self._copies) > self._max:
                 self._copies.popitem(last=False)
 
     def copy_for(self, replaced_ids: Iterable[str], text: str) -> Optional[str]:
         wanted = normalize_fact_text(text)
+        now = self._clock()
         with self._lock:
+            self._prune(now)
             for old_id in replaced_ids:
-                new_id = self._copies.get((old_id, wanted))
-                if new_id:
-                    return new_id
+                note = self._copies.get((old_id, wanted))
+                if note:
+                    return note[1]
         return None
 
     def drop_copy(self, new_id: str) -> None:
@@ -338,11 +342,13 @@ class RecentWriteLedger:
 
     def _drop_notes(self, new_id: str) -> None:
         """Drop the notes whose copy is ``new_id``. Hold ``_lock``."""
-        for key in [k for k, v in self._copies.items() if v == new_id]:
+        for key in [k for k, v in self._copies.items() if v[1] == new_id]:
             del self._copies[key]
 
     def _prune(self, now: float) -> None:
         cutoff = now - self._ttl
+        while self._copies and next(iter(self._copies.values()))[0] <= cutoff:
+            self._copies.popitem(last=False)
         for store in (self._entries, self._forgotten):
             for key in list(store):
                 ts = store[key][0] if store is self._entries else store[key]

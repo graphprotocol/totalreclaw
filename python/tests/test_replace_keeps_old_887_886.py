@@ -25,7 +25,7 @@ from totalreclaw.hermes import memory_reconcile as mr
 from totalreclaw.hermes import tools
 from totalreclaw.operations import get_fact_pin_status
 from totalreclaw.reranker import RerankerResult
-from totalreclaw.write_gate import ledger_for
+from totalreclaw.write_gate import RecentWriteLedger, ledger_for
 from tests.fakes.fake_erc4337 import VirtualClock, World
 from tests.test_callers_maybe_stored_646_650 import SA, TEST_MNEMONIC, _deploy
 from tests.test_lifecycle_pin_guard import OTHER_ID, _make_state_and_client, _run
@@ -62,6 +62,7 @@ def stack(monkeypatch, tmp_path):
     client.fetch_recent_facts = AsyncMock(return_value=[])
     client.forget = AsyncMock(return_value={"success": True, "fact_id": OLD_ID})
     client.get_fact_pin_status = AsyncMock(return_value=False)
+    client.fact_removed = AsyncMock(return_value=False)
     client.get_fact_state = AsyncMock(
         side_effect=lambda fid: {"active": fid == OLD_ID, "pinned": False}
     )
@@ -803,3 +804,81 @@ async def test_a_rewrite_drops_the_copy_before_it_sends(stack, monkeypatch, meth
     with pytest.raises(RuntimeError):
         await getattr(client, method)(OLD_ID, *args)
     assert seen == [None]
+
+
+# -- a note does not outlive its copy ------------------------------------------
+
+
+def test_a_note_lasts_as_long_as_a_recent_write():
+    now = [0.0]
+    ledger = RecentWriteLedger(ttl_seconds=100, clock=lambda: now[0])
+    ledger.note_copy([OLD_ID], NEW_LINE, "copy")
+    now[0] = 99
+    assert ledger.copy_for([OLD_ID], NEW_LINE) == "copy"
+    now[0] = 101
+    assert ledger.copy_for([OLD_ID], NEW_LINE) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pending", [False, True])
+async def test_a_copy_removed_elsewhere_is_written_again(stack, monkeypatch, pending):
+    w, client, state = stack
+    ledger_for(client).note_copy([OLD_ID], NEW_LINE, "gone-id")
+    client.fact_removed = AsyncMock(return_value=True)
+    if pending:
+        record = MagicMock(fact_ids=["gone-id"])
+        monkeypatch.setattr(userop, "pending_records", lambda sender: [record])
+    client.get_fact_state = AsyncMock(
+        side_effect=lambda fid: {"active": fid == OLD_ID, "pinned": False}
+    )
+    out = json.loads(await tools.remember({"text": NEW_LINE, "replaces": OLD_ID}, state))
+    if pending:
+        assert out["unconfirmed"] is True and out["fact_id"] == "gone-id"
+        assert w.send_count == 0
+    else:
+        assert out["stored"] is True and out["fact_id"] != "gone-id"
+
+
+@pytest.mark.asyncio
+async def test_a_refused_removal_is_retried_with_the_same_copy(stack):
+    w, client, state = stack
+    client.get_fact_state = AsyncMock(return_value={"active": True, "pinned": False})
+    client.forget = AsyncMock(side_effect=[
+        {"success": False, "fact_id": OLD_ID}, {"success": True, "fact_id": OLD_ID},
+    ])
+    args = {"text": NEW_LINE, "replaces": OLD_ID}
+    first = json.loads(await tools.remember(args, state))
+    assert first["replaced"] is False
+    assert "same text and the same replaces" in first["replace_error"]
+    assert "totalreclaw_forget" not in first["replace_error"]
+    again = json.loads(await tools.remember(args, state))
+    assert again["replaced_fact_id"] == OLD_ID and again["fact_id"] == first["fact_id"]
+    assert len(_sent_ids(w)) == 1
+
+
+@pytest.mark.parametrize("route", ["live", "file pass"])
+def test_going_back_after_a_failed_removal_stores_the_old_text_again(stack, route):
+    """The removal reported a failure and may still land (#887)."""
+    w, client, state = stack
+    client.get_fact_state = AsyncMock(return_value={"active": True, "pinned": False})
+    client.find_duplicate_texts = AsyncMock(side_effect=lambda texts: [True for _ in texts])
+    client.forget = AsyncMock(return_value={"success": False, "fact_id": OLD_ID})
+    user = Path(mr._hermes_home()) / "memories" / "USER.md"
+    user.write_text(OLD_LINE, encoding="utf-8")
+    mr.reconcile(state, force=True)
+    user.write_text(NEW_LINE, encoding="utf-8")
+    if route == "live":
+        _mirror_replace(state)
+    else:
+        mr.reconcile(state, force=True)
+    assert client.forget.await_count == 1 and len(_sent_ids(w)) == 1
+    client.recall = AsyncMock(return_value=[])
+    user.write_text(OLD_LINE, encoding="utf-8")
+    if route == "live":
+        provider = mp.TotalReclawMemoryProvider(state)
+        provider.on_memory_write("replace", "user", OLD_LINE, metadata={"previous_content": NEW_LINE})
+        assert mp._MIRROR_WORKER.drain(timeout=30.0)
+    else:
+        mr.reconcile(state, force=True)
+    assert len(_sent_ids(w)) == 2, "the old text is written again"
+

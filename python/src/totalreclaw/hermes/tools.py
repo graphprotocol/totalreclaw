@@ -430,6 +430,9 @@ async def remember(
             else gate_exclude_ids if kwargs.get("_from_mirror") else []
         )
         own = ledger_for(client).copy_for(replaced_ids, text) if replaced_ids else None
+        if own is not None and await _copy_is_gone(client, own):
+            ledger_for(client).drop_copy(own)  # removed elsewhere: write it again
+            own = None
         if own is not None:
             logger.info("totalreclaw_remember: repeat of a replacement, copy %s", own)
             already = {"stored": False, "already_stored": True, "fact_id": own}
@@ -688,6 +691,20 @@ _MAY_NOT_BE_SAVED = (
 )
 
 
+async def _copy_is_gone(client, fact_id: str) -> bool:
+    """True when the vault shows the copy as removed and no write of it is
+    still pending. Anything unclear is False."""
+    from totalreclaw.userop import pending_records
+
+    try:
+        if any(fact_id in r.fact_ids for r in pending_records(client._wallet_address)):
+            return False
+        return await client.fact_removed(fact_id) is True
+    except Exception as e:  # noqa: BLE001
+        logger.debug("remember: copy lookup failed (%s)", type(e).__name__)
+        return False
+
+
 async def _forget_replaced(client, replaces_id: str, result: dict) -> None:
     """Remove the fact a stored one replaces and say in ``result`` how it went.
     An update is not a user forget: the forget ledger does not get the old text."""
@@ -705,7 +722,8 @@ async def _forget_replaced(client, replaces_id: str, result: dict) -> None:
         result["replaced"] = False
         result["replace_error"] = (
             "The new memory is stored, but the old one could not be removed. "
-            "Call totalreclaw_forget with its fact_id if it should go."
+            "Call totalreclaw_remember again with the same text and the same "
+            "replaces."
         )
 
 
