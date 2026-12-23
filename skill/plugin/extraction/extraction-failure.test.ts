@@ -126,9 +126,9 @@ for (const [label, bad] of [['timeout', 'timeout'], ['500', { status: 500 }], ['
   assert(models.join() === `${PRIMARY},${CHEAP}`, `after 30 minutes the cheap model gets its turn again (${models.join()})`);
 
   init();
-  reply = (m) => (m === CHEAP ? { status: 503 } : { status: 404 });
+  reply = (m) => (m === CHEAP ? { status: 503 } : { status: 503 });
   await reasonOf(EXTRACTORS[0][1]);
-  reply = (m) => (m === CHEAP ? ok : { status: 404 });
+  reply = (m) => (m === CHEAP ? ok : { status: 503 });
   models = [];
   assert((await reasonOf(EXTRACTORS[0][1])) === 'no error' && models.join() === CHEAP, `the primary failed too: back at once (${models.join()})`);
 
@@ -136,9 +136,20 @@ for (const [label, bad] of [['timeout', 'timeout'], ['500', { status: 500 }], ['
   init();
   reply = (m) => (m === CHEAP ? { status: 503 } : ok);
   await EXTRACTORS[0][1]();
-  reply = (m) => (m === CHEAP ? ok : { status: 404 });
+  reply = (m) => (m === CHEAP ? ok : { status: 503 });
   models = [];
   assert((await reasonOf(EXTRACTORS[0][1])) === 'no error' && models.join() === `${PRIMARY},${CHEAP}`, `back within the call (${models.join()})`);
+
+  // A rate limit on the primary does not end the switch.
+  init();
+  reply = (m) => (m === CHEAP ? { status: 503 } : ok);
+  await EXTRACTORS[0][1]();
+  reply = (m) => (m === CHEAP ? ok : { status: 429 });
+  await reasonOf(EXTRACTORS[0][1]);
+  reply = () => ok;
+  models = [];
+  await EXTRACTORS[0][1]();
+  assert(models.join() === PRIMARY, `a 429 on the primary keeps the switch (${models.join()})`);
 }
 
 // The primary of another provider is never the fallback.

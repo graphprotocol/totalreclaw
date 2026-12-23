@@ -646,10 +646,8 @@ async function runTests(): Promise<void> {
     });
   }
 
-  // 5f. Two independent session files — both crossing threshold in same poll.
-  // 3.3.11-rc.5 cap=1: only ONE extraction per poll iteration to avoid
-  // burst-firing the LLM rate-limiter. The deferred file's offset is
-  // preserved so the next poll picks it up.
+  // 5f. Two session files, both over the threshold: both are read in one poll
+  // (up to 5 parts in all, #929).
   {
     const home = path.join(TMP, 'home-multi-session');
     writeTrajectoryFile(home, 'sess-a', [
@@ -662,16 +660,9 @@ async function runTests(): Promise<void> {
     ]);
     await withPoller(home, {}, async (h, calls) => {
       await h.pollOnce();
-      assertEq(
-        calls.extraction,
-        1,
-        'pollOnce multi-session cap=1: only ONE extraction per poll, deferred file picks up next poll',
-      );
-      // The deferred file kept its offset, so the next poll reads it.
+      assertEq(calls.extraction, 2, 'pollOnce multi-session: both sessions in one poll');
       await h.pollOnce();
-      assertEq(calls.extraction, 2, 'pollOnce multi-session cap=1: the next poll reads the other session');
-      await h.pollOnce();
-      assertEq(calls.extraction, 2, 'pollOnce multi-session cap=1: then nothing is left');
+      assertEq(calls.extraction, 2, 'pollOnce multi-session: then nothing is left');
     });
   }
 
