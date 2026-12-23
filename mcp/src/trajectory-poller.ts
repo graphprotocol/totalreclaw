@@ -54,7 +54,7 @@
  *   text free of trigger markers.
  */
 
-import { LLMTruncatedError } from './extraction/llm-client.js';
+import { LLMNotConfiguredError, LLMTruncatedError } from './extraction/llm-client.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -87,6 +87,9 @@ export interface TrajectoryPollerDeps {
 
   /** True when the user has not paired yet — skip extraction. */
   isPairingPending: () => boolean;
+
+  /** False when no extraction model is configured. Asked at every poll. */
+  hasModel?: () => boolean;
 
   /** True when an import is mid-flight — skip to avoid re-import loops. */
   isImportActive: () => boolean;
@@ -341,7 +344,9 @@ export function startTrajectoryPoller(
         standAside();
         throw err;
       }
-      if (deps.isPairingPending() || deps.isImportActive()) {
+      // Without a model nothing is read and no mark moves (#1061). The lock is
+      // left to a program that can capture.
+      if (deps.isPairingPending() || deps.isImportActive() || (deps.hasModel && !deps.hasModel())) {
         standAside();
         return;
       }
@@ -587,6 +592,8 @@ export function startTrajectoryPoller(
           try {
             rawFacts = await deps.runExtraction(batch, mode, existing, undefined);
           } catch (err) {
+            // The model went away since the check: not a try, and the mark stays.
+            if (err instanceof LLMNotConfiguredError) continue;
             // The extraction attempt failed (an LLM outage that outlasted the
             // client's own retries). Do not consume the window: keep the offset
             // and retry after a backoff, up to OUTAGE_MAX_RETRIES attempts.

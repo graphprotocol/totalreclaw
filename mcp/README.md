@@ -117,6 +117,10 @@ All encryption happens **client-side** inside the MCP server process on your mac
 
 The server only ever sees ciphertext and hashed tokens.
 
+## Automatic Capture of OpenClaw Chats
+
+In managed mode the server also reads the OpenClaw chat files on this computer (`~/.openclaw/agents/*/sessions/`) every minute and stores what it finds in them. This needs a model: a key in OpenClaw's auth profiles, or an API key environment variable such as `OPENAI_API_KEY`. Without one the server does not read the chats and does not change the shared mark in `~/.totalreclaw/extract-state.json`, and `totalreclaw_status` says that the automatic capture is off. A key added later to the auth profiles is found without a restart.
+
 ## Available Tools
 
 All 18 tools are invoked by the host agent from natural language context. Tool schemas include v1 taxonomy fields (`type`, `source`, `scope`, `reasoning`).

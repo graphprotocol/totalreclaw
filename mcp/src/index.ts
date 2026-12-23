@@ -2515,7 +2515,22 @@ async function statusHandler(args: unknown): Promise<ToolResponse> {
     // Best-effort cache — don't fail the status call.
   }
 
-  return withReadPauseNotice(statusResult, subgraphState?.smartAccountAddress);
+  return withCaptureNotice(withReadPauseNotice(statusResult, subgraphState?.smartAccountAddress));
+}
+
+/** Set when the poller starts. The capture itself runs in managed mode only. */
+let hasExtractionModel: (() => boolean) | undefined;
+
+const CAPTURE_OFF_REASON =
+  'The automatic capture runs only when a model is configured. None was found in the OpenClaw auth profiles ' +
+  'or in an API key environment variable (for example OPENAI_API_KEY). totalreclaw_remember still works.';
+
+function withCaptureNotice(result: ToolResponse): ToolResponse {
+  if (!subgraphState || !hasExtractionModel || hasExtractionModel()) return result;
+  const parsed = JSON.parse(result.content[0].text) as Record<string, unknown>;
+  parsed.automatic_capture = { enabled: false, reason: CAPTURE_OFF_REASON };
+  if (typeof parsed.formatted === 'string') parsed.formatted += `\nAutomatic capture: off. ${CAPTURE_OFF_REASON}`;
+  return { ...result, content: [{ ...result.content[0], text: JSON.stringify(parsed) }, ...result.content.slice(1)] };
 }
 
 async function upgradeHandler(args: unknown): Promise<ToolResponse> {
@@ -2835,6 +2850,15 @@ function startPollerSafely(): void {
       authProfileKeys,
       logger,
     });
+    // Read again each time, without the log line: a key can be added later.
+    hasExtractionModel = () => {
+      llmClient.initLLMClient({
+        authProfileKeys: profileReader.readAllProfileKeys({
+          root: profileReader.defaultAuthProfilesRoot(os.homedir()),
+        }),
+      });
+      return llmClient.resolveLLMConfig() !== null;
+    };
 
     startTrajectoryPoller({
       logger,
@@ -2845,6 +2869,7 @@ function startPollerSafely(): void {
       isPairingPending: () => !subgraphState,
       // No import-flow tracking in mcp-server today.
       isImportActive: () => false,
+      hasModel: () => hasExtractionModel!(),
       getExtractInterval: () => {
         const raw = process.env.TOTALRECLAW_EXTRACT_INTERVAL;
         const parsed = raw ? parseInt(raw, 10) : NaN;

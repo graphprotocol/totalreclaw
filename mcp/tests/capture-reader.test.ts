@@ -189,6 +189,47 @@ describe('which chats are read', () => {
   });
 });
 
+describe('without a model', () => {
+  it('the lock is left free, and chats from that time stay out', async () => {
+    let model = true;
+    const read: string[] = [];
+    const deps: TrajectoryPollerDeps = {
+      logger: { info: () => {}, warn: () => {}, error: () => {} },
+      ensureInitialized: async () => {},
+      isPairingPending: () => false,
+      hasModel: () => model,
+      isImportActive: () => false,
+      getExtractInterval: () => 1,
+      getMaxFactsPerExtraction: () => 10,
+      isDedupEnabled: () => false,
+      getDedupCandidates: async () => [],
+      runExtraction: async (messages) => {
+        read.push(...messages.filter((m) => m.role === 'user').map((m) => m.content));
+        return [];
+      },
+      filterByImportance: (facts) => ({ kept: facts, dropped: 0 }),
+      persistFacts: async (facts) => facts.length,
+      isStored: async () => false,
+    };
+    const handle = startTrajectoryPoller(deps, { pollIntervalMs: 3_600_000, stateFile });
+    try {
+      await handle.pollOnce();
+      model = false;
+      await handle.pollOnce();
+      expect(fs.existsSync(lockFile)).toBe(false);
+      chat('without', 1, 2);
+      await sleep(5);
+      model = true;
+      await handle.pollOnce();
+      const later = chat('later', 1, 2);
+      await handle.pollOnce();
+      expect(read).toEqual(later);
+    } finally {
+      handle.stop();
+    }
+  });
+});
+
 describe('a state file that cannot be written', () => {
   it('stops the model calls until a save works', async () => {
     let calls = 0;
