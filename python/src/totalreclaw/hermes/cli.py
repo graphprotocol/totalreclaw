@@ -198,7 +198,11 @@ def _write_credentials(
     copied, as ``(unreadable, readable)``. Raises ``CredentialsNotKept`` or
     ``OSError`` (nothing written) if that copy cannot be made.
     """
-    from totalreclaw.credential_provider import keep_unreadable_credentials
+    from totalreclaw.credential_provider import (
+        atomic_write_text,
+        credentials_lock,
+        keep_unreadable_credentials,
+    )
     from totalreclaw.credentials_wrap import wrap_credentials
     from totalreclaw.hermes.auto_migrate import (
         finish_credentials_replace,
@@ -206,17 +210,16 @@ def _write_credentials(
     )
 
     credentials_path.parent.mkdir(parents=True, exist_ok=True)
-    kept = keep_unreadable_credentials(credentials_path)
-    replaced = None
-    if kept is None and credentials_path.is_file() and credentials_path.stat().st_size:
-        replaced = preserve_credentials_before_replace(credentials_path)
-    credentials_path.write_text(json.dumps(wrap_credentials({"mnemonic": mnemonic})))
-    try:
-        credentials_path.chmod(0o600)
-    except OSError:
-        # Windows / read-only FS — best-effort, user can tighten perms.
-        logger.debug("Could not chmod 0600 on %s", credentials_path, exc_info=True)
-    finish_credentials_replace(replaced, credentials_path)
+    with credentials_lock(credentials_path):
+        kept = keep_unreadable_credentials(credentials_path)
+        replaced = None
+        if kept is None and credentials_path.is_file() and credentials_path.stat().st_size:
+            replaced = preserve_credentials_before_replace(credentials_path)
+        # One step, mode 0600 from the start.
+        atomic_write_text(
+            credentials_path, json.dumps(wrap_credentials({"mnemonic": mnemonic}))
+        )
+        finish_credentials_replace(replaced, credentials_path)
     return kept, replaced.copy_path if replaced else None
 
 
@@ -251,23 +254,24 @@ def _try_eager_resolve_scope_address(credentials_path: Path, mnemonic: str, io: 
         # other field. cred-2 (#262): when the file is keychain-wrapped the
         # mnemonic field holds a marker — we must NOT clobber it with the
         # real phrase. Only ``scope_address`` is touched below.
-        try:
-            raw = credentials_path.read_text(encoding="utf-8")
-            data = json.loads(raw) if raw.strip() else {}
-        except Exception:
-            # Best-effort merge: if the file we just wrote doesn't parse,
-            # leave it untouched rather than risk rewriting it with the
-            # real mnemonic (phrase-safety). The address resolves lazily
-            # on the first remember/recall call instead.
-            return
-        if not isinstance(data, dict):
-            return
-        data["scope_address"] = sa
-        credentials_path.write_text(json.dumps(data, indent=2))
-        try:
-            credentials_path.chmod(0o600)
-        except OSError:
-            pass
+        from totalreclaw.credential_provider import atomic_write_text, credentials_lock
+        from totalreclaw.credentials_wrap import resolve_mnemonic
+
+        with credentials_lock(credentials_path):
+            try:
+                raw = credentials_path.read_text(encoding="utf-8")
+                data = json.loads(raw) if raw.strip() else {}
+                # Another account may have been paired during the lookup.
+                if resolve_mnemonic(data) != mnemonic:
+                    return
+            except Exception:
+                # Best-effort merge: if the file we just wrote doesn't parse,
+                # leave it untouched rather than risk rewriting it with the
+                # real mnemonic (phrase-safety). The address resolves lazily
+                # on the first remember/recall call instead.
+                return
+            data["scope_address"] = sa
+            atomic_write_text(credentials_path, json.dumps(data, indent=2))
         io.write(f"Smart Account address resolved: {sa}\n")
     except Exception as err:
         io.write_err(

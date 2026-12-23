@@ -83,21 +83,27 @@ def complete_pairing(
         stored_text_for,
     )
 
+    from ..credential_provider import credentials_lock
+
+    from ..credential_provider import credentials_lock
+
     sid_frag = _session_id_fragment(session)
     try:
         phrase = stored_text_for(phrase)
-        # This path has no replace mode (pair_tool refuses it), but a stored
-        # account can appear after the session was opened. Keep it first.
-        if credentials_file_holds_account():
-            kept = preserve_credentials_before_replace()
-            try:
-                state.configure(phrase, require_save=True)
-            except Exception:
-                abort_credentials_replace(kept)
-                raise
-            finish_credentials_replace(kept)
-        else:
-            state.configure(phrase)
+        with credentials_lock():
+            with credentials_lock():
+                # This path has no replace mode (pair_tool refuses it), but a stored
+                # account can appear after the session was opened. Keep it first.
+                if credentials_file_holds_account():
+                    kept = preserve_credentials_before_replace()
+                    try:
+                        state.configure(phrase, require_save=True)
+                    except Exception:
+                        abort_credentials_replace(kept)
+                        raise
+                    finish_credentials_replace(kept)
+                else:
+                    state.configure(phrase)
         client = state.get_client()
         eoa = client.eoa_address if client else None
         logger.info(

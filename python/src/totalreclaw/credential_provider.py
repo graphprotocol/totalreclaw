@@ -43,6 +43,8 @@ Phrase-safety:
 
 from __future__ import annotations
 
+import contextlib
+
 import json
 import logging
 import os
@@ -50,7 +52,7 @@ import secrets
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, Optional, Protocol
+from typing import Any, Literal, Optional, Protocol, Iterator
 
 logger = logging.getLogger(__name__)
 
@@ -157,6 +159,27 @@ def copy_file_aside(path: Path, data: bytes, suffix: str) -> Path:
         dest.unlink(missing_ok=True)
         raise
     return dest
+
+
+@contextlib.contextmanager
+def credentials_lock(path: Optional[Path] = None) -> Iterator[None]:
+    """One lock for everything that writes ``credentials.json``: pairing,
+    setup, the local migration and a start that saves it again (#1065).
+
+    Reentrant, across threads and processes. Raises
+    :class:`~totalreclaw.local_files.LockBusy` when it cannot be taken; the
+    caller then writes nothing. Without a *path* it does nothing outside
+    ``file`` credential mode, where no file is written.
+    """
+    from .local_files import file_lock
+
+    if path is None:
+        if get_credential_provider().mode != "file":
+            yield
+            return
+        path = _resolve_credentials_path()
+    with file_lock(path.parent / f".{path.name}.lock"):
+        yield
 
 
 class CredentialsNotKept(RuntimeError):
@@ -297,10 +320,13 @@ class FileCredentialProvider:
         (:func:`keep_unreadable_credentials`); if that fails this raises
         :class:`CredentialsNotKept` and writes nothing.
         """
-        keep_unreadable_credentials(self.credentials_path)
+        from .local_files import LockBusy
+
         try:
-            atomic_write_text(self.credentials_path, json.dumps(creds, indent=2))
-        except OSError:
+            with credentials_lock(self.credentials_path):
+                keep_unreadable_credentials(self.credentials_path)
+                atomic_write_text(self.credentials_path, json.dumps(creds, indent=2))
+        except (OSError, LockBusy):
             logger.warning(
                 "FileCredentialProvider.save: failed to write %s",
                 self.credentials_path,

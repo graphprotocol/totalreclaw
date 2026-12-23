@@ -397,6 +397,34 @@ class AgentState:
                     raise
             return
 
+        self._configure_from_stored(previous_refusal, persist)
+
+    def _configure_from_stored(
+        self, previous_refusal: Optional[RefusedPhrase], persist: bool
+    ) -> None:
+        """Configure from the credential provider. The file is read and saved
+        again under the credentials lock, so that a pairing in between is not
+        written over (#1065)."""
+        from totalreclaw.credential_provider import (
+            credentials_lock,
+            get_credential_provider,
+        )
+        from totalreclaw.local_files import LockBusy
+
+        provider = get_credential_provider()
+        path = getattr(provider, "credentials_path", None)
+        if persist and path is not None and path.exists():
+            try:
+                with credentials_lock(path):
+                    self._configure_from_payload(previous_refusal, persist=True)
+                return
+            except LockBusy:
+                persist = False  # someone is writing it: read only
+        self._configure_from_payload(previous_refusal, persist=persist)
+
+    def _configure_from_payload(
+        self, previous_refusal: Optional[RefusedPhrase], persist: bool
+    ) -> None:
         # cred-3 stage 3 — route credential discovery through the
         # credential-provider abstraction so Hermes can boot against an
         # env-var (TOTALRECLAW_EXTERNAL_CREDENTIALS_JSON) or mounted file
