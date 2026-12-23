@@ -294,14 +294,21 @@ function sealDecisionRows(content: string, key: Buffer): string {
   return joinLines(sealed.filter((l): l is string => l !== undefined));
 }
 
+/** The error's code or name, never its message. No log file is not a failure. */
+function logFailure(what: string, err: unknown, log?: (line: string) => void): void {
+  const { code, name } = err as NodeJS.ErrnoException;
+  if (code !== 'ENOENT') log?.(`decision log: ${what} (${code ?? name})`);
+}
+
 /** Encrypt the rows an older release left readable. Never throws. */
-export function sealDecisionLog(key: Buffer): void {
+export function sealDecisionLog(key: Buffer, log?: (line: string) => void): void {
   try {
     const content = fs.readFileSync(decisionsLogPath(), 'utf-8');
     const sealed = sealDecisionRows(content, key);
     if (sealed !== content) writeDecisionLog(sealed);
-  } catch {
-    // No log, or the next start tries again.
+  } catch (err) {
+    // The old file stays; the next start tries again.
+    logFailure('old rows could not be encrypted', err, log);
   }
 }
 
@@ -313,6 +320,7 @@ export interface ForgottenInLog {
   text?: string;
   /** Turns `loser_claim_enc` back into the claim JSON; throws if it cannot. */
   open?: (enc: string) => string;
+  log?: (line: string) => void;
 }
 
 /**
@@ -321,7 +329,7 @@ export interface ForgottenInLog {
  * not count: its row holds another memory. A row that cannot be opened stays
  * and is counted. Never throws.
  */
-export function removeDecisionRows({ ids, owner, text, open }: ForgottenInLog): { unopened: number } {
+export function removeDecisionRows({ ids, owner, text, open, log }: ForgottenInLog): { unopened: number } {
   let unopened = 0;
   try {
     const gone = new Set(ids);
@@ -358,8 +366,8 @@ export function removeDecisionRows({ ids, owner, text, open }: ForgottenInLog): 
       return !statesIt(row);
     });
     if (kept.length !== lines.length) writeDecisionLog(joinLines(kept));
-  } catch {
-    // No log, or it cannot be written.
+  } catch (err) {
+    logFailure('the rows of a forgotten memory could not be removed', err, log);
   }
   return { unopened };
 }

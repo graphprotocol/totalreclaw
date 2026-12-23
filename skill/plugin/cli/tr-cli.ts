@@ -24,7 +24,7 @@
  *   tr status [--json]          — print onboarding + credentials state
  *   tr pair [--json]            — start a relay pairing session, print URL+PIN+QR
  *   tr remember [--json] <text> — store a memory in the encrypted vault (on-chain)
- *   tr forget [--json] <factId> — tombstone a memory on-chain (find the id via memory_search)
+ *   tr forget [--json] <factId> — forget a memory and its copies (find the id via memory_search)
  *   tr pin [--json] <factId> [--reason <text>]   — pin a memory so nothing supersedes it
  *   tr unpin [--json] <factId>                     — remove a pin (allow auto-supersede again)
  *   tr retype [--json] <factId> <type>             — change a memory's type (claim|preference|directive|commitment|episode|summary)
@@ -42,7 +42,6 @@
  * Usage from container: `docker exec tr-openclaw node ~/.openclaw/extensions/totalreclaw/dist/cli/tr-cli.js status --json`
  */
 
-import { removeDecisionRows } from '../contradiction/contradiction-sync.js';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
@@ -78,6 +77,9 @@ import { setBillingCacheReadOnly } from '../billing/billing-cache.js';
 // `buildPinDepsFromState` (mcp/src/index.ts); argument shapes follow the MCP
 // `totalreclaw_pin` / `totalreclaw_retype` / `totalreclaw_set_scope` tools.
 import { validatePinArgs, type PinOpDeps } from '../memory/pin.js';
+import { createForgetOp } from '../memory/forget-op.js';
+import { sealDecisionLog } from '../contradiction/contradiction-sync.js';
+import { buildForgetDeps } from '../memory/forget-deps.js';
 import { validateRetypeArgs, validateSetScopeArgs } from '../memory/retype-setscope.js';
 // runCurationOp + the Curation* types live in memory/curation-op.ts so the
 // agent-tool path (memory/tools.ts → index.ts) reuses the SAME normalizer the
@@ -95,7 +97,7 @@ import { ownPayloadId } from '../subgraph/fact-ids.js';
 import { generateEmbedding, getEmbeddingDims } from '../embedding/embedding.js';
 import { LSHHasher } from '../embedding/lsh.js';
 import { encodeEmbeddingPayload } from '../embedding/embedding-codec.js';
-import { computeEntityTrapdoor, readClaimFromBlob } from '../extraction/claims-helper.js';
+import { computeEntityTrapdoor } from '../extraction/claims-helper.js';
 import { liveDecayScore } from '../subgraph/decay-score.js';
 
 // ---------------------------------------------------------------------------
@@ -244,6 +246,8 @@ async function buildContext(opts: { writes: boolean } = { writes: true }): Promi
 
   const keys = deriveKeys(mnemonic, existingSalt);
   const authKeyHex = keys.authKey.toString('hex');
+  // Rows an older release left readable in the decision log (#1020).
+  sealDecisionLog(keys.encryptionKey, (line) => process.stderr.write(`tr: ${line}\n`));
 
   const apiClient = createApiClient(SERVER_URL);
 
@@ -494,79 +498,34 @@ async function cmdForget(rawArgs: string[]): Promise<void> {
     );
   }
 
-  // Tombstone shape (pin/unpin & native forget use the same one — see
-  // index.ts:4253-4267 + pin.ts:611-621). Deliberately NO version field
-  // → uses legacy v3 default so the subgraph's contradiction handler
-  // matches and flips isActive=false.
-  const tombstone: FactPayload = {
-    id: factId,
-    timestamp: new Date().toISOString(),
-    owner: ctx.walletAddress,
-    encryptedBlob: '00',
-    blindIndices: [],
-    decayScore: 0,
-    source: 'tombstone',
-    contentFp: '',
-    agentId: 'tr-cli',
-    // No `version` → legacy v3 (matches pin/unpin & native forget).
-  };
-
-  // Read before the tombstone: the decision log is searched for this text too.
-  const open = (enc: string): string => decrypt(enc, ctx.encryptionKey);
-  let text: string | undefined;
+  // The same complete forget as the memory_forget tool (#934): copies go too.
+  // A pinned memory changes nothing here; the tool can ask the user.
   try {
-    const row = await fetchFactById(ctx.walletAddress, factId, ctx.authKeyHex);
-    const hex = row?.encryptedBlob.replace(/^0x/, '');
-    if (hex) text = readClaimFromBlob(open(Buffer.from(hex, 'hex').toString('base64'))).text;
-  } catch {
-    // Not readable: the rows are removed by id only.
-  }
-
-  try {
-    const protobuf = encodeFactProtobuf(tombstone);
-    const config = {
-      ...getSubgraphConfig(),
-      authKeyHex: ctx.authKeyHex,
-      walletAddress: ctx.walletAddress,
-    };
-    const submitResult = await submitFactBatchOnChain([protobuf], config);
-
-    if (!submitResult.success) {
-      die(
-        `forget failed: on-chain tombstone did not succeed (userOpHash=${
-          submitResult.userOpHash || 'none'
-        })`,
-      );
+    const result = await createForgetOp()(
+      buildForgetDeps({
+        owner: ctx.walletAddress,
+        authKeyHex: ctx.authKeyHex,
+        encryptionKey: ctx.encryptionKey,
+        dedupKey: ctx.dedupKey,
+        lshHash: (embedding) => new LSHHasher(ctx.lshSeed, getEmbeddingDims()).hash(embedding),
+        log: (line) => process.stderr.write(`tr: ${line}\n`),
+      }),
+      factId,
+    );
+    if (result.confirmation_required) {
+      die('forget failed: this memory is pinned, nothing was changed. Ask the agent to forget it (memory_forget).');
     }
-
-    // The local decision log can hold the memory, encrypted (#1020).
-    const { unopened } = removeDecisionRows({ ids: [factId], owner: ctx.walletAddress, text, open });
-    if (unopened > 0) console.error(`${unopened} decision log rows could not be opened and stay`);
-
-    // A forget is confirmed only by an inactive row, never by a missing one
-    // (not indexed yet, or the wrong deployment answered). Unconfirmed after
-    // the poll budget -> `partial: true`; the chain write is acknowledged.
-    const confirm = await confirmIndexed(factId, {
-      owner: ctx.walletAddress,
-      authKeyHex: ctx.authKeyHex,
-      expect: 'inactive',
-    });
-    const partial = !confirm.indexed;
-
+    if (!result.deleted) {
+      const why = result.reason === 'quota' ? ' Your monthly memory allowance is used up.' : '';
+      die(`forget failed: ${result.user_note ?? result.error ?? 'nothing was changed'}${why}`);
+    }
+    if (result.complete !== true) process.exitCode = 1; // a script must not read this as done
     if (jsonMode) {
-      log(
-        JSON.stringify({
-          ok: true,
-          id: factId,
-          tx_hash: submitResult.txHash,
-          ...(partial ? { partial: true } : {}),
-        }),
-      );
+      const { confirm_token: _, ...report } = result;
+      log(JSON.stringify({ ok: result.complete === true, id: factId, ...report }));
     } else {
-      log(
-        `ok — tombstoned ${factId} (tx=${submitResult.txHash || 'pending'})` +
-          (partial ? ' — written on-chain, not yet confirmed by the subgraph' : ''),
-      );
+      const head = result.complete === true ? `ok — forgot ${factId}` : `incomplete — removed ${factId}, not everything`;
+      log(`${head}${result.user_note ? `. ${result.user_note}` : ''}`);
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -928,7 +887,7 @@ export async function main(): Promise<void> {
         '  status [--json]                          — onboarding + plugin load state\n' +
         '  pair [--json]                            — start a relay pairing session\n' +
         '  remember [--json] <text>                 — store a memory (on-chain UserOp)\n' +
-        '  forget [--json] <factId>                 — tombstone a memory on-chain (ONLY when the user asks to forget; to correct a memory use memory_save with replaces)\n' +
+        '  forget [--json] <factId>                 — forget a memory and its copies (ONLY when the user asks to forget; to correct a memory use memory_save with replaces)\n' +
         '  pin [--json] <factId> [--reason <text>]  — pin a memory (nothing supersedes it)\n' +
         '  unpin [--json] <factId>                  — remove a pin (allow auto-supersede again)\n' +
         '  retype [--json] <factId> <type>          — change type (claim|preference|directive|commitment|episode|summary)\n' +
@@ -952,7 +911,7 @@ export async function main(): Promise<void> {
         '  status:    {"version":"...","onboarded":bool,"next_step":"pair|none","tool_count":N,"hybrid_mode":bool}\n' +
         '  pair:      {"url":"...","pin":"123456","expires_at":"..."}\n' +
         '  remember:  {"ok":true,"id":"...","claim_count":N}\n' +
-        '  forget:    {"ok":true,"id":"...","tx_hash":"0x..."}\n' +
+        '  forget:    {"ok":true,"id":"...","complete":true,"also_removed":[...],"tx_hash":"0x..."} (ok is false when incomplete)\n' +
         '  pin/unpin: {"ok":true,"op":"pin","fact_id":"...","new_fact_id":"...","new_status":"pinned","tx_hash":"0x..."}\n' +
         '  retype:    {"ok":true,"op":"retype","fact_id":"...","new_type":"preference","tx_hash":"0x..."}\n' +
         '  set_scope: {"ok":true,"op":"set_scope","fact_id":"...","new_scope":"work","tx_hash":"0x..."}\n' +

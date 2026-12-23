@@ -19,6 +19,7 @@
  */
 
 import { chatCompletion, resolveLLMConfig, LLMTruncatedError, LLMUpstreamOutageError } from './llm-client.js';
+import { llmErrorLabel } from './llm-error-label.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -778,8 +779,7 @@ export async function extractFactsForCompaction(
       logger,
     });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    logger?.warn?.(`extractFactsForCompaction: chatCompletion threw: ${msg}`);
+    logger?.warn?.(`extractFactsForCompaction: chatCompletion threw: ${llmErrorLabel(err)}`);
     return [];
   }
 
@@ -1345,8 +1345,7 @@ export async function comparativeRescoreV1(
       logger,
     });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    logger?.warn?.(`comparativeRescoreV1: chatCompletion threw: ${msg}`);
+    logger?.warn?.(`comparativeRescoreV1: chatCompletion threw: ${llmErrorLabel(err)}`);
     return facts.map((f) => ({ ...f, volatility: defaultVolatility(f) }));
   }
 
@@ -1469,16 +1468,15 @@ export async function extractFacts(
       logger,
     });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
     if (err instanceof LLMUpstreamOutageError) {
-      logger?.warn?.(`extractFacts: LLM upstream outage, window kept for retry: ${msg}`);
+      logger?.warn?.(`extractFacts: LLM upstream outage, window kept for retry: ${llmErrorLabel(err)}`);
       throw err;
     }
     if (err instanceof LLMTruncatedError) {
-      logger?.warn?.(`extractFacts: window kept for retry: ${msg}`);
+      logger?.warn?.(`extractFacts: window kept for retry: ${llmErrorLabel(err)}`);
       throw err;
     }
-    logger?.warn?.(`extractFacts: chatCompletion threw: ${msg}`);
+    logger?.warn?.(`extractFacts: chatCompletion threw: ${llmErrorLabel(err)}`);
     return [];
   }
 

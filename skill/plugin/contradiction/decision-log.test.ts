@@ -124,12 +124,22 @@ fs.writeFileSync(file, `MARKER the old memory","mode":"active"}\n[1]\n${plain('a
 sealDecisionLog(KEY);
 check(!read().includes('MARKER') && rows().map((r) => r.existing_claim_id).join() === 'a', 'a row that lost its start is dropped');
 
-clear();
-fs.writeFileSync(file, plain('a', 'b'));
-fs.chmodSync(file, 0o000);
-await appendDecisionLog(entry('c', 'd'), KEY);
-fs.chmodSync(file, 0o600);
-check(read() === plain('a', 'b'), 'a file that cannot be read is not replaced');
+// Root reads every file, so the case cannot be made there.
+if (process.getuid?.() !== 0) {
+  clear();
+  fs.writeFileSync(file, plain('a', 'b'));
+  fs.chmodSync(file, 0o000);
+  await appendDecisionLog(entry('c', 'd'), KEY);
+  const logged: string[] = [];
+  sealDecisionLog(KEY, (line) => logged.push(line));
+  removeDecisionRows({ ids: ['a'], log: (line) => logged.push(line) });
+  fs.chmodSync(file, 0o600);
+  check(read() === plain('a', 'b'), 'a file that cannot be read is not replaced');
+  check(
+    logged.length === 2 && logged.every((l) => l.includes('(EACCES)') && !l.includes('MARKER')),
+    'a failed seal or removal is logged with its error name',
+  );
+}
 
 clear();
 const target = path.join(stateDir, 'elsewhere.jsonl');
@@ -144,11 +154,7 @@ check(
 // -- wiring -----------------------------------------------------------------
 const here = path.dirname(fileURLToPath(import.meta.url));
 const src = (name: string): string => fs.readFileSync(path.join(here, '..', name), 'utf-8');
-check(src('index.ts').includes('sealDecisionLog(encryptionKey)'), 'wiring: old rows are encrypted when keys are derived');
-check(
-  src('cli/tr-cli.ts').includes('removeDecisionRows({ ids: [factId], owner: ctx.walletAddress, text, open })'),
-  'wiring: tr forget removes rows',
-);
+check(src('index.ts').includes('sealDecisionLog(encryptionKey, '), 'wiring: old rows are encrypted when keys are derived');
 check(src('memory/pin.ts').includes('findLoserClaimInDecisionLog(factId, deps.owner, '), 'wiring: pin recovery decrypts');
 
 fs.rmSync(stateDir, { recursive: true, force: true });
