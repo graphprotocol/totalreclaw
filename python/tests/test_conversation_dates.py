@@ -123,6 +123,7 @@ def test_an_idle_chat_is_dated_by_its_last_turn(monkeypatch):
     state = AgentState()
     assert state.last_message_time() is None
     state.note_activity()
-    state._last_activity -= 86_400
+    a_day_later = state._last_activity + 86_400
+    monkeypatch.setattr("totalreclaw.agent.state.time.monotonic", lambda: a_day_later)
     said = datetime.fromisoformat(state.last_message_time())
     assert abs(datetime.now(timezone.utc) - timedelta(days=1) - said) < timedelta(seconds=5)
