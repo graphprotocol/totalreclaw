@@ -112,7 +112,8 @@ export function createApiClient(serverUrl: string) {
     const hint = res.status === 401
       ? ' Authentication failed. If using a recovery phrase, check that all 12 words are in the correct order and spelled correctly.'
       : '';
-    throw new Error(`${context}: HTTP ${res.status} - ${body}${hint}`);
+    // `status` lets a log line say what failed without the response body.
+    throw Object.assign(new Error(`${context}: HTTP ${res.status} - ${body}${hint}`), { status: res.status });
   }
 
   // ------------------------------------------------------------------
