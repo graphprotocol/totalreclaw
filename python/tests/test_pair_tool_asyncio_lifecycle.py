@@ -47,6 +47,12 @@ from totalreclaw.pair.crypto import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _no_stored_account(tmp_path, monkeypatch):
+    """Pairing reads the credentials file, so each test starts without one."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+
 TEST_PHRASE = (
     "abandon abandon abandon abandon abandon abandon "
     "abandon abandon abandon abandon abandon about"

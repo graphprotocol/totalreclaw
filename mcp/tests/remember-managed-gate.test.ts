@@ -123,7 +123,7 @@ describe('managed explicit remember: gate outcomes', () => {
 
   test('the gate log line carries ids and the similarity, never the fact text', async () => {
     const d = deps({ candidates: [cand('old-1', 'User lives in Lisbon', NEAR_EMB)] });
-    await gateExplicitItem(d, item({ logLabel: '[redacted]' }), undefined, THRESHOLD);
+    await gateExplicitItem(d, item(), undefined, THRESHOLD);
     const line = d.logs.join('\n');
     expect(line).toContain('old-1');
     expect(line).not.toContain('Lisbon');
