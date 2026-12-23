@@ -6,7 +6,7 @@
 
 import { RpcRequestError, TimeoutError } from 'viem';
 import { buildV1ClaimBlob } from '../src/claims-helper';
-import { ForgottenList, type ForgottenEntry } from '../src/forget/guard';
+import { ForgottenList, checkWrite, type ForgottenEntry } from '../src/forget/guard';
 import { markUserOpSent, submitOutcome } from '../src/forget/submit-outcome';
 import {
   completeForget,
@@ -1020,5 +1020,17 @@ describe('a cleaned summary that is also in remaining (#934)', () => {
     const out = await forget(f, { id: 'a-target' });
     expect(out.rewritten).toEqual([expect.objectContaining({ id: 'd-crystal', new_id: null })]);
     expect(out).toMatchObject({ complete: true, remaining: [], remaining_count: 0 });
+  });
+});
+
+describe('a memory that ends in half an emoji', () => {
+  test('is forgotten, and the list still works after it', async () => {
+    const blob = JSON.parse(factBlob('a-target', SCUBA));
+    blob.text = `${SCUBA} \ud83d`;
+    const f = fake([row('a-target', JSON.stringify(blob)), row('b-other', factBlob('b-other', 'User drinks oat milk'))]);
+    const out = await forget(f, { id: 'a-target' });
+    expect(out).toMatchObject({ deleted: true, complete: true });
+    expect(tombstoned(f.submits[0])).toEqual(['a-target']);
+    expect(checkWrite(core, SCUBA, null, f.list.entries())).not.toBeNull();
   });
 });
