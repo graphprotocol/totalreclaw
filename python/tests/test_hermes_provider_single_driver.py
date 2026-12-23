@@ -97,5 +97,5 @@ class TestPostLlmCallGate:
              patch.object(hooks, "_maybe_reconfigure_from_disk", return_value=False):
             hooks.post_llm_call(s, user_message="u", assistant_response="a")
         # session_id forwarded (empty here — no per-conversation id supplied);
-        # chat_group is None: this is not a group.
-        it.assert_called_once_with(s, "u", "a", session_id="", chat_group=None)
+        # No groups: this is a direct chat.
+        it.assert_called_once_with(s, "u", "a", session_id="", groups={})
