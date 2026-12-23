@@ -274,7 +274,7 @@ Only one program at a time reads the OpenClaw session files. The code is `mcp/sr
 - It is free when it was not renewed for 3 minutes and `pid` is gone, or for 10 minutes whatever `pid` says (a pid that is used again). To take it over: create `extract-state.lock.take` exclusively, look at the lock again, remove it, create it, remove `.take`. A `.take` file older than 3 minutes is removed.
 - The holder checks that `token` is still its own before it stores and before it writes the state file. If not, it drops what it holds and writes nothing.
 - A holder whose poll runs longer than 15 minutes stops renewing.
-- It releases the lock when it stops, and when it cannot capture (not paired, no model) and holds no unstored facts.
+- It releases the lock when it stops, and when it cannot capture (not paired, no model) and holds no unstored facts. While it holds facts and has no model, it keeps the lock and still tries their write, which needs no model; it reads no chat and makes no new mark.
 
 **State file**, `~/.totalreclaw/extract-state.json`: mode 0600, replaced by an atomic write. The holder of the lock reads it once, after taking the lock; then the marks live in its memory. Per session file: `offset` (the first byte not consumed, a safe integer), `seq` (the number of the last event before it) and, while facts wait, `waiting: {since, end, endSeq, count}`. An entry of another shape is left out. A file that cannot be read is tried again at the next poll; then it counts as damaged and gives no marks. A failing chmod is only a warning. The holder saves after each window it consumed. After a save that failed it makes no model call and stores nothing until a save works.
 

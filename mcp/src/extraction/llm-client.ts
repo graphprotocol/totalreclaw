@@ -234,6 +234,44 @@ export function lastExtractionFailure(): Error | null {
   return _lastFailure;
 }
 
+/**
+ * Error codes that say the account or the plan cannot be used until the user or
+ * the provider changes that. They say nothing about the text that was sent.
+ * From the error pages of OpenAI, Anthropic and z.ai.
+ */
+const ACCOUNT_BLOCKED_CODES = new Set([
+  // OpenAI, `error.code` or `error.type`
+  'insufficient_quota', 'credit_balance_exhausted', 'organization_spend_limit_exceeded',
+  'project_spend_limit_exceeded', 'api_key_spend_limit_exceeded', 'organization_usage_limit_exceeded',
+  // Anthropic, `error.type` or `error.details.error_code`
+  'billing_error', 'enforced_spend_limit_reached', 'credit_balance_too_low',
+  // z.ai, `error.code`: no balance, package ended or not for this use, limit reached
+  '1113', '1308', '1309', '1310', '1311', '1313', '1314', '1315', '1316', '1317', '1318', '1319', '1320', '1321',
+]);
+/** Anthropic answers these two with a 400 that has no code, only this start of the message. */
+const ACCOUNT_BLOCKED_MESSAGES = ['Your credit balance is too low', 'You have reached your specified'];
+
+/** Whether an error answer (status and whole body) is one of the above. */
+export function isAccountBlocked(status: number, body: string): boolean {
+  if (status !== 400 && status !== 402 && status !== 429) return false;
+  try {
+    const json = JSON.parse(body) as Record<string, any> | null;
+    const error = json?.error ?? json;
+    const codes = [error?.code, error?.type, error?.details?.error_code];
+    if (codes.some((code) => code !== undefined && ACCOUNT_BLOCKED_CODES.has(String(code)))) return true;
+    const message: unknown = error?.message;
+    return typeof message === 'string' && ACCOUNT_BLOCKED_MESSAGES.some((start) => message.startsWith(start));
+  } catch {
+    return false;
+  }
+}
+
+/** The error for an answer that is not OK. Its message holds only the start of the body. */
+function providerError(api: string, status: number, body: string): Error {
+  const error = new Error(`${api} ${status}: ${body.slice(0, 200)}`);
+  return isAccountBlocked(status, body) ? Object.assign(error, { blockedStatus: status }) : error;
+}
+
 /** How long a refused model is left alone, unless its key, name or address changes. */
 export const MODEL_REFUSED_PAUSE_MS = 30 * 60 * 1000;
 
@@ -241,6 +279,11 @@ export const MODEL_REFUSED_PAUSE_MS = 30 * 60 * 1000;
 let _refused: { status: number; config: string; until: number } | null = null;
 
 const configId = (c: LLMClientConfig): string => `${c.baseUrl}\n${c.model}\n${c.apiKey}`;
+
+/** The refusal was about one text, not about the key: it holds nothing back. */
+export function forgetModelRefused(): void {
+  _refused = null;
+}
 
 export function noteModelRefused(config: LLMClientConfig, status: number): void {
   _refused = { status, config: configId(config), until: Date.now() + MODEL_REFUSED_PAUSE_MS };
@@ -818,6 +861,14 @@ export async function chatCompletion(
         }
       }
 
+      // The account cannot be used (no credit, spend limit, plan ended): no
+      // retry helps. After the z.ai hop, which may find the other endpoint paid.
+      const blockedStatus = (err as { cause?: { blockedStatus?: number } } | null)?.cause?.blockedStatus;
+      if (blockedStatus) {
+        warn(`the provider says the account cannot be used (HTTP ${blockedStatus})`);
+        throw new NoAnswerError('model_refused', blockedStatus);
+      }
+
       const retryable = isRetryable(msg);
       // A call that took this long can still be billed, whether it ended in a timeout or a slow
       // 429/502/503/504, so a long wait is repeated once at most (#917).
@@ -1004,7 +1055,7 @@ async function chatCompletionOpenAI(
 
     if (!res.ok) {
       const text = await res.text().catch(() => '');
-      throw new Error(`LLM API ${res.status}: ${text.slice(0, 200)}`);
+      throw providerError('LLM API', res.status, text);
     }
 
     let json = (await res.json()) as ChatCompletionResponse;
@@ -1094,7 +1145,7 @@ async function chatCompletionAnthropic(
 
     if (!res.ok) {
       const text = await res.text().catch(() => '');
-      throw new Error(`Anthropic API ${res.status}: ${text.slice(0, 200)}`);
+      throw providerError('Anthropic API', res.status, text);
     }
 
     let json = (await res.json()) as AnthropicMessagesResponse;

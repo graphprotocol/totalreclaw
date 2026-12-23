@@ -264,6 +264,63 @@ describe('without a model', () => {
       handle.stop();
     }
   });
+  it('facts that wait are still written, then the lock goes; a chat from that time stays out', async () => {
+    let now = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    let model = true;
+    let fail = true;
+    let written = 0;
+    const read: string[] = [];
+    const deps: TrajectoryPollerDeps = {
+      logger: { info: () => {}, warn: () => {}, error: () => {} },
+      ensureInitialized: async () => {},
+      isPairingPending: () => false,
+      hasModel: () => model,
+      isImportActive: () => false,
+      getExtractInterval: () => 1,
+      getMaxFactsPerExtraction: () => 10,
+      isDedupEnabled: () => false,
+      getDedupCandidates: async () => [],
+      runExtraction: async (messages) => {
+        read.push(...messages.filter((m) => m.role === 'user').map((m) => m.content));
+        return [{ text: 'likes tea', type: 'preference', importance: 8, action: 'ADD' }] as never;
+      },
+      filterByImportance: (facts) => ({ kept: facts, dropped: 0 }),
+      persistFacts: async (facts) => {
+        if (fail) throw new Error('relay down');
+        written += facts.length;
+        return facts.length;
+      },
+      isStored: async () => false,
+    };
+    const handle = startTrajectoryPoller(deps, { pollIntervalMs: 3_600_000, stateFile });
+    try {
+      await handle.pollOnce();
+      now += 5;
+      const said = chat('said', 1, 1);
+      await handle.pollOnce();
+      model = false;
+      await handle.pollOnce();
+      expect(fs.existsSync(lockFile)).toBe(true);
+      now += 5;
+      chat('meanwhile', 1, 1);
+      now += 31 * 60_000;
+      fail = false;
+      await handle.pollOnce();
+      expect(written).toBe(1);
+      expect(fs.existsSync(lockFile)).toBe(false);
+      model = true;
+      now += 5;
+      await handle.pollOnce();
+      now += 5;
+      const later = chat('later', 1, 1);
+      await handle.pollOnce();
+      expect(read).toEqual([...said, ...later]);
+    } finally {
+      handle.stop();
+      clock.mockRestore();
+    }
+  });
 });
 
 describe('a chat file that OpenClaw cuts at the front', () => {
