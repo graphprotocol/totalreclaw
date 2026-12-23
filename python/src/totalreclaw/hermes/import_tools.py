@@ -196,6 +196,17 @@ def _is_whole_answer(response: str, has_facts: bool) -> bool:
     def is_objects(value: object) -> bool:
         return isinstance(value, list) and all(isinstance(v, dict) for v in value)
 
+    def says_nothing(value: object) -> bool:
+        """"Nothing to save" is the fact list alone. A refusal or an error in
+        JSON form carries other keys (#1099)."""
+        if isinstance(value, dict):
+            if not value.keys() <= {"topics", "facts"}:
+                return False
+            value = value.get("facts")
+        return is_objects(value) and all(
+            isinstance(v.get("text"), str) and "error" not in v for v in value
+        )
+
     try:
         value = json.loads(text)
     except ValueError:
@@ -205,13 +216,17 @@ def _is_whole_answer(response: str, has_facts: bool) -> bool:
             value = json.loads(found.group(0)) if found else None
         except ValueError:
             return False
-        return isinstance(value, dict) and is_objects(value.get("facts"))
+        if not isinstance(value, dict) or not is_objects(value.get("facts")):
+            return False
+        return has_facts or says_nothing(value)
+    if not has_facts:
+        return says_nothing(value)
     if is_objects(value):
         return True
     if not isinstance(value, dict):
         return False
     # One fact without a wrapper counts only when it gave a fact.
-    return is_objects(value.get("facts")) or (has_facts and "facts" not in value)
+    return is_objects(value.get("facts")) or "facts" not in value
 
 
 def _make_llm_completion(state: "PluginState"):

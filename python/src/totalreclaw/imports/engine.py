@@ -32,7 +32,9 @@ import json
 import logging
 import math
 import time
+import uuid
 from dataclasses import asdict
+from datetime import datetime
 from typing import Callable, Awaitable, Optional
 
 from .adapters import (
@@ -218,6 +220,22 @@ def _uuid7() -> str:
 
     unix_ms = int(time.time() * 1000) & ((1 << 48) - 1)
     b = bytearray(unix_ms.to_bytes(6, "big") + os.urandom(10))
+    b[6] = (b[6] & 0x0F) | 0x70  # version 7
+    b[8] = (b[8] & 0x3F) | 0x80  # RFC-4122 variant
+    return str(uuid.UUID(bytes=bytes(b)))
+
+
+def _session_id_for(sess_i: int, chunks: list, part_keys: list[str]) -> str:
+    """The id of one session of an export: the same in every run over the same
+    export, so that an import that goes on keeps its sessions together. UUIDv7
+    layout, with the time of the session's first chunk."""
+    try:
+        stamp = str(chunks[0].timestamp).replace("Z", "+00:00")
+        unix_ms = max(0, int(datetime.fromisoformat(stamp).timestamp() * 1000))
+    except (IndexError, ValueError, TypeError, OverflowError):
+        unix_ms = 0
+    digest = hashlib.sha256(json.dumps([sess_i, part_keys]).encode()).digest()
+    b = bytearray((unix_ms & ((1 << 48) - 1)).to_bytes(6, "big") + digest[:10])
     b[6] = (b[6] & 0x0F) | 0x70  # version 7
     b[8] = (b[8] & 0x3F) | 0x80  # RFC-4122 variant
     return str(uuid.UUID(bytes=bytes(b)))
@@ -634,7 +652,15 @@ class ImportEngine:
         # session straddling a batch boundary would get a different id per batch
         # and its facts would never group together. Same applies to turn counts.
         turn_counts = self._session_turn_counts or []
-        session_ids = self._session_ids or []
+        # Ids that depend on the export and not on the run (#1099).
+        session_ids = []
+        for sess_i, indices in enumerate(session_assignments):
+            chunks_of = [parsed.chunks[i] for i in indices if i < len(parsed.chunks)]
+            session_ids.append(_session_id_for(
+                sess_i, chunks_of,
+                [_part_key(self._client, source, c) for c in chunks_of],
+            ))
+        self._session_ids = session_ids
         session_is_singleton: dict[int, bool] = {}  # chunk_index -> bool
         session_id_map: dict[int, str] = {}  # chunk_index -> session_id (shared)
         # chunk_index -> session index (into session_assignments), for accum keys
@@ -883,24 +909,38 @@ class ImportEngine:
             all_extracted.extend(extracted)
 
 
+        batch_parts = range(offset, offset + chunks_processed)
+        extracted_parts = {gi for gi, _, _, _ in to_extract}
+        recorded: set[int] = set()
+
+        def _record_finished(not_stored: list[dict]) -> None:
+            """A part is recorded as soon as all of it is stored, so that a
+            stopped import does not extract it again (#1099). Triage-skipped
+            parts are not recorded: nothing was extracted."""
+            unfinished = set(failed_parts) | {f.get(_IMPORT_PART_KEY) for f in not_stored}
+            now = [
+                i for i in part_keys
+                if i in batch_parts and i not in unfinished and i not in recorded
+            ]
+            recorded.update(now)
+            self._done_chunks.update(now)
+            if source:
+                record_imported_parts(
+                    source, [part_keys[i] for i in now if i in extracted_parts],
+                )
+
+        _record_finished(all_extracted)  # parts with nothing to store
+
         # Store the facts first: what is finished depends on the result.
-        facts_stored, store_errors, dups_skipped, _ = await self._store_facts_chunked(all_extracted)
+        facts_stored, store_errors, dups_skipped, _ = await self._store_facts_chunked(
+            all_extracted, on_write=_record_finished,
+        )
         errors.extend(store_errors)
         quota_refused = self._quota_refused
-        not_stored_parts = {f.get(_IMPORT_PART_KEY) for f in self._not_stored}
         facts_not_stored = len(self._not_stored)
         sensitive = dict(self._sensitive)
 
-        batch_parts = range(offset, offset + chunks_processed)
-        unfinished = set(failed_parts) | not_stored_parts
-        finished_now = [i for i in part_keys if i in batch_parts and i not in unfinished]
-        self._done_chunks.update(finished_now)
-        if source:
-            # Triage-skipped parts are not recorded: nothing was extracted.
-            extracted_parts = {gi for gi, _, _, _ in to_extract}
-            record_imported_parts(
-                source, [part_keys[i] for i in finished_now if i in extracted_parts],
-            )
+        _record_finished(self._not_stored)  # also when nothing was written
         chunks_open = sum(1 for i in batch_parts if i not in self._done_chunks)
 
         # ── Crystal emission (cross-batch complete) ───────────────────────────
@@ -910,6 +950,7 @@ class ImportEngine:
         # second run does not add a second one.
         turn_counts = self._session_turn_counts or []
         crystals_to_emit: list[dict] = []
+        summaries_refused = 0
         for sess_i, sess_chunk_indices in enumerate(session_assignments):
             # Singleton check uses TURN count (not chunk count): a session with
             # 1 chunk but 2+ turns (merged Gemini entries) is NOT a singleton.
@@ -923,6 +964,13 @@ class ImportEngine:
             # (first) session's id for every session sharing that chunk and
             # collapse their Crystals into one (#368 Part 2).
             sid = session_ids[sess_i] if sess_i < len(session_ids) else None
+            if quota_refused:
+                # No write gets through, so the model is not asked either.
+                if sid is not None and self._session_facts_accum.get(sid) and all(
+                    idx in self._done_chunks for idx in sess_chunk_indices
+                ) and sid not in self._crystallized_session_ids:
+                    summaries_refused += 1
+                continue
             if sid is None or sid in self._crystallized_session_ids:
                 continue  # no id, or already crystallized on an earlier batch
 
@@ -944,15 +992,14 @@ class ImportEngine:
                 crystal = await self._make_crystal(sess_chunks, sess_facts, sid, source)
                 if crystal is not None:
                     crystals_to_emit.append(crystal)
+                else:
+                    self._crystallized_session_ids.add(sid)  # none to write
             except Exception as e:
                 logger.debug("Crystal emission failed for session %s: %s", sid, e)
-            finally:
-                # Emit-once guard: mark crystallized whether or not _make_crystal
-                # produced output, so we never double-emit on a later batch.
                 self._crystallized_session_ids.add(sid)
 
         crystals_stored = 0
-        if crystals_to_emit and not quota_refused:
+        if crystals_to_emit:
             crystals_stored, crystal_errors, crystal_dups, _ = await self._store_facts_chunked(
                 crystals_to_emit
             )
@@ -962,7 +1009,14 @@ class ImportEngine:
                 sensitive[cat] = sensitive.get(cat, 0) + n
             quota_refused = self._quota_refused
             facts_stored += crystals_stored
-        if quota_refused and crystals_stored < len(crystals_to_emit):
+            # A summary is marked only when it is in the vault (or left out).
+            open_sids = {f["extra_metadata"]["session_id"] for f in self._not_stored}
+            self._crystallized_session_ids.update(
+                c["extra_metadata"]["session_id"] for c in crystals_to_emit
+                if c["extra_metadata"]["session_id"] not in open_sids
+            )
+            summaries_refused += len(open_sids) if quota_refused else 0
+        if summaries_refused:
             # The memories themselves are stored; this does not keep them open.
             errors.append(f"A session summary was not stored: {ALLOWANCE_USED_UP}.")
 
@@ -1855,8 +1909,12 @@ class ImportEngine:
     async def _store_facts_chunked(
         self,
         facts: list[dict],
+        on_write: Optional[Callable[[list[dict]], None]] = None,
     ) -> tuple[int, list[str], int, set[str]]:
-        """Store ``facts`` via chunked batched UserOps when the client is on
+        """``on_write`` is called after each write with the facts that are not
+        in the vault (yet).
+
+        Store ``facts`` via chunked batched UserOps when the client is on
         Gnosis (chain 100); otherwise via per-fact ``client.remember`` calls.
 
         Per spec ``docs/specs/imp/281-gnosis-batching-chain-gate.md`` §5 +
@@ -1898,9 +1956,16 @@ class ImportEngine:
         settled: set[int] = set()
         twins: dict[int, int] = {}  # in-call duplicate -> the fact kept for it
 
-        def _finish(stored: int, errs: list[str], skipped: int):
+        def _open_facts() -> list[dict]:
             settled.update(d for d, kept_no in twins.items() if kept_no in settled)
-            self._not_stored = [f for f in numbered if f[_IMPORT_NO_KEY] not in settled]
+            return [f for f in numbered if f[_IMPORT_NO_KEY] not in settled]
+
+        def _written() -> None:
+            if on_write is not None:
+                on_write(_open_facts())
+
+        def _finish(stored: int, errs: list[str], skipped: int):
+            self._not_stored = _open_facts()
             return stored, errs, skipped, stored_conv_ids
 
         dups_skipped = 0
@@ -2051,6 +2116,7 @@ class ImportEngine:
                     raise
                 forgotten.update(id(p) for p in group if p not in stored)
                 settled.update(p[_IMPORT_NO_KEY] for p in group)
+                _written()
                 # internal#473: store_fact_batch returns (one id per input
                 # fact, in order) only on full success — a raise propagates
                 # out of this closure before we reach here, so reaching this
@@ -2098,6 +2164,7 @@ class ImportEngine:
                 await self._store_fact(fact)
                 facts_stored += 1
                 settled.add(fact[_IMPORT_NO_KEY])
+                _written()
                 # internal#473: this fact durably stored → its conversation too.
                 _record_stored_conv(stored_conv_ids, fact)
             except RelayWriteQuotaExceeded:
