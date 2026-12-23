@@ -20,11 +20,13 @@ import logging
 import os
 import re
 import tempfile
-import threading
+import time
+import unicodedata
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Iterator, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -48,8 +50,9 @@ _PERSONAL_PLATFORMS = frozenset({"email", "sms"})
 GROUPS_FILENAME = "groups.json"
 SEEN_FILENAME = "groups-seen.json"
 MAX_SEEN = 20
-_MAX_NAME = 80
+_MAX_NAME = 40
 _MAX_ID = 300
+_STALE_LOCK_S = 10.0
 
 
 @dataclass(frozen=True)
@@ -156,6 +159,10 @@ def chat_of_key(key: Any, chat_id: Any = None) -> Optional[Chat]:
     return classify(platform, word, known)
 
 
+def _today() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
 def _state_dir() -> Path:
     override = os.environ.get("TOTALRECLAW_STATE_DIR")
     return Path(override) if override else Path.home() / ".totalreclaw"
@@ -181,14 +188,10 @@ def _read(path: Path, key: str) -> dict:
     return data
 
 
-def _read_list(path: Path, key: str) -> list:
-    return _read(path, key)[key]
-
-
 def allowed_groups() -> frozenset:
     """The ids the owner allowed. Empty when the file is missing or unreadable."""
     try:
-        entries = _read_list(groups_path(), "allowed")
+        entries = _read(groups_path(), "allowed")["allowed"]
     except (OSError, ValueError, RecursionError) as exc:
         logger.warning("TotalReclaw: %s cannot be read (%s); memory is off in all groups", GROUPS_FILENAME, type(exc).__name__)
         return frozenset()
@@ -240,33 +243,126 @@ def _write_json(path: Path, data: dict) -> None:
         raise
 
 
-def seen_groups() -> list[dict]:
-    """Groups a message came from, oldest first. Empty when unreadable."""
+@contextmanager
+def _locked(path: Path) -> Iterator[None]:
+    """The lock of *path* that all clients use: ``<file>.lock``, made only when
+    it is not there. One older than 10 s was left behind by a crash. Raises
+    ``FileExistsError`` when another writer keeps it."""
+    lock = path.with_name(path.name + ".lock")
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if _is_old(lock):
+        # Two programs may see the same old lock. Only the one that makes the
+        # guard file may remove it, and it looks at the lock again first.
+        guard = lock.with_name(lock.name + ".take")
+        if _is_old(guard):
+            guard.unlink(missing_ok=True)
+        _create(guard)
+        try:
+            if _is_old(lock):
+                lock.unlink(missing_ok=True)
+        finally:
+            guard.unlink(missing_ok=True)
+    for wait in (0.05, 0.1, 0.2, 0.4, None):
+        try:
+            _create(lock)
+            break
+        except FileExistsError:
+            if wait is None:
+                raise
+            time.sleep(wait)
     try:
-        entries = _read_list(seen_path(), "seen")
+        yield
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def _create(path: Path) -> None:
+    os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+
+
+def _is_old(path: Path) -> bool:
+    try:
+        return time.time() - path.stat().st_mtime > _STALE_LOCK_S
+    except FileNotFoundError:
+        return False
+
+
+def _read_seen() -> dict:
+    """``groups-seen.json`` with every field, also the ones this version does
+    not know. Each entry has a number ``n``: "allow 2" means the group the owner
+    saw as 2. Raises when the file is broken."""
+    data = _read(seen_path(), "seen")
+    seen = [dict(e) for e in data["seen"] if isinstance(e, dict) and isinstance(e.get("id"), str)]
+    used = [e["n"] for e in seen if type(e.get("n")) is int]
+    following = max([data["next"] if type(data.get("next")) is int else 1, *(n + 1 for n in used)])
+    for e in seen:
+        if type(e.get("n")) is not int:
+            e["n"], following = following, following + 1
+    return {**data, "seen": seen, "next": following}
+
+
+def seen_groups() -> list[dict]:
+    """Groups a message came from. Empty when unreadable."""
+    try:
+        return _read_seen()["seen"]
     except (OSError, ValueError, RecursionError):
         return []
-    return [e for e in entries if isinstance(e, dict) and isinstance(e.get("id"), str)][-MAX_SEEN:]
 
 
-_seen_lock = threading.Lock()
+def _replace_broken() -> dict:
+    """Put a broken list aside as ``groups-seen.json.broken`` and start a new
+    one. The numbers go on after the highest old one: a number that the owner
+    saw never means another group. Raises when the file cannot be read."""
+    text = seen_path().read_bytes().decode("utf-8", "replace")
+    os.replace(seen_path(), seen_path().with_name(SEEN_FILENAME + ".broken"))
+    logger.warning("TotalReclaw: %s was broken; a new list was started", SEEN_FILENAME)
+    used = [int(n) for n in re.findall(r'"(?:n|next)"\s*:\s*(\d{1,9})', text)]
+    return {"seen": [], "next": max(used, default=0) + 1}
+
+
+def _clean_name(name: Any) -> str:
+    """One short line without markup or links."""
+    text = "".join(" " if unicodedata.category(ch)[0] == "C" or ch in "\u2028\u2029" else ch for ch in str(name or ""))
+    text = re.sub(r"\b[a-z][a-z0-9+.-]*://\S*|www\.\S*", " ", text, flags=re.IGNORECASE)
+    text = re.sub(r"[<>\[\]()`*_~|#\"\\{}]", " ", text)
+    return " ".join(text.split())[:_MAX_NAME]
 
 
 def note_seen(gid: Optional[str], name: Any = None) -> None:
     """Remember that a message came from group *gid*, for the owner's list.
-    Writes only when the group, its name or the day is new. Never raises."""
+    Writes only when the group, its name or the day is new. A full list takes
+    no new group, so that the groups already there stay. Never raises."""
     if not gid or len(gid) > _MAX_ID:
         return
-    label = "".join(ch for ch in str(name or "") if ch.isprintable()).strip()[:_MAX_NAME]
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    label = _clean_name(name)
+    today = _today()
+
+    def done(seen: list) -> bool:
+        old = next((e for e in seen if e["id"] == gid), None)
+        if old is None:
+            return len(seen) >= MAX_SEEN
+        return old.get("date") == today and label in ("", old.get("name"))
+
     try:
-        with _seen_lock:
-            seen = seen_groups()
-            old = next((e for e in seen if e["id"] == gid), None)
-            entry = {"id": gid, "name": label or str((old or {}).get("name") or ""), "date": today}
-            if old == entry:
+        try:
+            if done(_read_seen()["seen"]):
                 return
-            seen = [e for e in seen if e["id"] != gid] + [entry]
-            _write_json(seen_path(), {"seen": seen[-MAX_SEEN:]})
+        except (ValueError, RecursionError):
+            pass  # broken; replaced below
+        with _locked(seen_path()):
+            try:
+                data = _read_seen()
+            except (ValueError, RecursionError):
+                data = _replace_broken()
+            seen = data["seen"]
+            if done(seen):
+                return
+            entry = next((e for e in seen if e["id"] == gid), None)
+            if entry is None:
+                entry = {"id": gid, "first": today, "n": data["next"]}
+                data["next"] += 1
+                seen.append(entry)
+            entry.update(date=today, name=label or str(entry.get("name") or ""))
+            _write_json(seen_path(), data)
     except Exception as exc:  # noqa: BLE001 - the list is a help, never a reason to fail
         logger.debug("TotalReclaw: group list not updated (%s)", type(exc).__name__)

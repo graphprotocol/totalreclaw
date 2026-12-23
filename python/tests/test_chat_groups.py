@@ -75,11 +75,11 @@ def test_an_unreadable_file_allows_nothing_and_the_log_names_no_group(folder, ca
 
 
 def test_seen_groups(folder):
-    cg.note_seen("telegram:-1", "Fam\nily\x00 " + "x" * 200)
+    cg.note_seen("telegram:-1", "Fam\nily\x00 [x](https://evil.example/a) **b** " + "x" * 200)
     [entry] = cg.seen_groups()
     assert entry["id"] == "telegram:-1"
-    assert entry["name"].startswith("Family x") and len(entry["name"]) == 80
-    assert set(entry) == {"id", "name", "date"}
+    assert entry["name"].startswith("Fam ily x b xx") and len(entry["name"]) == 40
+    assert set(entry) == {"id", "name", "first", "date", "n"}
     assert stat.S_IMODE(os.stat(folder / "groups-seen.json").st_mode) == 0o600
     assert not (folder / "groups.json").exists()
 
@@ -92,17 +92,61 @@ def test_a_seen_group_is_written_once_a_day_and_keeps_its_name(folder, monkeypat
     assert cg.seen_groups()[0]["name"] == "Family"
 
 
-def test_at_most_twenty_seen_groups_the_newest_stay(folder):
-    for n in range(25):
+def test_a_full_list_takes_no_new_group(folder):
+    """The groups the owner may be about to allow stay, with their numbers."""
+    for n in range(1, 26):
         cg.note_seen(f"telegram:-{n}", str(n))
-    assert [e["id"] for e in cg.seen_groups()] == [f"telegram:-{n}" for n in range(5, 25)]
+    assert [(e["n"], e["id"]) for e in cg.seen_groups()] == [(n, f"telegram:-{n}") for n in range(1, 21)]
+    cg.note_seen("telegram:-1", "New name")
+    assert cg.seen_groups()[0]["name"] == "New name"
 
 
 def test_noting_a_group_never_fails_and_never_allows_it(folder):
-    (folder / "groups-seen.json").write_text("broken")
-    cg.note_seen("telegram:-1", "Family")
-    assert [e["id"] for e in cg.seen_groups()] == ["telegram:-1"]
     cg.note_seen(None)
     cg.note_seen("telegram:" + "1" * 400)
-    assert len(cg.seen_groups()) == 1
+    assert cg.seen_groups() == []
+    (folder / "groups-seen.json").mkdir()
+    cg.note_seen("telegram:-1", "Family")
+    assert cg.seen_groups() == []
     assert not cg.is_allowed("telegram:-1")
+
+
+@pytest.mark.parametrize("text, n", [("broken", 1), ('{"seen": [{"id": "telegram:-9", "n": 12}, {"n": 3', 13), ('{"next": 5}', 6)])
+def test_a_broken_list_is_put_aside(folder, text, n):
+    """A number the owner saw never means another group."""
+    (folder / "groups-seen.json").write_text(text)
+    cg.note_seen("telegram:-1", "Family")
+    assert [(e["id"], e["n"]) for e in cg.seen_groups()] == [("telegram:-1", n)]
+    assert (folder / "groups-seen.json.broken").read_text() == text
+
+
+# --- two programs, one folder -----------------------------------------------
+
+
+def test_fields_of_other_clients_stay(folder):
+    (folder / "groups-seen.json").write_text(json.dumps(
+        {"seen": [{"id": "telegram:-1", "name": "A", "first": "2026-12-01", "date": "2026-12-01", "x": 1}],
+         "next": 7, "other": "y"}))
+    cg.note_seen("telegram:-1", "A")
+    cg.note_seen("telegram:-2", "B")
+    data = json.loads((folder / "groups-seen.json").read_text())
+    assert data["other"] == "y" and data["next"] == 9
+    assert (data["seen"][0]["n"], data["seen"][0]["x"], data["seen"][0]["first"]) == (7, 1, "2026-12-01")
+    assert data["seen"][1]["n"] == 8
+
+
+def test_the_lock_of_another_program_is_respected(folder, monkeypatch):
+    monkeypatch.setattr(cg.time, "sleep", lambda s: None)
+    lock = folder / "groups-seen.json.lock"
+    lock.touch()
+    cg.note_seen("telegram:-1", "Family")
+    assert lock.exists() and cg.seen_groups() == []
+
+
+def test_an_old_lock_was_left_by_a_crash(folder):
+    lock = folder / "groups-seen.json.lock"
+    lock.touch()
+    os.utime(lock, (1, 1))
+    cg.note_seen("telegram:-1", "Family")
+    assert len(cg.seen_groups()) == 1
+    assert sorted(p.name for p in folder.iterdir()) == ["groups-seen.json"]
