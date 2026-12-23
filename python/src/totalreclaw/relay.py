@@ -43,6 +43,7 @@ from typing import Any, ClassVar, Optional
 import httpx
 
 from . import read_backoff
+from .tls_info import log_tls_notice_once
 
 logger = logging.getLogger(__name__)
 
@@ -683,6 +684,7 @@ class RelayClient:
         # effect. An import-time snapshot as a default param would silently pin
         # a stale URL.
         self._relay_url = (relay_url or _default_relay_url()).rstrip("/")
+        log_tls_notice_once()  # #925: one line on a classical-TLS host
         self._auth_key_hex = auth_key_hex
         self._wallet_address = wallet_address
         self._client_id = _detect_client_id()

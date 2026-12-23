@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`conversation_date_note(date)`**: the line that tells the extraction LLM when the conversation took place, for the start of the conversation text, so memories hold calendar dates instead of "tomorrow". `date` is `YYYY-MM-DD`, the user's local date; anything else returns `""`. Bindings: WASM `conversationDateNote`, PyO3 `conversation_date_note`. Vectors: `tests/parity/fixtures/conversation-date-note-v1.json`. Hermes uses it; MCP and the OpenClaw plugin do not yet.
 - **Recovery-phrase status and canonical form (#926, #944).** Core only; no client uses it yet.
   - `crypto::phrase_status(phrase)` returns `valid`, `non_canonical_whitespace`, `bad_checksum` or `invalid`. It accepts 12, 15, 18, 21 and 24 English words and carries no part of the phrase. `non_canonical_whitespace` means the canonical form is valid but the text differs from it by more than ordinary whitespace at its ends: unusual spacing, U+0085 (JavaScript `trim()` keeps it), or NFKD compatibility characters such as fullwidth letters.
   - `crypto::canonical_phrase(phrase)`: NFKD, split on whitespace (`char::is_whitespace`), join with single spaces. No case folding; zero-width characters are kept. For phrases that are being entered. Do not apply it to a stored phrase before deriving.

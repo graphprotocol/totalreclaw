@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
 
 from .llm_client import detect_llm_config, chat_completion
-from ._text import truncate_messages as _truncate_messages
+from ._text import conversation_date_note, truncate_messages as _truncate_messages
 
 logger = logging.getLogger(__name__)
 
@@ -152,12 +152,14 @@ def parse_debrief_response(response: str) -> list[DebriefItem]:
 async def generate_debrief(
     messages: list[dict],
     stored_fact_texts: list[str],
+    said_at: Optional[str] = None,
 ) -> list[DebriefItem]:
     """Generate a session debrief using LLM.
 
     Args:
         messages: All conversation messages from the session.
         stored_fact_texts: Texts of facts already stored (for dedup context).
+        said_at: ISO 8601 time the messages were said (now when not given).
 
     Returns:
         List of DebriefItem objects, or empty list if LLM unavailable or
@@ -194,7 +196,7 @@ async def generate_debrief(
         response = await chat_completion(
             config,
             system_prompt,
-            f"Review this conversation and provide a debrief:\n\n{conversation_text}",
+            f"Review this conversation and provide a debrief:\n\n{conversation_date_note(said_at)}{conversation_text}",
         )
         if not response:
             return []
@@ -315,6 +317,7 @@ async def generate_crystal(
     stored_fact_texts: list[str],
     host_type: str = "chat",
     skip_depth_gate: bool = False,
+    said_at: Optional[str] = None,
 ) -> Optional[Crystal]:
     """Generate a Crystal session summary using LLM.
 
@@ -326,6 +329,7 @@ async def generate_crystal(
             the gate was decided earlier (a deferred Crystal replayed from the
             pending queue, #657), where ``stored_fact_texts`` only holds the
             facts that survived store-time dedup. The 4-message floor stays.
+        said_at: ISO 8601 time the messages were said (now when not given).
 
     Returns:
         A Crystal object, or None if LLM unavailable, session too short,
@@ -363,7 +367,7 @@ async def generate_crystal(
         response = await chat_completion(
             config,
             system_prompt,
-            f"Crystallise this session:\n\n{conversation_text}",
+            f"Crystallise this session:\n\n{conversation_date_note(said_at)}{conversation_text}",
         )
         if not response:
             return None
