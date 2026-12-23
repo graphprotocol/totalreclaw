@@ -15,6 +15,7 @@ import { liveDecayScore } from '../subgraph/decay.js';
 import { TOMBSTONE_BLOB_HEX } from '../subgraph/recent-writes.js';
 import type { FactPayload } from '../subgraph/protobuf.js';
 import { checkWrite, type ForgottenEntry, type ForgottenList, type GuardCore } from './guard.js';
+import { busyIn } from '../subgraph/relay-busy.js';
 
 export const PAGE_SIZE = 1000;
 /** A page of full rows is heavy: one that fails is read once more this small. */
@@ -374,7 +375,7 @@ const tombstoned = (batch: FactPayload[]): string[] =>
 type Sent =
   | { result: 'written'; txHash: string }
   | { result: 'unknown' }
-  | { result: 'refused'; quota: boolean };
+  | { result: 'refused'; quota: boolean; busyS?: number };
 
 async function send(deps: SweepDeps, payloads: FactPayload[]): Promise<Sent> {
   try {
@@ -385,7 +386,7 @@ async function send(deps: SweepDeps, payloads: FactPayload[]): Promise<Sent> {
     deps.log?.(`[forget] batch of ${payloads.length} not written (outcome=${outcome})`);
     return outcome === 'unknown'
       ? { result: 'unknown' }
-      : { result: 'refused', quota: deps.isQuotaError(err) };
+      : { result: 'refused', quota: deps.isQuotaError(err), busyS: busyIn(err)?.retryAfterS };
   }
 }
 
@@ -614,8 +615,8 @@ async function removeAlone(
   }
   if (sent.result === 'unknown') return outcome(deps.core, { ...base, deleted: false, reason: 'write_unknown' });
   const failure: ForgetReason = sent.quota ? 'quota' : 'write_failed';
-  // Certainly not written: the target alone, once.
-  if (target.active && ids.length > 1) {
+  // Certainly not written: the target alone, once. Not while the service is busy.
+  if (target.active && ids.length > 1 && sent.busyS === undefined) {
     sent = await send(deps, tombstones([target.id]));
     if (sent.result === 'written') {
       return removed([target.id], { writesUsed: 1, txHash: sent.txHash, tombstonedTarget: true }, failure);
@@ -623,7 +624,7 @@ async function removeAlone(
     if (sent.result === 'unknown') return outcome(deps.core, { ...base, deleted: false, reason: 'write_unknown' });
   }
   if (!target.active) return removed([], {}, failure);
-  return outcome(deps.core, { ...base, deleted: false, reason: failure });
+  return outcome(deps.core, { ...base, deleted: false, reason: failure, retryAfter: sent.result === 'refused' ? sent.busyS : undefined });
 }
 
 export async function completeForget(
@@ -879,6 +880,7 @@ async function sweep(
   let failure: ForgetReason | undefined;
   let written: 'all' | 'target' | 'none' = 'none';
   let txHash: string | undefined;
+  let busyS: number | undefined;
   hold(tombstoned(batch));
   if (batch.length > 0) {
     let sent = await send(deps, batch);
@@ -889,8 +891,9 @@ async function sweep(
       failure = 'write_unknown';
     } else {
       failure = sent.quota ? 'quota' : 'write_failed';
-      // Certainly not written: the target alone, once.
-      if (targetInBatch && batch.length > 1) {
+      busyS = sent.busyS;
+      // Certainly not written: the target alone, once. Not while the service is busy.
+      if (targetInBatch && batch.length > 1 && busyS === undefined) {
         sent = await send(deps, [tombstonePayload(deps.owner, target.id)]);
         if (sent.result === 'written') {
           written = 'target';
@@ -905,7 +908,7 @@ async function sweep(
   const deleted = failure !== 'write_unknown' && (written !== 'none' || !targetInBatch);
   if (!deleted && failure !== 'write_unknown' && added) deps.list.remove(target.id);
   if (!deleted) {
-    return outcome(core, { deleted: false, reason: failure, wasPinned });
+    return outcome(core, { deleted: false, reason: failure, wasPinned, retryAfter: busyS });
   }
 
   // What the batch should have changed but did not is still there.

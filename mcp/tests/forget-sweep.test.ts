@@ -4,6 +4,7 @@
  * decrypt.
  */
 
+import { RelayBusyError } from '../src/subgraph/relay-busy';
 import { RpcRequestError, TimeoutError } from 'viem';
 import { buildV1ClaimBlob } from '../src/claims-helper';
 import { ForgottenList, type ForgottenEntry } from '../src/forget/guard';
@@ -894,6 +895,15 @@ describe('a batch that is not written', () => {
     expect(out.also_removed).toEqual([]);
     expect(out.rewritten).toEqual([]);
     expect(out.user_note).toContain('still mention it');
+  });
+
+  test('a busy service: one send, retry_after, the target stays', async () => {
+    const busy = new RelayBusyError(3600, 'http://relay.invalid');
+    const f = fake(vault(), { results: [busy] });
+    const out = await forget(f, { id: 'a-target' });
+    expect(out).toMatchObject({ deleted: false, reason: 'write_failed', retry_after: 3600 });
+    expect(f.submits).toHaveLength(1);
+    expect(f.list.size).toBe(0);
   });
 
   test('refused for the allowance: reason quota, also when the target alone is refused', async () => {

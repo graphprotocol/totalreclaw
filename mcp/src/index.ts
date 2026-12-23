@@ -26,6 +26,7 @@ import { armSetupNote, withSetupNote } from './setup-note.js';
 import type { ToolContext, ToolResponse } from './tools/types.js';
 import { isQuotaExceededError, rethrowIfQuota, shortErrorMessage, logWriteError } from './tools/write-errors.js';
 import { forgetQuotaFields, quotaExceededMessage } from './quota-copy.js';
+import { forgetBusyFields } from './subgraph/relay-busy.js';
 import { pickMemoryId } from './tools/helpers.js';
 import { classifyForgetTarget, forgetNotFoundResponse, forgetLookupFailedResponse } from './tools/forget.js';
 import {
@@ -143,7 +144,7 @@ import {
 } from './claims-helper.js';
 import { parseAllowSensitive, screenExplicit } from './pii.js';
 import { ForgottenGate, ForgottenList, checkWrite, mayForget, mustDrop } from './forget/guard.js';
-import { isForgotten, prepareSummary, reportBatches, sendFactGroups, submitRewrite, type FactGroup, type SummaryDeps } from './forget/write-path.js';
+import { batchFailure, isForgotten, prepareSummary, reportBatches, sendFactGroups, submitRewrite, type FactGroup, type SummaryDeps } from './forget/write-path.js';
 
 const FACT_TOO_LARGE = 'This fact is too long to store. Split it into shorter facts and save those.';
 import { completeForget, createSerial, type SweepCore } from './forget/sweep.js';
@@ -1003,15 +1004,18 @@ async function handleRememberSubgraph(
     force: boolean;
     /** Id of the stored fact this one replaces (explicit path only). */
     replaces?: string;
+    /** Place in the `facts` array of the call. */
+    position: number;
   }> = [];
 
   const resolveType = (raw: unknown): MemoryType =>
     isValidMemoryType(raw) ? raw : 'fact';
 
   if (factsArray && Array.isArray(factsArray) && factsArray.length > 0) {
-    for (const f of factsArray) {
+    for (const [position, f] of factsArray.entries()) {
       if (f.text && typeof f.text === 'string' && f.text.trim().length > 0) {
         textsToStore.push({
+          position,
           text: f.text.trim(),
           importance: f.importance ?? 5,
           type: resolveType(f.type),
@@ -1041,6 +1045,7 @@ async function handleRememberSubgraph(
     const resolvedReasoning =
       topLevelReasoning ?? (typeof singleMetadata?.reasoning === 'string' ? singleMetadata.reasoning : undefined);
     textsToStore.push({
+      position: 0,
       text: factText.trim(),
       importance: (input?.importance as number) ?? 5,
       type: resolveType(singleMetadata?.type),
@@ -1134,6 +1139,7 @@ async function handleRememberSubgraph(
   const results: Array<{ success: boolean; fact_id: string; tx_hash?: string; action?: string; error?: string; index?: number }> = [];
   // #689: why the batch was not sent (e.g. DataEdge unresolved), returned to the caller, not just logged.
   let batchError: string | undefined;
+  let batchFields: { message?: string; upgrade_url?: string } = {};
   let dedupSkipped = 0;
   let dedupSuperseded = 0;
 
@@ -1522,7 +1528,7 @@ async function handleRememberSubgraph(
   // needs (the bundler refuses one over 120,000 bytes of calldata).
   const metaOf = (g: RememberGroup) => pendingFactMeta.find((m) => m.factId === g.factId)!;
   /** Where the fact stood in the call, so that the host can send it again. */
-  const inputIndex = (g: RememberGroup) => textsToStore.indexOf(g.item);
+  const inputIndex = (g: RememberGroup) => g.item.position;
   const notWritten = (g: RememberGroup): void => {
     if (g.replaceId) replacedIds.delete(g.replaceId);
     if (g.superseded) dedupSuperseded--;
@@ -1552,21 +1558,17 @@ async function handleRememberSubgraph(
         ),
     });
     if (out) {
-      const report = reportBatches({
-        out,
-        why: () => {
-          if (out.error === undefined) return 'The write was not confirmed on-chain.';
-          logWriteError('Batch submission failed', out.error);
-          return isQuotaExceededError(out.error)
-            ? `quota_exceeded: ${quotaExceededMessage(billingCache)}`
-            : shortErrorMessage(out.error);
-        },
-        meta: metaOf,
-        index: inputIndex,
-        notWritten,
-      });
+      // The whole call refused for the quota: the same answer as for one operation.
+      if (out.batches.length === 0) rethrowIfQuota(out.error);
+      const report = reportBatches({ out, meta: metaOf, index: inputIndex, notWritten });
+      if (report.failed) {
+        if (out.error !== undefined) logWriteError('Batch submission failed', out.error);
+        const failure = batchFailure(out.error, report.failed, () => quotaExceededMessage(billingCache));
+        batchError = failure.error;
+        batchFields = failure;
+        for (const r of report.results) if (!r.success) r.error = failure.error;
+      }
       results.push(...(report.results as typeof results));
-      batchError = report.error;
       for (const b of out.batches) {
         console.error(`Batch submitted ${b.sent.length} facts in 1 UserOp (tx=${b.result.txHash.slice(0, 10)}...)`);
       }
@@ -1597,7 +1599,7 @@ async function handleRememberSubgraph(
         possible_duplicates: possibleDuplicates,
         replaced: replacedIds.size,
         mode: 'subgraph',
-        ...(batchError ? { error: batchError } : {}),
+        ...(batchError ? { ...batchFields, error: batchError } : {}),
       }),
     }],
   };
@@ -2166,6 +2168,7 @@ async function handleForgetSubgraph(
         fact_ids: deleted ? [factId] : [],
         ...report,
         ...forgetQuotaFields(result.reason, billingCache),
+        ...forgetBusyFields(result.reason, result.retry_after),
         ...(indexed ? {} : { partial: true }),
       });
     } catch (error) {
@@ -2701,7 +2704,7 @@ function startPollerSafely(): void {
     // Lazy-require so test environments that import this file (without
     // calling main()) don't pay the import cost.
     // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const { startTrajectoryPoller } = require('./trajectory-poller.js') as typeof import('./trajectory-poller.js');
+    const { startTrajectoryPoller, FactsNotStoredError } = require('./trajectory-poller.js') as typeof import('./trajectory-poller.js');
     // 3.3.0-rc.3: live LLM-driven extraction wired in. The plugin's
     // extractor + llm-client + auth-profile reader were ported into
     // `mcp/src/extraction/` and are imported here.
@@ -2824,9 +2827,18 @@ function startPollerSafely(): void {
         // the inner JSON to recover `created`.
         const inner = res.content?.[0]?.text;
         if (typeof inner !== 'string') return 0;
-        const parsed = JSON.parse(inner) as { created?: number; error?: string };
+        const parsed = JSON.parse(inner) as {
+          created?: number;
+          error?: string;
+          results?: Array<{ status?: string; index?: number }>;
+        };
         // `error` is a write that did not land, not a fact refused for good.
-        if (parsed.error) throw new Error(`not all facts were written (${parsed.created ?? 0} were)`);
+        if (parsed.error) {
+          const open = (parsed.results ?? [])
+            .filter((r) => r.status === 'not_stored' || r.status === 'unknown')
+            .map((r) => facts[r.index!]);
+          throw new FactsNotStoredError(open.length > 0 ? open : facts);
+        }
         return typeof parsed.created === 'number' ? parsed.created : 0;
       },
     });

@@ -6,8 +6,9 @@
 
 ### Fixed
 
-- **A `totalreclaw_remember` with many or long facts is stored.** It went out as one operation, which the bundler refuses over 120,000 bytes (for example 15 facts of 300 characters). It now goes out in operations of at most 32,000 bytes, one after the other. If a later one fails, the answer says per fact which were stored (`index` is the place of the fact in the call). One fact too long for any operation gets its own error.
-- **The automatic capture no longer loses facts of a write that failed.** It moved past the messages anyway; it now reads them again later.
+- **A `totalreclaw_remember` with many or long facts is stored.** It went out as one operation, which the bundler refuses over 120,000 bytes (for example 15 facts of 300 characters). It now goes out in operations of at most 32,000 bytes, one after the other, and stops at the first that does not land. Then each result has `status` (`stored`, `not_stored`, `unknown`) and `index` (the place of the fact in the call), and the error counts them; nothing is sent again by itself. One fact too long for any operation gets its own error.
+- **The automatic capture no longer loses facts of a write that failed.** It moved past the messages anyway; it now keeps its place and writes the facts that are not stored again later.
+- **A write no longer waits out a long rate limit.** When the relay asked to retry after more than 30 seconds (in all, for one write), the tool call waited that long. It now answers that the service is busy, that nothing was sent, and when to try again (after a 503 on the send itself it says that the write was not confirmed, because the request may have been passed on); a forget also answers `error: "service_busy"` with `retry_after`.
 - Log lines no longer contain memory text.
 
 - **Pin and unpin keep the original `created_at` (#954).** They stamped the memory with the time of the change. Retype and set-scope now also keep the date of memories in a pre-v1 format. The new row's public outer timestamp is the old row's `createdAt` from the subgraph, never the date in the encrypted blob. Retype and set-scope keep the entity search tags, and the confidence and entities of pre-v1 memories. Pin, unpin, retype and set-scope keep `embedding_model_id` and the fields of v1 memories marked "1.x".

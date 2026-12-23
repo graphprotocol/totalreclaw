@@ -13,6 +13,7 @@ import path from 'node:path';
 import {
   OUTAGE_MAX_RETRIES,
   outageBackoffMs,
+  FactsNotStoredError,
   startTrajectoryPoller,
   type ExtractedFactLike,
   type TrajectoryPollerDeps,
@@ -61,11 +62,15 @@ interface Run {
   warns: string[];
   calls: Array<{ messages: Msg[]; mode: string }>;
   persisted: number;
+  /** The fact texts of every call to persist. */
+  writes: string[][];
   persistImpl?: () => void;
   extractor: (messages: Msg[], mode: string) => Promise<ExtractedFactLike[]>;
 }
 
-function setup(interval = 2): Run & { poll: (concurrent?: number) => Promise<void> } {
+type Poll = (concurrent?: number, rounds?: number, between?: () => void) => Promise<void>;
+
+function setup(interval = 2): Run & { poll: Poll } {
   const home = TMP;
   const stateFile = path.join(home, '.totalreclaw', 'extract-state.json');
   const run: Run = {
@@ -74,9 +79,11 @@ function setup(interval = 2): Run & { poll: (concurrent?: number) => Promise<voi
     warns: [],
     calls: [],
     persisted: 0,
+    writes: [],
     extractor: async () => [{ text: 'a fact', importance: 0.8 }],
   };
-  const poll = async (concurrent = 1): Promise<void> => {
+  // One call is one poller: `rounds` polls of it share what it holds in memory.
+  const poll: Poll = async (concurrent = 1, rounds = 1, between) => {
     const origHomedir = os.homedir;
     (os as unknown as { homedir: () => string }).homedir = () => home;
     try {
@@ -95,6 +102,7 @@ function setup(interval = 2): Run & { poll: (concurrent?: number) => Promise<voi
         },
         filterByImportance: (facts) => ({ kept: facts, dropped: 0 }),
         persistFacts: async (facts) => {
+          run.writes.push(facts.map((f) => f.text));
           run.persistImpl?.();
           run.persisted += facts.length;
           return facts.length;
@@ -102,7 +110,10 @@ function setup(interval = 2): Run & { poll: (concurrent?: number) => Promise<voi
       };
       const h = startTrajectoryPoller(deps, { pollIntervalMs: 3_600_000, stateFile });
       try {
-        await Promise.all(Array.from({ length: concurrent }, () => h.pollOnce()));
+        for (let i = 0; i < rounds; i++) {
+          if (i > 0) between?.();
+          await Promise.all(Array.from({ length: concurrent }, () => h.pollOnce()));
+        }
       } finally {
         h.stop();
       }
@@ -294,6 +305,24 @@ describe('window slicing, stage isolation, reentrancy, truncation', () => {
     expect(r.calls.length).toBe(2);
     expect(readState(r.stateFile)[file].offset).toBeGreaterThan(0);
     expect(readState(r.stateFile)[file].persistRetries).toBeUndefined();
+  });
+
+  it('only the facts that are not stored are written again, without a second extraction', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 2);
+    r.extractor = async () => [{ text: 'one', importance: 0.8 }, { text: 'two', importance: 0.8 }];
+    r.persistImpl = () => {
+      if (r.writes.length === 1) throw new FactsNotStoredError([{ text: 'two', importance: 0.8 }]);
+    };
+    let offsetWhileHeld = -1;
+    await r.poll(1, 2, () => {
+      offsetWhileHeld = readState(r.stateFile)[file].offset;
+      presetState(r.stateFile, { [file]: { offset: 0, turnsAccum: 0, persistRetries: 1, retryAt: 1 } });
+    });
+    expect(offsetWhileHeld).toBe(0);
+    expect(r.writes).toEqual([['one', 'two'], ['two']]);
+    expect(r.calls.length).toBe(1);
+    expect(readState(r.stateFile)[file].offset).toBeGreaterThan(0);
   });
 
   it('overlapping polls do not double-extract', async () => {

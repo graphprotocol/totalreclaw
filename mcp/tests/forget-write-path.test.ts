@@ -8,6 +8,7 @@ import { ForgottenGate, ForgottenList, mayForget, type GuardCore } from '../src/
 import {
   isForgotten,
   prepareSummary,
+  batchFailure,
   MAX_BATCH_BYTES,
   reportBatches,
   sendFactGroups,
@@ -417,6 +418,7 @@ describe('a new summary', () => {
 const { LSHHasher } = require('../src/subgraph/lsh') as typeof import('../src/subgraph/lsh');
 const chain = require('../src/subgraph/crypto') as typeof import('../src/subgraph/crypto');
 const { encodeFactProtobuf } = require('../src/subgraph/protobuf') as typeof import('../src/subgraph/protobuf');
+const { RelayBusyError } = require('../src/subgraph/relay-busy') as typeof import('../src/subgraph/relay-busy');
 const { encodeEmbeddingPayload } = require('../src/embedding-codec') as typeof import('../src/embedding-codec');
 const { buildV1ClaimBlob } = require('../src/claims-helper') as typeof import('../src/claims-helper');
 
@@ -468,59 +470,87 @@ async function sendSized(sizes: number[], groups: FactGroup[], results: Array<bo
 const report = (out: NonNullable<Awaited<ReturnType<typeof sendSized>>['out']>) =>
   reportBatches({
     out,
-    why: () => 'relay down.',
     meta: () => ({ action: 'created' }),
     index: (g) => Number(g.factId.slice(1)),
     notWritten: () => {},
   });
 
-describe('one call is cut into UserOps by size', () => {
-  // 15 facts of 300 characters; fact 4 replaces an old one (payload 5 is its tombstone).
+/** Facts of `chars` characters as groups; `tombstoneAt` queues one with its fact. */
+function sized(chars: number[], tombstoneAt = -1) {
   const sizes: number[] = [];
-  const groups: FactGroup[] = [];
-  beforeAll(() => {
-    for (let n = 0; n < 15; n++) {
-      const start = sizes.length;
-      sizes.push(factBytes(300, n));
-      if (n === 4) sizes.push(200);
-      groups.push(group(`f${n}`, start, sizes.length));
-    }
+  const groups = chars.map((c, n) => {
+    const start = sizes.length;
+    sizes.push(factBytes(c, n));
+    if (n === tombstoneAt) sizes.push(200);
+    return group(`f${n}`, start, sizes.length);
   });
+  return { sizes, groups };
+}
+const bytes = (send: number[], sizes: number[]) => send.reduce((n, i) => n + sizes[i], 0);
+/** The relay's answer to a second operation that never got a receipt, or that it refused. */
+const lost = () => Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+const refused = (details = 'no') => Object.assign(new Error(details), { name: 'HttpRequestError', status: 403, details });
 
-  test('15 facts of 300 characters go out in several, each under the limit', async () => {
-    const all = sizes.reduce((a, b) => a + b, 0);
-    expect(all).toBeGreaterThan(120_000);
+test('the byte limit is the one of core', () => {
+  const rust = require('fs').readFileSync(
+    require('path').join(__dirname, '../../rust/totalreclaw-core/src/forget_sweep.rs'),
+    'utf8',
+  ) as string;
+  const value = /pub const MAX_BATCH_BYTES: usize = ([\d_]+);/.exec(rust)![1];
+  expect(Number(value.replace(/_/g, ''))).toBe(MAX_BATCH_BYTES);
+});
+
+describe('one call is cut into UserOps by size', () => {
+  test.each([300, 2000])('15 facts of %i characters go out in several, each under the limit', async (chars) => {
+    const { sizes, groups } = sized(Array(15).fill(chars), 4);
+    expect(bytes(sizes.map((_s, i) => i), sizes)).toBeGreaterThan(120_000);
     const r = await sendSized(sizes, groups);
     expect(r.sends.length).toBeGreaterThan(1);
     for (const send of r.sends) {
-      expect(send.reduce((n, i) => n + sizes[i], 0)).toBeLessThanOrEqual(MAX_BATCH_BYTES);
+      if (send.length > 1 && !send.includes(4)) expect(bytes(send, sizes)).toBeLessThanOrEqual(MAX_BATCH_BYTES);
+      expect(bytes(send, sizes)).toBeLessThan(120_000);
     }
     expect(r.sends.flat()).toEqual(sizes.map((_s, i) => i));
     expect(r.sends.find((s) => s.includes(4))).toContain(5);
     expect(r.stored).toHaveLength(15);
-    expect(report(r.out!).error).toBeUndefined();
+    const { results, failed } = report(r.out!);
+    expect(failed).toBeUndefined();
+    expect(results.some((x) => 'status' in x || 'index' in x)).toBe(false);
   });
 
-  test('a later one fails: nothing after it is sent, and each fact says whether it is stored', async () => {
-    const r = await sendSized(sizes, groups, [true, new Error('boom')]);
-    expect(r.sends).toHaveLength(2);
-    const stored = r.stored.length;
-    expect(stored).toBeGreaterThan(0);
-    const { results, error } = report(r.out!);
-    expect(results.filter((x) => x.success).map((x) => x.fact_id)).toEqual(r.stored);
-    expect(results.filter((x) => !x.success)).toHaveLength(15 - stored);
-    expect(results.map((x) => x.index)).toEqual(Array.from({ length: 15 }, (_v, i) => i));
-    expect(error).toBe(`relay down. ${stored} of 15 facts were stored; send only those with success false again.`);
+  // Six facts in three operations of two.
+  const six = () => sized(Array(6).fill(2000).map(() => 300));
+  const pairs = () => {
+    const { groups } = six();
+    return { sizes: Array(6).fill(15_000) as number[], groups };
+  };
+
+  test.each([
+    ['is refused', refused(), 'not_stored', { stored: 2, notStored: 4, unknown: 0 }],
+    ['gets no receipt', lost(), 'unknown', { stored: 2, notStored: 2, unknown: 2 }],
+    ['is mined but reverted', false, 'not_stored', { stored: 2, notStored: 4, unknown: 0 }],
+  ])('the second of three %s: the third is not sent, and each fact says what it is', async (_what, second, status, counts) => {
+    const { sizes, groups } = pairs();
+    const r = await sendSized(sizes, groups, [true, second as Error | boolean]);
+    expect(r.sends).toEqual([[0, 1], [2, 3]]);
+    expect(r.stored).toEqual(['f0', 'f1']);
+    const { results, failed } = report(r.out!);
+    expect(failed).toEqual(counts);
+    expect(results.map((x) => [x.index, x.success, x.status])).toEqual([
+      [0, true, 'stored'],
+      [1, true, 'stored'],
+      [2, false, status],
+      [3, false, status],
+      [4, false, 'not_stored'],
+      [5, false, 'not_stored'],
+    ]);
   });
 
-  test('a later one is mined but reverted: the rest is not sent', async () => {
-    const r = await sendSized(sizes, groups, [true, false]);
-    expect(r.sends).toHaveLength(2);
-    expect(report(r.out!).results.filter((x) => x.success)).toHaveLength(r.stored.length);
-  });
-
-  test('the first one fails: the error is passed on, as before', async () => {
-    await expect(sendSized(sizes, groups, [new Error('boom')])).rejects.toThrow('boom');
+  test('the first one without a receipt: its facts are unknown, not "not stored"', async () => {
+    const { sizes, groups } = pairs();
+    const r = await sendSized(sizes, groups, [lost()]);
+    expect(r.sends).toHaveLength(1);
+    expect(report(r.out!).failed).toEqual({ stored: 0, notStored: 4, unknown: 2 });
   });
 
   test('two facts that replace the same memory travel with its tombstone', async () => {
@@ -528,14 +558,39 @@ describe('one call is cut into UserOps by size', () => {
     expect(r.sends).toEqual([[0, 1, 2]]);
   });
 
-  test('one fact over the limit is refused by itself; the others are sent', async () => {
-    const r = await sendSized([5_000, 130_000, 5_000], [group('f0', 0, 1), group('f1', 1, 2), group('f2', 2, 3)]);
-    expect(r.tooLarge).toEqual(['f1']);
-    expect(r.sends).toEqual([[0, 2]]);
+  test('a very large fact goes alone, and one no operation can take is refused by itself', async () => {
+    const { sizes, groups } = sized([300, 2_000, 300, 60_000]);
+    expect(sizes[1]).toBeGreaterThan(MAX_BATCH_BYTES);
+    expect(sizes[3]).toBeGreaterThan(115_000);
+    const r = await sendSized(sizes, groups);
+    expect(r.sends).toEqual([[0], [1], [2]]);
+    expect(r.tooLarge).toEqual(['f3']);
+  });
+});
+
+describe('what the call says when not every fact is stored', () => {
+  const some = { stored: 3, notStored: 10, unknown: 2 };
+  const none = { stored: 0, notStored: 15, unknown: 0 };
+  const quota = () => 'Monthly limit reached.';
+
+  test('counts, and what to send again', () => {
+    expect(batchFailure(refused('relay down'), some, quota).error).toBe(
+      'relay down Of 15 facts, 3 stored, 10 not stored, 2 unknown. Send only those with status "not_stored" again; look for the "unknown" ones with totalreclaw_recall first.',
+    );
+    expect(batchFailure(refused('relay down'), none, quota).error).toBe('relay down');
+    expect(batchFailure(undefined, none, quota).error).toBe('The write failed on-chain.');
   });
 
-  test('a fact over 32,000 bytes goes alone', async () => {
-    const r = await sendSized([5_000, 60_000, 5_000], [group('f0', 0, 1), group('f1', 1, 2), group('f2', 2, 3)]);
-    expect(r.sends).toEqual([[0], [1], [2]]);
+  test('a spent allowance in the middle of a call is still the quota answer', () => {
+    const answer = batchFailure(refused('quota_exceeded'), some, quota);
+    expect(answer.error).toBe('quota_exceeded');
+    expect(answer.message).toContain('Monthly limit reached. Of 15 facts, 3 stored');
+    expect(answer.upgrade_url).toBeDefined();
+  });
+
+  test('a busy service in the middle of a call: nothing more was sent', () => {
+    const busy = new RelayBusyError(3600, 'http://relay.invalid');
+    expect(batchFailure(busy, some, quota).error).toContain('The service is busy. Nothing more was sent. Try again in about 60 minutes. Of 15 facts');
+    expect(batchFailure(busy, none, quota).error).toBe('The service is busy. Nothing was sent. Try again in about 60 minutes.');
   });
 });

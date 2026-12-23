@@ -137,6 +137,14 @@ export type PollerState = Record<
   { offset: number; turnsAccum: number; outageRetries?: number; persistRetries?: number; retryAt?: number }
 >;
 
+/** `persistFacts` throws this when some facts are neither stored nor refused for good. */
+export class FactsNotStoredError extends Error {
+  constructor(readonly remaining: ExtractedFactLike[]) {
+    super(`${remaining.length} facts were not stored`);
+    this.name = 'FactsNotStoredError';
+  }
+}
+
 /** Failed extraction attempts on one window before it is given up on. */
 export const OUTAGE_MAX_RETRIES = 5;
 
@@ -212,6 +220,9 @@ export function startTrajectoryPoller(
   let polling = false;
   // Newest end offset already logged as "deferred" per file (log-noise guard only).
   const lastSeen = new Map<string, number>();
+  // Facts of a window that are extracted but not stored, by file. In memory
+  // only, they are plaintext; after a restart the window is extracted again.
+  const held = new Map<string, { offset: number; batchEnd: number; facts: ExtractedFactLike[] }>();
 
   const pollAndExtract = async (): Promise<void> => {
     if (polling) return;
@@ -245,6 +256,29 @@ export function startTrajectoryPoller(
       // messages are re-read and extracted on a later poll.
       let extractionsThisPoll = 0;
       const MAX_EXTRACTIONS_PER_POLL = 1;
+
+      // Store the facts of a window and move the mark past it. What is not
+      // stored is held and tried again after a backoff, with no give-up: the
+      // messages would be lost. The mark stays until all of it is stored.
+      const store = async (file: string, facts: ExtractedFactLike[], offset: number, batchEnd: number) => {
+        stateChanged = true;
+        try {
+          const stored = await deps.persistFacts(facts);
+          deps.logger.info(`extractd: stored ${stored} facts to encrypted vault`);
+        } catch (err) {
+          const retries = (state[file]?.persistRetries ?? 0) + 1;
+          const waitMs = outageBackoffMs(retries);
+          const remaining = err instanceof FactsNotStoredError ? err.remaining : facts;
+          held.set(file, { offset, batchEnd, facts: remaining });
+          deps.logger.warn(
+            `extractd: ${path.basename(file)}: ${remaining.length} facts not stored (${err instanceof Error ? err.name : 'Error'}); retry in ${Math.round(waitMs / 1000)}s`,
+          );
+          state[file] = { offset, turnsAccum: 0, persistRetries: retries, retryAt: Date.now() + waitMs };
+          return;
+        }
+        held.delete(file);
+        state[file] = { offset: batchEnd, turnsAccum: 0 };
+      };
 
       for (const file of files) {
         // Stale-file skip: trajectory files untouched for STALE_TRAJECTORY_AGE_MS
@@ -288,6 +322,12 @@ export function startTrajectoryPoller(
         }
         // A window waiting out an LLM outage is not touched until its backoff elapsed.
         if (lastEntry.retryAt !== undefined && Date.now() < lastEntry.retryAt) continue;
+        const waiting = held.get(file);
+        if (waiting && waiting.offset === lastEntry.offset) {
+          await store(file, waiting.facts, waiting.offset, waiting.batchEnd);
+          continue;
+        }
+        held.delete(file);
 
         // Everything since the last CONSUMED offset: turns are recounted from
         // there each poll, so deferred turns are not lost.
@@ -381,30 +421,14 @@ export function startTrajectoryPoller(
         // token may store a sensitive value.
         const facts = filterForAutoExtraction(kept.slice(0, maxFacts)).kept;
         if (facts.length > 0) {
-          try {
-            const stored = await deps.persistFacts(facts);
-            deps.logger.info(`extractd: stored ${stored} facts to encrypted vault`);
-          } catch (err) {
-            // Not stored and not refused: keep the mark and read the messages
-            // again later. Facts that did land are skipped by the store-time
-            // check. No give-up: the messages would be lost.
-            const retries = (lastEntry.persistRetries ?? 0) + 1;
-            const waitMs = outageBackoffMs(retries);
-            deps.logger.warn(
-              `extractd: ${path.basename(file)}: facts not stored (${err instanceof Error ? err.name : 'Error'}); retry in ${Math.round(waitMs / 1000)}s`,
-            );
-            state[file] = { offset: lastEntry.offset, turnsAccum: 0, persistRetries: retries, retryAt: Date.now() + waitMs };
-            stateChanged = true;
-            inFlight = null;
-            continue;
-          }
+          await store(file, facts, lastEntry.offset, batchEnd);
         } else {
           deps.logger.info('extractd: 0 storable facts after filter');
+          // Consumed (a genuine zero-facts answer): advance past the slice
+          // that was sent and clear the outage fields.
+          state[file] = { offset: batchEnd, turnsAccum: 0 };
+          stateChanged = true;
         }
-        // Consumed (stored, or a genuine zero-facts answer): advance past the
-        // slice that was sent and clear the outage fields.
-        state[file] = { offset: batchEnd, turnsAccum: 0 };
-        stateChanged = true;
         inFlight = null;
       }
 
