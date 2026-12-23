@@ -1,6 +1,8 @@
 import { TotalReclaw, FactMetadata } from '@totalreclaw/client';
 import type { ToolContext } from './types.js';
-import { resolve } from 'node:path';
+import os from 'node:os';
+import { join, resolve } from 'node:path';
+import { IMPORT_REFUSED, isTotalReclawFile } from '../import-paths.js';
 import { IMPORT_FROM_TOOL_DESCRIPTION } from '../prompts.js';
 import { type MemoryType } from '../memory-types.js';
 
@@ -181,6 +183,16 @@ export async function handleImportFrom(
   const validSources: ImportSource[] = ['mem0', 'mcp-memory', 'chatgpt', 'claude', 'gemini'];
   if (!input.source || !validSources.includes(input.source)) {
     return errorResponse(`Invalid source. Must be one of: ${validSources.join(', ')}`);
+  }
+
+  // The MCP memory adapter reads its default file when given neither.
+  const filePath =
+    input.file_path ??
+    (input.source === 'mcp-memory' && !input.content
+      ? join(os.homedir(), '.mcp-memory', 'memory.jsonl')
+      : undefined);
+  if (filePath && isTotalReclawFile(filePath)) {
+    return errorResponse(IMPORT_REFUSED);
   }
 
   try {
