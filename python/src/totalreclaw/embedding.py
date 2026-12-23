@@ -164,7 +164,12 @@ def is_model_loaded() -> bool:
 
 
 def get_embedding(text: str) -> list[float]:
-    """Generate a 640-dim L2-normalized embedding."""
+    """Generate a 640-dim L2-normalized embedding.
+
+    Raises ``ValueError`` for a vector with a number that is not finite, as
+    ``crypto.decrypt_embedding`` does for a stored one: core refuses such a
+    value. Callers go on without a vector.
+    """
     session, tokenizer = _ensure_loaded()
 
     inputs = tokenizer(
@@ -198,6 +203,8 @@ def get_embedding(text: str) -> list[float]:
     se_idx = output_names.index("sentence_embedding")
     embedding = results[se_idx][0]  # (640,)
 
+    if not np.isfinite(embedding).all():
+        raise ValueError("embedding holds a number that is not finite")
     return embedding.tolist()
 
 
