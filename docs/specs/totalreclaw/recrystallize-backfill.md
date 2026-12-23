@@ -1,6 +1,6 @@
 # Re-crystallize / Re-key Backfill — Design Spec
 
-**Status:** Write path IMPLEMENTED + staging-E2E-validated (#438 → `feat/438-recrystallize-write-path`). The dry-run planner, checkpoint persistence, and the guarded on-chain write/tombstone loop all ship in `python/src/totalreclaw/recrystallize.py`. Not yet run against any real user vault (Phase B/C, gated on Pedro).
+**Status:** Dry run only. The write path is implemented, but the command line refuses `--execute` until [#1068](https://github.com/graphprotocol/totalreclaw/issues/1068) is fixed: an interrupted run does not resume correctly and stores copies twice, and a rewritten memory loses fields. Do not run it on a user's vault. The commands below that use `--execute` describe the intended design.
 **Owner:** Pedro (product) / coordinator (architect)
 **Depends on:** Hermes write-side `session_id` fix (#429 + #434, both merged) shipping in an RC that the target user is running.
 **Scope:** Managed Service (on-chain) vaults only. Self-hosted is out of scope (no session-collapse bug there).
@@ -440,46 +440,27 @@ never printed. Staging is the default relay; production requires an explicit
 `--i-understand-this-is-production`.
 
 ```bash
-# 1. DRY-RUN (default — writes nothing). Prints the re-grouping + quota cost.
+# DRY-RUN (writes nothing). Prints the re-grouping + quota cost.
 export TOTALRECLAW_RECOVERY_PHRASE="…12 words…"
 cd python
-PYTHONPATH=src python -m totalreclaw.recrystallize \
+PYTHONPATH=src python -m totalreclaw.crystals.recrystallize \
   --server-url https://api-staging.totalreclaw.xyz
-
-# 2. EXECUTE (writes on-chain). Requires --write-side-fix-confirmed (attesting
-#    the target client runs the #429/#434 fix) + interactive "yes" confirm.
-#    Resumes automatically from ~/.totalreclaw/recrystallize-state/<fp>.json.
-PYTHONPATH=src python -m totalreclaw.recrystallize \
-  --server-url https://api-staging.totalreclaw.xyz \
-  --execute --write-side-fix-confirmed
 ```
 
-On a 403 `quota_exceeded` mid-run the tool marks the checkpoint `paused_quota`,
-prints "resume next month", and exits 0. Re-running the **same command** after
-the quota resets continues from the checkpoint (idempotent — already-completed
-sessions are skipped).
+The write mode is switched off: `--execute` and `execute_recrystallize` refuse
+([#1068](https://github.com/graphprotocol/totalreclaw/issues/1068)).
 
 ### 12.2 API
 
 ```python
 from totalreclaw import TotalReclaw
-from totalreclaw.recrystallize import (
-    plan_recrystallize, execute_recrystallize, RecrystallizeCheckpoint,
-)
+from totalreclaw.crystals.recrystallize import plan_recrystallize
 
 client = TotalReclaw(recovery_phrase=PHRASE,
                      server_url="https://api-staging.totalreclaw.xyz")
 
 plan = await plan_recrystallize(client)         # dry-run: fetch + segment + estimate
 print("\n".join(plan.summary_lines()))
-
-checkpoint = RecrystallizeCheckpoint.load(plan.owner)   # resume if a run exists
-await execute_recrystallize(
-    client, plan,
-    write_side_fix_confirmed=True, confirm=True,
-    checkpoint=checkpoint,
-    llm_completion=my_async_llm,                # optional — Crystal summaries
-)
 ```
 
 ### 12.3 Staging E2E (acceptance gate)

@@ -66,7 +66,7 @@ export function guardCuration<D extends {
   fetchFactById(id: string): Promise<unknown>;
   submitBatch(payloads: Buffer[], beforeSend?: () => void): Promise<unknown>;
   encryptBlob?(plaintext: string): string;
-}>(deps: D, writes = recentWrites, saved: ForgottenList | null = null): D & { sending?(rows: FactPayload[]): void } {
+}>(deps: D, writes = recentWrites, saved: ForgottenList | null = null): D & { sending?(rows: FactPayload[]): void; checkOff?(): boolean } {
   let target = '';
   let copy = ''; // the text of the new row
   let rows: FactPayload[] = [];
@@ -78,6 +78,7 @@ export function guardCuration<D extends {
     ...deps,
     // A forget must see the new row while it is sent, and the removal before the subgraph does.
     sending: (next: FactPayload[]) => { rows = next; },
+    checkOff: () => !!(saved as { unreadable?: boolean } | null)?.unreadable,
     ...(encrypt
       ? { encryptBlob: (plaintext: string) => { copy = plaintext; return encrypt(plaintext); } }
       : {}),

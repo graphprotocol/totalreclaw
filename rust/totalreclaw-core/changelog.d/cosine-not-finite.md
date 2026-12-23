@@ -1,0 +1,3 @@
+### Fixed
+
+- **One broken stored vector no longer stops a whole call.** A vector with a number that is not finite arrives as JSON with `null` elements. In the rows of a candidate, entry or forgotten list (`rerank`, `rerankWithConfig` / `rerank_with_config`, the duplicate, write-gate, contradiction and forget functions), such a vector is now read as no vector: ranking and matching use the words. In ranking, a similarity that is not finite counts as 0. `cosineSimilarity` / `cosine_similarity` still returns NaN, which the forget sweep reads as "unknown". A query vector with `null` elements, and the token `NaN` (which Python writes), are still refused.
