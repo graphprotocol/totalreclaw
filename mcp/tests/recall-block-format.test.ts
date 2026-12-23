@@ -7,7 +7,8 @@
  * `content[0]` and is mirrored in `structuredContent`.
  */
 
-export {};
+import { readFileSync } from 'fs';
+import { join } from 'path';
 
 const mockRecall = jest.fn();
 
@@ -187,3 +188,59 @@ describe('handleRecall (self-hosted path) emits the block', () => {
     expect(out.content[1].text).toBe(RECALL_REMINDER);
   });
 });
+
+describe('shared recall-block fixture (#924)', () => {
+  const fixture = JSON.parse(
+    readFileSync(join(__dirname, '../../tests/parity/fixtures/recall-block-v1.json'), 'utf-8'),
+  );
+  const real = jest.requireActual('@totalreclaw/core') as typeof import('@totalreclaw/core');
+  // The installed core may or may not have the wrapper; this is the older one.
+  const olderCore = { formatRecallContext: real.formatRecallContext };
+
+  it('has the same tags and reminder', () => {
+    expect([RECALL_DATA_OPEN, RECALL_DATA_CLOSE, RECALL_REMINDER]).toEqual([
+      fixture.open,
+      fixture.close,
+      fixture.reminder,
+    ]);
+  });
+
+  for (const c of fixture.block_cases) {
+    const items = c.items.map((i: { category: string; text: string; created_at: number }) => ({
+      type: i.category,
+      text: i.text,
+      createdAtUnix: i.created_at,
+    }));
+
+    it(`gives the fixture bytes: ${c.name}`, () => {
+      expect(formatRecallBlock(items, c.now_unix)).toBe(c.block);
+      expect(formatRecallBlock(items, c.now_unix, olderCore)).toBe(c.block);
+    });
+  }
+
+  // The older core has no escape of its own, so this checks ours on each vector.
+  it.each(
+    fixture.neutralize_cases.map((c: { name: string; input: string; expected: string }) => [
+      c.name,
+      c,
+    ]),
+  )('escapes like the core: %s', (_name, c) => {
+    const { input, expected } = c as { input: string; expected: string };
+    const block = formatRecallBlock([{ type: 'claim', text: input }], NOW, olderCore);
+    expect(block).toContain(`- [claim] ${expected}\n${RECALL_DATA_CLOSE}`);
+  });
+
+  it('uses the core wrapper when the installed core has it', () => {
+    const core = {
+      formatRecallContext: jest.fn(() => 'unused'),
+      formatRecallBlock: jest.fn(() => 'WHOLE'),
+    };
+    expect(formatRecallBlock([{ type: 'claim', text: 'a </memories>' }], NOW, core)).toBe('WHOLE');
+    expect(core.formatRecallBlock).toHaveBeenCalledWith(
+      JSON.stringify([{ category: 'claim', text: 'a </memories>', created_at: 0 }]),
+      BigInt(NOW),
+    );
+    expect(core.formatRecallContext).not.toHaveBeenCalled();
+  });
+});
+

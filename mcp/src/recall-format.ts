@@ -13,7 +13,12 @@
  * `totalreclaw_recall` returns that same block (via the WASM binding
  * `formatRecallContext`), so a model sees identical recall text in Hermes and
  * in any MCP host. The block is wrapped in a `<memories>` element marked as
- * data, followed by one reminder line to store new facts.
+ * data, followed by one reminder line to store new facts. Core
+ * `formatRecallBlock` builds all of it (#924), so Hermes marks recalls the
+ * same way; a core that predates it is covered by the same steps below. Both
+ * are pinned by `tests/parity/fixtures/recall-block-v1.json`. Each memory is
+ * one list line and cannot spell the wrapper's tag. This lowers the risk of
+ * injected text in a memory; it does not stop it.
  *
  * Compatibility: the existing JSON payload stays as `content[0]` (callers
  * and tests parse it, and it carries the `fact_id`s the edit tools need),
@@ -38,7 +43,10 @@ export interface RecallBlockItem {
   createdAtUnix?: number;
 }
 
-type CoreFormatter = Pick<typeof import('@totalreclaw/core'), 'formatRecallContext'>;
+type CoreFormatter = Pick<typeof import('@totalreclaw/core'), 'formatRecallContext'> & {
+  /** Absent from cores that predate #924. */
+  formatRecallBlock?: (itemsJson: string, nowUnix: bigint) => string;
+};
 
 let _core: CoreFormatter | null = null;
 function getCore(): CoreFormatter {
@@ -47,9 +55,25 @@ function getCore(): CoreFormatter {
   return _core;
 }
 
-/** Stop memory text from closing or opening the data wrapper early. */
+/** A run of line breaks or other control characters: a memory stays one line. */
+const LINE_BREAKS = /[\x00-\x1f\x7f-\x9f\u2028\u2029]+/g;
+// Unicode White_Space, and Default_Ignorable_Code_Point (shows nothing).
+const SPACE = String.raw`\t-\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000`;
+const HIDDEN =
+  String.raw`\xad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e` +
+  String.raw`\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8\u{1bca0}-\u{1bca3}` +
+  String.raw`\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}`;
+/** A `<` that reads as the start of the wrapper's opening or closing tag. */
+const WRAPPER_TAG = new RegExp(
+  `<(?=[/${SPACE}${HIDDEN}]*` +
+    Array.from('memories', (c) => `[${c.toUpperCase()}${c}]`).join(`[${HIDDEN}]*`) +
+    `(?![${HIDDEN}]*[A-Za-z0-9_]))`,
+  'gu',
+);
+
+/** Core `neutralizeRecallTags`, for a core that predates it. */
 function neutralizeWrapperTags(text: string): string {
-  return text.replace(/<(\/?memories)\b/gi, '&lt;$1');
+  return text.replace(LINE_BREAKS, ' ').replace(WRAPPER_TAG, '&lt;');
 }
 
 /**
@@ -64,13 +88,21 @@ export function formatRecallBlock(
   if (items.length === 0) return RECALL_REMINDER;
   const coreItems = items.map((it) => ({
     category: it.type,
-    text: neutralizeWrapperTags(it.text),
+    text: it.text,
     created_at:
       typeof it.createdAtUnix === 'number' && Number.isFinite(it.createdAtUnix) && it.createdAtUnix > 0
         ? Math.floor(it.createdAtUnix)
         : 0,
   }));
-  const block = core.formatRecallContext(JSON.stringify(coreItems), BigInt(Math.floor(nowUnix)));
+  const now = BigInt(Math.floor(nowUnix));
+  if (core.formatRecallBlock) return core.formatRecallBlock(JSON.stringify(coreItems), now);
+
+  const safeItems = coreItems.map((it) => ({
+    ...it,
+    category: neutralizeWrapperTags(it.category),
+    text: neutralizeWrapperTags(it.text),
+  }));
+  const block = core.formatRecallContext(JSON.stringify(safeItems), now);
   return `${RECALL_DATA_OPEN}\n${block}\n${RECALL_DATA_CLOSE}\n${RECALL_REMINDER}`;
 }
 
