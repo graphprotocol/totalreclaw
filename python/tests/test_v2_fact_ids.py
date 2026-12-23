@@ -727,6 +727,7 @@ def rec_dir(tmp_path, monkeypatch):
     from totalreclaw.crystals import recrystallize as rec
 
     monkeypatch.setattr(rec, "RECRYSTALLIZE_STATE_DIR", tmp_path / "rec")
+    monkeypatch.setattr(rec, "_EXECUTE_ENABLED", True)  # switched off (#1068)
     return rec
 
 
