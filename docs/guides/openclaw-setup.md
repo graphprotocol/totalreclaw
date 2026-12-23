@@ -38,6 +38,10 @@ The agent exports `TOTALRECLAW_SERVER_URL=https://api-staging.totalreclaw.xyz` i
 
 > The standalone CLI (`node .../dist/cli/tr-cli.js`) asks the relay at `TOTALRECLAW_SERVER_URL` which DataEdge contract to write to. No extra export is needed. If the relay does not answer with a valid address and chain, `remember`, `forget`, `pin`, `unpin`, `retype` and `set_scope` stop without writing. `export` only reads and still works.
 
+## Forgetting a memory
+
+Ask your agent to forget it. The `memory_forget` tool removes the memory, copies of it and repeats in session summaries, and tells you if anything is left. A pinned memory is removed only after you say yes. `tr-cli.js forget <id>` does the same, but changes nothing for a pinned memory. A later conversation or import can still store the same fact again. Self-hosted servers do not have this yet.
+
 ## What this is and where it comes from
 
 TotalReclaw is open-source memory tooling for OpenClaw. The plugin is published by `p-diogo` (GitHub-verified) at:

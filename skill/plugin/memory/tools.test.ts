@@ -36,7 +36,7 @@
  */
 
 import { strict as assert } from 'node:assert';
-import { createMemoryGetTool, createMemorySearchTool } from './tools.js';
+import { createMemoryForgetTool, createMemoryGetTool, createMemorySearchTool } from './tools.js';
 
 // ---------------------------------------------------------------------------
 // Fake runtime: returns a fake manager via the same surface TR's real
@@ -331,5 +331,14 @@ const gThrowResult = await gThrow.execute('c', { path: 'p' }, undefined as any, 
 const gThrowPayload = JSON.parse((gThrowResult as any).content[0].text);
 assert.equal(gThrowPayload.disabled, true, 'thrown read error -> disabled result');
 assert.ok(/decrypt failed/.test(gThrowPayload.error), 'thrown read error message is surfaced');
+
+// memory_forget answers can quote stored memories, so they are marked too.
+const forgetTool = createMemoryForgetTool(async () => ({ deleted: false, similar: [{ id: 'f2', text: 'x' }] }));
+const forgot = JSON.parse(
+  ((await forgetTool.execute('call-3', { memory_id: 'f1' }, undefined as any, undefined as any)) as { content: Array<{ text: string }> })
+    .content[0].text,
+);
+assert.deepEqual(Object.keys(forgot).slice(0, 2), ['source', 'note']);
+assert.equal(forgot.similar[0].text, 'x');
 
 console.log('tools.test OK');
