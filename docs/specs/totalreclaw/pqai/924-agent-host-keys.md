@@ -32,9 +32,9 @@ This is the "post-AI" half of PQAI for an agent memory vault. The threat is not 
 ### Option A, as built
 
 - Core `recall_context` holds the wrapper, the same one MCP used: `wrap_recall_context`, `format_recall_block`. Two rules inside it: each run of line breaks and other control characters in a memory becomes one space, so a memory is one list line; a `<` that reads as `<memories` or `</memories` is escaped, also with spaces, `/` or invisible characters before or inside the word.
-- Hermes: automatic recall is wrapped; the `totalreclaw_recall` JSON starts with `source` and `note`. MCP: the same block as before for normal memories.
+- Hermes: automatic recall is wrapped; the `totalreclaw_recall` JSON starts with `source` and `note`. MCP: the same block as before for normal memories, and the recall JSON (`content[0]` and `structuredContent`) starts with `source` and `note` too.
 - **Honest limit: this lowers the risk of injected text, it does not stop it.** A memory can still ask for things in plain words, and a model may follow them. A look-alike tag made of other characters is not escaped.
-- Not marked yet: the OpenClaw plugin (its recall text is built in several places), the extraction prompt's existing-memories block, results that quote a stored memory (duplicates, forget), and export.
+- Not marked yet: the OpenClaw plugin (its recall text is built in several places), NanoClaw's own automatic recall, the self-hosted MCP resource `memory://context/summary`, the facts Hermes adds to its compaction prompt, the extraction prompt's existing-memories block, results that quote a stored memory (duplicates, forget), and export.
 
 ## 3. Recommendation
 
