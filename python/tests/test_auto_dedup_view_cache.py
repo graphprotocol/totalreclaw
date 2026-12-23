@@ -177,7 +177,7 @@ def _replace_pending(fact_vec, *, stored_vec, pending_vec, curated=False, source
     if curated:
         curated_ledger.record("old1", "retype")
 
-    async def decide(llm_config, text, embedding, candidates, budget):
+    async def decide(llm_config, text, embedding, candidates, budget, **_):
         return {
             "action": "replace_pending",
             "match": {"fact_id": "pending-0", "text": pending_fact.text, "kind": "judged",

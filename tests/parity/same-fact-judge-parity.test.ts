@@ -39,6 +39,10 @@ interface Fixture {
   eval_pair: { existing: string; candidate: string; system: string; user: string };
   prompt: { name: string; existing: string; candidate: string; system: string; user: string }[];
   parse: { raw: string; expected: string | null }[];
+  update_check: {
+    prompt: { name: string; existing: string; candidate: string; system: string; user: string }[];
+    parse: { raw: string; expected: string | null }[];
+  };
   plan_write: { name: string; text: string; embedding: Json; candidates: Json; expected: Json }[];
   resolve_write: { name: string; text: string; plan: Json; verdicts: Json; expected: Json }[];
   plan_forget: { name: string; text: string; embedding: Json; entries: Json; expected: Json }[];
@@ -98,6 +102,15 @@ for (const c of fixture.prompt) {
 for (const c of fixture.parse) {
   const got = JSON.parse(wasm.parseJudgeAnswer(c.raw));
   check(got === c.expected, `parse ${JSON.stringify(c.raw)}`, ` — got ${got}, want ${c.expected}`);
+}
+
+for (const c of fixture.update_check.prompt) {
+  const got = JSON.parse(wasm.updateCheckPrompt(c.existing, c.candidate));
+  check(got.system === c.system && got.user === c.user, `update check prompt ${c.name}`);
+}
+for (const c of fixture.update_check.parse) {
+  const got = JSON.parse(wasm.parseUpdateCheck(c.raw));
+  check(got === c.expected, `update check reply ${JSON.stringify(c.raw)}`, ` — got ${got}, want ${c.expected}`);
 }
 
 for (const c of fixture.plan_write) {

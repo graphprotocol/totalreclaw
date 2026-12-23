@@ -386,8 +386,6 @@ NEW_LINE = "User lives in Porto and works at Acme."  # well above SAME_FACT_RATI
 
 NOT_STORED_SHAPES = {
     "f7_suppressed": {"stored": False, "suppressed": "duplicate_of_pending_auto_extract"},
-    "agent_self_directive": {"stored": False, "blocked": "agent_self_directive"},
-    "pii_block_notice": {"stored": False, "blocked": "sensitive", "category": "x", "override": "allow_sensitive"},
     "unconfirmed": {"stored": False, "unconfirmed": True, "fact_id": None},
 }
 
@@ -437,6 +435,31 @@ def test_reconcile_pair_defers_when_the_new_text_is_not_stored(env, shape):
     assert snap.has("user", OLD_LINE) and not snap.has("user", NEW_LINE)
 
 
+BLOCKED_SHAPES = {
+    "agent_self_directive": {"stored": False, "blocked": "agent_self_directive"},
+    "pii_block_notice": {"stored": False, "blocked": "sensitive", "category": "x", "override": "allow_sensitive"},
+}
+
+
+@pytest.mark.parametrize("shape", sorted(BLOCKED_SHAPES))
+def test_reconcile_pair_with_a_blocked_new_text_keeps_the_old_fact_for_good(env, shape):
+    """A block does not go away: the old fact stays and no pass tries again."""
+    state = _state()
+    _files(env, user=[OLD_LINE])
+    vault = Vault(state)
+    vault.run(state)
+
+    async def blocked(args, st, **kw):
+        return json.dumps(BLOCKED_SHAPES[shape])
+
+    vault.remember = blocked
+    _files(env, user=[NEW_LINE])
+    summary = vault.run(state)
+    assert summary["deferred"] == 0 and summary["changed"] == 0
+    assert vault.forgotten == []
+    assert mr.snapshot_for(state).has("user", NEW_LINE)
+
+
 def test_reconcile_batched_add_that_f7_suppressed_is_deferred(env):
     state = _state()
     _files(env, user=["Likes hiking."])
@@ -471,16 +494,19 @@ def test_failed_forget_after_store_does_not_advance_the_snapshot(env):
         return await real_forget(args, st, **kw)
 
     async def remember(args, st, **kw):
-        if args["text"] in vault.facts.values():
-            return json.dumps({"stored": False, "already_stored": True})
+        for fid, text in vault.facts.items():
+            if text == args["text"]:
+                return json.dumps({"stored": False, "already_stored": True, "fact_id": fid})
         return await real_remember(args, st, **kw)
 
     vault.forget, vault.remember = forget, remember
+    state._client.get_fact_state = AsyncMock(return_value={"active": True})
     _files(env, user=[NEW_LINE])
     _mirror(provider, vault, "replace", "user", NEW_LINE, metadata={"previous_content": OLD_LINE})
     assert vault.stored == [OLD_LINE, NEW_LINE] and old_id in vault.facts  # stored, old still active
     snap = mr.snapshot_for(state)
-    assert snap.has("user", OLD_LINE) and not snap.has("user", NEW_LINE)
+    # The old entry stays, marked, so that going back to it is not skipped.
+    assert OLD_LINE in snap.targets["user"].values() and not snap.has("user", NEW_LINE)
 
     forget_fails["on"] = False
     summary = vault.run(state)
@@ -488,6 +514,45 @@ def test_failed_forget_after_store_does_not_advance_the_snapshot(env):
     assert vault.forgotten == [OLD_LINE] and summary["changed"] == 1
     snap = mr.snapshot_for(state)
     assert snap.has("user", NEW_LINE) and not snap.has("user", OLD_LINE)
+
+
+def test_going_back_after_a_failed_removal_leaves_a_similar_memory(env):
+    """The line returns to the text of the entry marked unfinished. That is not
+    an edit of it: a similar memory must not be taken for the old one (#887)."""
+    state = _state()
+    similar = "A memory close to the old line"
+    _files(env, user=[OLD_LINE])
+    vault = Vault(state, facts={"other": similar})
+    vault.run(state)
+
+    def run():  # with an embedding: the close-match rule needs one
+        with patch("totalreclaw.hermes.tools.remember", side_effect=vault.remember), \
+             patch("totalreclaw.hermes.tools.forget", side_effect=vault.forget), \
+             patch("totalreclaw.embedding.get_embedding", return_value=[1.0]):
+            mr.reconcile(state, force=True)
+
+    async def recall(query, **kw):
+        return [
+            RerankerResult(id=i, text=t, cosine_sim=0.95 if i == "other" else 0.5)
+            for i, t in vault.facts.items()
+        ]
+
+    state._client.recall = AsyncMock(side_effect=recall)
+    real_forget = vault.forget
+
+    async def refused(args, st, **kw):
+        return json.dumps({"error": "relay down"})
+
+    vault.forget = refused
+    state._client.get_fact_state = AsyncMock(return_value={"active": True})
+    _files(env, user=[NEW_LINE])
+    run()
+    vault.forget = real_forget
+    _files(env, user=[OLD_LINE])
+    run()
+
+    assert vault.facts["other"] == similar and similar not in vault.forgotten
+    assert OLD_LINE in vault.facts.values()
 
 
 def test_mirror_without_snapshot_still_works(env):
@@ -589,11 +654,13 @@ def test_forget_retry_does_not_restore_or_forget_the_new_fact(env):
         return await real_forget(args, st, **kw)
 
     async def remember(args, st, **kw):
-        if args["text"] in vault.facts.values():
-            return json.dumps({"stored": False, "already_stored": True})
+        for fid, text in vault.facts.items():
+            if text == args["text"]:
+                return json.dumps({"stored": False, "already_stored": True, "fact_id": fid})
         return await real_remember(args, st, **kw)
 
     vault.forget, vault.remember = forget, remember
+    state._client.get_fact_state = AsyncMock(return_value={"active": True})
     _files(env, user=[NEW_LINE])
     _mirror(provider, vault, "replace", "user", NEW_LINE, metadata={"previous_content": OLD_LINE})
     assert vault.stored == [OLD_LINE, NEW_LINE]
@@ -634,13 +701,14 @@ def test_live_replace_retry_does_not_forget_the_already_stored_new_fact(env):
 
     async def remember(args, st, **kw):
         if args["text"] in vault.facts.values():
-            return json.dumps({"stored": False, "already_stored": True})
+            return json.dumps({"stored": False, "already_stored": True, "fact_id": "new-id"})
         raise AssertionError("a second copy must not be stored")
 
     async def only_new_matches(query, **kw):
         return [RerankerResult(id="new-id", text=NEW_LINE, cosine_sim=0.95, embedding=[1.0, 0.0])]
 
     vault.remember = remember
+    state._client.get_fact_state = AsyncMock(return_value={"active": True})
     state._client.recall = AsyncMock(side_effect=only_new_matches)
     with patch("totalreclaw.hermes.tools.remember", side_effect=vault.remember), \
          patch("totalreclaw.hermes.tools.forget", side_effect=vault.forget), \

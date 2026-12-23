@@ -174,10 +174,19 @@ class Snapshot:
         return entry_key(text) in self.targets.get(target, {})
 
     def add(self, target: str, text: str) -> None:
+        self.discard(target, text)
         self.targets.setdefault(target, {})[entry_key(text)] = text
 
     def discard(self, target: str, text: str) -> None:
-        self.targets.setdefault(target, {}).pop(entry_key(text), None)
+        for key in (entry_key(text), "unfinished:" + entry_key(text)):
+            self.targets.setdefault(target, {}).pop(key, None)
+
+    def mark_unfinished(self, target: str, text: str) -> None:
+        """The replacement of ``text`` is stored but its removal failed. It is
+        still retried, and going back to ``text`` is not taken as applied."""
+        entries = self.targets.setdefault(target, {})
+        if entry_key(text) in entries:
+            entries["unfinished:" + entry_key(text)] = entries.pop(entry_key(text))
 
     def save(self) -> None:
         """Atomic write, mode 600. Never raises: a lost save only means the
@@ -258,6 +267,7 @@ def reconcile(
     """Run one reconcile pass. Returns the summary it logs. Never raises
     for vault errors (those entries are retried next pass)."""
     from .memory_provider import (
+        KEEP_OLD,
         _find_mirrored_facts,
         _mirror_forget,
         _mirror_remember,
@@ -313,7 +323,7 @@ def reconcile(
             if not budget():
                 continue
             old_ids: List[str] = []
-            if _same_fact(old, new):
+            if entry_key(old) != entry_key(new) and _same_fact(old, new):
                 try:
                     old_ids = _find_mirrored_facts(state, old, exclude_text=new)
                 except Exception as exc:
@@ -328,11 +338,19 @@ def reconcile(
             if not stored:
                 counts["deferred"] += 1
                 continue
-            forgot = _mirror_forget(state, old_ids)
+            if stored == KEEP_OLD:
+                counts["skipped"] += 1
+                snap.discard(target, old)
+                snap.add(target, new)
+                snap.save()
+                continue
+            forgot, failed = _mirror_forget(state, old_ids)
             counts["forgotten"] += forgot
-            if forgot < len(old_ids):
+            if failed:
                 # Old fact still active: keep the pair in the snapshot so the next
                 # pass finds the new text already stored and retries the forget.
+                snap.mark_unfinished(target, old)
+                snap.save()
                 counts["deferred"] += 1
                 continue
             counts["changed"] += 1
