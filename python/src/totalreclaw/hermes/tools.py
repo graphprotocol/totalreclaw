@@ -268,6 +268,9 @@ async def remember(
     )
     # One token field, up to three questions: the token carries earlier yeses.
     answers = Answers(_confirm_token, conversation)
+    reasoning = args.get("reasoning")
+    if not isinstance(reasoning, str):
+        reasoning = None
     pii_result, pii_notice = screen_explicit(
         text,
         parse_allow_sensitive(args.get("allow_sensitive")),
@@ -276,6 +279,7 @@ async def remember(
         # confirmation token to that conversation. None = value binding only.
         conversation_id=conversation,
         answers=answers,
+        reasoning=reasoning,
     )
 
     def _ask(notice: dict) -> str:
@@ -310,10 +314,6 @@ async def remember(
     # normalized strings; embedding dedup at storage time catches the
     # rest. Counter surfaces in `totalreclaw_status` for observability.
     force_write = bool(args.get("force", False))
-
-    reasoning = args.get("reasoning")
-    if reasoning is not None and not isinstance(reasoning, str):
-        reasoning = None
 
     # ``replaces`` (same-fact judge plan, P1): the host updates one stored
     # memory in a single call. Validate before anything is embedded or written.

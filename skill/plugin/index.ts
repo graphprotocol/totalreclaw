@@ -156,6 +156,7 @@ import {
 } from './digest/digest-sync.js';
 import {
   detectAndResolveContradictions,
+  sealDecisionLog,
   runWeightTuningLoop,
   type ResolutionDecision as ContradictionDecision,
 } from './contradiction/contradiction-sync.js';
@@ -704,6 +705,8 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
   authKeyHex = keys.authKey.toString('hex');
   encryptionKey = keys.encryptionKey;
   dedupKey = keys.dedupKey;
+  // Rows an older release left readable in the decision log (#1020).
+  sealDecisionLog(encryptionKey, (line) => logger.warn(line));
 
   // Cache credentials for lazy LSH seed derivation
   masterPasswordCache = masterPassword;

@@ -499,7 +499,11 @@ export async function handleRemember(
 
       // PRD-04 DEP-4 block-and-tell, per fact. A blocked fact is reported in
       // its result slot with the block notice; the rest of the batch proceeds.
-      const batchPii = screenExplicit(f.text, allowSensitive, confirmToken);
+      const batchPii = screenExplicit(
+        { text: f.text, reasoning: f.reasoning, others: [f.type, f.scope] }, // stored as tags
+        allowSensitive,
+        confirmToken,
+      );
       if (batchPii.notice) {
         results.push({
           success: false,
@@ -588,9 +592,31 @@ export async function handleRemember(
     }
   }
 
+  // Support both top-level and metadata-nested scope/reasoning for flexibility.
+  const topLevelScope = typeof (input as Record<string, unknown>).scope === 'string'
+    ? (input as Record<string, unknown>).scope as string
+    : undefined;
+  const topLevelReasoning = typeof (input as Record<string, unknown>).reasoning === 'string'
+    ? (input as Record<string, unknown>).reasoning as string
+    : undefined;
+  const metaScope = typeof (singleInput.metadata as Record<string, unknown> | undefined)?.scope === 'string'
+    ? ((singleInput.metadata as Record<string, unknown>).scope as string)
+    : undefined;
+  const metaReasoning = typeof (singleInput.metadata as Record<string, unknown> | undefined)?.reasoning === 'string'
+    ? ((singleInput.metadata as Record<string, unknown>).reasoning as string)
+    : undefined;
+
   // PRD-04 DEP-4 block-and-tell. First gate after validation, so a blocked
   // value never reaches a log line below.
-  const singlePii = screenExplicit(singleInput.fact, allowSensitive, confirmToken);
+  const singlePii = screenExplicit(
+    {
+      text: singleInput.fact,
+      reasoning: topLevelReasoning ?? metaReasoning,
+      others: [singleInput.metadata?.type, topLevelScope ?? metaScope], // stored as tags
+    },
+    allowSensitive,
+    confirmToken,
+  );
   if (singlePii.notice) {
     return {
       content: [{ type: 'text', text: JSON.stringify(singlePii.notice) }],
@@ -598,20 +624,6 @@ export async function handleRemember(
   }
 
   try {
-    // Support both top-level and metadata-nested scope/reasoning for flexibility.
-    const topLevelScope = typeof (input as Record<string, unknown>).scope === 'string'
-      ? (input as Record<string, unknown>).scope as string
-      : undefined;
-    const topLevelReasoning = typeof (input as Record<string, unknown>).reasoning === 'string'
-      ? (input as Record<string, unknown>).reasoning as string
-      : undefined;
-    const metaScope = typeof (singleInput.metadata as Record<string, unknown> | undefined)?.scope === 'string'
-      ? ((singleInput.metadata as Record<string, unknown>).scope as string)
-      : undefined;
-    const metaReasoning = typeof (singleInput.metadata as Record<string, unknown> | undefined)?.reasoning === 'string'
-      ? ((singleInput.metadata as Record<string, unknown>).reasoning as string)
-      : undefined;
-
     const storeResult = await storeSingleFact(client, {
       text: singleInput.fact,
       importance: singleInput.importance ?? 5,

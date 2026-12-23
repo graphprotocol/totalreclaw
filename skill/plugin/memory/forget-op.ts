@@ -5,6 +5,7 @@
  */
 
 import { createRequire } from 'node:module';
+import { removeDecisionRows } from '../contradiction/contradiction-sync.js';
 import { copiesForgotten, ForgottenList, mayForget, type GuardCore } from '../forget/guard.js';
 import { RecentWrites, recordSubmittedPayloads } from '../forget/recent-writes.js';
 import { submitOutcome } from '../forget/submit-outcome.js';
@@ -106,6 +107,16 @@ export function createForgetOp(shared?: ForgottenList, writes = recentWrites, li
   const oneAtATime = createSerial();
   const listOf = (owner: string): ForgottenList => shared ?? listFor(lists, owner);
 
+  /** The decision log keeps replaced memories: a forgotten one goes too (#1020). */
+  const cleanLog = (deps: ForgetOpDeps, ids: string[], text?: string): number =>
+    removeDecisionRows({
+      ids,
+      owner: deps.owner,
+      text,
+      open: (enc) => deps.crypto.decryptBlob(Buffer.from(enc, 'base64').toString('hex')),
+      log: deps.log,
+    }).unopened;
+
   async function run(deps: ForgetOpDeps, factId: string, confirmToken: unknown): Promise<ForgetResult> {
     const forgotten = deps.list ?? listOf(deps.owner);
     const notRemoved = (reason: string, retryAfter?: number | null): ForgetResult => ({
@@ -125,6 +136,9 @@ export function createForgetOp(shared?: ForgottenList, writes = recentWrites, li
     }
     const lookup = !found ? 'missing' : found.isActive === false ? 'inactive' : 'exists';
     if (lookup !== 'exists' && !mayForget(lookup, forgotten, factId)) {
+      // A replaced memory is not active, but the decision log still has it.
+      // A missing one is left alone: it may only not be indexed yet.
+      if (lookup === 'inactive') cleanLog(deps, [factId]);
       return JSON.parse(forgetNotFoundResponse(factId, lookup as 'missing' | 'inactive').content[0].text) as ForgetResult;
     }
     const droppedBefore = deps.listDropped?.() ?? 0;
@@ -158,6 +172,13 @@ export function createForgetOp(shared?: ForgottenList, writes = recentWrites, li
       { id: factId, active: lookup === 'exists', encryptedBlob: found?.encryptedBlob, confirmToken },
     );
     if ('response' in result) return JSON.parse(result.response.content[0].text) as ForgetResult;
+    const listed = forgotten.get(factId);
+    const unopened = cleanLog(
+      deps,
+      [...(result.deleted || listed ? [factId] : []), ...result.also_removed],
+      listed?.text,
+    );
+    if (unopened > 0) deps.log?.(`${unopened} decision log rows could not be opened and stay`);
     const { tombstonedTarget: _, ...report } = result;
     // First: it saves what is waiting, which can take entries off the full list.
     const saved = !deps.listSaved || deps.listSaved();
@@ -169,13 +190,14 @@ export function createForgetOp(shared?: ForgottenList, writes = recentWrites, li
           + 'forgotten memories can be saved again from a later conversation.',
       });
     }
+    const log = unopened > 0 ? { decision_log_rows_not_opened: unopened } : {};
     if (report.complete && !saved) {
       return {
         fact_id: factId, ...report, complete: false, reason: 'ledger',
-        user_note: deps.core.forgetUserNote(report.deleted, 'ledger'),
+        user_note: deps.core.forgetUserNote(report.deleted, 'ledger'), ...log,
       };
     }
-    return { fact_id: factId, ...report };
+    return { fact_id: factId, ...report, ...log };
   }
 
   return function forget(

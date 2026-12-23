@@ -4,6 +4,8 @@
 
 TotalReclaw checks every memory before it is stored, and keeps secrets and sensitive identifiers out of your vault unless you say otherwise. The check runs on your own machine, inside the TotalReclaw client, before anything is encrypted or written on-chain.
 
+It checks all the free text that is stored with a memory: the text, the reason ("because …"), the names and roles of people and things in it, and every list of a session summary. The reason is also read together with the text, so "my PIN code" with the reason "4821" is caught.
+
 ## What it catches
 
 | Category | Examples | How it is recognised |
@@ -23,7 +25,7 @@ The filter works on patterns. It can miss a secret written in an unusual way, so
 
 ## What happens
 
-- **Automatic memory** (Hermes extraction every few turns, the end-of-session summary, mirrors of Hermes' built-in memory tool): anything the filter catches is dropped. Only the category is logged, never the text.
+- **Automatic memory** (Hermes extraction every few turns, the end-of-session summary, mirrors of Hermes' built-in memory tool): anything the filter catches is dropped. In a session summary, a list entry (an outcome, a topic, a file name) is removed on its own; the summary is dropped only when its text or title is caught. Only the category is logged, never the text.
 - **When you ask the agent to remember something:**
   - a clear match (a valid card number, a checksum-valid recovery phrase, a named password…) is **not stored**. The agent tells you, in the words shown below, and stores it only if you confirm;
   - a weaker match (a hex string with no "private key" label, an SSN-shaped number with no "SSN" label, a failed check digit) is stored, because you asked.
@@ -32,14 +34,14 @@ The messages are the same on every client:
 
 > Not saved: this looks like it contains a payment card number. TotalReclaw doesn't store financial identifiers unless you confirm you want it saved.
 
-To store it anyway, tell the agent you really want it saved. The agent then repeats the call with `allow_sensitive: true`, with the exact same text. Your vault is end-to-end encrypted, so this is your call to make. The filter exists so nothing lands there by accident.
+To store it anyway, tell the agent you really want it saved. The agent then repeats the call with `allow_sensitive: true`, with the exact same text and reason. If the text and the reason hold two kinds of sensitive data, you get one question that names both. Your vault is end-to-end encrypted, so this is your call to make. The filter exists so nothing lands there by accident.
 
 ## For integrators
 
-- A `confirm_token` authorizes exactly the normalized text it was issued for (NFKC, case-folded, whitespace-collapsed; MCP uses `toLowerCase()`, slightly weaker than Python `casefold()` on exotic input) and, where the client has conversation ids, the issuing conversation (MCP: value only). Any other value or conversation re-blocks with a fresh token.
+- A `confirm_token` authorizes exactly the normalized value it was issued for: the blocked text, the blocked reason, or both. A field that was not blocked can change. Values are compared normalized (NFKC, case-folded, whitespace-collapsed; MCP uses `toLowerCase()`, slightly weaker than Python `casefold()` on exotic input). The token is also bound to the issuing conversation where the client has conversation ids (MCP: value only). Any other value or conversation re-blocks with a fresh token.
 - One save can need more than one question (Hermes): sensitive data, a forgotten fact, a pinned memory. The next call takes one `confirm_token`: pass the newest one. It carries the answers already given, for what each question named. Keep `allow_sensitive=true`.
 - Core function: `pii_filter(text)` in `totalreclaw-core`. WASM `piiFilter`, PyO3 `pii_filter`. Both return `{"decision":"allow"}` or `{"decision":"block"|"flag","category":"…","message":"…"}`.
-- Blocked explicit remember result (Hermes): `{"stored": false, "blocked": "sensitive", "category": "…", "message": "…", "override": "allow_sensitive"}`.
+- Blocked explicit remember result (Hermes): `{"stored": false, "blocked": "sensitive", "category": "…", "message": "…", "override": "allow_sensitive"}`. `category` is one tag, or two joined with ", " when two fields are blocked for different kinds.
 - Contract: [client-consistency spec](../specs/totalreclaw/client-consistency.md#sensitive-data-pii--credential-filter). Test corpus: `tests/parity/pii/corpus.json`.
 - Wired into Hermes and the MCP server (`totalreclaw_remember`, managed and self-hosted, plus the trajectory poller). The OpenClaw plugin and ZeroClaw do not run the filter yet; see Known Gaps in the repository `CLAUDE.md`.
 - MCP confirmation token: the MCP server has no conversation-turn signal, so a confirm token only needs to be at least 5 seconds old (Hermes requires a completed turn). An agent can therefore confirm without the user; this is a known gap.
