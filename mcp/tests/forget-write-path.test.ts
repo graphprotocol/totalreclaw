@@ -1,0 +1,407 @@
+/**
+ * #934: what the write path does with the list of forgotten facts. The logic
+ * lives in `forget/write-path.ts` with injected I/O (index.ts boots a server on
+ * import), with the real core.
+ */
+
+import { ForgottenGate, ForgottenList, mayForget, type GuardCore } from '../src/forget/guard';
+import {
+  isForgotten,
+  prepareSummary,
+  sendFactGroups,
+  submitRewrite,
+  type FactGroup,
+  type SummaryDeps,
+} from '../src/forget/write-path';
+import { CONFIRM_TOKEN_MIN_AGE_MS, ConfirmationStore } from '../src/pii';
+import { MemoryBeingForgottenError, RecentWrites } from '../src/subgraph/recent-writes';
+
+const core = require('@totalreclaw/core') as GuardCore;
+
+const SCUBA = 'User wants to get a scuba diving certification';
+const BIPOLAR = 'User has bipolar disorder';
+const OTHER = 'User stopped working night shifts';
+
+const listed = (...texts: string[]) => {
+  const list = new ForgottenList();
+  texts.forEach((text, i) => list.add({ id: `f-${i + 1}`, text }));
+  return list;
+};
+
+const group = (factId: string, start: number, end: number, over: Partial<FactGroup> = {}): FactGroup => ({
+  factId,
+  text: `User likes ${factId}`,
+  embedding: [1, 0],
+  start,
+  end,
+  ...over,
+});
+
+async function run(list: ForgottenList, groups: FactGroup[], payloadCount: number, success = true) {
+  const sends: number[][] = [];
+  const dropped: string[] = [];
+  const stored: string[] = [];
+  const out = await sendFactGroups({
+    core,
+    list,
+    groups,
+    payloadCount,
+    isBlocked: () => false,
+    dropped: (g) => dropped.push(g.factId),
+    stored: (g) => stored.push(g.factId),
+    send: async (keep) => {
+      sends.push(Array.from({ length: payloadCount }, (_v, i) => i).filter(keep));
+      return { success, txHash: '0x1' };
+    },
+  });
+  return { out, sends, dropped, stored };
+}
+
+describe('the facts of one remember call', () => {
+  test('a dropped fact takes its tombstone with it; a tombstone outside a group is sent', async () => {
+    const groups = [group('a', 0, 2, { text: SCUBA }), group('b', 2, 3)];
+    const r = await run(listed(SCUBA), groups, 4);
+    expect(r.sends).toEqual([[2, 3]]);
+    expect(r.dropped).toEqual(['a']);
+    expect(r.stored).toEqual(['b']);
+  });
+
+  test('a tombstone two facts need stays when only one of them is dropped', async () => {
+    // 0: the old row's tombstone (queued with the first fact), 1 and 2: the facts.
+    const groups = [group('a', 0, 2, { text: SCUBA }), group('b', 2, 3, { needs: [0] })];
+    const r = await run(listed(SCUBA), groups, 3);
+    expect(r.sends).toEqual([[0, 2]]);
+    expect(r.dropped).toEqual(['a']);
+  });
+
+  test('a tombstone nobody is left to need goes with its group', async () => {
+    const groups = [group('a', 0, 2, { text: SCUBA }), group('b', 2, 3, { text: SCUBA, needs: [0] }), group('c', 3, 4)];
+    const r = await run(listed(SCUBA), groups, 4);
+    expect(r.sends).toEqual([[3]]);
+  });
+
+  test('every fact dropped and no other payload: nothing is sent', async () => {
+    const r = await run(listed(SCUBA), [group('a', 0, 2, { text: SCUBA })], 2);
+    expect(r.sends).toEqual([]);
+    expect(r.out).toBeNull();
+  });
+
+  test('a fact the user said yes to is sent, and its entry is released once stored', async () => {
+    const list = listed(SCUBA);
+    const r = await run(list, [group('a', 0, 1, { text: SCUBA, exemptIds: new Set(['f-1']), releaseIds: ['f-1'] })], 1);
+    expect(r.sends).toEqual([[0]]);
+    expect(r.stored).toEqual(['a']);
+    expect(list.size).toBe(0);
+  });
+
+  test('a batch that is not written releases nothing', async () => {
+    const list = listed(SCUBA);
+    const r = await run(list, [group('a', 0, 1, { text: SCUBA, exemptIds: new Set(['f-1']), releaseIds: ['f-1'] })], 1, false);
+    expect(r.stored).toEqual([]);
+    expect(list.size).toBe(1);
+  });
+
+  test('the reason is checked like the text', () => {
+    const list = listed(BIPOLAR);
+    expect(isForgotten(core, list, { text: OTHER, embedding: null })).toBe(false);
+    expect(isForgotten(core, list, { text: OTHER, embedding: null, reasoning: BIPOLAR })).toBe(true);
+    expect(isForgotten(core, list, { text: OTHER, embedding: null, reasoning: BIPOLAR, exemptIds: new Set(['f-1']) })).toBe(false);
+  });
+
+  test('an automatic write loses a forgotten reason and keeps the fact', async () => {
+    const dropReason = jest.fn();
+    const g = group('a', 0, 1, { text: OTHER, reasoning: BIPOLAR, dropReason });
+    const r = await run(listed(BIPOLAR), [g], 1);
+    expect(dropReason).toHaveBeenCalledTimes(1);
+    expect(r.stored).toEqual(['a']);
+  });
+
+  test('a forget between the check and the send also takes the reason out', async () => {
+    const list = listed();
+    const events: string[] = [];
+    const g = group('a', 0, 1, { text: OTHER, reasoning: BIPOLAR, dropReason: () => events.push('reason out') });
+    await sendFactGroups({
+      core,
+      list,
+      groups: [g],
+      payloadCount: 1,
+      isBlocked: () => false,
+      dropped: () => events.push('dropped'),
+      stored: () => events.push('stored'),
+      send: async (_keep, blocked) => {
+        list.add({ id: 'f-1', text: BIPOLAR });
+        if (blocked()) {
+          events.push('stopped');
+          throw new MemoryBeingForgottenError();
+        }
+        events.push('sent');
+        return { success: true, txHash: '0x1' };
+      },
+    });
+    expect(events).toEqual(['stopped', 'reason out', 'sent', 'stored']);
+  });
+});
+
+describe('the explicit path asks about the reason too', () => {
+  let now = 1_700_000_000_000;
+  const setup = (list: ForgottenList) =>
+    new ForgottenGate(list, () => core, new ConfirmationStore(() => now), () => now);
+  const stop = (v: ReturnType<ForgottenGate['check']>) => {
+    if (v.kind !== 'stop') throw new Error('expected a stop');
+    return v.result;
+  };
+
+  test('a forgotten reason asks; the token is bound to text and reason', () => {
+    const gate = setup(listed(BIPOLAR, SCUBA));
+    const first = stop(gate.check(OTHER, null, undefined, BIPOLAR));
+    expect(first).toMatchObject({ stored: false, confirmation_required: 'restates_forgotten' });
+    now += CONFIRM_TOKEN_MIN_AGE_MS;
+    expect(gate.check(OTHER, null, first.confirm_token, SCUBA).kind).toBe('stop');
+    const second = stop(gate.check(OTHER, null, undefined, BIPOLAR));
+    now += CONFIRM_TOKEN_MIN_AGE_MS;
+    expect(gate.check(OTHER, null, second.confirm_token, BIPOLAR)).toMatchObject({ kind: 'proceed', releaseIds: ['f-1'] });
+  });
+
+  test('a second question on the same call keeps the ids to release', () => {
+    const gate = setup(listed(SCUBA));
+    const first = stop(gate.check(SCUBA, null, undefined));
+    now += CONFIRM_TOKEN_MIN_AGE_MS;
+    expect(gate.check(SCUBA, null, first.confirm_token)).toMatchObject({ releaseIds: ['f-1'] });
+    // The next call carries another token (pinned or sensitive-data question).
+    expect(gate.check(SCUBA, null, 'token-of-another-question')).toMatchObject({ kind: 'proceed', releaseIds: ['f-1'] });
+    gate.stored(SCUBA);
+    expect(gate.check(SCUBA, null, undefined).kind).toBe('stop');
+  });
+
+  test('old grants are dropped when there are many', () => {
+    const texts = Array.from({ length: 40 }, (_v, i) => `User collects stamps from country number ${i}`);
+    const gate = setup(listed(...texts));
+    const confirm = (text: string) => {
+      const first = stop(gate.check(text, null, undefined));
+      now += CONFIRM_TOKEN_MIN_AGE_MS;
+      expect(gate.check(text, null, first.confirm_token).kind).toBe('proceed');
+    };
+    texts.forEach(confirm);
+    expect(gate.grantCount).toBe(32);
+  });
+});
+
+describe('a yes releases only what the question named', () => {
+  const PORTO = 'User lives in Porto with Maria';
+  const HOSPITAL = 'Maria was in hospital in Porto';
+  let now = 1_700_000_000_000;
+  const setup = (list: ForgottenList) =>
+    new ForgottenGate(list, () => core, new ConfirmationStore(() => now), () => now);
+  const ask = (gate: ForgottenGate, text: string, token?: unknown) => {
+    const v = gate.check(text, null, token);
+    if (v.kind !== 'stop') throw new Error('expected a stop');
+    return v.result;
+  };
+  const yes = (gate: ForgottenGate, text: string, question: Record<string, unknown>) => {
+    now += CONFIRM_TOKEN_MIN_AGE_MS;
+    return gate.check(text, null, question.confirm_token);
+  };
+
+  test('the other fact about the same things stays on the list', () => {
+    const gate = setup(listed(PORTO, HOSPITAL));
+    const question = ask(gate, PORTO);
+    expect(question.restates).toEqual([{ fact_id: 'f-1', text: PORTO }]);
+    expect(yes(gate, PORTO, question)).toMatchObject({ kind: 'proceed', releaseIds: ['f-1'] });
+  });
+
+  test('every restated line is named and released', () => {
+    const gate = setup(listed(PORTO, HOSPITAL));
+    const both = `${PORTO}\n${HOSPITAL}`;
+    const question = ask(gate, both);
+    expect(question).toMatchObject({ fact_id: 'f-1' });
+    expect(question.restates).toEqual([
+      { fact_id: 'f-1', text: PORTO },
+      { fact_id: 'f-2', text: HOSPITAL },
+    ]);
+    expect(yes(gate, both, question)).toMatchObject({ releaseIds: ['f-1', 'f-2'] });
+  });
+
+  test('more than three: only the one asked about is released, and it does not ask for ever', () => {
+    const texts = Array.from({ length: 4 }, (_v, i) => `User collects stamps from country number ${i}`);
+    const gate = setup(listed(...texts));
+    const all = texts.join('\n');
+    const question = ask(gate, all);
+    expect(question.restates).toEqual([{ fact_id: 'f-1', text: texts[0] }]);
+    expect(yes(gate, all, question)).toMatchObject({ kind: 'proceed', releaseIds: ['f-1'] });
+  });
+
+  test('a forget between the question and the yes is asked about, and the earlier yes counts', () => {
+    const list = listed(PORTO);
+    const gate = setup(list);
+    const both = `${PORTO}\n${HOSPITAL}`;
+    const first = ask(gate, both);
+    list.add({ id: 'f-2', text: HOSPITAL });
+    now += CONFIRM_TOKEN_MIN_AGE_MS;
+    const second = ask(gate, both, first.confirm_token);
+    expect(second.restates).toEqual([{ fact_id: 'f-2', text: HOSPITAL }]);
+    expect(yes(gate, both, second)).toMatchObject({ kind: 'proceed', releaseIds: ['f-1', 'f-2'] });
+  });
+});
+
+describe('a second forget of one id', () => {
+  test.each([
+    ['exists', false, true],
+    ['inactive', false, false],
+    ['missing', false, false],
+    ['inactive', true, true],
+    ['missing', true, true],
+  ] as const)('lookup %s, forgotten before: %s', (lookup, before, goes) => {
+    const list = new ForgottenList();
+    if (before) list.add({ id: 'x', text: SCUBA });
+    expect(mayForget(lookup, list, 'x')).toBe(goes);
+  });
+});
+
+describe('a rewrite (pin, unpin, retype, set_scope)', () => {
+  const OWNER = '0xabc';
+  const rec = { id: 'new', encryptedBlob: 'aa', decayScore: 1, timestamp: '2026-01-02T03:04:05.000Z' };
+  const copyOf = (text: string) => JSON.stringify({ id: 'new', text, type: 'claim' });
+  const rewrite = (
+    list: ForgottenList,
+    cache: RecentWrites,
+    submit: (b: () => void) => Promise<{ success: boolean }>,
+    blob = copyOf(OTHER),
+    guard = core,
+  ) =>
+    submitRewrite({
+      core: guard,
+      cache,
+      owner: OWNER,
+      list,
+      rewrite: { replaces: 'old', records: [rec], blob },
+      submit,
+      outcome: () => 'unknown',
+    });
+
+  // The memory is still there, so the answer must not say it is gone.
+  const STILL_HOLDS = 'This memory still holds something you forgot. Forget it, or save it again without that part.';
+
+  test('a copy that cannot be checked is not written', async () => {
+    const list = new ForgottenList();
+    list.add({ id: 'another-id', text: SCUBA });
+    let sent = 0;
+    const broken: GuardCore = {
+      checkForgottenWrite: core.checkForgottenWrite,
+      cleanSummary: core.cleanSummary,
+      rowHits: () => {
+        throw new Error('core');
+      },
+    };
+    const send = async () => {
+      sent++;
+      return { success: true };
+    };
+    await expect(rewrite(list, new RecentWrites(), send, copyOf(OTHER), broken)).rejects.toBeInstanceOf(MemoryBeingForgottenError);
+    expect(sent).toBe(0);
+  });
+
+  // A pin of a copy that the forget removed, after the answer of the forget.
+  test('a row that states a forgotten memory is not written again, whatever its id', async () => {
+    const list = new ForgottenList();
+    list.add({ id: 'another-id', text: SCUBA });
+    let sent = 0;
+    const send = async () => {
+      sent++;
+      return { success: true };
+    };
+    await expect(rewrite(list, new RecentWrites(), send, copyOf(SCUBA))).rejects.toThrow(STILL_HOLDS);
+    await expect(rewrite(list, new RecentWrites(), send, copyOf(SCUBA))).rejects.toBeInstanceOf(MemoryBeingForgottenError);
+    expect(sent).toBe(0);
+    await rewrite(list, new RecentWrites(), send, copyOf(OTHER));
+    expect(sent).toBe(1);
+  });
+
+  test('a forget that runs while the copy is prepared stops it at the send', async () => {
+    const list = new ForgottenList();
+    let sent = 0;
+    await expect(
+      rewrite(
+        list,
+        new RecentWrites(),
+        async (beforeSend) => {
+          list.add({ id: 'another-id', text: SCUBA });
+          beforeSend();
+          sent++;
+          return { success: true };
+        },
+        copyOf(SCUBA),
+      ),
+    ).rejects.toThrow(STILL_HOLDS);
+    expect(sent).toBe(0);
+  });
+
+  test('a forgotten memory is not copied', async () => {
+    const list = new ForgottenList();
+    list.add({ id: 'old', text: SCUBA });
+    let sent = 0;
+    await expect(
+      rewrite(list, new RecentWrites(), async () => {
+        sent++;
+        return { success: true };
+      }),
+    ).rejects.toBeInstanceOf(MemoryBeingForgottenError);
+    expect(sent).toBe(0);
+  });
+
+  test('the old memory is named: a removal under way stops the send', async () => {
+    const cache = new RecentWrites();
+    let sent = 0;
+    await expect(
+      rewrite(new ForgottenList(), cache, async (beforeSend) => {
+        cache.markRemoving(OWNER, ['old']);
+        beforeSend();
+        sent++;
+        return { success: true };
+      }),
+    ).rejects.toBeInstanceOf(MemoryBeingForgottenError);
+    expect(sent).toBe(0);
+  });
+});
+
+describe('a new summary', () => {
+  const summary = (text: string) =>
+    JSON.stringify({ id: 's', text, type: 'summary', source: 'derived', metadata: { subtype: 'session_crystal' } });
+
+  const deps = (list: ForgottenList): SummaryDeps => ({
+    core,
+    list,
+    owner: '0xabc',
+    embed: async (text) => [text.length, 1],
+    lsh: (e) => [`lsh:${e[0]}`],
+    words: (text) => text.toLowerCase().split(/\W+/).filter(Boolean).map((w) => `w:${w}`),
+    fingerprint: (text) => `fp:${text}`,
+    encryptBlob: (p) => Buffer.from(p).toString('hex'),
+    encryptEmbedding: (e) => JSON.stringify(e),
+    newId: () => 'new-1',
+    decayScore: 1,
+  });
+
+  test('tags, fingerprint and embedding come from the cleaned text', async () => {
+    const out = await prepareSummary(deps(listed(SCUBA)), summary(`${SCUBA}. They booked a dentist visit.`));
+    expect(out).not.toBeNull();
+    const clean = 'They booked a dentist visit.';
+    expect(out!.text).toBe(clean);
+    expect(out!.payload.blindIndices).toContain('w:dentist');
+    expect(out!.payload.blindIndices).not.toContain('w:scuba');
+    expect(out!.payload.blindIndices).toContain(`lsh:${clean.length}`);
+    expect(out!.payload.contentFp).toBe(`fp:${clean}`);
+    expect(out!.payload.encryptedEmbedding).toBe(JSON.stringify([clean.length, 1]));
+    expect(Buffer.from(out!.payload.encryptedBlob, 'hex').toString()).not.toContain('scuba');
+  });
+
+  test('nothing left: not stored', async () => {
+    expect(await prepareSummary(deps(listed(SCUBA)), summary(`${SCUBA}.`))).toBeNull();
+  });
+
+  test('a blob that cannot be parsed after cleaning leaks no text', async () => {
+    const broken = { ...core, cleanSummary: () => JSON.stringify({ blob: 'secret words', dropped: [] }) } as GuardCore;
+    await expect(prepareSummary({ ...deps(listed(SCUBA)), core: broken }, summary('x'))).rejects.toThrow(
+      /^the cleaned summary is unreadable$/,
+    );
+  });
+});

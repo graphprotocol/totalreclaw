@@ -999,7 +999,11 @@ async def execute_recrystallize(
                             "yet; resume later, no further old fact was forgotten"
                         )
                 for old_id in remaining:
-                    await client.forget(old_id)
+                    if not await client.forget(old_id):
+                        raise RuntimeError(
+                            "recrystallize stopped: an old fact could not be "
+                            "forgotten; resume later to try it again"
+                        )
                     sc.old_fact_ids_tombstoned.append(old_id)
                     sc.phase = "tombstoned"
                     checkpoint.save()
@@ -1024,7 +1028,11 @@ async def execute_recrystallize(
             ]
             for j, cid in enumerate(remaining_crystals, start=1):
                 _emit(f"tombstoning old Crystal [{j}/{len(remaining_crystals)}] {cid}")
-                await client.forget(cid)
+                if not await client.forget(cid):
+                    raise RuntimeError(
+                        "recrystallize stopped: an old Crystal could not be "
+                        "forgotten; resume later to try it again"
+                    )
                 crystal_sc.old_crystal_ids_tombstoned.append(cid)
                 checkpoint.save()
             crystal_sc.phase = "done"
