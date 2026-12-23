@@ -157,6 +157,17 @@ assert(calls.length === 0, 'and no relay call');
     assert(prompts.length === 0, `${name}: blocking the group dropped the kept turns`);
     allowed([]);
   }
+  // Without a session key the chat is not known: kept turns are not read.
+  reply = 'not an answer';
+  await hooks.get('agent_end')!({ messages: turn('qq kept in a direct chat'), success: true }, hookCtx('agent:main:telegram:direct:66'));
+  reply = '{"topics":[],"facts":[]}';
+  prompts = [];
+  for (const name of ['before_compaction', 'before_reset']) {
+    for (const ctx of [{}, { sessionId: 's-only', messageProvider: 'telegram' }]) {
+      await hooks.get(name)!({ messageCount: 2 }, ctx);
+    }
+  }
+  assert(prompts.length === 0, 'no session key: nothing is read');
   // The same calls read kept turns where memory is on.
   reply = 'not an answer';
   await hooks.get('agent_end')!({ messages: turn('pp kept in a direct chat'), success: true }, hookCtx('agent:main:telegram:direct:88'));
