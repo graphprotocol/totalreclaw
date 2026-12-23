@@ -18,11 +18,18 @@ const SYSTEM_FOLDERS = ['/proc/', '/sys/', '/dev/'];
 /** The self-hosted client's credentials file when none is configured. */
 const DEFAULT_SERVER_CREDENTIALS = '/workspace/.totalreclaw/credentials.json';
 
-/** File identity, links followed. Null when there is nothing there. */
+/**
+ * File identity, links followed. Null when there is nothing there.
+ *
+ * Some file systems give every file inode 0: there the resolved path stands in,
+ * case-folded, because many of them ignore case.
+ */
 function identity(p: string): string | null {
   try {
     const s = fs.statSync(p, { bigint: true });
-    return `${s.dev}:${s.ino}`;
+    if (s.ino !== BigInt(0)) return `${s.dev}:${s.ino}`;
+    const real = realPath(p);
+    return real === null ? null : `path:${real.toLowerCase()}`;
   } catch {
     return null;
   }
@@ -45,11 +52,17 @@ function isTotalReclawFile(file: string): boolean {
   const real = realPath(configured);
   if (real) credentials.push(real);
 
-  // Copies kept next to a credentials file: its name plus a suffix.
+  // Copies kept next to a credentials file: its name, also after a dot, plus anything.
   const name = path.basename(file).toLowerCase();
   const folder = identity(path.dirname(file));
-  const isCopy = (c: string) =>
-    name.startsWith(path.basename(c).toLowerCase()) && folder !== null && folder === identity(path.dirname(c));
+  const isCopy = (c: string) => {
+    const base = path.basename(c).toLowerCase();
+    return (
+      (name.startsWith(base) || name.startsWith(`.${base}`)) &&
+      folder !== null &&
+      folder === identity(path.dirname(c))
+    );
+  };
   if (credentials.some(isCopy)) return true;
 
   const places = [

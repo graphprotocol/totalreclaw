@@ -93,13 +93,17 @@ describe('import file paths', () => {
 
   test('copies next to a configured credentials file', () => {
     const creds = file(path.join(root, 'elsewhere', 'creds.json'));
-    const copies = ['creds.json.bak', 'creds.json.replaced-1700000000', 'CREDS.JSON.old'].map((n) =>
-      file(path.join(root, 'elsewhere', n)),
-    );
+    const copies = [
+      'creds.json.bak',
+      'creds.json.replaced-1700000000',
+      'CREDS.JSON.old',
+      '.creds.json.tmp-12-0a1b2c',
+      '.creds.json.12.0a1b2c3d.tmp',
+    ].map((n) => file(path.join(root, 'elsewhere', n)));
     const neighbour = file(path.join(root, 'elsewhere', 'notes.json'));
     const sameName = file(path.join(root, 'other', 'creds.json.bak'));
     process.env.TOTALRECLAW_CREDENTIALS_PATH = creds;
-    expect(copies.map(isTotalReclawFile)).toEqual([true, true, true]);
+    expect(copies.map(isTotalReclawFile)).toEqual(copies.map(() => true));
     expect(isTotalReclawFile(link(copies[0], path.join(root, 'export.json')))).toBe(true);
     expect(importPathRefusal(neighbour)).toBeNull();
     expect(importPathRefusal(sameName)).toBeNull();
@@ -113,6 +117,24 @@ describe('import file paths', () => {
       expect(importPathRefusal(link('/proc/self/status', path.join(root, 'status.json')))).toBe(IMPORT_NOT_A_FILE);
       // A way round through /proc to an ordinary file is judged by where it ends.
       expect(importPathRefusal(`/proc/self/root${path.join(own, 'credentials.json')}`)).toBe(IMPORT_REFUSED);
+    }
+  });
+
+  test('a file system that gives inode 0 still tells files apart', () => {
+    const creds = file(path.join(root, 'elsewhere', 'creds.json'));
+    const copy = file(path.join(root, 'elsewhere', 'creds.json.bak'));
+    const ok = file(path.join(home, 'export.json'));
+    const toCreds = link(creds, path.join(root, 'link.json'));
+    process.env.TOTALRECLAW_CREDENTIALS_PATH = creds;
+    const stat = fs.statSync;
+    jest.spyOn(fs, 'statSync').mockImplementation(((p: fs.PathLike, options?: { bigint?: boolean }) => {
+      const s = stat(p, options);
+      return options?.bigint ? Object.assign(s as object, { ino: BigInt(0) }) : s;
+    }) as typeof fs.statSync);
+    expect(importPathRefusal(ok)).toBeNull();
+    expect(importPathRefusal(file(path.join(root, 'elsewhere', 'notes.json')))).toBeNull();
+    for (const p of [path.join(own, 'credentials.json'), path.join(own, 'sub', 'notes.json'), creds, copy, toCreds]) {
+      expect(importPathRefusal(p)).toBe(IMPORT_REFUSED);
     }
   });
 
