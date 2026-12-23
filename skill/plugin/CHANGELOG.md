@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Removed
 
-- **`openclaw totalreclaw onboard --emit-phrase` is removed: a command must never print the phrase (#984).** The flag put the recovery phrase in the command output, so an agent with a shell could read it into the model's context. No command output holds the phrase now; you find it in `credentials.json`. For agent-driven setup use `--pair-only`. Passing the old flag is an "unknown option" error.
+- **`openclaw totalreclaw onboard --emit-phrase` is removed: a command must never print the phrase (#984).** The flag put the recovery phrase in the command output, so an agent with a shell could read it into the model's context. `onboard` now also refuses to run when its input or output is not a terminal, so the interactive wizard does not print the phrase into a pipe. You find your phrase in `credentials.json`. For agent-driven setup use the gateway route `/plugin/totalreclaw/pair/init`. The check of the built files is stricter. Passing the old flag is an "unknown option" error.
 
 ### Fixed
 

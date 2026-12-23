@@ -123,6 +123,8 @@ jobs:
         run: bash tests/phrase-safety/run-dist-regression.sh
       - name: Run phrase-safety dist scan (compiled JS payloads)
         run: bash scripts/check-phrase-safety-dist.sh
+      - name: Run the built plugin commands and search their output for the phrase
+        run: node tests/phrase-safety/run-built-commands.mjs
 
   url-binding-guard:
     # Self-test for scripts/check-url-binding.cjs, the publish-time relay-URL

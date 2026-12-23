@@ -851,7 +851,17 @@ export function registerOnboardingCli(
         process.exit(1);
       }
 
-      // Interactive path — original 3.2.0 behaviour preserved in full.
+      // The wizard prints the phrase, so it runs only in the user's own
+      // terminal: never to a pipe or a file (#984).
+      if (!process.stdin.isTTY || !process.stdout.isTTY) {
+        process.stderr.write(
+          'onboard needs your own terminal, and nothing was changed. ' +
+            'An agent uses the gateway route /plugin/totalreclaw/pair/init instead.\n',
+        );
+        process.exit(1);
+      }
+
+      // Interactive path.
       const io = buildDefaultIo();
       try {
         const wizardResult = await runOnboardingWizard({

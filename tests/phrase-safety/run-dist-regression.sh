@@ -65,4 +65,44 @@ tree
 echo 'return { ok: true, mnemonic: phrase };' > "$WORK/repo/skill/plugin/dist/tool.js"
 expect 1 true "a payload with the phrase fails"
 
+tree
+rm "$WORK/repo/client/dist/ok.js"
+expect 1 true "an empty dist folder fails"
+
+tree
+if [[ "$(id -u)" != 0 ]]; then
+    chmod 000 "$WORK/repo/client/dist/ok.js"
+    expect 1 true "a file that cannot be read fails"
+    chmod 644 "$WORK/repo/client/dist/ok.js"
+fi
+
+tree
+mkdir -p "$WORK/bin"
+printf '#!/bin/sh\nexit 2\n' > "$WORK/bin/grep"
+chmod +x "$WORK/bin/grep"
+PATH="$WORK/bin:$PATH" expect 1 true "a grep error fails"
+
+tree
+mv "$WORK/repo/client/dist" "$WORK/repo/client/out"
+echo 'return { mnemonic: phrase };' > "$WORK/repo/client/out/tool.js"
+ln -s out "$WORK/repo/client/dist"
+expect 1 true "a dist folder that is a link is read"
+
+tree
+echo 'return { mnemonic: phrase };' > "$WORK/repo/client/dist/tool.mjs"
+expect 1 true ".mjs files are read"
+
+tree
+printf 'const a = "\0"; return { mnemonic: phrase };\n' > "$WORK/repo/client/dist/tool.js"
+expect 1 true "a file with a NUL byte is read"
+
+tree
+echo 'return { recovery_phrase: state.mnemonic };' > "$WORK/repo/client/dist/tool.js"
+expect 1 true "no word on the line allows it"
+
+tree
+mkdir -p "$WORK/repo/skill/plugin/dist/subgraph"
+printf '%s\n%s\n' "$ALLOWED" "$ALLOWED" > "$WORK/repo/$ALLOWED_FILE"
+expect 1 true "an allowed line used more often than counted fails"
+
 [[ "$failures" == 0 ]] || exit 1
