@@ -14,12 +14,9 @@ export interface ShowPhraseIo extends Terminal {
 
 /** Returns the exit code. A refusal reads nothing. */
 export function showPhrase(io: ShowPhraseIo): number {
-  const cause = notOwnTerminal(io);
-  if (cause) {
-    io.fail(
-      `show-phrase works only in your own terminal: ${cause}, so nothing was shown. ` +
-        'Run it in a terminal that you opened yourself.',
-    );
+  const refusal = notOwnTerminal(io);
+  if (refusal) {
+    io.fail(`show-phrase works only in your own terminal: ${refusal.cause}, so nothing was shown. ${refusal.wayOut}`);
     return 1;
   }
   let file: Record<string, unknown>;
@@ -29,15 +26,18 @@ export function showPhrase(io: ShowPhraseIo): number {
     // A fixed text: no part of the file goes into the message.
     io.fail(
       (error as NodeJS.ErrnoException).code === 'ENOENT'
-        ? `No credentials found at ${io.credentialsPath}. Run setup first.`
-        : `The file at ${io.credentialsPath} cannot be read.`,
+        ? `There is no credentials file at ${io.credentialsPath}. If your MCP config sets TOTALRECLAW_RECOVERY_PHRASE, ` +
+            'your phrase is there. If you have no account yet, ask your agent to set up TotalReclaw (totalreclaw_pair).'
+        : `The file at ${io.credentialsPath} cannot be read. It can still hold your recovery phrase: ` +
+            'keep a copy of the file first, and do not write over it.',
     );
     return 1;
   }
   // None of these may end in `setup`: it would make a new, empty vault.
   if (file?.version === 2) {
+    const keys = file.keychain_wrapped === true ? "your computer's system keychain" : 'the account file';
     io.fail(
-      'This machine does not hold your recovery phrase: the account file holds keys made from it. ' +
+      `This machine does not hold your recovery phrase: ${keys} holds keys made from it, not the phrase. ` +
         'Only your own copy has the phrase.',
     );
     return 1;

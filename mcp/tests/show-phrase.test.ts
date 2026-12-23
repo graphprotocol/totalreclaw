@@ -53,7 +53,7 @@ test.each([
   expect(r.code).toBe(1);
   expect(r.out).toBe('');
   expect(r.err).toMatch(/show-phrase works only in your own terminal: input or output is not a terminal/);
-  expect(r.err).toMatch(/opened yourself/);
+  expect(r.err).toMatch(/opened yourself and do not pipe it.*PowerShell or Windows Terminal/);
   expect(r.err).not.toContain('abandon');
 });
 
@@ -62,7 +62,10 @@ test.each([...AGENT_SHELL_MARKERS])('refused in a shell marked %s, also with a t
     const r = run({ [marker]: value }, TTY, TTY);
     expect(r.code).toBe(1);
     expect(r.out).toBe('');
-    expect(r.err).toMatch(/show-phrase works only in your own terminal: a coding agent or OpenClaw started this shell/);
+    expect(r.err).toContain(
+      `show-phrase works only in your own terminal: the variable ${marker} says that a coding agent or OpenClaw started this shell`,
+    );
+    expect(r.err).toMatch(/outside that program/);
     expect(r.err).not.toContain('abandon');
   }
 });
@@ -85,7 +88,7 @@ const fileWith = (name: string, content: string) => {
 test.each([
   ['a keychain marker', { mnemonic: '__keychain__:v1:0x1111111111111111111111111111111111111111' }, /system keychain/],
   ['a version 2 file', { version: 2, account: {} }, /does not hold your recovery phrase.*Only your own copy/],
-  ['a version 2 file in the keychain', { version: 2, keychain_wrapped: true }, /does not hold your recovery phrase/],
+  ['a version 2 file in the keychain', { version: 2, keychain_wrapped: true }, /does not hold your recovery phrase: your computer's system keychain holds keys/],
   ['no phrase', { userId: 'u', salt: 's' }, /holds no recovery phrase\. Only your own copy/],
 ])('%s: says where the phrase is, and never to run setup again', (_what, content, said) => {
   const r = run({}, TTY, TTY, fileWith('other.json', JSON.stringify(content)));
@@ -98,13 +101,38 @@ test('the older field name of the phrase is read', () => {
   expect(run({}, TTY, TTY, fileWith('alias.json', JSON.stringify({ recovery_phrase: PHRASE }))).out).toBe(`${PHRASE}\n`);
 });
 
-test('no file and a damaged file are told apart', () => {
-  expect(run({}, TTY, TTY, path.join(home, 'none.json')).err).toMatch(/No credentials found/);
-  const r = run({}, TTY, TTY, fileWith('damaged.json', `{"mnemonic":"${PHRASE}"`));
-  expect(r).toMatchObject({ code: 1, out: '' });
-  expect(r.err).toMatch(/cannot be read/);
-  expect(r.err).not.toContain('abandon');
+test('no file, a damaged file and a file without read right: each says so, none says to run setup', () => {
+  const missing = run({}, TTY, TTY, path.join(home, 'none.json'));
+  expect(missing).toMatchObject({ code: 1, out: '' });
+  expect(missing.err).toMatch(/no credentials file.*TOTALRECLAW_RECOVERY_PHRASE.*totalreclaw_pair/);
+  const locked = fileWith('locked.json', JSON.stringify({ mnemonic: PHRASE }));
+  fs.chmodSync(locked, 0o000);
+  // root reads it anyway
+  const unreadable = process.getuid?.() === 0 ? [] : [locked];
+  for (const file of [fileWith('damaged.json', `{"mnemonic":"${PHRASE}"`), ...unreadable]) {
+    const r = run({}, TTY, TTY, file);
+    expect(r).toMatchObject({ code: 1, out: '' });
+    expect(r.err).toMatch(/cannot be read.*keep a copy of the file first/);
+    expect(r.err).not.toContain('abandon');
+    expect(r.err).not.toMatch(/setup/i);
+  }
+  expect(missing.err).not.toMatch(/setup/i);
 });
+
+// `script` (util-linux) gives the command a real terminal.
+const withScript = process.platform === 'linux' && spawnSync('script', ['--version']).status === 0;
+(withScript ? test : test.skip)('the built command in a real terminal prints the phrase on stdout and exits 0', () => {
+  const errors = path.join(home, 'stderr.log');
+  const command = `'${process.execPath}' '${path.join(__dirname, '..', 'dist', 'index.js')}' show-phrase 2>'${errors}'`;
+  const r = spawnSync('script', ['-qec', command, '/dev/null'], {
+    env: { PATH: process.env.PATH ?? '', HOME: home },
+    encoding: 'utf-8',
+    timeout: 60_000,
+  });
+  expect(r.status).toBe(0);
+  expect(r.stdout.replace(/\r/g, '')).toBe(`${PHRASE}\n`);
+  expect(fs.readFileSync(errors, 'utf-8')).not.toContain('abandon');
+}, 90_000);
 
 test('the built command with a piped output prints nothing of the phrase and exits 1', () => {
   const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'dist', 'index.js'), 'show-phrase'], {

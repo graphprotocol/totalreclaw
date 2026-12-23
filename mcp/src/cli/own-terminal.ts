@@ -23,10 +23,24 @@ export interface Terminal {
   stdout: { isTTY?: boolean };
 }
 
+export interface Refusal {
+  cause: string;
+  wayOut: string;
+}
+
 /** Why this is not the user's own terminal, or undefined when it is. */
-export function notOwnTerminal({ env, stdin, stdout }: Terminal): string | undefined {
-  if (AGENT_SHELL_MARKERS.some((name) => env[name] !== undefined)) {
-    return 'a coding agent or OpenClaw started this shell';
+export function notOwnTerminal({ env, stdin, stdout }: Terminal): Refusal | undefined {
+  const marker = AGENT_SHELL_MARKERS.find((name) => env[name] !== undefined);
+  if (marker) {
+    return {
+      cause: `the variable ${marker} says that a coding agent or OpenClaw started this shell`,
+      // A terminal opened from such a program inherits the variable.
+      wayOut: 'Open a terminal outside that program and run it there.',
+    };
   }
-  return stdin.isTTY === true && stdout.isTTY === true ? undefined : 'input or output is not a terminal here';
+  if (stdin.isTTY === true && stdout.isTTY === true) return undefined;
+  return {
+    cause: 'input or output is not a terminal here',
+    wayOut: 'Run it in a terminal that you opened yourself and do not pipe it. On Windows use PowerShell or Windows Terminal.',
+  };
 }

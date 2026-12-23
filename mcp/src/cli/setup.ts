@@ -234,12 +234,11 @@ export async function runSetup(
   terminal: Terminal = { env: process.env, stdin: process.stdin, stdout: process.stdout },
 ): Promise<void> {
   // The wizard prints a new phrase and echoes a typed one (#984).
-  const cause = notOwnTerminal(terminal);
-  if (cause) {
+  const refusal = notOwnTerminal(terminal);
+  if (refusal) {
     console.error(
-      `setup works only in your own terminal: ${cause}, so nothing was done. ` +
-        'Run it in a terminal that you opened yourself, or pair in the browser instead: ' +
-        'ask your agent to set up TotalReclaw (totalreclaw_pair).',
+      `setup works only in your own terminal: ${refusal.cause}, so nothing was done. ${refusal.wayOut} ` +
+        'Or pair in the browser instead: ask your agent to set up TotalReclaw (totalreclaw_pair).',
     );
     process.exitCode = 1;
     return;
@@ -349,7 +348,7 @@ export async function runSetup(
     } else if (copies.length > 0) {
       console.log('\nCopies of old credentials files are kept at:');
       for (const copy of copies) console.log(`  ${copy}`);
-      console.log('They can hold another recovery phrase in plain text. Delete them when you no longer need them.');
+      console.log('They can hold another recovery phrase in plain text. Delete one only when you have its phrase written down.');
     }
     console.log(`\nCredentials saved to ${CREDENTIALS_PATH}`);
     console.log('(Recovery phrase saved securely in credentials.json with owner-only permissions.)');
