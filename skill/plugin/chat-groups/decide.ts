@@ -137,7 +137,7 @@ export async function memoryAllowed(turn: TurnContext, lookups: Lookups): Promis
 
 /** The platform an address names itself, as in `telegram:-100`. */
 function addressPlatform(chat: string): string | undefined {
-  const named = /^([a-z0-9_-]+):./.exec(chat)?.[1];
+  const named = /^([a-z][a-z0-9_-]*):./.exec(chat)?.[1];
   return named && !ADDRESS_WORDS.test(`${named}:`) && named !== 'agent' && named !== 'user' ? named : undefined;
 }
 
