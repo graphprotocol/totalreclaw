@@ -59,6 +59,7 @@ import {
   generateQueryBlindIndices,
   generateContentFingerprint,
 } from './subgraph/crypto.js';
+import { isDerivablePhrase, type PhraseWarning } from './subgraph/phrase.js';
 import { LSHHasher } from './subgraph/lsh.js';
 import { generateEmbedding, getEmbeddingDims } from './subgraph/embedding.js';
 import {
@@ -417,6 +418,8 @@ interface SubgraphState {
    */
   credentialKind: 'mnemonic' | 'bundle';
   mnemonic?: string;
+  /** Fixed codes about the stored phrase, for `totalreclaw_status` (#926). Never derived from its words. */
+  phraseWarnings?: PhraseWarning[];
   /** Bundle-mode signing key — `bundle.signing.private_key`, hex, no `0x`. */
   ownerPrivateKeyHex?: string;
   authKey: Buffer;
@@ -562,18 +565,17 @@ let subgraphState: SubgraphState | null = null;
 function detectServerMode(mnemonic: string | undefined): ServerMode {
   if (!mnemonic) return 'unconfigured';
   if (process.env.TOTALRECLAW_SELF_HOSTED === 'true') return 'http';
-  const words = mnemonic.split(/\s+/);
-  if (words.length !== 12 && words.length !== 24) return 'unconfigured';
-  const allWordsValid = words.every((w: string) => wordlist.includes(w));
-  if (!validateMnemonic(mnemonic, wordlist) && !allWordsValid) return 'unconfigured';
-  return 'subgraph';
+  return isDerivablePhrase(mnemonic.trim()) ? 'subgraph' : 'unconfigured';
 }
 
 /**
  * Initialize subgraph state from the BIP-39 mnemonic.
  * Derives all cryptographic keys and creates the LSH hasher.
  */
-async function initSubgraphState(mnemonic: string): Promise<SubgraphState> {
+async function initSubgraphState(
+  mnemonic: string,
+  phraseWarning?: PhraseWarning,
+): Promise<SubgraphState> {
   const { authKey, encryptionKey, dedupKey, salt } = deriveKeys(mnemonic);
 
   // Derive LSH seed and create hasher
@@ -642,6 +644,7 @@ async function initSubgraphState(mnemonic: string): Promise<SubgraphState> {
     mode: 'subgraph',
     credentialKind: 'mnemonic',
     mnemonic,
+    phraseWarnings: phraseWarning ? [phraseWarning] : [],
     authKey,
     encryptionKey,
     dedupKey,
@@ -845,7 +848,13 @@ interface StoredCredentials {
 async function loadCredentials(path: string): Promise<{ userId: string; salt: Buffer }> {
   const fs = await import('fs/promises');
   const fileContents = await fs.readFile(path, 'utf-8');
-  const parsed = JSON.parse(fileContents) as StoredCredentials;
+  let parsed: StoredCredentials;
+  try {
+    parsed = JSON.parse(fileContents) as StoredCredentials;
+  } catch {
+    // A fixed message: no part of the file goes into an error (#926).
+    throw new Error(`The credentials file at ${path} is not valid JSON.`);
+  }
   return {
     userId: parsed.userId,
     salt: Buffer.from(parsed.salt, 'hex'),
@@ -2379,7 +2388,10 @@ async function statusHandler(args: unknown): Promise<ToolResponse> {
       (args as Record<string, unknown>)?.wallet_address ||
       subgraphState?.smartAccountAddress,
   };
-  const statusResult = await handleStatus({ serverUrl: SERVER_URL, authKeyHex }, enrichedArgs);
+  const statusResult = await handleStatus(
+    { serverUrl: SERVER_URL, authKeyHex, phraseWarnings: subgraphState?.phraseWarnings },
+    enrichedArgs,
+  );
 
   // Cache billing features for candidate-pool sizing. handleStatus stores the
   // raw response; extract max_candidate_pool from it.
@@ -2498,7 +2510,7 @@ const credentialActivator = createCredentialActivator<SubgraphState>({
   isSelfHosted: () => process.env.TOTALRECLAW_SELF_HOSTED === 'true',
   resolveCredential: () => resolveManagedCredential(),
   initFromBundle: (bundle) => initSubgraphStateFromBundle(bundle),
-  initFromMnemonic: (mnemonic) => initSubgraphState(mnemonic),
+  initFromMnemonic: (mnemonic, phraseWarning) => initSubgraphState(mnemonic, phraseWarning),
   isUsableMnemonic: (mnemonic) => detectServerMode(mnemonic) === 'subgraph',
   ownerAddress: (state) => state.smartAccountAddress,
   getState: () => subgraphState,
