@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs'; import path from 'node:path'; import { randomUUID } from 'node:crypto';
-import { PHRASE, TMP } from './forget-curation-env.js';
+import { PHRASE, TMP } from './forget-curation-env.test.js';
 const { createForgetOp, guardCuration } = await import('./forget-op.js');
 const { RecentWrites } = await import('../forget/recent-writes.js');
 const { buildForgetDeps, submitAsOne } = await import('./forget-deps.js');

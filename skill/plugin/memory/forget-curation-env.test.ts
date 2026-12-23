@@ -1,6 +1,7 @@
 /**
  * Environment of forget-curation-unit.test.ts: a temporary home, a fake relay
  * address and the public test phrase. Import it before any plugin module.
+ * Named `.test.ts` so that it stays out of the build and the package.
  */
 import fs from 'node:fs';
 import os from 'node:os';
