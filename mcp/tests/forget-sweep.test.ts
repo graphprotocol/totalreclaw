@@ -1029,6 +1029,15 @@ describe('a cleaned summary that is also in remaining (#934)', () => {
     expect(out).toMatchObject({ reason: 'write_failed', remaining_count: 2 });
   });
 
+  test('cleaned by an earlier forget, batch refused: the old id with the old text, once', async () => {
+    const f = fake([...vault(), row('n-clean', successor())], { core: both, results: [rpcError()] });
+    const out = await forget(f, { id: 'a-target' });
+    // The batch only removed the old one: no second copy was sent.
+    expect(f.submits[0].map((p) => p.id)).not.toContain('new-1');
+    expect(listed(out)).toEqual([['b-copy', SCUBA], ['d-crystal', OLD]]);
+    expect(out).toMatchObject({ reason: 'write_failed', remaining_count: 2, rewritten: [] });
+  });
+
   test('its cleaned copy is under way: listed once, with the text it still has', async () => {
     const f = fake(vault(), { core: both });
     f.pending = [row('n-maybe', successor())];
