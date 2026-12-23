@@ -335,6 +335,25 @@ def _ends_in_abbreviation(part: str) -> bool:
     return last.lower() in _ABBREVIATIONS or re.fullmatch(r"[A-Z]\.", last) is not None
 
 
+def _merge_abbreviations(pieces: Sequence[str]) -> list[str]:
+    """Merge a fragment that ends mid-abbreviation or on an initial ("Dr.",
+    "p.m.", "J.") into the next piece, so "We met Dr. Smith at 5 p.m.
+    yesterday." stays one unit and does not eat the unit cap."""
+    merged: list[str] = []
+    carry = ""
+    for part in pieces:
+        part = part.strip()
+        if not part:
+            continue
+        part = f"{carry} {part}".strip() if carry else part
+        carry = part if _ends_in_abbreviation(part) else ""
+        if not carry:
+            merged.append(part)
+    if carry:
+        merged.append(carry)
+    return merged
+
+
 def check_units(text: str) -> list[str]:
     """Sentence units of a compound *text* for the forget check (internal#833).
 
@@ -349,25 +368,51 @@ def check_units(text: str) -> list[str]:
     """
     if not isinstance(text, str) or not text.strip():
         return []
-    # Merge a fragment that ends mid-abbreviation or on an initial ("Dr.",
-    # "p.m.", "J.") into the next piece, so "We met Dr. Smith at 5 p.m.
-    # yesterday." stays one unit and does not eat the unit cap.
-    merged: list[str] = []
-    carry = ""
-    for part in _UNIT_SPLIT_RE.split(text.strip()):
-        part = part.strip()
-        if not part:
-            continue
-        part = f"{carry} {part}".strip() if carry else part
-        carry = part if _ends_in_abbreviation(part) else ""
-        if not carry:
-            merged.append(part)
-    if carry:
-        merged.append(carry)
+    merged = _merge_abbreviations(_UNIT_SPLIT_RE.split(text.strip()))
     units = [p for p in merged if _tokens_and_anchors(p)[0]]
     if len(units) < 2:
         return []
     return units[:MAX_CHECK_UNITS]
+
+
+#: Where a sentence splits into parts for :func:`check_parts`.
+_PART_SPLIT_RE = re.compile(
+    r"(?<=[.!?;])\s+|\s+\u2014\s+|,\s+"
+    r"|\s+(?=(?:and|but|while|because|after|before|since|so|which|who|when)\s)",
+    re.IGNORECASE,
+)
+#: Joining words at the start of a part.
+_PART_LEAD_RE = re.compile(
+    r"^(?:(?:and|but|while|because|after|before|since|so|which|who|when)\s+)+", re.IGNORECASE
+)
+#: Most parts :func:`check_parts` returns.
+MAX_CHECK_PARTS = 8
+
+
+def check_parts(text: str) -> list[str]:
+    """Parts of a sentence, only to find which forgotten facts *text* is close to.
+
+    One long sentence can restate a forgotten fact and add something else
+    ("User starts the day with a flat white and was comparing coffee prices"):
+    the rest lowers the cosine of the whole text below the judge's floor. A part
+    is a search key, never a verdict: the judge reads the whole text. A part that
+    lost its subject gets "User" back ("and does not eat meat"). Parts with fewer
+    than 2 content tokens are dropped. Returns ``[]`` unless *text* splits, and
+    at most ``MAX_CHECK_PARTS`` (the first ones). The joining words are English;
+    other languages split at commas and sentence ends only.
+    """
+    if not isinstance(text, str) or not text.strip():
+        return []
+    pieces = _merge_abbreviations(_PART_SPLIT_RE.split(text.strip()))
+    if len(pieces) < 2:
+        return []
+    parts = []
+    for piece in pieces:
+        part = _PART_LEAD_RE.sub("", piece)
+        if len(_tokens_and_anchors(part)[0]) < 2:
+            continue
+        parts.append(part if re.match(r"(?:the )?user\b", part, re.IGNORECASE) else f"User {part}")
+    return parts[:MAX_CHECK_PARTS]
 
 
 def match_forgotten_units(
