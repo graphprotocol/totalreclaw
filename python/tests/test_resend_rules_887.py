@@ -36,7 +36,7 @@ def _record(lost: list, **kw) -> userop._PendingRecord:
         ({}, False, True, False),                 # only with proof
         ({"resend_ok": False}, True, True, False),
         ({}, True, False, False),                 # nobody can sign
-        ({"accepted_at": 0.0}, True, True, False),  # older than a stale write
+        ({"accepted_at": userop._now() - userop.STALE_MAX_AGE_S - 1}, True, True, False),  # too old
     ],
     ids=["proven", "second-time", "no-proof", "not-resendable", "no-key", "too-old"],
 )
