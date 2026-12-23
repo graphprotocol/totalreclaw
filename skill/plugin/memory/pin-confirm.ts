@@ -23,7 +23,8 @@ export const PIN_REPLACE_MESSAGE = 'This memory is pinned. Replace it anyway?';
 const CATEGORY = 'pinned_replace';
 
 export class ConfirmationStore {
-  private tokens = new Map<string, { category: string; issuedAt: number; valueHash: Buffer }>();
+  private tokens = new Map<string, { category: string; issuedAt: number; turn: number; valueHash: Buffer }>();
+  private turns = 0;
   private readonly salt = randomBytes(32);
 
   constructor(private clock: () => number = () => Date.now()) {}
@@ -35,12 +36,24 @@ export class ConfirmationStore {
 
   issue(category: string, subject: string): string {
     const token = randomBytes(8).toString('hex');
-    this.tokens.set(token, { category, issuedAt: this.clock(), valueHash: this.hash(subject) });
+    this.tokens.set(token, {
+      category, issuedAt: this.clock(), turn: this.turns, valueHash: this.hash(subject),
+    });
     while (this.tokens.size > CONFIRM_TOKEN_MAX_LIVE) {
       const oldest = this.tokens.keys().next().value as string;
       this.tokens.delete(oldest);
     }
     return token;
+  }
+
+  /** A user turn started (`before_agent_start`). */
+  noteUserTurn(): void {
+    this.turns++;
+  }
+
+  /** True when no user turn started since `token` was issued. */
+  sameTurn(token: unknown): boolean {
+    return typeof token === 'string' && this.tokens.get(token)?.turn === this.turns;
   }
 
   /** `null` (token consumed) if valid, else the reject reason. */
@@ -90,5 +103,33 @@ export function pinReplaceConfirmation(
     next_step:
       'Relay message to the user and wait for their answer. Only if they confirm in a later message, ' +
       'call memory_save again with the same arguments and this confirm_token.',
+  };
+}
+
+export const PIN_FORGET_MESSAGE = 'This memory is pinned. Forget it anyway?';
+const FORGET_CATEGORY = 'pinned_forget';
+
+/**
+ * Like {@link pinReplaceConfirmation}, for a forget: the token also counts only
+ * after a new user turn. The count is per process.
+ */
+export function pinForgetConfirmation(
+  factId: string,
+  token: unknown,
+  store: ConfirmationStore = pinConfirmations,
+): PinConfirmationFields | null {
+  if (
+    typeof token === 'string' && token !== '' && !store.sameTurn(token)
+    && store.redeem(token, FORGET_CATEGORY, factId) === null
+  ) {
+    return null;
+  }
+  return {
+    confirmation_required: FORGET_CATEGORY,
+    message: PIN_FORGET_MESSAGE,
+    confirm_token: store.issue(FORGET_CATEGORY, factId),
+    next_step:
+      'Relay message to the user and wait for their answer. Only if they confirm in a later message, ' +
+      'call memory_forget again with the same memory_id and this confirm_token.',
   };
 }
