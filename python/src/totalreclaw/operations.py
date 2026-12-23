@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 import asyncio
 import base64
+import json
 import logging
 import re
 import uuid
@@ -348,6 +349,8 @@ async def store_fact(
     profile: str = "background",
     deadline_s: Optional[float] = None,
     on_lost: Optional[Callable[[list[str]], Any]] = None,
+    on_blob: Optional[Callable[[str, Optional[str], str], None]] = None,
+    write_id: Optional[str] = None,
 ) -> str:
     """Encrypt and store a fact on-chain via relay.
 
@@ -391,7 +394,7 @@ async def store_fact(
         )
 
     smart_account = wallet.smart_account
-    fact_id = str(uuid.uuid4())
+    fact_id = write_id or str(uuid.uuid4())
     timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
     # int -> 1-10 scale; float in (0, 1) -> legacy 0-1 scale (see
@@ -459,25 +462,36 @@ async def store_fact(
 
     protobuf_bytes = encode_fact_protobuf(payload)
 
+    if on_blob:  # before the send, so that a forget running now sees it (#934)
+        on_blob(fact_id, blob_plaintext, timestamp, pending=True)
     # Build and submit a proper ERC-4337 UserOperation
-    await build_and_send_userop(
-        sender=smart_account,
-        eoa_address=wallet.eoa_address,
-        eoa_private_key=wallet.eoa_private_key,
-        protobuf_payload=protobuf_bytes,
-        relay_url=relay.relay_url,
-        auth_key_hex=relay.auth_key_hex or "",
-        wallet_address=smart_account,
-        chain_id=wallet.chain_id,
-        client_id=relay.client_id,
-        session_id=relay.session_id,
-        data_edge_address=data_edge_address,
-        confirm=confirm,
-        profile=profile,
-        deadline_s=deadline_s,
-        fact_ids=[fact_id],
-        on_lost=on_lost,
-    )
+    try:
+        await build_and_send_userop(
+            sender=smart_account,
+            eoa_address=wallet.eoa_address,
+            eoa_private_key=wallet.eoa_private_key,
+            protobuf_payload=protobuf_bytes,
+            relay_url=relay.relay_url,
+            auth_key_hex=relay.auth_key_hex or "",
+            wallet_address=smart_account,
+            chain_id=wallet.chain_id,
+            client_id=relay.client_id,
+            session_id=relay.session_id,
+            data_edge_address=data_edge_address,
+            confirm=confirm,
+            profile=profile,
+            deadline_s=deadline_s,
+            fact_ids=[fact_id],
+            on_lost=on_lost,
+        )
+    except (UserOpAmbiguousError, asyncio.CancelledError):
+        raise  # may be stored
+    except BaseException:
+        if on_blob:
+            on_blob(fact_id, None, "")
+        raise
+    if on_blob:
+        on_blob(fact_id, blob_plaintext, timestamp)
 
     return fact_id
 
@@ -734,6 +748,7 @@ async def store_fact_batch(
     profile: str = "background",
     deadline_s: Optional[float] = None,
     on_lost: Optional[Callable[[list[str]], Any]] = None,
+    on_blob: Optional[Callable[[str, Optional[str], str], None]] = None,
 ) -> list[str]:
     """Encrypt and store N facts in a single batched on-chain UserOp.
 
@@ -814,6 +829,7 @@ async def store_fact_batch(
 
     fact_ids: list[str] = []
     protobuf_payloads: list[bytes] = []
+    written: list[tuple[str, str]] = []  # (id, blob) handed to on_blob
 
     for idx, raw in enumerate(facts):
         if not isinstance(raw, dict):
@@ -831,7 +847,7 @@ async def store_fact_batch(
         # ``store_fact``'s coercion logic.
         importance_int = normalize_importance(importance_raw)
 
-        fact_id = str(uuid.uuid4())
+        fact_id = raw.get("_write_id") or str(uuid.uuid4())
         fact_ids.append(fact_id)
 
         embedding = raw.get("embedding")
@@ -908,26 +924,39 @@ async def store_fact_batch(
         )
 
         protobuf_payloads.append(encode_fact_protobuf(payload))
+        if on_blob:  # before the send, so that a forget running now sees it (#934)
+            on_blob(fact_id, blob_plaintext, shared_timestamp, pending=True)
+            written.append((fact_id, blob_plaintext))
 
     # One UserOp for all N facts — ~8s regardless of N, vs 15 × ~4s
     # sequential = 60s for the single-fact path.
-    await build_and_send_userop_batch(
-        sender=smart_account,
-        eoa_address=wallet.eoa_address,
-        eoa_private_key=wallet.eoa_private_key,
-        protobuf_payloads=protobuf_payloads,
-        relay_url=relay.relay_url,
-        auth_key_hex=relay.auth_key_hex or "",
-        wallet_address=smart_account,
-        chain_id=wallet.chain_id,
-        client_id=relay.client_id,
-        session_id=relay.session_id,
-        data_edge_address=data_edge_address,
-        profile=profile,
-        deadline_s=deadline_s,
-        fact_ids=list(fact_ids),
-        on_lost=on_lost,
-    )
+    try:
+        await build_and_send_userop_batch(
+            sender=smart_account,
+            eoa_address=wallet.eoa_address,
+            eoa_private_key=wallet.eoa_private_key,
+            protobuf_payloads=protobuf_payloads,
+            relay_url=relay.relay_url,
+            auth_key_hex=relay.auth_key_hex or "",
+            wallet_address=smart_account,
+            chain_id=wallet.chain_id,
+            client_id=relay.client_id,
+            session_id=relay.session_id,
+            data_edge_address=data_edge_address,
+            profile=profile,
+            deadline_s=deadline_s,
+            fact_ids=list(fact_ids),
+            on_lost=on_lost,
+        )
+    except (UserOpAmbiguousError, asyncio.CancelledError):
+        raise  # may be stored
+    except BaseException:
+        if on_blob:
+            for fact_id in fact_ids:
+                on_blob(fact_id, None, "")
+        raise
+    for fact_id, blob_plaintext in written:
+        on_blob(fact_id, blob_plaintext, shared_timestamp)
 
     return fact_ids
 
@@ -1869,6 +1898,50 @@ class _ProjectedFact:
             setattr(self, k, kwargs.get(k))
 
 
+_FORGOTTEN_REFUSAL = "This memory was forgotten or replaced. Nothing was changed."
+
+
+def _on_forgotten_list(ledger: Any, old_id: str, blob: str) -> bool:
+    """``old_id``, or what its copy would hold, is on the forget list."""
+    from .forget_guard import ForgetLedger
+
+    if not isinstance(ledger, ForgetLedger):
+        return False
+    entries = ledger.entries()
+    if not entries:
+        return False
+    if any(e.get("id") == old_id for e in entries):
+        return True
+    try:
+        from totalreclaw_core import rows_hits
+
+        return bool(json.loads(rows_hits(
+            json.dumps([{"id": old_id, "blob": blob}]), json.dumps(entries)
+        )))
+    except Exception as e:  # not copied
+        logger.warning("forget check of a rewrite failed (%s)", type(e).__name__)
+        return True
+
+
+def refuse_if_forgotten(
+    recent: Any, old_id: str, new_id: str, blob: str, timestamp: str
+) -> Optional[dict]:
+    """A rewrite (pin / unpin / retype / set_scope) copies ``old_id`` to
+    ``new_id``. Register the copy first, then refuse when a forget is removing
+    the old row, so that one of the two always sees the other (#934). A row
+    that holds what is on the forget list is not copied either.
+    ``recent`` is the client's ``RecentWriteLedger``."""
+    if recent is None:
+        return None
+    recent.record_blob(new_id, blob, timestamp, pending=True)
+    if not recent.is_forgetting(old_id) and not _on_forgotten_list(
+        getattr(recent, "forget_list", None), old_id, blob
+    ):
+        return None
+    recent.record_blob(new_id, None)
+    return {"success": False, "fact_id": old_id, "error": _FORGOTTEN_REFUSAL}
+
+
 async def _change_claim_status(
     fact_id: str,
     target_status: str,
@@ -1883,6 +1956,7 @@ async def _change_claim_status(
     data_edge_address: Optional[str] = None,
     profile: str = "background",
     deadline_s: Optional[float] = None,
+    recent: Any = None,
 ) -> dict:
     """Shared implementation for ``pin_fact`` / ``unpin_fact``.
 
@@ -2155,21 +2229,35 @@ async def _change_claim_status(
     tombstone_bytes = encode_tombstone_protobuf(fact_id, owner)
     new_protobuf = encode_fact_protobuf(payload)
 
-    await build_and_send_userop_batch(
-        sender=smart_account,
-        eoa_address=eoa_address,
-        eoa_private_key=eoa_private_key,
-        protobuf_payloads=[tombstone_bytes, new_protobuf],
-        relay_url=relay.relay_url,
-        auth_key_hex=relay.auth_key_hex or "",
-        wallet_address=smart_account,
-        chain_id=chain_id,
-        client_id=relay.client_id,
-        session_id=relay.session_id,
-        data_edge_address=data_edge_address,
-        profile=profile,
-        deadline_s=deadline_s,
-    )
+    refused = refuse_if_forgotten(recent, fact_id, new_fact_id, new_blob_plaintext, timestamp)
+    if refused:
+        return refused
+
+    try:
+        await build_and_send_userop_batch(
+            sender=smart_account,
+            eoa_address=eoa_address,
+            eoa_private_key=eoa_private_key,
+            protobuf_payloads=[tombstone_bytes, new_protobuf],
+            relay_url=relay.relay_url,
+            auth_key_hex=relay.auth_key_hex or "",
+            wallet_address=smart_account,
+            chain_id=chain_id,
+            client_id=relay.client_id,
+            session_id=relay.session_id,
+            data_edge_address=data_edge_address,
+            profile=profile,
+            deadline_s=deadline_s,
+            fact_ids=[new_fact_id],
+        )
+    except (UserOpAmbiguousError, asyncio.CancelledError):
+        raise  # may be stored
+    except BaseException:
+        if recent is not None:
+            recent.record_blob(new_fact_id, None)
+        raise
+    if recent is not None:
+        recent.record_blob(new_fact_id, new_blob_plaintext, timestamp)
 
     # Read-after-write: poll the subgraph until the new (pinned/unpinned)
     # fact id is indexed and active. On timeout we still report success
@@ -2207,6 +2295,7 @@ async def pin_fact(
     data_edge_address: Optional[str] = None,
     profile: str = "background",
     deadline_s: Optional[float] = None,
+    recent: Any = None,
 ) -> dict:
     """Pin a claim so auto-resolution cannot supersede it.
 
@@ -2263,6 +2352,7 @@ async def pin_fact(
         data_edge_address=data_edge_address,
         profile=profile,
         deadline_s=deadline_s,
+        recent=recent,
     )
 
 
@@ -2279,6 +2369,7 @@ async def unpin_fact(
     data_edge_address: Optional[str] = None,
     profile: str = "background",
     deadline_s: Optional[float] = None,
+    recent: Any = None,
 ) -> dict:
     """Inverse of :func:`pin_fact` — move a pinned claim back to ``active``.
 
@@ -2300,6 +2391,7 @@ async def unpin_fact(
         data_edge_address=data_edge_address,
         profile=profile,
         deadline_s=deadline_s,
+        recent=recent,
     )
 
 

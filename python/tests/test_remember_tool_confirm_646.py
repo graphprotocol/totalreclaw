@@ -64,9 +64,10 @@ async def test_pin_forget_use_the_interactive_profile(monkeypatch):
 
     monkeypatch.setattr(pc, "pinned_change_notice", AsyncMock(return_value=None))
     state, client = _state()
-    client.forget = AsyncMock(return_value={"success": True, "fact_id": "f"})
+    client.complete_forget = AsyncMock(return_value={"deleted": True, "fact_id": "f"})
     client.pin_fact = AsyncMock(return_value={"success": True, "fact_id": "f2"})
     await tools.forget({"fact_id": "f"}, state)
-    assert client.forget.await_args.kwargs["profile"] == "interactive"
+    # The forget sets the interactive profile itself (test_complete_forget_934).
+    client.complete_forget.assert_awaited_once()
     await tools.pin({"fact_id": "f"}, state)
     assert client.pin_fact.await_args.kwargs["profile"] == "interactive"

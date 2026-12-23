@@ -4,7 +4,7 @@
  * Covers:
  *   - mode=generate creates credentials.json + state.json with mode 0600
  *   - mode=generate JSON result omits the phrase by default
- *   - emitPhrase=true includes phrase (deprecation path)
+ *   - no input and no CLI flag puts the phrase in the result (#984)
  *   - mode=restore with a valid 12-word phrase writes credentials
  *   - mode=restore with an invalid phrase returns error=invalid-phrase
  *   - mode=restore without a phrase returns error=missing-phrase
@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { runNonInteractiveOnboard } from './onboarding-cli.js';
+import { registerOnboardingCli, runNonInteractiveOnboard } from './onboarding-cli.js';
 
 let passed = 0;
 let failed = 0;
@@ -97,7 +97,7 @@ const INVALID_PHRASE_BAD_CHECKSUM =
 }
 
 // ---------------------------------------------------------------------------
-// emitPhrase=true returns the phrase
+// #984: the phrase is never part of the result, whatever the caller passes
 // ---------------------------------------------------------------------------
 
 {
@@ -106,13 +106,34 @@ const INVALID_PHRASE_BAD_CHECKSUM =
     credentialsPath: t.credentialsPath,
     statePath: t.statePath,
     mode: 'generate',
-    emitPhrase: true,
+    generateMnemonic: () => VALID_PHRASE,
+    ...({ emitPhrase: true } as object),
   });
-  assert(result.ok === true, 'emit-phrase: ok=true');
-  assert(
-    typeof result.mnemonic === 'string' && result.mnemonic.trim().split(/\s+/).length === 12,
-    'emit-phrase: mnemonic included in payload',
-  );
+  assert(result.ok === true, 'no-emit: ok=true');
+  assert(!('mnemonic' in result), 'no-emit: no mnemonic key in the result');
+  assert(!JSON.stringify(result).includes('abandon'), 'no-emit: no phrase word in the result');
+}
+
+{
+  const declared: string[] = [];
+  const command: Record<string, unknown> = {};
+  command.command = () => command;
+  command.description = () => command;
+  command.option = (flags: string) => {
+    declared.push(flags);
+    return command;
+  };
+  command.requiredOption = command.option;
+  command.action = () => command;
+  command.argument = () => command;
+  const t = mkTmp();
+  registerOnboardingCli(command as unknown as import('commander').Command, {
+    credentialsPath: t.credentialsPath,
+    statePath: t.statePath,
+    logger: { info: () => {}, warn: () => {}, error: () => {} },
+  });
+  assert(declared.some((f) => f.startsWith('--pair-only')), 'cli: --pair-only is declared');
+  assert(!declared.some((f) => f.includes('emit-phrase')), 'cli: --emit-phrase is not declared');
 }
 
 // ---------------------------------------------------------------------------

@@ -83,8 +83,8 @@ from .lsh import LSHHasher
 from .protobuf import FactPayload, encode_fact_protobuf, encode_tombstone_protobuf
 from .fact_ids import own_payload_id
 from .relay import RelayClient
-from .userop import build_and_send_userop_batch
-from .operations import _fetch_fact_by_id, live_decay_score
+from .userop import UserOpAmbiguousError, build_and_send_userop_batch
+from .operations import _fetch_fact_by_id, live_decay_score, refuse_if_forgotten
 
 logger = logging.getLogger(__name__)
 
@@ -301,6 +301,7 @@ async def _rewrite_with_mutation(
     data_edge_address: Optional[str] = None,
     profile: str = "background",
     deadline_s: Optional[float] = None,
+    recent: Any = None,
 ) -> dict:
     """Shared write path for retype + set_scope.
 
@@ -498,6 +499,10 @@ async def _rewrite_with_mutation(
     tombstone_bytes = encode_tombstone_protobuf(fact_id, owner)
     new_protobuf = encode_fact_protobuf(new_payload)
 
+    refused = refuse_if_forgotten(recent, fact_id, new_fact_id, new_blob_plaintext, timestamp)
+    if refused:
+        return refused
+
     try:
         tx_hash = await build_and_send_userop_batch(
             sender=smart_account,
@@ -513,13 +518,18 @@ async def _rewrite_with_mutation(
             data_edge_address=data_edge_address,
             profile=profile,
             deadline_s=deadline_s,
+            fact_ids=[new_fact_id],
         )
     except Exception as exc:
+        if recent is not None and not isinstance(exc, UserOpAmbiguousError):
+            recent.record_blob(new_fact_id, None)
         return {
             "success": False,
             "fact_id": fact_id,
             "error": f"Failed to submit retype/rescope batch: {exc}",
         }
+    if recent is not None:
+        recent.record_blob(new_fact_id, new_blob_plaintext, timestamp)
 
     # 7. Read-after-write — best-effort; missing PyO3 bindings or timeout
     # surface as ``partial: True``, never as a hard failure.
@@ -567,6 +577,7 @@ async def execute_retype(
     data_edge_address: Optional[str] = None,
     profile: str = "background",
     deadline_s: Optional[float] = None,
+    recent: Any = None,
 ) -> dict:
     """Re-type an existing memory.
 
@@ -602,6 +613,7 @@ async def execute_retype(
         data_edge_address=data_edge_address,
         profile=profile,
         deadline_s=deadline_s,
+        recent=recent,
         source_tag="python_retype",
     )
 
@@ -620,6 +632,7 @@ async def execute_set_scope(
     data_edge_address: Optional[str] = None,
     profile: str = "background",
     deadline_s: Optional[float] = None,
+    recent: Any = None,
 ) -> dict:
     """Re-scope an existing memory.
 
@@ -652,6 +665,7 @@ async def execute_set_scope(
         data_edge_address=data_edge_address,
         profile=profile,
         deadline_s=deadline_s,
+        recent=recent,
         source_tag="python_set_scope",
     )
 

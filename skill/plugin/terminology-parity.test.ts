@@ -87,12 +87,6 @@ const ALLOWLIST: Array<{ file: string; allow: string[] }> = [
     allow: ['mnemonic'],
   },
   {
-    // generate-mnemonic.ts is a tiny utility whose only export is a named
-    // function — any string literal here is the function's brand.
-    file: 'generate-mnemonic.ts',
-    allow: ['mnemonic'],
-  },
-  {
     // Tool argument descriptions (OpenClaw tool schemas) use `mnemonic` as
     // the canonical key name. Users pass `mnemonic: "..."` to the
     // totalreclaw_setup tool; renaming the key is a breaking API change.

@@ -26,6 +26,8 @@ from totalreclaw.agent.extraction import ExtractedFact
 from totalreclaw.agent.loop_runner import run_sync
 from totalreclaw.crypto import encrypt, encrypt_embedding
 
+from .fakes.fake_dataedge import _decode
+
 TEST_MNEMONIC = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
 SA = "0x2c0cf74b2b76110708ca431796367779e3738250"
 PGB = "Inês proposed using PgBouncer for connection pooling on the Postgres database"
@@ -70,12 +72,22 @@ class Vault:
         }
 
     async def query_subgraph(self, query, variables):
+        if "lastId" in variables:  # the whole-vault read of a forget
+            ids = sorted(i for i, f in self.facts.items() if f["active"] and i > variables["lastId"])
+            return {"data": {"facts": [self.subgraph_fact(i) for i in ids]}}
         row = self.subgraph_fact(variables["ids"][0])
         return {"data": {"facts": [row] if row else []}}
 
     async def forget_fact(self, fact_id, *a, **kw):  # chain write
         self.facts[fact_id]["active"] = False
         return True
+
+    async def send_batch(self, *, protobuf_payloads, **kw):  # a forget's batch
+        for payload in protobuf_payloads:
+            fields = _decode(payload)
+            assert fields[6][0] < 0.3, "only tombstones are expected here"
+            await self.forget_fact(fields[1][0].decode())
+        return "0x" + "cd" * 32
 
     async def remember_batch(self, facts, source="python-client"):
         ids = []
@@ -115,6 +127,8 @@ def env(tmp_path, monkeypatch):
 
     patches = [
         patch("totalreclaw.client.forget_fact", new=vault.forget_fact),
+        patch("totalreclaw.forget_op.build_and_send_userop_batch", new=vault.send_batch),
+        patch("totalreclaw.confirm_indexed.confirm_indexed", new=AsyncMock(return_value=True)),
         patch("totalreclaw.embedding.get_embedding", new=fake_embedding),
         patch("totalreclaw.agent.lifecycle.detect_and_resolve_contradictions", new=passthrough),
         patch(
@@ -168,7 +182,7 @@ def test_605_restatement_from_session_search_is_not_restored(env):
     from totalreclaw.agent.lifecycle import auto_extract
 
     state, client, vault = env
-    assert _forget(state, "f1") == {"deleted": True, "fact_id": "f1"}
+    assert _forget(state, "f1")["complete"] is True
 
     state.add_message("user", "Did Inês propose anything about our database setup?")
     state.add_message("assistant", "Yes. Inês proposed putting PgBouncer in front of Postgres.")
@@ -662,7 +676,8 @@ def test_945_forget_says_when_the_list_was_not_written(env, monkeypatch):
 
     state, client, vault = env
     monkeypatch.setattr(local_files, "file_lock", _busy_lock)
-    assert "could not be saved" in _forget(state, "f2")["note"]
+    out = _forget(state, "f2")
+    assert out["reason"] == "ledger" and out["complete"] is False, out
 
 
 def test_945_remember_says_when_the_list_was_not_written(env, monkeypatch):
