@@ -607,9 +607,10 @@ def _vault(w: World, key: bytes, lag: float) -> dict[str, str]:
     return facts
 
 
+@pytest.mark.parametrize("between", ["same process", "restart"])
 @pytest.mark.parametrize("lag", [0, 30, 60, 120])
 def test_going_back_while_the_removal_is_unknown_never_empties_the_vault(
-    stack, monkeypatch, tmp_path, lag
+    stack, monkeypatch, tmp_path, lag, between
 ):
     """A is corrected to B, the removal of A has an unknown result, and the user
     goes back to A before the subgraph shows it. Whatever the timing, one of
@@ -622,35 +623,34 @@ def test_going_back_while_the_removal_is_unknown_never_empties_the_vault(
             w = World()
             VirtualClock(monkeypatch, w)
             _deploy(w)
-            client = TotalReclaw(mnemonic=TEST_MNEMONIC, wallet_address=SA)
-            client._ensure_address = AsyncMock()
-            client._ensure_registered = AsyncMock()
-            client._ensure_chain_id = AsyncMock(return_value=100)
-            client._chain_id_resolved, client._chain_id = True, 100
-            client._relay._relay_url = "http://relay.test"
-            key = client._keys.encryption_key
+            def new_client(w=w):
+                client = TotalReclaw(mnemonic=TEST_MNEMONIC, wallet_address=SA)
+                client._ensure_address = AsyncMock()
+                client._ensure_registered = AsyncMock()
+                client._ensure_chain_id = AsyncMock(return_value=100)
+                client._chain_id_resolved, client._chain_id = True, 100
+                client._relay._relay_url = "http://relay.test"
+                key = client._keys.encryption_key
+                def active(w=w, key=key):
+                    return _vault(w, key, lag)
+                async def recall(*a, active=active, **k):
+                    return [RerankerResult(id=i, text=t, cosine_sim=0.9) for i, t in active().items()]
+                async def state_of(fact_id, active=active):
+                    return {"active": fact_id in active(), "pinned": False}
+                async def confirmed(fact_id, relay, *, owner, expect="active", w=w, active=active, **k):
+                    for _ in range(8):
+                        if (fact_id in active()) is (expect == "active"):
+                            return True
+                        w.advance(4)
+                    return False
+                client.recall = recall
+                client.fetch_recent_facts = AsyncMock(return_value=[])
+                client.get_fact_pin_status = AsyncMock(return_value=False)
+                client.get_fact_state = state_of
+                monkeypatch.setattr("totalreclaw.confirm_indexed.confirm_indexed", confirmed)
+                return client, active
 
-            def active(w=w, key=key):
-                return _vault(w, key, lag)
-
-            async def recall(*a, active=active, **k):
-                return [RerankerResult(id=i, text=t, cosine_sim=0.9) for i, t in active().items()]
-
-            async def state_of(fact_id, active=active):
-                return {"active": fact_id in active(), "pinned": False}
-
-            async def confirmed(fact_id, relay, *, owner, expect="active", w=w, active=active, **k):
-                for _ in range(8):
-                    if (fact_id in active()) is (expect == "active"):
-                        return True
-                    w.advance(4)
-                return False
-
-            client.recall = recall
-            client.fetch_recent_facts = AsyncMock(return_value=[])
-            client.get_fact_pin_status = AsyncMock(return_value=False)
-            client.get_fact_state = state_of
-            monkeypatch.setattr("totalreclaw.confirm_indexed.confirm_indexed", confirmed)
+            client, active = new_client()
             state = MagicMock()
             state.get_client.return_value = client
             state.is_configured.return_value = True
@@ -677,6 +677,10 @@ def test_going_back_while_the_removal_is_unknown_never_empties_the_vault(
             w.before_send = [lambda world: None, second_send]
             new = call(NEW_LINE, replaces=old)["fact_id"]
             w.send_faults, w.status_lies = [], {}
+            if between == "restart":  # nothing in memory survives it
+                userop._reset_write_state_for_tests()
+                client, active = new_client()
+                state.get_client.return_value = client
             w.advance(wait)
             call(OLD_LINE, replaces=new)
             w.mine_delay = 6
@@ -689,3 +693,19 @@ def test_going_back_while_the_removal_is_unknown_never_empties_the_vault(
             if not active():
                 empty.append((wait, delay))
     assert empty == []
+
+
+@pytest.mark.asyncio
+async def test_a_match_this_process_did_not_write_keeps_the_old_memory(stack):
+    """After a restart nothing says whether a removal of the matched memory is
+    still on its way, so the old memory stays (#887)."""
+    w, client, state = stack
+    client.get_fact_state = AsyncMock(return_value={"active": True, "pinned": False})
+    out = json.loads(
+        await tools.remember({"text": OLD_LINE, "replaces": OTHER_ID}, state)
+    )
+    client.forget.assert_not_awaited()
+    assert out["stored"] is False and out["unconfirmed"] is True
+    assert "call totalreclaw_remember again" not in out["reason"]
+    assert f"totalreclaw_forget can remove {OTHER_ID}" in out["reason"]
+    assert "after a few minutes" in out["reason"]

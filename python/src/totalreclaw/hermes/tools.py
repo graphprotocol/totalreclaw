@@ -458,11 +458,25 @@ async def remember(
                 except Exception as e:  # noqa: BLE001
                     logger.debug("remember: new-entry lookup failed (%s)", type(e).__name__)
                     landed = False
-                # A fact whose own removal is not confirmed does not count,
-                # also when the vault still shows it: removing the old memory
-                # now could leave neither.
-                if ledger_for(client).removal_unsure(decision.match.fact_id):
-                    landed = False
+                # The vault showing it is not enough: its own removal may still
+                # be on the way, and removing the old memory now could leave
+                # neither. It counts only when this process wrote it and tried
+                # no removal of it that is unconfirmed. A restart knows neither.
+                ledger = ledger_for(client)
+                match_id = decision.match.fact_id
+                stays = match_id in {c["id"] for c in ledger.candidates()}
+                if landed and (not stays or ledger.removal_unsure(match_id)):
+                    return json.dumps({
+                        "stored": False,
+                        "unconfirmed": True,
+                        "reason": (
+                            "The new memory shows in the vault, but it is not "
+                            f"certain that it will stay there, so {replaces_id} "
+                            "was kept. Do not repeat this call. Only if "
+                            "totalreclaw_recall still shows both after a few "
+                            f"minutes, totalreclaw_forget can remove {replaces_id}."
+                        ),
+                    })
                 if landed:
                     _record_curated(decision.match.fact_id, "replaces")
                     out = json.loads(stopped)
