@@ -153,3 +153,17 @@ test('import: a JSON error does not quote the content', async () => {
   expect(out.errors[0].error).toContain('JSON parse error');
   expect(JSON.stringify(out)).not.toContain('MARKER');
 });
+
+test('debrief: a value at the length limit is checked before the cut', async () => {
+  // The cut at 512 characters would leave 14 of the 16 digits, which no longer read as a card.
+  const long = `${'x'.repeat(512 - 15)} 4111 1111 1111 1111`;
+  prepare = 'ready';
+  const out = await call(h.handleDebriefSubgraph, {
+    crystal: { narrative: 'User moved to Porto this week', key_outcomes: [long], session_id: 's' },
+  });
+  expect(out).toMatchObject({ removed_sensitive: 1 });
+  expect(prepared[prepared.length - 1]).not.toContain('4111');
+
+  const narrative = await call(h.handleDebriefSubgraph, { crystal: { narrative: long } });
+  expect(narrative).toMatchObject({ stored: false, blocked: 'sensitive' });
+});

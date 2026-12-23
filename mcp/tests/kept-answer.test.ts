@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import * as pii from '../src/pii';
 
 const OWNER = '0x1111111111111111111111111111111111111111';
 
@@ -142,4 +143,37 @@ test('one yes stores the same value once in one call', async () => {
   expect(out.results[0]).toMatchObject({ action: 'created' });
   expect(out.results[1]).toMatchObject({ success: false, blocked: 'sensitive' });
   expect(out.complete).toBe(false);
+});
+
+test('a second copy in other letter case or spacing asks', async () => {
+  const card = 'My card is 6011 1111 1111 1117';
+  const facts = [{ text: card }, { text: card.toUpperCase() }, { text: card.replace(/ is /, '  is ') }];
+  const asked = await remember({ facts });
+  const out = await remember({ facts, allow_sensitive: true, confirm_token: asked.results[0].confirm_token });
+  expect(out.results.filter((r: Answer) => r.action === 'created')).toHaveLength(1);
+  expect(mockSubmit).toHaveBeenCalledTimes(1);
+});
+
+test('two calls at the same time do not both use one yes', async () => {
+  const card = 'My card is 3782 822463 10005';
+  const asked = await remember({ fact: card });
+  const yes = { fact: card, allow_sensitive: true, confirm_token: asked.confirm_token };
+  mockSubmit.mockResolvedValueOnce({ txHash: '0xabcdef0123456789', success: false });
+  expect(await remember(yes)).toMatchObject({ success: false }); // Not stored: the yes is kept.
+  const [a, b] = await Promise.all([remember({ fact: card, allow_sensitive: true }), remember({ fact: card, allow_sensitive: true })]);
+  expect([a, b].filter((r) => r.action === 'created')).toHaveLength(1);
+  expect([a, b].filter((r) => r.blocked === 'sensitive')).toHaveLength(1);
+});
+
+test('an account change forgets every yes and every token', async () => {
+  const card = 'My card is 5105 1051 0510 5100';
+  const store = new pii.ConfirmationStore();
+  const token = store.issue('payment_card', card);
+  store.keep('payment_card', card);
+  store.clear();
+  expect(store.take('payment_card', card)).toBeUndefined();
+  expect(store.redeem(token, 'payment_card', card)).toBe('unknown_token');
+  const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.ts'), 'utf-8');
+  const reset = source.slice(source.indexOf('function resetPerAccountState('));
+  expect(reset.slice(0, reset.indexOf('\n}'))).toContain('confirmations.clear();');
 });

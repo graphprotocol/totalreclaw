@@ -351,7 +351,7 @@ describe('every stored field is checked, not only the text', () => {
 
   test('the managed handler checks the whole item', () => {
     const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.ts'), 'utf-8');
-    expect(src).toContain('screenExplicit(item, allowSensitive, confirmToken, confirmations, true, passedSensitive)');
+    expect(src).toContain('screenExplicit(item, allowSensitive, confirmToken, confirmations, true)');
   });
 });
 
@@ -409,7 +409,7 @@ describe('totalreclaw_debrief is checked too', () => {
     const [crystal, facts] = src.slice(start, src.indexOf('\n}\n', start)).split('Legacy facts array path');
     expect(crystal.indexOf('screenDebrief(narrative, crystalMetadata,')).toBeGreaterThan(0);
     expect(crystal.indexOf('screenDebrief(')).toBeLessThan(crystal.indexOf('prepareSummary('));
-    expect(crystal).toContain('metadata: screened.metadata,');
+    expect(crystal).toContain('Object.entries(screened.metadata)');
     expect(crystal).toContain('removed_sensitive: screened.removed, removed_categories: screened.categories');
     expect(facts.indexOf('blockedDebriefItem(')).toBeGreaterThan(0);
     expect(facts.indexOf('blockedDebriefItem(')).toBeLessThan(facts.indexOf('prepareSummary('));
@@ -474,44 +474,51 @@ describe('trajectory poller stores only allow verdicts', () => {
 });
 
 // A pinned `replaces` asks its own question after the sensitive one.
-test('a confirmed sensitive value passes again until it is stored', () => {
+test('a confirmed sensitive value passes again when nothing was sent', () => {
   let now = 0;
   const store = new pii.ConfirmationStore(() => now);
   const memory = { text: 'User card 4111 1111 1111 1111' };
-  const screen = (token?: unknown, keep = true) => pii.screenExplicit(memory, true, token, store, keep).notice;
-  const asked = screen();
+  const screen = (token?: unknown, keep = true) => pii.screenExplicit(memory, true, token, store, keep);
+  const asked = screen().notice!;
   now += pii.CONFIRM_TOKEN_MIN_AGE_MS;
-  expect(screen(asked!.confirm_token)).toBeNull();
-  expect(screen('the token of the pinned question')).toBeNull();
+  const passed = screen(asked.confirm_token);
+  expect(passed.notice).toBeNull();
+  // While it is in use, no second call passes on it.
+  expect(screen('another token').notice).not.toBeNull();
+  passed.putBack!();
   expect(pii.screenExplicit(memory, false, undefined, store, true).notice).not.toBeNull();
-  expect(screen(undefined, false)).not.toBeNull();
-  pii.sensitiveStored(memory, store);
-  expect(screen('the token of the pinned question')).not.toBeNull();
+  expect(screen(undefined, false).notice).not.toBeNull();
+  // Passed and not put back: the value is stored, so it asks again.
+  expect(screen('the token of the pinned question').notice).toBeNull();
+  expect(screen('the token of the pinned question').notice).not.toBeNull();
 });
 
 test('a kept confirmation ends after 30 minutes, and its use is logged without the text', () => {
   let now = 0;
   const store = new pii.ConfirmationStore(() => now);
   const memory = { text: 'User card 4111 1111 1111 1111' };
-  const screen = (token?: unknown) => pii.screenExplicit(memory, true, token, store, true).notice;
+  const screen = (token?: unknown) => pii.screenExplicit(memory, true, token, store, true);
   const log = jest.spyOn(console, 'error').mockImplementation(() => undefined);
-  const asked = screen();
+  const asked = screen().notice!;
   now += pii.CONFIRM_TOKEN_MIN_AGE_MS;
-  expect(screen(asked!.confirm_token)).toBeNull();
+  screen(asked.confirm_token).putBack!();
   log.mockClear();
   now += pii.CONFIRM_TOKEN_TTL_MS - 1;
-  expect(screen()).toBeNull();
+  const again = screen();
+  expect(again.notice).toBeNull();
   expect(log.mock.calls).toEqual([[
     '[pii] remember storing sensitive text on an earlier confirmation (category=payment_card)',
   ]]);
+  // Putting it back does not make it live longer.
+  again.putBack!();
   now += 1;
-  expect(screen()).not.toBeNull();
+  expect(screen().notice).not.toBeNull();
   log.mockRestore();
 });
 
 test('the managed handler uses up a confirmation when the memory is stored', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.ts'), 'utf-8');
-  expect(src).toContain('sensitiveStored(g.item);');
+  expect(src).toContain('putBacks.delete(g.item);');
 });
 
 describe('follow-up of the debrief check', () => {
@@ -581,17 +588,16 @@ describe('follow-up of the debrief check', () => {
 });
 
 // A pinned `replaces` asks its own question after the sensitive one.
-test('a confirmed sensitive value passes again until it is stored', () => {
+test('a confirmed value that was not sent passes again, and a sent one asks again', () => {
   let now = 0;
   const store = new pii.ConfirmationStore(() => now);
   const memory = { text: 'User card 4111 1111 1111 1111' };
-  const screen = (token?: unknown, keep = true) => pii.screenExplicit(memory, true, token, store, keep).notice;
-  const asked = screen();
+  const screen = (token?: unknown, keep = true) => pii.screenExplicit(memory, true, token, store, keep);
+  const asked = screen().notice;
   now += pii.CONFIRM_TOKEN_MIN_AGE_MS;
-  expect(screen(asked!.confirm_token)).toBeNull();
-  expect(screen('the token of the pinned question')).toBeNull();
-  expect(pii.screenExplicit(memory, false, undefined, store, true).notice).not.toBeNull();
-  expect(screen(undefined, false)).not.toBeNull();
-  pii.sensitiveStored(memory, store);
-  expect(screen('the token of the pinned question')).not.toBeNull();
+  const used = screen(asked!.confirm_token);
+  expect(used.notice).toBeNull();
+  used.putBack!(); // the call ended before the send
+  expect(screen('the token of the pinned question').notice).toBeNull(); // taken, not put back: sent
+  expect(screen('the token of the pinned question').notice).not.toBeNull();
 });

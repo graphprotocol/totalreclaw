@@ -143,7 +143,7 @@ import {
   readClaimFromBlob,
   blobIsPinned,
 } from './claims-helper.js';
-import { blockedDebriefItem, parseAllowSensitive, screenDebrief, screenExplicit, sensitiveStored, confirmations } from './pii.js';
+import { blockedDebriefItem, parseAllowSensitive, screenDebrief, screenExplicit, confirmations } from './pii.js';
 import { ForgottenGate, ForgottenList, checkWrite, mayForget, mustDrop } from './forget/guard.js';
 import { batchFailure, isForgotten, prepareSummary, removalFailure, reportBatches, sendFactGroups, submitRewrite, writeFailure, type FactGroup, type FactResult, type SummaryDeps, type WriteFailure } from './forget/write-path.js';
 
@@ -350,6 +350,7 @@ function resetPerAccountState(): void {
   recentWrites.clear();
   forgottenList.clear();
   forgottenGate.clear();
+  confirmations.clear();
   billingCache = null;
   billingFetchInProgress = false;
   resetLastBillingResponse();
@@ -984,6 +985,22 @@ async function handleRememberSubgraph(
   args: unknown,
   opts: { internalAuto?: boolean; onWriteFailure?: (failure: WriteFailure) => void } = {},
 ): Promise<{ content: Array<{ type: string; text: string }> }> {
+  // A yes for sensitive data is taken while this call uses it. What stays in
+  // this map when the call ends was not sent: its yes is put back.
+  const putBacks = new Map<object, () => void>();
+  try {
+    return await rememberSubgraph(state, args, opts, putBacks);
+  } finally {
+    for (const putBack of putBacks.values()) putBack();
+  }
+}
+
+async function rememberSubgraph(
+  state: SubgraphState,
+  args: unknown,
+  opts: { internalAuto?: boolean; onWriteFailure?: (failure: WriteFailure) => void },
+  putBacks: Map<object, () => void>,
+): Promise<{ content: Array<{ type: string; text: string }> }> {
   const input = args as Record<string, unknown>;
   // The trajectory poller (OpenClaw trajectory files, not the host) calls this
   // handler with an extraction batch: auto mode (core plan -> judge with the
@@ -1096,7 +1113,6 @@ async function handleRememberSubgraph(
   // so everything arriving here is an explicit tool call.
   const allowSensitive = parseAllowSensitive(input?.allow_sensitive);
   const confirmToken = input?.confirm_token;
-  const passedSensitive = new Set<string>();
   const blockedResults: Array<{ index: number; result: Record<string, unknown> }> = [];
   const screenedItems: typeof textsToStore = [];
   // #934: what this process forgot must not come back. The explicit path asks
@@ -1120,7 +1136,8 @@ async function handleRememberSubgraph(
       }
       forgetState.set(item, verdict);
     }
-    const screened = screenExplicit(item, allowSensitive, confirmToken, confirmations, true, passedSensitive);
+    const screened = screenExplicit(item, allowSensitive, confirmToken, confirmations, true);
+    if (screened.putBack) putBacks.set(item, screened.putBack);
     if (screened.notice) {
       blockedResults.push({ index: itemIndex, result: { success: false, fact_id: '', action: 'skipped', ...screened.notice } });
     } else {
@@ -1596,7 +1613,7 @@ async function handleRememberSubgraph(
       dropped: drop,
       stored: (g) => {
         forgottenGate.stored(g.item.text, g.item.reasoning);
-        sensitiveStored(g.item);
+        putBacks.delete(g.item);
       },
       send: (keep, blocked) =>
         sendTracked(
@@ -1608,7 +1625,7 @@ async function handleRememberSubgraph(
     });
     if (out) {
       // Sent without a clear answer: it may be stored, so a kept yes is used up.
-      for (const g of out.unknown) sensitiveStored(g.item);
+      for (const g of out.unknown) putBacks.delete(g.item);
       // The whole call refused for the quota: the same answer as for one operation.
       if (out.batches.length === 0) rethrowIfQuota(out.error);
       const report = reportBatches({ out, meta: metaOf, index: inputIndex, notWritten });
@@ -1641,7 +1658,7 @@ async function handleRememberSubgraph(
     opts.onWriteFailure?.(writeFailure(error));
     const status = submitOutcome(error) === 'refused' ? 'not_stored' : 'unconfirmed';
     if (status === 'unconfirmed') {
-      for (const g of factGroups) sensitiveStored(g.item);
+      for (const g of factGroups) putBacks.delete(g.item);
     }
     for (const meta of pendingFactMeta) {
       const index = factGroups.find((g) => g.factId === meta.factId)?.item.position;
@@ -1714,9 +1731,11 @@ async function handleDebriefSubgraph(
   const allowSensitive = parseAllowSensitive(input?.allow_sensitive);
 
   // ── Crystal path (am-1, preferred) ──────────────────────────────────────
+  const cut = (value: string, length: number): string => wellFormed(value.slice(0, length));
   if (input?.crystal !== undefined) {
     const raw = input.crystal as Record<string, unknown>;
-    const narrative = typeof raw?.narrative === 'string' ? wellFormed(raw.narrative.trim().slice(0, 512)) : '';
+    // Cut only after the sensitive-data check: a cut can hide part of a value.
+    const narrative = typeof raw?.narrative === 'string' ? wellFormed(raw.narrative.trim()) : '';
     if (narrative.length < 10) {
       return { content: [{ type: 'text', text: JSON.stringify({ success: false, error: 'crystal.narrative (10+ chars) is required' }) }] };
     }
@@ -1724,7 +1743,7 @@ async function handleDebriefSubgraph(
     const strList = (key: string): string[] => {
       const v = (raw as Record<string, unknown>)[key];
       if (!Array.isArray(v)) return [];
-      return v.map((x) => wellFormed(String(x).trim().slice(0, 512))).filter((x) => x.length > 0).slice(0, 10);
+      return v.map((x) => wellFormed(String(x).trim())).filter((x) => x.length > 0).slice(0, 10);
     };
     let importance = typeof raw?.importance === 'number' ? raw.importance : 8;
     importance = Math.max(1, Math.min(10, Math.round(importance)));
@@ -1737,7 +1756,7 @@ async function handleDebriefSubgraph(
     };
     const filesAffected = strList('files_affected');
     if (filesAffected.length > 0) crystalMetadata.files_affected = filesAffected;
-    if (typeof raw?.session_id === 'string' && raw.session_id) crystalMetadata.session_id = wellFormed(raw.session_id.slice(0, 256));
+    if (typeof raw?.session_id === 'string' && raw.session_id) crystalMetadata.session_id = wellFormed(raw.session_id);
 
     // Asked before the summary is embedded or cleaned: a blocked text stops here.
     const screened = screenDebrief(narrative, crystalMetadata, allowSensitive, input.confirm_token);
@@ -1757,11 +1776,15 @@ async function handleDebriefSubgraph(
       const prepared = await prepareSummary(
         summaryDepsFor(state),
         buildV1ClaimBlob({
-          text: narrative,
+          text: cut(narrative, 512),
           type: 'summary',
           source: 'derived',
           importance,
-          metadata: screened.metadata,
+          metadata: Object.fromEntries(Object.entries(screened.metadata).map(([key, value]) => [
+            key,
+            Array.isArray(value) ? value.map((v) => cut(String(v), 512))
+              : key === 'session_id' ? cut(String(value), 256) : value,
+          ])),
         }),
       );
       if (!prepared) return forgottenReply();
