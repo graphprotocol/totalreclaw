@@ -8,7 +8,7 @@ import { ForgottenGate, ForgottenList, mayForget, type GuardCore } from '../src/
 import {
   isForgotten,
   prepareSummary,
-  batchFailure,
+  batchFailure, writeFailure,
   MAX_BATCH_BYTES,
   reportBatches,
   sendFactGroups,
@@ -614,6 +614,27 @@ describe('what the call says when not every fact is stored', () => {
     expect(answer.error).toBe('quota_exceeded');
     expect(answer.message).toContain('Monthly limit reached. Of 15 facts, 3 stored');
     expect(answer.upgrade_url).toBeDefined();
+  });
+
+  test('a spent allowance: the facts were not sent and not counted, and wait for the reset', () => {
+    const results = [{ success: false, fact_id: 'a', tx_hash: undefined, status: 'not_stored' as const, error: '' }];
+    const answer = batchFailure(refused('quota_exceeded'), { results, failed: { ...some, unconfirmed: 0 } }, quota);
+    expect(answer.message).toContain('were not sent and not counted; send them after the limit resets.');
+    expect(answer.message).not.toContain('ones again');
+    expect(results[0].error).toBe('Monthly limit reached. Not sent and not counted; send it after the limit resets.');
+  });
+
+  test.each([
+    ['a spent allowance', refused('quota_exceeded'), { why: 'quota' }],
+    ['a busy service', new RelayBusyError(600, 'http://relay.invalid'), { why: 'busy', retryAfterS: 600 }],
+    ['a revert', undefined, { why: 'refused' }],
+    ['a 403', refused(), { why: 'refused' }],
+    ['a bundler error', Object.assign(new Error('AA25'), { name: 'RpcRequestError', code: -32500 }), { why: 'refused' }],
+    ['no receipt', lost(), { why: 'other' }],
+    ['a 502', Object.assign(new Error('bad gateway'), { name: 'HttpRequestError', status: 502 }), { why: 'other' }],
+    ['no network', Object.assign(new Error('fetch failed'), { userOpNotSent: true }), { why: 'other' }],
+  ])('what an automatic writer waits for: %s', (_what, error, expected) => {
+    expect(writeFailure(error)).toEqual(expected);
   });
 
   test('a busy service in the middle of a call: nothing more was sent', () => {

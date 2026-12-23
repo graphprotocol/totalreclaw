@@ -14,7 +14,9 @@ import {
   OUTAGE_MAX_RETRIES,
   outageBackoffMs,
   FactsNotStoredError,
+  PERSIST_MAX_REFUSALS,
   QUOTA_WAIT_MS,
+  UNCONFIRMED_WAIT_MS,
   startTrajectoryPoller,
   type ExtractedFactLike,
   type TrajectoryPollerDeps,
@@ -65,7 +67,11 @@ interface Run {
   persisted: number;
   /** The fact texts of every call to persist. */
   writes: string[][];
-  persistImpl?: () => void;
+  persistImpl?: (facts: ExtractedFactLike[]) => void;
+  errors: string[];
+  /** The ids looked up, and what the vault says. */
+  lookups: string[];
+  isStored: (id: string) => Promise<boolean>;
   extractor: (messages: Msg[], mode: string) => Promise<ExtractedFactLike[]>;
 }
 
@@ -81,6 +87,9 @@ function setup(interval = 2): Run & { poll: Poll } {
     calls: [],
     persisted: 0,
     writes: [],
+    errors: [],
+    lookups: [],
+    isStored: async () => false,
     extractor: async () => [{ text: 'a fact', importance: 0.8 }],
   };
   // One call is one poller: `rounds` polls of it share what it holds in memory.
@@ -89,7 +98,7 @@ function setup(interval = 2): Run & { poll: Poll } {
     (os as unknown as { homedir: () => string }).homedir = () => home;
     try {
       const deps: TrajectoryPollerDeps = {
-        logger: { info: () => {}, warn: (m: string) => { run.warns.push(m); }, error: () => {} },
+        logger: { info: () => {}, warn: (m: string) => { run.warns.push(m); }, error: (m: string) => { run.errors.push(m); } },
         ensureInitialized: async () => {},
         isPairingPending: () => false,
         isImportActive: () => false,
@@ -102,9 +111,13 @@ function setup(interval = 2): Run & { poll: Poll } {
           return run.extractor(messages as Msg[], mode as string);
         },
         filterByImportance: (facts) => ({ kept: facts, dropped: 0 }),
+        isStored: async (id) => {
+          run.lookups.push(id);
+          return run.isStored(id);
+        },
         persistFacts: async (facts) => {
           run.writes.push(facts.map((f) => f.text));
-          run.persistImpl?.();
+          run.persistImpl?.(facts);
           run.persisted += facts.length;
           return facts.length;
         },
@@ -225,7 +238,7 @@ describe('outage retry', () => {
   it('a spent allowance waits 6 hours, and says so once per wait', async () => {
     const r = setup();
     const file = writeFile(r.home, 's1', 2);
-    r.persistImpl = () => { throw new FactsNotStoredError([{ text: 'a fact', importance: 0.8 }], true); };
+    r.persistImpl = () => { throw new FactsNotStoredError([{ text: 'a fact', importance: 0.8 }], { why: 'quota' }); };
     const before = Date.now();
     await r.poll(1, 5);
     expect(r.writes.length).toBe(1);
@@ -245,6 +258,108 @@ describe('outage retry', () => {
     });
     expect(r.writes.length).toBe(2);
     expect(readState(r.stateFile)[file].offset).toBeGreaterThan(0);
+  });
+
+  // Makes a held window due, then polls again in the same poller.
+  const again = (r: Run, file: string) => () => {
+    const entry = readState(r.stateFile)[file];
+    if (entry.retryAt) presetState(r.stateFile, { [file]: { ...entry, retryAt: 1 } });
+  };
+
+  it('writes that are refused are given up after 10, with one error', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 2);
+    r.persistImpl = (facts) => { throw new FactsNotStoredError(facts, { why: 'refused' }); };
+    await r.poll(1, PERSIST_MAX_REFUSALS + 3, again(r, file));
+    expect(PERSIST_MAX_REFUSALS).toBe(10);
+    expect(r.writes.length).toBe(10);
+    expect(r.calls.length).toBe(1);
+    expect(r.errors).toEqual([expect.stringContaining('refused 10 times; giving up on 1 facts')]);
+    expect(readState(r.stateFile)[file]).toEqual({ offset: fs.statSync(file).size, turnsAccum: 0 });
+  });
+
+  it.each(['quota', 'busy', 'other'] as const)('a write not made (%s) is never given up', async (why) => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 2);
+    r.persistImpl = (facts) => { throw new FactsNotStoredError(facts, { why, retryAfterS: 60 }); };
+    await r.poll(1, PERSIST_MAX_REFUSALS + 3, again(r, file));
+    expect(r.writes.length).toBe(PERSIST_MAX_REFUSALS + 3);
+    expect(r.errors).toEqual([]);
+    expect(readState(r.stateFile)[file].offset).toBe(0);
+  });
+
+  it('a busy service is waited out for the time it states', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 2);
+    r.persistImpl = (facts) => { throw new FactsNotStoredError(facts, { why: 'busy', retryAfterS: 7200 }); };
+    const before = Date.now();
+    await r.poll();
+    expect(readState(r.stateFile)[file].retryAt).toBeGreaterThanOrEqual(before + 7_200_000);
+  });
+
+  /** The first write stores nothing and says fact 'two' may be stored, under `id-two`. */
+  const oneUnconfirmed = (r: Run) => {
+    r.extractor = async () => [{ text: 'two', importance: 0.8 }, { text: 'three', importance: 0.8 }];
+    r.persistImpl = (facts) => {
+      if (r.writes.length === 1) {
+        throw new FactsNotStoredError(facts, { why: 'other' }, new Map([[facts[0], 'id-two']]));
+      }
+    };
+  };
+
+  it('an unconfirmed fact waits 30 minutes and is not sent again when the vault holds it', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 2);
+    oneUnconfirmed(r);
+    r.isStored = async () => true;
+    const before = Date.now();
+    await r.poll();
+    expect(readState(r.stateFile)[file].retryAt).toBeGreaterThanOrEqual(before + UNCONFIRMED_WAIT_MS);
+    expect(UNCONFIRMED_WAIT_MS).toBe(30 * 60 * 1000);
+    expect(r.lookups).toEqual([]);
+  });
+
+  it('what the vault holds of the unconfirmed facts is not sent again', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 2);
+    oneUnconfirmed(r);
+    r.isStored = async () => true;
+    await r.poll(1, 2, again(r, file));
+    expect(r.lookups).toEqual(['id-two']);
+    expect(r.writes).toEqual([['two', 'three'], ['three']]);
+  });
+
+  it('an unconfirmed fact that the vault does not hold is sent again', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 2);
+    oneUnconfirmed(r);
+    await r.poll(1, 2, again(r, file));
+    expect(r.lookups).toEqual(['id-two']);
+    expect(r.writes).toEqual([['two', 'three'], ['two', 'three']]);
+    expect(readState(r.stateFile)[file].offset).toBeGreaterThan(0);
+  });
+
+  it('while the lookup fails nothing is sent, and it waits again', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 2);
+    oneUnconfirmed(r);
+    r.isStored = async () => { throw new Error('read refused'); };
+    const before = Date.now();
+    await r.poll(1, 3, again(r, file));
+    expect(r.lookups).toEqual(['id-two', 'id-two']);
+    expect(r.writes.length).toBe(1);
+    expect(readState(r.stateFile)[file]).toMatchObject({ offset: 0 });
+    expect(readState(r.stateFile)[file].retryAt).toBeGreaterThanOrEqual(before + UNCONFIRMED_WAIT_MS);
+  });
+
+  it('when the vault holds all unconfirmed facts, the mark moves and nothing is sent', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 2);
+    r.persistImpl = (facts) => { throw new FactsNotStoredError(facts, { why: 'other' }, new Map([[facts[0], 'id-a']])); };
+    r.isStored = async () => true;
+    await r.poll(1, 2, again(r, file));
+    expect(r.writes.length).toBe(1);
+    expect(readState(r.stateFile)[file]).toEqual({ offset: fs.statSync(file).size, turnsAccum: 0 });
   });
 
   it('outageBackoffMs doubles from 2 min and caps at 30 min', () => {

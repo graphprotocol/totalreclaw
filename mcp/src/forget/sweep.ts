@@ -900,6 +900,8 @@ async function sweep(
           txHash = sent.txHash;
         } else if (sent.result === 'unknown') {
           failure = 'write_unknown';
+        } else {
+          busyS = sent.busyS;
         }
       }
     }

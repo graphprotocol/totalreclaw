@@ -55,6 +55,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { WriteFailure } from './forget/write-path.js';
 import { filterForAutoExtraction } from './pii.js';
 
 // ---------------------------------------------------------------------------
@@ -118,6 +119,9 @@ export interface TrajectoryPollerDeps {
    * identifier.
    */
   persistFacts: (facts: ExtractedFactLike[]) => Promise<number>;
+
+  /** Whether the vault holds the fact with this id. Throws when it cannot say. */
+  isStored: (factId: string) => Promise<boolean>;
 }
 
 /** Minimal fact shape. The deps hand the actual structured facts. */
@@ -138,16 +142,27 @@ export type ExtractedFactLike = {
  */
 export type PollerState = Record<
   string,
-  { offset: number; turnsAccum: number; outageRetries?: number; persistRetries?: number; retryAt?: number }
+  { offset: number; turnsAccum: number; outageRetries?: number; persistRetries?: number; persistRefusals?: number; retryAt?: number }
 >;
 
 /** `persistFacts` throws this when some facts are neither stored nor refused for good. */
 export class FactsNotStoredError extends Error {
-  constructor(readonly remaining: ExtractedFactLike[], readonly quota = false) {
+  constructor(
+    readonly remaining: ExtractedFactLike[],
+    readonly failure: WriteFailure = { why: 'other' },
+    /** Those of `remaining` that were sent without a clear answer, with their ids. */
+    readonly unconfirmed: Map<ExtractedFactLike, string> = new Map(),
+  ) {
     super(`${remaining.length} facts were not stored`);
     this.name = 'FactsNotStoredError';
   }
 }
+
+/** Shortest wait before a fact that may be stored is looked up and sent again. */
+export const UNCONFIRMED_WAIT_MS = 30 * 60 * 1000;
+
+/** Writes of one window that may be refused before it is given up on. */
+export const PERSIST_MAX_REFUSALS = 10;
 
 /** Wait before the next write after the monthly limit refused one. */
 export const QUOTA_WAIT_MS = 6 * 60 * 60 * 1000;
@@ -229,7 +244,13 @@ export function startTrajectoryPoller(
   const lastSeen = new Map<string, number>();
   // Facts of a window that are extracted but not stored, by file. In memory
   // only, they are plaintext; after a restart the window is extracted again.
-  const held = new Map<string, { offset: number; batchEnd: number; facts: ExtractedFactLike[] }>();
+  interface Held {
+    offset: number;
+    batchEnd: number;
+    facts: ExtractedFactLike[];
+    unconfirmed: Map<ExtractedFactLike, string>;
+  }
+  const held = new Map<string, Held>();
 
   const pollAndExtract = async (): Promise<void> => {
     if (polling) return;
@@ -265,28 +286,84 @@ export function startTrajectoryPoller(
       const MAX_EXTRACTIONS_PER_POLL = 1;
 
       // Store the facts of a window and move the mark past it. What is not
-      // stored is held and tried again after a backoff, with no give-up: the
-      // messages would be lost. The mark stays until all of it is stored.
+      // stored is held and tried again: the messages would be lost. The mark
+      // stays until all of it is stored. Only writes that are refused end the
+      // trying, after PERSIST_MAX_REFUSALS of them; an outage, a busy service
+      // and the monthly limit are waited out.
       const store = async (file: string, facts: ExtractedFactLike[], offset: number, batchEnd: number) => {
         stateChanged = true;
         try {
           const stored = await deps.persistFacts(facts);
           deps.logger.info(`extractd: stored ${stored} facts to encrypted vault`);
         } catch (err) {
+          const notStored = err instanceof FactsNotStoredError ? err : undefined;
+          const failure = notStored?.failure ?? { why: 'other' as const };
+          const remaining = notStored?.remaining ?? facts;
+          const unconfirmed = notStored?.unconfirmed ?? new Map<ExtractedFactLike, string>();
           const retries = (state[file]?.persistRetries ?? 0) + 1;
-          const refused = err instanceof FactsNotStoredError ? err : undefined;
-          const waitMs = refused?.quota ? QUOTA_WAIT_MS : outageBackoffMs(retries);
-          const remaining = refused?.remaining ?? facts;
-          held.set(file, { offset, batchEnd, facts: remaining });
-          const why = refused?.quota ? 'monthly write limit' : err instanceof Error ? err.name : 'Error';
+          const refusals = (state[file]?.persistRefusals ?? 0) + (failure.why === 'refused' ? 1 : 0);
+          if (refusals >= PERSIST_MAX_REFUSALS) {
+            deps.logger.error(
+              `extractd: ${path.basename(file)}: the write was refused ${refusals} times; giving up on ${remaining.length} facts`,
+            );
+            held.delete(file);
+            state[file] = { offset: batchEnd, turnsAccum: 0 };
+            return;
+          }
+          let waitMs =
+            failure.why === 'quota'
+              ? QUOTA_WAIT_MS
+              : failure.why === 'busy'
+                ? (failure.retryAfterS ?? 0) * 1000
+                : outageBackoffMs(retries);
+          if (unconfirmed.size > 0) waitMs = Math.max(waitMs, UNCONFIRMED_WAIT_MS);
+          held.set(file, { offset, batchEnd, facts: remaining, unconfirmed });
+          const why = {
+            quota: 'monthly write limit',
+            busy: 'service busy',
+            refused: 'write refused',
+            other: err instanceof Error ? err.name : 'Error',
+          }[failure.why];
           deps.logger.warn(
             `extractd: ${path.basename(file)}: ${remaining.length} facts not stored (${why}); retry in ${Math.round(waitMs / 1000)}s`,
           );
-          state[file] = { offset, turnsAccum: 0, persistRetries: retries, retryAt: Date.now() + waitMs };
+          state[file] = {
+            offset,
+            turnsAccum: 0,
+            persistRetries: retries,
+            ...(refusals > 0 ? { persistRefusals: refusals } : {}),
+            retryAt: Date.now() + waitMs,
+          };
           return;
         }
         held.delete(file);
         state[file] = { offset: batchEnd, turnsAccum: 0 };
+      };
+
+      // A held fact that was sent without a clear answer is looked up by its
+      // own id before it is sent again. What the vault holds is dropped.
+      const retry = async (file: string, waiting: Held) => {
+        try {
+          for (const [fact, id] of [...waiting.unconfirmed]) {
+            if (await deps.isStored(id)) waiting.facts = waiting.facts.filter((f) => f !== fact);
+            waiting.unconfirmed.delete(fact);
+          }
+        } catch (err) {
+          const name = err instanceof Error ? err.name : 'Error';
+          deps.logger.warn(
+            `extractd: ${path.basename(file)}: could not look up what is stored (${name}); retry in ${UNCONFIRMED_WAIT_MS / 1000}s`,
+          );
+          state[file] = { ...state[file], retryAt: Date.now() + UNCONFIRMED_WAIT_MS };
+          stateChanged = true;
+          return;
+        }
+        if (waiting.facts.length > 0) {
+          await store(file, waiting.facts, waiting.offset, waiting.batchEnd);
+          return;
+        }
+        held.delete(file);
+        state[file] = { offset: waiting.batchEnd, turnsAccum: 0 };
+        stateChanged = true;
       };
 
       for (const file of files) {
@@ -334,7 +411,7 @@ export function startTrajectoryPoller(
         if (lastEntry.retryAt !== undefined && Date.now() < lastEntry.retryAt) continue;
         const waiting = held.get(file);
         if (waiting && waiting.offset === lastEntry.offset) {
-          await store(file, waiting.facts, waiting.offset, waiting.batchEnd);
+          await retry(file, waiting);
           continue;
         }
         held.delete(file);

@@ -291,7 +291,9 @@ export function batchFailure(
   const notSent =
     unconfirmed > 0
       ? 'Not sent, because an earlier write was not confirmed. Send it again.'
-      : `${cause} Not stored; send it again.`;
+      : quota
+        ? `${cause} Not sent and not counted; send it after the limit resets.`
+        : `${cause} Not stored; send it again.`;
   for (const r of report.results) {
     if (!r.success) r.error = r.status === 'unconfirmed' ? UNCONFIRMED_TEXT : notSent;
   }
@@ -300,7 +302,11 @@ export function batchFailure(
     stored === 0 && unconfirmed === 0
       ? ''
       : ` Of ${stored + notStored + unconfirmed} facts, ${stored} stored, ${notStored} not stored, ${unconfirmed} unconfirmed.` +
-        (notStored > 0 ? ' Send the "not_stored" ones again.' : '') +
+        (notStored === 0
+          ? ''
+          : quota
+            ? ' The "not_stored" ones were not sent and not counted; send them after the limit resets.'
+            : ' Send the "not_stored" ones again.') +
         (unconfirmed > 0 ? ' The "unconfirmed" ones may be stored; check with totalreclaw_recall before you save one again.' : '');
   if (quota) {
     return {
@@ -310,6 +316,35 @@ export function batchFailure(
     };
   }
   return { error: `${cause}${tally}` };
+}
+
+/** Why facts were not written: what an automatic writer waits for. */
+export interface WriteFailure {
+  /** `refused`: the chain, the relay or the bundler said no. `other`: an outage. */
+  why: 'quota' | 'busy' | 'refused' | 'other';
+  /** Seconds the service asked to wait, when `why` is `busy`. */
+  retryAfterS?: number;
+}
+
+/** `error` is what the send threw; undefined when the operation reverted. */
+export function writeFailure(error: unknown): WriteFailure {
+  if (isQuotaExceededError(error)) return { why: 'quota' };
+  const busy = busyIn(error);
+  if (busy) return { why: 'busy', retryAfterS: busy.retryAfterS };
+  return { why: error === undefined || isRefusal(error) ? 'refused' : 'other' };
+}
+
+/** An answer that says no. A lost connection, a timeout or a 5xx is not one. */
+function isRefusal(error: unknown): boolean {
+  let cur: unknown = error;
+  for (let depth = 0; cur && typeof cur === 'object' && depth < 10; depth++) {
+    const e = cur as { name?: unknown; status?: unknown; code?: unknown; cause?: unknown };
+    const status = typeof e.status === 'number' ? e.status : 0;
+    if (e.name === 'RpcRequestError' && typeof e.code === 'number') return status < 500 && status !== 408;
+    if (e.name === 'HttpRequestError') return status >= 400 && status < 500 && status !== 408;
+    cur = e.cause;
+  }
+  return false;
 }
 
 /** A copy that would hold forgotten text again. The memory it copies is still there. */

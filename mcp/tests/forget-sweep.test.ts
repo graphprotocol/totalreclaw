@@ -906,6 +906,14 @@ describe('a batch that is not written', () => {
     expect(f.list.size).toBe(0);
   });
 
+  test('refused, then the service is busy for the target alone: retry_after is kept', async () => {
+    const busy = new RelayBusyError(600, 'http://relay.invalid');
+    const f = fake(vault(), { results: [rpcError(), busy] });
+    const out = await forget(f, { id: 'a-target' });
+    expect(f.submits).toHaveLength(2);
+    expect(out).toMatchObject({ deleted: false, reason: 'write_failed', retry_after: 600 });
+  });
+
   test('refused for the allowance: reason quota, also when the target alone is refused', async () => {
     const quota = () => new Error('relay: quota_exceeded');
     const f = fake(vault(), { results: [quota(), quota()], submitOutcome: () => 'refused' });
