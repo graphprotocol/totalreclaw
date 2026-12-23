@@ -14,6 +14,7 @@
  *     raw tool arguments, so the builder takes a small `ClaimInput` struct.
  */
 
+import { wellFormed } from './recall-format.js';
 import crypto from 'node:crypto';
 import type {
   MemoryTypeV1,
@@ -411,6 +412,15 @@ export function storedCreatedAt(decrypted: string): string | undefined {
 }
 
 /**
+ * Every string of the claim in a form core can read. Half a surrogate pair (a
+ * host sends one, or a cut at a length limit leaves one) makes core refuse the
+ * whole claim.
+ */
+function cleanStrings<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value), (_key, v) => (typeof v === 'string' ? wellFormed(v) : v)) as T;
+}
+
+/**
  * Construct a v1 canonical claim JSON string, validated through the core
  * `validateMemoryClaimV1` WASM export. The output is UTF-8 JSON ready to be
  * encrypted as the inner blob of a protobuf-v4 fact (wrapper `version = 4`).
@@ -422,7 +432,8 @@ export function storedCreatedAt(decrypted: string): string | undefined {
  * value). The MCP tool handlers narrow with `isValidMemoryTypeV1` etc. before
  * calling in, so this should be unreachable from the tool schema path.
  */
-export function buildV1ClaimBlob(input: BuildV1ClaimInput): string {
+export function buildV1ClaimBlob(raw: BuildV1ClaimInput): string {
+  const input = cleanStrings(raw);
   const claim: MemoryClaimV1 = {
     id: input.id ?? crypto.randomUUID(),
     text: input.text,

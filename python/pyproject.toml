@@ -85,7 +85,9 @@ dependencies = [
     # `open_local_file` and `local_file_version`, and the complete forget
     # (#934) its new functions. With an older core nothing is sealed and
     # queued turns stay in memory only.
-    "totalreclaw-core>=2.9.0rc1,<3.0.0",
+    # >=2.9.0rc4: the floor of this release candidate; its ranking no longer
+    # lowers a memory for a repeated word (#1069).
+    "totalreclaw-core>=2.9.0rc4,<3.0.0",
     # <1: httpx 1.0 (pre-releases on PyPI since 2026-08-31, e.g. 1.0.dev6) is a
     # rewrite with no `httpx.HTTPStatusError`, which `relay.py` subclasses at
     # import time (`RelayReadError`, #662). Any `pip install --pre totalreclaw`

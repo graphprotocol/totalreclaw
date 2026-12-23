@@ -4,10 +4,11 @@
  */
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { mkdtempSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync, unlinkSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SharedForgottenList } from './forget-ledger.js';
+import { deriveKeys } from '../crypto/crypto.js';
 
 const core = createRequire(import.meta.url)('@totalreclaw/core');
 const EOA = `0x${'Ab'.repeat(20)}`;
@@ -102,6 +103,76 @@ const tests: Array<[string, () => void]> = [
       core.openLocalFile = real;
     }
     assert.ok(!readdirSync(d).some((n) => n.includes('.unreadable-')));
+  }],
+  ['a file of a newer version is left in place, without a second read', () => {
+    const d = dir();
+    open(d).add({ id: 'a', text: 'x' });
+    const { openLocalFile, localFileVersion } = core;
+    let calls = 0;
+    core.openLocalFile = () => { calls++; throw new Error('newer'); };
+    core.localFileVersion = () => 2;
+    const warned: string[] = [];
+    const warn = console.warn;
+    console.warn = (m: string) => warned.push(m);
+    try {
+      const l = open(d);
+      assert.equal(l.entries().length, 0);
+      assert.equal(calls, 1);
+      assert.equal(l.unreadable, true);
+      l.entries();
+      assert.equal(calls, 1, 'not read again within a few seconds');
+    } finally {
+      console.warn = warn;
+      Object.assign(core, { openLocalFile, localFileVersion });
+    }
+    assert.match(warned.join(), /newer version/);
+    assert.doesNotMatch(warned.join(), /set aside/);
+  }],
+  ['a list that cannot be read at all is said once', () => {
+    const d = dir();
+    mkdirSync(file(d));
+    const warned: string[] = [];
+    const warn = console.warn;
+    console.warn = (m: string) => warned.push(m);
+    try {
+      const l = open(d);
+      l.entries();
+      l.entries();
+      assert.equal(l.unreadable, true);
+    } finally {
+      console.warn = warn;
+    }
+    assert.equal(warned.length, 1);
+  }],
+  ['reads a list that the Python client wrote', () => {
+    const fixtures = new URL('../../../tests/parity/fixtures/', import.meta.url);
+    const phrase = 'abandon '.repeat(11) + 'about'; // the public test phrase
+    const { encryptionKey } = deriveKeys(phrase);
+    const address = core.deriveEoa(phrase).address.toLowerCase();
+    const d = dir();
+    writeFileSync(join(d, `forget-ledger-${address}.sealed`), readFileSync(new URL('forget-ledger-python.sealed', fixtures)));
+    const l = new SharedForgottenList(d, address, encryptionKey);
+    assert.deepEqual(l.entries().map((e) => [e.id, e.text, e.embedding]), [
+      ['py-0', 'User wants to get a scuba diving certification', [0.25, -0.5, 1]],
+      ['py-1', 'O utilizador vive em Lisb\u00f4a \u{1F40B}', undefined],
+    ]);
+    assert.equal(l.unreadable, false);
+  }],
+  ['an old list of an earlier Hermes is named once', () => {
+    const d = dir();
+    writeFileSync(join(d, `forgotten-${EOA.toLowerCase()}.enc`), 'old');
+    const warned: string[] = [];
+    const warn = console.warn;
+    console.warn = (m: string) => warned.push(m);
+    try {
+      const l = open(d);
+      l.entries();
+      l.entries();
+    } finally {
+      console.warn = warn;
+    }
+    assert.equal(warned.length, 1);
+    assert.match(warned[0], /forgotten-0x(ab){20}\.enc/);
   }],
   ['an unsaved change counts as a change', () => {
     const d = dir();

@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SharedForgottenList } from './forget-ledger.js';
-import { digestStop, forgottenRows, guardedStore, sendGuarded, writeGuard } from './forget-write-guard.js';
+import { digestStop, forgottenRows, guardedStore, hiddenRows, sendGuarded, writeGuard } from './forget-write-guard.js';
 import { groupAndStoreAdaptive } from '../subgraph/batch-sizing.js';
 import { RecentWrites } from '../forget/recent-writes.js';
 import { maybeInjectDigest, recompileDigest } from '../digest/digest-sync.js';
@@ -97,6 +97,17 @@ tests.push(['a digest compiled before a forget is not injected, and one recompil
   assert.equal(first.promptText, null);
   await run(later);
   assert.equal(recompiles, 1);
+  // The recompile failed: the next session start tries again.
+  await recompileDigest({
+    mode: 'template', previousClaimId: null, nowUnixSeconds: 1_760_000_000,
+    logger: { info: () => {}, warn: () => {} },
+    deps: {
+      fetchAllActiveClaimsFn: async () => { throw new Error('down'); },
+      llmFn: null, storeDigestClaim: async () => {}, tombstoneDigest: async () => {},
+    },
+  });
+  await run(later);
+  assert.equal(recompiles, 2);
 }]);
 
 tests.push(['rows that state a forgotten fact are left out', () => {
@@ -298,6 +309,68 @@ tests.push(['memory_save says so when the list cannot be read', async () => {
   const l = new SharedForgottenList(dir, `0x${'ab'.repeat(20)}`, Buffer.alloc(32, 1));
   const out = await guardedStore(async () => ({ ok: true, stored: 1 }), () => l)({ text: PIZZA });
   assert.match(String((out.details as { forgotten_check?: string })?.forgotten_check), /cannot be read/);
+}]);
+
+tests.push(['search, get and the existing-memories block leave out forgotten and removed rows', () => {
+  const writes = new RecentWrites();
+  const owner = `0x${'ab'.repeat(20)}`;
+  writes.recordTombstone(owner, 'gone');
+  const doc = (text: string) => JSON.stringify({ id: 'r', text, type: 'claim', source: 'user', schema_version: '1.0', created_at: '2026-01-01T00:00:00Z' });
+  const rows = [
+    { id: 'a', plaintext: doc(SCUBA) },
+    { id: `${owner}:gone`, plaintext: doc(PIZZA) }, // the form a V2 subgraph returns
+    { id: 'c', plaintext: doc(PIZZA) },
+  ];
+  assert.deepEqual([...hiddenRows(owner, rows, list(SCUBA), writes)].sort(), [0, 1]);
+}]);
+
+tests.push(['the last check sees a forgotten text in the reasoning', () => {
+  const l = list();
+  const guard = writeGuard(l);
+  const fact = { text: PIZZA, type: 'claim', importance: 8, action: 'ADD', reasoning: SCUBA } as never;
+  l.add({ id: 'x', text: SCUBA });
+  assert.equal(guard.blocks(fact, null, ''), true);
+  const l2 = list();
+  const queued = writeGuard(l2);
+  queued.queued('n', 0, 1, fact, null, '');
+  l2.add({ id: 'x', text: SCUBA });
+  const payloads: unknown[] = ['p'];
+  queued.recheck(payloads, ['fact'], [{ id: 'n' }]);
+  assert.deepEqual(payloads, []);
+}]);
+
+const factOf = (text: string) => ({ text, type: 'claim', importance: 8, action: 'ADD' }) as ExtractedFact;
+const HOME = 'User lives at 12 Elm Street';
+const leftAfter = (text: string, embedding: number[]) => {
+  const l = list();
+  l.add({ id: 'h', text: HOME, embedding: [1, 0] });
+  const guard = writeGuard(l);
+  const [kept] = guard.screen([factOf(text)]);
+  const blocked = !kept || guard.blocks(kept, embedding, '');
+  return { blocked, leftOut: guard.leftOut };
+};
+
+tests.push(['a new value and another person are stored after a forget', () => {
+  for (const text of ['User lives at 40 Oak Road', "User's sister lives at 12 Elm Street"]) {
+    assert.deepEqual(leftAfter(text, [1, 0]), { blocked: false, leftOut: 0 }, text);
+  }
+}]);
+
+// What the rule does today: the words keep a negation, a close vector does not.
+tests.push(['a negation of a forgotten fact is left out when its vector is close, and counted', () => {
+  const text = 'User no longer lives at 12 Elm Street';
+  assert.deepEqual(leftAfter(text, [1, 0]), { blocked: true, leftOut: 1 });
+  assert.deepEqual(leftAfter(text, [0, 1]), { blocked: false, leftOut: 0 });
+}]);
+
+tests.push(['facts left out before and at the send are counted', () => {
+  const l = list(HOME);
+  const guard = writeGuard(l);
+  assert.equal(guard.screen([factOf(HOME), factOf(PIZZA)]).length, 1);
+  guard.queued('p', 0, 1, factOf(PIZZA), null, '');
+  l.add({ id: 'late', text: PIZZA });
+  guard.recheck(['payload'], ['fact'], [{ id: 'p' }]);
+  assert.equal(guard.leftOut, 2);
 }]);
 
 let failed = 0;

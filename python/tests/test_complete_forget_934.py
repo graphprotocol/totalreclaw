@@ -833,11 +833,28 @@ def test_a_repeat_after_a_ledger_failure_still_sweeps(seeded, monkeypatch):
 def test_one_id_with_two_contents_is_never_complete(seeded):
     state, client, vault, ids = seeded
     other = vault.add(BIRDS)
-    vault.rows[f"{SA.lower()}:{ids['scuba']}"] = vault.rows.pop(other)
+    key = f"{SA.lower()}:{ids['scuba']}"
+    vault.rows[key] = vault.rows.pop(other)
+    before = dict(vault.rows[key])
 
     out = _forget(state, ids["scuba"])
 
     assert out["complete"] is False and out["reason"] == "unreadable", out
+    assert vault.rows[key] == before, "the other row under that id was touched"
+
+
+def test_a_summary_is_rewritten_when_it_cannot_be_embedded(env):
+    state, client, vault = env
+    target = vault.add(SCUBA)
+    summary = vault.crystal(f"Planned a trip. {SCUBA}. Packed the bags.")
+
+    with patch("totalreclaw.embedding.get_embedding", side_effect=RuntimeError("no model")):
+        out = _forget(state, target)
+
+    assert out["complete"] is True, out
+    assert summary not in str(out.get("remaining", []))
+    (left,) = vault.active_texts()
+    assert "Packed the bags" in left and SCUBA not in left
 
 
 def test_a_summary_left_in_remaining_can_be_forgotten_as_a_whole(env):

@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - **The sensitive-data check also covers the reason of a memory.** It looked only at the text. It now checks every free text that is stored: the reason, the names and roles of entities, and every list of a session summary, also in imports. The reason is also read together with the text. An explicit `totalreclaw_remember` asks and names the category; automatic extraction and imports skip the memory. A session summary loses only the list entry (an outcome, a topic, a file name); it is skipped only when its text or title is sensitive.
+- **A session summary is also read as a whole (follow-up of the check above).** Its text together with the list entries that stay must not hold a clear match, or the summary is not stored. A `session_id` is left out on a clear match, as in the MCP server.
 - **A forget also removes the memory from the local decision log ([#1020](https://github.com/graphprotocol/totalreclaw/issues/1020)).** `~/.totalreclaw/decisions.jsonl` is written by the MCP server and the OpenClaw plugin; `totalreclaw_forget` now removes the rows that hold the forgotten memory, including a copy under an older id.
 - Import tools accept only a plain import id.
 - Import tools do not read files from the TotalReclaw folder. They read normal files only (for ChatGPT, also an unpacked export folder), and downloads use http and https only.
@@ -54,6 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Follow-ups to the confirmations (#1027).** A result that stores nothing (possible duplicate, or left to automatic extraction) keeps the answers already given, so they are not asked again. A yes to "this reads as a forget request" has its own question. One failing notice no longer loses the other, and no queue file is locked when there is none. A yes counts for 30 minutes from when it was given, also across new tokens, and ends with the save that used it. A text that the sensitive-data check did not allow is never left to automatic extraction. The note about a memory that could not be removed leaves the queue only at the take after the one that told it, so a restart in between tells it again.
 - **A save that did not get an answer is checked against the forgotten list before it is sent again (#934).**
 - **A forget also removes the memory from the local decision log (#1020)**, also for a memory that was already replaced.
 - **More forget fixes (#934).** A memory that ends in half an emoji can be forgotten. One unreadable entry in the forgotten list no longer switches the check off for the others. A summary that is still being saved is not reported as "not found" by a second forget. The answer never names the forgotten text as "not stored", lists each memory once, and says how many old entries a full forgotten list (500) drops.

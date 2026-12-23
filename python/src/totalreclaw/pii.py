@@ -129,9 +129,14 @@ def screen_summary(text: str, metadata: Optional[dict]) -> tuple[PiiResult, dict
 
     Returns the :func:`check_memory` result for its text and its single strings
     (title, summary text), and the metadata without the list items that are not
-    ``allow``: one file name or topic does not cost the whole summary."""
+    ``allow``: one file name or topic does not cost the whole summary. The
+    result is also a block when only the text read together with the single
+    strings and the kept list items holds a value, and not ``allow`` when the
+    filter cannot run on that.
+    A blocked ``session_id`` is left out."""
     cleaned: dict = {}
     single: list[str] = []
+    entries: list[str] = []
     removed: set[str] = set()
     for key, value in (metadata or {}).items():
         if key not in _CODE_KEYS and isinstance(value, (list, tuple)):
@@ -143,14 +148,26 @@ def screen_summary(text: str, metadata: Optional[dict]) -> tuple[PiiResult, dict
             if len(value) > 1 and not joined.is_allow:
                 removed.add(str(joined.category))
                 value = []
+            entries += [str(item) for item in value]
+        elif key == "session_id" and value is not None and (sid := check(str(value))).decision == "block":
+            removed.add(str(sid.category))
+            continue
         elif key not in _CODE_KEYS and value is not None:
             single.append(str(value))
         cleaned[key] = value
     if removed:
         logger.info(
-            "summary: removed sensitive list item(s) (categories=%s)", ",".join(sorted(removed)),
+            "summary: removed sensitive part(s) (categories=%s)", ",".join(sorted(removed)),
         )
-    return check_memory(text, others=single), cleaned
+    result = check_memory(text, others=single)
+    if (single or entries) and result.decision != "block":
+        # All of it goes into one memory: "PIN code" and "4821". An imported
+        # Crystal holds its narrative in a single field, not in the text.
+        together = check("\n".join([text, *single, *entries]))
+        # A check that cannot run is not a pass.
+        if together.decision == "block" or together.category == FILTER_ERROR_CATEGORY:
+            result = together
+    return result, cleaned
 
 
 def auto_storable(text: str) -> bool:
@@ -222,6 +239,10 @@ def _normalize_value(text: str) -> str:
 _MAX_TRACKED_CONVERSATIONS = 256
 
 
+#: The category of a token that only carries answers (:meth:`Answers.keep`).
+_KEPT_CATEGORY = "carried"
+
+
 class ConfirmationStore:
     """Process-wide store of single-use confirmation tokens for sensitive writes.
 
@@ -287,24 +308,46 @@ class ConfirmationStore:
                 self._tokens.popitem(last=False)
             return token
 
-    def carry(self, token: str, given: Iterable[bytes], conversation_id: Optional[str] = None) -> None:
+    def carry(
+        self,
+        token: str,
+        given: Iterable[bytes],
+        conversation_id: Optional[str] = None,
+        since: Optional[float] = None,
+    ) -> None:
         """Note the answers already given (:func:`approval` keys) on *token*, the
-        next question about the same write. A call has one token field."""
+        next question about the same write. A call has one token field. They
+        count for the token lifetime from *since*, when the first was given."""
         with self._lock:
             self._carried = {t: v for t, v in self._carried.items() if t in self._tokens}
             if token in self._tokens and given:
-                self._carried[token] = (frozenset(given), conversation_id or None)
+                since = self._clock() if since is None else since
+                self._carried[token] = (frozenset(given), conversation_id or None, since)
 
-    def carried(self, token: Optional[str], conversation_id: Optional[str] = None) -> frozenset:
-        """The answers a live *token* carries in this conversation. It consumes
-        nothing: the token's own question still has to redeem it."""
+    def spend(self, given: Iterable[bytes]) -> None:
+        """A write used these answers: no token brings one of them back."""
+        used = frozenset(given)
+        with self._lock:
+            for token, value in list(self._carried.items()):
+                if not value[0] & used:
+                    continue
+                del self._carried[token]
+                if self._tokens.get(token, ("",))[0] == _KEPT_CATEGORY:
+                    del self._tokens[token]
+
+    def carried(
+        self, token: Optional[str], conversation_id: Optional[str] = None
+    ) -> tuple[frozenset, Optional[float]]:
+        """The answers a live *token* carries in this conversation, and since
+        when. It consumes nothing: the token's own question still has to redeem
+        it."""
         with self._lock:
             entry = self._tokens.get(token) if isinstance(token, str) else None
             value = self._carried.get(token) if entry is not None else None
-            if value is None or self._clock() - entry[1] >= CONFIRM_TOKEN_TTL_SECONDS:
-                return frozenset()
-            given, conv = value
-            return given if conv == (conversation_id or None) else frozenset()
+            if value is None or self._clock() - value[2] >= CONFIRM_TOKEN_TTL_SECONDS:
+                return frozenset(), None
+            given, conv, since = value
+            return (given, since) if conv == (conversation_id or None) else (frozenset(), None)
 
     def redeem(
         self,
@@ -389,8 +432,13 @@ class Answers:
         self.token = token if isinstance(token, str) else None
         self.conversation_id = conversation_id
         self.given: set = set()
+        #: When the first of these answers was given.
+        self.since: Optional[float] = None
         for store in [confirmations, *_extra_stores]:
-            self.given |= store.carried(self.token, conversation_id)
+            given, since = store.carried(self.token, conversation_id)
+            self.given |= given
+            if since is not None:
+                self.since = since if self.since is None else min(self.since, since)
 
     def redeem(self, store: ConfirmationStore, category: Optional[str], value: str) -> Optional[str]:
         """``None`` when this question is answered, else the reject reason."""
@@ -400,11 +448,27 @@ class Answers:
         reason = store.redeem(self.token, category, value, self.conversation_id)
         if reason is None:
             self.given.add(key)
+            if self.since is None:
+                self.since = confirmations._clock()
         return reason
+
+    def keep(self, result: dict) -> bool:
+        """For a result that stored nothing and asks no question: add a token
+        that carries the answers given, so the next call is not asked again."""
+        if not self.given:
+            return False
+        result["confirm_token"] = confirmations.issue(_KEPT_CATEGORY, None, self.conversation_id)
+        self.carry_to(result["confirm_token"])
+        return True
 
     def carry_to(self, token: str) -> None:
         for store in [confirmations, *_extra_stores]:
-            store.carry(token, self.given, self.conversation_id)
+            store.carry(token, self.given, self.conversation_id, self.since)
+
+    def spend(self) -> None:
+        """Call once something was stored, or may have been."""
+        for store in [confirmations, *_extra_stores]:
+            store.spend(self.given)
 
 
 def note_turn_completed(conversation_id: Optional[str] = None) -> None:

@@ -151,18 +151,29 @@ export class JudgeCycle {
 
   private async judgeOne(newText: string, pair: JudgePairInput): Promise<Relation | null> {
     const complete = this.opts.complete;
-    if (!complete) return null;
+    const since = this.now();
+    // Why a pair has no answer (#930). Ids and numbers only, never text.
+    const noAnswer = (reason: string): null => {
+      this.log(
+        `Same-fact judge: no answer reason=${reason} id=${pair.fact_id} ` +
+          `cos=${pair.similarity.toFixed(2)} ms=${this.now() - since}`,
+      );
+      return null;
+    };
+    if (!complete) return noAnswer('no_llm');
     await this.acquire();
     try {
       // The budget is checked when the call would start, not when it was queued.
       const t = this.now();
       if (this.startedAt === null) this.startedAt = t;
       const remaining = this.limits.cycleBudgetMs - (t - this.startedAt);
-      if (this.stats.calls >= this.limits.maxCalls || remaining <= 0) return null;
+      if (this.stats.calls >= this.limits.maxCalls) return noAnswer('max_calls');
+      if (remaining <= 0) return noAnswer('cycle_budget');
       this.stats.calls++;
       const timeoutMs = Math.min(this.limits.callTimeoutMs, remaining);
 
       let timer: ReturnType<typeof setTimeout> | undefined;
+      let timedOut = false;
       try {
         const core = getWasm();
         const prompt = JSON.parse(core.judgePrompt(pair.text, newText)) as { system: string; user: string };
@@ -171,14 +182,21 @@ export class JudgeCycle {
           { role: 'user', content: prompt.user },
         ];
         const timeout = new Promise<null>((resolve) => {
-          timer = setTimeout(() => resolve(null), timeoutMs);
+          timer = setTimeout(() => {
+            timedOut = true;
+            resolve(null);
+          }, timeoutMs);
         });
         const raw = await Promise.race([complete(messages, { timeoutMs }), timeout]);
-        if (raw === null || raw === undefined) return null;
+        if (raw === null || raw === undefined) return noAnswer(timedOut ? 'timeout' : 'bad_answer');
         const parsed = JSON.parse(core.parseJudgeAnswer(raw)) as string | null;
-        return parsed && (RELATIONS as readonly string[]).includes(parsed) ? (parsed as Relation) : null;
-      } catch {
-        return null; // LLM error or bad answer: the rules decide
+        return parsed && (RELATIONS as readonly string[]).includes(parsed)
+          ? (parsed as Relation)
+          : noAnswer('bad_answer');
+      } catch (err) {
+        // The rules decide. The error text may quote the facts: log the reason only.
+        const msg = err instanceof Error ? err.message : String(err);
+        return noAnswer(timedOut || /timeout|abort/i.test(msg) ? 'timeout' : 'llm_error');
       } finally {
         if (timer) clearTimeout(timer);
       }

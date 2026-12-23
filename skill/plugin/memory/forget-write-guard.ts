@@ -10,8 +10,10 @@ import {
 } from '../forget/guard.js';
 import { MemoryBeingForgottenError, recordSubmittedPayloads, submitTracked, type RecentWriteInput, type RecentWrites } from '../forget/recent-writes.js';
 import { submitOutcome } from '../forget/submit-outcome.js';
+import { isDigestBlob } from '../extraction/claims-helper.js';
 import { sharedForgottenList, type SharedForgottenList } from './forget-ledger.js';
 import { pinConfirmations } from './pin-confirm.js';
+import { toPayloadId } from '../subgraph/fact-ids.js';
 import type { TrMemorySaveFn } from './memory-runtime.js';
 import type { ExtractedFact } from '../extraction/extractor.js';
 
@@ -41,7 +43,10 @@ export function forgottenRows(list: ForgottenList | null): ((plaintexts: string[
     const core = guardCore() as GuardCore & { rowsHits(rows: string, entries: string): string };
     const hits = new Set<number>();
     for (let i = 0; i < plaintexts.length; i += ROWS_PER_CALL) {
-      const rows = plaintexts.slice(i, i + ROWS_PER_CALL).map((blob, j) => ({ id: String(i + j), blob }));
+      const rows = plaintexts.slice(i, i + ROWS_PER_CALL)
+        .map((blob, j) => ({ id: String(i + j), blob }))
+        // Unreadable rows and digests are not memories: core would refuse them.
+        .filter((r) => r.blob && !isDigestBlob(r.blob));
       try {
         for (const id of JSON.parse(core.rowsHits(JSON.stringify(rows), json)) as string[]) hits.add(Number(id));
       } catch {
@@ -51,6 +56,49 @@ export function forgottenRows(list: ForgottenList | null): ((plaintexts: string[
     }
     return hits;
   };
+}
+
+/**
+ * For search, get and the "Existing memories" block: the positions of the rows
+ * to leave out, because they state a forgotten fact or were just removed.
+ */
+export function hiddenRows(
+  owner: string,
+  rows: ReadonlyArray<{ id: string; plaintext: string }>,
+  list: ForgottenList | null,
+  writes: RecentWrites,
+): Set<number> {
+  const hidden = forgottenRows(list)?.(rows.map((r) => r.plaintext)) ?? new Set<number>();
+  rows.forEach((r, i) => { if (justRemoved(owner, r.id, writes)) hidden.add(i); });
+  return hidden;
+}
+
+/** A V2 subgraph returns `<owner>:<payload id>`; removals are listed by payload id. */
+export const justRemoved = (owner: string, id: string, writes: RecentWrites): boolean =>
+  writes.hides(owner, toPayloadId(owner, id));
+
+/**
+ * Rank, then check only what came out, and rank again without the rows that
+ * state a forgotten fact. A check of the whole pool stops the gateway for long.
+ */
+export function rankAllowed<C extends { id: string }, R extends { id: string }>(
+  pool: C[], rank: (pool: C[]) => R[], plaintextOf: (id: string) => string, list: ForgottenList | null,
+): R[] {
+  const check = forgottenRows(list);
+  if (!check) return rank(pool);
+  const allowed = new Set<string>();
+  for (;;) {
+    const ranked = rank(pool);
+    const unseen = ranked.filter((r) => !allowed.has(r.id));
+    const hits = check(unseen.map((r) => plaintextOf(r.id)));
+    if (hits.size === 0) return ranked;
+    const out = new Set([...hits].map((i) => unseen[i].id));
+    for (const r of unseen) if (!out.has(r.id)) allowed.add(r.id);
+    const rest = pool.filter((c) => !out.has(c.id));
+    // A hit that is not in the pool cannot be taken out of it.
+    if (rest.length === pool.length) return ranked.filter((r) => !out.has(r.id));
+    pool = rest;
+  }
 }
 
 /**
@@ -72,6 +120,7 @@ interface Queued {
   text: string;
   embedding: number[] | null;
   summaryBlob?: string;
+  reasoning?: string;
 }
 
 /**
@@ -84,9 +133,18 @@ export function writeGuard(list: ForgottenList | null, askedIds: readonly string
   const entries = () => (list ? list.entries().filter((e) => !asked.has(e.id)) : []);
   // Entries every queued fact was compared with: only newer ones are compared again.
   let checked: Set<string> | null = null;
+  let leftOut = 0;
   const newer = () => entries().filter((e) => !checked?.has(e.id));
+  /** The text or the reasoning states one of `forgotten`. */
+  const dropped = (q: Omit<Queued, 'id' | 'from' | 'to'>, forgotten: ForgottenEntry[]) =>
+    mustDrop(core(), q, forgotten) || (!!q.reasoning && !!checkWrite(core(), q.reasoning, null, forgotten));
 
   return {
+    /** How many facts were left out because they state something forgotten. */
+    get leftOut(): number {
+      return leftOut;
+    },
+
     /** Before anything is computed from the facts: drop, or clean. */
     screen(facts: ExtractedFact[]): ExtractedFact[] {
       const forgotten = words(entries());
@@ -110,21 +168,34 @@ export function writeGuard(list: ForgottenList | null, askedIds: readonly string
             : fact);
         }
       }
+      leftOut += facts.length - out.length;
       return out;
+    },
+
+    /** A forgotten reason is left out and the fact stays. Call before its blob is built. */
+    withoutForgottenReason(fact: ExtractedFact): ExtractedFact {
+      const { reasoning } = fact as { reasoning?: string };
+      return reasoning && checkWrite(core(), reasoning, null, words(entries()))
+        ? ({ ...fact, reasoning: undefined } as ExtractedFact)
+        : fact;
     },
 
     /** Note which batch payloads `[from, to)` belong to one fact. */
     queued(id: string, from: number, to: number, fact: ExtractedFact, embedding: number[] | null, blob: string): void {
-      queued.push({ id, from, to, text: fact.text, embedding, ...(fact.type === 'summary' ? { summaryBlob: blob } : {}) });
+      const { reasoning } = fact as { reasoning?: string };
+      queued.push({ id, from, to, text: fact.text, reasoning, embedding, ...(fact.type === 'summary' ? { summaryBlob: blob } : {}) });
     },
 
     /** Right before a write: true when the fact must not be stored. */
     blocks(fact: ExtractedFact, embedding: number[] | null, blob: string): boolean {
       const forgotten = entries();
       checked ??= new Set(forgotten.map((e) => e.id));
-      return forgotten.length > 0 && mustDrop(
-        core(), { text: fact.text, embedding, ...(fact.type === 'summary' ? { summaryBlob: blob } : {}) }, forgotten,
+      const { reasoning } = fact as { reasoning?: string };
+      const drop = forgotten.length > 0 && dropped(
+        { text: fact.text, reasoning, embedding, ...(fact.type === 'summary' ? { summaryBlob: blob } : {}) }, forgotten,
       );
+      if (drop) leftOut++;
+      return drop;
     },
 
     /**
@@ -139,7 +210,9 @@ export function writeGuard(list: ForgottenList | null, askedIds: readonly string
       const forgotten = newer();
       for (let i = queued.length - 1; i >= 0; i--) {
         const q = queued[i];
-        if (!stopped(q.id) && !(forgotten.length > 0 && mustDrop(core(), q, forgotten))) continue;
+        const isForgotten = forgotten.length > 0 && dropped(q, forgotten);
+        if (!stopped(q.id) && !isForgotten) continue;
+        if (isForgotten) leftOut++;
         const at = written.findIndex((p) => p.id === q.id);
         if (at >= 0) written.splice(at, 1);
         const length = q.to - q.from;
@@ -180,7 +253,7 @@ export function writeGuard(list: ForgottenList | null, askedIds: readonly string
     /** True when something queued was forgotten since `recheck`. */
     stale(): boolean {
       const forgotten = newer();
-      return forgotten.length > 0 && queued.some((q) => mustDrop(core(), q, forgotten));
+      return forgotten.length > 0 && queued.some((q) => dropped(q, forgotten));
     },
   };
 }
@@ -281,8 +354,24 @@ export async function sendGuarded<R extends {
   }
 }
 
-const CHECK_OFF =
+export const CHECK_OFF =
   'The list of forgotten memories cannot be read, so this save was not checked against all of it. Tell the user.';
+
+/**
+ * For taking an entry off the list. Unlike `copiesForgotten`, a core error
+ * means no: an entry is kept when in doubt.
+ */
+function surelyStates(text: string, entry: ForgottenEntry): boolean {
+  const blob = JSON.stringify({
+    id: 'new', text, type: 'claim', source: 'user',
+    created_at: new Date().toISOString(), schema_version: '1.0',
+  });
+  try {
+    return (guardCore() as GuardCore).rowHits(blob, JSON.stringify([entry]));
+  } catch {
+    return false;
+  }
+}
 
 /** `memory_save` asks before it brings a forgotten fact back. */
 export function guardedStore(
@@ -313,8 +402,11 @@ export function guardedStore(
     }
     // A yes counts only from a later user turn.
     const token = pinConfirmations.sameTurn(input.confirmToken) ? undefined : input.confirmToken;
-    const vector = await account.embed(input.text).catch(() => null);
-    const verdict = gate.check(input.text, vector, token, input.reasoning);
+    // Core refuses half a character: the question would be skipped.
+    const text = input.text.replace(/\p{Surrogate}/gu, '');
+    const reasoning = input.reasoning?.replace(/\p{Surrogate}/gu, '');
+    const vector = await account.embed(text).catch(() => null);
+    const verdict = gate.check(text, vector, token, reasoning);
     if (verdict.kind === 'stop') {
       const { confirmation_required: asks, ...details } = verdict.result as Record<string, unknown>;
       return {
@@ -337,8 +429,13 @@ export function guardedStore(
     const askedIds = forgotten.entries().map((e) => e.id);
     const result = await store({ ...input, askedIds });
     if (result.ok && result.stored > 0) {
-      gate.stored(input.text, input.reasoning);
-      for (const id of verdict.releaseIds) forgotten.remove(id);
+      gate.stored(text, reasoning);
+      // A confirmed save: every entry it states goes, or search would hide it.
+      if (verdict.releaseIds.length > 0) {
+        const stated = words(forgotten.entries())
+          .filter((e) => askedIds.includes(e.id) && surelyStates(text, e));
+        for (const id of [...verdict.releaseIds, ...stated.map((e) => e.id)]) forgotten.remove(id);
+      }
     }
     return result;
   }

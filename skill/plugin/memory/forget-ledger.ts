@@ -11,10 +11,7 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
-import {
-  chmodSync, closeSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync,
-  statSync, unlinkSync, writeFileSync,
-} from 'node:fs';
+import { chmodSync, closeSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { basename, dirname, join } from 'node:path';
 import { ForgottenList, readable, type ForgottenEntry } from '../forget/guard.js';
@@ -29,6 +26,11 @@ const LOCK_WAIT_MS = 10;
 const SAVE_TRIES = 3;
 const BUSY_PAUSE_MS = 5_000;
 const REREAD_WAIT_MS = 100;
+const RETRY_BLOCKED_MS = 5_000;
+const NO_READ_WARNING =
+  'TotalReclaw: the list of forgotten memories cannot be read. The facts in it are not checked.';
+const NEWER_WARNING =
+  'TotalReclaw: the list of forgotten memories is from a newer version. It is left in place, and the facts in it are not checked. Update the plugin.';
 const UNREADABLE_WARNING =
   'TotalReclaw: the list of forgotten memories does not open. It is set aside, and the facts in it are not checked.';
 
@@ -66,6 +68,8 @@ export class SharedForgottenList extends ForgottenList {
   /** After a lock that stayed busy: no more waiting on it for a while. */
   private busyUntil = 0;
   private warned = false;
+  private tried = '';
+  private retryAt = 0;
   /** Entries this process's saves took off the full list. */
   dropped = 0;
 
@@ -74,6 +78,11 @@ export class SharedForgottenList extends ForgottenList {
     this.owner = eoa.toLowerCase();
     this.key = encryptionKey.toString('hex');
     this.path = join(dir, `forget-ledger-${this.owner}.sealed`);
+    // Hermes before 2.9 wrote this one. It is not read here; a newer Hermes merges it.
+    const old = join(dir, `forgotten-${this.owner}.enc`);
+    if (existsSync(old)) {
+      console.warn(`TotalReclaw: ${old} is an old list of forgotten memories and is not checked. Run a current Hermes once to merge it.`);
+    }
   }
 
   private core(): LocalFileCore {
@@ -96,6 +105,10 @@ export class SharedForgottenList extends ForgottenList {
     try {
       const stamp = this.stamp();
       if (stamp === this.cache.stamp && !this.blocked) return this.cache.entries;
+      // A file that did not open is not read at every call: the wait blocks the gateway.
+      if (this.blocked && stamp === this.tried && Date.now() < this.retryAt) return this.cache.entries;
+      this.tried = stamp;
+      this.retryAt = Date.now() + RETRY_BLOCKED_MS;
       if (stamp === '-') {
         this.blocked = false;
         this.cache = { stamp, entries: [] };
@@ -104,24 +117,27 @@ export class SharedForgottenList extends ForgottenList {
       }
       data = readFileSync(this.path);
       let doc = this.parse(data);
-      if (!doc) {
+      if (!doc && !this.newer(data)) {
         // Perhaps read while it was being written: once more, a moment later.
         sleep(REREAD_WAIT_MS);
         data = readFileSync(this.path);
         doc = this.parse(data);
       }
       if (!doc) {
-        if (!this.warned) console.warn(UNREADABLE_WARNING);
+        if (!this.warned) console.warn(this.newer(data) ? NEWER_WARNING : UNREADABLE_WARNING);
         this.warned = true;
         this.setAside(data);
         return this.cache.entries;
       }
       this.blocked = false;
+      this.warned = false;
       const { v: _v, entries, ...extra } = doc;
       this.extra = extra;
       this.cache = { stamp, entries: entries!.filter(usable).map(clean) };
       return this.cache.entries;
     } catch {
+      if (!this.warned) console.warn(NO_READ_WARNING);
+      this.warned = true;
       this.blocked = true;
       return this.cache.entries;
     }
@@ -137,15 +153,18 @@ export class SharedForgottenList extends ForgottenList {
     }
   }
 
-  private setAside(data: Buffer): void {
-    let version: number | undefined;
+  /** A newer version's file, or a core that cannot read it. */
+  private newer(data: Buffer): boolean {
+    if (typeof this.core().openLocalFile !== 'function') return true;
     try {
-      version = this.core().localFileVersion(data);
+      return (this.core().localFileVersion(data) ?? 0) > 1;
     } catch {
-      version = undefined;
+      return false;
     }
-    // A newer version's file, or a core that cannot read it: leave it in place.
-    if ((version !== undefined && version > 1) || typeof this.core().openLocalFile !== 'function') {
+  }
+
+  private setAside(data: Buffer): void {
+    if (this.newer(data)) { // leave it in place
       this.blocked = true;
       return;
     }
@@ -232,6 +251,7 @@ export class SharedForgottenList extends ForgottenList {
           continue;
         }
         renameSync(tmp, this.path);
+        this.warned = false;
         this.dropped += entries.length - kept.length;
         this.cache = { stamp, entries: kept };
         for (const [id, change] of included) {

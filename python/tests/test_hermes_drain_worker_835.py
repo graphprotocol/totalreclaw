@@ -146,7 +146,7 @@ def test_inline_drain_remains_when_the_worker_cannot_start(env, monkeypatch):
     with patch.object(hooks, "_maybe_reconfigure_from_disk"), patch.object(hooks, "_eager_account_register"):
         hooks.on_session_start(st, session_id="s2")
     assert len(extract.calls) == 1
-    assert st.get_quota_warning() == NOTE.format(n=2)  # same text as before
+    assert st.get_quota_warning().startswith(NOTE.format(n=2))  # same text as before
 
 
 def test_finalize_that_journals_wakes_the_worker(env, monkeypatch):

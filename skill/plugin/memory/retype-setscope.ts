@@ -107,8 +107,8 @@ export interface RetypeSetScopeDeps {
   decryptBlob: (hexEncryptedBlob: string) => string;
   encryptBlob: (plaintext: string) => string; // returns hex
   submitBatch: (protobufPayloads: Buffer[]) => Promise<{ txHash: string; success: boolean }>;
-  /** The rows of a submitted batch (the forget's recent writes). */
-  written?: (rows: FactPayload[]) => void;
+  /** The rows of the batch about to be submitted (the forget's recent writes). */
+  sending?: (rows: FactPayload[]) => void;
   generateIndices: (text: string, entityNames: string[]) => Promise<{
     blindIndices: string[];
     encryptedEmbedding?: string;
@@ -383,6 +383,7 @@ async function rewriteWithMutation(
   ];
 
   try {
+    deps.sending?.([tombstonePayload, newPayload]);
     const { txHash, success } = await deps.submitBatch(payloads);
     if (!success) {
       return {
@@ -392,7 +393,6 @@ async function rewriteWithMutation(
         tx_hash: txHash,
       };
     }
-    deps.written?.([tombstonePayload, newPayload]);
     // Read-after-write: poll the subgraph until the new fact id is indexed
     // and active, OR the timeout (default 30s) elapses. On timeout (or if
     // the WASM bindings are unavailable / subgraph unreachable), surface

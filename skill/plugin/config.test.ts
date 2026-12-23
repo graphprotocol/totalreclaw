@@ -184,7 +184,7 @@ function assertEq<T>(actual: T, expected: T, name: string): void {
 // the wrong chain relative to where the relay routed their writes, causing the
 // bundler to reject the signature. Fix: CONFIG.chainId is a getter that reads a
 // runtime override set from the relay's authoritative chain_id. After ops-1 both
-// tiers are Gnosis (100). See syncChainIdFromBilling in billing-cache.ts (#402).
+// tiers are Gnosis (100). See applyBillingRouting in billing-cache.ts (#402).
 // ---------------------------------------------------------------------------
 
 {
