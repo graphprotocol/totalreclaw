@@ -1729,6 +1729,10 @@ async function handleDebriefSubgraph(
     if (screened.notice) {
       return { content: [{ type: 'text', text: JSON.stringify({ success: false, ...screened.notice }) }] };
     }
+    if (screened.failed) {
+      const error = 'The sensitive-data check could not run on the list entries, so the summary was not stored.';
+      return { content: [{ type: 'text', text: JSON.stringify({ success: false, stored: 0, error }) }] };
+    }
 
     const forgottenReply = () => ({
       content: [{ type: 'text', text: JSON.stringify({ success: true, stored: 0, skipped_forgotten: 1, crystal: true }) }],

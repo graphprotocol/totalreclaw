@@ -129,9 +129,12 @@ def screen_summary(text: str, metadata: Optional[dict]) -> tuple[PiiResult, dict
 
     Returns the :func:`check_memory` result for its text and its single strings
     (title, summary text), and the metadata without the list items that are not
-    ``allow``: one file name or topic does not cost the whole summary."""
+    ``allow``: one file name or topic does not cost the whole summary. The
+    result is also a block when only the text read together with the kept list
+    items holds a value. A blocked ``session_id`` is left out."""
     cleaned: dict = {}
     single: list[str] = []
+    entries: list[str] = []
     removed: set[str] = set()
     for key, value in (metadata or {}).items():
         if key not in _CODE_KEYS and isinstance(value, (list, tuple)):
@@ -143,14 +146,24 @@ def screen_summary(text: str, metadata: Optional[dict]) -> tuple[PiiResult, dict
             if len(value) > 1 and not joined.is_allow:
                 removed.add(str(joined.category))
                 value = []
+            entries += [str(item) for item in value]
+        elif key == "session_id" and value is not None and (sid := check(str(value))).decision == "block":
+            removed.add(str(sid.category))
+            continue
         elif key not in _CODE_KEYS and value is not None:
             single.append(str(value))
         cleaned[key] = value
     if removed:
         logger.info(
-            "summary: removed sensitive list item(s) (categories=%s)", ",".join(sorted(removed)),
+            "summary: removed sensitive part(s) (categories=%s)", ",".join(sorted(removed)),
         )
-    return check_memory(text, others=single), cleaned
+    result = check_memory(text, others=single)
+    if entries and result.decision != "block":
+        # They go into one memory: "PIN code" and "4821".
+        together = check("\n".join([text, *entries]))
+        if together.decision == "block":
+            result = together
+    return result, cleaned
 
 
 def auto_storable(text: str) -> bool:

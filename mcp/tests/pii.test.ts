@@ -371,11 +371,12 @@ describe('totalreclaw_debrief is checked too', () => {
     expect(pii.screenDebrief('Planned the Porto trip.', metadata, false)).toEqual({
       notice: null,
       removed: 2,
+      failed: false,
       metadata: { ...metadata, key_outcomes: ['trip booked'], files_affected: ['src/a.ts'] },
     });
     // A value split over two entries costs that list, not the summary.
     expect(pii.screenDebrief('Planned the trip.', { lessons: ['the PIN code', '4821'], open_threads: ['book'] }, false))
-      .toEqual({ notice: null, removed: 2, metadata: { lessons: [], open_threads: ['book'] } });
+      .toEqual({ notice: null, removed: 2, failed: false, metadata: { lessons: [], open_threads: ['book'] } });
     expect(pii.screenDebrief('Planned the trip.', { session_id: CARD }, false).metadata).toEqual({});
     expect(loggedText()).not.toContain(CARD);
   });
@@ -467,5 +468,40 @@ describe('trajectory poller stores only allow verdicts', () => {
       (os as unknown as { homedir: () => string }).homedir = origHomedir;
     }
     expect(persisted.map((f) => f.text)).toEqual([CLEAN_TEXT]);
+  });
+});
+
+describe('follow-up of the debrief check', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { handleDebrief } = require('../src/tools/debrief') as typeof import('../src/tools/debrief');
+  const later = () => advanceClock(pii.CONFIRM_TOKEN_MIN_AGE_MS + 1000);
+  const narrative = 'User reset the door PIN code';
+
+  test('a value split over the narrative and a list entry asks, and stores after the confirmation', () => {
+    const store = new pii.ConfirmationStore();
+    const metadata = { key_outcomes: ['4821'], lessons: ['test first'] };
+    const first = pii.screenDebrief(narrative, metadata, false, undefined, store).notice!;
+    expect(first).toMatchObject({ blocked: 'sensitive', category: 'password' });
+    expect(first.next_step).toContain('Sensitive part: text and list entries together.');
+    later();
+    expect(pii.screenDebrief(narrative, metadata, true, first.confirm_token, store)).toMatchObject({
+      notice: null,
+      metadata,
+    });
+    // Without the entry the narrative is stored.
+    expect(pii.screenDebrief(narrative, { lessons: ['test first'] }, false).notice).toBeNull();
+  });
+
+  test('a filter that fails on a list is reported, so no half summary is stored', () => {
+    pii._setPiiFilterForTests((text) => {
+      if (text.includes('boom')) throw new Error('no filter');
+      return JSON.stringify({ decision: 'allow' });
+    });
+    expect(pii.screenDebrief('Planned the trip.', { lessons: ['boom'] }, false).failed).toBe(true);
+    expect(pii.screenDebrief('Planned the trip.', { lessons: ['a', 'boom'] }, false).failed).toBe(true);
+    expect(pii.screenDebrief('Planned the trip.', { lessons: ['book'] }, false).failed).toBe(false);
+    // No lists: the text is stored, as an explicit memory is.
+    expect(pii.screenDebrief('boom', {}, false)).toMatchObject({ notice: null, failed: false });
+    pii._setPiiFilterForTests(null);
   });
 });

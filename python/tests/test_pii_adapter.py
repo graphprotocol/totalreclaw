@@ -549,6 +549,22 @@ def test_a_value_split_over_two_summary_entries_costs_that_list_only() -> None:
     assert meta == {"lessons": [], "open_threads": ["book", "pay"]}
 
 
+def test_a_value_split_over_the_summary_text_and_an_entry_blocks_the_summary() -> None:
+    result, _ = pii.screen_summary("User reset the door PIN code", {"key_outcomes": ["4821"]})
+    assert result.decision == "block"
+    assert result.category == "password"
+    result, _ = pii.screen_summary("User reset the door PIN code", {"key_outcomes": ["done"]})
+    assert result.is_allow
+
+
+def test_a_summary_session_id_is_dropped_only_on_a_clear_match() -> None:
+    hex_id = "ab" * 32  # flagged, not blocked: a real id can look like this
+    _, meta = pii.screen_summary("Planned the trip.", {"session_id": CARD})
+    assert "session_id" not in meta
+    _, meta = pii.screen_summary("Planned the trip.", {"session_id": hex_id})
+    assert meta == {"session_id": hex_id}
+
+
 class TestImportDropsSensitive:
     @pytest.fixture(autouse=True)
     def _emb(self, monkeypatch):

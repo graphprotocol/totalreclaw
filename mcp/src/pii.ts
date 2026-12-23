@@ -102,6 +102,8 @@ export interface MemoryFields {
   reasoning?: unknown;
   /** Other free text that is stored, by field name. */
   others?: Record<string, unknown>;
+  /** The list entries of a summary that are stored next to the text. */
+  entries?: string[];
 }
 
 interface BlockedField {
@@ -120,6 +122,14 @@ function checkFields(m: MemoryFields): { decision: PiiDecision; blocked: Blocked
     const result = piiDecision(field);
     if (!results.some((r) => r.result.decision === 'block' && r.result.category === result.category)) {
       results.push({ name: 'text and reasoning together', field, result });
+    }
+  }
+  if (m.entries?.length) {
+    // A summary's text and its entries go into one memory: "PIN code" and "4821".
+    const field = [m.text, ...m.entries].join('\n');
+    const result = piiDecision(field);
+    if (result.decision === 'block' && !results.some((r) => r.result.decision === 'block' && r.result.category === result.category)) {
+      results.push({ name: 'text and list entries together', field, result });
     }
   }
   const blocked = results.filter((r) => r.result.decision === 'block');
@@ -286,9 +296,11 @@ export function screenExplicit(
 
 /**
  * Gate for a summary the host sends (`totalreclaw_debrief`). The text gets the
- * usual question. A list entry (outcome, file name, …) that is not `allow` is
- * removed on its own, and so is a blocked `session_id`: one file name does not
- * cost the whole summary.
+ * usual question, also when only the text read together with the entries holds
+ * a value. A list entry (outcome, file name, …) that is not `allow` is removed
+ * on its own, and so is a blocked `session_id`: one file name does not cost the
+ * whole summary. `failed`: the filter itself did not run on an entry, so the
+ * caller stores nothing rather than a summary without its lists.
  */
 export function screenDebrief(
   text: string,
@@ -296,28 +308,36 @@ export function screenDebrief(
   allowSensitive: boolean,
   confirmToken?: unknown,
   store: ConfirmationStore = confirmations,
-): { notice: SensitiveBlockNotice | null; metadata: Record<string, unknown>; removed: number } {
-  const { notice } = screenExplicit(text, allowSensitive, confirmToken, store);
-  if (notice?.next_step) {
-    notice.next_step = notice.next_step.replace('totalreclaw_remember', 'totalreclaw_debrief');
-  }
+): { notice: SensitiveBlockNotice | null; metadata: Record<string, unknown>; removed: number; failed: boolean } {
   let removed = 0;
+  let failed = false;
+  const storable = (value: string): boolean => {
+    const result = piiDecision(value);
+    if (result.category === FILTER_ERROR_CATEGORY) failed = true;
+    return result.decision === 'allow';
+  };
   const cleaned: Record<string, unknown> = {};
+  const entries: string[] = [];
   for (const [key, value] of Object.entries(metadata)) {
     if (Array.isArray(value)) {
-      let kept = value.filter((v) => piiDecision(String(v)).decision === 'allow');
+      let kept = value.filter((v) => storable(String(v)));
       // Two harmless entries can hold one value: "PIN code" and "4821".
-      if (kept.length > 1 && piiDecision(kept.map(String).join('\n')).decision !== 'allow') kept = [];
+      if (kept.length > 1 && !storable(kept.map(String).join('\n'))) kept = [];
       removed += value.length - kept.length;
       cleaned[key] = kept;
+      entries.push(...kept.map(String));
     } else if (key === 'session_id' && piiDecision(String(value)).decision === 'block') {
       removed += 1;
     } else {
       cleaned[key] = value;
     }
   }
+  const { notice } = screenExplicit({ text, entries }, allowSensitive, confirmToken, store);
+  if (notice?.next_step) {
+    notice.next_step = notice.next_step.replace('totalreclaw_remember', 'totalreclaw_debrief');
+  }
   if (removed > 0) console.error(`[pii] debrief: removed ${removed} sensitive part(s) of a summary`);
-  return { notice, metadata: cleaned, removed };
+  return { notice, metadata: cleaned, removed, failed };
 }
 
 /**
