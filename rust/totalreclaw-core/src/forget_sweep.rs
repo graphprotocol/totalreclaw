@@ -125,6 +125,10 @@ pub struct CleanedSummary {
     /// The sentence units, list items and entity names removed, so that the
     /// agent can save a wrongly removed one again. Memory content: never log.
     pub dropped: Vec<String>,
+    /// Nothing was left of `text`, so a sentence of the metadata took its
+    /// place. The title was the forgotten fact: the rest can be about it too.
+    #[serde(skip)]
+    lost_title: bool,
 }
 
 /// A summary to replace: tombstone `id` and store `blob` in the same batch.
@@ -164,9 +168,10 @@ pub struct SweepPlan {
     pub rewrite: Vec<SummaryRewrite>,
     /// The summaries in `tombstone` that are removed whole, newest first.
     pub emptied: Vec<EmptiedSummary>,
-    /// Rows that still hold the content, including any that did not fit, and
-    /// up to [`MAX_MAY_MENTION`] summaries that may speak of it in other words.
-    /// Such a summary can also be in `rewrite`: `text` is then the cleaned text,
+    /// Rows that still hold the content, including any that did not fit; every
+    /// cleaned summary whose title was the content; and up to
+    /// [`MAX_MAY_MENTION`] summaries that may speak of it in other words.
+    /// A summary here can also be in `rewrite`: `text` is then the cleaned text,
     /// and a second forget lists the summary under its new id.
     pub remaining: Vec<RemainingRow>,
     /// Facts close in meaning that no word rule caught.
@@ -624,6 +629,7 @@ pub fn clean_summary(blob: &str, entries: &[ForgottenEntry]) -> Option<CleanedSu
     let unchanged = || CleanedSummary {
         blob: blob.to_string(),
         dropped: Vec::new(),
+        lost_title: false,
     };
     let Some(mut obj) = object(blob) else {
         return (!split_units(blob).iter().any(|u| cleaner.drops(u))).then(unchanged);
@@ -635,7 +641,8 @@ pub fn clean_summary(blob: &str, entries: &[ForgottenEntry]) -> Option<CleanedSu
         return Some(unchanged());
     }
     let changed = cleaner.clean(&mut obj);
-    if string(&obj, text).map_or(true, |t| t.trim().is_empty()) {
+    let lost_title = string(&obj, text).map_or(true, |t| t.trim().is_empty());
+    if lost_title {
         // An imported summary has its title as `text` and its sentences in
         // the metadata: a hit on the title alone does not remove them.
         let first = string(&metadata(&obj)?, "session_summary")?;
@@ -651,6 +658,7 @@ pub fn clean_summary(blob: &str, entries: &[ForgottenEntry]) -> Option<CleanedSu
     Some(CleanedSummary {
         blob: serde_json::to_string(&obj).ok()?,
         dropped: cleaner.dropped,
+        lost_title,
     })
 }
 
@@ -799,8 +807,9 @@ fn replaces_one_of(blob: &str, ids: &HashSet<&str>) -> bool {
 /// target; a target that is still in `rows` is removed anyway. A fact is
 /// removed only when it is an exact copy: every other hit goes to
 /// `remaining`. A summary that may speak of the fact in other words is listed
-/// there too, and is never changed for that. Order in the batch: target, digest, copies, then summaries,
-/// newest first. What does not fit goes to `remaining`, and a second forget of
+/// there too, and is never changed for that. So is a cleaned summary whose
+/// title was the fact: what is left can be about it in words no rule knows.
+/// Order in the batch: target, digest, copies, then summaries, newest first. What does not fit goes to `remaining`, and a second forget of
 /// the same id continues. A pinned fact or summary is never changed; a digest
 /// is removed whether pinned or not, since it is compiled again.
 pub fn plan_forget_sweep(
@@ -933,12 +942,16 @@ pub fn plan_forget_sweep(
             Some(cleaned) => {
                 let fits = batch.pair(&cleaned);
                 if fits {
-                    // The vector is of the text before the cleaning.
                     let left = read_row(&cleaned.blob);
-                    maybe.extend(
-                        MayMention::new(&input.id, &left, None, &telling)
-                            .map(|m| MayMention { cleaned: true, ..m }),
-                    );
+                    if cleaned.lost_title {
+                        plan.remaining.push(remaining(&input.id, &left));
+                    } else {
+                        // The vector is of the text before the cleaning.
+                        maybe.extend(
+                            MayMention::new(&input.id, &left, None, &telling)
+                                .map(|m| MayMention { cleaned: true, ..m }),
+                        );
+                    }
                     plan.rewrite.push(SummaryRewrite {
                         id: input.id.clone(),
                         blob: cleaned.blob,

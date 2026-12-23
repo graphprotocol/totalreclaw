@@ -2942,7 +2942,126 @@
      }
     ],
     "emptied": [],
-    "remaining": [],
+    "remaining": [
+     {
+      "id": "s",
+      "kind": "summary",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "a_summary_whose_title_was_the_fact_is_listed",
+   "target": {
+    "id": "t",
+    "text": "User has HIV"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"b\",\"text\":\"HIV diagnosis and treatment\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\",\"session_summary\":\"The user takes antiretroviral drugs every day.\"}}",
+     "cosine": 0.4
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [
+     {
+      "id": "s",
+      "dropped": [
+       "HIV diagnosis and treatment"
+      ]
+     }
+    ],
+    "emptied": [],
+    "remaining": [
+     {
+      "id": "s",
+      "kind": "summary",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "a_summary_that_lost_its_title_does_not_count_as_one_of_the_three",
+   "target": {
+    "id": "t",
+    "text": "User has HIV"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "a",
+     "blob": "{\"id\":\"b\",\"text\":\"HIV diagnosis and treatment\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\",\"session_summary\":\"The user takes antiretroviral drugs every day.\"}}",
+     "cosine": null
+    },
+    {
+     "id": "b",
+     "blob": "{\"id\":\"b\",\"text\":\"The clinic changed the pills\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": 0.7
+    },
+    {
+     "id": "c",
+     "blob": "{\"id\":\"b\",\"text\":\"Blood tests every three months\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": 0.69
+    },
+    {
+     "id": "d",
+     "blob": "{\"id\":\"b\",\"text\":\"A talk about the viral load\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": 0.68
+    },
+    {
+     "id": "e",
+     "blob": "{\"id\":\"b\",\"text\":\"The user told their sister\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": 0.67
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [
+     {
+      "id": "a",
+      "dropped": [
+       "HIV diagnosis and treatment"
+      ]
+     }
+    ],
+    "emptied": [],
+    "remaining": [
+     {
+      "id": "a",
+      "kind": "summary",
+      "pinned": false
+     },
+     {
+      "id": "b",
+      "kind": "summary",
+      "pinned": false
+     },
+     {
+      "id": "c",
+      "kind": "summary",
+      "pinned": false
+     },
+     {
+      "id": "d",
+      "kind": "summary",
+      "pinned": false
+     }
+    ],
     "similar": []
    }
   },
@@ -3367,6 +3486,131 @@
       "pinned": false
      }
     ],
+    "similar": []
+   }
+  },
+  {
+   "name": "a_cleaned_summary_is_the_first_of_the_three",
+   "target": {
+    "id": "t",
+    "text": "User has bipolar disorder"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "a",
+     "blob": "{\"id\":\"b\",\"text\":\"Bipolar talk a\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": 0.9
+    },
+    {
+     "id": "b",
+     "blob": "{\"id\":\"b\",\"text\":\"Bipolar talk b\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": 0.8
+    },
+    {
+     "id": "c",
+     "blob": "{\"id\":\"b\",\"text\":\"Bipolar talk c\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": 0.7
+    },
+    {
+     "id": "s",
+     "blob": "{\"id\":\"b\",\"text\":\"Bipolar diagnosis and a new routine\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\",\"topics_discussed\":[\"Bipolar disorder\",\"medication\"]}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [
+     {
+      "id": "s",
+      "dropped": [
+       "Bipolar disorder"
+      ]
+     }
+    ],
+    "emptied": [],
+    "remaining": [
+     {
+      "id": "s",
+      "kind": "summary",
+      "pinned": false
+     },
+     {
+      "id": "a",
+      "kind": "summary",
+      "pinned": false
+     },
+     {
+      "id": "b",
+      "kind": "summary",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "an_unreadable_summary_that_may_mention_it_is_only_unreadable",
+   "target": {
+    "id": "t",
+    "text": "User has bipolar disorder"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"b\",\"text\":\"Bipolar diagnosis and a new routine\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"notes\":\"half \\ud83d\",\"subtype\":\"session_crystal\"}}",
+     "cosine": 0.9
+    }
+   ],
+   "expected": {
+    "unreadable": [
+     "s"
+    ],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "the_old_vector_does_not_judge_a_cleaned_summary",
+   "target": {
+    "id": "t",
+    "text": "User is vegetarian"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"b\",\"text\":\"User is vegetarian. We booked a hotel.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": 0.9
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [
+     {
+      "id": "s",
+      "dropped": [
+       "User is vegetarian."
+      ]
+     }
+    ],
+    "emptied": [],
+    "remaining": [],
     "similar": []
    }
   }
@@ -3971,6 +4215,32 @@
     "dropped": [
      "Volunteer work at the vet school fair",
      "User works as a vet assistant."
+    ]
+   }
+  },
+  {
+   "name": "the_new_title_has_a_content_word",
+   "entries": [
+    {
+     "id": "f1",
+     "text": "User works as a vet assistant"
+    }
+   ],
+   "blob": "{\"id\":\"b\",\"text\":\"Volunteer work at the vet school fair\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\",\"session_summary\":\"OK. They sold ninety slices.\"}}",
+   "expected": {
+    "blob": {
+     "id": "b",
+     "text": "They sold ninety slices.",
+     "type": "summary",
+     "source": "derived",
+     "created_at": "2026-01-01T00:00:00Z",
+     "metadata": {
+      "subtype": "session_crystal",
+      "session_summary": "OK. They sold ninety slices."
+     }
+    },
+    "dropped": [
+     "Volunteer work at the vet school fair"
     ]
    }
   },

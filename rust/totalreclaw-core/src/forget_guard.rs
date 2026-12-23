@@ -1240,22 +1240,32 @@ pub fn mentions_forgotten(text: &str, entries: &[ForgottenEntry]) -> Option<Stri
         .map(|n| n.id.to_string())
 }
 
-const NOTE_PATTERNS: [&str; 2] = [
-    r"(?i)\b(?:forget(?:s|ting)?|forgot|forgotten|delete[ds]?|deleting|deletion|remove[ds]?|removing|removal|erase[ds]?|erasing|erasure|purge[ds]?|purging|wipe[ds]?|wiping|drop(?:s|ped|ping)?|clear(?:s|ed|ing)?)\b",
-    r"(?i)\b(?:memory|memories|facts?|remembered|vault|stored information|notes?\s+(?:about|on|that))\b",
+/// The first two must both match. Each of the others is enough: "drop",
+/// "clear" and "note" have other uses, so the memory must be their object.
+const NOTE_PATTERNS: [&str; 5] = [
+    r"(?i)\b(?:forget(?:s|ting)?|forgot|forgotten|delete[ds]?|deleting|deletion|remove[ds]?|removing|removal|erase[ds]?|erasing|erasure|purge[ds]?|purging|wipe[ds]?|wiping)\b",
+    r"(?i)\b(?:memory|memories|facts?|remembered|vault|stored information)\b",
+    // "cleared the vasectomy memory", not "cleared the memory card"
+    r"(?i)\b(?:drop(?:s|ped|ping)?|clear(?:s|ed|ing)?)\s+(?:the|that|this|these|those|all|any|every|their|his|her|my|your)\s+(?:[\w'’-]+\s+){0,2}?(?:memory|memories|facts?)(?:\s+(?:of|about|on|that|at|for|from|after|as|because|when)\b|\s*(?:$|[^\w\s]))",
+    // "drop the note about X", not "write notes about X"
+    r"(?i)\b(?:delete[ds]?|deleting|remove[ds]?|removing|erase[ds]?|erasing|purge[ds]?|purging|wipe[ds]?|wiping|drop(?:s|ped|ping)?|clear(?:s|ed|ing)?)\s+(?:the|that|this|these|those|all|any|every|their|his|her|my|your)\s+(?:\w+\s+)?notes?\s+(?:about|on|that)\b",
+    // "the memory of X was cleared"
+    r"(?i)\b(?:memory|memories|facts?|notes?)\s+(?:(?:of|about|on)\s+[^.;,]{1,40}?\s+)?(?:is|are|was|were|be|been|being|got)\s+(?:deleted|removed|erased|purged|wiped|dropped|cleared)\b",
 ];
 
-fn note_regexes() -> &'static [Regex; 2] {
-    static RES: OnceLock<[Regex; 2]> = OnceLock::new();
+fn note_regexes() -> &'static [Regex; 5] {
+    static RES: OnceLock<[Regex; 5]> = OnceLock::new();
     RES.get_or_init(|| NOTE_PATTERNS.map(|p| Regex::new(p).expect("note pattern compiles")))
 }
 
 /// Id of the first entry that a note about a deletion quotes.
 fn noted_entry(text: &str, entries: &[ForgottenEntry]) -> Option<String> {
-    let [deletion, memory] = note_regexes();
+    let [deletion, memory, others @ ..] = note_regexes();
     let units: Vec<Haystack<'_>> = split_units(text)
         .into_iter()
-        .filter(|u| deletion.is_match(u) && memory.is_match(u))
+        .filter(|u| {
+            (deletion.is_match(u) && memory.is_match(u)) || others.iter().any(|r| r.is_match(u))
+        })
         .map(Haystack::new)
         .collect();
     if units.is_empty() {
@@ -1269,7 +1279,7 @@ fn noted_entry(text: &str, entries: &[ForgottenEntry]) -> Option<String> {
 }
 
 /// True when one sentence unit of `text` mentions a forgotten entry and also
-/// has both a deletion word and a memory word: a note that quotes the content.
+/// says that a memory or a note was removed: a note that quotes the content.
 pub fn is_forgotten_note(text: &str, entries: &[ForgottenEntry]) -> bool {
     noted_entry(text, entries).is_some()
 }

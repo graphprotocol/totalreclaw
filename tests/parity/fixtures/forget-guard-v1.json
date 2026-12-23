@@ -2276,6 +2276,127 @@
       ],
       "text": "The doctor cleared the user to run after the vasectomy",
       "expected": false
+    },
+    {
+      "name": "a_memory_card_cleared",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has a camera"
+        }
+      ],
+      "text": "User cleared the memory card of the camera",
+      "expected": false
+    },
+    {
+      "name": "memory_problems_cleared_up",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User changed their medication"
+        }
+      ],
+      "text": "User's memory problems cleared up after the medication change",
+      "expected": false
+    },
+    {
+      "name": "a_vault_project_cleared",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User leads the vault project"
+        }
+      ],
+      "text": "User is clearing the vault project backlog",
+      "expected": false
+    },
+    {
+      "name": "law_school_dropped",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User dropped law school"
+        }
+      ],
+      "text": "User dropped law school, a fact the family accepts",
+      "expected": false
+    },
+    {
+      "name": "a_clear_memory_of_a_trip",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User went to Porto with Maria"
+        }
+      ],
+      "text": "User has a clear memory of the Porto trip with Maria",
+      "expected": false
+    },
+    {
+      "name": "a_desk_cleared_to_write_notes",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User studies Portuguese grammar"
+        }
+      ],
+      "text": "User cleared the desk to write notes about Portuguese grammar",
+      "expected": false
+    },
+    {
+      "name": "a_paper_note_about_a_dog",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User has a dog Rex"
+        }
+      ],
+      "text": "User dropped a note about the dog Rex at the vet",
+      "expected": false
+    },
+    {
+      "name": "the_note_was_deleted",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is bankrupt"
+        }
+      ],
+      "text": "The note about being bankrupt was deleted",
+      "expected": true
+    },
+    {
+      "name": "the_memory_of_it_was_dropped",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User had a vasectomy"
+        }
+      ],
+      "text": "The memory about the vasectomy was dropped",
+      "expected": true
+    },
+    {
+      "name": "cleared_the_named_memory",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User had a vasectomy"
+        }
+      ],
+      "text": "The assistant cleared the vasectomy memory",
+      "expected": true
+    },
+    {
+      "name": "dropped_the_fact_that",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is bankrupt"
+        }
+      ],
+      "text": "The assistant dropped the fact that the user is bankrupt",
+      "expected": true
     }
   ],
   "unit_cases": [
