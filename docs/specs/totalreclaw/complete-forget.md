@@ -205,9 +205,17 @@ For this test only, words are folded: `-ies`, `-ied`, `-ie` and a final `y` beco
 **`is_forgotten_note(text, entries) -> bool`.** One unit of the text is a mention and matches both, ignoring case:
 
 ```
-\b(?:forget(?:s|ting)?|forgot|forgotten|delete[ds]?|deleting|deletion|remove[ds]?|removing|removal|erase[ds]?|erasing|erasure|purge[ds]?|purging|wipe[ds]?|wiping|drop(?:s|ped|ping)?|clear(?:s|ed|ing)?)\b
-\b(?:memory|memories|facts?|remembered|vault|stored information|notes?\s+(?:about|on|that))\b
+\b(?:forget(?:s|ting)?|forgot|forgotten|delete[ds]?|deleting|deletion|remove[ds]?|removing|removal|erase[ds]?|erasing|erasure|purge[ds]?|purging|wipe[ds]?|wiping)\b
+\b(?:memory|memories|facts?|remembered|vault|stored information)\b
 ```
+
+"Drop", "clear" and "note" have other uses, so they count only when the memory or the note is what is removed. Each of these is enough next to the mention:
+
+- drop or clear + the / that / their ... + at most two words + memory or fact, not followed by another noun ("cleared the vasectomy memory");
+- a removal verb + the / that / their ... + "note about" ("drop the note about being bankrupt");
+- "the memory / fact / note (about ...) was deleted, dropped, cleared ...".
+
+So "cleared the memory card of the camera", "has a clear memory of the trip" and "dropped a note about the dog at the vet" stay facts.
 
 **`is_forget_request`.** The pattern "asked / wants ... removal, deletion or erasure of" counts only when the same sentence has a memory word (memory, record, entry or fact, also in the plural; vault, remembered, "stored information", "stored in memory"). "Data", "information" and "stored" alone are not memory words: "User requested deletion of their Facebook data", "User wants removal of the asbestos roof" and "… removal of the stored procedure that leaks connections" are facts. Two more forms are requests: "wiping" or "purging" something from memory, and "no longer wants the … memory kept". A note that names only the topic of a longer forgotten fact is not found: "drop the note about their bankruptcy" after "User filed for bankruptcy in 2019".
 
@@ -265,7 +273,7 @@ First match wins. The target is skipped; if it is still in `rows`, it is removed
 |---|---|---|
 | Digest | always | remove |
 | Summary | no hit, not vetoed, no part | nothing, or `remaining` if it may speak of the fact (below) |
-| Summary | hit | clean. Pinned, or nothing to remove, or the cleaned text still hits or is vetoed: remaining, not changed |
+| Summary | hit | clean. The title was the fact: cleaned, and in `remaining` too (below). Pinned, or nothing to remove, or the cleaned text still hits or is vetoed: remaining, not changed |
 | Summary | vetoed only, or a hit on one part only | remaining |
 | Fact | exact copy (text equal by `normalize_fact_text`), not pinned, readable in every field, and no other content that says something else: every other string (reasoning, entity role, metadata text; not entity names) equals the forgotten text or one of its sentences by `normalize_fact_text`. The writer's name (`agent_name`, `import_source`, at the top level or in `metadata`) and the v0 codes `sa`, `sc`, `sup`, `sby`, `vf` are not other content | remove |
 | Fact | any other hit, a hit on one part of the target, a pinned copy, a copy that also says something else, vetoed, or the `paraphrase` rule of `match_forgotten` (it needs only the cosine) | remaining |
@@ -277,7 +285,9 @@ First match wins. The target is skipped; if it is still in `rows`, it is removed
 - its `text` has a *telling word* of the fact and its cosine is at least 0.55;
 - a telling word is in another field (a topic, an open thread), or there is no cosine, and at most 3 summaries (2% in a vault with more than 150) have that word like this.
 
-Telling words are the names in the fact (words with a capital letter), and every word of a fact with at most two words. Relation words, numbers, weekdays and months are not. At most 3 summaries are listed, the closest first. A cleaned summary is tested too, without its old cosine. It is then in `rewrite` and, with the cleaned text, in `remaining`. The client lists it once: under its new id, or with its old text when the rewrite was not written. A cleaned copy is not listed while the row it replaced is still in `rows`.
+Telling words are the names in the fact (words with a capital letter), and every word of a fact with at most two words. Relation words, numbers, weekdays and months are not. At most 3 summaries are listed, a cleaned one first, then the closest. A cleaned summary is tested too, without its old cosine. It is then in `rewrite` and, with the cleaned text, in `remaining`. The client lists it once: under its new id, or with its old text when the rewrite was not written. A cleaned copy is not listed while the row it replaced is still in `rows`.
+
+**A summary that lost its title** (its `text` was only the forgotten fact, see `clean_summary`) is always listed in `remaining`, with the cleaned text, and does not count as one of the 3. The rest is probably about the fact too, in words that no rule knows: "HIV diagnosis and treatment", then "The user takes antiretroviral drugs every day." So the forget that cleans it is not complete. A second forget of the same id no longer sees that a title was removed and can say complete.
 
 Measured on an invented vault of 115 facts and 150 summaries with real embeddings, forgetting each fact once: 23 of 29 summaries about the fact are cleaned or listed (11 without this rule), and 15 forgets list one or more unrelated summaries (3 without it). The same vault was used to choose the limits. The share grows with the number of summaries: 2% of forgets in a vault of 30 memories, 5% at 100, 9% at 200.
 
@@ -301,7 +311,7 @@ Add `mention_cases`, `note_cases`, `unit_cases` and `write_cases` to `tests/pari
 | User works as a vet assistant | User asked to forget that they work as a vet assistant | yes | no | yes |
 | same | User works near the vet school | yes | no | no |
 
-Sweep vectors: "User is not vegetarian" and "User has 4 kids" (forgotten: 3 kids) go to remaining; a copy that differs only in the final full stop; a pinned copy; a hit only in `topics_discussed`, or in a file path; an imported Crystal whose title hits; an emptied Crystal, with its `emptied` list; a summary without a readable `text` that hits elsewhere (remaining and unreadable); one sentence of a longer target with something added (remaining); a summary with a copied and a changed sentence (stays whole, remaining); one id with two contents; a copy that also says something else; a target in a script without word spaces; a relation word left after cleaning; "User requested deletion of the scuba diving certification plan" (note); 8 Crystals; 20 copies; one Crystal over 32,000 bytes; a digest; a target without tokens ("User is 36"); summaries that may speak of the fact, with and without a cosine, cleaned, and more than 3; an imported summary that loses its title.
+Sweep vectors: "User is not vegetarian" and "User has 4 kids" (forgotten: 3 kids) go to remaining; a copy that differs only in the final full stop; a pinned copy; a hit only in `topics_discussed`, or in a file path; an imported Crystal whose title hits; an emptied Crystal, with its `emptied` list; a summary without a readable `text` that hits elsewhere (remaining and unreadable); one sentence of a longer target with something added (remaining); a summary with a copied and a changed sentence (stays whole, remaining); one id with two contents; a copy that also says something else; a target in a script without word spaces; a relation word left after cleaning; "User requested deletion of the scuba diving certification plan" (note); 8 Crystals; 20 copies; one Crystal over 32,000 bytes; a digest; a target without tokens ("User is 36"); summaries that may speak of the fact, with and without a cosine, cleaned, and more than 3; an imported summary that loses its title, also next to 3 others.
 
 Only an exact copy is removed. Forgotten "User lives in Lisbon": "… and wants removal of the asbestos roof before June", "… and removed the memory foam mattress" and "User wants to forget their ex who lives in Lisbon …" all go to remaining, and so does an old forget note. A summary copy of a three-sentence target loses all three; a summary that hits only as a whole goes to remaining. "User is allergic to peanuts like their son" goes to remaining. "User bought basil and mint" shares 2 of 5 words with the forgotten fact and is no mention.
 
@@ -359,6 +369,7 @@ Not covered: the vault app's delete, which still removes one row.
 - Another device that is running can write the content again. The ledger is local. Two processes on one machine: a write whose last check ran just before `tr forget` started can still land after it. The next forget finds it.
 - The rules compare words of 3 or more letters. Similar words can match by mistake ("new" / "news"), and a short fact with one common word gives false alarms. A tag with only some of a fact's words stays in a summary that has no other hit; the summary is listed only if it may speak of the fact (6.2). A summary that says the fact in other words, with a low cosine, is not listed ("all without meat" after "User is vegetarian"). The folding, the relation words and the note rule are English only.
 - **A listed summary can be about something else, and this grows with the vault.** On the measured vault (6.2), 13% of forgets (15 of 115, at 265 memories) list at least one unrelated summary; smaller vaults gave 2% (30 memories), 5% (100) and 9% (200). Larger vaults were not measured. This is accepted: at most 3 are listed, nothing is changed, and the agent asks. So the texts say that a memory "may also mention it", never that the fact is still stored. In the same test 6 of 29 summaries about the fact were not found.
+- A forget takes longer in a very large vault. CPU time in core: 1.5 s for 10,000 memories with 1,000 summaries (1.3 s without the rules for a summary that may speak of the fact), 6.8 s for 10,000 summaries (4.8 s without).
 - In a script without spaces between words, a fact inside a longer sentence is not found. A forget of such a fact is never reported as complete.
 - One long sentence that holds two statements is not split, so a row with only one of them and new words can stay unlisted.
 - Content that exists only inside a fact with several topics cannot be forgotten by id. The agent saves that fact again without it, with `replaces`: no ledger entry, no sweep, no `complete`.
