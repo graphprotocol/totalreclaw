@@ -42,7 +42,7 @@ def check(monkeypatch):
             lifecycle, "_entries", lambda ledger: [{"id": "f1", "text": FORGOTTEN, "embedding": [1.0, 0.0]}]
         )
         budget = budget or JudgeBudget()
-        why = lifecycle._judged_restates_forgotten(text, _at(whole), None, object(), budget)
+        why = lifecycle._judged_forget_prepass({0: (text, _at(whole))}, None, object(), budget).get(0)
         return why, asked, budget
 
     return run
@@ -106,10 +106,17 @@ def test_only_one_second_question_per_cycle(check):
     assert budget.fallback == 2
 
 
-def test_no_second_question_and_no_parts_when_the_budget_is_used_up(check):
+def test_a_used_up_call_cap_still_leaves_the_questions_about_parts(check):
     budget = JudgeBudget(max_calls=0)
     assert budget.reserve() is None
     assert len(check([None], whole=0.7, budget=budget)[1]) == 1
+    assert len(check(["RELATED"], budget=budget)[1]) == 1
+    assert (budget.calls, budget.max_calls, budget.cap_reason) == (0, 0, "calls")
+
+
+def test_no_parts_after_the_deadline(check):
+    budget = JudgeBudget(cycle_budget_s=0)
+    assert budget.reserve() is None
     assert check([], budget=budget)[1] == []
 
 
@@ -125,8 +132,8 @@ def test_an_embedding_failure_keeps_the_fact(check, monkeypatch):
             raise RuntimeError("no model")
 
         monkeypatch.setattr("totalreclaw.embedding.get_embedding", broken)
-        return lifecycle._judged_by_parts(
-            RESTATED, _at(0.59), [{"id": "f1", "text": FORGOTTEN, "embedding": [1.0, 0.0]}], object(), JudgeBudget()
+        return lifecycle._close_parts(
+            RESTATED, _at(0.59), [{"id": "f1", "text": FORGOTTEN, "embedding": [1.0, 0.0]}]
         )
 
-    assert run_with_broken_embedding() is None
+    assert run_with_broken_embedding() == []

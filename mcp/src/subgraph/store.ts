@@ -14,10 +14,11 @@
  * Config can be injected directly (for MCP server state) or read from env vars.
  */
 
-import { createPublicClient, createWalletClient, http, type Hex, type Address, type Chain, type LocalAccount } from 'viem';
+import { createPublicClient, http, type Hex, type Address, type Chain, type LocalAccount } from 'viem';
 import { getClientId } from '../client-id.js';
 import { markUserOpSent, userOpSends } from '../forget/submit-outcome.js';
 import { sponsoredOnly } from './sponsored-only.js';
+import { isCreated, noteCreated, withDeployRetry } from './deploy-state.js';
 import { entryPoint07Address } from 'viem/account-abstraction';
 import { mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
 import { gnosis, baseSepolia, foundry } from 'viem/chains';
@@ -158,6 +159,44 @@ export async function submitFactOnChain(
   protobufPayload: Buffer,
   config: SubgraphStoreConfig,
 ): Promise<{ txHash: string; userOpHash: string; success: boolean }> {
+  return retryOnDeployState(config, (cfg) => sendFactOnce(protobufPayload, cfg));
+}
+
+/** Names the account on its chain; one owner has one Smart Account. */
+function accountKey(config: SubgraphStoreConfig): string {
+  return `${config.chainId}:${resolveOwnerAccount(config).address}`;
+}
+
+/** One more try when the relay disagrees about whether the account exists (#1060). */
+async function retryOnDeployState<T>(
+  config: SubgraphStoreConfig,
+  submit: (config: SubgraphStoreConfig) => Promise<T>,
+): Promise<T> {
+  // Without credentials `submit` reports what is missing.
+  if (!config.mnemonic && !config.ownerPrivateKeyHex) return submit(config);
+  return withDeployRetry(accountKey(config), (sending) =>
+    submit({
+      ...config,
+      beforeSend: () => {
+        sending();
+        config.beforeSend?.();
+      },
+    }),
+  );
+}
+
+/** A Smart Account known to exist gets no creation data, whatever the chain read says. */
+function knownDeployState<A extends { getFactoryArgs: () => Promise<any> }>(account: A, config: SubgraphStoreConfig): A {
+  if (isCreated(accountKey(config))) {
+    account.getFactoryArgs = async () => ({ factory: undefined, factoryData: undefined });
+  }
+  return account;
+}
+
+async function sendFactOnce(
+  protobufPayload: Buffer,
+  config: SubgraphStoreConfig,
+): Promise<{ txHash: string; userOpHash: string; success: boolean }> {
   if (!config.relayUrl) {
     throw new Error('Relay URL is required for on-chain submission');
   }
@@ -217,7 +256,7 @@ export async function submitFactOnChain(
 
   // 5. Create smart account client wired to relay bundler + paymaster
   const smartAccountClient = createSmartAccountClient({
-    account: sponsoredOnly(smartAccount),
+    account: knownDeployState(sponsoredOnly(smartAccount), config),
     chain,
     bundlerTransport: authTransport,
     // Paymaster sponsorship proxied through relay to Pimlico
@@ -256,6 +295,7 @@ export async function submitFactOnChain(
     .catch((err: unknown) => {
       throw markUserOpSent(err);
     });
+  noteCreated(accountKey(config));
 
   return {
     txHash: receipt.receipt.transactionHash,
@@ -277,13 +317,20 @@ export async function submitFactBatchOnChain(
   protobufPayloads: Buffer[],
   config: SubgraphStoreConfig,
 ): Promise<{ txHash: string; userOpHash: string; success: boolean; batchSize: number }> {
+  return retryOnDeployState(config, (cfg) => sendBatchOnce(protobufPayloads, cfg));
+}
+
+async function sendBatchOnce(
+  protobufPayloads: Buffer[],
+  config: SubgraphStoreConfig,
+): Promise<{ txHash: string; userOpHash: string; success: boolean; batchSize: number }> {
   if (!protobufPayloads.length) {
     return { txHash: '', userOpHash: '', success: true, batchSize: 0 };
   }
 
   // Single fact — use standard path (avoids multicall overhead)
   if (protobufPayloads.length === 1) {
-    const result = await submitFactOnChain(protobufPayloads[0], config);
+    const result = await sendFactOnce(protobufPayloads[0], config);
     return { ...result, batchSize: 1 };
   }
 
@@ -337,7 +384,7 @@ export async function submitFactBatchOnChain(
   });
 
   const smartAccountClient = createSmartAccountClient({
-    account: sponsoredOnly(smartAccount),
+    account: knownDeployState(sponsoredOnly(smartAccount), config),
     chain,
     bundlerTransport: authTransport,
     paymaster: pimlicoClient,
@@ -365,6 +412,7 @@ export async function submitFactBatchOnChain(
     .catch((err: unknown) => {
       throw markUserOpSent(err);
     });
+  noteCreated(accountKey(config));
 
   return {
     txHash: receipt.receipt.transactionHash,
@@ -372,68 +420,6 @@ export async function submitFactBatchOnChain(
     success: receipt.success,
     batchSize: protobufPayloads.length,
   };
-}
-
-// ---------------------------------------------------------------------------
-// Local mode (direct-to-RPC, no ERC-4337)
-// ---------------------------------------------------------------------------
-
-/**
- * Check if local mode is enabled.
- * When TOTALRECLAW_LOCAL_RPC is set, facts are stored via raw eth_sendTransaction
- * instead of ERC-4337 UserOps through the relay/Pimlico.
- */
-export function isLocalMode(): boolean {
-  return !!process.env.TOTALRECLAW_LOCAL_RPC;
-}
-
-/**
- * Submit a fact directly to a local RPC (e.g., Anvil) via raw transaction.
- * No ERC-4337, no paymaster, no relay. Uses a pre-funded account.
- *
- * The sender is derived from the mnemonic (BIP-44 EOA), NOT a Smart Account.
- * The fact's `owner` field should be set to this EOA address.
- */
-export async function submitFactLocal(
-  protobufPayload: Buffer,
-  config: SubgraphStoreConfig,
-): Promise<{ txHash: string; success: boolean }> {
-  const rpcUrl = process.env.TOTALRECLAW_LOCAL_RPC!;
-  const dataEdgeAddress = config.dataEdgeAddress as Address;
-  const ownerAccount = resolveOwnerAccount(config);
-
-  const walletClient = createWalletClient({
-    account: ownerAccount,
-    chain: foundry,
-    transport: http(rpcUrl),
-  });
-
-  const calldata = `0x${protobufPayload.toString('hex')}` as Hex;
-  // viem's SendTransactionParameters narrows to require `kzg` in some conditional branches;
-  // the cast avoids ts-jest tripping without a runtime impact (local-mode only path).
-  const txHash = await (walletClient.sendTransaction as unknown as (p: unknown) => Promise<Hex>)({
-    to: dataEdgeAddress,
-    data: calldata,
-    value: 0n,
-  });
-
-  return { txHash, success: true };
-}
-
-/**
- * Submit multiple facts directly to a local RPC in individual transactions.
- * Each fact is a separate tx (no multicall needed on local chains).
- */
-export async function submitFactBatchLocal(
-  protobufPayloads: Buffer[],
-  config: SubgraphStoreConfig,
-): Promise<{ txHashes: string[]; success: boolean; batchSize: number }> {
-  const txHashes: string[] = [];
-  for (const payload of protobufPayloads) {
-    const result = await submitFactLocal(payload, config);
-    txHashes.push(result.txHash);
-  }
-  return { txHashes, success: true, batchSize: protobufPayloads.length };
 }
 
 // ---------------------------------------------------------------------------

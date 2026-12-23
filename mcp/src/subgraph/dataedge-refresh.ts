@@ -85,6 +85,11 @@ export interface DataEdgeRefreshOptions<C extends { dataEdgeAddress?: string }, 
   log?: (line: string) => void;
   now?: () => number;
   limiter?: RefreshLimiter;
+  /**
+   * True once the write was sent. Then there is no second try: the rows are
+   * marked as sent, and a forget could no longer stop it.
+   */
+  sent?: () => boolean;
 }
 
 const sameAddress = (a: string | undefined, b: string | undefined): boolean =>
@@ -163,6 +168,9 @@ export async function submitWithDataEdgeRefresh<C extends { dataEdgeAddress?: st
         log(`TotalReclaw: the relay's DataEdge changed (old=${used ?? 'unknown'}, new=${target}); retrying the write once on the new address.`);
       }
     }
+
+    // The state has the new address for later writes; this one is not tried again.
+    if (opts.sent?.()) throw err;
 
     // Same payloads, same ids, new target. One retry; its error is the answer.
     const retryConfig = await opts.buildConfig();

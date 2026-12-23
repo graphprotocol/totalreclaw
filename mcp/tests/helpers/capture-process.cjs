@@ -13,14 +13,15 @@ const quiet = { warn: (m) => process.stderr.write(`${m}\n`) };
   for (;;) {
     await sleep(20);
     if (!lock.take()) continue;
-    const state = readCaptureState(stateFile, quiet, () => []);
+    const state = readCaptureState(stateFile, quiet);
+    if (!state) continue;
     const done = state[queue]?.offset ?? 0;
     const items = fs.readFileSync(queue, 'utf-8').split('\n').filter(Boolean);
     if (done >= items.length) continue;
     await sleep(300); // the model call
-    if (!lock.isMine()) continue;
-    fs.appendFileSync(log, `${process.pid}\t${items[done]}\n`);
     state[queue] = { offset: done + 1 };
-    writeCaptureState(stateFile, state, quiet, lock.isMine);
+    // The module decides: the item counts only when its mark could be written.
+    if (!writeCaptureState(stateFile, state, quiet, lock.isMine)) continue;
+    fs.appendFileSync(log, `${process.pid}\t${items[done]}\n`);
   }
 })();
