@@ -252,7 +252,7 @@ def test_forget_removes_copies_and_cleans_summaries(seeded):
     assert not any("scuba" in t.lower() for t in vault.active_texts())
     assert vault.rows[ids["pizza"]]["active"] and vault.rows[ids["birds"]]["active"]
     # One batch: two tombstones, then the summary pair.
-    assert len(vault.sends) == 1 and vault.reads == 1
+    assert len(vault.sends) == 1 and vault.reads == 2  # the last one is empty
     assert out["writes_used"] == len(vault.sends[0]) == 4
     assert vault.profiles == ["interactive"]
     assert out["user_note"].startswith("Removed from your memories.")
@@ -1148,3 +1148,40 @@ def test_a_registered_write_keeps_its_reasoning_and_entities(env):
         run_sync(client.remember_batch(facts))
     assert out["complete"] is True, out
     assert not any("Egypt" in t for t in vault.active_texts())
+
+
+def test_a_short_page_does_not_end_the_vault_read(env):
+    state, client, vault = env
+    ids = sorted([vault.add(SCUBA), vault.add(SCUBA + "."), vault.add(SCUBA + "!")])
+    real = client._relay.query_subgraph
+
+    async def cut(query, variables, chain=None):
+        body = await real(query, variables, chain)
+        if "ids" not in variables:
+            body["data"]["facts"] = body["data"]["facts"][:1]  # the server cuts the page
+        return body
+
+    client._relay.query_subgraph = cut
+    out = _forget(state, ids[0])
+    assert out["complete"] is True and vault.active_texts() == [], out
+
+
+@pytest.mark.parametrize("failure", [_refusal("no"), UserOpAmbiguousError("?")])
+def test_a_failed_forget_says_which_waiting_memory_was_not_stored(env, failure):
+    state, client, vault = env
+    target = vault.add(SCUBA)
+    other = f"{SCUBA} and User plays chess online"
+    got: dict = {}
+
+    async def send(**kw):
+        if not got:
+            vault.send_errors = [failure]
+            got.update(await client.complete_forget(target))
+        if not userop.may_send(kw["fact_ids"]):
+            raise NothingSentError("stopped")
+        return await vault.send_batch(**kw)
+
+    with patch("totalreclaw.operations.build_and_send_userop_batch", new=send):
+        run_sync(client.remember_batch([{"text": other}, {"text": PIZZA}]))
+    assert got["not_stored"] == [other], got
+    assert "was not stored" in got["next_step"]

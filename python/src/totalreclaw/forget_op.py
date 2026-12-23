@@ -104,6 +104,12 @@ _SUMMARY_NOTE = (
     "that summary as a whole by its id."
 )
 
+_NOT_STORED_NOTE = (
+    " What is in `not_stored` was being saved at the same time and was not "
+    "stored. Tell the user; if one holds something else that is still true, "
+    "save that again."
+)
+
 _DROPPED_NOTE = (
     " These sentences were removed from session summaries. If one holds "
     "something else that is still true, save it again."
@@ -185,7 +191,7 @@ async def _read_vault(client: Any) -> tuple[dict[str, _Row], set[str], list[dict
         )
         page = parse_subgraph_data(body)["facts"]
         raw.extend(page)
-        if len(page) < PAGE_SIZE:
+        if not page:  # a short page need not be the last one
             break
         last_id = page[-1]["id"]
 
@@ -592,11 +598,13 @@ async def _forget(
     # Stop the writes that hold the content and are not sent yet. One that was
     # sent, with no answer, may be stored: it is listed.
     sent_hits: dict[str, _Row] = {}
+    stopped: list[str] = []  # texts of the writes that will now not be sent
     if pending:
         hits = {i for i, r in pending.items() if _superseded_by(r.blob) in (fact_id, *plan["tombstone"])}
         if entry is not None:
             hits |= _hits(pending, entry)
         sent_hits = {i: pending[i] for i in writes.block(hits)}
+        stopped = [pending[i].text for i in hits if i not in sent_hits]
     # A summary whose replacement may still land: neither removed nor written
     # again, or it could end up twice, or not at all.
     may_replace = {_superseded_by(r.blob) for r in pending.values()}
@@ -745,6 +753,10 @@ async def _forget(
         next_step += _DROPPED_NOTE
     if any(r["kind"] == "summary" for r in remaining):
         next_step += _SUMMARY_NOTE
+    # The forget did not go through, but what it stopped stays unsent: say so.
+    lost = stopped if failure is not None else []
+    if lost:
+        next_step += _NOT_STORED_NOTE
     emptied_ids = {e["id"] for e in emptied}
     out = _result(
         fact_id, deleted=deleted, reason=reason, next_step=next_step,
@@ -755,6 +767,7 @@ async def _forget(
         similar=similar,
         unreadable=len(unread),
         writes_used=sent,
+        **({"not_stored": lost[:MAX_REMAINING_SHOWN]} if lost else {}),
     )
     if deleted and fact_id in done:
         if pinned:
