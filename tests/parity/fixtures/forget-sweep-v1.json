@@ -4702,7 +4702,7 @@
    "has_remaining": true,
    "has_similar": false,
    "is_summary": false,
-   "expected": "Tell the user `user_note`. Do not save a note about this request, and do not repeat what was removed. Read each memory in `remaining`. One can be about something else: leave that one as it is. If one says the same thing, forget it. If it also holds other things, save it again without that part, with replaces. Ask the user if you are not sure. Forget the same id again after that: it may remove more, and can list others."
+   "expected": "Tell the user `user_note`. Do not save a note about this request, and do not repeat what was removed. Read each memory in `remaining`. One can be about something else: leave that one as it is. If one says the same thing, forget it. If it also holds other things, save it again without that part, with replaces. Ask the user if you are not sure. Forget the same id again after that: it may remove more, and can list others. Stop when it removes nothing and lists nothing that says the same thing, even if `complete` is still false."
   },
   {
    "has_remaining": false,
@@ -4720,7 +4720,7 @@
    "has_remaining": true,
    "has_similar": true,
    "is_summary": false,
-   "expected": "Tell the user `user_note`. Do not save a note about this request, and do not repeat what was removed. Read each memory in `remaining`. One can be about something else: leave that one as it is. If one says the same thing, forget it. If it also holds other things, save it again without that part, with replaces. Ask the user if you are not sure. Forget the same id again after that: it may remove more, and can list others. Read `similar`. If one says the same thing in other words, forget it."
+   "expected": "Tell the user `user_note`. Do not save a note about this request, and do not repeat what was removed. Read each memory in `remaining`. One can be about something else: leave that one as it is. If one says the same thing, forget it. If it also holds other things, save it again without that part, with replaces. Ask the user if you are not sure. Forget the same id again after that: it may remove more, and can list others. Stop when it removes nothing and lists nothing that says the same thing, even if `complete` is still false. Read `similar`. If one says the same thing in other words, forget it."
   }
  ],
  "plan_output_cases": [
