@@ -1143,7 +1143,8 @@ async def _call_on_lost(cb: Optional[Callable[[list[str]], Any]], fact_ids: list
 async def _resend_or_release(rec: _PendingRecord, lost_sink: Optional[list], proven: bool) -> None:
     """A lost write is either queued in ``lost_sink`` to be sent again (same
     fact ids, so ``on_lost`` waits) or released through ``on_lost`` now."""
-    if lost_sink is not None and rec.resend_ok and rec.resends < 1 and proven:
+    fresh = _now() - rec.accepted_at <= STALE_MAX_AGE_S  # as for a stale one
+    if lost_sink is not None and rec.resend_ok and rec.resends < 1 and proven and fresh:
         lost_sink.append(rec)
     else:
         await _call_on_lost(rec.on_lost, rec.fact_ids)
@@ -1495,6 +1496,7 @@ async def _build_sign_send(
     sponsor_fail_msg: str,
     send_fail_msg: str,
     att: dict,
+    fact_ids: Optional[list[str]] = None,
 ) -> str:
     """Steps 4-8 of the write: build, gas price, sponsor, sign, send.
 
@@ -1559,6 +1561,8 @@ async def _build_sign_send(
     att["sent_block"] = await _eth_block_number(http, ctx.rpc_url)
 
     # Submit the signed UserOp to the bundler.
+    if not may_send(fact_ids):  # no await between this and the send
+        raise _SendBlocked("A forget stopped this write before it was sent.")
     att["sending"] = True
     try:
         send_data = await _relay_rpc(
@@ -1670,6 +1674,31 @@ DATA_EDGE_ENV_OVERRIDE = "TOTALRECLAW_DATA_EDGE_ADDRESS"
 #: sender (lowercase) -> weak reference to an async ``refresher(used_address)``
 #: returning the address to retry with, or ``None`` (keep the original error).
 _DATA_EDGE_REFRESHERS: dict[str, Any] = {}
+
+
+#: The recent-write ledgers' ``claim_send``. Each is asked for every send.
+_SEND_CHECKS: list[Any] = []
+
+
+def register_send_check(check: Callable[[list[str]], bool]) -> None:
+    """Register ``check(fact_ids) -> bool``, asked immediately before every
+    send of those facts, a re-send too. ``False``: one of them must not be sent
+    (a forget, #934). Held weakly."""
+    import weakref
+    _SEND_CHECKS[:] = [ref for ref in _SEND_CHECKS if ref() is not None]
+    _SEND_CHECKS.append(weakref.WeakMethod(check))  # type: ignore[arg-type]
+
+
+def may_send(fact_ids: Optional[list[str]]) -> bool:
+    """Claim ``fact_ids`` for a send that follows at once."""
+    if not fact_ids:
+        return True
+    checks = [c for c in (ref() for ref in list(_SEND_CHECKS)) if c is not None]
+    return all([c(list(fact_ids)) for c in checks])  # ask each: each records
+
+
+class _SendBlocked(RuntimeError):
+    """A send that :func:`may_send` refused; nothing left the process."""
 
 
 def register_data_edge_refresher(sender: str, refresher: Callable[[Optional[str]], Any]) -> None:
@@ -1870,6 +1899,7 @@ async def _submit_userop_once(
                         eoa_address=eoa_address, eoa_private_key=eoa_private_key,
                         call_data=call_data, nonce=nonce, is_deployed=is_deployed,
                         sponsor_fail_msg=sponsor_fail, send_fail_msg=send_fail, att=att,
+                        fact_ids=facts,
                     )
                     sends += 1
                     sent = True
@@ -1887,9 +1917,16 @@ async def _submit_userop_once(
                         "send outcome unknown (stage=send nonce=%d chain_nonce=%d factory=%s hash=%s): %s",
                         nonce, chain_nonce, not is_deployed, local_hash, str(sa)[:200],
                     )
-                except RelayWriteQuotaExceeded:
+                except _SendBlocked as e:
                     if in_flight and not gone_confirmed:
-                        _park(sender, in_flight, facts, on_lost)
+                        raise _ambiguous(f"An earlier send may have been stored. {e}") from e
+                    raise NothingSentError(str(e)) from e
+                except RelayWriteQuotaExceeded as e:
+                    if in_flight and not gone_confirmed:
+                        raise _ambiguous(
+                            "The relay refused a second send for the allowance; an earlier "
+                            "attempt may still be stored."
+                        ) from e
                     raise
                 except asyncio.CancelledError:
                     _track_aborted_send(att, nonce, is_deployed, in_flight)
@@ -2010,6 +2047,7 @@ async def _submit_userop_once(
                                 f"A write may have been stored (op {in_flight[-1].hash}); "
                                 f"its outcome is not yet known: {err_str[:200]}"
                             ) from e
+                        e.nothing_sent = True  # type: ignore[attr-defined]
                         raise
 
                 # ---------------- a send happened (or may have) --------------
@@ -2029,6 +2067,13 @@ async def _submit_userop_once(
 
                 try:
                     fate = await _await_fate(http, ctx, in_flight, deadline)
+                except RelayWriteQuotaExceeded as e:
+                    if gone_confirmed:
+                        raise
+                    raise _ambiguous(
+                        "The write was sent, then the relay refused for the allowance; "
+                        "it may still be stored."
+                    ) from e
                 except BaseException:
                     # Cancelled, interpreter shutdown, quota refusal on a status
                     # call...: the op is in the bundler and nobody has seen its

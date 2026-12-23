@@ -211,7 +211,8 @@ def test_a_stopped_run_counts_the_facts_already_written(monkeypatch, tmp_path):
     from totalreclaw import confirm_indexed as ci
     from .test_recrystallize import _FakeClient, _sample_plan
 
-    monkeypatch.setattr(ci, "confirm_indexed", AsyncMock(return_value=True))
+    # ``confirm_indexed`` is already replaced by the ``env`` fixture (autouse here):
+    # replacing it again would leave that stand-in in place after the test.
     monkeypatch.setattr(ci, "confirm_indexed_many", AsyncMock(return_value=True))
 
     monkeypatch.setattr(rec, "RECRYSTALLIZE_STATE_DIR", tmp_path)

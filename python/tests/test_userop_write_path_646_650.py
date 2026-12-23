@@ -995,6 +995,34 @@ async def test_u40c_executed_mode_deadline_exit_raises_ambiguous(monkeypatch):
     assert w.send_count == 1
 
 
+# ---------------------------------------------------------------------------
+# #934: the send check of a forget
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_blocked_fact_is_never_sent(monkeypatch):
+    w = make(monkeypatch)
+    deploy(w)
+    monkeypatch.setattr(userop, "may_send", lambda ids: "blocked" not in ids)
+    with pytest.raises(NothingSentError):
+        await many([b"ok", b"blocked"])
+    assert w.send_count == 0 and userop.pending_records(S) == []
+
+
+@pytest.mark.asyncio
+async def test_a_fact_blocked_before_a_second_send_is_maybe_stored(monkeypatch):
+    """The first attempt is in the bundler, so nothing certain can be said."""
+    w = make(monkeypatch)
+    deploy(w)
+    w.send_faults = ["timeout_reject"]
+    answers = [True]
+    monkeypatch.setattr(userop, "may_send", lambda ids: answers.pop(0) if answers else False)
+    with pytest.raises(UserOpAmbiguousError):
+        await many([b"a"])
+    assert w.send_count == 1
+
+
 @pytest.mark.asyncio
 async def test_a_lost_write_that_cannot_be_sent_again_is_released(monkeypatch):
     w = make(monkeypatch, bundle_delay=1000)
