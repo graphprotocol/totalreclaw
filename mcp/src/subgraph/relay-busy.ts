@@ -100,12 +100,12 @@ export function busyMayHaveArrived(error: unknown): boolean {
   return false;
 }
 
-export function busyMessage(busy: { retryAfterS: number; sent: boolean }): string {
+export function busyMessage(busy: { retryAfterS: number; sent: boolean }, earlier = false): string {
   const s = busy.retryAfterS;
   const when = s < 90 ? `${s} seconds` : `${Math.ceil(s / 60)} minutes`;
   return busy.sent
     ? `The service is busy and the write was not confirmed. Check again in about ${when}.`
-    : `The service is busy. Nothing was sent. Try again in about ${when}.`;
+    : `The service is busy. Nothing ${earlier ? 'more ' : ''}was sent. Try again in about ${when}.`;
 }
 
 /** What a forget that met a busy service adds to its answer. */

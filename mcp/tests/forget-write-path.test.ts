@@ -8,6 +8,9 @@ import { ForgottenGate, ForgottenList, mayForget, type GuardCore } from '../src/
 import {
   isForgotten,
   prepareSummary,
+  batchFailure, writeFailure, removalFailure, MAX_BATCH_CALLS,
+  MAX_BATCH_BYTES,
+  reportBatches,
   sendFactGroups,
   submitRewrite,
   type FactGroup,
@@ -46,6 +49,8 @@ async function run(list: ForgottenList, groups: FactGroup[], payloadCount: numbe
     list,
     groups,
     payloadCount,
+    size: () => 1000,
+    tooLarge: () => {},
     isBlocked: () => false,
     dropped: (g) => dropped.push(g.factId),
     stored: (g) => stored.push(g.factId),
@@ -125,6 +130,8 @@ describe('the facts of one remember call', () => {
       list,
       groups: [g],
       payloadCount: 1,
+      size: () => 1000,
+      tooLarge: () => {},
       isBlocked: () => false,
       dropped: () => events.push('dropped'),
       stored: () => events.push('stored'),
@@ -403,5 +410,275 @@ describe('a new summary', () => {
     await expect(prepareSummary({ ...deps(listed(SCUBA)), core: broken }, summary('x'))).rejects.toThrow(
       /^the cleaned summary is unreadable$/,
     );
+  });
+});
+
+// ── One call, several UserOps: the bundler refuses one over 120,000 bytes ──
+
+const { LSHHasher } = require('../src/subgraph/lsh') as typeof import('../src/subgraph/lsh');
+const chain = require('../src/subgraph/crypto') as typeof import('../src/subgraph/crypto');
+const { encodeFactProtobuf } = require('../src/subgraph/protobuf') as typeof import('../src/subgraph/protobuf');
+const { RelayBusyError } = require('../src/subgraph/relay-busy') as typeof import('../src/subgraph/relay-busy');
+const { encodeEmbeddingPayload } = require('../src/embedding-codec') as typeof import('../src/embedding-codec');
+const { buildV1ClaimBlob } = require('../src/claims-helper') as typeof import('../src/claims-helper');
+
+/** The bytes a fact of `chars` characters has on the chain, built as the server builds it. */
+function factBytes(chars: number, n: number): number {
+  const key = Buffer.alloc(32, 7);
+  const words = Array.from({ length: Math.ceil(chars / 6) }, (_v, i) => `w${(n * 131 + i * 17) % 997}x`);
+  const text = words.join(' ').slice(0, chars);
+  const vector = Array.from({ length: 640 }, (_v, i) => Math.sin(i + n) / 20);
+  const lsh = new LSHHasher(Buffer.alloc(32, 3), 640);
+  return encodeFactProtobuf({
+    id: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
+    timestamp: new Date().toISOString(),
+    owner: `0x${'11'.repeat(20)}`,
+    encryptedBlob: Buffer.from(chain.encrypt(buildV1ClaimBlob({ text, type: 'claim', source: 'user' }), key), 'base64').toString('hex'),
+    blindIndices: [...chain.generateBlindIndices(text), ...lsh.hash(vector)],
+    decayScore: 1,
+    source: 'mcp_remember',
+    contentFp: chain.generateContentFingerprint(text, key),
+    agentId: 'mcp-server',
+    encryptedEmbedding: chain.encrypt(encodeEmbeddingPayload(vector), key),
+  }).length;
+}
+
+async function sendSized(sizes: number[], groups: FactGroup[], results: Array<boolean | Error> = []) {
+  const sends: number[][] = [];
+  const tooLarge: string[] = [];
+  const stored: string[] = [];
+  const out = await sendFactGroups({
+    core,
+    list: listed(),
+    groups,
+    payloadCount: sizes.length,
+    size: (i) => sizes[i],
+    tooLarge: (g) => tooLarge.push(g.factId),
+    isBlocked: () => false,
+    dropped: () => {},
+    stored: (g) => stored.push(g.factId),
+    send: async (keep) => {
+      sends.push(sizes.map((_s, i) => i).filter(keep));
+      const next = results[sends.length - 1] ?? true;
+      if (next instanceof Error) throw next;
+      return { success: next, txHash: `0x${sends.length}` };
+    },
+  });
+  return { out, sends, tooLarge, stored };
+}
+
+const report = (out: NonNullable<Awaited<ReturnType<typeof sendSized>>['out']>) =>
+  reportBatches({
+    out,
+    meta: () => ({ action: 'created' }),
+    index: (g) => Number(g.factId.slice(1)),
+    notWritten: () => {},
+  });
+
+/** Facts of `chars` characters as groups; `tombstoneAt` queues one with its fact. */
+function sized(chars: number[], tombstoneAt = -1) {
+  const sizes: number[] = [];
+  const groups = chars.map((c, n) => {
+    const start = sizes.length;
+    sizes.push(factBytes(c, n));
+    if (n === tombstoneAt) sizes.push(200);
+    return group(`f${n}`, start, sizes.length);
+  });
+  return { sizes, groups };
+}
+const bytes = (send: number[], sizes: number[]) => send.reduce((n, i) => n + sizes[i], 0);
+/** The relay's answer to a second operation that never got a receipt, or that it refused. */
+const lost = () => Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+const refused = (details = 'no') => Object.assign(new Error(details), { name: 'HttpRequestError', status: 403, details });
+
+test('the byte limit is the one of core', () => {
+  const rust = require('fs').readFileSync(
+    require('path').join(__dirname, '../../rust/totalreclaw-core/src/forget_sweep.rs'),
+    'utf8',
+  ) as string;
+  const value = /pub const MAX_BATCH_BYTES: usize = ([\d_]+);/.exec(rust)![1];
+  expect(Number(value.replace(/_/g, ''))).toBe(MAX_BATCH_BYTES);
+});
+
+describe('one call is cut into UserOps by size', () => {
+  test.each([300, 2000])('15 facts of %i characters go out in several, each under the limit', async (chars) => {
+    const { sizes, groups } = sized(Array(15).fill(chars), 4);
+    expect(bytes(sizes.map((_s, i) => i), sizes)).toBeGreaterThan(120_000);
+    const r = await sendSized(sizes, groups);
+    expect(r.sends.length).toBeGreaterThan(1);
+    for (const send of r.sends) {
+      if (send.length > 1 && !send.includes(4)) expect(bytes(send, sizes)).toBeLessThanOrEqual(MAX_BATCH_BYTES);
+      expect(bytes(send, sizes)).toBeLessThan(120_000);
+    }
+    expect(r.sends.flat()).toEqual(sizes.map((_s, i) => i));
+    expect(r.sends.find((s) => s.includes(4))).toContain(5);
+    expect(r.stored).toHaveLength(15);
+    const { results, failed } = report(r.out!);
+    expect(failed).toBeUndefined();
+    expect(results.some((x) => 'status' in x || 'index' in x)).toBe(false);
+  });
+
+  // Six facts in three operations of two.
+  const six = () => sized(Array(6).fill(2000).map(() => 300));
+  const pairs = () => {
+    const { groups } = six();
+    return { sizes: Array(6).fill(15_000) as number[], groups };
+  };
+
+  test.each([
+    ['is refused', refused(), 'not_stored', { stored: 2, notStored: 4, unconfirmed: 0 }],
+    ['gets no receipt', lost(), 'unconfirmed', { stored: 2, notStored: 2, unconfirmed: 2 }],
+    ['fails after it left', Object.assign(refused(), { userOpSent: true }), 'unconfirmed', { stored: 2, notStored: 2, unconfirmed: 2 }],
+    ['is mined but reverted', false, 'not_stored', { stored: 2, notStored: 4, unconfirmed: 0 }],
+  ])('the second of three %s: the third is not sent, and each fact says what it is', async (_what, second, status, counts) => {
+    const { sizes, groups } = pairs();
+    const r = await sendSized(sizes, groups, [true, second as Error | boolean]);
+    expect(r.sends).toEqual([[0, 1], [2, 3]]);
+    expect(r.stored).toEqual(['f0', 'f1']);
+    const { results, failed } = report(r.out!);
+    expect(failed).toEqual(counts);
+    expect(results.map((x) => [x.index, x.success, x.status])).toEqual([
+      [0, true, 'stored'],
+      [1, true, 'stored'],
+      [2, false, status],
+      [3, false, status],
+      [4, false, 'not_stored'],
+      [5, false, 'not_stored'],
+    ]);
+  });
+
+  test('the first one without a receipt: only the facts that did not leave say "send it again"', async () => {
+    const { sizes, groups } = pairs();
+    const r = await sendSized(sizes, groups, [lost()]);
+    expect(r.sends).toHaveLength(1);
+    const { results, failed } = report(r.out!);
+    expect(failed).toEqual({ stored: 0, notStored: 4, unconfirmed: 2 });
+    batchFailure(r.out!.error, { results, failed: failed! }, () => '');
+    expect(results.slice(0, 2).map((x) => [x.action, x.error])).toEqual(Array(2).fill([
+      'unconfirmed',
+      'May be stored; check with totalreclaw_recall before you save it again.',
+    ]));
+    expect(results.slice(2).map((x) => x.error)).toEqual(
+      Array(4).fill('Not sent, because an earlier write was not confirmed. Send it again.'),
+    );
+  });
+
+  test('the only operation of a call without a receipt: nothing says "send again"', async () => {
+    const { sizes, groups } = sized([300, 300]);
+    const r = await sendSized(sizes, groups, [lost()]);
+    expect(r.sends).toHaveLength(1);
+    const { results, failed } = report(r.out!);
+    const answer = batchFailure(r.out!.error, { results, failed: failed! }, () => '');
+    expect(answer.error).toContain('0 stored, 0 not stored, 2 unconfirmed');
+    expect(JSON.stringify([answer, results])).not.toMatch(/send (it|the "not_stored" ones) again/i);
+    expect(results.every((x) => x.action === 'unconfirmed')).toBe(true);
+  });
+
+  test('two facts that replace the same memory travel with its tombstone', async () => {
+    const r = await sendSized([20_000, 200, 20_000], [group('f0', 0, 2), group('f1', 2, 3, { needs: [1] })]);
+    expect(r.sends).toEqual([[0, 1, 2]]);
+  });
+
+  test('a very large fact goes alone, and one no operation can take is refused by itself', async () => {
+    const { sizes, groups } = sized([300, 2_000, 300, 60_000]);
+    expect(sizes[1]).toBeGreaterThan(MAX_BATCH_BYTES);
+    expect(sizes[3]).toBeGreaterThan(115_000);
+    const r = await sendSized(sizes, groups);
+    expect(r.sends).toEqual([[0], [1], [2]]);
+    expect(r.tooLarge).toEqual(['f3']);
+  });
+});
+
+describe('one operation has at most 30 calls', () => {
+  test('the limit is the one of core', () => {
+    const rust = require('fs').readFileSync(
+      require('path').join(__dirname, '../../rust/totalreclaw-core/src/userop.rs'),
+      'utf8',
+    ) as string;
+    expect(Number(/pub const MAX_BATCH_SIZE: usize = (\d+);/.exec(rust)![1])).toBe(MAX_BATCH_CALLS);
+  });
+
+  test('five small facts with eight tombstones each: cut by count, each fact with its own', async () => {
+    const groups = Array.from({ length: 5 }, (_v, n) => group(`f${n}`, n * 9, n * 9 + 9));
+    const r = await sendSized(Array(45).fill(100), groups);
+    expect(r.sends.map((s) => s.length)).toEqual([27, 18]);
+    expect(r.stored).toHaveLength(5);
+  });
+
+  test('tombstones of no fact are cut too, and say when they do not land', async () => {
+    const r = await sendSized(Array(40).fill(100), [group('f0', 0, 1)], [true, refused()]);
+    expect(r.sends.map((s) => s.length)).toEqual([30, 10]);
+    expect(r.out!.removalsFailed).toBe(true);
+    expect(report(r.out!).failed).toBeUndefined();
+    expect(removalFailure(r.out!.error, () => '')).toContain('may still be there. no');
+  });
+
+  test.each<[string, Error | boolean]>([['refused', refused()], ['reverted', false]])(
+    'an operation with tombstones only that is %s is reported',
+    async (_what, result) => {
+      const r = await sendSized([100, 100], [], [result]);
+      expect(r.out!.removalsFailed).toBe(true);
+    },
+  );
+
+  test('all landed: nothing to report', async () => {
+    const r = await sendSized(Array(40).fill(100), [group('f0', 0, 1)]);
+    expect(r.out!).not.toHaveProperty('removalsFailed');
+  });
+});
+
+describe('what the call says when not every fact is stored', () => {
+  const some = { stored: 3, notStored: 10, unconfirmed: 2 };
+  const none = { stored: 0, notStored: 15, unconfirmed: 0 };
+  const quota = () => 'Monthly limit reached.';
+  const say = (error: unknown, failed: typeof some) => batchFailure(error, { results: [], failed }, quota);
+
+  test('counts, and what to send again', () => {
+    expect(say(refused('relay down'), some).error).toBe(
+      'relay down Of 15 facts, 3 stored, 10 not stored, 2 unconfirmed. Send the "not_stored" ones again. The "unconfirmed" ones may be stored; check with totalreclaw_recall before you save one again.',
+    );
+    expect(say(refused('relay down'), none).error).toBe('relay down');
+    expect(say(undefined, none).error).toBe('The write failed on-chain.');
+  });
+
+  test('a fact that certainly did not leave says to send it again', () => {
+    const results = [{ success: false, fact_id: 'a', tx_hash: undefined, status: 'not_stored' as const, error: '' }];
+    batchFailure(refused('relay down'), { results, failed: none }, quota);
+    expect(results[0].error).toBe('relay down Not stored; send it again.');
+  });
+
+  test('a spent allowance in the middle of a call is still the quota answer', () => {
+    const answer = say(refused('quota_exceeded'), some);
+    expect(answer.error).toBe('quota_exceeded');
+    expect(answer.message).toContain('Monthly limit reached. Of 15 facts, 3 stored');
+    expect(answer.upgrade_url).toBeDefined();
+  });
+
+  test('a spent allowance: the facts were not sent and not counted, and wait for the reset', () => {
+    const results = [{ success: false, fact_id: 'a', tx_hash: undefined, status: 'not_stored' as const, error: '' }];
+    const answer = batchFailure(refused('quota_exceeded'), { results, failed: { ...some, unconfirmed: 0 } }, quota);
+    expect(answer.message).toContain('were not sent and not counted; send them after the limit resets.');
+    expect(answer.message).not.toContain('ones again');
+    expect(results[0].error).toBe('Monthly limit reached. Not sent and not counted; send it after the limit resets.');
+  });
+
+  test.each([
+    ['a spent allowance', refused('quota_exceeded'), { why: 'quota' }],
+    ['a busy service', new RelayBusyError(600, 'http://relay.invalid'), { why: 'busy', retryAfterS: 600 }],
+    ['a revert', undefined, { why: 'refused' }],
+    ['a 403', refused(), { why: 'refused' }],
+    ['a 429 with no time to wait', Object.assign(new Error('slow down'), { name: 'HttpRequestError', status: 429 }), { why: 'busy' }],
+    ['a bundler error', Object.assign(new Error('AA25'), { name: 'RpcRequestError', code: -32500 }), { why: 'refused' }],
+    ['no receipt', lost(), { why: 'other' }],
+    ['a 502', Object.assign(new Error('bad gateway'), { name: 'HttpRequestError', status: 502 }), { why: 'other' }],
+    ['no network', Object.assign(new Error('fetch failed'), { userOpNotSent: true }), { why: 'other' }],
+  ])('what an automatic writer waits for: %s', (_what, error, expected) => {
+    expect(writeFailure(error)).toEqual(expected);
+  });
+
+  test('a busy service in the middle of a call: nothing more was sent', () => {
+    const busy = new RelayBusyError(3600, 'http://relay.invalid');
+    expect(say(busy, some).error).toContain('The service is busy. Nothing more was sent. Try again in about 60 minutes. Of 15 facts');
+    expect(say(busy, none).error).toBe('The service is busy. Nothing was sent. Try again in about 60 minutes.');
   });
 });
