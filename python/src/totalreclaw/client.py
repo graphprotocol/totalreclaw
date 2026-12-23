@@ -31,6 +31,7 @@ from .crypto import (
     derive_keys_from_mnemonic,
     derive_lsh_seed,
     compute_auth_key_hash,
+    decrypt,
     DerivedKeys,
 )
 from .lsh import LSHHasher
@@ -44,6 +45,7 @@ from .relay import (
 )
 from .reranker import RerankerResult
 from .forget_guard import ForgetLedger
+from .tuning_loop import remove_decision_rows
 from .local_files import LocalVault
 from .operations import (
     ForgetResult,
@@ -1841,6 +1843,17 @@ class TotalReclaw:
             # it indexes the tombstone; the ledger knows it is gone.
             ledger_for(self).forget(fact_id)
             view_cache_for(self).forget(fact_id)
+        if success and suppress_reextraction:
+            # The local decision log can hold this memory, encrypted (#1020).
+            unopened = await asyncio.to_thread(
+                remove_decision_rows,
+                [fact_id],
+                self._wallet_address,
+                snapshot["text"] if snapshot else None,
+                lambda enc: decrypt(enc, self._keys.encryption_key),
+            )
+            if unopened:
+                logger.warning("forget: %d decision log rows could not be opened and stay", unopened)
         if success and snapshot:
             try:
                 # In a thread: there it can wait for another process's lock.
