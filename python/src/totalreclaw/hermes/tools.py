@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import functools
 import json
 import logging
 import os
@@ -19,7 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable, Optional
 
-from .. import credentials_wrap
+from .. import credentials_wrap, forget_write
 from ..credential_provider import get_credential_provider
 from ..fact_ids import FactNotFoundError, FactUnreadableError, payload_id_for
 from ..relay import ReadBlockState, RelayReadBlocked, RelayWriteQuotaExceeded
@@ -41,7 +42,7 @@ from ..phrase_account import (
     phrase_status,
     refused_phrase_of,
 )
-from ..pii import parse_allow_sensitive, screen_explicit
+from ..pii import confirmations, parse_allow_sensitive, screen_explicit
 
 if TYPE_CHECKING:
     from .state import PluginState
@@ -297,6 +298,10 @@ async def remember(
     # rest. Counter surfaces in `totalreclaw_status` for observability.
     force_write = bool(args.get("force", False))
 
+    reasoning = args.get("reasoning")
+    if reasoning is not None and not isinstance(reasoning, str):
+        reasoning = None
+
     # ``replaces`` (same-fact judge plan, P1): the host updates one stored
     # memory in a single call. Validate before anything is embedded or written.
     gate_exclude_ids = list(gate_exclude_ids or ())
@@ -334,8 +339,8 @@ async def remember(
         # that fact out of the gate, or the host would loop on possible_duplicate.
         gate_exclude_ids.append(replaces_id)
 
-    # An explicit remember brings a forgotten fact back (#605, H13). Release
-    # the forget-ledger entry BEFORE the F7 suppression and the write gate:
+    # A yes to the question below brings a forgotten fact back (#605, H13).
+    # Release the entries it named BEFORE the F7 suppression and the write gate:
     # the user's intent to un-forget does not depend on whether a write
     # happens (a duplicate-stopped or suppressed remember still releases).
     # After the PII screen and the self-directive block above, so a blocked
@@ -345,12 +350,47 @@ async def remember(
     embedding = None
     embedding_ready = False
     confirmed_forgotten_ids: list = []
+    checked = f"{text}\n{reasoning}" if reasoning else text
+    #: Ledger entries the check below has seen: a forget that lands later is
+    #: caught right before the send.
+    seen_forgets: Optional[set] = None
+    conversation = (
+        kwargs.get("session_id") if isinstance(kwargs.get("session_id"), str) else None
+    )
+
+    def _ask(notice: dict) -> str:
+        # The sensitive-data question was already answered: the next call has
+        # one token field, so this question's token carries that yes.
+        if pii_result.decision == "block" and notice.get("confirm_token"):
+            confirmations.carry(notice["confirm_token"], text, conversation)
+            notice["next_step"] = f"{notice.get('next_step', '')} Keep allow_sensitive=true.".strip()
+        return json.dumps(notice)
+
     if not kwargs.get("_from_mirror"):
         embedding = _embed_for_remember(text)
         embedding_ready = True
         # internal#715: a restatement of a forgotten fact needs the user's
         # confirmation (a token from an earlier turn) before it is stored.
-        if not kwargs.get("_skip_confirm"):
+        # The reason is stored with the memory, so it is part of the question.
+        entries = forget_write.ledger_entries(client)
+        seen_forgets = {e.get("id") for e in entries}
+        hit = forget_write.core_check(checked, None, entries)
+        decision = hit["decision"] if hit else None
+        if kwargs.get("_skip_confirm"):
+            # Bookkeeping writes have no user behind them: automatic writes,
+            # checked before the submit below, and they never release (#934).
+            pass
+        elif decision == "request":
+            from totalreclaw.forgotten_confirm import request_notice
+
+            refused = request_notice(
+                checked,
+                _confirm_token if isinstance(_confirm_token, str) else None,
+                kwargs.get("session_id") if isinstance(kwargs.get("session_id"), str) else None,
+            )
+            if refused is not None:
+                return _ask(refused)
+        else:
             from totalreclaw.forgotten_confirm import forgotten_notice
 
             try:
@@ -359,7 +399,7 @@ async def remember(
                 _forget_llm_config = None
             forgotten = await forgotten_notice(
                 client,
-                text,
+                checked,
                 embedding,
                 _confirm_token if isinstance(_confirm_token, str) else None,
                 conversation_id=(
@@ -368,11 +408,15 @@ async def remember(
                 embed_fn=_embed_for_remember,
                 llm_config=_forget_llm_config,
                 confirmed_ids=confirmed_forgotten_ids,
+                note_of=hit["id"] if decision == "note" else None,
+                restates_id=hit.get("id") if decision == "restates" else None,
             )
             if forgotten is not None:
-                return json.dumps(forgotten)
-        # In a thread: there it can wait for another process's lock.
-        await asyncio.to_thread(_release_forgotten, client, text, embedding, confirmed_forgotten_ids)
+                return _ask(forgotten)
+            # A confirmed note is stored, and the entry it quotes stays.
+            if decision != "note":
+                # In a thread: there it can wait for another process's lock.
+                await asyncio.to_thread(_release_forgotten, client, confirmed_forgotten_ids)
 
     if not force_write and replaces_id is None and state.manual_remember_is_dup_of_pending(text):
         state.increment_suppressed_writes()
@@ -404,12 +448,9 @@ async def remember(
     fact_type_raw = args.get("type", "claim")
     fact_type = normalize_to_v1_type(fact_type_raw)
 
-    # v1 scope + reasoning (both optional)
+    # v1 scope (optional)
     scope_raw = str(args.get("scope", "unspecified")).lower()
     scope = scope_raw if scope_raw in VALID_MEMORY_SCOPES else "unspecified"
-    reasoning = args.get("reasoning")
-    if reasoning is not None and not isinstance(reasoning, str):
-        reasoning = None
 
     try:
         if not embedding_ready:
@@ -552,6 +593,18 @@ async def remember(
         if replaces_id is not None or (kwargs.get("_from_mirror") and gate_exclude_ids):
             write_kw["confirm"] = REPLACEMENT_CONFIRM
         collect = kwargs.get("_collect")
+        # Automatic writes (a copy of a Hermes built-in memory write, or an
+        # internal bookkeeping note) never re-create a forgotten fact (#605,
+        # #934). Directly before the submit; a batched mirror checks in
+        # ``remember_many``.
+        if collect is None and (kwargs.get("_from_mirror") or kwargs.get("_skip_confirm")):
+            entries = forget_write.ledger_entries(client)
+            screened, _ = forget_write.screen_writes(
+                [{"text": text, "embedding": embedding, "reasoning": reasoning}], entries
+            )
+            if not screened:
+                return json.dumps({"stored": False, "skipped": "forgotten"})
+            reasoning = screened[0][1]["reasoning"]
         if collect is not None:
             # Batched mirror (see ``remember_many``): everything above ran for
             # this entry; hand back the write instead of sending it alone.
@@ -567,6 +620,23 @@ async def remember(
                 "confidence": 1.0,
             })
             return json.dumps({"stored": False, "queued_for_batch": True})
+        # Again right before the send: the calls since the first check took
+        # time, and a forget made meanwhile has not been asked about.
+        if seen_forgets is not None:
+            newer = [
+                e for e in forget_write.ledger_entries(client) if e.get("id") not in seen_forgets
+            ]
+            if newer and forget_write.write_hit(checked, embedding, newer):
+                logger.info("totalreclaw_remember: forgotten while it was being saved; not written")
+                return json.dumps({
+                    "stored": False,
+                    "skipped": "forgotten",
+                    "reason": (
+                        "The user asked to forget this while it was being saved, so nothing "
+                        "was stored. To save it anyway, call totalreclaw_remember again and "
+                        "they will be asked."
+                    ),
+                })
         fact_id = await client.remember(
             text,
             embedding=embedding,
@@ -772,6 +842,15 @@ async def remember_many(
         return ok
 
     client = state.get_client()
+    # Directly before the submit: nothing the user forgot (#605, #934).
+    kept, dropped = forget_write.screen_writes(
+        [p for _, p in plans], forget_write.ledger_entries(client)
+    )
+    for d in dropped:
+        ok[plans[d["index"]][0]] = "skipped"
+    plans = [plans[i] for i, _ in kept]
+    if not plans:
+        return ok
     facts = [p for _, p in plans]
     unsent: set = set()
     maybe: dict = {}
@@ -835,21 +914,20 @@ def _ledger_unsaved(client) -> bool:
     return getattr(getattr(client, "forget_ledger", None), "unsaved", None) is True
 
 
-def _release_forgotten(client, text: str, embedding, extra_ids=None) -> None:
-    """Best-effort: drop forget-ledger entries that an explicit remember of
-    *text* releases. Logs every time (counts only), also when it is 0; stays
-    silent only when the ledger is absent or empty."""
+def _release_forgotten(client, ids) -> None:
+    """Best-effort: drop the forget-ledger entries *ids*, the ones the
+    confirmation question named and the user said yes to. An explicit remember
+    releases nothing else: without a question it keeps every entry. Logs every
+    time (counts only), also when it is 0; stays silent only when the ledger is
+    absent or empty."""
     from totalreclaw.forget_guard import ForgetLedger
 
     try:
         ledger = getattr(client, "forget_ledger", None)
         if isinstance(ledger, ForgetLedger):
-            released, total = ledger.release_counts(text, embedding)
-            if extra_ids:
-                # internal#833: the entry the user confirmed (a judge or
-                # sentence match the rules release cannot see).
-                released += ledger.release_ids(extra_ids)
+            total = len(ledger)
             if total:
+                released = ledger.release_ids(ids)
                 logger.info("forget ledger: explicit remember released %d of %d entries", released, total)
     except Exception as e:
         logger.debug("forget ledger: release failed: %s", type(e).__name__)
@@ -1756,6 +1834,13 @@ async def top_up(args: dict, state: "PluginState", **kwargs) -> str:
         return json.dumps({"error": f"Failed to create top-up checkout session: {e}"})
 
 
+#: Why an explicit debrief stored nothing, when it was not the conversation.
+_DEBRIEF_SKIPPED = {
+    "forgotten": "Nothing was stored: the summary held only content you asked me to forget.",
+    "sensitive": "Nothing was stored: the summary held sensitive data.",
+}
+
+
 # ── Debrief (explicit invocation) ────────────────────────────────────────────
 
 
@@ -1801,8 +1886,9 @@ async def debrief(args: dict, state: "PluginState", **kwargs) -> str:
 
         loop = asyncio.get_running_loop()
         from totalreclaw.agent.lifecycle import session_debrief
+        skipped: list[str] = []
         fact_ids: list[str] = await loop.run_in_executor(
-            None, session_debrief, state, None
+            None, functools.partial(session_debrief, state, None, skip_reasons=skipped)
         ) or []
         return json.dumps({
             "stored": len(fact_ids),
@@ -1811,7 +1897,10 @@ async def debrief(args: dict, state: "PluginState", **kwargs) -> str:
             "message": (
                 f"Stored {len(fact_ids)} debrief summary fact(s) on-chain."
                 if fact_ids
-                else "No debrief items were generated (conversation may not have enough signal)."
+                else _DEBRIEF_SKIPPED.get(
+                    skipped[0] if skipped else "",
+                    "No debrief items were generated (conversation may not have enough signal).",
+                )
             ),
         })
     except Exception as e:
