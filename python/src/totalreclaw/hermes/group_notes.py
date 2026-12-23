@@ -47,14 +47,40 @@ def _load() -> list:
     return [h for h in hashes if isinstance(h, str)]
 
 
-def _current_keys() -> set:
+def _entries() -> list:
     from . import memory_reconcile as mr
 
     folder = mr._hermes_home() / "memories"
-    return {
-        mr.entry_key(mr.scrub(raw).strip())
-        for name in mr.TARGET_FILES.values() for raw in mr.read_entries(folder / name)
-    }
+    return [raw for name in mr.TARGET_FILES.values() for raw in mr.read_entries(folder / name)]
+
+
+def _keys(entries: Iterable[str]) -> set:
+    from . import memory_reconcile as mr
+
+    return {mr.entry_key(mr.scrub(raw).strip()) for raw in entries}
+
+
+def _current_keys() -> set:
+    return _keys(_entries())
+
+
+def _planned(args: Any) -> list:
+    """The entries this call asks for. When the owner approves notes first
+    (``memory.write_approval``), Hermes writes them after the call."""
+    if not isinstance(args, dict):
+        return []
+    operations = args.get("operations")
+    out = []
+    for op in operations if isinstance(operations, list) else [args]:
+        text = op.get("content") if isinstance(op, dict) else None
+        if not isinstance(text, str) or not text.strip():
+            continue
+        old = op.get("old_text")
+        if op.get("action") == "patch" and isinstance(old, str) and old:
+            out += [entry.replace(old, text) for entry in _entries() if old in entry]
+        else:
+            out.append(text)
+    return out
 
 
 def remember(keys: Iterable[str]) -> None:
@@ -103,7 +129,9 @@ def before_tool(tool_name: str = "", session_id: str = "", tool_call_id: str = "
         _running[(session_id, tool_call_id)] = (time.monotonic(), keys)
 
 
-def after_tool(tool_name: str = "", session_id: str = "", tool_call_id: str = "", **_kwargs: Any) -> None:
+def after_tool(
+    tool_name: str = "", session_id: str = "", tool_call_id: str = "", args: Any = None, **_kwargs: Any,
+) -> None:
     """``post_tool_call``: what is new in the files came from this chat."""
     if tool_name != "memory":
         return
@@ -113,7 +141,7 @@ def after_tool(tool_name: str = "", session_id: str = "", tool_call_id: str = ""
     if started is None:
         return
     try:
-        remember(_current_keys() - (started[1] or set()))
+        remember((_current_keys() - (started[1] or set())) | _keys(_planned(args)))
     except Exception as exc:  # noqa: BLE001
         logger.warning("TotalReclaw: a note of a group was not marked (%s)", type(exc).__name__)
     finally:

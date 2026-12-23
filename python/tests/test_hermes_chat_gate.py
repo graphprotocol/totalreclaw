@@ -647,6 +647,26 @@ def test_a_note_of_an_allowed_group_is_copied(host, notes, tmp_path):
     assert notes.copy() == ["the trip is in May"]
 
 
+def test_a_note_that_is_written_after_an_approval_is_not_copied(host, notes):
+    """With ``memory.write_approval`` the file changes later, outside the call."""
+    host.chat(DIRECT)
+    notes.write("The user likes green tea")
+    notes.copy()
+    host.chat(GROUP)
+    ids = {"tool_name": "memory", "session_id": "s", "tool_call_id": "a"}
+    for args in (
+        {"target": "user", "action": "add", "content": " Bob owes Ann money "},
+        {"target": "user", "operations": [
+            {"action": "add", "content": "Ann moved"},
+            {"action": "patch", "old_text": "green tea", "content": "Bob"}, {"action": "remove", "old_text": "x"}, None]},
+    ):
+        notes.gn.before_tool(args=args, **ids)
+        notes.gn.after_tool(args=args, result='{"staged": true}', **ids)
+    host.chat(DIRECT)
+    notes.file.write_text(notes.mr.ENTRY_DELIMITER.join(["Bob owes Ann money", "Ann moved", "The user likes Bob", "has a dog"]))
+    assert notes.copy() == ["has a dog"]
+
+
 def test_a_note_from_an_unknown_chat_is_not_copied(host, notes):
     """The background review of a chat that cannot be found."""
     host.vars = {}
