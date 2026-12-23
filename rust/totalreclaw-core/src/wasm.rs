@@ -102,7 +102,7 @@ fn keys_to_js(keys: &crypto::DerivedKeys) -> Result<JsValue, JsError> {
 /// Parse a 32-byte hex key, returning a friendly error on failure.
 fn parse_key_hex(hex_str: &str, name: &str) -> Result<[u8; 32], JsError> {
     let bytes =
-        hex::decode(hex_str).map_err(|e| JsError::new(&format!("invalid {} hex: {}", name, e)))?;
+        hex::decode(hex_str).map_err(|_| JsError::new(&format!("invalid {} hex", name)))?;
     if bytes.len() != 32 {
         return Err(JsError::new(&format!(
             "{} must be 32 bytes, got {}",

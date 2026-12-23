@@ -1087,7 +1087,9 @@ export async function chatCompletion(
       if (activeConfig.model !== config.model) {
         // The primary fails too: go back at once.
         logger?.warn?.(`chatCompletion: ${activeConfig.model} failed as well; back to ${config.model}`);
-        config.switchedUntil = 0;
+        // A caller that cannot start the switch (the judge, with its short
+        // limit) does not end it for the others either.
+        if (options?.switchOnOutage) config.switchedUntil = 0;
         activeConfig.model = config.model;
         timeoutMs = timeoutFor(config.model);
         if (!changedModel) {

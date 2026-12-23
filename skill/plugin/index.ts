@@ -19,19 +19,19 @@
  * / import_abort / upgrade / migrate / onboarding_start / setup /
  * report_qa_bug) were RETIRED in Task 3.2. Their capabilities now live on:
  *   - read (recall):        native `memory_search` / `memory_get`.
- *   - explicit write:       CLI `tr remember` (the conventional memory
- *                            contract ships no agent-facing write tool;
- *                            auto-extraction handles implicit writes).
- *   - curation/lifecycle:   CLI `tr forget` / `tr export` + the
+ *   - explicit write:       native `memory_save`; auto-extraction handles
+ *                            implicit writes.
+ *   - curation/lifecycle:   `memory_pin` and its siblings, the standalone
+ *                            CLI's `forget` / `export`, and the
  *                            registerCli `openclaw totalreclaw ...` surface.
  *   - import/upgrade:       registerCli `openclaw totalreclaw import from ...`
  *                            / `import status` / `import abort` / `upgrade`
  *                            (3.3.13 — restored as CLI surfaces; the handlers
  *                            stayed in this file post-3.2 but had no entry
- *                            point). NOT on the standalone `tr` binary —
+ *                            point). NOT on the standalone CLI —
  *                            import needs the full extraction pipeline that
  *                            only loads inside the gateway runtime.
- *   - onboarding/pair:      CLI `tr pair` + the 4 `/plugin/totalreclaw/pair/*`
+ *   - onboarding/pair:      `openclaw totalreclaw pair` + the `/plugin/totalreclaw/pair/*`
  *                            HTTP routes (registerHttpRoute bundle).
  *
  * Hooks registered here:
@@ -40,7 +40,7 @@
  *     non-secret onboarding hint when the user has not paired yet.
  *   - `before_tool_call` — gates the native `memory_search` / `memory_get`
  *     tools behind onboarding state `active` so an unpaired agent gets an
- *     actionable pointer to `tr pair --url-pin` instead of the adapter's
+ *     actionable pointer to the pair route instead of the adapter's
  *     silent fail-soft empty result (see `tool-gating.ts`).
  *   - `agent_end`, `message_received`, `before_reset` — auto-extraction
  *     + digest bookkeeping (unchanged).
@@ -206,6 +206,7 @@ import {
   checkCredentialsFileMode,
   type OnboardingState,
 } from './fs-helpers.js';
+import { MEMORY_HEADER, upgradeMemoryBanner } from './memory-banner.js';
 import { isRcBuild } from './setup/qa-bug-report.js';
 import { decideToolGate, isGatedToolName } from './memory/tool-gating.js';
 import {
@@ -253,7 +254,9 @@ import { fileURLToPath } from 'node:url';
 import * as nodePath from 'node:path';
 import {
   writeImportState,
+  importFileGone,
   readImportState,
+  claimImport,
   isImportStale,
   readMostRecentActiveImport,
   type ImportState,
@@ -487,25 +490,23 @@ function getRecallTopK(): number {
  * (OpenClaw's system prompt still tells it to search MEMORY.md) while
  * guiding it away from writing sensitive data in cleartext.
  */
-const MEMORY_HEADER = `# Memory
-
-> **TotalReclaw is active.** Your encrypted memories are loaded automatically
-> at the start of each conversation — no need to search this file for them.
-> Recall is automatic via the memory_search tool; to explicitly store a fact,
-> run \`tr remember "<text>"\` in a shell. Do NOT write user facts,
-> preferences, or decisions to this file. This file is for workspace-level
-> notes only (non-sensitive).
-
-`;
+let memoryHeaderWarned = false;
 
 function ensureMemoryHeader(logger: OpenClawPluginApi['logger']): void {
-  const outcome = ensureMemoryHeaderFile(CONFIG.openclawWorkspace, MEMORY_HEADER);
+  const outcome = ensureMemoryHeaderFile(
+    CONFIG.openclawWorkspace,
+    MEMORY_HEADER,
+    undefined,
+    upgradeMemoryBanner,
+  );
   if (outcome === 'updated') {
-    logger.info('Added TotalReclaw header to MEMORY.md');
+    logger.info('Updated the TotalReclaw header in MEMORY.md');
   } else if (outcome === 'created') {
     logger.info('Created MEMORY.md with TotalReclaw header');
+  } else if (outcome === 'error' && !memoryHeaderWarned) {
+    memoryHeaderWarned = true;
+    logger.warn('TotalReclaw: cannot write the header in MEMORY.md; an old instruction in it may stay. Check the file permissions.');
   }
-  // 'unchanged' and 'error' are silent — preserves 3.0.7 best-effort semantics.
 }
 
 // ---------------------------------------------------------------------------
@@ -675,7 +676,7 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
 
   if (!masterPassword) {
     needsSetup = true;
-    // No credentials yet — pairing is user-initiated via `tr pair` or the
+    // No credentials yet — pairing is user-initiated via the CLI pair command or the
     // `/plugin/totalreclaw/pair/*` HTTP route (QR scan flow). The plugin
     // does not auto-open a pair session on load (the 3.3.13 auto-pair-on-
     // load state machine was retired in Phase 3.4 — pairing is now
@@ -852,6 +853,30 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
       // Best-effort — don't block initialization on billing check failure.
     }
   }
+}
+
+/** Mark an import failed, unless a live copy of it runs (#970). */
+function failImportUnlessRunning(importId: string, reason: string): void {
+  const claim = claimImport(importId);
+  if (!claim) return;
+  try {
+    const state = readImportState(importId);
+    if (state?.status === 'running') {
+      writeImportState({ ...state, status: 'failed', errors: [...(state.errors ?? []), reason] });
+    }
+  } finally {
+    claim.release();
+  }
+}
+
+/**
+ * Resume an import that a stopped process left running. Gateway only (#970).
+ * An import that another live process runs is left to that process.
+ */
+async function resumeInterruptedImport(logger: OpenClawPluginApi['logger']): Promise<void> {
+  if (readMostRecentActiveImport()?.status !== 'running') return;
+  await ensureInitialized(logger);
+  if (needsSetup) return;
 
   // 1h freshness auto-resume: if a previous session left an import in running
   // state and last_updated is < 1h ago, re-spawn the background task.
@@ -859,25 +884,29 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
   const activeImport = readMostRecentActiveImport();
   if (activeImport && activeImport.status === 'running' && !isImportStale(activeImport)) {
     logger.info(
-      `Import ${activeImport.import_id}: resuming background task from chunk ${activeImport.batch_done * 25}/${activeImport.total_chunks}`,
+      `Import ${activeImport.import_id}: resuming background task (${activeImport.total_chunks} chunks, read again from the first)`,
     );
     // The import file path is needed for re-parse. If not present we can't resume automatically.
-    if (activeImport.file_path) {
+    if (importFileGone(activeImport)) {
+      const reason = `The import file is no longer there: ${activeImport.file_path}. Start the import again with the file.`;
+      logger.warn(`Import ${activeImport.import_id}: ${reason}`);
+      failImportUnlessRunning(activeImport.import_id, reason);
+    } else if (activeImport.file_path) {
       void handlePluginImportFrom(
         { source: activeImport.source, file_path: activeImport.file_path, resume_id: activeImport.import_id },
         logger,
       ).then((result) => {
-        if (!result.blocked) return;
+        if (!result.blocked) {
+          if (result.success === false) {
+            logger.warn(`Import ${activeImport.import_id}: auto-resume failed: ${String(result.error)}`);
+          }
+          return;
+        }
         // Import plan gate (#911). Not Pro: stop resuming this import on every
         // start. Plan unknown: may be temporary, keep it resumable.
         logger.warn(`Import ${activeImport.import_id}: auto-resume blocked (${String(result.reason)}): ${String(result.error)}`);
         if (result.reason === 'import_is_pro_only') {
-          writeImportState({
-            ...activeImport,
-            status: 'failed',
-            last_updated: new Date().toISOString(),
-            errors: [...(activeImport.errors ?? []), String(result.error)],
-          });
+          failImportUnlessRunning(activeImport.import_id, String(result.error));
         }
       }).catch((err: unknown) => {
         const msg = err instanceof Error ? err.message : String(err);
@@ -890,15 +919,15 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
 function buildSetupErrorMsg(): string {
   // NOTE: the legacy `totalreclaw_setup` agent tool was retired in 3.2.0
   // (phrase-safety: the agent must never accept or relay a recovery phrase).
-  // The ONLY setup surface is the QR-pair flow: the agent cannot mint a
-  // pair URL itself, so it must direct the user to the CLI. This message is
-  // thrown by `requireFullSetup` (currently only reached via dead 3.2 tool
-  // handlers; kept accurate so any future caller gets the correct pointer).
+  // The ONLY setup surface is the QR-pair flow: the agent gets a pair URL from
+  // the in-process route, or the user runs the CLI command. Thrown by
+  // `requireFullSetup`, which the `openclaw totalreclaw` commands call.
   return 'TotalReclaw setup required. Pairing is QR-only — the recovery phrase is generated and encrypted in-browser and never enters this chat.\n\n' +
-    'Mint a session with `openclaw totalreclaw pair --url-pin` on the gateway host, or GET the in-process ' +
-    'route `http://localhost:<gateway-port>/plugin/totalreclaw/pair/init`. Do NOT run bare `tr pair` — on a ' +
-    'Unix host `tr` is GNU coreutils, not this CLI (invoke the binary by path if you need it directly). ' +
-    'Hand the user the returned `url` and `pin`. The user opens the URL in a browser to complete pairing. ' +
+    'Agent: GET the in-process route `http://localhost:<gateway-port>/plugin/totalreclaw/pair/init`. ' +
+    'Hand the user the returned `url` and `pin`. The user opens the URL in a browser to complete pairing. Do NOT run ' +
+    'a CLI pair command from your shell: it can be stopped before pairing ends. ' +
+    'User: run `openclaw totalreclaw pair` in your own terminal. Do NOT run a bare `tr` command — on a ' +
+    'Unix host `tr` is GNU coreutils, not this CLI (invoke the script by path if you need it directly). ' +
     'Do NOT ask the user for a recovery phrase and do NOT attempt to generate or relay one yourself.';
 }
 
@@ -2913,15 +2942,58 @@ const plugin = {
     snapshotExtractionOverrides(api.pluginConfig);
 
     // ---------------------------------------------------------------
-    // Service registration (lifecycle logging)
+    // Service registration: all background work starts here (#970)
+    // ---------------------------------------------------------------
+    //
+    // OpenClaw calls a service's start() in the gateway process only. The
+    // `openclaw ...` CLI also loads this module and runs register(), so
+    // nothing that polls, resumes or writes on its own may start there.
+    //
+    // Trajectory poller (3.3.11-rc.1) — auto-extraction without the
+    // `agent_end` hook (which OpenClaw 2026.5.4 silently blocks for
+    // non-bundled plugins). Implementation lives in trajectory-poller.ts
+    // so disk I/O stays separate from this module's outbound-request
+    // surface (scanner constraint: a single file may not contain both
+    // fs.read* AND outbound-request trigger words). Deps are passed in
+    // here with neutral aliases for the same reason.
+    //
+    // Lifecycle (rc.20, #402): register() can run more than once per process
+    // (OpenClaw's SIGUSR1 restarts are IN-PROCESS, so the module cache and any
+    // running poller survive). No guard is needed here — startTrajectoryPoller
+    // holds a module-global singleton and stops the previous poller before
+    // starting a new one, and each tick self-terminates if the plugin's own
+    // module file is gone (uninstalled/replaced). This prevents the poller
+    // accumulation + zombie-old-version submitters seen on pop-os.
     // ---------------------------------------------------------------
 
+    let poller: ReturnType<typeof startTrajectoryPoller> | undefined;
     api.registerService({
       id: 'totalreclaw',
       start: () => {
         api.logger.info('TotalReclaw plugin loaded');
+        poller = startTrajectoryPoller({
+          logger: api.logger,
+          ensureInitialized: () => ensureInitialized(api.logger),
+          isPairingPending: () => needsSetup,
+          isImportActive: () => isImportInProgress(),
+          getExtractInterval,
+          getMaxFactsPerExtraction,
+          isDedupEnabled: isLlmDedupEnabled,
+          getDedupCandidates: (limit, messages) => fetchExistingMemoriesForExtraction(api.logger, limit, messages),
+          runExtraction: (messages, mode, existing, extra) =>
+            extractFacts(messages, mode, existing as never[], extra as undefined, api.logger, {
+              allMessages: true, // the poller passes one batch of what is new
+            }) as Promise<ExtractedFactLike[]>,
+          filterByImportance: (facts) => filterByImportance(facts as never, api.logger),
+          persistFacts: (facts) => storeExtractedFacts(facts as never, api.logger),
+          isQuotaUsedUp: quotaUsedUp,
+        });
+        void resumeInterruptedImport(api.logger).catch((err: unknown) => {
+          api.logger.warn(`TotalReclaw: import auto-resume failed: ${err instanceof Error ? err.message : String(err)}`);
+        });
       },
       stop: () => {
+        poller?.stop();
         api.logger.info('TotalReclaw plugin stopped');
       },
     });
@@ -3682,7 +3754,7 @@ const plugin = {
     // Phase 3.3: gates the bundled NATIVE memory tools (memory_search,
     // memory_get) until onboarding state is `active`. The blockReason string
     // is LLM-visible but carries no secret — it's a pointer to the CLI pair
-    // surface (`tr pair --url-pin`). Without this gate, an unpaired agent
+    // surface (the in-process pair route). Without this gate, an unpaired agent
     // would hit the adapter's fail-soft empty-result path and surface
     // "no memories found" with no actionable guidance.
     //
@@ -3852,18 +3924,18 @@ const plugin = {
                 '## TotalReclaw setup pending\n\n' +
                 'TotalReclaw encrypted memory is installed but not yet set up on this machine. ' +
                 'If the user asks about memory features or wants to configure TotalReclaw, ' +
-                'pairing is QR-only and CLI-driven (there is no agent tool for it). Run ' +
-                '`tr pair --url-pin` in a shell on the gateway host — it emits a single JSON ' +
-                'line `{v,url,pin,expires_at_ms}` with no phrase material. Hand the user the ' +
+                'pairing is QR-only (there is no agent tool for it). GET the in-process route ' +
+                '`http://localhost:<gateway-port>/plugin/totalreclaw/pair/init` — it returns ' +
+                '`{url,pin,expires_at_ms}` with no phrase material. Hand the user the ' +
                 '`url` and `pin`; they open the URL in a browser where the recovery phrase is ' +
                 'generated and encrypted in-browser and never leaves their device in plaintext. ' +
                 'Once pairing completes, memory_search/memory_get unlock automatically and this ' +
                 'banner stops appearing.\n\n' +
                 '**Do NOT** attempt to generate, display, or relay a recovery phrase in chat. ' +
                 '**Do NOT** run `openclaw totalreclaw onboard` — that CLI emits the recovery ' +
-                'phrase on stdout and would leak it into the LLM transcript. Use `tr pair --url-pin` ' +
-                '(or `openclaw totalreclaw pair generate --url-pin-only`) instead; `onboard` is ' +
-                'reserved for users running it directly in their own local terminal.',
+                'phrase on stdout and would leak it into the LLM transcript. Do NOT run a CLI pair ' +
+                'command from your shell either: it can be stopped before pairing ends. A user who prefers ' +
+                'the terminal can run `openclaw totalreclaw pair` in their own local terminal.',
             };
           }
 
@@ -4334,6 +4406,8 @@ const plugin = {
               const cycleDone = () => {
                 turnsSinceLastExtraction = Math.max(0, turnsSinceLastExtraction - turnsCovered);
               };
+              // A new session gets its mark now, so nothing is left out later.
+              sessionMarks.pending(session, evt.messages!);
               if (quotaUsedUp()) {
                 api.logger.info('agent_end: monthly allowance used up; not extracting');
                 cycleDone();
@@ -4419,44 +4493,6 @@ const plugin = {
       },
       { priority: 90 },
     );
-
-    // ---------------------------------------------------------------
-    // ---------------------------------------------------------------
-    // Trajectory poller (3.3.11-rc.1) — auto-extraction without the
-    // `agent_end` hook (which OpenClaw 2026.5.4 silently blocks for
-    // non-bundled plugins). Implementation lives in trajectory-poller.ts
-    // so disk I/O stays separate from this module's outbound-request
-    // surface (scanner constraint: a single file may not contain both
-    // fs.read* AND outbound-request trigger words). Deps are passed in
-    // here with neutral aliases for the same reason.
-    //
-    // Lifecycle (rc.20, #402): register() can run more than once per process
-    // (OpenClaw's SIGUSR1 restarts are IN-PROCESS, so the module cache and any
-    // running poller survive). No guard is needed here — startTrajectoryPoller
-    // holds a module-global singleton and stops the previous poller before
-    // starting a new one, and each tick self-terminates if the plugin's own
-    // module file is gone (uninstalled/replaced). This prevents the poller
-    // accumulation + zombie-old-version submitters seen on pop-os.
-    // ---------------------------------------------------------------
-
-    startTrajectoryPoller({
-      logger: api.logger,
-      ensureInitialized: () => ensureInitialized(api.logger),
-      isPairingPending: () => needsSetup,
-      isImportActive: () => isImportInProgress(),
-      getExtractInterval,
-      getMaxFactsPerExtraction,
-      isDedupEnabled: isLlmDedupEnabled,
-      getDedupCandidates: (limit, messages) => fetchExistingMemoriesForExtraction(api.logger, limit, messages),
-      runExtraction: (messages, mode, existing, extra) =>
-        extractFacts(messages, mode, existing as never[], extra as undefined, api.logger, {
-          allMessages: true, // the poller passes one batch of what is new
-        }) as Promise<ExtractedFactLike[]>,
-      filterByImportance: (facts) => filterByImportance(facts as never, api.logger),
-      persistFacts: (facts) => storeExtractedFacts(facts as never, api.logger),
-      isQuotaUsedUp: quotaUsedUp,
-    });
-
 
     // ---------------------------------------------------------------
     // Hook: before_compaction — extract ALL facts before context is lost

@@ -431,6 +431,28 @@ async function runTests(): Promise<void> {
     });
   }
 
+  // A file that starts again smaller is read from its start.
+  {
+    const home = path.join(TMP, 'home-smaller');
+    const file = writeTrajectoryFile(home, 'sess-smaller', [['old 1 '.repeat(50), 'a'], ['old 2 '.repeat(50), 'b']]);
+    const turn = (text: string) =>
+      JSON.stringify({ type: 'prompt.submitted', data: { prompt: text } }) + '\n' +
+      JSON.stringify({ type: 'model.completed', data: { assistantTexts: ['ok'] } }) + '\n';
+    const seen: string[] = [];
+    await withPoller(home, {
+      runExtraction: async (messages) => { seen.push(...messages.map((m) => m.content)); return []; },
+    }, async (h) => {
+      await h.pollOnce();
+      seen.length = 0;
+      fs.writeFileSync(file, turn('new 1'));
+      await h.pollOnce();
+      // By the next poll the file is longer than the old place again.
+      fs.appendFileSync(file, turn(`new 2 ${'x'.repeat(2000)}`));
+      await h.pollOnce();
+      assertEq(seen.filter((t) => t.startsWith('new')).map((t) => t.slice(0, 5)), ['new 1', 'new 2'], 'a smaller file is read from the start');
+    });
+  }
+
   // A success clears the failure count.
   {
     const home = path.join(TMP, 'home-clear');

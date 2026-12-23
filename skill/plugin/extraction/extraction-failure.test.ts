@@ -229,6 +229,31 @@ assert(models.every((m) => m === CHEAP), 'an override is never replaced');
   assert(!prompts[0].includes('turn-13 ') && prompts[0].includes('turn-14 '), 'without the option: the last 6, as before');
 }
 
+// A cut never leaves half a character behind (both limits).
+{
+  const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/;
+  for (const [role, limit] of [['assistant', 2000], ['user', 12_000]] as const) {
+    const cut = readBatch([{ role, content: `${'x'.repeat(limit - 1)}\u{1F600}tail` }], messageToText);
+    assert(!lone.test(cut.batch[0].content) && cut.batch[0].content.length === limit - 1, `${role}: an emoji at the cut is left out whole`);
+  }
+}
+
+// A caller without `switchOnOutage` (the judge) changes nothing for the others.
+{
+  init();
+  reply = (m) => (m === CHEAP ? { status: 503 } : ok);
+  models = [];
+  await chatCompletion(resolveLLMConfig()!, [{ role: 'user', content: 'x' }], { retry: { attempts: 1 } }).catch(() => {});
+  assert(models.join() === CHEAP, `without the option there is no switch (${models.join()})`);
+  await EXTRACTORS[0][1]();
+  reply = (m) => (m === CHEAP ? ok : 'timeout');
+  await chatCompletion(resolveLLMConfig()!, [{ role: 'user', content: 'x' }], { timeoutMs: 8000, retry: { attempts: 1 } }).catch(() => {});
+  reply = () => ok;
+  models = [];
+  await EXTRACTORS[0][1]();
+  assert(models.join() === PRIMARY, `its own short limit does not end the 30 minutes (${models.join()})`);
+}
+
 // ── The switch and the #917 timeouts ───────────────────────────────────────
 {
   const realTimeout = AbortSignal.timeout;
@@ -249,6 +274,15 @@ assert(models.every((m) => m === CHEAP), 'an override is never replaced');
 // ── index.ts and the poller wiring ─────────────────────────────────────────
 const index = fs.readFileSync(new URL('../index.ts', import.meta.url), 'utf-8');
 assert(/runExtraction:[\s\S]{0,200}allMessages: true/.test(index), 'index.ts: the poller does too');
+assert(
+  /start: \(\) => \{(?:(?!stop:)[\s\S])*startTrajectoryPoller\(\{(?:(?!stop:)[\s\S])*isQuotaUsedUp: quotaUsedUp/.test(index),
+  'index.ts: the poller that start() runs knows when the quota is used up',
+);
+
+assert(
+  index.indexOf('sessionMarks.pending(session') < index.indexOf('if (quotaUsedUp()) {'),
+  'index.ts: a new session gets its mark while the allowance is used up',
+);
 
 console.log(`# ${passed}/${passed + failed} passed`);
 if (failed > 0) process.exit(1);

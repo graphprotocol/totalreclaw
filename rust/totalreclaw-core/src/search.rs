@@ -440,7 +440,7 @@ pub fn decrypt_and_rerank(
 
     // Parse encryption key
     let key_bytes = hex::decode(encryption_key_hex)
-        .map_err(|e| crate::Error::InvalidInput(format!("invalid encryption key hex: {}", e)))?;
+        .map_err(|_| crate::Error::InvalidInput("invalid encryption key hex".into()))?;
     if key_bytes.len() != 32 {
         return Err(crate::Error::InvalidInput(format!(
             "encryption key must be 32 bytes, got {}",

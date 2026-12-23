@@ -360,8 +360,15 @@ export function startTrajectoryPoller(
           continue;
         }
 
-        const lastEntry = state[file] ?? { offset: 0, turnsAccum: 0 };
-        const { messages, ends, newOffset } = parseNewMessages(file, lastEntry.offset);
+        let lastEntry = state[file] ?? { offset: 0, turnsAccum: 0 };
+        let parsed = parseNewMessages(file, lastEntry.offset);
+        if (parsed.newOffset < lastEntry.offset) {
+          // The file started again, smaller: read it from its start.
+          lastEntry = state[file] = { offset: 0, turnsAccum: 0 };
+          stateChanged = true;
+          parsed = parseNewMessages(file, 0);
+        }
+        const { messages, ends, newOffset } = parsed;
         if (newOffset === lastEntry.offset) continue; // nothing new
 
         // The offset moves only after an extraction, so nothing is skipped while

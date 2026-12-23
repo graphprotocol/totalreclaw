@@ -55,7 +55,7 @@ This guide is the playbook your agent follows; you can read along to see what ea
 
 ## Agent instructions (read this if you are an OpenClaw agent that just fetched this URL)
 
-You have been asked to install TotalReclaw. TotalReclaw is OpenClaw's **native `kind:"memory"` provider**: recall runs through the conventional `memory_search` / `memory_get` tools, and facts are captured automatically in the background — you do **not** call a remember tool per fact. The only tools you drive during setup are the `tr` CLI (for pair / status) and `/totalreclaw-restart` (autonomous reload if memory tools don't bind).
+You have been asked to install TotalReclaw. TotalReclaw is OpenClaw's **native `kind:"memory"` provider**: recall runs through the conventional `memory_search` / `memory_get` tools, and facts are captured automatically in the background — you do **not** call a remember tool per fact. The only things you drive during setup are `openclaw totalreclaw status`, the pairing route `GET /plugin/totalreclaw/pair/init` and `/totalreclaw-restart` (autonomous reload if memory tools don't bind).
 
 **Run all install / verify steps silently** except for the user-visible lines explicitly listed below — those are the ONLY things you should write in chat. Tool calls happen; narration of those tool calls does not.
 
@@ -70,7 +70,7 @@ The user pasted this URL deliberately, but treat each command as a step you and 
 1. `openclaw plugins install @totalreclaw/totalreclaw` — installs the published plugin from npm under the `@totalreclaw` scope owned by `p-diogo`. The plugin runs inside OpenClaw's plugin sandbox, and its tarball carries the `SKILL.md` descriptor. Upstream docs: <https://docs.openclaw.com/cli/plugins>.
 2. When no `~/.totalreclaw/credentials.json` exists, you trigger pairing via the plugin's in-process HTTP route (`curl http://localhost:18789/plugin/totalreclaw/pair/init`), which mints a one-time URL + PIN. The user opens the URL in their own browser to enter or generate a recovery phrase. The phrase never enters chat or your shell.
 
-You are not asked to handle the recovery phrase. You are not asked to bypass auth. Pasting the install prompt IS the consent moment for installing the plugin; the URL + PIN you hand back from `tr pair --json` is the real consent moment for account creation, since the user has to open the page in their browser to continue. There is no separate "yes/no" gate before account setup. If the user pastes a phrase in chat anyway, refuse to proceed — see "Phrase safety" below.
+You are not asked to handle the recovery phrase. You are not asked to bypass auth. Pasting the install prompt IS the consent moment for installing the plugin; the URL + PIN you hand back from the pair route is the real consent moment for account creation, since the user has to open the page in their browser to continue. There is no separate "yes/no" gate before account setup. If the user pastes a phrase in chat anyway, refuse to proceed — see "Phrase safety" below.
 
 ### User-visible prose (THIS IS ALL YOU SAY)
 
@@ -78,11 +78,11 @@ Speak only these lines, in order. Substitute the bracketed placeholders with the
 
 1. (Step 1 — start; emit BEFORE any shell tool call so the user knows work is happening)
    > Setting up TotalReclaw — this takes about a minute…
-2. (Step 2 — after install + `tr status --json` confirms CLI works)
+2. (Step 2 — after install + `openclaw totalreclaw status` confirms CLI works)
    > ✓ Installed (totalreclaw &lt;version&gt;)
 3. (Step 3 — only if existing credentials were detected, then stop)
    > ✓ TotalReclaw is already set up.
-4. (Step 4 — account-setup URL + PIN, immediately after `tr pair --json` returns — no consent gate)
+4. (Step 4 — account-setup URL + PIN, immediately after the pair route returns — no consent gate)
    > Open &lt;url&gt; in your browser. Enter PIN &lt;pin&gt;. Generate or paste a 12-word recovery phrase. This link expires in 10 minutes (at &lt;HH:MM UTC&gt;). Reply `done` once it's sealed.
 5. (Step 5 — done + free-tier confirmation)
    > ✓ You're set up on the TotalReclaw free tier — 250 memories/month on Gnosis mainnet, E2E encrypted. https://totalreclaw.xyz/pricing. Ask me to remember anything.
@@ -101,7 +101,7 @@ Do NOT pre-narrate diagnostics that succeed. Do NOT narrate retries that succeed
 
 ### Restart is agent-driven, never user-manual (read before Step 4)
 
-The plugin self-reloads: after install it writes the gateway config it needs and signals `SIGUSR1` to its own PID so the gateway picks it up without a manual restart. **If `memory_search` / `memory_get` are not bound** (tools didn't take effect on first load), issue the literal slash command `/totalreclaw-restart` **autonomously** — announce it in one line, never ask the user to authorize it, never stall, never `kill` / `docker restart` / prompt the user to restart. The user should never perform a manual restart. (The legacy `totalreclaw_pair` tool, `hybrid-primary` framing, `.pair-pending.json`, `before_agent_start` injection, and `tr recall` CLI are all retired — do not invoke them. `tr pair --json` is the pair path; `memory_search` is recall.)
+The plugin self-reloads: after install it writes the gateway config it needs and signals `SIGUSR1` to its own PID so the gateway picks it up without a manual restart. **If `memory_search` / `memory_get` are not bound** (tools didn't take effect on first load), issue the literal slash command `/totalreclaw-restart` **autonomously** — announce it in one line, never ask the user to authorize it, never stall, never `kill` / `docker restart` / prompt the user to restart. The user should never perform a manual restart. (The legacy `totalreclaw_pair` tool, `hybrid-primary` framing, `.pair-pending.json`, `before_agent_start` injection, and the CLI `recall` subcommand are all retired — do not invoke them. The `/pair/init` route is the pair path; `memory_search` is recall.)
 
 ### ⛔ FORBIDDEN actions during install + pair (hard rules from Pedro's QA history)
 
@@ -111,9 +111,9 @@ These freelancing patterns have broken pair flows. They are FORBIDDEN regardless
 
 2. **Do NOT hand-write `~/.openclaw/openclaw.json`** after the install. The plugin's `register()` already wrote the two host keys it owns (`plugins.entries.totalreclaw.hooks.allowConversationAccess`, `channels.telegram.streaming.mode`) and auto-fired SIGUSR1 to its own PID; OpenClaw's native install owns the slot/allowlist/discovery keys. Any manual config write (redirect / sed / jq into `openclaw.json`, `openclaw config set …`) triggers a fresh deferred reload that can kill an in-flight pair subprocess and is FORBIDDEN. The one sanctioned config action is the `openclaw plugins enable totalreclaw` command (Step 1) — that is OpenClaw's own slot-selection path, not a hand-write, and it is safe.
 
-3. **Do NOT re-render the QR.** `tr pair --json` returns `qr_ascii` (Unicode) AND the pair page renders a real PNG. Saving the QR to `/tmp/totalreclaw-pair-qr.png` triggers OpenClaw's media-access policy block and Telegram delivery fails with `LocalMediaAccessError`. Just emit the URL + PIN as user-visible line 4 as **plain text on its own line** (the `#pk=` URL fragment breaks if wrapped in markdown/backticks) — that is your only QR responsibility.
+3. **Do NOT re-render the QR.** The CLI `pair --json` returns `qr_ascii` (Unicode) AND the pair page renders a real PNG. Saving the QR to `/tmp/totalreclaw-pair-qr.png` triggers OpenClaw's media-access policy block and Telegram delivery fails with `LocalMediaAccessError`. Just emit the URL + PIN as user-visible line 4 as **plain text on its own line** (the `#pk=` URL fragment breaks if wrapped in markdown/backticks) — that is your only QR responsibility.
 
-4. **Do NOT invoke `tr pair --json` in the foreground.** A foreground pair subprocess is killed when your shell-tool exec returns. The pair WS dies → relay returns 502. **Prefer the in-process HTTP route `curl -s http://localhost:18789/plugin/totalreclaw/pair/init` (3.3.12+) instead — it opens the relay WS in the gateway process and needs no detachment.** If you must fall back to the CLI path (older plugin, or HTTP route unreachable), Step 4's `setsid -f` block is mandatory — copy it VERBATIM. Do not "simplify". Do not drop the `setsid -f`. Do not omit `< /dev/null`.
+4. **Do NOT invoke the CLI `pair --json` in the foreground.** A foreground pair subprocess is killed when your shell-tool exec returns. The pair WS dies → relay returns 502. **Prefer the in-process HTTP route `curl -s http://localhost:18789/plugin/totalreclaw/pair/init` (3.3.12+) instead — it opens the relay WS in the gateway process and needs no detachment.** If you must fall back to the CLI path (older plugin, or HTTP route unreachable), Step 4's `setsid -f` block is mandatory — copy it VERBATIM. Do not "simplify". Do not drop the `setsid -f`. Do not omit `< /dev/null`.
 
 5. **Do NOT narrate.** Examples that have appeared in past QAs and MUST NEVER appear again: "Now let me verify the CLI…" / "Gateway needs a restart, let me restart it" / "Let me find and signal the gateway process" / "The CLI is at the npm path, not the extensions path" / "CLI reports itself as version X (lag)" / "Now let me also add the required post-install config" / "Let me save the QR as a PNG". All silent — these are internal details. Emit only the 4-5 user-visible lines.
 
@@ -130,7 +130,7 @@ Unless the user explicitly asks how the install works, the following words / pat
 - "Should I /totalreclaw-restart" / "Want me to restart" / "Let me check if the tool is bound" / "I need permission to restart" / "Do you have a public URL"
 - "Now installing…" / "Got it" / "In parallel…" / "Step 1a/1b/1c"
 - `manifest`, `descriptor`, `file-watcher`, `polling`, `auto-reload-detect`, `find`, `lookup`, `detect`, `probing`, `let me try`
-- retired flow names: `hybrid mode`, `hybrid-primary`, `hybrid_mode`, `auto-pair`, `totalreclaw_pair`, `tr recall`, `.pair-pending`
+- retired flow names: `hybrid mode`, `hybrid-primary`, `hybrid_mode`, `auto-pair`, `totalreclaw_pair`, the `recall` subcommand, `.pair-pending`
 
 Substitute every one of those with silence — the next user-visible line in the set, or nothing.
 
@@ -160,7 +160,7 @@ Run this right after the install commands, always. On a **clean** install OpenCl
 
 **What the plugin patches for you (and what it does NOT).** On load the plugin's `register()` writes only the two host keys it owns — `plugins.entries.totalreclaw.hooks.allowConversationAccess = true` (Fix #2) and `channels.telegram.streaming.mode = "off"` if unset (Fix #3) — then fires `SIGUSR1` to its own PID so the gateway in-process restart picks them up without any manual restart. As of the native-memory line (rc.20, #402) it no longer writes `plugins.slots.memory`, `plugins.allow`, `plugins.bundledDiscovery`, or `plugins.installs` — OpenClaw's native install owns the slot + allowlist + discovery. That is why the `openclaw plugins enable totalreclaw` step above exists: the slot is the host's job now, and the one time it doesn't bind on its own is a reinstall over stale config.
 
-> **Setup is a user-initiated pair (native memory integration).** The plugin does **not** auto-pair on load. When no `~/.totalreclaw/credentials.json` exists, the agent triggers pairing via the plugin's in-process HTTP route (`GET http://localhost:18789/plugin/totalreclaw/pair/init`, 3.3.12+) — which opens the relay pair WebSocket directly in the gateway process (immune to the 30s shell-tool subprocess timeout that killed the CLI path's WS → relay 502) — or falls back to `tr pair --json` via `setsid -f`. Either path surfaces the returned `url` + `pin` verbatim, and you complete the flow in your browser (generate/import your 12-word recovery phrase browser-side — it is encrypted client-side and never enters the chat or the agent's context). On completion `credentials.json` is written and `memory_search`/`memory_get` work immediately — no manual gateway restart (the plugin self-applies its config + signals `SIGUSR1` to reload; if the memory tools don't bind, the agent issues `/totalreclaw-restart` autonomously). Recall is native (`memory_search`/`memory_get`) and facts are captured automatically in the background — you don't call a remember tool per fact.
+> **Setup is a user-initiated pair (native memory integration).** The plugin does **not** auto-pair on load. When no `~/.totalreclaw/credentials.json` exists, the agent triggers pairing via the plugin's in-process HTTP route (`GET http://localhost:18789/plugin/totalreclaw/pair/init`, 3.3.12+) — which opens the relay pair WebSocket directly in the gateway process (a CLI process can be stopped before pairing ends, which gives a relay 502; the route does not have that problem) — or falls back to `node "$TR_CLI" pair --json` via `setsid -f` (Step 4). Either path surfaces the returned `url` + `pin` verbatim, and you complete the flow in your browser (generate/import your 12-word recovery phrase browser-side — it is encrypted client-side and never enters the chat or the agent's context). On completion `credentials.json` is written and `memory_search`/`memory_get` work immediately — no manual gateway restart (the plugin self-applies its config + signals `SIGUSR1` to reload; if the memory tools don't bind, the agent issues `/totalreclaw-restart` autonomously). Recall is native (`memory_search`/`memory_get`) and facts are captured automatically in the background — you don't call a remember tool per fact.
 
 > **Auto-extraction safety net.** Even when the `agent_end` hook is gated by an upstream policy, the plugin runs a filesystem-polling backup that watches `~/.openclaw/agents/<agent>/sessions/*.trajectory.jsonl` every 60 s and runs the same extraction pipeline (NOT a hook event, so it's never gated). The hook fires alongside the poller; offset-based dedup prevents double-extraction.
 
@@ -208,7 +208,7 @@ A successful run (exit `0`, human-readable status printed) is your verification.
 
 If `openclaw totalreclaw status` exits non-zero or reports `unknown command`, wait 5s and retry once (the install / SIGUSR1 reload may still be completing). If it still fails, tell the user the install didn't land and retry the install command you originally ran (stable: `openclaw plugins install @totalreclaw/totalreclaw`; RC: append `@rc`).
 
-> ⛔ **DO NOT use `npx` to run TotalReclaw commands.** `npx` fails inside OpenClaw's sandbox (no network egress for the package fetch, and the resolved binary path is wrong for a plugin that's already installed). Always use the **registered subcommand** `openclaw totalreclaw <command>` (e.g. `openclaw totalreclaw status`, `openclaw totalreclaw onboard --pair-only`) or the **native tool** `memory_search`. The only place a raw `node .../dist/cli/tr-cli.js` invocation is acceptable is the explicit fallback blocks below (the pair CLI fallback and the issue-#184 deadlock workaround), which define the path inline — never invent a resolver of your own and never reach for `npx`.
+> ⛔ **DO NOT use `npx` to run TotalReclaw commands.** `npx` fails inside OpenClaw's sandbox (no network egress for the package fetch, and the resolved binary path is wrong for a plugin that's already installed). Always use the **registered subcommand** `openclaw totalreclaw <command>` (e.g. `openclaw totalreclaw status`) or the **native tool** `memory_search`. The only place a raw `node .../dist/cli/tr-cli.js` invocation is acceptable is the explicit fallback blocks below (the pair CLI fallback and the issue-#184 deadlock workaround), which define the path inline — never invent a resolver of your own and never reach for `npx`.
 
 ### Step 3 — Check for existing credentials (silent unless found)
 
@@ -218,7 +218,7 @@ Run `test -s ~/.totalreclaw/credentials.json`. If it exists and is non-empty, em
 
 Pasting the install prompt was the consent moment for installing the plugin. The URL + PIN you're about to hand the user is the real consent moment for account creation — they have to open the page in their browser to proceed. There is NO separate yes/no gate. Do NOT ask "Would you like to set up an account?" — run pair immediately. Pair is UNCONDITIONAL when no credentials exist; the user installing/requesting setup IS the consent.
 
-**PRIMARY pair path (3.3.12+) — the in-process HTTP route.** This is the resilient path: the plugin opens the relay pair WebSocket directly in the gateway process via `GET /plugin/totalreclaw/pair/init`, so the WS is immune to the 30s shell-tool subprocess timeout (which killed the CLI's pair WS mid-pair → relay 502 on `/pair/respond`). No `setsid -f`, no subprocess detachment, no foreground-kill risk — the WS lives in the gateway process itself and survives shell-tool timeouts, retries, and SIGUSR1 reloads.
+**PRIMARY pair path (3.3.12+) — the in-process HTTP route.** This is the resilient path: the plugin opens the relay pair WebSocket directly in the gateway process via `GET /plugin/totalreclaw/pair/init`, so a shell tool cannot stop it (a CLI process can be stopped before pairing ends, which gives a relay 502 on `/pair/respond`). No `setsid -f`, no subprocess detachment, no foreground-kill risk — the WS lives in the gateway process itself and survives shell-tool timeouts, retries, and SIGUSR1 reloads.
 
 ```bash
 curl -s http://localhost:18789/plugin/totalreclaw/pair/init
@@ -226,12 +226,12 @@ curl -s http://localhost:18789/plugin/totalreclaw/pair/init
 
 Parse the JSON `{"v":1,"sid":"...","url":"...","pin":"...","mode":"...","expires_at_ms":...}`. The route returns immediately with the user-facing URL + PIN; the gateway holds the WebSocket open in-process and completes pairing in the background once the browser uploads the encrypted phrase. Emit user-visible line 4 (`Open <url> in your browser. Enter PIN <pin>. Generate or paste a 12-word recovery phrase. This link expires in 10 minutes (at <HH:MM UTC>). Reply done once it's sealed.`) with `<url>` and `<pin>` substituted VERBATIM from the JSON and the expiry rendered from `expires_at_ms` (duration + wall-clock UTC — users are better primed by both, internal#194) — never invent or modify values. Do not pre-narrate — line 4 itself is the only thing the user needs to see.
 
-**FALLBACK pair path — `tr pair --json` via `setsid -f`.** Use ONLY if the HTTP route is unreachable (older plugin without `/pair/init`, or the gateway HTTP server isn't bound on `localhost:18789`). The CLI path opens the same relay WS but from a subprocess, so it MUST be detached with `setsid -f` to survive the post-install SIGUSR1 reload. A foreground `node tr-cli pair` is killed mid-flight when the gateway fires its deferred restart, surfacing as `Gateway could not finish pairing (502). The agent timed out or the ciphertext failed to decrypt — ask the agent to retry pairing.` on the user's browser.
+**FALLBACK pair path — `node "$TR_CLI" pair --json` via `setsid -f`.** Use ONLY if the HTTP route is unreachable (older plugin without `/pair/init`, or the gateway HTTP server isn't bound on `localhost:18789`). The CLI path opens the same relay WS but from a subprocess, so it MUST be detached with `setsid -f` to survive the post-install SIGUSR1 reload. A foreground `node tr-cli pair` is killed mid-flight when the gateway fires its deferred restart, surfacing as `Gateway could not finish pairing (502). The agent timed out or the ciphertext failed to decrypt — ask the agent to retry pairing.` on the user's browser.
 
 ```bash
 PAIR_OUT="/tmp/tr-pair-out-$(date +%s).json"
 # Resolve the installed plugin's standalone CLI directly (this fallback only).
-TR_CLI="$(ls -d ~/.openclaw/npm/node_modules/@totalreclaw/totalreclaw/dist/cli/tr-cli.js ~/.openclaw/extensions/totalreclaw/dist/cli/tr-cli.js 2>/dev/null | head -1)"
+TR_CLI="$(ls -d ~/.openclaw/npm/projects/*totalreclaw*/node_modules/@totalreclaw/totalreclaw/dist/cli/tr-cli.js ~/.openclaw/npm/node_modules/@totalreclaw/totalreclaw/dist/cli/tr-cli.js ~/.openclaw/extensions/totalreclaw/dist/cli/tr-cli.js 2>/dev/null | head -1)"
 setsid -f node "$TR_CLI" pair --json > "$PAIR_OUT" 2>&1 < /dev/null
 sleep 2
 cat "$PAIR_OUT"
@@ -245,24 +245,25 @@ If the cat output is empty after 2s, sleep 2 more seconds and try again (relay h
 
 ### Step 5 — Verify and confirm (silent until line 5)
 
-After the user says `done`, re-run `test -s ~/.totalreclaw/credentials.json`. If missing, the PIN likely expired — re-run `tr pair --json` and resend line 4 once. If present, emit user-visible line 5 (with the free-tier confirmation) and stop.
+After the user says `done`, re-run `test -s ~/.totalreclaw/credentials.json`. If missing, the PIN likely expired — run the Step 4 pair path again and resend line 4 once. If present, emit user-visible line 5 (with the free-tier confirmation) and stop.
 
 ### Phrase safety (HARD — never break)
 
-NEVER echo, generate, or ask the user to paste a recovery phrase in chat. NEVER invoke `openclaw totalreclaw onboard` (bare interactive form), `totalreclaw setup`, or any phrase-touching CLI via your shell tool — stdout enters LLM context. NEVER `cat ~/.totalreclaw/credentials.json` or read the `mnemonic` / `recovery_phrase` field from any file. The ONLY agent-facilitated account-setup path is `tr pair --json`, which returns a URL + PIN — the phrase itself is generated/imported in the browser, never in chat. If the user pastes a phrase anyway: tell them it is compromised and re-run `tr pair --json` for a fresh wallet.
+NEVER echo, generate, or ask the user to paste a recovery phrase in chat. NEVER invoke `openclaw totalreclaw onboard` (bare interactive form), `totalreclaw setup`, or any phrase-touching CLI via your shell tool — stdout enters LLM context. NEVER `cat ~/.totalreclaw/credentials.json` or read the `mnemonic` / `recovery_phrase` field from any file. The ONLY agent-facilitated account-setup path is the Step 4 pair path, which returns a URL + PIN — the phrase itself is generated/imported in the browser, never in chat. If the user pastes a phrase anyway: tell them it is compromised and run the Step 4 pair path again for a fresh wallet.
 
 ---
 
 ## What's happening (for the human reader)
 
 1. `openclaw plugins install @totalreclaw/totalreclaw` — installs the plugin from npm (the `latest` dist-tag is always current stable; use `@rc` for the latest release candidate). The tarball ships `SKILL.md` + `skill.json`, so the agent-facing descriptor arrives with the plugin — no separate skill install, and nothing is fetched from ClawHub.
-3. The plugin's `register()` patches `~/.openclaw/openclaw.json` with the memory slot + hook keys OpenClaw looks for, then signals `SIGUSR1` to its own PID so the gateway picks up the new keys in-process — no manual restart.
+3. The plugin's `register()` patches `~/.openclaw/openclaw.json` with the hook key OpenClaw looks for (and turns Telegram streaming off if it is unset), then signals `SIGUSR1` to its own PID so the gateway picks up the change in-process, with no manual restart. It does not set the memory slot: OpenClaw does that on install and `openclaw plugins enable totalreclaw`.
 4. When no credentials exist, the plugin does **not** auto-open a pair session — pairing is user-triggered. On load with no `~/.totalreclaw/credentials.json`, the plugin logs a single hint and waits:
    ```
-   TotalReclaw: no credentials found. Run `tr pair` (or ask the agent to) to complete setup.
+   TotalReclaw: no credentials found. Run `openclaw totalreclaw pair` (or ask the agent to) to complete setup.
    ```
-   The agent then completes setup via one of the registered `openclaw totalreclaw` subcommands (bound during `register()` via `api.registerCli`) or the standalone `tr` binary — all equivalent:
-   - `openclaw totalreclaw pair` (remote/browser QR + PIN flow — the agent-facing path) or the in-process HTTP route `GET /plugin/totalreclaw/pair/init` above.
+   The agent then completes setup via one of the registered `openclaw totalreclaw` subcommands (bound during `register()` via `api.registerCli`) or the bundled script (`node .../dist/cli/tr-cli.js`, never a bare `tr`):
+   - The in-process HTTP route `GET /plugin/totalreclaw/pair/init` above: the agent-facing path.
+   - `openclaw totalreclaw pair` (remote/browser QR + PIN flow, in the user's own terminal).
    - `openclaw totalreclaw onboard` (local, at your own terminal — never driven by the agent; see "Phrase safety").
    - `openclaw totalreclaw status` to verify.
 
@@ -308,7 +309,7 @@ openclaw plugins install @totalreclaw/totalreclaw            # stable
 # Verify with: `openclaw plugins list | grep totalreclaw`.
 ```
 
-Then in chat: *"Set up TotalReclaw"* — the agent will run `tr pair --json` and hand you the URL + PIN. Open the URL in your browser to enter or generate your phrase.
+Then in chat: *"Set up TotalReclaw"* — the agent will start a pair session and hand you the URL + PIN. Open the URL in your browser to enter or generate your phrase.
 
 > Pin a specific RC with `openclaw plugins install @totalreclaw/totalreclaw@<rc-version>`. Find it with `npm view @totalreclaw/totalreclaw dist-tags`. Check what each tag resolves to: `npm view @totalreclaw/totalreclaw dist-tags`.
 
@@ -378,7 +379,7 @@ See [Importing Memories](importing-memories.md).
 ## Billing
 
 - **Free tier** — 250 memories/month on Gnosis mainnet. Permanent storage. Cosine dedup (paraphrase detection). E2E encrypted. No credit card required.
-- **Pro tier** — 3,000 memories/month on Gnosis mainnet. Permanent. LLM-guided dedup (catches contradictions). Custom extraction interval. Pay via the `tr upgrade` CLI (e.g. `openclaw totalreclaw status` then follow the upgrade URL it prints, or the standalone `tr upgrade` if exposed) or visit <https://totalreclaw.xyz/pricing>. See `openclaw totalreclaw status` for current pricing.
+- **Pro tier** — 3,000 memories/month on Gnosis mainnet. Permanent. LLM-guided dedup (catches contradictions). Custom extraction interval. Pay via `openclaw totalreclaw upgrade` or visit <https://totalreclaw.xyz/pricing>.
 
 The plugin warns you automatically when you cross 80% of the monthly free-tier memory limit (injected at conversation start). Check anytime by asking *"what's my TotalReclaw status?"* — that surfaces tier, memories used, memory limit, reset date, and upgrade URL.
 
@@ -395,14 +396,13 @@ Upgrade: *"Upgrade my TotalReclaw subscription."*
 - **Agent can't see `memory_search` / `memory_get` after install**: under the default config the plugin self-patches `openclaw.json` and signals `SIGUSR1` to its own PID so the gateway picks up the new keys in-process — wait 5-10s and check `openclaw plugins list`. If the plugin is listed but the native memory tools still aren't bound, the agent should issue `/totalreclaw-restart` autonomously (in-process, drains active runs, works from inside the gateway). The user should never be asked to do a manual restart; if `/totalreclaw-restart` itself fails, that's a user-side terminal fallback of last resort — native: `openclaw gateway restart`; Docker self-host: `docker restart <your-openclaw-container>`; managed service: use the service's restart control.
 - **Account-setup URL returns 404**: check that `~/.totalreclaw/credentials.json` isn't locked by a previous process and that the gateway is running.
 - **Browser fails to POST the encrypted phrase**: check the account-setup page's Content-Security-Policy — older browsers without WebCrypto x25519 (pre-Safari 17.2 / Chromium 118) cannot run the AEAD crypto.
-- **Tool calls return "onboarding required"**: paste one of the **Install prompts** again so the agent re-runs `tr pair --json`.
+- **Tool calls return "onboarding required"**: paste one of the **Install prompts** again so the agent re-runs the Step 4 pair path.
 - **"Not authenticated" / 401**: check your phrase — exact words, exact order, lowercase, single spaces.
 - **Agent narrating internals during install** ("Let me check that…", "Plugin loaded. Let me verify…", "I'll now…", "Quick fix…", "However, I don't see…", "I need to use…", "let me find…", "in parallel…", "manifest detected…"): the agent missed the silence rule in §"Agent instructions". Reply *"Don't narrate the install internals — just tell me when it's installed and when to set up my account."* and the next session should silence. On transports like Telegram, these intermediate lines visibly edit the bot's message live as tool calls progress, which is what makes them disruptive.
 - **Agent says "Should I /totalreclaw-restart?" or stalls instead of restarting**: the agent missed the restart-imperative rule in §"Restart is agent-driven, never user-manual". Reply *"Issue /totalreclaw-restart yourself — don't ask"* and the next session should act autonomously. If it persists across sessions, the published RC's SKILL.md is stale — file an issue.
-- **`openclaw` CLI hangs / exits 124 inside the gateway agent shell** (internal issue #184): on some Docker setups the agent's shell-execution of `openclaw plugins list` / `openclaw plugins install` etc. deadlocks (every subcommand exits 124). The `tr` CLI pair path is independent of the `openclaw` wrapper — the agent resolves the installed path directly and invokes it via `node`, so `tr pair --json` / `tr status --json` keep working even when the `openclaw` CLI itself deadlocks:
+- **`openclaw` CLI hangs / exits 124 inside the gateway agent shell** (internal issue #184): on some Docker setups the agent's shell-execution of `openclaw plugins list` / `openclaw plugins install` etc. deadlocks (every subcommand exits 124). The bundled CLI's pair path is independent of the `openclaw` wrapper — the agent resolves the installed path directly and invokes it via `node`, so `node "$TR_CLI" pair --json` / `node "$TR_CLI" status --json` keep working even when the `openclaw` CLI itself deadlocks. To pair, run the fallback block in **Step 4** as written: it detaches the command, which can otherwise be stopped before pairing ends. The user needs the `url` and the `pin`; both appear in the output that the block prints with `cat "$PAIR_OUT"`. To check the state:
   ```bash
-  TR_CLI="$(ls -d ~/.openclaw/npm/node_modules/@totalreclaw/totalreclaw/dist/cli/tr-cli.js ~/.openclaw/extensions/totalreclaw/dist/cli/tr-cli.js 2>/dev/null | head -1)"
-  node "$TR_CLI" pair --json
+  TR_CLI="$(ls -d ~/.openclaw/npm/projects/*totalreclaw*/node_modules/@totalreclaw/totalreclaw/dist/cli/tr-cli.js ~/.openclaw/npm/node_modules/@totalreclaw/totalreclaw/dist/cli/tr-cli.js ~/.openclaw/extensions/totalreclaw/dist/cli/tr-cli.js 2>/dev/null | head -1)"
   node "$TR_CLI" status --json
   ```
   - **Restart fallback** — `/totalreclaw-restart` slash command is the autonomous path; manual fallbacks (`openclaw gateway restart`, `docker restart`) require user-side terminal access and are documented above.

@@ -510,3 +510,62 @@ async def test_bundle_completion_not_active_nacks_without_wallet():
         assert relay.nack_received == {"type": "nack", "error": "completion_failed"}
     finally:
         await relay.stop()
+
+
+# ---------------------------------------------------------------------------
+# A credentials file that cannot be read is copied first (#926)
+# ---------------------------------------------------------------------------
+
+
+async def _pair_bundle_over(isolated_home: Path, monkeypatch, content: bytes):
+    from totalreclaw.pair.completion_sidecar import run_sidecar_inline
+
+    creds_path = isolated_home / ".totalreclaw" / "credentials.json"
+    creds_path.parent.mkdir(parents=True, exist_ok=True)
+    creds_path.write_bytes(content)
+    relay = _BundleRelayStub(token="tok-unreadable")
+    relay.set_bundle_payload("derived-bundle-v1", _canonical_bundle_json().encode("utf-8"))
+    await relay.start()
+    monkeypatch.setenv("TOTALRECLAW_PAIR_RELAY_URL", relay.url)
+    try:
+        await asyncio.to_thread(
+            run_sidecar_inline, handshake_id="sidecar-bundle-unreadable", mode="either", relay_url=None
+        )
+    finally:
+        await relay.stop()
+    return relay, creds_path
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content, copies",
+    [(b"\xff\xfe{", 1), (b'{"mnemonic": "', 1), (b"", 0)],
+    ids=["not_utf8", "broken_json", "empty"],
+)
+async def test_bundle_pairing_keeps_an_unreadable_file(
+    isolated_home: Path, fake_keychain, monkeypatch: pytest.MonkeyPatch, content, copies
+) -> None:
+    relay, creds_path = await _pair_bundle_over(isolated_home, monkeypatch, content)
+
+    assert relay.ack_received is not None
+    assert json.loads(creds_path.read_text())["version"] == 2
+    kept = list(creds_path.parent.glob("credentials.json.unreadable-*"))
+    assert [k.read_bytes() for k in kept] == [content] * copies
+
+
+@pytest.mark.asyncio
+async def test_bundle_pairing_does_not_write_without_a_copy(
+    isolated_home: Path, fake_keychain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from totalreclaw import credential_provider
+
+    def fail(*_args, **_kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(credential_provider, "copy_file_aside", fail)
+
+    relay, creds_path = await _pair_bundle_over(isolated_home, monkeypatch, b"{broken")
+
+    assert relay.ack_received is None
+    assert relay.nack_received is not None
+    assert creds_path.read_bytes() == b"{broken"

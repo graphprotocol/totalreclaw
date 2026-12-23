@@ -63,7 +63,10 @@ export function readBatch(
       continue;
     }
     const limit = message.role === 'assistant' ? REPLY_CHARS : BATCH_CHARS;
-    const content = message.content.slice(0, limit);
+    // Never cut inside an emoji: some model APIs refuse half a character.
+    const content = message.content.length > limit
+      ? message.content.slice(0, limit).replace(/[\uD800-\uDBFF]$/, '')
+      : message.content;
     if (batch.length > 0 && chars + content.length > BATCH_CHARS) break;
     if (content.length < message.content.length) {
       if (message.role === 'assistant') shortened++;
