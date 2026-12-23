@@ -1010,7 +1010,7 @@ async def _run_import_batches(
             summary = not_finished_message(
                 chunks_open, facts_not_stored, [ALLOWANCE_USED_UP] if used_up else [],
             )
-            open_errors = [summary] + open_errors
+            open_errors = list(dict.fromkeys([summary] + open_errors))
         s = read_import_state(import_id)
         if s and s.status == "running":
             _patch_import_state(
