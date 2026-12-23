@@ -140,12 +140,13 @@ def _record_curated_state_dir():
 
 
 @pytest.fixture(autouse=True)
-def _fake_import_state_dir(_no_real_credentials, monkeypatch):
+def _fake_import_state_dir(monkeypatch, tmp_path_factory):
     """``imports.state.IMPORT_STATE_DIR`` is bound at import (real home).
-    Point it at the fake HOME; tests that need their own dir override it."""
+    Give every test its own empty dir: the "already imported" registries of one
+    test must not skip the parts of the next (#1064)."""
     from totalreclaw.imports import state as ist
 
-    monkeypatch.setattr(ist, "IMPORT_STATE_DIR", Path(os.environ["HOME"]) / ".totalreclaw" / "import-state")
+    monkeypatch.setattr(ist, "IMPORT_STATE_DIR", tmp_path_factory.mktemp("import-state"))
 
 
 @pytest.fixture(autouse=True)
