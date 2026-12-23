@@ -131,7 +131,15 @@ When `deleted` is true, add: **"An encrypted copy stays on the public blockchain
 
 - **Digest:** usable only if its `compiled_at` (the start of the compile, as today) is later than the ledger file's modification time. An unusable digest is not injected and not stored; recompile it, at most once per ledger change. The compile leaves out rows for which core `row_hits` is true, because the subgraph can still list a removed row.
 - **Recent writes:** Hermes: `ledger_for(client)`; keep the plaintext blob in each entry, and record Crystals too. MCP: add `entries(owner)` to `RecentWrites`; its rows get no cosine. Plugin: a new in-memory list of the blobs stored in the last 15 minutes. A write of unknown fate (it was sent, or the send was cancelled, and no answer came) is kept like a stored one: the forget sweeps it, but it is never proof for `complete`.
-- **Rewrites during a forget** (pin, unpin, retype, set_scope): the forget marks the ids before it removes them, and clears the marks in a `finally` block, also when it fails. A rewrite registers its new row as a pending write, then, if its old id is marked or was removed, stops with "This memory is being forgotten." and writes nothing. After its batch the forget checks the writes that appeared since its read, and lists a copy of a removed row, or a row for which `rows_hits` is true, in `remaining`. No second vault read.
+- **Rewrites during a forget** (pin, unpin, retype, set_scope): the forget marks the target before it reads the vault and the other ids before it removes them, and clears the marks in a `finally` block, also when it fails. A rewrite registers its new row as a pending write, then writes nothing if its old id is marked or was removed, or if the old row holds what is on the forget list. It says "This memory was forgotten or replaced. Nothing was changed." After its batch the forget checks the writes that appeared since its read, and lists a copy of a removed row, or a row for which `rows_hits` is true, in `remaining`. No second vault read.
+- **Every write** registers its rows before its first send. The forget stops the ones that hold the content and were not sent, also a second send of a lost one. One that was sent with no known result is listed in `remaining`, and the result is `complete: false`, `write_unknown`.
+- **One forget at a time** per account in a process.
+- **Target unknown here:** an id that was already removed answers "Memory not found" and writes nothing.
+- **What counts as "not written":** only a refusal before any send, a reverted or dropped batch, and a quota refusal with nothing in flight. Everything else is `write_unknown`.
+- **Rows only this process knows** (written, not yet listed) are asked for by id, active or not. If that read fails they are not rewritten and `complete` is false.
+- **A cleaned summary with an unknown result:** the old row is neither removed nor written again; it is listed, and the rest of the batch goes (`deleted: true`, `write_unknown`). A later forget accepts a stored copy only when it names the old row in `superseded_by`, has the same `session_id` and is not itself removed.
+- **A summary target** takes its finished copies (`superseded_by`) with it; a pinned copy stays and is listed. A pending copy that was not sent is stopped and not listed; one that was sent is listed.
+- **A cleaned summary** loses every fact on the forget list, not only the one being forgotten now. A summary that an earlier forget could not clean is cleaned by the next forget that rewrites it.
 - **Hermes:** call `.forget(id)` for each removed id on `ledger_for(client)` and `view_cache_for(client)`. Never clear the first: it hides removed rows that the subgraph still lists.
 - **MCP:** call `invalidateMemoryContextCache()`.
 - **Plugin hot cache:** add `clear()`, which empties memory, deletes the file and resets `lastSearchTimestamp` and `lastQueryEmbedding` (`index.ts:318`). `tr forget` runs in another process: it deletes the file, and the gateway clears its cache when the ledger generation (5.1) has changed.
@@ -156,7 +164,7 @@ Core `check_forgotten_write` decides for every path. It returns nothing, or a de
 | `note` | a note that quotes the content, or removal wording about forgotten content (6.1) | drop | ask the user: the `restates_forgotten` confirmation. If confirmed, store and **keep** the ledger entry |
 | `restates` | `match_forgotten` | drop | the same confirmation. If confirmed, store and release the entry, as Hermes does today |
 
-A mention alone blocks nothing: "User works near the vet school" is a new fact. New Crystals first go through `clean_summary`. Every writer checks again just before it submits, and drops what hits, Crystals too, without a second cleaning.
+The `reasoning` of a memory is stored with it, so it is checked too: an automatic write drops a forgotten reason and keeps the fact; an explicit save asks. The question names what a yes releases (`restates: [{fact_id, text}]`): only entries that the text, or a line or sentence of it, restates; at most 3, else only the one found. A note releases nothing. A mention alone blocks nothing: "User works near the vet school" is a new fact. New Crystals first go through `clean_summary`. Every writer checks again just before it submits, and drops what hits, Crystals too, without a second cleaning.
 
 | Client | Paths to guard |
 |---|---|
@@ -183,7 +191,7 @@ Pure functions with WASM and PyO3 bindings, JSON in and out, like `match_forgott
 
 **`mentions_forgotten(text, entries) -> Option<id>`.** Let `A` be `guard_tokens(entry)` and `B` be `guard_tokens(text)`. They *overlap* when `A` is not empty and (`A ⊆ B`, or `|A ∩ B| >= 2` and `2·|A ∩ B| >= |A|`).
 
-For this test only, both sets are folded: remove one ending (`ing`, `ed`, `es`, `s`), then a final `e`, then halve a double end consonant. A step applies only if at least 3 letters with a vowel stay. A token with a digit is not folded. Two words do not meet when one is exactly the other plus `e` ("car" / "care"). `adds_relation_word`, `match_forgotten` and the other functions use the words as they are.
+For this test only, words are folded: `-ies`, `-ied`, `-ie` and a final `y` become `i`; else a plural `s` goes first, then `ing` or `ed` (`-eed` stays), then a final `e`, then half of a double end consonant. A step applies only if at least 3 letters with a vowel stay. A token with a digit is not folded. Two folded words still do not meet when one is the other plus `e` ("car" / "cares"), when one ends on `ie` or `i` and the other on `y` ("julie" / "july"), or when one ends on `-ings` and the other not on `-ing` or `-ings`. One word counts once per side. `adds_relation_word`, `match_forgotten` and the other functions use the words as they are.
 
 - Overlap and not `adds_relation_word(A, B)`: a mention.
 - Overlap and a new relation word: a mention only if one clause from `candidate_clauses` overlaps with `A` and adds no relation word itself. Ignore the clause's word count.
@@ -199,7 +207,7 @@ For this test only, both sets are folded: remove one ending (`ing`, `ed`, `es`, 
 
 **`is_forget_request`.** The pattern "asked / wants ... removal, deletion or erasure of" counts only when the same sentence has a memory word (memory, record, entry, entries, fact, vault, remembered, stored). "Data" and "information" are not memory words: "User requested deletion of their Facebook data" is a fact: "User wants removal of the asbestos roof" is a fact. No other change to the functions that existed before.
 
-**`split_units(text)`.** The sentence splitter of `check_units` (`forget_guard.py:306-360`), without its 4-unit limit, and with three changes: a line break ends a unit; closing quotes or brackets may stand between `. ! ? ;` and the space; a list marker at the start of a line stays with its unit; `。 ！ ？` end a unit with no space needed. Units without a content token are kept.
+**`split_units(text)`.** The sentence splitter of `check_units` (`forget_guard.py:306-360`), without its 4-unit limit, and with three changes: a line break ends a unit and a clause; closing quotes, brackets, `*`, `_` or a backtick may stand between `. ! ? ;` and the space; a list marker at the start of a line stays with its unit; `。 ！ ？` end a unit with no space needed. Units without a content token are kept.
 
 **`check_forgotten_write(text, embedding, entries)`.** Order: `request`, `note`, `restates`. Check the whole text, then each unit. A unit with the removal pattern that mentions a forgotten entry is a `note`, with or without a memory word. The entries are prepared once per call.
 
@@ -239,13 +247,13 @@ pub fn forget_next_step(has_remaining: bool, has_similar: bool, is_summary: bool
 
 **Unreadable:** a blob that is not a JSON object, a missing or non-string `text`, a string that cannot be decoded, or nesting deeper than 32. Such a row is listed in `unreadable`, unless the plan removes it. A part nobody could read that goes with an emptied summary is accepted: the summary is removed whole.
 
-**One id, two contents.** The id is listed in `unreadable` and the row is not removed or rewritten. A digest is still removed.
+**One id, two contents.** The id is listed in `unreadable` and the row is not removed or rewritten. A digest is removed only if all rows of that id are digests.
 
 **Not checked:** the names of metadata keys, numbers, fixed codes, and values under id keys.
 
 **Parts of a longer target.** When the forgotten text has more than one sentence unit, each unit with a content word is also compared on its own, with the mention test. A row that only a relation word keeps from that test counts too ("User told their brother about the bipolar disorder"), as it does for a target of one sentence. A row that hits this way only goes to `remaining`: a fact, a summary (not changed), and a cleaned summary that still hits this way stays as it was. Nothing is removed or cleaned by this comparison, and `row_hits` / `rows_hits` do not use it.
 
-**`weak_target`** is true when the target has no content word, or has letters of a script without spaces between words (Han, Hiragana, Katakana, Thai, Lao, Khmer, Burmese).
+**`weak_target`** is true when a unit of the target has no content word ("User is 36."), or has letters of a script without spaces between words (Han, Hiragana, Katakana, Thai, Lao, Khmer, Burmese).
 
 First match wins. The target is skipped; if it is still in `rows`, it is removed even when `target_active` is false. What does not fit in the batch becomes `remaining`.
 
@@ -255,11 +263,11 @@ First match wins. The target is skipped; if it is still in `rows`, it is removed
 | Summary | no hit, not vetoed, no part | nothing |
 | Summary | hit | clean. Pinned, or nothing to remove, or the cleaned text still hits or is vetoed: remaining, not changed |
 | Summary | vetoed only, or a hit on one part only | remaining |
-| Fact | exact copy (text equal by `normalize_fact_text`), not pinned, and no other content that does not hit (reasoning, entity role, metadata text). The writer's name (`agent_name`, `import_source`, at the top level or in `metadata`) and the v0 codes `sa`, `sc`, `sup`, `sby`, `vf` are not other content | remove |
+| Fact | exact copy (text equal by `normalize_fact_text`), not pinned, readable in every field, and no other content that says something else (reasoning, entity role, metadata text; compared by exact `normalize_fact_text`). The writer's name (`agent_name`, `import_source`, at the top level or in `metadata`) and the v0 codes `sa`, `sc`, `sup`, `sby`, `vf` are not other content | remove |
 | Fact | any other hit, a hit on one part of the target, a pinned copy, a copy that also says something else, vetoed, or the `paraphrase` rule of `match_forgotten` (it needs only the cosine) | remaining |
 | Fact | cosine >= 0.63, best 3 | similar |
 
-**`clean_summary`.** Drop units, list items and entities that hit. `dropped` lists them. In a summary with a hit, also drop list items and entity names whose content words (at least one) are all in the forgotten fact, compared as in the mention test. Remove empty keys. If `text` is empty, return `None`: no other field takes its place. A summary whose `text` is missing or not a string is returned unchanged, so it stays in `remaining` and `unreadable`.
+**`clean_summary`.** Drop units, list items and entities that hit. `dropped` lists them. In a summary with a hit, also drop list items and entity names whose content words (at least one) are all in the forgotten fact, compared as in the mention test. Remove empty keys. If `text` is empty, return `None`: no other field takes its place. A summary with a blank or missing `text`, or with a field that cannot be read, is returned unchanged, so it stays in `remaining` and `unreadable`. `agent_name` and `import_source` are never dropped; a hitting entity role is removed and the entity stays; a list item is also checked as a whole.
 
 **`emptied`.** For each summary that `clean_summary` returns `None` for and that fits in the batch, `dropped` lists the sentence units of `text` and `reasoning`, the entity names, and the metadata strings and list items that `clean_summary` handles (not `agent_name`, `import_source` or other codes). Memory content: `Debug` never prints it. The result can still hit as a whole, so a writer checks it with `row_hits` before storing.
 
@@ -340,6 +348,12 @@ Not covered: the vault app's delete, which still removes one row.
 - One long sentence that holds two statements is not split, so a row with only one of them and new words can stay unlisted.
 - Content that exists only inside a fact with several topics cannot be forgotten by id. The agent saves that fact again without it, with `replaces`: no ledger entry, no sweep, no `complete`.
 - After a summary is forgotten, OpenClaw can still use the old digest for a short time, until the subgraph has indexed the removal.
+
+- Some word forms do not meet: "skied" and "skiing" do not meet "sky", and "agreed" does not meet "agrees". "meet" and "meetings" do not meet.
+- A sentence with initials is not split at their full stops, so more text can go from a summary; what went is in `dropped`.
+- A summary with half an emoji (a lone surrogate) cannot be read: it is never rewritten.
+- A summary save that a forget stops before it leaves is dropped whole, not cleaned. A summary with a sentence like "User asked to forget the meeting on Friday" is not stored at all.
+- MCP checks `reasoning` with the core word rules only. A receipt that is read late can clear a removal mark, so a pin of a removed row other than the target can copy it until the index catches up.
 
 ## 11. Self-hosted mode
 
