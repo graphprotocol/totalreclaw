@@ -284,7 +284,7 @@ pub fn wasm_find_near_duplicate(
     threshold: f64,
 ) -> Result<wasm_bindgen::JsValue, wasm_bindgen::JsError> {
     let entries: Vec<ExistingFactEntry> = serde_json::from_str(existing_json)
-        .map_err(|e| wasm_bindgen::JsError::new(&format!("Invalid existing facts JSON: {}", e)))?;
+        .map_err(|e| wasm_bindgen::JsError::new(&format!("Invalid existing facts JSON: {}", crate::forget_guard::json_place(&e))))?;
 
     let existing: Vec<(String, Vec<f32>)> = entries
         .into_iter()
@@ -312,10 +312,10 @@ pub fn wasm_find_best_near_duplicate(
     threshold: f64,
 ) -> Result<wasm_bindgen::JsValue, wasm_bindgen::JsError> {
     let new_embedding: Vec<f32> = serde_json::from_str(new_embedding_json)
-        .map_err(|e| wasm_bindgen::JsError::new(&format!("Invalid new_embedding JSON: {}", e)))?;
+        .map_err(|e| wasm_bindgen::JsError::new(&format!("Invalid new_embedding JSON: {}", crate::forget_guard::json_place(&e))))?;
 
     let entries: Vec<ExistingFactEntry> = serde_json::from_str(existing_json)
-        .map_err(|e| wasm_bindgen::JsError::new(&format!("Invalid existing facts JSON: {}", e)))?;
+        .map_err(|e| wasm_bindgen::JsError::new(&format!("Invalid existing facts JSON: {}", crate::forget_guard::json_place(&e))))?;
 
     let existing: Vec<(String, Vec<f32>)> = entries
         .into_iter()
@@ -345,7 +345,7 @@ pub fn wasm_cluster_facts(
     threshold: f64,
 ) -> Result<wasm_bindgen::JsValue, wasm_bindgen::JsError> {
     let candidates: Vec<ConsolidationCandidate> = serde_json::from_str(candidates_json)
-        .map_err(|e| wasm_bindgen::JsError::new(&format!("Invalid candidates JSON: {}", e)))?;
+        .map_err(|e| wasm_bindgen::JsError::new(&format!("Invalid candidates JSON: {}", crate::forget_guard::json_place(&e))))?;
 
     let clusters = cluster_facts(&candidates, threshold);
     let json = serde_json::to_string(&clusters)
@@ -404,11 +404,12 @@ pub fn wasm_should_supersede(new_importance: f64, existing_importance: f64) -> b
 #[allow(deprecated)]
 fn py_find_near_duplicate(
     new_embedding: Vec<f32>,
-    existing_json: &str,
+    existing_json: &pyo3::Bound<'_, pyo3::types::PyString>,
     threshold: f64,
 ) -> pyo3::PyResult<Option<String>> {
+    let existing_json = crate::python::input(existing_json)?;
     let entries: Vec<ExistingFactEntry> = serde_json::from_str(existing_json)
-        .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("Invalid JSON: {}", e)))?;
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("Invalid JSON: {}", crate::forget_guard::json_place(&e))))?;
 
     let existing: Vec<(String, Vec<f32>)> = entries
         .into_iter()
@@ -431,15 +432,17 @@ fn py_find_near_duplicate(
 #[pyo3::prelude::pyfunction]
 #[pyo3(name = "find_best_near_duplicate")]
 fn py_find_best_near_duplicate(
-    new_embedding_json: &str,
-    existing_json: &str,
+    new_embedding_json: &pyo3::Bound<'_, pyo3::types::PyString>,
+    existing_json: &pyo3::Bound<'_, pyo3::types::PyString>,
     threshold: f64,
 ) -> pyo3::PyResult<Option<String>> {
+    let new_embedding_json = crate::python::input(new_embedding_json)?;
+    let existing_json = crate::python::input(existing_json)?;
     let new_embedding: Vec<f32> = serde_json::from_str(new_embedding_json)
-        .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("Invalid new_embedding JSON: {}", e)))?;
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("Invalid new_embedding JSON: {}", crate::forget_guard::json_place(&e))))?;
 
     let entries: Vec<ExistingFactEntry> = serde_json::from_str(existing_json)
-        .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("Invalid existing JSON: {}", e)))?;
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("Invalid existing JSON: {}", crate::forget_guard::json_place(&e))))?;
 
     let existing: Vec<(String, Vec<f32>)> = entries
         .into_iter()
@@ -468,11 +471,12 @@ fn py_find_best_near_duplicate(
 #[pyo3::prelude::pyfunction]
 #[pyo3(name = "cluster_facts")]
 fn py_cluster_facts(
-    candidates_json: &str,
+    candidates_json: &pyo3::Bound<'_, pyo3::types::PyString>,
     threshold: f64,
 ) -> pyo3::PyResult<String> {
+    let candidates_json = crate::python::input(candidates_json)?;
     let candidates: Vec<ConsolidationCandidate> = serde_json::from_str(candidates_json)
-        .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("Invalid candidates JSON: {}", e)))?;
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("Invalid candidates JSON: {}", crate::forget_guard::json_place(&e))))?;
 
     let clusters = cluster_facts(&candidates, threshold);
     serde_json::to_string(&clusters)

@@ -647,11 +647,11 @@ class ImportEngine:
                 skipped_conv_ids.add(conv_id)
                 continue
             if smart_ctx is not None:
-                reason = chunk_skip_reason(global_index, smart_ctx.decisions)
-                if reason is not None:
+                if chunk_skip_reason(global_index, smart_ctx.decisions) is not None:
+                    # The reason is model text about the conversation: not logged.
                     logger.info(
-                        "import: skipping chunk %d/%d: '%s' (%s)",
-                        global_index + 1, total_chunks, chunk.title, reason,
+                        "import: skipping chunk %d/%d (triage: skip)",
+                        global_index + 1, total_chunks,
                     )
                     chunks_skipped += 1
                     continue
@@ -712,7 +712,7 @@ class ImportEngine:
                 # NOT recorded as imported (a transient failure must stay
                 # re-importable).
                 self._failed_chunk_indices.add(global_index)
-                errors.append(f"Extraction failed for chunk '{chunk.title}': {repr(res)}")
+                errors.append(f"Extraction failed for chunk {global_index}: {type(res).__name__}")
                 if len(errors) >= 20:
                     # Bailing early leaves the rest of this batch's extractions
                     # unverified — treat them as failed too so their
@@ -1389,7 +1389,7 @@ class ImportEngine:
                 from totalreclaw.embedding import get_embedding
                 emb = get_embedding(text) if text else [0.0] * 640
             except Exception as e:
-                logger.debug("embed failed for turn text %r: %s", (text or "")[:40], e)
+                logger.debug("embed failed for a turn text: %s", type(e).__name__)
                 # degrade: placeholder vector so session segmentation still runs
                 emb = [1.0] + [0.0] * 639
             embeddings.append(_l2norm(emb))
@@ -1519,7 +1519,7 @@ class ImportEngine:
             from totalreclaw.embedding import get_embedding
             embedding = get_embedding(text)
         except Exception as e:
-            logger.debug("embed failed for imported fact %r: %s", text[:40], e)
+            logger.debug("embed failed for an imported fact: %s", type(e).__name__)
             # degrade: store without embedding (search falls back to blind indices)
 
         payload = {
@@ -1912,7 +1912,7 @@ class ImportEngine:
             except Exception as e:
                 msg = str(e)
                 if is_duplicate_rejection(msg):
-                    logger.debug("Skipped duplicate: %s", fact.get('text', '')[:60])
+                    logger.debug("Skipped a duplicate fact")
                     # Counted as on-chain duplicate → conversation durably stored.
                     _record_stored_conv(stored_conv_ids, fact)
                 else:

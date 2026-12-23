@@ -141,7 +141,7 @@ pub fn decode_embedding_universal(payload: &str) -> Result<Vec<f32>> {
     // JSON float array (skill/plugin/index.ts:966 wrote JSON.stringify(vec)).
     if trimmed.starts_with('[') {
         let v: Vec<f32> = serde_json::from_str(trimmed)
-            .map_err(|e| Error::Parse(format!("invalid JSON embedding array: {}", e)))?;
+            .map_err(|e| Error::Parse(format!("invalid JSON embedding array: {}", crate::forget_guard::json_place(&e))))?;
         return Ok(v);
     }
 

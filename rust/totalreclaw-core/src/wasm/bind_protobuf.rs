@@ -38,7 +38,7 @@ pub fn wasm_encode_fact_protobuf_keyed(json: &str) -> Result<Vec<u8>, JsError> {
 
 fn fact_payload_from_json(json: &str) -> Result<protobuf::FactPayload, JsError> {
     let payload: FactPayloadJson =
-        serde_json::from_str(json).map_err(|e| JsError::new(&format!("invalid JSON: {}", e)))?;
+        serde_json::from_str(json).map_err(|e| JsError::new(&format!("invalid JSON: {}", crate::forget_guard::json_place(&e))))?;
 
     Ok(protobuf::FactPayload {
         id: payload.id,

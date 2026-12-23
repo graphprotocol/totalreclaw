@@ -312,7 +312,6 @@ def parse_merged_response_v1(response: str) -> tuple[list[str], list[ExtractedFa
     all coerced transparently; the downstream ``_build_fact`` applies type
     normalization and the importance >= 6 floor.
     """
-    original_preview = response.strip()[:200]
     cleaned = response.strip()
 
     # Strip <think>...</think> (case-insensitive, multiline)
@@ -349,8 +348,8 @@ def parse_merged_response_v1(response: str) -> tuple[list[str], list[ExtractedFa
 
     if parsed is None:
         logger.warning(
-            "parse_merged_response_v1: could not parse LLM output as JSON. Preview: %r",
-            original_preview,
+            "parse_merged_response_v1: could not parse LLM output as JSON (%d chars)",
+            len(response),
         )
         return [], []
 
@@ -402,7 +401,6 @@ def parse_facts_response_for_compaction(response: str) -> list[ExtractedFact]:
     but admits borderline facts (importance >= 5) that would normally be
     filtered — compaction is the last chance to capture them.
     """
-    original_preview = response.strip()[:200]
     cleaned = response.strip()
 
     cleaned = re.sub(
@@ -438,8 +436,8 @@ def parse_facts_response_for_compaction(response: str) -> list[ExtractedFact]:
 
     if parsed is None:
         logger.warning(
-            "parse_facts_response_for_compaction: could not parse LLM output as JSON. Preview: %r",
-            original_preview,
+            "parse_facts_response_for_compaction: could not parse LLM output as JSON (%d chars)",
+            len(response),
         )
         return []
 
@@ -790,8 +788,8 @@ def deduplicate_facts_by_embedding(
                 fact._embedding = embedding
             except Exception as e:
                 logger.debug(
-                    "deduplicate_facts_by_embedding: embedding failed for %r: %s",
-                    fact.text[:40], e,
+                    "deduplicate_facts_by_embedding: embedding failed: %s",
+                    type(e).__name__,
                 )
                 # No embedding → can't dedup → keep the fact.
                 survivors.append(fact)
@@ -807,8 +805,8 @@ def deduplicate_facts_by_embedding(
             sim = _cosine_similarity(embedding, mem["embedding"])
             if sim >= threshold:
                 logger.info(
-                    "deduplicate_facts_by_embedding: %r dropped (sim=%.3f to existing %s)",
-                    fact.text[:60], sim, mem.get("id", "?"),
+                    "deduplicate_facts_by_embedding: fact dropped (sim=%.3f to existing %s)",
+                    sim, mem.get("id", "?"),
                 )
                 is_dup = True
                 break
@@ -822,8 +820,8 @@ def deduplicate_facts_by_embedding(
             sim = _cosine_similarity(embedding, earlier._embedding)
             if sim >= threshold:
                 logger.info(
-                    "deduplicate_facts_by_embedding: %r dropped (sim=%.3f to batch-earlier %r)",
-                    fact.text[:60], sim, earlier.text[:40],
+                    "deduplicate_facts_by_embedding: fact dropped (sim=%.3f to an earlier one in the batch)",
+                    sim,
                 )
                 is_dup = True
                 break
@@ -903,8 +901,8 @@ def _filter_product_meta_facts(facts: List[ExtractedFact]) -> List[ExtractedFact
     for f in facts:
         if is_product_meta_request(f.text):
             logger.info(
-                "_filter_product_meta_facts: dropping meta-request fact: %r",
-                f.text[:80],
+                "_filter_product_meta_facts: dropping a meta-request fact (type=%s)",
+                f.type,
             )
             continue
         kept.append(f)
@@ -971,9 +969,9 @@ def _filter_instruction_fragment_facts(
     for f in facts:
         if is_memory_surfacing_instruction(f.text):
             logger.info(
-                "_filter_instruction_fragment_facts: dropping surfacing-instruction "
-                "fact: %r",
-                f.text[:80],
+                "_filter_instruction_fragment_facts: dropping a surfacing-instruction "
+                "fact (type=%s)",
+                f.type,
             )
             continue
         kept.append(f)
@@ -1027,8 +1025,8 @@ def _filter_sentence_fragment_facts(facts: List[ExtractedFact]) -> List[Extracte
     for f in facts:
         if f.action != "DELETE" and is_sentence_fragment(f.text):
             logger.info(
-                "_filter_sentence_fragment_facts: dropping fragment fact: %r",
-                f.text[:80],
+                "_filter_sentence_fragment_facts: dropping a fragment fact (%d chars)",
+                len(f.text or ""),
             )
             continue
         kept.append(f)
@@ -1302,7 +1300,7 @@ async def extract_facts_llm(
     )
     topics, raw_facts = parse_merged_response_v1(response)
     if topics:
-        logger.info("extract_facts_llm: topics = %s", topics)
+        logger.info("extract_facts_llm: %d topics", len(topics))
 
     # Provenance filter (tag-don't-drop).
     facts = apply_provenance_filter_lax(raw_facts, conversation_text)
@@ -1323,8 +1321,8 @@ async def extract_facts_llm(
             effective = min(bump, 1) if f.importance >= 8 else bump
             f.importance = min(10, f.importance + effective)
             logger.info(
-                "extract_facts_llm: lexical bump +%d for %r (%d -> %d)",
-                bump, f.text[:60], old, f.importance,
+                "extract_facts_llm: lexical bump +%d (%d -> %d)",
+                bump, old, f.importance,
             )
 
     # Bug #9: drop product-meta / setup requests before they hit the vault.
@@ -1445,8 +1443,8 @@ async def extract_facts_compaction(
             effective = min(bump, 1) if f.importance >= 8 else bump
             f.importance = min(10, f.importance + effective)
             logger.info(
-                "extract_facts_compaction: lexical bump +%d for %r (%d -> %d)",
-                bump, f.text[:60], old, f.importance,
+                "extract_facts_compaction: lexical bump +%d (%d -> %d)",
+                bump, old, f.importance,
             )
 
     # Bug #9: filter product-meta requests.
