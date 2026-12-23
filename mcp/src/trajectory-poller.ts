@@ -31,6 +31,10 @@
  *   earlier turns still reach extraction. When extraction throws (the
  *   extractor re-throws an LLM upstream outage), the offset stays and the
  *   file is retried after a backoff (2, 4, 8, 16 min) with `retryAt`.
+ *   When facts are not stored, the offset stays too and only the write is
+ *   repeated, after the same backoff (6 h for the monthly limit): the
+ *   extracted facts are held in memory, so extraction runs again only after
+ *   a restart.
  *
  *   When the upstream OpenClaw bug is fixed, the agent_end hook starts
  *   firing again — both paths can coexist with offset-based dedup.
@@ -139,11 +143,14 @@ export type PollerState = Record<
 
 /** `persistFacts` throws this when some facts are neither stored nor refused for good. */
 export class FactsNotStoredError extends Error {
-  constructor(readonly remaining: ExtractedFactLike[]) {
+  constructor(readonly remaining: ExtractedFactLike[], readonly quota = false) {
     super(`${remaining.length} facts were not stored`);
     this.name = 'FactsNotStoredError';
   }
 }
+
+/** Wait before the next write after the monthly limit refused one. */
+export const QUOTA_WAIT_MS = 6 * 60 * 60 * 1000;
 
 /** Failed extraction attempts on one window before it is given up on. */
 export const OUTAGE_MAX_RETRIES = 5;
@@ -267,11 +274,13 @@ export function startTrajectoryPoller(
           deps.logger.info(`extractd: stored ${stored} facts to encrypted vault`);
         } catch (err) {
           const retries = (state[file]?.persistRetries ?? 0) + 1;
-          const waitMs = outageBackoffMs(retries);
-          const remaining = err instanceof FactsNotStoredError ? err.remaining : facts;
+          const refused = err instanceof FactsNotStoredError ? err : undefined;
+          const waitMs = refused?.quota ? QUOTA_WAIT_MS : outageBackoffMs(retries);
+          const remaining = refused?.remaining ?? facts;
           held.set(file, { offset, batchEnd, facts: remaining });
+          const why = refused?.quota ? 'monthly write limit' : err instanceof Error ? err.name : 'Error';
           deps.logger.warn(
-            `extractd: ${path.basename(file)}: ${remaining.length} facts not stored (${err instanceof Error ? err.name : 'Error'}); retry in ${Math.round(waitMs / 1000)}s`,
+            `extractd: ${path.basename(file)}: ${remaining.length} facts not stored (${why}); retry in ${Math.round(waitMs / 1000)}s`,
           );
           state[file] = { offset, turnsAccum: 0, persistRetries: retries, retryAt: Date.now() + waitMs };
           return;
@@ -291,7 +300,8 @@ export function startTrajectoryPoller(
         } catch {
           continue;
         }
-        if (Date.now() - mtimeMs > STALE_TRAJECTORY_AGE_MS) {
+        // A window with facts still to write is not stale.
+        if (Date.now() - mtimeMs > STALE_TRAJECTORY_AGE_MS && !state[file]?.persistRetries) {
           // Lazy-record offset so we don't repeatedly re-scan stale files —
           // if the user later resumes this session, the offset is already
           // current and we'll only extract net-new content.

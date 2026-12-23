@@ -6,8 +6,8 @@
 
 ### Fixed
 
-- **A `totalreclaw_remember` with many or long facts is stored.** It went out as one operation, which the bundler refuses over 120,000 bytes (for example 15 facts of 300 characters). It now goes out in operations of at most 32,000 bytes, one after the other, and stops at the first that does not land. Then each result has `status` (`stored`, `not_stored`, `unknown`) and `index` (the place of the fact in the call), and the error counts them; nothing is sent again by itself. One fact too long for any operation gets its own error.
-- **The automatic capture no longer loses facts of a write that failed.** It moved past the messages anyway; it now keeps its place and writes the facts that are not stored again later.
+- **A `totalreclaw_remember` with many or long facts is stored.** It went out as one operation, which the bundler refuses over 120,000 bytes (for example 15 facts of 300 characters). It now goes out in operations of at most 32,000 bytes, one after the other, and stops at the first that does not land. Then each result has `status` (`stored`, `not_stored`, `unconfirmed`) and `index` (the place of the fact in the call), and the error counts them; nothing is sent again by itself. An `unconfirmed` fact may be stored: check with `totalreclaw_recall` before you save it again. One fact too long for any operation gets its own error.
+- **The automatic capture no longer loses facts of a write that failed.** It moved past the messages anyway; it now keeps its place, holds the facts that are not stored and writes them again later (after the monthly limit, 6 hours later), without a new extraction.
 - **A write no longer waits out a long rate limit.** When the relay asked to retry after more than 30 seconds (in all, for one write), the tool call waited that long. It now answers that the service is busy, that nothing was sent, and when to try again (after a 503 on the send itself it says that the write was not confirmed, because the request may have been passed on); a forget also answers `error: "service_busy"` with `retry_after`.
 - Log lines no longer contain memory text.
 

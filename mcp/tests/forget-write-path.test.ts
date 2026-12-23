@@ -526,9 +526,10 @@ describe('one call is cut into UserOps by size', () => {
   };
 
   test.each([
-    ['is refused', refused(), 'not_stored', { stored: 2, notStored: 4, unknown: 0 }],
-    ['gets no receipt', lost(), 'unknown', { stored: 2, notStored: 2, unknown: 2 }],
-    ['is mined but reverted', false, 'not_stored', { stored: 2, notStored: 4, unknown: 0 }],
+    ['is refused', refused(), 'not_stored', { stored: 2, notStored: 4, unconfirmed: 0 }],
+    ['gets no receipt', lost(), 'unconfirmed', { stored: 2, notStored: 2, unconfirmed: 2 }],
+    ['fails after it left', Object.assign(refused(), { userOpSent: true }), 'unconfirmed', { stored: 2, notStored: 2, unconfirmed: 2 }],
+    ['is mined but reverted', false, 'not_stored', { stored: 2, notStored: 4, unconfirmed: 0 }],
   ])('the second of three %s: the third is not sent, and each fact says what it is', async (_what, second, status, counts) => {
     const { sizes, groups } = pairs();
     const r = await sendSized(sizes, groups, [true, second as Error | boolean]);
@@ -546,11 +547,31 @@ describe('one call is cut into UserOps by size', () => {
     ]);
   });
 
-  test('the first one without a receipt: its facts are unknown, not "not stored"', async () => {
+  test('the first one without a receipt: only the facts that did not leave say "send it again"', async () => {
     const { sizes, groups } = pairs();
     const r = await sendSized(sizes, groups, [lost()]);
     expect(r.sends).toHaveLength(1);
-    expect(report(r.out!).failed).toEqual({ stored: 0, notStored: 4, unknown: 2 });
+    const { results, failed } = report(r.out!);
+    expect(failed).toEqual({ stored: 0, notStored: 4, unconfirmed: 2 });
+    batchFailure(r.out!.error, { results, failed: failed! }, () => '');
+    expect(results.slice(0, 2).map((x) => [x.action, x.error])).toEqual(Array(2).fill([
+      'unconfirmed',
+      'May be stored; check with totalreclaw_recall before you save it again.',
+    ]));
+    expect(results.slice(2).map((x) => x.error)).toEqual(
+      Array(4).fill('Not sent, because an earlier write was not confirmed. Send it again.'),
+    );
+  });
+
+  test('the only operation of a call without a receipt: nothing says "send again"', async () => {
+    const { sizes, groups } = sized([300, 300]);
+    const r = await sendSized(sizes, groups, [lost()]);
+    expect(r.sends).toHaveLength(1);
+    const { results, failed } = report(r.out!);
+    const answer = batchFailure(r.out!.error, { results, failed: failed! }, () => '');
+    expect(answer.error).toContain('0 stored, 0 not stored, 2 unconfirmed');
+    expect(JSON.stringify([answer, results])).not.toMatch(/send (it|the "not_stored" ones) again/i);
+    expect(results.every((x) => x.action === 'unconfirmed')).toBe(true);
   });
 
   test('two facts that replace the same memory travel with its tombstone', async () => {
@@ -569,20 +590,27 @@ describe('one call is cut into UserOps by size', () => {
 });
 
 describe('what the call says when not every fact is stored', () => {
-  const some = { stored: 3, notStored: 10, unknown: 2 };
-  const none = { stored: 0, notStored: 15, unknown: 0 };
+  const some = { stored: 3, notStored: 10, unconfirmed: 2 };
+  const none = { stored: 0, notStored: 15, unconfirmed: 0 };
   const quota = () => 'Monthly limit reached.';
+  const say = (error: unknown, failed: typeof some) => batchFailure(error, { results: [], failed }, quota);
 
   test('counts, and what to send again', () => {
-    expect(batchFailure(refused('relay down'), some, quota).error).toBe(
-      'relay down Of 15 facts, 3 stored, 10 not stored, 2 unknown. Send only those with status "not_stored" again; look for the "unknown" ones with totalreclaw_recall first.',
+    expect(say(refused('relay down'), some).error).toBe(
+      'relay down Of 15 facts, 3 stored, 10 not stored, 2 unconfirmed. Send the "not_stored" ones again. The "unconfirmed" ones may be stored; check with totalreclaw_recall before you save one again.',
     );
-    expect(batchFailure(refused('relay down'), none, quota).error).toBe('relay down');
-    expect(batchFailure(undefined, none, quota).error).toBe('The write failed on-chain.');
+    expect(say(refused('relay down'), none).error).toBe('relay down');
+    expect(say(undefined, none).error).toBe('The write failed on-chain.');
+  });
+
+  test('a fact that certainly did not leave says to send it again', () => {
+    const results = [{ success: false, fact_id: 'a', tx_hash: undefined, status: 'not_stored' as const, error: '' }];
+    batchFailure(refused('relay down'), { results, failed: none }, quota);
+    expect(results[0].error).toBe('relay down Not stored; send it again.');
   });
 
   test('a spent allowance in the middle of a call is still the quota answer', () => {
-    const answer = batchFailure(refused('quota_exceeded'), some, quota);
+    const answer = say(refused('quota_exceeded'), some);
     expect(answer.error).toBe('quota_exceeded');
     expect(answer.message).toContain('Monthly limit reached. Of 15 facts, 3 stored');
     expect(answer.upgrade_url).toBeDefined();
@@ -590,7 +618,7 @@ describe('what the call says when not every fact is stored', () => {
 
   test('a busy service in the middle of a call: nothing more was sent', () => {
     const busy = new RelayBusyError(3600, 'http://relay.invalid');
-    expect(batchFailure(busy, some, quota).error).toContain('The service is busy. Nothing more was sent. Try again in about 60 minutes. Of 15 facts');
-    expect(batchFailure(busy, none, quota).error).toBe('The service is busy. Nothing was sent. Try again in about 60 minutes.');
+    expect(say(busy, some).error).toContain('The service is busy. Nothing more was sent. Try again in about 60 minutes. Of 15 facts');
+    expect(say(busy, none).error).toBe('The service is busy. Nothing was sent. Try again in about 60 minutes.');
   });
 });

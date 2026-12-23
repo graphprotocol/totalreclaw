@@ -265,6 +265,8 @@ describe('index.ts wiring (source-checked)', () => {
 
   test('the trajectory poller goes through auto mode (core plan -> judge -> resolve), not the explicit gate', () => {
     expect(src).toMatch(/handleRememberSubgraph\(subgraphState, \{ facts: factsArray \}, \{ internalAuto: true \}\)/);
+    // A refused allowance reaches the poller as one, so that it waits.
+    expect(src).toContain('if (isQuotaExceededError(err)) throw new FactsNotStoredError(facts, true);');
     expect(body).toContain('const internalAuto = opts.internalAuto === true;');
     expect(body).toContain('if (internalAuto && STORE_DEDUP_ENABLED)');
     expect(body).toContain('decideAutoItem(');

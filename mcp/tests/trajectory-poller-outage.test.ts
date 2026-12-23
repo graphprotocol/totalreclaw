@@ -14,6 +14,7 @@ import {
   OUTAGE_MAX_RETRIES,
   outageBackoffMs,
   FactsNotStoredError,
+  QUOTA_WAIT_MS,
   startTrajectoryPoller,
   type ExtractedFactLike,
   type TrajectoryPollerDeps,
@@ -208,6 +209,42 @@ describe('outage retry', () => {
     } else {
       expect(st[b]).toBeUndefined();
     }
+  });
+
+  it('a write that fails again and again pays for one extraction', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 2);
+    r.persistImpl = () => { throw new Error('relay down'); };
+    const due = () => presetState(r.stateFile, { [file]: { ...readState(r.stateFile)[file], retryAt: 1 } });
+    await r.poll(1, 4, due);
+    expect(r.writes.length).toBe(4);
+    expect(r.calls.length).toBe(1);
+    expect(readState(r.stateFile)[file]).toMatchObject({ offset: 0, persistRetries: 4 });
+  });
+
+  it('a spent allowance waits 6 hours, and says so once per wait', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 2);
+    r.persistImpl = () => { throw new FactsNotStoredError([{ text: 'a fact', importance: 0.8 }], true); };
+    const before = Date.now();
+    await r.poll(1, 5);
+    expect(r.writes.length).toBe(1);
+    expect(r.calls.length).toBe(1);
+    expect(readState(r.stateFile)[file].retryAt).toBeGreaterThanOrEqual(before + QUOTA_WAIT_MS);
+    expect(r.warns.filter((w) => w.includes('monthly write limit'))).toHaveLength(1);
+  });
+
+  it('a window with facts still to write is not dropped as stale', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 2);
+    r.persistImpl = () => { if (r.writes.length === 1) throw new Error('relay down'); };
+    const old = new Date(Date.now() - 30 * 24 * 3600 * 1000);
+    await r.poll(1, 2, () => {
+      fs.utimesSync(file, old, old);
+      presetState(r.stateFile, { [file]: { ...readState(r.stateFile)[file], retryAt: 1 } });
+    });
+    expect(r.writes.length).toBe(2);
+    expect(readState(r.stateFile)[file].offset).toBeGreaterThan(0);
   });
 
   it('outageBackoffMs doubles from 2 min and caps at 30 min', () => {

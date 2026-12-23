@@ -213,14 +213,15 @@ export interface FactResult {
   replaced_fact_id?: string;
   error?: string;
   /** Both only when not every fact is stored: what happened to this one, and its place in the call. */
-  status?: 'stored' | 'not_stored' | 'unknown';
+  status?: 'stored' | 'not_stored' | 'unconfirmed';
   index?: number;
 }
 
 export interface BatchCounts {
   stored: number;
   notStored: number;
-  unknown: number;
+  /** Sent without a clear answer. */
+  unconfirmed: number;
 }
 
 /** One result per fact of what {@link sendFactGroups} sent or did not send. */
@@ -255,38 +256,60 @@ export function reportBatches<G extends FactGroup>(opts: {
   for (const g of out.unsent) add(g, missing(g));
   if (results.every((r) => r.success)) return { results };
 
-  const failed: BatchCounts = { stored: 0, notStored: 0, unknown: 0 };
+  const failed: BatchCounts = { stored: 0, notStored: 0, unconfirmed: 0 };
   results.forEach((r, i) => {
-    r.status = r.success ? 'stored' : out.unknown.includes(groups[i]) ? 'unknown' : 'not_stored';
+    r.status = r.success ? 'stored' : out.unknown.includes(groups[i]) ? 'unconfirmed' : 'not_stored';
+    if (r.status === 'unconfirmed') r.action = 'unconfirmed';
     r.index = opts.index(groups[i]);
     failed[r.status === 'not_stored' ? 'notStored' : r.status]++;
   });
   return { results, failed };
 }
 
-/** What a call says, besides its results, when not every fact is stored. */
+const UNCONFIRMED_TEXT = 'May be stored; check with totalreclaw_recall before you save it again.';
+
+/**
+ * What a call says when not every fact is stored: the fields of the answer, and
+ * the `error` of each fact that is not. Only a fact that certainly did not
+ * leave says "send it again".
+ */
 export function batchFailure(
   error: unknown,
-  counts: BatchCounts,
+  report: { results: FactResult[]; failed: BatchCounts },
   quotaMessage: () => string,
 ): { error: string; message?: string; upgrade_url?: string } {
-  const { stored, notStored, unknown } = counts;
+  const { stored, notStored, unconfirmed } = report.failed;
+  const quota = isQuotaExceededError(error);
+  const busy = busyIn(error);
+  const cause = quota
+    ? quotaMessage()
+    : busy
+      ? busyMessage(busy, stored > 0)
+      : error === undefined
+        ? 'The write failed on-chain.'
+        : shortErrorMessage(error);
+  const notSent =
+    unconfirmed > 0
+      ? 'Not sent, because an earlier write was not confirmed. Send it again.'
+      : `${cause} Not stored; send it again.`;
+  for (const r of report.results) {
+    if (!r.success) r.error = r.status === 'unconfirmed' ? UNCONFIRMED_TEXT : notSent;
+  }
+
   const tally =
-    stored === 0 && unknown === 0
+    stored === 0 && unconfirmed === 0
       ? ''
-      : ` Of ${stored + notStored + unknown} facts, ${stored} stored, ${notStored} not stored, ${unknown} unknown.` +
-        ' Send only those with status "not_stored" again' +
-        (unknown > 0 ? '; look for the "unknown" ones with totalreclaw_recall first.' : '.');
-  if (isQuotaExceededError(error)) {
+      : ` Of ${stored + notStored + unconfirmed} facts, ${stored} stored, ${notStored} not stored, ${unconfirmed} unconfirmed.` +
+        (notStored > 0 ? ' Send the "not_stored" ones again.' : '') +
+        (unconfirmed > 0 ? ' The "unconfirmed" ones may be stored; check with totalreclaw_recall before you save one again.' : '');
+  if (quota) {
     return {
       error: 'quota_exceeded',
-      message: `${quotaMessage()}${tally}`,
+      message: `${cause}${tally}`,
       upgrade_url: 'Use totalreclaw_upgrade tool to get a checkout link',
     };
   }
-  const busy = busyIn(error);
-  if (busy) return { error: `${busyMessage(busy, stored > 0)}${tally}` };
-  return { error: `${error === undefined ? 'The write failed on-chain.' : shortErrorMessage(error)}${tally}` };
+  return { error: `${cause}${tally}` };
 }
 
 /** A copy that would hold forgotten text again. The memory it copies is still there. */

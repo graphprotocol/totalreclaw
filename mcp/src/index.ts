@@ -1563,10 +1563,13 @@ async function handleRememberSubgraph(
       const report = reportBatches({ out, meta: metaOf, index: inputIndex, notWritten });
       if (report.failed) {
         if (out.error !== undefined) logWriteError('Batch submission failed', out.error);
-        const failure = batchFailure(out.error, report.failed, () => quotaExceededMessage(billingCache));
+        const failure = batchFailure(
+          out.error,
+          { results: report.results, failed: report.failed },
+          () => quotaExceededMessage(billingCache),
+        );
         batchError = failure.error;
         batchFields = failure;
-        for (const r of report.results) if (!r.success) r.error = failure.error;
       }
       results.push(...(report.results as typeof results));
       for (const b of out.batches) {
@@ -2822,7 +2825,14 @@ function startPollerSafely(): void {
             reasoning: typeof fact.reasoning === 'string' ? fact.reasoning : undefined,
           };
         });
-        const res = await handleRememberSubgraph(subgraphState, { facts: factsArray }, { internalAuto: true });
+        let res: Awaited<ReturnType<typeof handleRememberSubgraph>>;
+        try {
+          res = await handleRememberSubgraph(subgraphState, { facts: factsArray }, { internalAuto: true });
+        } catch (err) {
+          // The whole call refused for the monthly limit.
+          if (isQuotaExceededError(err)) throw new FactsNotStoredError(facts, true);
+          throw err;
+        }
         // handleRememberSubgraph returns MCP tool-response shape; parse
         // the inner JSON to recover `created`.
         const inner = res.content?.[0]?.text;
@@ -2835,9 +2845,9 @@ function startPollerSafely(): void {
         // `error` is a write that did not land, not a fact refused for good.
         if (parsed.error) {
           const open = (parsed.results ?? [])
-            .filter((r) => r.status === 'not_stored' || r.status === 'unknown')
+            .filter((r) => r.status === 'not_stored' || r.status === 'unconfirmed')
             .map((r) => facts[r.index!]);
-          throw new FactsNotStoredError(open.length > 0 ? open : facts);
+          throw new FactsNotStoredError(open.length > 0 ? open : facts, parsed.error === 'quota_exceeded');
         }
         return typeof parsed.created === 'number' ? parsed.created : 0;
       },
