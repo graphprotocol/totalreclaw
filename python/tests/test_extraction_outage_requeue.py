@@ -86,7 +86,7 @@ async def test_zai_1302_is_outage():
 
 async def test_http_400_is_error_not_outage():
     assert await _extract_with(
-        400, '{"error":{"message":"must contain the word json"}}') == ([], {"llm": "error"})
+        400, '{"error":{"message":"must contain the word json"}}') == ([], {"llm": "error", "refused": True})
 
 
 # ---- Task 3: auto_extract keeps, queues or drops a window -------------------

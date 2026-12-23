@@ -1207,6 +1207,10 @@ async def extract_facts_llm(
         if isinstance(outcome, dict):
             outcome["llm"] = state
 
+    def _refused() -> None:
+        if isinstance(outcome, dict):
+            outcome["refused"] = True
+
     chat_config = llm_config or detect_llm_config()
     if not chat_config:
         # Bug #5: loud, actionable warning — no more silent extraction disable.
@@ -1273,6 +1277,10 @@ async def extract_facts_llm(
     except Exception as e:
         logger.warning("extract_facts_llm: chat_completion threw: %s", e)
         _set("error")
+        # A 400 is about this text (a content filter, too long). Any other
+        # error says nothing about it (#1098).
+        if getattr(getattr(e, "response", None), "status_code", None) == 400:
+            _refused()
         return []
 
     if not response:
@@ -1296,6 +1304,7 @@ async def extract_facts_llm(
             config.base_url,
         )
         _set("empty")
+        _refused()
         return []
 
     _set("ok")

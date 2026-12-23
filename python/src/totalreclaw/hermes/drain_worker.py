@@ -49,7 +49,6 @@ from totalreclaw.agent.pending_drain import (
     count_refusal,
     REFUSALS,
     REFUSED_IN_A_ROW,
-    REFUSED_NOTICE,
 )
 
 logger = logging.getLogger(__name__)
@@ -294,6 +293,8 @@ class DrainWorker:
         landed = 0
         first = True
         refused: list[str] = []  # batches the model refused in this run
+        countable: list[str] = []  # of those, the refusals that are about the text
+        answered = False  # a model answered for another batch
         in_a_row = 0
         try:
             while not self._stop.is_set():
@@ -320,6 +321,10 @@ class DrainWorker:
                     break
                 n, ok, why, token = outcome
                 landed += n
+                if ok:
+                    answered = answered or self._last_answered
+                elif self._last_countable:
+                    countable.append(token)
                 if why in REFUSALS:
                     # Maybe that conversation only: go on with the next one.
                     refused.append(token)
@@ -343,10 +348,10 @@ class DrainWorker:
         except Exception as exc:  # noqa: BLE001 - best effort, the journal keeps the batch
             logger.warning("TotalReclaw: pending-drain worker stopped: %s", exc)
         finally:
+            if answered:
+                for token in countable:
+                    count_refusal(token, vault=_local_vault(live_state))
             if landed:
-                for token in refused:
-                    if count_refusal(token, vault=_local_vault(live_state)):
-                        live_state.push_quota_notice(REFUSED_NOTICE)
                 self._notify(live_state, landed)
         return landed
 
@@ -354,7 +359,7 @@ class DrainWorker:
         self, live_state, owners, skip: tuple = (),
     ) -> Optional[tuple[int, bool, Optional[str], str]]:
         """Take the oldest batch and extract it on a dedicated state.
-        ``None`` when the queue was empty or its next batch is in ``skip``; else
+        ``None`` when nothing outside ``skip`` is waiting; else
         ``(landed, ok, why, token)`` where
         ``ok`` is False when the batch is still queued (reads paused, no working
         model) and ``why`` is the model's outcome when that is the reason."""
@@ -362,13 +367,10 @@ class DrainWorker:
         from totalreclaw.hermes import hooks
 
         vault = _local_vault(live_state)
-        batches = claim_pending(owners, limit=1, vault=vault)
+        batches = claim_pending(owners, limit=1, vault=vault, skip=skip)
         if not batches:
             return None
         token = batches[0]["token"]
-        if token in skip:  # already refused in this run: nothing else is left
-            release_record(token, vault=vault)
-            return None
         wstate = make_worker_state(live_state)
         self._claim = (batches[0]["token"], vault)
         try:
@@ -379,6 +381,8 @@ class DrainWorker:
                 wstate.clear_messages()
             except Exception:
                 pass
+        self._last_answered = getattr(wstate, "_extraction_answered", False) is True
+        self._last_countable = getattr(wstate, "_extraction_countable", False) is True
         why = getattr(wstate, "_extraction_give_back", None)
         why = why if isinstance(why, str) else None
         ok = why is None and getattr(wstate, "_extraction_requeued", False) is not True

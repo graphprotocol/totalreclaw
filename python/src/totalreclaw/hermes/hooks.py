@@ -53,9 +53,9 @@ from totalreclaw.agent.pending_drain import (
     release_record,
     take_dropped_notice,
     count_refusal,
+    take_refused_notice,
     REFUSALS,
     REFUSED_IN_A_ROW,
-    REFUSED_NOTICE,
 )
 from totalreclaw.agent.recall import auto_recall
 from totalreclaw.pii import note_turn_completed as _pii_note_turn_completed
@@ -644,7 +644,10 @@ def on_session_start(state: "PluginState", **kwargs) -> None:
                     # Only the batches that were waiting: a batch queued again
                     # by this drain is for a later one.
                     nonlocal waiting
-                    got = claim_pending(owners, limit=min(limit, waiting), vault=vault) if waiting else []
+                    got = claim_pending(
+                        owners, limit=min(limit, waiting), vault=vault,
+                        skip=getattr(state, "_extraction_refused", None) or (),
+                    ) if waiting else []
                     waiting -= len(got)
                     return got
 
@@ -701,7 +704,7 @@ def on_session_start(state: "PluginState", **kwargs) -> None:
                         "totalreclaw_upgrade or visit "
                         "https://totalreclaw.xyz/pricing."
                     )
-                state.set_quota_warning(
+                state.push_quota_notice(
                     f"TotalReclaw: {used}/{limit} memories used this month "
                     f"({pct}%). {nudge}"
                 )
@@ -933,6 +936,8 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
     total = 0
     idx = -1
     refused: list[str] = []  # batches the model refused in this pass
+    countable: list[str] = []  # of those, the refusals that are about the text
+    answered = False  # a model answered for another batch
     in_a_row = 0
     _set_flag(state, "_extraction_refused", refused)
     while True:
@@ -960,6 +965,9 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
             if role and content:
                 state.add_message(role, content)
                 added += 1
+                held = getattr(state, "_messages", None)
+                if msg.get("explicit_save") and held:
+                    held[-1]["explicit_save"] = True
 
         if added == 0:
             _discard_journal(state, tokens[idx])
@@ -974,6 +982,8 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
             state._requeue_in_memory = False
             state._extraction_drain = True
             state._extraction_give_back = None
+            state._extraction_answered = False
+            state._extraction_countable = False
         except Exception:
             pass
         drained_texts: list[str] = []
@@ -1002,6 +1012,8 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
                 # Maybe this conversation only: go on with the next one.
                 release_record(tokens[idx], vault=_local_vault(state), to_back=True)
                 refused.append(tokens[idx])
+                if getattr(state, "_extraction_countable", False) is True:
+                    countable.append(tokens[idx])
                 in_a_row += 1
                 if isolate:
                     state.clear_messages()
@@ -1057,14 +1069,14 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
         if not requeued:
             total += added
             in_a_row = 0
+            answered = answered or getattr(state, "_extraction_answered", False) is True
 
         if isolate:
             state.clear_messages()
 
-    if total:
-        for token in refused:
-            if count_refusal(token, vault=_local_vault(state)):
-                state.push_quota_notice(REFUSED_NOTICE)
+    if answered:
+        for token in countable:
+            count_refusal(token, vault=_local_vault(state))
 
     return total
 
@@ -1230,6 +1242,14 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
                     state.push_quota_notice(notice)
             except Exception as e:
                 logger.debug("pending store notice failed (%s)", type(e).__name__)
+    try:
+        owners = _owner_addresses(state)
+        dropped = take_refused_notice(owners, vault=_local_vault(state)) if owners else None
+        if dropped:
+            state.push_quota_notice(dropped)
+    except Exception as e:
+        logger.debug("dropped-conversation notice failed (%s)", type(e).__name__)
+
     quota_warning = state.get_quota_warning()
     if quota_warning:
         context_parts.append(quota_warning)
