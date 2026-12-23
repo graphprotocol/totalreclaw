@@ -69,6 +69,100 @@ function referenceDerive(mnemonic: string): {
 }
 
 // ---------------------------------------------------------------------------
+// A credentials file that cannot be read is copied first (#926)
+// ---------------------------------------------------------------------------
+
+describe('Setup CLI - a credentials file that cannot be read', () => {
+  const CREDS: SavedCredentials = { userId: 'u', salt: 'aa', serverUrl: 'http://x', mnemonic: TEST_MNEMONIC };
+  const OLD = `{"mnemonic": "${TEST_MNEMONIC}`;
+  let dir: string;
+  let file: string;
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-setup-keep-'));
+    file = path.join(dir, 'credentials.json');
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const copies = () => fs.readdirSync(dir).filter((f) => f.startsWith('credentials.json.replaced-'));
+
+  it.each([
+    ['not UTF-8', Buffer.from(TEST_MNEMONIC, 'utf16le')],
+    ['not UTF-8 inside a JSON string', Buffer.concat([Buffer.from('{"a":"'), Buffer.from([0xff]), Buffer.from('"}')])],
+    ['not JSON', Buffer.from(OLD)],
+    ['a JSON string', Buffer.from(JSON.stringify(TEST_MNEMONIC))],
+    ['a JSON array', Buffer.from('[1]')],
+  ])('keeps a 0600 copy before writing over a file that is %s', (_label, content) => {
+    fs.writeFileSync(file, content, { mode: 0o644 });
+
+    const kept = saveCredentials(CREDS, file);
+
+    expect(copies()).toHaveLength(1);
+    expect(kept).toBe(path.join(dir, copies()[0]));
+    expect(fs.readFileSync(kept!).equals(content)).toBe(true);
+    expect(fs.statSync(kept!).mode & 0o777).toBe(0o600);
+    expect(loadCredentials(file)).toEqual(CREDS);
+  });
+
+  it.each([
+    ['empty', ''],
+    ['readable', `{"mnemonic":"${TEST_MNEMONIC}"}`],
+  ])('keeps a copy of a file that is %s', (_label, content) => {
+    fs.writeFileSync(file, content);
+
+    const kept = saveCredentials(CREDS, file);
+
+    expect(copies()).toHaveLength(1);
+    expect(fs.readFileSync(kept!, 'utf-8')).toBe(content);
+    expect(loadCredentials(file)).toEqual(CREDS);
+  });
+
+  it('makes no copy when there is no file', () => {
+    expect(saveCredentials(CREDS, file)).toBeUndefined();
+
+    expect(copies()).toEqual([]);
+    expect(loadCredentials(file)).toEqual(CREDS);
+  });
+
+  it('never writes over an earlier copy', () => {
+    for (const content of ['first {', 'second {']) {
+      fs.writeFileSync(file, content);
+      saveCredentials(CREDS, file);
+    }
+    expect(copies().map((f) => fs.readFileSync(path.join(dir, f), 'utf-8')).sort()).toEqual([
+      'first {',
+      'second {',
+    ]);
+  });
+
+  it('writes nothing when the copy cannot be made, and says so without the content', () => {
+    fs.writeFileSync(file, OLD);
+    // The real fs module: setup.ts reads it through an esModuleInterop getter.
+    const realFs = jest.requireActual('node:fs') as typeof fs;
+    jest.spyOn(realFs, 'fsyncSync').mockImplementation(() => {
+      throw new Error('simulated full disk');
+    });
+
+    let message = '';
+    try {
+      saveCredentials(CREDS, file);
+    } catch (err) {
+      message = (err as Error).message;
+    }
+
+    expect(message).toContain(file);
+    expect(message).toContain('nothing was written');
+    expect(message).not.toContain('abandon');
+    expect(fs.readFileSync(file, 'utf-8')).toBe(OLD);
+    expect(fs.readdirSync(dir)).toEqual(['credentials.json']);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 

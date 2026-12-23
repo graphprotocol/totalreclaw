@@ -32,9 +32,12 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 
-import { generateMnemonic, validateMnemonic } from '@scure/bip39';
+import { generateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import * as wasm from '@totalreclaw/core';
+
+import { PHRASE_CHECKSUM_MESSAGE, enteredPhrase, phraseStatus } from '../subgraph/phrase.js';
+import { keepExistingCredentials } from '../subgraph/credentials-copy.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -142,7 +145,8 @@ export interface SavedCredentials {
   mnemonic?: string;
 }
 
-export function saveCredentials(credentials: SavedCredentials, filePath?: string): void {
+/** Returns where the old file was copied, if there was one. */
+export function saveCredentials(credentials: SavedCredentials, filePath?: string): string | undefined {
   const targetPath = filePath || CREDENTIALS_PATH;
   const dir = path.dirname(targetPath);
 
@@ -150,10 +154,12 @@ export function saveCredentials(credentials: SavedCredentials, filePath?: string
     fs.mkdirSync(dir, { recursive: true });
   }
 
+  const kept = keepExistingCredentials(targetPath);
   fs.writeFileSync(targetPath, JSON.stringify(credentials, null, 2) + '\n', {
     encoding: 'utf-8',
     mode: 0o600, // Owner read/write only
   });
+  return kept;
 }
 
 export function loadCredentials(filePath?: string): SavedCredentials {
@@ -222,11 +228,16 @@ export async function runSetup(): Promise<void> {
     if (hasExisting.toLowerCase() === 'y' || hasExisting.toLowerCase() === 'yes') {
       // Import existing mnemonic
       console.log('');
-      console.log('Enter your 12-word recovery phrase (space-separated):');
-      mnemonic = await ask(rl, '> ');
+      console.log('Enter your recovery phrase (space-separated):');
+      mnemonic = enteredPhrase(await ask(rl, '> '));
 
-      if (!validateMnemonic(mnemonic, wordlist)) {
-        console.error('\nError: Invalid mnemonic. Please check your words and try again.');
+      const status = phraseStatus(mnemonic);
+      if (status !== 'valid') {
+        console.error(
+          status === 'bad_checksum'
+            ? `\nError: ${PHRASE_CHECKSUM_MESSAGE}`
+            : '\nError: Invalid mnemonic. Please check your words and try again.',
+        );
         rl.close();
         process.exit(1);
       }
@@ -298,7 +309,8 @@ export async function runSetup(): Promise<void> {
       mnemonic,
     };
 
-    saveCredentials(credentials);
+    const kept = saveCredentials(credentials);
+    if (kept) console.log(`\nA copy of the old credentials file is at ${kept}`);
     console.log(`\nCredentials saved to ${CREDENTIALS_PATH}`);
     console.log('(Recovery phrase saved securely in credentials.json with owner-only permissions.)');
 
