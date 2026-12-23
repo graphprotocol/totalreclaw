@@ -81,6 +81,17 @@ describe('resolveManagedCredential: files from other clients are "unsupported", 
     expect((err as UnsupportedCredentialsError).reason).toBe('unknown_version');
   });
 
+  it.each([
+    [7, 'version=7.'],
+    ['7', 'version=unknown.'],
+    ['abandon about', 'version=unknown.'],
+    [{ text: 'abandon' }, 'version=unknown.'],
+  ])('shows a version only when it is a number: %p', (version, shown) => {
+    const err = thrown(resolveFile({ version })) as Error;
+    expect(err.message).toContain(shown);
+    expect(err.message).not.toContain('abandon');
+  });
+
   it('the message never echoes file contents beyond a short version value', () => {
     const secretish = 'z'.repeat(200);
     const err = thrown(resolveFile({ version: secretish }));
