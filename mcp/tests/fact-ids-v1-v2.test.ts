@@ -96,6 +96,7 @@ describe.each<DataEdgeVersion>(['v1', 'v2'])('fact ids on DataEdge %s', (version
     expect((await fetchFactById(OWNER, given, RELAY, AUTH))?.id).toBe(ID);
     // The query is scoped by owner and carries the ids core derives.
     const q = sg.requests.at(-1)!;
+    expect(q.query).toMatch(/\bcreatedAt\b/); // #954: a rewrite publishes it
     expect(q.variables.owner).toBe(LOWER);
     expect(q.variables.ids).toEqual(expect.arrayContaining([ID, `${LOWER}:${ID}`]));
   });
