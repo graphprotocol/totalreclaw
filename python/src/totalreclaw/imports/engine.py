@@ -1774,8 +1774,10 @@ class ImportEngine:
         screened: list[dict] = []
         sensitive_categories: dict[str, int] = {}
         for f in facts:
-            res = _pii.check(str(f.get("text") or ""))
+            res, metadata = _pii.screen_summary(str(f.get("text") or ""), f.get("extra_metadata"))
             if res.is_allow:
+                if f.get("extra_metadata"):
+                    f = {**f, "extra_metadata": metadata}
                 screened.append(f)
             else:
                 cat = str(res.category)
