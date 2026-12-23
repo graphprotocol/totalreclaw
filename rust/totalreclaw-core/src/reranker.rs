@@ -30,7 +30,7 @@
 //! `None` — the default — leaves every score bit-for-bit unchanged. See
 //! `docs/specs/totalreclaw/retrieval-v2.md` §Pin boost.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -291,7 +291,9 @@ pub fn rerank_with_config(
     // Tokenize query
     let query_tokens = tokenize(query);
 
-    // Build document frequency map
+    // Build document frequency map: the number of candidates that contain each
+    // token. Each token counts once per candidate (#1069), so `df <= N` and the
+    // IDF is never negative.
     let mut df: HashMap<String, usize> = HashMap::new();
     let mut doc_tokens: Vec<Vec<String>> = Vec::with_capacity(candidates.len());
     let mut total_doc_len: usize = 0;
@@ -299,7 +301,8 @@ pub fn rerank_with_config(
     for candidate in candidates {
         let tokens = tokenize(&candidate.text);
         total_doc_len += tokens.len();
-        for token in &tokens {
+        let distinct: HashSet<&String> = tokens.iter().collect();
+        for token in distinct {
             *df.entry(token.clone()).or_insert(0) += 1;
         }
         doc_tokens.push(tokens);
@@ -1430,5 +1433,105 @@ mod tests {
         assert_eq!(cfg.pin_boost, Some(1.5));
         let legacy: RerankerConfig = serde_json::from_str(r#"{"apply_source_weights":true}"#).unwrap();
         assert_eq!(legacy.pin_boost, None);
+    }
+
+    // === #1069: document frequency counts each memory once ===
+
+    /// The example of #1069: one memory says the query word four times.
+    fn hobby_fixture() -> Vec<Candidate> {
+        vec![
+            cand(
+                "bees",
+                "Beekeeping is my hobby: beekeeping courses, beekeeping books, beekeeping club",
+                vec![1.0, 0.0],
+                None,
+            ),
+            cand("chess", "My hobby is chess", vec![0.8, 0.6], None),
+            cand("pottery", "My hobby is pottery", vec![0.6, 0.8], None),
+        ]
+    }
+
+    /// Keyword score of every candidate, by id. Asserts that none is negative.
+    fn keyword_scores(query: &str, candidates: &[Candidate]) -> HashMap<String, f64> {
+        let results = rerank(query, &[1.0, 0.0], candidates, candidates.len()).unwrap();
+        for r in &results {
+            assert!(
+                r.bm25_score >= 0.0,
+                "negative keyword score {} for {}",
+                r.bm25_score,
+                r.id
+            );
+        }
+        results.into_iter().map(|r| (r.id, r.bm25_score)).collect()
+    }
+
+    #[test]
+    fn test_bm25_repeated_word_keeps_best_match_first() {
+        let candidates = hobby_fixture();
+        let scores = keyword_scores("beekeeping hobby", &candidates);
+        assert!(scores["bees"] > scores["chess"]);
+        assert!(scores["bees"] > scores["pottery"]);
+
+        let results = rerank("beekeeping hobby", &[1.0, 0.0], &candidates, 3).unwrap();
+        assert_eq!(results[0].id, "bees");
+    }
+
+    #[test]
+    fn test_bm25_word_in_every_candidate_scores_positive() {
+        let candidates = vec![
+            cand("a", "tea tea tea tea", vec![1.0, 0.0], None),
+            cand("b", "green tea", vec![1.0, 0.0], None),
+            cand("c", "black tea", vec![1.0, 0.0], None),
+        ];
+        let scores = keyword_scores("tea", &candidates);
+        assert!(scores.values().all(|&s| s > 0.0), "{:?}", scores);
+    }
+
+    #[test]
+    fn test_bm25_absent_query_word_adds_nothing() {
+        let candidates = hobby_fixture();
+        let scores = keyword_scores("astronomy", &candidates);
+        assert!(scores.values().all(|&s| s == 0.0), "{:?}", scores);
+        assert_eq!(
+            keyword_scores("beekeeping astronomy", &candidates),
+            keyword_scores("beekeeping", &candidates)
+        );
+    }
+
+    #[test]
+    fn test_bm25_single_candidate_with_repeated_word() {
+        let candidates = vec![cand("a", "bees bees bees", vec![1.0, 0.0], None)];
+        let scores = keyword_scores("bees", &candidates);
+        // N = 1, df = 1, tf = 3, length = average length.
+        let expected = (0.5f64 / 1.5 + 1.0).ln() * (3.0 * 2.2) / (3.0 + 1.2);
+        assert!((scores["a"] - expected).abs() < 1e-12, "{}", scores["a"]);
+    }
+
+    #[test]
+    fn test_bm25_candidate_with_empty_text() {
+        let candidates = vec![
+            cand("a", "bees bees bees", vec![1.0, 0.0], None),
+            cand("empty", "", vec![1.0, 0.0], None),
+        ];
+        let scores = keyword_scores("bees", &candidates);
+        assert!(scores["a"] > 0.0);
+        assert_eq!(scores["empty"], 0.0);
+    }
+
+    #[test]
+    fn test_pin_boost_lifts_candidate_with_repeated_word() {
+        let mut candidates = hobby_fixture();
+        // The other hobby memory is the closer one by meaning.
+        candidates[0].embedding = vec![0.9, 0.436];
+        candidates[1].embedding = vec![1.0, 0.0];
+        candidates[0].pinned = true;
+        let config = RerankerConfig {
+            pin_boost: Some(DEFAULT_PIN_BOOST),
+            ..RerankerConfig::default()
+        };
+        let results =
+            rerank_with_config("beekeeping hobby", &[1.0, 0.0], &candidates, 3, config).unwrap();
+        assert!(results.iter().all(|r| r.bm25_score >= 0.0));
+        assert_eq!(results[0].id, "bees");
     }
 }

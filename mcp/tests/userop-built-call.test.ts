@@ -11,6 +11,7 @@ import { entryPoint07Address, getUserOperationHash } from 'viem/account-abstract
 import { mnemonicToAccount } from 'viem/accounts';
 import { submitFactBatchOnChain, submitFactOnChain, getSubgraphConfig } from '../src/subgraph/store';
 import { submitOutcome } from '../src/forget/submit-outcome';
+import { DEPLOY_WAIT, deployRefusal, resetDeployState } from '../src/subgraph/deploy-state';
 import { isQuotaExceededError, shortErrorMessage } from '../src/tools/write-errors';
 
 // Public BIP-39 test vector.
@@ -60,6 +61,10 @@ interface Relay {
   answers?: Record<string, Array<[number, string] | 'none'>>;
   /** Body of the answers of `answers`. */
   body?: string;
+  /** JSON-RPC errors per method, one per request; `null` answers as usual. */
+  errors?: Record<string, Array<string | null>>;
+  /** The chain read shows the account's code after this many reads without it. */
+  codeAfter?: number;
 }
 
 function relayFetch(relay: Relay) {
@@ -76,7 +81,9 @@ function relayFetch(relay: Relay) {
 
   const result = (method: string, params: any[]): unknown => {
     switch (method) {
-      case 'eth_getCode': return relay.deployed ? '0x6001' : '0x';
+      case 'eth_getCode':
+        if (relay.codeAfter !== undefined && relay.codeAfter-- <= 0) return '0x6001';
+        return relay.deployed ? '0x6001' : '0x';
       case 'eth_call':
         // No `to`: the sender-address helper. With `to`: EntryPoint.getNonce.
         return params[0].to
@@ -123,6 +130,12 @@ function relayFetch(relay: Relay) {
     if (req.method === relay.busy) {
       return new Response('{"error":"rate limited"}', { status: 429, headers: { 'Retry-After': '3600' } });
     }
+    const refusal = relay.errors?.[req.method]?.shift();
+    if (refusal) {
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, error: { code: -32500, message: refusal } }), {
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
     let value = result(req.method, req.params) as any;
     if (relay.extra && PAYMASTER_AND_GAS_METHODS.includes(req.method)) {
       value = { ...value, ...OTHER_VALUES };
@@ -142,6 +155,12 @@ const EXECUTE = parseAbi([
 ]);
 
 const realFetch = global.fetch;
+const waits = { ...DEPLOY_WAIT };
+beforeEach(() => {
+  resetDeployState();
+  Object.assign(DEPLOY_WAIT, { settleMs: 1, evidenceMs: 20, pollMs: 1 });
+});
+afterAll(() => { Object.assign(DEPLOY_WAIT, waits); });
 afterAll(() => { global.fetch = realFetch; });
 
 async function write(payloads: Buffer[], opts: { deployed: boolean; extra: boolean; estimate?: boolean; final?: boolean; paymaster?: Record<string, unknown>; gas?: Record<string, string>; fees?: Record<string, string>; sent?: any[] }) {
@@ -428,5 +447,122 @@ describe('a busy answer while waiting for the receipt', () => {
     const { result, relay } = await settle(answers);
     expect(result).toMatchObject({ success: true });
     expect(relay.sent).toHaveLength(1);
+  });
+});
+
+// A new account: the chain read can be seconds behind the receipt of the write
+// that created it (#1060).
+describe('the second write of a new account', () => {
+  const AA10 = 'UserOperation reverted during simulation with reason: AA10 sender already constructed';
+  const AA10_QUEUED = 'AA10 sender already constructed: another deployment operation is already in the mempool';
+  const AA20 = 'UserOperation reverted during simulation with reason: AA20 account not deployed';
+
+  function fake(opts: Partial<Relay> = {}): Relay {
+    const relay: Relay = { deployed: false, extra: false, methods: [], sent: [], ...opts };
+    global.fetch = relayFetch(relay) as unknown as typeof fetch;
+    return relay;
+  }
+  const submit = (payloads: Buffer[] = ONE) => {
+    const config = {
+      ...getSubgraphConfig(),
+      relayUrl: 'http://relay.invalid',
+      mnemonic: PHRASE,
+      chainId: 100,
+      dataEdgeAddress: DATA_EDGE,
+      entryPointAddress: entryPoint07Address,
+    };
+    return payloads.length === 1 ? submitFactOnChain(payloads[0], config) : submitFactBatchOnChain(payloads, config);
+  };
+  const count = (relay: Relay, method: string) => relay.methods.filter((m) => m === method).length;
+  /** One per operation the client builds. */
+  const builds = (relay: Relay) => count(relay, 'pm_getPaymasterStubData');
+
+  test.each([['single', ONE], ['batch', TWO]])(
+    '%s: after a receipt, a stale chain read does not add the factory again',
+    async (_name, payloads) => {
+      const relay = fake();
+      await submit(ONE);
+      await submit(payloads);
+      expect(relay.sent[0].factory).toBe(FACTORY);
+      await expectOwnCall(relay.sent[1], payloads, true);
+      expect(builds(relay)).toBe(2);
+    },
+  );
+
+  test.each(['pm_getPaymasterStubData', 'eth_sendUserOperation'])(
+    'AA10 from %s: built once more without the factory, and remembered',
+    async (method) => {
+      const relay = fake({ errors: { [method]: [AA10] } });
+      await submit();
+      await submit();
+      expect(relay.sent).toHaveLength(2);
+      for (const op of relay.sent) await expectOwnCall(op, ONE, true);
+    },
+  );
+
+  test('AA10 because another creation is queued: waits for the account, then sends without the factory', async () => {
+    DEPLOY_WAIT.evidenceMs = 5_000;
+    const relay = fake({ codeAfter: 3, errors: { eth_sendUserOperation: [AA10_QUEUED] } });
+    await submit();
+    expect(builds(relay)).toBe(2);
+    await expectOwnCall(relay.sent[0], ONE, true);
+  });
+
+  test('AA10 queued and the account never shows: one more try, nothing remembered', async () => {
+    const relay = fake({ errors: { eth_sendUserOperation: [AA10_QUEUED, AA10_QUEUED] } });
+    const error = await submit().catch((e: unknown) => e);
+    expect(submitOutcome(error)).toBe('refused');
+    expect(count(relay, 'eth_sendUserOperation')).toBe(2);
+    await submit();
+    expect(relay.sent[0].factory).toBe(FACTORY);
+  });
+
+  test('AA20 right after the creation: waits and tries once more', async () => {
+    const relay = fake();
+    await submit();
+    relay.errors = { pm_getPaymasterStubData: [AA20] };
+    await submit();
+    expect(builds(relay)).toBe(3);
+    await expectOwnCall(relay.sent[1], ONE, true);
+  });
+
+  test('AA20 twice: fails, and the next write reads the chain again', async () => {
+    const relay = fake();
+    await submit();
+    relay.errors = { pm_getPaymasterStubData: [AA20, AA20] };
+    const error = await submit().catch((e: unknown) => e);
+    expect(submitOutcome(error)).toBe('refused');
+    expect(builds(relay)).toBe(3);
+    await submit();
+    expect(relay.sent[1].factory).toBe(FACTORY);
+  });
+
+  test('at most one more try', async () => {
+    const relay = fake({ errors: { pm_getPaymasterStubData: [AA10, AA10, AA10] } });
+    await expect(submit()).rejects.toThrow();
+    expect(builds(relay)).toBe(2);
+    expect(relay.sent).toHaveLength(0);
+  });
+
+  test('no new operation when the first one may have arrived', async () => {
+    const relay = fake({ sendTries: ['lost'], errors: { eth_sendUserOperation: [AA10] } });
+    const error = await submit().catch((e: unknown) => e);
+    expect(submitOutcome(error)).toBe('unknown');
+    expect(builds(relay)).toBe(1);
+  });
+
+  test('other refusals are not tried again', async () => {
+    const relay = fake({ errors: { eth_sendUserOperation: ['AA25 invalid account nonce'] } });
+    await expect(submit()).rejects.toThrow();
+    expect(builds(relay)).toBe(1);
+  });
+
+  test('the code is read from the refusal text only, never from addresses or call data', () => {
+    const err = (details: string, message = '') => Object.assign(new Error(message), { details });
+    expect(deployRefusal(err('AA10 sender already constructed'))).toBe('deployed');
+    expect(deployRefusal(err(AA10_QUEUED))).toBe('queued');
+    expect(deployRefusal(err('AA20 account not deployed'))).toBe('not-deployed');
+    expect(deployRefusal(err('AA21 did not pay prefund', 'sender: 0xAA10 AA20'))).toBeUndefined();
+    expect(deployRefusal(err('sender 0x00AA10ff rejected'))).toBeUndefined();
   });
 });
