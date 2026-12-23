@@ -38,6 +38,8 @@ export interface Lookups {
   jobs?: boolean;
   /** Groups whose messages reached this session since its last reset. */
   groupsInSession(sessionKey: string): readonly string[];
+  /** Is this session in a job or heartbeat turn, or was it started by one? */
+  startedByJob?(sessionKey: string): boolean;
 }
 
 export interface Decision {
@@ -62,8 +64,17 @@ export function groupId(platform: unknown, chatId: unknown): string | undefined 
   const p = clean(platform);
   let c = clean(chatId);
   if (c.startsWith(`${p}:`)) c = c.slice(p.length + 1);
-  c = c.replace(ADDRESS_WORDS, '').replace(/:(topic|thread):.*$/, '');
+  c = c.replace(ADDRESS_WORDS, '');
+  // A Telegram topic or a Slack thread follows its group. A Discord thread is
+  // its own place.
+  if (p !== 'discord') c = c.replace(/:(topic|thread):.*$/, '');
   return p && c ? `${p}:${c}` : undefined;
+}
+
+/** One spelling for a `<platform>:<chat id>`, wherever it came from. */
+export function normalizeId(id: string): string {
+  const at = id.indexOf(':');
+  return (at > 0 ? groupId(id.slice(0, at), id.slice(at + 1)) : undefined) ?? clean(id);
 }
 
 /** What a chat address alone says; undefined when it does not tell. */
@@ -109,7 +120,15 @@ export function parseSessionKey(sessionKey: string): ParsedKey {
     return { form: 'group', platform, groupId: groupId(platform, id) };
   }
   // `direct:<peer>`, `<channel>:direct:<peer>`, `<channel>:<account>:direct:<peer>`.
-  if (rest.slice(0, 3).some((p) => p === 'direct' || p === 'dm')) return { form: 'direct' };
+  const direct = rest.slice(0, 3).findIndex((p) => p === 'direct' || p === 'dm');
+  if (direct >= 0) {
+    // A peer that is a group address makes it a group.
+    const platform = direct > 0 ? rest[0] : undefined;
+    const peer = rest.slice(direct + 1).join(':');
+    return platform && kindOfAddress(platform, peer) === 'group'
+      ? { form: 'group', platform, groupId: groupId(platform, peer) }
+      : { form: 'direct' };
+  }
   if (rest[0] === 'main' && (rest.length === 1 || rest[1] === 'thread' || rest[1] === 'topic')) {
     return { form: 'main' };
   }
@@ -117,6 +136,12 @@ export function parseSessionKey(sessionKey: string): ParsedKey {
     return { form: 'main' };
   }
   return { form: 'other' };
+}
+
+/** Do the signals of the turn itself say job or heartbeat? */
+export function isJobTurn(turn: TurnContext): boolean {
+  const trigger = clean(turn.trigger);
+  return trigger === 'cron' || trigger === 'heartbeat' || !!turn.jobId || EVENT_PROVIDERS.has(clean(turn.provider));
 }
 
 const off = (reason: string, kind: ChatKind = 'unknown', gid?: string): Decision => ({
@@ -152,9 +177,7 @@ async function decide(turn: TurnContext, lookups: Lookups, seen: Set<string>, re
   const key = parseSessionKey(sessionKey);
   const provider = clean(turn.provider);
   // Nothing tells where a job was made, so it gets memory only with the owner's switch.
-  const job =
-    key.form === 'job' || turn.trigger === 'cron' || turn.trigger === 'heartbeat' || !!turn.jobId ||
-    EVENT_PROVIDERS.has(provider);
+  const job = key.form === 'job' || isJobTurn(turn) || !!lookups.startedByJob?.(sessionKey);
   if (job && !lookups.jobs) return off('scheduled_job');
 
   // Another session asks: that one must be allowed too.
@@ -184,18 +207,17 @@ async function decide(turn: TurnContext, lookups: Lookups, seen: Set<string>, re
   const chat = clean(turn.chatId);
   const platform = chatProvider || addressPlatform(chat) || (local ? '' : entryChannel);
   const here = chat.startsWith('agent:') ? undefined : groupId(platform, chat);
-  if (here && (kindOfAddress(platform, chat) === 'group' || here === groupId(platform, entry?.groupId))) {
-    groups.push(here);
-  }
   // `origin` follows each message on 2026.6.11; `chatType` there does not.
   const chatType = clean(entry?.origin?.chatType ?? entry?.chatType);
+  // The id of an entry typed direct says nothing: 2026.12.18 keeps a group's id there.
+  const entryId = chatType === 'direct' || chatType === 'dm' ? undefined : groupId(platform, entry?.groupId);
+  if (here && (kindOfAddress(platform, chat) === 'group' || here === entryId)) groups.push(here);
   const entrySaysGroup = chatType === 'group' || chatType === 'channel' || chatType === 'thread';
-  // On a surface of the machine, the main session still says what its last chat was.
-  if (entrySaysGroup && !(local && key.form === 'main')) {
+  if (entrySaysGroup) {
     groups.push(groupId(entryChannel || key.platform || chatProvider, entry?.groupId));
   }
-  groups.push(...lookups.groupsInSession(sessionKey));
-  if (lower !== sessionKey) groups.push(...lookups.groupsInSession(lower));
+  groups.push(...lookups.groupsInSession(sessionKey).map(normalizeId));
+  if (lower !== sessionKey) groups.push(...lookups.groupsInSession(lower).map(normalizeId));
   if (groups.some((g) => !g || !lookups.allowed.has(g))) {
     return off('group_not_allowed', 'group', groups.find((g) => !!g && !lookups.allowed.has(g)));
   }
