@@ -4,6 +4,7 @@
  * decrypt.
  */
 
+import { RelayBusyError } from '../src/subgraph/relay-busy';
 import { RpcRequestError, TimeoutError } from 'viem';
 import { buildV1ClaimBlob } from '../src/claims-helper';
 import { ForgottenList, type ForgottenEntry } from '../src/forget/guard';
@@ -897,6 +898,46 @@ describe('a batch that is not written', () => {
     expect(out.user_note).toMatch(/some other memories .*mention it/);
   });
 
+  test('a busy service: one send, retry_after, the target stays', async () => {
+    const busy = new RelayBusyError(3600, 'http://relay.invalid');
+    const f = fake(vault(), { results: [busy] });
+    const out = await forget(f, { id: 'a-target' });
+    expect(out).toMatchObject({ deleted: false, reason: 'write_failed', retry_after: 3600 });
+    expect(f.submits).toHaveLength(1);
+    expect(f.list.size).toBe(0);
+  });
+
+  test('a 503 on the send: unknown, with when to look again', async () => {
+    const busy = markUserOpSent(new RelayBusyError(600, 'http://relay.invalid', 503)) as Error;
+    const f = fake(vault(), { results: [busy] });
+    const out = await forget(f, { id: 'a-target' });
+    expect(f.submits).toHaveLength(1);
+    expect(out).toMatchObject({ deleted: false, reason: 'write_unknown', retry_after: 600 });
+  });
+
+  test('refused, then busy for the target alone: retry_after is kept', async () => {
+    const f = fake(vault(), { results: [rpcError(), new RelayBusyError(600, 'http://relay.invalid')] });
+    const out = await forget(f, { id: 'a-target' });
+    expect(f.submits).toHaveLength(2);
+    expect(out).toMatchObject({ deleted: false, reason: 'write_failed', retry_after: 600 });
+  });
+
+  const summaryAndDigest = () => [
+    row('d-crystal', crystalBlob('d-crystal')),
+    row('e-digest', JSON.stringify({ c: 'dig', t: 'digest', d: {} })),
+  ];
+  const later = () => new RelayBusyError(600, 'http://relay.invalid');
+
+  test.each<[string, () => Error[], string]>([
+    ['busy at once', () => [later()], 'write_failed'],
+    ['refused, then busy for the target alone', () => [rpcError(), later()], 'write_failed'],
+    ['not confirmed', () => [markUserOpSent(later()) as Error], 'write_unknown'],
+  ])('a summary target, removed alone, %s: retry_after', async (_name, results, reason) => {
+    const f = fake(summaryAndDigest(), { results: results() });
+    const out = await forget(f, { id: 'd-crystal' });
+    expect(out).toMatchObject({ deleted: false, reason, retry_after: 600 });
+  });
+
   test('refused for the allowance: reason quota, also when the target alone is refused', async () => {
     const quota = () => new Error('relay: quota_exceeded');
     const f = fake(vault(), { results: [quota(), quota()], submitOutcome: () => 'refused' });
@@ -986,6 +1027,15 @@ describe('a cleaned summary that is also in remaining (#934)', () => {
     const out = await forget(f, { id: 'a-target' });
     expect(listed(out)).toEqual([['b-copy', SCUBA], ['d-crystal', OLD]]);
     expect(out).toMatchObject({ reason: 'write_failed', remaining_count: 2 });
+  });
+
+  test('cleaned by an earlier forget, batch refused: the old id with the old text, once', async () => {
+    const f = fake([...vault(), row('n-clean', successor())], { core: both, results: [rpcError()] });
+    const out = await forget(f, { id: 'a-target' });
+    // The batch only removed the old one: no second copy was sent.
+    expect(f.submits[0].map((p) => p.id)).not.toContain('new-1');
+    expect(listed(out)).toEqual([['b-copy', SCUBA], ['d-crystal', OLD]]);
+    expect(out).toMatchObject({ reason: 'write_failed', remaining_count: 2, rewritten: [] });
   });
 
   test('its cleaned copy is under way: listed once, with the text it still has', async () => {
