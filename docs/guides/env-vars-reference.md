@@ -34,6 +34,12 @@ TOTALRECLAW_EXTRACTION_MODEL=glm-5.3-flash
 **Default:** unset. TotalReclaw picks the model automatically: the chat model when its name marks it as small (`flash`, `mini`, `haiku`, …), otherwise a tested per-provider default (z.ai: `glm-5.3-flash` on the Coding endpoint, `glm-4.5-flash` on the Standard endpoint), moving to the next candidate and finally to the chat model if one is unavailable on the user's plan.
 **When to override:** you operate the deployment and want one fixed model. End users don't need it: they ask the agent, which calls `totalreclaw_set_extraction_model` (or run `totalreclaw extraction-model <model>`), stored in `~/.totalreclaw/settings.json` and applied on the next turn without a restart. This env var wins over that setting. Versions up to 2.5.3rc3 wrongly log `ignoring removed env var(s): TOTALRECLAW_EXTRACTION_MODEL` at startup; the override still applies.
 
+### `TOTALRECLAW_TLS_NOTICE`
+
+**Optional, Python client.** `0` silences the one log line per process that says the host's OpenSSL has no post-quantum key exchange. `totalreclaw doctor` still reports it. See [Post-quantum TLS](hermes-setup.md#post-quantum-tls).
+
+**Default:** unset (the line is logged on OpenSSL older than 3.5).
+
 ### `TOTALRECLAW_SERVER_URL`
 
 **Optional.** Override the relay server URL. Defaults to the managed service.

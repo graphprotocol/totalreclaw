@@ -47,6 +47,7 @@ from typing import Optional
 
 from totalreclaw.onboarding import CANONICAL_CREDENTIALS_PATH, detect_first_run
 from totalreclaw.phrase_account import account_from_phrase
+from totalreclaw.tls_info import classical_tls_message, tls_pq_status
 
 
 # ---------------------------------------------------------------------------
@@ -137,6 +138,21 @@ def run_doctor(credentials_path: Optional[Path] = None, relay_url: Optional[str]
 
     print("TotalReclaw doctor — health check\n")
 
+    # Check 0 — post-quantum TLS (#925). First, so it shows before setup too.
+    # An advisory: it never counts as an issue.
+    tls = tls_pq_status()
+    if tls.hybrid_capable:
+        print(_ok(
+            f"TLS: {tls.short_version} supports post-quantum key exchange "
+            "(X25519MLKEM768)"
+        ))
+    else:
+        print(_warn(
+            f"{classical_tls_message(tls)} Fix: run TotalReclaw on Python linked "
+            "to OpenSSL 3.5 or newer (see "
+            "docs/guides/hermes-setup.md#post-quantum-tls)."
+        ))
+
     # --------------------------------------------------------------------
     # Check 1 — credentials.json exists + parses
     # --------------------------------------------------------------------
@@ -178,7 +194,11 @@ def run_doctor(credentials_path: Optional[Path] = None, relay_url: Optional[str]
     # whose keychain entry is gone/locked (or the kill-switch is armed on a
     # headless box), surface a clean, non-sensitive FAIL and skip the
     # BIP-39 check rather than crash.
-    from totalreclaw.credentials_wrap import KeychainEntryMissing, resolve_mnemonic
+    from totalreclaw.credentials_wrap import (
+        KeychainEntryMissing,
+        is_plaintext,
+        resolve_mnemonic,
+    )
 
     mnemonic = ""
     keychain_resolve_failed = False
@@ -215,6 +235,16 @@ def run_doctor(credentials_path: Optional[Path] = None, relay_url: Optional[str]
             except Exception:
                 print(_fail("Recovery phrase validation failed (not a valid BIP-39 mnemonic)"))
                 issues += 1
+
+    # #924: an advisory, not an issue. Says nothing from the file.
+    if is_plaintext(data):
+        print(_warn(
+            "Credentials are stored in plaintext. An agent with a shell or file "
+            "tool can read them."
+        ))
+        print("        Use the OS keychain or an external secret provider "
+              "(docs/guides/headless-deployment.md).")
+        print("        Neither fully protects against an agent that runs as your user.")
 
     # --------------------------------------------------------------------
     # Check 3 — Smart Account address

@@ -487,6 +487,17 @@ def wrap_credentials(creds: dict, *, account: Optional[str] = None) -> dict:
     return out
 
 
+def is_plaintext(creds: object) -> bool:
+    """True when the credentials file itself holds the phrase or the keys:
+    a derived bundle or a phrase that is not wrapped in the OS keychain."""
+    if not isinstance(creds, dict):
+        return False
+    if creds.get("version") == 2:
+        return creds.get("keychain_wrapped") is not True
+    _key, value = _extract_raw(creds)
+    return bool(value) and not value.startswith("__keychain__:")
+
+
 def resolve_mnemonic(creds: dict) -> str:
     """Return the real mnemonic for *creds*.
 

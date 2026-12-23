@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`totalreclaw doctor` says whether the connection to the relay can be post-quantum (#925).** Its first line reports whether the interpreter's OpenSSL (3.5 or newer) can offer `X25519MLKEM768`. On an older OpenSSL the client also logs one INFO line per process (`TOTALRECLAW_TLS_NOTICE=0` silences it). An advisory: nothing is blocked and the exit code does not change. Guide: `docs/guides/hermes-setup.md`, "Post-quantum TLS".
+- **`totalreclaw doctor` warns when the credentials file is plaintext (#924).** An agent with a shell or file tool can read it. The warning also says that the keychain or a secret provider does not fully protect against an agent that runs as your user. The exit code does not change.
+
 ### Fixed
 
 - **A fact such as "User wants removal of the asbestos roof" is no longer refused as a forget request (#934).** "Removal / deletion / erasure of" now counts only when the same sentence names a memory, in core and in the Python copy. "Entries" also counts as such a word.
