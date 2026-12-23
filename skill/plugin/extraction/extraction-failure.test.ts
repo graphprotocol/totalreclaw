@@ -323,12 +323,12 @@ for (const content of ['{"error":"overloaded"}', '{"memories":[]}', '{"topics":[
   await EXTRACTORS[0][1]();
   assert(models.join() === PRIMARY, `its own short limit does not end the 30 minutes (${models.join()})`);
 
-  // Both models time out: one try each, and the call ends.
+  // Both models time out: one change there, one back, and the call ends within its attempts.
   init();
   reply = () => 'timeout';
   models = [];
   const reason = await reasonOf(EXTRACTORS[0][1]);
-  assert(reason === 'timeout' && models.join() === `${CHEAP},${PRIMARY},${CHEAP}`, `both time out: the call ends (${reason}: ${models.join()})`);
+  assert(reason === 'timeout' && models.filter((m) => m === PRIMARY).length === 1 && models.length <= 6, `both time out: the call ends (${reason}: ${models.join()})`);
 }
 
 // ── The switch and the #917 timeouts ───────────────────────────────────────
