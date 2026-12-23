@@ -21,6 +21,7 @@ import {
   isImportStale,
   readMostRecentActiveImport,
   claimImport,
+  isPlainImportId,
   absoluteImportPath,
   type ImportClaim,
   type ImportState,
@@ -103,7 +104,7 @@ export async function handlePluginImportFrom(
   logger: OpenClawPluginApi['logger'],
 ): Promise<Record<string, unknown>> {
   // The id names files in the state folder: a plain name only.
-  if (params.resume_id !== undefined && !/^[A-Za-z0-9_-]+$/.test(String(params.resume_id))) {
+  if (params.resume_id !== undefined && !isPlainImportId(params.resume_id)) {
     return { success: false, error: 'Invalid import id. Use the id that `import status` shows.' };
   }
 
@@ -885,8 +886,19 @@ export async function handleImportStatus(
   }
 
   // 1h freshness guard: mark stale imports as failed and prompt user to resume.
-  if (state.status === 'running' && isImportStale(state)) {
-    writeImportState({ ...state, status: 'failed', errors: [...state.errors, 'Stale: no progress in 1h'] });
+  // Not while a live copy runs it (#970).
+  const claim = state.status === 'running' && isImportStale(state) ? claimImport(state.import_id) : null;
+  let stale = false;
+  if (claim) {
+    try {
+      state = readImportState(state.import_id) ?? state;
+      stale = state.status === 'running' && isImportStale(state);
+      if (stale) writeImportState({ ...state, status: 'failed', errors: [...state.errors, 'Stale: no progress in 1h'] });
+    } finally {
+      claim.release();
+    }
+  }
+  if (stale) {
     logger.info(`Import ${state.import_id}: marked stale (no progress in 1h)`);
     return {
       import_id: state.import_id,

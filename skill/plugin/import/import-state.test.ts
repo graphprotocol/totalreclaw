@@ -19,8 +19,12 @@ import {
   claimImport,
   absoluteImportPath,
   importFileGone,
+  getImportStatePath,
   type ImportState,
 } from './import-state-manager.js';
+import { handleImportStatus, handleImportAbort } from './import-runtime.js';
+
+const logger = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} } as never;
 
 let tmpDir: string;
 
@@ -301,4 +305,114 @@ test('the state file is replaced, not written over', () => {
   assert.equal(JSON.parse(fs.readFileSync(old, 'utf-8')).facts_stored, 1);
   assert.equal(readImportState('a-1')!.facts_stored, 2);
   assert.deepEqual(fs.readdirSync(tmpDir).sort(), ['a-1.json', 'old-copy']);
+});
+
+// ── plain ids, private files, one-step claims ───────────────────────────────
+
+const notPlain = ['../outside', 'a/b', '..', '', 'a.b', 'a b'];
+
+test('Import commands accept only a plain import id (state files)', () => {
+  const root = path.join(tmpDir, 'root');
+  const dir = path.join(root, 'import-state');
+  fs.mkdirSync(dir, { recursive: true });
+  setImportStateDirForTests(dir);
+  const outside = path.join(root, 'outside.json');
+  fs.writeFileSync(outside, JSON.stringify(makeState({ import_id: '../outside' })));
+  const before = fs.readFileSync(outside, 'utf-8');
+  for (const id of notPlain) {
+    assert.throws(() => getImportStatePath(id), /Invalid import id/, id);
+    assert.equal(readImportState(id), null, id);
+    assert.throws(() => writeImportState(makeState({ import_id: id })), /Invalid import id/, id);
+    assert.throws(() => claimImport(id), /Invalid import id/, id);
+  }
+  assert.equal(fs.readFileSync(outside, 'utf-8'), before);
+  assert.deepEqual(fs.readdirSync(root).sort(), ['import-state', 'outside.json']);
+});
+
+test('Import commands accept only a plain import id (status, abort)', async () => {
+  const root = path.join(tmpDir, 'root');
+  const dir = path.join(root, 'import-state');
+  fs.mkdirSync(dir, { recursive: true });
+  setImportStateDirForTests(dir);
+  const outside = path.join(root, 'outside.json');
+  fs.writeFileSync(outside, JSON.stringify(makeState({ import_id: '../outside', last_updated: '2020-01-01T00:00:00.000Z' })));
+  const before = fs.readFileSync(outside, 'utf-8');
+  for (const handler of [handleImportStatus, handleImportAbort]) {
+    const result = await handler({ import_id: '../outside' }, logger);
+    assert.match(String(result.error), /No import found/);
+  }
+  assert.equal(fs.readFileSync(outside, 'utf-8'), before);
+});
+
+test('Import commands accept only a plain import id (listing)', () => {
+  fs.writeFileSync(path.join(tmpDir, 'a-1.json'), JSON.stringify(makeState({ import_id: '../outside' })));
+  assert.equal(readMostRecentActiveImport(), null);
+  assert.deepEqual(listAllImportStates(), []);
+});
+
+test('the state folder and files are private', () => {
+  const dir = path.join(tmpDir, 'import-state');
+  fs.mkdirSync(dir, { mode: 0o755 });
+  fs.chmodSync(dir, 0o755);
+  setImportStateDirForTests(dir);
+  const mode = (f: string) => fs.statSync(f).mode & 0o777;
+  writeImportState(makeState({ import_id: 'p-1' }));
+  assert.equal(mode(dir), 0o700);
+  assert.equal(mode(path.join(dir, 'p-1.json')), 0o600);
+  const claim = claimImport('p-1')!;
+  assert.equal(mode(path.join(dir, 'p-1.claim.1')), 0o600);
+  claim.release();
+});
+
+test('a claim is complete the moment it appears', () => {
+  const real = fsDefault.writeFileSync;
+  const direct: string[] = [];
+  fsDefault.writeFileSync = ((file: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+    if (/\.claim\.\d+$/.test(String(file))) direct.push(String(file));
+    return (real as (...a: unknown[]) => void)(file, ...rest);
+  }) as typeof fsDefault.writeFileSync;
+  syncBuiltinESMExports();
+  try {
+    const claim = claimImport('w-1')!;
+    assert.deepEqual(direct, [], 'the claim name is never opened for writing');
+    assert.match(fs.readFileSync(path.join(tmpDir, 'w-1.claim.1'), 'utf-8'), new RegExp(`^${process.pid} .+`));
+    assert.deepEqual(fs.readdirSync(tmpDir), ['w-1.claim.1'], 'no temporary file is left');
+    claim.release();
+  } finally {
+    fsDefault.writeFileSync = real;
+    syncBuiltinESMExports();
+  }
+});
+
+test('a claim works where the file system has no hard links', () => {
+  const real = fsDefault.linkSync;
+  fsDefault.linkSync = (() => {
+    throw Object.assign(new Error('not supported'), { code: 'EPERM' });
+  }) as typeof fsDefault.linkSync;
+  syncBuiltinESMExports();
+  try {
+    const claim = claimImport('h-1');
+    assert.ok(claim?.stillMine());
+    assert.deepEqual(fs.readdirSync(tmpDir), ['h-1.claim.1']);
+    claim!.release();
+  } finally {
+    fsDefault.linkSync = real;
+    syncBuiltinESMExports();
+  }
+});
+
+test('import status leaves a stale-looking import that a live copy runs', async () => {
+  const old = '2020-01-01T00:00:00.000Z';
+  const write = () => fs.writeFileSync(path.join(tmpDir, 's-1.json'), JSON.stringify(makeState({ import_id: 's-1', last_updated: old })));
+  write();
+  const claim = claimImport('s-1')!;
+  const live = await handleImportStatus({ import_id: 's-1' }, logger);
+  assert.equal(live.status, 'running');
+  assert.equal(readImportState('s-1')!.status, 'running');
+  claim.release();
+  const dead = await handleImportStatus({ import_id: 's-1' }, logger);
+  assert.equal(dead.status, 'failed');
+  assert.equal(dead.stale, true);
+  assert.equal(readImportState('s-1')!.status, 'failed');
+  assert.deepEqual(fs.readdirSync(tmpDir), ['s-1.json'], 'the claim is released');
 });
