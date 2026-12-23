@@ -459,7 +459,7 @@ No restart is needed. In the terminal, use `totalreclaw groups`, `totalreclaw gr
 
 After the agent has seen a group that is not allowed, it tells you about this rule once in your direct chat.
 
-The setting is in `~/.totalreclaw/groups.json` (mode 0600), as `{"allowed": ["telegram:-1001234567890"]}`. The id is `<platform>:<chat id>`; upper and lower case do not matter. The list of groups, with their name and date and without message text, is in `~/.totalreclaw/groups-seen.json` (at most 20). One id covers all topics of a Telegram group and all threads of a Slack channel. A Discord thread has its own id. There is no value for "all groups". If the file cannot be read, no group is allowed.
+The setting is in `~/.totalreclaw/groups.json` (mode 0600), as `{"allowed": ["telegram:-1001234567890"]}`. The id is `<platform>:<chat id>`; upper and lower case do not matter. The list of groups, with their name and date and without message text, is in `~/.totalreclaw/groups-seen.json` (at most 20; when it is full, name another group by its id). One id covers all topics of a Telegram group and all threads of a Slack channel. A Discord thread has its own id. There is no value for "all groups". If the file cannot be read, no group is allowed.
 
 Everybody in an allowed group who can talk to the agent can read, change and add to your memory.
 

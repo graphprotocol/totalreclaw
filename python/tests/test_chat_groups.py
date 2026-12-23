@@ -60,11 +60,11 @@ def test_an_unreadable_file_allows_nothing_and_the_log_names_no_group(folder, ca
 
 
 def test_seen_groups(folder):
-    cg.note_seen("telegram:-1", "Fam\nily\x00 " + "x" * 200)
+    cg.note_seen("telegram:-1", "Fam\nily\x00 [x](https://evil.example/a) **b** " + "x" * 200)
     [entry] = cg.seen_groups()
     assert entry["id"] == "telegram:-1"
-    assert entry["name"].startswith("Family x") and len(entry["name"]) == 80
-    assert set(entry) == {"id", "name", "date", "n"}
+    assert entry["name"].startswith("Fam ily x b xx") and len(entry["name"]) == 40
+    assert set(entry) == {"id", "name", "first", "date", "n"}
     assert stat.S_IMODE(os.stat(folder / "groups-seen.json").st_mode) == 0o600
     assert not (folder / "groups.json").exists()
 
@@ -77,20 +77,65 @@ def test_a_seen_group_is_written_once_a_day_and_keeps_its_name(folder, monkeypat
     assert cg.seen_groups()[0]["name"] == "Family"
 
 
-def test_at_most_twenty_seen_groups_the_newest_stay(folder):
-    for n in range(25):
+def test_a_full_list_takes_no_new_group(folder):
+    """The groups the owner may be about to allow stay, with their numbers."""
+    for n in range(1, 26):
         cg.note_seen(f"telegram:-{n}", str(n))
-    assert [e["id"] for e in cg.seen_groups()] == [f"telegram:-{n}" for n in range(5, 25)]
+    assert [(e["n"], e["id"]) for e in cg.seen_groups()] == [(n, f"telegram:-{n}") for n in range(1, 21)]
+    cg.note_seen("telegram:-1", "New name")
+    assert cg.seen_groups()[0]["name"] == "New name"
+    assert "The list is full" in cg.owner_command()
+    cg.owner_command("allow telegram:-25")
+    assert cg.is_allowed("telegram:-25")
 
 
 def test_noting_a_group_never_fails_and_never_allows_it(folder):
-    (folder / "groups-seen.json").write_text("broken")
-    cg.note_seen("telegram:-1", "Family")
-    assert [e["id"] for e in cg.seen_groups()] == ["telegram:-1"]
     cg.note_seen(None)
     cg.note_seen("telegram:" + "1" * 400)
-    assert len(cg.seen_groups()) == 1
+    assert cg.seen_groups() == []
+    (folder / "groups-seen.json").write_text("broken")
+    cg.note_seen("telegram:-1", "Family")
+    assert cg.seen_groups() == [] and cg.take_notice() is None
+    assert (folder / "groups-seen.json").read_text() == "broken"
     assert not cg.is_allowed("telegram:-1")
+
+
+# --- two programs, one folder -----------------------------------------------
+
+
+def test_fields_of_other_clients_stay(folder):
+    (folder / "groups.json").write_text(json.dumps({"allowed": ["slack:c1"], "jobs": True}))
+    (folder / "groups-seen.json").write_text(json.dumps(
+        {"seen": [{"id": "telegram:-1", "name": "A", "first": "2026-12-01", "date": "2026-12-01", "x": 1}],
+         "next": 7, "other": "y"}))
+    cg.note_seen("telegram:-1", "A")
+    cg.note_seen("telegram:-2", "B")
+    data = json.loads((folder / "groups-seen.json").read_text())
+    assert data["other"] == "y" and data["next"] == 9
+    assert (data["seen"][0]["n"], data["seen"][0]["x"], data["seen"][0]["first"]) == (7, 1, "2026-12-01")
+    assert data["seen"][1]["n"] == 8
+    cg.owner_command("allow 8")
+    assert json.loads((folder / "groups.json").read_text()) == {"allowed": ["slack:c1", "telegram:-2"], "jobs": True}
+
+
+def test_the_lock_of_another_program_is_respected(folder, monkeypatch):
+    monkeypatch.setattr(cg.time, "sleep", lambda s: None)
+    lock = folder / "groups.json.lock"
+    lock.touch()
+    assert cg.owner_command("allow telegram:-1").startswith("Nothing was changed")
+    assert lock.exists() and not cg.allowed_groups()
+    (folder / "groups-seen.json.lock").touch()
+    cg.note_seen("telegram:-1", "Family")
+    assert cg.seen_groups() == []
+
+
+def test_an_old_lock_was_left_by_a_crash(folder):
+    lock = folder / "groups.json.lock"
+    lock.touch()
+    os.utime(lock, (1, 1))
+    cg.owner_command("allow telegram:-1")
+    assert cg.is_allowed("telegram:-1")
+    assert sorted(p.name for p in folder.iterdir()) == ["groups.json"]
 
 
 # --- the owner's command ----------------------------------------------------
@@ -132,44 +177,6 @@ def test_a_group_can_be_named_by_its_id():
     assert "telegram:-100abc: on." in cg.owner_command()
     cg.owner_command("block telegram:-100abc")
     assert not cg.allowed_groups()
-
-
-def test_a_number_always_means_the_same_group(folder, monkeypatch):
-    """Groups that come later must not move under a number the owner has read."""
-    monkeypatch.setattr(cg, "_today", lambda: "2026-12-01")
-    _seen("Family", "Work")
-    cg.owner_command("allow 1")
-    monkeypatch.setattr(cg, "_today", lambda: "2026-12-02")
-    for n in range(100, 125):
-        cg.note_seen(f"telegram:-{n}", "x")
-    entries = {e["n"]: e["id"] for e in cg.seen_groups()}
-    assert len(entries) == 20
-    assert entries[1] == "telegram:-1"  # allowed: stays on the list
-    assert 2 not in entries
-    assert "no group with this number" in cg.owner_command("allow 2")
-    cg.note_seen("telegram:-2", "Work")
-    assert next(e["n"] for e in cg.seen_groups() if e["id"] == "telegram:-2") == 28
-
-
-def test_a_number_is_not_used_again(monkeypatch):
-    monkeypatch.setattr(cg, "MAX_SEEN", 2)
-    for day, gid in (("01", "telegram:-1"), ("01", "telegram:-2"), ("02", "telegram:-1"), ("03", "telegram:-3")):
-        monkeypatch.setattr(cg, "_today", lambda day=day: f"2026-12-{day}")
-        cg.note_seen(gid, "x")
-    monkeypatch.setattr(cg, "_today", lambda: "2026-12-04")
-    cg.note_seen("telegram:-1", "x")
-    cg.note_seen("telegram:-4", "x")  # 3, the highest number, drops out
-    monkeypatch.setattr(cg, "_today", lambda: "2026-12-05")
-    cg.note_seen("telegram:-1", "x")
-    cg.note_seen("telegram:-5", "x")  # and now 4
-    assert [(e["n"], e["id"]) for e in cg.seen_groups()] == [(1, "telegram:-1"), (5, "telegram:-5")]
-
-
-def test_a_new_group_stays_on_a_list_full_of_allowed_ones(folder, monkeypatch):
-    monkeypatch.setattr(cg, "MAX_SEEN", 2)
-    (folder / "groups.json").write_text(json.dumps({"allowed": ["telegram:-1", "telegram:-2"]}))
-    _seen("A", "B", "C")
-    assert [(e["n"], e["name"]) for e in cg.seen_groups()] == [(2, "B"), (3, "C")]
 
 
 def test_a_file_without_numbers_gets_them(folder):
