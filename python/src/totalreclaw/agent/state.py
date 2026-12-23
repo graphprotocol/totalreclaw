@@ -197,11 +197,13 @@ _SLOT_FIELDS = (
     "_pending_extract_buffer",
     "_extraction_deferred",
     "_extraction_outage_streak",
+    "_extraction_cut_off_streak",
 )
 
 # Fields added after the slot layout shipped: a slot captured without them
 # restores to these defaults instead of raising KeyError.
-_SLOT_DEFAULTS = {"_extraction_deferred": False, "_extraction_outage_streak": 0, "_last_turn_at": 0.0}
+_SLOT_DEFAULTS = {"_extraction_deferred": False, "_extraction_outage_streak": 0,
+                  "_extraction_cut_off_streak": 0, "_last_turn_at": 0.0}
 
 
 def _quiet_seconds(last_activity: float, last_turn_at: float) -> float:
@@ -275,6 +277,7 @@ class AgentState:
         # Consecutive extraction cycles that hit an LLM upstream outage
         # (internal #604); per slot, 0 when the last cycle was not an outage.
         self._extraction_outage_streak: int = 0
+        self._extraction_cut_off_streak: int = 0
         # Per-conversation session isolation (parallel-chat fix). When the host
         # supplies a per-conversation id every turn (Hermes
         # ``MemoryProvider.sync_turn`` / the per-turn hooks), each conversation
@@ -867,6 +870,7 @@ class AgentState:
         self._last_turn_at = 0.0
         self._extraction_deferred = False
         self._extraction_outage_streak = 0
+        self._extraction_cut_off_streak = 0
 
     def activate_conversation(self, external_id: Optional[str]) -> None:
         """Route the live per-conversation state to the slot for *external_id*.
@@ -1108,6 +1112,7 @@ class AgentState:
         self._last_processed_idx = 0
         self._extraction_deferred = False
         self._extraction_outage_streak = 0
+        self._extraction_cut_off_streak = 0
 
     # ------------------------------------------------------------------
     # 2.4.4rc2 (F7) — pending-auto-extract buffer + suppression API.
