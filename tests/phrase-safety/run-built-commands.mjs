@@ -163,7 +163,7 @@ async function main() {
 
   // name, arguments, account in the home, exit code, shape of the answer
   const commands = [
-    ['onboard', openclaw('onboard', {}), true, 1, says(/needs your own terminal/)],
+    ['onboard', openclaw('onboard', {}), true, 1, says(/is not a terminal here.*your own terminal/)],
     ['onboard --non-interactive (account exists)', openclaw('onboard', { nonInteractive: true, json: true, mode: 'generate' }), true, 1,
       (o) => answer(o).ok === false && answer(o).error === 'already-active'],
     ['status', openclaw('status'), true, 0, says(/onboarding: complete/)],
