@@ -183,3 +183,19 @@ class TestRerank:
         assert results[0].created_at == 1700000000.0
         assert results[0].category == "preference"
         assert results[0].source == "user"
+
+
+# ---------------------------------------------------------------------------
+# A stored vector with a number that is not finite
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_a_vector_that_is_not_finite_does_not_stop_the_rerank(bad: float) -> None:
+    candidates = [
+        RerankerCandidate(id="a", text="tea time", embedding=[1.0, 0.0]),
+        RerankerCandidate(id="b", text="tea pot", embedding=[bad, 1.0]),
+    ]
+    results = {r.id: r for r in rerank("pot", [1.0, 0.0], candidates, top_k=2)}
+    assert set(results) == {"a", "b"}
+    assert results["b"].cosine_sim == 0.0
