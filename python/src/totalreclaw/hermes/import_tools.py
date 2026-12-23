@@ -1055,6 +1055,15 @@ def _spawn_background_import(state, engine, source, file_path, content, import_i
 # ── Import tool handlers ─────────────────────────────────────────────────────
 
 
+def _refused_import_id(value: object) -> Optional[str]:
+    """The error reply for an import id that is not plain. No id is fine."""
+    from totalreclaw.import_state import INVALID_IMPORT_ID_MESSAGE, is_plain_import_id
+
+    if not value or is_plain_import_id(value):
+        return None
+    return json.dumps({"error": INVALID_IMPORT_ID_MESSAGE})
+
+
 async def import_from(args: dict, state: "PluginState", **kwargs) -> str:
     """Import memories from other AI tools (Gemini, ChatGPT, Claude, Mem0, etc.)."""
     _tools = _dispatch_module()
@@ -1067,6 +1076,9 @@ async def import_from(args: dict, state: "PluginState", **kwargs) -> str:
     content = args.get("content")
     dry_run = args.get("dry_run", False)
     resume_id = args.get("resume_id")
+    refused_id = _refused_import_id(resume_id)
+    if refused_id:
+        return refused_id
     url = args.get("url")
     url_confirmed = bool(args.get("url_confirmed", False))
 
@@ -1173,6 +1185,10 @@ async def import_batch(args: dict, state: "PluginState", **kwargs) -> str:
     offset = args.get("offset", 0)
     batch_size = args.get("batch_size", 25)
 
+    refused_id = _refused_import_id(args.get("import_id"))
+    if refused_id:
+        return refused_id
+
     if not source:
         return json.dumps({"error": "No source specified"})
 
@@ -1257,6 +1273,9 @@ async def import_status(args: dict, state: "PluginState", **kwargs) -> str:
     )
 
     import_id = args.get("import_id")
+    refused_id = _refused_import_id(import_id)
+    if refused_id:
+        return refused_id
 
     if import_id:
         s = read_import_state(import_id)
@@ -1366,6 +1385,9 @@ async def import_abort(args: dict, state: "PluginState", **kwargs) -> str:
     import_id = args.get("import_id")
     if not import_id:
         return json.dumps({"error": "import_id is required"})
+    refused_id = _refused_import_id(import_id)
+    if refused_id:
+        return refused_id
 
     s = read_import_state(import_id)
     if not s:
