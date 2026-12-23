@@ -9,7 +9,7 @@
  * Run with: npx tsx userop-built-call.test.ts
  */
 
-import { submitFactOnChain, submitFactBatchOnChain } from './subgraph-store.js';
+import { submitFactOnChain, submitFactBatchOnChain, RETRY_WAIT } from './subgraph-store.js';
 import { signUserOp } from '../crypto/vault-crypto.js';
 
 const core = await import('@totalreclaw/core');
@@ -58,7 +58,7 @@ async function write(
   payloads: Buffer[],
   deployed: boolean,
   more: boolean,
-  opts: { sponsor?: Record<string, unknown>; nonce?: unknown; sent?: any[]; aa25Once?: boolean; nextNonces?: unknown[]; price?: Record<string, unknown>; estimate?: Record<string, unknown>; beforeSend?: () => void; receiptLimitMs?: number; results?: any[] } = {},
+  opts: { sponsor?: Record<string, unknown>; nonce?: unknown; sent?: any[]; aa25Once?: boolean; errors?: Record<string, string[]>; methods?: string[]; nextNonces?: unknown[]; price?: Record<string, unknown>; estimate?: Record<string, unknown>; beforeSend?: () => void; receiptLimitMs?: number; results?: any[] } = {},
 ) {
   const sent: any[] = opts.sent ?? [];
   const extra = more ? OTHER_VALUES : {};
@@ -77,6 +77,13 @@ async function write(
   globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
     const req = JSON.parse(init!.body as string);
     let result: unknown;
+    opts.methods?.push(req.method);
+    const refusal = opts.errors?.[req.method]?.shift();
+    if (refusal) {
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, error: { code: -32500, message: refusal } }), {
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
     if (opts.receiptLimitMs && req.method === 'eth_getUserOperationReceipt') return new Promise<Response>(() => {});
     if (req.method === 'eth_sendUserOperation') {
       sent.push(req.params[0]);
@@ -273,6 +280,43 @@ for (const field of ['callGasLimit', 'verificationGasLimit', 'preVerificationGas
   for (const [label, sponsor] of [['missing', without(field)], ['null', { ...SPONSOR, [field]: null }]] as const) {
     await refused(`batch, estimate ${field} without 0x, sponsor field ${label}`, [...TWO], { sponsor, estimate: { [field]: '1000' } }, NOT_SPONSORED);
   }
+}
+
+RETRY_WAIT.ms = 1;
+
+// AA10 and AA20 (#1060): tried again only when no send was made.
+for (const code of ['AA10 sender already constructed', 'AA20 account not deployed']) {
+  for (const [size, payloads] of [['single', ONE], ['batch', TWO]] as const) {
+    const sent = await write([...payloads], true, false, { errors: { pm_sponsorUserOperation: [code] } });
+    check(sent.length === 1, `${size}: ${code} from the sponsor: built again and sent once`);
+
+    const methods: string[] = [];
+    let error = '';
+    try {
+      await write([...payloads], true, false, { methods, errors: { eth_sendUserOperation: [code] } });
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    }
+    check(error.includes(code), `${size}: ${code} from the send: the caller gets the refusal`);
+    check(methods.filter((m) => m === 'eth_sendUserOperation').length === 1, `${size}: ${code} from the send: not sent again`);
+  }
+}
+
+// The second try asks the caller again right before its only send.
+{
+  const sent: any[] = [];
+  let asked = 0;
+  let error = '';
+  try {
+    await write([...ONE], true, false, {
+      sent,
+      errors: { pm_sponsorUserOperation: ['AA10 sender already constructed'] },
+      beforeSend: () => { asked++; throw new Error('forgotten meanwhile'); },
+    });
+  } catch (err) {
+    error = err instanceof Error ? err.message : String(err);
+  }
+  check(error === 'forgotten meanwhile' && asked === 1 && sent.length === 0, 'a forget before the second try stops it');
 }
 
 // AA25 is still retried with a fresh nonce.

@@ -580,6 +580,24 @@ function assertDataEdgeOverride(): void {
   }
 }
 
+/** Wait before the second attempt. An object so that tests can shorten it. */
+export const RETRY_WAIT = { ms: 15_000 };
+
+/**
+ * May this failed attempt be built and sent again?
+ *
+ * AA10 (the account exists, or its creation is queued) and AA20 (the bundler
+ * does not see it yet): only when no send was made. After a send the rows are
+ * marked as sent, and a forget during the wait could not stop a second one
+ * (#934, #1060).
+ *
+ * AA25 (the nonce was taken): also after a send, as before (#407).
+ */
+function mayTryAgain(message: string, sent: boolean): boolean {
+  if (/\bAA10\b|\bAA20\b|already being processed/i.test(message)) return !sent;
+  return /AA25|invalid account nonce/i.test(message);
+}
+
 /**
  * Submit a fact on-chain via ERC-4337 UserOp through the relay server.
  *
@@ -720,13 +738,12 @@ async function submitFactOnChainLocked(
   const forceDeployed = new Set<string>();
 
   // Single retry loop: getInitCode → build UserOp → sponsor → sign → send
-  // On AA10 "sender already constructed", mark sender as force-deployed and retry.
-  // AA10 can occur at pm_sponsorUserOperation (initCode present on deployed sender)
-  // or eth_sendUserOperation (same root cause). This loop handles both.
+  // What is tried again, and when: see `mayTryAgain`.
   let userOpHash: string | undefined;
   let lastErr: unknown;
   let attempt = 0;
   const maxAttempts = 2;
+  let sending = false;
 
   while (attempt < maxAttempts) {
     attempt++;
@@ -775,6 +792,7 @@ async function submitFactOnChainLocked(
       unsignedOp.signature = `0x${sigHex}`;
 
       // 9. Submit the signed UserOp
+      sending = true;
       beforeSend?.();
       userOpHash = await rpc('eth_sendUserOperation', [unsignedOp, entryPoint]).catch(sendFailed);
       // Success — break out of retry loop
@@ -783,10 +801,9 @@ async function submitFactOnChainLocked(
       // Not from the send itself (`sendFailed` marked those): nothing left.
       if (!(err as SentUserOpError)?.userOpSent) markNotSent(err);
       const msg = err instanceof Error ? err.message : String(err);
-      // AA10 "sender already constructed" or AA25 invalid nonce → retry
-      if (/AA25|AA10|invalid account nonce|already being processed/i.test(msg)) {
+      if (mayTryAgain(msg, sending)) {
         lastErr = err;
-        console.error(`AA25/AA10 detected (attempt ${attempt}/${maxAttempts}), retrying...`);
+        console.error(`AA10/AA20/AA25 detected (attempt ${attempt}/${maxAttempts}), retrying...`);
         // On AA10, force-mark sender as deployed so next retry omits initCode
         if (/AA10/i.test(msg)) {
           forceDeployed.add(sender.toLowerCase());
@@ -794,7 +811,7 @@ async function submitFactOnChainLocked(
         }
         // Wait for previous UserOp to mine before retrying with fresh nonce.
         // Public RPC won't reflect the new nonce until the tx is on-chain.
-        await new Promise(r => setTimeout(r, 15000));
+        await new Promise(r => setTimeout(r, RETRY_WAIT.ms));
         // Continue to next iteration of retry loop
         continue;
       }
@@ -1030,6 +1047,7 @@ async function submitFactBatchOnChainLocked(
   let lastErr: unknown;
   let attempt = 0;
   const maxAttempts = 2;
+  let sending = false;
 
   while (attempt < maxAttempts) {
     attempt++;
@@ -1092,6 +1110,7 @@ async function submitFactBatchOnChainLocked(
       unsignedOp.signature = `0x${sigHex}`;
 
       // Submit the signed UserOp
+      sending = true;
       beforeSend?.();
       userOpHash = await rpc('eth_sendUserOperation', [unsignedOp, entryPoint]).catch(sendFailed);
       // Success — break out of retry loop
@@ -1100,10 +1119,9 @@ async function submitFactBatchOnChainLocked(
       // Not from the send itself (`sendFailed` marked those): nothing left.
       if (!(err as SentUserOpError)?.userOpSent) markNotSent(err);
       const msg = err instanceof Error ? err.message : String(err);
-      // AA10 "sender already constructed" or AA25 invalid nonce → retry
-      if (/AA25|AA10|invalid account nonce|already being processed/i.test(msg)) {
+      if (mayTryAgain(msg, sending)) {
         lastErr = err;
-        console.error(`AA25/AA10 detected (batch, attempt ${attempt}/${maxAttempts}), retrying...`);
+        console.error(`AA10/AA20/AA25 detected (batch, attempt ${attempt}/${maxAttempts}), retrying...`);
         // On AA10, force-mark sender as deployed so next retry omits initCode
         if (/AA10/i.test(msg)) {
           forceDeployed.add(sender.toLowerCase());
@@ -1111,7 +1129,7 @@ async function submitFactBatchOnChainLocked(
         }
         // Wait for previous UserOp to mine before retrying with fresh nonce.
         // Public RPC won't reflect the new nonce until the tx is on-chain.
-        await new Promise(r => setTimeout(r, 15000));
+        await new Promise(r => setTimeout(r, RETRY_WAIT.ms));
         // Continue to next iteration of retry loop
         continue;
       }
