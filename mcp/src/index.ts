@@ -526,10 +526,18 @@ const DATA_EDGE_REFRESH_RETRY = { attempts: 1, timeoutMs: 8000, backoffMs: [] as
  * since startup), re-read the address once and retry the same payloads on it.
  */
 function submitBatchForState(state: SubgraphState, payloads: Buffer[], beforeSend?: () => void) {
+  let sent = false;
   return submitWithDataEdgeRefresh({
     state,
     buildConfig: () => writeConfigFor(state),
-    submit: (config) => submitFactBatchOnChain(payloads, { ...config, beforeSend }),
+    submit: (config) => submitFactBatchOnChain(payloads, {
+      ...config,
+      beforeSend: () => {
+        sent = true;
+        beforeSend?.();
+      },
+    }),
+    sent: () => sent,
     refetch: () => lookupChainConfig(state, 'DataEdge re-read: ', DATA_EDGE_REFRESH_RETRY),
     envOverride: () => process.env.TOTALRECLAW_DATA_EDGE_ADDRESS,
   });
