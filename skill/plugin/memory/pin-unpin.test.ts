@@ -1049,7 +1049,8 @@ async function runTests(): Promise<void> {
       loser_score: 0.74,
       winner_components: sampleComponents(0.91),
       loser_components: sampleComponents(0.74),
-      loser_claim_json: JSON.stringify(loserClaim),
+      // On disk the claim is encrypted; the stub cipher below is hex of UTF-8.
+      loser_claim_enc: Buffer.from(JSON.stringify(loserClaim), 'utf8').toString('base64'),
       mode: 'active',
     };
     await appendDecisionLog(decision);

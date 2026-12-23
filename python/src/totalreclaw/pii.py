@@ -84,6 +84,70 @@ def check(text: str) -> PiiResult:
         return PiiResult(decision="flag", category=FILTER_ERROR_CATEGORY)
 
 
+#: Metadata keys that hold ids and fixed codes, not memory content.
+_CODE_KEYS = frozenset({"subtype", "session_id", "source_message_ids", "import_source"})
+
+
+def _blocked_fields(
+    text: str, reasoning: Optional[str], others: Iterable[str],
+) -> tuple[list[tuple[str, PiiResult]], Optional[PiiResult]]:
+    """``(field, result)`` for each blocked field, and the first flag."""
+    fields = [text] + [f for f in (reasoning, *others) if f]
+    results = [(field, check(field)) for field in fields]
+    if reasoning:
+        # The reason is also read next to the text: "PIN code" and "4821".
+        joined = f"{text}\n{reasoning}"
+        result = check(joined)
+        if result.category not in {r.category for _, r in results if r.decision == "block"}:
+            results.append((joined, result))
+    blocked = [(field, r) for field, r in results if r.decision == "block"]
+    return blocked, next((r for _, r in results if not r.is_allow), None)
+
+
+def _merged(blocked: list[tuple[str, PiiResult]], flagged: Optional[PiiResult]) -> PiiResult:
+    if not blocked:
+        return flagged or PiiResult(decision="allow")
+    each = {r.category: r.message for _, r in blocked}
+    return PiiResult(
+        decision="block",
+        category=", ".join(str(c) for c in each),
+        message=" ".join(m for m in each.values() if m) or None,
+    )
+
+
+def check_memory(
+    text: str, reasoning: Optional[str] = None, others: Iterable[str] = (),
+) -> PiiResult:
+    """:func:`check` over every free text that is stored with a memory. *others*:
+    entity names and roles, a summary's title.
+    The strictest decision wins; blocked fields of two categories name both."""
+    return _merged(*_blocked_fields(text, reasoning, others))
+
+
+def screen_summary(text: str, metadata: Optional[dict]) -> tuple[PiiResult, dict]:
+    """Gate for an automatically written session summary.
+
+    Returns the :func:`check_memory` result for its text and its single strings
+    (title, summary text), and the metadata without the list items that are not
+    ``allow``: one file name or topic does not cost the whole summary."""
+    cleaned: dict = {}
+    single: list[str] = []
+    removed: set[str] = set()
+    for key, value in (metadata or {}).items():
+        if key not in _CODE_KEYS and isinstance(value, (list, tuple)):
+            results = [(item, check(str(item))) for item in value]
+            removed |= {str(r.category) for _, r in results if not r.is_allow}
+            value = [item for item, r in results if r.is_allow]
+        elif key not in _CODE_KEYS and value is not None:
+            single.append(str(value))
+        cleaned[key] = value
+    if removed:
+        logger.info(
+            "summary: removed sensitive list item(s) (categories=%s)", ",".join(sorted(removed)),
+        )
+    return check_memory(text, others=single), cleaned
+
+
 def auto_storable(text: str) -> bool:
     """True only when automatic extraction may store ``text``."""
     return check(text).is_allow
@@ -111,6 +175,12 @@ CONFIRM_NEXT_STEP = (
     "that exact text, allow_sensitive=true and this confirm_token. Never store a "
     "paraphrase or a description of the value instead, and never tell the user it "
     "was stored while stored is false."
+)
+
+#: Added to ``next_step`` when the text alone would not have been blocked.
+REASON_NEXT_STEP = (
+    "The sensitive part is not in text alone: show the user every field "
+    "you sent (also reasoning, type and scope), and send them again unchanged."
 )
 
 #: ``next_step`` for a redeem that failed on ``value_mismatch`` (internal#848).
@@ -421,16 +491,28 @@ def screen_explicit(
     confirm_token: Optional[str] = None,
     conversation_id: Optional[str] = None,
     answers: Optional["Answers"] = None,
+    reasoning: Optional[str] = None,
 ) -> tuple[PiiResult, Optional[dict]]:
-    """Gate for an explicit remember.
+    """Gate for an explicit remember, over the text and the reason stored with it.
 
     Returns ``(result, notice)``. ``notice`` is the block-and-tell dict to
     return instead of storing, or ``None`` when the write may proceed.
     ``allow_sensitive`` overrides a block only with a valid ``confirm_token``
-    (see :class:`ConfirmationStore`); otherwise it is ignored.
+    (see :class:`ConfirmationStore`); otherwise it is ignored. The token covers
+    the blocked fields: a harmless one can change.
     """
-    result = check(text)
-    if result.decision == "block":
+    blocked, flagged = _blocked_fields(text, reasoning, ())
+    result = _merged(blocked, flagged)
+    if blocked:
+        in_reason = any(field != text for field, _ in blocked)
+        text = "\n".join(field for field, _ in blocked)
+
+        def notice(token: Optional[str] = None, rejected: Optional[str] = None) -> dict:
+            out = block_notice(result, token, rejected)
+            if in_reason and token is not None:
+                out["next_step"] = f"{out['next_step']} {REASON_NEXT_STEP}"
+            return out
+
         rejected: Optional[str] = None
         try:
             if allow_sensitive:
@@ -453,17 +535,17 @@ def screen_explicit(
                 rejected = reason
             else:
                 logger.info("remember blocked: sensitive text (category=%s)", result.category)
-            return result, block_notice(
-                result, confirmations.issue(result.category, text, conversation_id), rejected,
+            return result, notice(
+                confirmations.issue(result.category, text, conversation_id), rejected,
             )
         except Exception as exc:  # noqa: BLE001 — fail closed: never store, never raise
             logger.warning("remember blocked: confirmation store error (%s)", type(exc).__name__)
             try:
-                return result, block_notice(
-                    result, confirmations.issue(result.category, text, conversation_id), rejected,
+                return result, notice(
+                    confirmations.issue(result.category, text, conversation_id), rejected,
                 )
             except Exception:  # noqa: BLE001
-                return result, block_notice(result)
+                return result, notice()
     if not result.is_allow:
         logger.info(
             "remember storing sensitive text on explicit request (decision=%s category=%s)",
@@ -476,14 +558,22 @@ def screen_explicit(
 def drop_sensitive_facts(facts: Iterable[T]) -> list[T]:
     """Gate for automatic extraction over ``ExtractedFact``-like objects.
 
-    ADD/UPDATE facts are kept only when their ``text`` is ``allow``;
-    DELETE/NOOP facts pass through untouched (they write no text).
+    ADD/UPDATE facts are kept only when their text, reason and entity names and
+    roles are ``allow``; DELETE/NOOP facts pass through untouched (they write
+    no text).
     """
     kept: list[T] = []
     for fact in facts:
         action = str(getattr(fact, "action", "ADD") or "ADD").upper()
         if action in _STORING_ACTIONS:
-            result = check(str(getattr(fact, "text", "") or ""))
+            entities = [
+                e if isinstance(e, dict) else vars(e) for e in getattr(fact, "entities", None) or []
+            ]
+            result = check_memory(
+                str(getattr(fact, "text", "") or ""),
+                getattr(fact, "reasoning", None),
+                [str(e[key]) for e in entities for key in ("name", "role") if e.get(key)],
+            )
             if not result.is_allow:
                 logger.info(
                     "auto-extraction dropped a fact (decision=%s category=%s)",

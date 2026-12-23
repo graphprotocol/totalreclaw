@@ -260,6 +260,7 @@ Rules:
 - A rewrite writes a new 0600 file, syncs it, reads it back and renames it over the log. A failure keeps the old file. Only "file not found" means an empty log.
 - A client that cannot open `loser_claim_enc` skips the row and keeps it.
 - A forget the user asked for removes each row whose `existing_claim_id` is forgotten, or whose replaced memory is an exact copy of the forgotten text (core `normalize_fact_text`). The winner's id does not count: its row holds another memory. A row that cannot be opened stays and is counted.
+- A removal by automatic extraction (an LLM `DELETE`) is not such a forget: its rows stay (open).
 
 Test vector: `tests/parity/fixtures/decision-log-v1.json`. Known limits: rows carry no account, and there is no lock, so a row added during another process's rewrite can be lost.
 
@@ -298,6 +299,8 @@ Test vector: `tests/parity/fixtures/decision-log-v1.json`. Known limits: rows ca
 
 PRD-04 DEP-4. Every client screens candidate memory text with core `pii_filter` (WASM `piiFilter`, PyO3 `pii_filter`) before storing it. Never re-implement the patterns client-side.
 
+**Which fields.** Every free text that is stored with the memory: the text, `reasoning`, entity names and roles, and the metadata of a session summary (not ids and fixed codes). Self-hosted MCP also stores `type` and `scope` as given, so it checks them too. Each field is checked alone, and text and `reasoning` also joined with a line break, also when one of them is already blocked: a category that no field gave alone is added. Core names one category per string, so a value split over text and `reasoning` can stay unnamed when the joined string holds a category that comes first in core's order. The strictest decision counts (`block`, then `flag`). **Session summaries:** a list entry that is not `allow` is removed on its own; the summary is dropped only when its text, title or summary text is not `allow`. One helper per client does this: `check_memory` (and `screen_summary` for summaries) in `python/src/totalreclaw/pii.py`, `memoryDecision` in `mcp/src/pii.ts`.
+
 | Decision | Automatic writes (turn extraction, session Crystal, background mirrors, MCP trajectory poller) | Explicit `totalreclaw_remember` |
 |----------|------|------|
 | `allow` | store | store |
@@ -305,9 +308,9 @@ PRD-04 DEP-4. Every client screens candidate memory text with core `pii_filter` 
 | `block` | drop | do not store; return block-and-tell. Store only when the call carries `allow_sensitive: true` |
 
 - **Binding output** (byte-identical in WASM and PyO3): `{"decision":"allow"}` or `{"decision":"block"|"flag","category":"<tag>","message":"<text>"}`. Tags: `private_key`, `seed_phrase`, `api_key`, `auth_token`, `password`, `payment_card`, `bank_account`, `government_id`. `message` is the user-facing text; relay it verbatim.
-- **Block-and-tell result** (single-fact remember, Hermes and MCP): `{"stored": false, "blocked": "sensitive", "category": "<tag>", "message": "<text>", "override": "allow_sensitive"}`, keys in this order. MCP `facts[]` batches keep their envelope, store the other facts, and add `sensitive_blocked: [<notice + "index">]`; blocked facts count as `skipped`.
+- **Block-and-tell result** (single-fact remember, Hermes and MCP): `{"stored": false, "blocked": "sensitive", "category": "<tag>", "message": "<text>", "override": "allow_sensitive"}`, keys in this order. Fields blocked for different categories give one result: the tags joined with ", ", the messages with a space. MCP `facts[]` batches keep their envelope, store the other facts, and add `sensitive_blocked: [<notice + "index">]`; blocked facts count as `skipped`.
 - **`allow_sensitive`** is strict: only boolean `true` or the string `"true"` overrides.
-- **`confirm_token` binding:** a token authorizes exactly the normalized text it was issued for (NFKC, case-folded, whitespace-collapsed; MCP uses `toLowerCase()`, slightly weaker than Python `casefold()` on exotic input) and, where the client has conversation ids, the issuing conversation (MCP: value only). Any other value or conversation re-blocks with a fresh token.
+- **`confirm_token` binding:** a token authorizes exactly the normalized value of the blocked field or fields it was issued for (a field that was not blocked can change; NFKC, case-folded, whitespace-collapsed; MCP uses `toLowerCase()`, slightly weaker than Python `casefold()` on exotic input) and, where the client has conversation ids, the issuing conversation (MCP: value only). Any other value or conversation re-blocks with a fresh token.
 - **Logs** carry the decision and category only, never the screened text.
 - **Filter failure** (binding missing or throwing): treat the text as `flag` with category `filter_error`. Automatic paths drop it; an explicit remember stores it.
 - **Parity:** `tests/parity/pii/corpus.json` — the Rust, WASM and PyO3 runners assert identical decisions. The extraction and compaction prompts carry the matching Rule 7.
@@ -364,6 +367,10 @@ Before cross-client E2E, validate crypto parity offline:
    the mnemonic.
 
 See `python/tests/fixtures/crypto_vectors.json` for the fixture format and `tests/parity/cross-impl-test.ts` for the validation script.
+
+## The forgotten list
+
+The Hermes client and the OpenClaw plugin keep the list in the same file, so both use one limit: `FORGET_LIST_MAX_ENTRIES` = 500 entries. A client that drops old entries tells the user how many. An entry that cannot be read is skipped alone: the check still runs for the others.
 
 ## Reference Implementations
 

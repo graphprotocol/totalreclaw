@@ -68,7 +68,7 @@ test.each([
   ['write_failed', 'The service is busy. Nothing was sent. Try again in about 60 minutes.'],
   ['write_unknown', 'The service is busy and the write was not confirmed. Check again in about 60 minutes.'],
 ])('%s with retry_after: service_busy', async (reason, message) => {
-  mockForget.mockResolvedValue({ deleted: false, complete: false, reason, retry_after: 3600, tombstonedTarget: false });
+  mockForget.mockResolvedValue({ deleted: false, complete: false, reason, retry_after: 3600, tombstonedTarget: false, also_removed: [] });
   const res = await mockCaptured.callTool!('totalreclaw_forget', { fact_id: '00000000-0000-4000-8000-000000000001' });
   expect(mockForget).toHaveBeenCalled();
   expect(JSON.parse(res.content[0].text)).toMatchObject({

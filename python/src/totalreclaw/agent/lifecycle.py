@@ -41,6 +41,7 @@ from .llm_client import detect_llm_config
 from .same_fact_judge_runner import (
     JudgeBudget,
     judge_enabled,
+    judge_forget_by_parts,
     judge_forget_decision,
     judge_write_decision,
 )
@@ -60,9 +61,11 @@ from .write_quota import (
     lookup_write_quota_details,
 )
 from .. import forget_write
-from ..forget_guard import ForgetLedger, check_units, is_forget_request, match_forgotten_units
+from ..forget_guard import (
+    ForgetLedger, check_parts, check_units, is_forget_request, match_forgotten_units,
+)
 from ..local_files import LocalVault
-from ..pii import check as pii_check, drop_sensitive_facts
+from ..pii import check as pii_check, drop_sensitive_facts, screen_summary
 
 
 def per_fact_results(*args, **kwargs):
@@ -602,6 +605,8 @@ def _judged_restates_forgotten(
                 logger.debug("forget judge failed on a unit (%s); using the rules", type(e).__name__)
                 match = match_forgotten_units(text, embedding, entries, _embed)
                 unit_hit = bool(match and match.get("unit"))
+    if not match and entries:
+        match = _judged_by_parts(text, embedding, entries, llm_config, budget)
     if not match:
         return None
     reason = match.get("reason", "?")
@@ -612,6 +617,28 @@ def _judged_restates_forgotten(
     cosine = match.get("cosine")
     sim = f", cosine={cosine:.2f}" if isinstance(cosine, (int, float)) else ""
     return f"restates forgotten fact {match.get('id', '?')} ({reason}{sim})"
+
+
+def _judged_by_parts(
+    text: str, embedding: Optional[list[float]], entries: list[dict], llm_config, budget: JudgeBudget
+) -> Optional[dict]:
+    """The forgotten entry *text* restates in one part of a sentence, or ``None``."""
+    if budget.cap_reason is not None or not any(e.get("embedding") for e in entries):
+        return None
+    try:
+        from totalreclaw.embedding import get_embedding
+
+        parts = [get_embedding(p) for p in check_parts(text)]
+        if not parts:
+            return None
+        return run_sync(judge_forget_by_parts(llm_config, text, embedding, parts, entries, budget))
+    except InterpreterShutdownError:
+        raise
+    except Exception as e:
+        if is_interpreter_shutdown_error(e):
+            raise InterpreterShutdownError(str(e)) from e
+        logger.debug("forget check by parts failed (%s)", type(e).__name__)
+        return None
 
 
 #: Unprocessed-message count above which auto-extraction stops waiting for
@@ -2915,14 +2942,15 @@ def session_debrief(
         ))
         blocked = None
         if crystal:
-            for part in [crystal.narrative, *crystal.key_outcomes, *crystal.open_threads, *crystal.lessons]:
-                res = pii_check(part)
-                if not res.is_allow:
-                    blocked = res
-                    break
+            res, cleaned = screen_summary(crystal.narrative, crystal.to_metadata())
+            if not res.is_allow:
+                blocked = res
+            for name, value in cleaned.items():
+                if isinstance(value, list):
+                    setattr(crystal, name, value)
         if crystal and blocked is not None:
             # PRD-04 DEP-4: the Crystal is written automatically, so it follows
-            # the auto-extraction rule — skip it if any part is not ``allow``.
+            # the auto-extraction rule — skip it if its text is not ``allow``.
             # Log the decision + category only, never the text (#731).
             logger.info(
                 "Session Crystal skipped: sensitive content (decision=%s category=%s)",

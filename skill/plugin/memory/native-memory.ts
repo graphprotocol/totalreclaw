@@ -99,7 +99,9 @@ import {
   createMemoryUnpinTool,
   createMemoryRetypeTool,
   createMemorySetScopeTool,
+  createMemoryForgetTool,
 } from './tools.js';
+import type { TrForgetFn } from './forget-runtime.js';
 
 // ---------------------------------------------------------------------------
 // Types — the combined deps shape. Reconciles the two dep shapes the
@@ -133,6 +135,8 @@ export interface TrNativeMemoryDeps {
    * again (the original bug).
    */
   store: TrMemorySaveFn;
+  /** Backs `memory_forget` (#934). */
+  forget?: TrForgetFn;
   /**
    * Curate closure: the CURATION pipeline (#573). Runs pin / unpin / retype /
    * set_scope through `runCurationOp` (the SAME dispatch the CLI uses, extracted
@@ -263,6 +267,10 @@ export function registerNativeMemory(
     api.registerTool(() => createMemoryUnpinTool(deps.curate!), { names: ['memory_unpin'] });
     api.registerTool(() => createMemoryRetypeTool(deps.curate!), { names: ['memory_retype'] });
     api.registerTool(() => createMemorySetScopeTool(deps.curate!), { names: ['memory_set_scope'] });
+  }
+
+  if (deps.forget) {
+    api.registerTool(() => createMemoryForgetTool(deps.forget!), { names: ['memory_forget'] });
   }
 
   return runtime;

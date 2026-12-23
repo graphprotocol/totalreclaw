@@ -268,6 +268,9 @@ async def remember(
     )
     # One token field, up to three questions: the token carries earlier yeses.
     answers = Answers(_confirm_token, conversation)
+    reasoning = args.get("reasoning")
+    if not isinstance(reasoning, str):
+        reasoning = None
     pii_result, pii_notice = screen_explicit(
         text,
         parse_allow_sensitive(args.get("allow_sensitive")),
@@ -276,6 +279,7 @@ async def remember(
         # confirmation token to that conversation. None = value binding only.
         conversation_id=conversation,
         answers=answers,
+        reasoning=reasoning,
     )
 
     def _ask(notice: dict) -> str:
@@ -317,10 +321,6 @@ async def remember(
     # normalized strings; embedding dedup at storage time catches the
     # rest. Counter surfaces in `totalreclaw_status` for observability.
     force_write = bool(args.get("force", False))
-
-    reasoning = args.get("reasoning")
-    if reasoning is not None and not isinstance(reasoning, str):
-        reasoning = None
 
     # ``replaces`` (same-fact judge plan, P1): the host updates one stored
     # memory in a single call. Validate before anything is embedded or written.
@@ -1032,6 +1032,23 @@ async def recall(args: dict, state: "PluginState", **kwargs) -> str:
         return json.dumps({"error": str(e)})
 
 
+async def _forget_for_user(client, fact_id: str, args: dict, kwargs: dict) -> dict:
+    """The complete forget (#934). A pinned memory needs the user's yes first
+    (internal#778)."""
+    from totalreclaw.pin_confirm import confirm_or_notice
+
+    def confirm_pinned(target: str):
+        token = args.get("confirm_token")
+        conv = kwargs.get("session_id")
+        return confirm_or_notice(
+            "forget", target, target,
+            token if isinstance(token, str) else None,
+            conv if isinstance(conv, str) else None,
+        )
+
+    return await client.complete_forget(fact_id, confirm_pinned=confirm_pinned)
+
+
 async def forget(args: dict, state: "PluginState", **kwargs) -> str:
     """Delete a memory from TotalReclaw."""
     client = state.get_client()
@@ -1044,47 +1061,37 @@ async def forget(args: dict, state: "PluginState", **kwargs) -> str:
 
     try:
         fact_id = await payload_id_for(client, fact_id)
-        # internal#778: forgetting a pinned memory needs the user's confirmation.
         if not kwargs.get("_from_mirror"):
-            from totalreclaw.pin_confirm import pinned_change_notice
-
-            notice = await pinned_change_notice(client, "forget", fact_id, args, kwargs)
-            if notice is not None:
-                return json.dumps(notice)
+            return json.dumps(await _forget_for_user(client, fact_id, args, kwargs))
         # #886: a pin wins over an edit of Hermes' built-in memory. No agent can
         # ask the user here, so a pinned fact is kept for good, and so is one
         # that cannot be decrypted. A state that is unknown for now (not
         # indexed yet, a failed read) deletes nothing and is tried again.
-        if kwargs.get("_from_mirror"):
-            try:
-                pinned = await client.get_fact_pin_status(fact_id)
-                reason = "existing_pinned"
-            except FactUnreadableError:
-                pinned, reason = True, "unreadable_row"
-            except FactNotFoundError:
-                return json.dumps({
-                    "deleted": False, "fact_id": fact_id, "not_found": True,
-                    "error": "pin state unknown: not indexed",
-                })
-            except Exception as e:  # noqa: BLE001
-                return json.dumps({
-                    "deleted": False, "fact_id": fact_id,
-                    "error": f"pin state unknown: read failed ({type(e).__name__})",
-                })
-            if pinned:
-                logger.info(
-                    "memory mirror: kept fact %s, the new entry is a separate fact (reason=%s)",
-                    fact_id, reason,
-                )
-                return json.dumps({"deleted": False, "fact_id": fact_id, "kept_pinned": True})
-        # A user-asked forget also goes into the encrypted forget ledger, so
-        # later auto-extraction doesn't re-create it (#605). The memory
-        # mirror's forget (a USER.md line was edited, i.e. replaced) passes
-        # ``_from_mirror`` and stays out of the ledger.
+        try:
+            pinned = await client.get_fact_pin_status(fact_id)
+            reason = "existing_pinned"
+        except FactUnreadableError:
+            pinned, reason = True, "unreadable_row"
+        except FactNotFoundError:
+            return json.dumps({
+                "deleted": False, "fact_id": fact_id, "not_found": True,
+                "error": "pin state unknown: not indexed",
+            })
+        except Exception as e:  # noqa: BLE001
+            return json.dumps({
+                "deleted": False, "fact_id": fact_id,
+                "error": f"pin state unknown: read failed ({type(e).__name__})",
+            })
+        if pinned:
+            logger.info(
+                "memory mirror: kept fact %s, the new entry is a separate fact (reason=%s)",
+                fact_id, reason,
+            )
+            return json.dumps({"deleted": False, "fact_id": fact_id, "kept_pinned": True})
+        # A USER.md line was edited, i.e. replaced: one row, no sweep, and it
+        # stays out of the forget ledger.
         result = await client.forget(
-            fact_id,
-            suppress_reextraction=not kwargs.get("_from_mirror", False),
-            profile="interactive",
+            fact_id, suppress_reextraction=False, profile="interactive",
         )
         out = {"deleted": result["success"], "fact_id": fact_id}
         if result["success"] and not kwargs.get("_from_mirror") and _ledger_unsaved(client):
@@ -1099,9 +1106,8 @@ async def forget(args: dict, state: "PluginState", **kwargs) -> str:
             out["was_pinned"] = True
         if result["success"]:
             logger.info(
-                "forget: tombstoned (pinned=%s, via=%s)",
+                "forget: tombstoned (pinned=%s, via=mirror)",
                 "unknown" if pin_state is None else str(bool(pin_state)).lower(),
-                "mirror" if kwargs.get("_from_mirror") else "tool",
             )
         return json.dumps(out)
     except Exception as e:
@@ -1130,6 +1136,8 @@ async def pin(args: dict, state: "PluginState", **kwargs) -> str:
 
     try:
         result = await client.pin_fact(fact_id, profile="interactive")
+        if result.get("success") is False:  # nothing was changed
+            return json.dumps({"error": result.get("error"), "fact_id": result.get("fact_id")})
         _record_curated(result.get("new_fact_id"), "pin")
         response = {
             "pinned": True,
@@ -1177,6 +1185,8 @@ async def unpin(args: dict, state: "PluginState", **kwargs) -> str:
         if notice is not None:
             return json.dumps(notice)
         result = await client.unpin_fact(fact_id, profile="interactive")
+        if result.get("success") is False:  # nothing was changed
+            return json.dumps({"error": result.get("error"), "fact_id": result.get("fact_id")})
         _record_curated(result.get("new_fact_id"), "unpin")
         response = {
             "unpinned": True,

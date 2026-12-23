@@ -60,7 +60,7 @@ Most AI memory solutions force a tradeoff: **good recall OR privacy**. TotalRecl
 - **Semantic Search**: LSH blind indices with client-side BM25 + cosine + RRF fusion reranking
 - **Retrieval v2 Tier 1**: Source-weighted reranking — user=1.0, user-inferred=0.9, derived/external=0.7, assistant=0.55
 - **Lifecycle Hooks**: Seamlessly integrates with OpenClaw's agent lifecycle (before_prompt_build, agent_end, before_compaction, before_reset)
-- **Forget on request**: "forget that" tombstones the memory on-chain (CLI `forget` subcommand). Pin, retype and re-scope use the `memory_pin` / `memory_unpin` / `memory_retype` / `memory_set_scope` tools
+- **Forget on request**: "forget that" uses the `memory_forget` tool, which removes the memory and its copies (CLI: the `forget` subcommand). Pin, retype and re-scope use the `memory_pin` / `memory_unpin` / `memory_retype` / `memory_set_scope` tools
 - **Portable Export**: One-click plaintext export -- no vendor lock-in
 - **Decay Management**: Automatic memory decay with configurable thresholds
 
@@ -90,7 +90,7 @@ You have three ways to set up TotalReclaw, depending on where your OpenClaw gate
 openclaw totalreclaw onboard
 ```
 
-The wizard generates or accepts a 12-word BIP-39 TotalReclaw account key directly on your terminal. The phrase never touches the LLM, the chat transcript, or the network -- it's written straight to `~/.totalreclaw/credentials.json` (mode 0600).
+The wizard generates or accepts a 12-word BIP-39 TotalReclaw account key directly on your terminal; it does not run in a shell that OpenClaw started for the agent. The phrase never touches the LLM, the chat transcript, or the network -- it's written straight to `~/.totalreclaw/credentials.json` (mode 0600).
 
 **Remote gateway (VPS, home server, shared / team):** use QR-pairing (new in v3.3.0).
 
@@ -109,7 +109,7 @@ You'll see a QR code, a 6-digit secondary code, and a URL. Scan the QR with your
 
 The phrase never enters the LLM, the chat transcript, or the relay server in plaintext. The pairing URL embeds the gateway's ephemeral public key in the URL fragment -- this is TLS-MITM resistant and invisible to any server on the path. See `CHANGELOG.md` §3.3.0 for the full threat model.
 
-Browser support: Safari 17+, Chrome 123+, Firefox 130+ (these ship WebCrypto x25519 + ChaCha20-Poly1305).
+Browser support: Safari 17.2+, Chrome 133+, Firefox 130+ (these ship WebCrypto x25519 + AES-GCM).
 
 **Legacy / self-hosted:** set the env var directly (useful for containers / CI):
 
