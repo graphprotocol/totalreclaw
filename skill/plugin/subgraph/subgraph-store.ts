@@ -44,6 +44,7 @@ export interface SubgraphStoreConfig {
   chainId: number;            // Gnosis mainnet (100) after ops-1; from relay chain_id (#402)
   dataEdgeAddress: string;    // EventfulDataEdge contract address
   entryPointAddress: string;  // ERC-4337 EntryPoint v0.7
+  receiptLimitMs?: number;    // How long to wait for a receipt, in total; default 4 minutes
   authKeyHex?: string;        // HKDF auth key for relay server Authorization header
   rpcUrl?: string;            // Override chain RPC URL for public client reads
   walletAddress?: string;     // Smart Account address for billing (X-Wallet-Address header)
@@ -616,6 +617,37 @@ export async function submitFactOnChain(
   ));
 }
 
+/**
+ * The receipt of a sent operation, or `null`: polled every 2 s, 60 times at
+ * most, and never longer than `limitMs` in total (one call can hang, or back
+ * off for minutes). `null` means the outcome is unknown.
+ */
+async function waitForReceipt(
+  rpc: (method: string, params: unknown[]) => Promise<any>,
+  userOpHash: string,
+  limitMs = 240_000,
+): Promise<any> {
+  let done = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), limitMs); });
+  const poll = (async () => {
+    for (let i = 0; i < 60 && !done; i++) {
+      await new Promise((r) => setTimeout(r, 2000));
+      try {
+        const receipt = await rpc('eth_getUserOperationReceipt', [userOpHash]);
+        if (receipt) return receipt;
+      } catch { /* not mined yet */ }
+    }
+    return null;
+  })();
+  try {
+    return await Promise.race([poll, limit]);
+  } finally {
+    done = true;
+    clearTimeout(timer);
+  }
+}
+
 async function submitFactOnChainLocked(
   protobufPayload: Buffer,
   config: SubgraphStoreConfig,
@@ -780,14 +812,7 @@ async function submitFactOnChainLocked(
   }
 
   // 10. Wait for receipt (poll up to 120s)
-  let receipt = null;
-  for (let i = 0; i < 60; i++) {
-    await new Promise(r => setTimeout(r, 2000));
-    try {
-      receipt = await rpc('eth_getUserOperationReceipt', [userOpHash]);
-      if (receipt) break;
-    } catch { /* not mined yet */ }
-  }
+  const receipt = await waitForReceipt(rpc, userOpHash, config.receiptLimitMs);
 
   const success = receipt?.success ?? false;
 
@@ -1103,15 +1128,7 @@ async function submitFactBatchOnChainLocked(
     throw lastErr ?? new Error('eth_sendUserOperation returned no result');
   }
 
-  // Wait for receipt (poll up to 120s)
-  let receipt = null;
-  for (let i = 0; i < 60; i++) {
-    await new Promise(r => setTimeout(r, 2000));
-    try {
-      receipt = await rpc('eth_getUserOperationReceipt', [userOpHash]);
-      if (receipt) break;
-    } catch { /* not mined yet */ }
-  }
+  const receipt = await waitForReceipt(rpc, userOpHash, config.receiptLimitMs);
 
   const batchSuccess = receipt?.success ?? false;
 

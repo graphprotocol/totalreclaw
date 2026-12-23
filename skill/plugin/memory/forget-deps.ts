@@ -48,7 +48,7 @@ export function buildForgetDeps(a: ForgetAccount): ForgetOpDeps {
       cosine: cosineSimilarity,
       newId: randomUUID,
     },
-    readPage: (after) => readForgetPage(a.owner, a.authKeyHex, after),
+    readPage: (after, size) => readForgetPage(a.owner, a.authKeyHex, after, size),
     lookup: (id) => lookupForgetTarget(a.owner, a.authKeyHex, id),
     submit: async (payloads) => {
       const result = await submitFactBatchOnChain(

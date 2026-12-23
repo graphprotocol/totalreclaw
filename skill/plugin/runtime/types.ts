@@ -39,7 +39,7 @@ export interface OpenClawPluginApi {
   pluginConfig?: Record<string, unknown>;
   registerTool(tool: unknown, opts?: { name?: string; names?: string[] }): void;
   registerService(service: { id: string; start(): void; stop?(): void }): void;
-  on(hookName: string, handler: (...args: unknown[]) => unknown, opts?: { priority?: number }): void;
+  on(hookName: string, handler: (...args: unknown[]) => unknown, opts?: { priority?: number; timeoutMs?: number }): void;
   /**
    * 3.2.0 — register a top-level `openclaw <cmd>` subcommand. The handler
    * receives a commander `Command` to attach subcommands to. Output goes

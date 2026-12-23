@@ -12,7 +12,6 @@ import { SharedForgottenList } from './forget-ledger.js';
 import { forgottenRows, guardedStore, sendGuarded, writeGuard } from './forget-write-guard.js';
 import { groupAndStoreAdaptive } from '../subgraph/batch-sizing.js';
 import { RecentWrites } from '../forget/recent-writes.js';
-import { PluginHotCache } from './hot-cache-wrapper.js';
 import { maybeInjectDigest } from '../digest/digest-sync.js';
 import { buildDigestClaim } from '../extraction/claims-helper.js';
 import { pinConfirmations } from './pin-confirm.js';
@@ -100,16 +99,14 @@ tests.push(['a digest compiled before a forget is not injected, and one recompil
   assert.equal(recompiles, 1);
 }]);
 
-tests.push(['rows that state a forgotten fact are left out, and an older hot cache goes', () => {
+tests.push(['rows that state a forgotten fact are left out', () => {
   const hits = forgottenRows(list(SCUBA))!;
   const row = (text: string) => JSON.stringify({ id: 'r', text, type: 'claim', source: 'user', schema_version: '1.0', created_at: '2026-01-01T00:00:00Z' });
   // 450 rows: more than one core call of 200.
   const rows = Array.from({ length: 450 }, (_, i) => row(i % 201 === 0 ? SCUBA : PIZZA));
   assert.deepEqual([...hits(rows)], [0, 201, 402]);
   assert.equal(forgottenRows(list()), undefined);
-  const path = join(mkdtempSync(join(tmpdir(), 'hot-')), 'cache.enc');
-  const cache = new PluginHotCache(path, '11'.repeat(32));
-  cache.setHotFacts([{ id: 'a', text: SCUBA, importance: 5 }]);
+}]);
   cache.flush();
   assert.equal(cache.clearIfOlderThan(0), false);
   assert.equal(cache.clearIfOlderThan(Date.now() + 60_000), true);

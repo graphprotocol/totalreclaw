@@ -1180,9 +1180,9 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
     try:
         queue = getattr(state.get_client(), "pending_store", None)
         if isinstance(queue, PendingStoreQueue):
-            unsaved = queue.take_unsaved_notice()
-            if unsaved:
-                state.push_quota_notice(unsaved)
+            for notice in (queue.take_unsaved_notice(), queue.take_given_up_notice()):
+                if notice:
+                    state.push_quota_notice(notice)
     except Exception:
         pass
     quota_warning = state.get_quota_warning()
@@ -1239,7 +1239,7 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
                 continue
 
             dups = (
-                f", {done.dups_skipped} duplicate(s) skipped"
+                f", {done.dups_skipped} skipped (already stored or forgotten)"
                 if done.dups_skipped else ""
             )
             # Surface batch progress + duration so the agent can give a useful

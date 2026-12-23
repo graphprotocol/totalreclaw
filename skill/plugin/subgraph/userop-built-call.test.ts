@@ -58,7 +58,7 @@ async function write(
   payloads: Buffer[],
   deployed: boolean,
   more: boolean,
-  opts: { sponsor?: Record<string, unknown>; nonce?: unknown; sent?: any[]; aa25Once?: boolean; nextNonces?: unknown[]; price?: Record<string, unknown>; estimate?: Record<string, unknown>; beforeSend?: () => void; results?: any[] } = {},
+  opts: { sponsor?: Record<string, unknown>; nonce?: unknown; sent?: any[]; aa25Once?: boolean; nextNonces?: unknown[]; price?: Record<string, unknown>; estimate?: Record<string, unknown>; beforeSend?: () => void; receiptLimitMs?: number; results?: any[] } = {},
 ) {
   const sent: any[] = opts.sent ?? [];
   const extra = more ? OTHER_VALUES : {};
@@ -77,6 +77,7 @@ async function write(
   globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
     const req = JSON.parse(init!.body as string);
     let result: unknown;
+    if (opts.receiptLimitMs && req.method === 'eth_getUserOperationReceipt') return new Promise<Response>(() => {});
     if (req.method === 'eth_sendUserOperation') {
       sent.push(req.params[0]);
       if (opts.aa25Once && sent.length === 1) {
@@ -102,6 +103,7 @@ async function write(
       entryPointAddress: ENTRY_POINT,
       rpcUrl: 'http://rpc.invalid',
       walletAddress: SENDER,
+      receiptLimitMs: opts.receiptLimitMs,
     };
     const stop = opts.beforeSend;
     const result = payloads.length === 1
@@ -127,6 +129,16 @@ for (const [path, payloads] of [['single', ONE], ['batch', TWO]] as const) {
   const results: any[] = [];
   await write([...payloads], true, false, { results });
   if (path === 'batch') check(results[0]?.stored?.length === payloads.length, 'batch: the result names what was stored');
+}
+
+// A relay that stops answering must not hold the write for hours.
+for (const [path, payloads] of [['single', ONE], ['batch', TWO]] as const) {
+  const results: any[] = [];
+  const started = Date.now();
+  // A batch with nothing stored throws; a single write answers success=false.
+  const failed = await write([...payloads], true, false, { receiptLimitMs: 3000, results })
+    .then(() => results[0]?.success === false, () => true);
+  check(failed && Date.now() - started < 10_000, `${path}: the wait for a receipt has a limit`);
 }
 
 for (const [path, payloads] of [['single', ONE], ['batch', TWO]] as const) {

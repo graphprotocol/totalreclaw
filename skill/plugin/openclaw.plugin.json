@@ -10,6 +10,7 @@
     "."
   ],
   "contracts": {
+    "conversationAccess": ["read"],
     "tools": [
       "memory_search",
       "memory_get",

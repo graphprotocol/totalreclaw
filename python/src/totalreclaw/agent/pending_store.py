@@ -121,6 +121,14 @@ _UNTOLD: dict[str, int] = {}
 _UNWRITTEN_LOCK = threading.Lock()
 
 
+#: In the ``fact`` of an entry that is only a note to the user (see ``give_up``).
+_GIVEN_UP_KEY = "given_up"
+
+
+def _given_up(entry: dict) -> bool:
+    return _GIVEN_UP_KEY in entry.get("fact", {})
+
+
 class PendingStoreQueue:
     """Encrypted, machine-local list of facts waiting to be stored."""
 
@@ -170,7 +178,7 @@ class PendingStoreQueue:
 
     def count(self) -> int:
         """Entries waiting, claimed ones and unwritten ones included."""
-        return len(self._load()) + len(self._unwritten())
+        return sum(not _given_up(e) for e in self._load() + self._unwritten())
 
     def _unwritten(self) -> list[dict]:
         return list(_UNWRITTEN.get(str(self.path)) or [])
@@ -262,7 +270,9 @@ class PendingStoreQueue:
                 entries = [dict(e) for e in self._load() + held]
                 now = time.time()
                 token = uuid.uuid4().hex
-                taken = [e for e in entries if not _claimed(e, now)][: max(limit, 0)]
+                taken = [
+                    e for e in entries if not _claimed(e, now) and not _given_up(e)
+                ][: max(limit, 0)]
                 for entry in taken:
                     entry["claim"] = {"token": token, "at": now}
                 if not taken or not self._save(entries):
@@ -305,6 +315,43 @@ class PendingStoreQueue:
             logger.warning("pending store: %s; the entries are tried again later", e)
         self._unreleased |= claimed
         return False
+
+    def give_up(self, entry: dict, fact_id: str) -> bool:
+        """Replace the claimed *entry*, a forgotten fact that could not be
+        removed, by a note to tell the user. The note holds the id, no text."""
+        note = {"queued_at": entry.get("queued_at"), "fact": {_GIVEN_UP_KEY: fact_id}}
+        try:
+            with self._file.lock():
+                stored = self._load()
+                for i, old in enumerate(stored):
+                    if _claim_token(old) == _claim_token(entry) and old.get("fact") == entry.get("fact"):
+                        stored[i] = note
+                        break
+                else:
+                    stored.append(note)
+                return self._save(stored)
+        except LockBusy as e:
+            logger.warning("pending store: %s; %s is tried again later", e, fact_id)
+            return False
+
+    def take_given_up_notice(self) -> Optional[str]:
+        """One sentence about forgotten memories that are still stored, or
+        ``None``. Each is reported once."""
+        try:
+            if not any(_given_up(e) for e in self._load()):
+                return None
+            with self._file.lock():
+                stored = self._load()
+                ids = [e["fact"][_GIVEN_UP_KEY] for e in stored if _given_up(e)]
+                if not ids or not self._save([e for e in stored if not _given_up(e)]):
+                    return None
+        except LockBusy:
+            return None  # next turn
+        return (
+            f"TotalReclaw: {len(ids)} memory(ies) you asked to forget could not be removed and "
+            f"are still stored (id: {', '.join(ids)}). Tell the user. They can ask to forget "
+            "them again."
+        )
 
     def finish(self, entries: list[dict]) -> None:
         """Remove the *entries* whose claim is still held: their work is done.

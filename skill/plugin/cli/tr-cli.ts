@@ -338,7 +338,7 @@ async function cmdStatus(jsonMode: boolean): Promise<void> {
     printStatus(CREDENTIALS_PATH, STATE_PATH, process.stdout);
     process.stdout.write(
       `\n  plugin:      loaded (version=${PLUGIN_VERSION})\n` +
-      `  hooks:       before_agent_start, agent_end, message_received, before_reset\n`,
+      `  hooks:       before_prompt_build, agent_end, message_received, before_reset\n`,
     );
   }
 }
@@ -529,6 +529,7 @@ async function cmdForget(rawArgs: string[]): Promise<void> {
       const why = result.reason === 'quota' ? ' Your monthly memory allowance is used up.' : '';
       die(`forget failed: ${result.user_note ?? result.error ?? 'nothing was changed'}${why}`);
     }
+    if (result.complete !== true) process.exitCode = 1; // a script must not read this as done
     if (jsonMode) {
       const { confirm_token: _, ...report } = result;
       log(JSON.stringify({ ok: result.complete === true, id: factId, ...report }));

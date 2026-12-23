@@ -8,7 +8,9 @@ import { buildRelayHeaders } from '../billing/relay-headers.js';
 import { relayFetch } from '../billing/relay.js';
 import { lookupIds, selectFactRow } from './fact-ids.js';
 import { RelayReadBlocked } from '../forget/shims.js';
-import { PAGE_SIZE, type VaultRow } from '../forget/sweep.js';
+import type { VaultRow } from '../forget/sweep.js';
+
+const READ_LIMIT_MS = 30_000;
 
 const FIELDS = 'id owner encryptedBlob encryptedEmbedding createdAt timestamp isActive';
 
@@ -25,6 +27,7 @@ async function query(
       Authorization: `Bearer ${authKeyHex}`,
     }),
     body: JSON.stringify({ query: text, variables }),
+    signal: AbortSignal.timeout(READ_LIMIT_MS),
   });
   if (response.status === 429 || response.status === 403) {
     const after = Number(response.headers?.get?.('retry-after'));
@@ -41,7 +44,9 @@ async function query(
 }
 
 /** One page of the account's active rows after `afterId`, ordered by id. */
-export function readForgetPage(owner: string, authKeyHex: string, afterId: string | null): Promise<VaultRow[]> {
+export function readForgetPage(
+  owner: string, authKeyHex: string, afterId: string | null, size: number,
+): Promise<VaultRow[]> {
   const after = afterId !== null;
   return query(
     authKeyHex,
@@ -49,7 +54,7 @@ export function readForgetPage(owner: string, authKeyHex: string, afterId: strin
       facts(where: { owner: $owner, isActive: true${after ? ', id_gt: $lastId' : ''} }, first: $first, orderBy: id, orderDirection: asc) { ${FIELDS} }
     }`,
     // The sweep stops at the first page shorter than this.
-    { owner: owner.toLowerCase(), first: PAGE_SIZE, ...(after ? { lastId: afterId } : {}) },
+    { owner: owner.toLowerCase(), first: size, ...(after ? { lastId: afterId } : {}) },
   );
 }
 

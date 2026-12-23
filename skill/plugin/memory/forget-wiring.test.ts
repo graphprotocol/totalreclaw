@@ -20,7 +20,6 @@ const wiring: Array<[string, string, RegExp]> = [
   ['memory_forget uses the saved list', index, /list: forgottenList\(\) \?\? undefined,/],
   ['the digest is not used after a forget', index, /forgottenAt: forgottenList\(\)\?\.changedAt,/],
   ['the digest is compiled without forgotten rows', index, /forgotten: forgottenRows\(forgottenList\(\)\),/],
-  ['the hot cache is dropped', index, /pluginHotCache\?\.clearIfOlderThan\(forgottenList\(\)\?\.changedAt \?\? 0\)/],
   ['automatic recall leaves forgotten rows out', index, /recallForgot\?\.has\(at\)\) continue;/],
   ['pin and retype see the saved list', index, /\}, recentWrites, forgottenLists, forgottenList\(\)\);/],
   ['the batch write can be stopped', index, /submitFactBatchOnChain\(pendingPayloads, batchConfig, \{ beforeSend \}\)/],

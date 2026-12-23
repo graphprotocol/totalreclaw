@@ -48,6 +48,8 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
+from ..write_gate import normalize_fact_text
+
 if TYPE_CHECKING:
     from .state import PluginState
 
@@ -323,7 +325,10 @@ def reconcile(
             if not budget():
                 continue
             old_ids: List[str] = []
-            if entry_key(old) != entry_key(new) and _same_fact(old, new):
+            # The search leaves out the new text by its normalized form, which
+            # here would leave out the old memory too and let a similar one
+            # stand in for it.
+            if normalize_fact_text(old) != normalize_fact_text(new) and _same_fact(old, new):
                 try:
                     old_ids = _find_mirrored_facts(state, old, exclude_text=new)
                 except Exception as exc:

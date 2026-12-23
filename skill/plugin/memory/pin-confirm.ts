@@ -23,8 +23,12 @@ export const PIN_REPLACE_MESSAGE = 'This memory is pinned. Replace it anyway?';
 const CATEGORY = 'pinned_replace';
 
 export class ConfirmationStore {
-  private tokens = new Map<string, { category: string; issuedAt: number; turn: number; valueHash: Buffer }>();
+  private tokens = new Map<string, {
+    category: string; issuedAt: number; turn: number; speaker: string | null; valueHash: Buffer;
+  }>();
   private turns = 0;
+  private speaker: string | null = null;
+  private lastTurn = new Map<string, number>();
   private readonly salt = randomBytes(32);
 
   constructor(private clock: () => number = () => Date.now()) {}
@@ -34,10 +38,10 @@ export class ConfirmationStore {
     return createHmac('sha256', this.salt).update(normalized, 'utf8').digest();
   }
 
-  issue(category: string, subject: string): string {
+  issue(category: string, subject: string, speaker: string | null = this.speaker): string {
     const token = randomBytes(8).toString('hex');
     this.tokens.set(token, {
-      category, issuedAt: this.clock(), turn: this.turns, valueHash: this.hash(subject),
+      category, issuedAt: this.clock(), turn: this.turns, speaker, valueHash: this.hash(subject),
     });
     while (this.tokens.size > CONFIRM_TOKEN_MAX_LIVE) {
       const oldest = this.tokens.keys().next().value as string;
@@ -47,13 +51,26 @@ export class ConfirmationStore {
   }
 
   /** A confirmation counts only after a new message from the user (`message_received`). */
-  noteUserTurn(): void {
+  noteUserTurn(speaker = ''): void {
     this.turns++;
+    this.speaker = speaker;
+    this.lastTurn.set(speaker, this.turns);
   }
 
-  /** True when no user turn started since `token` was issued. */
+  /**
+   * True when the speaker of the turn that asked has sent nothing since
+   * `token` was issued: another person's message is not their answer.
+   */
   sameTurn(token: unknown): boolean {
-    return typeof token === 'string' && this.tokens.get(token)?.turn === this.turns;
+    const entry = typeof token === 'string' ? this.tokens.get(token) : undefined;
+    if (!entry) return false;
+    const last = entry.speaker === null ? this.turns : this.lastTurn.get(entry.speaker) ?? 0;
+    return last <= entry.turn;
+  }
+
+  /** Whose question `token` was; `undefined` for an unknown token. */
+  speakerOf(token: unknown): string | null | undefined {
+    return typeof token === 'string' ? this.tokens.get(token)?.speaker : undefined;
   }
 
   /** `null` (token consumed) if valid, else the reject reason. */
@@ -127,7 +144,8 @@ export function pinForgetConfirmation(
   return {
     confirmation_required: FORGET_CATEGORY,
     message: PIN_FORGET_MESSAGE,
-    confirm_token: store.issue(FORGET_CATEGORY, factId),
+    // Asked again: it stays the question of the one who was asked first.
+    confirm_token: store.issue(FORGET_CATEGORY, factId, store.speakerOf(token)),
     next_step:
       'Relay message to the user and wait for their answer. Only if they confirm in a later message, ' +
       'call memory_forget again with the same memory_id and this confirm_token.',
