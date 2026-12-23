@@ -108,6 +108,12 @@ const ask = async (messages: unknown[] = []) =>
     ?.prependContext ?? '';
 const later = [{ role: 'user' }, { role: 'assistant' }];
 
+// No results: the digest alone on the first turn, else nothing. This comes first,
+// while no facts are cached from an earlier turn.
+digest = digestOf(3, 'You know three things.');
+assert.match(await ask(), /three things/);
+assert.doesNotMatch(await ask(later), /Memories|three things/);
+
 // The digest of an empty vault is never shown, and does not stop the search.
 digest = digestOf(0, 'No memories stored yet.');
 facts = [fact('f1', 'The bicycle is marigold yellow')];
@@ -125,10 +131,6 @@ assert.ok(block.indexOf('three things') >= 0 && block.indexOf('brass bell') > bl
 block = await ask(later);
 assert.match(block, /brass bell/);
 assert.doesNotMatch(block, /three things/);
-
-// Nothing found on a later turn: nothing added.
-facts = [];
-assert.doesNotMatch(await ask(later), /Memories|three things/);
 
 console.log('ok - auto-recall');
 process.exit(0);
