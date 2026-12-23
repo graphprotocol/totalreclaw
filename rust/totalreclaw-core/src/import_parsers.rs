@@ -720,7 +720,7 @@ mod wasm_bindings {
 #[pyo3::prelude::pyfunction]
 #[pyo3(name = "parse_gemini")]
 fn py_parse_gemini(input: &pyo3::Bound<'_, pyo3::types::PyString>) -> pyo3::PyResult<String> {
-    let result = parse_gemini(crate::python::input(input)?);
+    let result = parse_gemini(&crate::python::lossy(input));
     serde_json::to_string(&result)
         .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))
 }

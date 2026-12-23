@@ -392,6 +392,8 @@ jobs:
           git diff --exit-code -- tests/parity/fixtures/recall-block-v1.json
       - name: Run tests
         run: cd rust/totalreclaw-core && cargo test
+      - name: Run the unit tests of the Python bindings
+        run: cd rust/totalreclaw-core && cargo test --features python --lib
 
   python-tests:
     name: Python Client Tests

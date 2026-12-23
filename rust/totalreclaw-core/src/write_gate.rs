@@ -159,7 +159,7 @@ impl WriteGateMode {
 ///
 /// Unknown JSON fields are ignored. A JSON `null` `id` / `text` reads as an
 /// empty string; a candidate with an empty `id` is never matched.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct WriteGateCandidate {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub id: String,
@@ -173,6 +173,17 @@ pub struct WriteGateCandidate {
     /// Ignored by [`decide_write`]; only the same-fact judge reads it.
     #[serde(default, deserialize_with = "null_as_false")]
     pub pending: bool,
+}
+
+/// No memory text: lengths and ids only (#1008).
+impl std::fmt::Debug for WriteGateCandidate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WriteGateCandidate")
+            .field("id", &self.id)
+            .field("text_len", &self.text.len())
+            .field("pinned", &self.pinned)
+            .finish_non_exhaustive()
+    }
 }
 
 fn null_as_empty<'de, D>(deserializer: D) -> Result<String, D::Error>
@@ -215,7 +226,7 @@ pub enum WriteGateMatchKind {
 }
 
 /// The existing fact that blocked (or nearly blocked) the write.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct WriteGateMatch {
     pub fact_id: String,
     pub text: String,
@@ -223,6 +234,18 @@ pub struct WriteGateMatch {
     /// 1.0 for an exact match, otherwise the cosine similarity.
     pub similarity: f64,
     pub pinned: bool,
+}
+
+/// No memory text: lengths and ids only (#1008).
+impl std::fmt::Debug for WriteGateMatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WriteGateMatch")
+            .field("fact_id", &self.fact_id)
+            .field("text_len", &self.text.len())
+            .field("kind", &self.kind)
+            .field("similarity", &self.similarity)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Result of [`decide_write`]. `matched` is `None` exactly when `action` is

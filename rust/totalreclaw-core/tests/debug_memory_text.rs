@@ -1,7 +1,10 @@
-//! `{:?}` of the claim, store and reranker types holds no memory text (#1008).
+//! `{:?}` of the claim, store, reranker, write-gate, judge and dedup types holds no memory text (#1008).
 
 use totalreclaw_core::claims::{Claim, Digest, MemoryClaimV1};
+use totalreclaw_core::dedup_context::DedupContextItem;
 use totalreclaw_core::reranker::Candidate;
+use totalreclaw_core::same_fact_judge::JudgePair;
+use totalreclaw_core::write_gate::{WriteGateCandidate, WriteGateMatch, WriteGateMatchKind};
 
 const MARKER: &str = "zzmarkerzz";
 
@@ -38,4 +41,26 @@ fn debug_of_claims_and_candidates_hides_the_text() {
     ))
     .unwrap();
     assert_hidden(digest);
+}
+
+#[test]
+fn debug_of_the_write_gate_judge_and_dedup_types_hides_the_text() {
+    let candidate: WriteGateCandidate =
+        serde_json::from_str(&format!(r#"{{"id":"id-1","text":"{MARKER}"}}"#)).unwrap();
+    assert!(format!("{candidate:?}").contains("id-1"));
+    assert_hidden(candidate);
+    assert_hidden(WriteGateMatch {
+        fact_id: "id-1".into(),
+        text: MARKER.into(),
+        kind: WriteGateMatchKind::Contained,
+        similarity: 0.9,
+        pinned: false,
+    });
+    assert_hidden(JudgePair {
+        fact_id: "id-1".into(),
+        text: MARKER.into(),
+        pending: false,
+        similarity: 0.9,
+    });
+    assert_hidden(DedupContextItem::new("id-1", MARKER));
 }

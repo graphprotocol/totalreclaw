@@ -123,6 +123,10 @@ for (const c of half.cases) {
   const got: Record<string, unknown> = {
     fingerprint: wasm.generateContentFingerprint(c.text, half.dedup_key),
     fingerprint_v2: wasm.generateContentFingerprintV2(c.text, half.dedup_key),
+    stem_tags: new wasm.WasmBlindIndexer(half.dedup_key).stemTags(c.text),
+    query_stem_tags: new wasm.WasmBlindIndexer(half.dedup_key).queryStemTags(c.text),
+    entity_tag: new wasm.WasmBlindIndexer(half.dedup_key).entityTag(c.text),
+    parse_gemini: JSON.parse(JSON.stringify(wasm.parseGemini(c.text))),
     normalized: wasm.normalizeText(c.text),
     blind_indices: wasm.generateBlindIndices(c.text),
     match_forgotten: wasm.matchForgotten(c.text, 'null', half.forgotten_entries),

@@ -149,6 +149,13 @@ HALF = json.loads(
 )
 
 
+def _present(value):
+    """Without the empty fields: JavaScript leaves them out."""
+    if isinstance(value, dict):
+        return {k: _present(v) for k, v in value.items() if v is not None}
+    return [_present(v) for v in value] if isinstance(value, list) else value
+
+
 @pytest.mark.parametrize("case", HALF["cases"], ids=[c["name"] for c in HALF["cases"]])
 def test_half_an_emoji_reads_as_in_wasm(case):
     text, key, entries = case["text"], bytes.fromhex(HALF["dedup_key"]), HALF["forgotten_entries"]
@@ -161,19 +168,8 @@ def test_half_an_emoji_reads_as_in_wasm(case):
     assert core.generate_blind_indices(text) == case["blind_indices"]
     assert core.match_forgotten(text, "null", entries) == case["match_forgotten"]
     assert core.forget_release_ids(text, "null", entries) == case["forget_release_ids"]
-
-
-@pytest.mark.parametrize("method", ["stem_tags", "query_stem_tags", "entity_tag"])
-def test_the_keyed_indexer_refuses_half_an_emoji_without_the_text(method):
-    indexer = core.BlindIndexer(bytes(32))
-    with pytest.raises(ValueError) as caught:
-        getattr(indexer, method)(f"{MARKER} \ud83d")
-    assert type(caught.value) is ValueError
-    assert MARKER not in _printed(caught.value)
-
-
-def test_parse_gemini_refuses_half_an_emoji_without_the_text():
-    with pytest.raises(ValueError) as caught:
-        core.parse_gemini(f"{MARKER} \ud83d")
-    assert type(caught.value) is ValueError
-    assert MARKER not in _printed(caught.value)
+    indexer = core.BlindIndexer(key)
+    assert indexer.stem_tags(text) == case["stem_tags"]
+    assert indexer.query_stem_tags(text) == case["query_stem_tags"]
+    assert indexer.entity_tag(text) == case["entity_tag"]
+    assert _present(json.loads(core.parse_gemini(text))) == _present(case["parse_gemini"])

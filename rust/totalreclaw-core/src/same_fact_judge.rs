@@ -277,13 +277,24 @@ impl JudgedDecision {
 }
 
 /// One stored or pending fact the judge compares the new fact against.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct JudgePair {
     pub fact_id: String,
     pub text: String,
     pub pending: bool,
     /// Cosine between the new fact and this fact.
     pub similarity: f64,
+}
+
+/// No memory text: lengths and ids only (#1008).
+impl std::fmt::Debug for JudgePair {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JudgePair")
+            .field("fact_id", &self.fact_id)
+            .field("text_len", &self.text.len())
+            .field("similarity", &self.similarity)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Result of [`plan_judged_write`].

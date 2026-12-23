@@ -82,12 +82,22 @@ pub const DEDUP_CONTEXT_PINNED_NOTE: &str = "Memories marked [pinned, read-only]
 /// echo back as `existingFactId` for an UPDATE / DELETE. Unknown JSON fields
 /// (e.g. `embedding`, `score`) are ignored; a JSON `null` `id` / `text` reads
 /// as an empty string (the item is then skipped by rule 3).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DedupContextItem {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub id: String,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub text: String,
+}
+
+/// No memory text: lengths and ids only (#1008).
+impl std::fmt::Debug for DedupContextItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DedupContextItem")
+            .field("id", &self.id)
+            .field("text_len", &self.text.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl DedupContextItem {

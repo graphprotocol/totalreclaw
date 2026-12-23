@@ -163,19 +163,19 @@ impl PyBlindIndexer {
 
     /// Stem tags of a text, sorted and deduplicated (list of hex strings).
     fn stem_tags(&self, text: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<Vec<String>> {
-        Ok(self.inner.stem_tags(crate::python::input(text)?))
+        Ok(self.inner.stem_tags(&crate::python::lossy(text)))
     }
 
     /// Stem tags of a QUERY, sorted and deduplicated: like ``stem_tags``, but
     /// English stop words give no stem tag (a query made only of stop words
     /// keeps them). Queries only; writes keep ``stem_tags``.
     fn query_stem_tags(&self, query: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<Vec<String>> {
-        Ok(self.inner.query_stem_tags(crate::python::input(query)?))
+        Ok(self.inner.query_stem_tags(&crate::python::lossy(query)))
     }
 
     /// Tag of an entity name (normalised in core).
     fn entity_tag(&self, name: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<String> {
-        Ok(self.inner.entity_tag(crate::python::input(name)?))
+        Ok(self.inner.entity_tag(&crate::python::lossy(name)))
     }
 
     /// Tag of the digest-fact marker.
