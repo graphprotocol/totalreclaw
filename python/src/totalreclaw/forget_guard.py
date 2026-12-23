@@ -494,6 +494,10 @@ def is_forget_request(text: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
+#: Also the OpenClaw plugin's limit: both use the same file (client-consistency).
+FORGET_LIST_MAX_ENTRIES = 500
+
+
 def _state_dir() -> Path:
     override = os.environ.get("TOTALRECLAW_STATE_DIR")
     return Path(override) if override else Path.home() / ".totalreclaw"
@@ -507,9 +511,23 @@ def _whole(text: Any) -> Any:
     return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 
 
+def _readable(entry: dict) -> dict:
+    """*entry* as core can read it. One field core cannot read makes it refuse
+    the whole list, and no entry would be checked: such a field is emptied, so
+    that entry is skipped alone."""
+    text, embedding = entry.get("text"), entry.get("embedding")
+    out = {**entry, "id": str(entry.get("id") or ""), "text": _whole(text) if isinstance(text, str) else ""}
+    out.pop("embedding", None)
+    if isinstance(embedding, list) and all(
+        type(x) in (int, float) and -1e6 < x < 1e6 for x in embedding  # no NaN, no Infinity
+    ):
+        out["embedding"] = embedding
+    return out
+
+
 def _with_time(entry: dict) -> dict:
     """An old entry whose ``at`` is not a number gets the time of the import."""
-    entry = {**entry, "text": _whole(entry.get("text"))}
+    entry = _readable(entry)
     at = entry.get("at")
     if isinstance(at, (int, float)) and not isinstance(at, bool):
         return entry
@@ -540,7 +558,7 @@ class ForgetLedger:
     """
 
     VERSION = 1
-    MAX_ENTRIES = 500
+    MAX_ENTRIES = FORGET_LIST_MAX_ENTRIES
 
     def __init__(
         self, path: Path, encryption_key: bytes, owner: Optional[str] = None,
@@ -628,7 +646,7 @@ class ForgetLedger:
         if self._entries is None or self._stamp != stamp or self._file.blocked:
             # A blocked ledger is loaded again even with no file, which clears it.
             entries = [
-                {**e, "id": self._payload_id(e["id"])}
+                _readable({**e, "id": self._payload_id(e["id"])})
                 for e in (self._file.load() if any(stamp) or self._file.blocked else []) if e.get("id")
             ]
             try:
@@ -640,7 +658,7 @@ class ForgetLedger:
                 # Read again at the next call; keep what was read before.
                 stamp = None
                 entries = entries or self._entries or [
-                    {**e, "id": self._payload_id(e["id"])} for e in self._file.peek() if e.get("id")
+                    _readable({**e, "id": self._payload_id(e["id"])}) for e in self._file.peek() if e.get("id")
                 ]
             self._entries, self._stamp = entries, stamp
         if self.unreadable:
@@ -651,6 +669,11 @@ class ForgetLedger:
         return self._entries
 
     def _save(self, entries: list[dict]) -> bool:
+        if len(entries) > self.MAX_ENTRIES:  # also a longer list of another client
+            logger.warning(
+                "forget ledger: the list is full; dropping the %d oldest entries",
+                len(entries) - self.MAX_ENTRIES,
+            )
         entries = entries[-self.MAX_ENTRIES:]
         changes = _UNWRITTEN.get(str(self._file.path)) or {}
         with _UNWRITTEN_LOCK:
@@ -687,6 +710,7 @@ class ForgetLedger:
         entry: dict[str, Any] = {"id": fact_id, "text": _whole(text), "at": int(time.time())}
         if embedding:
             entry["embedding"] = [round(float(x), 6) for x in embedding]
+        entry = _readable(entry)
         # In memory first: a check in another thread must know it while this one
         # waits for the lock. A successful write takes it out again.
         self._keep({fact_id: entry})

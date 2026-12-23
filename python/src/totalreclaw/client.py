@@ -70,7 +70,8 @@ from .operations import (
     MAX_BATCH_GROUP_COUNT,
 )
 from .retype_setscope import execute_retype, execute_set_scope
-from .write_gate import ledger_for, update_view, view_cache_for
+from .forget_op import forget_memory
+from .write_gate import ledger_for, register_writes, store_unblocked, update_view, view_cache_for
 from .userop import DATA_EDGE_ADDRESS as _PROD_DATA_EDGE_ADDRESS_DEFAULT
 from .userop import (
     NothingSentError,
@@ -1332,7 +1333,7 @@ class TotalReclaw:
         ledger so the write gate lets them be stored again."""
         led = ledger_for(self)
         for fact_id in fact_ids:
-            led.forget(fact_id)
+            led.lost(fact_id)
 
     async def settle_pending_writes(
         self, *, profile: str = "background", deadline_s: Optional[float] = None
@@ -1478,6 +1479,10 @@ class TotalReclaw:
         lsh = self._get_lsh_hasher() if embedding else None
         if on_lost is None:
             on_lost = self._release_lost_writes
+        write = register_writes(ledger_for(self), [{
+            "text": text, "fact_type": fact_type, "provenance": provenance,
+            "extra_metadata": extra_metadata, "reasoning": reasoning, "entities": entities,
+        }])[0]
         return await store_fact(
             text=text,
             wallet=self._wallet_context(chain_id),
@@ -1500,6 +1505,8 @@ class TotalReclaw:
             profile=profile,
             deadline_s=deadline_s,
             on_lost=on_lost,
+            on_blob=ledger_for(self).record_blob,
+            write_id=write["_write_id"],
         )
 
     async def remember_batch(
@@ -1598,6 +1605,9 @@ class TotalReclaw:
         """
         if not facts:
             raise ValueError("remember_batch requires at least one fact")
+        # Before the first await: the callers screened these facts just now.
+        if all(isinstance(f, dict) for f in facts):  # else refused below
+            facts = register_writes(ledger_for(self), facts)
         await self._ensure_address()
         await self._ensure_registered()
         chain_id = await self._ensure_chain_id()
@@ -1626,8 +1636,8 @@ class TotalReclaw:
 
         async def _store_group(group: list[dict]) -> list[str]:
             try:
-                group_ids = await store_fact_batch(
-                    facts=group,
+                stored, group_ids = await store_unblocked(ledger_for(self), group, lambda g: store_fact_batch(
+                    facts=g,
                     wallet=wallet,
                     relay=self._relay,
                     lsh_hasher=lsh,
@@ -1636,7 +1646,8 @@ class TotalReclaw:
                     profile=profile,
                     deadline_s=deadline_s,
                     on_lost=on_lost,
-                )
+                    on_blob=ledger_for(self).record_blob,
+                ))
             except RelayWriteQuotaExceeded as e:
                 quota_refusals.append(e)
                 raise
@@ -1650,7 +1661,7 @@ class TotalReclaw:
                     "indices": [position[id(f)] for f in group if id(f) in position],
                 })
                 raise
-            for fact, fact_id in zip(group, group_ids):
+            for fact, fact_id in zip(stored, group_ids):
                 if id(fact) in position:
                     stored_at[position[id(fact)]] = fact_id
             return group_ids
@@ -1861,6 +1872,19 @@ class TotalReclaw:
             result["pinned"] = bool(snapshot["pinned"])
         return result
 
+    async def complete_forget(
+        self,
+        fact_id: str,
+        *,
+        confirm_pinned: Optional[Callable[[str], Optional[dict]]] = None,
+    ) -> dict:
+        """The forget the user asks for (#934): the memory, its exact copies
+        and the parts of session summaries that state it, in one batch. The
+        result says what is left. See :mod:`totalreclaw.forget_op`.
+
+        :meth:`forget` removes one row and is for internal replacements."""
+        return await forget_memory(self, fact_id, confirm_pinned=confirm_pinned)
+
     async def pin_fact(
         self, fact_id: str, *, profile: str = "background", deadline_s: Optional[float] = None
     ) -> dict:
@@ -1893,6 +1917,7 @@ class TotalReclaw:
             data_edge_address=self._data_edge_address,
             profile=profile,
             deadline_s=deadline_s,
+            recent=ledger_for(self),
         )
         _ledger_rename(self, fact_id, result, pinned=True)
         return result
@@ -1921,6 +1946,7 @@ class TotalReclaw:
             data_edge_address=self._data_edge_address,
             profile=profile,
             deadline_s=deadline_s,
+            recent=ledger_for(self),
         )
         _ledger_rename(self, fact_id, result, pinned=False)
         return result
@@ -1993,6 +2019,7 @@ class TotalReclaw:
             data_edge_address=self._data_edge_address,
             profile=profile,
             deadline_s=deadline_s,
+            recent=ledger_for(self),
         )
         _ledger_rename(self, fact_id, result, pinned=None)
         return result
@@ -2023,6 +2050,7 @@ class TotalReclaw:
             data_edge_address=self._data_edge_address,
             profile=profile,
             deadline_s=deadline_s,
+            recent=ledger_for(self),
         )
         _ledger_rename(self, fact_id, result, pinned=None)
         return result
