@@ -132,6 +132,15 @@ export function parseAllowSensitive(value: unknown): boolean {
 }
 
 /**
+ * `value` cut to `max` characters, unless the whole of it is blocked: a cut can
+ * hide part of a card number or a key. A blocked value stays whole, so that the
+ * check before the write sees it and stops the memory.
+ */
+export function cutChecked(value: string, max: number): string {
+  return value.length > max && piiDecision(value).decision === 'block' ? value : value.slice(0, max);
+}
+
+/**
  * A summary before it is stored. A list entry (outcome, file name, …) that is
  * not `allow` is removed on its own, and so is a blocked `session_id`.
  * `withEntries` is the text read together with the kept entries. `failed`: the

@@ -77,6 +77,7 @@ plugin.register(new Proxy(
 ) as never);
 const save = tools.find((t) => t.name === 'memory_save')!;
 
+const { ConfirmationStore } = await import('./pin-confirm.js');
 const { handlePluginImportFrom } = await import('../import/import-runtime.js');
 const { pinConfirmations } = await import('./pin-confirm.js');
 const { _setPiiFilterForTests } = await import('../forget/pii-check.js');
@@ -215,6 +216,52 @@ await check('a summary is checked as a whole', async () => {
   assert.deepEqual(screenAutomatic([summary('My card is 4111 1111 1111 1111', ['Booked'])], quiet), []);
   const del = { text: 'My card is 4111 1111 1111 1111', type: 'claim' as const, importance: 8, action: 'DELETE' as const };
   assert.deepEqual(screenAutomatic([del], quiet), [del]);
+});
+
+await check('a value at a length limit is checked before the cut', async () => {
+  const { screenAutomatic } = await import('./sensitive.js');
+  const x = await import('../extraction/extractor.js');
+  const at = (max: number) => `${'x'.repeat(max - 15)} 4111 1111 1111 1111`;
+  const facts = [
+    ...x.parseFactsResponse(JSON.stringify([{ text: at(512), type: 'claim', importance: 8 }])),
+    ...x.parseFactsResponse(JSON.stringify([{ text: 'User pays by card', reasoning: at(256), type: 'claim', importance: 8 }])),
+    ...x.parseFactsResponse(JSON.stringify([{ text: 'User pays by card', type: 'claim', importance: 8, entities: [{ name: at(128), type: 'concept' }] }])),
+  ];
+  assert.equal(facts.length, 3);
+  assert.deepEqual(screenAutomatic(facts, () => {}), []);
+  assert.doesNotMatch(JSON.stringify(screenAutomatic(x.parseDebriefResponse(JSON.stringify([{ text: at(512), type: 'summary', importance: 8 }])) as never, () => {})), /4111/);
+  const crystal = x.parseCrystalResponse(JSON.stringify({ narrative: at(512), importance: 8 }), 'chat')!;
+  assert.match(crystal.narrative, /4111 1111 1111 1111/);
+  const before = sends;
+  assert.equal((await save_({ text: 'User pays by card', reasoning: at(256) })).action, 'confirmation_required');
+  assert.equal(sends, before);
+});
+
+await check('one yes is used by one call, and ends with the account', async () => {
+  const { screenedStore } = await import('./sensitive.js');
+  const store = new ConfirmationStore(() => Date.now());
+  let release = (): void => {};
+  const calls: string[] = [];
+  const slow = screenedStore(async (input) => {
+    calls.push(input.text);
+    if (calls.length === 1) return { ok: true, stored: 0, action: 'confirmation_required' };
+    await new Promise<void>((resolve) => { release = resolve; });
+    return { ok: true, stored: 1 };
+  }, () => {}, store);
+  const card = { text: 'My card is 4012 8888 8888 1881' };
+  const first = await slow(card);
+  store.noteUserTurn();
+  skew += 6000;
+  // Another question followed, so the yes stays.
+  await slow({ ...card, allowSensitive: true, confirmToken: String(first.details?.confirm_token) });
+  const running = slow({ ...card, allowSensitive: true });
+  assert.equal((await slow({ ...card, allowSensitive: true })).action, 'confirmation_required');
+  release();
+  await running;
+  assert.equal(calls.length, 2);
+  const src = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
+  const reinit = src.slice(src.indexOf('async function forceReinitialization('));
+  assert.match(reinit.slice(0, reinit.indexOf('\n}')), /pinConfirmations\.clear\(\);/);
 });
 
 await check('the extraction prompts hold core\'s rule about secrets', async () => {

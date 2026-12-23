@@ -110,9 +110,10 @@ export function screenedStore(
     const speaker = confirms.currentSpeaker;
     const kept = `${speaker}\n${value}`;
     const token = input.confirmToken;
-    const yes = input.allowSensitive === true && (
-      confirms.isKept(kept)
-      || (!confirms.sameTurn(token) && confirms.redeem(token, CATEGORY, value) === null)
+    // An earlier yes is taken while this call uses it.
+    const taken = input.allowSensitive === true ? confirms.take(kept) : undefined;
+    const yes = taken !== undefined || (
+      input.allowSensitive === true && !confirms.sameTurn(token) && confirms.redeem(token, CATEGORY, value) === null
     );
     if (!yes) {
       log(`Sensitive-data check: memory_save stopped (category=${decision.category})`);
@@ -136,17 +137,12 @@ export function screenedStore(
       };
     }
 
-    // Another question (forgotten, pinned, similar) may follow: the yes stays
-    // until then. After any other end, a new save asks again.
-    confirms.keep(kept);
+    const keepYes = taken ?? confirms.putBack(kept);
     log(`Sensitive-data check: storing on the user's confirmation (category=${decision.category})`);
-    let again = false;
-    try {
-      const result = await store(input);
-      again = asksAgain(result);
-      return result;
-    } finally {
-      if (!again) confirms.used(kept);
-    }
+    const result = await store(input);
+    // Another question (forgotten, pinned, similar) follows: the yes stays
+    // until then. After any other end, a new save asks again.
+    if (asksAgain(result)) keepYes();
+    return result;
   };
 }

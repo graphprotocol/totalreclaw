@@ -7,6 +7,7 @@
 
 import { chatCompletion, resolveLLMConfig } from '../llm/llm-client.js';
 import { llmErrorLabel } from '../llm/llm-error-label.js';
+import { cutChecked } from '../forget/pii-check.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -322,9 +323,9 @@ export function parseEntity(raw: unknown): ExtractedEntity | null {
   if (name.length === 0) return null;
   const type = String(e.type ?? '').toLowerCase() as EntityType;
   if (!ALLOWED_ENTITY_TYPES.has(type)) return null;
-  const entity: ExtractedEntity = { name: name.slice(0, 128), type };
+  const entity: ExtractedEntity = { name: cutChecked(name, 128), type };
   if (typeof e.role === 'string' && e.role.trim().length > 0) {
-    entity.role = e.role.trim().slice(0, 128);
+    entity.role = cutChecked(e.role.trim(), 128);
   }
   return entity;
 }
@@ -684,7 +685,7 @@ export function parseFactsResponseForCompaction(
         ? (rawScope as MemoryScope)
         : 'unspecified';
 
-      const reasoning = typeof f.reasoning === 'string' ? f.reasoning.slice(0, 256) : undefined;
+      const reasoning = typeof f.reasoning === 'string' ? cutChecked(f.reasoning, 256) : undefined;
 
       const action = validActions.includes(String(f.action) as ExtractionAction)
         ? (String(f.action) as ExtractionAction)
@@ -699,7 +700,7 @@ export function parseFactsResponseForCompaction(
       }
 
       const extractedFact: ExtractedFact = {
-        text: String(f.text).slice(0, 512),
+        text: cutChecked(String(f.text), 512),
         type,
         source,
         scope,
@@ -924,7 +925,7 @@ export function parseDebriefResponse(response: string): DebriefItem[] {
         const type: 'summary' | 'context' = d.type === 'summary' ? 'summary' : 'context';
         const rawImportance = typeof d.importance === 'number' ? d.importance : 7;
         const importance = Math.max(1, Math.min(10, rawImportance));
-        return { text: String(d.text).slice(0, 512), type, importance };
+        return { text: cutChecked(String(d.text), 512), type, importance };
       })
       .filter((d) => d.importance >= 6)
       .slice(0, 5);
@@ -1057,7 +1058,7 @@ export function parseCrystalResponse(
   if (typeof parsed !== 'object' || Array.isArray(parsed)) return null;
 
   const d = parsed as Record<string, unknown>;
-  const narrative = typeof d.narrative === 'string' ? d.narrative.trim().slice(0, 512) : '';
+  const narrative = typeof d.narrative === 'string' ? cutChecked(d.narrative.trim(), 512) : '';
   if (narrative.length < 10) return null;
 
   const strList = (key: string): string[] => {
@@ -1378,7 +1379,7 @@ export function parseMergedResponseV1(
           ? (rawScope as MemoryScope)
           : 'unspecified';
 
-      const reasoning = typeof f.reasoning === 'string' ? f.reasoning.slice(0, 256) : undefined;
+      const reasoning = typeof f.reasoning === 'string' ? cutChecked(f.reasoning, 256) : undefined;
 
       const action = validActions.includes(String(f.action) as ExtractionAction)
         ? (String(f.action) as ExtractionAction)
@@ -1393,7 +1394,7 @@ export function parseMergedResponseV1(
       }
 
       const fact: ExtractedFact = {
-        text: String(f.text).slice(0, 512),
+        text: cutChecked(String(f.text), 512),
         type,
         source,
         scope,

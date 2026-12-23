@@ -97,6 +97,7 @@
 // with no env or net token, so this file's scanner-clean posture is unchanged
 // (memory-runtime.ts already makes the same runtime import — see its l.68).
 // ---------------------------------------------------------------------------
+import { cutChecked } from '../forget/pii-check.js';
 import { RECALL_MARKS } from './recall-block.js';
 import type { TrForgetFn } from './forget-runtime.js';
 import {
@@ -711,7 +712,7 @@ export function createMemorySaveTool(store: TrMemorySaveFn): AgentToolLike {
       if (scope) input.scope = scope;
 
       const reasoning = readStringParam(raw, 'reasoning');
-      if (reasoning) input.reasoning = reasoning.slice(0, 256);
+      if (reasoning) input.reasoning = cutChecked(reasoning, 256);
 
       const entitiesRaw = Array.isArray(raw.entities) ? raw.entities : [];
       const entities: ExtractedEntity[] = [];

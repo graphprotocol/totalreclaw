@@ -1124,6 +1124,8 @@ async function forceReinitialization(mnemonic: string, logger: OpenClawPluginApi
   masterPasswordCache = null;
   saltCache = null;
   firstRunAfterInit = true;
+  // A confirmation given for the old account does not count for the new one.
+  pinConfirmations.clear();
 
   // Re-run initialization — will register fresh and persist new credentials.
   initPromise = initialize(logger);
