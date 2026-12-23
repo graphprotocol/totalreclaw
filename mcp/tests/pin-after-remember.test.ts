@@ -24,6 +24,7 @@ const UNHEX = (h: string) => Buffer.from(h, 'hex').toString('utf-8');
 function harness(withRecord = true) {
   const cache = new RecentWrites();
   const submitted: Buffer[][] = [];
+  const copies: string[] = [];
   const subgraphCalls: string[] = [];
   const fetchFactById = createRewriteLookup({
     owner: OWNER, cache, retry: { totalMs: 0 }, log: () => {},
@@ -32,11 +33,11 @@ function harness(withRecord = true) {
   const deps: PinOpDeps & MetadataOpDeps = {
     owner: OWNER, sourceAgent: 'mcp-server', fetchFactById,
     decryptBlob: UNHEX, encryptBlob: hex,
-    submitBatch: async (p) => { submitted.push(p); return { txHash: '0xabc', success: true }; },
+    submitBatch: async (p, rewrite) => { submitted.push(p); copies.push(rewrite.blob); return { txHash: '0xabc', success: true }; },
     generateIndices: async () => ({ blindIndices: [] }),
     recordWrites: withRecord ? (r) => recordSubmittedPayloads(cache, OWNER, r, { success: true }) : undefined,
   };
-  return { cache, deps, submitted, subgraphCalls };
+  return { cache, deps, submitted, copies, subgraphCalls };
 }
 
 // What handleRememberSubgraph records after a successful submit.
@@ -75,6 +76,8 @@ describe('pin right after remember (#701)', () => {
     const retype = await executeRetype(scope.new_memory_id!, 'preference', h.deps, confirmed('retype', `${scope.new_memory_id}|preference`));
     expect(retype.success).toBe(true);
     expect(retype.previous_value).toBe('claim');
+    // #934: each rewrite hands on the text of the new row, for the forgotten check.
+    expect(h.copies.map((b) => JSON.parse(b).text)).toEqual(Array(3).fill('Tidewater analytics moves to ClickHouse'));
   });
 
   test('unpin right after pin works before indexing', async () => {

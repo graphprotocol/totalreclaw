@@ -848,6 +848,7 @@ export async function executePinOperation(
     const { txHash, success } = await deps.submitBatch(payloads, {
       replaces: factId,
       records: [tombstonePayload, newPayload],
+      blob: canonicalJson,
     });
     if (!success) {
       return {

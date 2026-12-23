@@ -452,6 +452,18 @@ describe('writes that run beside the forget (#934)', () => {
     expect(out.complete).toBe(false);
   });
 
+  test('a pinned write that lands during the batch is listed as pinned', async () => {
+    const f = fake([row('a-target', factBlob('a-target', SCUBA))]);
+    const submit = f.deps.submit;
+    f.deps.submit = async (payloads) => {
+      const res = await submit(payloads);
+      f.recent = [row('t-pin', factBlob('t-pin', SCUBA, { pin_status: 'pinned' }))];
+      return res;
+    };
+    const out = await forget(f, { id: 'a-target' });
+    expect(out.remaining).toEqual([expect.objectContaining({ id: 't-pin', pinned: true })]);
+  });
+
   test('a copy of a removed row is listed, also when the word rules miss it', async () => {
     const blind = { ...core, rowsHits: () => '[]', checkForgottenWrite: () => 'null' } as SweepCore;
     const f = fake(vault(), { core: blind });
@@ -501,6 +513,21 @@ describe('gaps found in the Hermes audit (#986)', () => {
     expect(tombstoned(f.submits[0])).toContain('d-crystal');
     expect(out.rewritten).toEqual([expect.objectContaining({ id: 'd-crystal', new_id: 'n-clean' })]);
     expect(out.complete).toBe(true);
+  });
+
+  // Its session matches, so only "not sent yet" keeps it from being the copy.
+  test('a summary that still waits is never taken as the cleaned copy', async () => {
+    const f = fake(vault());
+    f.pending = [
+      row('n-wait', crystalBlob('n-wait', {
+        superseded_by: 'd-crystal',
+        text: 'They also booked a dentist visit in May.',
+        metadata: { subtype: 'session_crystal', session_id: 'sess-1', topics_discussed: ['dentist'] },
+      })),
+    ];
+    const out = await forget(f, { id: 'a-target' });
+    expect(tombstoned(f.submits[0])).not.toContain('d-crystal');
+    expect(out).toMatchObject({ deleted: true, complete: false, reason: 'write_unknown' });
   });
 
   const maybeStored = () =>

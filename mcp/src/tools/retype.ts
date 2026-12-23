@@ -500,6 +500,7 @@ export async function executeMetadataOp<T>(
     const { txHash, success } = await deps.submitBatch(payloads, {
       replaces: memoryId,
       records: [tombstonePayload, newPayload],
+      blob: newBlobPlain,
     });
     if (!success) {
       return {

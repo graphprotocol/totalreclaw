@@ -60,6 +60,14 @@ describe('write guards (spec section 5)', () => {
     expect(remember).not.toContain('forgottenList.remove(');
   });
 
+  test('the reason goes to the question and to the last check, and an automatic one can be dropped', () => {
+    expect(remember).toContain('forgottenGate.check(item.text, gateEmbedding, confirmToken, item.reasoning)');
+    const group = remember.slice(remember.indexOf('factGroups.push({'));
+    expect(group).toContain('reasoning: item.reasoning,');
+    expect(group).toContain('dropReason: () => {');
+    expect(group).toContain('start: groupStart,');
+  });
+
   test('a replace two facts share: each names it, and the count stays while one is kept', () => {
     expect(remember).toContain('needs: sharedTombstones(');
     expect(remember).toContain('!pendingFactMeta.some((m) => m.replacedFactId === g.replaceId)');

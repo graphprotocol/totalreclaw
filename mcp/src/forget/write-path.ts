@@ -6,7 +6,14 @@
 
 import { sendUnblocked, submitTracked, type RecentWrites, type Rewrite } from '../subgraph/recent-writes.js';
 import type { FactPayload } from '../subgraph/protobuf.js';
-import { checkWrite, cleanNewSummary, mustDrop, type ForgottenList, type GuardCore } from './guard.js';
+import {
+  checkWrite,
+  cleanNewSummary,
+  copiesForgotten,
+  mustDrop,
+  type ForgottenList,
+  type GuardCore,
+} from './guard.js';
 
 export interface ForgottenCheck {
   text: string;
@@ -99,6 +106,7 @@ export async function sendFactGroups<G extends FactGroup, R extends { success: b
 
 /** A pin, unpin, retype or set_scope: it copies the memory it replaces. */
 export function submitRewrite<R extends { success: boolean }>(opts: {
+  core: GuardCore;
   cache: RecentWrites;
   owner: string;
   list: ForgottenList;
@@ -106,13 +114,14 @@ export function submitRewrite<R extends { success: boolean }>(opts: {
   submit: (beforeSend: () => void) => Promise<R>;
   outcome: (error: unknown) => 'refused' | 'unknown';
 }): Promise<R> {
-  const { cache, owner, list, rewrite } = opts;
+  const { core, cache, owner, list, rewrite } = opts;
   return submitTracked({
     cache,
     owner,
     records: rewrite.records,
     replaces: rewrite.replaces,
-    blocked: () => list.get(rewrite.replaces) !== undefined,
+    // By id and by text: a copy of a removed row has another id than the target.
+    blocked: () => list.get(rewrite.replaces) !== undefined || copiesForgotten(core, rewrite.blob, list.entries()),
     submit: opts.submit,
     outcome: opts.outcome,
   });

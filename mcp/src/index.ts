@@ -2196,6 +2196,7 @@ function buildPinDepsFromState(state: SubgraphState): PinOpDeps {
     },
     submitBatch: async (payloads: Buffer[], rewrite: Rewrite) => {
       const batchResult = await submitRewrite({
+        core: forgetCore(),
         cache: recentWrites,
         owner: state.smartAccountAddress,
         list: forgottenList,

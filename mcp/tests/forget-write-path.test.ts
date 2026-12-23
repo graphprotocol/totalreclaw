@@ -260,8 +260,56 @@ describe('a second forget of one id', () => {
 describe('a rewrite (pin, unpin, retype, set_scope)', () => {
   const OWNER = '0xabc';
   const rec = { id: 'new', encryptedBlob: 'aa', decayScore: 1, timestamp: '2026-01-02T03:04:05.000Z' };
-  const rewrite = (list: ForgottenList, cache: RecentWrites, submit: (b: () => void) => Promise<{ success: boolean }>) =>
-    submitRewrite({ cache, owner: OWNER, list, rewrite: { replaces: 'old', records: [rec] }, submit, outcome: () => 'unknown' });
+  const copyOf = (text: string) => JSON.stringify({ id: 'new', text, type: 'claim' });
+  const rewrite = (
+    list: ForgottenList,
+    cache: RecentWrites,
+    submit: (b: () => void) => Promise<{ success: boolean }>,
+    blob = copyOf(OTHER),
+  ) =>
+    submitRewrite({
+      core,
+      cache,
+      owner: OWNER,
+      list,
+      rewrite: { replaces: 'old', records: [rec], blob },
+      submit,
+      outcome: () => 'unknown',
+    });
+
+  // A pin of a copy that the forget removed, after the answer of the forget.
+  test('a row that states a forgotten memory is not written again, whatever its id', async () => {
+    const list = new ForgottenList();
+    list.add({ id: 'another-id', text: SCUBA });
+    let sent = 0;
+    const send = async () => {
+      sent++;
+      return { success: true };
+    };
+    await expect(rewrite(list, new RecentWrites(), send, copyOf(SCUBA))).rejects.toBeInstanceOf(MemoryBeingForgottenError);
+    expect(sent).toBe(0);
+    await rewrite(list, new RecentWrites(), send, copyOf(OTHER));
+    expect(sent).toBe(1);
+  });
+
+  test('a forget that runs while the copy is prepared stops it at the send', async () => {
+    const list = new ForgottenList();
+    let sent = 0;
+    await expect(
+      rewrite(
+        list,
+        new RecentWrites(),
+        async (beforeSend) => {
+          list.add({ id: 'another-id', text: SCUBA });
+          beforeSend();
+          sent++;
+          return { success: true };
+        },
+        copyOf(SCUBA),
+      ),
+    ).rejects.toBeInstanceOf(MemoryBeingForgottenError);
+    expect(sent).toBe(0);
+  });
 
   test('a forgotten memory is not copied', async () => {
     const list = new ForgottenList();

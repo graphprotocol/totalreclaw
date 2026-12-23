@@ -4,16 +4,16 @@
  * the subgraph indexes it (#701).
  *
  * Holds ciphertext and ids only: no plaintext, no keys. Never persisted
- * (this module must not import fs), bounded by TTL and entry count, keyed by
- * owner, and cleared on account swap by the caller. A row that waits to be
- * sent, or is being sent, is bounded by neither: a forget must see it (#934).
+ * (this module must not import fs), bounded by TTL, keyed by owner, and
+ * cleared on account swap by the caller. There is no entry count limit: a row
+ * that fell off the list could stay after a forget said complete (#934). A row
+ * that waits to be sent, or is being sent, does not expire either.
  */
 
 import type { SubgraphSearchFact } from './search.js';
 import { markNotSent } from '../forget/submit-outcome.js';
 
 export const RECENT_WRITES_TTL_MS = 900_000; // 15 min, same as Hermes write_gate
-export const RECENT_WRITES_MAX_ENTRIES = 256;
 /** The blob pin / retype / forget / remember write for a tombstone. */
 export const TOMBSTONE_BLOB_HEX = Buffer.from('tombstone').toString('hex');
 
@@ -28,6 +28,8 @@ export interface RecentWriteInput {
 export interface Rewrite {
   replaces: string;
   records: RecentWriteInput[];
+  /** Plaintext of the new row, so that it is not a forgotten memory again (#934). */
+  blob: string;
 }
 
 interface Stamped<T> {
@@ -37,7 +39,6 @@ interface Stamped<T> {
 
 export class RecentWrites {
   private readonly ttlMs: number;
-  private readonly maxEntries: number;
   private readonly now: () => number;
   private entries = new Map<string, Stamped<SubgraphSearchFact>>();
   private tombstones = new Map<string, Stamped<true>>();
@@ -52,9 +53,8 @@ export class RecentWrites {
   /** Rows a forget stopped before they left: they are never sent. */
   private blocked = new Set<string>();
 
-  constructor(opts: { ttlMs?: number; maxEntries?: number; now?: () => number } = {}) {
+  constructor(opts: { ttlMs?: number; now?: () => number } = {}) {
     this.ttlMs = opts.ttlMs ?? RECENT_WRITES_TTL_MS;
-    this.maxEntries = opts.maxEntries ?? RECENT_WRITES_MAX_ENTRIES;
     this.now = opts.now ?? Date.now;
   }
 
@@ -72,10 +72,6 @@ export class RecentWrites {
       for (const [k, v] of m) {
         if (v.at < cutoff) m.delete(k);
         else break; // insertion order == age order
-      }
-      while (m.size > this.maxEntries) {
-        const oldest = m.keys().next().value as string;
-        m.delete(oldest);
       }
     }
   }
@@ -109,7 +105,7 @@ export class RecentWrites {
    * A row that is about to be sent. It stays until it is recorded as written
    * or the send is certainly refused. A later tombstone does not remove it:
    * the first write may still land after the tombstone. Until `settlePending`,
-   * no limit drops it.
+   * it does not expire.
    */
   recordPending(owner: string, input: RecentWriteInput): void {
     this.prune();

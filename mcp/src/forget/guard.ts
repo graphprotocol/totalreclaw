@@ -114,6 +114,21 @@ export function cleanNewSummary(
 }
 
 /**
+ * True when a row that copies a stored one (pin, retype) states something
+ * forgotten: the same test as the sweep uses on the vault. A core error reads
+ * as a hit, because a copy that is not written loses nothing.
+ */
+export function copiesForgotten(core: GuardCore, blob: string, entries: ForgottenEntry[]): boolean {
+  if (entries.length === 0) return false;
+  try {
+    return core.rowHits(blob, JSON.stringify(entries));
+  } catch (err) {
+    logCoreError('copy check', err);
+    return true;
+  }
+}
+
+/**
  * The check right before submit for an automatic write: true means drop it.
  * A summary is also checked in every string it holds (`row_hits`).
  */

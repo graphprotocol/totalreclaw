@@ -39,17 +39,20 @@ describe('RecentWrites', () => {
     expect(c.isTombstoned(OWNER, 'b')).toBe(false);
   });
 
-  test('max entries drops the oldest', () => {
-    const c = new RecentWrites({ maxEntries: 2 });
-    for (const id of ['a', 'b', 'c']) c.recordWrite(OWNER, { id, encryptedBlob: 'aa', decayScore: 1, timestamp: 'x' });
-    expect(c.get(OWNER, 'a')).toBeNull();
-    expect(c.get(OWNER, 'b')).not.toBeNull();
-    expect(c.get(OWNER, 'c')).not.toBeNull();
+  // #934: a row that fell off the list could stay after a forget said complete.
+  test('no number limit: every written row and removal stays for the whole TTL', () => {
+    const c = new RecentWrites();
+    for (let i = 0; i < 600; i++) {
+      c.recordWrite(OWNER, { id: `w-${i}`, encryptedBlob: 'aa', decayScore: 1, timestamp: 'x' });
+      c.recordTombstone(OWNER, `t-${i}`);
+    }
+    expect(c.entriesFor(OWNER)).toHaveLength(600);
+    expect(c.isTombstoned(OWNER, 't-0')).toBe(true);
   });
 
   // #934: a row that may still be stored must stay visible to a forget.
-  test('the size limit never drops a row that waits or is under way', () => {
-    const c = new RecentWrites({ maxEntries: 2 });
+  test('every row that waits or is under way is listed', () => {
+    const c = new RecentWrites();
     for (const id of ['a', 'b', 'c']) c.recordPending(OWNER, { id, encryptedBlob: 'aa', decayScore: 1, timestamp: 'x' });
     expect(c.pendingFor(OWNER).map((r) => r.id)).toEqual(['a', 'b', 'c']);
   });
