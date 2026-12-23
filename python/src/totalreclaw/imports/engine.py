@@ -92,6 +92,7 @@ def _import_concurrency() -> int:
 # ``totalreclaw.import_engine.{_estimate_payload_bytes,_group_payloads_by_size,
 # _MAX_BATCH_BYTES,IMPORT_MAX_BATCH_SIZE}`` keep working unchanged. The values
 # and the est>=real logic are byte-identical to the rc4 (internal#435) originals.
+from totalreclaw import forget_write  # noqa: E402
 from totalreclaw.operations import (  # noqa: E402,F401  (re-exports used by tests)
     estimate_payload_bytes as _estimate_payload_bytes,
     group_payloads_by_size as _group_payloads_by_size,
@@ -1869,7 +1870,16 @@ class ImportEngine:
             lsh = client._get_lsh_hasher() if needs_lsh else None
             wallet = client._wallet_context(chain_id)
 
+            # A halved group is screened again: count each fact once.
+            forgotten: set[int] = set()
+
             async def _store_group(group: list) -> list[str]:
+                # Just before submit: nothing the user forgot (#934).
+                kept, dropped = forget_write.screen_writes(group, forget_write.ledger_entries(client))
+                forgotten.update(id(group[d["index"]]) for d in dropped)
+                group = [p for _, p in kept]
+                if not group:
+                    return []
                 ids = await store_fact_batch(
                     facts=group,
                     wallet=wallet,
@@ -1900,10 +1910,15 @@ class ImportEngine:
                     "Error limit reached (20). Remaining facts in this batch skipped."
                 ),
             )
-            return len(ids), errors, dups_skipped, stored_conv_ids
+            return len(ids), errors, dups_skipped + len(forgotten), stored_conv_ids
 
         # Per-fact fallback: free-tier / non-Gnosis / chain probe failed.
         for fact in facts:
+            kept, _ = forget_write.screen_writes([fact], forget_write.ledger_entries(self._client))
+            if not kept:
+                dups_skipped += 1
+                continue
+            fact = kept[0][1]
             try:
                 await self._store_fact(fact)
                 facts_stored += 1
