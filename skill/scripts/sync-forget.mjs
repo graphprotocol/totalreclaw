@@ -12,27 +12,32 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
-const FILES = ['guard.ts', 'sweep.ts', 'submit-outcome.ts'];
+const FILES = {
+  'guard.ts': 'mcp/src/forget/guard.ts',
+  'sweep.ts': 'mcp/src/forget/sweep.ts',
+  'submit-outcome.ts': 'mcp/src/forget/submit-outcome.ts',
+  'recent-writes.ts': 'mcp/src/subgraph/recent-writes.ts',
+};
 const check = process.argv.includes('--check');
 
-const header = (name) =>
-  `// GENERATED from mcp/src/forget/${name} by skill/scripts/sync-forget.mjs. Do not edit.\n`;
+const header = (path) =>
+  `// GENERATED from ${path} by skill/scripts/sync-forget.mjs. Do not edit.\n`;
 
-/** Relative imports outside the copied files point at the shims. */
+/** An import of another copied file stays one; every other relative import points at the shims. */
 const rewrite = (source) =>
-  source.replace(/from '(\.\.?\/[^']+)'/g, (match, path) =>
-    FILES.includes(`${path.slice(2).replace(/\.js$/, '')}.ts`) && path.startsWith('./') ? match : "from './shims.js'",
+  source.replace(/from '\.\.?\/(?:[^']*\/)?([^'\/]+)\.js'/g, (_match, name) =>
+    `from './${`${name}.ts` in FILES ? name : 'shims'}.js'`,
   );
 
 const stale = [];
-for (const name of FILES) {
-  const source = join(ROOT, 'mcp/src/forget', name);
+for (const [name, path] of Object.entries(FILES)) {
+  const source = join(ROOT, path);
   if (!existsSync(source)) {
     console.error(`sync-forget: ${source} is missing`);
     process.exit(1);
   }
   const target = join(ROOT, 'skill/plugin/forget', name);
-  const wanted = header(name) + rewrite(readFileSync(source, 'utf8'));
+  const wanted = header(path) + rewrite(readFileSync(source, 'utf8'));
   if (check) {
     if (!existsSync(target) || readFileSync(target, 'utf8') !== wanted) stale.push(name);
   } else {

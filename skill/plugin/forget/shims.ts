@@ -13,9 +13,7 @@ export { ConfirmationStore } from '../memory/pin-confirm.js';
 export { liveDecayScore } from '../subgraph/decay-score.js';
 export { toPayloadId } from '../subgraph/fact-ids.js';
 export type { FactPayload } from '../subgraph/subgraph-store.js';
-
-/** Marks a tombstone in a batch; the same bytes as the MCP server writes. */
-export const TOMBSTONE_BLOB_HEX = Buffer.from('tombstone').toString('hex');
+export type { SubgraphSearchFact } from '../subgraph/subgraph-search.js';
 
 /** A vault read the relay refused. */
 export class RelayReadBlocked extends Error {

@@ -13,7 +13,7 @@ import { factWasPinned, forgetNotFoundResponse, pinnedForgetResponse } from './s
 import { RelayReadBlocked } from './shims.js';
 import { toPayloadId } from './shims.js';
 import { liveDecayScore } from './shims.js';
-import { TOMBSTONE_BLOB_HEX } from './shims.js';
+import { TOMBSTONE_BLOB_HEX } from './recent-writes.js';
 import type { FactPayload } from './shims.js';
 import { checkWrite, type ForgottenEntry, type ForgottenList, type GuardCore } from './guard.js';
 
