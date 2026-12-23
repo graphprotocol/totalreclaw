@@ -20,6 +20,9 @@ import {
   readImportState,
   isImportStale,
   readMostRecentActiveImport,
+  claimImport,
+  absoluteImportPath,
+  type ImportClaim,
   type ImportState,
 } from './import-state-manager.js';
 import {
@@ -47,7 +50,8 @@ let _storeExtractedFacts: StoreExtractedFacts | null = null;
 
 // The account's plan for the import gate (#911), injected from index.ts (it
 // needs the relay URL + auth key). `tier` is null when the billing check failed.
-export type GetImportPlan = () => Promise<{ managed: boolean; tier: string | null }>;
+// `routingProblem` set means the contract or chain to write to is unknown (#642).
+export type GetImportPlan = () => Promise<{ managed: boolean; tier: string | null; routingProblem?: string }>;
 let _getImportPlan: GetImportPlan | null = null;
 
 export function configureImportRuntime(deps: {
@@ -98,6 +102,11 @@ export async function handlePluginImportFrom(
   params: Record<string, unknown>,
   logger: OpenClawPluginApi['logger'],
 ): Promise<Record<string, unknown>> {
+  // The id names files in the state folder: a plain name only.
+  if (params.resume_id !== undefined && !/^[A-Za-z0-9_-]+$/.test(String(params.resume_id))) {
+    return { success: false, error: 'Invalid import id. Use the id that `import status` shows.' };
+  }
+
   const priorInProgress = _importInProgress;
   _importInProgress = true;
   const startTime = Date.now();
@@ -111,6 +120,7 @@ export async function handlePluginImportFrom(
 
   // Generate import_id up front so dry-run responses and background tasks share it.
   const importId = (params.resume_id as string | undefined) ?? crypto.randomUUID();
+  const statusAtStart = params.resume_id ? readImportState(importId)?.status : undefined;
 
   try {
     const { getAdapter } = await import('../import-adapters/index.js');
@@ -185,7 +195,7 @@ export async function handlePluginImportFrom(
     // service. Runs after the dry run (free users can still preview) and
     // before any extraction or write. No plan source configured → plan
     // unknown → blocked (fail closed).
-    let plan: { managed: boolean; tier: string | null } = { managed: true, tier: null };
+    let plan: Awaited<ReturnType<GetImportPlan>> = { managed: true, tier: null };
     if (_getImportPlan) {
       try {
         plan = await _getImportPlan();
@@ -204,6 +214,16 @@ export async function handlePluginImportFrom(
         ...(gate.tier ? { tier: gate.tier } : {}),
         import_id: importId,
         error: importGateBlockedMessage(gate),
+      };
+    }
+    if (plan.routingProblem) {
+      _importInProgress = priorInProgress;
+      return {
+        success: false,
+        blocked: true,
+        reason: 'routing_unknown',
+        import_id: importId,
+        error: plan.routingProblem,
       };
     }
 
@@ -231,24 +251,46 @@ export async function handlePluginImportFrom(
         facts_extracted: 0,
         dups_skipped: 0,
         errors: [],
-        file_path: params.file_path as string | undefined,
+        file_path: absoluteImportPath(params.file_path as string | undefined),
         estimated_total_facts: estimatedTotalFacts,
         estimated_minutes: estimatedMinutes,
         estimated_completion_iso: new Date(now.getTime() + estimatedBatches * SECONDS_PER_BATCH * 1000).toISOString(),
         disclosure_confirmed: !!(params.disclosure_confirmed),
       };
-      writeImportState(initialState);
+      // One running copy per import (#970).
+      const claim = claimImport(importId);
+      const statusNow = readImportState(importId)?.status;
+      if (!claim || (statusAtStart === 'running' && statusNow && statusNow !== 'running')) {
+        claim?.release();
+        _importInProgress = priorInProgress;
+        return {
+          success: false,
+          blocked: true,
+          reason: claim ? 'already_finished' : 'already_running',
+          import_id: importId,
+          error: claim ? `This import is already ${statusNow}.` : 'This import is already running.',
+        };
+      }
+      try {
+        writeImportState(initialState);
+      } catch (err) {
+        claim.release();
+        throw err;
+      }
       logger.info(`Import ${importId}: background task started (${totalChunks} chunks, ~${estimatedMinutes}min)`);
 
       void handleChunkImport(
-        parseResult.chunks, parseResult.totalMessages, source, logger, startTime, parseResult.warnings, importId,
+        parseResult.chunks, parseResult.totalMessages, source, logger, startTime, parseResult.warnings, importId, claim,
       ).catch((err: unknown) => {
         const msg = err instanceof Error ? err.message : String(err);
         logger.warn(`Import ${importId}: background task failed: ${msg}`);
         const failedState = readImportState(importId);
-        if (failedState && failedState.status === 'running') {
+        if (claim.stillMine() && failedState && failedState.status === 'running') {
           writeImportState({ ...failedState, status: 'failed', errors: [...failedState.errors, msg] });
         }
+      }).finally(() => {
+        claim.release();
+        _importInProgress = false;
       });
 
       return {
@@ -658,6 +700,7 @@ async function handleChunkImport(
   startTime: number,
   warnings: string[],
   importId?: string,
+  claim?: ImportClaim,
 ): Promise<Record<string, unknown>> {
   let totalExtracted = 0;
   let totalStored = 0;
@@ -673,6 +716,13 @@ async function handleChunkImport(
   const CHECKPOINT_EVERY = 25; // write state file every N chunks
 
   for (let i = 0; i < chunks.length; i++) {
+    // Another process took the import over (this one was silent too long).
+    if (claim && !claim.stillMine()) {
+      logger.warn(`Import ${importId}: another process runs this import now, stopping`);
+      _importInProgress = false;
+      return { success: false, import_id: importId, reason: 'taken_over' };
+    }
+
     // Check abort flag from state file before each chunk (background task may be cancelled).
     if (importId) {
       const currentState = readImportState(importId);
@@ -770,7 +820,13 @@ async function handleChunkImport(
     warnings.push(`Import stopped early: ${storeError}. ${chunks.length - chunksProcessed} chunk(s) not processed.`);
   }
 
-  // Final state file write for background imports.
+  // Final state file write for background imports. A copy that was taken over
+  // during its last chunk leaves the state to the new owner.
+  if (claim && !claim.stillMine()) {
+    logger.warn(`Import ${importId}: another process runs this import now, stopping`);
+    _importInProgress = false;
+    return { success: false, import_id: importId, reason: 'taken_over' };
+  }
   if (importId) {
     const finalState = readImportState(importId);
     if (finalState) {

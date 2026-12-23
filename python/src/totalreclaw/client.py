@@ -34,6 +34,7 @@ from .crypto import (
     DerivedKeys,
 )
 from .lsh import LSHHasher
+from .phrase_account import account_from_phrase
 from .relay import (
     RelayClient,
     BillingStatus,
@@ -43,6 +44,7 @@ from .relay import (
 )
 from .reranker import RerankerResult
 from .forget_guard import ForgetLedger
+from .local_files import LocalVault
 from .operations import (
     ForgetResult,
     WalletContext,
@@ -224,9 +226,7 @@ def _get_eoa_account(mnemonic: str):
     Returns the full ``LocalAccount`` so callers can access both address and
     private key.
     """
-    from eth_account import Account
-    Account.enable_unaudited_hdwallet_features()
-    return Account.from_mnemonic(mnemonic.strip(), account_path="m/44'/60'/0'/0/0")
+    return account_from_phrase(mnemonic.strip())
 
 
 def _get_eoa_address(mnemonic: str) -> str:
@@ -1708,6 +1708,11 @@ class TotalReclaw:
             pass
 
     @property
+    def local_vault(self) -> LocalVault:
+        """What seals this account's local state files (#945)."""
+        return LocalVault(eoa=self._eoa_address, key=self._keys.encryption_key)
+
+    @property
     def forget_ledger(self) -> ForgetLedger:
         """The encrypted, machine-local list of facts the user explicitly
         forgot (internal#605). Auto-extraction checks it before every write so
@@ -1806,8 +1811,10 @@ class TotalReclaw:
             view_cache_for(self).forget(fact_id)
         if success and snapshot:
             try:
-                self.forget_ledger.record(
-                    fact_id, snapshot["text"], snapshot.get("embedding")
+                # In a thread: there it can wait for another process's lock.
+                await asyncio.to_thread(
+                    self.forget_ledger.record,
+                    fact_id, snapshot["text"], snapshot.get("embedding"),
                 )
             except Exception as e:  # never fail a forget over the ledger
                 logger.warning("forget ledger: record failed: %s", type(e).__name__)

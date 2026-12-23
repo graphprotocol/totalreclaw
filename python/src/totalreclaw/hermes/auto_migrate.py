@@ -316,15 +316,6 @@ class ReplacePreservation:
     stamp: str
 
 
-def _unique_stamp() -> str:
-    now = time.time()
-    ms = int((now % 1) * 1000)
-    return (
-        time.strftime("%Y%m%dT%H%M%S", time.gmtime(now))
-        + f"{ms:03d}Z-{secrets.token_hex(3)}"
-    )
-
-
 def preserve_credentials_before_replace() -> Optional[ReplacePreservation]:
     """Copy the outgoing account's ``credentials.json`` to
     ``credentials.json.replaced-<UTC>`` before a user-confirmed replacement
@@ -343,25 +334,21 @@ def preserve_credentials_before_replace() -> Optional[ReplacePreservation]:
     ``OSError`` if the copy cannot be made, so the caller fails the pairing
     rather than overwrite unpreserved files.
     """
-    from totalreclaw.credential_provider import get_credential_provider
+    from totalreclaw.credential_provider import (
+        copy_file_aside,
+        get_credential_provider,
+        unique_stamp,
+    )
 
     if get_credential_provider().mode != "file":
         return None
 
     creds_path = _credentials_path()
-    stamp = _unique_stamp()
+    stamp = unique_stamp()
     dest: Optional[Path] = None
 
     if creds_path.exists():
-        dest = creds_path.parent / f"{creds_path.name}.replaced-{stamp}"
-        data = creds_path.read_bytes()
-        fd = os.open(str(dest), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        with os.fdopen(fd, "wb") as f:
-            os.fchmod(f.fileno(), 0o600)  # os.open's mode is umask-masked
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        del data
+        dest = copy_file_aside(creds_path, creds_path.read_bytes(), f"replaced-{stamp}")
         logger.info("pair replace: kept the previous credentials at %s", dest)
     return ReplacePreservation(copy_path=dest, stamp=stamp)
 

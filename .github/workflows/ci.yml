@@ -161,6 +161,15 @@ jobs:
       - name: Install and test
         run: cd client && rm -f package-lock.json && npm install --legacy-peer-deps && npm test -- --forceExit --shard=${{ matrix.shard }}
 
+      - name: Call test on the lowest allowed viem
+        if: matrix.shard == '1/2'
+        working-directory: client
+        run: |
+          min="$(node -p "require('./package.json').dependencies.viem.replace('^', '')")"
+          npm install --no-save --legacy-peer-deps "viem@$min"
+          test "$(node -p "require('./node_modules/viem/package.json').version")" = "$min"
+          npx jest tests/userop-built-call.test.ts --forceExit
+
   app-tests:
     name: Web App Tests (Vitest)
     needs: changes
@@ -273,6 +282,14 @@ jobs:
       - name: Install, build, and test
         run: cd mcp && rm -f package-lock.json && npm install --legacy-peer-deps && npm run build && npm test
 
+      - name: Call test on the lowest allowed viem
+        working-directory: mcp
+        run: |
+          min="$(node -p "require('./package.json').dependencies.viem.replace('^', '')")"
+          npm install --no-save --legacy-peer-deps "viem@$min"
+          test "$(node -p "require('./node_modules/viem/package.json').version")" = "$min"
+          npx jest tests/userop-built-call.test.ts --forceExit
+
   mcpb-bundle:
     # One-click install packaging: build the .mcpb bundle (one platform) from the
     # freshly built mcp/dist, run `mcpb validate` (inside the build script), assemble
@@ -365,6 +382,14 @@ jobs:
         run: |
           python3 tests/parity/fixtures/generate-same-fact-judge-v1.py
           git diff --exit-code -- tests/parity/fixtures/same-fact-judge-v1.json
+      - name: Sealed local file fixture is reproducible from the independent generator (#945)
+        run: |
+          python3 tests/parity/fixtures/generate-local-file-v1.py
+          git diff --exit-code -- tests/parity/fixtures/local-file-v1.json
+      - name: Recalled-memory wrapper fixture matches its generator (#924)
+        run: |
+          python3 tests/parity/fixtures/generate-recall-block-v1.py
+          git diff --exit-code -- tests/parity/fixtures/recall-block-v1.json
       - name: Run tests
         run: cd rust/totalreclaw-core && cargo test
 
@@ -402,6 +427,23 @@ jobs:
         run: cd python && python -m pytest ../tests/parity/test_fact_ids_parity.py -v -p no:cacheprovider
       - name: Query stop-word filter — PyO3 parity
         run: cd python && python -m pytest ../tests/parity/test_query_blind_indices_parity.py -v -p no:cacheprovider
+      - name: Phrase errors hold no part of the phrase — PyO3 (#926)
+        run: cd python && python -m pytest ../tests/parity/test_phrase_error_text.py -v -p no:cacheprovider
+      - name: Phrase status and unchanged derivation — PyO3 parity (#926, #944)
+        run: cd python && python -m pytest ../tests/parity/test_phrase_status_parity.py -v -p no:cacheprovider
+      - name: Phrase status fixtures are reproducible from the independent generator (#926)
+        run: |
+          python -m venv /tmp/phrase-generator
+          /tmp/phrase-generator/bin/pip install --only-binary :all: -r tests/parity/fixtures/requirements-phrase-generator.txt
+          /tmp/phrase-generator/bin/python tests/parity/fixtures/generate-phrase-status-v1.py
+          git diff --exit-code -- tests/parity/fixtures/phrase-status-v1.json tests/parity/fixtures/phrase-canonical-v1.json
+      - name: Sealed local files — PyO3 parity (#945)
+        run: cd python && python -m pytest ../tests/parity/test_local_file_parity.py -v -p no:cacheprovider
+
+      - name: Complete-forget vectors — PyO3 parity (#934)
+        run: cd python && python -m pytest ../tests/parity/test_forget_sweep_parity.py -v -p no:cacheprovider
+      - name: Recalled memories marked as data — PyO3 parity (#924)
+        run: cd python && python -m pytest ../tests/parity/test_recall_block_parity.py -v -p no:cacheprovider
       # Hermes runs its own bundled Python 3.14. Install the client there with
       # --only-binary :all:, reusing the abi3 core wheel built above, so any
       # dependency (core included) that would need a compiler on 3.14 fails
@@ -488,8 +530,25 @@ jobs:
         run: cd tests/parity && npx tsx keyed-blind-indices-parity.test.ts
       - name: Query stop-word filter — WASM parity
         run: cd tests/parity && npx tsx query-blind-indices-parity.test.ts
+      - name: Phrase errors hold no part of the phrase — WASM (#926)
+        run: cd tests/parity && npx tsx phrase-error-text.test.ts
+      - name: Phrase status and unchanged derivation — WASM parity (#926, #944)
+        run: cd tests/parity && npx tsx phrase-status-parity.test.ts
+      # Without this, a PR could change a derivation and the frozen fixture
+      # together and stay green. The script checks the tarball's npm integrity.
+      - name: Frozen derivation fixture comes from the published core 2.8.0 (#926)
+        run: |
+          npm pack @totalreclaw/core@2.8.0 --pack-destination "$RUNNER_TEMP"
+          node tests/parity/fixtures/capture-phrase-derivation-frozen-v1.mjs "$RUNNER_TEMP/totalreclaw-core-2.8.0.tgz"
+          git diff --exit-code -- tests/parity/fixtures/phrase-derivation-frozen-v1.json
+      - name: Sealed local files — WASM parity (#945)
+        run: cd tests/parity && npx tsx local-file-parity.test.ts
       - name: Forget-guard parity (TS/WASM side, internal#605)
         run: cd tests/parity && npx tsx forget-guard-parity.test.ts
+      - name: Complete-forget vectors — WASM parity (#934)
+        run: cd tests/parity && npx tsx forget-sweep-parity.test.ts
+      - name: Recalled memories marked as data — WASM parity (#924)
+        run: cd tests/parity && npx tsx recall-block-parity.test.ts
       - name: Topical dedup-context parity (TS/WASM side, PRD-04 DEP-3)
         run: cd tests/parity && npx tsx dedup-context-parity.test.ts
       - name: Store-time write gate parity (TS/WASM side)
