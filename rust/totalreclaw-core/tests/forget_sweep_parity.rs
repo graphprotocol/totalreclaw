@@ -326,6 +326,70 @@ fn many_rows_and_a_full_ledger_stay_fast() {
 }
 
 #[test]
+fn a_plan_over_odd_rows_does_not_panic() {
+    let deep = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
+    let summary = |rest: &str| format!(r#"{{"type":"summary","source":"derived",{rest}}}"#);
+    let blobs = [
+        String::new(),
+        "{".into(),
+        "null".into(),
+        "[]".into(),
+        deep.clone(),
+        summary(r#""text":5"#),
+        summary(r#""text":" ""#),
+        summary(r#""text":"\ud83d""#),
+        summary(r#""text":"x","superseded_by":7,"metadata":7"#),
+        summary(r#""text":"x","superseded_by":"","metadata":{"session_summary":[1]}"#),
+        summary(r#""text":"x","superseded_by":":","metadata":{"session_summary":"...","agent_name":5}"#),
+        summary(&format!(r#""text":"User is {SECRET}","metadata":{{"session_summary":""}}"#)),
+        summary(&format!(r#""text":"x","metadata":{{"k":{deep}}}"#)),
+    ];
+    for target in [format!("User is {SECRET}"), "...".into(), "User is 36".into(), "\u{1F600}".into()] {
+        let target = entries(&json!([{"id": "t", "text": target}])).remove(0);
+        for active in [true, false] {
+            for cosine in [None, Some(f64::NAN), Some(f64::INFINITY), Some(-2.0), Some(1.0)] {
+                let rows: Vec<fs::SweepRow> = blobs
+                    .iter()
+                    .enumerate()
+                    .map(|(n, blob)| fs::SweepRow {
+                        id: format!("r{n}"),
+                        blob: blob.clone(),
+                        cosine,
+                    })
+                    .collect();
+                fs::plan_forget_sweep(&target, active, &rows).unwrap();
+            }
+        }
+    }
+}
+
+/// No time limit: a loaded machine must not fail it.
+#[test]
+fn a_plan_over_ten_thousand_rows() {
+    let target = json!({"id": "t", "text": "User is allergic to peanuts"}).to_string();
+    let rows: Vec<Value> = (0..10_000)
+        .map(|n| {
+            let blob = match n {
+                7 => json!({"text": "User is allergic to peanuts. We booked a hotel.",
+                    "type": "summary", "source": "derived"}),
+                8 => json!({"text": "Safe food for the peanut allergy", "type": "summary", "source": "derived"}),
+                _ if n % 10 == 0 => json!({"text": format!("Trip plan {n}"), "type": "summary",
+                    "source": "derived", "metadata": {"topics_discussed": ["hotel", "food"]}}),
+                _ => json!({"text": format!("User keeps box {n} in the shed")}),
+            };
+            json!({"id": format!("r{n}"), "blob": blob.to_string(), "cosine": if n == 8 { 0.7 } else { 0.1 }})
+        })
+        .collect();
+    let plan = parse(fs::plan_forget_sweep_json(&target, true, &json!(rows).to_string()).unwrap());
+    let ids = |key: &str| -> Vec<&str> {
+        plan[key].as_array().unwrap().iter().map(|r| s(&r["id"])).collect()
+    };
+    assert_eq!(ids("rewrite"), ["r7"]);
+    assert_eq!(ids("remaining"), ["r8"]);
+    assert_eq!(plan["tombstone"], json!(["t"]));
+}
+
+#[test]
 fn a_duplicate_row_is_planned_once() {
     let e = secret_entries().remove(0);
     let row = fs::SweepRow {

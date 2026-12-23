@@ -16,6 +16,8 @@
  * Messages API. No external dependencies — uses native fetch().
  */
 
+import { llmErrorLabel } from './llm-error-label.js';
+
 import { EXTRACTION_CONFIG as CONFIG } from './config.js';
 
 // ---------------------------------------------------------------------------
@@ -607,8 +609,8 @@ export const DEFAULT_RETRY_BUDGET_MS: number = CONFIG.llmRetryBudgetMs;
 export class LLMUpstreamOutageError extends Error {
   readonly attempts: number;
   readonly lastStatus?: number;
-  constructor(message: string, attempts: number, lastStatus?: number) {
-    super(message);
+  constructor(message: string, attempts: number, lastStatus?: number, cause?: unknown) {
+    super(message, cause === undefined ? undefined : { cause });
     this.name = 'LLMUpstreamOutageError';
     this.attempts = attempts;
     this.lastStatus = lastStatus;
@@ -695,9 +697,9 @@ export async function chatCompletion(
   let longWaits = 0;
   const logger = options?.logger;
   // Also seen by callers that pass no logger.
-  const warn = (message: string): void => {
-    if (logger?.warn) logger.warn(`chatCompletion: ${message}`);
-    else console.warn(`TotalReclaw: ${message}`);
+  const warn = (text: string): void => {
+    if (logger?.warn) logger.warn(`chatCompletion: ${text}`);
+    else console.warn(`TotalReclaw: ${text}`);
   };
 
   // We mutate `activeConfig.baseUrl` in the zai fallback branch so the
@@ -770,7 +772,7 @@ export async function chatCompletion(
         // Fail-fast OR last attempt — rethrow.
         if (attempt > 1 || !retryable) {
           if (retryable) {
-            logger?.warn?.(`chatCompletion: giving up after ${attempt} attempts: ${msg.slice(0, 200)}`);
+            logger?.warn?.(`chatCompletion: giving up after ${attempt} attempts: ${llmErrorLabel(err)}`);
           }
           // Structured outage error when the retryable error budget is
           // fully exhausted — lets downstream recognize vs bail silently.
@@ -779,6 +781,7 @@ export async function chatCompletion(
               `LLM upstream outage after ${attempt} attempts: ${msg.slice(0, 200)}`,
               attempt,
               lastStatus,
+              err,
             );
           }
         }
@@ -789,12 +792,13 @@ export async function chatCompletion(
       const delayMs = baseDelayMs * Math.pow(2, attempt - 1);
       if (cumulativeDelayMs + delayMs > budgetMs) {
         logger?.warn?.(
-          `chatCompletion: retry budget exhausted (${cumulativeDelayMs}ms used + ${delayMs}ms next > ${budgetMs}ms budget); surfacing outage after ${attempt} attempts: ${msg.slice(0, 160)}`,
+          `chatCompletion: retry budget exhausted (${cumulativeDelayMs}ms used + ${delayMs}ms next > ${budgetMs}ms budget); surfacing outage after ${attempt} attempts: ${llmErrorLabel(err)}`,
         );
         throw new LLMUpstreamOutageError(
           `LLM upstream outage (budget ${budgetMs}ms exhausted after ${attempt} attempts): ${msg.slice(0, 200)}`,
           attempt,
           lastStatus,
+          err,
         );
       }
       cumulativeDelayMs += delayMs;
@@ -803,11 +807,11 @@ export async function chatCompletion(
       // outages; subsequent retries are DEBUG (debounced per outage).
       if (attempt === 1) {
         logger?.info?.(
-          `chatCompletion: retrying after transient failure (attempt ${attempt}/${attempts}, wait ${delayMs}ms): ${msg.slice(0, 160)}`,
+          `chatCompletion: retrying after transient failure (attempt ${attempt}/${attempts}, wait ${delayMs}ms): ${llmErrorLabel(err)}`,
         );
       } else {
         logger?.debug?.(
-          `chatCompletion: retry attempt ${attempt}/${attempts} (wait ${delayMs}ms): ${msg.slice(0, 160)}`,
+          `chatCompletion: retry attempt ${attempt}/${attempts} (wait ${delayMs}ms): ${llmErrorLabel(err)}`,
         );
       }
       await new Promise((resolve) => setTimeout(resolve, delayMs));
@@ -963,7 +967,7 @@ async function chatCompletionOpenAI(
   } catch (err) {
     if (err instanceof LLMTruncatedError) throw err;
     const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(`LLM call failed: ${msg}`);
+    throw new Error(`LLM call failed: ${msg}`, { cause: err });
   }
 }
 
@@ -1049,7 +1053,7 @@ async function chatCompletionAnthropic(
   } catch (err) {
     if (err instanceof LLMTruncatedError) throw err;
     const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(`LLM call failed: ${msg}`);
+    throw new Error(`LLM call failed: ${msg}`, { cause: err });
   }
 }
 

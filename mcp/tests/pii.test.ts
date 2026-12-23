@@ -257,6 +257,96 @@ describe('handleRemember (self-hosted) block-and-tell', () => {
   });
 });
 
+describe('every stored field is checked, not only the text', () => {
+  const REASON_TEXT = 'User pays by card at the market';
+  const REASON = `the card is ${CARD}`;
+  const later = () => advanceClock(pii.CONFIRM_TOKEN_MIN_AGE_MS + 1000);
+
+  test('each field, and text and reason together', () => {
+    expect(pii.memoryDecision({ text: 'User moved', reasoning: 'closer to work' }).decision).toBe('allow');
+    expect(pii.memoryDecision({ text: REASON_TEXT, reasoning: REASON }).category).toBe('payment_card');
+    // Only the two together give the value away.
+    expect(pii.memoryDecision({ text: "User's PIN code", reasoning: '4821' }).category).toBe('password');
+    expect(pii.memoryDecision({ text: 'User has a form', others: [undefined, CARD] }).category).toBe('payment_card');
+    expect(pii.memoryDecision({ text: 'User has a form', reasoning: 'number 123-45-6789' }).decision).toBe('flag');
+  });
+
+  test('automatic extraction drops the fact', () => {
+    const clean = { text: CLEAN_TEXT, reasoning: 'moved to Porto' };
+    expect(pii.filterForAutoExtraction([
+      { text: REASON_TEXT, reasoning: REASON },
+      { text: 'User has a form', reasoning: 'number 123-45-6789' },
+      clean,
+    ])).toEqual({ kept: [clean], droppedCategories: ['payment_card', 'government_id'] });
+  });
+
+  test.each([
+    ['top level', { fact: REASON_TEXT, reasoning: REASON }],
+    ['metadata', { fact: REASON_TEXT, metadata: { reasoning: REASON } }],
+    ['type', { fact: REASON_TEXT, metadata: { type: CARD } }],
+    ['scope', { fact: REASON_TEXT, scope: CARD }],
+  ])('explicit save asks, then stores after the confirmation (%s)', async (_name, args) => {
+    const first = parse(await handleRemember(ctx, args));
+    expect(first).toMatchObject({ stored: false, blocked: 'sensitive', category: 'payment_card' });
+    expect(String(first.next_step).endsWith(pii.REASON_NEXT_STEP)).toBe(true);
+    expect(mockRemember).not.toHaveBeenCalled();
+    expect(loggedText()).not.toContain(CARD);
+    later();
+    const out = parse(await handleRemember(ctx, { ...args, allow_sensitive: true, confirm_token: first.confirm_token }));
+    expect(out).toMatchObject({ success: true, action: 'created' });
+  });
+
+  test('batch: the fact with the blocked reason is reported, the rest are stored', async () => {
+    const out = parse(await handleRemember(ctx, { facts: [{ text: REASON_TEXT, reasoning: REASON }, { text: CLEAN_TEXT }] }));
+    const results = out.results as Array<Record<string, unknown>>;
+    expect(results[0]).toMatchObject({ success: false, blocked: 'sensitive', category: 'payment_card' });
+    expect(mockRemember.mock.calls.map((c) => c[0])).toEqual([CLEAN_TEXT]);
+  });
+
+  test('a yes covers the blocked field: that reason only, and any harmless one', () => {
+    const store = new pii.ConfirmationStore();
+    const ask = (m: Parameters<typeof pii.screenExplicit>[0], token?: string) =>
+      pii.screenExplicit(m, token !== undefined, token, store).notice;
+    const reason = ask({ text: REASON_TEXT, reasoning: REASON })!;
+    const text = ask({ text: CARD_TEXT, reasoning: 'they asked' })!;
+    expect(text.next_step).not.toContain(pii.REASON_NEXT_STEP);
+    later();
+    expect(ask({ text: REASON_TEXT, reasoning: 'the card is 5555 5555 5555 4444' }, reason.confirm_token)).not.toBeNull();
+    expect(ask({ text: CARD_TEXT }, text.confirm_token)).toBeNull();
+    // Both blocked: the yes covers both, not only the first.
+    const both = ask({ text: CARD_TEXT, reasoning: REASON })!;
+    later();
+    expect(ask({ text: CARD_TEXT, reasoning: 'the card is 5555 5555 5555 4444' }, both.confirm_token)).not.toBeNull();
+  });
+
+  test('two categories are both named in one question', () => {
+    const store = new pii.ConfirmationStore();
+    const m = { text: CARD_TEXT, reasoning: "User's PIN code is 4821" };
+    const notice = pii.screenExplicit(m, false, undefined, store).notice!;
+    expect(notice.category).toBe('payment_card, password');
+    for (const t of [m.text, m.reasoning]) expect(notice.message).toContain(pii.piiDecision(t).message);
+    later();
+    expect(pii.screenExplicit(m, true, notice.confirm_token, store).notice).toBeNull();
+  });
+
+  test('the reason is also read next to a text that is already blocked', () => {
+    const store = new pii.ConfirmationStore();
+    const m = { text: `${CARD_TEXT}. Also my PIN code`, reasoning: '4821' };
+    const cardOnly = pii.screenExplicit({ ...m, reasoning: 'ok' }, false, undefined, store).notice!;
+    expect(cardOnly.category).toBe('payment_card');
+    later();
+    const both = pii.screenExplicit(m, true, cardOnly.confirm_token, store).notice!;
+    expect(both.category).toBe('payment_card, password');
+    later();
+    expect(pii.screenExplicit(m, true, both.confirm_token, store).notice).toBeNull();
+  });
+
+  test('the managed handler checks the whole item', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.ts'), 'utf-8');
+    expect(src).toContain('screenExplicit(item, allowSensitive, confirmToken)');
+  });
+});
+
 describe('trajectory poller stores only allow verdicts', () => {
   test('a block-verdict fact never reaches persistFacts', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-pii-poller-'));
@@ -289,8 +379,10 @@ describe('trajectory poller stores only allow verdicts', () => {
           runExtraction: async () => [
             { text: CLEAN_TEXT, importance: 8 },
             { text: CARD_TEXT, importance: 9 },
+            { text: 'User pays by card', reasoning: `the card is ${CARD}`, importance: 9 },
           ],
           filterByImportance: (facts) => ({ kept: facts, dropped: 0 }),
+          isStored: async () => false,
           persistFacts: async (facts) => {
             persisted.push(...(facts as Array<{ text: string }>));
             return facts.length;

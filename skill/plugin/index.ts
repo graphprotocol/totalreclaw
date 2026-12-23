@@ -118,6 +118,7 @@ import { rerank, detectQueryIntent, INTENT_WEIGHTS, type RerankerCandidate } fro
 import { deduplicateBatch } from './extraction/semantic-dedup.js';
 import { blobIsPinned, countStoredFacts } from './extraction/write-gate.js';
 import { JudgeCycle, pluginJudgeComplete } from './extraction/same-fact-judge.js';
+import { llmErrorLabel } from './llm/llm-error-label.js';
 import { errLabel, planFactWrite, resolveReplacements, type FactPlan } from './extraction/store-plan.js';
 import { gateExplicitSave, type ReplaceLookup } from './memory/explicit-gate.js';
 import { buildReplaceLookup } from './memory/replace-lookup.js';
@@ -156,6 +157,7 @@ import {
 } from './digest/digest-sync.js';
 import {
   detectAndResolveContradictions,
+  sealDecisionLog,
   runWeightTuningLoop,
   type ResolutionDecision as ContradictionDecision,
 } from './contradiction/contradiction-sync.js';
@@ -171,6 +173,7 @@ import {
   type NonInteractiveOnboardResult,
 } from './pairing/onboarding-cli.js';
 import { createOncePerRun, recallQuery, type PromptBuildEvent, keepNoticesUnlessDelivered, HOOK_BUDGET_MS, isFirstTurn, withDigest } from './memory/prompt-build.js';
+import { recallBlock, digestBlock } from './memory/recall-block.js';
 import { buildNativeStore } from './memory/native-store.js';
 import { buildNativeCurate } from './memory/curation-runtime.js';
 import { buildNativeForget } from './memory/forget-runtime.js';
@@ -696,6 +699,8 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
   authKeyHex = keys.authKey.toString('hex');
   encryptionKey = keys.encryptionKey;
   dedupKey = keys.dedupKey;
+  // Rows an older release left readable in the decision log (#1020).
+  sealDecisionLog(encryptionKey, (line) => logger.warn(line));
 
   // Cache credentials for lazy LSH seed derivation
   masterPasswordCache = masterPassword;
@@ -4032,7 +4037,7 @@ const plugin = {
                 });
                 if (injectResult.promptText) {
                   api.logger.info(`Digest injection: state=${injectResult.state}`);
-                  addDigest(`## Your Memory\n\n${injectResult.promptText}`);
+                  addDigest(digestBlock(getSmartImportWasm(), injectResult.promptText));
                 }
               } catch (err) {
                 // Never block session start on digest failure.
@@ -4167,10 +4172,8 @@ const plugin = {
                 created_at: m.createdAt ?? 0,
               };
             });
-            const contextString = getSmartImportWasm().formatRecallContext(
-              JSON.stringify(recallItems),
-              BigInt(Math.floor(Date.now() / 1000)),
-            );
+            const contextString = recallBlock(getSmartImportWasm(), recallItems);
+            if (!contextString) return undefined;
 
             return { prependContext: consumeBannerForPrepend() + contextString + welcomeBack + billingWarning };
           }
@@ -4275,10 +4278,8 @@ const plugin = {
             text: m.text,
             created_at: m.createdAt ?? 0,
           }));
-          const contextString = getSmartImportWasm().formatRecallContext(
-            JSON.stringify(srvRecallItems),
-            BigInt(Math.floor(Date.now() / 1000)),
-          );
+          const contextString = recallBlock(getSmartImportWasm(), srvRecallItems);
+          if (!contextString) return undefined;
 
           return { prependContext: consumeBannerForPrepend() + contextString + welcomeBack + billingWarning };
         } catch (err: unknown) {
@@ -4396,8 +4397,7 @@ const plugin = {
             turnsSinceLastExtraction = 0;
           }
         } catch (err: unknown) {
-          const message = err instanceof Error ? err.message : String(err);
-          api.logger.error(`agent_end extraction failed: ${message}`);
+          api.logger.error(`agent_end extraction failed: ${llmErrorLabel(err)}`);
           // Re-assert MEMORY.md header even on failure — last line of defense.
           ensureMemoryHeader(api.logger);
         }
@@ -4460,11 +4460,10 @@ const plugin = {
               api.logger.info('Session Crystal stored');
             }
           } catch (debriefErr: unknown) {
-            api.logger.warn(`before_compaction Crystal failed: ${debriefErr instanceof Error ? debriefErr.message : String(debriefErr)}`);
+            api.logger.warn(`before_compaction Crystal failed: ${llmErrorLabel(debriefErr)}`);
           }
         } catch (err: unknown) {
-          const message = err instanceof Error ? err.message : String(err);
-          api.logger.warn(`before_compaction extraction failed: ${message}`);
+          api.logger.warn(`before_compaction extraction failed: ${llmErrorLabel(err)}`);
         }
       },
       { priority: 5 },
@@ -4523,11 +4522,10 @@ const plugin = {
               api.logger.info('Session Crystal stored');
             }
           } catch (debriefErr: unknown) {
-            api.logger.warn(`before_reset Crystal failed: ${debriefErr instanceof Error ? debriefErr.message : String(debriefErr)}`);
+            api.logger.warn(`before_reset Crystal failed: ${llmErrorLabel(debriefErr)}`);
           }
         } catch (err: unknown) {
-          const message = err instanceof Error ? err.message : String(err);
-          api.logger.warn(`before_reset extraction failed: ${message}`);
+          api.logger.warn(`before_reset extraction failed: ${llmErrorLabel(err)}`);
         }
       },
       { priority: 5 },

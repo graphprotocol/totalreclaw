@@ -34,6 +34,7 @@ import {
   type ResolutionDecision,
 } from './contradiction-sync.js';
 import { computeEntityTrapdoor } from '../extraction/claims-helper.js';
+import { decrypt } from '../crypto/vault-crypto.js';
 
 let passed = 0;
 let failed = 0;
@@ -1297,11 +1298,12 @@ function makeVimVsVsCodeCandidate(): CandidateClaim {
     const row = JSON.parse(lastLine) as DecisionLogEntry;
     assert(row.action === 'supersede_existing', 'loser-json: log row is supersede');
     assert(
-      typeof row.loser_claim_json === 'string' && row.loser_claim_json.length > 0,
-      'loser-json: loser_claim_json field is present + non-empty',
+      typeof row.loser_claim_enc === 'string' && row.loser_claim_enc.length > 0,
+      'loser-json: loser_claim_enc field is present + non-empty',
     );
+    assert(!log.includes('I use Vim') && !('loser_claim_json' in row), 'loser-json: no readable text in the log');
 
-    const recoveredClaim = JSON.parse(row.loser_claim_json!) as CanonicalClaim;
+    const recoveredClaim = JSON.parse(decrypt(row.loser_claim_enc!, Buffer.alloc(32))) as CanonicalClaim;
     assertEq(
       recoveredClaim.t,
       'I use Vim as my primary editor for everything',
@@ -1398,13 +1400,19 @@ function makeVimVsVsCodeCandidate(): CandidateClaim {
   }
 }
 
+// A row as an older release wrote it, with the claim readable.
+function appendOldRow(row: DecisionLogEntry): void {
+  fs.mkdirSync(path.dirname(decisionsLogPath()), { recursive: true });
+  fs.appendFileSync(decisionsLogPath(), `${JSON.stringify(row)}\n`);
+}
+
 // findLoserClaimInDecisionLog: returns the loser claim when a matching
 // supersede row exists in decisions.jsonl.
 {
   const tmp = setupTempStateDir('find-loser-happy');
   try {
     const loserText = 'I use Neovim daily';
-    await appendDecisionLog({
+    appendOldRow({
       ts: 1_777_000_000,
       entity_id: 'editor',
       new_claim_id: 'new-vscode-id',
@@ -1445,7 +1453,7 @@ function makeVimVsVsCodeCandidate(): CandidateClaim {
 {
   const tmp = setupTempStateDir('find-loser-none');
   try {
-    await appendDecisionLog({
+    appendOldRow({
       ts: 1_777_000_000,
       entity_id: 'editor',
       new_claim_id: 'new-vscode-id',
@@ -1468,7 +1476,7 @@ function makeVimVsVsCodeCandidate(): CandidateClaim {
 {
   const tmp = setupTempStateDir('find-loser-skip-tie');
   try {
-    await appendDecisionLog({
+    appendOldRow({
       ts: 1_777_000_000,
       entity_id: 'database',
       new_claim_id: 'new-duckdb',
@@ -1493,7 +1501,7 @@ function makeVimVsVsCodeCandidate(): CandidateClaim {
 {
   const tmp = setupTempStateDir('find-loser-pre-2-1');
   try {
-    await appendDecisionLog({
+    appendOldRow({
       ts: 1_777_000_000,
       entity_id: 'editor',
       new_claim_id: 'new-id',
@@ -1519,7 +1527,7 @@ function makeVimVsVsCodeCandidate(): CandidateClaim {
 {
   const tmp = setupTempStateDir('find-loser-most-recent');
   try {
-    await appendDecisionLog({
+    appendOldRow({
       ts: 1_776_000_000,
       entity_id: 'editor',
       new_claim_id: 'first-new',
@@ -1530,7 +1538,7 @@ function makeVimVsVsCodeCandidate(): CandidateClaim {
       loser_claim_json: '{"t":"first version","c":"pref","cf":0.9,"i":7,"sa":"a","ea":"b"}',
       mode: 'active',
     });
-    await appendDecisionLog({
+    appendOldRow({
       ts: 1_777_000_000,
       entity_id: 'editor',
       new_claim_id: 'second-new',

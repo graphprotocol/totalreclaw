@@ -5,12 +5,16 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createForgetOp, guardCuration, type ForgetOpDeps } from './forget-op.js';
 import { RecentWrites } from '../forget/recent-writes.js';
 import { pinConfirmations } from './pin-confirm.js';
 import type { FactPayload } from '../subgraph/subgraph-store.js';
 
+// A forget also cleans the decision log: never the developer's own one.
+process.env.TOTALRECLAW_STATE_DIR = mkdtempSync(join(tmpdir(), 'tr-forget-test-'));
 const core = createRequire(import.meta.url)('@totalreclaw/core');
 const OWNER = `0x${'ab'.repeat(20)}`;
 const SCUBA = 'User wants to get a scuba diving certification';
