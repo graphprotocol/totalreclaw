@@ -37,6 +37,14 @@ interface LocalFileCore {
   localFileVersion(data: Uint8Array): number | undefined;
 }
 
+/** Core refuses a whole list over one bad entry; drop it, or its bad vector. */
+const clean = <E extends ForgottenEntry>(e: E): E => {
+  if (e.embedding === undefined || (Array.isArray(e.embedding) && e.embedding.every(Number.isFinite))) return e;
+  const { embedding: _, ...rest } = e;
+  return rest as E;
+};
+const usable = (e: Saved) => !!e && typeof e.id === 'string' && typeof e.text === 'string';
+
 const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const missing = (err: unknown) => (err as NodeJS.ErrnoException)?.code === 'ENOENT';
 
@@ -48,6 +56,9 @@ export class SharedForgottenList extends ForgottenList {
   private changes = new Map<string, Saved | null>();
   private cache: { stamp: string; entries: Saved[] } = { stamp: '', entries: [] };
   private blocked = false;
+  /** Top-level keys of the file that this plugin does not know (Hermes adds some). */
+  private extra: Record<string, unknown> = {};
+  private changedInMemory = 0;
   /** Raised on each own write; part of the generation. */
   private writes = 0;
 
@@ -62,10 +73,10 @@ export class SharedForgottenList extends ForgottenList {
     return requireWasm('@totalreclaw/core') as LocalFileCore;
   }
 
-  private stamp(): string {
+  private stamp(path = this.path): string {
     try {
-      const s = statSync(this.path);
-      return `${s.mtimeMs}:${s.size}`;
+      const s = statSync(path);
+      return `${s.mtimeMs}:${s.size}:${s.ino}`;
     } catch (err) {
       if (missing(err)) return '-';
       throw err;
@@ -81,6 +92,7 @@ export class SharedForgottenList extends ForgottenList {
       if (stamp === '-') {
         this.blocked = false;
         this.cache = { stamp, entries: [] };
+        this.extra = {};
         return [];
       }
       data = readFileSync(this.path);
@@ -89,7 +101,9 @@ export class SharedForgottenList extends ForgottenList {
         const doc = JSON.parse(Buffer.from(plain).toString('utf8')) as { v?: number; entries?: Saved[] };
         if (doc.v !== 1 || !Array.isArray(doc.entries)) throw new Error('unknown shape');
         this.blocked = false;
-        this.cache = { stamp, entries: doc.entries.filter((e) => e && typeof e.id === 'string') };
+        const { v: _v, entries, ...extra } = doc;
+        this.extra = extra;
+        this.cache = { stamp, entries: entries!.filter(usable).map(clean) };
         return this.cache.entries;
       } catch {
         this.setAside(data);
@@ -114,9 +128,12 @@ export class SharedForgottenList extends ForgottenList {
       return;
     }
     const aside = `${this.path}.unreadable-${createHash('sha256').update(data).digest('hex').slice(0, 12)}`;
+    // Replaced meanwhile: the new file is read at the next call.
+    if (!this.fileBytes()?.equals(data)) return;
     chmodSync(this.path, 0o600);
     renameSync(this.path, aside);
     this.blocked = false;
+    this.extra = {};
     this.cache = { stamp: '-', entries: [] };
   }
 
@@ -172,12 +189,23 @@ export class SharedForgottenList extends ForgottenList {
         const entries = this.view();
         if (this.blocked) return false;
         const oldest = entries.length - EMBEDDED_MAX;
-        const kept = entries.map((e, i) => (i < oldest ? { id: e.id, text: e.text, at: e.at } : e));
+        const kept = entries.map((e, i) => {
+          if (i >= oldest) return e;
+          const { embedding: _, ...rest } = e;
+          return rest as Saved;
+        });
         const sealed = this.core().sealLocalFile(
-          this.key, ROLE, this.owner, Buffer.from(JSON.stringify({ v: 1, entries: kept }), 'utf8'),
+          this.key, ROLE, this.owner, Buffer.from(JSON.stringify({ v: 1, ...this.extra, entries: kept }), 'utf8'),
         );
         const tmp = `${this.path}.${randomBytes(8).toString('hex')}.tmp`;
-        writeFileSync(tmp, sealed, { mode: 0o600 });
+        try {
+          writeFileSync(tmp, sealed, { mode: 0o600 });
+        } catch (err) {
+          unlinkSync(tmp);
+          throw err;
+        }
+        // Taken before the rename: a file that replaces ours is then seen.
+        const stamp = this.stamp(tmp);
         // `view` sets an unreadable file aside, which leaves no file.
         const now = this.fileBytes();
         if (now !== null && (seen === null || !now.equals(seen))) {
@@ -186,7 +214,7 @@ export class SharedForgottenList extends ForgottenList {
         }
         renameSync(tmp, this.path);
         this.writes++;
-        this.cache = { stamp: this.stamp(), entries: kept };
+        this.cache = { stamp, entries: kept };
         for (const [id, change] of included) {
           if (this.changes.get(id) === change) this.changes.delete(id);
         }
@@ -229,23 +257,25 @@ export class SharedForgottenList extends ForgottenList {
     }
   }
 
-  /** When the file last changed, in ms; 0 without one. */
+  /** When the list last changed, in ms: the file, or a change not saved yet. */
   get changedAt(): number {
+    const unsaved = this.changes.size > 0 ? this.changedInMemory : 0;
     try {
-      return statSync(this.path).mtimeMs;
+      return Math.max(statSync(this.path).mtimeMs, unsaved);
     } catch {
-      return 0;
+      return unsaved;
     }
   }
 
   override add(entry: ForgottenEntry): boolean {
     if (this.get(entry.id)) return false;
-    this.changes.set(entry.id, {
+    this.changes.set(entry.id, clean({
       id: entry.id,
       text: entry.text,
       ...(entry.embedding?.length ? { embedding: entry.embedding } : {}),
       at: Math.floor(Date.now() / 1000),
-    });
+    }));
+    this.changedInMemory = Date.now();
     this.flush();
     return true;
   }
@@ -257,6 +287,7 @@ export class SharedForgottenList extends ForgottenList {
   override remove(id: string): void {
     if (!this.get(id)) return;
     this.changes.set(id, null);
+    this.changedInMemory = Date.now();
     this.flush();
   }
 

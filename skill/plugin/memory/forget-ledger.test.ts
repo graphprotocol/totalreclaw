@@ -72,6 +72,32 @@ const tests: Array<[string, () => void]> = [
     assert.equal(list.unsaved, false);
     assert.deepEqual(readdirSync(d).filter((n) => n.endsWith('.tmp')), []);
   }],
+  ['keys that Hermes adds are kept', () => {
+    const d = dir();
+    const doc = { v: 1, imported: 'abc', other: { n: 1 }, entries: [{ id: 'h', text: 'y', at: 1, more: true, embedding: [1] }] };
+    writeFileSync(file(d), core.sealLocalFile(KEY.toString('hex'), 'forget-ledger', EOA.toLowerCase(), Buffer.from(JSON.stringify(doc))));
+    const list = open(d);
+    list.add({ id: 'a', text: 'x' });
+    list.remove('a');
+    const saved = JSON.parse(Buffer.from(core.openLocalFile(KEY.toString('hex'), 'forget-ledger', EOA.toLowerCase(), readFileSync(file(d)))).toString());
+    assert.deepEqual(saved, doc);
+  }],
+  ['one bad entry or vector does not turn the check off', () => {
+    const d = dir();
+    const doc = { v: 1, entries: [{ id: 'n', text: null, at: 1 }, { id: 'h', text: 'y', at: 1, embedding: [null] }] };
+    writeFileSync(file(d), core.sealLocalFile(KEY.toString('hex'), 'forget-ledger', EOA.toLowerCase(), Buffer.from(JSON.stringify(doc))));
+    const list = open(d);
+    list.add({ id: 'a', text: 'x', embedding: [Number.NaN] });
+    assert.deepEqual(list.entries().map((e) => [e.id, e.embedding]), [['h', undefined], ['a', undefined]]);
+  }],
+  ['an unsaved change counts as a change', () => {
+    const d = dir();
+    const list = open(d);
+    writeFileSync(lock(d), '');
+    const before = Date.now();
+    list.add({ id: 'a', text: 'x' });
+    assert.ok(list.changedAt >= before);
+  }],
   ['a lock left behind is taken over', () => {
     const d = dir();
     writeFileSync(lock(d), '');

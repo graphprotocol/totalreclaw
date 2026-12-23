@@ -9,7 +9,8 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SharedForgottenList } from './forget-ledger.js';
-import { forgottenRow, guardedStore, writeGuard } from './forget-write-guard.js';
+import { forgottenRow, guardedStore, sendGuarded, writeGuard } from './forget-write-guard.js';
+import { RecentWrites } from '../forget/recent-writes.js';
 import { PluginHotCache } from './hot-cache-wrapper.js';
 import { maybeInjectDigest } from '../digest/digest-sync.js';
 import { buildDigestClaim } from '../extraction/claims-helper.js';
@@ -111,6 +112,73 @@ tests.push(['rows that state a forgotten fact are left out, and an older hot cac
   assert.equal(cache.clearIfOlderThan(0), false);
   assert.equal(cache.clearIfOlderThan(Date.now() + 60_000), true);
   assert.deepEqual(cache.getHotFacts(), []);
+}]);
+
+const sendable = (l: SharedForgottenList, exempt = false) => {
+  const guard = writeGuard(l, exempt);
+  const written = [{ id: 'p', encryptedBlob: 'aa', timestamp: new Date().toISOString(), decayScore: 1 }, { id: 's', encryptedBlob: 'bb', timestamp: new Date().toISOString(), decayScore: 1 }];
+  guard.queued('p', 0, 1, fact(PIZZA), null, '{}');
+  guard.queued('s', 1, 2, fact(SCUBA), null, '{}');
+  return { guard, payloads: ['pizza', 'scuba'], kinds: ['fact', 'fact'], written, owner: '0xowner', cache: new RecentWrites() };
+};
+
+tests.push(['rows being sent are listed for a forget until the receipt', async () => {
+  const s = sendable(list());
+  let during: string[] = [];
+  await sendGuarded({ ...s, submit: async (beforeSend) => {
+    beforeSend();
+    during = s.cache.pendingFor(s.owner).map((r) => r.id);
+    return { success: true };
+  } });
+  assert.deepEqual(during, ['p', 's']);
+  assert.deepEqual(s.cache.entriesFor(s.owner).map((r) => r.id), ['p', 's']);
+  assert.deepEqual(s.cache.pendingFor(s.owner), []);
+}]);
+
+tests.push(['a fact forgotten right before the send is taken out, and the rest is sent', async () => {
+  const l = list();
+  const s = sendable(l);
+  const sent: string[][] = [];
+  let first = true;
+  await sendGuarded({ ...s, submit: async (beforeSend) => {
+    if (first) { first = false; l.add({ id: 'x', text: SCUBA }); }
+    beforeSend();
+    sent.push([...s.payloads]);
+    return { success: true };
+  } });
+  assert.deepEqual(sent, [['pizza']]);
+  assert.deepEqual(s.cache.entriesFor(s.owner).map((r) => r.id), ['p']);
+}]);
+
+tests.push(['an explicit save is stopped by a forget made after it started, not before', async () => {
+  const before = sendable(list(SCUBA), true);
+  await sendGuarded({ ...before, submit: async (go) => { go(); return { success: true }; } });
+  assert.deepEqual(before.payloads, ['pizza', 'scuba']);
+  const l = list();
+  const after = sendable(l, true);
+  l.add({ id: 'x', text: SCUBA });
+  await sendGuarded({ ...after, submit: async (go) => { go(); return { success: true }; } });
+  assert.deepEqual(after.payloads, ['pizza']);
+}]);
+
+tests.push(['rows of a send without a receipt, or stored in part, stay listed as unsure', async () => {
+  for (const result of [{ success: false, txHash: '' }, { success: false, txHash: '0x1', batchSize: 1 }]) {
+    const s = sendable(list());
+    await sendGuarded({ ...s, submit: async (go) => { go(); return result; } });
+    assert.deepEqual(s.cache.pendingFor(s.owner).map((r) => r.id), ['p', 's']);
+  }
+}]);
+
+tests.push(['memory_save compares the vector too, and waits for the account first', async () => {
+  const l = list();
+  l.add({ id: 'a', text: SCUBA, embedding: [1, 0] });
+  let ready = false;
+  const store = guardedStore(async () => ({ ok: true, stored: 1, action: 'stored' }) as any, () => (ready ? l : null), {
+    ensureInit: async () => { ready = true; },
+    embed: async () => [1, 0],
+  });
+  const out = await store({ text: 'Wants scuba certification' } as any);
+  assert.equal(out.action, 'confirmation_required');
 }]);
 
 let failed = 0;

@@ -431,6 +431,7 @@ export async function fetchAllActiveClaims(
     if (isStubBlob(row.encryptedBlob)) continue;
     try {
       const decrypted = deps.decryptFromHex(row.encryptedBlob, encryptionKey);
+      if (deps.forgotten) await new Promise((r) => setImmediate(r)); // a long list is slow per row
       if (deps.forgotten?.(decrypted)) continue;
       const canonicalJson = getWasm().parseClaimOrLegacy(decrypted);
       const claim = JSON.parse(canonicalJson) as { c?: string };

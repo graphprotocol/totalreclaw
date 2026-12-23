@@ -122,7 +122,6 @@ import { planFactWrite, resolveReplacements, type FactPlan } from './extraction/
 import { gateExplicitSave, type ReplaceLookup } from './memory/explicit-gate.js';
 import { buildReplaceLookup } from './memory/replace-lookup.js';
 import { guardCuration, recentWrites } from './memory/forget-op.js';
-import { recordSubmittedPayloads } from './forget/recent-writes.js';
 import { startTrajectoryPoller, type ExtractedFactLike } from './subgraph/trajectory-poller.js';
 import {
   clusterFacts,
@@ -174,7 +173,7 @@ import { PluginHotCache, type HotFact } from './memory/hot-cache-wrapper.js';
 import { buildNativeStore } from './memory/native-store.js';
 import { buildNativeCurate } from './memory/curation-runtime.js';
 import { buildNativeForget } from './memory/forget-runtime.js';
-import { forgottenListFor, forgottenRow, guardedStore, writeGuard } from './memory/forget-write-guard.js';
+import { forgottenListFor, forgottenRow, guardedStore, sendGuarded, writeGuard } from './memory/forget-write-guard.js';
 import { pinConfirmations } from './memory/pin-confirm.js';
 import { CONFIG, setRecoveryPhraseOverride } from './config.js';
 import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.js';
@@ -2027,8 +2026,15 @@ async function storeExtractedFacts(
   if (pendingPayloads.length > 0 && isSubgraphMode()) {
     const batchConfig = { ...getSubgraphConfig(), authKeyHex: authKeyHex!, walletAddress: subgraphOwner ?? undefined };
     try {
-      const submitResult = await submitFactBatchOnChain(pendingPayloads, batchConfig);
-      recordSubmittedPayloads(recentWrites, subgraphOwner || userId!, written, submitResult);
+      const submitResult = await sendGuarded({
+        guard,
+        cache: recentWrites,
+        owner: subgraphOwner || userId!,
+        payloads: pendingPayloads,
+        kinds: payloadKinds,
+        written,
+        submit: (beforeSend) => submitFactBatchOnChain(pendingPayloads, batchConfig, { beforeSend }),
+      }) ?? { success: true, batchSize: 0, groupResults: [], errors: [] };
       // `batchSize` counts tombstones too; report the number of FACTS stored.
       stored += countStoredFacts({
         success: submitResult.success,
@@ -2530,7 +2536,10 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
         input,
       ),
   });
-  const store = guardedStore(saveTool, forgottenList);
+  const store = guardedStore(saveTool, forgottenList, {
+    ensureInit: () => ensureInitialized(logger),
+    embed: (text) => generateEmbedding(text),
+  });
 
   // -------------------------------------------------------------------
   // curate(): the CURATION closure (#573). Routes pin / unpin / retype /
@@ -4151,6 +4160,7 @@ const plugin = {
             // 5. Decrypt subgraph results and build reranker input.
             const rerankerCandidates: RerankerCandidate[] = [];
             const hookMetaMap = new Map<string, { importance: number; age: string; category?: string }>();
+            const recallForgot = forgottenRow(forgottenList()); // the subgraph may still list them
 
             for (const result of subgraphResults) {
               try {
@@ -4158,6 +4168,7 @@ const plugin = {
                 // Filter out digest infrastructure blobs — they have no user
                 // text and should never surface in recall results.
                 if (isDigestBlob(docJson)) continue;
+                if (recallForgot?.(docJson)) continue;
                 const doc = readClaimFromBlob(docJson);
 
                 let decryptedEmbedding: number[] | undefined;
