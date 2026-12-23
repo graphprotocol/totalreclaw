@@ -304,23 +304,42 @@ class RecentWriteLedger:
         self._lock = threading.Lock()
         self._entries: "OrderedDict[str, tuple[float, dict]]" = OrderedDict()
         self._forgotten: "OrderedDict[str, float]" = OrderedDict()
-        # Ids with a removal that was tried and not confirmed; oldest first.
-        self._unsure: "OrderedDict[str, None]" = OrderedDict()
+        # (replaced id, new text) -> the copy written for it; oldest first.
+        self._copies: "OrderedDict[tuple[str, str], str]" = OrderedDict()
 
-    def mark_removal_unsure(self, fact_id: str) -> None:
-        """A tombstone for ``fact_id`` is about to be sent. Until
-        :meth:`forget` confirms it, the fact may disappear at any time, also
-        while the vault still shows it. Kept for the life of the process: a
-        parked tombstone can be sent again much later."""
+    def note_copy(self, replaced_ids: Iterable[str], text: str, new_id: str) -> None:
+        """This process wrote ``new_id`` as ``text`` to replace ``replaced_ids``.
+        A repeat of that replacement uses this copy instead of writing another
+        one. Kept after the replacement is complete (reads may still show the
+        old fact) and dropped before a removal of the copy is sent. A ledger
+        belongs to one client, so to one account."""
+        wanted = normalize_fact_text(text)
+        if not new_id or not wanted:
+            return
         with self._lock:
-            self._unsure.pop(fact_id, None)
-            self._unsure[fact_id] = None
-            while len(self._unsure) > self._max:
-                self._unsure.popitem(last=False)
+            for old_id in replaced_ids:
+                self._copies.pop((old_id, wanted), None)
+                self._copies[(old_id, wanted)] = new_id
+            while len(self._copies) > self._max:
+                self._copies.popitem(last=False)
 
-    def removal_unsure(self, fact_id: str) -> bool:
+    def copy_for(self, replaced_ids: Iterable[str], text: str) -> Optional[str]:
+        wanted = normalize_fact_text(text)
         with self._lock:
-            return fact_id in self._unsure
+            for old_id in replaced_ids:
+                new_id = self._copies.get((old_id, wanted))
+                if new_id:
+                    return new_id
+        return None
+
+    def drop_copy(self, new_id: str) -> None:
+        with self._lock:
+            self._drop_notes(new_id)
+
+    def _drop_notes(self, new_id: str) -> None:
+        """Drop the notes whose copy is ``new_id``. Hold ``_lock``."""
+        for key in [k for k, v in self._copies.items() if v == new_id]:
+            del self._copies[key]
 
     def _prune(self, now: float) -> None:
         cutoff = now - self._ttl
@@ -361,7 +380,7 @@ class RecentWriteLedger:
             return
         now = self._clock()
         with self._lock:
-            self._unsure.pop(fact_id, None)
+            self._drop_notes(fact_id)
             self._entries.pop(fact_id, None)
             self._forgotten.pop(fact_id, None)
             self._forgotten[fact_id] = now
@@ -372,6 +391,7 @@ class RecentWriteLedger:
         and wrote ``new_id`` with the same text."""
         now = self._clock()
         with self._lock:
+            self._drop_notes(old_id)
             item = self._entries.pop(old_id, None)
             self._forgotten.pop(old_id, None)
             self._forgotten[old_id] = now

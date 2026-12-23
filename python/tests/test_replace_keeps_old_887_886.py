@@ -353,7 +353,7 @@ def test_a_not_found_write_in_the_ledger_is_not_taken_as_stored(stack):
 
 def test_a_failed_vault_read_is_not_taken_as_stored(stack):
     w, client, state = stack
-    ledger_for(client).record("landed-id", NEW_LINE, None)
+    ledger_for(client).note_copy([OLD_ID], NEW_LINE, "landed-id")
     client.get_fact_state = AsyncMock(side_effect=RuntimeError("reads down"))
     _mirror_replace(state)
     client.get_fact_state.assert_awaited()
@@ -389,7 +389,7 @@ async def test_unconfirmed_replaces_names_the_old_id_and_a_repeat_finishes_it(st
 @pytest.mark.asyncio
 async def test_already_stored_with_replaces_keeps_the_old_fact_until_the_vault_shows_the_new(stack):
     w, client, state = stack
-    ledger_for(client).record("landing-id", NEW_LINE, None)
+    ledger_for(client).note_copy([OLD_ID], NEW_LINE, "landing-id")
     out = json.loads(await tools.remember({"text": NEW_LINE, "replaces": OLD_ID}, state))
     _assert_kept_and_unconfirmed(out)
     client.forget.assert_not_awaited()
@@ -398,7 +398,7 @@ async def test_already_stored_with_replaces_keeps_the_old_fact_until_the_vault_s
 @pytest.mark.asyncio
 async def test_already_stored_with_replaces_and_a_failed_vault_read_removes_nothing(stack):
     w, client, state = stack
-    ledger_for(client).record("landed-id", NEW_LINE, None)
+    ledger_for(client).note_copy([OLD_ID], NEW_LINE, "landed-id")
     client.get_fact_state = AsyncMock(
         side_effect=[{"active": True, "pinned": False}, RuntimeError("reads down")]
     )
@@ -466,7 +466,7 @@ async def test_the_repeat_that_removes_the_old_fact_protects_the_new_one(stack, 
     w, client, state = stack
     curated: list = []
     monkeypatch.setattr(tools, "_record_curated", lambda fid, why: curated.append((fid, why)))
-    ledger_for(client).record("third-id", NEW_LINE, None)
+    ledger_for(client).note_copy([OLD_ID], NEW_LINE, "third-id")
     client.get_fact_state = AsyncMock(return_value={"active": True, "pinned": False})
     out = json.loads(await tools.remember({"text": NEW_LINE, "replaces": OLD_ID}, state))
     assert out["fact_id"] == "third-id" and out["replaced_fact_id"] == OLD_ID
@@ -607,9 +607,10 @@ def _vault(w: World, key: bytes, lag: float) -> dict[str, str]:
     return facts
 
 
+@pytest.mark.parametrize("between", ["same process", "restart", "second process"])
 @pytest.mark.parametrize("lag", [0, 30, 60, 120])
 def test_going_back_while_the_removal_is_unknown_never_empties_the_vault(
-    stack, monkeypatch, tmp_path, lag
+    stack, monkeypatch, tmp_path, lag, between
 ):
     """A is corrected to B, the removal of A has an unknown result, and the user
     goes back to A before the subgraph shows it. Whatever the timing, one of
@@ -622,35 +623,34 @@ def test_going_back_while_the_removal_is_unknown_never_empties_the_vault(
             w = World()
             VirtualClock(monkeypatch, w)
             _deploy(w)
-            client = TotalReclaw(mnemonic=TEST_MNEMONIC, wallet_address=SA)
-            client._ensure_address = AsyncMock()
-            client._ensure_registered = AsyncMock()
-            client._ensure_chain_id = AsyncMock(return_value=100)
-            client._chain_id_resolved, client._chain_id = True, 100
-            client._relay._relay_url = "http://relay.test"
-            key = client._keys.encryption_key
+            def new_client(w=w):
+                client = TotalReclaw(mnemonic=TEST_MNEMONIC, wallet_address=SA)
+                client._ensure_address = AsyncMock()
+                client._ensure_registered = AsyncMock()
+                client._ensure_chain_id = AsyncMock(return_value=100)
+                client._chain_id_resolved, client._chain_id = True, 100
+                client._relay._relay_url = "http://relay.test"
+                key = client._keys.encryption_key
+                def active(w=w, key=key):
+                    return _vault(w, key, lag)
+                async def recall(*a, active=active, **k):
+                    return [RerankerResult(id=i, text=t, cosine_sim=0.9) for i, t in active().items()]
+                async def state_of(fact_id, active=active):
+                    return {"active": fact_id in active(), "pinned": False}
+                async def confirmed(fact_id, relay, *, owner, expect="active", w=w, active=active, **k):
+                    for _ in range(8):
+                        if (fact_id in active()) is (expect == "active"):
+                            return True
+                        w.advance(4)
+                    return False
+                client.recall = recall
+                client.fetch_recent_facts = AsyncMock(return_value=[])
+                client.get_fact_pin_status = AsyncMock(return_value=False)
+                client.get_fact_state = state_of
+                monkeypatch.setattr("totalreclaw.confirm_indexed.confirm_indexed", confirmed)
+                return client, active
 
-            def active(w=w, key=key):
-                return _vault(w, key, lag)
-
-            async def recall(*a, active=active, **k):
-                return [RerankerResult(id=i, text=t, cosine_sim=0.9) for i, t in active().items()]
-
-            async def state_of(fact_id, active=active):
-                return {"active": fact_id in active(), "pinned": False}
-
-            async def confirmed(fact_id, relay, *, owner, expect="active", w=w, active=active, **k):
-                for _ in range(8):
-                    if (fact_id in active()) is (expect == "active"):
-                        return True
-                    w.advance(4)
-                return False
-
-            client.recall = recall
-            client.fetch_recent_facts = AsyncMock(return_value=[])
-            client.get_fact_pin_status = AsyncMock(return_value=False)
-            client.get_fact_state = state_of
-            monkeypatch.setattr("totalreclaw.confirm_indexed.confirm_indexed", confirmed)
+            client, active = new_client()
             state = MagicMock()
             state.get_client.return_value = client
             state.is_configured.return_value = True
@@ -677,6 +677,11 @@ def test_going_back_while_the_removal_is_unknown_never_empties_the_vault(
             w.before_send = [lambda world: None, second_send]
             new = call(NEW_LINE, replaces=old)["fact_id"]
             w.send_faults, w.status_lies = [], {}
+            if between != "same process":  # a new client knows nothing
+                if between == "restart":
+                    userop._reset_write_state_for_tests()
+                client, active = new_client()
+                state.get_client.return_value = client
             w.advance(wait)
             call(OLD_LINE, replaces=new)
             w.mine_delay = 6
@@ -689,3 +694,112 @@ def test_going_back_while_the_removal_is_unknown_never_empties_the_vault(
             if not active():
                 empty.append((wait, delay))
     assert empty == []
+
+
+# -- a replacement never reuses a stored match ---------------------------------
+
+
+def _sent_ids(w: World) -> set[str]:
+    return {_fields(p)[1].decode() for op in w.ops.values() for p in op.payloads}
+
+
+@pytest.mark.asyncio
+async def test_a_replacement_stores_a_fresh_copy_of_a_stored_match(stack):
+    """The match may have its own removal on the way (#887)."""
+    w, client, state = stack
+    client.get_fact_state = AsyncMock(return_value={"active": True, "pinned": False})
+    out = json.loads(await tools.remember({"text": OLD_LINE, "replaces": OTHER_ID}, state))
+    assert out["stored"] is True and out["fact_id"] != OLD_ID
+    assert _sent_ids(w) == {out["fact_id"]}
+    assert client.forget.await_args.args == (OTHER_ID,)
+
+
+@pytest.mark.parametrize("fate", sorted(NOT_LANDED) + ["removal fails"])
+def test_ten_repeats_of_an_edit_write_one_copy(stack, fate):
+    w, client, state = stack
+    client.get_fact_state = AsyncMock(return_value={"active": True, "pinned": False})
+    if fate == "removal fails":
+        client.forget = AsyncMock(return_value={"success": False, "fact_id": OLD_ID})
+    else:
+        _configure(w, {"mine_delay": 100_000})
+    for _ in range(10):
+        _mirror_replace(state)
+    assert len(_sent_ids(w)) == 1
+
+
+@pytest.mark.asyncio
+async def test_ten_repeats_of_an_unconfirmed_replaces_write_one_copy(stack):
+    w, client, state = stack
+    w.mine_delay = 100_000
+    for _ in range(10):
+        out = json.loads(await tools.remember({"text": NEW_LINE, "replaces": OLD_ID}, state))
+        assert out.get("stored") is not True
+    assert len(_sent_ids(w)) == 1
+    client.forget.assert_not_awaited()
+
+
+def test_the_copy_is_not_reused_once_its_removal_is_sent_or_it_is_lost(stack):
+    _, client, _ = stack
+    ledger = ledger_for(client)
+    ledger.note_copy([OLD_ID], NEW_LINE, "copy")
+    assert ledger.copy_for([OLD_ID], NEW_LINE) == "copy"
+    ledger.drop_copy("copy")  # client.forget, before it sends
+    assert ledger.copy_for([OLD_ID], NEW_LINE) is None
+    ledger.note_copy([OLD_ID], NEW_LINE, "copy")
+    ledger.forget(OLD_ID)  # the replacement is complete: reads may still lag
+    assert ledger.copy_for([OLD_ID], NEW_LINE) == "copy"
+    ledger.forget("copy")  # proven lost, or removed
+    assert ledger.copy_for([OLD_ID], NEW_LINE) is None
+    ledger.note_copy([OLD_ID], NEW_LINE, "copy")
+    ledger.rename("copy", "pinned-copy")  # a pin rewrote it
+    assert ledger.copy_for([OLD_ID], NEW_LINE) is None
+
+
+@pytest.mark.asyncio
+async def test_forget_drops_the_copy_even_when_it_is_not_confirmed(stack, monkeypatch):
+    w, client, _ = stack
+    del client.forget  # the real one
+    ledger_for(client).note_copy([OTHER_ID], NEW_LINE, OLD_ID)
+    lock = await userop._get_sender_lock(SA)
+    async with lock:
+        assert not await client.forget(OLD_ID, deadline_s=0)
+    assert ledger_for(client).copy_for([OTHER_ID], NEW_LINE) is None
+
+
+@pytest.mark.asyncio
+async def test_a_repeat_after_the_replacement_completed_writes_no_second_copy(stack):
+    """Reads lag, so the old fact still shows when the call is repeated."""
+    w, client, state = stack
+
+    async def _removed(fact_id, **kwargs):
+        ledger_for(client).forget(fact_id)
+        return {"success": True, "fact_id": fact_id}
+
+    client.forget = AsyncMock(side_effect=_removed)
+    client.get_fact_state = AsyncMock(return_value={"active": True, "pinned": False})
+    first = json.loads(await tools.remember({"text": NEW_LINE, "replaces": OLD_ID}, state))
+    again = json.loads(await tools.remember({"text": NEW_LINE, "replaces": OLD_ID}, state))
+    assert first["stored"] is True and again["fact_id"] == first["fact_id"]
+    assert len(_sent_ids(w)) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method, inner, args", [
+    ("pin_fact", "pin_fact", ()),
+    ("unpin_fact", "unpin_fact", ()),
+    ("retype", "execute_retype", ("preference",)),
+    ("set_scope", "execute_set_scope", ("work",)),
+])
+async def test_a_rewrite_drops_the_copy_before_it_sends(stack, monkeypatch, method, inner, args):
+    _, client, _ = stack
+    ledger_for(client).note_copy([OTHER_ID], NEW_LINE, OLD_ID)
+    seen: list = []
+
+    async def _lost(**kwargs):
+        seen.append(ledger_for(client).copy_for([OTHER_ID], NEW_LINE))
+        raise RuntimeError("answer lost")
+
+    monkeypatch.setattr(f"totalreclaw.client.{inner}", _lost)
+    with pytest.raises(RuntimeError):
+        await getattr(client, method)(OLD_ID, *args)
+    assert seen == [None]

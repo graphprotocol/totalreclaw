@@ -44,6 +44,7 @@ from .relay import (
 )
 from .reranker import RerankerResult
 from .forget_guard import ForgetLedger
+from .local_files import LocalVault
 from .operations import (
     ForgetResult,
     WalletContext,
@@ -203,6 +204,15 @@ class BundleDataEdgeUnresolvedError(RuntimeError):
     warning) since retained back-compat outweighs the risk for that
     population.
     """
+
+
+def _drop_copy_note(client, fact_id: str) -> None:
+    """Before a rewrite removes ``fact_id``: a replacement must not reuse it,
+    also while the vault still shows it (#887)."""
+    try:
+        ledger_for(client).drop_copy(_fact_ids.own_payload_id(client._wallet_address, fact_id))
+    except ValueError:  # not this account's id: the rewrite refuses it
+        pass
 
 
 def _ledger_rename(client, fact_id: str, result, pinned) -> None:
@@ -1711,6 +1721,11 @@ class TotalReclaw:
             pass
 
     @property
+    def local_vault(self) -> LocalVault:
+        """What seals this account's local state files (#945)."""
+        return LocalVault(eoa=self._eoa_address, key=self._keys.encryption_key)
+
+    @property
     def forget_ledger(self) -> ForgetLedger:
         """The encrypted, machine-local list of facts the user explicitly
         forgot (internal#605). Auto-extraction checks it before every write so
@@ -1782,9 +1797,9 @@ class TotalReclaw:
             snapshot = await fetch_fact_plaintext(
                 fact_id, self._wallet_address, self._relay, self._keys
             )
-        # Until the removal is confirmed below, "going back" to this fact
-        # must not count on it (#887).
-        ledger_for(self).mark_removal_unsure(fact_id)
+        # From here the fact may disappear, also while the vault still shows
+        # it: a replacement must not reuse it (#887).
+        ledger_for(self).drop_copy(fact_id)
         outcome = await forget_fact(
             fact_id,
             self._wallet_address,
@@ -1812,8 +1827,10 @@ class TotalReclaw:
             view_cache_for(self).forget(fact_id)
         if success and snapshot:
             try:
-                self.forget_ledger.record(
-                    fact_id, snapshot["text"], snapshot.get("embedding")
+                # In a thread: there it can wait for another process's lock.
+                await asyncio.to_thread(
+                    self.forget_ledger.record,
+                    fact_id, snapshot["text"], snapshot.get("embedding"),
                 )
             except Exception as e:  # never fail a forget over the ledger
                 logger.warning("forget ledger: record failed: %s", type(e).__name__)
@@ -1845,6 +1862,7 @@ class TotalReclaw:
         await self._ensure_address()
         await self._ensure_registered()
         chain_id = await self._ensure_chain_id()
+        _drop_copy_note(self, fact_id)
         result = await pin_fact(
             fact_id=fact_id,
             keys=self._keys,
@@ -1872,6 +1890,7 @@ class TotalReclaw:
         await self._ensure_address()
         await self._ensure_registered()
         chain_id = await self._ensure_chain_id()
+        _drop_copy_note(self, fact_id)
         result = await unpin_fact(
             fact_id=fact_id,
             keys=self._keys,
@@ -1936,6 +1955,7 @@ class TotalReclaw:
         await self._ensure_address()
         await self._ensure_registered()
         chain_id = await self._ensure_chain_id()
+        _drop_copy_note(self, fact_id)
         result = await execute_retype(
             fact_id=fact_id,
             new_type=new_type,
@@ -1965,6 +1985,7 @@ class TotalReclaw:
         await self._ensure_address()
         await self._ensure_registered()
         chain_id = await self._ensure_chain_id()
+        _drop_copy_note(self, fact_id)
         result = await execute_set_scope(
             fact_id=fact_id,
             new_scope=new_scope,

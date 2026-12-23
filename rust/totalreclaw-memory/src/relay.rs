@@ -104,13 +104,25 @@ pub struct BillingStatus {
 }
 
 /// Configuration for the relay client.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct RelayConfig {
     pub relay_url: String,
     pub auth_key_hex: String,
     pub wallet_address: String,
     pub is_test: bool,
     pub chain_id: u64,
+}
+
+/// Leaves out the auth key.
+impl std::fmt::Debug for RelayConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RelayConfig")
+            .field("relay_url", &self.relay_url)
+            .field("wallet_address", &self.wallet_address)
+            .field("is_test", &self.is_test)
+            .field("chain_id", &self.chain_id)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for RelayConfig {
@@ -432,4 +444,22 @@ pub struct SubmitResult {
     pub tx_hash: String,
     pub user_op_hash: String,
     pub success: bool,
+}
+
+#[cfg(test)]
+mod debug_output_tests {
+    use super::RelayConfig;
+
+    #[test]
+    fn debug_of_the_relay_config_hides_the_auth_key() {
+        let config = RelayConfig {
+            auth_key_hex: "a1b2c3d4".repeat(8),
+            wallet_address: "0xabc".into(),
+            ..RelayConfig::default()
+        };
+        for text in [format!("{config:?}"), format!("{config:#?}")] {
+            assert!(!text.contains("a1b2c3d4"), "{text}");
+            assert!(text.contains("0xabc"), "{text}");
+        }
+    }
 }

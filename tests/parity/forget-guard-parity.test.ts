@@ -100,5 +100,23 @@ try {
 }
 check(threw, 'malformed embedding JSON throws');
 
+// serde quotes a value of the wrong type; the error must not (#926).
+const SECRET = 'Zyxqvian';
+const wrongTypes: Array<[string, string]> = [
+  [JSON.stringify(SECRET), '[]'],
+  ['null', JSON.stringify(SECRET)],
+];
+for (const name of ['matchForgotten', 'forgetReleaseIds'] as const) {
+  for (const [embeddingJson, entriesJson] of wrongTypes) {
+    let message = '';
+    try {
+      wasm[name]('x', embeddingJson, entriesJson);
+    } catch (e) {
+      message = String(e);
+    }
+    check(message.includes('line 1 column') && !message.includes(SECRET), `${name} error holds no input`, message);
+  }
+}
+
 console.log(`forget-guard parity: ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

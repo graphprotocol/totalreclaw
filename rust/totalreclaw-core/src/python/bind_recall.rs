@@ -9,6 +9,12 @@ use super::*;
 // Recall context formatter
 // ---------------------------------------------------------------------------
 
+/// The items JSON. Refused with a fixed message when it is not valid Unicode:
+/// the standard error would quote every memory in it.
+fn input<'a>(value: &'a Bound<'_, PyString>) -> PyResult<&'a str> {
+    crate::python::secret_str(value, "invalid input: not valid Unicode")
+}
+
 /// Unix seconds → ``"YYYY-MM-DD"`` (UTC).
 ///
 /// Returns an empty string for ``0``, negative values, or any value that
@@ -44,8 +50,40 @@ pub(crate) fn py_recall_context_header(now_unix: i64) -> String {
 /// ``now_unix``: current time as Unix seconds (used in the header date).
 #[pyfunction]
 #[pyo3(name = "format_recall_context")]
-pub(crate) fn py_format_recall_context(items_json: &str, now_unix: i64) -> String {
-    recall_context::format_recall_context(items_json, now_unix)
+pub(crate) fn py_format_recall_context(
+    items_json: &Bound<'_, PyString>,
+    now_unix: i64,
+) -> PyResult<String> {
+    Ok(recall_context::format_recall_context(input(items_json)?, now_unix))
+}
+
+/// Escape ``<memories`` and ``</memories`` in one memory string (#924).
+#[pyfunction]
+#[pyo3(name = "neutralize_recall_tags")]
+pub(crate) fn py_neutralize_recall_tags(text: &Bound<'_, PyString>) -> String {
+    recall_context::neutralize_recall_tags(&text.to_string_lossy())
+}
+
+/// ``format_recall_context`` wrapped as data, with the wrapper tags escaped in
+/// every item. ``""`` for no items or unreadable JSON (#924).
+#[pyfunction]
+#[pyo3(name = "wrap_recall_context")]
+pub(crate) fn py_wrap_recall_context(
+    items_json: &Bound<'_, PyString>,
+    now_unix: i64,
+) -> PyResult<String> {
+    Ok(recall_context::wrap_recall_context(input(items_json)?, now_unix))
+}
+
+/// The wrapped block plus the store-new-facts reminder line, as MCP's recall
+/// tool returns it. The reminder alone when there is nothing to show (#924).
+#[pyfunction]
+#[pyo3(name = "format_recall_block")]
+pub(crate) fn py_format_recall_block(
+    items_json: &Bound<'_, PyString>,
+    now_unix: i64,
+) -> PyResult<String> {
+    Ok(recall_context::format_recall_block(input(items_json)?, now_unix))
 }
 
 // ---------------------------------------------------------------------------

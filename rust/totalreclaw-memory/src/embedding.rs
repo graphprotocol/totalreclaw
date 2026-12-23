@@ -14,7 +14,7 @@ use std::pin::Pin;
 use crate::{Error, Result};
 
 /// Embedding mode enum.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum EmbeddingMode {
     /// Local ONNX model (requires `local-embeddings` feature).
     Local { model_path: String },
@@ -28,6 +28,34 @@ pub enum EmbeddingMode {
         api_key: String,
         model: String,
     },
+}
+
+/// Leaves out the API key.
+impl std::fmt::Debug for EmbeddingMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Local { model_path } => f
+                .debug_struct("Local")
+                .field("model_path", model_path)
+                .finish(),
+            Self::Ollama { base_url, model } => f
+                .debug_struct("Ollama")
+                .field("base_url", base_url)
+                .field("model", model)
+                .finish(),
+            Self::ZeroClaw { base_url, .. } => f
+                .debug_struct("ZeroClaw")
+                .field("base_url", base_url)
+                .finish_non_exhaustive(),
+            Self::LlmProvider {
+                base_url, model, ..
+            } => f
+                .debug_struct("LlmProvider")
+                .field("base_url", base_url)
+                .field("model", model)
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 /// Trait for embedding providers.
@@ -250,6 +278,25 @@ pub fn create_provider(mode: EmbeddingMode, dims: usize) -> Result<Box<dyn Embed
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn debug_output_shows_no_api_key() {
+        for mode in [
+            super::EmbeddingMode::ZeroClaw {
+                base_url: "http://a".into(),
+                api_key: "sk-SECRETKEY".into(),
+            },
+            super::EmbeddingMode::LlmProvider {
+                base_url: "http://a".into(),
+                api_key: "sk-SECRETKEY".into(),
+                model: "m".into(),
+            },
+        ] {
+            let text = format!("{mode:?} {mode:#?}");
+            assert!(!text.contains("SECRETKEY"), "{text}");
+            assert!(text.contains("http://a"), "{text}");
+        }
+    }
+
     use super::*;
 
     #[test]

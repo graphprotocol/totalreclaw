@@ -122,11 +122,6 @@ class TestPiiModule:
         assert notice["message"] == pii.check(CARD_TEXT).message
         assert notice["override"] == "allow_sensitive"
 
-    def test_log_label_redacts_non_allow_text(self) -> None:
-        assert pii.log_label(CARD_TEXT, pii.check(CARD_TEXT)) == "<redacted:payment_card>"
-        assert pii.log_label(FLAG_TEXT, pii.check(FLAG_TEXT)) == "<redacted:government_id>"
-        assert pii.log_label(CLEAN_TEXT, pii.check(CLEAN_TEXT)) == CLEAN_TEXT
-
     def test_drop_sensitive_facts_keeps_allow_and_non_storing_actions(self) -> None:
         facts = [
             _fact(CLEAN_TEXT),

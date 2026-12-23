@@ -134,7 +134,9 @@ class TestSearchFactsShortCircuit:
             )
 
     @pytest.mark.asyncio
-    async def test_partial_degrade_preserved_when_some_queries_succeed(self, keys):
+    async def test_partial_degrade_preserved_when_some_queries_succeed(self, keys, monkeypatch):
+        # One chunk per request; grouped requests are in test_grouped_search_936.py.
+        monkeypatch.setattr("totalreclaw.operations.SEARCH_SUBQUERIES_PER_REQUEST", 1)
         encrypted_b64 = encrypt("Pedro prefers dark mode", keys.encryption_key)
         encrypted_hex = "0x" + base64.b64decode(encrypted_b64).hex()
         ok_payload = {
