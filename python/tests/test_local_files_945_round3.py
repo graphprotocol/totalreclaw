@@ -105,6 +105,16 @@ def test_a_release_after_an_unwritten_forget_wins(state, monkeypatch):
     with monkeypatch.context() as m:
         m.setattr(local_files, "file_lock", _busy)
         ledger().record("id-1", SECRET)
+    real = local_files.file_lock
+    calls: list = []
+
+    def busy_once(path, *a, **kw):  # the retry before the release fails
+        calls.append(path)
+        if len(calls) == 1:
+            raise local_files.LockBusy("busy")
+        return real(path, *a, **kw)
+
+    monkeypatch.setattr(local_files, "file_lock", busy_once)
     ledger().release_ids(["id-1"])
     assert ledger().entries() == [] and not ledger().unsaved
 
