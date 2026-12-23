@@ -4,20 +4,23 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 import types
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
 import pytest
 
+from tests.conftest import QUEUE_VAULT
 from tests.test_write_gate import LaggyClient, _plugin_state
-from totalreclaw.agent import _text, debrief, extraction, lifecycle
+from totalreclaw.agent import _text, debrief, extraction, lifecycle, pending_drain
 from totalreclaw.agent._text import conversation_date_note
 from totalreclaw.agent.llm_client import LLMConfig
 from totalreclaw.agent.state import AgentState
 from totalreclaw.hermes import hooks, import_tools
+from totalreclaw.imports.adapters.gemini_adapter import GeminiAdapter
 
 CASES = json.loads(
     (Path(__file__).parents[2] / "tests/parity/fixtures/conversation-date-note-v1.json").read_text("utf-8")
@@ -120,14 +123,44 @@ async def test_an_imported_chat_keeps_its_own_date():
     assert "took place on" not in undated and "timestamp" not in undated
 
 
-def test_an_idle_chat_is_dated_by_its_last_turn(monkeypatch):
+@pytest.fixture
+def clock(monkeypatch):
+    """Moves the wall clock, as while the machine sleeps: ``time.monotonic`` stays."""
+    now, shift = time.time, [0.0]
+    monkeypatch.setattr("totalreclaw.agent.state.time.time", lambda: now() + shift[0])
+    return lambda seconds: shift.__setitem__(0, shift[0] + seconds)
+
+
+def _day(iso):
+    return conversation_date_note(iso).split("took place on ")[1].split(".")[0]
+
+
+def test_an_idle_chat_is_dated_by_its_last_turn(clock):
     state = AgentState()
     assert state.last_message_time() is None
     state.note_activity()
-    a_day_later = state._last_activity + 86_400
-    monkeypatch.setattr("totalreclaw.agent.state.time.monotonic", lambda: a_day_later)
-    said = datetime.fromisoformat(state.last_message_time())
-    assert abs(datetime.now(timezone.utc) - timedelta(days=1) - said) < timedelta(seconds=5)
+    said = state.last_message_time()
+    clock(86_400)
+    assert state.last_message_time() == said
+    state.add_message("user", "left over from yesterday")
+    state.start_session()
+    assert state.last_message_time() == said
+    state.clear_messages()
+    state.start_session()
+    assert state.last_message_time() > said
+
+
+def test_a_stashed_chat_keeps_its_time(clock):
+    state = AgentState()
+    state.activate_conversation("a")
+    state.add_message("user", "hello from a")
+    state.note_activity()
+    said = state.last_message_time()
+    clock(86_400)
+    state.activate_conversation("b")
+    assert state.last_message_time() > said
+    state.activate_conversation("a")
+    assert state.last_message_time() == said
 
 
 @pytest.fixture
@@ -172,10 +205,87 @@ def test_a_live_chat_and_its_summary_are_dated_by_the_last_turn(prompts, state):
     assert [MAY_4 in p for p in prompts["summary"]] == [True]
 
 
-@pytest.mark.usefixtures("queue_vault")
-def test_a_queued_chat_and_its_summary_keep_their_own_date(prompts, state, tmp_path, monkeypatch):
-    monkeypatch.setattr("totalreclaw.agent.pending_drain._pending_path", lambda: tmp_path / "pending.jsonl")
+def test_messages_from_before_the_machine_slept_get_their_own_day(prompts, clock, monkeypatch):
+    state = _plugin_state(LaggyClient())
+    state._extraction_interval = 3
+    monkeypatch.setattr(hooks, "_resolve_extraction_llm_config", lambda state: CONFIG)
+    hooks._recent_turns.clear()
+    evening = _day(datetime.now(timezone.utc).isoformat())
+    for n in ("one", "two"):
+        hooks.ingest_turn(state, f"My dentist appointment {n} is tomorrow at ten.", "Good luck.", session_id="chat")
+    assert prompts["facts"] == []
+    clock(86_400)
+    morning = _day(datetime.fromtimestamp(time.time(), timezone.utc).isoformat())
+    for n in ("three", "four", "five"):
+        hooks.ingest_turn(state, f"My dentist appointment {n} is tomorrow at ten.", "Good luck.", session_id="chat")
+    first, second = prompts["facts"]
+    assert evening != morning
+    assert evening in first and "appointment two" in first and "three" not in first
+    assert morning in second and "appointment three" in second
+
+
+@pytest.fixture
+def queue(queue_vault, tmp_path, monkeypatch):
+    monkeypatch.setattr(pending_drain, "_pending_path", lambda: tmp_path / "pending.jsonl")
+    for module in (hooks, lifecycle):
+        monkeypatch.setattr(module, "_owner_address", lambda state: OWNER)
     hooks._deferred_crystals_done.clear()
+    return lambda: pending_drain.drain_pending([OWNER], with_meta=True, vault=QUEUE_VAULT)
+
+
+OWNER = "0xabc0000000000000000000000000000000000001"
+
+
+@pytest.mark.parametrize("budget_left_for", ["nothing", "the facts"])
+def test_a_session_that_ends_days_later_queues_the_day_it_was_said(
+    prompts, state, queue, monkeypatch, budget_left_for,
+):
+    """Finalize queues what does not fit its budget; that is the normal case."""
+    extract = 0.0 if budget_left_for == "the facts" else 99.0
+    monkeypatch.setattr(hooks, "_stage_estimate", lambda stage: extract if stage == "extract" else 99.0)
+    for m in CHAT:
+        state.add_message(m["role"], m["content"])
+    hooks._finalize_one_conversation(state, deadline=hooks._clock() + 8)
+    (batch,) = queue()
+    assert batch["source_at"] == "2023-05-04T12:00:00Z" and batch["crystal"]
+    prompts["facts"].clear()
+    state.clear_messages()
+    hooks._drain_batches(state, [batch])
+    assert [MAY_4 in p for p in prompts["facts"] + prompts["summary"]] == [True, True]
+
+
+def test_messages_that_cannot_be_saved_now_are_queued_with_their_day(state, queue):
+    assert lifecycle._enqueue_unprocessed(state, state.get_client(), CHAT) == "disk"
+    (batch,) = queue()
+    assert batch["source_at"] == "2023-05-04T12:00:00Z"
+
+
+def test_messages_queued_at_shutdown_keep_their_day(state, queue, monkeypatch):
+    async def shutting_down(*a, **k):
+        raise RuntimeError("cannot schedule new futures after interpreter shutdown")
+
+    monkeypatch.setattr(lifecycle, "extract_facts_llm", shutting_down)
+    for m in CHAT:
+        state.add_message(m["role"], m["content"])
+    lifecycle.auto_extract(state, mode="full", llm_config=CONFIG)
+    (batch,) = queue()
+    assert batch["source_at"] == "2023-05-04T12:00:00Z"
+
+
+@pytest.mark.parametrize("zone", ["Europe/Lisbon", "Australia/Sydney", "America/New_York"])
+@pytest.mark.parametrize("at", ["00:30:00", "23:30:00"])
+def test_a_gemini_html_export_keeps_its_own_day(user_in, zone, at):
+    """That export shows the user's local time."""
+    user_in(zone)
+    html = (
+        '<div class="outer-cell x"><div class="content-cell">Prompted\u00a0My dentist is tomorrow'
+        f"<br>1 Jun 2023, {at} WEST<br>Good luck.</div></div>"
+    )
+    (chunk,) = GeminiAdapter().parse(content=html).chunks
+    assert _day(chunk.timestamp) == JUNE_1
+
+
+def test_a_queued_chat_and_its_summary_keep_their_own_date(prompts, state, queue):
     hooks._drain_batches(state, [
         {"messages": CHAT, "session_id": "june", "crystal": True, "source_at": "2023-06-01T12:00:00Z"},
     ])

@@ -11,10 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Memories hold calendar dates.** The extraction LLM is now told when the conversation took place, so "the dentist is tomorrow" is saved with the date instead of "tomorrow". This covers automatic extraction, the pre-compaction pass, the session summary and imports.
-  - The date is the day the messages were said, not the day they are saved: a queued batch, an idle conversation and an imported chat keep their own date. An import without a readable timestamp gets no date.
+  - The date is the day of the last turn, not the day the memories are saved: a queued batch, an idle conversation and an imported chat keep their own date. The queue now records the time of the last turn; before, it recorded when the batch was queued. An import without a readable timestamp gets no date.
+  - Time the computer slept now counts as silence, so yesterday's messages are saved with yesterday's date before today's first turn joins them.
   - The day is the user's: the `timezone` set in Hermes, else the machine's.
   - Uses core `conversation_date_note` when the installed `totalreclaw-core` has it, else a local copy with the same text (`tests/parity/fixtures/conversation-date-note-v1.json`).
-  - Known limits: one date per saved batch, so in a chat that runs past midnight the messages from before midnight get the later day. A batch queued late (the relay was down when the conversation went quiet) gets the day it was queued. Memories saved before this keep their old words.
+  - Known limits: one date per saved batch, so in a chat that runs past midnight the messages from before midnight get the later day. A batch queued by an older version has only the time it was queued. Memories saved before this keep their old words.
 
 ### Security
 

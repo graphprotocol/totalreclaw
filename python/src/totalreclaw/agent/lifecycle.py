@@ -733,7 +733,8 @@ def _enqueue_unprocessed(
     try:
         where = enqueue_messages(
             owner, list(messages), session_id=session_id, attempts=attempts, crystal=bool(crystal),
-            source_at=_FACT_TIME_STAMP.get(), vault=_local_vault(state), token=token,
+            source_at=_FACT_TIME_STAMP.get() or _last_message_time(state),
+            vault=_local_vault(state), token=token,
         )
         if where == "memory" and not last_resort:
             # The caller goes on with these messages itself; no second copy.
@@ -1129,7 +1130,7 @@ def auto_extract(
         if owner:
             where = enqueue_messages(
                 owner, list(messages), session_id=source_session_id,
-                attempts=_outage_streak(state), source_at=source_at,
+                attempts=_outage_streak(state), source_at=source_at or _last_message_time(state),
                 vault=_local_vault(state),
             )
         else:
