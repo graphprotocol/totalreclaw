@@ -89,12 +89,16 @@ clear();
 await appendDecisionLog(entry('old', 'new', CLAIM), OTHER_KEY);
 check(findLoserClaimInDecisionLog('old', OWNER, open) === null, 'recovery: nothing for a row of another key');
 
-// -- forget -----------------------------------------------------------------
-const here = path.dirname(fileURLToPath(import.meta.url));
-const vector = JSON.parse(
-  fs.readFileSync(path.join(here, '..', '..', '..', 'tests', 'parity', 'fixtures', 'decision-log-v1.json'), 'utf-8'),
-);
+// -- a row the MCP server wrote --------------------------------------------
+const fixtures = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'tests', 'parity', 'fixtures');
+const fixture = (name: string): any => JSON.parse(fs.readFileSync(path.join(fixtures, name), 'utf-8'));
+const vector = fixture('decision-log-v1.json');
 const vectorOpen = (enc: string): string => decrypt(enc, Buffer.from(vector.key_hex, 'hex'));
+clear();
+fs.writeFileSync(file, `${fixture('decision-log-mcp-row-v1.json').line}\n`);
+check(findLoserClaimInDecisionLog('l', OWNER, vectorOpen) === vector.claim_json, 'recovery: reads a row the MCP server wrote');
+
+// -- forget -----------------------------------------------------------------
 const byLine = new Map(Object.entries(vector.lines).map(([name, line]) => [line, name]));
 const names = (): string => read().split('\n').filter(Boolean).map((l) => byLine.get(l)).join();
 check(vectorOpen(vector.loser_claim_enc) === vector.claim_json, 'vector: the plugin reads it');
@@ -138,6 +142,7 @@ check(
 );
 
 // -- wiring -----------------------------------------------------------------
+const here = path.dirname(fileURLToPath(import.meta.url));
 const src = (name: string): string => fs.readFileSync(path.join(here, '..', name), 'utf-8');
 check(src('index.ts').includes('sealDecisionLog(encryptionKey)'), 'wiring: old rows are encrypted when keys are derived');
 check(
