@@ -7,6 +7,7 @@
  * budget, and never logs fact text.
  */
 
+import { llmErrorLabel } from './llm-error-label.js';
 import { chatCompletion, resolveLLMConfig, type LLMClientConfig, type ChatCompletionOptions } from './llm-client.js';
 
 export const JUDGE_LIMITS = {
@@ -109,8 +110,8 @@ export async function judgePairs(
         if (timer) clearTimeout(timer);
       }
     } catch (err) {
-      // Never the text: only the error class/message of the transport.
-      opts.log?.(`same-fact judge: call failed (${err instanceof Error ? err.message.slice(0, 80) : 'error'})`);
+      // Never the text: only the error type and status.
+      opts.log?.(`same-fact judge: call failed (${llmErrorLabel(err)})`);
       verdicts[i] = null;
     }
   };

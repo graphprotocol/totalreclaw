@@ -9,6 +9,8 @@
  * @huggingface/transformers). No API key needed for embeddings.
  */
 
+import { llmErrorLabel } from './llm-error-label.js';
+
 import { CONFIG } from '../config.js';
 
 // ---------------------------------------------------------------------------
@@ -1021,7 +1023,7 @@ export async function chatCompletion(
         // Fail-fast OR last attempt — rethrow.
         if (attempt > 1 || !retryable) {
           if (retryable) {
-            logger?.warn?.(`chatCompletion: giving up after ${attempt} attempts: ${msg.slice(0, 200)}`);
+            logger?.warn?.(`chatCompletion: giving up after ${attempt} attempts: ${llmErrorLabel(err)}`);
           }
           // Structured outage error when the retryable error budget is
           // fully exhausted — lets downstream recognize vs bail silently.
@@ -1052,7 +1054,7 @@ export async function chatCompletion(
       // extractor re-queues the batch for the background poller (Part 1.4).
       if (retryAfterMs !== null && retryAfterMs > capMs) {
         logger?.warn?.(
-          `chatCompletion: Retry-After ${retryAfterMs}ms exceeds ${capMs}ms ceiling; surfacing outage after ${attempt} attempts (will re-queue): ${msg.slice(0, 160)}`,
+          `chatCompletion: Retry-After ${retryAfterMs}ms exceeds ${capMs}ms ceiling; surfacing outage after ${attempt} attempts (will re-queue): ${llmErrorLabel(err)}`,
         );
         throw new LLMUpstreamOutageError(
           `LLM upstream outage (Retry-After ${retryAfterMs}ms > ${capMs}ms ceiling after ${attempt} attempts): ${msg.slice(0, 200)}`,
@@ -1066,7 +1068,7 @@ export async function chatCompletion(
       // Respect the cumulative retry-budget cap.
       if (cumulativeDelayMs + delayMs > budgetMs) {
         logger?.warn?.(
-          `chatCompletion: retry budget exhausted (${cumulativeDelayMs}ms used + ${delayMs}ms next > ${budgetMs}ms budget); surfacing outage after ${attempt} attempts: ${msg.slice(0, 160)}`,
+          `chatCompletion: retry budget exhausted (${cumulativeDelayMs}ms used + ${delayMs}ms next > ${budgetMs}ms budget); surfacing outage after ${attempt} attempts: ${llmErrorLabel(err)}`,
         );
         throw new LLMUpstreamOutageError(
           `LLM upstream outage (budget ${budgetMs}ms exhausted after ${attempt} attempts): ${msg.slice(0, 200)}`,
@@ -1081,11 +1083,11 @@ export async function chatCompletion(
       const waitLabel = retryAfterMs !== null ? `${delayMs}ms (Retry-After honored)` : `${delayMs}ms`;
       if (attempt === 1) {
         logger?.info?.(
-          `chatCompletion: retrying after transient failure (attempt ${attempt}/${attempts}, wait ${waitLabel}): ${msg.slice(0, 160)}`,
+          `chatCompletion: retrying after transient failure (attempt ${attempt}/${attempts}, wait ${waitLabel}): ${llmErrorLabel(err)}`,
         );
       } else {
         logger?.debug?.(
-          `chatCompletion: retry attempt ${attempt}/${attempts} (wait ${waitLabel}): ${msg.slice(0, 160)}`,
+          `chatCompletion: retry attempt ${attempt}/${attempts} (wait ${waitLabel}): ${llmErrorLabel(err)}`,
         );
       }
       await new Promise((resolve) => setTimeout(resolve, delayMs));

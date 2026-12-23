@@ -4468,7 +4468,7 @@ const plugin = {
               api.logger.info('Session Crystal stored');
             }
           } catch (debriefErr: unknown) {
-            api.logger.warn(`before_compaction Crystal failed: ${debriefErr instanceof Error ? debriefErr.message : String(debriefErr)}`);
+            api.logger.warn(`before_compaction Crystal failed: ${errLabel(debriefErr)}`);
           }
         } catch (err: unknown) {
           const message = err instanceof Error ? err.message : String(err);
@@ -4531,7 +4531,7 @@ const plugin = {
               api.logger.info('Session Crystal stored');
             }
           } catch (debriefErr: unknown) {
-            api.logger.warn(`before_reset Crystal failed: ${debriefErr instanceof Error ? debriefErr.message : String(debriefErr)}`);
+            api.logger.warn(`before_reset Crystal failed: ${errLabel(debriefErr)}`);
           }
         } catch (err: unknown) {
           const message = err instanceof Error ? err.message : String(err);

@@ -180,6 +180,22 @@ await check('no log call prints a slice of a text, a title or an entity name', '
 // Log lines that print an error message or a reason. None of them gets memory
 // text or model output; a new one has to be looked at before it is added here.
 const ALLOWED = new Set([
+  "index.ts: *: refused to tombstone *: *",
+  "index.ts: TotalReclaw: import auto-resume failed: *",
+  "index.ts: onboarding --json: scope-address derivation failed: *",
+  "index.ts: relay pair-cli: scope-address derivation failed (will retry lazily): *",
+  "index.ts: pair: scope_address derivation failed (will retry lazily): *",
+  "import/import-runtime.ts: Import plan check failed: *",
+  "memory/explicit-gate.ts: Replace id refused: *",
+  "memory/explicit-gate.ts: Replace existence check failed: *",
+  "pairing/onboarding-cli.ts: pair-only delegation crashed: *",
+  "pairing/pair-cli-relay.ts: pair-cli (relay): scope_address derivation failed (will retry lazily): *",
+  "runtime/format-helpers.ts: TotalReclaw: host autodetect crashed: * — falling back to localhost",
+  "setup/skill-register.ts: TotalReclaw: skill auto-register skipped — could not create *: *",
+  "setup/skill-register.ts: TotalReclaw: skill auto-register failed for *: *",
+  "subgraph/subgraph-search.ts: [TotalReclaw] Subgraph query exception: *",
+  "subgraph/trajectory-poller.ts: extractd: state load failed (resetting): *",
+  "subgraph/trajectory-poller.ts: extractd: state save failed: *",
   "contradiction/contradiction-sync.ts: Contradiction: subgraph query failed for one entity: *",
   "contradiction/contradiction-sync.ts: Contradiction: candidate retrieval failed: *",
   "contradiction/contradiction-sync.ts: Tuning loop: failed to parse feedback.jsonl: *",
@@ -228,7 +244,7 @@ const ALLOWED = new Set([
 
 await check('every log line with a message or a reason is on the allow list', 'scanned', () => {
   const risky =
-    /(?:\b(?:console|logger\??|api\.logger)\??\.\w+|\b(?:deps\.)?log\??\.?)\([^;]*?\$\{\s*(?:\w*[Mm]sg|\w*[Rr]eason|\w*[Ee]rr(?:or)?\.message)\b[^;]*;/g;
+    /(?:\b(?:console|logger\??|api\.logger)\??\.\w+(?:\?\.)?|\b(?:deps\.)?log(?:\?\.)?)\([^;]*?(?:\$\{\s*(?:\w*[Mm]sg|\w*[Rr]eason|\w*[Ee]rr(?:or)?\.message)\b|instanceof\s+Error\s*\?\s*\w+\.message)[^;]*;/g;
   const files = (fs.readdirSync(import.meta.dirname, { recursive: true }) as string[]).filter(
     (f) => f.endsWith('.ts') && !f.endsWith('.test.ts') && !/node_modules|dist|e2e/.test(f),
   );

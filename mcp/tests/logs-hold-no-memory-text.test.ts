@@ -108,3 +108,13 @@ test('no log call prints a slice of a text, a title or an entity name', () => {
   const hits = files.filter((f) => bad.test(fs.readFileSync(path.join(src, f), 'utf-8')));
   expect(hits).toEqual([]);
 });
+
+test('a failed LLM call is logged as type and status, never the provider answer', async () => {
+  const { llmErrorLabel } = await import('../src/extraction/llm-error-label.js');
+  const err = new Error('LLM call failed: LLM API 500: PROVIDER-ANSWER quoting the conversation');
+  expect(llmErrorLabel(err)).toBe('Error http=500');
+  const src = path.join(__dirname, '..', 'src', 'extraction');
+  const bad = /(?:logger\??\.\w+(?:\?\.)?|\blog(?:\?\.)?)\([^;]*?(?:chatCompletion|call failed)[^;]*?(?:\bmsg\b|\.message\b)[^;]*;/;
+  const hits = fs.readdirSync(src).filter((f) => bad.test(fs.readFileSync(path.join(src, f), 'utf-8')));
+  expect(hits).toEqual([]);
+});
