@@ -92,7 +92,9 @@ EMISSION_PATTERNS=(
 # indent` (#984). The whole line must match, in that file only, and at most
 # `count` times. They read or write credentials.json or keep the phrase in
 # memory; none is a tool or command output. The NanoClaw line is a placeholder
-# in setup instructions.
+# in setup instructions. Three lines of mcp credentials.js hand the stored
+# phrase from the resolver to the server's own start, which derives the keys
+# (#926, #942); it does not reach a tool answer or a log.
 ALLOWED_LINES=(
     '1|skill/plugin/dist/cli/tr-cli.js|(typeof creds.recovery_phrase === '\''string'\'' && creds.recovery_phrase.trim()) ||'
     '1|skill/plugin/dist/fs-helpers.js|const alias = typeof creds.recovery_phrase === '\''string'\'' ? creds.recovery_phrase.trim() : '\'''\'';'
@@ -108,6 +110,9 @@ ALLOWED_LINES=(
     '1|mcp/dist/subgraph/chain-config.js|overrides.mnemonic = input.mnemonic;'
     '1|mcp/dist/subgraph/credentials.js|return { kind: '\''mnemonic'\'', mnemonic: envPhrase.trim() };'
     '1|mcp/dist/subgraph/credentials.js|return { kind: '\''mnemonic'\'', mnemonic: trimmed };'
+    '1|mcp/dist/subgraph/credentials.js|return { kind: '\''mnemonic'\'', mnemonic: phrase };'
+    '1|mcp/dist/subgraph/credentials.js|return { kind: '\''mnemonic'\'', mnemonic: phrase, phraseWarning: '\''non_canonical_whitespace'\'' };'
+    '1|mcp/dist/subgraph/credentials.js|return storedPhraseCredential(phrase, '\''env'\'') ?? { kind: '\''mnemonic'\'', mnemonic: phrase };'
     '1|mcp/dist/subgraph/store.js|mnemonic: process.env.TOTALRECLAW_RECOVERY_PHRASE || '\'''\'','
     '1|mcp/dist/cli/setup.js|mnemonic,'
     '1|mcp/dist/index.js|mnemonic,'

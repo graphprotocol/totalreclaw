@@ -10,15 +10,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **`openclaw totalreclaw onboard --emit-phrase` is removed: a command must never print the phrase (#984).** The flag put the recovery phrase in the command output, so an agent with a shell could read it into the model's context. `onboard` now also refuses to run when its input or output is not a terminal, or in a shell that carries OpenClaw's marker (`OPENCLAW_SHELL`, set by its exec tool, TUI and ACP client), so the interactive wizard does not print the phrase into a pipe or an agent's context. You find your phrase in `credentials.json`. For agent-driven setup use the gateway route `/plugin/totalreclaw/pair/init`. The check of the built files is stricter. The unused `generate-mnemonic` script, which printed a new phrase when run, is no longer in the package. Passing the old flag is an "unknown option" error.
 
-### Fixed
-
-- **A phrase pasted into the interactive import of `openclaw totalreclaw onboard` is no longer shown on the screen (#984).**
 ### Changed
 
 - **Forgetting is complete (#934).** New agent tool `memory_forget`; `tr forget` does the same. A forget now also removes copies of the memory and cleans session summaries that repeat it, in one write, and says what remains when it could not finish. A pinned memory needs the user's yes in a later message (`tr forget` changes nothing for it). A confirmation counts only after a new message from the user. Pin, unpin, retype and set_scope do not copy a memory that is being forgotten. Not yet covered: a later extraction or import can store the fact again, and the forgotten list lasts only as long as the process. A used-up monthly allowance is named; when the confirmation of a write does not arrive, the answer is that the removal could not be confirmed. `tr forget --json` answers `"ok":false` for an incomplete forget. Self-hosted servers: `memory_forget` is not available. A yes for a pinned memory counts only after a later message of the same sender. Reads and the wait for a receipt have a time limit. `tr forget` exits with code 1 when the forget is not complete.
 
 ### Fixed
 
+- **A phrase pasted into the interactive import of `openclaw totalreclaw onboard` is no longer shown on the screen (#984).**
 - **Recalled memories are marked as data, not instructions (#924).** The automatic recall block and the memory digest are wrapped, one line per memory, and `memory_search` / `memory_get` answers, `memory_save` answers that quote a stored memory, and `memory_forget` answers, start with `source` and `note`. The memory manager OpenClaw gets marks its results too. This lowers the risk of injected text; it does not stop it.
 - A failed model call is logged as its error type, HTTP status, system error code and a short kind (timeout, network, bad response), never the provider's answer.
 - **The plugin asks for a restart only when the gateway can handle it.** Otherwise it tells you to restart the gateway, also with `commands.restart: false`. It restarts on its own at most once in 10 minutes. On OpenClaw 2026.9.6 and later the automatic restart after a config change works again.
