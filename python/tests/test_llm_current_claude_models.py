@@ -179,10 +179,10 @@ def test_any_claude_name_gets_the_claude_rules(model):
     assert "temperature" not in sent[0]
 
 
-def test_other_models_keep_their_limit_and_their_length_answers():
-    result, sent = _run(_choice("partial", "length"), _openai("gpt-4.1-mini"), max_tokens=2000)
-    assert result == "partial"
-    assert sent[0]["max_completion_tokens"] == 2000
+def test_other_models_keep_their_limit_but_a_cut_off_reply_is_a_failed_call():
+    result, sent = _scripted([(200, _choice("partial", "length"))], _openai("gpt-4.1-mini"), max_tokens=2000)
+    assert isinstance(result, LLMTruncatedError)
+    assert [b["max_completion_tokens"] for b in sent] == [2000, 4000]
 
 
 _BROKE = (402, {"error": {"code": 402, "message": "insufficient credits"}})
