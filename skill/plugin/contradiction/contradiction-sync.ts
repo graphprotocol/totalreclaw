@@ -17,7 +17,8 @@
 
 import { createRequire } from 'node:module';
 import { decodeEmbeddingUniversal } from '../embedding/embedding-codec.js';
-import { isOwnerAddress, lookupIds } from '../subgraph/fact-ids.js';
+import { isOwnerAddress, lookupIds, toPayloadId } from '../subgraph/fact-ids.js';
+import { encrypt } from '../crypto/vault-crypto.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -144,6 +145,8 @@ export interface DecisionLogEntry {
    * weight-tuning loop never receives gradient signal from real corrections.
    */
   loser_claim_json?: string;
+  /** `loser_claim_json` encrypted with the vault key: what is on disk (#1020). */
+  loser_claim_enc?: string;
   mode: AutoResolveMode;
 }
 
@@ -214,21 +217,116 @@ export const CONTRADICTION_CANDIDATE_CAP = 20;
  */
 export const TIE_ZONE_SCORE_TOLERANCE = 0.01;
 
+// ---------------------------------------------------------------------------
+// The memory text in the log (#1020)
+//
+// A replaced memory is kept for pin recovery only encrypted with the vault key,
+// as `loser_claim_enc`. Older releases wrote `loser_claim_json` in readable
+// form; such rows are encrypted when met. No lock: a row another process
+// appends during a rewrite can be lost.
+// ---------------------------------------------------------------------------
+
+/** Replace the log: a 0600 temporary file, synced, then renamed. */
+function writeDecisionLog(content: string): void {
+  const target = decisionsLogPath();
+  ensureStateDir();
+  const tmp = `${target}.tmp-${process.pid}-${Date.now()}`;
+  try {
+    const fd = fs.openSync(tmp, 'wx', 0o600);
+    try {
+      fs.writeFileSync(fd, content);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmp, target);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
+
+/**
+ * One row without readable memory text. Undefined when the line must go: a
+ * torn row can hold text. Without a key the text is left out.
+ */
+function sealDecisionLine(line: string, key?: Buffer): string | undefined {
+  if (!line.includes('"loser_claim_json"')) return line;
+  let row: Record<string, unknown>;
+  try {
+    row = JSON.parse(line) as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+  const { loser_claim_json: text, ...rest } = row;
+  if (typeof text === 'string' && text.length > 0 && key) rest.loser_claim_enc = encrypt(text, key);
+  return JSON.stringify(rest);
+}
+
+function sealDecisionRows(content: string, key: Buffer): string {
+  if (!content.includes('"loser_claim_json"')) return content;
+  return content
+    .split('\n')
+    .filter((l) => l.length > 0)
+    .map((l) => sealDecisionLine(l, key))
+    .filter((l): l is string => l !== undefined)
+    .map((l) => `${l}\n`)
+    .join('');
+}
+
+/** Encrypt the rows an older release left readable. Never throws. */
+export function sealDecisionLog(key: Buffer): void {
+  try {
+    const content = fs.readFileSync(decisionsLogPath(), 'utf-8');
+    const sealed = sealDecisionRows(content, key);
+    if (sealed !== content) writeDecisionLog(sealed);
+  } catch {
+    // No log, or the next start tries again.
+  }
+}
+
+/** Remove the rows whose loser or winner is one of `ids`. Never throws. */
+export function removeDecisionRows(ids: string[], owner?: string): void {
+  try {
+    const gone = new Set(ids);
+    const payload = (id: string): string => {
+      if (!isOwnerAddress(owner)) return id;
+      try {
+        return toPayloadId(owner, id);
+      } catch {
+        return id;
+      }
+    };
+    const named = (id: unknown): boolean => typeof id === 'string' && gone.has(payload(id));
+    const lines = fs.readFileSync(decisionsLogPath(), 'utf-8').split('\n').filter((l) => l.length > 0);
+    const kept = lines.filter((line) => {
+      try {
+        const row = JSON.parse(line) as { existing_claim_id?: unknown; new_claim_id?: unknown };
+        return !named(row.existing_claim_id) && !named(row.new_claim_id);
+      } catch {
+        return !ids.some((id) => line.includes(id));
+      }
+    });
+    if (kept.length !== lines.length) writeDecisionLog(kept.map((l) => `${l}\n`).join(''));
+  } catch {
+    // No log, or it cannot be written.
+  }
+}
+
 /**
  * Append one entry to the decision log, rotating if it grows past the cap.
  * Never throws — logging is best-effort.
  */
-export async function appendDecisionLog(entry: DecisionLogEntry): Promise<void> {
+export async function appendDecisionLog(entry: DecisionLogEntry, encryptionKey?: Buffer): Promise<void> {
   try {
-    const dir = ensureStateDir();
-    const p = path.join(dir, 'decisions.jsonl');
     let existing = '';
     try {
-      existing = fs.readFileSync(p, 'utf-8');
+      existing = fs.readFileSync(decisionsLogPath(), 'utf-8');
     } catch {
       existing = '';
     }
-    const line = JSON.stringify(entry);
+    if (encryptionKey) existing = sealDecisionRows(existing, encryptionKey);
+    // The memory text goes to disk only encrypted.
+    const line = sealDecisionLine(JSON.stringify(entry), encryptionKey) as string;
     let next = existing;
     if (next.length === 0) {
       next = line + '\n';
@@ -239,8 +337,7 @@ export async function appendDecisionLog(entry: DecisionLogEntry): Promise<void> 
     }
     // Rotate via the WASM core helper (same primitive used by feedback.jsonl).
     // `rotateFeedbackLog` expects a BigInt for max_lines.
-    const rotated = getWasm().rotateFeedbackLog(next, BigInt(DECISION_LOG_MAX_LINES));
-    fs.writeFileSync(p, rotated, 'utf-8');
+    writeDecisionLog(getWasm().rotateFeedbackLog(next, BigInt(DECISION_LOG_MAX_LINES)));
   } catch {
     // Logging failures are never fatal.
   }
@@ -871,7 +968,7 @@ export async function detectAndResolveContradictions(
       );
       const entries: DecisionLogEntry[] = JSON.parse(entriesJson);
       for (const entry of entries) {
-        await appendDecisionLog(entry);
+        await appendDecisionLog(entry, encryptionKey);
         if (entry.action === 'tie_leave_both') {
           logger.info(
             `Contradiction: tie (gap=${Math.abs((entry.winner_score ?? 0) - (entry.loser_score ?? 0)).toFixed(6)} < ${TIE_ZONE_SCORE_TOLERANCE}, sim=${entry.similarity.toFixed(3)}, entity=${entry.entity_id}) — leaving both active`,
@@ -881,10 +978,10 @@ export async function detectAndResolveContradictions(
     } catch (err) {
       const name = err instanceof Error ? err.name : typeof err;
       logger.warn(`Contradiction: buildDecisionLogEntries failed, falling back to inline: ${name}`);
-      await _appendDecisionLogInline(decisions, newClaimId, nowUnixSeconds, mode, logger);
+      await _appendDecisionLogInline(decisions, newClaimId, nowUnixSeconds, mode, logger, encryptionKey);
     }
   } else {
-    await _appendDecisionLogInline(decisions, newClaimId, nowUnixSeconds, mode, logger);
+    await _appendDecisionLogInline(decisions, newClaimId, nowUnixSeconds, mode, logger, encryptionKey);
   }
 
   // Shadow mode filtering. Try core.filterShadowMode (>= 1.5.0) first.
@@ -955,6 +1052,7 @@ async function _appendDecisionLogInline(
   nowUnixSeconds: number,
   mode: AutoResolveMode,
   logger: ContradictionLogger,
+  encryptionKey: Buffer,
 ): Promise<void> {
   for (const d of decisions) {
     if (d.action === 'supersede_existing') {
@@ -969,7 +1067,7 @@ async function _appendDecisionLogInline(
         winner_score: d.winnerScore, loser_score: d.loserScore,
         winner_components: d.winnerComponents, loser_components: d.loserComponents,
         loser_claim_json: loserClaimJson, mode,
-      });
+      }, encryptionKey);
     } else if (d.action === 'skip_new') {
       await appendDecisionLog({
         ts: nowUnixSeconds, entity_id: d.entityId,
@@ -980,7 +1078,7 @@ async function _appendDecisionLogInline(
         winner_score: d.winnerScore, loser_score: d.loserScore,
         winner_components: d.winnerComponents, loser_components: d.loserComponents,
         mode,
-      });
+      }, encryptionKey);
     } else if (d.action === 'tie_leave_both') {
       await appendDecisionLog({
         ts: nowUnixSeconds, entity_id: d.entityId,
@@ -990,7 +1088,7 @@ async function _appendDecisionLogInline(
         winner_score: d.winnerScore, loser_score: d.loserScore,
         winner_components: d.winnerComponents, loser_components: d.loserComponents,
         mode,
-      });
+      }, encryptionKey);
       logger.info(
         `Contradiction: tie (gap=${Math.abs(d.winnerScore - d.loserScore).toFixed(6)} < ${TIE_ZONE_SCORE_TOLERANCE}, sim=${d.similarity.toFixed(3)}, entity=${d.entityId}) — leaving both active`,
       );
@@ -1108,17 +1206,38 @@ export function findDecisionForPin(
  * Only returns rows that have `loser_claim_json` populated — pre-Phase-2.1
  * supersede rows do not carry the field and cannot be recovered from.
  */
-export function findLoserClaimInDecisionLog(factId: string, owner?: string): string | null {
+export function findLoserClaimInDecisionLog(
+  factId: string,
+  owner?: string,
+  open?: (enc: string) => string,
+): string | null {
   // Rows written on DataEdge V2 before ids were normalized hold the composite
   // `<owner>:<payload id>` form: look for both forms of the id.
   for (const form of idForms(owner, factId)) {
-    const hit = findLoserClaimInDecisionLogExact(form);
+    const hit = findLoserClaimInDecisionLogExact(form, open);
     if (hit !== null) return hit;
   }
   return null;
 }
 
-function findLoserClaimInDecisionLogExact(factId: string): string | null {
+/** In memory only: give each encrypted row the text the walk below looks for. */
+function openRows(content: string, open: (enc: string) => string): string {
+  return content
+    .split('\n')
+    .map((line) => {
+      if (!line.includes('"loser_claim_enc"')) return line;
+      try {
+        const row = JSON.parse(line) as DecisionLogEntry;
+        row.loser_claim_json = open(row.loser_claim_enc as string);
+        return JSON.stringify(row);
+      } catch {
+        return line; // another account's row, or a damaged one
+      }
+    })
+    .join('\n');
+}
+
+function findLoserClaimInDecisionLogExact(factId: string, open?: (enc: string) => string): string | null {
   let logContent = '';
   try {
     logContent = fs.readFileSync(decisionsLogPath(), 'utf-8');
@@ -1126,6 +1245,7 @@ function findLoserClaimInDecisionLogExact(factId: string): string | null {
     return null;
   }
   if (!logContent || logContent.length === 0) return null;
+  if (open) logContent = openRows(logContent, open);
   try {
     const result = getWasm().findLoserClaimInDecisionLog(factId, logContent);
     return result === 'null' ? null : result;

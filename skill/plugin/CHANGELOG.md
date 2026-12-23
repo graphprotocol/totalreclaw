@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [3.5.0] - unreleased
 
+### Security
+
+- **The local decision log no longer holds readable memory text (#1020).** A replaced memory in `~/.totalreclaw/decisions.jsonl` is stored encrypted with the vault key (`loser_claim_enc`). Rows written before are encrypted when the plugin derives its keys and on the next write. `tr forget` removes the rows of the forgotten memory. The file is 0600. Rows carry no account: on a machine with two accounts, rows encrypted for one cannot be read back by the other.
+
 ### Fixed
 
 - **The pairing page names the right browser versions (#927).** The "browser not supported" message now says Chrome 133+, Firefox 130+, Safari 17.2+. Text only.

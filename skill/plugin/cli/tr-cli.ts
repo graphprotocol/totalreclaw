@@ -42,6 +42,7 @@
  * Usage from container: `docker exec tr-openclaw node ~/.openclaw/extensions/totalreclaw/dist/cli/tr-cli.js status --json`
  */
 
+import { removeDecisionRows } from '../contradiction/contradiction-sync.js';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
@@ -526,6 +527,9 @@ async function cmdForget(rawArgs: string[]): Promise<void> {
         })`,
       );
     }
+
+    // The local decision log can hold the memory, encrypted (#1020).
+    removeDecisionRows([factId], ctx.walletAddress);
 
     // A forget is confirmed only by an inactive row, never by a missing one
     // (not indexed yet, or the wrong deployment answered). Unconfirmed after
