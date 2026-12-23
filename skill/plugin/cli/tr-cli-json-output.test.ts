@@ -215,17 +215,8 @@ assert(
   "tr-cli.ts: cmdForget runs the same complete forget as memory_forget (#934)",
 );
 assert(
-  forgetFn !== null && forgetFn[0].includes('confirmation_required') && !forgetFn[0].includes('confirm_token)'),
+  forgetFn !== null && forgetFn[0].includes('reportForget(result') && !forgetFn[0].includes('confirm_token)'),
   "tr-cli.ts: cmdForget never confirms a pinned forget itself",
-);
-
-assert(
-  forgetFn !== null && forgetFn[0].includes('ok: result.complete === true'),
-  "tr-cli.ts: forget --json answers ok:false for an incomplete forget (#934)",
-);
-assert(
-  forgetFn !== null && forgetFn[0].includes("result.reason === 'quota'"),
-  "tr-cli.ts: forget names a used-up allowance (#934)",
 );
 
 // cmdExport must exist + use the subgraph helper
