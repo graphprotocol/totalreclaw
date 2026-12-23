@@ -87,7 +87,7 @@ const real = seed('workspace-real');
 run([at('workspace-real')]);
 assert.equal(mode(real.folder), 0o700);
 assert.equal(mode(real.file), 0o600);
-assert.ok(!lines[0].includes('left readable'), lines[0]);
+assert.ok(!lines[0].includes('behind a link'), lines[0]);
 
 // A failed chmod names the folder.
 const stuck = seed('stuck');
