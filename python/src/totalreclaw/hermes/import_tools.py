@@ -745,6 +745,10 @@ def _patch_import_state(prior, **changes) -> None:
     write_import_state(ImportState(**{**asdict(prior), **changes}))
 
 
+def _add_counts(totals: dict, more: dict) -> dict:
+    return {k: totals.get(k, 0) + more.get(k, 0) for k in {*totals, *more}}
+
+
 def _gate_url_input(
     url: str,
     url_confirmed: bool,
@@ -878,6 +882,9 @@ async def _run_small_import(engine, source, file_path, content, import_id, estim
             errors=result.errors if result.not_finished else [],
             chunks_open=result.chunks_open,
             facts_not_stored=result.facts_not_stored,
+            already_imported=result.chunks_already_imported,
+            sensitive_left_out=result.sensitive_left_out,
+            sensitive_categories=result.sensitive_categories,
             facts_stored=result.facts_stored,
             facts_extracted=result.facts_extracted,
             derived_facts=getattr(result, "derived_facts", 0),
@@ -910,6 +917,8 @@ async def _run_import_batches(
     chunks_open = 0
     facts_not_stored = 0
     open_errors: list[str] = []
+    already_imported = 0
+    sensitive: dict[str, int] = {}
     s = None
     try:
         # #401: persist the import id to memory at start so the agent
@@ -954,6 +963,8 @@ async def _run_import_batches(
             offset += batch_size
             chunks_open += result.chunks_open
             facts_not_stored += result.facts_not_stored
+            already_imported += result.chunks_already_imported
+            sensitive = _add_counts(sensitive, result.sensitive_categories)
             if result.not_finished:
                 open_errors = list(dict.fromkeys(open_errors + result.errors))[:20]
             # #457b (c): re-read before checkpointing — a reap DURING the batch
@@ -979,6 +990,9 @@ async def _run_import_batches(
                 chunks_open=chunks_open,
                 facts_not_stored=facts_not_stored,
                 errors=open_errors,
+                already_imported=already_imported,
+                sensitive_left_out=sum(sensitive.values()),
+                sensitive_categories=sensitive,
                 estimated_completion_iso=datetime.fromtimestamp(
                     datetime.now(timezone.utc).timestamp() + eta_ms,
                     tz=timezone.utc,
@@ -1001,7 +1015,11 @@ async def _run_import_batches(
                 break
         # Mark complete — only if still running (a reap wins). "completed" only
         # when nothing is open (#1064).
-        from totalreclaw.imports.engine import ALLOWANCE_USED_UP, not_finished_message
+        from totalreclaw.imports.engine import (
+            ALLOWANCE_USED_UP,
+            left_out_message,
+            not_finished_message,
+        )
 
         is_open = bool(chunks_open or facts_not_stored)
         if is_open:
@@ -1019,6 +1037,9 @@ async def _run_import_batches(
                 facts_stored=total_stored, facts_extracted=total_extracted,
                 derived_facts=total_derived, chunks_open=chunks_open,
                 facts_not_stored=facts_not_stored, errors=open_errors,
+                already_imported=already_imported,
+                sensitive_left_out=sum(sensitive.values()),
+                sensitive_categories=sensitive,
             )
         end_dt = datetime.now(timezone.utc)
         duration_min = (end_dt - start_dt).total_seconds() / 60
@@ -1039,6 +1060,8 @@ async def _run_import_batches(
                 f"({batch_done} batches) in {duration_min:.0f} minutes. "
                 f"Source: {source}."
                 + (f" {open_errors[0]}" if is_open else "")
+                + (f" {already_imported} part(s) were already imported." if already_imported else "")
+                + (f" {left_out_message(sensitive)}" if sensitive else "")
             ),
             importance=8,
         )
@@ -1319,7 +1342,11 @@ async def import_batch(args: dict, state: "PluginState", **kwargs) -> str:
             chunks_open = result.chunks_open
             facts_not_stored = result.facts_not_stored
             errors = result.errors if result.not_finished else []
+            already_imported = result.chunks_already_imported
+            sensitive = result.sensitive_categories
             if prior and offset:
+                already_imported += prior.already_imported
+                sensitive = _add_counts(prior.sensitive_categories, sensitive)
                 chunks_open += prior.chunks_open
                 facts_not_stored += prior.facts_not_stored
                 errors = list(dict.fromkeys(prior.errors + errors))[:20]
@@ -1336,6 +1363,9 @@ async def import_batch(args: dict, state: "PluginState", **kwargs) -> str:
                 chunks_open=chunks_open,
                 facts_not_stored=facts_not_stored,
                 errors=errors,
+                already_imported=already_imported,
+                sensitive_left_out=sum(sensitive.values()),
+                sensitive_categories=sensitive,
                 started_at=prior.started_at if prior else now,
                 last_updated=now,
                 total_chunks=result.total_chunks,
@@ -1368,6 +1398,7 @@ async def import_status(args: dict, state: "PluginState", **kwargs) -> str:
         is_import_stale, is_import_early_stale, write_import_state, ImportState,
         mark_import_announced,
     )
+    from totalreclaw.imports.engine import left_out_message
 
     import_id = args.get("import_id")
     refused_id = _refused_import_id(import_id)
@@ -1464,6 +1495,9 @@ async def import_status(args: dict, state: "PluginState", **kwargs) -> str:
         "dups_skipped": s.dups_skipped,
         "chunks_open": s.chunks_open,
         "facts_not_stored": s.facts_not_stored,
+        "already_imported": s.already_imported,
+        "sensitive_left_out": s.sensitive_left_out,
+        "left_out_note": left_out_message(s.sensitive_categories),
         "elapsed_seconds": int(elapsed),
         "eta_seconds": eta_seconds,
         "completion_iso": (

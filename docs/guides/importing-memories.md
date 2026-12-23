@@ -165,6 +165,10 @@ The answer, `totalreclaw_import_status` and the import state file say how many p
 
 Fix the cause, then run the same import again. Parts that were imported completely are skipped. A part whose memories were only partly stored is extracted again, which can rarely store a memory twice.
 
+What was imported is remembered per account on this computer. A list written by an earlier version names no account. It is used only when your vault already holds memories imported from that source.
+
+Memories that look sensitive (for example a card number) are left out. The import says how many and of which category.
+
 ---
 
 ## Troubleshooting

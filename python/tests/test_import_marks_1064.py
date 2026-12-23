@@ -156,7 +156,7 @@ def test_failed_extraction_leaves_conversations_open(env, monkeypatch, answer):
     chunks, vault, client = env
     chunks[:] = _chunks(4, 1)
     r = _run(client, _real_extractor(monkeypatch, answer))
-    assert ist.load_imported_conversations("chatgpt") == set()
+    assert ist.load_imported_conversations("chatgpt", ACCOUNT_A) == set()
     assert r.chunks_open == 4
     assert not r.success
     assert r.not_finished
@@ -175,7 +175,7 @@ def test_an_answer_with_no_facts_finishes_the_conversation(env, monkeypatch):
     r = _run(client, _real_extractor(monkeypatch, '{"topics": [], "facts": []}'))
     assert r.chunks_open == 0
     assert r.not_finished is None
-    assert ist.load_imported_conversations("chatgpt") == {"c0", "c1"}
+    assert ist.load_imported_conversations("chatgpt", ACCOUNT_A) == {"c0", "c1"}
 
 
 @pytest.mark.parametrize("source", ["chatgpt", "gemini"])
@@ -194,7 +194,7 @@ def test_allowance_ends_in_the_middle_then_resumes(env, source):
     assert r.quota_exceeded
     assert r.chunks_open == 19
     assert "allowance" in r.not_finished
-    assert ist.load_imported_conversations(source) == set()
+    assert ist.load_imported_conversations(source, ACCOUNT_A) == set()
 
     vault.limit = 10**9
     calls = extract.calls
@@ -205,7 +205,7 @@ def test_allowance_ends_in_the_middle_then_resumes(env, source):
     assert set(vault.per_part().values()) == {3}
     assert len(vault.per_part()) == 24
     if source == "chatgpt":
-        assert ist.load_imported_conversations(source) == {"c0", "c1"}
+        assert ist.load_imported_conversations(source, ACCOUNT_A) == {"c0", "c1"}
 
 
 def test_a_complete_conversation_is_marked_beside_an_open_one(env):
@@ -213,7 +213,7 @@ def test_a_complete_conversation_is_marked_beside_an_open_one(env):
     chunks[:] = _chunks(2, 5)
     vault.limit = 15
     _run(client, Extractor())
-    assert ist.load_imported_conversations("chatgpt") == {"c0"}
+    assert ist.load_imported_conversations("chatgpt", ACCOUNT_A) == {"c0"}
 
 
 def test_parts_done_for_one_account_are_not_skipped_for_another(env):
@@ -277,3 +277,88 @@ def test_a_state_file_of_an_older_version_loads(env):
     }))
     state = ist.read_import_state("old")
     assert (state.status, state.facts_not_stored, state.chunks_open) == ("completed", 0, 0)
+
+
+# ── The list of imported conversations belongs to one account ───────────────
+
+ACCOUNT_A = "0x" + "11" * 20
+ACCOUNT_B = "0x" + "22" * 20
+
+
+def test_conversation_list_of_one_account_does_not_skip_for_another(env):
+    chunks, _vault, client = env
+    chunks[:] = _chunks(2, 2)
+    _run(client, Extractor())
+    client.eoa_address = ACCOUNT_B
+    r = _run(client, Extractor())
+    assert r.conversations_skipped == 0
+    assert r.facts_stored == 12
+    names = [p.name for p in ist.IMPORT_STATE_DIR.iterdir()]
+    assert not any(ACCOUNT_A[2:] in n or ACCOUNT_B[2:] in n for n in names)
+
+
+@pytest.mark.parametrize("wrote_it", [True, False], ids=["its-account", "another-account"])
+def test_old_list_counts_only_for_the_account_whose_vault_shows_it(env, wrote_it):
+    chunks, _vault, client = env
+    chunks[:] = _chunks(2, 1)
+    ist.record_imported_conversations("chatgpt", ["c0", "c1"])  # old: no account
+    held = [{"id": "f", "text": "t", "import_source": "chatgpt"}] if wrote_it else [
+        {"id": "f", "text": "t"}
+    ]
+    client.export_all = AsyncMock(return_value=held)
+    r = _run(client, Extractor())
+    assert r.conversations_skipped == (2 if wrote_it else 0)
+    assert r.facts_stored == (0 if wrote_it else 6)
+
+    # Decided once: what this account imports now does not adopt the old list later.
+    client.export_all = AsyncMock(side_effect=AssertionError("asked again"))
+    assert _run(client, Extractor()).conversations_skipped == 2
+
+
+def test_old_list_and_unreadable_vault_imports_nothing(env):
+    chunks, vault, client = env
+    chunks[:] = _chunks(2, 1)
+    ist.record_imported_conversations("chatgpt", ["c0"])
+    client.export_all = AsyncMock(side_effect=httpx.ConnectError("down"))
+    extract = Extractor()
+    r = _run(client, extract)
+    assert (extract.calls, vault.written, r.chunks_open) == (0, [], 2)
+    assert not r.success and "older import list" in r.not_finished
+
+
+# ── Facts left out as sensitive have their own count ────────────────────────
+
+CARD = "4111 1111 1111 1111"
+
+
+def test_sensitive_facts_are_counted_apart_and_told_without_the_value(env, monkeypatch):
+    chunks, _vault, client = env
+    chunks[:] = _chunks(1, 1)
+
+    async def extract(messages, timestamp):
+        return [
+            {"text": f"User pays with card {CARD}", "type": "fact", "importance": 8},
+            {"text": "User likes sailing boats", "type": "fact", "importance": 8},
+        ]
+
+    out = json.loads(asyncio.run(it._run_small_import(
+        _engine(client, extract), "chatgpt", "x", None, "imp3", {"total_chunks": 1},
+    )))
+    assert (out["facts_stored"], out["dups_skipped"], out["sensitive_left_out"]) == (1, 0, 1)
+    assert "payment_card" in out["left_out_note"] and "4111" not in json.dumps(out)
+    assert ist.load_imported_conversations("chatgpt", ACCOUNT_A) == {"c0"}
+
+    status = json.loads(asyncio.run(it.import_status({"import_id": "imp3"}, _state(client))))
+    assert status["status"] == "completed"
+    assert status["sensitive_left_out"] == 1
+    assert "payment_card" in status["left_out_note"]
+
+
+def test_status_says_how_many_parts_were_already_imported(env):
+    chunks, _vault, client = env
+    chunks[:] = _chunks(2, 2)
+    for imp in ("first", "second"):
+        asyncio.run(it._run_small_import(
+            _engine(client, Extractor()), "chatgpt", "x", None, imp, {"total_chunks": 4},
+        ))
+    assert ist.read_import_state("second").already_imported == 4

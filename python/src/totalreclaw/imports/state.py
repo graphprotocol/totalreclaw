@@ -7,6 +7,7 @@ the plugin (TypeScript) and Hermes (Python) share the same state format.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -68,6 +69,11 @@ class ImportState:
     #: #1064: what the import has left (see ``BatchImportResult``).
     chunks_open: int = 0
     facts_not_stored: int = 0
+    #: Parts skipped because an earlier import of this account did them.
+    already_imported: int = 0
+    #: Extracted memories left out as sensitive, per category (never a value).
+    sensitive_left_out: int = 0
+    sensitive_categories: dict = field(default_factory=dict)
 
 
 def _coerce_state(data: dict) -> "ImportState":
@@ -364,24 +370,49 @@ def _record_registry(prefix: str, source: str, ids) -> None:
         pass
 
 
-def load_imported_conversations(source: str) -> set:
-    """Return the set of ``conversation_id``s already imported for *source*.
+def _account_tag(account: str) -> str:
+    """Short hash of the account, for a file name. Never the address itself."""
+    if not account:
+        return ""
+    return "--" + hashlib.sha256(account.lower().encode()).hexdigest()[:16]
+
+
+def load_imported_conversations(source: str, account: str = "") -> set:
+    """Return the set of ``conversation_id``s *account* already imported from
+    *source*. Without an account: the old list, which names none.
 
     Tolerates a missing or corrupt registry file (returns an empty set) so a
     damaged registry degrades to "nothing imported yet" rather than raising.
     """
-    return _load_registry(_REGISTRY_PREFIX, source)
+    return _load_registry(_REGISTRY_PREFIX, source + _account_tag(account))
 
 
-def record_imported_conversations(source: str, ids) -> None:
-    """Add ``ids`` to the imported-conversation registry for *source*.
+def record_imported_conversations(source: str, ids, account: str = "") -> None:
+    """Add ``ids`` to the imported-conversation registry of *account*.
 
     Idempotent: merges with the existing registry and de-duplicates. Writes
     the union back as a JSON list. Best-effort — an IO error is swallowed
     (a missed record means at worst a future re-import re-processes that
     conversation, never data loss).
     """
-    _record_registry(_REGISTRY_PREFIX, source, ids)
+    _record_registry(_REGISTRY_PREFIX, source + _account_tag(account), ids)
+
+
+def old_conversation_list_undecided(source: str, account: str) -> bool:
+    """True when there is an old list and *account* has no list of its own, so
+    the caller has to find out from the vault whether the old one is its."""
+    return (
+        bool(account)
+        and not _registry_path(_REGISTRY_PREFIX, source + _account_tag(account)).exists()
+        and bool(load_imported_conversations(source))
+    )
+
+
+def start_conversation_list(source: str, account: str, ids) -> None:
+    """Write the list of *account*, also an empty one: the decision about the
+    old list is taken once. Raises when it cannot be written."""
+    path = _registry_path(_REGISTRY_PREFIX, source + _account_tag(account))
+    _write_private(path, json.dumps(sorted(ids)))
 
 
 def load_imported_parts(source: str) -> set:

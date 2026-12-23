@@ -174,6 +174,17 @@ def _part_key(client, source: str, chunk) -> str:
     return hashlib.sha256(blob.encode("utf-8", "replace")).hexdigest()
 
 
+def left_out_message(categories: dict) -> str:
+    """What the user is told about memories the sensitive-data check left out."""
+    if not categories:
+        return ""
+    kinds = ", ".join(f"{name}: {n}" for name, n in sorted(categories.items()))
+    return (
+        f"{sum(categories.values())} extracted memories were left out because they "
+        f"look sensitive ({kinds}). They were not stored."
+    )
+
+
 def not_finished_message(
     parts_open: int, facts_not_stored: int, reasons: list[str],
 ) -> Optional[str]:
@@ -364,6 +375,8 @@ class ImportEngine:
         #: whether the relay refused that call for the monthly allowance.
         self._not_stored: list[dict] = []
         self._quota_refused = False
+        #: category -> facts of the last store call left out as sensitive.
+        self._sensitive: dict[str, int] = {}
 
     # ── Estimate ─────────────────────────────────────────────────────────
 
@@ -672,10 +685,48 @@ class ImportEngine:
         from .state import (
             load_imported_conversations,
             load_imported_parts,
+            old_conversation_list_undecided,
             record_imported_conversations,
             record_imported_parts,
+            start_conversation_list,
         )
-        imported_convs = load_imported_conversations(source) if source else set()
+        # The list of imported conversations belongs to one account.
+        owner = getattr(self._client, "eoa_address", None)
+        account = owner if isinstance(owner, str) else ""
+        if source and old_conversation_list_undecided(source, account):
+            # An old list names no account. It is this account's when the vault
+            # holds memories imported from this source; then re-extracting them
+            # would store them twice. Otherwise another account wrote it.
+            try:
+                held = await self._client.export_all()
+                mine = any(f.get("import_source") == source for f in held)
+                start_conversation_list(
+                    source, account,
+                    load_imported_conversations(source) if mine else [],
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "import: could not check the old import list (%s)", type(exc).__name__,
+                )
+                message = not_finished_message(total_chunks - offset, 0, [
+                    "the vault could not be checked against an older import list",
+                ])
+                return BatchImportResult(
+                    success=False,
+                    batch_offset=offset,
+                    batch_size=batch_size,
+                    chunks_processed=0,
+                    total_chunks=total_chunks,
+                    facts_extracted=0,
+                    facts_stored=0,
+                    remaining_chunks=0,
+                    is_complete=True,
+                    errors=[message],
+                    chunks_open=total_chunks - offset,
+                    not_finished=message,
+                    duration_ms=_now_ms() - start_ms,
+                )
+        imported_convs = load_imported_conversations(source, account) if source else set()
         # #1064: parts an earlier run finished, also inside a conversation that
         # is still open. Extracting them again would store a second wording.
         imported_parts = load_imported_parts(source) if source else set()
@@ -697,6 +748,7 @@ class ImportEngine:
                     "(chunk %d/%d)", conv_id, global_index + 1, total_chunks,
                 )
                 skipped_conv_ids.add(conv_id)
+                chunks_already_imported += 1
                 self._done_chunks.add(global_index)
                 continue
             part_keys[global_index] = _part_key(self._client, source, chunk)
@@ -833,6 +885,7 @@ class ImportEngine:
         quota_refused = self._quota_refused
         not_stored_parts = {f.get(_IMPORT_PART_KEY) for f in self._not_stored}
         facts_not_stored = len(self._not_stored)
+        sensitive = dict(self._sensitive)
 
         batch_parts = range(offset, offset + chunks_processed)
         unfinished = set(failed_parts) | not_stored_parts
@@ -901,6 +954,8 @@ class ImportEngine:
             )
             errors.extend(crystal_errors)
             dups_skipped += crystal_dups
+            for cat, n in self._sensitive.items():
+                sensitive[cat] = sensitive.get(cat, 0) + n
             quota_refused = self._quota_refused
             facts_stored += crystals_stored
         if quota_refused and crystals_stored < len(crystals_to_emit):
@@ -921,7 +976,7 @@ class ImportEngine:
                 and all(ix in self._done_chunks for ix in indices)
             ]
             if newly_complete:
-                record_imported_conversations(source, newly_complete)
+                record_imported_conversations(source, newly_complete, account)
                 self._recorded_conversations.update(newly_complete)
 
         reasons = list(failed_parts.values())
@@ -965,6 +1020,9 @@ class ImportEngine:
             quota_exceeded=quota_refused,
             not_finished=not_finished,
             chunks_already_imported=chunks_already_imported,
+            sensitive_left_out=sum(sensitive.values()),
+            sensitive_categories=sensitive,
+            left_out_note=left_out_message(sensitive),
             batch_offset=offset,
             batch_size=batch_size,
             chunks_processed=chunks_processed,
@@ -1054,6 +1112,9 @@ class ImportEngine:
             facts_not_stored=facts_not_stored,
             quota_exceeded=self._quota_refused,
             not_finished=not_finished,
+            sensitive_left_out=sum(self._sensitive.values()),
+            sensitive_categories=dict(self._sensitive),
+            left_out_note=left_out_message(self._sensitive),
             batch_offset=offset,
             batch_size=batch_size,
             chunks_processed=processed,
@@ -1820,6 +1881,7 @@ class ImportEngine:
         stored_conv_ids: set[str] = set()
         self._not_stored = []
         self._quota_refused = False
+        self._sensitive = {}
 
         if not facts:
             return 0, [], 0, stored_conv_ids
@@ -1865,7 +1927,7 @@ class ImportEngine:
                 n_dropped,
                 ",".join(sorted(sensitive_categories)),
             )
-            dups_skipped += n_dropped
+            self._sensitive = sensitive_categories
             facts = screened
             if not facts:
                 return _finish(0, [], dups_skipped)

@@ -144,6 +144,11 @@ class BatchImportResult:
     quota_exceeded: bool = False
     not_finished: Optional[str] = None
     chunks_already_imported: int = 0
+    # Extracted memories the sensitive-data check left out (not in
+    # ``dups_skipped``), per category, and the sentence for the user.
+    sensitive_left_out: int = 0
+    sensitive_categories: dict = field(default_factory=dict)
+    left_out_note: str = ""
     # Per-chunk "0 facts" diagnostics (issue #389 follow-up): one
     # ``{index, title, reason}`` dict per chunk that produced 0 storable facts
     # (excluding triage-skips and exceptions, which have their own reporting).
