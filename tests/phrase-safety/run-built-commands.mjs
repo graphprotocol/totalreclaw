@@ -61,7 +61,9 @@ function holds(output, phrase) {
     .replace(/[^a-z]+/g, ' ')} `;
   const text = flat(output);
   const words = phrase.split(' ');
-  return words.slice(1).some((w, i) => text.includes(` ${words[i]} ${w} `));
+  // Also the first and the last word on one line, the form of #670.
+  const ends = output.split('\n').some((line) => [words[0], words.at(-1)].every((w) => flat(line).includes(` ${w} `)));
+  return ends || words.slice(1).some((w, i) => text.includes(` ${words[i]} ${w} `));
 }
 
 async function main() {
@@ -78,6 +80,7 @@ async function main() {
   for (const [form, text] of [
     ['plain', `phrase: ${PHRASE}`],
     ['a JSON array', JSON.stringify(PHRASE.split(' '))],
+    ['the first and last word', `hint: ${PHRASE.split(' ')[0]} ... ${PHRASE.split(' ').at(-1)}`],
     ['numbered lines', PHRASE.split(' ').map((w, i) => `${i + 1}. ${w}`).join('\n')],
   ]) {
     check(holds(text, PHRASE), `the search finds the phrase as ${form}`);

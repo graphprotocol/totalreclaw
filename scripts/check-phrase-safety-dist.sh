@@ -78,6 +78,9 @@ EMISSION_PATTERNS=(
     '"mnemonic"[[:space:]]*:'
     # `<obj>.mnemonic = <expr>` (assignment)
     '\.mnemonic[[:space:]]*=[^=]'
+    # single quotes, and a key in brackets
+    "'(mnemonic|recovery_phrase)'[[:space:]]*:"
+    "\[[\"'](mnemonic|recovery_phrase)[\"']\][[:space:]]*(=[^=]|:)"
 )
 
 # Lines that were read and are allowed, each as `count|file|line without
