@@ -173,7 +173,7 @@ fn parse_gemini_json(content: &str) -> ParseResult {
         Ok(v) => v,
         Err(e) => {
             r.errors
-                .push(format!("Failed to parse Gemini MyActivity JSON: {e}"));
+                .push(format!("Failed to parse Gemini MyActivity JSON: {}", crate::forget_guard::json_place(&e)));
             return r;
         }
     };

@@ -30,7 +30,7 @@ use super::*;
 #[pyfunction]
 #[pyo3(name = "prepare_fact")]
 pub(crate) fn py_prepare_fact(
-    text: &str,
+    text: &pyo3::Bound<'_, pyo3::types::PyString>,
     encryption_key: &[u8],
     dedup_key: &[u8],
     lsh_hasher: &PyLshHasher,
@@ -40,6 +40,7 @@ pub(crate) fn py_prepare_fact(
     owner: &str,
     agent_id: &str,
 ) -> PyResult<String> {
+    let text = &*pyo3::types::PyStringMethods::to_string_lossy(text);
     let enc_key = bytes_to_array32(encryption_key)?;
     let ded_key = bytes_to_array32(dedup_key)?;
 
@@ -75,7 +76,7 @@ pub(crate) fn py_live_decay_score() -> f64 {
 #[pyfunction]
 #[pyo3(name = "prepare_fact_with_decay_score")]
 pub(crate) fn py_prepare_fact_with_decay_score(
-    text: &str,
+    text: &pyo3::Bound<'_, pyo3::types::PyString>,
     encryption_key: &[u8],
     dedup_key: &[u8],
     lsh_hasher: &PyLshHasher,
@@ -85,6 +86,7 @@ pub(crate) fn py_prepare_fact_with_decay_score(
     owner: &str,
     agent_id: &str,
 ) -> PyResult<String> {
+    let text = &*pyo3::types::PyStringMethods::to_string_lossy(text);
     let enc_key = bytes_to_array32(encryption_key)?;
     let ded_key = bytes_to_array32(dedup_key)?;
 
@@ -117,10 +119,11 @@ pub(crate) fn py_prepare_fact_with_decay_score(
 #[pyo3(name = "build_single_calldata_from_prepared")]
 pub(crate) fn py_build_single_calldata_from_prepared<'py>(
     py: Python<'py>,
-    prepared_json: &str,
+    prepared_json: &pyo3::Bound<'_, pyo3::types::PyString>,
 ) -> PyResult<Bound<'py, PyBytes>> {
+    let prepared_json = crate::python::input(prepared_json)?;
     let prepared: store::PreparedFact = serde_json::from_str(prepared_json)
-        .map_err(|e| PyValueError::new_err(format!("Invalid PreparedFact JSON: {}", e)))?;
+        .map_err(|e| PyValueError::new_err(format!("Invalid PreparedFact JSON: {}", crate::forget_guard::json_place(&e))))?;
     let calldata = store::build_single_calldata(&prepared);
     Ok(PyBytes::new(py, &calldata))
 }
@@ -137,10 +140,11 @@ pub(crate) fn py_build_single_calldata_from_prepared<'py>(
 #[pyo3(name = "build_batch_calldata_from_prepared")]
 pub(crate) fn py_build_batch_calldata_from_prepared<'py>(
     py: Python<'py>,
-    prepared_array_json: &str,
+    prepared_array_json: &pyo3::Bound<'_, pyo3::types::PyString>,
 ) -> PyResult<Bound<'py, PyBytes>> {
+    let prepared_array_json = crate::python::input(prepared_array_json)?;
     let prepared: Vec<store::PreparedFact> = serde_json::from_str(prepared_array_json)
-        .map_err(|e| PyValueError::new_err(format!("Invalid PreparedFact array JSON: {}", e)))?;
+        .map_err(|e| PyValueError::new_err(format!("Invalid PreparedFact array JSON: {}", crate::forget_guard::json_place(&e))))?;
     let calldata =
         store::build_batch_calldata(&prepared).map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok(PyBytes::new(py, &calldata))

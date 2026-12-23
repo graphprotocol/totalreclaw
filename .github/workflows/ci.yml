@@ -425,6 +425,8 @@ jobs:
         run: cd python && python -m pytest ../tests/parity/test_query_blind_indices_parity.py -v -p no:cacheprovider
       - name: Phrase errors hold no part of the phrase — PyO3 (#926)
         run: cd python && python -m pytest ../tests/parity/test_phrase_error_text.py -v -p no:cacheprovider
+      - name: JSON function errors hold no input — PyO3 (#1008)
+        run: cd python && python -m pytest ../tests/parity/test_json_error_text.py -q -p no:cacheprovider
       - name: Phrase status and unchanged derivation — PyO3 parity (#926, #944)
         run: cd python && python -m pytest ../tests/parity/test_phrase_status_parity.py -v -p no:cacheprovider
       - name: Phrase status fixtures are reproducible from the independent generator (#926)
@@ -526,6 +528,8 @@ jobs:
         run: cd tests/parity && npx tsx query-blind-indices-parity.test.ts
       - name: Phrase errors hold no part of the phrase — WASM (#926)
         run: cd tests/parity && npx tsx phrase-error-text.test.ts
+      - name: JSON function errors hold no input — WASM (#1008)
+        run: cd tests/parity && npx tsx json-error-text.test.ts
       - name: Phrase status and unchanged derivation — WASM parity (#926, #944)
         run: cd tests/parity && npx tsx phrase-status-parity.test.ts
       # Without this, a PR could change a derivation and the frozen fixture

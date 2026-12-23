@@ -44,8 +44,11 @@ pub(crate) fn py_recall_context_header(now_unix: i64) -> String {
 /// ``now_unix``: current time as Unix seconds (used in the header date).
 #[pyfunction]
 #[pyo3(name = "format_recall_context")]
-pub(crate) fn py_format_recall_context(items_json: &str, now_unix: i64) -> String {
+pub(crate) fn py_format_recall_context(items_json: &pyo3::Bound<'_, pyo3::types::PyString>, now_unix: i64) -> pyo3::PyResult<String> {
+    let items_json = crate::python::input(items_json)?;
+    Ok({
     recall_context::format_recall_context(items_json, now_unix)
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -97,7 +100,8 @@ pub(crate) fn py_confirm_indexed_query() -> &'static str {
 /// fact is indexed AND active.
 #[pyfunction]
 #[pyo3(name = "confirm_indexed_parse")]
-pub(crate) fn py_confirm_indexed_parse(response_json: &str) -> PyResult<bool> {
+pub(crate) fn py_confirm_indexed_parse(response_json: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<bool> {
+    let response_json = crate::python::input(response_json)?;
     confirm::parse_indexed_response(response_json).map_err(to_pyerr)
 }
 
@@ -159,7 +163,8 @@ pub(crate) fn py_confirm_lookup_query() -> &'static str {
 /// unreadable response or a bad id / owner.
 #[pyfunction]
 #[pyo3(name = "confirm_lookup_parse")]
-pub(crate) fn py_confirm_lookup_parse(owner: &str, id: &str, response_json: &str) -> PyResult<&'static str> {
+pub(crate) fn py_confirm_lookup_parse(owner: &str, id: &str, response_json: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<&'static str> {
+    let response_json = crate::python::input(response_json)?;
     confirm::parse_lookup_response(owner, id, response_json)
         .map(|s| s.as_str())
         .map_err(to_pyerr)
@@ -171,6 +176,7 @@ pub(crate) fn py_confirm_lookup_parse(owner: &str, id: &str, response_json: &str
 /// ``confirm_lookup_parse``.
 #[pyfunction]
 #[pyo3(name = "select_fact_row")]
-pub(crate) fn py_select_fact_row(owner: &str, id: &str, response_json: &str) -> PyResult<Option<String>> {
+pub(crate) fn py_select_fact_row(owner: &str, id: &str, response_json: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<Option<String>> {
+    let response_json = crate::python::input(response_json)?;
     confirm::select_fact_row(owner, id, response_json).map_err(to_pyerr)
 }

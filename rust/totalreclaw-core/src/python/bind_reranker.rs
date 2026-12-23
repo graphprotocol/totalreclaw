@@ -22,13 +22,15 @@ use super::*;
 #[pyfunction]
 #[pyo3(name = "rerank")]
 pub(crate) fn py_rerank(
-    query: &str,
+    query: &pyo3::Bound<'_, pyo3::types::PyString>,
     query_embedding: Vec<f32>,
-    candidates_json: &str,
+    candidates_json: &pyo3::Bound<'_, pyo3::types::PyString>,
     top_k: usize,
 ) -> PyResult<String> {
+    let query = &*pyo3::types::PyStringMethods::to_string_lossy(query);
+    let candidates_json = crate::python::input(candidates_json)?;
     let candidates: Vec<reranker::Candidate> =
-        serde_json::from_str(candidates_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        serde_json::from_str(candidates_json).map_err(|e| PyValueError::new_err(format!("Invalid candidates JSON: {}", crate::forget_guard::json_place(&e))))?;
     let results = reranker::rerank(query, &query_embedding, &candidates, top_k)
         .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?;
     serde_json::to_string(&results)
@@ -61,15 +63,17 @@ pub(crate) fn py_rerank(
 #[pyo3(signature = (query, query_embedding, candidates_json, top_k, apply_source_weights, pin_boost=None))]
 #[pyo3(name = "rerank_with_config")]
 pub(crate) fn py_rerank_with_config(
-    query: &str,
+    query: &pyo3::Bound<'_, pyo3::types::PyString>,
     query_embedding: Vec<f32>,
-    candidates_json: &str,
+    candidates_json: &pyo3::Bound<'_, pyo3::types::PyString>,
     top_k: usize,
     apply_source_weights: bool,
     pin_boost: Option<f64>,
 ) -> PyResult<String> {
+    let query = &*pyo3::types::PyStringMethods::to_string_lossy(query);
+    let candidates_json = crate::python::input(candidates_json)?;
     let candidates: Vec<reranker::Candidate> =
-        serde_json::from_str(candidates_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        serde_json::from_str(candidates_json).map_err(|e| PyValueError::new_err(format!("Invalid candidates JSON: {}", crate::forget_guard::json_place(&e))))?;
     let config = reranker::RerankerConfig {
         apply_source_weights,
         bm25_weight_override: None,
@@ -120,9 +124,10 @@ pub(crate) fn py_default_pin_boost() -> f64 {
 /// required field, unsupported schema_version).
 #[pyfunction]
 #[pyo3(name = "validate_memory_claim_v1")]
-pub(crate) fn py_validate_memory_claim_v1(claim_json: &str) -> PyResult<String> {
+pub(crate) fn py_validate_memory_claim_v1(claim_json: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<String> {
+    let claim_json = crate::python::input(claim_json)?;
     let claim: crate::claims::MemoryClaimV1 = serde_json::from_str(claim_json)
-        .map_err(|e| PyValueError::new_err(format!("invalid v1 claim: {}", e)))?;
+        .map_err(|e| PyValueError::new_err(format!("invalid v1 claim: {}", crate::forget_guard::json_place(&e))))?;
     if claim.schema_version != crate::claims::MEMORY_CLAIM_V1_SCHEMA_VERSION {
         return Err(PyValueError::new_err(format!(
             "unsupported schema_version {}: only {} is supported",
@@ -173,8 +178,11 @@ pub(crate) fn py_parse_pin_status(s: &str) -> String {
 /// field (``pin_status == "pinned"``). Returns ``False`` on any parse failure.
 #[pyfunction]
 #[pyo3(name = "is_pinned_claim_json")]
-pub(crate) fn py_is_pinned_claim_json(claim_json: &str) -> bool {
+pub(crate) fn py_is_pinned_claim_json(claim_json: &pyo3::Bound<'_, pyo3::types::PyString>) -> pyo3::PyResult<bool> {
+    let claim_json = crate::python::input(claim_json)?;
+    Ok({
     crate::claims::is_pinned_json(claim_json)
+    })
 }
 
 /// Cosine similarity between two f32 vectors.
@@ -208,11 +216,13 @@ pub(crate) fn py_cosine_similarity(a: Vec<f32>, b: Vec<f32>) -> f64 {
 ///     Multiplicative boost factor (1.0 for ``none``).
 #[pyfunction]
 #[pyo3(name = "pin_boost")]
-pub(crate) fn py_pin_boost(tier_json: &str, now_unix: i64, config_json: &str) -> PyResult<f64> {
+pub(crate) fn py_pin_boost(tier_json: &pyo3::Bound<'_, pyo3::types::PyString>, now_unix: i64, config_json: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<f64> {
+    let tier_json = crate::python::input(tier_json)?;
+    let config_json = crate::python::input(config_json)?;
     let tier: claims::PinTier = serde_json::from_str(tier_json)
-        .map_err(|e| PyValueError::new_err(format!("invalid PinTier json: {}", e)))?;
+        .map_err(|e| PyValueError::new_err(format!("invalid PinTier json: {}", crate::forget_guard::json_place(&e))))?;
     let config: claims::PinConfig = serde_json::from_str(config_json)
-        .map_err(|e| PyValueError::new_err(format!("invalid PinConfig json: {}", e)))?;
+        .map_err(|e| PyValueError::new_err(format!("invalid PinConfig json: {}", crate::forget_guard::json_place(&e))))?;
     Ok(claims::pin_boost(tier, now_unix, &config))
 }
 
@@ -231,7 +241,8 @@ pub(crate) fn py_default_pin_config() -> PyResult<String> {
 ///     no recognised pin gesture is present.
 #[pyfunction]
 #[pyo3(name = "classify_pin_intent")]
-pub(crate) fn py_classify_pin_intent(text: &str) -> PyResult<Option<String>> {
+pub(crate) fn py_classify_pin_intent(text: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<Option<String>> {
+    let text = &*pyo3::types::PyStringMethods::to_string_lossy(text);
     match pin_intent::classify_pin_intent(text) {
         Some(intent) => Ok(Some(
             serde_json::to_string(&intent).map_err(|e| PyValueError::new_err(e.to_string()))?,

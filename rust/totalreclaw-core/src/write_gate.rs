@@ -398,9 +398,9 @@ pub fn decide_write_json(
         )));
     }
     let embedding: Option<Vec<f32>> = serde_json::from_str(embedding_json)
-        .map_err(|e| crate::Error::Parse(format!("decide_write: invalid embedding JSON: {e}")))?;
+        .map_err(|e| crate::Error::Parse(format!("decide_write: invalid embedding JSON: {}", crate::forget_guard::json_place(&e))))?;
     let candidates: Option<Vec<WriteGateCandidate>> = serde_json::from_str(candidates_json)
-        .map_err(|e| crate::Error::Parse(format!("decide_write: invalid candidates JSON: {e}")))?;
+        .map_err(|e| crate::Error::Parse(format!("decide_write: invalid candidates JSON: {}", crate::forget_guard::json_place(&e))))?;
     let decision = decide_write(
         text,
         embedding.as_deref().unwrap_or(&[]),

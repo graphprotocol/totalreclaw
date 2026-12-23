@@ -105,7 +105,8 @@ pub(crate) fn py_compute_auth_key_hash(auth_key: &[u8]) -> PyResult<String> {
 /// Returns base64-encoded ciphertext (wire format: nonce || tag || ciphertext).
 #[pyfunction]
 #[pyo3(name = "encrypt")]
-pub(crate) fn py_encrypt(plaintext: &str, encryption_key: &[u8]) -> PyResult<String> {
+pub(crate) fn py_encrypt(plaintext: &pyo3::Bound<'_, pyo3::types::PyString>, encryption_key: &[u8]) -> PyResult<String> {
+    let plaintext = &*pyo3::types::PyStringMethods::to_string_lossy(plaintext);
     let key = bytes_to_array32(encryption_key)?;
     crypto::encrypt(plaintext, &key).map_err(to_pyerr)
 }
@@ -127,7 +128,8 @@ pub(crate) fn py_decrypt(encrypted_base64: &str, encryption_key: &[u8]) -> PyRes
 /// Returns a list of hex strings.
 #[pyfunction]
 #[pyo3(name = "generate_blind_indices")]
-pub(crate) fn py_generate_blind_indices(text: &str) -> Vec<String> {
+pub(crate) fn py_generate_blind_indices(text: &pyo3::Bound<'_, pyo3::types::PyString>) -> Vec<String> {
+    let text = &*pyo3::types::PyStringMethods::to_string_lossy(text);
     blind::generate_blind_indices(text)
 }
 
@@ -136,7 +138,8 @@ pub(crate) fn py_generate_blind_indices(text: &str) -> Vec<String> {
 /// them). Use for queries only; facts being written keep `generate_blind_indices`.
 #[pyfunction]
 #[pyo3(name = "generate_query_blind_indices")]
-pub(crate) fn py_generate_query_blind_indices(query: &str) -> Vec<String> {
+pub(crate) fn py_generate_query_blind_indices(query: &pyo3::Bound<'_, pyo3::types::PyString>) -> Vec<String> {
+    let query = &*pyo3::types::PyStringMethods::to_string_lossy(query);
     blind::generate_query_blind_indices(query)
 }
 
@@ -196,7 +199,8 @@ pub(crate) fn py_sort_dedup_tags(tags: Vec<String>) -> Vec<String> {
 /// core from ``dedup_key``. Not interchangeable with ``generate_content_fingerprint``.
 #[pyfunction]
 #[pyo3(name = "generate_content_fingerprint_v2")]
-pub(crate) fn py_generate_content_fingerprint_v2(plaintext: &str, dedup_key: &[u8]) -> PyResult<String> {
+pub(crate) fn py_generate_content_fingerprint_v2(plaintext: &pyo3::Bound<'_, pyo3::types::PyString>, dedup_key: &[u8]) -> PyResult<String> {
+    let plaintext = &*pyo3::types::PyStringMethods::to_string_lossy(plaintext);
     let key = bytes_to_array32(dedup_key)?;
     fingerprint::generate_content_fingerprint_v2(plaintext, &key).map_err(to_pyerr)
 }
@@ -204,7 +208,8 @@ pub(crate) fn py_generate_content_fingerprint_v2(plaintext: &str, dedup_key: &[u
 /// Compute HMAC-SHA256 content fingerprint. Returns 64-char hex string.
 #[pyfunction]
 #[pyo3(name = "generate_content_fingerprint")]
-pub(crate) fn py_generate_content_fingerprint(plaintext: &str, dedup_key: &[u8]) -> PyResult<String> {
+pub(crate) fn py_generate_content_fingerprint(plaintext: &pyo3::Bound<'_, pyo3::types::PyString>, dedup_key: &[u8]) -> PyResult<String> {
+    let plaintext = &*pyo3::types::PyStringMethods::to_string_lossy(plaintext);
     let key = bytes_to_array32(dedup_key)?;
     Ok(fingerprint::generate_content_fingerprint(plaintext, &key))
 }
@@ -212,7 +217,8 @@ pub(crate) fn py_generate_content_fingerprint(plaintext: &str, dedup_key: &[u8])
 /// Normalize text for deterministic fingerprinting (NFC, lowercase, collapse whitespace, trim).
 #[pyfunction]
 #[pyo3(name = "normalize_text")]
-pub(crate) fn py_normalize_text(text: &str) -> String {
+pub(crate) fn py_normalize_text(text: &pyo3::Bound<'_, pyo3::types::PyString>) -> String {
+    let text = &*pyo3::types::PyStringMethods::to_string_lossy(text);
     fingerprint::normalize_text(text)
 }
 

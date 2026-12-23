@@ -41,6 +41,13 @@ fn to_pyerr(e: crate::Error) -> PyErr {
     PyValueError::new_err(e.to_string())
 }
 
+/// A JSON or blob argument. Python's own error object would hold the string.
+pub(crate) fn input<'a>(
+    value: &'a pyo3::Bound<'_, pyo3::types::PyString>,
+) -> pyo3::PyResult<&'a str> {
+    secret_str(value, "invalid input: not valid Unicode")
+}
+
 /// Read an argument that holds secrets. A Python `str` can hold a lone
 /// surrogate, and PyO3's `&str` extraction then raises a `UnicodeEncodeError`
 /// that carries the whole string. Refuse with a fixed text instead, so nothing

@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - Random values now come straight from the operating system.
+- No JSON function puts its input into an error or a warning. The text names the field, the kind of error and the position (#1008). `confirm_indexed` errors no longer quote the response.
+- In Python, a memory text that is not valid Unicode is read with replaced characters, as in WASM. A JSON argument that is not valid Unicode raises a fixed `ValueError`. Neither raises `UnicodeEncodeError`, which held the string (#1008).
+- `{:?}` on the claim, store and reranker types shows ids and lengths, not memory text (#1008).
 - `{:?}` on the key and bundle types shows no key. Hex errors are fixed texts, with no character or position. PyO3 `derive_bundle_from_mnemonic` refuses a value that is not valid Unicode, in any argument, with a fixed `ValueError`. `encrypt` returns an error if the system gives no random bytes. Errors inside a bundle's `signing` object say so.
 - The test for the source of random values also refuses `thread_rng` from another crate.
 - `match_forgotten` and `forget_release_ids` quote nothing from their input in an error. In Python a `text` that is not valid Unicode is now checked, with replaced characters, like in the newer forget functions.

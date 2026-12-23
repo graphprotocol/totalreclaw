@@ -198,7 +198,7 @@ pub fn build_dedup_context(
 
 fn parse_items(section: &str, json: &str) -> crate::Result<Vec<DedupContextItem>> {
     let parsed: Option<Vec<DedupContextItem>> = serde_json::from_str(json).map_err(|e| {
-        crate::Error::Parse(format!("build_dedup_context: invalid {section} JSON: {e}"))
+        crate::Error::Parse(format!("build_dedup_context: invalid {section} JSON: {}", crate::forget_guard::json_place(&e)))
     })?;
     Ok(parsed.unwrap_or_default())
 }

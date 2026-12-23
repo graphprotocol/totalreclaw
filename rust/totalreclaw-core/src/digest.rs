@@ -388,7 +388,7 @@ fn parse_string_array(
 pub fn parse_digest_response(raw: &str) -> crate::Result<ParsedDigestResponse> {
     let cleaned = strip_code_fences(raw);
     let value: serde_json::Value = serde_json::from_str(&cleaned)
-        .map_err(|e| crate::Error::Parse(format!("digest response is not valid JSON: {}", e)))?;
+        .map_err(|e| crate::Error::Parse(format!("digest response is not valid JSON: {}", crate::forget_guard::json_place(&e))))?;
     let obj = value
         .as_object()
         .ok_or_else(|| crate::Error::Parse("digest response must be a JSON object".to_string()))?;

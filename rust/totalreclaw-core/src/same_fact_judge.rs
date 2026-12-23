@@ -593,7 +593,7 @@ fn to_json<T: Serialize>(what: &str, v: &T) -> crate::Result<String> {
 
 fn parse_verdicts(what: &str, verdicts_json: &str) -> crate::Result<Vec<Option<Relation>>> {
     let v: Option<Vec<Option<Relation>>> = serde_json::from_str(verdicts_json)
-        .map_err(|e| parse_err(what, format!("invalid verdicts JSON: {e}")))?;
+        .map_err(|e| parse_err(what, format!("invalid verdicts JSON: {}", crate::forget_guard::json_place(&e))))?;
     Ok(v.unwrap_or_default())
 }
 
@@ -619,9 +619,9 @@ pub fn plan_judged_write_json(
 ) -> crate::Result<String> {
     const W: &str = "plan_judged_write";
     let embedding: Option<Vec<f32>> = serde_json::from_str(embedding_json)
-        .map_err(|e| parse_err(W, format!("invalid embedding JSON: {e}")))?;
+        .map_err(|e| parse_err(W, format!("invalid embedding JSON: {}", crate::forget_guard::json_place(&e))))?;
     let candidates: Option<Vec<WriteGateCandidate>> = serde_json::from_str(candidates_json)
-        .map_err(|e| parse_err(W, format!("invalid candidates JSON: {e}")))?;
+        .map_err(|e| parse_err(W, format!("invalid candidates JSON: {}", crate::forget_guard::json_place(&e))))?;
     to_json(
         W,
         &plan_judged_write(text, embedding.as_deref().unwrap_or(&[]), candidates.as_deref().unwrap_or(&[])),
@@ -639,7 +639,7 @@ pub fn resolve_judged_write_json(
 ) -> crate::Result<String> {
     const W: &str = "resolve_judged_write";
     let plan: JudgePlan = serde_json::from_str(plan_json)
-        .map_err(|e| parse_err(W, format!("invalid plan JSON: {e}")))?;
+        .map_err(|e| parse_err(W, format!("invalid plan JSON: {}", crate::forget_guard::json_place(&e))))?;
     let verdicts = parse_verdicts(W, verdicts_json)?;
     to_json(W, &resolve_judged_write(text, &plan, &verdicts)?)
 }
@@ -655,9 +655,9 @@ pub fn plan_forget_judge_json(
 ) -> crate::Result<String> {
     const W: &str = "plan_forget_judge";
     let embedding: Option<Vec<f64>> = serde_json::from_str(embedding_json)
-        .map_err(|e| parse_err(W, format!("invalid embedding JSON: {e}")))?;
+        .map_err(|e| parse_err(W, format!("invalid embedding JSON: {}", crate::forget_guard::json_place(&e))))?;
     let entries: Option<Vec<ForgottenEntry>> = serde_json::from_str(entries_json)
-        .map_err(|e| parse_err(W, format!("invalid entries JSON: {e}")))?;
+        .map_err(|e| parse_err(W, format!("invalid entries JSON: {}", crate::forget_guard::json_place(&e))))?;
     let embedding = embedding.filter(|e| !e.is_empty());
     to_json(W, &plan_forget_judge(text, embedding.as_deref(), entries.as_deref().unwrap_or(&[])))
 }
@@ -666,7 +666,7 @@ pub fn plan_forget_judge_json(
 pub fn resolve_forget_judge_json(plan_json: &str, verdicts_json: &str) -> crate::Result<String> {
     const W: &str = "resolve_forget_judge";
     let plan: ForgetPlan = serde_json::from_str(plan_json)
-        .map_err(|e| parse_err(W, format!("invalid plan JSON: {e}")))?;
+        .map_err(|e| parse_err(W, format!("invalid plan JSON: {}", crate::forget_guard::json_place(&e))))?;
     let verdicts = parse_verdicts(W, verdicts_json)?;
     to_json(W, &resolve_forget_judge(&plan, &verdicts)?)
 }

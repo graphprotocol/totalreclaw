@@ -161,9 +161,11 @@ pub fn wasm_segment_sessions(
     sim_threshold: f64,
 ) -> Result<JsValue, JsError> {
     let timestamps: Vec<Option<f64>> =
-        serde_json::from_str(timestamps_json).map_err(|e| JsError::new(&e.to_string()))?;
+        serde_json::from_str(timestamps_json)
+        .map_err(|e| JsError::new(&format!("invalid timestamps JSON: {}", crate::forget_guard::json_place(&e))))?;
     let embeddings: Vec<Vec<f64>> =
-        serde_json::from_str(embeddings_json).map_err(|e| JsError::new(&e.to_string()))?;
+        serde_json::from_str(embeddings_json)
+        .map_err(|e| JsError::new(&format!("invalid embeddings JSON: {}", crate::forget_guard::json_place(&e))))?;
     let sessions = crate::session_segmentation::segment_sessions(
         &timestamps,
         &embeddings,
