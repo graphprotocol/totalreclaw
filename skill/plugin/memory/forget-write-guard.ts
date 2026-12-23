@@ -404,8 +404,9 @@ export function guardedStore(
     const token = pinConfirmations.sameTurn(input.confirmToken) ? undefined : input.confirmToken;
     // Core refuses half a character: the question would be skipped.
     const text = input.text.replace(/\p{Surrogate}/gu, '');
+    const reasoning = input.reasoning?.replace(/\p{Surrogate}/gu, '');
     const vector = await account.embed(text).catch(() => null);
-    const verdict = gate.check(text, vector, token, input.reasoning);
+    const verdict = gate.check(text, vector, token, reasoning);
     if (verdict.kind === 'stop') {
       const { confirmation_required: asks, ...details } = verdict.result as Record<string, unknown>;
       return {
@@ -428,7 +429,7 @@ export function guardedStore(
     const askedIds = forgotten.entries().map((e) => e.id);
     const result = await store({ ...input, askedIds });
     if (result.ok && result.stored > 0) {
-      gate.stored(text, input.reasoning);
+      gate.stored(text, reasoning);
       // A confirmed save: every entry it states goes, or search would hide it.
       if (verdict.releaseIds.length > 0) {
         const stated = words(forgotten.entries())

@@ -110,6 +110,13 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     }
     assert.deepEqual(l.entries().map((e) => e.id), ['f1']);
   }],
+  ['a reason with half a character is asked about too', async () => {
+    let saves = 0;
+    const store = guardedStore(async () => ({ ok: true, stored: ++saves }), () => list(SCUBA));
+    const out = await store({ text: PIZZA, reasoning: `${SCUBA} \ud83d` });
+    assert.equal(out.action, 'confirmation_required', JSON.stringify(out));
+    assert.equal(saves, 0);
+  }],
   ['ranking ends when a hit is not in the pool', () => {
     const out = rankAllowed([{ id: 'a' }], () => [{ id: 'elsewhere' }], () => doc(SCUBA), list(SCUBA));
     assert.deepEqual(out, []);
