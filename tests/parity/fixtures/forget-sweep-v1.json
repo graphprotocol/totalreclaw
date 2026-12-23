@@ -4177,7 +4177,7 @@
   {
    "deleted": true,
    "reason": "quota",
-   "expected": "Removed, but some other memories may still mention it. An encrypted copy stays on the public blockchain, and some of its words may still be recoverable."
+   "expected": "Removed, but some other memories may also mention it. An encrypted copy stays on the public blockchain, and some of its words may still be recoverable."
   },
   {
    "deleted": false,
@@ -4187,7 +4187,7 @@
   {
    "deleted": true,
    "reason": "write_failed",
-   "expected": "Removed, but some other memories may still mention it. An encrypted copy stays on the public blockchain, and some of its words may still be recoverable."
+   "expected": "Removed, but some other memories may also mention it. An encrypted copy stays on the public blockchain, and some of its words may still be recoverable."
   },
   {
    "deleted": false,
@@ -4202,7 +4202,7 @@
   {
    "deleted": true,
    "reason": "remaining",
-   "expected": "Removed, but some other memories may still mention it. An encrypted copy stays on the public blockchain, and some of its words may still be recoverable."
+   "expected": "Removed, but some other memories may also mention it. An encrypted copy stays on the public blockchain, and some of its words may still be recoverable."
   },
   {
    "deleted": true,
@@ -4241,7 +4241,7 @@
    "has_remaining": true,
    "has_similar": false,
    "is_summary": false,
-   "expected": "Tell the user `user_note`. Do not save a note about this request, and do not repeat what was removed. Forget the same id again; it may remove more. Then read what is still in `remaining`. If one says the same thing, forget it. If it also holds other things, save it again without that part, with replaces. Ask the user if you are not sure."
+   "expected": "Tell the user `user_note`. Do not save a note about this request, and do not repeat what was removed. Forget the same id again; it may remove more. Then read each memory in `remaining`. One can be about something else: leave that one as it is. If one says the same thing, forget it. If it also holds other things, save it again without that part, with replaces. Ask the user if you are not sure."
   },
   {
    "has_remaining": false,
@@ -4259,7 +4259,7 @@
    "has_remaining": true,
    "has_similar": true,
    "is_summary": false,
-   "expected": "Tell the user `user_note`. Do not save a note about this request, and do not repeat what was removed. Forget the same id again; it may remove more. Then read what is still in `remaining`. If one says the same thing, forget it. If it also holds other things, save it again without that part, with replaces. Ask the user if you are not sure. Read `similar`. If one says the same thing in other words, forget it."
+   "expected": "Tell the user `user_note`. Do not save a note about this request, and do not repeat what was removed. Forget the same id again; it may remove more. Then read each memory in `remaining`. One can be about something else: leave that one as it is. If one says the same thing, forget it. If it also holds other things, save it again without that part, with replaces. Ask the user if you are not sure. Read `similar`. If one says the same thing in other words, forget it."
   }
  ],
  "plan_output_cases": [

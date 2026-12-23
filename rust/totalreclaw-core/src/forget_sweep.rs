@@ -31,8 +31,8 @@
 //! 8. Repeat a forget of the same id until nothing more is removed.
 //! 9. Show the agent `dropped`, for `rewrite` and for `emptied`.
 //! 10. Call [`rows_hits`] with at most 200 rows at a time.
-//! 11. `remaining` can name a summary that is also in `rewrite`: do not list it
-//!     twice when the batch was refused.
+//! 11. `remaining` can name a summary that is also in `rewrite`. List it once:
+//!     under its new id, or with its old text when the rewrite was not written.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
@@ -1046,7 +1046,7 @@ pub fn forget_user_note(deleted: bool, reason: Option<&str>) -> String {
         (_, false) => "Nothing was removed.",
         (None, true) => "Removed from your memories.",
         (Some("quota" | "write_failed" | "remaining"), true) => {
-            "Removed, but some other memories may still mention it."
+            "Removed, but some other memories may also mention it."
         }
         (Some("ledger"), true) => "Removed, but it could come back from a later conversation.",
         (Some(_), true) => "Removed, but some memories could not be checked.",
@@ -1064,7 +1064,7 @@ pub fn forget_next_step(has_remaining: bool, has_similar: bool, is_summary: bool
         "Tell the user `user_note`. Do not save a note about this request, and do not repeat what was removed.",
     );
     if has_remaining {
-        out.push_str(" Forget the same id again; it may remove more. Then read what is still in `remaining`. If one says the same thing, forget it. If it also holds other things, save it again without that part, with replaces. Ask the user if you are not sure.");
+        out.push_str(" Forget the same id again; it may remove more. Then read each memory in `remaining`. One can be about something else: leave that one as it is. If one says the same thing, forget it. If it also holds other things, save it again without that part, with replaces. Ask the user if you are not sure.");
     }
     if has_similar {
         out.push_str(" Read `similar`. If one says the same thing in other words, forget it.");
