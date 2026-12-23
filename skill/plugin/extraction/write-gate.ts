@@ -182,7 +182,7 @@ export async function decideStoreTime(input: StoreTimeInput, judge?: StoreTimeJu
     try {
       decision = await judgedDecision(input, rules, judge);
     } catch (err) {
-      judge.log(`Same-fact judge failed (rules decide): ${err instanceof Error ? err.message : String(err)}`);
+      judge.log(`Same-fact judge failed (rules decide): ${err instanceof Error ? err.name : typeof err}`);
       decision = rules;
     }
   }

@@ -121,7 +121,7 @@ import { rerank, cosineSimilarity, detectQueryIntent, INTENT_WEIGHTS, type Reran
 import { deduplicateBatch } from './extraction/semantic-dedup.js';
 import { blobIsPinned, countStoredFacts } from './extraction/write-gate.js';
 import { JudgeCycle, pluginJudgeComplete } from './extraction/same-fact-judge.js';
-import { planFactWrite, resolveReplacements, type FactPlan } from './extraction/store-plan.js';
+import { errLabel, planFactWrite, resolveReplacements, type FactPlan } from './extraction/store-plan.js';
 import { gateExplicitSave, type ReplaceLookup } from './memory/explicit-gate.js';
 import { buildReplaceLookup } from './memory/replace-lookup.js';
 import { startTrajectoryPoller, type ExtractedFactLike } from './subgraph/trajectory-poller.js';
@@ -1640,7 +1640,7 @@ async function fetchExistingMemoriesForExtraction(
 
     return results;
   } catch (err) {
-    logger.warn(`Failed to fetch existing memories for extraction context: ${err instanceof Error ? err.message : String(err)}`);
+    logger.warn(`Failed to fetch existing memories for extraction context: ${errLabel(err)}`);
     return [];
   }
 }
@@ -1781,11 +1781,13 @@ async function storeExtractedFacts(
       payloadKinds.push('tombstone');
       logger.info(`${why}: queued tombstone for ${id}`);
     } else if (apiClient && authKeyHex) {
+      // Enough to match a server log or an export, without printing the id.
+      const idTag = crypto.createHash('sha256').update(id).digest('hex').slice(0, 8);
       try {
         await apiClient.deleteFact(id, authKeyHex);
-        logger.info(`${why}: removed ${id}`);
+        logger.info(`${why}: removed one fact (id#${idTag})`);
       } catch (delErr) {
-        logger.warn(`${why}: delete failed for ${id}: ${delErr instanceof Error ? delErr.message : String(delErr)}`);
+        logger.warn(`${why}: delete failed (id#${idTag}): ${errLabel(delErr)}`);
       }
     }
   };
@@ -1853,7 +1855,7 @@ async function storeExtractedFacts(
         } else if (plan.reason === 'pinned_target') {
           logger.info(`LLM dedup: DELETE target ${plan.matchId} is pinned — not deleted`);
         } else if (plan.reason === 'target_unreadable') {
-          logger.info(`LLM dedup: DELETE target ${plan.matchId} could not be read (no row, inactive or unreadable) — not deleted`);
+          logger.info(`LLM dedup: a DELETE target could not be read (no row, inactive or unreadable) — not deleted`);
         } else {
           logger.info(
             `Store-time dedup: skipping a fact (sim=${(plan.similarity ?? 0).toFixed(3)}, existing ID=${plan.matchId})`,
@@ -1959,8 +1961,8 @@ async function storeExtractedFacts(
         } catch (crErr) {
           // detectAndResolveContradictions is supposed to never throw — if
           // it does, we log and continue with Phase 1 behaviour.
-          const msg = crErr instanceof Error ? crErr.message : String(crErr);
-          logger.warn(`Contradiction detection failed (proceeding with store): ${msg}`);
+          const name = crErr instanceof Error ? crErr.name : typeof crErr;
+          logger.warn(`Contradiction detection failed (proceeding with store): ${name}`);
           decisions = [];
         }
 
@@ -4074,8 +4076,8 @@ const plugin = {
                 }
               } catch (err) {
                 // Never block session start on digest failure.
-                const msg = err instanceof Error ? err.message : String(err);
-                api.logger.warn(`Digest fast path failed: ${msg}`);
+                const name = err instanceof Error ? err.name : typeof err;
+                api.logger.warn(`Digest fast path failed: ${name}`);
               }
             }
 
