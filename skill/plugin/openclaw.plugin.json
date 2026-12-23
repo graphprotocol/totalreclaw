@@ -18,7 +18,8 @@
       "memory_pin",
       "memory_unpin",
       "memory_retype",
-      "memory_set_scope"
+      "memory_set_scope",
+      "memory_forget"
     ]
   },
   "configSchema": {
