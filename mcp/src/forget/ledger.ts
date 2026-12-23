@@ -1,22 +1,21 @@
 /**
  * The saved forgotten list (#934, spec 5.1): one sealed file per account,
- * shared with Hermes on the same machine. File access only, no network code.
+ * shared by the MCP server, the OpenClaw plugin and Hermes on the same machine.
+ * File access only, no network code.
  *
  * Every change goes into a list in memory first, which every read applies on
  * top of the file. One writer takes the lock, re-reads, applies, saves and
  * drops what it saved. What could not be saved is tried again at the next call
  * and at a normal exit.
  *
- * The lock is this plugin's own: Hermes uses `flock`, which Node does not have.
+ * The lock is Node's own: Hermes uses `flock`, which Node does not have.
  */
 
 import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, closeSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, existsSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { basename, dirname, join } from 'node:path';
-import { ForgottenList, readable, type ForgottenEntry } from '../forget/guard.js';
+import { ForgottenList, readable, type ForgottenEntry } from './guard.js';
 
-const requireWasm = createRequire(import.meta.url);
 const ROLE = 'forget-ledger';
 /** The same limit as Hermes: past it the oldest entries leave the list. */
 const MAX_ENTRIES = 500;
@@ -30,7 +29,7 @@ const RETRY_BLOCKED_MS = 5_000;
 const NO_READ_WARNING =
   'TotalReclaw: the list of forgotten memories cannot be read. The facts in it are not checked.';
 const NEWER_WARNING =
-  'TotalReclaw: the list of forgotten memories is from a newer version. It is left in place, and the facts in it are not checked. Update the plugin.';
+  'TotalReclaw: the list of forgotten memories is from a newer version. It is left in place, and the facts in it are not checked. Update TotalReclaw.';
 const UNREADABLE_WARNING =
   'TotalReclaw: the list of forgotten memories does not open. It is set aside, and the facts in it are not checked.';
 
@@ -38,7 +37,7 @@ interface Saved extends ForgottenEntry {
   at: number;
 }
 
-interface LocalFileCore {
+export interface LocalFileCore {
   sealLocalFile(key: string, role: string, owner: string, plaintext: Uint8Array): Uint8Array;
   openLocalFile(key: string, role: string, owner: string, data: Uint8Array): Uint8Array;
   localFileVersion(data: Uint8Array): number | undefined;
@@ -62,7 +61,7 @@ export class SharedForgottenList extends ForgottenList {
   private changes = new Map<string, Saved | null>();
   private cache: { stamp: string; entries: Saved[] } = { stamp: '', entries: [] };
   private blocked = false;
-  /** Top-level keys of the file that this plugin does not know (Hermes adds some). */
+  /** Top-level keys of the file that this code does not know (Hermes adds some). */
   private extra: Record<string, unknown> = {};
   private changedInMemory = 0;
   /** After a lock that stayed busy: no more waiting on it for a while. */
@@ -73,7 +72,8 @@ export class SharedForgottenList extends ForgottenList {
   /** Entries this process's saves took off the full list. */
   dropped = 0;
 
-  constructor(dir: string, eoa: string, encryptionKey: Buffer) {
+  /** `core` is passed in: the two hosts load it differently. */
+  constructor(dir: string, eoa: string, encryptionKey: Buffer, private readonly core: () => LocalFileCore) {
     super();
     this.owner = eoa.toLowerCase();
     this.key = encryptionKey.toString('hex');
@@ -83,10 +83,6 @@ export class SharedForgottenList extends ForgottenList {
     if (existsSync(old)) {
       console.warn(`TotalReclaw: ${old} is an old list of forgotten memories and is not checked. Run a current Hermes once to merge it.`);
     }
-  }
-
-  private core(): LocalFileCore {
-    return requireWasm('@totalreclaw/core') as LocalFileCore;
   }
 
   private stamp(path = this.path): string {
@@ -339,11 +335,13 @@ export class SharedForgottenList extends ForgottenList {
 const open = new Map<string, SharedForgottenList>();
 
 /** The process's list for one account; saved again at a normal exit. */
-export function sharedForgottenList(dir: string, eoa: string, encryptionKey: Buffer): SharedForgottenList {
+export function sharedForgottenList(
+  dir: string, eoa: string, encryptionKey: Buffer, core: () => LocalFileCore,
+): SharedForgottenList {
   const key = `${dir}\n${eoa.toLowerCase()}`;
   let list = open.get(key);
   if (!list) {
-    list = new SharedForgottenList(dir, eoa, encryptionKey);
+    list = new SharedForgottenList(dir, eoa, encryptionKey, core);
     if (open.size === 0) process.on('exit', () => open.forEach((l) => l.flush()));
     open.set(key, list);
   }

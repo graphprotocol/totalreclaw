@@ -95,6 +95,21 @@ describe('write guards (spec section 5)', () => {
   });
 });
 
+describe('the shared forgotten list (#1075)', () => {
+  test('the list of this server is the account file', () => {
+    expect(src).toContain('const forgottenList = new AccountForgottenList(');
+    expect(src).toContain('return sharedForgottenList(');
+    expect(body('subgraphBundle').match(/withForgottenCheck\(/g)).toHaveLength(2);
+  });
+
+  test('a forget says when the list could not be saved', () => {
+    const forget = body('handleForgetSubgraph');
+    expect(forget).toContain('new AccountForgottenList(() => savedListOf(state))');
+    expect(forget).toContain('const saved = list.isSaved();');
+    expect(forget).toContain("reason: 'ledger'");
+  });
+});
+
 describe('forget (spec sections 3 and 4)', () => {
   const forget = body('handleForgetSubgraph');
 

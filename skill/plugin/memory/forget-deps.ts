@@ -12,7 +12,7 @@ import { lookupForgetTarget, readForgetPage } from '../subgraph/forget-read.js';
 import { encodeFactProtobuf, getSubgraphConfig, submitFactBatchOnChain } from '../subgraph/subgraph-store.js';
 import { markUserOpSent } from '../forget/submit-outcome.js';
 import type { SweepCore } from '../forget/sweep.js';
-import type { SharedForgottenList } from './forget-ledger.js';
+import type { SharedForgottenList } from '../forget/ledger.js';
 
 const requireWasm = createRequire(import.meta.url);
 

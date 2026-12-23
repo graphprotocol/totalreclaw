@@ -11,7 +11,7 @@ import {
 import { MemoryBeingForgottenError, recordSubmittedPayloads, submitTracked, type RecentWriteInput, type RecentWrites } from '../forget/recent-writes.js';
 import { submitOutcome } from '../forget/submit-outcome.js';
 import { isDigestBlob } from '../extraction/claims-helper.js';
-import { sharedForgottenList, type SharedForgottenList } from './forget-ledger.js';
+import { sharedForgottenList, type LocalFileCore, type SharedForgottenList } from '../forget/ledger.js';
 import { pinConfirmations } from './pin-confirm.js';
 import { toPayloadId } from '../subgraph/fact-ids.js';
 import type { TrMemorySaveFn } from './memory-runtime.js';
@@ -26,7 +26,7 @@ export const accountAddress = (phrase: string): string =>
 
 /** The account's saved list. Hermes on the same machine uses the same file. */
 export const forgottenListFor = (dir: string, account: string, encryptionKey: Buffer): SharedForgottenList =>
-  sharedForgottenList(dir, account, encryptionKey);
+  sharedForgottenList(dir, account, encryptionKey, () => guardCore() as unknown as LocalFileCore);
 
 /** Without the vectors, for checks that compare no vector: far cheaper for core to read. */
 const words = (entries: ForgottenEntry[]) => entries.map(({ embedding: _, ...e }) => e);

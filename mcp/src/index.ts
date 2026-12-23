@@ -144,7 +144,9 @@ import {
   blobIsPinned,
 } from './claims-helper.js';
 import { blockedDebriefItem, parseAllowSensitive, screenDebrief, screenExplicit, sensitiveStored, confirmations } from './pii.js';
-import { ForgottenGate, ForgottenList, checkWrite, mayForget, mustDrop } from './forget/guard.js';
+import { ForgottenGate, checkWrite, mayForget, mustDrop } from './forget/guard.js';
+import { AccountForgottenList, withForgottenCheck } from './forget/account-list.js';
+import { sharedForgottenList, type LocalFileCore, type SharedForgottenList } from './forget/ledger.js';
 import { batchFailure, isForgotten, prepareSummary, removalFailure, reportBatches, sendFactGroups, submitRewrite, writeFailure, type FactGroup, type FactResult, type SummaryDeps, type WriteFailure } from './forget/write-path.js';
 
 const FACT_TOO_LARGE = 'This fact is too long to store. Split it into shorter facts and save those.';
@@ -329,9 +331,21 @@ let accountGeneration = 0;
  * only, bounded, cleared on account swap. Never persisted.
  */
 const recentWrites = new RecentWrites();
-/** What this process forgot (#934). In memory only, cleared on account swap. */
-const forgottenList = new ForgottenList();
 const forgetCore = (): SweepCore => require('@totalreclaw/core') as unknown as SweepCore;
+const eoaOf = (phrase: string): string =>
+  (require('@totalreclaw/core') as { deriveEoa(m: string): { address: string } }).deriveEoa(phrase).address;
+/**
+ * What was forgotten (#934). With an account it is the sealed file that Hermes
+ * and the OpenClaw plugin on this machine use too (#1075).
+ */
+function savedListOf(state: SubgraphState): SharedForgottenList {
+  const dir = process.env.TOTALRECLAW_STATE_DIR?.trim() || path.join(os.homedir(), '.totalreclaw');
+  return sharedForgottenList(
+    dir, state.ownerAddress, state.encryptionKey,
+    () => require('@totalreclaw/core') as unknown as LocalFileCore,
+  );
+}
+const forgottenList = new AccountForgottenList(() => (subgraphState ? savedListOf(subgraphState) : null));
 const forgottenGate = new ForgottenGate(forgottenList, forgetCore);
 /** One forget at a time: a second one must see what the first changed. */
 const oneForgetAtATime = createSerial();
@@ -411,6 +425,8 @@ function getMaxCandidatePool(k: number): number {
 
 interface SubgraphState {
   mode: 'subgraph';
+  /** The owner's EOA address: it names the account's saved files. */
+  ownerAddress: string;
   /**
    * Exactly one of `mnemonic` / `ownerPrivateKeyHex` is set (Option E Phase
    * 2 / #581, P2-13). `credentialKind` says which. A bundle-configured
@@ -647,6 +663,7 @@ async function initSubgraphState(
   return {
     mode: 'subgraph',
     credentialKind: 'mnemonic',
+    ownerAddress: eoaOf(mnemonic),
     mnemonic,
     phraseWarnings: phraseWarning ? [phraseWarning] : [],
     authKey,
@@ -768,6 +785,7 @@ async function initSubgraphStateFromBundle(bundle: DerivedBundleV1): Promise<Sub
   return {
     mode: 'subgraph',
     credentialKind: 'bundle',
+    ownerAddress: bundle.signing.address,
     // `mnemonic` deliberately omitted (not set to `undefined` explicitly) —
     // `SubgraphState.mnemonic` is optional and omission reads back
     // identically to `undefined`. Also keeps the compiled dist/ free of a
@@ -2150,6 +2168,8 @@ async function handleForgetSubgraph(
       // an id that isn't an active fact of this owner.
       let lookup: 'exists' | 'missing' | 'inactive';
       let lookedUpFact: { isActive?: boolean; encryptedBlob?: string | null } | null = null;
+      // The list of this account, also if the account changes while this runs.
+      const list = new AccountForgottenList(() => savedListOf(state));
       const forgetLookup = createForgetLookup({
         owner: state.smartAccountAddress,
         cache: recentWrites,
@@ -2175,18 +2195,19 @@ async function handleForgetSubgraph(
       }
       // Not active, but forgotten by this process: go on, another forget of the
       // same id can remove what is left.
-      if (lookup !== 'exists' && !mayForget(lookup, forgottenList, factId)) {
+      if (lookup !== 'exists' && !mayForget(lookup, list, factId)) {
         // A replaced memory is not active, but the decision log still has it.
         // A missing one is left alone: it may only not be indexed yet.
         if (lookup === 'inactive') removeDecisionRows({ ids: [factId], owner: state.smartAccountAddress });
         return forgetNotFoundResponse(factId, lookup);
       }
 
+      const droppedBefore = list.dropped;
       const result = await completeForget(
         {
           owner: state.smartAccountAddress,
           core: forgetCore(),
-          list: forgottenList,
+          list,
           crypto: {
             decryptBlob: decryptHex,
             // Base64 as written: it may well start with "0x".
@@ -2222,7 +2243,7 @@ async function handleForgetSubgraph(
       if ('response' in result) return result.response;
 
       // The decision log keeps replaced memories: theirs go too (#1020).
-      const listed = forgottenList.get(factId);
+      const listed = list.get(factId);
       const { unopened } = removeDecisionRows({
         ids: [...(result.deleted || listed ? [factId] : []), ...result.also_removed],
         owner: state.smartAccountAddress,
@@ -2253,6 +2274,21 @@ async function handleForgetSubgraph(
       }
 
       const { deleted, tombstonedTarget: _t, ...report } = result;
+      // First: it saves what is waiting, which can take entries off the full list.
+      const saved = list.isSaved();
+      const dropped = list.dropped - droppedBefore;
+      if (dropped > 0) {
+        Object.assign(report, {
+          list_dropped: dropped,
+          next_step: `${report.next_step ?? ''} The forget list is full: tell the user that the ${dropped} oldest `
+            + 'forgotten memories can be saved again from a later conversation.',
+        });
+      }
+      if (report.complete && !saved) {
+        Object.assign(report, {
+          complete: false, reason: 'ledger', user_note: forgetCore().forgetUserNote(deleted, 'ledger'),
+        });
+      }
       return respond({
         deleted_count: deleted ? 1 : 0,
         fact_ids: deleted ? [factId] : [],
@@ -2558,10 +2594,10 @@ function unsupportedInSubgraph(message: string): ToolResponse {
 
 function subgraphBundle(state: SubgraphState): HandlerBundle {
   return {
-    totalreclaw_remember: (args) => handleRememberSubgraph(state, args),
+    totalreclaw_remember: async (args) => withForgottenCheck(await handleRememberSubgraph(state, args), forgottenList),
     totalreclaw_recall: (args) => handleRecallSubgraph(state, args),
     totalreclaw_forget: (args) => handleForgetSubgraph(state, args),
-    totalreclaw_debrief: (args) => handleDebriefSubgraph(state, args),
+    totalreclaw_debrief: async (args) => withForgottenCheck(await handleDebriefSubgraph(state, args), forgottenList),
     totalreclaw_pin: (args) => handlePinSubgraph(state, args),
     totalreclaw_unpin: (args) => handleUnpinSubgraph(state, args),
     totalreclaw_retype: (args) => handleRetypeWithDeps(args, buildMetadataOpDepsFromState(state)),
