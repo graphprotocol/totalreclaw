@@ -117,6 +117,19 @@ export function readBatch(
 }
 
 /**
+ * OpenClaw puts blocks like "Conversation info (untrusted metadata):" and a
+ * time stamp on the newest user message, and the history holds it without them
+ * a turn later. A mark compares the text without them, or it never matches.
+ */
+const HOST_BLOCK = /^[A-Z][^\n]*\(untrusted[^\n]*\):[ \t]*\n```json\n[\s\S]*?\n```[ \t]*\n*/gm;
+const HOST_TIMESTAMP = /^\[[A-Za-z]{3} \d{4}-\d{2}-\d{2} \d{2}:\d{2}[^\]]*\] */;
+function withoutHostMetadata(turn: unknown): unknown {
+  const t = turn as { role?: string; content?: unknown } | null;
+  if (t?.role !== 'user' || typeof t.content !== 'string') return turn;
+  return { ...t, content: t.content.replace(HOST_TIMESTAMP, '').replace(HOST_BLOCK, '').replace(HOST_TIMESTAMP, '').trim() };
+}
+
+/**
  * Where each session was last extracted: `pending` returns everything since the
  * last `done`. The first run of a process takes the last 6 messages that hold
  * text. The mark is the role and text of the last messages read, not the whole
@@ -132,7 +145,7 @@ export function createSessionMarks(toText: (message: unknown) => unknown, log?: 
     for (let i = end - 1; i >= 0 && last.length < MARK_MESSAGES; i--) if (texts[i]) last.push(texts[i]);
     return last.length > 0 ? createHash('sha256').update(JSON.stringify(last)).digest('base64') : '';
   };
-  const textsOf = (messages: unknown[]) => messages.map((m) => toText(m) || null);
+  const textsOf = (messages: unknown[]) => messages.map((m) => withoutHostMetadata(toText(m) || null));
   /** How many messages of this history have been read. */
   const readUpTo = (texts: unknown[], mark: { count: number; hash: string }) => {
     if (mark.count <= texts.length && tail(texts, mark.count) === mark.hash) return mark.count;
