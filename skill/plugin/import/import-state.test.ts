@@ -386,15 +386,71 @@ test('a claim is complete the moment it appears', () => {
 
 test('a claim works where the file system has no hard links', () => {
   const real = fsDefault.linkSync;
-  fsDefault.linkSync = (() => {
-    throw Object.assign(new Error('not supported'), { code: 'EPERM' });
+  try {
+    for (const code of ['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EACCES']) {
+      fsDefault.linkSync = (() => {
+        throw Object.assign(new Error('not supported'), { code });
+      }) as typeof fsDefault.linkSync;
+      syncBuiltinESMExports();
+      const claim = claimImport('h-1');
+      assert.ok(claim?.stillMine(), code);
+      assert.deepEqual(fs.readdirSync(tmpDir), ['h-1.claim.1'], code);
+      claim!.release();
+    }
+  } finally {
+    fsDefault.linkSync = real;
+    syncBuiltinESMExports();
+  }
+});
+
+test('the folder mode is changed only when it is too open, and a refused change is ignored', () => {
+  const real = fsDefault.chmodSync;
+  let calls = 0;
+  fsDefault.chmodSync = (() => {
+    calls++;
+    throw Object.assign(new Error('not the owner'), { code: 'EPERM' });
+  }) as typeof fsDefault.chmodSync;
+  syncBuiltinESMExports();
+  try {
+    real(tmpDir, 0o700);
+    writeImportState(makeState({ import_id: 'm-1' }));
+    assert.equal(calls, 0, 'a private folder is left as it is');
+    real(tmpDir, 0o770);
+    writeImportState(makeState({ import_id: 'm-1' }));
+    assert.equal(calls, 1);
+    assert.ok(readImportState('m-1'));
+  } finally {
+    fsDefault.chmodSync = real;
+    syncBuiltinESMExports();
+  }
+});
+
+test('a record that does not carry the asked id is not found', async () => {
+  for (const content of [makeState({ import_id: 'other-1' }), makeState({ import_id: '../x' }), { status: 'running' }, null]) {
+    fs.writeFileSync(path.join(tmpDir, 'n-1.json'), JSON.stringify(content));
+    assert.equal(readImportState('n-1'), null);
+    for (const handler of [handleImportStatus, handleImportAbort]) {
+      const result = await handler({ import_id: 'n-1' }, logger);
+      assert.match(String(result.error), /No import found/);
+    }
+  }
+});
+
+test('import status reads the state again after it takes the claim', async () => {
+  const old = '2020-01-01T00:00:00.000Z';
+  const file = path.join(tmpDir, 'r-1.json');
+  fs.writeFileSync(file, JSON.stringify(makeState({ import_id: 'r-1', last_updated: old })));
+  const real = fsDefault.linkSync;
+  // The import finishes between the first read and the claim.
+  fsDefault.linkSync = ((from: fs.PathLike, to: fs.PathLike) => {
+    fs.writeFileSync(file, JSON.stringify(makeState({ import_id: 'r-1', status: 'completed' })));
+    real(from, to);
   }) as typeof fsDefault.linkSync;
   syncBuiltinESMExports();
   try {
-    const claim = claimImport('h-1');
-    assert.ok(claim?.stillMine());
-    assert.deepEqual(fs.readdirSync(tmpDir), ['h-1.claim.1']);
-    claim!.release();
+    const result = await handleImportStatus({ import_id: 'r-1' }, logger);
+    assert.equal(result.status, 'completed');
+    assert.equal(readImportState('r-1')!.status, 'completed');
   } finally {
     fsDefault.linkSync = real;
     syncBuiltinESMExports();

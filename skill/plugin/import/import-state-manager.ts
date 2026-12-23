@@ -68,7 +68,11 @@ export function getImportStatePath(importId: string): string {
 function ensureStateDir(): void {
   fs.mkdirSync(IMPORT_STATE_DIR, { recursive: true, mode: 0o700 });
   // A folder from an older version can be open to other users.
-  fs.chmodSync(IMPORT_STATE_DIR, 0o700);
+  try {
+    if (fs.statSync(IMPORT_STATE_DIR).mode & 0o077) fs.chmodSync(IMPORT_STATE_DIR, 0o700);
+  } catch {
+    // Not ours to change. Writing still works, or fails on its own.
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -92,7 +96,9 @@ export function writeImportState(state: ImportState): void {
 export function readImportState(importId: string): ImportState | null {
   try {
     const raw = fs.readFileSync(getImportStatePath(importId), 'utf-8');
-    return JSON.parse(raw) as ImportState;
+    const state = JSON.parse(raw) as ImportState | null;
+    // A record that carries another id is not this import.
+    return state?.import_id === importId ? state : null;
   } catch {
     return null;
   }
@@ -153,7 +159,7 @@ function createClaim(file: string, content: string): boolean {
       fs.linkSync(tmp, file);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code ?? '';
-      if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'].includes(code)) throw err;
+      if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EACCES'].includes(code)) throw err;
       // A file system without hard links.
       fs.writeFileSync(file, content, { flag: 'wx', mode: 0o600 });
     }
