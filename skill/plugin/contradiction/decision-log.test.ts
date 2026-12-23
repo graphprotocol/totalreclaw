@@ -115,6 +115,11 @@ removeDecisionRows({ ids: ['l2'], text: 'MARKER the old memory', open });
 check(findLoserClaimInDecisionLog('l', OWNER, open) === null, 'forget: a memory pin brought back takes the old row');
 
 clear();
+await appendDecisionLog(entry('l', 'w', CLAIM.replace('the old memory', 'the old memory \\ud83d')), KEY);
+removeDecisionRows({ ids: ['l2'], text: 'MARKER the old memory', open });
+check(findLoserClaimInDecisionLog('l', OWNER, open) === null, 'forget: a row with half a character is compared clean');
+
+clear();
 await appendDecisionLog(entry('l', 'w', CLAIM), KEY);
 removeDecisionRows({ ids: ['w'], text: 'the wrong replacement', open });
 check(findLoserClaimInDecisionLog('l', OWNER, open) === CLAIM, 'forget: the replaced memory stays when its replacement goes');

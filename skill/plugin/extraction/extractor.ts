@@ -261,7 +261,7 @@ interface ConversationMessage {
  *
  * We also handle the simpler { role, content: "string" } format.
  */
-function messageToText(msg: unknown): { role: string; content: string } | null {
+export function messageToText(msg: unknown): { role: string; content: string } | null {
   if (!msg || typeof msg !== 'object') return null;
 
   const m = msg as ConversationMessage;
@@ -579,6 +579,7 @@ If nothing worth extracting: {"topics": [], "facts": []}`;
 export function parseFactsResponseForCompaction(
   response: string,
   logger?: ExtractorLogger,
+  strict = false,
 ): ExtractedFact[] {
   let cleaned = response.trim();
 
@@ -627,6 +628,7 @@ export function parseFactsResponseForCompaction(
     logger?.warn?.(
       `parseFactsResponseForCompaction: could not parse: LLM output is not JSON (${response.length} chars)`,
     );
+    if (strict) throw new ExtractionFailedError('parse');
     return [];
   }
 
@@ -639,6 +641,7 @@ export function parseFactsResponseForCompaction(
     logger?.warn?.(
       `parseFactsResponseForCompaction: expected { facts: [...] } object, got ${typeof parsed}`,
     );
+    if (strict) throw new ExtractionFailedError('parse');
     return [];
   }
 
@@ -711,6 +714,25 @@ export function parseFactsResponseForCompaction(
 }
 
 /**
+ * The extraction call or its answer failed (#929). Not the same as an answer
+ * with no facts: the caller must not treat the messages as handled.
+ * `reason` is `timeout`, `http_<code>`, `parse` or `llm_error`; no text.
+ */
+export class ExtractionFailedError extends Error {
+  constructor(readonly reason: string) {
+    super(`extraction failed (reason=${reason})`);
+    this.name = 'ExtractionFailedError';
+  }
+}
+
+function failureReason(message: string): string {
+  if (message.includes('cut off at a token limit')) return 'cut_off';
+  if (/timeout|abort/i.test(message)) return 'timeout';
+  const status = message.match(/\b([45]\d\d)\b/);
+  return status ? `http_${status[1]}` : 'llm_error';
+}
+
+/**
  * Extract facts using the compaction-aware prompt.
  *
  * This is called from the `before_compaction` hook — the LAST CHANCE to
@@ -730,6 +752,8 @@ export async function extractFactsForCompaction(
   rawMessages: unknown[],
   existingMemories?: Array<{ id: string; text: string }>,
   logger?: ExtractorLogger,
+  /** `allMessages`: the caller already cut the part to size (#929). */
+  opts?: { allMessages?: boolean },
 ): Promise<ExtractedFact[]> {
   const config = resolveLLMConfig();
   if (!config) {
@@ -748,7 +772,9 @@ export async function extractFactsForCompaction(
   }
 
   // Always full mode — process entire conversation for compaction
-  const conversationText = truncateMessages(parsed, 12_000);
+  const conversationText = opts?.allMessages
+    ? parsed.map((m) => `[${m.role}]: ${m.content}`).join('\n\n')
+    : truncateMessages(parsed, 12_000);
 
   if (conversationText.length < 20) {
     logger?.info?.(
@@ -779,22 +805,24 @@ export async function extractFactsForCompaction(
       // over 4 waits, capped by a 60s total budget; Retry-After honored up to
       // a 60s ceiling) — the old {attempts:3, baseDelayMs:1000} override was a
       // stale rc.2 leftover that undercut the shared default.
+      switchOnOutage: true,
       logger,
     });
   } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
     logger?.warn?.(`extractFactsForCompaction: chatCompletion threw: ${llmErrorLabel(err)}`);
-    return [];
+    throw new ExtractionFailedError(failureReason(msg));
   }
 
   if (!response) {
     logger?.info?.('extractFactsForCompaction: chatCompletion returned null/empty response');
-    return [];
+    throw new ExtractionFailedError('parse');
   }
 
   logger?.debug?.(
     `extractFactsForCompaction: LLM returned ${response.length} chars; handing to parseFactsResponseForCompaction`,
   );
-  let facts = parseFactsResponseForCompaction(response, logger);
+  let facts = parseFactsResponseForCompaction(response, logger, true);
 
   // v1 provenance filter (tag-don't-drop). Uses importance >= 5 floor because
   // the filter's own floor is 5 in lax mode, matching compaction semantics.
@@ -1227,6 +1255,7 @@ export const EXTRACTION_SYSTEM_PROMPT_V1_MERGED = EXTRACTION_SYSTEM_PROMPT;
 export function parseMergedResponseV1(
   response: string,
   logger?: ExtractorLogger,
+  strict = false,
 ): { topics: string[]; facts: ExtractedFact[] } {
   let cleaned = response.trim();
   cleaned = cleaned.replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, '').trim();
@@ -1266,6 +1295,7 @@ export function parseMergedResponseV1(
     logger?.warn?.(
       `parseFactsResponse: could not parse: LLM output is not JSON (${response.length} chars)`,
     );
+    if (strict) throw new ExtractionFailedError('parse');
     return { topics: [], facts: [] };
   }
 
@@ -1294,7 +1324,11 @@ export function parseMergedResponseV1(
     : [];
 
   const rawFacts = wrapper.facts;
-  if (!Array.isArray(rawFacts)) return { topics, facts: [] };
+  if (!Array.isArray(rawFacts)) {
+    // JSON, but not an answer to the question: not "nothing to remember" (#929).
+    if (strict) throw new ExtractionFailedError('parse');
+    return { topics, facts: [] };
+  }
 
   const validActions: ExtractionAction[] = ['ADD', 'UPDATE', 'DELETE', 'NOOP'];
 
@@ -1473,6 +1507,7 @@ export async function comparativeRescoreV1(
   facts: ExtractedFact[],
   conversationText: string,
   logger?: ExtractorLogger,
+  switchOnOutage?: boolean,
 ): Promise<ExtractedFact[]> {
   // G-tuned behavior: force rescore when >= 5 facts
   if (facts.length < 2 || facts.length < 5) {
@@ -1505,6 +1540,7 @@ export async function comparativeRescoreV1(
       // a 60s ceiling) — the old {attempts:3, baseDelayMs:1000} override was a
       // stale rc.2 leftover that undercut the shared default.
       logger,
+      switchOnOutage,
     });
   } catch (err) {
     logger?.warn?.(`comparativeRescoreV1: chatCompletion threw: ${llmErrorLabel(err)}`);
@@ -1567,6 +1603,11 @@ export async function extractFacts(
   existingMemories?: Array<{ id: string; text: string }>,
   profileContext?: string,
   logger?: ExtractorLogger,
+  /**
+   * `allMessages`: the caller passes only what is new, so read all of it (#929).
+   * `switchOnOutage`: see `ChatCompletionOptions`; the hooks and the poller set it, imports do not.
+   */
+  opts?: { allMessages?: boolean; switchOnOutage?: boolean },
 ): Promise<ExtractedFact[]> {
   const config = resolveLLMConfig();
   if (!config) {
@@ -1583,8 +1624,9 @@ export async function extractFacts(
     return [];
   }
 
-  const relevantMessages = mode === 'turn' ? parsed.slice(-6) : parsed;
-  const conversationText = truncateMessages(relevantMessages, 12_000);
+  const conversationText = opts?.allMessages
+    ? parsed.map((m) => `[${m.role}]: ${m.content}`).join('\n\n') // cut to size by the caller (readBatch)
+    : truncateMessages(mode === 'turn' ? parsed.slice(-6) : parsed, 12_000);
 
   if (conversationText.length < 20) {
     logger?.info?.(
@@ -1620,22 +1662,24 @@ export async function extractFacts(
       // 60s ceiling) — the old {attempts:3, baseDelayMs:1000} override was a
       // stale rc.2 leftover that undercut the shared default and caused the
       // rc.1/rc.2 429 data loss.
+      switchOnOutage: opts?.switchOnOutage,
       logger,
     });
   } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
     logger?.warn?.(`extractFacts: chatCompletion threw: ${llmErrorLabel(err)}`);
-    return [];
+    throw new ExtractionFailedError(failureReason(msg));
   }
 
   if (!response) {
     logger?.info?.('extractFacts: chatCompletion returned null/empty response');
-    return [];
+    throw new ExtractionFailedError('parse');
   }
 
   logger?.debug?.(
     `extractFacts: LLM returned ${response.length} chars; parsing merged response`,
   );
-  const { topics, facts: rawFacts } = parseMergedResponseV1(response, logger);
+  const { topics, facts: rawFacts } = parseMergedResponseV1(response, logger, true);
   if (topics.length > 0) {
     logger?.debug?.(`extractFacts: ${topics.length} topics`);
   }
@@ -1644,7 +1688,7 @@ export async function extractFacts(
   let facts = applyProvenanceFilterLax(rawFacts, conversationText);
 
   // Comparative rescore (forces re-rank when >= 5 facts)
-  facts = await comparativeRescoreV1(facts, conversationText, logger);
+  facts = await comparativeRescoreV1(facts, conversationText, logger, opts?.switchOnOutage);
 
   // Ensure every fact has a volatility (defensive: rescore may have skipped)
   facts = facts.map((f) => ({ ...f, volatility: f.volatility ?? defaultVolatility(f) }));

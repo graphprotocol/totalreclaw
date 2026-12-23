@@ -54,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Follow-ups to the confirmations (#1027).** A result that stores nothing (possible duplicate, or left to automatic extraction) keeps the answers already given, so they are not asked again. A yes to "this reads as a forget request" has its own question. One failing notice no longer loses the other, and no queue file is locked when there is none. A yes counts for 30 minutes from when it was given, also across new tokens, and ends with the save that used it. A text that the sensitive-data check did not allow is never left to automatic extraction. The note about a memory that could not be removed leaves the queue only at the take after the one that told it, so a restart in between tells it again.
 - **A save that did not get an answer is checked against the forgotten list before it is sent again (#934).**
 - **A forget also removes the memory from the local decision log (#1020)**, also for a memory that was already replaced.
 - **More forget fixes (#934).** A memory that ends in half an emoji can be forgotten. One unreadable entry in the forgotten list no longer switches the check off for the others. A summary that is still being saved is not reported as "not found" by a second forget. The answer never names the forgotten text as "not stored", lists each memory once, and says how many old entries a full forgotten list (500) drops.

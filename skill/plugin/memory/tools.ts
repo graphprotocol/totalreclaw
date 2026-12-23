@@ -667,7 +667,7 @@ export function createMemorySaveTool(store: TrMemorySaveFn): AgentToolLike {
         confirm_token: {
           type: 'string',
           description:
-            'Only for a pinned memory named by replaces. The first call returns confirmation_required with a message and a confirm_token and changes nothing. Ask the user; only after they said yes, call again with the same arguments and this token.',
+            'For a pinned memory named by replaces, or a text that restates something forgotten. The first call returns confirmation_required with a message and a confirm_token and changes nothing. Ask the user; only after they said yes, call again with the same arguments and this token.',
         },
       },
       required: ['text'],
@@ -1087,7 +1087,7 @@ export function createMemoryForgetTool(forget: TrForgetFn): AgentToolLike {
     description:
       'Forget ONE existing memory, only when the user asks for it. Removes that memory and its copies, ' +
       'and cleans session summaries that repeat it. It cannot be undone. Look up the id with ' +
-      'memory_search first; never invent one. Report what the result says: show `user_note` to the user (and relay `next_step` when `similar` or `remaining` is not empty), ' +
+      'memory_search first; never invent one. Report what the result says: show `user_note` to the user (and relay `next_step` when `similar`, `remaining` or `rewritten` is not empty), ' +
       'and never claim something was forgotten when `complete` is not true. To CORRECT a memory use ' +
       'memory_save with `replaces`, not this tool. Do not save a note about this request, and do not ' +
       'repeat what was removed.',
