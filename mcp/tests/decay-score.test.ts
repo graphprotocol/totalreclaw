@@ -35,7 +35,8 @@ describe('liveDecayScore', () => {
 describe('write sites', () => {
   it('index.ts: remember, crystal, debrief items all use liveDecayScore()', () => {
     const n = (INDEX_SRC.match(/decayScore: liveDecayScore\(\)/g) ?? []).length;
-    expect(n).toBeGreaterThanOrEqual(4); // 3 write sites + dedup candidate
+    expect(n).toBeGreaterThanOrEqual(3); // remember, both debrief branches (summaryDepsFor), dedup candidate
+    expect(INDEX_SRC.match(/prepareSummary\(\s*summaryDepsFor\(state\)/g)).toHaveLength(2);
     expect(INDEX_SRC).not.toMatch(/decayScore:\s*[^,\n]*(\/\s*10\b|\*\s*0\.1\b)/);
   });
   it.each(['index.ts', 'tools/pin.ts', 'tools/retype.ts'])('%s has no importance-derived decayScore', (f) => {

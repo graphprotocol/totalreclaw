@@ -263,6 +263,39 @@ The agent never generates the recovery phrase. Only the user's browser does, via
 
 ---
 
+### Recovery phrase checks
+
+A recovery phrase must be generated, never invented. TotalReclaw checks the
+BIP-39 checksum:
+
+| What it finds | What happens |
+|---|---|
+| Wrong checksum | The phrase is refused. Check it against your written copy, or create a new one. |
+| Extra spaces, tabs or line breaks between the words of a stored phrase | Refused. Keep an exact copy of the old text first, then write the words with single spaces, or pair again. |
+| Other unusual characters that still work (for example a no-break space) | The vault opens as before. `totalreclaw doctor` shows a warning. Keep the stored text as it is. |
+
+A phrase you type or pair is put into standard form before it is checked.
+
+A stored phrase with an unknown word, in upper case or with the wrong number of
+words, and a damaged key bundle, are handled the same way: the plugin loads,
+says why, and you can pair again with `replace`.
+
+Stored credentials are never treated as "no account". If Hermes cannot load them
+(a refused phrase, or a locked or missing keychain entry), pairing needs
+`replace` and your confirmation on the pairing page. Pairing and `hermes setup`
+keep a copy of the old file before they write over it
+(`credentials.json.replaced-<time>`, readable only by you). Delete the copy when
+you no longer need the old account.
+
+When a stored phrase is refused, the plugin still loads, and every memory tool
+says why. Your account and its file are left as they are.
+
+- Phrase in `credentials.json`: correct it there, or ask your agent to pair a
+  different account (`totalreclaw_pair` with `replace`). The pairing page asks
+  you to confirm, and the old file is kept.
+- Phrase in `TOTALRECLAW_RECOVERY_PHRASE`: remove or correct the variable and
+  restart Hermes. Pairing and setup refuse until then.
+
 ### A credentials file that cannot be read
 
 `credentials.json` can be the only copy of your recovery phrase. If it is not

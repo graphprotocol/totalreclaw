@@ -2343,7 +2343,15 @@ def _resolve_maybe_entries(client, queue: PendingStoreQueue, entries: list[dict]
         verdict = verdicts[key]
         fact = entry.get("fact") or {}
         fact_id = maybe.get("fact_id") or ""
-        if verdict == "stored" and fact_id and _tombstone_forgotten_queued(client, fact_id, fact):
+        forgotten = (
+            _tombstone_forgotten_queued(client, fact_id, fact)
+            if verdict == "stored" and fact_id else None
+        )
+        if forgotten is False:
+            # Still on-chain: try again at the next drain, and leave the fact
+            # it was meant to replace alone.
+            keep.append(entry)
+        elif forgotten:
             stored += 1
         elif verdict == "stored":
             record_write(client, fact_id, fact.get("text") or "", None)
@@ -2373,15 +2381,15 @@ def _resolve_maybe_entries(client, queue: PendingStoreQueue, entries: list[dict]
                 keep.append(entry)
     if keep:
         queue.put_back(keep)
-        logger.info("pending store: %d maybe-stored fact(s) still unresolved; kept with no attempt counted", len(keep))
+        logger.info("pending store: %d maybe-stored fact(s) kept for later, with no attempt counted", len(keep))
     return out, stored
 
 
-def _tombstone_forgotten_queued(client, fact_id: str, fact: dict) -> bool:
+def _tombstone_forgotten_queued(client, fact_id: str, fact: dict) -> Optional[bool]:
     """A queued fact that reached the chain and restates one the user has
-    since forgotten: tombstone it (#934). A ``request`` or ``note`` row stays,
-    and the next forget lists it. ``False`` when it stays; a failed tombstone
-    is logged and also returns ``False``."""
+    since forgotten: tombstone it (#934). ``True`` when tombstoned, ``False``
+    when the tombstone failed (logged), ``None`` when there is nothing to
+    remove: a ``request`` or ``note`` row stays, and the next forget lists it."""
     entries = _entries(_forget_ledger(client))
     text = fact.get("text") or ""
     embedding = None
@@ -2394,15 +2402,18 @@ def _tombstone_forgotten_queued(client, fact_id: str, fact: dict) -> bool:
             logger.debug("embed failed for a queued fact: %s", type(e).__name__)
     hit = forget_write.write_hit(text, embedding, entries) if entries else None
     if not hit or hit["decision"] != "restates":
-        return False
+        return None
     try:
-        run_sync(client.forget(fact_id))
+        written = run_sync(client.forget(fact_id))
     except InterpreterShutdownError:
         raise
     except Exception as e:
         if is_interpreter_shutdown_error(e):
             raise InterpreterShutdownError(str(e)) from e
         logger.warning("pending store: could not tombstone a forgotten fact (%s)", type(e).__name__)
+        return False
+    if not written:  # ``forget_fact`` logged why
+        logger.warning("pending store: a forgotten fact was not tombstoned; kept for the next try")
         return False
     logger.info("pending store: a queued fact the user forgot was on-chain; tombstoned")
     return True
@@ -2795,6 +2806,7 @@ def session_debrief(
     host_type: str = "chat",
     gate_already_passed: bool = False,
     session_id: Optional[str] = None,
+    skip_reasons: Optional[list] = None,
 ) -> list[str]:
     """Run session debrief: generate one Crystal summary and store it.
 
@@ -2811,6 +2823,8 @@ def session_debrief(
             against this run's possibly smaller fact list.
         session_id: tag the Crystal with this (original) session id instead of
             the active session's.
+        skip_reasons: collects why the Crystal was not stored (``sensitive`` or
+            ``forgotten``), for a caller that tells the user.
 
     Returns:
         List containing the Crystal fact id, or empty list on failure.
@@ -2853,10 +2867,14 @@ def session_debrief(
                 blocked.category,
             )
             crystal = None
+            if skip_reasons is not None:
+                skip_reasons.append("sensitive")
         if crystal:
             # The Crystal reads the whole conversation, including a fact the
             # user forgot mid-session (#605 / #640). Drop those parts.
             crystal = _scrub_crystal(crystal, _forget_ledger(client))
+            if crystal is None and skip_reasons is not None:
+                skip_reasons.append("forgotten")
         if crystal:
             # Tag the Crystal with the active conversation's session_id so it
             # groups with the same conversation's atomic facts in a vault reader
@@ -2877,6 +2895,8 @@ def session_debrief(
                 _entries(_forget_ledger(client)),
                 clean=False,
             )[0]:
+                if skip_reasons is not None:
+                    skip_reasons.append("forgotten")
                 return stored_fact_ids
             try:
                 fact_id = run_sync(

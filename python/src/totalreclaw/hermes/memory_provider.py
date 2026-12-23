@@ -71,6 +71,8 @@ import weakref
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
+from ..phrase_account import refused_phrase_of
+
 if TYPE_CHECKING:
     from .state import PluginState
 
@@ -716,6 +718,12 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
                 "forget, call `totalreclaw_forget` and also remove it from "
                 "the built-in memory if present."
             )
+        refused = refused_phrase_of(self._state)
+        if refused:  # #926: there is an account; never offer a new one.
+            return (
+                "## TotalReclaw cannot use the stored recovery phrase\n"
+                + refused.tool_message()
+            )
         return (
             "## TotalReclaw setup pending\n"
             "TotalReclaw is installed as the memory provider but the user "
@@ -1048,9 +1056,12 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
             return
         forgotten, failed = _mirror_forget(self._state, old_ids) if old_ids else (0, 0)
         if failed:
-            # The old fact is still active: leave the snapshot alone so the next
-            # pass sees the pair again, finds the new text already stored and
-            # retries the forget.
+            # The old fact may still be active: keep it in the snapshot so the
+            # next pass sees the pair again and retries the forget. Marked, so
+            # that going back to it runs as a replacement of its own.
+            if tracked:
+                snap.mark_unfinished(target, previous)
+                snap.save()
             logger.info(
                 "memory mirror: replace target=%s stored=1 forgotten=%d of %d; will retry the forget",
                 target, forgotten, len(old_ids),

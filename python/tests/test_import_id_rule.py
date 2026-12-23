@@ -34,6 +34,8 @@ def _not_plain(tmp_path: Path) -> list:
         "../x", "../../x", str(tmp_path / "x"), "a/b", "a\\b", "..", "a.b", "a b",
         "x\n", "x\x00", 5, 0, False, [], {},
         "imported-conversations-gemini", "imported-conversations-x",
+        # Some file systems ignore case.
+        "Imported-conversations-gemini", "IMPORT-ONBOARDING-NUDGE-SHOWN",
         "import-onboarding-nudge-shown", "import-onboarding-nudge-shown-2",
     ]
 

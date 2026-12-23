@@ -316,6 +316,306 @@ def test_queued_item_already_on_chain(forgot, text, tombstoned):
     assert vault.facts["q1"]["active"] is not tombstoned
 
 
+@pytest.mark.parametrize("refusal", ["returns_failure", "raises"])
+def test_a_refused_tombstone_keeps_the_entry_and_the_replaced_fact(forgot, refusal):
+    """The relay refuses the tombstone of a forgotten fact that reached the
+    chain: the entry waits for the next drain, and the fact it was meant to
+    replace is left alone."""
+    from totalreclaw.agent import lifecycle
+    from totalreclaw.operations import ForgetResult
+
+    client, state, vault = forgot
+    vault.facts["q1"] = {"text": SCUBA, "active": True}
+    vault.facts["o1"] = {"text": "User likes rock", "active": True}
+    client.resolve_maybe_op = AsyncMock(return_value="stored")
+    client.get_fact_pin_status = AsyncMock(return_value=False)
+    client.forget = (
+        AsyncMock(return_value=ForgetResult(success=False, fact_id="q1"))
+        if refusal == "returns_failure" else AsyncMock(side_effect=RuntimeError("refused"))
+    )
+    entry = {
+        "fact": {"text": SCUBA, "existingFactId": "o1"},
+        "maybe_op": {"hashes": ["0x1"], "fact_id": "q1"},
+    }
+    kept = []
+    out, stored = lifecycle._resolve_maybe_entries(
+        client, SimpleNamespace(put_back=kept.extend), [entry],
+    )
+    assert (out, stored) == ([], 0)
+    assert kept == [entry] and kept[0]["maybe_op"]["fact_id"] == "q1"
+    assert [c.args[0] for c in client.forget.await_args_list] == ["q1"]
+
+
+@pytest.mark.parametrize("other", ["User's sister wants to get a scuba diving certification"])
+def test_a_save_that_asked_nothing_releases_nothing(forgot, other):
+    """Every word of the forgotten fact is in the new one, but it is about
+    somebody else: no question is asked, so the entry stays."""
+    client, state, vault = forgot
+    close = fake_embedding(SCUBA)  # the cosine a one-word change scores
+    with patch("totalreclaw.embedding.get_embedding", new=lambda t: close):
+        out = _remember(state, other, args={"force": True})
+    assert out["stored"] is True, out
+    assert _ledger_ids(client) == ["s1"]
+
+
+# A text that is both sensitive and forgotten: both questions, one token field.
+CARD = "4111 1111 1111 1111"
+SECRET_FACT = f"User's test card is {CARD}"
+
+
+@pytest.mark.parametrize("extra", [{}, {"force": True}])
+def test_a_sensitive_and_forgotten_text_is_stored_after_both_confirmations(env, extra):  # noqa: F811
+    state, client, vault = env
+    client.forget_ledger.record("c1", SECRET_FACT, fake_embedding(SECRET_FACT))
+    args = {"allow_sensitive": True, **extra}
+    first = _remember(state, SECRET_FACT, args=args)
+    assert first["blocked"] == "sensitive", first
+
+    note_turn_completed()
+    second = _remember(state, SECRET_FACT, args={**args, "confirm_token": first["confirm_token"]})
+    assert second["confirmation_required"] == "restates_forgotten", second
+    assert "allow_sensitive" in second["next_step"]
+    assert _stored(vault) == []
+    # Not the user's answer yet: the same turn stores nothing.
+    same_turn = _remember(state, SECRET_FACT, args={**args, "confirm_token": second["confirm_token"]})
+    assert same_turn["stored"] is False and _stored(vault) == []
+
+    note_turn_completed()
+    out = _remember(state, SECRET_FACT, args={**args, "confirm_token": same_turn["confirm_token"]})
+    assert out["stored"] is True and _stored(vault) == [SECRET_FACT], out
+
+
+def test_the_forgotten_question_token_carries_no_yes_to_another_text(env):  # noqa: F811
+    state, client, vault = env
+    client.forget_ledger.record("c1", SECRET_FACT, fake_embedding(SECRET_FACT))
+    first = _remember(state, SECRET_FACT, args={"allow_sensitive": True})
+    note_turn_completed()
+    second = _remember(
+        state, SECRET_FACT, args={"allow_sensitive": True, "confirm_token": first["confirm_token"]},
+    )
+    note_turn_completed()
+    other = f"User's other card is 5500 0000 0000 0004"
+    out = _remember(state, other, args={"allow_sensitive": True, "confirm_token": second["confirm_token"]})
+    assert out["blocked"] == "sensitive" and _stored(vault) == [], out
+
+
+# Entity names and roles are stored with a fact too.
+def test_an_automatic_write_drops_an_entity_that_holds_forgotten_text(forgot):
+    from totalreclaw import forget_write
+    from totalreclaw.agent.extraction import ExtractedEntity
+
+    client, state, vault = forgot
+    dog = ExtractedEntity(name="dog", type="concept")
+    facts = [
+        {"text": OTHER, "entities": [ExtractedEntity(name="scuba certification", type="concept"), dog]},
+        {"text": DOG, "entities": [{"name": "dog", "type": "concept", "role": SCUBA}]},
+    ]
+    kept, dropped = forget_write.screen_writes(facts, forget_write.ledger_entries(client))
+    assert [f["entities"] for _, f in kept] == [[dog], None] and dropped == []
+
+
+def test_recrystallize_sends_the_screened_entities(forgot):
+    from totalreclaw.crystals import recrystallize
+
+    client, state, vault = forgot
+    seen = _capture(client)
+    fact = SimpleNamespace(
+        fact_id="o1", text=OTHER, importance=5, embedding=None, fact_type="claim",
+        entities=[{"name": "scuba certification", "type": "concept"}],
+        provenance="user-inferred", metadata={},
+    )
+    run_sync(recrystallize._rewrite_session_facts(
+        client, SimpleNamespace(fresh_session_id="s", facts=[fact])))
+    assert [f["entities"] for f in seen] == [None]
+
+
+def test_a_session_stopped_at_a_later_batch_reports_what_was_written(forgot, monkeypatch):
+    from totalreclaw.crystals import recrystallize
+
+    stopped = recrystallize.StoppedSession([("o9", "restates")], 2)
+    report = "\n".join(recrystallize.stopped_lines([stopped]))
+    assert "2 other fact(s) of it were already written" in report
+    assert "nothing written" not in report and "nothing tombstoned" in report
+
+
+@pytest.mark.parametrize("why", ["forgotten", "sensitive"])
+def test_the_debrief_tool_says_why_nothing_was_stored(forgot, why):
+    from totalreclaw.agent import lifecycle
+    from totalreclaw.hermes import tools
+
+    client, state, vault = forgot
+    for i in range(4):
+        state.add_message("user", f"turn {i}")
+        state.add_message("assistant", "ok")
+    narrative = MENTION if why == "forgotten" else SECRET_FACT
+    with patch.object(lifecycle, "generate_crystal", return_value=Crystal(narrative=narrative)):
+        out = json.loads(run_sync(tools.debrief({}, state)))
+    assert out["stored"] == 0 and "not have enough signal" not in out["message"], out
+    assert ("forget" if why == "forgotten" else "sensitive") in out["message"], out
+
+
+def test_a_forget_made_while_an_explicit_save_runs_stops_it(env):  # noqa: F811
+    from totalreclaw import write_gate
+
+    state, client, vault = env
+    real = write_gate.check_store
+
+    async def forget_meanwhile(*a, **kw):
+        client.forget_ledger.record("s1", SCUBA, fake_embedding(SCUBA))
+        return await real(*a, **kw)
+
+    with patch.object(write_gate, "check_store", new=forget_meanwhile):
+        out = _remember(state, SCUBA)
+    assert out["stored"] is False and out["skipped"] == "forgotten", out
+    assert _stored(vault) == [] and _ledger_ids(client) == ["s1"]
+
+
+def test_lines_and_units_are_embedded_once_however_many_entries_there_are(forgot):
+    from totalreclaw.forgotten_confirm import forgotten_notice
+
+    client, state, vault = forgot
+    for i in range(5):
+        client.forget_ledger.record(f"m{i}", f"User rows on day {i}", fake_embedding(f"row {i}"))
+    seen: list = []
+
+    def embed(piece):
+        seen.append(piece)
+        return fake_embedding(piece)
+
+    text = f"Profile notes. {SCUBA}. Walks by the river. Plays chess."
+    run_sync(forgotten_notice(client, text, fake_embedding(text), embed_fn=embed, restates_id="s1"))
+    assert len(seen) > 1 and len(seen) == len(set(seen)), seen
+
+
+def test_a_queued_restatement_does_not_take_a_legitimate_fact_with_it(forgot):
+    from totalreclaw.agent import lifecycle
+
+    client, state, vault = forgot
+    sister = "User's sister wants to get a scuba diving certification"
+    client.fetch_recent_facts = None
+    same = fake_embedding(SCUBA)  # Harrier scores a one-word change high
+    entries = [{"fact": {"text": SCUBA, "importance": 5}}, {"fact": {"text": sister, "importance": 5}}]
+    with patch("totalreclaw.embedding.get_embedding", new=lambda t: same):
+        lifecycle._drain_ready_entries(state, client, SimpleNamespace(put_back=lambda e: None), entries)
+    assert _stored(vault) == [sister]
+
+
+def test_extraction_drops_a_reason_that_is_a_note(forgot):
+    from totalreclaw import forget_write
+
+    client, state, vault = forgot
+    kept, _ = forget_write.screen_writes(
+        [{"text": OTHER, "reasoning": NOTE}], forget_write.ledger_entries(client))
+    assert kept[0][1]["reasoning"] is None
+
+
+# The `request` token is bound to its text, its conversation and one use.
+def test_a_request_token_is_bound_and_single_use(env):  # noqa: F811
+    state, client, vault = env
+    text = "User told their manager to forget the Friday deadline"
+    other = "User told their landlord to forget the late fee"
+    token = _remember(state, text, session_id="a")["confirm_token"]
+    note_turn_completed("a")
+    for wrong_text, wrong_conv in ((other, "a"), (text, "b")):
+        out = _remember(state, wrong_text, args={"confirm_token": token}, session_id=wrong_conv)
+        assert out["stored"] is False, out
+    out = _remember(state, text, args={"confirm_token": token}, session_id="a")
+    assert out["stored"] is True, out
+    out = _remember(state, text, args={"confirm_token": token, "force": True}, session_id="a")
+    assert out["stored"] is False and _stored(vault) == [text], out
+
+
+@pytest.mark.parametrize("flag", ["_skip_confirm", "_from_mirror"])
+def test_an_internal_caller_holding_a_token_stores_nothing(forgot, flag):
+    client, state, vault = forgot
+    token = _remember(state, SCUBA)["confirm_token"]
+    note_turn_completed()
+    out = _remember(state, SCUBA, args={"confirm_token": token}, **{flag: True})
+    assert out["stored"] is False and _stored(vault) == [] and _ledger_ids(client) == ["s1"], out
+
+
+# A forget that lands after a path's first check is caught by the one before the send.
+def _forget_scuba(client):
+    client.forget_ledger.record("s1", SCUBA, fake_embedding(SCUBA))
+
+
+def _queue_path(client, state, meanwhile):
+    from totalreclaw.agent import lifecycle
+
+    real = lifecycle.decide_write
+
+    def gate(*a, **kw):
+        meanwhile()
+        return real(*a, **kw)
+
+    client.fetch_recent_facts = None
+    with patch.object(lifecycle, "decide_write", new=gate):
+        lifecycle._drain_ready_entries(
+            state, client, SimpleNamespace(put_back=lambda e: None),
+            [{"fact": {"text": SCUBA, "importance": 5}}],
+        )
+
+
+def _mirror_path(client, state, meanwhile):
+    from totalreclaw import write_gate
+    from totalreclaw.hermes import tools
+
+    real = write_gate.check_store
+
+    async def gate(*a, **kw):
+        meanwhile()
+        return await real(*a, **kw)
+
+    with patch.object(write_gate, "check_store", new=gate):
+        run_sync(tools.remember_many([SCUBA], state, gate_mode="exact_only"))
+
+
+def _import_path(client, state, meanwhile):
+    from totalreclaw.imports.engine import ImportEngine
+
+    async def fake_batch(facts, **kwargs):
+        return await client.remember_batch(facts)
+
+    async def ensure_address():
+        meanwhile()
+
+    client._chain_id = 100
+    client._ensure_address = ensure_address
+    engine = ImportEngine(client=client, llm_extract=None)
+    with patch("totalreclaw.imports.engine.store_fact_batch", new=fake_batch):
+        run_sync(engine._store_facts_chunked([{"text": SCUBA, "importance": 5}]))
+
+
+def _crystal_path(client, state, meanwhile):
+    from totalreclaw.agent import lifecycle
+
+    for i in range(4):
+        state.add_message("user", f"turn {i}")
+        state.add_message("assistant", "ok")
+    real = lifecycle._scrub_crystal
+
+    def scrub(*a):
+        out = real(*a)
+        meanwhile()
+        return out
+
+    with patch.object(lifecycle, "generate_crystal", return_value=Crystal(narrative=SCUBA)), \
+            patch.object(lifecycle, "_scrub_crystal", new=scrub):
+        lifecycle.session_debrief(state)
+
+
+PATHS = [_queue_path, _mirror_path, _import_path, _crystal_path]
+
+
+@pytest.mark.parametrize("path", PATHS, ids=["queue", "mirror", "import", "crystal"])
+def test_a_forget_between_check_and_send_is_not_undone(env, path, caplog):  # noqa: F811
+    state, client, vault = env
+    with caplog.at_level("DEBUG"):
+        path(client, state, lambda: _forget_scuba(client))
+    assert _ledger_ids(client) == ["s1"] and _stored(vault) == []
+    assert "scuba" not in caplog.text.lower(), "a log line holds memory text"
+
+
 def test_when_core_raises_a_fact_gets_the_older_rules_and_a_summary_is_not_stored(forgot, monkeypatch):
     from totalreclaw import forget_write
 
@@ -505,6 +805,19 @@ def test_more_than_three_forgotten_facts_are_not_released_at_once(env):  # noqa:
     text = "\n".join(["Profile", *texts])
     out = _remember(state, text)
     assert [r["fact_id"] for r in out["restates"]] == [out["fact_id"]], out
+    assert out["restates_total"] == 4 and "4 things" in out["message"], out
     note_turn_completed()
     out = _remember(state, text, args={"confirm_token": out["confirm_token"]})
     assert out["stored"] is True and len(_ledger_ids(client)) == 3, out
+
+
+def test_a_copy_forgotten_between_question_and_yes_needs_a_new_yes(env):  # noqa: F811
+    state, client, vault = env
+    home = "User lives in Porto with Maria"
+    client.forget_ledger.record("h1", home, fake_embedding(home))
+    asked = _remember(state, home)
+    note_turn_completed()
+    client.forget_ledger.record("h9", home, fake_embedding(home))
+    out = _remember(state, home, args={"confirm_token": asked["confirm_token"]})
+    assert out["stored"] is False, out
+    assert sorted(r["fact_id"] for r in out["restates"]) == ["h1", "h9"], out

@@ -9,6 +9,8 @@ import { buildV1ClaimBlob, blobIsPinned } from '../src/claims-helper';
 import { confirmed } from './helpers/confirmed';
 import { RecentWrites, recordSubmittedPayloads } from '../src/subgraph/recent-writes';
 import { createRewriteLookup } from '../src/subgraph/fact-lookup';
+import { ForgottenList, type GuardCore } from '../src/forget/guard';
+import { submitRewrite } from '../src/forget/write-path';
 
 const TEST_STATE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-mcp-pin-after-remember-'));
 process.env.TOTALRECLAW_STATE_DIR = TEST_STATE_DIR;
@@ -24,6 +26,7 @@ const UNHEX = (h: string) => Buffer.from(h, 'hex').toString('utf-8');
 function harness(withRecord = true) {
   const cache = new RecentWrites();
   const submitted: Buffer[][] = [];
+  const copies: string[] = [];
   const subgraphCalls: string[] = [];
   const fetchFactById = createRewriteLookup({
     owner: OWNER, cache, retry: { totalMs: 0 }, log: () => {},
@@ -32,11 +35,11 @@ function harness(withRecord = true) {
   const deps: PinOpDeps & MetadataOpDeps = {
     owner: OWNER, sourceAgent: 'mcp-server', fetchFactById,
     decryptBlob: UNHEX, encryptBlob: hex,
-    submitBatch: async (p) => { submitted.push(p); return { txHash: '0xabc', success: true }; },
+    submitBatch: async (p, rewrite) => { submitted.push(p); copies.push(rewrite.blob); return { txHash: '0xabc', success: true }; },
     generateIndices: async () => ({ blindIndices: [] }),
     recordWrites: withRecord ? (r) => recordSubmittedPayloads(cache, OWNER, r, { success: true }) : undefined,
   };
-  return { cache, deps, submitted, subgraphCalls };
+  return { cache, deps, submitted, copies, subgraphCalls };
 }
 
 // What handleRememberSubgraph records after a successful submit.
@@ -75,6 +78,8 @@ describe('pin right after remember (#701)', () => {
     const retype = await executeRetype(scope.new_memory_id!, 'preference', h.deps, confirmed('retype', `${scope.new_memory_id}|preference`));
     expect(retype.success).toBe(true);
     expect(retype.previous_value).toBe('claim');
+    // #934: each rewrite hands on the text of the new row, for the forgotten check.
+    expect(h.copies.map((b) => JSON.parse(b).text)).toEqual(Array(3).fill('Tidewater analytics moves to ClickHouse'));
   });
 
   test('unpin right after pin works before indexing', async () => {
@@ -85,6 +90,35 @@ describe('pin right after remember (#701)', () => {
     const unpin = await executePinOperation(pin.new_fact_id!, 'active', h.deps, undefined, confirmed('unpin', pin.new_fact_id!));
     expect(unpin.success).toBe(true);
     expect(unpin.previous_status).toBe('pinned');
+  });
+
+  // #934: a pinned row that a forget left in `remaining`, unpinned with a yes.
+  test('unpin of a pinned memory that holds something forgotten says why it is refused', async () => {
+    const h = harness();
+    const id = crypto.randomUUID();
+    rememberHere(h.cache, id, { pinStatus: 'pinned' });
+    const list = new ForgottenList();
+    list.add({ id: crypto.randomUUID(), text: 'Tidewater analytics moves to ClickHouse' });
+    h.deps.submitBatch = async (payloads, rewrite) => {
+      const out = await submitRewrite({
+        core: require('@totalreclaw/core') as GuardCore,
+        cache: h.cache,
+        owner: OWNER,
+        list,
+        rewrite,
+        outcome: () => 'unknown',
+        submit: async (beforeSend) => {
+          beforeSend();
+          h.submitted.push(payloads);
+          return { success: true, txHash: '0xabc' };
+        },
+      });
+      return { success: out.success, txHash: '0xabc' };
+    };
+    const r = await executePinOperation(id, 'active', h.deps, undefined, confirmed('unpin', id));
+    expect(r.success).toBe(false);
+    expect(r.error).toBe('This memory still holds something you forgot. Forget it, or save it again without that part.');
+    expect(h.submitted).toHaveLength(0);
   });
 
   test('the replaced id is not found again', async () => {

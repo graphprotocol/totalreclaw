@@ -1608,6 +1608,17 @@ async def get_fact_pin_status(
     return _has_raw_pin_sentinel(decrypted)
 
 
+async def fact_removed(fact_id: str, owner: str, relay: RelayClient) -> bool:
+    """True only when the subgraph has this account's row and it is removed
+    (inactive or a tombstone). A missing row is False: it may not be indexed
+    yet. Raises on a relay error."""
+    fact = await _fetch_fact_by_id(fact_id, owner, relay)
+    return bool(fact) and (
+        fact.get("isActive") is False
+        or is_stub_blob_hex(fact.get("encryptedBlob", "") or "")
+    )
+
+
 async def get_fact_state(
     fact_id: str,
     keys: DerivedKeys,

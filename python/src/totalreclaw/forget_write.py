@@ -144,7 +144,42 @@ def _screen(fact: dict, entries: Sequence[dict], clean: bool) -> tuple[Optional[
     if embedding is None and entries:
         embedding = _embed(text)
     hit = write_hit(text, embedding, entries)
-    return (None, hit) if hit else (drop_forgotten_reason(fact, entries), None)
+    if hit:
+        return None, hit
+    return drop_forgotten_entities(drop_forgotten_reason(fact, entries), entries), None
+
+
+def _entity_dict(entity: Any) -> dict:
+    """The free text of an entity (an ``ExtractedEntity`` or a dict)."""
+    if isinstance(entity, dict):
+        return {k: entity[k] for k in ("name", "type", "role", "n", "tp", "r") if entity.get(k)}
+    return {k: v for k in ("name", "type", "role") if (v := getattr(entity, k, None))}
+
+
+def drop_forgotten_entities(fact: dict, entries: Sequence[dict]) -> dict:
+    """*fact* without the entities whose name or role holds forgotten text: they
+    are stored with the fact, and keyed for search (core ``clean_summary``
+    decides what holds it)."""
+    entities = fact.get("entities")
+    if not entities or not entries:
+        return fact
+    needles = json.dumps(list(entries))
+
+    def _holds(entity: Any) -> bool:
+        try:
+            out = json.loads(clean_summary(
+                json.dumps({"text": "-", "entities": [_entity_dict(entity)]}), needles
+            ))
+            return out is None or bool(out.get("dropped"))
+        except Exception as e:  # not stored
+            logger.warning("forget check: entity check failed (%s)", type(e).__name__)
+            return True
+
+    kept = [e for e in entities if not _holds(e)]
+    if len(kept) == len(entities):
+        return fact
+    logger.info("forget check: not storing %d entities of a fact", len(entities) - len(kept))
+    return {**fact, "entities": kept or None}
 
 
 def _summary_still_hits(text: str, metadata: dict, entries: Sequence[dict]) -> bool:
