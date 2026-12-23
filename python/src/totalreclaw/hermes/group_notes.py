@@ -4,7 +4,8 @@ Hermes keeps its own notes (``USER.md``, ``MEMORY.md``) and
 :mod:`.memory_reconcile` copies them later, when the chat they came from is no
 longer known. This module watches Hermes' ``memory`` tool, also in Hermes'
 background review, which no memory provider sees. An entry that appears while
-memory is off for the chat is remembered by its hash and never copied.
+memory is off for the chat, or while the conversation still holds text from
+such a time, is remembered by its hash and never copied.
 
 ``hermes-group-notes.json`` (mode 0600) holds the hashes, no text.
 """
@@ -129,7 +130,7 @@ def before_tool(
     tool_name: str = "", session_id: str = "", tool_call_id: str = "", args: Any = None, **_kwargs: Any,
 ) -> None:
     """``pre_tool_call``. Returns nothing: it never blocks or changes a call."""
-    if tool_name != "memory" or chat_gate.decide().allowed:
+    if tool_name != "memory" or chat_gate.may_copy_note(chat_gate.decide(), session_id):
         return
     with _lock:
         _running[(session_id, tool_call_id)] = (time.monotonic(), None)

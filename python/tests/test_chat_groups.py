@@ -160,6 +160,38 @@ def _seen(*names):
         cg.note_seen(f"telegram:-{n}", name)
 
 
+def _file(folder) -> dict:
+    """``groups.json`` without the times, which name exactly the allowed groups."""
+    data = json.loads((folder / "groups.json").read_text())
+    assert sorted(data.pop("since")) == sorted(data["allowed"])
+    return data
+
+
+def test_the_time_of_the_allow_is_saved(folder, monkeypatch):
+    """The same fields and rules as in the OpenClaw plugin."""
+    path = folder / "groups.json"
+    since = lambda: json.loads(path.read_text())["since"]  # noqa: E731
+    start = int(cg.time.time() * 1000)
+    cg.owner_command("allow telegram:-1")
+    first = since()["telegram:-1"]
+    assert start <= first <= int(cg.time.time() * 1000)
+    monkeypatch.setattr(cg.time, "time", lambda: 4e9)
+    cg.owner_command("allow telegram:-1")  # again
+    cg.owner_command("allow telegram:-2")
+    assert since() == {"telegram:-1": first, "telegram:-2": 4_000_000_000_000}
+    cg.owner_command("block telegram:-1")
+    assert since() == {"telegram:-2": 4_000_000_000_000}
+    path.write_text(json.dumps({"allowed": ["telegram:-3"], "since": {"telegram:-3": "x"}, "other": 1}))
+    os.utime(path, (7, 7))  # allowed by hand
+    cg.owner_command("allow telegram:-1")
+    assert since() == {"telegram:-1": 4_000_000_000_000, "telegram:-3": 7000}
+
+
+def test_the_list_says_when_the_file_is_broken(folder):
+    (folder / "groups.json").write_text("{")
+    assert "groups.json cannot be read. Until it is corrected" in cg.owner_command()
+
+
 def test_list_allow_block(folder):
     assert "I have not seen a group yet" in cg.owner_command()
     _seen("Family", "Work notes")
@@ -169,7 +201,7 @@ def test_list_allow_block(folder):
         f"1. Family (Telegram): off. Id telegram:-1, first seen {today}.",
         f"2. Work notes (Telegram): on. Id telegram:-2, first seen {today}.",
         "Scheduled jobs: off."]
-    assert json.loads((folder / "groups.json").read_text()) == {"allowed": ["telegram:-2"]}
+    assert _file(folder) == {"allowed": ["telegram:-2"]}
     assert stat.S_IMODE(os.stat(folder / "groups.json").st_mode) == 0o600
     assert cg.owner_command("BLOCK 2").startswith("Work notes (Telegram): off.")
     assert cg.allowed_groups() == frozenset()
@@ -244,14 +276,14 @@ def test_the_switch_for_jobs(folder):
     assert cg.owner_command("allow jobs").startswith("Scheduled jobs: on.")
     assert cg.jobs_allowed() and "Scheduled jobs: on." in cg.owner_command()
     assert cg.owner_command("block jobs").startswith("Scheduled jobs: off.")
-    assert json.loads((folder / "groups.json").read_text()) == {"allowed": ["slack:c1"], "other": 1, "jobs": False}
+    assert _file(folder) == {"allowed": ["slack:c1"], "other": 1, "jobs": False}
 
 
 def test_other_settings_stay(folder):
     (folder / "groups.json").write_text(json.dumps({"allowed": ["slack:c1"], "jobs": True, "other": 1}))
     cg.owner_command("allow telegram:-1")
     cg.owner_command("block slack:c1")
-    assert json.loads((folder / "groups.json").read_text()) == {"allowed": ["telegram:-1"], "jobs": True, "other": 1}
+    assert _file(folder) == {"allowed": ["telegram:-1"], "jobs": True, "other": 1}
 
 
 def test_the_command_waits_for_the_lock_of_another_program(folder, monkeypatch):
@@ -328,3 +360,49 @@ def test_no_notice_when_every_group_is_allowed():
     _seen("Family")
     cg.owner_command("allow 1")
     assert cg.notice() is None
+
+
+# --- when it was said -------------------------------------------------------
+
+
+@pytest.mark.parametrize("since, at, read", [
+    (0, None, True), (1000, 999, False), (1000, 1000, False), (1000, 1001, True), (1000, None, False),
+    (None, 0, False),  # said while memory was off in that chat
+])
+def test_text_counts_only_when_memory_was_on(folder, since, at, read):
+    """The rows of the shared table's ``readable`` part that Hermes can meet."""
+    (folder / "groups.json").write_text(json.dumps({"allowed": ["a:1"], "since": {"a:1": since}}))
+    assert cg.may_use({"a:1": at}) is read
+    assert cg.may_use({"a:2": at}) is False
+
+
+def test_the_owners_answer(folder):
+    assert cg.may_use(None) is True and cg.may_use({}) is True  # a direct chat
+    assert cg.may_use({"a:1": 5}) is False  # no file: nothing is allowed
+    (folder / "groups.json").write_text('{"allowed": ["a:1", "a:2"], "since": "x"}')
+    assert cg.may_use({"a:1": 5}) is True and cg.may_use(["a:1"]) is False
+    assert cg.may_use({"a:1": 5, "a:3": 5}) is False  # each group counts
+    (folder / "groups.json").write_text("{")
+    assert cg.may_use({"a:1": 5}) is None and cg.may_use(None) is True
+    assert cg.screen([{"content": "direct"}]) == [{"content": "direct"}]
+    assert cg.screen([{"content": "direct"}, {"groups": {"a:1": 5}}]) is None
+
+
+def test_the_earliest_time_counts():
+    messages = [{"groups": {"a:1": 7}}, {"groups": {"a:1": 5, "a:2": 9}}, {"content": "direct"}]
+    assert cg.groups_of(messages) == {"a:1": 5, "a:2": 9}
+    assert cg.groups_of([*messages, {"groups": {"a:1": None}}])["a:1"] is None
+
+
+def test_a_broken_file_is_logged_once(folder, caplog):
+    cg.allowed_groups()  # no file: fine
+    path = folder / "groups.json"
+    for text in ("{", '{"allowed": "a:1"}', "[]"):
+        path.write_text(text)
+        assert cg.allowed_groups() == frozenset() and not cg.jobs_allowed()
+    assert caplog.text.count("cannot be read") == 1
+    path.write_text('{"jobs": true}')
+    assert cg.jobs_allowed() and cg.allowed_groups() == frozenset()
+    path.write_text("{")
+    cg.allowed_groups()
+    assert caplog.text.count("cannot be read") == 2

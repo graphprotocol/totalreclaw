@@ -176,34 +176,53 @@ def seen_path() -> Path:
     return _state_dir() / SEEN_FILENAME
 
 
-def _read(path: Path, key: str) -> dict:
-    """The file, with a list under *key*. Missing file: an empty list. Anything
-    else raises ``ValueError`` or ``OSError``."""
+def _read(path: Path, key: str, *, optional: bool = False) -> dict:
+    """The file, with a list under *key*. Missing file, or *optional* and no
+    such key: an empty list. Anything else raises ``ValueError`` or ``OSError``."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {key: []}
+    if optional and isinstance(data, dict):
+        data.setdefault(key, [])
     if not isinstance(data, dict) or not isinstance(data.get(key), list):
         raise ValueError(f"{path.name} has no list {key!r}")
     return data
 
 
+_broken_logged = False
+
+
+def _settings() -> Optional[dict]:
+    """``groups.json``, or ``None`` when it is there but cannot be read. Then no
+    group is allowed, but nothing that waits is given up either: an editor that
+    is saving, or a comma too many, is not the owner's "no"."""
+    global _broken_logged
+    try:
+        data = _read(groups_path(), "allowed", optional=True)
+    except (OSError, ValueError, RecursionError) as exc:
+        if not _broken_logged:
+            _broken_logged = True
+            logger.warning(
+                "TotalReclaw: %s cannot be read (%s); memory is off in all groups until it can. What waits is kept",
+                GROUPS_FILENAME, type(exc).__name__)
+        return None
+    _broken_logged = False
+    return data
+
+
+def _allowed_in(data: Optional[dict]) -> frozenset:
+    return frozenset(_clean(e) for e in (data or {}).get("allowed", []) if isinstance(e, str) and e.strip())
+
+
 def allowed_groups() -> frozenset:
     """The ids the owner allowed. Empty when the file is missing or unreadable."""
-    try:
-        entries = _read(groups_path(), "allowed")["allowed"]
-    except (OSError, ValueError, RecursionError) as exc:
-        logger.warning("TotalReclaw: %s cannot be read (%s); memory is off in all groups", GROUPS_FILENAME, type(exc).__name__)
-        return frozenset()
-    return frozenset(_clean(e) for e in entries if isinstance(e, str) and e.strip())
+    return _allowed_in(_settings())
 
 
 def jobs_allowed() -> bool:
     """The owner's switch ``"jobs": true`` for work that no chat stands behind."""
-    try:
-        return _read(groups_path(), "allowed").get("jobs") is True
-    except (OSError, ValueError, RecursionError):
-        return False
+    return (_settings() or {}).get("jobs") is True
 
 
 def is_allowed(gid: Optional[str]) -> bool:
@@ -213,21 +232,102 @@ def is_allowed(gid: Optional[str]) -> bool:
 #: The owner's command in a direct chat.
 COMMAND = "totalreclaw-groups"
 
+
+# --- text that waits ---------------------------------------------------------
+# A message from a group carries ``groups``: the id of each group it belongs to
+# and when it was said (ms since 1970; ``None``: not known; 0: while memory was
+# off in that chat). A message of a
+# direct chat carries nothing. So do facts and summaries that wait for a retry.
+
 #: The groups whose messages the running extraction or summary reads. What a
 #: retry queue keeps from it carries them (``agent.pending_store``).
-GROUPS_IN_WORK: contextvars.ContextVar = contextvars.ContextVar("totalreclaw_groups_in_work", default=())
+GROUPS_IN_WORK: contextvars.ContextVar = contextvars.ContextVar("totalreclaw_groups_in_work", default=None)
 
 
-def groups_of(messages: Iterable[Any]) -> tuple:
-    """The groups these messages come from. A direct chat's message has none."""
-    return tuple(sorted({
-        m["group"] for m in messages if isinstance(m, dict) and isinstance(m.get("group"), str)
-    }))
+def _since_in(data: dict) -> dict:
+    """When the owner allowed each group, in ms since 1970."""
+    since = data.get("since")
+    return {
+        _clean(g): at for g, at in (since if isinstance(since, dict) else {}).items()
+        if type(at) in (int, float) and at > 0
+    }
 
 
-def all_allowed(gids: Any) -> bool:
-    """True when every group in *gids* is allowed now, and when there is none."""
-    return not gids or (isinstance(gids, (list, tuple)) and set(map(str, gids)) <= allowed_groups())
+def _changed_at() -> int:
+    """The last change of ``groups.json``, in ms: the time for a group that was
+    allowed by hand."""
+    return int(groups_path().stat().st_mtime * 1000)
+
+
+def history_is_new(groups: dict) -> bool:
+    """Was every message of a conversation said after its groups were allowed?
+    *groups* holds the time of the oldest one. Never raises; a failure means no."""
+    try:
+        since = _since_in(_settings() or {})
+        return all(said_after(at, since.get(g) or _changed_at()) for g, at in groups.items())
+    except OSError:
+        return False
+
+
+def said_after(at: Any, since: Any) -> bool:
+    """Text counts only if memory was on in its chat when it was said. *since*
+    is when the owner allowed the group; without it there is no limit. Text
+    without a time counts as older."""
+    if at == 0:
+        return False
+    if not isinstance(since, (int, float)) or not since:
+        return True
+    return isinstance(at, (int, float)) and at > since
+
+
+def may_use(groups: Any) -> Optional[bool]:
+    """May text of these groups be read and stored now? ``None``: the file
+    cannot be read, so keep the text and ask again later."""
+    if not groups:
+        return True
+    data = _settings()
+    if data is None:
+        return None
+    if not isinstance(groups, dict):
+        return False
+    allowed, since = _allowed_in(data), _since_in(data)
+    return all(g in allowed and said_after(at, since.get(g)) for g, at in groups.items())
+
+
+def screen(items: Iterable[Any]) -> Optional[list]:
+    """*items* (messages, or entries of a queue) without those of a group that
+    is not allowed now. ``None`` when that is not known for one of them."""
+    kept = []
+    for item in items:
+        use = may_use(item.get("groups")) if isinstance(item, dict) else True
+        if use is None:
+            return None
+        if use:
+            kept.append(item)
+    return kept
+
+
+def groups_of(messages: Iterable[Any]) -> dict:
+    """The groups these messages come from, each with the earliest time."""
+    out: dict = {}
+    for m in messages:
+        groups = m.get("groups") if isinstance(m, dict) else None
+        for g, at in (groups if isinstance(groups, dict) else {}).items():
+            out[g] = at if g not in out else None if None in (at, out[g]) else min(at, out[g])
+    return out
+
+
+#: Hermes puts earlier messages of the channel in front of the new one.
+_BEFORE_NEW_TEXT = ("\n[New message]\n", "\n[Current addressed message - answer only this unless it explicitly asks "
+                    "you to use the observed context]\n")
+
+
+def new_text(text: Any) -> Any:
+    """The new message only, without what was said in the group before it."""
+    if isinstance(text, str):
+        for marker in _BEFORE_NEW_TEXT:
+            text = text.rpartition(marker)[2]
+    return text
 
 
 def _write_json(path: Path, data: dict) -> None:
@@ -371,6 +471,31 @@ def note_seen(gid: Optional[str], name: Any = None) -> None:
         logger.debug("TotalReclaw: group list not updated (%s)", type(exc).__name__)
 
 
+_told_broken: Optional[int] = None
+
+
+def broken_notice() -> Optional[str]:
+    """What the owner has to know when ``groups.json`` cannot be read. None
+    after :func:`broken_notice_shown`, until the file changes. Never raises."""
+    try:
+        if _settings() is not None or _told_broken == _changed_at():
+            return None
+    except OSError:
+        return None
+    return (
+        f"I cannot read {GROUPS_FILENAME} in the TotalReclaw folder, so I use no memory in group chats until it is "
+        "corrected. Nothing that waits is lost."
+    )
+
+
+def broken_notice_shown() -> None:
+    global _told_broken
+    try:
+        _told_broken = _changed_at()
+    except OSError:
+        pass
+
+
 def _open_notice() -> int:
     """How many groups the notice is about; 0 when it was shown or not due."""
     data = _read_seen()
@@ -416,6 +541,8 @@ def _label(entry: dict) -> str:
 def _list_text() -> str:
     allowed = allowed_groups()
     lines = ["Memory works in direct chats. Groups need to be allowed by the owner."]
+    if _settings() is None:
+        lines.append(f"{groups_path()} cannot be read. Until it is corrected, memory is off in all groups.")
     try:
         seen = _read_seen()["seen"]
     except (OSError, ValueError, RecursionError):
@@ -439,10 +566,17 @@ def _list_text() -> str:
 
 def _change_groups(change: Any) -> None:
     """Rewrite ``groups.json``. Other settings in it stay. A file that cannot be
-    read raises: it is not replaced by a shorter list."""
+    read raises: it is not replaced by a shorter list. ``since`` says when each
+    group was allowed; a second "allow" does not change it."""
     with _locked(groups_path()):
-        data = _read(groups_path(), "allowed")
+        data = _read(groups_path(), "allowed", optional=True)
+        before, since = _allowed_in(data), _since_in(data)
+        by_hand = _changed_at() if before else 0
         change(data)
+        now = int(time.time() * 1000)
+        since = {g: since.get(g) or (by_hand if g in before else now) for g in sorted(_allowed_in(data))}
+        if since or "since" in data:
+            data["since"] = since
         _write_json(groups_path(), data)
 
 

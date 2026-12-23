@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from ..chat_groups import all_allowed, allowed_groups, groups_of
+from ..chat_groups import screen
 from ..relay import ReadBlockState
 from totalreclaw.phrase_account import (
     DAMAGED_BUNDLE_MESSAGE,
@@ -1086,42 +1086,45 @@ class AgentState:
         return self._turn_count
 
     # Message buffer
-    def add_message(self, role: str, content: str, group: Optional[str] = None) -> None:
-        """Add a message to the buffer. ``group`` is the id of the allowed
-        group it comes from; it stays with the message, also in the queue."""
+    def add_message(self, role: str, content: str, groups: Optional[dict] = None) -> None:
+        """Add a message to the buffer. ``groups`` says from which allowed
+        groups it comes and when it was said (``chat_groups.may_use``); it
+        stays with the message, also in the queue."""
         if content:
-            self._messages.append({"role": role, "content": content, **({"group": group} if group else {})})
+            self._messages.append({"role": role, "content": content, **({"groups": dict(groups)} if groups else {})})
 
-    def _drop_blocked_messages(self) -> None:
-        """Forget the messages of a group that is no longer allowed. Every
-        reader of the buffer asks this first."""
-        groups = groups_of(self._messages)
-        if not groups or all_allowed(groups):
-            return
-        allowed = allowed_groups()
+    def _drop_blocked_messages(self) -> bool:
+        """Forget the messages of a group that is not allowed any more. Every
+        reader of the buffer asks this first. False: the owner's list cannot be
+        read now, so nothing may be read and nothing is dropped."""
+        kept = screen(self._messages)
+        if kept is None:
+            return False
+        if len(kept) < len(self._messages):
+            logger.info(
+                "TotalReclaw: a group is no longer allowed; %d of its messages were dropped",
+                len(self._messages) - len(kept),
+            )
+            ids = {id(m) for m in kept}
+            self._last_processed_idx = sum(id(m) in ids for m in self._messages[:self._last_processed_idx])
+            self._messages[:] = kept
+            self._pending_extract_buffer = []
+        return True
 
-        def keep(messages: list) -> list:
-            return [m for m in messages if not m.get("group") or m["group"] in allowed]
-
-        done = len(keep(self._messages[:self._last_processed_idx]))
-        kept = keep(self._messages)
-        logger.info(
-            "TotalReclaw: a group is no longer allowed; %d of its messages were dropped",
-            len(self._messages) - len(kept),
-        )
-        self._messages[:] = kept
-        self._last_processed_idx = done
-        self._pending_extract_buffer = []
+    def held_messages(self, unprocessed: bool = False) -> list[dict]:
+        """The messages that cannot be read now, for a caller that is about to
+        clear the buffer: it has to queue them. Usually empty."""
+        if self._drop_blocked_messages():
+            return []
+        return self._messages[self._last_processed_idx if unprocessed else 0:]
 
     def get_unprocessed_messages(self) -> list[dict]:
         """Return messages that haven't been processed for extraction."""
-        self._drop_blocked_messages()
-        return self._messages[self._last_processed_idx:]
+        return self._messages[self._last_processed_idx:] if self._drop_blocked_messages() else []
 
     def has_unprocessed_messages(self) -> bool:
         """Return True if there are unprocessed messages."""
-        self._drop_blocked_messages()
-        return self._last_processed_idx < len(self._messages)
+        return self._drop_blocked_messages() and self._last_processed_idx < len(self._messages)
 
     def mark_messages_processed(self) -> None:
         """Mark all current messages as processed."""
@@ -1129,8 +1132,7 @@ class AgentState:
 
     def get_all_messages(self) -> list[dict]:
         """Return all messages from the session (processed + unprocessed)."""
-        self._drop_blocked_messages()
-        return list(self._messages)
+        return list(self._messages) if self._drop_blocked_messages() else []
 
     def clear_messages(self) -> None:
         """Clear all messages and reset the processed index."""

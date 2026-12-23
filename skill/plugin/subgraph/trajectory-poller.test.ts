@@ -445,6 +445,30 @@ async function runTests(): Promise<void> {
     });
   }
 
+  // A position of an earlier release with turns already counted.
+  {
+    const home = path.join(TMP, 'home-accum');
+    const file = writeTrajectoryFile(home, 'sess-accum', [['user 1', 'a']]);
+    saveState(path.join(home, '.totalreclaw', 'extract-state.json'), { [file]: { offset: 0, turnsAccum: 1 } }, silentLogger);
+    await withPoller(home, {}, async (h, calls) => {
+      await h.pollOnce();
+      assertEq(calls.extraction, 1, 'turns counted earlier still count: one new turn reaches the interval of 2');
+    });
+  }
+
+  // A line cut inside a character of several bytes is read when it is whole.
+  {
+    const file = path.join(TMP, 'multibyte.trajectory.jsonl');
+    const line = (t: string) => Buffer.from(JSON.stringify({ type: 'prompt.submitted', data: { prompt: t } }) + '\n');
+    const second = line('Zoë 🙂 lives here');
+    const cut = second.indexOf(Buffer.from('🙂')) + 2;
+    fs.writeFileSync(file, Buffer.concat([line('first'), second.subarray(0, cut)]));
+    const before = parseNewMessages(file, 0);
+    fs.appendFileSync(file, second.subarray(cut));
+    const later = parseNewMessages(file, before.newOffset);
+    assertEq([before.messages.map((m) => m.content), later.messages.map((m) => m.content)], [['first'], ['Zoë 🙂 lives here']], 'a cut multi-byte line is read whole, once');
+  }
+
   // At most 5 parts in one poll; a skipped old file is logged once.
   {
     const home = path.join(TMP, 'home-cap');

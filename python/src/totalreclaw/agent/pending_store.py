@@ -233,9 +233,9 @@ class PendingStoreQueue:
         ``maybe_ops`` (aligned with *facts*, ``None`` for a fact that was
         never sent) attaches the ``maybe_op`` described in the module doc.
 
-        ``groups``: the group chats the facts come from. The drain drops the
-        entry when one of them is not allowed any more."""
-        groups = list(GROUPS_IN_WORK.get())
+        ``groups``: the group chats the facts come from and when it was said.
+        The drain drops the entry when one of them is not allowed any more."""
+        groups = GROUPS_IN_WORK.get()
         now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         extracted_at = time.strftime(_TIMESTAMP_FORMAT, time.gmtime())
         new = []
@@ -246,7 +246,7 @@ class PendingStoreQueue:
                 q.setdefault("extracted_at", extracted_at)
                 entry = {"queued_at": now, "reason": reason, "attempts": 0, "fact": q}
                 if groups:
-                    entry["groups"] = groups
+                    entry["groups"] = dict(groups)
                 maybe = maybe_list[i] if i < len(maybe_list) else None
                 if isinstance(maybe, dict) and maybe.get("hashes"):
                     entry["maybe_op"] = {**maybe, "since": maybe.get("since") or now}
