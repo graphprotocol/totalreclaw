@@ -417,7 +417,7 @@ async def remember(
         if not embedding_ready:
             embedding = _embed_for_remember(text, pii_result)
 
-        from totalreclaw.write_gate import check_store, record_write
+        from totalreclaw.write_gate import check_store, ledger_for, record_write
 
         # #646/#650: resolve the account's earlier accepted writes BEFORE the
         # duplicate gate decides, so a ledger entry for an op that turned out
@@ -482,6 +482,11 @@ async def remember(
                 except Exception as e:  # noqa: BLE001
                     logger.debug("remember: new-entry lookup failed (%s)", type(e).__name__)
                     landed = False
+                # A fact whose own removal is not confirmed does not count,
+                # also when the vault still shows it: removing the old memory
+                # now could leave neither.
+                if ledger_for(client).removal_unsure(decision.match.fact_id):
+                    landed = False
                 if landed:
                     _record_curated(decision.match.fact_id, "replaces")
                     out = json.loads(stopped)
@@ -497,7 +502,7 @@ async def remember(
                         "The new memory is not confirmed in the vault yet. The old memory "
                         f"{replaces_id} was kept. Once the new one shows up in "
                         "totalreclaw_recall, call totalreclaw_remember again with the same "
-                        "text and the same replaces."
+                        "text and the same replaces. " + _MAY_NOT_BE_SAVED
                     ),
                 })
             return stopped
@@ -630,7 +635,8 @@ async def remember(
                         "do not repeat it yet, an earlier repeat can write it twice. "
                         f"The old memory {replaces_id} was kept. Once the new one "
                         "shows up in totalreclaw_recall, call totalreclaw_remember "
-                        "again with the same text and the same replaces."
+                        "again with the same text and the same replaces. "
+                        + _MAY_NOT_BE_SAVED
                         if args.get("replaces") else "do not repeat it."
                     )
                 ),
@@ -661,6 +667,13 @@ def mirror_write_outcome(out: dict) -> object:
     if out.get("blocked") in ("sensitive", "agent_self_directive"):
         return "skipped"
     return False
+
+
+#: An unconfirmed correction is not sent again by itself (#887).
+_MAY_NOT_BE_SAVED = (
+    "If it does not show up after a few minutes, it may not have been saved: "
+    "make the same call again."
+)
 
 
 async def _forget_replaced(client, replaces_id: str, result: dict) -> None:

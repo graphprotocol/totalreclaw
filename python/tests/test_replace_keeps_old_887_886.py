@@ -7,6 +7,7 @@ touched.
 """
 from __future__ import annotations
 
+import base64
 import json
 import logging
 from pathlib import Path
@@ -14,8 +15,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+import totalreclaw.userop as userop
+from totalreclaw.agent.loop_runner import run_sync
 from totalreclaw.client import BatchStoreError, TotalReclaw
-from totalreclaw.crypto import derive_keys_from_mnemonic
+from totalreclaw.crypto import decrypt, derive_keys_from_mnemonic
 from totalreclaw.fact_ids import FactNotFoundError, FactUnreadableError
 from totalreclaw.hermes import memory_provider as mp
 from totalreclaw.hermes import memory_reconcile as mr
@@ -548,3 +551,141 @@ def test_a_fact_about_c_sharp_is_not_taken_for_one_about_c_plus_plus(stack):
     ledger_for(client).record("sharp-id", "User prefers C#", None)
     assert mp._find_mirrored_facts(state, "User prefers C++") == []
     assert mp._find_mirrored_facts(state, "User prefers C#.") == ["sharp-id"]
+
+
+# -- going back while the removal of the old value is unknown ------------------
+
+
+def _fields(blob: bytes) -> dict:
+    """Protobuf fields of one fact payload."""
+    i, out = 0, {}
+
+    def varint() -> int:
+        nonlocal i
+        number = shift = 0
+        while True:
+            byte = blob[i]
+            i += 1
+            number |= (byte & 127) << shift
+            shift += 7
+            if byte < 128:
+                return number
+
+    while i < len(blob):
+        key = varint()
+        field, kind = key >> 3, key & 7
+        if kind == 0:
+            value = varint()
+        elif kind == 1:
+            value, i = blob[i:i + 8], i + 8
+        else:
+            size = varint()
+            value, i = blob[i:i + size], i + size
+        out[field] = value
+    return out
+
+
+def _vault(w: World, key: bytes, lag: float) -> dict[str, str]:
+    """Active facts as a subgraph that is ``lag`` seconds behind shows them."""
+    w.tick()
+    facts: dict[str, str] = {}
+    ops = sorted(
+        (o for o in w.ops.values()
+         if o.status == "included" and o.success and o.owner == "ours"
+         and o.mined_t + lag <= w.now()),
+        key=lambda o: (o.mined_t, o.nonce),
+    )
+    for op in ops:
+        for payload in op.payloads:
+            f = _fields(payload)
+            fact_id = f[1].decode()
+            if f.get(6) in (None, 0, bytes(8)):   # decayScore 0: a tombstone
+                facts.pop(fact_id, None)
+            else:
+                blob = base64.b64encode(f[4]).decode()
+                facts[fact_id] = json.loads(decrypt(blob, key))["text"]
+    return facts
+
+
+@pytest.mark.parametrize("lag", [0, 30, 60, 120])
+def test_going_back_while_the_removal_is_unknown_never_empties_the_vault(
+    stack, monkeypatch, tmp_path, lag
+):
+    """A is corrected to B, the removal of A has an unknown result, and the user
+    goes back to A before the subgraph shows it. Whatever the timing, one of
+    the two stays."""
+    empty = []
+    for wait in (1, 15, 30, 45, 60, 75, 90, 110, 130, 150, 180, 300):
+        for delay in (30, 60, 90):
+            monkeypatch.setenv("TOTALRECLAW_STATE_DIR", str(tmp_path / f"{wait}-{delay}"))
+            userop._reset_write_state_for_tests()
+            w = World()
+            VirtualClock(monkeypatch, w)
+            _deploy(w)
+            client = TotalReclaw(mnemonic=TEST_MNEMONIC, wallet_address=SA)
+            client._ensure_address = AsyncMock()
+            client._ensure_registered = AsyncMock()
+            client._ensure_chain_id = AsyncMock(return_value=100)
+            client._chain_id_resolved, client._chain_id = True, 100
+            client._relay._relay_url = "http://relay.test"
+            key = client._keys.encryption_key
+
+            def active(w=w, key=key):
+                return _vault(w, key, lag)
+
+            async def recall(*a, active=active, **k):
+                return [RerankerResult(id=i, text=t, cosine_sim=0.9) for i, t in active().items()]
+
+            async def state_of(fact_id, active=active):
+                return {"active": fact_id in active(), "pinned": False}
+
+            async def confirmed(fact_id, relay, *, owner, expect="active", w=w, active=active, **k):
+                for _ in range(8):
+                    if (fact_id in active()) is (expect == "active"):
+                        return True
+                    w.advance(4)
+                return False
+
+            client.recall = recall
+            client.fetch_recent_facts = AsyncMock(return_value=[])
+            client.get_fact_pin_status = AsyncMock(return_value=False)
+            client.get_fact_state = state_of
+            monkeypatch.setattr("totalreclaw.confirm_indexed.confirm_indexed", confirmed)
+            state = MagicMock()
+            state.get_client.return_value = client
+            state.is_configured.return_value = True
+            state.manual_remember_is_dup_of_pending.return_value = False
+
+            def call(text, replaces=None):
+                args = {"text": text, **({"replaces": replaces} if replaces else {})}
+                return json.loads(run_sync(tools.remember(args, state)))
+
+            old = call(OLD_LINE)["fact_id"]
+            w.advance(200)
+
+            def removal(world, op, delay=delay):
+                # The removal was accepted; its answer and its status are lost.
+                world.mine_delay = delay
+                world.status_lies = {"*": 10**6}
+                world.send_faults = ["timeout_reject"] * 9
+                world.replica_lag_reads = 0
+
+            def second_send(world, removal=removal):
+                world.send_faults = ["timeout_accept"]
+                world.after_accept = [removal]
+
+            w.before_send = [lambda world: None, second_send]
+            new = call(NEW_LINE, replaces=old)["fact_id"]
+            w.send_faults, w.status_lies = [], {}
+            w.advance(wait)
+            call(OLD_LINE, replaces=new)
+            w.mine_delay = 6
+            for _ in range(4):
+                w.advance(300)
+                try:
+                    run_sync(client.settle_pending_writes())
+                except Exception:  # noqa: BLE001 - only the end state matters
+                    pass
+            if not active():
+                empty.append((wait, delay))
+    assert empty == []
