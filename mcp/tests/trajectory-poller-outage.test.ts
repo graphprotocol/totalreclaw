@@ -329,10 +329,19 @@ describe('cut-off reply', () => {
     r.extractor = async () => { throw new LLMTruncatedError('claude-sonnet-5-6', 32_000); };
     await r.poll();
     expect(readState(r.stateFile)[file].offset).toBe(0);
-    presetState(r.stateFile, { [file]: { offset: 0, turnsAccum: 0, outageRetries: 1, retryAt: 1 } });
+    presetState(r.stateFile, { [file]: { offset: 0, turnsAccum: 0, outageRetries: 0, cutOffs: 1, retryAt: 1 } });
     await r.poll();
     expect(r.calls.length).toBe(2);
     expect(readState(r.stateFile)[file].offset).toBe(fs.statSync(file).size);
     expect(r.warns.some((w) => w.includes('2 times in a row (LLMTruncatedError); giving up on'))).toBe(true);
+  });
+
+  it('an outage before does not use up the two tries', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 2);
+    presetState(r.stateFile, { [file]: { offset: 0, turnsAccum: 0, outageRetries: 1, retryAt: 1 } });
+    r.extractor = async () => { throw new LLMTruncatedError('claude-sonnet-5-6', 32_000); };
+    await r.poll();
+    expect(readState(r.stateFile)[file]).toMatchObject({ offset: 0, outageRetries: 1, cutOffs: 1 });
   });
 });

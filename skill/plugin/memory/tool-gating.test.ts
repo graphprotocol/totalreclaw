@@ -53,6 +53,7 @@ const EXPECTED_GATED = [
   'memory_search',
   'memory_get',
   'memory_save',
+  'memory_forget',
 ];
 for (const t of EXPECTED_GATED) {
   assert(isGatedToolName(t), `gated list contains "${t}"`);
