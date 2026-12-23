@@ -95,6 +95,8 @@ sequenceDiagram
 
 **What is happening here.** When the dedup pass does not catch it (similarity below the dedup threshold but above the contradiction floor), contradiction detection runs. The core formula picks a winner using weights loaded from `weights.json`. Both score breakdowns are persisted to `decisions.jsonl` — critical for the tuning loop, which needs the component-level data if the user later overrides.
 
+**What the log holds on disk.** A row has ids, scores and the action. The replaced memory itself, needed for pin recovery, is stored only encrypted with the vault key (`loser_claim_enc`, #1020). The MCP server encrypts rows an older client left readable, and a forget removes the rows that hold the forgotten memory (MCP server and Hermes; rules in client-consistency.md). The OpenClaw plugin does not do this yet.
+
 **Component breakdown** in the log row:
 
 ```json
