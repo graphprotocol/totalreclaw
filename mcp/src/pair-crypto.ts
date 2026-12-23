@@ -131,16 +131,14 @@ function privateKeyFromB64(skB64: PrivateKeyB64): ReturnType<typeof createPrivat
   });
 }
 
+// The raw 32 bytes are the last 32 of the DER encoding (RFC 8410). Not a JWK
+// export: on Node 20 that can deadlock the process on a freshly generated key.
 function extractRawPublic(pk: ReturnType<typeof createPublicKey>): PublicKeyB64 {
-  const jwk = pk.export({ format: 'jwk' }) as { x?: string };
-  if (!jwk.x) throw new Error('pair-crypto: public key JWK is missing the x field');
-  return jwk.x;
+  return pk.export({ format: 'der', type: 'spki' }).subarray(-X25519_KEY_BYTES).toString('base64url');
 }
 
 function extractRawPrivate(sk: ReturnType<typeof createPrivateKey>): PrivateKeyB64 {
-  const jwk = sk.export({ format: 'jwk' }) as { d?: string };
-  if (!jwk.d) throw new Error('pair-crypto: private key JWK is missing the d field');
-  return jwk.d;
+  return sk.export({ format: 'der', type: 'pkcs8' }).subarray(-X25519_KEY_BYTES).toString('base64url');
 }
 
 export function derivePublicFromPrivate(skB64: PrivateKeyB64): PublicKeyB64 {
