@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import stat
 import threading
 import time
 import uuid
@@ -219,6 +220,129 @@ def _quiet_seconds(last_activity: float, last_turn_at: float) -> float:
 _QUOTA_LOCK = threading.Lock()
 
 
+def _bytes_of_credentials_file() -> Optional[bytes]:
+    from totalreclaw.credential_provider import get_credential_provider
+
+    path = getattr(get_credential_provider(), "credentials_path", None)
+    try:
+        return path.read_bytes() if path is not None else None
+    except OSError:
+        return None
+
+
+def _recover_credentials_file() -> None:
+    """Put the file back after a migration that was cut short, and remove old
+    temp files of killed writes (they hold the phrase or the keys)."""
+    from totalreclaw.credential_provider import (
+        credentials_lock,
+        get_credential_provider,
+    )
+    from totalreclaw.hermes.auto_migrate import finish_cut_short_migration
+    from totalreclaw.local_files import remove_stale_temps
+
+    path = getattr(get_credential_provider(), "credentials_path", None)
+    if path is None:
+        return
+    try:
+        remove_stale_temps(path.parent / f".{path.name}")
+        if os.path.lexists(path.parent / f"{path.name}.migrating"):
+            with credentials_lock(path):
+                finish_cut_short_migration(path)
+    except OSError as err:  # also a busy lock: a migration is running
+        logger.warning(
+            "TotalReclaw: could not check for a cut-short migration (%s)",
+            type(err).__name__,
+        )
+
+
+def _narrow_credentials_mode() -> None:
+    """A ``credentials.json`` that others can read goes back to 0600. A start
+    that writes nothing would otherwise leave it as another program made it."""
+    from totalreclaw.credential_provider import get_credential_provider
+
+    path = getattr(get_credential_provider(), "credentials_path", None)
+    if path is None:
+        return
+    try:
+        mode = os.stat(path).st_mode
+        if stat.S_ISREG(mode) and mode & 0o077:
+            os.chmod(path, 0o600)
+    except OSError:
+        pass  # no file, or not ours to change
+
+
+def _move_phrase_to_keychain(path, read_bytes: bytes, mnemonic: str) -> bool:
+    """A start changes the file only to move a plaintext phrase into the OS
+    keychain, keeping every other field, and only while the file still holds
+    what was read (#1065)."""
+    import json
+
+    from totalreclaw.credential_provider import atomic_write_text, credentials_lock
+    from totalreclaw.credentials_wrap import is_marker, wrap_credentials
+
+    try:
+        stored = json.loads(read_bytes.decode("utf-8"))
+        if is_marker(stored.get("mnemonic")):
+            return False
+        new = wrap_credentials({**stored, "mnemonic": mnemonic})
+        if not is_marker(new.get("mnemonic")):
+            return False  # no keychain: nothing to change
+        with credentials_lock(path):
+            return atomic_write_text(
+                path, json.dumps(new, indent=2), only_if=read_bytes
+            )
+    except (OSError, ValueError, AttributeError):
+        logger.warning("TotalReclaw: the phrase stays in credentials.json for now")
+        return False
+
+
+def _save_variable_phrase(mnemonic: str) -> bool:
+    """Write the phrase of the variable to the file, unless the file holds
+    another account. ``True`` when the file was written."""
+    from totalreclaw.credential_provider import (
+        CredentialsNotKept,
+        credentials_lock,
+        get_credential_provider,
+    )
+    from totalreclaw.credentials_wrap import is_marker, wrap_credentials
+
+    provider = get_credential_provider()
+    if provider.mode != "file":
+        provider.save({"mnemonic": mnemonic})  # read-only: a no-op
+        return False
+    if _file_holds_another_account(mnemonic):
+        return False
+    existing = provider.load() or {}
+    if is_marker(existing.get("mnemonic")) or (
+        "mnemonic" not in existing and existing.get("recovery_phrase")
+    ):
+        return False
+    wrapped = wrap_credentials({**existing, "mnemonic": mnemonic})  # keychain: no lock
+    if wrapped == existing:
+        return False
+    try:
+        with credentials_lock():
+            if _file_holds_another_account(mnemonic):
+                return False
+            return provider.save(wrapped)
+    except (CredentialsNotKept, OSError):
+        return False  # the variable holds the phrase: run from it
+
+
+def _file_holds_another_account(mnemonic: str) -> bool:
+    from totalreclaw import credentials_wrap
+    from totalreclaw.credential_provider import get_credential_provider
+    from totalreclaw.hermes.auto_migrate import credentials_file_holds_account
+
+    if not credentials_file_holds_account():
+        return False
+    try:
+        stored = credentials_wrap.resolve_mnemonic(get_credential_provider().load())
+    except credentials_wrap.KeychainEntryMissing:
+        return True
+    return not stored or stored.lower().split() != mnemonic.lower().split()
+
+
 class AgentState:
     """Manages TotalReclaw client lifecycle, turn tracking, and message buffer.
 
@@ -374,6 +498,8 @@ class AgentState:
         future-format credential file must never be silently
         re-interpreted as a different, weaker format.
         """
+        if persist:
+            _recover_credentials_file()
         previous_refusal = getattr(self, "_refused_phrase", None)
         self._refused_phrase = None
         # 1. TOTALRECLAW_RECOVERY_PHRASE env — retained, deprecated.
@@ -386,21 +512,50 @@ class AgentState:
                 "that can read this host's environment for as long as it "
                 "is set. See docs/guides/headless-deployment.md."
             )
-            from totalreclaw.credential_provider import CredentialsNotKept
-
             if self._refuse_stored_phrase(mnemonic, True, previous_refusal):
                 return
             try:
-                try:
-                    self.configure(mnemonic, persist=persist)
-                except CredentialsNotKept:
-                    # The variable holds the phrase: run from it, leave the file.
-                    self.configure(mnemonic, persist=False)
+                self._configure_from_variable(mnemonic, persist)
             except ValueError:
                 if not self._record_unusable_phrase(mnemonic, True, previous_refusal):
                     raise
             return
 
+        self._configure_from_stored(previous_refusal, persist)
+
+    def _configure_from_variable(self, mnemonic: str, persist: bool) -> None:
+        """Run from the variable. A file that holds another account is left
+        alone: nothing else may hold that account's phrase."""
+        self.configure(mnemonic, persist=False)
+        if persist and _save_variable_phrase(mnemonic):
+            self._record_credentials_fingerprint(wrote=True)
+
+    def _configure_from_stored(
+        self, previous_refusal: Optional[RefusedPhrase], persist: bool
+    ) -> None:
+        """Configure from the credential provider.
+
+        No lock is held here: reading, the keychain and building the client can
+        take long. The file is remembered as it was read, and a later write
+        replaces only that (#1065), so a pairing meanwhile is kept and the next
+        call reloads it."""
+        if persist:
+            _narrow_credentials_mode()
+        self._read_fingerprint = self._credentials_fingerprint()
+        read_bytes = _bytes_of_credentials_file()
+        try:
+            self._configure_from_payload(
+                previous_refusal, persist=persist, only_if=read_bytes
+            )
+        finally:
+            self._read_fingerprint = None
+
+    def _configure_from_payload(
+        self,
+        previous_refusal: Optional[RefusedPhrase],
+        persist: bool,
+        only_if: Optional[bytes] = None,
+    ) -> None:
         # cred-3 stage 3 — route credential discovery through the
         # credential-provider abstraction so Hermes can boot against an
         # env-var (TOTALRECLAW_EXTERNAL_CREDENTIALS_JSON) or mounted file
@@ -459,7 +614,7 @@ class AgentState:
             if self._refuse_stored_phrase(mnemonic, False, previous_refusal):
                 return
             try:
-                self.configure(mnemonic, persist=persist)
+                self.configure(mnemonic, persist=persist, only_if=only_if)
             except ValueError:
                 if not self._record_unusable_phrase(mnemonic, False, previous_refusal):
                     raise
@@ -578,7 +733,12 @@ class AgentState:
         self.configure_from_bundle(parsed_bundle)
 
     def configure(
-        self, mnemonic: str, *, persist: bool = True, require_save: bool = False
+        self,
+        mnemonic: str,
+        *,
+        persist: bool = True,
+        require_save: bool = False,
+        only_if: Optional[bytes] = None,
     ) -> None:
         """Configure the TotalReclaw client with a mnemonic.
 
@@ -596,7 +756,9 @@ class AgentState:
         read-only reload path). ``require_save=True`` (replace-mode
         pairing) makes a failed ``credentials.json`` write raise
         ``RuntimeError`` BEFORE the in-memory client is switched, so the
-        process never runs on a phrase the file does not hold.
+        process never runs on a phrase the file does not hold. ``only_if``
+        (an automatic start) is the file as it was read: the only write is
+        then the keychain move, and only while the file still holds that.
         """
         from totalreclaw.client import TotalReclaw
         # 2.3.3-rc.1 — single-source-of-truth default URL resolution.
@@ -632,8 +794,13 @@ class AgentState:
                 # untouched (Bug #7 / Wave 2a write policy).
                 should_preserve_legacy = True
 
+        wrote = False
         if not should_preserve_legacy and persist:
-            if provider.mode == "file":
+            if provider.mode == "file" and only_if is not None:
+                wrote = _move_phrase_to_keychain(
+                    provider.credentials_path, only_if, mnemonic
+                )
+            elif provider.mode == "file":
                 # cred-2 (internal#262): keychain-wrap the mnemonic at rest.
                 # ``wrap_credentials`` stores the phrase in the OS keychain and
                 # writes a marker in place of the mnemonic field; on any failure
@@ -642,9 +809,16 @@ class AgentState:
                 # boxes without a keychain. Opportunistic upgrade: a legacy
                 # plaintext file read on boot is re-saved here, so it gets
                 # wrapped on first boot (best-effort, silent on failure).
-                from totalreclaw.credentials_wrap import wrap_credentials
+                from totalreclaw.credentials_wrap import (
+                    resolve_mnemonic as credentials_wrap_resolve,
+                    wrap_credentials,
+                )
 
-                saved = provider.save(wrap_credentials({"mnemonic": mnemonic}))
+                saved = wrote = provider.save(wrap_credentials({"mnemonic": mnemonic}))
+                if require_save and saved:
+                    # "Paired" only when the phrase reads back from disk.
+                    stored = credentials_wrap_resolve(provider.load() or {})
+                    saved = (stored or "").split() == mnemonic.split()
                 if require_save and not saved:
                     raise RuntimeError(
                         "failed to write credentials.json; the previous "
@@ -674,7 +848,7 @@ class AgentState:
         # `resolve_address()` has run, and `configure()` is synchronous. The
         # EOA is what we have at this point; the Smart Account address is
         # resolved lazily on the first remember/recall call.
-        self._record_credentials_fingerprint()
+        self._record_credentials_fingerprint(wrote=wrote)
         logger.info("TotalReclaw configured: eoa=%s", self._client.eoa_address)
 
     def configure_from_bundle(self, bundle) -> None:
@@ -753,8 +927,9 @@ class AgentState:
             return None
         return (st.st_ino, st.st_mtime_ns, st.st_size)
 
-    def _record_credentials_fingerprint(self) -> None:
-        self._creds_fingerprint = self._credentials_fingerprint()
+    def _record_credentials_fingerprint(self, wrote: bool = False) -> None:
+        read = None if wrote else getattr(self, "_read_fingerprint", None)
+        self._creds_fingerprint = read or self._credentials_fingerprint()
 
     def _reload_if_credentials_replaced(self) -> None:
         recorded = self._creds_fingerprint
