@@ -12,6 +12,7 @@
 
 ### Security
 - **A recalled memory is one line and cannot spell the data wrapper's tag (#924).** Line breaks and control characters in a memory become one space, and `<memories` / `</memories` is escaped also with spaces or invisible characters in between. Normal memories give the same bytes as before. The recall JSON (`content[0]` and `structuredContent`) starts with `source` and `note`, for hosts that show the model only the JSON. This lowers the risk of injected text in a memory; it does not stop it.
+- Import does not read files from the TotalReclaw folder.
 - **The client signs only a sponsored call that it built itself.** A write stops, and nothing is signed, if the finished operation has no paymaster address.
 
 ## [3.8.0] - 2026-12-16
