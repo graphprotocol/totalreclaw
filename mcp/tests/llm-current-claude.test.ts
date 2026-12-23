@@ -298,3 +298,18 @@ describe('OpenRouter answers 402 to the raised limit (anthropic/...)', () => {
     expect(sent).toHaveLength(1);
   });
 });
+
+test('a 400 that names max_tokens: asked once more with the caller\'s own limit', async () => {
+  const answers = [
+    [400, { error: { message: 'max_tokens: 16000 > 8192' } }],
+    [200, { content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn' }],
+  ] as const;
+  global.fetch = jest.fn(async (_url: unknown, init?: { body?: unknown }) => {
+    sent.push(JSON.parse(String(init?.body)));
+    const [status, json] = answers[Math.min(sent.length, 2) - 1];
+    const res = { ok: status === 200, status, json: async () => json, text: async () => JSON.stringify(json), clone: () => res };
+    return res;
+  }) as unknown as typeof fetch;
+  await expect(chatCompletion(anthropic, MSGS, { maxTokens: 2000 })).resolves.toBe('ok');
+  expect(sent.map((b) => b.max_tokens)).toEqual([16_000, 2000]);
+});

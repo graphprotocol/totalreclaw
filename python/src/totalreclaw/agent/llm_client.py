@@ -1964,25 +1964,35 @@ async def _call_anthropic(
     # to some values of each, and no value works on every model (#917).
     limit = max(max_tokens, ANTHROPIC_MIN_MAX_TOKENS)
     async with httpx.AsyncClient(timeout=_LLM_TIMEOUT) as client:
-        resp = await client.post(
-            f"{config.base_url}/messages",
-            headers={
-                "Content-Type": "application/json",
-                "x-api-key": config.api_key,
-                "anthropic-version": "2023-06-01",
-            },
-            json={
-                "model": config.model,
-                "max_tokens": limit,
-                "system": system_prompt,
-                "messages": [{"role": "user", "content": user_prompt}],
-            },
-        )
+        body = {
+            "model": config.model,
+            "max_tokens": limit,
+            "system": system_prompt,
+            "messages": [{"role": "user", "content": user_prompt}],
+        }
+
+        async def post() -> httpx.Response:
+            return await client.post(
+                f"{config.base_url}/messages",
+                headers={
+                    "Content-Type": "application/json",
+                    "x-api-key": config.api_key,
+                    "anthropic-version": "2023-06-01",
+                },
+                json=body,
+            )
+
+        resp = await post()
+        # Claude 3.x and some compatible hosts cap output below the floor and
+        # answer 400. Ask once more with the caller's own limit (#917).
+        if resp.status_code == 400 and body["max_tokens"] != max_tokens and "max_tokens" in resp.text:
+            body = {**body, "max_tokens": max_tokens}
+            resp = await post()
         resp.raise_for_status()
         data = resp.json()
         stop = data.get("stop_reason")
         if stop in ("max_tokens", "model_context_window_exceeded"):
-            error = LLMTruncatedError(config.model, limit, stop)
+            error = LLMTruncatedError(config.model, body["max_tokens"], stop)
             logger.warning("%s", error)
             raise error
         if stop == "refusal":

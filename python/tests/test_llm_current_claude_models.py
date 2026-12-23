@@ -241,3 +241,11 @@ def test_no_second_request_otherwise(model, status, max_tokens):
     result, sent = _scripted([(status, {})], _openai(model), max_tokens=max_tokens)
     assert result.response.status_code == status
     assert len(sent) == 1
+
+
+def test_400_naming_max_tokens_asks_once_more_with_the_callers_own_limit():
+    too_big = (400, {"error": {"message": "max_tokens: 16000 > 8192"}})
+    ok = (200, {"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn"})
+    result, sent = _scripted([too_big, ok], ANTHROPIC, max_tokens=2000)
+    assert result == "ok"
+    assert [b["max_tokens"] for b in sent] == [16_000, 2000]

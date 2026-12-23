@@ -58,7 +58,8 @@ def test_cut_off_chunk_is_reported_as_failed_and_the_import_goes_on():
     assert result.facts_extracted == 1
     assert result.facts_stored == 1
     assert result.errors[0] == "1 chunk(s) failed during LLM extraction"
-    assert any("Extraction failed for chunk 'Chunk 0'" in e and "max_tokens" in e for e in result.errors)
+    # The error line carries the error type only, never chunk text (#978).
+    assert "Extraction failed for chunk 0: LLMTruncatedError" in result.errors
     assert not any("0 facts" in e for e in result.errors)
     assert result.chunk_diagnostics is None
 

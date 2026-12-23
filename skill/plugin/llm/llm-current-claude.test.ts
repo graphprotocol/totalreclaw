@@ -223,4 +223,15 @@ await ok('the extractor leaves the timeout to chatCompletion', async () => {
   const src = (await import('node:fs')).readFileSync(new URL('../extraction/extractor.ts', import.meta.url), 'utf8');
   assert.equal(/timeoutMs/.test(src), false);
 });
+await ok('a 400 that names max_tokens: asked once more with the caller\'s own limit', async () => {
+  sent = [];
+  globalThis.fetch = (async (_url: unknown, init?: { body?: unknown }) => {
+    sent.push(JSON.parse(String(init?.body)));
+    return sent.length === 1
+      ? new Response('{"error":{"message":"max_tokens: 16000 > 8192"}}', { status: 400 })
+      : new Response(JSON.stringify(text('ok')), { status: 200 });
+  }) as typeof fetch;
+  assert.equal(await chatCompletion(anthropic, msgs, { maxTokens: 2000 }), 'ok');
+  assert.deepEqual(sent.map((b) => b.max_tokens), [16_000, 2000]);
+});
 console.log(`1..${n}`);

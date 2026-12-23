@@ -1000,7 +1000,7 @@ async function chatCompletionAnthropic(
   }
 
   try {
-    const res = await fetch(url, {
+    const post = () => fetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -1010,6 +1010,13 @@ async function chatCompletionAnthropic(
       body: JSON.stringify(body),
       signal: withAbort(timeoutMs, signal),
     });
+    let res = await post();
+    // Claude 3.x and some compatible hosts cap output below the floor and answer
+    // 400. Ask once more with the caller's own limit, which worked before (#917).
+    if (res.status === 400 && body.max_tokens !== maxTokens && /max_tokens/.test(await res.clone().text().catch(() => ''))) {
+      body.max_tokens = maxTokens;
+      res = await post();
+    }
 
     if (!res.ok) {
       const text = await res.text().catch(() => '');
@@ -1018,7 +1025,7 @@ async function chatCompletionAnthropic(
 
     const json = (await res.json()) as AnthropicMessagesResponse;
     if (json.stop_reason === 'max_tokens' || json.stop_reason === 'model_context_window_exceeded') {
-      throw new LLMTruncatedError(config.model, limit, json.stop_reason);
+      throw new LLMTruncatedError(config.model, body.max_tokens as number, json.stop_reason);
     }
     if (json.stop_reason === 'refusal') warn('LLM reply ended with stop_reason=refusal');
     const textBlock = json.content?.find((block) => block.type === 'text');
