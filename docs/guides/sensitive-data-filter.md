@@ -25,7 +25,7 @@ The filter works on patterns. It can miss a secret written in an unusual way, so
 
 ## What happens
 
-- **Automatic memory** (Hermes extraction every few turns, the end-of-session summary, mirrors of Hermes' built-in memory tool): anything the filter catches is dropped. In a session summary, a list entry (an outcome, a topic, a file name) is removed on its own; the summary is dropped only when its text or title is caught.
+- **Automatic memory** (Hermes extraction every few turns, the end-of-session summary, mirrors of Hermes' built-in memory tool): anything the filter catches is dropped. In a session summary, a list entry (an outcome, a topic, a file name) is removed on its own; the summary is dropped only when its text or title is caught. The text and the lists are also read together; if only the combination is caught, the lists are removed.
 - **Session summaries the agent writes with `totalreclaw_debrief`** (MCP): a list entry is removed in the same way. If the text itself is a clear match, the agent asks you first. Only the category is logged, never the text.
 - **When you ask the agent to remember something:**
   - a clear match (a valid card number, a checksum-valid recovery phrase, a named password…) is **not stored**. The agent tells you, in the words shown below, and stores it only if you confirm;

@@ -288,7 +288,9 @@ export function screenExplicit(
  * Gate for a summary the host sends (`totalreclaw_debrief`). The text gets the
  * usual question. A list entry (outcome, file name, …) that is not `allow` is
  * removed on its own, and so is a blocked `session_id`: one file name does not
- * cost the whole summary.
+ * cost the whole summary. Hermes does not check its `session_id`, because there
+ * the host makes the id; here the agent sends it.
+ * `failed`: the check did not run and list entries would be lost; do not store.
  */
 export function screenDebrief(
   text: string,
@@ -296,28 +298,42 @@ export function screenDebrief(
   allowSensitive: boolean,
   confirmToken?: unknown,
   store: ConfirmationStore = confirmations,
-): { notice: SensitiveBlockNotice | null; metadata: Record<string, unknown>; removed: number } {
-  const { notice } = screenExplicit(text, allowSensitive, confirmToken, store);
+): { notice: SensitiveBlockNotice | null; metadata: Record<string, unknown>; removed: number; failed?: true } {
+  const { decision, notice } = screenExplicit(text, allowSensitive, confirmToken, store);
   if (notice?.next_step) {
     notice.next_step = notice.next_step.replace('totalreclaw_remember', 'totalreclaw_debrief');
   }
   let removed = 0;
+  let failed = false;
   const cleaned: Record<string, unknown> = {};
+  const lists: string[] = [];
   for (const [key, value] of Object.entries(metadata)) {
     if (Array.isArray(value)) {
-      let kept = value.filter((v) => piiDecision(String(v)).decision === 'allow');
+      let kept = value.filter((v) => {
+        const entry = piiDecision(String(v));
+        if (entry.category === FILTER_ERROR_CATEGORY) failed = true;
+        return entry.decision === 'allow';
+      });
       // Two harmless entries can hold one value: "PIN code" and "4821".
       if (kept.length > 1 && piiDecision(kept.map(String).join('\n')).decision !== 'allow') kept = [];
       removed += value.length - kept.length;
       cleaned[key] = kept;
+      lists.push(key);
     } else if (key === 'session_id' && piiDecision(String(value)).decision === 'block') {
       removed += 1;
     } else {
       cleaned[key] = value;
     }
   }
+  // The narrative and the lists can hold one value too. The narrative stays.
+  const entries = lists.flatMap((key) => cleaned[key] as unknown[]);
+  const all = entries.length > 0 ? piiDecision([text, ...entries].map(String).join('\n')) : null;
+  if (all?.decision === 'block' && !(decision.category ?? '').split(', ').includes(String(all.category))) {
+    for (const key of lists) cleaned[key] = [];
+    removed += entries.length;
+  }
   if (removed > 0) console.error(`[pii] debrief: removed ${removed} sensitive part(s) of a summary`);
-  return { notice, metadata: cleaned, removed };
+  return { notice, metadata: cleaned, removed, ...(failed ? { failed } : {}) };
 }
 
 /**

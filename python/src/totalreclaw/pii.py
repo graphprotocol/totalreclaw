@@ -129,7 +129,8 @@ def screen_summary(text: str, metadata: Optional[dict]) -> tuple[PiiResult, dict
 
     Returns the :func:`check_memory` result for its text and its single strings
     (title, summary text), and the metadata without the list items that are not
-    ``allow``: one file name or topic does not cost the whole summary."""
+    ``allow``: one file name or topic does not cost the whole summary.
+    ``session_id`` is not checked: the host makes it, not the model."""
     cleaned: dict = {}
     single: list[str] = []
     removed: set[str] = set()
@@ -146,11 +147,19 @@ def screen_summary(text: str, metadata: Optional[dict]) -> tuple[PiiResult, dict
         elif key not in _CODE_KEYS and value is not None:
             single.append(str(value))
         cleaned[key] = value
+    # The text and the lists can hold one value too. The text stays.
+    lists = [k for k, v in cleaned.items() if k not in _CODE_KEYS and isinstance(v, (list, tuple)) and v]
+    result = check_memory(text, others=single)
+    if lists:
+        joined = check("\n".join([text, *single, *(str(i) for k in lists for i in cleaned[k])]))
+        if joined.decision == "block" and joined.category not in str(result.category).split(", "):
+            removed.add(str(joined.category))
+            cleaned.update({k: [] for k in lists})
     if removed:
         logger.info(
             "summary: removed sensitive list item(s) (categories=%s)", ",".join(sorted(removed)),
         )
-    return check_memory(text, others=single), cleaned
+    return result, cleaned
 
 
 def auto_storable(text: str) -> bool:

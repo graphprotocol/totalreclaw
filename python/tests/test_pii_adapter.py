@@ -549,6 +549,18 @@ def test_a_value_split_over_two_summary_entries_costs_that_list_only() -> None:
     assert meta == {"lessons": [], "open_threads": ["book", "pay"]}
 
 
+def test_summary_text_and_all_lists_are_also_read_together():
+    result, meta = pii.screen_summary(
+        "The user changed my PIN code", {"key_outcomes": ["4821"], "open_threads": ["book"]})
+    assert result.is_allow
+    assert meta == {"key_outcomes": [], "open_threads": []}
+    # Two lists can hold one value as well; ids are not part of it.
+    result, meta = pii.screen_summary(
+        "Planned the trip.", {"key_outcomes": ["my PIN code"], "lessons": ["4821"], "session_id": "s1"})
+    assert result.is_allow
+    assert meta == {"key_outcomes": [], "lessons": [], "session_id": "s1"}
+
+
 class TestImportDropsSensitive:
     @pytest.fixture(autouse=True)
     def _emb(self, monkeypatch):

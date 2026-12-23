@@ -380,6 +380,31 @@ describe('totalreclaw_debrief is checked too', () => {
     expect(loggedText()).not.toContain(CARD);
   });
 
+  test('the narrative and all lists are also read together', () => {
+    const lists = { key_outcomes: ['4821'], open_threads: ['book'] };
+    expect(pii.screenDebrief('The user changed my PIN code', lists, false))
+      .toEqual({ notice: null, removed: 2, metadata: { key_outcomes: [], open_threads: [] } });
+    // Two lists can hold one value as well.
+    expect(pii.screenDebrief('Planned the trip.', { key_outcomes: ['my PIN code'], lessons: ['4821'] }, false).metadata)
+      .toEqual({ key_outcomes: [], lessons: [] });
+    // A narrative the user confirmed does not cost the harmless lists.
+    const store = new pii.ConfirmationStore();
+    const { notice } = pii.screenDebrief(CARD_TEXT, { lessons: ['book early'] }, false, undefined, store);
+    later();
+    expect(pii.screenDebrief(CARD_TEXT, { lessons: ['book early'] }, true, notice!.confirm_token, store))
+      .toEqual({ notice: null, removed: 0, metadata: { lessons: ['book early'] } });
+  });
+
+  test('a check that does not run is an error, not a summary without its lists', () => {
+    pii._setPiiFilterForTests(() => { throw new Error('wasm'); });
+    expect(pii.screenDebrief('Planned the trip.', { lessons: ['book early'] }, false).failed).toBe(true);
+    // Without list entries nothing is lost: the usual rule for an explicit write.
+    expect(pii.screenDebrief('Planned the trip.', { lessons: [] }, false).failed).toBeUndefined();
+    const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.ts'), 'utf-8');
+    expect(src.indexOf('if (screened.failed)')).toBeGreaterThan(src.indexOf('screenDebrief(narrative, crystalMetadata,'));
+    expect(src.indexOf('if (screened.failed)')).toBeLessThan(src.indexOf('metadata: screened.metadata,'));
+  });
+
   test('a sensitive narrative asks, names this tool, and is stored after the confirmation', async () => {
     const args = { crystal: { narrative: `Paid the trip with ${CARD}` } };
     const first = parse(await handleDebrief(ctx, args));
