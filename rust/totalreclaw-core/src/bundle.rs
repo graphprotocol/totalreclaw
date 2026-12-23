@@ -64,7 +64,7 @@ fn parse_hex32(s: &str) -> Result<[u8; 32]> {
             "key material must be lowercase hex with no 0x prefix".into(),
         ));
     }
-    let decoded = hex::decode(s).map_err(|e| Error::Parse(format!("invalid hex: {e}")))?;
+    let decoded = hex::decode(s).map_err(|_| Error::Parse("invalid hex".into()))?;
     let mut out = [0u8; 32];
     out.copy_from_slice(&decoded);
     Ok(out)
@@ -148,7 +148,7 @@ fn addresses_equal_ignoring_case(a: &str, b: &str) -> bool {
 /// These must be byte-identical on every host sharing a vault — they decrypt
 /// and index one immutable on-chain corpus and cannot be scoped, rotated, or
 /// made per-host.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VaultKeys {
     #[serde(with = "hex32")]
@@ -163,7 +163,7 @@ pub struct VaultKeys {
 
 /// The signing half — a discriminated union on `kind`. Only this half is
 /// scopable (Phase 3); the vault half above cannot be.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
 pub enum SigningMaterial {
     /// Phase 2's shipping configuration. `private_key` is the BIP-44
@@ -190,6 +190,23 @@ pub enum SigningMaterial {
         /// `SessionKeyPermissionGrant` v1, verbatim — opaque to this crate.
         grant: serde_json::Value,
     },
+}
+
+/// Shows no key. [`DerivedBundleV1`] derives `Debug` through these two impls.
+impl std::fmt::Debug for VaultKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VaultKeys").finish_non_exhaustive()
+    }
+}
+
+/// Shows the kind and the address, never the key or the grant.
+impl std::fmt::Debug for SigningMaterial {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SigningMaterial")
+            .field("kind", &self.kind())
+            .field("address", &self.address())
+            .finish_non_exhaustive()
+    }
 }
 
 impl SigningMaterial {
@@ -383,7 +400,7 @@ pub fn bundle_to_json(bundle: &DerivedBundleV1) -> Result<String> {
 /// `signing.address` that does not match `address(signing.private_key)`.
 /// Runs every invariant in derived-bundle-v1.md §4.7 via [`validate_bundle_v1`].
 pub fn parse_bundle_v1(json: &str) -> Result<DerivedBundleV1> {
-    let wire: BundleWire = serde_json::from_str(json).map_err(bundle_json_error)?;
+    let wire: BundleWire = serde_json::from_str(json).map_err(|e| bundle_json_error(json, e))?;
 
     if wire.version != BUNDLE_VERSION {
         return Err(Error::Parse(format!(
@@ -410,10 +427,21 @@ pub fn parse_bundle_v1(json: &str) -> Result<DerivedBundleV1> {
     Ok(bundle)
 }
 
+/// Whether the `signing` object, read on its own, fails with the same error.
+/// serde gives errors from inside that tagged object no field context.
+fn fails_in_signing(json: &str, error_text: &str) -> bool {
+    let same = |text: &str| text.split(" at line ").next() == error_text.split(" at line ").next();
+    serde_json::from_str::<serde_json::Value>(json)
+        .ok()
+        .and_then(|value| value.get("signing").cloned())
+        .and_then(|signing| serde_json::from_value::<SigningMaterial>(signing).err())
+        .is_some_and(|error| same(&error.to_string()))
+}
+
 /// serde_json's own messages quote input values and unknown keys, so a secret
 /// pasted into the wrong place would come back in the error. Keep what is wrong
 /// and where. Keep the full text only when this module wrote every part of it.
-fn bundle_json_error(error: serde_json::Error) -> Error {
+fn bundle_json_error(json: &str, error: serde_json::Error) -> Error {
     let text = error.to_string();
     let ours = [
         // The name in these two is one of this module's own field names.
@@ -437,12 +465,17 @@ fn bundle_json_error(error: serde_json::Error) -> Error {
         .find(|kind| text.starts_with(kind))
         .unwrap_or("invalid JSON")
     };
-    // Errors inside the tagged `signing` object carry no position (line 0).
+    let member = if fails_in_signing(json, &text) {
+        " in `signing`"
+    } else {
+        ""
+    };
+    // Some errors carry no position (line 0).
     let place = match error.line() {
         0 => String::new(),
         line => format!(" at line {line} column {}", error.column()),
     };
-    Error::Parse(format!("malformed bundle JSON: {problem}{place}"))
+    Error::Parse(format!("malformed bundle JSON: {problem}{member}{place}"))
 }
 
 // ---------------------------------------------------------------------------
@@ -581,7 +614,7 @@ fn require_bounded_provisioned_by(value: &str) -> Result<()> {
         return Err(Error::InvalidInput(format!(
             "provisioned_by must match ^[a-z0-9-]{{1,32}}$ (a short lowercase slug — \
              \"spa\" | \"local-migration\" | \"external\" today, others may be added later), \
-             length {})",
+             length {}",
             value.chars().count()
         )));
     }
