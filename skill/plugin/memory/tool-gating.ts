@@ -47,6 +47,7 @@ export const GATED_TOOL_NAMES: readonly string[] = Object.freeze([
   'memory_search',
   'memory_get',
   'memory_save',
+  'memory_forget',
 ]);
 
 export interface GateDecision {
@@ -71,7 +72,7 @@ export function decideToolGate(
   return {
     block: true,
     blockReason:
-      'TotalReclaw setup pending — memory_search/memory_get/memory_save are disabled until the user pairs. ' +
+      'TotalReclaw setup pending — memory_search/memory_get/memory_save/memory_forget are disabled until the user pairs. ' +
       'To pair, GET the in-process route `http://localhost:<gateway-port>/plugin/totalreclaw/pair/init` and give ' +
       'the user the returned url and pin, or ask the user to run `openclaw totalreclaw pair` in their own terminal. ' +
       'The URL opens in a browser (the recovery phrase is generated and encrypted in-browser; it never enters ' +
