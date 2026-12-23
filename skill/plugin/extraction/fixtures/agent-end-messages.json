@@ -1,0 +1,121 @@
+{
+ "note": "Shapes of event.messages at agent_end, captured on a real gateway with a fake model and chat service; the text is made up. The newest user message has the host blocks, earlier ones do not.",
+ "hosts": {
+  "2026.6.11": [
+   [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Conversation info (untrusted metadata):\n```json\n{\n  \"chat_id\": \"telegram:111\",\n  \"message_id\": \"100\",\n  \"sender_id\": \"111\",\n  \"sender\": \"Ann\",\n  \"timestamp\": \"Wed 2026-12-23 18:54:04 UTC\",\n  \"inbound_event_kind\": \"user_request\",\n  \"explicitly_mentioned_bot\": false\n}\n```\n\nSender (untrusted metadata):\n```json\n{\n  \"label\": \"Ann (111)\",\n  \"id\": \"111\",\n  \"name\": \"Ann\"\n}\n```\n\nI like green tea"
+      }
+     ]
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "done"
+      }
+     ]
+    }
+   ],
+   [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "I like green tea"
+      }
+     ]
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "done"
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Conversation info (untrusted metadata):\n```json\n{\n  \"chat_id\": \"telegram:111\",\n  \"message_id\": \"102\",\n  \"sender_id\": \"111\",\n  \"sender\": \"Ann\",\n  \"timestamp\": \"Wed 2026-12-23 18:54:04 UTC\",\n  \"inbound_event_kind\": \"user_request\",\n  \"explicitly_mentioned_bot\": false\n}\n```\n\nSender (untrusted metadata):\n```json\n{\n  \"label\": \"Ann (111)\",\n  \"id\": \"111\",\n  \"name\": \"Ann\"\n}\n```\n\nmy cat is called Mo"
+      }
+     ]
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "done"
+      }
+     ]
+    }
+   ],
+   [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "I like green tea"
+      }
+     ]
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "done"
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "my cat is called Mo"
+      }
+     ]
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "done"
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Conversation info (untrusted metadata):\n```json\n{\n  \"chat_id\": \"telegram:111\",\n  \"message_id\": \"104\",\n  \"sender_id\": \"111\",\n  \"sender\": \"Ann\",\n  \"timestamp\": \"Wed 2026-12-23 18:54:04 UTC\",\n  \"inbound_event_kind\": \"user_request\",\n  \"explicitly_mentioned_bot\": false\n}\n```\n\nSender (untrusted metadata):\n```json\n{\n  \"label\": \"Ann (111)\",\n  \"id\": \"111\",\n  \"name\": \"Ann\"\n}\n```\n\nwe meet on Fridays"
+      }
+     ]
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "done"
+      }
+     ]
+    }
+   ]
+  ]
+ }
+}

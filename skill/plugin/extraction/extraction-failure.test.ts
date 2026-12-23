@@ -201,13 +201,48 @@ assert(models.every((m) => m === CHEAP), 'an override is never replaced');
   assert((await gate('c', async () => {})) === true, 'a failed run frees the session');
 }
 
+// ── The host changes the newest message a turn later (#929) ──
+{
+  const { hosts } = JSON.parse(fs.readFileSync(new URL('./fixtures/agent-end-messages.json', import.meta.url), 'utf-8')) as { hosts: Record<string, Array<Array<{ role: string }>>> };
+  const said = (messages: unknown[]) => messages.map((m) => messageToText(m)!.content);
+  for (const [host, turns] of Object.entries(hosts)) {
+    const lines: string[] = [];
+    const marks = createSessionMarks(messageToText, (l) => lines.push(l));
+    const read = turns.map((messages) => {
+      const pending = marks.pending('s', messages);
+      marks.done('s', messages);
+      return said(pending).join(' / ');
+    });
+    assert(read.join(' | ') === 'I like green tea / done | my cat is called Mo / done | we meet on Fridays / done' && lines.length === 0, `${host}: each turn reads only what is new (${read.join(' | ')})`);
+  }
+
+  const lines: string[] = [];
+  const marks = createSessionMarks(messageToText, (l) => lines.push(l));
+  const m = (role: string, content: string) => ({ role, content });
+  const history = [m('user', 'one one'), m('assistant', 'first reply')];
+  // A block that is not in the list: the place is found by what came before.
+  const read = ['two two', 'three three'].map((text) => {
+    const now = [...history, m('user', `[new host block]\n${text}`), m('assistant', `reply to ${text}`)];
+    const pending = marks.pending('s', now);
+    marks.done('s', now);
+    history.push(m('user', text), m('assistant', `reply to ${text}`));
+    return said(pending).length;
+  });
+  assert(read[1] === 2 && lines.length === 0, `an unknown block on the newest message: still found (${read.join()}; ${lines.join()})`);
+
+  // Nothing matches in a long history: the newest part, not the start.
+  const long = Array.from({ length: 40 }, (_, i) => [m('user', `q${i} ${'x'.repeat(1000)}`), m('assistant', `a${i}`)]).flat();
+  const newest = said(marks.pending('s', long));
+  assert(newest.length < long.length / 2 && newest[0].startsWith('q') && newest.at(-1) === 'a39' && lines.length === 1, `no match: the newest part only (${newest.length} of ${long.length})`);
+}
+
 // ── A dropped or reset mark is logged ──
 {
   const lines: string[] = [];
   const marks = createSessionMarks((m) => (m as { content: string }).content, (l) => lines.push(l));
   marks.done('a', [{ content: 'secret one' }]);
   marks.pending('a', [{ content: 'secret two' }]);
-  assert(lines.length === 1 && lines[0].includes('from the start') && !lines[0].includes('secret'), `a reset is logged, without text (${lines})`);
+  assert(lines.length === 1 && lines[0].includes('only the newest') && !lines[0].includes('secret'), `a reset is logged, without text (${lines})`);
   lines.length = 0;
   for (let i = 0; i < MAX_SESSIONS; i++) marks.pending(`s${i}`, []);
   assert(lines.length === 1 && lines[0].includes('forgot'), `a dropped session is logged (${lines.length})`);
