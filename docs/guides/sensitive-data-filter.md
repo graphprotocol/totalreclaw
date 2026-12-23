@@ -37,6 +37,7 @@ To store it anyway, tell the agent you really want it saved. The agent then repe
 ## For integrators
 
 - A `confirm_token` authorizes exactly the normalized text it was issued for (NFKC, case-folded, whitespace-collapsed; MCP uses `toLowerCase()`, slightly weaker than Python `casefold()` on exotic input) and, where the client has conversation ids, the issuing conversation (MCP: value only). Any other value or conversation re-blocks with a fresh token.
+- One save can need more than one question (Hermes): sensitive data, a forgotten fact, a pinned memory. The next call takes one `confirm_token`: pass the newest one. It carries the answers already given, for what each question named. Keep `allow_sensitive=true`.
 - Core function: `pii_filter(text)` in `totalreclaw-core`. WASM `piiFilter`, PyO3 `pii_filter`. Both return `{"decision":"allow"}` or `{"decision":"block"|"flag","category":"…","message":"…"}`.
 - Blocked explicit remember result (Hermes): `{"stored": false, "blocked": "sensitive", "category": "…", "message": "…", "override": "allow_sensitive"}`.
 - Contract: [client-consistency spec](../specs/totalreclaw/client-consistency.md#sensitive-data-pii--credential-filter). Test corpus: `tests/parity/pii/corpus.json`.
