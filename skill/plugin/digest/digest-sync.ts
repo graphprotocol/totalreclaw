@@ -406,6 +406,8 @@ export interface FetchAllActiveClaimsDeps {
     authKeyHex: string,
   ) => Promise<Array<{ id: string; encryptedBlob: string; isActive?: boolean }>>;
   decryptFromHex: (hex: string, key: Buffer) => string;
+  /** The positions of the rows that state a forgotten fact: the subgraph may still list them (#934). */
+  forgotten?: (plaintexts: string[]) => Set<number>;
 }
 
 export async function fetchAllActiveClaims(
@@ -426,7 +428,7 @@ export async function fetchAllActiveClaims(
   }
   if (!rows || rows.length === 0) return '[]';
 
-  const claimsOut: unknown[] = [];
+  const plaintexts: string[] = [];
   for (const row of rows) {
     if (row.isActive === false) continue;
     // Stub / tombstone blobs (encryptedBlob == "0x00") will always fail
@@ -435,14 +437,29 @@ export async function fetchAllActiveClaims(
     // 25 facts as stubs, so this matters for recompile cost too.
     if (isStubBlob(row.encryptedBlob)) continue;
     try {
-      const decrypted = deps.decryptFromHex(row.encryptedBlob, encryptionKey);
+      plaintexts.push(deps.decryptFromHex(row.encryptedBlob, encryptionKey));
+    } catch {
+      // Skip un-decryptable rows. Don't fail the whole compilation.
+    }
+  }
+  const forgot = new Set<number>();
+  if (deps.forgotten) {
+    for (let start = 0; start < plaintexts.length; start += 200) {
+      await new Promise((r) => setImmediate(r)); // a long list is slow: let others run
+      for (const at of deps.forgotten(plaintexts.slice(start, start + 200))) forgot.add(start + at);
+    }
+  }
+  const claimsOut: unknown[] = [];
+  for (const [at, decrypted] of plaintexts.entries()) {
+    if (forgot.has(at)) continue;
+    try {
       const canonicalJson = getWasm().parseClaimOrLegacy(decrypted);
       const claim = JSON.parse(canonicalJson) as { c?: string };
       // Skip infrastructure claims — digest and entity records aren't user memories.
       if (claim.c === 'dig' || claim.c === 'ent') continue;
       claimsOut.push(claim);
     } catch {
-      // Skip un-decryptable / un-parseable rows. Don't fail the whole compilation.
+      // Skip un-parseable rows. Don't fail the whole compilation.
     }
   }
   return JSON.stringify(claimsOut);
@@ -525,6 +542,8 @@ export interface MaybeInjectDigestInput {
   probeDeps: GetDigestRecencyProbeDeps;
   /** Fired (fire-and-forget) if the guard + state say so. */
   recompileFn: (previousClaimId: string | null) => void;
+  /** When the forgotten list last changed (ms). An older digest is not used (#934). */
+  forgottenAt?: number;
   logger: DigestLogger;
 }
 
@@ -532,8 +551,10 @@ export interface MaybeInjectDigestResult {
   /** When non-null, the caller injects this string into `## Your Memory`. */
   promptText: string | null;
   /** For debugging / session debrief. */
-  state: 'off' | 'fresh' | 'stale' | 'first-compile' | 'no-llm-yet';
+  state: 'off' | 'fresh' | 'stale' | 'first-compile' | 'no-llm-yet' | 'forgot';
 }
+
+let _recompiledForForget = 0;
 
 /**
  * Top-level read path helper. Decides whether to return a promptText from
@@ -588,6 +609,16 @@ export async function maybeInjectDigest(
     ? Math.min(Math.floor(compiledMs / 1000), loaded.createdAt || Infinity) - DIGEST_INDEXING_MARGIN_SECONDS
     : loaded.createdAt;
   const others = probe.excluding(loaded.claimId);
+
+  // Compiled before a forget: it may still state the fact. Once per change.
+  const forgottenAt = input.forgottenAt ?? 0;
+  if (forgottenAt > 0 && !(Date.parse(compiledAt) > forgottenAt)) {
+    if (_recompiledForForget !== forgottenAt && !isRecompileInProgress()) {
+      _recompiledForForget = forgottenAt;
+      recompileFn(loaded.claimId);
+    }
+    return { promptText: null, state: 'forgot' };
+  }
 
   const state = evaluateDigestState({
     digestVersion: since,
