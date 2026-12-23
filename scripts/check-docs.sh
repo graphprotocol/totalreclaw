@@ -72,7 +72,7 @@ RETIRED_TOKENS=(
   '\$3\.99|0|hardcoded price; link totalreclaw.xyz/pricing instead'
   'placeholder —|0|unfilled placeholder in shipped docs'
   'placeholder --|0|unfilled placeholder in shipped docs'
-  'skills? install +[^ ]*totalreclaw|1|ClawHub is retired; a skill of this name there may not be ours. Install the plugin from npm'
+  'skills? (install|update) +[^ ]*totalreclaw|1|ClawHub is retired; a skill of this name there may not be ours. Install the plugin from npm'
   'all-MiniLM|0|retired embedding model (Harrier-OSS-v1-270M since v1)'
 )
 
