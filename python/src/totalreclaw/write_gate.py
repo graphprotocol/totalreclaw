@@ -358,8 +358,6 @@ class RecentWriteLedger:
         self._claimed: set[str] = set()  # ids a send was started for
         self._blocked: set[str] = set()  # ids a forget stopped from being sent
         self._targets: dict[str, dict] = {}
-        # Ids with a removal that was tried and not confirmed; oldest first.
-        self._unsure: "OrderedDict[str, None]" = OrderedDict()
         # (replaced id, new text) -> the copy written for it; oldest first.
         self._copies: "OrderedDict[tuple[str, str], tuple[float, str]]" = OrderedDict()
 
