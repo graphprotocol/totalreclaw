@@ -2399,6 +2399,8 @@ def _resolve_maybe_entries(client, queue: PendingStoreQueue, entries: list[dict]
                     "pending store: giving up on removing forgotten fact %s after %d tries; "
                     "it is still in the vault", fact_id, _MAX_FORGET_TRIES,
                 )
+                if not queue.give_up(entry, fact_id):  # tells the user at the next turn
+                    keep.append(entry)
         elif forgotten:
             stored += 1
         elif verdict == "stored":
