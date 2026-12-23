@@ -18,6 +18,7 @@ const wiring: Array<[string, string, RegExp]> = [
   ['the batch is sent guarded', index, /await sendGuarded\(\{\s*guard,/],
   ['memory_save asks', index, /guardedStore\(saveTool, forgottenList,/],
   ['memory_save hands on what was asked about', read('./native-store.ts'), /ctx\.gate \? \{ skipStoreGate: true, \.\.\.asked \} : asked\)/],
+  ['one count line for what automatic extraction left out', index, /if \(guard\.leftOut > 0 && sourceOverride !== 'explicit'\) \{\s*logger\.info\(`forget check: left out \$\{guard\.leftOut\} extracted memories`\);/],
   ['extraction gets what was asked about', index, /writeGuard\(forgottenList\(\), opts\?\.askedIds\)/],
   ['the digest store is stopped by a forget', index, /beforeSend: digestStop\(forgottenList, canonicalClaimJson\),/],
   ['tr pin, retype and set_scope check the list', cli, /guardCuration\(buildCurationDeps\(ctx\), new RecentWrites\(\), ctx\.forgotten\)/],

@@ -525,6 +525,7 @@ export async function recompileDigest(input: RecompileDigestInput): Promise<void
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     logger.warn(`Digest: recompile failed: ${msg}`);
+    _recompiledForForget = 0; // after a forget: tried again at the next session start
   }
 }
 

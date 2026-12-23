@@ -102,12 +102,18 @@ export function writeGuard(list: ForgottenList | null, askedIds: readonly string
   const entries = () => (list ? list.entries().filter((e) => !asked.has(e.id)) : []);
   // Entries every queued fact was compared with: only newer ones are compared again.
   let checked: Set<string> | null = null;
+  let leftOut = 0;
   const newer = () => entries().filter((e) => !checked?.has(e.id));
   /** The text or the reasoning states one of `forgotten`. */
   const dropped = (q: Omit<Queued, 'id' | 'from' | 'to'>, forgotten: ForgottenEntry[]) =>
     mustDrop(core(), q, forgotten) || (!!q.reasoning && !!checkWrite(core(), q.reasoning, null, forgotten));
 
   return {
+    /** How many facts were left out because they state something forgotten. */
+    get leftOut(): number {
+      return leftOut;
+    },
+
     /** Before anything is computed from the facts: drop, or clean. */
     screen(facts: ExtractedFact[]): ExtractedFact[] {
       const forgotten = words(entries());
@@ -131,6 +137,7 @@ export function writeGuard(list: ForgottenList | null, askedIds: readonly string
             : fact);
         }
       }
+      leftOut += facts.length - out.length;
       return out;
     },
 
@@ -145,9 +152,11 @@ export function writeGuard(list: ForgottenList | null, askedIds: readonly string
       const forgotten = entries();
       checked ??= new Set(forgotten.map((e) => e.id));
       const { reasoning } = fact as { reasoning?: string };
-      return forgotten.length > 0 && dropped(
+      const drop = forgotten.length > 0 && dropped(
         { text: fact.text, reasoning, embedding, ...(fact.type === 'summary' ? { summaryBlob: blob } : {}) }, forgotten,
       );
+      if (drop) leftOut++;
+      return drop;
     },
 
     /**
@@ -162,7 +171,9 @@ export function writeGuard(list: ForgottenList | null, askedIds: readonly string
       const forgotten = newer();
       for (let i = queued.length - 1; i >= 0; i--) {
         const q = queued[i];
-        if (!stopped(q.id) && !(forgotten.length > 0 && dropped(q, forgotten))) continue;
+        const isForgotten = forgotten.length > 0 && dropped(q, forgotten);
+        if (!stopped(q.id) && !isForgotten) continue;
+        if (isForgotten) leftOut++;
         const at = written.findIndex((p) => p.id === q.id);
         if (at >= 0) written.splice(at, 1);
         const length = q.to - q.from;

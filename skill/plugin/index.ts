@@ -2207,6 +2207,9 @@ async function storeExtractedFacts(
     throw new Error(`Memory storage failed: ${failedFacts} fact(s) failed to store`);
   }
 
+  if (guard.leftOut > 0 && sourceOverride !== 'explicit') {
+    logger.info(`forget check: left out ${guard.leftOut} extracted memories`);
+  }
   return stored;
 }
 
