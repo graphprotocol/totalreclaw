@@ -9,6 +9,7 @@ import { copiesForgotten, ForgottenList, mayForget, type GuardCore } from '../fo
 import { RecentWrites, recordSubmittedPayloads } from '../forget/recent-writes.js';
 import { submitOutcome } from '../forget/submit-outcome.js';
 import { completeForget, createSerial, type SweepCore, type SweepCrypto, type VaultRow } from '../forget/sweep.js';
+import { pinConfirmations } from './pin-confirm.js';
 import { forgetNotFoundResponse, RelayReadBlocked } from '../forget/shims.js';
 import { ownPayloadId } from '../subgraph/fact-ids.js';
 import { PROTOBUF_VERSION_V4, type FactPayload } from '../subgraph/subgraph-store.js';
@@ -175,7 +176,13 @@ export function createForgetOp(shared?: ForgottenList, writes = recentWrites, li
     return { fact_id: factId, ...report };
   }
 
-  return function forget(deps: ForgetOpDeps, rawId: string, confirmToken?: unknown): Promise<ForgetResult> {
+  return function forget(
+    deps: ForgetOpDeps, rawId: string, confirmToken?: unknown,
+    // Read before the first await: another sender may write during the reads.
+    speaker: string | null = pinConfirmations.currentSpeaker,
+  ): Promise<ForgetResult> {
+    const earlier = pinConfirmations.speakerOf(confirmToken);
+    const asker = earlier === undefined ? speaker : earlier;
     let factId: string;
     try {
       factId = ownPayloadId(deps.owner, rawId);
@@ -186,7 +193,9 @@ export function createForgetOp(shared?: ForgottenList, writes = recentWrites, li
       // Set when this forget starts, not while it waits for another one.
       const release = writes.markRemoving(deps.owner, [factId]);
       try {
-        return await run(deps, factId, confirmToken);
+        const result = await run(deps, factId, confirmToken);
+        if (result.confirmation_required) pinConfirmations.bind(result.confirm_token, asker);
+        return result;
       } finally {
         release();
       }

@@ -78,6 +78,9 @@ export async function relayFetch(opts: {
 // JSON-RPC 2.0 helpers
 // ---------------------------------------------------------------------------
 
+/** A call without an answer ends: a write that was sent is then unconfirmed. */
+const RPC_LIMIT_MS = 60_000;
+
 /** Minimal JSON-RPC 2.0 response envelope. */
 export interface RpcEnvelope {
   result?: unknown;
@@ -103,6 +106,7 @@ export async function rpcRequest(opts: {
     method: 'POST',
     headers: opts.headers,
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: opts.method, params: opts.params }),
+    signal: AbortSignal.timeout(RPC_LIMIT_MS),
   });
   // The chain/bundler RPCs historically did NOT throw on HTTP non-2xx
   // here — they parsed the JSON body and let the caller decide. Preserve
@@ -141,6 +145,7 @@ export async function rpcWithRetry(opts: {
       method: 'POST',
       headers: opts.headers,
       body,
+      signal: AbortSignal.timeout(RPC_LIMIT_MS),
     });
 
     if (resp.ok) {

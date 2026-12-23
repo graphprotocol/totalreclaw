@@ -277,6 +277,61 @@ tests.push(['a memory that ends in half an emoji is forgotten', async () => {
   assert.deepEqual(v.texts(), [PIZZA]);
 }]);
 
+let skipped = 0; // each step 10 s after the last one: a token needs 5
+const later = async <T>(run: () => Promise<T>) => {
+  const realNow = Date.now;
+  const offset = (skipped += 10_000);
+  Date.now = () => realNow() + offset;
+  try { return await run(); } finally { Date.now = realNow; }
+};
+
+tests.push(['the question belongs to the one who asked, not to who writes during the lookup', async () => {
+  const v = vault();
+  const target = v.add(SCUBA, { pin_status: 'pinned' });
+  const forget = createForgetOp();
+  pinConfirmations.noteUserTurn('a\nalice');
+  const asked = await forget({
+    ...v.deps,
+    lookup: async (id) => { pinConfirmations.noteUserTurn('b\nbob'); return v.deps.lookup(id); },
+  }, target);
+  pinConfirmations.noteUserTurn('b\nbob');
+  const bobs = await later(() => forget(v.deps, target, asked.confirm_token));
+  assert.equal(bobs.confirmation_required, 'pinned_forget', JSON.stringify(bobs));
+  pinConfirmations.noteUserTurn('a\nalice');
+  const out = await later(() => forget(v.deps, target, bobs.confirm_token));
+  assert.equal(out.deleted, true, JSON.stringify(out));
+}]);
+
+tests.push(['a digest row in the vault is in the sent batch', async () => {
+  const v = vault();
+  const target = v.add(SCUBA);
+  const digest = v.add(`Likes: ${SCUBA}.`, { type: 'summary', source: 'derived', category: 'dig' });
+  v.rows.set(digest, { blob: hex(JSON.stringify({ t: SCUBA, c: 'dig', i: 9, sa: 'x', ea: '2026-03-01T10:00:00Z' })), active: true });
+  const out = await createForgetOp()(v.deps, target);
+  assert.equal(out.complete, true, JSON.stringify(out));
+  assert.ok(v.sends[0].some((p) => p.id === digest && p.decayScore === 0), 'digest not in the batch');
+}]);
+
+tests.push(['a pinned copy is not removed without a yes', async () => {
+  const v = vault();
+  const target = v.add(SCUBA);
+  const pinned = v.add(SCUBA, { pin_status: 'pinned' });
+  const out = await createForgetOp()(v.deps, target);
+  assert.equal(v.rows.get(pinned)!.active, true, JSON.stringify(out));
+  assert.equal(out.complete, false, JSON.stringify(out));
+  assert.ok(JSON.stringify(out.remaining).includes(pinned), JSON.stringify(out));
+}]);
+
+tests.push(['a batch has at most 30 calls, and the rest is listed', async () => {
+  const v = vault();
+  const target = v.add(SCUBA);
+  for (let n = 0; n < 34; n++) v.add(SCUBA);
+  const out = await createForgetOp()(v.deps, target);
+  assert.ok(v.sends.every((batch) => batch.length <= 30), `${v.sends[0].length} calls`);
+  assert.equal(out.complete, false, JSON.stringify(out));
+  assert.equal(out.remaining_count, 35 - v.sends[0].length, String(out.remaining_count));
+}]);
+
 let failed = 0;
 for (const [name, run] of tests) {
   try {

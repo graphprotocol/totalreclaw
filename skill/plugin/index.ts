@@ -2258,6 +2258,8 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
 
       for (const result of subgraphResults) {
         try {
+          // Removed a moment ago; the index may still list it.
+          if (recentWrites.hides(subgraphOwner || userId!, result.id)) continue;
           const docJson = decryptFromHex(result.encryptedBlob, encryptionKey);
           if (isDigestBlob(docJson)) continue;
           const doc = readClaimFromBlob(docJson);
@@ -2400,7 +2402,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
       if (!subgraphOwner) return null;
       try {
         const fetchedFact = await fetchFactById(subgraphOwner, id, authKeyHex);
-        if (!fetchedFact) return null;
+        if (!fetchedFact || recentWrites.hides(subgraphOwner, fetchedFact.id)) return null;
         const docJson = decryptFromHex(fetchedFact.encryptedBlob, encryptionKey);
         if (isDigestBlob(docJson)) return null;
         const doc = readClaimFromBlob(docJson);
@@ -4153,7 +4155,7 @@ const plugin = {
                 // Filter out digest infrastructure blobs — they have no user
                 // text and should never surface in recall results.
                 if (isDigestBlob(docJson)) continue;
-                if (recallForgot?.has(at)) continue;
+                if (recallForgot?.has(at) || recentWrites.hides(subgraphOwner || userId!, result.id)) continue;
                 const doc = readClaimFromBlob(docJson);
 
                 let decryptedEmbedding: number[] | undefined;
