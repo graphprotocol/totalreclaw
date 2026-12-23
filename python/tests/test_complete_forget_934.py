@@ -542,7 +542,7 @@ def test_a_retype_that_starts_during_the_batch_is_refused(env):
     out = _forget(state, target)
 
     assert retyped["success"] is False
-    assert retyped["error"] == "This memory is being forgotten."
+    assert retyped["error"] == REFUSED
     assert out["complete"] is True and vault.active_texts() == []
 
 

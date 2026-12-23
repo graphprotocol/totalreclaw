@@ -1829,14 +1829,12 @@ def refuse_if_forgotten(
     if recent is None:
         return None
     recent.record_blob(new_id, blob, timestamp, pending=True)
-    if recent.is_forgetting(old_id):
-        error = "This memory is being forgotten."
-    elif _on_forgotten_list(getattr(recent, "forget_list", None), old_id, blob):
-        error = _FORGOTTEN_REFUSAL
-    else:
+    if not recent.is_forgetting(old_id) and not _on_forgotten_list(
+        getattr(recent, "forget_list", None), old_id, blob
+    ):
         return None
     recent.record_blob(new_id, None)
-    return {"success": False, "fact_id": old_id, "error": error}
+    return {"success": False, "fact_id": old_id, "error": _FORGOTTEN_REFUSAL}
 
 
 async def _change_claim_status(
