@@ -2650,24 +2650,6 @@ const callToolHandler: typeof callToolHandlerInner = (name, args) => {
   return callToolHandlerInner(name, args);
 };
 
-// ── Show-phrase CLI subcommand ────────────────────────────────────────────────
-
-async function showPhrase(): Promise<void> {
-  try {
-    const credentialsRaw = fs.readFileSync(CREDENTIALS_PATH, 'utf-8');
-    const parsed = JSON.parse(credentialsRaw) as { mnemonic?: string };
-    if (parsed.mnemonic) {
-      console.log(parsed.mnemonic);
-    } else {
-      console.error('No recovery phrase found in credentials. Re-run setup.');
-      process.exit(1);
-    }
-  } catch {
-    console.error(`No credentials found at ${CREDENTIALS_PATH}. Run setup first.`);
-    process.exit(1);
-  }
-}
-
 // ── Main ─────────────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
@@ -2678,7 +2660,15 @@ async function main(): Promise<void> {
   }
 
   if (process.argv[2] === 'show-phrase') {
-    await showPhrase();
+    const { showPhrase } = await import('./cli/show-phrase.js');
+    process.exitCode = showPhrase({
+      env: process.env,
+      stdin: process.stdin,
+      stdout: process.stdout,
+      credentialsPath: CREDENTIALS_PATH,
+      print: (line) => console.log(line),
+      fail: (line) => console.error(line),
+    });
     return;
   }
 
