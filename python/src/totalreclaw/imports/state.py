@@ -90,7 +90,8 @@ def is_plain_import_id(value: object) -> bool:
     return (
         isinstance(value, str)
         and _PLAIN_ID.fullmatch(value) is not None
-        and not value.startswith(_RESERVED_PREFIXES)
+        # Lower case: some file systems ignore case.
+        and not value.lower().startswith(_RESERVED_PREFIXES)
     )
 
 

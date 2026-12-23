@@ -20,7 +20,8 @@ use super::*;
 ///     bytes (protobuf wire format).
 #[pyfunction]
 #[pyo3(name = "encode_fact_protobuf")]
-pub(crate) fn py_encode_fact_protobuf<'py>(py: Python<'py>, json_str: &str) -> PyResult<Bound<'py, PyBytes>> {
+pub(crate) fn py_encode_fact_protobuf<'py>(py: Python<'py>, json_str: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<Bound<'py, PyBytes>> {
+    let json_str = crate::python::input(json_str)?;
     let payload = fact_payload_from_json(json_str)?;
     let encoded = protobuf::encode_fact_protobuf(&payload);
     Ok(PyBytes::new(py, &encoded))
@@ -37,7 +38,8 @@ pub(crate) fn py_encode_fact_protobuf<'py>(py: Python<'py>, json_str: &str) -> P
 ///     bytes (protobuf wire format).
 #[pyfunction]
 #[pyo3(name = "encode_fact_protobuf_keyed")]
-pub(crate) fn py_encode_fact_protobuf_keyed<'py>(py: Python<'py>, json_str: &str) -> PyResult<Bound<'py, PyBytes>> {
+pub(crate) fn py_encode_fact_protobuf_keyed<'py>(py: Python<'py>, json_str: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<Bound<'py, PyBytes>> {
+    let json_str = crate::python::input(json_str)?;
     let payload = fact_payload_from_json(json_str)?;
     let encoded = protobuf::encode_fact_protobuf_keyed(&payload).map_err(to_pyerr)?;
     Ok(PyBytes::new(py, &encoded))
@@ -45,7 +47,7 @@ pub(crate) fn py_encode_fact_protobuf_keyed<'py>(py: Python<'py>, json_str: &str
 
 fn fact_payload_from_json(json_str: &str) -> PyResult<protobuf::FactPayload> {
     let value: serde_json::Value =
-        serde_json::from_str(json_str).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        serde_json::from_str(json_str).map_err(|e| PyValueError::new_err(format!("invalid JSON: {}", crate::forget_guard::json_place(&e))))?;
 
     let obj = value
         .as_object()
