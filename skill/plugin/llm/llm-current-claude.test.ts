@@ -129,6 +129,15 @@ await ok('OpenAI reasoning models get the high floor: their thinking counts towa
     assert.equal(sent[0]!.max_completion_tokens, 16_000, model);
   }
 });
+await ok('a reasoning model gets the longer time limit', async () => {
+  const timeouts: number[] = [];
+  const real = AbortSignal.timeout;
+  AbortSignal.timeout = (ms: number) => { timeouts.push(ms); return real.call(AbortSignal, ms); };
+  reply(choice('ok', 'stop'));
+  await chatCompletion({ ...claude, model: 'gpt-5' }, msgs, { maxTokens: 2000 });
+  AbortSignal.timeout = real;
+  assert.deepEqual(timeouts, [120_000]);
+});
 await ok('other models keep their limit; a "length" answer is a failed call for them too', async () => {
   reply(choice('partial', 'length'));
   await assert.rejects(chatCompletion({ ...claude, model: 'x/y' }, msgs, { maxTokens: 2000 }), LLMTruncatedError);

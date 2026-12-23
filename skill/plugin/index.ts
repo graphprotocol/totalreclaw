@@ -179,7 +179,7 @@ import { recallBlock, digestBlock } from './memory/recall-block.js';
 import { buildNativeStore } from './memory/native-store.js';
 import { buildNativeCurate } from './memory/curation-runtime.js';
 import { buildNativeForget } from './memory/forget-runtime.js';
-import { accountAddress, digestStop, forgottenListFor, forgottenRows, guardedStore, sendGuarded, writeGuard } from './memory/forget-write-guard.js';
+import { accountAddress, digestStop, forgottenListFor, forgottenRows, guardedStore, hiddenRows, sendGuarded, writeGuard } from './memory/forget-write-guard.js';
 import { pinConfirmations } from './memory/pin-confirm.js';
 import { CONFIG, openclawDirs, setRecoveryPhraseOverride } from './config.js';
 import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.js';
@@ -190,6 +190,7 @@ import {
   invalidateBillingCache,
   writeBillingCache,
   billingAnswerThisMonth,
+  markAllowanceUsedUp,
   cachedPlanTier,
   resolveRecallTopK,
   type BillingCache,
@@ -347,13 +348,24 @@ let lshInitFailed = false; // If true, skip LSH on future calls (provider doesn'
 // Auto-extract throttle (C3): only extract every N turns in agent_end hook
 let turnsSinceLastExtraction = 0;
 /** One `agent_end` extraction at a time per session (#929). */
-const extractionGate = createSessionGate();
+const extractionGate = createSessionGate((err) => markLogger?.warn(`agent_end: ${failureLabel(err)}`));
 /** Where each session was last extracted (#929). */
 let markLogger: OpenClawPluginApi['logger'] | undefined;
-/** The session an event belongs to; '' when the host names none. */
-function sessionOf(ctx: unknown): string {
+let lastUnnamed = '';
+/**
+ * The session an event belongs to. A host that names none: the first words of
+ * the conversation name it, so it has a mark too. '' when there are neither.
+ */
+function sessionOf(ctx: unknown, messages: unknown[] = []): string {
   const c = ctx as { sessionKey?: string; sessionId?: string } | undefined;
-  return c?.sessionKey ?? c?.sessionId ?? '';
+  const named = c?.sessionKey || c?.sessionId;
+  if (named) return named;
+  for (const message of messages) {
+    const turn = messageToText(message);
+    if (turn) return (lastUnnamed = `first:${crypto.createHash('sha256').update(turn.content).digest('base64')}`);
+  }
+  // A compaction or reset without messages: the one seen last.
+  return messages.length ? '' : lastUnnamed;
 }
 const sessionMarks = createSessionMarks((m) => messageToText(m), (line) => markLogger?.info(`extraction: ${line}`));
 const extractionFailures = createFailureCounter();
@@ -1675,13 +1687,18 @@ async function fetchExistingMemoriesForExtraction(
         limit,
         authKeyHex,
       );
+      const rows: Array<{ id: string; plaintext: string }> = [];
       for (const r of rawResults) {
         try {
-          const docJson = decryptFromHex(r.encryptedBlob, encryptionKey);
-          if (isDigestBlob(docJson)) continue;
-          const doc = readClaimFromBlob(docJson);
-          results.push({ id: r.id, text: doc.text });
+          rows.push({ id: r.id, plaintext: decryptFromHex(r.encryptedBlob, encryptionKey) });
         } catch { /* skip undecryptable */ }
+      }
+      const hidden = hiddenRows(subgraphOwner || userId, rows, forgottenList(), recentWrites);
+      for (const [at, r] of rows.entries()) {
+        try {
+          if (hidden.has(at) || isDigestBlob(r.plaintext)) continue;
+          results.push({ id: r.id, text: readClaimFromBlob(r.plaintext).text });
+        } catch { /* skip unreadable */ }
       }
     } else if (apiClient) {
       const candidates = await apiClient.search(userId, trapdoors, limit, authKeyHex);
@@ -2122,7 +2139,8 @@ async function storeExtractedFacts(
       // before_prompt_build re-fetches and warns the user.
       const factErrMsg = err instanceof Error ? err.message : String(err);
       if (factErrMsg.includes('403') || factErrMsg.toLowerCase().includes('quota')) {
-        invalidateBillingCache();
+        if (factErrMsg.includes('quota_exceeded')) markAllowanceUsedUp();
+          else invalidateBillingCache();
         logger.warn(`Quota exceeded — billing cache invalidated. ${factErrMsg}`);
         break; // Stop trying to store remaining facts — they'll all fail too
       }
@@ -2175,14 +2193,16 @@ async function storeExtractedFacts(
         // cache here too so the next session re-fetches and warns, matching
         // the old per-fact loop's behavior (#531 review follow-up).
         if (submitResult.errors.some((e) => e.includes('403') || e.toLowerCase().includes('quota'))) {
-          invalidateBillingCache();
+          if (submitResult.errors.some((e) => e.includes('quota_exceeded'))) markAllowanceUsedUp();
+          else invalidateBillingCache();
         }
       }
     } catch (err: unknown) {
       const errMsg = err instanceof Error ? err.message : String(err);
       if (errMsg.includes('quota_exceeded')) quotaRefusedAt = Date.now();
       if (errMsg.includes('403') || errMsg.toLowerCase().includes('quota')) {
-        invalidateBillingCache();
+        if (errMsg.includes('quota_exceeded')) markAllowanceUsedUp();
+          else invalidateBillingCache();
         batchError = `Quota exceeded — billing cache invalidated. ${errMsg}`;
         logger.warn(batchError);
       } else {
@@ -2376,12 +2396,19 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
         // best-effort
       }
 
-      for (const result of subgraphResults) {
+      // Forgotten, or removed a moment ago; the index may still list them.
+      const rows = subgraphResults.map((result) => {
         try {
-          // Removed a moment ago; the index may still list it.
-          if (recentWrites.hides(subgraphOwner || userId!, result.id)) continue;
-          const docJson = decryptFromHex(result.encryptedBlob, encryptionKey);
-          if (isDigestBlob(docJson)) continue;
+          return { id: result.id, plaintext: decryptFromHex(result.encryptedBlob, encryptionKey!) };
+        } catch {
+          return { id: result.id, plaintext: '' }; // skipped below
+        }
+      });
+      const hidden = hiddenRows(subgraphOwner || userId!, rows, forgottenList(), recentWrites);
+      for (const [at, result] of subgraphResults.entries()) {
+        try {
+          const docJson = rows[at].plaintext;
+          if (!docJson || hidden.has(at) || isDigestBlob(docJson)) continue;
           const doc = readClaimFromBlob(docJson);
 
           let decryptedEmbedding: number[] | undefined;
@@ -2522,9 +2549,10 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
       if (!subgraphOwner) return null;
       try {
         const fetchedFact = await fetchFactById(subgraphOwner, id, authKeyHex);
-        if (!fetchedFact || recentWrites.hides(subgraphOwner, fetchedFact.id)) return null;
+        if (!fetchedFact) return null;
         const docJson = decryptFromHex(fetchedFact.encryptedBlob, encryptionKey);
-        if (isDigestBlob(docJson)) return null;
+        const row = { id: fetchedFact.id, plaintext: docJson };
+        if (hiddenRows(subgraphOwner, [row], forgottenList(), recentWrites).size || isDigestBlob(docJson)) return null;
         const doc = readClaimFromBlob(docJson);
         // The caller may have passed either id form; the result carries the payload id.
         return { id: fetchedFact.id, plaintext: doc.text };
@@ -2710,9 +2738,9 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
           decryptFromHex(hexEncryptedBlob, encryptionKey!),
         encryptBlob: (plaintext: string): string =>
           encryptToHex(plaintext, encryptionKey!),
-        submitBatch: async (payloads: Buffer[]) => {
+        submitBatch: async (payloads: Buffer[], beforeSend?: () => void) => {
           const config = { ...getSubgraphConfig(), authKeyHex: authKeyHex!, walletAddress: owner };
-          const result = await submitFactBatchOnChain(payloads, config);
+          const result = await submitFactBatchOnChain(payloads, config, { beforeSend });
           return { txHash: result.txHash, success: result.success };
         },
         generateIndices: async (text: string, entityNames: string[]) => {
@@ -4291,7 +4319,7 @@ const plugin = {
                 // Filter out digest infrastructure blobs — they have no user
                 // text and should never surface in recall results.
                 if (isDigestBlob(docJson)) continue;
-                if (recallForgot?.has(at) || recentWrites.hides(subgraphOwner || userId!, result.id)) continue;
+                if (recallForgot?.has(at) || recentWrites.hides(subgraphOwner || userId!, toPayloadId(subgraphOwner, result.id))) continue;
                 const doc = readClaimFromBlob(docJson);
 
                 let decryptedEmbedding: number[] | undefined;
@@ -4525,7 +4553,7 @@ const plugin = {
 
           markLogger = api.logger;
           // For a compaction or reset without messages (#1056).
-          sessionMarks.hold(sessionOf(ctx), evt.messages);
+          sessionMarks.hold(sessionOf(ctx, evt.messages), evt.messages);
 
           // C3: Throttle auto-extraction to every N turns (configurable via env).
           // Phase 2.2.5: every branch of the extraction pipeline now logs its
@@ -4541,7 +4569,7 @@ const plugin = {
           );
           markLogger = api.logger;
           if (turnsSinceLastExtraction >= extractInterval) {
-            const session = sessionOf(ctx);
+            const session = sessionOf(ctx, (event as { messages?: unknown[] } | undefined)?.messages);
             const ran = await extractionGate(session, async () => {
               // Turns that arrive while this runs stay counted for the next run.
               const turnsCovered = turnsSinceLastExtraction;
@@ -4653,7 +4681,7 @@ const plugin = {
           await ensureInitialized(api.logger);
           if (needsSetup) return;
           markLogger = api.logger;
-          const session = sessionOf(ctx);
+          const session = sessionOf(ctx, (event as { messages?: unknown[] } | undefined)?.messages);
           // Some hosts send counts only: then what `agent_end` saw is read (#1056).
           const kept = sessionMarks.held(session);
           const messages = evt?.messages?.length ? evt.messages : kept;
@@ -4719,7 +4747,7 @@ const plugin = {
           await ensureInitialized(api.logger);
           if (needsSetup) return;
           markLogger = api.logger;
-          const session = sessionOf(ctx);
+          const session = sessionOf(ctx, (event as { messages?: unknown[] } | undefined)?.messages);
           // Some hosts send counts only: then what `agent_end` saw is read (#1056).
           const kept = sessionMarks.held(session, true);
           const messages = evt?.messages?.length ? evt.messages : kept;

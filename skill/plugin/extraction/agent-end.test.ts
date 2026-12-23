@@ -331,15 +331,32 @@ const next2 = turn('over2', 'y2');
 await new Promise((r) => setTimeout(r, 100));
 release();
 await compacting;
-sent.push(...(await next2));
+await next2;
+// The queued run goes on by itself.
+while (!prompts.some((p) => p.includes('y2 is what'))) await new Promise((r) => setTimeout(r, 10));
+await new Promise((r) => setTimeout(r, 100));
+sent.push(...prompts);
 const extracted = sent.filter((p) => p.startsWith('Extract '));
 assert(extracted.filter((p) => p.includes('y1 is what')).length === 1 && extracted.some((p) => p.includes('y2 is what')), `a hook holds the session's extraction (${extracted.map((p) => tags([p])).join(' / ')})`);
 assert(extracted.every((p) => /Return at most \d+ memories/.test(p)), 'the model is asked for no more facts than are stored');
 
+// A host that names no session: its first words do, so nothing is read less.
+const anonymous = [{ role: 'user', content: 'n0 is what I tell you now' }, { role: 'assistant', content: 'ok then' }];
+const unnamed = async () => {
+  prompts = [];
+  await hooks.get('agent_end')!({ messages: [...anonymous], success: true }, {});
+};
+await unnamed();
+for (let i = 1; i <= 5; i++) anonymous.push({ role: 'user', content: `n${i} is what I tell you now` }, { role: 'assistant', content: 'ok then' });
+prompts = [];
+await hooks.get('before_compaction')!({ messages: [...anonymous] }, {});
+const all = prompts.filter((p) => p.startsWith('Extract ')).join(' ');
+assert([1, 2, 3, 4, 5].every((i) => all.includes(`n${i} is what`)) && !all.includes('n0 is what'), `no session name: a compaction reads all that is unread (${tags([all])})`);
+
 // Without a `sessionKey` the `sessionId` names the session.
 const byId = async (sessionId: string, messages: unknown[]) => {
   prompts = [];
-  await hooks.get('agent_end')!({ messages, success: true }, { sessionId });
+  await hooks.get('agent_end')!({ messages, success: true }, { sessionKey: '', sessionId });
   return prompts.filter((p) => p.startsWith('Extract ')).join(' ');
 };
 const said = (tag: string) => [{ role: 'user', content: `${tag} is what I tell you now` }, { role: 'assistant', content: 'ok then' }];
@@ -347,6 +364,22 @@ await byId('id-a', said('q1'));
 await byId('id-b', said('q2'));
 const again = await byId('id-a', [...said('q1'), ...said('q3')]);
 assert(again.includes('q3 is what') && !again.includes('q1 is what'), `two sessions named by id keep their own marks (${tags([again])})`);
+
+// OpenClaw puts its metadata blocks on the newest user message only; a turn
+// later the history holds it without them (seen on 2026.6.11).
+const blocks = (id: number) => `Conversation info (untrusted metadata):\n\`\`\`json\n{\n  "message_id": "${id}"\n}\n\`\`\`\n\nSender (untrusted metadata):\n\`\`\`json\n{\n  "name": "Ann"\n}\n\`\`\`\n\n`;
+const host: Array<{ role: string; content: string }> = [];
+const hostTurn = async (tag: string, id: number) => {
+  const said = { role: 'user', content: `${tag} is what I tell you now` };
+  host.push({ role: 'user', content: blocks(id) + said.content }, { role: 'assistant', content: 'ok then' });
+  prompts = [];
+  await hooks.get('agent_end')!({ messages: [...host], success: true }, { sessionKey: 'host' });
+  host.splice(-2, 1, said);
+  return tags(prompts);
+};
+await hostTurn('m1', 1);
+await hostTurn('m2', 2);
+assert((await hostTurn('m3', 3)) === 'm3', 'metadata blocks of the host do not move the read mark');
 
 // A part does not end between a prompt and its reply.
 await turn('pair', 'w0');

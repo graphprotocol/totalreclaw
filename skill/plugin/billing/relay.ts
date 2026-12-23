@@ -43,6 +43,9 @@
 // Low level: the single fetch site
 // ---------------------------------------------------------------------------
 
+/** How a used-up monthly allowance is named, in whatever field (#929). */
+const QUOTA_TEXT = /quota[ _-]?exceeded/i;
+
 /**
  * Perform an outbound HTTP request.
  *
@@ -58,9 +61,6 @@
  * @returns The raw `Response`. The caller owns status checks and body
  *          parsing.
  */
-/** How a used-up monthly allowance is named, in whatever field (#929). */
-const QUOTA_TEXT = /quota[ _-]?exceeded/i;
-
 export async function relayFetch(opts: {
   url: string;
   method?: string;

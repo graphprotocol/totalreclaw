@@ -24,7 +24,7 @@ process.env.HOME = TEST_HOME;
 
 // Dynamic imports AFTER HOME override so CONFIG.billingCachePath picks up
 // the test location. Node ESM caches by URL; these are the first imports.
-const { readBillingCache, writeBillingCache, billingAnswerThisMonth, BILLING_CACHE_PATH, BILLING_CACHE_TTL } =
+const { readBillingCache, writeBillingCache, billingAnswerThisMonth, markAllowanceUsedUp, BILLING_CACHE_PATH, BILLING_CACHE_TTL } =
   await import('./billing-cache.js');
 const { CONFIG, __resetChainIdOverrideForTests, __resetDataEdgeAddressOverrideForTests } =
   await import('../config.js');
@@ -495,6 +495,12 @@ function resetCache(): void {
   assertEq(billingAnswerThisMonth()?.free_writes_used, 250, 'this month: read at any age');
   writeBillingCache(answer(startOfMonth - 1));
   assertEq(billingAnswerThisMonth(), null, 'last month: not read');
+}
+
+{
+  writeBillingCache({ tier: 'free', free_writes_used: 10, free_writes_limit: 250, checked_at: Date.now() });
+  markAllowanceUsedUp();
+  assertEq([readBillingCache(), billingAnswerThisMonth()?.free_writes_used], [null, 250], 'a refusal: the answer is stale, and says used up');
 }
 
 // ---------------------------------------------------------------------------

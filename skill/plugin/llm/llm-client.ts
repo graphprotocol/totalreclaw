@@ -1039,7 +1039,7 @@ export async function chatCompletion(
   // Read again after a change of model: Claude waits longer.
   const timeoutFor = (model: string) =>
     options?.timeoutMs ??
-    (config.apiFormat === 'anthropic' || isClaudeViaOpenAIFormat(model) ? ANTHROPIC_TIMEOUT_MS : 30_000);
+    (config.apiFormat === 'anthropic' || thinksWithinLimit(model) ? ANTHROPIC_TIMEOUT_MS : 30_000);
   let longWaits = 0;
   const logger = options?.logger;
   // Also seen by callers that pass no logger.

@@ -188,6 +188,17 @@ export function billingAnswerThisMonth(): BillingCache | null {
 }
 
 /**
+ * The relay refused a write: keep the answer, marked as used up, and stale so
+ * that the next turn asks again (#929).
+ */
+export function markAllowanceUsedUp(): void {
+  const raw = readOnly ? null : readCacheFile();
+  if (!raw?.checked_at) return;
+  const checked_at = Math.min(raw.checked_at, Date.now() - BILLING_CACHE_TTL - 1);
+  writeBillingCache({ ...raw, free_writes_used: raw.free_writes_limit, checked_at });
+}
+
+/**
  * The cached plan, for the import gate when billing did not answer. Applies no
  * routing. `null` in a process that is not the gateway: the cache may be from
  * another relay (#642).
