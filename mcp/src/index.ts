@@ -2559,7 +2559,8 @@ function withCaptureNotice(result: ToolResponse): ToolResponse {
   }
   parsed.automatic_capture = state;
   if (typeof parsed.formatted === 'string') {
-    const said = state.enabled ? `on. Last failure: ${state.last_failure}` : `off. ${state.reason}`;
+    // `in`, not `state.enabled`: the tests compile without strict null checks, which cannot narrow on it.
+    const said = 'reason' in state ? `off. ${state.reason}` : `on. Last failure: ${state.last_failure}`;
     parsed.formatted += `\nAutomatic capture of OpenClaw chats: ${said}`;
   }
   return { ...result, content: [{ ...result.content[0], text: JSON.stringify(parsed) }, ...result.content.slice(1)] };
