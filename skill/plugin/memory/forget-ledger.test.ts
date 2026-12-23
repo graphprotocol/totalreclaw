@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { mkdtempSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync, unlinkSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SharedForgottenList } from './forget-ledger.js';
@@ -102,6 +102,46 @@ const tests: Array<[string, () => void]> = [
       core.openLocalFile = real;
     }
     assert.ok(!readdirSync(d).some((n) => n.includes('.unreadable-')));
+  }],
+  ['a file of a newer version is left in place, without a second read', () => {
+    const d = dir();
+    open(d).add({ id: 'a', text: 'x' });
+    const { openLocalFile, localFileVersion } = core;
+    let calls = 0;
+    core.openLocalFile = () => { calls++; throw new Error('newer'); };
+    core.localFileVersion = () => 2;
+    const warned: string[] = [];
+    const warn = console.warn;
+    console.warn = (m: string) => warned.push(m);
+    try {
+      const l = open(d);
+      assert.equal(l.entries().length, 0);
+      assert.equal(calls, 1);
+      assert.equal(l.unreadable, true);
+      l.entries();
+      assert.equal(calls, 1, 'not read again within a few seconds');
+    } finally {
+      console.warn = warn;
+      Object.assign(core, { openLocalFile, localFileVersion });
+    }
+    assert.match(warned.join(), /newer version/);
+    assert.doesNotMatch(warned.join(), /set aside/);
+  }],
+  ['a list that cannot be read at all is said once', () => {
+    const d = dir();
+    mkdirSync(file(d));
+    const warned: string[] = [];
+    const warn = console.warn;
+    console.warn = (m: string) => warned.push(m);
+    try {
+      const l = open(d);
+      l.entries();
+      l.entries();
+      assert.equal(l.unreadable, true);
+    } finally {
+      console.warn = warn;
+    }
+    assert.equal(warned.length, 1);
   }],
   ['an unsaved change counts as a change', () => {
     const d = dir();
