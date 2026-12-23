@@ -33,6 +33,7 @@ interface ChatCompletionResponse {
   choices: Array<{
     message: {
       content: string | null;
+      refusal?: string | null;
     };
     finish_reason?: string | null;
   }>;
@@ -204,12 +205,52 @@ export function deriveCheapModel(provider: string, primaryModel: string): string
 // Module-level state
 // ---------------------------------------------------------------------------
 
-/** No extraction model is configured. Not the same as "nothing to extract". */
-export class LLMNotConfiguredError extends Error {
-  constructor() {
-    super('no extraction model is configured');
-    this.name = 'LLMNotConfiguredError';
+export type NoAnswerReason = 'no_model' | 'model_refused' | 'failed' | 'empty' | 'refused' | 'unreadable';
+
+/**
+ * No model has read the text. Never the same as an answer without facts (#1061).
+ * An outage is `LLMUpstreamOutageError`, a cut-off reply `LLMTruncatedError`.
+ */
+export class NoAnswerError extends Error {
+  constructor(readonly reason: NoAnswerReason, readonly status?: number) {
+    super(`no answer from the model (${reason}${status ? `, HTTP ${status}` : ''})`);
+    this.name = 'NoAnswerError';
   }
+
+  /** False when it says nothing about the text: no try is counted. */
+  get counted(): boolean {
+    return this.reason !== 'no_model' && this.reason !== 'model_refused';
+  }
+}
+
+/** Why the last extraction got no answer, or null after one that did. For `totalreclaw_status`. */
+let _lastFailure: Error | null = null;
+
+export function noteExtraction(failure: Error | null): void {
+  _lastFailure = failure;
+}
+
+export function lastExtractionFailure(): Error | null {
+  return _lastFailure;
+}
+
+/** How long a refused model is left alone, unless its key, name or address changes. */
+export const MODEL_REFUSED_PAUSE_MS = 30 * 60 * 1000;
+
+/** In memory only: it holds the key. */
+let _refused: { status: number; config: string; until: number } | null = null;
+
+const configId = (c: LLMClientConfig): string => `${c.baseUrl}\n${c.model}\n${c.apiKey}`;
+
+export function noteModelRefused(config: LLMClientConfig, status: number): void {
+  _refused = { status, config: configId(config), until: Date.now() + MODEL_REFUSED_PAUSE_MS };
+}
+
+/** The HTTP status of a refusal that still holds for the configured model, else null. */
+export function modelRefusedStatus(): number | null {
+  const config = resolveLLMConfig();
+  if (!_refused || !config || configId(config) !== _refused.config || Date.now() >= _refused.until) return null;
+  return _refused.status;
 }
 
 let _cachedConfig: LLMClientConfig | null = null;
@@ -592,6 +633,11 @@ export interface ChatCompletionOptions {
   omitTemperature?: boolean;
   /** Abort the in-flight HTTP request (both formats). */
   signal?: AbortSignal;
+  /**
+   * A refusal or a filtered reply rejects with `NoAnswerError`, and a reply cut
+   * off at its length limit with `LLMTruncatedError`, whatever the model.
+   */
+  strictAnswer?: boolean;
 }
 
 /**
@@ -721,13 +767,14 @@ export async function chatCompletion(
 
   const callOnce = (): Promise<string | null> =>
     activeConfig.apiFormat === 'anthropic'
-      ? chatCompletionAnthropic(activeConfig, messages, maxTokens, timeoutMs, warn, options?.signal)
+      ? chatCompletionAnthropic(activeConfig, messages, maxTokens, timeoutMs, warn, options?.signal, options?.strictAnswer)
       : chatCompletionOpenAI(activeConfig, messages, maxTokens, temperature, timeoutMs, {
           responseFormat: options?.responseFormat,
           reasoningEffort: options?.reasoningEffort,
           reasoning: options?.reasoning,
           omitTemperature: options?.omitTemperature,
           signal: options?.signal,
+          strictAnswer: options?.strictAnswer,
         });
 
   let lastErr: unknown;
@@ -922,7 +969,7 @@ async function chatCompletionOpenAI(
   maxTokens: number,
   temperature: number,
   timeoutMs: number,
-  extra: { responseFormat?: Record<string, unknown>; reasoningEffort?: string; reasoning?: Record<string, unknown>; omitTemperature?: boolean; signal?: AbortSignal } = {},
+  extra: { responseFormat?: Record<string, unknown>; reasoningEffort?: string; reasoning?: Record<string, unknown>; omitTemperature?: boolean; signal?: AbortSignal; strictAnswer?: boolean } = {},
 ): Promise<string | null> {
   const url = `${config.baseUrl}/chat/completions`;
 
@@ -971,9 +1018,16 @@ async function chatCompletionOpenAI(
     if (isClaudeViaOpenAIFormat(config.model) && json.choices?.[0]?.finish_reason === 'length') {
       throw new LLMTruncatedError(config.model, body.max_completion_tokens as number, 'length');
     }
-    return json.choices?.[0]?.message?.content ?? null;
+    const choice = json.choices?.[0];
+    if (extra.strictAnswer) {
+      if (choice?.finish_reason === 'content_filter' || choice?.message?.refusal) throw new NoAnswerError('refused');
+      if (choice?.finish_reason === 'length') {
+        throw new LLMTruncatedError(config.model, body.max_completion_tokens as number, 'length');
+      }
+    }
+    return choice?.message?.content ?? null;
   } catch (err) {
-    if (err instanceof LLMTruncatedError) throw err;
+    if (err instanceof LLMTruncatedError || err instanceof NoAnswerError) throw err;
     const msg = err instanceof Error ? err.message : String(err);
     throw new Error(`LLM call failed: ${msg}`, { cause: err });
   }
@@ -990,6 +1044,7 @@ async function chatCompletionAnthropic(
   timeoutMs: number,
   warn: (message: string) => void,
   signal?: AbortSignal,
+  strictAnswer?: boolean,
 ): Promise<string | null> {
   const url = `${config.baseUrl}/messages`;
 
@@ -1055,11 +1110,14 @@ async function chatCompletionAnthropic(
     if (json.stop_reason === 'max_tokens' || json.stop_reason === 'model_context_window_exceeded') {
       throw new LLMTruncatedError(config.model, body.max_tokens as number, json.stop_reason);
     }
-    if (json.stop_reason === 'refusal') warn('LLM reply ended with stop_reason=refusal');
+    if (json.stop_reason === 'refusal') {
+      warn('LLM reply ended with stop_reason=refusal');
+      if (strictAnswer) throw new NoAnswerError('refused');
+    }
     const textBlock = json.content?.find((block) => block.type === 'text');
     return textBlock?.text ?? null;
   } catch (err) {
-    if (err instanceof LLMTruncatedError) throw err;
+    if (err instanceof LLMTruncatedError || err instanceof NoAnswerError) throw err;
     const msg = err instanceof Error ? err.message : String(err);
     throw new Error(`LLM call failed: ${msg}`, { cause: err });
   }

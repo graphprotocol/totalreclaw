@@ -23,14 +23,12 @@ import {
   type TrajectoryPollerDeps,
 } from '../src/trajectory-poller.js';
 
-import { LLMTruncatedError } from '../src/extraction/llm-client.js';
+import { LLMTruncatedError, LLMUpstreamOutageError } from '../src/extraction/llm-client.js';
 
 type Msg = { role: 'user' | 'assistant'; content: string };
 
 const OUTAGE = (): Error =>
-  Object.assign(new Error('LLM upstream outage after 3 attempts: LLM API 429: {"code":"1302"}'), {
-    name: 'LLMUpstreamOutageError',
-  });
+  new LLMUpstreamOutageError('LLM upstream outage after 3 attempts: LLM API 429: {"code":"1302"}', 3, 429);
 
 let TMP: string;
 beforeEach(() => {
@@ -173,7 +171,7 @@ describe('outage retry', () => {
     expect(e.outageRetries).toBe(1);
     expect(e.retryAt).toBeGreaterThan(before);
     expect(e.retryAt).toBeLessThanOrEqual(Date.now() + 121_000);
-    expect(r.warns.some((w) => w.includes('attempt 1/5'))).toBe(true);
+    expect(r.warns.some((w) => w.includes('(LLMUpstreamOutageError, attempt 1);'))).toBe(true);
   });
 
   it('does not retry before retryAt', async () => {
@@ -208,13 +206,37 @@ describe('outage retry', () => {
     expect(readState(r.stateFile)[file]).toEqual({ offset: fs.statSync(file).size, turnsAccum: 0 });
   });
 
-  it('gives up after OUTAGE_MAX_RETRIES and advances', async () => {
+  it('keeps an outage of less than 24 hours, also after many tries (#1061)', async () => {
     const r = setup();
     const file = writeFile(r.home, 's1', 2);
     presetState(r.stateFile, {
-      [file]: { offset: 0, turnsAccum: 0, outageRetries: OUTAGE_MAX_RETRIES - 1, retryAt: 1 },
+      [file]: { offset: 0, turnsAccum: 0, outageRetries: 20, outageSince: Date.now() - 23 * 3_600_000, retryAt: 1 },
     });
     r.extractor = async () => { throw OUTAGE(); };
+    await r.poll();
+    expect(readState(r.stateFile)[file]).toMatchObject({ offset: 0, outageRetries: 21 });
+    expect(r.warns.some((w) => w.includes('giving up'))).toBe(false);
+  });
+
+  it('gives up after 24 hours of outage and advances', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 2);
+    presetState(r.stateFile, {
+      [file]: { offset: 0, turnsAccum: 0, outageRetries: 50, outageSince: Date.now() - HELD_MAX_MS, retryAt: 1 },
+    });
+    r.extractor = async () => { throw OUTAGE(); };
+    await r.poll();
+    expect(readState(r.stateFile)[file]).toEqual({ offset: fs.statSync(file).size, turnsAccum: 0 });
+    expect(r.warns.filter((w) => w.includes('giving up'))).toHaveLength(1);
+  });
+
+  it('gives up after OUTAGE_MAX_RETRIES failed calls that are not an outage', async () => {
+    const r = setup();
+    const file = writeFile(r.home, 's1', 2);
+    presetState(r.stateFile, {
+      [file]: { offset: 0, turnsAccum: 0, failures: OUTAGE_MAX_RETRIES - 1, retryAt: 1 },
+    });
+    r.extractor = async () => { throw new Error('boom'); };
     await r.poll();
     expect(readState(r.stateFile)[file]).toEqual({ offset: fs.statSync(file).size, turnsAccum: 0 });
     expect(r.warns.some((w) => w.includes('giving up'))).toBe(true);

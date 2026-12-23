@@ -182,6 +182,7 @@ describe('which chats are read', () => {
     const handle = startTrajectoryPoller(deps, { pollIntervalMs: 3_600_000, stateFile });
     handles.push(handle);
     await handle.pollOnce();
+    await sleep(5);
     chat('new', 1, 2);
     await handle.pollOnce();
     expect(stored).toBe(0);
@@ -231,6 +232,92 @@ describe('without a model', () => {
   });
 });
 
+describe('a chat file that OpenClaw cuts at the front', () => {
+  it('each turn is read once', async () => {
+    const dir = path.join(home, '.openclaw', 'agents', 'main', 'sessions');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'sessions.json'), '{}');
+    const file = path.join(dir, 'long.trajectory.jsonl');
+    let lines: string[] = [];
+    let seq = 0;
+    const event = (type: string, data: object) =>
+      `${JSON.stringify({ type, ts: new Date().toISOString(), sourceSeq: ++seq, data })}\n`;
+    const read: string[] = [];
+    const handle = startTrajectoryPoller(
+      {
+        logger: { info: () => {}, warn: () => {}, error: () => {} },
+        ensureInitialized: async () => {},
+        isPairingPending: () => false,
+        isImportActive: () => false,
+        getExtractInterval: () => 1,
+        getMaxFactsPerExtraction: () => 10,
+        isDedupEnabled: () => false,
+        getDedupCandidates: async () => [],
+        runExtraction: async (messages) => {
+          read.push(...messages.filter((m) => m.role === 'user').map((m) => m.content));
+          return [];
+        },
+        filterByImportance: (facts) => ({ kept: facts, dropped: 0 }),
+        persistFacts: async (facts) => facts.length,
+        isStored: async () => false,
+      },
+      { pollIntervalMs: 3_600_000, stateFile },
+    );
+    try {
+      await handle.pollOnce();
+      await sleep(5);
+      const said: string[] = [];
+      for (let turn = 1; turn <= 12; turn++) {
+        said.push(`turn ${turn}`);
+        lines.push(event('prompt.submitted', { prompt: `turn ${turn}` }), event('model.completed', { assistantTexts: ['ok'] }));
+        lines = lines.slice(-6); // the oldest lines go
+        fs.writeFileSync(file, lines.join(''));
+        await handle.pollOnce();
+      }
+      expect(read).toEqual(said);
+    } finally {
+      handle.stop();
+    }
+  });
+});
+
+describe('the state file disappears while the reader runs', () => {
+  it('nothing is read again', async () => {
+    let calls = 0;
+    const handle = startTrajectoryPoller(
+      {
+        logger: { info: () => {}, warn: () => {}, error: () => {} },
+        ensureInitialized: async () => {},
+        isPairingPending: () => false,
+        isImportActive: () => false,
+        getExtractInterval: () => 1,
+        getMaxFactsPerExtraction: () => 10,
+        isDedupEnabled: () => false,
+        getDedupCandidates: async () => [],
+        runExtraction: async () => {
+          calls++;
+          return [];
+        },
+        filterByImportance: (facts) => ({ kept: facts, dropped: 0 }),
+        persistFacts: async (facts) => facts.length,
+        isStored: async () => false,
+      },
+      { pollIntervalMs: 3_600_000, stateFile },
+    );
+    try {
+      await handle.pollOnce();
+      await sleep(5);
+      chat('a', 1, 2);
+      await handle.pollOnce();
+      fs.rmSync(stateFile);
+      await handle.pollOnce();
+      expect(calls).toBe(1);
+    } finally {
+      handle.stop();
+    }
+  });
+});
+
 describe('a state file that cannot be written', () => {
   it('stops the model calls until a save works', async () => {
     let calls = 0;
@@ -255,6 +342,7 @@ describe('a state file that cannot be written', () => {
     try {
       await handle.pollOnce();
       fs.mkdirSync(stateFile); // nothing can be renamed over a folder
+      await sleep(5);
       chat('a', 1, 2);
       chat('b', 1, 2);
       await handle.pollOnce();

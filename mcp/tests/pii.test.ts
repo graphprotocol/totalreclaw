@@ -425,6 +425,12 @@ describe('trajectory poller stores only allow verdicts', () => {
       lines.push(JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'model.completed', data: { assistantTexts: [a] } }));
     }
     fs.writeFileSync(path.join(sessions, 's1.trajectory.jsonl'), lines.join('\n') + '\n');
+    // A chat that the reader already knows: without a mark it starts at its end.
+    fs.mkdirSync(path.join(home, '.totalreclaw'), { recursive: true });
+    fs.writeFileSync(
+      path.join(home, '.totalreclaw', 'extract-state.json'),
+      JSON.stringify({ [path.join(sessions, 's1.trajectory.jsonl')]: { offset: 0 } }),
+    );
 
     const persisted: Array<{ text: string }> = [];
     const origHome = process.env.HOME;

@@ -115,6 +115,7 @@ export function captureLock(lockFile: string, times: CaptureLockTimes = {}): Cap
     if (!isFree()) return false;
     // Two programs may see the same old lock. Only the one that makes the guard
     // file may remove it, and it looks at the lock again first.
+    // Without the guard, a late remover could delete a lock that was just made.
     if (!createExclusive(guard, body())) {
       const left = lookAt(guard);
       if (left && Math.abs(Date.now() - left.renewedMs) > goneMs) fs.rmSync(guard, { force: true });
@@ -149,7 +150,9 @@ export interface CaptureMark {
   /** Byte offset of the first message that was not consumed. */
   offset: number;
   turnsAccum?: number;
-  waiting?: { since: number; end: number; count: number; partly?: boolean };
+  /** The number of the last event before `offset`; finds the place in a file that was cut at the front. */
+  seq?: number;
+  waiting?: { since: number; end: number; endSeq?: number; count: number; partly?: boolean };
 }
 
 export interface CaptureLog {
@@ -190,11 +193,94 @@ const isOffset = (value: unknown): boolean => Number.isSafeInteger(value) && (va
 
 function isMark(value: unknown): boolean {
   if (!isObject(value) || !isOffset(value.offset)) return false;
+  if (value.seq !== undefined && !Number.isFinite(value.seq)) return false;
   const waiting = value.waiting;
   return (
     waiting === undefined ||
     (isObject(waiting) && isOffset(waiting.end) && Number.isFinite(waiting.since) && Number.isFinite(waiting.count))
   );
+}
+
+// ---------------------------------------------------------------------------
+// Places in a session file
+// ---------------------------------------------------------------------------
+
+// OpenClaw up to 2026.7 keeps a session file at 10 MB: it writes the file again
+// without its oldest lines, so a byte offset alone then points to a wrong place.
+// Each event has a number that goes on (`sourceSeq`; else its time).
+
+const CHUNK = 64 * 1024;
+
+function orderOf(line: string): number | undefined {
+  try {
+    const event = JSON.parse(line) as { sourceSeq?: unknown; ts?: string };
+    if (Number.isFinite(event.sourceSeq)) return event.sourceSeq as number;
+    const ts = Date.parse(event.ts ?? '');
+    return Number.isFinite(ts) ? ts : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The number of the event that ends at `offset`; undefined when no event ends there. */
+function orderAt(chat: string, offset: number): number | undefined {
+  if (offset <= 0) return undefined;
+  const fd = fs.openSync(chat, 'r');
+  try {
+    for (let size = Math.min(offset, CHUNK); ; size = Math.min(offset, size * 4)) {
+      const buf = Buffer.alloc(size);
+      const read = fs.readSync(fd, buf, 0, size, offset - size);
+      if (read < size || buf[size - 1] !== 10) return undefined;
+      const start = size > 1 ? buf.lastIndexOf(10, size - 2) : -1;
+      if (start >= 0 || size === offset) return orderOf(buf.toString('utf-8', start + 1, size - 1));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** The complete lines of `buf`, each with the position just after it. */
+function* lines(buf: Buffer): Generator<{ start: number; end: number; text: string }> {
+  for (let start = 0, at = buf.indexOf(10); at >= 0; start = at + 1, at = buf.indexOf(10, start)) {
+    yield { start, end: at + 1, text: buf.toString('utf-8', start, at) };
+  }
+}
+
+/** Where the first event after number `order` starts; else the end of the last complete line. */
+function placeAfter(chat: string, order: number): number {
+  let end = 0;
+  for (const line of lines(fs.readFileSync(chat))) {
+    const found = orderOf(line.text);
+    if (found !== undefined && found > order) return line.start;
+    end = line.end;
+  }
+  return end;
+}
+
+/** The numbers at the places of the last read of each file, for the marks saved after it. */
+const readPlaces = new Map<string, Map<number, number>>();
+
+/** Call after the lines from `from` to `to` were read, before the file can change. */
+export function rememberPlaces(chat: string, from: number, to: number): void {
+  const places = new Map<number, number>();
+  try {
+    const before = orderAt(chat, from);
+    if (before !== undefined) places.set(from, before);
+    const fd = fs.openSync(chat, 'r');
+    try {
+      const buf = Buffer.alloc(Math.max(0, to - from));
+      fs.readSync(fd, buf, 0, buf.length, from);
+      for (const line of lines(buf)) {
+        const order = orderOf(line.text);
+        if (order !== undefined) places.set(from + line.end, order);
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    // The next updateMarks takes the number from the file.
+  }
+  readPlaces.set(chat, places);
 }
 
 /** Write the marks. False when they are not on disk now. `mayWrite` is the holder's `lock.isMine`. */
@@ -204,6 +290,12 @@ export function writeCaptureState(
   log: CaptureLog,
   mayWrite: () => boolean = () => true,
 ): boolean {
+  for (const [chat, mark] of Object.entries(state as Record<string, CaptureMark>)) {
+    const places = readPlaces.get(chat);
+    if (!places || !isObject(mark)) continue;
+    mark.seq ??= places.get(mark.offset);
+    if (mark.waiting) mark.waiting.endSeq ??= places.get(mark.waiting.end);
+  }
   try {
     fs.mkdirSync(path.dirname(stateFile), { recursive: true });
     return writePrivateFile(stateFile, JSON.stringify(state, null, 2), mayWrite);
@@ -213,25 +305,35 @@ export function writeCaptureState(
   }
 }
 
+/** State files that could not be read at the last try. */
+const unreadable = new Set<string>();
+
 /**
- * The stored marks, read once by the program that took the lock. Entries of
- * another shape are left out, and a file that cannot be read gives none:
- * `updateMarks` then puts an old chat at its end.
+ * The stored marks, read once by the program that took the lock. Undefined when
+ * the file cannot be read now: a program without the lock may be writing it, so
+ * try at the next poll. A file that is unreadable twice counts as damaged and
+ * gives no marks; `updateMarks` then puts an old chat at its end. Entries of
+ * another shape are left out.
  */
-export function readCaptureState<T extends Record<string, CaptureMark>>(stateFile: string, log: CaptureLog): T {
-  let parsed: unknown;
-  for (let attempt = 1; ; attempt++) {
-    try {
-      if ((fs.statSync(stateFile).mode & 0o077) !== 0) fs.chmodSync(stateFile, 0o600);
-      parsed = JSON.parse(fs.readFileSync(stateFile, 'utf-8'));
-      break;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return {} as T;
-      if (attempt > 1) break;
-      // A program without the lock may be writing it just now.
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+export function readCaptureState<T extends Record<string, CaptureMark>>(stateFile: string, log: CaptureLog): T | undefined {
+  try {
+    if ((fs.statSync(stateFile).mode & 0o077) !== 0) fs.chmodSync(stateFile, 0o600);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      log.warn('extractd: the state file could not be made private');
     }
   }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fs.readFileSync(stateFile, 'utf-8'));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return {} as T;
+    if (!unreadable.has(stateFile)) {
+      unreadable.add(stateFile);
+      return undefined;
+    }
+  }
+  unreadable.delete(stateFile);
 
   const whole = isObject(parsed);
   const entries = whole ? Object.entries(parsed as Record<string, unknown>) : [];
@@ -245,8 +347,8 @@ export function readCaptureState<T extends Record<string, CaptureMark>>(stateFil
 const FIRST_LINE_MAX = 256 * 1024;
 
 /**
- * When the chat began: the `ts` of its first line, else the birth of the file.
- * Undefined while the first line is not complete.
+ * When the chat began: the `ts` of its first line. Undefined while that line is
+ * not complete; -1 when it gives no time, so nothing proves the chat is new.
  */
 function beganAt(chat: string, stat: fs.Stats): number | undefined {
   const fd = fs.openSync(chat, 'r');
@@ -254,41 +356,65 @@ function beganAt(chat: string, stat: fs.Stats): number | undefined {
     const head = Buffer.alloc(Math.min(stat.size, FIRST_LINE_MAX));
     const read = fs.readSync(fd, head, 0, head.length, 0);
     const end = head.subarray(0, read).indexOf(10);
-    if (end === -1) return stat.size < FIRST_LINE_MAX ? undefined : stat.birthtimeMs;
+    if (end === -1) return stat.size < FIRST_LINE_MAX ? undefined : -1;
     try {
       const ts = Date.parse((JSON.parse(head.toString('utf-8', 0, end)) as { ts?: string }).ts ?? '');
-      if (Number.isFinite(ts)) return ts;
+      return Number.isFinite(ts) ? ts : -1;
     } catch {
-      // Not an event line: the file's own time decides.
+      return -1;
     }
-    return stat.birthtimeMs;
   } finally {
     fs.closeSync(fd);
   }
+}
+
+/** Move a mark of a file that was cut at the front to the same place in the text. True when it moved. */
+function follow(chat: string, mark: CaptureMark): boolean {
+  let moved = false;
+  if (mark.seq !== undefined && orderAt(chat, mark.offset) !== mark.seq) {
+    mark.offset = placeAfter(chat, mark.seq);
+    moved = true;
+  }
+  const waiting = mark.waiting;
+  if (waiting?.endSeq !== undefined && orderAt(chat, waiting.end) !== waiting.endSeq) {
+    waiting.end = placeAfter(chat, waiting.endSeq);
+    moved = true;
+  }
+  return moved;
 }
 
 /**
  * Bring the marks up to the chats on disk. A chat without a mark gets position
  * 0 only when it began after `since`, the time this program started to read;
  * any other one starts at its end, so what was said before stays out. A mark
- * behind the end of its file goes to the end. True when a mark changed: save
- * the state then, at once.
+ * of a file that was cut at the front follows its event; one without a number
+ * that is behind the end goes to the end. True when a mark changed: save the
+ * state then, at once. Call for a chat again just before it is read.
  */
 export function updateMarks(state: Record<string, CaptureMark>, chats: string[], since: number): boolean {
   let changed = false;
   for (const chat of chats) {
     try {
       const stat = fs.statSync(chat);
-      const mark = state[chat];
-      if (mark) {
-        if (mark.offset <= stat.size) continue;
-        state[chat] = { offset: stat.size, turnsAccum: 0 };
-      } else {
+      let mark = state[chat];
+      if (!mark) {
         const began = beganAt(chat, stat);
         if (began === undefined) continue;
-        state[chat] = { offset: began >= since ? 0 : stat.size, turnsAccum: 0 };
+        mark = state[chat] = { offset: began > since ? 0 : stat.size, turnsAccum: 0 };
+        changed = true;
+      } else if (follow(chat, mark)) {
+        changed = true;
+      } else if (mark.offset > stat.size) {
+        mark = state[chat] = { offset: stat.size, turnsAccum: 0 };
+        changed = true;
       }
-      changed = true;
+      if (mark.seq === undefined) {
+        const seq = orderAt(chat, mark.offset);
+        if (seq !== undefined) {
+          mark.seq = seq;
+          changed = true;
+        }
+      }
     } catch {
       // Not readable now: no mark, so it is not read; the next poll looks again.
     }
