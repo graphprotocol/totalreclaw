@@ -26,7 +26,8 @@ from totalreclaw.pii import note_turn_completed
 from totalreclaw.relay import RelayWriteQuotaExceeded
 from totalreclaw import userop
 from totalreclaw.userop import NothingSentError, UserOpAmbiguousError, UserOpRevertedError
-from totalreclaw.write_gate import ledger_for, register_writes
+from totalreclaw import write_gate
+from totalreclaw.write_gate import RecentWriteLedger, register_writes
 
 from .fakes.fake_dataedge import _decode
 from .test_forget_sticks_605 import SA, TEST_MNEMONIC, _extract_returning
@@ -1110,24 +1111,30 @@ def test_a_cleaned_summary_loses_earlier_forgotten_facts_too(env, rest, left):
 # -- large registrations, and content outside the text ------------------------
 
 
-def test_waiting_writes_are_not_dropped_by_the_ledger_limit(env):
-    """An import registers hundreds of facts; a forget must still see each one."""
-    state, client, vault = env
-    led = ledger_for(client)
-    facts = register_writes(led, [{"text": f"{PIZZA} {i}"} for i in range(300)])
-    led.claim_send([facts[0]["_write_id"]])  # one group is under way
-    assert len(led.blobs()) == 300
+def test_the_limit_counts_only_stored_writes():
+    now = [0.0]
+    led = RecentWriteLedger(clock=lambda: now[0])
+
+    def tick():
+        now[0] += 2  # the ledger cleans up at most once a second
+        return {i for i, _, _ in led.blobs()}
+
+    waiting = [f["_write_id"] for f in register_writes(led, [{"text": str(i)} for i in range(2500)])]
+    led.claim_send(waiting[:15])
+    assert tick() == set(waiting), "waiting or under way must stay"
+    for i in range(write_gate.BLOB_MAX_ENTRIES + 40):
+        led.record_blob(f"s{i}", "{}")
+    left = tick()
+    assert set(waiting) <= left and len(left) == 2500 + write_gate.BLOB_MAX_ENTRIES
+    assert "s39" not in left and "s40" in left, "the oldest stored ones go first"
+    now[0] += write_gate.LEDGER_TTL_SECONDS + 1
+    assert tick() == set(waiting[15:]), "stored and claimed ones expire, waiting ones stay a day"
+    now[0] += write_gate.UNSENT_TTL_SECONDS
+    assert tick() == set()
 
 
-def test_stored_writes_stay_known_past_the_entry_limit(env):
-    state, client, vault = env
-    led = ledger_for(client)
-    for i in range(300):
-        led.record_blob(f"id-{i}", "{}")
-    assert len(led.blobs()) == 300
-
-
-def test_a_registered_write_keeps_its_reasoning_and_entities(env):
+@pytest.mark.parametrize("where", ["reasoning", "entities"])
+def test_a_registered_write_keeps_its_reasoning_and_entities(env, where):
     """The content may be only there: the forget has to be able to stop it."""
     state, client, vault = env
     target = vault.add(SCUBA)
@@ -1141,8 +1148,9 @@ def test_a_registered_write_keeps_its_reasoning_and_entities(env):
         return await vault.send_batch(**kw)
 
     facts = [{"text": f"{PIZZA} number {i}"} for i in range(5)] + [
-        {"text": "User booked a trip to Egypt", "reasoning": SCUBA,
-         "entities": [{"name": "Egypt", "type": "place"}]}]
+        {"text": "User booked a trip to Egypt", **(
+            {"reasoning": SCUBA} if where == "reasoning"
+            else {"entities": [{"name": SCUBA, "type": "place"}]})}]
     with patch("totalreclaw.operations.build_and_send_userop_batch", new=send), \
             patch("totalreclaw.client.MAX_BATCH_GROUP_COUNT", 5):
         run_sync(client.remember_batch(facts))
