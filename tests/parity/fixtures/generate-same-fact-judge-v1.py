@@ -592,6 +592,42 @@ rf("decided_forget_request_passes_through", PF_DECIDED_REQUEST, [])
 rf("decided_none_passes_through", PF_DECIDED_NONE, [])
 
 
+# ---------------------------------------------------------------------------
+# Second question about an UPDATE verdict
+# ---------------------------------------------------------------------------
+UPDATE_CHECK_SYSTEM = "You check a deletion in a personal memory. Answer with JSON only."
+UPDATE_CHECK_USER = """A personal memory about one user is about to delete the STORED fact, because the NEW fact is meant to replace it.
+
+CHANGED: NEW gives the newer state of the thing STORED is about: it changed, ended, moved, was replaced, decided, done or cancelled. STORED is out of date, even if it has details that NEW does not repeat.
+COVERED: NEW repeats the point of STORED, in other words or with more detail.
+SEPARATE: STORED and NEW are two different facts, events, plans, items, people or interests, and both can be true. Deleting STORED would lose a fact.
+
+STORED: %s
+NEW: %s
+
+Which one holds? Reply {"check": "<one of CHANGED|COVERED|SEPARATE>"}."""
+
+# (reply, expected), by hand.
+UPDATE_CHECK_REPLIES = [
+    ('{"check": "CHANGED"}', "CHANGED"),
+    ('{"check": "COVERED"}', "COVERED"),
+    ('{"check": "SEPARATE"}', "SEPARATE"),
+    ('{"check": " separate. ", "why": "two trips"}', "SEPARATE"),
+    ('```json\n{"check": "SEPARATE"}\n```', "SEPARATE"),
+    ('<think>Two trips, SEPARATE?</think>{"check": "CHANGED"}', "CHANGED"),
+    ("", None),
+    ("SEPARATE", None),
+    ('"SEPARATE"', None),
+    ('["SEPARATE"]', None),
+    ('{"check": null}', None),
+    ('{"check": "RELATED"}', None),
+    ('{"check": "CHANGED|COVERED|SEPARATE"}', None),
+    ('{"relation": "SEPARATE"}', None),
+    ('<think>{"check": "SEPARATE"}', None),
+    ('{"check": "SEPARATE"', None),
+]
+
+
 def main() -> None:
     prompt = []
     for name, ex, ca in PROMPT_CASES:
@@ -646,6 +682,14 @@ def main() -> None:
         "eval_pair": eval_pair,
         "prompt": prompt,
         "parse": parse,
+        "update_check": {
+            "prompt": [
+                {"name": name, "existing": ex, "candidate": ca, "system": UPDATE_CHECK_SYSTEM,
+                 "user": UPDATE_CHECK_USER % (single_line(ex), single_line(ca))}
+                for name, ex, ca in PROMPT_CASES
+            ],
+            "parse": [{"raw": raw, "expected": want} for raw, want in UPDATE_CHECK_REPLIES],
+        },
         "plan_write": plan_write,
         "resolve_write": resolve_write,
         "plan_forget": plan_forget,

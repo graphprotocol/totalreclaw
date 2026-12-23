@@ -52,6 +52,16 @@ pub(crate) fn py_get_extraction_system_prompt() -> &'static str {
     crate::prompts::get_extraction_system_prompt()
 }
 
+/// The line that tells the extraction LLM when the conversation took place.
+///
+/// ``date``: ``YYYY-MM-DD``, the user's local date when the messages were said.
+/// Returns ``""`` for anything else.
+#[pyfunction]
+#[pyo3(name = "conversation_date_note")]
+pub(crate) fn py_conversation_date_note(date: &str) -> String {
+    crate::prompts::conversation_date_note(date)
+}
+
 /// Get the canonical v1 compaction system prompt.
 ///
 /// Used on the pre-compaction surface (importance floor 5, not 6).
@@ -329,6 +339,21 @@ pub(crate) fn py_judge_prompt(existing: &pyo3::Bound<'_, pyo3::types::PyString>,
 pub(crate) fn py_parse_judge_answer(raw: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<String> {
     let raw = &*crate::python::lossy(raw);
     crate::same_fact_judge::parse_judge_answer_json(raw).map_err(to_pyerr)
+}
+
+/// The second question about an ``UPDATE`` verdict: JSON ``{"system", "user"}``.
+#[pyfunction]
+#[pyo3(name = "update_check_prompt")]
+pub(crate) fn py_update_check_prompt(existing: &str, candidate: &str) -> PyResult<String> {
+    crate::same_fact_judge::update_check_prompt_json(existing, candidate).map_err(to_pyerr)
+}
+
+/// Parse its reply. Returns JSON: ``"CHANGED"``, ``"COVERED"``, ``"SEPARATE"``
+/// or ``null``.
+#[pyfunction]
+#[pyo3(name = "parse_update_check")]
+pub(crate) fn py_parse_update_check(raw: &str) -> PyResult<String> {
+    crate::same_fact_judge::parse_update_check_json(raw).map_err(to_pyerr)
 }
 
 /// Pick the pairs the LLM should judge for a new fact (auto mode).

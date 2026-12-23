@@ -454,7 +454,7 @@ export const PAIR_PAGE_SCRIPT: string = `
   }
 
   // ---------- Crypto shims: prefer WebCrypto; fall back to JS path ----------
-  // WebCrypto's x25519 + HKDF + AES-GCM availability is Safari 17+ and
+  // WebCrypto's x25519 + HKDF + AES-GCM availability is Safari 17.2+ and
   // modern Chromium 133+ / Firefox 130+. If absent we render an error
   // — the page is self-contained and we do not bundle any JS crypto shim.
   async function ensureWebCryptoSupport() {
@@ -723,7 +723,7 @@ export const PAIR_PAGE_SCRIPT: string = `
 
     // 2. Ensure WebCrypto supports our ciphers.
     if (!(await ensureWebCryptoSupport())) {
-      render(renderError("Your browser does not support modern cryptographic APIs (X25519). Please update your browser and try again, or use a different device. Supported: Chrome 123+, Firefox 130+, Safari 17+."));
+      render(renderError("Your browser does not support modern cryptographic APIs (X25519). Please update your browser and try again, or use a different device. Supported: Chrome 133+, Firefox 130+, Safari 17.2+."));
       return;
     }
     if (!(await aesGcmSupported())) {

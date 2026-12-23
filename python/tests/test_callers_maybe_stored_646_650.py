@@ -244,8 +244,10 @@ async def test_u39_dead_pending_write_is_stored_again_by_the_mirror(stack):
 
     out = await _remember_tool(client, text, _from_mirror=True, gate_mode="exact_only")
     w.advance(60)
-    assert out.get("stored") is True, out
-    assert [p for p in w.executed_payloads if not p.startswith(b"foreign")] != []
+    # The settle step sends the lost op again, so the mirror does not store a
+    # second copy: it finds the write in the ledger.
+    assert out.get("stored") is False and out.get("match") == "exact", out
+    assert len([p for p in w.executed_payloads if not p.startswith(b"foreign")]) == 1
     assert len(userop.pending_records(SA)) <= 1
 
 
