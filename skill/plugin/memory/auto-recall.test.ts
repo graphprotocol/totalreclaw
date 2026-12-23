@@ -1,3 +1,4 @@
+// scanner-sim: allow (test only; not in the npm package)
 /**
  * Automatic recall through the real `before_prompt_build` handler, against a
  * fake relay (#1016). Uses the public BIP-39 test phrase.

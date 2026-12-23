@@ -1,3 +1,4 @@
+// scanner-sim: allow (test only; not in the npm package)
 /** The registered `before_prompt_build` handler, loaded from the real plugin (#1016). */
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';

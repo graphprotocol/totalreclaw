@@ -1,3 +1,4 @@
+// scanner-sim: allow (test only; not in the npm package)
 /**
  * The build runs `tsc --noCheck`, so a name that is used but not imported
  * ships and throws at run time. Automatic recall was broken that way (#1016).
