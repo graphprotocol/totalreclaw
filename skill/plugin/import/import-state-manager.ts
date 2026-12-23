@@ -6,6 +6,7 @@
  * or remote-request imports here.
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -64,7 +65,15 @@ export function getImportStatePath(importId: string): string {
 export function writeImportState(state: ImportState): void {
   fs.mkdirSync(IMPORT_STATE_DIR, { recursive: true });
   state.last_updated = new Date().toISOString();
-  fs.writeFileSync(getImportStatePath(state.import_id), JSON.stringify(state, null, 2), 'utf-8');
+  // Temporary file and rename: a crash never leaves half a file.
+  const target = getImportStatePath(state.import_id);
+  const tmp = `${target}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf-8');
+  try {
+    fs.renameSync(tmp, target);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
 }
 
 export function readImportState(importId: string): ImportState | null {
@@ -74,6 +83,119 @@ export function readImportState(importId: string): ImportState | null {
   } catch {
     return null;
   }
+}
+
+// ---------------------------------------------------------------------------
+// One running copy per import (#970)
+// ---------------------------------------------------------------------------
+// The claim is the file `<id>.claim.<n>` next to the state file. It holds the
+// owner's process id; its modification time is the last refresh. Creating it
+// with 'wx' lets exactly one process win each <n>.
+
+const CLAIM_REFRESH_MS = 30_000;
+const CLAIM_STALE_MS = 5 * 60_000;
+/** Claim file to the content this process wrote in it. */
+const heldClaims = new Map<string, string>();
+
+/** The import file as another process (the gateway) can find it. */
+export function absoluteImportPath(filePath: string | undefined): string | undefined {
+  return filePath ? path.resolve(filePath.replace(/^~/, os.homedir())) : undefined;
+}
+
+/** True when an import cannot be resumed because its file is no longer there. */
+export function importFileGone(state: ImportState): boolean {
+  return !!state.file_path && !fs.existsSync(state.file_path);
+}
+
+export interface ImportClaim {
+  /** False once another process has taken the import over. */
+  stillMine(): boolean;
+  release(): void;
+}
+
+/** 'gone' when the file was removed while we read it. */
+function claimState(file: string): 'live' | 'dead' | 'gone' {
+  try {
+    if (Date.now() - fs.statSync(file).mtimeMs > CLAIM_STALE_MS) return 'dead';
+    const pid = Number(fs.readFileSync(file, 'utf-8').split(' ')[0]);
+    if (!Number.isInteger(pid) || pid <= 0) return 'dead';
+    // A restarted gateway can get its old process id back.
+    if (pid === process.pid) return heldClaims.has(file) ? 'live' : 'dead';
+    process.kill(pid, 0);
+    return 'live';
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return 'gone';
+    return code === 'EPERM' ? 'live' : 'dead';
+  }
+}
+
+/** Claim an import. Null when a live copy of it already runs. */
+export function claimImport(importId: string): ImportClaim | null {
+  fs.mkdirSync(IMPORT_STATE_DIR, { recursive: true });
+  const prefix = `${importId}.claim.`;
+  const file = (n: number): string => path.join(IMPORT_STATE_DIR, `${prefix}${n}`);
+  const numbers = (): number[] =>
+    fs.readdirSync(IMPORT_STATE_DIR)
+      .filter((f) => f.startsWith(prefix))
+      .map((f) => Number(f.slice(prefix.length)))
+      .sort((a, b) => a - b);
+  let old = numbers();
+  let last = old[old.length - 1] ?? 0;
+  // The newest claim can be released while we read it: list again.
+  for (let tries = 0; last; tries++) {
+    const state = claimState(file(last));
+    if (state === 'live') return null;
+    if (state === 'dead') break;
+    if (tries === 10) return null;
+    old = numbers();
+    last = old[old.length - 1] ?? 0;
+  }
+  const next = last + 1;
+  const mine = file(next);
+  // Numbers start again after a release, so the content says whose claim it is.
+  const content = `${process.pid} ${crypto.randomUUID()}`;
+  const isMine = (): boolean => {
+    try {
+      return fs.readFileSync(mine, 'utf-8') === content;
+    } catch {
+      return false;
+    }
+  };
+  try {
+    fs.writeFileSync(mine, content, { flag: 'wx' });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return null;
+    throw err;
+  }
+  for (const n of old) fs.rmSync(file(n), { force: true });
+  heldClaims.set(mine, content);
+  const timer = setInterval(() => {
+    if (!isMine()) {
+      clearInterval(timer);
+      return;
+    }
+    try {
+      const now = new Date();
+      fs.utimesSync(mine, now, now);
+    } catch {
+      // Gone: stillMine() reports it.
+    }
+  }, CLAIM_REFRESH_MS);
+  timer.unref?.();
+  return {
+    stillMine: () => {
+      const all = numbers();
+      return all[all.length - 1] === next && isMine();
+    },
+    release: () => {
+      clearInterval(timer);
+      const ours = isMine();
+      // The path can hold a newer claim of this process by now.
+      if (heldClaims.get(mine) === content) heldClaims.delete(mine);
+      if (ours) fs.rmSync(mine, { force: true });
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
