@@ -22,6 +22,17 @@ export const CONFIRM_TOKEN_MAX_LIVE = 32;
 export const PIN_REPLACE_MESSAGE = 'This memory is pinned. Replace it anyway?';
 const CATEGORY = 'pinned_replace';
 
+/** A confirmation counts only after a new message from the user. Unknown reads as not one. */
+function isUserRun(ctx: unknown): boolean {
+  const c = (ctx ?? {}) as { trigger?: unknown; sessionKey?: unknown; inputProvenance?: { kind?: unknown } };
+  const kind = c.inputProvenance?.kind;
+  return (
+    c.trigger === 'user' &&
+    !(typeof c.sessionKey === 'string' && /(^|:)subagent:/i.test(c.sessionKey)) &&
+    (kind === undefined || kind === 'external_user')
+  );
+}
+
 export class ConfirmationStore {
   private tokens = new Map<string, { category: string; issuedAt: number; turn: number; valueHash: Buffer }>();
   private turns = 0;
@@ -46,7 +57,11 @@ export class ConfirmationStore {
     return token;
   }
 
-  /** A user turn started (`before_agent_start`). */
+  /** An agent run started (`before_agent_start`, with its hook context). */
+  noteRun(ctx: unknown): void {
+    if (isUserRun(ctx)) this.noteUserTurn();
+  }
+
   noteUserTurn(): void {
     this.turns++;
   }

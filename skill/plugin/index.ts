@@ -3803,9 +3803,9 @@ const plugin = {
 
     api.on(
       'before_agent_start',
-      async (event: unknown) => {
+      async (event: unknown, ctx: unknown) => {
         try {
-          pinConfirmations.noteUserTurn(); // a forget's yes needs a later turn
+          pinConfirmations.noteRun(ctx);
           // Prevent cleartext leakage from OpenClaw's native memory system.
           ensureMemoryHeader(api.logger);
 
