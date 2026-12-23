@@ -28,6 +28,9 @@ const fixture = JSON.parse(
 for (const c of fixture.neutralize_cases) {
   assert.equal(wasm.neutralizeRecallTags(c.input), c.expected, c.name);
 }
+for (const c of fixture.bad_item_cases) {
+  assert.equal(wasm.wrapRecallContext(c.items_json, BigInt(c.now_unix)), c.wrapped, c.name);
+}
 for (const c of fixture.block_cases) {
   const items = JSON.stringify(c.items);
   const now = BigInt(c.now_unix);
@@ -37,5 +40,5 @@ for (const c of fixture.block_cases) {
 
 console.log(
   `recall-block parity (WASM): ${fixture.neutralize_cases.length} escape cases, ` +
-    `${fixture.block_cases.length} block cases passed`,
+    `${fixture.block_cases.length} block and ${fixture.bad_item_cases.length} bad-item cases passed`,
 );
