@@ -357,7 +357,7 @@ export async function collectCandidatesForEntities(
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      logger.warn(`Contradiction: subgraph query failed for entity "${name}": ${msg}`);
+      logger.warn(`Contradiction: subgraph query failed for one entity: ${msg}`);
       continue;
     }
 
@@ -486,8 +486,8 @@ export function resolveWithCore(input: ResolveWithCoreInput): ResolutionDecision
       TIE_ZONE_SCORE_TOLERANCE,
     );
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    logger.warn(`Contradiction: resolveWithCandidates failed: ${msg}`);
+    const name = err instanceof Error ? err.name : typeof err;
+    logger.warn(`Contradiction: resolveWithCandidates failed: ${name}`);
     return [];
   }
 
@@ -706,8 +706,8 @@ export async function detectAndResolveContradictions(
         }
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      logger.warn(`Contradiction: buildDecisionLogEntries failed, falling back to inline: ${msg}`);
+      const name = err instanceof Error ? err.name : typeof err;
+      logger.warn(`Contradiction: buildDecisionLogEntries failed, falling back to inline: ${name}`);
       await _appendDecisionLogInline(decisions, newClaimId, nowUnixSeconds, mode, logger);
     }
   } else {

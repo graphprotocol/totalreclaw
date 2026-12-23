@@ -71,6 +71,8 @@ import weakref
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
+from ..phrase_account import refused_phrase_of
+
 if TYPE_CHECKING:
     from .state import PluginState
 
@@ -715,6 +717,12 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
                 "automatically, so never save a fact with both. To "
                 "forget, call `totalreclaw_forget` and also remove it from "
                 "the built-in memory if present."
+            )
+        refused = refused_phrase_of(self._state)
+        if refused:  # #926: there is an account; never offer a new one.
+            return (
+                "## TotalReclaw cannot use the stored recovery phrase\n"
+                + refused.tool_message()
             )
         return (
             "## TotalReclaw setup pending\n"
