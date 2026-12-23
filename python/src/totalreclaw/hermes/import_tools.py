@@ -500,11 +500,11 @@ def _make_redirect_validator(require_allowlist: bool):
             if require_allowlist:
                 if not _is_allowlisted_export_host(newurl):
                     raise urllib.error.URLError(
-                        f"Redirect to non-allowlisted URL blocked: {newurl}"
+                        f"Redirect to non-allowlisted host blocked: {urlparse(newurl).hostname}"
                     )
             elif urlparse(newurl).scheme != "https":
                 raise urllib.error.URLError(
-                    f"Redirect off https blocked: {newurl}"
+                    f"Redirect off https blocked (host: {urlparse(newurl).hostname})"
                 )
             return super().redirect_request(req, fp, code, msg, headers, newurl)
 
@@ -522,6 +522,10 @@ def _fetch_export_url(url: str, *, require_allowlist: bool = True) -> str:
     import tempfile
     import urllib.request
     from urllib.parse import urlparse
+
+    # urllib also opens local files (``file:``), which is not a download.
+    if urlparse(url).scheme not in ("http", "https"):
+        raise ValueError("The URL must start with https:// or http://.")
 
     cap = 500 * 1024 * 1024
     suffix = os.path.splitext(urlparse(url).path)[1] or ".download"
@@ -1055,6 +1059,25 @@ def _spawn_background_import(state, engine, source, file_path, content, import_i
 # ── Import tool handlers ─────────────────────────────────────────────────────
 
 
+def _refused_import_id(value: object) -> Optional[str]:
+    """The error reply for an import id that is not plain. ``None`` and ""
+    are no id; 0, False, [] and {} are refused."""
+    from totalreclaw.import_state import INVALID_IMPORT_ID_MESSAGE, is_plain_import_id
+
+    if value is None or value == "" or is_plain_import_id(value):
+        return None
+    return json.dumps({"error": INVALID_IMPORT_ID_MESSAGE})
+
+
+def _refused_file_path(file_path: object, source: str) -> Optional[str]:
+    """The error reply for a file the import tools do not open."""
+    from totalreclaw.imports.paths import import_path_refusal
+
+    # A ChatGPT export can be an unpacked folder.
+    refusal = import_path_refusal(file_path, export_folder=source == "chatgpt")
+    return json.dumps({"error": refusal}) if refusal else None
+
+
 async def import_from(args: dict, state: "PluginState", **kwargs) -> str:
     """Import memories from other AI tools (Gemini, ChatGPT, Claude, Mem0, etc.)."""
     _tools = _dispatch_module()
@@ -1067,6 +1090,9 @@ async def import_from(args: dict, state: "PluginState", **kwargs) -> str:
     content = args.get("content")
     dry_run = args.get("dry_run", False)
     resume_id = args.get("resume_id")
+    refused = _refused_import_id(resume_id) or _refused_file_path(file_path, source)
+    if refused:
+        return refused
     url = args.get("url")
     url_confirmed = bool(args.get("url_confirmed", False))
 
@@ -1173,6 +1199,10 @@ async def import_batch(args: dict, state: "PluginState", **kwargs) -> str:
     offset = args.get("offset", 0)
     batch_size = args.get("batch_size", 25)
 
+    refused = _refused_import_id(args.get("import_id")) or _refused_file_path(file_path, source)
+    if refused:
+        return refused
+
     if not source:
         return json.dumps({"error": "No source specified"})
 
@@ -1257,6 +1287,9 @@ async def import_status(args: dict, state: "PluginState", **kwargs) -> str:
     )
 
     import_id = args.get("import_id")
+    refused_id = _refused_import_id(import_id)
+    if refused_id:
+        return refused_id
 
     if import_id:
         s = read_import_state(import_id)
@@ -1364,6 +1397,9 @@ async def import_abort(args: dict, state: "PluginState", **kwargs) -> str:
     from totalreclaw.import_state import read_import_state
 
     import_id = args.get("import_id")
+    refused_id = _refused_import_id(import_id)
+    if refused_id:
+        return refused_id
     if not import_id:
         return json.dumps({"error": "import_id is required"})
 

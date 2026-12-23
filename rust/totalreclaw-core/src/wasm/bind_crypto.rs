@@ -190,7 +190,8 @@ impl WasmBlindIndexer {
 #[wasm_bindgen(js_name = "sortDedupTags")]
 pub fn wasm_sort_dedup_tags(tags: JsValue) -> Result<JsValue, JsError> {
     let tags: Vec<String> =
-        serde_wasm_bindgen::from_value(tags).map_err(|e| JsError::new(&e.to_string()))?;
+        serde_wasm_bindgen::from_value(tags)
+            .map_err(|_| JsError::new("tags must be an array of strings"))?;
     serde_wasm_bindgen::to_value(&blind::sort_dedup_tags(tags))
         .map_err(|e| JsError::new(&e.to_string()))
 }
