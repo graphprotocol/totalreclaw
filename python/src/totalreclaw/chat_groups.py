@@ -176,55 +176,130 @@ def seen_path() -> Path:
     return _state_dir() / SEEN_FILENAME
 
 
-def _read(path: Path, key: str) -> dict:
-    """The file, with a list under *key*. Missing file: an empty list. Anything
-    else raises ``ValueError`` or ``OSError``."""
+def _read(path: Path, key: str, *, optional: bool = False) -> dict:
+    """The file, with a list under *key*. Missing file, or *optional* and no
+    such key: an empty list. Anything else raises ``ValueError`` or ``OSError``."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {key: []}
+    if optional and isinstance(data, dict):
+        data.setdefault(key, [])
     if not isinstance(data, dict) or not isinstance(data.get(key), list):
         raise ValueError(f"{path.name} has no list {key!r}")
     return data
 
 
+_broken_logged = False
+
+
+def _settings() -> Optional[dict]:
+    """``groups.json``, or ``None`` when it is there but cannot be read. Then no
+    group is allowed, but nothing that waits is given up either: an editor that
+    is saving, or a comma too many, is not the owner's "no"."""
+    global _broken_logged
+    try:
+        data = _read(groups_path(), "allowed", optional=True)
+    except (OSError, ValueError, RecursionError) as exc:
+        if not _broken_logged:
+            _broken_logged = True
+            logger.warning(
+                "TotalReclaw: %s cannot be read (%s); memory is off in all groups until it can. What waits is kept",
+                GROUPS_FILENAME, type(exc).__name__)
+        return None
+    _broken_logged = False
+    return data
+
+
+def _allowed_in(data: Optional[dict]) -> frozenset:
+    return frozenset(_clean(e) for e in (data or {}).get("allowed", []) if isinstance(e, str) and e.strip())
+
+
 def allowed_groups() -> frozenset:
     """The ids the owner allowed. Empty when the file is missing or unreadable."""
-    try:
-        entries = _read(groups_path(), "allowed")["allowed"]
-    except (OSError, ValueError, RecursionError) as exc:
-        logger.warning("TotalReclaw: %s cannot be read (%s); memory is off in all groups", GROUPS_FILENAME, type(exc).__name__)
-        return frozenset()
-    return frozenset(_clean(e) for e in entries if isinstance(e, str) and e.strip())
+    return _allowed_in(_settings())
 
 
 def jobs_allowed() -> bool:
     """The owner's switch ``"jobs": true`` for work that no chat stands behind."""
-    try:
-        return _read(groups_path(), "allowed").get("jobs") is True
-    except (OSError, ValueError, RecursionError):
-        return False
+    return (_settings() or {}).get("jobs") is True
 
 
 def is_allowed(gid: Optional[str]) -> bool:
     return bool(gid) and gid in allowed_groups()
 
 
+# --- text that waits ---------------------------------------------------------
+# A message from a group carries ``groups``: the id of each group it belongs to
+# and when it was said (ms since 1970; ``None``: not known; 0: while memory was
+# off in that chat). A message of a
+# direct chat carries nothing. So do facts and summaries that wait for a retry.
+
 #: The groups whose messages the running extraction or summary reads. What a
 #: retry queue keeps from it carries them (``agent.pending_store``).
-GROUPS_IN_WORK: contextvars.ContextVar = contextvars.ContextVar("totalreclaw_groups_in_work", default=())
+GROUPS_IN_WORK: contextvars.ContextVar = contextvars.ContextVar("totalreclaw_groups_in_work", default=None)
 
 
-def groups_of(messages: Iterable[Any]) -> tuple:
-    """The groups these messages come from. A direct chat's message has none."""
-    return tuple(sorted({
-        m["group"] for m in messages if isinstance(m, dict) and isinstance(m.get("group"), str)
-    }))
+def said_after(at: Any, since: Any) -> bool:
+    """Text counts only if memory was on in its chat when it was said. *since*
+    is when the owner allowed the group; without it there is no limit. Text
+    without a time counts as older."""
+    if at == 0:
+        return False
+    if not isinstance(since, (int, float)) or not since:
+        return True
+    return isinstance(at, (int, float)) and at > since
 
 
-def all_allowed(gids: Any) -> bool:
-    """True when every group in *gids* is allowed now, and when there is none."""
-    return not gids or (isinstance(gids, (list, tuple)) and set(map(str, gids)) <= allowed_groups())
+def may_use(groups: Any) -> Optional[bool]:
+    """May text of these groups be read and stored now? ``None``: the file
+    cannot be read, so keep the text and ask again later."""
+    if not groups:
+        return True
+    data = _settings()
+    if data is None:
+        return None
+    if not isinstance(groups, dict):
+        return False
+    allowed, since = _allowed_in(data), data.get("since")
+    since = since if isinstance(since, dict) else {}
+    return all(g in allowed and said_after(at, since.get(g)) for g, at in groups.items())
+
+
+def screen(items: Iterable[Any]) -> Optional[list]:
+    """*items* (messages, or entries of a queue) without those of a group that
+    is not allowed now. ``None`` when that is not known for one of them."""
+    kept = []
+    for item in items:
+        use = may_use(item.get("groups")) if isinstance(item, dict) else True
+        if use is None:
+            return None
+        if use:
+            kept.append(item)
+    return kept
+
+
+def groups_of(messages: Iterable[Any]) -> dict:
+    """The groups these messages come from, each with the earliest time."""
+    out: dict = {}
+    for m in messages:
+        groups = m.get("groups") if isinstance(m, dict) else None
+        for g, at in (groups if isinstance(groups, dict) else {}).items():
+            out[g] = at if g not in out else None if None in (at, out[g]) else min(at, out[g])
+    return out
+
+
+#: Hermes puts earlier messages of the channel in front of the new one.
+_BEFORE_NEW_TEXT = ("\n[New message]\n", "\n[Current addressed message - answer only this unless it explicitly asks "
+                    "you to use the observed context]\n")
+
+
+def new_text(text: Any) -> Any:
+    """The new message only, without what was said in the group before it."""
+    if isinstance(text, str):
+        for marker in _BEFORE_NEW_TEXT:
+            text = text.rpartition(marker)[2]
+    return text
 
 
 def _write_json(path: Path, data: dict) -> None:

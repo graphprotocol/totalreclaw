@@ -150,3 +150,49 @@ def test_an_old_lock_was_left_by_a_crash(folder):
     cg.note_seen("telegram:-1", "Family")
     assert len(cg.seen_groups()) == 1
     assert sorted(p.name for p in folder.iterdir()) == ["groups-seen.json"]
+
+
+# --- when it was said -------------------------------------------------------
+
+
+@pytest.mark.parametrize("since, at, read", [
+    (0, None, True), (1000, 999, False), (1000, 1000, False), (1000, 1001, True), (1000, None, False),
+    (None, 0, False),  # said while memory was off in that chat
+])
+def test_text_counts_only_when_memory_was_on(folder, since, at, read):
+    """The rows of the shared table's ``readable`` part that Hermes can meet."""
+    (folder / "groups.json").write_text(json.dumps({"allowed": ["a:1"], "since": {"a:1": since}}))
+    assert cg.may_use({"a:1": at}) is read
+    assert cg.may_use({"a:2": at}) is False
+
+
+def test_the_owners_answer(folder):
+    assert cg.may_use(None) is True and cg.may_use({}) is True  # a direct chat
+    assert cg.may_use({"a:1": 5}) is False  # no file: nothing is allowed
+    (folder / "groups.json").write_text('{"allowed": ["a:1", "a:2"], "since": "x"}')
+    assert cg.may_use({"a:1": 5}) is True and cg.may_use(["a:1"]) is False
+    assert cg.may_use({"a:1": 5, "a:3": 5}) is False  # each group counts
+    (folder / "groups.json").write_text("{")
+    assert cg.may_use({"a:1": 5}) is None and cg.may_use(None) is True
+    assert cg.screen([{"content": "direct"}]) == [{"content": "direct"}]
+    assert cg.screen([{"content": "direct"}, {"groups": {"a:1": 5}}]) is None
+
+
+def test_the_earliest_time_counts():
+    messages = [{"groups": {"a:1": 7}}, {"groups": {"a:1": 5, "a:2": 9}}, {"content": "direct"}]
+    assert cg.groups_of(messages) == {"a:1": 5, "a:2": 9}
+    assert cg.groups_of([*messages, {"groups": {"a:1": None}}])["a:1"] is None
+
+
+def test_a_broken_file_is_logged_once(folder, caplog):
+    cg.allowed_groups()  # no file: fine
+    path = folder / "groups.json"
+    for text in ("{", '{"allowed": "a:1"}', "[]"):
+        path.write_text(text)
+        assert cg.allowed_groups() == frozenset() and not cg.jobs_allowed()
+    assert caplog.text.count("cannot be read") == 1
+    path.write_text('{"jobs": true}')
+    assert cg.jobs_allowed() and cg.allowed_groups() == frozenset()
+    path.write_text("{")
+    cg.allowed_groups()
+    assert caplog.text.count("cannot be read") == 2

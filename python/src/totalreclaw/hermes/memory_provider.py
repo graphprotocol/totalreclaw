@@ -72,6 +72,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
 from . import chat_gate
+from ..chat_groups import may_use
 from ..phrase_account import refused_phrase_of
 
 if TYPE_CHECKING:
@@ -823,7 +824,7 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
                 user_content,
                 assistant_content,
                 session_id=session_id,
-                chat_group=chat.group_id,
+                groups=chat_gate.turn_groups(chat, session_id),
             )
         except Exception as exc:  # pragma: no cover — non-fatal per ABC contract
             logger.warning("TotalReclaw MemoryProvider.sync_turn failed: %s", exc)
@@ -937,7 +938,10 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
     ) -> None:
         if action not in _MIRROR_ACTIONS or target not in _MIRROR_TARGETS:
             return
-        if not self._state.is_configured() or not self._memory_allowed():
+        if not self._state.is_configured():
+            return
+        chat = chat_gate.decide(self._chat)
+        if not chat.allowed:
             return
 
         if isinstance(content, dict):
@@ -1002,14 +1006,18 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
                 self._mirror_remove, target, old, exact_previous and bool(previous)
             )
 
-        job = functools.partial(self._mirror_job, action, target, work)
+        job = functools.partial(
+            self._mirror_job, action, target, work, dict.fromkeys(chat.groups, int(time.time() * 1000)))
         if not _MIRROR_WORKER.submit(job):
             logger.warning(
                 "memory mirror: queue full, dropped %s (target=%s)", action, target
             )
 
     @staticmethod
-    def _mirror_job(action: str, target: str, work: Callable[[], Any]) -> None:
+    def _mirror_job(action: str, target: str, work: Callable[[], Any], groups: Optional[dict] = None) -> None:
+        if not may_use(groups):  # the owner blocked the group while the job waited
+            logger.info("memory mirror: a group is no longer allowed; skipped %s (target=%s)", action, target)
+            return
         try:
             work()
         except Exception as exc:

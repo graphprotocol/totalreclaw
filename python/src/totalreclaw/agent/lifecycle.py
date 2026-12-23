@@ -62,7 +62,7 @@ from .write_quota import (
     lookup_write_quota_details,
 )
 from .. import forget_write
-from ..chat_groups import GROUPS_IN_WORK, all_allowed, groups_of
+from ..chat_groups import GROUPS_IN_WORK, groups_of, may_use
 from ..forget_guard import (
     ForgetLedger, check_parts, check_units, is_forget_request, match_forgotten_units,
 )
@@ -1526,7 +1526,7 @@ def _auto_extract_inner(
 
             if fact.action == "DELETE":
                 # Tombstone the old fact — one-at-a-time, no batch needed.
-                if fact.existing_fact_id:
+                if fact.existing_fact_id and may_use(GROUPS_IN_WORK.get()):
                     try:
                         run_sync(client.forget(fact.existing_fact_id))
                     except Exception as fe:
@@ -1638,6 +1638,15 @@ def _auto_extract_inner(
     late_dropped = False
     for chunk_start in range(0, len(pending_store), _LIFECYCLE_MAX_BATCH):
         chunk = pending_store[chunk_start : chunk_start + _LIFECYCLE_MAX_BATCH]
+        # The owner may have blocked the group while this ran.
+        use = may_use(GROUPS_IN_WORK.get())
+        if not use:
+            rest = [fd for (_, _, fd) in pending_store[chunk_start:]]
+            if use is None and not _keep_for_later(client, rest):
+                late_dropped = True  # read these messages again next time
+            elif use is False:
+                logger.info("auto-extract: a group is no longer allowed; %d fact(s) not stored", len(rest))
+            break
         # Check again just before submit, against what was forgotten since the
         # facts were first checked (#934).
         late = [e for e in _entries(forget_ledger) if e.get("id") not in checked_ids]
@@ -2363,23 +2372,18 @@ def drain_pending_stores(
     except Exception as e:
         logger.warning("pending store: cannot read the queue: %s", e)
         return 0
-    blocked = [e for e in entries if not all_allowed(e.get("groups"))]
-    if blocked:
-        logger.info("pending store: a group is no longer allowed; %d of its fact(s) were dropped", len(blocked))
-        entries = [e for e in entries if e not in blocked]
-        if not entries:
-            queue.finish(blocked)
-        # Otherwise they go with the others: one claim covers all of them.
     if not entries:
         return 0
+    taken = entries
     try:
         with queue.holding(entries):
-            stored = _drain_entries(state, client, queue, entries)
+            entries = _without_blocked(queue, entries)
+            stored = _drain_entries(state, client, queue, entries) if entries else 0
     except Exception as e:  # incl. InterpreterShutdownError before any write
         logger.warning("pending store: drain failed before writing (%s); facts kept", e)
         queue.put_back(entries)
         return 0
-    queue.finish(entries)  # what was not put back is stored or dropped
+    queue.finish(taken)  # what was not put back is stored or dropped
     return stored
 
 
@@ -2631,6 +2635,30 @@ def _tombstone_replaced_fact(
     return bool(written)  # False: not written; ``forget_fact`` logged why
 
 
+def _keep_for_later(client, facts: list[dict]) -> bool:
+    """Queue *facts* of a group while the owner's list cannot be read."""
+    queue = _pending_store(client)
+    if queue is None:
+        return False
+    logger.info("the list of allowed groups cannot be read; %d fact(s) are queued", len(facts))
+    queue.add(facts, reason="groups_unreadable")
+    return True
+
+
+def _without_blocked(queue: PendingStoreQueue, entries: list[dict]) -> list[dict]:
+    """The *entries* that may be stored now. Those of a group that is not
+    allowed any more are left out, so the caller's ``finish`` removes them;
+    while the owner's list cannot be read they go back."""
+    use = [may_use(e.get("groups")) for e in entries]
+    held = [e for e, u in zip(entries, use) if u is None]
+    blocked = sum(u is False for u in use)
+    if held:
+        queue.put_back(held)
+    if blocked:
+        logger.info("pending store: a group is no longer allowed; %d of its fact(s) were dropped", blocked)
+    return [e for e, u in zip(entries, use) if u]
+
+
 def _drain_entries(state: "AgentState", client, queue: PendingStoreQueue, entries: list[dict]) -> int:
     # #646/#650: settle the account's earlier writes first, so a ledger entry
     # for a dead op cannot hide a fact that was never stored, and resolve any
@@ -2752,6 +2780,8 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
     # Directly before the submit: nothing the user forgot (#934). Queued
     # Crystals were cleaned above.
     kept, _ = forget_write.screen_writes(to_store, _entries(ledger), clean=False)
+    ids = {id(e) for e in _without_blocked(queue, [to_store_entries[i] for i, _ in kept])}
+    kept = [(i, fact) for i, fact in kept if id(to_store_entries[i]) in ids]
     to_store = [fact for _, fact in kept]
     to_store_entries = [to_store_entries[i] for i, _ in kept]
     to_store_old = [to_store_old[i] for i, _ in kept]
@@ -3099,6 +3129,15 @@ def session_debrief(
             )[0]:
                 if skip_reasons is not None:
                     skip_reasons.append("forgotten")
+                return stored_fact_ids
+            use = may_use(GROUPS_IN_WORK.get())
+            if not use:
+                if use is None:
+                    _keep_for_later(client, [{"text": crystal.narrative, **fields}])
+                else:
+                    logger.info("Session Crystal: a group is no longer allowed; not stored")
+                if skip_reasons is not None:
+                    skip_reasons.append("group")
                 return stored_fact_ids
             try:
                 fact_id = run_sync(
