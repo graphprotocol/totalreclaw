@@ -88,5 +88,24 @@ for (const expected of [
 }
 assert.ok(flushWorkspaces({ home: at('home'), stateDir: at('nowhere'), cfg: undefined }).length > 0);
 
+// A named profile: the state folder is elsewhere, the workspace is under ~/.openclaw.
+fs.mkdirSync(at('home', '.openclaw', 'workspace-research'), { recursive: true });
+assert.ok(
+  flushWorkspaces({ home: at('home'), stateDir: at('home', '.openclaw-research'), cfg: {} })
+    .includes(at('home', '.openclaw', 'workspace-research')),
+  'the workspace of a named profile',
+);
+
+// An odd config must not stop the clean-up.
+const odd = {
+  agents: {
+    defaults: { workspace: 5 },
+    list: [null, 'x', { id: 7, workspace: {} }, { workspace: at('fine') }],
+    entries: { x: null },
+  },
+};
+assert.ok(flushWorkspaces({ home: at('home'), stateDir: at('oc'), cfg: odd }).includes(at('fine')));
+assert.ok(flushWorkspaces({ home: at('home'), stateDir: at('oc'), cfg: { agents: { list: 'x', entries: 3 } } }).length > 0);
+
 fs.rmSync(root, { recursive: true, force: true });
 console.log('old-flush-files.test OK');

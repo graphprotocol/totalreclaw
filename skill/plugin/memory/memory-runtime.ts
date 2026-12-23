@@ -51,8 +51,7 @@
  *     vault, plus the Hermes-grade extras (quota + pinned). The real
  *     quota/pinned binding happens in Task 2.7's `buildRecallDeps`.
  *   - Task 2.5: `buildFlushPlan` — the `flushPlanResolver`. It returns null
- *     (#1025): no flush turn runs. Capture is done by the lifecycle hooks and
- *     the trajectory poller.
+ *     (#1025): no flush turn runs. The extraction every 3 turns saves.
  */
 
 // ---------------------------------------------------------------------------
@@ -579,8 +578,9 @@ export function buildPromptSection(
 // The resolver stays registered. Without one, OpenClaw takes the resolver of
 // its built-in memory plugin, which writes readable notes to `memory/`.
 //
-// Capture does not depend on it: the lifecycle hooks and the trajectory poller
-// do the extraction.
+// Saving does not depend on it: the extraction every 3 turns does that. Most
+// compactions, automatic ones too, give `before_compaction` no messages, so it
+// saves nothing then (#1056).
 
 /** Signature of memory-core's `MemoryFlushPlanResolver`; TR's plan is always null. */
 export type MemoryFlushPlanResolver = (params: { cfg?: unknown; nowMs?: number }) => null;

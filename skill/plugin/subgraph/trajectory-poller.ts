@@ -22,7 +22,8 @@
  *   ~/.totalreclaw/extract-state.json so we never re-process lines.
  *
  * Capture strategy:
- *   This poller and the lifecycle hooks do the capture. There is no
+ *   The lifecycle hooks do the capture, and this poller where OpenClaw
+ *   writes trajectory files. There is no
  *   flush-driven path: the plugin's `flushPlanResolver` returns null
  *   (#1025), so OpenClaw runs no flush turn.
  *

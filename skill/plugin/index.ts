@@ -2967,6 +2967,18 @@ const plugin = {
       id: 'totalreclaw',
       start: () => {
         api.logger.info('TotalReclaw plugin loaded');
+        // Older releases had OpenClaw write readable flush files (#1025). They
+        // are kept, made private, and named once in the gateway log.
+        try {
+          tidyOldFlushFiles({
+            workspaces: flushWorkspaces({ home: CONFIG.home, ...openclawDirs(), cfg: api.config }),
+            noticePath: nodePath.join(CONFIG.home, '.totalreclaw', 'old-flush-files-told'),
+            log: (line) => api.logger.warn(`TotalReclaw: ${line}`),
+          });
+        } catch (err) {
+          const name = (err as NodeJS.ErrnoException).code ?? (err instanceof Error ? err.name : typeof err);
+          api.logger.warn(`TotalReclaw: old flush files could not be checked (${name})`);
+        }
         // Deferred so that start-up finishes before the restart begins.
         setTimeout(() => {
           const manual = 'Restart the gateway for the patched config to take effect.';
@@ -4574,14 +4586,6 @@ const plugin = {
     // auto-extraction hooks still fire on the message_received / agent_end
     // cadence — they write to the subgraph directly, so memories keep
     // getting captured even if the agent can't read them mid-session.
-    // Older releases had OpenClaw write readable flush files (#1025). Nothing
-    // reads them now; they are kept, made private, and named once.
-    tidyOldFlushFiles({
-      workspaces: flushWorkspaces({ home: CONFIG.home, ...openclawDirs(), cfg: api.config }),
-      noticePath: nodePath.join(CONFIG.home, '.totalreclaw', 'old-flush-files-told'),
-      log: (line) => api.logger.warn(`TotalReclaw: ${line}`),
-    });
-
     try {
       registerNativeMemory(api, buildRecallDeps(api.logger));
       api.logger.info('TotalReclaw: registered native MemoryPluginCapability + memory_search/memory_get/memory_save tools');

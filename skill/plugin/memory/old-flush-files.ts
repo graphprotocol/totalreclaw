@@ -34,25 +34,32 @@ export function flushWorkspaces(opts: {
   const { home, stateDir } = opts;
   const agents = (opts.cfg as LooseConfig | undefined)?.agents;
   const expand = (p: string): string => path.resolve(p.trim().replace(/^~(?=$|\/)/, home));
-  const out = [path.join(home, '.openclaw', 'workspace'), path.join(stateDir, 'workspace')];
+  const openclawDir = path.join(home, '.openclaw');
+  const out = [path.join(openclawDir, 'workspace'), path.join(stateDir, 'workspace')];
   if (opts.workspaceDir) out.push(expand(opts.workspaceDir));
-  try {
-    for (const name of fs.readdirSync(stateDir)) {
-      if (name.startsWith('workspace-')) out.push(path.join(stateDir, name));
+  // A named profile has its workspace in `~/.openclaw`, not in its state folder.
+  for (const dir of new Set([openclawDir, stateDir])) {
+    try {
+      for (const name of fs.readdirSync(dir)) {
+        if (name.startsWith('workspace-')) out.push(path.join(dir, name));
+      }
+    } catch {
+      // No such folder.
     }
-  } catch {
-    // No state folder here.
   }
-  const shared = agents?.defaults?.workspace;
+  const text = (value: unknown): string | undefined => (typeof value === 'string' && value ? value : undefined);
+  const shared = text(agents?.defaults?.workspace);
   if (shared) out.push(expand(shared));
-  const list: LooseAgent[] = [
+  const list: Array<LooseAgent | null | undefined> = [
     ...(Array.isArray(agents?.list) ? agents.list : []),
     ...Object.entries(agents?.entries ?? {}).map(([id, agent]) => ({ ...agent, id })),
   ];
   for (const agent of list) {
-    if (agent.workspace) out.push(expand(agent.workspace));
+    const own = text(agent?.workspace);
+    const id = text(agent?.id);
+    if (own) out.push(expand(own));
     // An agent without its own workspace gets a folder under the shared one.
-    else if (shared && agent.id) out.push(path.join(expand(shared), agent.id));
+    else if (shared && id) out.push(path.join(expand(shared), id));
   }
   return [...new Set(out)];
 }
