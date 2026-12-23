@@ -41,6 +41,8 @@ import sys
 from pathlib import Path
 from typing import Optional, TextIO
 
+from totalreclaw.credential_provider import CredentialsNotKept
+from totalreclaw.phrase_account import account_from_phrase, new_phrase_account
 from totalreclaw.onboarding import (
     CANONICAL_CREDENTIALS_PATH,
     GENERATED_CONFIRMATION,
@@ -149,20 +151,16 @@ def _normalize_phrase(raw: str) -> str:
 def _validate_mnemonic(phrase: str) -> bool:
     """True iff the phrase is a 12-word BIP-39 mnemonic with a valid checksum.
 
-    Uses :meth:`eth_account.Account.from_mnemonic` for the checksum check
-    — it raises ``eth_account.hdaccount.ValidationError`` on bad
-    checksums / unknown words. No new prod dependency needed; the
-    ``eth-account`` package is already in ``pyproject.toml`` for EOA
-    derivation.
+    Uses ``eth_account`` (through :func:`account_from_phrase`) for the
+    checksum check: it refuses bad checksums and unknown words. No new prod
+    dependency needed; the ``eth-account`` package is already in
+    ``pyproject.toml`` for EOA derivation.
     """
     words = phrase.split()
     if len(words) != _MNEMONIC_WORD_COUNT:
         return False
     try:
-        from eth_account import Account
-
-        Account.enable_unaudited_hdwallet_features()
-        Account.from_mnemonic(phrase, account_path="m/44'/60'/0'/0/0")
+        account_from_phrase(phrase)
     except Exception:
         return False
     return True
@@ -176,14 +174,11 @@ def _generate_mnemonic() -> str:
     regardless of whether the user onboards via the CLI or via the
     plugin tool call.
     """
-    from eth_account import Account
-
-    Account.enable_unaudited_hdwallet_features()
-    _acct, mnemonic = Account.create_with_mnemonic()
+    _acct, mnemonic = new_phrase_account()
     return mnemonic.strip()
 
 
-def _write_credentials(credentials_path: Path, mnemonic: str) -> None:
+def _write_credentials(credentials_path: Path, mnemonic: str) -> Optional[Path]:
     """Write credentials.json at mode 0600, keychain-wrapping the mnemonic.
 
     Canonical shape — matches plugin 3.2.0+ and Python 2.2.2+. This is
@@ -195,16 +190,22 @@ def _write_credentials(credentials_path: Path, mnemonic: str) -> None:
     on success; on any failure (kill-switch, headless/container with no
     backend) it returns plaintext ``{"mnemonic": ...}`` unchanged, so
     this path keeps working everywhere and records nothing sensitive.
+
+    Returns where the old file was copied, if it could not be read. Raises
+    ``CredentialsNotKept`` (nothing written) if that copy cannot be made.
     """
+    from totalreclaw.credential_provider import keep_unreadable_credentials
     from totalreclaw.credentials_wrap import wrap_credentials
 
     credentials_path.parent.mkdir(parents=True, exist_ok=True)
+    kept = keep_unreadable_credentials(credentials_path)
     credentials_path.write_text(json.dumps(wrap_credentials({"mnemonic": mnemonic})))
     try:
         credentials_path.chmod(0o600)
     except OSError:
         # Windows / read-only FS — best-effort, user can tighten perms.
         logger.debug("Could not chmod 0600 on %s", credentials_path, exc_info=True)
+    return kept
 
 
 def _try_eager_resolve_scope_address(credentials_path: Path, mnemonic: str, io: _IO) -> None:
@@ -341,10 +342,12 @@ def _run_restore(io: _IO, credentials_path: Path) -> int:
         return 1
 
     try:
-        _write_credentials(credentials_path, phrase)
-    except OSError as e:
+        kept = _write_credentials(credentials_path, phrase)
+    except (OSError, CredentialsNotKept) as e:
         io.write_err(f"\nCould not write credentials file: {e}\n")
         return 2
+    if kept:
+        io.write(f"\nThe old credentials file could not be read. A copy is at {kept}\n")
 
     io.write(
         f"\nAccount restored. Credentials saved to {credentials_path} "
@@ -427,10 +430,12 @@ def _run_generate(io: _IO, credentials_path: Path, emit_phrase: bool = False) ->
 
     # Silent-save path (default): persist without ever showing the phrase.
     try:
-        _write_credentials(credentials_path, mnemonic)
-    except OSError as e:
+        kept = _write_credentials(credentials_path, mnemonic)
+    except (OSError, CredentialsNotKept) as e:
         io.write_err(f"\nCould not write credentials file: {e}\n")
         return 2
+    if kept:
+        io.write(f"\nThe old credentials file could not be read. A copy is at {kept}\n")
 
     io.write("\n" + GENERATED_CONFIRMATION + "\n")
     io.write(

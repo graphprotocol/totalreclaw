@@ -17,7 +17,7 @@
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList};
+use pyo3::types::{PyBytes, PyDict, PyList, PyString};
 
 #[cfg(feature = "managed")]
 use crate::search;
@@ -39,6 +39,25 @@ use crate::kg_ffi::*;
 /// Convert our crate Error to a Python ValueError.
 fn to_pyerr(e: crate::Error) -> PyErr {
     PyValueError::new_err(e.to_string())
+}
+
+/// Read an argument that holds secrets. A Python `str` can hold a lone
+/// surrogate, and PyO3's `&str` extraction then raises a `UnicodeEncodeError`
+/// that carries the whole string. Refuse with a fixed text instead, so nothing
+/// is ever read from replaced text.
+pub(crate) fn secret_str<'a>(text: &'a Bound<'_, PyString>, refusal: &'static str) -> PyResult<&'a str> {
+    text.to_str().map_err(|_| PyValueError::new_err(refusal))
+}
+
+/// [`secret_str`] for a recovery phrase. Every function that derives from a
+/// phrase takes it through here.
+fn phrase_str<'a>(phrase: &'a Bound<'_, PyString>) -> PyResult<&'a str> {
+    secret_str(phrase, "invalid BIP-39 mnemonic: the phrase is not valid Unicode")
+}
+
+/// [`secret_str`] for a bundle's JSON, which holds private keys.
+fn bundle_str<'a>(json: &'a Bound<'_, PyString>) -> PyResult<&'a str> {
+    secret_str(json, "invalid input: the bundle JSON is not valid Unicode")
 }
 
 /// Extract a `[u8; 32]` from a Python `bytes` object.
@@ -100,6 +119,9 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_derive_keys_from_mnemonic_lenient, m)?)?;
     m.add_function(wrap_pyfunction!(py_derive_lsh_seed, m)?)?;
     m.add_function(wrap_pyfunction!(py_compute_auth_key_hash, m)?)?;
+    // Phrase status and canonical form (#926, #944)
+    m.add_function(wrap_pyfunction!(py_phrase_status, m)?)?;
+    m.add_function(wrap_pyfunction!(py_canonical_phrase, m)?)?;
 
     // Encryption
     m.add_function(wrap_pyfunction!(py_encrypt, m)?)?;
@@ -136,6 +158,19 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_match_forgotten, m)?)?;
     m.add_function(wrap_pyfunction!(py_forget_release_ids, m)?)?;
     m.add_function(wrap_pyfunction!(py_is_forget_request, m)?)?;
+
+    // Complete forget (#934).
+    m.add_function(wrap_pyfunction!(py_mentions_forgotten, m)?)?;
+    m.add_function(wrap_pyfunction!(py_is_forgotten_note, m)?)?;
+    m.add_function(wrap_pyfunction!(py_split_units, m)?)?;
+    m.add_function(wrap_pyfunction!(py_check_forgotten_write, m)?)?;
+    m.add_function(wrap_pyfunction!(py_plan_forget_sweep, m)?)?;
+    m.add_function(wrap_pyfunction!(py_row_kind, m)?)?;
+    m.add_function(wrap_pyfunction!(py_row_hits, m)?)?;
+    m.add_function(wrap_pyfunction!(py_rows_hits, m)?)?;
+    m.add_function(wrap_pyfunction!(py_clean_summary, m)?)?;
+    m.add_function(wrap_pyfunction!(py_forget_user_note, m)?)?;
+    m.add_function(wrap_pyfunction!(py_forget_next_step, m)?)?;
 
     // Canonical extraction + compaction system prompts (core 2.2.0 hoist).
     m.add_function(wrap_pyfunction!(py_get_extraction_system_prompt, m)?)?;
@@ -260,6 +295,9 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // Import plan gate (Pro-only on the managed service, #911)
     crate::import_gate::register_python_functions(m)?;
+
+    // Sealed local state files (#945)
+    crate::local_file::register_python_functions(m)?;
 
     // Memory Taxonomy v1 constants + guard
     crate::memory_types::register_python_functions(m)?;

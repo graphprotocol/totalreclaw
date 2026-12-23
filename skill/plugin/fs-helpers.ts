@@ -82,11 +82,15 @@ export type EnsureMemoryHeaderResult = 'created' | 'updated' | 'unchanged' | 'er
  *
  * Behavior:
  *   - If the file exists and already contains the header's marker string
- *     ("TotalReclaw is active"), no-op → returns `'unchanged'`.
+ *     ("TotalReclaw is active"), apply `upgrade` to it. If that changes the
+ *     content, write it → `'updated'`; otherwise `'unchanged'`.
  *   - If the file exists but lacks the marker, prepend the header →
  *     returns `'updated'`.
  *   - If the file (or its parent dir) does not exist, create both and write
  *     just the header → returns `'created'`.
+ *   - Writes are in place, so a symlink, the owner and the mode stay. If the
+ *     file changed after it was read, nothing is written → `'unchanged'`, and
+ *     the next call tries again.
  *   - Any thrown error is swallowed (best-effort hook) → returns `'error'`.
  *
  * The "TotalReclaw is active" marker string is what the caller passed as
@@ -97,14 +101,24 @@ export function ensureMemoryHeaderFile(
   workspace: string,
   header: string,
   markerSubstring: string = 'TotalReclaw is active',
+  upgrade: (content: string) => string = (content) => content,
 ): EnsureMemoryHeaderResult {
   try {
     const memoryMd = path.join(workspace, 'MEMORY.md');
 
     if (fs.existsSync(memoryMd)) {
       const content = fs.readFileSync(memoryMd, 'utf-8');
-      if (content.includes(markerSubstring)) return 'unchanged';
-      fs.writeFileSync(memoryMd, header + content);
+      let next: string;
+      if (content.includes(markerSubstring)) {
+        next = upgrade(content);
+        if (next === content) return 'unchanged';
+      } else {
+        const bom = content.startsWith('\uFEFF') ? '\uFEFF' : '';
+        next = bom + header + content.slice(bom.length);
+      }
+      // Read again just before the write: the user or the agent may have saved.
+      if (fs.readFileSync(memoryMd, 'utf-8') !== content) return 'unchanged';
+      fs.writeFileSync(memoryMd, next);
       return 'updated';
     }
 
