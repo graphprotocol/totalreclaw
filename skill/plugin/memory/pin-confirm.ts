@@ -26,6 +26,8 @@ export class ConfirmationStore {
   private tokens = new Map<string, {
     category: string; issuedAt: number; turn: number; speaker: string | null; valueHash: Buffer;
   }>();
+  /** Values the user confirmed that are not stored yet, with their end of life. */
+  private answered = new Map<string, number>();
   private turns = 0;
   private speaker: string | null = null;
   private lastTurn = new Map<string, number>();
@@ -36,6 +38,26 @@ export class ConfirmationStore {
   private hash(text: string | undefined): Buffer {
     const normalized = String(text ?? '').normalize('NFKC').toLowerCase().split(/\s+/).filter(Boolean).join(' ');
     return createHmac('sha256', this.salt).update(normalized, 'utf8').digest();
+  }
+
+  /**
+   * A yes stays until the value is stored, so that a second question on the same
+   * call cannot make the two ask for ever (#1095).
+   */
+  keep(subject: string): void {
+    this.answered.set(this.hash(subject).toString('hex'), this.clock() + CONFIRM_TOKEN_TTL_MS);
+    while (this.answered.size > CONFIRM_TOKEN_MAX_LIVE) {
+      this.answered.delete(this.answered.keys().next().value as string);
+    }
+  }
+
+  isKept(subject: string): boolean {
+    return (this.answered.get(this.hash(subject).toString('hex')) ?? 0) > this.clock();
+  }
+
+  /** The value is stored: its yes is used up. */
+  used(subject: string): void {
+    this.answered.delete(this.hash(subject).toString('hex'));
   }
 
   issue(category: string, subject: string, speaker: string | null = this.speaker): string {

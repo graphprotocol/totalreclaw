@@ -23,17 +23,15 @@
  */
 
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import {
+  ALLOW_SENSITIVE_PARAM, FILTER_ERROR_CATEGORY, checkFields, cleanSummary, fieldsNextStep, memoryDecision, piiDecision,
+  type MemoryFields, type PiiDecision,
+} from './pii-check.js';
 
-/** Tool parameter that overrides a `block` on an explicit remember. */
-export const ALLOW_SENSITIVE_PARAM = 'allow_sensitive';
-/** Category reported when the core filter itself is unavailable or failed. */
-export const FILTER_ERROR_CATEGORY = 'filter_error';
-
-export interface PiiDecision {
-  decision: 'allow' | 'block' | 'flag';
-  category?: string;
-  message?: string;
-}
+export {
+  ALLOW_SENSITIVE_PARAM, FILTER_ERROR_CATEGORY, _setPiiFilterForTests, fieldsNextStep, memoryDecision,
+  parseAllowSensitive, piiDecision, type MemoryFields, type PiiDecision,
+} from './pii-check.js';
 
 /** Shape of the block-and-tell tool result. Key order matches Hermes. */
 export interface SensitiveBlockNotice {
@@ -51,118 +49,6 @@ export const CONFIRM_NEXT_STEP =
   'Relay message to the user and wait for their answer. Only if they confirm ' +
   'in a later message, call totalreclaw_remember again with ' +
   'allow_sensitive=true and this confirm_token.';
-
-/** Added to `next_step` when a field besides the text was blocked. */
-export function fieldsNextStep(fields: string[]): string {
-  return `Sensitive part: ${fields.join(', ')}. Show the user what you sent there, and send it again unchanged.`;
-}
-
-type PiiFilterFn = (text: string) => string;
-
-let _filterOverride: PiiFilterFn | null = null;
-
-/** Test hook: replace the core binding. Pass `null` to restore it. */
-export function _setPiiFilterForTests(fn: PiiFilterFn | null): void {
-  _filterOverride = fn;
-}
-
-function coreFilter(): PiiFilterFn {
-  if (_filterOverride) return _filterOverride;
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const core = require('@totalreclaw/core') as typeof import('@totalreclaw/core');
-  return core.piiFilter;
-}
-
-/** Run the core filter on `text`. Never throws. */
-export function piiDecision(text: string): PiiDecision {
-  try {
-    const raw = JSON.parse(coreFilter()(text)) as Record<string, unknown>;
-    const decision = String(raw.decision);
-    if (decision !== 'allow' && decision !== 'block' && decision !== 'flag') {
-      throw new Error('unknown decision');
-    }
-    return {
-      decision,
-      category: typeof raw.category === 'string' ? raw.category : undefined,
-      message: typeof raw.message === 'string' ? raw.message : undefined,
-    };
-  } catch (err) {
-    console.error(
-      `[pii] pii_filter unavailable (${err instanceof Error ? err.name : 'error'}); ` +
-        `treating text as flag/${FILTER_ERROR_CATEGORY}`,
-    );
-    return { decision: 'flag', category: FILTER_ERROR_CATEGORY };
-  }
-}
-
-/** What is stored with a memory besides its text. */
-export interface MemoryFields {
-  text: string;
-  /** Stored with the fact, so it is checked like the text. */
-  reasoning?: unknown;
-  /** Other free text that is stored, by field name. */
-  others?: Record<string, unknown>;
-  /** A summary's text read together with its list entries, and the filter's answer for it. */
-  withEntries?: { field: string; result: PiiDecision };
-}
-
-interface BlockedField {
-  name: string;
-  field: string;
-  result: PiiDecision;
-}
-
-function checkFields(m: MemoryFields): { decision: PiiDecision; blocked: BlockedField[] } {
-  const results = Object.entries({ text: m.text, reasoning: m.reasoning, ...m.others })
-    .filter((e): e is [string, string] => typeof e[1] === 'string' && e[1] !== '')
-    .map(([name, field]) => ({ name, field, result: piiDecision(field) }));
-  if (typeof m.reasoning === 'string' && m.reasoning) {
-    // The reason is also read next to the text: "PIN code" and "4821".
-    const field = `${m.text}\n${m.reasoning}`;
-    const result = piiDecision(field);
-    if (!results.some((r) => r.result.decision === 'block' && r.result.category === result.category)) {
-      results.push({ name: 'text and reasoning together', field, result });
-    }
-  }
-  if (m.withEntries) {
-    // A summary's text and its entries go into one memory: "PIN code" and "4821".
-    const { field, result } = m.withEntries;
-    if (result.decision === 'block' && !results.some((r) => r.result.decision === 'block' && r.result.category === result.category)) {
-      results.push({ name: 'text and list entries together', field, result });
-    }
-  }
-  const blocked = results.filter((r) => r.result.decision === 'block');
-  if (blocked.length === 0) {
-    const flagged = results.find((r) => r.result.decision !== 'allow')?.result;
-    return { decision: flagged ?? { decision: 'allow' }, blocked };
-  }
-  const each = new Map(blocked.map((b) => [b.result.category, b.result.message]));
-  return {
-    blocked,
-    decision: {
-      decision: 'block',
-      category: [...each.keys()].map(String).join(', '),
-      message: [...each.values()].filter(Boolean).join(' ') || undefined,
-    },
-  };
-}
-
-/**
- * {@link piiDecision} over every free text that is stored with a memory. The
- * strictest decision wins; blocked fields of two categories name both.
- */
-export function memoryDecision(m: MemoryFields): PiiDecision {
-  return checkFields(m).decision;
-}
-
-/**
- * Strict opt-in: only JSON `true` or the string "true" count. A stringly-typed
- * "false" must not override a block.
- */
-export function parseAllowSensitive(value: unknown): boolean {
-  if (value === true) return true;
-  return typeof value === 'string' && value.trim().toLowerCase() === 'true';
-}
 
 // ── Confirmation tokens ──────────────────────────────────────────────────────
 
@@ -353,49 +239,13 @@ export function screenDebrief(
   categories: string[];
   failed: boolean;
 } {
-  let removed = 0;
-  let failed = false;
-  const categories = new Set<string>();
-  const storable = (value: string): boolean => {
-    const result = piiDecision(value);
-    if (result.category === FILTER_ERROR_CATEGORY) failed = true;
-    if (result.decision !== 'allow') categories.add(String(result.category));
-    return result.decision === 'allow';
-  };
-  const cleaned: Record<string, unknown> = {};
-  const entries: string[] = [];
-  for (const [key, value] of Object.entries(metadata)) {
-    if (Array.isArray(value)) {
-      let kept = value.filter((v) => storable(String(v)));
-      // Two harmless entries can hold one value: "PIN code" and "4821".
-      if (kept.length > 1 && !storable(kept.map(String).join('\n'))) kept = [];
-      removed += value.length - kept.length;
-      cleaned[key] = kept;
-      entries.push(...kept.map(String));
-    } else {
-      const id = key === 'session_id' ? piiDecision(String(value)) : undefined;
-      if (id?.decision === 'block') {
-        removed += 1;
-        categories.add(String(id.category));
-      } else {
-        cleaned[key] = value;
-      }
-    }
-  }
-  // Asked once: a second run could fail where the first one found a value.
-  let withEntries: MemoryFields['withEntries'];
-  if (entries.length > 0) {
-    const field = [text, ...entries].join('\n');
-    withEntries = { field, result: piiDecision(field) };
-    // A check that cannot run on it is not a pass.
-    if (withEntries.result.category === FILTER_ERROR_CATEGORY) failed = true;
-  }
+  const { metadata: cleaned, removed, categories, failed, withEntries } = cleanSummary(text, metadata);
   const { notice } = screenExplicit({ text, withEntries }, allowSensitive, confirmToken, store);
   if (notice?.next_step) {
     notice.next_step = notice.next_step.replace('totalreclaw_remember', 'totalreclaw_debrief');
   }
   if (removed > 0) console.error(`[pii] debrief: removed ${removed} sensitive part(s) of a summary`);
-  return { notice, metadata: cleaned, removed, categories: [...categories], failed };
+  return { notice, metadata: cleaned, removed, categories, failed };
 }
 
 /**

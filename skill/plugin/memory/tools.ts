@@ -664,10 +664,15 @@ export function createMemorySaveTool(store: TrMemorySaveFn): AgentToolLike {
           description:
             'Id of a stored memory (from a possible_duplicate result or a memory_search result) that the new text corrects or updates. The new memory is stored and the old one is replaced.',
         },
+        allow_sensitive: {
+          type: 'boolean',
+          description:
+            'Only after a result with blocked="sensitive", and only once the user said yes in a new message.',
+        },
         confirm_token: {
           type: 'string',
           description:
-            'For a pinned memory named by replaces, or a text that restates something forgotten. The first call returns confirmation_required with a message and a confirm_token and changes nothing. Ask the user; only after they said yes, call again with the same arguments and this token.',
+            'For a pinned memory named by replaces, a text that restates something forgotten, or a blocked sensitive text. The first call returns confirmation_required with a message and a confirm_token and changes nothing. Ask the user; only after they said yes, call again with the same arguments and this token.',
         },
       },
       required: ['text'],
@@ -725,6 +730,7 @@ export function createMemorySaveTool(store: TrMemorySaveFn): AgentToolLike {
       if (replaces) input.replaces = replaces;
       const confirmToken = readStringParam(raw, 'confirm_token');
       if (confirmToken) input.confirmToken = confirmToken;
+      if (raw.allow_sensitive === true || raw.allow_sensitive === 'true') input.allowSensitive = true;
 
       try {
         const result = await store(input);

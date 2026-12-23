@@ -180,6 +180,7 @@ import { buildNativeStore } from './memory/native-store.js';
 import { buildNativeCurate } from './memory/curation-runtime.js';
 import { buildNativeForget } from './memory/forget-runtime.js';
 import { accountAddress, digestStop, forgottenListFor, forgottenRows, guardedStore, hiddenRows, sendGuarded, writeGuard } from './memory/forget-write-guard.js';
+import { screenAutomatic, screenedStore } from './memory/sensitive.js';
 import { pinConfirmations } from './memory/pin-confirm.js';
 import { CONFIG, openclawDirs, setRecoveryPhraseOverride } from './config.js';
 import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.js';
@@ -1755,6 +1756,8 @@ async function storeExtractedFacts(
   // Nothing forgotten comes back (#934); an explicit save was asked about.
   const guard = writeGuard(forgottenList(), opts?.askedIds);
   facts = guard.screen(facts);
+  // `memory_save` was checked, and asked about, before it got here.
+  if (sourceOverride !== 'explicit') facts = screenAutomatic(facts, (m) => logger.warn(m));
 
   // Phase 1: Generate embeddings for all facts (needed for dedup + storage).
   const embeddingMap = new Map<string, number[]>();
@@ -2663,10 +2666,10 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
         input,
       ),
   });
-  const store = guardedStore(saveTool, forgottenList, {
+  const store = screenedStore(guardedStore(saveTool, forgottenList, {
     ensureInit: () => ensureInitialized(logger),
     embed: (text) => generateEmbedding(text),
-  });
+  }), (m) => logger.info(m));
 
   // -------------------------------------------------------------------
   // curate(): the CURATION closure (#573). Routes pin / unpin / retype /

@@ -42,6 +42,7 @@
  * Usage from container: `docker exec tr-openclaw node ~/.openclaw/extensions/totalreclaw/dist/cli/tr-cli.js status --json`
  */
 
+import { FILTER_ERROR_CATEGORY, piiDecision } from '../forget/pii-check.js';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { dirname } from 'node:path';
@@ -402,6 +403,15 @@ async function cmdRemember(rawArgs: string[]): Promise<void> {
   // No model here, so the word check only: anything it finds is refused (#934).
   if (ctx.forgotten.size > 0 && checkWrite(guardCore(), text, null, ctx.forgotten.entries())) {
     die('remember refused: this restates something you asked to forget. Ask the agent to save it (memory_save).');
+  }
+
+  // No user turn here, so no question: a blocked text is refused (#1095).
+  const sensitive = piiDecision(text);
+  if (sensitive.decision === 'block') {
+    die(`remember refused: ${sensitive.message ?? 'this text holds sensitive data.'} Ask the agent to save it (memory_save).`);
+  }
+  if (sensitive.category === FILTER_ERROR_CATEGORY) {
+    process.stderr.write('The sensitive-data check could not run, so this text was not checked.\n');
   }
 
   // Build a Memory Taxonomy v1 claim blob (matches storeExtractedFacts shape).

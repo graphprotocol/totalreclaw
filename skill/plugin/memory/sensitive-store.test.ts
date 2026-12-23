@@ -1,0 +1,229 @@
+// scanner-sim: allow (test only; not in the npm package)
+/**
+ * The sensitive-data check (#1095) through the plugin's real store path: the
+ * shared corpus through `tr import` (an automatic write) and through the real
+ * `memory_save`, against a fake relay. Uses the public BIP-39 test phrase.
+ * Run with: npx tsx memory/sensitive-store.test.ts
+ */
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const home = mkdtempSync(path.join(os.tmpdir(), 'tr-pii-'));
+process.env.HOME = home;
+process.env.TOTALRECLAW_CREDENTIALS_PATH = path.join(home, 'credentials.json');
+process.env.TOTALRECLAW_RECOVERY_PHRASE =
+  'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
+process.env.TOTALRECLAW_SERVER_URL = 'http://relay.test';
+process.env.TOTALRECLAW_RPC_URL = 'http://rpc.test';
+
+let onSponsor = (): void => {};
+let sends = 0;
+
+globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
+  const url = new URL(String(input instanceof Request ? input.url : input));
+  const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
+  const rpc = (result: unknown) => json({ jsonrpc: '2.0', id: 1, result });
+  const word = `0x${'0'.repeat(24)}${'a'.repeat(40)}`;
+  if (url.host === 'rpc.test') {
+    return rpc(JSON.parse(String(init?.body)).method === 'eth_getCode' ? '0x60' : word);
+  }
+  if (url.host !== 'relay.test') throw new Error('no network in this test');
+  if (url.pathname === '/v1/register') return json({ success: true, user_id: 'u1' });
+  if (url.pathname.startsWith('/v1/billing')) return json({ tier: 'pro', free_writes_used: 0, free_writes_limit: 250, chain_id: 100, data_edge_address: '0x2222222222222222222222222222222222222222' });
+  if (url.pathname === '/v1/bundler') {
+    const { method } = JSON.parse(String(init?.body));
+    if (method === 'pimlico_getUserOperationGasPrice') return rpc({ fast: { maxFeePerGas: '0x1', maxPriorityFeePerGas: '0x1' } });
+    if (method === 'eth_call') return rpc('0x0');
+    if (method === 'pm_sponsorUserOperation') {
+      onSponsor();
+      return rpc({
+        callGasLimit: '0x1', verificationGasLimit: '0x1', preVerificationGas: '0x1',
+        paymaster: `0x${'b'.repeat(40)}`, paymasterData: '0x',
+        paymasterVerificationGasLimit: '0x1', paymasterPostOpGasLimit: '0x1',
+      });
+    }
+    if (method === 'eth_sendUserOperation') { sends++; return rpc(`0x${'1'.repeat(64)}`); }
+    return rpc({ success: true, receipt: { transactionHash: `0x${'2'.repeat(64)}`, status: '0x1' } });
+  }
+  return json({ data: { facts: [], blindIndexes: [], globalStates: [] } });
+}) as typeof fetch;
+
+// Everything written to a log, to check that no value is in one.
+const logged: string[] = [];
+for (const level of ['log', 'info', 'warn', 'error', 'debug'] as const) {
+  console[level] = (...args: unknown[]) => { logged.push(args.map(String).join(' ')); };
+}
+const say = (line: string) => process.stdout.write(`${line}\n`);
+const realNow = Date.now.bind(Date);
+let skew = 0;
+Date.now = () => realNow() + skew;
+
+const { default: plugin } = await import('../index.js');
+
+interface Tool { name: string; execute: (id: string, params: unknown) => Promise<unknown> }
+const tools: Tool[] = [];
+const noop = () => {};
+plugin.register(new Proxy(
+  {
+    logger: { info: (m: string) => logged.push(m), warn: (m: string) => logged.push(m), error: (m: string) => logged.push(m), debug: noop },
+    config: {},
+    pluginConfig: {},
+    on: noop,
+    registerTool: (t: Tool | (() => Tool)) => tools.push(typeof t === 'function' ? t() : t),
+  } as Record<string, unknown>,
+  { get: (target, key: string) => (key in target ? target[key] : key.startsWith('register') ? noop : undefined) },
+) as never);
+const save = tools.find((t) => t.name === 'memory_save')!;
+
+const { handlePluginImportFrom } = await import('../import/import-runtime.js');
+const { pinConfirmations } = await import('./pin-confirm.js');
+const { _setPiiFilterForTests } = await import('../forget/pii-check.js');
+
+interface Item { id: string; expect: 'allow' | 'block' | 'flag'; text: string }
+const corpus = (JSON.parse(readFileSync(new URL('../../../tests/parity/pii/corpus.json', import.meta.url), 'utf8')) as { items: Item[] }).items;
+const logger = { info: (m: string) => logged.push(m), warn: (m: string) => logged.push(m), error: (m: string) => logged.push(m), debug: noop };
+
+const save_ = async (params: Record<string, unknown>) => {
+  const out = await save.execute('c1', params) as { details?: unknown; content: Array<{ text: string }> };
+  return JSON.parse(out.content[0].text) as Record<string, any>;
+};
+const importTexts = async (texts: string[]) => handlePluginImportFrom(
+  { source: 'mem0', content: JSON.stringify(texts.map((memory, i) => ({ id: String(i), memory }))) },
+  logger,
+) as Promise<Record<string, any>>;
+const noValueIn = (lines: string, texts: string[]) => {
+  for (const text of texts) assert.ok(!lines.includes(text), 'a screened text is in a log or an answer');
+};
+
+let failed = 0;
+const check = async (name: string, fn: () => Promise<void>) => {
+  logged.length = 0;
+  try {
+    await fn();
+    say(`ok - ${name}`);
+  } catch (err) {
+    failed++;
+    say(`not ok - ${name}: ${String(err).slice(0, 600)}\n${logged.slice(-8).join('\n').slice(0, 1500)}`);
+  }
+};
+const blocked = corpus.filter((i) => i.expect === 'block');
+const flagged = corpus.filter((i) => i.expect === 'flag');
+const allowed = corpus.filter((i) => i.expect === 'allow');
+
+// First: this pairs the plugin, which the import needs.
+await check('memory_save stores an allowed text', async () => {
+  const before = sends;
+  await save_({ text: allowed[0].text, force: true });
+  assert.equal(sends, before + 1);
+});
+
+await check('an automatic write stores only what the filter allows', async () => {
+  const out = await importTexts(corpus.map((i) => i.text));
+  assert.equal(out.imported, allowed.length, JSON.stringify(out).slice(0, 400));
+  noValueIn(logged.join('\n') + JSON.stringify(out), [...blocked, ...flagged].map((i) => i.text));
+});
+
+await check('memory_save asks about every blocked text and sends nothing', async () => {
+  const before = sends;
+  for (const item of blocked) {
+    const out = await save_({ text: item.text });
+    assert.equal(out.action, 'confirmation_required', item.id);
+    assert.equal(out.blocked, 'sensitive', item.id);
+    noValueIn(JSON.stringify(out), [item.text]);
+  }
+  assert.equal(sends, before);
+  noValueIn(logged.join('\n'), blocked.map((i) => i.text));
+});
+
+await check('a yes counts only after a new message from the user, once', async () => {
+  const before = sends;
+  const card = { text: 'My card is 4111 1111 1111 1111' };
+  const first = await save_(card);
+  const yes = { ...card, allow_sensitive: true, confirm_token: first.confirm_token };
+  skew += 6000;
+  const tooSoon = await save_(yes);
+  assert.equal(tooSoon.action, 'confirmation_required');
+  assert.equal(sends, before);
+  pinConfirmations.noteUserTurn();
+  skew += 6000;
+  const stored = await save_({ ...yes, confirm_token: tooSoon.confirm_token });
+  assert.equal(stored.stored, 1, JSON.stringify(stored));
+  assert.equal(sends, before + 1);
+  const again = await save_({ ...card, allow_sensitive: true, force: true });
+  assert.equal(again.action, 'confirmation_required');
+  assert.equal(sends, before + 1);
+});
+
+await check('a token without allow_sensitive stores nothing', async () => {
+  const before = sends;
+  const card = { text: 'My card is 5555 5555 5555 4444' };
+  const first = await save_(card);
+  pinConfirmations.noteUserTurn();
+  skew += 6000;
+  assert.equal((await save_({ ...card, confirm_token: first.confirm_token })).action, 'confirmation_required');
+  assert.equal(sends, before);
+});
+
+await check('the reason and the entity names are checked, also read together', async () => {
+  const before = sends;
+  for (const params of [
+    { text: 'User pays by card', reasoning: 'the card is 4111 1111 1111 1111' },
+    { text: 'User pays by card', entities: [{ name: '4111 1111 1111 1111', type: 'concept' }] },
+  ]) {
+    assert.equal((await save_(params)).action, 'confirmation_required');
+  }
+  assert.equal(sends, before);
+});
+
+await check('if the filter fails, an automatic write is left out with a count', async () => {
+  _setPiiFilterForTests(() => { throw new Error('boom'); });
+  try {
+    const before = sends;
+    const out = await importTexts(['User likes long walks', 'User likes oat milk']);
+    assert.equal(out.imported, 0, JSON.stringify(out));
+    assert.equal(sends, before);
+    assert.match(logged.join('\n'), /left out 2 memor[^\n]*filter_error/);
+  } finally {
+    _setPiiFilterForTests(null);
+  }
+});
+
+await check('if the filter fails, memory_save says so', async () => {
+  _setPiiFilterForTests(() => { throw new Error('boom'); });
+  try {
+    const out = await save_({ text: 'User keeps bees', force: true });
+    assert.equal(out.stored, 1, JSON.stringify(out));
+    assert.match(String(out.sensitive_check), /could not run/);
+  } finally {
+    _setPiiFilterForTests(null);
+  }
+});
+
+await check('a summary is checked as a whole', async () => {
+  const { screenAutomatic } = await import('./sensitive.js');
+  const summary = (text: string, key_outcomes: string[]) => ({
+    text, type: 'summary' as const, importance: 8, action: 'ADD' as const,
+    crystalMetadata: { subtype: 'session_crystal' as const, key_outcomes, open_threads: [], lessons: [] },
+  });
+  const quiet = () => {};
+  const one = screenAutomatic([summary('Planned the trip', ['Booked', 'card 4111 1111 1111 1111'])], quiet);
+  assert.deepEqual(one[0].crystalMetadata?.key_outcomes, ['Booked']);
+  // Neither part holds a value on its own.
+  assert.deepEqual(screenAutomatic([summary('My PIN code', ['4821'])], quiet), []);
+  assert.deepEqual(screenAutomatic([summary('My card is 4111 1111 1111 1111', ['Booked'])], quiet), []);
+  const del = { text: 'My card is 4111 1111 1111 1111', type: 'claim' as const, importance: 8, action: 'DELETE' as const };
+  assert.deepEqual(screenAutomatic([del], quiet), [del]);
+});
+
+await check('the extraction prompts hold core\'s rule about secrets', async () => {
+  const rule = (s: string) => /NEVER extract secrets[\s\S]*?are NOT secrets\./.exec(s)?.[0];
+  const core = readFileSync(new URL('../../../rust/totalreclaw-core/src/prompts/extraction.md', import.meta.url), 'utf8');
+  const { EXTRACTION_SYSTEM_PROMPT, COMPACTION_SYSTEM_PROMPT } = await import('../extraction/extractor.js');
+  assert.ok(rule(core));
+  assert.equal(rule(EXTRACTION_SYSTEM_PROMPT), rule(core));
+  assert.equal(rule(COMPACTION_SYSTEM_PROMPT), rule(core));
+});
+
+process.exit(failed ? 1 : 0);
