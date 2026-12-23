@@ -31,6 +31,7 @@ import {
   type ExtractedFactLike,
   type PollerState,
 } from './trajectory-poller.js';
+import { captureLock, lockPathFor } from '../forget/capture-state.js';
 
 let passed = 0;
 let failed = 0;
@@ -547,6 +548,85 @@ async function runTests(): Promise<void> {
       assertEq(calls_, 9, 'the next poll reads the rest');
       assertEq(lines.filter((l) => l.includes('sess-old') && l.includes('older than 7 days')).length, 1, 'a skipped old file is logged once');
     });
+  }
+
+  // One program at a time reads, under the lock the MCP server uses too.
+  {
+    const turn = (t: string) =>
+      JSON.stringify({ type: 'prompt.submitted', data: { prompt: t } }) + '\n' +
+      JSON.stringify({ type: 'model.completed', data: { assistantTexts: ['ok'] } }) + '\n';
+    const setup = (name: string) => {
+      const home = path.join(TMP, `home-lock-${name}`);
+      const stateFile = path.join(home, '.totalreclaw', 'extract-state.json');
+      const seen: string[] = [];
+      const stored: number[] = [];
+      const read: Partial<TrajectoryPollerDeps> = {
+        getExtractInterval: () => 1,
+        runExtraction: async (messages) => { seen.push(...messages.filter((m) => m.role === 'user').map((m) => m.content)); return []; },
+      };
+      return { home, stateFile, lockFile: lockPathFor(stateFile), seen, stored, read };
+    };
+
+    // Another program holds it: nothing is read. When we take over, that counts
+    // as a start.
+    {
+      const r = setup('other');
+      const a = writeTrajectoryFile(r.home, 'a', [['a1', 'x']]);
+      const other = captureLock(r.lockFile);
+      await withPoller(r.home, r.read, async (h) => {
+        await h.pollOnce();
+        r.seen.length = 0;
+        fs.rmSync(r.lockFile);
+        assert(other.take(), 'the other program takes the lock between two polls');
+        fs.appendFileSync(a, turn('a2'));
+        const theirs = writeTrajectoryFile(r.home, 'theirs', [['theirs 1', 'x']]);
+        await h.pollOnce();
+        assertEq(r.seen, [], 'nothing is read while another program holds the lock');
+        other.release();
+        await h.pollOnce();
+        assertEq(r.seen, ['a2'], 'after the take-over: positions go on, a session without one starts at its end');
+        fs.appendFileSync(theirs, turn('theirs 2'));
+        r.seen.length = 0;
+        await h.pollOnce();
+        assertEq(r.seen, ['theirs 2'], 'and is read from then on');
+      });
+      assert(!fs.existsSync(r.lockFile), 'stop releases the lock');
+    }
+
+    // Left behind by a process that crashed.
+    {
+      const r = setup('crash');
+      const a = writeTrajectoryFile(r.home, 'a', [['a1', 'x']]);
+      saveState(r.stateFile, { [a]: { offset: fs.statSync(a).size } }, silentLogger);
+      fs.appendFileSync(a, turn('a2'));
+      writeTrajectoryFile(r.home, 'later', [['later 1', 'x']]);
+      fs.writeFileSync(r.lockFile, JSON.stringify({ pid: 999999999, token: 'f'.repeat(32), since: 0 }));
+      const old = new Date(Date.now() - 4 * 60 * 1000);
+      fs.utimesSync(r.lockFile, old, old);
+      await withPoller(r.home, r.read, async (h) => {
+        await h.pollOnce();
+        assertEq(r.seen, ['a2'], 'crash: the position goes on, without NaN for a missing turnsAccum');
+      });
+    }
+
+    // Taken over while the model works: nothing is stored or saved.
+    {
+      const r = setup('lost');
+      const a = writeTrajectoryFile(r.home, 'a', [['a1', 'x']]);
+      let persisted = 0;
+      await withPoller(r.home, {
+        ...r.read,
+        runExtraction: async () => {
+          fs.writeFileSync(r.lockFile, JSON.stringify({ pid: process.pid, token: 'e'.repeat(32), since: 0 }));
+          return [{ type: 'claim', text: 'x', importance: 8, action: 'ADD' }] as never;
+        },
+        persistFacts: async () => { persisted++; return 1; },
+      }, async (h) => {
+        await h.pollOnce();
+        assertEq([persisted, loadState(r.stateFile, silentLogger)[a]?.offset], [0, 0], 'lock lost: nothing stored, position not moved');
+      });
+      assert(fs.existsSync(r.lockFile), 'and the lock of the other holder stays');
+    }
   }
 
   // A new poller waits for the poll of the one it replaces.
