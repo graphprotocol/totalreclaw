@@ -73,9 +73,8 @@ pub fn parse_indexed_response(response_json: &str) -> crate::Result<bool> {
     // consistently regardless of which wrapper landed at the top.
     let value: serde_json::Value = serde_json::from_str(response_json).map_err(|e| {
         crate::Error::Parse(format!(
-            "confirm_indexed: response is not valid JSON ({}). Body: {}",
-            e,
-            response_json.chars().take(200).collect::<String>()
+            "confirm_indexed: response is not valid JSON ({})",
+            crate::forget_guard::json_place(&e)
         ))
     })?;
 
@@ -98,8 +97,7 @@ pub fn parse_indexed_response(response_json: &str) -> crate::Result<bool> {
     }
 
     Err(crate::Error::Parse(format!(
-        "confirm_indexed: response did not match either {{data:{{fact}}}} or {{fact}} shape: {}",
-        response_json.chars().take(200).collect::<String>()
+        "confirm_indexed: response did not match either {{data:{{fact}}}} or {{fact}} shape"
     )))
 }
 

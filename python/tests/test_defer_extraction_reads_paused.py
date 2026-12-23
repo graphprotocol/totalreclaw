@@ -20,6 +20,10 @@ from totalreclaw.agent import lifecycle, pending_drain
 from totalreclaw.agent.extraction import TURN_MODE_WINDOW_MESSAGES, ExtractedFact
 from totalreclaw.relay import RelayRateLimited, ephemeral_read_block_state
 
+from tests.conftest import QUEUE_VAULT, queue_file, queue_text  # noqa: F401
+
+pytestmark = pytest.mark.usefixtures("queue_vault")
+
 ORIG_ID = "1bc87008-4a34-489f-bbb6-75fcf9e4df1a"
 ORIG = (
     "User relocated from Lisbon to Porto in October 2026 to join Tidewater, a small "
@@ -76,7 +80,7 @@ class _Env:
             raise _paused_error()
         return [{"id": ORIG_ID, "text": ORIG, "embedding": None}]
 
-    async def fake_llm(self, messages, mode="turn", existing_memories=None, llm_config=None, dedup_context=None, outcome=None):
+    async def fake_llm(self, messages, mode="turn", existing_memories=None, llm_config=None, dedup_context=None, outcome=None, said_at=None):
         self.llm_calls.append({"messages": list(messages), "mode": mode, "ctx": dedup_context})
         return list(self.llm_facts)
 
@@ -201,7 +205,7 @@ def test_finalize_while_paused_enqueues_buffer(pending_path):
     assert stored == []
     assert env.llm_calls == []
     env.client.remember_batch.assert_not_called()
-    batches = pending_drain.drain_pending("0xabc", path=pending_path, with_meta=True)
+    batches = pending_drain.drain_pending("0xabc", path=pending_path, with_meta=True, vault=QUEUE_VAULT)
     assert len(batches) == 1
     assert [m["content"] for m in batches[0]["messages"]] == [USER4, ASSIST4]
     assert not env.state.has_unprocessed_messages()
@@ -221,7 +225,7 @@ def test_drain_while_paused_requeues_not_drops(pending_path):
         assert hooks._drain_into_state(env.state, [batch]) == 0
     assert env.llm_calls == []
     env.client.remember_batch.assert_not_called()
-    again = pending_drain.drain_pending("0xabc", path=pending_path, with_meta=True)
+    again = pending_drain.drain_pending("0xabc", path=pending_path, with_meta=True, vault=QUEUE_VAULT)
     assert len(again) == 1  # one re-queued record, no loop
     assert again[0]["session_id"] == "sess-orig"
     assert [m["content"] for m in again[0]["messages"]] == [USER4, ASSIST4]
@@ -348,7 +352,7 @@ def test_drain_queues_live_deferred_buffer_instead_of_consuming_it(pending_path)
     # the drained batch was extracted on its own ...
     assert [m["content"] for m in env.llm_calls[0]["messages"]] == ["old", "ok"]
     # ... and the live messages were queued, not lost
-    queued = pending_drain.drain_pending("0xabc", path=pending_path, with_meta=True)
+    queued = pending_drain.drain_pending("0xabc", path=pending_path, with_meta=True, vault=QUEUE_VAULT)
     assert [m["content"] for b in queued for m in b["messages"]] == [
         "live deferred user", "live deferred assistant"]
 

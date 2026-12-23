@@ -7,9 +7,13 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
+import pytest
 
+from totalreclaw.agent.loop_runner import run_sync
 from totalreclaw.relay import RelayClient
 
 
@@ -105,3 +109,60 @@ def test_a_client_set_outside_a_loop_is_used_by_every_loop():
         assert mock.is_closed and rc._http is None
     finally:
         before.close()
+
+
+@pytest.fixture
+def server():
+    """A local keep-alive server. ``url`` and the number of connections made."""
+    connections = []
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def setup(self):
+            super().setup()
+            connections.append(1)
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, *args):
+            pass
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{httpd.server_address[1]}", connections
+    httpd.shutdown()
+    httpd.server_close()
+
+
+async def get(rc: RelayClient, url: str) -> None:
+    assert (await (await rc._get_http()).get(url)).status_code == 200
+
+
+def test_threads_whose_loop_is_never_closed_leave_nothing_behind(server):
+    url, _ = server
+    rc = relay()
+
+    def call():
+        asyncio.new_event_loop().run_until_complete(get(rc, url))
+
+    for _ in range(20):
+        thread = threading.Thread(target=call)
+        thread.start()
+        thread.join()
+    gc.collect()
+    assert len(rc._http_per_loop) <= 1
+
+
+def test_our_own_loop_reuses_its_connection(server):
+    url, connections = server
+    rc = relay()
+    run_sync(get(rc, url))
+    run_sync(get(rc, url))
+    assert len(connections) == 1
+    run_sync(rc.close())

@@ -34,7 +34,7 @@ from .crypto import (
     DerivedKeys,
 )
 from .lsh import LSHHasher
-from .phrase_account import account_from_phrase
+from .phrase_account import account_from_phrase, phrase_problem
 from .relay import (
     RelayClient,
     BillingStatus,
@@ -44,6 +44,7 @@ from .relay import (
 )
 from .reranker import RerankerResult
 from .forget_guard import ForgetLedger
+from .local_files import LocalVault
 from .operations import (
     ForgetResult,
     WalletContext,
@@ -57,6 +58,7 @@ from .operations import (
     unpin_fact,
     get_fact_pin_status,
     get_fact_state,
+    fact_removed,
     find_existing_content_fps,
     fetch_recent_facts as _fetch_recent_facts,
     # internal#448 — byte-capped batching + halve-on-simfail hoisted into the
@@ -203,6 +205,15 @@ class BundleDataEdgeUnresolvedError(RuntimeError):
     warning) since retained back-compat outweighs the risk for that
     population.
     """
+
+
+def _drop_copy_note(client, fact_id: str) -> None:
+    """Before a rewrite removes ``fact_id``: a replacement must not reuse it,
+    also while the vault still shows it (#887)."""
+    try:
+        ledger_for(client).drop_copy(_fact_ids.own_payload_id(client._wallet_address, fact_id))
+    except ValueError:  # not this account's id: the rewrite refuses it
+        pass
 
 
 def _ledger_rename(client, fact_id: str, result, pinned) -> None:
@@ -593,6 +604,10 @@ class TotalReclaw:
                     pass
             raise ValueError("recovery_phrase is required")
         self._mnemonic = resolved_mnemonic.strip()
+        # #926: a wrong checksum, or a form the EOA library cannot read.
+        problem = phrase_problem(self._mnemonic)
+        if problem:
+            raise ValueError(problem)
         self._keys = derive_keys_from_mnemonic(self._mnemonic)
         self._lsh_seed = derive_lsh_seed(self._mnemonic, self._keys.salt)
         self._lsh_hasher: Optional[LSHHasher] = None
@@ -1439,10 +1454,14 @@ class TotalReclaw:
             (Hermes)". ``None`` (default) → resolved from
             ``TOTALRECLAW_AGENT_NAME``; unset there too → key omitted
             (behaves exactly as before).
-        confirm : {"accept", "receipt"}
+        confirm : {"accept", "receipt", "executed"}
             ``"accept"`` (default) returns when the bundler accepts the op;
             the next write resolves it by hash first. ``"receipt"`` waits for
-            this write's own fate (interactive tools, #646/#650).
+            this write's own fate (interactive tools, #646/#650). It still
+            returns the id if the op is pending at the deadline.
+            ``"executed"`` returns only once the op executed, and raises
+            :class:`~totalreclaw.userop.UserOpAmbiguousError` otherwise. Use it
+            before removing a fact this one replaces (#887).
         profile : {"interactive", "background"}
             Deadline profile (see ``userop.PROFILES``).
         deadline_s : float, optional
@@ -1707,6 +1726,11 @@ class TotalReclaw:
             pass
 
     @property
+    def local_vault(self) -> LocalVault:
+        """What seals this account's local state files (#945)."""
+        return LocalVault(eoa=self._eoa_address, key=self._keys.encryption_key)
+
+    @property
     def forget_ledger(self) -> ForgetLedger:
         """The encrypted, machine-local list of facts the user explicitly
         forgot (internal#605). Auto-extraction checks it before every write so
@@ -1778,6 +1802,9 @@ class TotalReclaw:
             snapshot = await fetch_fact_plaintext(
                 fact_id, self._wallet_address, self._relay, self._keys
             )
+        # From here the fact may disappear, also while the vault still shows
+        # it: a replacement must not reuse it (#887).
+        ledger_for(self).drop_copy(fact_id)
         outcome = await forget_fact(
             fact_id,
             self._wallet_address,
@@ -1805,8 +1832,10 @@ class TotalReclaw:
             view_cache_for(self).forget(fact_id)
         if success and snapshot:
             try:
-                self.forget_ledger.record(
-                    fact_id, snapshot["text"], snapshot.get("embedding")
+                # In a thread: there it can wait for another process's lock.
+                await asyncio.to_thread(
+                    self.forget_ledger.record,
+                    fact_id, snapshot["text"], snapshot.get("embedding"),
                 )
             except Exception as e:  # never fail a forget over the ledger
                 logger.warning("forget ledger: record failed: %s", type(e).__name__)
@@ -1838,6 +1867,7 @@ class TotalReclaw:
         await self._ensure_address()
         await self._ensure_registered()
         chain_id = await self._ensure_chain_id()
+        _drop_copy_note(self, fact_id)
         result = await pin_fact(
             fact_id=fact_id,
             keys=self._keys,
@@ -1865,6 +1895,7 @@ class TotalReclaw:
         await self._ensure_address()
         await self._ensure_registered()
         chain_id = await self._ensure_chain_id()
+        _drop_copy_note(self, fact_id)
         result = await unpin_fact(
             fact_id=fact_id,
             keys=self._keys,
@@ -1895,6 +1926,12 @@ class TotalReclaw:
             owner=self._wallet_address,
             relay=self._relay,
         )
+
+    async def fact_removed(self, fact_id: str) -> bool:
+        """See :func:`totalreclaw.operations.fact_removed`."""
+        await self._ensure_address()
+        await self._ensure_registered()
+        return await fact_removed(fact_id, self._wallet_address, self._relay)
 
     async def get_fact_state(self, fact_id: str) -> dict:
         """``{"active", "pinned"}`` of ``fact_id`` (see
@@ -1929,6 +1966,7 @@ class TotalReclaw:
         await self._ensure_address()
         await self._ensure_registered()
         chain_id = await self._ensure_chain_id()
+        _drop_copy_note(self, fact_id)
         result = await execute_retype(
             fact_id=fact_id,
             new_type=new_type,
@@ -1958,6 +1996,7 @@ class TotalReclaw:
         await self._ensure_address()
         await self._ensure_registered()
         chain_id = await self._ensure_chain_id()
+        _drop_copy_note(self, fact_id)
         result = await execute_set_scope(
             fact_id=fact_id,
             new_scope=new_scope,

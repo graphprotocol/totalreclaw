@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- No JSON function puts its input into an error or a warning. The text names the field, the kind of error and the position (#1008). `confirm_indexed` errors no longer quote the response.
+- A digest prompt over 2000 bytes is cut at a character boundary. Before, a cut inside a non-ASCII character panicked, with memory text in the message.
+- `{:?}` of `WriteGateCandidate`, `WriteGateMatch`, `JudgePair` and `DedupContextItem` holds no memory text (#1008).
+- In Python, a memory text that is not valid Unicode is read with replaced characters, as in WASM: each half of an emoji is one U+FFFD (also in the forget functions, which gave three). `BlindIndexer.stem_tags`, `query_stem_tags`, `entity_tag` and `parse_gemini` read it the same way. A JSON argument that is not valid Unicode raises a fixed `ValueError`. Neither raises `UnicodeEncodeError`, which held the string (#1008).
+- `{:?}` on the claim, store and reranker types shows ids and lengths, not memory text (#1008).
+
+### Added
+
+- **`conversation_date_note(date)`**: the line that tells the extraction LLM when the conversation took place, for the start of the conversation text, so memories hold calendar dates instead of "tomorrow". `date` is `YYYY-MM-DD`, the user's local date; anything else returns `""`. Bindings: WASM `conversationDateNote`, PyO3 `conversation_date_note`. Vectors: `tests/parity/fixtures/conversation-date-note-v1.json`. Hermes uses it; MCP and the OpenClaw plugin do not yet.
+- **A second question before an update deletes a fact.** `same_fact_judge::update_check_prompt(existing, candidate)` and `parse_update_check(reply)` (`CHANGED`, `COVERED`, `SEPARATE` or nothing). A client asks it when `resolve_judged_write` wants to replace a fact because of an `UPDATE` verdict; on `SEPARATE` it sets that verdict to `RELATED` and resolves again, so both facts stay. Bindings: WASM `updateCheckPrompt`, `parseUpdateCheck`; PyO3 `update_check_prompt`, `parse_update_check`. Vectors: `update_check` in `tests/parity/fixtures/same-fact-judge-v1.json`. Hermes uses it; the MCP poller and the OpenClaw plugin do not yet. No existing function changes.
+
 ## [2.9.0] - unreleased
 
 ### Security

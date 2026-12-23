@@ -44,6 +44,7 @@ from typing import Any, ClassVar, Optional
 import httpx
 
 from . import read_backoff
+from .tls_info import log_tls_notice_once
 
 logger = logging.getLogger(__name__)
 
@@ -684,6 +685,7 @@ class RelayClient:
         # effect. An import-time snapshot as a default param would silently pin
         # a stale URL.
         self._relay_url = (relay_url or _default_relay_url()).rstrip("/")
+        log_tls_notice_once()  # #925: one line on a classical-TLS host
         self._auth_key_hex = auth_key_hex
         self._wallet_address = wallet_address
         self._client_id = _detect_client_id()
@@ -722,7 +724,7 @@ class RelayClient:
     async def _get_http(self) -> httpx.AsyncClient:
         """Return an ``httpx.AsyncClient`` bound to the current event loop.
 
-        Connections are pooled within a loop and never carried to another one.
+        A client is never carried to another loop.
         """
         if self._http_override is not None and not self._http_override.is_closed:
             return self._http_override
@@ -734,8 +736,22 @@ class RelayClient:
                 other = ref()
                 if other is not None and other.is_closed():
                     self._http_per_loop.pop(other, None)
-            client = self._http_per_loop[loop] = httpx.AsyncClient(timeout=30.0)
+            client = self._http_per_loop[loop] = self._new_http(loop)
         return client
+
+    @staticmethod
+    def _new_http(loop: asyncio.AbstractEventLoop) -> httpx.AsyncClient:
+        """Connections are kept open only on our own long-lived loop.
+
+        A host may run a call on a throwaway thread whose loop it never closes
+        (Hermes tool threads). An open connection there holds that loop, its
+        files and this cache entry for good.
+        """
+        from .agent.loop_runner import is_runner_loop
+
+        if is_runner_loop(loop):
+            return httpx.AsyncClient(timeout=30.0)
+        return httpx.AsyncClient(timeout=30.0, limits=httpx.Limits(max_keepalive_connections=0))
 
     # Some tests read and write ``self._http`` to put in their own transport.
     @property

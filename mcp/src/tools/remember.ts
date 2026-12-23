@@ -1,7 +1,7 @@
 import { TotalReclaw, FactMetadata, RerankedResult } from '@totalreclaw/client';
 import type { ToolContext } from './types.js';
 import { toolError } from './helpers.js';
-import { parseAllowSensitive, screenExplicit, logLabel } from '../pii.js';
+import { parseAllowSensitive, screenExplicit } from '../pii.js';
 import { SENSITIVE_PARAM_SCHEMA } from '../sensitive-schema.js';
 import {
   REMEMBER_TOOL_DESCRIPTION,
@@ -344,8 +344,6 @@ interface StoreSingleFactOptions {
   replaces?: string;
   /** `confirm_token` for a pinned `replaces` target. */
   confirmToken?: unknown;
-  /** Log-safe stand-in for `text` (redacted when the PII filter did not allow it). */
-  logText?: string;
 }
 
 async function storeSingleFact(
@@ -359,7 +357,6 @@ async function storeSingleFact(
     expiresAt,
     scope,
     reasoning,
-    logText,
     force = false,
     replaces,
   } = opts;
@@ -391,7 +388,7 @@ async function storeSingleFact(
     const stop = gateStopResult(decision);
     if (stop) {
       console.error(
-        `Store-time gate: ${String(stop.action)} for "${logText ?? text.slice(0, 60)}..." ` +
+        `Store-time gate: ${String(stop.action)} ` +
           `(existing=${String(stop.existing_fact_id)}, match=${String(stop.match)}, sim=${String(stop.similarity)})`,
       );
       return { ...(stop as unknown as RememberOutput), was_duplicate: true };
@@ -525,7 +522,6 @@ export async function handleRemember(
           force: normalizeForce(f.force),
           replaces: normalizeReplaces(f.replaces),
           confirmToken,
-          logText: logLabel(f.text, batchPii.decision),
         });
 
         if (storeResult.action === 'already_stored') {
@@ -626,7 +622,6 @@ export async function handleRemember(
       force: normalizeForce(singleInput.force),
       replaces: normalizeReplaces(singleInput.replaces),
       confirmToken,
-      logText: logLabel(singleInput.fact, singlePii.decision),
     });
 
     if (_onRememberCallback && storeResult.success && !isGateStopAction(storeResult.action)) {

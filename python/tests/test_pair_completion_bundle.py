@@ -371,6 +371,33 @@ async def test_happy_path_lands_a_v2_credential_store(
 
 
 @pytest.mark.asyncio
+async def test_a_bundle_keeps_a_copy_of_a_stored_phrase(
+    isolated_home: Path, fake_keychain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#926: no replace flag, but the file holds a phrase. It is copied first."""
+    from totalreclaw.pair.completion_sidecar import run_sidecar_inline
+
+    creds_path = isolated_home / ".totalreclaw" / "credentials.json"
+    creds_path.parent.mkdir(parents=True)
+    old = json.dumps({"mnemonic": " ".join(["abandon"] * 12)})
+    creds_path.write_text(old)
+    relay = _BundleRelayStub(token="tok-sidecar-kept")
+    relay.set_bundle_payload("derived-bundle-v1", _canonical_bundle_json().encode("utf-8"))
+    await relay.start()
+    monkeypatch.setenv("TOTALRECLAW_PAIR_RELAY_URL", relay.url)
+    try:
+        await asyncio.to_thread(
+            run_sidecar_inline, handshake_id="sidecar-bundle-kept", mode="either", relay_url=None
+        )
+    finally:
+        await relay.stop()
+
+    assert json.loads(creds_path.read_text())["version"] == 2
+    kept = creds_path.parent.glob("credentials.json.replaced-*")
+    assert [p.read_text() for p in kept] == [old]
+
+
+@pytest.mark.asyncio
 async def test_wrong_chain_rejects_without_persisting_anything(
     isolated_home: Path, fake_keychain, monkeypatch: pytest.MonkeyPatch
 ) -> None:

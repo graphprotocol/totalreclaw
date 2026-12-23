@@ -22,7 +22,7 @@ pub fn wasm_rerank(
     top_k: usize,
 ) -> Result<JsValue, JsError> {
     let candidates: Vec<reranker::Candidate> = serde_json::from_str(candidates_json)
-        .map_err(|e| JsError::new(&format!("Invalid candidates JSON: {}", e)))?;
+        .map_err(|e| JsError::new(&format!("Invalid candidates JSON: {}", crate::forget_guard::json_place(&e))))?;
     let results = reranker::rerank(query, query_embedding, &candidates, top_k)
         .map_err(|e| JsError::new(&e.to_string()))?;
     serde_wasm_bindgen::to_value(&results).map_err(|e| JsError::new(&e.to_string()))
@@ -52,7 +52,7 @@ pub fn wasm_rerank_with_config(
     pin_boost: Option<f64>,
 ) -> Result<JsValue, JsError> {
     let candidates: Vec<reranker::Candidate> = serde_json::from_str(candidates_json)
-        .map_err(|e| JsError::new(&format!("Invalid candidates JSON: {}", e)))?;
+        .map_err(|e| JsError::new(&format!("Invalid candidates JSON: {}", crate::forget_guard::json_place(&e))))?;
     let config = reranker::RerankerConfig {
         apply_source_weights,
         bm25_weight_override: None,
@@ -101,7 +101,7 @@ pub fn wasm_default_pin_boost() -> f64 {
 #[wasm_bindgen(js_name = "validateMemoryClaimV1")]
 pub fn wasm_validate_memory_claim_v1(claim_json: &str) -> Result<String, JsError> {
     let claim: crate::claims::MemoryClaimV1 = serde_json::from_str(claim_json)
-        .map_err(|e| JsError::new(&format!("invalid v1 claim: {}", e)))?;
+        .map_err(|e| JsError::new(&format!("invalid v1 claim: {}", crate::forget_guard::json_place(&e))))?;
     if claim.schema_version != crate::claims::MEMORY_CLAIM_V1_SCHEMA_VERSION {
         return Err(JsError::new(&format!(
             "unsupported schema_version {}: only {} is supported",
@@ -173,9 +173,9 @@ pub fn wasm_cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
 #[wasm_bindgen(js_name = "pinBoost")]
 pub fn wasm_pin_boost(tier_json: &str, now_unix: i64, config_json: &str) -> Result<f64, JsError> {
     let tier: claims::PinTier = serde_json::from_str(tier_json)
-        .map_err(|e| JsError::new(&format!("invalid PinTier json: {}", e)))?;
+        .map_err(|e| JsError::new(&format!("invalid PinTier json: {}", crate::forget_guard::json_place(&e))))?;
     let config: claims::PinConfig = serde_json::from_str(config_json)
-        .map_err(|e| JsError::new(&format!("invalid PinConfig json: {}", e)))?;
+        .map_err(|e| JsError::new(&format!("invalid PinConfig json: {}", crate::forget_guard::json_place(&e))))?;
     Ok(claims::pin_boost(tier, now_unix, &config))
 }
 

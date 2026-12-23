@@ -21,6 +21,10 @@ from totalreclaw.agent.extraction import ExtractedFact
 from totalreclaw.agent.extraction import extract_facts_llm
 from totalreclaw.agent.llm_client import LLMConfig
 
+from tests.conftest import QUEUE_VAULT, queue_file, queue_text  # noqa: F401
+
+pytestmark = pytest.mark.usefixtures("queue_vault")
+
 CHAT = LLMConfig(
     api_key="k", base_url="https://api.example.invalid/v1", model="m", api_format="openai"
 )
@@ -48,19 +52,19 @@ def pending_path(tmp_path, monkeypatch):
 
 def test_enqueue_attempts_roundtrip(pending_path):
     assert pending_drain.enqueue_messages(
-        "0xabc", [{"role": "user", "content": "a"}], session_id="s", attempts=3)
-    (b,) = pending_drain.drain_pending("0xabc", path=pending_path, with_meta=True)
+        "0xabc", [{"role": "user", "content": "a"}], session_id="s", attempts=3, vault=QUEUE_VAULT)
+    (b,) = pending_drain.drain_pending("0xabc", path=pending_path, with_meta=True, vault=QUEUE_VAULT)
     assert b["attempts"] == 3 and b["session_id"] == "s"
 
 
 def test_attempts_absent_or_bad_reads_as_zero(pending_path):
-    pending_drain.enqueue_messages("0xabc", [{"role": "user", "content": "a"}])
-    assert '"attempts"' not in pending_path.read_text()  # zero is not written
-    pending_path.write_text(pending_path.read_text() + json.dumps(
+    pending_drain.enqueue_messages("0xabc", [{"role": "user", "content": "a"}], vault=QUEUE_VAULT)
+    assert '"attempts"' not in queue_text(pending_path)  # zero is not written
+    pending_path.write_text(json.dumps(
         {"owner": "0xabc", "messages": [{"role": "user", "content": "b"}],
          "attempts": "x"}) + "\n")
     assert [b["attempts"] for b in pending_drain.drain_pending(
-        "0xabc", path=pending_path, with_meta=True)] == [0, 0]
+        "0xabc", path=pending_path, with_meta=True, vault=QUEUE_VAULT)] == [0, 0]
 
 
 # ---- Task 2: extract_facts_llm separates outage from error ------------------
@@ -96,7 +100,7 @@ class _OutageEnv(_Env):
         self.error = False
 
     async def fake_llm(self, messages, mode="turn", existing_memories=None,
-                       llm_config=None, dedup_context=None, outcome=None):
+                       llm_config=None, dedup_context=None, outcome=None, said_at=None):
         self.llm_calls.append({"messages": list(messages), "mode": mode, "ctx": dedup_context})
         if self.outage:
             outcome["llm"] = "outage"
@@ -109,7 +113,7 @@ class _OutageEnv(_Env):
 
 
 def _drained(path):
-    return pending_drain.drain_pending("0xabc", path=path, with_meta=True)
+    return pending_drain.drain_pending("0xabc", path=path, with_meta=True, vault=QUEUE_VAULT)
 
 
 def test_outage_keeps_window_then_retries_all_in_full_mode(caplog):
@@ -148,7 +152,7 @@ def test_non_outage_error_marks_processed(pending_path):
     assert env.run() == []
     assert not env.state.has_unprocessed_messages()
     assert env.state._extraction_outage_streak == 0
-    assert not pending_path.exists()
+    assert not queue_file(pending_path).exists()
 
 
 def test_outage_moves_to_queue_after_live_retries(pending_path):
@@ -158,7 +162,7 @@ def test_outage_moves_to_queue_after_live_retries(pending_path):
         env.turn()
         env.run()
         if i < 2:
-            assert not pending_path.exists()
+            assert not queue_file(pending_path).exists()
     (b,) = _drained(pending_path)
     assert b["attempts"] == 3 and len(b["messages"]) == 6
     assert not env.state.has_unprocessed_messages()
@@ -190,7 +194,7 @@ def test_outage_gives_up_loudly_at_max(pending_path, caplog):
         env.run()
     assert "gave up" in caplog.text and "5 attempts" in caplog.text
     assert not env.state.has_unprocessed_messages()
-    assert not pending_path.exists()
+    assert not queue_file(pending_path).exists()
     assert env.state._extraction_outage_streak == 0
 
 
@@ -285,7 +289,7 @@ def test_drain_gives_up_at_max_attempts(pending_path, caplog):
     env.outage = True
     with caplog.at_level(logging.WARNING):
         assert _drain(env, [_batch(attempts=4)]) == 0
-    assert not pending_path.exists()
+    assert not queue_file(pending_path).exists()
     assert "gave up" in caplog.text
 
 
@@ -312,7 +316,7 @@ def test_drain_success_resets_streak(pending_path):
     env.llm_facts = [_fact("User lives in Porto and works at Tidewater.")]
     assert _drain(env, [_batch(attempts=3)]) == 2
     assert env.state._extraction_outage_streak == 0
-    assert not pending_path.exists()
+    assert not queue_file(pending_path).exists()
 
 
 def test_drain_isolation_keeps_live_outage_streak(pending_path):

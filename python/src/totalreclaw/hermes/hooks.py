@@ -6,15 +6,19 @@ functions into Hermes's hook registration system.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import logging
 import hashlib
 import json
 import os
+import sys
 import threading
 import time
 import uuid
 from typing import Optional, TYPE_CHECKING
+
+from ..phrase_account import refused_phrase_of
 
 if TYPE_CHECKING:
     from .state import PluginState
@@ -28,20 +32,25 @@ from totalreclaw.agent.lifecycle import (
     _is_near_duplicate,
     _fetch_recent_memories,
     _owner_address,
+    _local_vault,
     _owner_addresses,
     _enqueue_unprocessed,
+    _last_message_time,
     requeue_batch_after_outage,
     _outage_streak,
     STORE_DEDUP_THRESHOLD,
 )
 from totalreclaw import read_backoff
 from totalreclaw.agent.loop_runner import run_sync
+from totalreclaw.agent.pending_store import PendingStoreQueue
 from totalreclaw.agent.pending_drain import (
+    claim_pending,
     discard_record as _discard_pending_record,
-    drain_pending,
     enqueue_messages as _enqueue_messages,
     count_pending,
     has_pending,
+    holding as _holding_claim,
+    release_record,
 )
 from totalreclaw.agent.recall import auto_recall
 from totalreclaw.pii import note_turn_completed as _pii_note_turn_completed
@@ -614,16 +623,28 @@ def on_session_start(state: "PluginState", **kwargs) -> None:
     try:
         owners = _owner_addresses(state)
         outage = read_backoff.current() if owners else None
-        if owners and has_pending(owners):
+        vault = _local_vault(state)
+        if owners and has_pending(owners, vault=vault):
             if outage is not None:
                 # Relay reads are failing (5xx / network): the worker leaves the
                 # batches queued until the backoff ends.
-                logger.info(read_backoff.describe(outage, "session-start drain", count_pending(owners)))
+                logger.info(read_backoff.describe(outage, "session-start drain", count_pending(owners, vault=vault)))
             if not _start_drain_worker(state) and outage is None:
                 # The worker cannot start (disabled, interpreter shutting down):
-                # drain inline, as before.
-                batches = drain_pending(owners, with_meta=True)
-                recovered_count = _drain_into_state(state, batches)
+                # drain inline, one claimed batch at a time.
+                waiting = count_pending(owners, vault=vault)
+                batches = claim_pending(owners, limit=1, vault=vault)
+
+                def _next_batches(limit: int) -> list:
+                    # Only the batches that were waiting: a batch queued again
+                    # by this drain is for a later one.
+                    nonlocal waiting
+                    got = claim_pending(owners, limit=min(limit, waiting), vault=vault) if waiting else []
+                    waiting -= len(got)
+                    return got
+
+                waiting -= len(batches)
+                recovered_count = _drain_into_state(state, batches, more=_next_batches)
                 if recovered_count > 0:
                     logger.info(
                         "TotalReclaw: drained %d message(s) from prior interpreter-shutdown race.",
@@ -766,12 +787,12 @@ def _auto_extract_queueing(state, **kwargs):
         return _auto_extract(state, **kwargs)
 
 
-def _drain_into_state(state: "PluginState", batches: list) -> int:
-    """Replay drained message batches into the agent state and run a
+def _drain_into_state(state: "PluginState", batches: list, more=None) -> int:
+    """Replay queued message batches into the agent state and run a
     full-mode auto-extract to land the facts.
 
-    Each ``batches`` element is a ``{"messages": [...], "session_id": <str
-    -or-None>, "attempts": <int>}`` dict from ``drain_pending(..., with_meta=True)``. Batches
+    Each ``batches`` element is a dict from ``claim_pending``. ``more(n)``
+    claims up to *n* further ones; they are asked for one at a time. Batches
     are extracted ONE AT A TIME so each batch's facts are stamped with the
     ORIGINAL session's id (issue #494) via ``auto_extract``'s
     ``session_id_override`` — a single combined extraction could only carry
@@ -783,9 +804,9 @@ def _drain_into_state(state: "PluginState", batches: list) -> int:
     Returns the total number of messages recovered (batches queued again because
     relay reads are still paused or the LLM is in an outage are not counted).
     Errors during the extraction call are logged and swallowed — drain is
-    best-effort. Whether the drain landed facts or not, the messages are
-    consumed from the queue (already done by ``drain_pending``) so we don't
-    re-attempt indefinitely on a persistent failure. The exception is an LLM
+    best-effort. Whether the drain landed facts or not, the batch is then
+    removed from the queue, so we don't re-attempt indefinitely on a
+    persistent failure. The exception is an LLM
     upstream outage (internal #604): the batch goes back on the queue with its
     attempt count raised by one, and the batches after it are re-queued without
     an LLM call (one call per session start during an outage, not N). A batch
@@ -806,7 +827,7 @@ def _drain_into_state(state: "PluginState", batches: list) -> int:
     if live:
         if _enqueue_unprocessed(
             state, state.get_client(), live, attempts=_outage_streak(state),
-        ):
+        ) == "disk":
             state.mark_messages_processed()
         else:
             logger.warning(
@@ -818,7 +839,7 @@ def _drain_into_state(state: "PluginState", batches: list) -> int:
 
     total = 0
     try:
-        total = _drain_batches(state, batches)
+        total = _drain_batches(state, batches, more)
     finally:
         try:
             state._extraction_outage_streak = 0
@@ -856,21 +877,33 @@ def _batch_fields(batch) -> tuple[list, Optional[str], int, bool, Optional[str]]
     return batch, None, 0, False, None
 
 
-def _drain_batches(state: "PluginState", batches: list) -> int:
-    # ``drain_pending`` already removed these batches from the queue file, so
-    # a kill between here and the end of a batch's extraction would lose them
-    # (#657). Journal each batch back (keeping its session id, attempt count
-    # and Crystal flag) under a token before any LLM work; the token is
-    # dropped once the batch has landed, been queued again, or been consumed.
+@contextlib.contextmanager
+def _releasing_on_interrupt(state: "PluginState", token: Optional[str]):
+    """An interrupt that the process survives gives the claim back at once."""
+    try:
+        yield
+    except Exception:
+        raise
+    except BaseException:
+        release_record(token, vault=_local_vault(state))
+        raise
+
+
+def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
+    # A claimed batch (with a ``token``) stays in the queue until the end of
+    # its extraction. A batch without one is journaled under a token before
+    # any LLM work, so a kill in between leaves it queued (#657).
+    batches = list(batches)
     tokens: list[Optional[str]] = []
     for batch in batches:
-        b_msgs, b_sid, b_att, b_crystal, b_src = _batch_fields(batch)
-        tokens.append(
-            _journal_messages(
+        token = batch.get("token") if isinstance(batch, dict) else None
+        if not token:
+            b_msgs, b_sid, b_att, b_crystal, b_src = _batch_fields(batch)
+            token = _journal_messages(
                 state, b_msgs, b_sid, crystal=b_crystal, attempts=b_att, fallback_sid=False,
                 source_at=b_src,
             )
-        )
+        tokens.append(token)
 
     # Time-box the drain: one-shot sessions defer their work here, so N of them
     # must not stall the first turn for minutes. Batches not started in time
@@ -884,15 +917,22 @@ def _drain_batches(state: "PluginState", batches: list) -> int:
         and not state.get_all_messages()
     )
     total = 0
-    for idx, batch in enumerate(batches):
-        msgs, session_id, attempts, want_crystal, source_at = _batch_fields(batch)
-
+    idx = -1
+    while True:
+        idx += 1
         if idx > 0 and deadline - _clock() < _stage_estimate("extract"):
-            logger.info(
-                "TotalReclaw: session-start drain budget spent; %d batch(es) stay queued "
-                "for a later session.", len(batches) - idx,
-            )
+            logger.info("TotalReclaw: session-start drain budget spent; the rest stays queued.")
+            for token in tokens[idx:]:
+                release_record(token, vault=_local_vault(state))
             break
+        if idx >= len(batches):
+            nxt = more(1) if more is not None else []
+            if not nxt:
+                break
+            batches += nxt
+            tokens += [b["token"] for b in nxt]
+        batch = batches[idx]
+        msgs, session_id, attempts, want_crystal, source_at = _batch_fields(batch)
 
         if isolate:
             state.clear_messages()
@@ -905,7 +945,7 @@ def _drain_batches(state: "PluginState", batches: list) -> int:
                 added += 1
 
         if added == 0:
-            _discard_journal(tokens[idx])
+            _discard_journal(state, tokens[idx])
             continue
 
         try:
@@ -913,17 +953,21 @@ def _drain_batches(state: "PluginState", batches: list) -> int:
             state._extraction_llm_outage = False
             state._extraction_outage_streak = attempts
             state._requeue_crystal = want_crystal
+            state._requeue_in_memory = False
         except Exception:
             pass
         drained_texts: list[str] = []
         try:
-            drained_texts = _auto_extract_queueing(
-                state,
-                mode="full",
-                llm_config=_get_hermes_llm_config(),
-                session_id_override=session_id,
-                source_at=source_at,
-            ) or []
+            with _releasing_on_interrupt(state, tokens[idx]), _holding_claim(
+                tokens[idx], vault=_local_vault(state),
+            ):
+                drained_texts = _auto_extract_queueing(
+                    state,
+                    mode="full",
+                    llm_config=_get_hermes_llm_config(),
+                    session_id_override=session_id,
+                    source_at=source_at,
+                ) or []
         except Exception as exc:
             logger.warning("TotalReclaw: drain-side auto_extract failed: %s", exc)
 
@@ -946,14 +990,17 @@ def _drain_batches(state: "PluginState", batches: list) -> int:
                         stored_fact_texts=drained_texts,
                         gate_already_passed=True,
                         session_id=session_id,
+                        said_at=source_at,
                     )
                     _deferred_crystals_done.add(crystal_key)
                 except Exception as exc:
                     logger.warning("TotalReclaw: drain-side Crystal failed: %s", exc)
 
         # Done: landed, queued again (its own record carries attempts + the
-        # Crystal flag), or failed and consumed as before.
-        _discard_journal(tokens[idx])
+        # Crystal flag), or failed and consumed as before. When the new copy is
+        # in memory only, the old record stays; its claim ends by itself.
+        if getattr(state, "_requeue_in_memory", False) is not True:
+            _discard_journal(state, tokens[idx])
 
         # A batch that was queued again (reads still paused, LLM outage) has not landed.
         if not requeued and not outage:
@@ -965,13 +1012,19 @@ def _drain_batches(state: "PluginState", batches: list) -> int:
         if outage:
             # The LLM is down: do not spend its retry budget on every remaining
             # batch. Age them one attempt each and put them back (bounded).
+            if more is not None:
+                nxt = more(sys.maxsize)
+                batches += nxt
+                tokens += [b["token"] for b in nxt]
             for ridx in range(idx + 1, len(batches)):
                 r_msgs, r_sid, r_att, r_crystal, r_src = _batch_fields(batches[ridx])
                 if r_msgs:
                     requeue_batch_after_outage(
                         state, r_msgs, r_sid, r_att, crystal=r_crystal, source_at=r_src,
+                        token=tokens[ridx],
                     )
-                _discard_journal(tokens[ridx])
+                else:
+                    _discard_journal(state, tokens[ridx])
             break
 
     return total
@@ -1073,6 +1126,12 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
         shown = getattr(state, "_totalreclaw_setup_nudge_shown", False)
         if not shown:
             state._totalreclaw_setup_nudge_shown = True
+            refused = refused_phrase_of(state)
+            if refused:  # #926: there is an account; never offer a new one.
+                return {"context": (
+                    "## TotalReclaw cannot use the stored recovery phrase\n"
+                    + refused.tool_message()
+                )}
             return {"context": _SETUP_NUDGE}
         return None
 
@@ -1118,6 +1177,14 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
             )
 
     # Inject quota warning (once per session)
+    try:
+        queue = getattr(state.get_client(), "pending_store", None)
+        if isinstance(queue, PendingStoreQueue):
+            unsaved = queue.take_unsaved_notice()
+            if unsaved:
+                state.push_quota_notice(unsaved)
+    except Exception:
+        pass
     quota_warning = state.get_quota_warning()
     if quota_warning:
         context_parts.append(quota_warning)
@@ -1544,12 +1611,15 @@ def _journal_messages(
     attempts: int = 0,
     fallback_sid: bool = True,
     source_at: Optional[str] = None,
+    saved_only: bool = False,
 ) -> Optional[str]:
     """Persist ``messages`` to the pending queue under a fresh token.
-    ``None`` when there was nothing to write or the write failed.
+    ``None`` when there was nothing to write or the write failed. With
+    ``saved_only`` also ``None`` when they could not be put on disk.
 
     ``source_at`` is the time the messages were said (#834): a batch journaled
-    again keeps its original value. ``None`` means now (a first write)."""
+    again keeps its original value, a first write passes the time of the last
+    turn. ``None`` means now."""
     if not messages:
         return None
     try:
@@ -1564,20 +1634,24 @@ def _journal_messages(
         session_id = sid if isinstance(sid, str) else None
     token = uuid.uuid4().hex
     try:
-        ok = _enqueue_messages(
+        where = _enqueue_messages(
             owner, list(messages), session_id=session_id, token=token, crystal=crystal,
-            attempts=attempts, source_at=source_at,
+            attempts=attempts, source_at=source_at, vault=_local_vault(state),
         )
     except Exception as exc:
         logger.warning("TotalReclaw: pending-queue journal failed: %s", exc)
         return None
-    return token if ok else None
+    if where == "memory" and saved_only:
+        _discard_journal(state, token)  # the caller extracts them now
+        return None
+    return token if where else None
 
 
-def _discard_journal(token: Optional[str]) -> None:
+def _discard_journal(state: "PluginState", token: Optional[str]) -> None:
+    """Remove the journal record: its work is done."""
     if token:
         try:
-            _discard_pending_record(token)
+            _discard_pending_record(token, vault=_local_vault(state))
         except Exception as exc:  # pragma: no cover - never raises
             logger.debug("journal discard failed: %s", exc)
 
@@ -1585,7 +1659,9 @@ def _discard_journal(token: Optional[str]) -> None:
 def _defer_conversation(state: "PluginState", messages: list, with_crystal: bool) -> bool:
     """Queue ``messages`` for the next session. ``False`` when the write
     failed (the caller then keeps them in the live buffer)."""
-    if _journal_messages(state, messages, crystal=with_crystal) is None:
+    if _journal_messages(
+        state, messages, crystal=with_crystal, saved_only=True, source_at=_last_message_time(state),
+    ) is None:
         return False
     state.mark_messages_processed()
     return True
@@ -1640,7 +1716,11 @@ def _finalize_one_conversation(state: "PluginState", deadline: Optional[float] =
                     )
                 return eligible
             # Queue write failed: fall through and try inline rather than drop.
-        token = _journal_messages(state, unprocessed)
+        token = _journal_messages(state, unprocessed, source_at=_last_message_time(state))
+        try:
+            state._requeue_in_memory = False
+        except Exception:
+            pass
         started = _clock()
         try:
             stored_fact_texts = _auto_extract_queueing(
@@ -1654,13 +1734,16 @@ def _finalize_one_conversation(state: "PluginState", deadline: Optional[float] =
             # paused/shutdown path, or an empty answer): finalize drops the
             # buffer next, so the journal record has nothing left to protect.
             # An exception above keeps it for the next session's drain.
-            _discard_journal(token)
+            if getattr(state, "_requeue_in_memory", False) is not True:
+                _discard_journal(state, token)
 
     eligible = crystal_gate_passes(len(all_messages), len(stored_fact_texts))
     if eligible and deadline - _clock() < _stage_estimate("crystal"):
         # Facts are in; only the summary is outstanding. Queue the conversation
         # with the Crystal flag (the drain re-extracts, deduped, then writes it).
-        if _journal_messages(state, all_messages, crystal=True) is not None:
+        if _journal_messages(
+            state, all_messages, crystal=True, saved_only=True, source_at=_last_message_time(state),
+        ) is not None:
             logger.info("TotalReclaw finalize: Crystal queued for the next session (budget).")
             return eligible
     started = _clock()
@@ -1732,7 +1815,7 @@ def on_session_finalize(state: "PluginState", **kwargs) -> None:
     # it now instead of waiting for the next session start (#835).
     try:
         owners = _owner_addresses(state)
-        if owners and has_pending(owners):
+        if owners and has_pending(owners, vault=_local_vault(state)):
             _start_drain_worker(state)
     except Exception as exc:  # noqa: BLE001
         logger.debug("pending-extract: post-finalize worker start skipped: %s", exc)
