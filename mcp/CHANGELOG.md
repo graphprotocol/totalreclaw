@@ -40,6 +40,7 @@
 - **Store-time dedup reads every embedding.** It cut a leading `0x` off the base64 ciphertext, which can start with those two characters.
 - **Self-hosted mode: `totalreclaw_forget` returns an error.** Self-hosted mode does not work (#951). The `query` forget, which removed up to 50 matches without asking, is gone.
 - Raise the viem minimum to 2.57.18.
+- Raise the `@totalreclaw/client` minimum to 1.4.0-rc.1 (used in self-hosted mode).
 
 ### Security
 - **A recalled memory is one line and cannot spell the data wrapper's tag (#924).** Line breaks and control characters in a memory become one space, and `<memories` / `</memories` is escaped also with spaces or invisible characters in between. Normal memories give the same bytes as before. The recall JSON (`content[0]` and `structuredContent`) starts with `source` and `note`, for hosts that show the model only the JSON. A managed recall that finds nothing answers like any other recall (with `structuredContent` and the reminder). One memory with an unreadable date or half a surrogate pair no longer empties the recall or drops out of it. This lowers the risk of injected text in a memory; it does not stop it.
