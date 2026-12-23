@@ -1874,6 +1874,7 @@ async def top_up(args: dict, state: "PluginState", **kwargs) -> str:
 _DEBRIEF_SKIPPED = {
     "forgotten": "Nothing was stored: the summary held only content you asked me to forget.",
     "sensitive": "Nothing was stored: the summary held sensitive data.",
+    "model": "Nothing was stored: the model could not be reached to write the summary.",
 }
 
 

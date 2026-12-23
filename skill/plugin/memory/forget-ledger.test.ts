@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, utimesSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SharedForgottenList } from './forget-ledger.js';
+import { deriveKeys } from '../crypto/crypto.js';
 
 const core = createRequire(import.meta.url)('@totalreclaw/core');
 const EOA = `0x${'Ab'.repeat(20)}`;
@@ -142,6 +143,36 @@ const tests: Array<[string, () => void]> = [
       console.warn = warn;
     }
     assert.equal(warned.length, 1);
+  }],
+  ['reads a list that the Python client wrote', () => {
+    const fixtures = new URL('../../../tests/parity/fixtures/', import.meta.url);
+    const phrase = 'abandon '.repeat(11) + 'about'; // the public test phrase
+    const { encryptionKey } = deriveKeys(phrase);
+    const address = core.deriveEoa(phrase).address.toLowerCase();
+    const d = dir();
+    writeFileSync(join(d, `forget-ledger-${address}.sealed`), readFileSync(new URL('forget-ledger-python.sealed', fixtures)));
+    const l = new SharedForgottenList(d, address, encryptionKey);
+    assert.deepEqual(l.entries().map((e) => [e.id, e.text, e.embedding]), [
+      ['py-0', 'User wants to get a scuba diving certification', [0.25, -0.5, 1]],
+      ['py-1', 'O utilizador vive em Lisb\u00f4a \u{1F40B}', undefined],
+    ]);
+    assert.equal(l.unreadable, false);
+  }],
+  ['an old list of an earlier Hermes is named once', () => {
+    const d = dir();
+    writeFileSync(join(d, `forgotten-${EOA.toLowerCase()}.enc`), 'old');
+    const warned: string[] = [];
+    const warn = console.warn;
+    console.warn = (m: string) => warned.push(m);
+    try {
+      const l = open(d);
+      l.entries();
+      l.entries();
+    } finally {
+      console.warn = warn;
+    }
+    assert.equal(warned.length, 1);
+    assert.match(warned[0], /forgotten-0x(ab){20}\.enc/);
   }],
   ['an unsaved change counts as a change', () => {
     const d = dir();
