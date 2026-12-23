@@ -339,10 +339,48 @@ async def test_the_next_match_gets_its_turn(judge, verdicts, separate, action, t
 
 
 @pytest.mark.asyncio
-async def test_without_budget_the_first_verdict_stands(judge):
-    decision = await _decide(judge, ("UPDATE", "RELATED"), ["one"], runner.JudgeBudget(max_calls=2))
-    assert decision["action"] == "supersede"
-    assert judge.checks == []
+async def test_the_second_question_takes_no_judge_call(judge):
+    budget = runner.JudgeBudget(max_calls=2)
+    decision = await _decide(judge, ("UPDATE", "RELATED"), ["one"], budget)
+    assert decision["action"] == "store"
+    assert (budget.calls, budget.update_checks) == (2, 1)
+
+
+@pytest.mark.asyncio
+async def test_after_the_last_second_question_the_verdict_stands(judge):
+    budget = runner.JudgeBudget(max_calls=99)
+    actions = [
+        (await _decide(judge, ("UPDATE", "RELATED"), ["one"], budget))["action"]
+        for _ in range(runner.JUDGE_MAX_UPDATE_CHECKS + 1)
+    ]
+    assert actions == ["store"] * runner.JUDGE_MAX_UPDATE_CHECKS + ["supersede"]
+
+
+@pytest.mark.asyncio
+async def test_no_second_question_after_the_cycle_deadline(judge):
+    now = [0.0]
+    budget = runner.JudgeBudget(clock=lambda: now[0])
+
+    async def slow(*a, **k):
+        reply = await judge(*a, **k)
+        now[0] = 999.0
+        return reply
+
+    with patch.object(runner, "chat_completion", new=slow):
+        decision = await _decide(judge, ("UPDATE", "RELATED"), ["one"], budget)
+    assert decision["action"] == "supersede" and judge.checks == []
+
+
+@pytest.mark.asyncio
+async def test_shutdown_during_the_second_question_is_not_an_answer(judge):
+    async def shutting_down(config, system, user, **kw):
+        if "STORED:" in user:
+            raise RuntimeError("cannot schedule new futures after interpreter shutdown")
+        return await judge(config, system, user, **kw)
+
+    with patch.object(runner, "chat_completion", new=shutting_down):
+        with pytest.raises(runner.InterpreterShutdownError):
+            await _decide(judge, ("UPDATE", "RELATED"), ["one"], runner.JudgeBudget())
 
 
 def test_store_on_related(judge):

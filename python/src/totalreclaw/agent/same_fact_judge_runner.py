@@ -47,6 +47,8 @@ JUDGE_CYCLE_BUDGET_S = 20.0
 JUDGE_MIN_REMAINING_S = 0.5
 #: Max judge calls per extraction cycle.
 JUDGE_MAX_CALLS_PER_CYCLE = 8
+#: Second questions about an ``UPDATE`` per cycle, not counted in the cap above.
+JUDGE_MAX_UPDATE_CHECKS = 4
 #: Max calls in flight at once.
 JUDGE_MAX_PARALLEL = 4
 #: Output token limit of one call.
@@ -95,6 +97,8 @@ class JudgeBudget:
         #: Supersedes / UPDATE / DELETE the protected-target guard refused
         #: (internal#842). Shown in the summary only when non-zero.
         self.protected_skipped = 0
+        #: Second questions asked (:meth:`reserve_update_check`).
+        self.update_checks = 0
         #: Replacements not made because the two facts were separate ones. Shown
         #: in the summary only when non-zero.
         self.kept_both = 0
@@ -109,15 +113,28 @@ class JudgeBudget:
         if self.calls >= self.max_calls:
             self.cap_reason = "calls"
             return None
+        timeout = self._time_for_a_call()
+        if timeout is None:
+            self.cap_reason = "deadline"
+            return None
+        self.calls += 1
+        return timeout
+
+    def reserve_update_check(self) -> Optional[float]:
+        """Like :meth:`reserve`, for the second question about an ``UPDATE``. It
+        has its own small cap, so it takes no judge call from a later fact, and
+        shares the cycle deadline."""
+        timeout = self._time_for_a_call() if self.update_checks < JUDGE_MAX_UPDATE_CHECKS else None
+        if timeout is not None:
+            self.update_checks += 1
+        return timeout
+
+    def _time_for_a_call(self) -> Optional[float]:
         now = self._clock()
         if self._started is None:
             self._started = now
         remaining = self.cycle_budget_s - (now - self._started)
-        if remaining < JUDGE_MIN_REMAINING_S:
-            self.cap_reason = "deadline"
-            return None
-        self.calls += 1
-        return min(self.call_timeout_s, remaining)
+        return None if remaining < JUDGE_MIN_REMAINING_S else min(self.call_timeout_s, remaining)
 
     def log_cap_hit(self) -> None:
         """Log, once per cycle, that the call cap or the cycle deadline stopped
@@ -188,9 +205,8 @@ async def _are_separate(
 ) -> bool:
     """Whether an ``UPDATE`` pair is really two facts that are both true. False
     without a clear answer: the replacement then goes ahead, as before."""
-    timeout = budget.reserve() if llm_config is not None else None
+    timeout = budget.reserve_update_check() if llm_config is not None else None
     if timeout is None:
-        budget.log_cap_hit()
         return False
     reply = await _ask(llm_config, sfj.update_check_prompt(existing, candidate), timeout)
     return sfj.parse_update_check(reply) == "SEPARATE"
@@ -242,6 +258,7 @@ async def judge_write_decision(
     embedding: Optional[Sequence[float]],
     candidates: Sequence[dict],
     budget: JudgeBudget,
+    is_stale: Callable[[list[dict]], bool] = lambda pairs: False,
 ) -> dict:
     """Plan, judge and resolve one auto-mode write. Returns the core
     ``JudgedDecision`` dict: ``{action, match, relation, judged}`` with
@@ -252,6 +269,9 @@ async def judge_write_decision(
     "verdict"}]`` (verdict ``None`` = no answer; empty when nothing was judged),
     for the staleness guard of a drained batch (#834). The core decision shape
     is unchanged.
+
+    ``is_stale(pairs)``: the caller will skip this fact, because a stored fact is
+    newer than it. No second question then: the prompt calls the new fact newer.
     """
     plan = sfj.plan_judged_write(text, embedding, candidates)
     judged_pairs: list[dict] = []
@@ -261,18 +281,22 @@ async def judge_write_decision(
         pairs = plan["pairs"]
         verdicts = await judge_pairs(llm_config, [(p["text"], text) for p in pairs], budget)
         decision = sfj.resolve_judged_write(text, plan, verdicts)
+        judged_pairs = [
+            {"fact_id": p["fact_id"], "verdict": v} for p, v in zip(pairs, verdicts)
+        ]
         # About one UPDATE verdict in four is two separate facts, and replacing
         # would erase one of them. Ask again before a stored fact goes.
-        while decision["action"] in ("supersede", "replace_pending") and decision["relation"] == "UPDATE":
+        while (
+            decision["action"] in ("supersede", "replace_pending")
+            and decision["relation"] == "UPDATE"
+            and not is_stale(judged_pairs)
+        ):
             old = decision["match"]
             if not await _are_separate(llm_config, old["text"], text, budget):
                 break
             budget.kept_both += 1
-            verdicts[[p["fact_id"] for p in pairs].index(old["fact_id"])] = "RELATED"
-            decision = sfj.resolve_judged_write(text, plan, verdicts)
-        judged_pairs = [
-            {"fact_id": p["fact_id"], "verdict": v} for p, v in zip(pairs, verdicts)
-        ]
+            next(p for p in judged_pairs if p["fact_id"] == old["fact_id"])["verdict"] = "RELATED"
+            decision = sfj.resolve_judged_write(text, plan, [p["verdict"] for p in judged_pairs])
         if not decision.get("judged"):
             budget.fallback += 1
     return {**decision, "pairs": judged_pairs}
