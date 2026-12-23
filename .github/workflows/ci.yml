@@ -382,6 +382,10 @@ jobs:
         run: |
           python3 tests/parity/fixtures/generate-same-fact-judge-v1.py
           git diff --exit-code -- tests/parity/fixtures/same-fact-judge-v1.json
+      - name: Sealed local file fixture is reproducible from the independent generator (#945)
+        run: |
+          python3 tests/parity/fixtures/generate-local-file-v1.py
+          git diff --exit-code -- tests/parity/fixtures/local-file-v1.json
       - name: Run tests
         run: cd rust/totalreclaw-core && cargo test
 
@@ -429,6 +433,9 @@ jobs:
           /tmp/phrase-generator/bin/pip install --only-binary :all: -r tests/parity/fixtures/requirements-phrase-generator.txt
           /tmp/phrase-generator/bin/python tests/parity/fixtures/generate-phrase-status-v1.py
           git diff --exit-code -- tests/parity/fixtures/phrase-status-v1.json tests/parity/fixtures/phrase-canonical-v1.json
+      - name: Sealed local files — PyO3 parity (#945)
+        run: cd python && python -m pytest ../tests/parity/test_local_file_parity.py -v -p no:cacheprovider
+
       - name: Complete-forget vectors — PyO3 parity (#934)
         run: cd python && python -m pytest ../tests/parity/test_forget_sweep_parity.py -v -p no:cacheprovider
       # Hermes runs its own bundled Python 3.14. Install the client there with
@@ -528,6 +535,8 @@ jobs:
           npm pack @totalreclaw/core@2.8.0 --pack-destination "$RUNNER_TEMP"
           node tests/parity/fixtures/capture-phrase-derivation-frozen-v1.mjs "$RUNNER_TEMP/totalreclaw-core-2.8.0.tgz"
           git diff --exit-code -- tests/parity/fixtures/phrase-derivation-frozen-v1.json
+      - name: Sealed local files — WASM parity (#945)
+        run: cd tests/parity && npx tsx local-file-parity.test.ts
       - name: Forget-guard parity (TS/WASM side, internal#605)
         run: cd tests/parity && npx tsx forget-guard-parity.test.ts
       - name: Complete-forget vectors — WASM parity (#934)

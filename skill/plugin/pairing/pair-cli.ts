@@ -488,8 +488,8 @@ export function registerPairCli(
       'works through NAT and inside Docker). Use --local to fall back to ' +
       'gateway-loopback URLs for air-gapped setups.',
     )
-    .option('--json', 'Emit a single JSON payload (url/pin/qr_ascii) instead of the human-readable banner. Enables agent-driven pairing.')
-    .option('--url-pin-only', 'Emit ONLY {v,url,pin,expires_at_ms} — no QR ASCII, no SID, no mode echo. Headless fallback for container-based agents (issue #87; the legacy totalreclaw_pair agent tool was retired in Phase 3.2, so this is now the canonical agent-driven pair surface). Zero phrase exposure on stdout.')
+    .option('--json', 'Emit a single JSON payload (url/pin/qr_ascii) instead of the human-readable banner.')
+    .option('--url-pin-only', 'Emit ONLY {v,url,pin,expires_at_ms} — no QR ASCII, no SID, no mode echo. For headless use. An agent uses the gateway route /plugin/totalreclaw/pair/init instead: this command can be stopped before pairing ends. Zero phrase exposure on stdout.')
     .option('--local', '(3.3.4-rc.1) Use the loopback / LAN URL flow instead of the relay. URLs point at this gateway\'s bound interface (e.g. http://localhost:18789/…) and require the user\'s browser to be on a reachable network. Default since rc.6 was relay; this flag preserves the air-gapped path.')
     .option('--replace', 'Replace the account already on this machine. Without it, pairing over an existing account is refused. Needs relay mode: you confirm the replacement on the pairing page, and the old credentials file is kept as credentials.json.replaced-<time>.')
     .option('--timeout <sec>', 'Session TTL in seconds (default: 900 = 15 min, matches pair-session-store default)')

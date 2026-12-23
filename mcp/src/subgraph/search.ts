@@ -57,6 +57,8 @@ export interface SubgraphSearchFact {
   encryptedEmbedding: string | null;
   decayScore: string;
   timestamp: string;
+  /** Unix seconds the fact was originally created, from the outer protobuf. */
+  createdAt?: string;
   isActive: boolean;
 }
 

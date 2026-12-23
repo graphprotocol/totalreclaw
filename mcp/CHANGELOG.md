@@ -4,6 +4,11 @@
 
 **Needs a `@totalreclaw/core` version with the complete-forget functions** (not in 2.8.0). Do not release before that version is published and `package.json` requires it.
 
+### Fixed
+- **Pin and unpin keep the original `created_at` (#954).** They stamped the memory with the time of the change. Retype and set-scope now also keep the date of memories in a pre-v1 format. The new row's public outer timestamp is the old row's `createdAt` from the subgraph, never the date in the encrypted blob. Retype and set-scope keep the entity search tags, and the confidence and entities of pre-v1 memories. Pin, unpin, retype and set-scope keep `embedding_model_id` and the fields of v1 memories marked "1.x".
+
+- **A fresh `npm install` in `mcp/` loads again.** The `overrides.permissionless.ox` pin held `ox` at 0.14, and current `viem` releases need 0.16, so tests failed with `Cannot find module 'ox/MlDsa65'`. The override is removed. It only affected installs of this folder, not installs of the published package.
+
 ### Changed
 - **`totalreclaw_forget` removes more than one row (#934).** On the managed service it reads every active memory, then sends one batch: the target, the digest, exact copies, and session summaries without the sentences about the fact (every other field of a summary is kept). The result adds `complete`, `reason`, `also_removed`, `rewritten`, `remaining`, `remaining_count`, `similar`, `unreadable`, `writes_used`, `user_note` and `next_step`; `deleted_count`, `fact_ids`, `partial`, `was_pinned` and `tx_hash` stay. A failed read changes nothing. A refused batch is followed by one tombstone for the target alone; after a timeout or a lost receipt nothing more is sent. Code: `src/forget/`. Tests: `tests/forget-sweep.test.ts`, `tests/forget-submit-outcome.test.ts`, `tests/forget-wiring.test.ts`.
 - **New writes are checked against what this process forgot (#934).** `totalreclaw_remember` refuses a note about a deletion (`skipped: "forget_note"`) and asks before it stores a restatement or a quoting note (`confirmation_required: "restates_forgotten"`, then `confirm_token`, at least 5 seconds old). `totalreclaw_debrief` removes the sentences about forgotten facts from a new summary; the debrief and the trajectory poller drop what still hits (`skipped_forgotten`). The `reasoning` of a fact is checked like its text: an explicit remember asks, an automatic write is stored without the reason. The question names, in `restates`, the forgotten facts the text or one of its lines restates (at most 3; with more, only the one in `fact_id`), and a yes releases exactly those, never one the text only mentions. They are released once the fact is stored; a later question of the same call (pinned, sensitive data) does not lose them. The list is in memory only, so it is empty after a restart. Tests: `tests/forget-guard.test.ts`, `tests/forget-write-path.test.ts`.
@@ -16,9 +21,6 @@
 
 ### Security
 - **The client signs only a sponsored call that it built itself.** A write stops, and nothing is signed, if the finished operation has no paymaster address.
-
-### Fixed
-- **A fresh `npm install` in `mcp/` loads again.** The `overrides.permissionless.ox` pin held `ox` at 0.14, and current `viem` releases need 0.16, so tests failed with `Cannot find module 'ox/MlDsa65'`. The override is removed. It only affected installs of this folder, not installs of the published package.
 
 ## [3.8.0] - 2026-12-16
 

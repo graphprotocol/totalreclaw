@@ -60,7 +60,7 @@ Most AI memory solutions force a tradeoff: **good recall OR privacy**. TotalRecl
 - **Semantic Search**: LSH blind indices with client-side BM25 + cosine + RRF fusion reranking
 - **Retrieval v2 Tier 1**: Source-weighted reranking — user=1.0, user-inferred=0.9, derived/external=0.7, assistant=0.55
 - **Lifecycle Hooks**: Seamlessly integrates with OpenClaw's agent lifecycle (before_agent_start, agent_end, before_compaction, before_reset)
-- **Forget on request**: "forget that" tombstones the memory on-chain via `tr forget`. Pin / retype / re-scope curation is not available in this client yet — it lives in the MCP server and NanoClaw ([#563](https://github.com/graphprotocol/totalreclaw/issues/563))
+- **Forget on request**: "forget that" tombstones the memory on-chain (CLI `forget` subcommand). Pin, retype and re-scope use the `memory_pin` / `memory_unpin` / `memory_retype` / `memory_set_scope` tools
 - **Portable Export**: One-click plaintext export -- no vendor lock-in
 - **Decay Management**: Automatic memory decay with configurable thresholds
 
@@ -152,11 +152,11 @@ TotalReclaw is OpenClaw's **native `kind:"memory"` provider** — it does not ex
 
 - **Recall is native.** Use OpenClaw's standard `memory_search` / `memory_get` tools (the same surface the `active-memory` sub-agent uses). Relevant memories are surfaced automatically before the agent processes each message.
 - **Capture is automatic.** The plugin extracts facts from the conversation in the background — you do not call a tool on every preference the user states.
-- **Explicit capture + curation run through the `tr` CLI**, e.g. `tr remember "…"`, `tr pin` / `tr unpin`, `tr retype`, `tr set_scope`, `tr export`, `tr status`. The legacy `totalreclaw_*` agent tools and `tr recall` are retired — recall is `memory_search`, explicit capture is `tr remember`.
+- **Explicit capture is the `memory_save` tool.** Curation is `memory_pin` / `memory_unpin` / `memory_retype` / `memory_set_scope`. Forget, export and status run through the bundled script: `node <plugin dir>/dist/cli/tr-cli.js <command>` (`SKILL.md` shows how to find it). Do not type a bare `tr`: on most hosts that is GNU coreutils. The legacy `totalreclaw_*` agent tools and the CLI `recall` subcommand are retired — recall is `memory_search`.
 
 The plugin wires into the OpenClaw lifecycle automatically (`before_agent_start` → auto-recall, `agent_end` → auto-extract, `before_compaction` / `before_reset` → flush). No code changes are needed.
 
-For the full, authoritative agent surface — install, QR pairing, the `tr` CLI, and the autonomous restart flow — see [`SKILL.md`](./SKILL.md) and the [setup guide](../../docs/guides/openclaw-setup.md).
+For the full, authoritative agent surface — install, QR pairing, the bundled CLI, and the autonomous restart flow — see [`SKILL.md`](./SKILL.md) and the [setup guide](../../docs/guides/openclaw-setup.md).
 
 ---
 

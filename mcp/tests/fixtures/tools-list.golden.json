@@ -615,7 +615,7 @@
         },
         "expires_at": {
           "type": "string",
-          "description": "Optional ISO 8601 timestamp at which the pin should lapse. Recorded on the new claim; enforcement (auto-unpin after expiry) lives in a future revision."
+          "description": "Optional ISO 8601 timestamp at which the pin should lapse. Not used yet: enforcement (auto-unpin after expiry) lives in a future revision."
         }
       }
     },
