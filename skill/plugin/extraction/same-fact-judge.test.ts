@@ -72,6 +72,30 @@ await check('SUPERSET with a longer candidate → supersede; a shorter one → s
   const shorter = await decideStoreTime(input([cand('old', 'user lives in lisbon portugal near the river with two cats', MID)], 'user lives in lisbon'), cycle(answer('SUPERSET')).c);
   assert.equal(shorter.action, 'skip');
 });
+// ── why a pair has no answer (#930) ────────────────────────────────────────
+for (const [reason, complete, extra] of [
+  ['no_llm', null, {}],
+  ['max_calls', answer('SAME'), { limits: { maxCalls: 0 } }],
+  ['cycle_budget', answer('SAME'), { limits: { cycleBudgetMs: 0 } }],
+  ['timeout', () => new Promise<null>(() => {}), { limits: { callTimeoutMs: 5 } }],
+  ['timeout', async () => { throw new Error('The operation was aborted due to timeout'); }, {}],
+  ['llm_error', async () => { throw new Error('LLM API 500: the friend lives in Faro'); }, {}],
+  ['bad_answer', async () => 'no idea', {}],
+] as Array<[string, JudgeComplete | null, object]>) {
+  await check(`a null answer logs reason=${reason}, ids and time, and no text`, async () => {
+    const { c, logs } = cycle(complete, extra);
+    await decideStoreTime(input(OLD()), c);
+    const line = logs.find((l) => l.includes(`reason=${reason}`));
+    assert.ok(line, logs.join(' | '));
+    assert.match(line!, /id=old cos=0\.80 ms=\d+/);
+    assert.ok(!logs.join(' ').includes('lisbon') && !logs.join(' ').includes('porto') && !logs.join(' ').includes('Faro'));
+  });
+}
+await check('a judged store logs the relation', async () => {
+  const { c, logs } = cycle(answer('RELATED'));
+  await decideStoreTime(input(OLD()), c);
+  assert.ok(logs.some((l) => l.includes('relations=related') || l.includes('relations=RELATED')), logs.join(' | '));
+});
 await check('judge verdict beats the rules: a 0.9-cosine pair judged UPDATE supersedes, not skips', async () => {
   const d = await decideStoreTime(input([cand('old', 'user lives in lisbon', [0.99, 0.1, 0])]), cycle(answer('UPDATE')).c);
   assert.equal(d.action, 'supersede');

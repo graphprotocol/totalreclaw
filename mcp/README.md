@@ -83,7 +83,7 @@ See the [IronClaw setup guide](../docs/guides/ironclaw-setup.md) for the full wa
 
 Restart your MCP client, then ask your agent: *"Set up TotalReclaw."* It calls `totalreclaw_pair` and gives you a link and a 6-digit PIN. Open the link in any browser, on this computer or your phone. The page creates your 12-word recovery phrase, or takes the one you already have. Your phrase never goes through the chat and is never written into your MCP config. The link works for about 10 minutes; if it stops working, ask your agent for a new one. When the page says "You're all set", TotalReclaw works in the same chat right away; no second restart. (If a memory tool still says it is not set up, fully quit and reopen your MCP client once.) Full walkthrough: [Claude Desktop setup guide](../docs/guides/claude-desktop-setup.md).
 
-> **Save your recovery phrase somewhere safe.** It's the only way to recover your encrypted memories.
+> **Save your recovery phrase somewhere safe.** It's the only way to recover your encrypted memories. To read it back later, run `npx @totalreclaw/mcp-server show-phrase` yourself: `show-phrase` and `setup` refuse to run through a pipe and in a shell that OpenClaw or a coding agent marks as its own (this is not a complete block, so never ask your agent to run them). On Windows use PowerShell or Windows Terminal for them, not Git Bash.
 
 > **Note:** The first run downloads a ~600MB embedding model for local inference. This is cached locally and only happens once.
 
@@ -92,7 +92,7 @@ If another TotalReclaw client on this computer (OpenClaw, Hermes) already saved 
 <details>
 <summary>Legacy: manual setup (discouraged): terminal wizard or phrase in the config</summary>
 
-`npx @totalreclaw/mcp-server setup` generates a phrase in your own terminal and prints a config snippet that contains it. Run it yourself, never through your AI agent. Putting the phrase into the config as `TOTALRECLAW_RECOVERY_PHRASE` stores it in plain text in a config file: anything that can read that file gets full access to your memories, and the server does not convert it to derived keys. If your client supports a credential vault, store the variable there instead. See the [setup guide](../docs/guides/claude-desktop-setup.md#advanced-recovery-phrase-in-the-config-not-recommended).
+`npx @totalreclaw/mcp-server setup` generates a phrase in your own terminal, shows it once, saves it to `~/.totalreclaw/credentials.json` and prints a config snippet (without the phrase). Run it yourself, never through your AI agent. Putting the phrase into the config as `TOTALRECLAW_RECOVERY_PHRASE` stores it in plain text in a config file: anything that can read that file gets full access to your memories, and the server does not convert it to derived keys. If your client supports a credential vault, store the variable there instead. See the [setup guide](../docs/guides/claude-desktop-setup.md#advanced-recovery-phrase-in-the-config-not-recommended).
 
 </details>
 
@@ -198,8 +198,8 @@ so remove it from the MCP configuration and restart first.
 has written the new file and read it back, it removes the copy that this run
 made, if the new file holds everything that the copy holds. All other copies
 stay on disk, also older ones with the same phrase, and `setup` prints their
-paths. A copy can hold a phrase in plain text: delete it when you no longer need
-it.
+paths. A copy can hold a phrase in plain text: delete it only when you have that
+phrase written down.
 
 ## Credential Material
 

@@ -109,7 +109,7 @@ describe('Store-time dedup wiring: single-fact (explicit remember)', () => {
     expect(parsed.similarity).toBe(0.92);
     expect(parsed.pinned).toBe(false);
     expect(parsed.reason).toBe(
-      'A similar memory is already stored: "User prefers TypeScript". ' +
+      'A similar memory is already stored; its text is in existing_text. ' +
         'If the new text corrects or updates it, call totalreclaw_remember again with replaces="old-fact-1". ' +
         'If it is a separate fact, call again with force=true. ' +
         'If it says the same thing, do nothing.',
