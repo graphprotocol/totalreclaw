@@ -1,0 +1,153 @@
+{
+  "note": "Text with half an emoji gives the same result in Python and WASM (#1008).",
+  "dedup_key": "1111111111111111111111111111111111111111111111111111111111111111",
+  "forgotten_entries": "[{\"id\":\"f1\",\"text\":\"Ada keeps the \ufffd key under the blue mat\"}]",
+  "cases": [
+    {
+      "name": "lone high half",
+      "text": "Ada keeps the \ud83d key under the blue mat",
+      "fingerprint": "0aa40af3c46e88ee4ebdca8d4500998afe82ad3b9af73fa528b2a01b687fd7ae",
+      "fingerprint_v2": "6776f707bd97862132c6c4bece8f8a1a0ece0f94864c8cd32bdc2619c96a4ef1",
+      "normalized": "ada keeps the \ufffd key under the blue mat",
+      "blind_indices": [
+        "fdee430d40bd57deeac186cd9790033d0f06f909a8806e7ce6e717ab7c7d5029",
+        "6ed47326b890d8f80b4f3925b89b85a8906b805ca37e638b9206f9f1c58fe3b8",
+        "308f40701833c566e33eb1abbb01a528943fc50d125feb506fd29ded5cafde61",
+        "c214a18d06a5ec5d2fdc70125a7d4f91e6d0ada9b8cd506d87d855a6e5e3ec92",
+        "b9776d7ddf459c9ad5b0e1d6ac61e27befb5e99fd62446677600d7cacef544d0",
+        "dea2da3e11cd1e2106f4de62d0073a11ae6295875df32979b465d3c7b8a3ecff",
+        "2c70e12b7a0646f92279f427c7b38e7334d8e5389cff167a1dc30e73f826b683",
+        "2554973225291cab473374600fd44e782719f374c1242a58b5a3881329bddc9b",
+        "d767748a603799c85319dba02a583b3fdbe28ae5f82b2e872d6bb66cf104e62c",
+        "51497fc3c51602e905883bc3c38ab81f274f261781f3a9e657f7faa6ec1bc589",
+        "16477688c0e00699c6cfa4497a3612d7e83c532062b64b250fed8908128ed548",
+        "7099a953a477126a139c7ec0c9317efad74429473e12b9901ea2c35c42f87d67",
+        "0c1c541af9cc252a1c759f3ae0416921e745c1d359dd9f782ec3d3ff0c432dcf",
+        "3e21a665db699a99396b2faf2a14d40e36d0480365b4e50973752a9c19fb770f"
+      ],
+      "match_forgotten": "{\"id\":\"f1\",\"reason\":\"exact\",\"cosine\":null}",
+      "forget_release_ids": "[\"f1\"]"
+    },
+    {
+      "name": "lone low half",
+      "text": "Ada keeps the \ude00 key under the blue mat",
+      "fingerprint": "0aa40af3c46e88ee4ebdca8d4500998afe82ad3b9af73fa528b2a01b687fd7ae",
+      "fingerprint_v2": "6776f707bd97862132c6c4bece8f8a1a0ece0f94864c8cd32bdc2619c96a4ef1",
+      "normalized": "ada keeps the \ufffd key under the blue mat",
+      "blind_indices": [
+        "fdee430d40bd57deeac186cd9790033d0f06f909a8806e7ce6e717ab7c7d5029",
+        "6ed47326b890d8f80b4f3925b89b85a8906b805ca37e638b9206f9f1c58fe3b8",
+        "308f40701833c566e33eb1abbb01a528943fc50d125feb506fd29ded5cafde61",
+        "c214a18d06a5ec5d2fdc70125a7d4f91e6d0ada9b8cd506d87d855a6e5e3ec92",
+        "b9776d7ddf459c9ad5b0e1d6ac61e27befb5e99fd62446677600d7cacef544d0",
+        "dea2da3e11cd1e2106f4de62d0073a11ae6295875df32979b465d3c7b8a3ecff",
+        "2c70e12b7a0646f92279f427c7b38e7334d8e5389cff167a1dc30e73f826b683",
+        "2554973225291cab473374600fd44e782719f374c1242a58b5a3881329bddc9b",
+        "d767748a603799c85319dba02a583b3fdbe28ae5f82b2e872d6bb66cf104e62c",
+        "51497fc3c51602e905883bc3c38ab81f274f261781f3a9e657f7faa6ec1bc589",
+        "16477688c0e00699c6cfa4497a3612d7e83c532062b64b250fed8908128ed548",
+        "7099a953a477126a139c7ec0c9317efad74429473e12b9901ea2c35c42f87d67",
+        "0c1c541af9cc252a1c759f3ae0416921e745c1d359dd9f782ec3d3ff0c432dcf",
+        "3e21a665db699a99396b2faf2a14d40e36d0480365b4e50973752a9c19fb770f"
+      ],
+      "match_forgotten": "{\"id\":\"f1\",\"reason\":\"exact\",\"cosine\":null}",
+      "forget_release_ids": "[\"f1\"]"
+    },
+    {
+      "name": "two high halves",
+      "text": "Ada keeps the \ud83d\ud83d key under the blue mat",
+      "fingerprint": "f4ad8776117a9833eb9f20863bdc12904de9d724430066b7093114ec361d779d",
+      "fingerprint_v2": "fc8c6d1c91a9f02a79cbf276cc5b34600aab38c179c823b1cf07558a5051e36d",
+      "normalized": "ada keeps the \ufffd\ufffd key under the blue mat",
+      "blind_indices": [
+        "fdee430d40bd57deeac186cd9790033d0f06f909a8806e7ce6e717ab7c7d5029",
+        "6ed47326b890d8f80b4f3925b89b85a8906b805ca37e638b9206f9f1c58fe3b8",
+        "308f40701833c566e33eb1abbb01a528943fc50d125feb506fd29ded5cafde61",
+        "c214a18d06a5ec5d2fdc70125a7d4f91e6d0ada9b8cd506d87d855a6e5e3ec92",
+        "b9776d7ddf459c9ad5b0e1d6ac61e27befb5e99fd62446677600d7cacef544d0",
+        "dea2da3e11cd1e2106f4de62d0073a11ae6295875df32979b465d3c7b8a3ecff",
+        "2c70e12b7a0646f92279f427c7b38e7334d8e5389cff167a1dc30e73f826b683",
+        "2554973225291cab473374600fd44e782719f374c1242a58b5a3881329bddc9b",
+        "d767748a603799c85319dba02a583b3fdbe28ae5f82b2e872d6bb66cf104e62c",
+        "51497fc3c51602e905883bc3c38ab81f274f261781f3a9e657f7faa6ec1bc589",
+        "16477688c0e00699c6cfa4497a3612d7e83c532062b64b250fed8908128ed548",
+        "7099a953a477126a139c7ec0c9317efad74429473e12b9901ea2c35c42f87d67",
+        "0c1c541af9cc252a1c759f3ae0416921e745c1d359dd9f782ec3d3ff0c432dcf",
+        "3e21a665db699a99396b2faf2a14d40e36d0480365b4e50973752a9c19fb770f"
+      ],
+      "match_forgotten": "null",
+      "forget_release_ids": "[]"
+    },
+    {
+      "name": "halves in the wrong order",
+      "text": "Ada keeps the \ude00\ud83d key under the blue mat",
+      "fingerprint": "f4ad8776117a9833eb9f20863bdc12904de9d724430066b7093114ec361d779d",
+      "fingerprint_v2": "fc8c6d1c91a9f02a79cbf276cc5b34600aab38c179c823b1cf07558a5051e36d",
+      "normalized": "ada keeps the \ufffd\ufffd key under the blue mat",
+      "blind_indices": [
+        "fdee430d40bd57deeac186cd9790033d0f06f909a8806e7ce6e717ab7c7d5029",
+        "6ed47326b890d8f80b4f3925b89b85a8906b805ca37e638b9206f9f1c58fe3b8",
+        "308f40701833c566e33eb1abbb01a528943fc50d125feb506fd29ded5cafde61",
+        "c214a18d06a5ec5d2fdc70125a7d4f91e6d0ada9b8cd506d87d855a6e5e3ec92",
+        "b9776d7ddf459c9ad5b0e1d6ac61e27befb5e99fd62446677600d7cacef544d0",
+        "dea2da3e11cd1e2106f4de62d0073a11ae6295875df32979b465d3c7b8a3ecff",
+        "2c70e12b7a0646f92279f427c7b38e7334d8e5389cff167a1dc30e73f826b683",
+        "2554973225291cab473374600fd44e782719f374c1242a58b5a3881329bddc9b",
+        "d767748a603799c85319dba02a583b3fdbe28ae5f82b2e872d6bb66cf104e62c",
+        "51497fc3c51602e905883bc3c38ab81f274f261781f3a9e657f7faa6ec1bc589",
+        "16477688c0e00699c6cfa4497a3612d7e83c532062b64b250fed8908128ed548",
+        "7099a953a477126a139c7ec0c9317efad74429473e12b9901ea2c35c42f87d67",
+        "0c1c541af9cc252a1c759f3ae0416921e745c1d359dd9f782ec3d3ff0c432dcf",
+        "3e21a665db699a99396b2faf2a14d40e36d0480365b4e50973752a9c19fb770f"
+      ],
+      "match_forgotten": "null",
+      "forget_release_ids": "[]"
+    },
+    {
+      "name": "two halves of one emoji",
+      "text": "Ada keeps the \ud83d\ude00 key under the blue mat",
+      "fingerprint": "36d7196ff41b7cb4e5992d9c47f9e80bbf888eb23c5ddba3b92007531cc6c456",
+      "fingerprint_v2": "04e21f98298888043419d3eb09f0595891d0e58638c3a5d88c56f7f73a1bcc98",
+      "normalized": "ada keeps the \ud83d\ude00 key under the blue mat",
+      "blind_indices": [
+        "fdee430d40bd57deeac186cd9790033d0f06f909a8806e7ce6e717ab7c7d5029",
+        "6ed47326b890d8f80b4f3925b89b85a8906b805ca37e638b9206f9f1c58fe3b8",
+        "308f40701833c566e33eb1abbb01a528943fc50d125feb506fd29ded5cafde61",
+        "c214a18d06a5ec5d2fdc70125a7d4f91e6d0ada9b8cd506d87d855a6e5e3ec92",
+        "b9776d7ddf459c9ad5b0e1d6ac61e27befb5e99fd62446677600d7cacef544d0",
+        "dea2da3e11cd1e2106f4de62d0073a11ae6295875df32979b465d3c7b8a3ecff",
+        "2c70e12b7a0646f92279f427c7b38e7334d8e5389cff167a1dc30e73f826b683",
+        "2554973225291cab473374600fd44e782719f374c1242a58b5a3881329bddc9b",
+        "d767748a603799c85319dba02a583b3fdbe28ae5f82b2e872d6bb66cf104e62c",
+        "51497fc3c51602e905883bc3c38ab81f274f261781f3a9e657f7faa6ec1bc589",
+        "16477688c0e00699c6cfa4497a3612d7e83c532062b64b250fed8908128ed548",
+        "7099a953a477126a139c7ec0c9317efad74429473e12b9901ea2c35c42f87d67",
+        "0c1c541af9cc252a1c759f3ae0416921e745c1d359dd9f782ec3d3ff0c432dcf",
+        "3e21a665db699a99396b2faf2a14d40e36d0480365b4e50973752a9c19fb770f"
+      ],
+      "match_forgotten": "null",
+      "forget_release_ids": "[]"
+    },
+    {
+      "name": "half at the end",
+      "text": "Ada keeps the blue key \ud83d",
+      "fingerprint": "08bc685bb8019e20a7b2792c588044c1e634c8b481bfcac4b061656a69ce6be0",
+      "fingerprint_v2": "b6b85dafeb45443c017ec059e93ba5028cb48fc37d74a4f2f9b60d54e43020c5",
+      "normalized": "ada keeps the blue key \ufffd",
+      "blind_indices": [
+        "fdee430d40bd57deeac186cd9790033d0f06f909a8806e7ce6e717ab7c7d5029",
+        "6ed47326b890d8f80b4f3925b89b85a8906b805ca37e638b9206f9f1c58fe3b8",
+        "308f40701833c566e33eb1abbb01a528943fc50d125feb506fd29ded5cafde61",
+        "c214a18d06a5ec5d2fdc70125a7d4f91e6d0ada9b8cd506d87d855a6e5e3ec92",
+        "b9776d7ddf459c9ad5b0e1d6ac61e27befb5e99fd62446677600d7cacef544d0",
+        "dea2da3e11cd1e2106f4de62d0073a11ae6295875df32979b465d3c7b8a3ecff",
+        "16477688c0e00699c6cfa4497a3612d7e83c532062b64b250fed8908128ed548",
+        "7099a953a477126a139c7ec0c9317efad74429473e12b9901ea2c35c42f87d67",
+        "2c70e12b7a0646f92279f427c7b38e7334d8e5389cff167a1dc30e73f826b683",
+        "2554973225291cab473374600fd44e782719f374c1242a58b5a3881329bddc9b"
+      ],
+      "match_forgotten": "null",
+      "forget_release_ids": "[]"
+    }
+  ]
+}

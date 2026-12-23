@@ -3,7 +3,9 @@
 Each case hands one argument a value of the wrong type that holds a marker.
 """
 
+import json
 import traceback
+from pathlib import Path
 
 import pytest
 
@@ -140,3 +142,38 @@ def test_half_an_emoji_does_not_put_the_text_in_an_error(name, args, index):
     except Exception as error:  # noqa: BLE001
         assert not isinstance(error, UnicodeEncodeError), "the exception holds the text"
         assert MARKER not in _printed(error)
+
+
+HALF = json.loads(
+    (Path(__file__).parent / "fixtures" / "half-emoji-v1.json").read_text(encoding="ascii")
+)
+
+
+@pytest.mark.parametrize("case", HALF["cases"], ids=[c["name"] for c in HALF["cases"]])
+def test_half_an_emoji_reads_as_in_wasm(case):
+    text, key, entries = case["text"], bytes.fromhex(HALF["dedup_key"]), HALF["forgotten_entries"]
+    # JSON reads an escaped pair as one character; JavaScript kept two halves.
+    if case["name"] == "two halves of one emoji":
+        text = text.replace("\U0001F600", "\ud83d" + "\ude00")
+    assert core.generate_content_fingerprint(text, key) == case["fingerprint"]
+    assert core.generate_content_fingerprint_v2(text, key) == case["fingerprint_v2"]
+    assert core.normalize_text(text) == case["normalized"]
+    assert core.generate_blind_indices(text) == case["blind_indices"]
+    assert core.match_forgotten(text, "null", entries) == case["match_forgotten"]
+    assert core.forget_release_ids(text, "null", entries) == case["forget_release_ids"]
+
+
+@pytest.mark.parametrize("method", ["stem_tags", "query_stem_tags", "entity_tag"])
+def test_the_keyed_indexer_refuses_half_an_emoji_without_the_text(method):
+    indexer = core.BlindIndexer(bytes(32))
+    with pytest.raises(ValueError) as caught:
+        getattr(indexer, method)(f"{MARKER} \ud83d")
+    assert type(caught.value) is ValueError
+    assert MARKER not in _printed(caught.value)
+
+
+def test_parse_gemini_refuses_half_an_emoji_without_the_text():
+    with pytest.raises(ValueError) as caught:
+        core.parse_gemini(f"{MARKER} \ud83d")
+    assert type(caught.value) is ValueError
+    assert MARKER not in _printed(caught.value)

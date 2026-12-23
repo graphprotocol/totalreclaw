@@ -55,7 +55,7 @@ pub(crate) fn py_format_recall_context(
 #[pyfunction]
 #[pyo3(name = "neutralize_recall_tags")]
 pub(crate) fn py_neutralize_recall_tags(text: &Bound<'_, PyString>) -> String {
-    recall_context::neutralize_recall_tags(&text.to_string_lossy())
+    recall_context::neutralize_recall_tags(&crate::python::lossy(text))
 }
 
 /// ``format_recall_context`` wrapped as data, with the wrapper tags escaped in

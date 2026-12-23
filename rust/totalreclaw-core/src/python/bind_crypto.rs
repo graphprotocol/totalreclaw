@@ -50,7 +50,7 @@ pub(crate) fn py_derive_keys_from_mnemonic_lenient(
 #[pyfunction]
 #[pyo3(name = "phrase_status")]
 pub(crate) fn py_phrase_status(phrase: &Bound<'_, PyString>) -> &'static str {
-    crypto::phrase_status(&phrase.to_string_lossy()).as_str()
+    crypto::phrase_status(&crate::python::lossy(phrase)).as_str()
 }
 
 /// The canonical form of a phrase: NFKD, whitespace collapsed to single
@@ -59,7 +59,7 @@ pub(crate) fn py_phrase_status(phrase: &Bound<'_, PyString>) -> &'static str {
 #[pyfunction]
 #[pyo3(name = "canonical_phrase")]
 pub(crate) fn py_canonical_phrase(phrase: &Bound<'_, PyString>) -> String {
-    crypto::canonical_phrase(&phrase.to_string_lossy())
+    crypto::canonical_phrase(&crate::python::lossy(phrase))
 }
 
 /// Build a Python dict from DerivedKeys.
@@ -106,7 +106,7 @@ pub(crate) fn py_compute_auth_key_hash(auth_key: &[u8]) -> PyResult<String> {
 #[pyfunction]
 #[pyo3(name = "encrypt")]
 pub(crate) fn py_encrypt(plaintext: &pyo3::Bound<'_, pyo3::types::PyString>, encryption_key: &[u8]) -> PyResult<String> {
-    let plaintext = &*pyo3::types::PyStringMethods::to_string_lossy(plaintext);
+    let plaintext = &*crate::python::lossy(plaintext);
     let key = bytes_to_array32(encryption_key)?;
     crypto::encrypt(plaintext, &key).map_err(to_pyerr)
 }
@@ -129,7 +129,7 @@ pub(crate) fn py_decrypt(encrypted_base64: &str, encryption_key: &[u8]) -> PyRes
 #[pyfunction]
 #[pyo3(name = "generate_blind_indices")]
 pub(crate) fn py_generate_blind_indices(text: &pyo3::Bound<'_, pyo3::types::PyString>) -> Vec<String> {
-    let text = &*pyo3::types::PyStringMethods::to_string_lossy(text);
+    let text = &*crate::python::lossy(text);
     blind::generate_blind_indices(text)
 }
 
@@ -139,7 +139,7 @@ pub(crate) fn py_generate_blind_indices(text: &pyo3::Bound<'_, pyo3::types::PySt
 #[pyfunction]
 #[pyo3(name = "generate_query_blind_indices")]
 pub(crate) fn py_generate_query_blind_indices(query: &pyo3::Bound<'_, pyo3::types::PyString>) -> Vec<String> {
-    let query = &*pyo3::types::PyStringMethods::to_string_lossy(query);
+    let query = &*crate::python::lossy(query);
     blind::generate_query_blind_indices(query)
 }
 
@@ -162,20 +162,20 @@ impl PyBlindIndexer {
     }
 
     /// Stem tags of a text, sorted and deduplicated (list of hex strings).
-    fn stem_tags(&self, text: &str) -> Vec<String> {
-        self.inner.stem_tags(text)
+    fn stem_tags(&self, text: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<Vec<String>> {
+        Ok(self.inner.stem_tags(crate::python::input(text)?))
     }
 
     /// Stem tags of a QUERY, sorted and deduplicated: like ``stem_tags``, but
     /// English stop words give no stem tag (a query made only of stop words
     /// keeps them). Queries only; writes keep ``stem_tags``.
-    fn query_stem_tags(&self, query: &str) -> Vec<String> {
-        self.inner.query_stem_tags(query)
+    fn query_stem_tags(&self, query: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<Vec<String>> {
+        Ok(self.inner.query_stem_tags(crate::python::input(query)?))
     }
 
     /// Tag of an entity name (normalised in core).
-    fn entity_tag(&self, name: &str) -> String {
-        self.inner.entity_tag(name)
+    fn entity_tag(&self, name: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<String> {
+        Ok(self.inner.entity_tag(crate::python::input(name)?))
     }
 
     /// Tag of the digest-fact marker.
@@ -200,7 +200,7 @@ pub(crate) fn py_sort_dedup_tags(tags: Vec<String>) -> Vec<String> {
 #[pyfunction]
 #[pyo3(name = "generate_content_fingerprint_v2")]
 pub(crate) fn py_generate_content_fingerprint_v2(plaintext: &pyo3::Bound<'_, pyo3::types::PyString>, dedup_key: &[u8]) -> PyResult<String> {
-    let plaintext = &*pyo3::types::PyStringMethods::to_string_lossy(plaintext);
+    let plaintext = &*crate::python::lossy(plaintext);
     let key = bytes_to_array32(dedup_key)?;
     fingerprint::generate_content_fingerprint_v2(plaintext, &key).map_err(to_pyerr)
 }
@@ -209,7 +209,7 @@ pub(crate) fn py_generate_content_fingerprint_v2(plaintext: &pyo3::Bound<'_, pyo
 #[pyfunction]
 #[pyo3(name = "generate_content_fingerprint")]
 pub(crate) fn py_generate_content_fingerprint(plaintext: &pyo3::Bound<'_, pyo3::types::PyString>, dedup_key: &[u8]) -> PyResult<String> {
-    let plaintext = &*pyo3::types::PyStringMethods::to_string_lossy(plaintext);
+    let plaintext = &*crate::python::lossy(plaintext);
     let key = bytes_to_array32(dedup_key)?;
     Ok(fingerprint::generate_content_fingerprint(plaintext, &key))
 }
@@ -218,7 +218,7 @@ pub(crate) fn py_generate_content_fingerprint(plaintext: &pyo3::Bound<'_, pyo3::
 #[pyfunction]
 #[pyo3(name = "normalize_text")]
 pub(crate) fn py_normalize_text(text: &pyo3::Bound<'_, pyo3::types::PyString>) -> String {
-    let text = &*pyo3::types::PyStringMethods::to_string_lossy(text);
+    let text = &*crate::python::lossy(text);
     fingerprint::normalize_text(text)
 }
 

@@ -40,7 +40,7 @@ pub(crate) fn py_prepare_fact(
     owner: &str,
     agent_id: &str,
 ) -> PyResult<String> {
-    let text = &*pyo3::types::PyStringMethods::to_string_lossy(text);
+    let text = &*crate::python::lossy(text);
     let enc_key = bytes_to_array32(encryption_key)?;
     let ded_key = bytes_to_array32(dedup_key)?;
 
@@ -86,7 +86,7 @@ pub(crate) fn py_prepare_fact_with_decay_score(
     owner: &str,
     agent_id: &str,
 ) -> PyResult<String> {
-    let text = &*pyo3::types::PyStringMethods::to_string_lossy(text);
+    let text = &*crate::python::lossy(text);
     let enc_key = bytes_to_array32(encryption_key)?;
     let ded_key = bytes_to_array32(dedup_key)?;
 

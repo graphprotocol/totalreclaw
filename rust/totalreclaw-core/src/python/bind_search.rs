@@ -26,7 +26,7 @@ pub(crate) fn py_generate_search_trapdoors(
     query_embedding: Vec<f32>,
     lsh_hasher: &PyLshHasher,
 ) -> PyResult<Vec<String>> {
-    let query = &*pyo3::types::PyStringMethods::to_string_lossy(query);
+    let query = &*crate::python::lossy(query);
     search::generate_search_trapdoors(query, &query_embedding, &lsh_hasher.inner).map_err(to_pyerr)
 }
 
@@ -42,8 +42,8 @@ pub(crate) fn py_generate_search_trapdoors_keyed(
     indexer: &PyBlindIndexer,
     lsh_hasher: &PyLshHasher,
 ) -> PyResult<Vec<String>> {
-    let query = &*pyo3::types::PyStringMethods::to_string_lossy(query);
-    let entity_names: Vec<String> = entity_names.iter().map(|s| pyo3::types::PyStringMethods::to_string_lossy(s).into_owned()).collect();
+    let query = &*crate::python::lossy(query);
+    let entity_names: Vec<String> = entity_names.iter().map(|s| crate::python::lossy(s).into_owned()).collect();
     search::generate_search_trapdoors_keyed(
         query,
         &entity_names,
@@ -110,7 +110,7 @@ pub(crate) fn py_decrypt_and_rerank(
     top_k: usize,
 ) -> PyResult<String> {
     let facts_json = crate::python::input(facts_json)?;
-    let query = &*pyo3::types::PyStringMethods::to_string_lossy(query);
+    let query = &*crate::python::lossy(query);
     let key = bytes_to_array32(encryption_key)?;
     let facts: Vec<search::SubgraphFact> = serde_json::from_str(facts_json)
         .map_err(|e| PyValueError::new_err(format!("Invalid SubgraphFact array JSON: {}", crate::forget_guard::json_place(&e))))?;
@@ -175,7 +175,7 @@ pub(crate) fn py_generate_expansion_trapdoors(
     embeddings: Vec<Vec<f32>>,
     lsh_hasher: &PyLshHasher,
 ) -> PyResult<Vec<Vec<String>>> {
-    let queries: Vec<String> = queries.iter().map(|s| pyo3::types::PyStringMethods::to_string_lossy(s).into_owned()).collect();
+    let queries: Vec<String> = queries.iter().map(|s| crate::python::lossy(s).into_owned()).collect();
     let query_refs: Vec<&str> = queries.iter().map(|s| s.as_str()).collect();
     let embedding_refs: Vec<&[f32]> = embeddings.iter().map(|v| v.as_slice()).collect();
     search::generate_expansion_trapdoors(&query_refs, &embedding_refs, &lsh_hasher.inner)

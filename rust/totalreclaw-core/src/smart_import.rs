@@ -746,7 +746,7 @@ fn py_build_profile_batch_prompt(summaries_json: &pyo3::Bound<'_, pyo3::types::P
 #[pyo3::prelude::pyfunction]
 #[pyo3(name = "parse_profile_batch_response")]
 fn py_parse_profile_batch_response(llm_output: &pyo3::Bound<'_, pyo3::types::PyString>) -> pyo3::PyResult<String> {
-    let llm_output = &*pyo3::types::PyStringMethods::to_string_lossy(llm_output);
+    let llm_output = &*crate::python::lossy(llm_output);
     let profile = parse_profile_batch_response(llm_output);
     serde_json::to_string(&profile)
         .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))
@@ -780,7 +780,7 @@ fn py_build_profile_merge_prompt(partials_json: &pyo3::Bound<'_, pyo3::types::Py
 #[pyo3::prelude::pyfunction]
 #[pyo3(name = "parse_profile_response")]
 fn py_parse_profile_response(llm_output: &pyo3::Bound<'_, pyo3::types::PyString>) -> pyo3::PyResult<String> {
-    let llm_output = &*pyo3::types::PyStringMethods::to_string_lossy(llm_output);
+    let llm_output = &*crate::python::lossy(llm_output);
     let profile = parse_profile_response(llm_output);
     serde_json::to_string(&profile)
         .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))
@@ -818,7 +818,7 @@ fn py_build_triage_prompt(profile_json: &pyo3::Bound<'_, pyo3::types::PyString>,
 #[pyo3::prelude::pyfunction]
 #[pyo3(name = "parse_triage_response")]
 fn py_parse_triage_response(llm_output: &pyo3::Bound<'_, pyo3::types::PyString>) -> pyo3::PyResult<String> {
-    let llm_output = &*pyo3::types::PyStringMethods::to_string_lossy(llm_output);
+    let llm_output = &*crate::python::lossy(llm_output);
     let decisions = parse_triage_response(llm_output);
     serde_json::to_string(&decisions)
         .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))
@@ -837,7 +837,7 @@ fn py_parse_triage_response(llm_output: &pyo3::Bound<'_, pyo3::types::PyString>)
 #[pyo3(name = "enrich_extraction_prompt")]
 fn py_enrich_extraction_prompt(profile_json: &pyo3::Bound<'_, pyo3::types::PyString>, base_prompt: &pyo3::Bound<'_, pyo3::types::PyString>) -> pyo3::PyResult<String> {
     let profile_json = crate::python::input(profile_json)?;
-    let base_prompt = &*pyo3::types::PyStringMethods::to_string_lossy(base_prompt);
+    let base_prompt = &*crate::python::lossy(base_prompt);
     let profile: UserProfile = serde_json::from_str(profile_json)
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("Invalid profile JSON: {}", crate::forget_guard::json_place(&e))))?;
     Ok(enrich_extraction_prompt(&profile, base_prompt))

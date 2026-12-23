@@ -17,7 +17,7 @@ use super::*;
 #[pyfunction]
 #[pyo3(name = "normalize_entity_name")]
 pub(crate) fn py_normalize_entity_name(name: &pyo3::Bound<'_, pyo3::types::PyString>) -> String {
-    let name = &*pyo3::types::PyStringMethods::to_string_lossy(name);
+    let name = &*crate::python::lossy(name);
     claims::normalize_entity_name(name)
 }
 
@@ -25,7 +25,7 @@ pub(crate) fn py_normalize_entity_name(name: &pyo3::Bound<'_, pyo3::types::PyStr
 #[pyfunction]
 #[pyo3(name = "deterministic_entity_id")]
 pub(crate) fn py_deterministic_entity_id(name: &pyo3::Bound<'_, pyo3::types::PyString>) -> String {
-    let name = &*pyo3::types::PyStringMethods::to_string_lossy(name);
+    let name = &*crate::python::lossy(name);
     claims::deterministic_entity_id(name)
 }
 
@@ -34,7 +34,7 @@ pub(crate) fn py_deterministic_entity_id(name: &pyo3::Bound<'_, pyo3::types::PyS
 #[pyfunction]
 #[pyo3(name = "parse_claim_or_legacy")]
 pub(crate) fn py_parse_claim_or_legacy(decrypted: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<String> {
-    let decrypted = &*pyo3::types::PyStringMethods::to_string_lossy(decrypted);
+    let decrypted = &*crate::python::lossy(decrypted);
     kg_parse_claim_or_legacy_inner(decrypted).map_err(PyValueError::new_err)
 }
 
@@ -71,7 +71,7 @@ pub(crate) fn py_build_digest_prompt(claims_json: &pyo3::Bound<'_, pyo3::types::
 #[pyfunction]
 #[pyo3(name = "parse_digest_response")]
 pub(crate) fn py_parse_digest_response(raw: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<String> {
-    let raw = &*pyo3::types::PyStringMethods::to_string_lossy(raw);
+    let raw = &*crate::python::lossy(raw);
     kg_parse_digest_response_inner(raw).map_err(PyValueError::new_err)
 }
 

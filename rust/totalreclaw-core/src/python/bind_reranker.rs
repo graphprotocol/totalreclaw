@@ -27,7 +27,7 @@ pub(crate) fn py_rerank(
     candidates_json: &pyo3::Bound<'_, pyo3::types::PyString>,
     top_k: usize,
 ) -> PyResult<String> {
-    let query = &*pyo3::types::PyStringMethods::to_string_lossy(query);
+    let query = &*crate::python::lossy(query);
     let candidates_json = crate::python::input(candidates_json)?;
     let candidates: Vec<reranker::Candidate> =
         serde_json::from_str(candidates_json).map_err(|e| PyValueError::new_err(format!("Invalid candidates JSON: {}", crate::forget_guard::json_place(&e))))?;
@@ -70,7 +70,7 @@ pub(crate) fn py_rerank_with_config(
     apply_source_weights: bool,
     pin_boost: Option<f64>,
 ) -> PyResult<String> {
-    let query = &*pyo3::types::PyStringMethods::to_string_lossy(query);
+    let query = &*crate::python::lossy(query);
     let candidates_json = crate::python::input(candidates_json)?;
     let candidates: Vec<reranker::Candidate> =
         serde_json::from_str(candidates_json).map_err(|e| PyValueError::new_err(format!("Invalid candidates JSON: {}", crate::forget_guard::json_place(&e))))?;
@@ -242,7 +242,7 @@ pub(crate) fn py_default_pin_config() -> PyResult<String> {
 #[pyfunction]
 #[pyo3(name = "classify_pin_intent")]
 pub(crate) fn py_classify_pin_intent(text: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<Option<String>> {
-    let text = &*pyo3::types::PyStringMethods::to_string_lossy(text);
+    let text = &*crate::python::lossy(text);
     match pin_intent::classify_pin_intent(text) {
         Some(intent) => Ok(Some(
             serde_json::to_string(&intent).map_err(|e| PyValueError::new_err(e.to_string()))?,

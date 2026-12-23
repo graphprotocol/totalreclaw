@@ -6,6 +6,7 @@
  * `wasm-pack build --target nodejs --out-dir pkg --features wasm`):
  *   cd tests/parity && npx tsx json-error-text.test.ts
  */
+import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
@@ -112,6 +113,23 @@ for (const [name, args, indexes] of CASES) {
       call[index] = typeof args[index] === 'string' ? wrong : [{ [MARKER]: MARKER }];
       check(!run(name, call).text.includes(MARKER), `${name}[${index}] does not quote its input`);
     }
+  }
+}
+
+// Half an emoji: tests/parity/fixtures/half-emoji-v1.json pins these results for
+// both bindings.
+const half = JSON.parse(readFileSync(join(__dirname, 'fixtures', 'half-emoji-v1.json'), 'utf8'));
+for (const c of half.cases) {
+  const got: Record<string, unknown> = {
+    fingerprint: wasm.generateContentFingerprint(c.text, half.dedup_key),
+    fingerprint_v2: wasm.generateContentFingerprintV2(c.text, half.dedup_key),
+    normalized: wasm.normalizeText(c.text),
+    blind_indices: wasm.generateBlindIndices(c.text),
+    match_forgotten: wasm.matchForgotten(c.text, 'null', half.forgotten_entries),
+    forget_release_ids: wasm.forgetReleaseIds(c.text, 'null', half.forgotten_entries),
+  };
+  for (const [key, value] of Object.entries(got)) {
+    check(JSON.stringify(value) === JSON.stringify(c[key]), `half an emoji, ${c.name}: ${key}`);
   }
 }
 

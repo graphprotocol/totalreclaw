@@ -41,6 +41,30 @@ fn to_pyerr(e: crate::Error) -> PyErr {
     PyValueError::new_err(e.to_string())
 }
 
+/// Text from Python, read as WASM reads it: each lone surrogate is one U+FFFD,
+/// and two halves of a pair are the character. PyO3's `to_string_lossy` gives
+/// three U+FFFD for each half.
+pub(crate) fn lossy<'a>(value: &'a pyo3::Bound<'_, pyo3::types::PyString>) -> std::borrow::Cow<'a, str> {
+    use pyo3::types::{PyAnyMethods, PyBytesMethods, PyStringMethods};
+    if let Ok(text) = value.to_str() {
+        return text.into();
+    }
+    let encoded = value
+        .call_method1("encode", ("utf-16-le", "surrogatepass"))
+        .ok()
+        .and_then(|bytes| bytes.downcast_into::<pyo3::types::PyBytes>().ok());
+    // Cannot fail for a str. The message holds no text.
+    let Some(encoded) = encoded else {
+        panic!("utf-16 encoding of a str failed")
+    };
+    let units: Vec<u16> = encoded
+        .as_bytes()
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+    String::from_utf16_lossy(&units).into()
+}
+
 /// A JSON or blob argument. Python's own error object would hold the string.
 pub(crate) fn input<'a>(
     value: &'a pyo3::Bound<'_, pyo3::types::PyString>,
