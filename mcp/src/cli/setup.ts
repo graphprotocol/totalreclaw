@@ -43,6 +43,7 @@ import {
   removeOwnCopy,
   writeFileAtomically,
 } from '../subgraph/credentials-copy.js';
+import { notOwnTerminal, type Terminal } from './own-terminal.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -229,7 +230,20 @@ function printRecoveryPhraseWarning(): void {
 // Main Setup Flow
 // ---------------------------------------------------------------------------
 
-export async function runSetup(): Promise<void> {
+export async function runSetup(
+  terminal: Terminal = { env: process.env, stdin: process.stdin, stdout: process.stdout },
+): Promise<void> {
+  // The wizard prints a new phrase and echoes a typed one (#984).
+  const cause = notOwnTerminal(terminal);
+  if (cause) {
+    console.error(
+      `setup works only in your own terminal: ${cause}, so nothing was done. ` +
+        'Run it in a terminal that you opened yourself, or pair in the browser instead: ' +
+        'ask your agent to set up TotalReclaw (totalreclaw_pair).',
+    );
+    process.exitCode = 1;
+    return;
+  }
   const rl = createInterface();
 
   console.log('');

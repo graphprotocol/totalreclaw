@@ -57,7 +57,7 @@ The MCP server uses the same BIP-39 mnemonic as the skill. Three scenarios:
 
 ### 2.2 Setup Command (Recommended Path)
 
-A CLI setup command handles seed generation and storage. This runs once, before the user configures their MCP client.
+A CLI setup command handles seed generation and storage. This runs once, before the user configures their MCP client. It runs only in the user's own terminal (#984): in an agent's shell or through a pipe it refuses and does nothing.
 
 ```bash
 npx @totalreclaw/mcp-server setup

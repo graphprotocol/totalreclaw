@@ -66,7 +66,7 @@ That's it. v1 taxonomy, source-weighted reranking, and the new pin / retype / se
 npx @totalreclaw/mcp-server setup
 ```
 
-The wizard generates a 12-word recovery phrase, registers you with the relay, and prints a config snippet. Run it yourself in a terminal — never ask your AI agent to run it (the wizard prints your recovery phrase, which must not enter the agent's context).
+The wizard generates a 12-word recovery phrase, registers you with the relay, and prints a config snippet. Run it yourself in a terminal that you opened — never ask your AI agent to run it (the wizard prints your recovery phrase, which must not enter the agent's context, and it refuses to run in an agent's shell or through a pipe).
 
 ### Claude Desktop
 
