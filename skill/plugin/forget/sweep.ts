@@ -18,6 +18,8 @@ import type { FactPayload } from './shims.js';
 import { checkWrite, type ForgottenEntry, type ForgottenList, type GuardCore } from './guard.js';
 
 export const PAGE_SIZE = 1000;
+/** A page of full rows is heavy: one that fails is read once more this small. */
+const RETRY_PAGE_SIZE = 100;
 export const MAX_REMAINING_SHOWN = 20;
 /** Calls in one batch (spec 4.1). */
 const MAX_BATCH_CALLS = 15;
@@ -65,10 +67,10 @@ export interface SweepDeps {
   list: ForgottenList;
   crypto: SweepCrypto;
   /**
-   * One page ({@link PAGE_SIZE}) of ACTIVE rows ordered by subgraph id, after
+   * One page of at most `size` ACTIVE rows ordered by subgraph id, after
    * `afterId`. Throws on an HTTP, network or GraphQL error.
    */
-  readPage(afterId: string | null): Promise<VaultRow[]>;
+  readPage(afterId: string | null, size: number): Promise<VaultRow[]>;
   /** Rows this process wrote recently (payload ids), indexed or not. */
   recentRows(): VaultRow[];
   /**
@@ -226,10 +228,20 @@ export function blobText(blob: string): string | null {
 async function readVault(deps: SweepDeps): Promise<Vault> {
   const raw: VaultRow[] = [];
   let after: string | null = null;
+  let size = PAGE_SIZE;
   for (;;) {
-    const page = await deps.readPage(after);
+    let page: VaultRow[];
+    try {
+      page = await deps.readPage(after, size);
+    } catch (err) {
+      // A paused account is not asked again.
+      if (err instanceof RelayReadBlocked) throw err;
+      deps.log?.(`[forget] page read again with ${RETRY_PAGE_SIZE} rows (${err instanceof Error ? err.name : 'error'})`);
+      size = RETRY_PAGE_SIZE;
+      page = await deps.readPage(after, size);
+    }
     raw.push(...page);
-    if (page.length < PAGE_SIZE) break;
+    if (page.length < size) break;
     const next = page[page.length - 1].id;
     if (after !== null && next <= after) throw new Error('page cursor did not move');
     after = next;
@@ -497,15 +509,40 @@ interface Report {
   tombstonedTarget?: boolean;
 }
 
+/** Used only when core cannot word the answer. */
+const FALLBACK_NEXT_STEP =
+  'Tell the user `user_note`. Do not save a note about this request, and do not repeat what was removed.';
+
+function fallbackNote(deleted: boolean, reason: ForgetReason | undefined): string {
+  if (reason === 'write_unknown') return 'I could not confirm the removal. Ask me again in a minute.';
+  if (!deleted) return 'Nothing was removed.';
+  return (
+    'Removed, but some memories could not be checked. An encrypted copy stays on the public blockchain, ' +
+    'and some of its words may still be recoverable.'
+  );
+}
+
 function outcome(core: SweepCore, r: Report): SweepOutcome {
   const remaining = r.remaining ?? [];
   const similar = r.similar ?? [];
   const rewritten = r.rewritten ?? [];
-  const nextStep = core.forgetNextStep(remaining.length > 0, similar.length > 0, !!r.isSummary && r.deleted);
+  let reason = r.reason;
+  let userNote: string;
+  let nextStep: string;
+  try {
+    nextStep = core.forgetNextStep(remaining.length > 0, similar.length > 0, !!r.isSummary && r.deleted);
+    userNote = core.forgetUserNote(r.deleted, reason ?? null);
+  } catch (err) {
+    // The batch may be sent by now: this must not turn into "nothing deleted".
+    console.error(`[forget] answer text failed (reason=core_error, ${err instanceof Error ? err.name : 'error'})`);
+    if (r.deleted) reason ??= 'unreadable';
+    userNote = fallbackNote(r.deleted, reason);
+    nextStep = FALLBACK_NEXT_STEP;
+  }
   return {
     deleted: r.deleted,
-    complete: r.deleted && r.reason === undefined,
-    ...(r.reason ? { reason: r.reason } : {}),
+    complete: r.deleted && reason === undefined,
+    ...(reason ? { reason } : {}),
     also_removed: r.alsoRemoved ?? [],
     rewritten,
     remaining: remaining.slice(0, MAX_REMAINING_SHOWN),
@@ -513,7 +550,7 @@ function outcome(core: SweepCore, r: Report): SweepOutcome {
     similar,
     unreadable: r.unreadable ?? 0,
     writes_used: r.writesUsed ?? 0,
-    user_note: core.forgetUserNote(r.deleted, r.reason ?? null),
+    user_note: userNote,
     next_step: rewritten.length > 0 ? `${nextStep} ${DROPPED_NOTE}` : nextStep,
     ...(r.retryAfter !== undefined ? { retry_after: r.retryAfter } : {}),
     ...(r.txHash ? { tx_hash: r.txHash } : {}),
