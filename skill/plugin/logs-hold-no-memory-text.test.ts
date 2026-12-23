@@ -62,7 +62,8 @@ const runs = [
 for (const [name, run] of runs) {
   await check(`${name}: an answer that is not JSON`, 'not JSON', () => {
     answer = `${TEXT} {broken`;
-    return run();
+    // An answer that cannot be read is an error since #929.
+    return run().catch(() => {});
   });
   await check(`${name}: topics and an importance bump`, 'lexical bump', () => {
     answer = JSON.stringify({
