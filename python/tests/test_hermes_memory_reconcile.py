@@ -516,6 +516,45 @@ def test_failed_forget_after_store_does_not_advance_the_snapshot(env):
     assert snap.has("user", NEW_LINE) and not snap.has("user", OLD_LINE)
 
 
+def test_going_back_after_a_failed_removal_leaves_a_similar_memory(env):
+    """The line returns to the text of the entry marked unfinished. That is not
+    an edit of it: a similar memory must not be taken for the old one (#887)."""
+    state = _state()
+    similar = "A memory close to the old line"
+    _files(env, user=[OLD_LINE])
+    vault = Vault(state, facts={"other": similar})
+    vault.run(state)
+
+    def run():  # with an embedding: the close-match rule needs one
+        with patch("totalreclaw.hermes.tools.remember", side_effect=vault.remember), \
+             patch("totalreclaw.hermes.tools.forget", side_effect=vault.forget), \
+             patch("totalreclaw.embedding.get_embedding", return_value=[1.0]):
+            mr.reconcile(state, force=True)
+
+    async def recall(query, **kw):
+        return [
+            RerankerResult(id=i, text=t, cosine_sim=0.95 if i == "other" else 0.5)
+            for i, t in vault.facts.items()
+        ]
+
+    state._client.recall = AsyncMock(side_effect=recall)
+    real_forget = vault.forget
+
+    async def refused(args, st, **kw):
+        return json.dumps({"error": "relay down"})
+
+    vault.forget = refused
+    state._client.get_fact_state = AsyncMock(return_value={"active": True})
+    _files(env, user=[NEW_LINE])
+    run()
+    vault.forget = real_forget
+    _files(env, user=[OLD_LINE])
+    run()
+
+    assert vault.facts["other"] == similar and similar not in vault.forgotten
+    assert OLD_LINE in vault.facts.values()
+
+
 def test_mirror_without_snapshot_still_works(env):
     state = _state()
     provider = TotalReclawMemoryProvider(state)

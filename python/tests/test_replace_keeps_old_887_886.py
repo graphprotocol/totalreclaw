@@ -882,3 +882,12 @@ def test_going_back_after_a_failed_removal_stores_the_old_text_again(stack, rout
         mr.reconcile(state, force=True)
     assert len(_sent_ids(w)) == 2, "the old text is written again"
 
+
+
+def test_the_notes_of_copies_have_a_size_limit():
+    from totalreclaw.write_gate import RecentWriteLedger
+
+    ledger = RecentWriteLedger(max_entries=2)
+    for n in range(3):
+        ledger.note_copy([f"old-{n}"], "text", f"new-{n}")
+    assert [ledger.copy_for([f"old-{n}"], "text") for n in range(3)] == [None, "new-1", "new-2"]

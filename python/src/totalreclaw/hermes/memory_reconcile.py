@@ -323,7 +323,7 @@ def reconcile(
             if not budget():
                 continue
             old_ids: List[str] = []
-            if _same_fact(old, new):
+            if entry_key(old) != entry_key(new) and _same_fact(old, new):
                 try:
                     old_ids = _find_mirrored_facts(state, old, exclude_text=new)
                 except Exception as exc:
