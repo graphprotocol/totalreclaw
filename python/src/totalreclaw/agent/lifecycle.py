@@ -1830,7 +1830,7 @@ def _apply_judged_write(
             return "skip"
         reason = _protected_target_reason(
             fact, match_id, target_text, relation, source_at=source_at,
-            target_source=_target_source(client, fact, match_id),
+            target_source=lambda: _target_source(client, fact, match_id),
         )
         if reason:
             budget.protected_skipped += 1
@@ -1898,7 +1898,8 @@ def _apply_judged_write(
             return "skip"
         if _is_inferred(fact) and _source_of(removed) == USER_SAID_SOURCE:
             # internal#928: an inferred note replaces neither a stored fact the
-            # user said nor a fact the user said in this batch.
+            # user said nor a fact the user said in this batch. A batch fact
+            # without a source is stored as ``user-inferred``: not one the user said.
             budget.protected_skipped += 1
             logger.info(
                 "Judge: replace earlier batch fact %s not applied (reason=inferred_source, relation=%s, cosine=%s); "
@@ -1908,7 +1909,7 @@ def _apply_judged_write(
         if inherited:
             reason = _protected_target_reason(
                 fact, inherited, _candidate_text(existing_memories, inherited),
-                source_at=source_at, target_source=_target_source(client, fact, inherited),
+                source_at=source_at, target_source=lambda: _target_source(client, fact, inherited),
             )
             if reason:
                 budget.protected_skipped += 1
@@ -2001,7 +2002,10 @@ def _target_source(client, fact, target_id: str) -> Optional[str]:
 
     Only an inferred note needs it, so any other candidate returns ``None``
     without a read. A failed read returns ``None`` too: the rule in
-    :func:`_protected_target_reason` then fails closed. Ids only; never logs text."""
+    :func:`_protected_target_reason` then fails closed. Ids only; never logs text.
+
+    Callers hand the function itself to ``_protected_target_reason``, which
+    runs it only when its inferred rule is reached."""
     if not _is_inferred(fact):
         return None
     reader = getattr(client, "get_fact_source", None)
@@ -2034,12 +2038,16 @@ def _protected_target_reason(
     target text, a filter failure included: fail closed; an unknown target text
     skips this rule), ``assistant_source`` (the candidate is the assistant's own
     words), ``inferred_source`` (internal#928: the candidate is a note the
-    extractor inferred about the user and ``target_source``, from
-    :func:`_target_source`, says the stored fact is one the user said; the note
-    is stored next to it), ``target_source_unknown`` (same candidate, and the
-    stored fact's source could not be read: fail closed), ``payload_missing``
-    (judge SUPERSET only: the target has a run of 3+ digits that the candidate
-    lacks). Ids and reasons only; never logs text."""
+    extractor inferred about the user and ``target_source`` says the stored
+    fact is one the user said; the note is stored next to it),
+    ``target_source_unknown`` (same candidate, and the stored fact's source
+    could not be read: fail closed), ``payload_missing`` (judge SUPERSET only:
+    the target has a run of 3+ digits that the candidate lacks).
+
+    ``target_source`` is the stored fact's source, or the function that reads
+    it (:func:`_target_source`). The function runs only when the inferred
+    rule is reached, so a target an earlier rule already keeps costs no read.
+    Ids and reasons only; never logs text."""
     try:
         curated = curated_ledger.curated_at(str(target_id))
     except curated_ledger.CuratedLedgerError:
@@ -2061,9 +2069,10 @@ def _protected_target_reason(
     if source == "assistant":
         return "assistant_source"
     if source == INFERRED_SOURCE:
-        if target_source is None:
+        stored = target_source() if callable(target_source) else target_source
+        if stored is None:
             return "target_source_unknown"
-        if str(target_source).lower() not in _NOT_USER_SAID:
+        if str(stored).lower() not in _NOT_USER_SAID:
             return "inferred_source"
     if relation == "SUPERSET" and target_text:
         old_runs = _DIGIT_RUN_RE.findall(unicodedata.normalize("NFKC", target_text))
@@ -2098,7 +2107,7 @@ def _demote_protected_targets(
         target_id = str(fact.existing_fact_id)
         reason = _protected_target_reason(
             fact, target_id, _candidate_text(pool, target_id), source_at=source_at,
-            target_source=_target_source(client, fact, target_id),
+            target_source=lambda: _target_source(client, fact, target_id),
         )
         if not reason:
             continue
@@ -2669,7 +2678,7 @@ def _tombstone_replaced_fact(
     replaced = types.SimpleNamespace(source=provenance, text="")
     reason = _protected_target_reason(
         replaced, old_id, _candidate_text(known, old_id), source_at=source_at,
-        target_source=_target_source(client, replaced, old_id),
+        target_source=lambda: _target_source(client, replaced, old_id),
     )
     if reason:
         logger.info("Judge: UPDATE of %s not applied (reason=%s); the stored fact stays", old_id, reason)

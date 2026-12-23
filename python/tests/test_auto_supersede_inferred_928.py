@@ -241,6 +241,22 @@ def test_issue_928_unreadable_source_keeps_the_stored_fact(judge, caplog):
     assert "reason=inferred_source" not in caplog.text
 
 
+def test_issue_928_no_read_for_a_target_an_earlier_rule_already_keeps(judge, caplog):
+    from tests.test_auto_supersede_guards_rc3 import IBAN
+
+    client = SourceClient()
+    old = client.seed(IBAN, source=USER_SAID)
+    client.facts[old]["embedding"] = embedding(EXISTING_928)  # close enough to be judged
+    state = _plugin_state(client)
+    judge.script = {(IBAN, FIRST_928): "UPDATE"}
+    with caplog.at_level(logging.INFO):
+        assert _extract(state, [_note(FIRST_928)]) == [FIRST_928]
+    assert client.forgotten == []
+    # The sensitive-target rule comes first, so the source is not looked up.
+    assert "reason=sensitive_target" in caplog.text
+    assert client.source_reads == []
+
+
 @pytest.mark.parametrize("relation", ["SUPERSET", "UPDATE", "NEGATION"])
 def test_issue_928_the_rule_holds_for_every_replacing_verdict(relation):
     client = SourceClient()
@@ -429,9 +445,9 @@ async def test_issue_928_error_body_propagates():
         )
 
 
-async def test_issue_928_wrong_key_propagates():
+async def test_issue_928_wrong_key_is_unknown():
     relay = _Relay(_fact(_hex(_blob("user"))))
-    with pytest.raises(Exception):
+    with pytest.raises(ValueError):
         await operations.get_fact_source(FACT_ID, _keys(OTHER_KEY), OWNER, relay)
 
 
