@@ -177,7 +177,7 @@ import { buildNativeStore } from './memory/native-store.js';
 import { buildNativeCurate } from './memory/curation-runtime.js';
 import { buildNativeForget } from './memory/forget-runtime.js';
 import { pinConfirmations } from './memory/pin-confirm.js';
-import { CONFIG, setRecoveryPhraseOverride } from './config.js';
+import { CONFIG, openclawDirs, setRecoveryPhraseOverride } from './config.js';
 import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.js';
 import { buildRelayHeaders } from './billing/relay-headers.js';
 import {
@@ -228,6 +228,7 @@ import { detectFirstRun, buildWelcomePrepend, type GatewayMode } from './pairing
 import { buildPairRoutes } from './pairing/pair-http.js';
 import { detectGatewayHost } from './billing/gateway-url.js';
 import { registerNativeMemory, type TrNativeMemoryDeps } from './memory/native-memory.js';
+import { flushWorkspaces, tidyOldFlushFiles } from './memory/old-flush-files.js';
 import { ensureSkillRegistered } from './setup/skill-register.js';
 import type { OpenClawPluginApi, MigrationFact, SmartImportContext } from './runtime/types.js';
 import {
@@ -4570,6 +4571,14 @@ const plugin = {
     // auto-extraction hooks still fire on the message_received / agent_end
     // cadence — they write to the subgraph directly, so memories keep
     // getting captured even if the agent can't read them mid-session.
+    // Older releases had OpenClaw write readable flush files (#1025). Nothing
+    // reads them now; they are kept, made private, and named once.
+    tidyOldFlushFiles({
+      workspaces: flushWorkspaces({ home: CONFIG.home, ...openclawDirs(), cfg: api.config }),
+      noticePath: nodePath.join(CONFIG.home, '.totalreclaw', 'old-flush-files-told'),
+      log: (line) => api.logger.warn(`TotalReclaw: ${line}`),
+    });
+
     try {
       registerNativeMemory(api, buildRecallDeps(api.logger));
       api.logger.info('TotalReclaw: registered native MemoryPluginCapability + memory_search/memory_get/memory_save tools');

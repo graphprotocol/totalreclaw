@@ -344,9 +344,11 @@ If you were on plugin 3.3.1-rc.2 or Hermes 2.3.1rc2, after upgrading also run `p
 |------|-------------|
 | **Auto-recall** | Searches your vault before every message, injects relevant memories into context. |
 | **Auto-extract** | Every 3 turns, extracts important facts (preferences, decisions, context) and stores them encrypted. |
-| **Pre-compaction flush** | Before the context window is compacted, all pending facts are extracted and saved. |
+| **Pre-compaction flush** | Before OpenClaw compacts the context window on its own, pending facts are extracted and saved. A compaction you start yourself (`/compact`) captures nothing at that point. |
 | **Session debrief** | At session end, captures up to 5 session-level summaries. |
 | **Quota warning at ≥80%** | When monthly free-tier memories cross 80%, a one-line warning is injected at conversation start so you know before you hit the limit. |
+
+**Old flush files.** Releases before 3.5.0 could leave readable memory text in `<agent workspace>/.totalreclaw/flush/`. Nothing reads these files and forgetting a memory does not change them. The plugin makes them private and names their folders once in the gateway log. You can delete them.
 
 ---
 

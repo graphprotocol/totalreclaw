@@ -21,24 +21,10 @@
  *   existing extraction pipeline. Per-file byte-offset is tracked in
  *   ~/.totalreclaw/extract-state.json so we never re-process lines.
  *
- * RC1 capture strategy (Phase 4, 2026-06-22):
- *   RC1 capture = POLLER-PRIMARY, FLUSH-SHADOWED. This poller is the
- *   capture workhorse. OpenClaw's host-facing `flushPlanResolver`
- *   (wired in native-memory.ts via buildFlushPlan) returns TR's
- *   extraction plan so the memory slot is "complete" and the host CAN
- *   drive flushes — but TR's encrypt→on-chain capture does NOT depend
- *   on the host invoking the flush. The flush-driven capture path
- *   (host flush → read scratch file → encrypt → on-chain) is NOT
- *   wired on TR's side today; that is H2/RC2-gated. The poller
- *   guarantees capture works regardless of host flush cadence: even
- *   if the host never flushes, the poller still captures on its own
- *   60 s schedule. This is the graceful-degradation stance —
- *   recall-native + capture-poller meets both primary bars even if
- *   H2 (host flush cadence) fails at the RC1 QA gate.
- *
- *   RC2 retires this poller IF H2 confirms the host invokes
- *   flushPlanResolver at useful cadence. If H2 fails, the poller
- *   stays as the long-term capture mechanism.
+ * Capture strategy:
+ *   This poller and the lifecycle hooks do the capture. There is no
+ *   flush-driven path: the plugin's `flushPlanResolver` returns null
+ *   (#1025), so OpenClaw runs no flush turn.
  *
  * Idempotency / offset-dedup:
  *   The poller is idempotent across poller-restart and gateway-reload.
@@ -184,14 +170,11 @@ const DEFAULT_POLL_INTERVAL_MS = 60_000;
 // index.ts do NOT read or write it, so if any of those hooks ever fire
 // alongside the poller they would double-capture from overlapping state.
 //
-// TODO(RC2/H2): when the flush-driven capture path is wired (host invokes
-// flushPlanResolver → TR reads the scratch file → encrypt → on-chain) OR
-// the upstream agent_end block is lifted, ALL capture paths MUST consult
-// a shared last-captured-offset resolver before encrypting. The simplest
-// shape is to expose loadState()/saveState() (or a `consumed(file)`
-// helper) to the hook handlers and the flush callback so they skip any
-// byte range the poller already consumed, and conversely the poller must
-// skip any range the hooks/flush path recorded. Until then, this file is
+// TODO: once the agent_end hook fires again, ALL capture paths MUST consult a
+// shared last-captured offset before encrypting. The simplest shape is to
+// expose loadState()/saveState() (or a `consumed(file)` helper) to the hook
+// handlers so they skip any byte range the poller already consumed, and the
+// poller skips any range the hooks recorded. Until then this file is
 // poller-private and there is no cross-path double-write risk (only the
 // poller fires on OpenClaw 2026.5.x).
 const STATE_FILE = path.join(os.homedir(), '.totalreclaw', 'extract-state.json');
