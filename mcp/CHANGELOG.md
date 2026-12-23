@@ -4,6 +4,9 @@
 
 **Needs `@totalreclaw/core` 2.9.0-rc.2 or later** (the complete-forget functions); `package.json` requires it.
 
+### Fixed
+- **Text with a broken character is stored in a clean form** in the list of forgotten memories (#934).
+
 ### Security
 - The trajectory poller counts cut-off replies separately from outages, so an earlier outage no longer uses up the two tries for a cut-off batch.
 - **The local decision log no longer holds readable memory text ([#1020](https://github.com/graphprotocol/totalreclaw/issues/1020)).** A replaced memory in `~/.totalreclaw/decisions.jsonl` is stored encrypted with the vault key (`loser_claim_enc`). Rows written before are encrypted when the server starts with its credentials and on the next write. `totalreclaw_forget` removes the rows that hold the forgotten memory, including a copy under an older id. The file is 0600. Known limits: rows carry no account, so on a machine with two accounts, rows encrypted for one cannot be read back by the other; there is no lock between processes.
