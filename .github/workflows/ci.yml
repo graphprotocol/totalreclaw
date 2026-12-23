@@ -276,7 +276,7 @@ jobs:
           npm install --omit=dev --no-audit --no-fund ./*.tgz
           test -e node_modules/@totalreclaw/totalreclaw/dist/index.js
           for p in onnxruntime-node onnxruntime-web onnxruntime-common @huggingface/transformers viem; do
-            test -z "$(find node_modules -type d -path "*/node_modules/$p" -print -quit)" || { echo "$p is installed with the plugin"; exit 1; }
+            test -z "$(find ./node_modules -type d -path "*/node_modules/$p" -print -quit)" || { echo "$p is installed with the plugin"; exit 1; }
           done
           du -sh node_modules
 
