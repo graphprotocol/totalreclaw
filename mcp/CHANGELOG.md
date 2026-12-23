@@ -20,6 +20,7 @@
 - Raise the viem minimum to 2.57.18.
 
 ### Security
+- Import does not read files from the TotalReclaw folder.
 - **The client signs only a sponsored call that it built itself.** A write stops, and nothing is signed, if the finished operation has no paymaster address.
 
 ## [3.8.0] - 2026-12-16
