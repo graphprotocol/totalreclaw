@@ -36,8 +36,8 @@ from totalreclaw.agent.lifecycle import (
     _owner_addresses,
     _enqueue_unprocessed,
     _last_message_time,
-    requeue_batch_after_outage,
     _outage_streak,
+    _set_flag,
     STORE_DEDUP_THRESHOLD,
 )
 from totalreclaw import read_backoff
@@ -768,6 +768,12 @@ def _maybe_queue_update_notice(state: "PluginState", billing: dict) -> None:
         pass
 
 
+def _tell_waiting(state) -> None:
+    from totalreclaw.hermes import drain_worker
+
+    drain_worker.tell_waiting(state)
+
+
 def _start_drain_worker(state) -> bool:
     """Start (or wake) the background drain worker; ``False`` when it cannot."""
     try:
@@ -802,15 +808,13 @@ def _drain_into_state(state: "PluginState", batches: list, more=None) -> int:
     session's id for the same effect).
 
     Returns the total number of messages recovered (batches queued again because
-    relay reads are still paused or the LLM is in an outage are not counted).
-    Errors during the extraction call are logged and swallowed — drain is
-    best-effort. Whether the drain landed facts or not, the batch is then
-    removed from the queue, so we don't re-attempt indefinitely on a
-    persistent failure. The exception is an LLM
-    upstream outage (internal #604): the batch goes back on the queue with its
-    attempt count raised by one, and the batches after it are re-queued without
-    an LLM call (one call per session start during an outage, not N). A batch
-    that has failed 5 attempts is dropped with a WARNING.
+    relay reads are still paused are not counted). Errors during the extraction
+    call are logged and swallowed — drain is best-effort. Whether the drain
+    landed facts or not, the batch is then removed from the queue, so we don't
+    re-attempt indefinitely on a persistent failure. The exception is a model
+    that could not be used (none set, the call failed or was refused, an empty
+    answer, an outage; #604, #1063): the batch stays queued as it was, the
+    drain stops, and the user is told once.
     """
     if not batches:
         return 0
@@ -825,9 +829,7 @@ def _drain_into_state(state: "PluginState", batches: list, more=None) -> int:
     # then shares the extraction with the live messages).
     live = state.get_unprocessed_messages() if state.has_unprocessed_messages() else []
     if live:
-        if _enqueue_unprocessed(
-            state, state.get_client(), live, attempts=_outage_streak(state),
-        ) == "disk":
+        if _enqueue_unprocessed(state, state.get_client(), live) == "disk":
             state.mark_messages_processed()
         else:
             logger.warning(
@@ -840,6 +842,8 @@ def _drain_into_state(state: "PluginState", batches: list, more=None) -> int:
     total = 0
     try:
         total = _drain_batches(state, batches, more)
+        if isinstance(getattr(state, "_extraction_give_back", None), str):
+            _tell_waiting(state)
     finally:
         try:
             state._extraction_outage_streak = 0
@@ -955,6 +959,8 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
             state._extraction_outage_streak = attempts
             state._requeue_crystal = want_crystal
             state._requeue_in_memory = False
+            state._extraction_drain = True
+            state._extraction_give_back = None
         except Exception:
             pass
         drained_texts: list[str] = []
@@ -971,8 +977,22 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
                 ) or []
         except Exception as exc:
             logger.warning("TotalReclaw: drain-side auto_extract failed: %s", exc)
+        finally:
+            _set_flag(state, "_extraction_drain", False)
 
-        outage = getattr(state, "_extraction_llm_outage", False) is True
+        why = getattr(state, "_extraction_give_back", None)
+        if isinstance(why, str):
+            for token in tokens[idx:]:
+                # A refused request can be about this conversation: the others
+                # go first next time.
+                release_record(
+                    token, vault=_local_vault(state),
+                    to_back=why == "error" and token == tokens[idx],
+                )
+            if isolate:
+                state.clear_messages()
+            break
+
         requeued = getattr(state, "_extraction_requeued", False) is True
         # A cut-off reply (#917): this batch has not landed even when it was
         # given up, and the LLM is up, so the other batches are not touched.
@@ -982,7 +1002,7 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
         # A finalize that ran out of time deferred this segment's Crystal too.
         # Its length gate was decided then, so do not re-run it on this
         # (deduplicated, possibly empty) fact list.
-        if want_crystal and not requeued and not outage:
+        if want_crystal and not requeued:
             crystal_key = session_id or hashlib.sha256(
                 json.dumps(msgs, sort_keys=True, default=str).encode("utf-8")
             ).hexdigest()
@@ -1007,30 +1027,12 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
         if getattr(state, "_requeue_in_memory", False) is not True:
             _discard_journal(state, tokens[idx])
 
-        # A batch that was queued again (reads still paused, LLM outage) has not landed.
-        if not requeued and not outage:
+        # A batch that was queued again (reads still paused) has not landed.
+        if not requeued:
             total += added
 
         if isolate:
             state.clear_messages()
-
-        if outage:
-            # The LLM is down: do not spend its retry budget on every remaining
-            # batch. Age them one attempt each and put them back (bounded).
-            if more is not None:
-                nxt = more(sys.maxsize)
-                batches += nxt
-                tokens += [b["token"] for b in nxt]
-            for ridx in range(idx + 1, len(batches)):
-                r_msgs, r_sid, r_att, r_crystal, r_src = _batch_fields(batches[ridx])
-                if r_msgs:
-                    requeue_batch_after_outage(
-                        state, r_msgs, r_sid, r_att, crystal=r_crystal, source_at=r_src,
-                        token=tokens[ridx],
-                    )
-                else:
-                    _discard_journal(state, tokens[ridx])
-            break
 
     return total
 

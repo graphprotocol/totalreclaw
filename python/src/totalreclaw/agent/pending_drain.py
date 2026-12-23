@@ -678,11 +678,14 @@ def drain_pending(
     return batches if with_meta else [b["messages"] for b in batches]
 
 
-def _change(token: str, path: Optional[Path], vault: Optional[LocalVault], edit) -> bool:
+def _change(
+    token: str, path: Optional[Path], vault: Optional[LocalVault], edit, to_back: bool = False,
+) -> bool:
     """Apply *edit* (record -> record or ``None`` to remove) to the record(s)
-    tagged *token*. True when one was found and the change is stored."""
+    tagged *token*. True when one was found and the change is stored.
+    ``to_back`` moves them behind the other records."""
     def apply(records: list[dict]) -> tuple[list[dict], bool]:
-        out, found = [], False
+        out, moved, found = [], [], False
         for r in records:
             if r.get("token") != token:
                 out.append(r)
@@ -690,8 +693,8 @@ def _change(token: str, path: Optional[Path], vault: Optional[LocalVault], edit)
             found = True
             new = edit(r)
             if new is not None:
-                out.append(new)
-        return out, found
+                (moved if to_back else out).append(new)
+        return out + moved, found
 
     if not token:
         return False
@@ -732,9 +735,10 @@ def discard_record(
 
 def release_record(
     token: str, path: Optional[Path] = None, vault: Optional[LocalVault] = None,
-    attempts: Optional[int] = None,
+    attempts: Optional[int] = None, to_back: bool = False,
 ) -> bool:
-    """Give up the claim on ``token`` without doing the work, in place."""
+    """Give up the claim on ``token`` without doing the work, in place, or
+    behind the other batches with ``to_back``."""
     def edit(r: dict) -> dict:
         if "claim" in r:  # given back on purpose: that claim ended
             r = {**r, "claims": _claims(r) - 1}
@@ -743,7 +747,7 @@ def release_record(
             r["attempts"] = attempts
         return r
 
-    return _change(token, path, vault, edit)
+    return _change(token, path, vault, edit, to_back)
 
 
 def holding(

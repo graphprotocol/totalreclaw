@@ -124,7 +124,7 @@ def test_outage_keeps_window_then_retries_all_in_full_mode(caplog):
         assert env.run() == []
     assert env.state.has_unprocessed_messages()
     assert env.state._extraction_outage_streak == 1
-    assert "LLM upstream outage (attempt 1/5, 2 messages kept" in caplog.text
+    assert "LLM upstream outage (1 in a row, 2 messages kept" in caplog.text
     env.outage = False
     env.llm_facts = [_fact("User lives in Porto and works at Tidewater.")]
     for _ in range(3):
@@ -164,13 +164,13 @@ def test_outage_moves_to_queue_after_live_retries(pending_path):
         if i < 2:
             assert not queue_file(pending_path).exists()
     (b,) = _drained(pending_path)
-    assert b["attempts"] == 3 and len(b["messages"]) == 6
+    assert b["attempts"] == 0 and len(b["messages"]) == 6
     assert not env.state.has_unprocessed_messages()
     assert env.state._extraction_outage_streak == 0
     assert env.state._extraction_requeued is True
 
 
-def test_finalize_outage_queues_with_attempt_1(pending_path):
+def test_finalize_outage_queues_without_counting_a_try(pending_path):
     from totalreclaw.hermes import hooks
     env = _OutageEnv()
     env.outage = True
@@ -181,21 +181,8 @@ def test_finalize_outage_queues_with_attempt_1(pending_path):
          patch("totalreclaw.embedding.get_embedding", return_value=None):
         hooks._auto_extract_queueing(env.state, mode="full", llm_config=object())
     (b,) = _drained(pending_path)
-    assert b["attempts"] == 1 and b["session_id"] == "sess-live"
+    assert b["attempts"] == 0 and b["session_id"] == "sess-live"
     assert not env.state.has_unprocessed_messages()
-
-
-def test_outage_gives_up_loudly_at_max(pending_path, caplog):
-    env = _OutageEnv()
-    env.outage = True
-    env.state._extraction_outage_streak = 4
-    env.turn()
-    with caplog.at_level(logging.WARNING):
-        env.run()
-    assert "gave up" in caplog.text and "5 attempts" in caplog.text
-    assert not env.state.has_unprocessed_messages()
-    assert not queue_file(pending_path).exists()
-    assert env.state._extraction_outage_streak == 0
 
 
 def test_outage_over_defer_cap_goes_to_queue(pending_path):
@@ -205,7 +192,7 @@ def test_outage_over_defer_cap_goes_to_queue(pending_path):
         env.turn()
     env.run()
     (b,) = _drained(pending_path)
-    assert b["attempts"] == 1 and len(b["messages"]) == 42
+    assert b["attempts"] == 0 and len(b["messages"]) == 42
 
 
 def test_outage_queue_write_failure_drops_with_warning(caplog):
@@ -276,31 +263,20 @@ def _drain(env, batches):
         return hooks._drain_into_state(env.state, batches)
 
 
-def test_drain_outage_requeues_with_next_attempt(pending_path):
+def test_drain_outage_keeps_the_batch_as_it_was(pending_path):
     env = _OutageEnv()
     env.outage = True
-    assert _drain(env, [_batch(attempts=2)]) == 0
+    assert _drain(env, [_batch(attempts=4)]) == 0
     (b,) = _drained(pending_path)
-    assert b["attempts"] == 3 and b["session_id"] == "sess-orig"
+    assert b["attempts"] == 4 and b["session_id"] == "sess-orig"
 
 
-def test_drain_gives_up_at_max_attempts(pending_path, caplog):
+def test_drain_outage_stops_and_ages_no_batch(pending_path):
     env = _OutageEnv()
     env.outage = True
-    with caplog.at_level(logging.WARNING):
-        assert _drain(env, [_batch(attempts=4)]) == 0
-    assert not queue_file(pending_path).exists()
-    assert "gave up" in caplog.text
-
-
-def test_drain_short_circuits_and_ages_remaining_batches(pending_path, caplog):
-    env = _OutageEnv()
-    env.outage = True
-    with caplog.at_level(logging.WARNING):
-        assert _drain(env, [_batch(0), _batch(0), _batch(4)]) == 0
+    assert _drain(env, [_batch(0), _batch(0), _batch(4)]) == 0
     assert len(env.llm_calls) == 1
-    assert [b["attempts"] for b in _drained(pending_path)] == [1, 1]
-    assert "gave up" in caplog.text
+    assert sorted(b["attempts"] for b in _drained(pending_path)) == [0, 0, 4]
 
 
 def test_drain_paused_requeue_keeps_attempts(pending_path):
@@ -327,7 +303,7 @@ def test_drain_isolation_keeps_live_outage_streak(pending_path):
     assert env.state._extraction_outage_streak == 1
     _drain(env, [_batch(0)])
     attempts = sorted(b["attempts"] for b in _drained(pending_path))
-    assert attempts == [1, 1]  # the queued live window kept its count; the drained batch aged once
+    assert attempts == [0, 0]  # the queued live window and the drained batch; no try counted
 
 
 # ---- A cut-off reply is not an outage (#917) --------------------------------

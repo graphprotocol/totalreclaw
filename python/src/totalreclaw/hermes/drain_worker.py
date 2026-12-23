@@ -55,6 +55,30 @@ REQUEUE_SLEEP_ENV = "TOTALRECLAW_PENDING_DRAIN_RETRY_SECONDS"
 DEFAULT_REQUEUE_SLEEP_S = 60.0
 DEFAULT_MAX_REQUEUE_RETRIES = 5
 
+#: Queues whose user was told that conversations wait for a working model; one
+#: notice per process, again after a batch landed.
+_told_waiting: set[str] = set()
+
+
+def tell_waiting(state) -> None:
+    """Say once that queued conversations wait for a working model (#1063)."""
+    if _told_waiting:
+        return
+    _told_waiting.add("told")
+    text = (
+        "TotalReclaw: earlier conversations wait for automatic memory extraction, because "
+        "the extraction model could not be used (no model set, or the call failed). They "
+        "are kept and tried again later."
+    )
+    try:
+        push = getattr(state, "push_quota_notice", None)
+        if callable(push):
+            push(text)
+        else:
+            state.set_quota_warning(text)
+    except Exception:
+        pass
+
 
 def _env_float(name: str, default: float) -> float:
     raw = os.environ.get(name, "").strip()
@@ -100,6 +124,7 @@ def make_worker_state(live):
     st._extraction_requeued = False
     st._extraction_llm_outage = False
     st._extraction_llm_cut_off = False
+    st._extraction_give_back = None
     return st
 
 
@@ -273,8 +298,10 @@ class DrainWorker:
                 outcome = self._drain_one(live_state, owners)
                 if outcome is None:
                     break
-                n, ok = outcome
+                n, ok, why = outcome
                 landed += n
+                if why is not None and why != "outage":
+                    break  # no working model: the batches stay queued
                 if not ok:
                     # Queued again (reads paused, LLM outage): wait and retry,
                     # a bounded number of times per run.
@@ -291,10 +318,11 @@ class DrainWorker:
                 self._notify(live_state, landed)
         return landed
 
-    def _drain_one(self, live_state, owners) -> Optional[tuple[int, bool]]:
+    def _drain_one(self, live_state, owners) -> Optional[tuple[int, bool, Optional[str]]]:
         """Take the oldest batch and extract it on a dedicated state.
-        ``None`` when the queue was empty; else ``(landed, ok)`` where ``ok``
-        is False when the batch was queued again (reads paused, LLM outage)."""
+        ``None`` when the queue was empty; else ``(landed, ok, why)`` where
+        ``ok`` is False when the batch is still queued (reads paused, no working
+        model) and ``why`` is the model's outcome when that is the reason."""
         from totalreclaw.agent.lifecycle import _local_vault
         from totalreclaw.hermes import hooks
 
@@ -312,15 +340,18 @@ class DrainWorker:
                 wstate.clear_messages()
             except Exception:
                 pass
-        ok = not (
-            getattr(wstate, "_extraction_requeued", False) is True
-            or getattr(wstate, "_extraction_llm_outage", False) is True
-        )
+        why = getattr(wstate, "_extraction_give_back", None)
+        why = why if isinstance(why, str) else None
+        ok = why is None and getattr(wstate, "_extraction_requeued", False) is not True
+        if why is not None:
+            tell_waiting(live_state)
+        elif landed:
+            _told_waiting.clear()
         left, oldest = pending_summary(owners, vault=vault)
         logger.info(
             "pending-extract: drained 1, %d left, oldest %dm", left, _oldest_minutes(oldest),
         )
-        return landed, ok
+        return landed, ok, why
 
     @staticmethod
     def _notify(live_state, landed: int) -> None:
