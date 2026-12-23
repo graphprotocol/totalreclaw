@@ -28,8 +28,8 @@ afterEach(() => {
   fs.rmSync(home, { recursive: true, force: true });
 });
 
-/** Append turns `from`..`to` to the chat `id`; returns the user messages. */
-function chat(id: string, from: number, to: number): string[] {
+/** Append turns `from`..`to`, said `ago` ms ago, to the chat `id`; returns the user messages. */
+function chat(id: string, from: number, to: number, ago = 0): string[] {
   const dir = path.join(home, '.openclaw', 'agents', 'main', 'sessions');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'sessions.json'), '{}');
@@ -38,7 +38,7 @@ function chat(id: string, from: number, to: number): string[] {
   for (let i = from; i <= to; i++) {
     texts.push(`${id} message ${i}`);
     // Real lines carry the time of the event.
-    const ts = new Date().toISOString();
+    const ts = new Date(Date.now() - ago).toISOString();
     lines += `${JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'prompt.submitted', ts, data: { prompt: `${id} message ${i}` } })}\n`;
     lines += `${JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'model.completed', data: { assistantTexts: ['ok'] } })}\n`;
   }
@@ -87,9 +87,10 @@ describe('which chats are read', () => {
     for (let i = 0; i < count; i++) await handle.pollOnce();
   };
   /** The program is gone without a stop: its lock stays, with a pid that nobody has. */
-  const crash = () => {
+  const crash = (ago = 4 * 60_000) => {
+    fs.mkdirSync(path.dirname(lockFile), { recursive: true });
     fs.writeFileSync(lockFile, JSON.stringify({ pid: NO_PID, token: 'gone', since: 0 }));
-    const then = new Date(Date.now() - 4 * 60_000);
+    const then = new Date(Date.now() - ago);
     fs.utimesSync(lockFile, then, then);
   };
 
@@ -126,14 +127,34 @@ describe('which chats are read', () => {
     expect(read.sort()).toEqual([...late, ...meanwhile].sort());
   });
 
-  it('after a crash, the program that takes over starts: unmarked chats at their end, marked ones at the mark', async () => {
+  it('after a crash, a chat born just then is read from its start; an older one without a mark from its end', async () => {
     chat('known', 1, 1);
     await polls(start());
-    crash();
-    chat('unseen', 1, 2);
+    crash(); // the last renewal was 4 minutes ago
+    chat('older', 1, 2, 10 * 60_000);
+    const born = chat('unseen', 1, 2, 4 * 60_000 + 30_000);
     const meanwhile = chat('known', 2, 2);
     await polls(start());
-    expect(read).toEqual(meanwhile);
+    expect(read.sort()).toEqual([...born, ...meanwhile].sort());
+  });
+
+  it('a lock that was left a day ago gives no chat from the time since', async () => {
+    crash(24 * 60 * 60_000);
+    chat('meanwhile', 1, 2, 60_000);
+    await polls(start());
+    expect(read).toEqual([]);
+  });
+
+  it('after a crash, a chat from before the pairing is still not read', async () => {
+    crash();
+    paired = false;
+    const poller = start();
+    await polls(poller, 1);
+    chat('early', 1, 2);
+    await sleep(5);
+    paired = true;
+    await polls(poller);
+    expect(read).toEqual([]);
   });
 
   it('chats from the time without pairing stay out; one that appears after pairing is read', async () => {
@@ -146,6 +167,20 @@ describe('which chats are read', () => {
     paired = true;
     await polls(poller);
     const later = chat('later', 1, 2);
+    await polls(poller);
+    expect(read).toEqual(later);
+  });
+
+  it('a chat that began before the pairing stays out, also before the first read', async () => {
+    paired = false;
+    const poller = start();
+    await sleep(5);
+    chat('early', 1, 2); // after the program start, before the pairing
+    await polls(poller, 1);
+    paired = true;
+    await polls(poller);
+    expect(read).toEqual([]);
+    const later = chat('early', 3, 4);
     await polls(poller);
     expect(read).toEqual(later);
   });
@@ -230,6 +265,63 @@ describe('without a model', () => {
       handle.stop();
     }
   });
+  it('facts that wait are still written, then the lock goes; a chat from that time stays out', async () => {
+    let now = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    let model = true;
+    let fail = true;
+    let written = 0;
+    const read: string[] = [];
+    const deps: TrajectoryPollerDeps = {
+      logger: { info: () => {}, warn: () => {}, error: () => {} },
+      ensureInitialized: async () => {},
+      isPairingPending: () => false,
+      hasModel: () => model,
+      isImportActive: () => false,
+      getExtractInterval: () => 1,
+      getMaxFactsPerExtraction: () => 10,
+      isDedupEnabled: () => false,
+      getDedupCandidates: async () => [],
+      runExtraction: async (messages) => {
+        read.push(...messages.filter((m) => m.role === 'user').map((m) => m.content));
+        return [{ text: 'likes tea', type: 'preference', importance: 8, action: 'ADD' }] as never;
+      },
+      filterByImportance: (facts) => ({ kept: facts, dropped: 0 }),
+      persistFacts: async (facts) => {
+        if (fail) throw new Error('relay down');
+        written += facts.length;
+        return facts.length;
+      },
+      isStored: async () => false,
+    };
+    const handle = startTrajectoryPoller(deps, { pollIntervalMs: 3_600_000, stateFile });
+    try {
+      await handle.pollOnce();
+      now += 5;
+      const said = chat('said', 1, 1);
+      await handle.pollOnce();
+      model = false;
+      await handle.pollOnce();
+      expect(fs.existsSync(lockFile)).toBe(true);
+      now += 5;
+      chat('meanwhile', 1, 1);
+      now += 31 * 60_000;
+      fail = false;
+      await handle.pollOnce();
+      expect(written).toBe(1);
+      expect(fs.existsSync(lockFile)).toBe(false);
+      model = true;
+      now += 5;
+      await handle.pollOnce();
+      now += 5;
+      const later = chat('later', 1, 1);
+      await handle.pollOnce();
+      expect(read).toEqual([...said, ...later]);
+    } finally {
+      handle.stop();
+      clock.mockRestore();
+    }
+  });
 });
 
 describe('a chat file that OpenClaw cuts at the front', () => {
@@ -275,6 +367,68 @@ describe('a chat file that OpenClaw cuts at the front', () => {
         await handle.pollOnce();
       }
       expect(read).toEqual(said);
+    } finally {
+      handle.stop();
+    }
+  });
+});
+
+describe('a chat file that is cut while a write keeps failing', () => {
+  it('keeps its place: every turn is stored', async () => {
+    const dir = path.join(home, '.openclaw', 'agents', 'main', 'sessions');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'sessions.json'), '{}');
+    const file = path.join(dir, 'long.trajectory.jsonl');
+    let lines: string[] = [];
+    let seq = 0;
+    const event = (type: string, data: object) =>
+      `${JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type, ts: new Date().toISOString(), sourceSeq: ++seq, data })}\n`;
+    const say = (turn: number) => {
+      lines.push(event('prompt.submitted', { prompt: `turn ${turn}` }), event('model.completed', { assistantTexts: ['ok'] }));
+      fs.writeFileSync(file, lines.join(''));
+    };
+    let down = true;
+    const written: string[] = [];
+    const handle = startTrajectoryPoller(
+      {
+        logger: { info: () => {}, warn: () => {}, error: () => {} },
+        ensureInitialized: async () => {},
+        isPairingPending: () => false,
+        isImportActive: () => false,
+        getExtractInterval: () => 1,
+        getMaxFactsPerExtraction: () => 10,
+        isDedupEnabled: () => false,
+        getDedupCandidates: async () => [],
+        runExtraction: async (messages) =>
+          messages.filter((m) => m.role === 'user').map((m) => ({ text: m.content, type: 'claim', importance: 8 })),
+        filterByImportance: (facts) => ({ kept: facts, dropped: 0 }),
+        persistFacts: async (facts) => {
+          if (down) throw new Error('not stored');
+          written.push(...facts.map((f) => f.text));
+          return facts.length;
+        },
+        isStored: async () => false,
+      },
+      { pollIntervalMs: 3_600_000, stateFile },
+    );
+    const retry = async () => {
+      handle.marks()![file].retryAt = 1;
+      await handle.pollOnce();
+    };
+    try {
+      await handle.pollOnce();
+      await sleep(5);
+      say(1);
+      say(2);
+      await handle.pollOnce();
+      await retry(); // fails twice
+      lines = lines.slice(2); // the oldest turn goes
+      say(3);
+      await retry();
+      down = false;
+      await retry();
+      await handle.pollOnce();
+      expect(written).toEqual(['turn 1', 'turn 2', 'turn 3']);
     } finally {
       handle.stop();
     }
@@ -426,4 +580,83 @@ describe('two real processes', () => {
     expect(code).toBe('SIGTERM');
     expect(fs.existsSync(lockFile)).toBe(false);
   }, 60_000);
+});
+
+describe('without a model, with facts that wait, in a file that gets cut', () => {
+  it('the facts are written, each turn is read once, and a chat from that time stays out', async () => {
+    let now = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const dir = path.join(home, '.openclaw', 'agents', 'main', 'sessions');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'sessions.json'), '{}');
+    const file = path.join(dir, 'long.trajectory.jsonl');
+    let lines: string[] = [];
+    let seq = 0;
+    const event = (type: string, data: object) =>
+      `${JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type, ts: new Date(now).toISOString(), sourceSeq: ++seq, data })}\n`;
+    const say = (turn: number) => {
+      lines.push(event('prompt.submitted', { prompt: `turn ${turn}` }), event('model.completed', { assistantTexts: ['ok'] }));
+      fs.writeFileSync(file, lines.join(''));
+    };
+    let model = true;
+    let fail = false;
+    let written = 0;
+    const read: string[] = [];
+    const handle = startTrajectoryPoller(
+      {
+        logger: { info: () => {}, warn: () => {}, error: () => {} },
+        ensureInitialized: async () => {},
+        isPairingPending: () => false,
+        hasModel: () => model,
+        isImportActive: () => false,
+        getExtractInterval: () => 1,
+        getMaxFactsPerExtraction: () => 10,
+        isDedupEnabled: () => false,
+        getDedupCandidates: async () => [],
+        runExtraction: async (messages) => {
+          read.push(...messages.filter((m) => m.role === 'user').map((m) => m.content));
+          return [{ text: 'likes tea', type: 'preference', importance: 8, action: 'ADD' }] as never;
+        },
+        filterByImportance: (facts) => ({ kept: facts, dropped: 0 }),
+        persistFacts: async (facts) => {
+          if (fail) throw new Error('relay down');
+          written += facts.length;
+          return facts.length;
+        },
+        isStored: async () => false,
+      },
+      { pollIntervalMs: 3_600_000, stateFile },
+    );
+    try {
+      await handle.pollOnce();
+      now += 5;
+      say(1);
+      await handle.pollOnce();
+      fail = true;
+      say(2);
+      await handle.pollOnce();
+      model = false;
+      await handle.pollOnce();
+      lines = lines.slice(2); // the oldest lines go
+      fs.writeFileSync(file, lines.join(''));
+      now += 5;
+      chat('meanwhile', 1, 1);
+      now += 31 * 60_000;
+      fail = false;
+      await handle.pollOnce();
+      expect(written).toBe(2);
+      expect(fs.existsSync(lockFile)).toBe(false);
+      model = true;
+      now += 5;
+      await handle.pollOnce();
+      say(3);
+      await handle.pollOnce();
+      await handle.pollOnce();
+      expect(read).toEqual(['turn 1', 'turn 2', 'turn 3']);
+      expect(written).toBe(3);
+    } finally {
+      handle.stop();
+      clock.mockRestore();
+    }
+  });
 });

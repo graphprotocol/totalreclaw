@@ -2538,9 +2538,6 @@ function failureReason(failure: Error): string {
   return status ? `The call to the model failed (HTTP ${status}).` : 'The call to the model failed.';
 }
 
-const NO_SESSION_FILES_REASON =
-  'There are no OpenClaw session files here, so the automatic capture has nothing to read.';
-
 const NO_MODEL_REASON =
   'The automatic capture runs only when a model is configured. None was found in the OpenClaw auth profiles ' +
   'or in an API key environment variable (for example OPENAI_API_KEY). totalreclaw_remember still works.';
@@ -2552,11 +2549,7 @@ const modelRefusedReason = (status: number): string =>
 /** The capture reads OpenClaw chats, in managed mode only. Without OpenClaw there is nothing to say. */
 function withCaptureNotice(result: ToolResponse): ToolResponse {
   if (!subgraphState || !captureState || !fs.existsSync(path.join(os.homedir(), '.openclaw', 'agents'))) return result;
-  const { findTrajectoryFiles } = require('./trajectory-poller.js') as typeof import('./trajectory-poller.js');
-  // Newer OpenClaw hosts write no session files: say that the capture does nothing there.
-  const state: CaptureState | null = findTrajectoryFiles().length === 0
-    ? { enabled: false, reason: NO_SESSION_FILES_REASON }
-    : captureState();
+  const state = captureState();
   if (state === null) return result;
   let parsed: Record<string, unknown>;
   try {
@@ -2914,6 +2907,7 @@ function startPollerSafely(): void {
       // No import-flow tracking in mcp-server today.
       isImportActive: () => false,
       hasModel: () => captureState!()?.enabled !== false,
+      reopenModel: () => llmClient.forgetModelRefused(),
       getExtractInterval: () => {
         const raw = process.env.TOTALRECLAW_EXTRACT_INTERVAL;
         const parsed = raw ? parseInt(raw, 10) : NaN;

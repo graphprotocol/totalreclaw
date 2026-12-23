@@ -1495,6 +1495,7 @@ export async function extractFacts(
       return noAnswer(err);
     }
     if (err instanceof LLMTruncatedError || err instanceof NoAnswerError) {
+      if (err instanceof NoAnswerError && err.reason === 'model_refused') noteModelRefused(config, err.status!);
       logger?.warn?.(`extractFacts: window kept for retry: ${llmErrorLabel(err)}`);
       return noAnswer(err);
     }

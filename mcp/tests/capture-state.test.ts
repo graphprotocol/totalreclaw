@@ -78,6 +78,16 @@ describe('lock', () => {
     expect(Date.now() - fs.statSync(lockFile).mtimeMs).toBeLessThan(5_000);
   });
 
+  it('tells when the holder that it replaced had renewed, once', () => {
+    writeLock(heldBy(NO_PID), 4 * 60_000);
+    const renewed = fs.statSync(lockFile).mtimeMs;
+    const lock = captureLock(lockFile);
+    lock.take();
+    expect(lock.replaced()).toBeCloseTo(renewed, -1);
+    lock.take();
+    expect(lock.replaced()).toBeUndefined();
+  });
+
   it('a lock and a guard from a clock that was ahead do not stay for ever', () => {
     writeLock(heldBy(NO_PID), -60 * 60_000);
     fs.writeFileSync(`${lockFile}.take`, '{}');
@@ -257,24 +267,36 @@ describe('marks for the chats on disk', () => {
     it('the mark follows the last event that was read, also to the end', () => {
       const chat = chatFile('cut', events(1, 4));
       const marks: Record<string, CaptureMark> = { [chat]: { offset: events(1, 2).length } };
-      expect(updateMarks(marks, [chat], 1)).toBe(true);
+      expect(updateMarks(marks, [chat], 1, true)).toBe(true);
       expect(marks[chat].seq).toBe(2);
 
       const cut = events(2, 9);
       fs.writeFileSync(chat, cut);
-      updateMarks(marks, [chat], 1);
+      updateMarks(marks, [chat], 1, true);
       expect(after(cut, marks[chat].offset)).toBe(event(3).trim());
 
       // Everything read is gone: all that is left is new.
       fs.writeFileSync(chat, events(7, 9));
-      updateMarks(marks, [chat], 1);
+      expect(updateMarks(marks, [chat], 1, true)).toBe(true);
       expect(marks[chat].offset).toBe(0);
+      expect(updateMarks(marks, [chat], 1, true)).toBe(false); // settled
 
       // Nothing new is left.
       marks[chat] = { offset: size(chat), seq: 9 };
       fs.writeFileSync(chat, events(9, 9));
-      updateMarks(marks, [chat], 1);
+      updateMarks(marks, [chat], 1, true);
       expect(marks[chat]).toEqual({ offset: event(9).length, seq: 9 });
+    });
+
+    it('a file that only grew is looked at just before it is read; a smaller one at once', () => {
+      const chat = chatFile('lazy', events(1, 4));
+      const marks: Record<string, CaptureMark> = { [chat]: { offset: events(1, 2).length, seq: 2 } };
+      updateMarks(marks, [chat], 1);
+      fs.writeFileSync(chat, events(2, 9));
+      expect(updateMarks(marks, [chat], 1)).toBe(false);
+      fs.writeFileSync(chat, events(2, 4));
+      expect(updateMarks(marks, [chat], 1)).toBe(true);
+      expect(marks[chat].offset).toBe(event(2).length);
     });
 
     it('the end of a waiting window follows too', () => {
@@ -288,7 +310,7 @@ describe('marks for the chats on disk', () => {
       };
       const cut = events(2, 6);
       fs.writeFileSync(chat, cut);
-      updateMarks(marks, [chat], 1);
+      updateMarks(marks, [chat], 1, true);
       expect(after(cut, marks[chat].offset)).toBe(event(3).trim());
       expect(after(cut, marks[chat].waiting!.end)).toBe(event(5).trim());
     });
@@ -301,7 +323,7 @@ describe('marks for the chats on disk', () => {
       fs.writeFileSync(chat, events(3, 8, 100_000)); // during the model call
       writeCaptureState(stateFile, marks, silent);
       expect(marks[chat].seq).toBe(4);
-      updateMarks(marks, [chat], 1);
+      updateMarks(marks, [chat], 1, true);
       expect(marks[chat].offset).toBe(events(3, 4, 100_000).length);
     });
   });

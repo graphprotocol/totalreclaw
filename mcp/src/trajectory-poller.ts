@@ -63,6 +63,7 @@ import { filterForAutoExtraction } from './pii.js';
 import {
   captureLock,
   lockPathFor,
+  LOCK_STALE_MS,
   POLL_HUNG_MS,
   readCaptureState,
   rememberPlaces,
@@ -93,6 +94,8 @@ export interface TrajectoryPollerDeps {
 
   /** False when no extraction model is configured, or the provider refused it. Asked at every poll. */
   hasModel?: () => boolean;
+  /** Lifts the pause of a refusal that turned out to be about one chat. */
+  reopenModel?: () => void;
 
   /** True when an import is mid-flight — skip to avoid re-import loops. */
   isImportActive: () => boolean;
@@ -204,6 +207,9 @@ export const OUTAGE_MAX_RETRIES = 5;
 /** The same limit for a window whose reply was cut off. */
 export const CUT_OFF_MAX_RETRIES = 2;
 
+/** A chat that began this long before the last renewal of a replaced holder counts as new. */
+const TAKEOVER_MARGIN_MS = 60_000;
+
 /** Wait before extraction retry number `retries` (1-based): 2, 4, 8, 16 min, capped at 30. */
 export function outageBackoffMs(retries: number): number {
   return Math.min(120_000 * 2 ** (retries - 1), 1_800_000);
@@ -296,11 +302,12 @@ export function startTrajectoryPoller(
   }
   const held = new Map<string, Held>();
   const lock = captureLock(lockPathFor(stateFile), opts.lockTimes);
-  // The order of the refusals of this run, per file. A refused file is read
-  // after the others, so that a provider that refuses one chat does not keep
-  // the rest unread.
-  const refused = new Map<string, number>();
+  // The files the provider refused in this run. A refused file is read after
+  // the others, so that a provider that refuses one chat does not keep the rest
+  // unread. `answers` is the count of answered chats at its first refusal.
+  const refused = new Map<string, { order: number; answers: number }>();
   let refusals = 0;
+  let answers = 0;
   // The marks, read once after the lock is taken and then kept here. Undefined
   // while this program does not read; `since` is when it started to.
   let marks: PollerState | undefined;
@@ -308,6 +315,12 @@ export function startTrajectoryPoller(
   // the first poll is read; later since the reading started again.
   let since = Date.now();
   let readBefore = false;
+  // Not paired, an import or no model since the last read.
+  let blocked = false;
+  // When the holder that this program replaced last renewed its lock.
+  let replacedAt: number | undefined;
+  // A running program takes over at most this long after that renewal.
+  const takeoverMs = (opts.lockTimes?.staleMs ?? LOCK_STALE_MS) + 2 * pollIntervalMs;
   // The last save failed: no model call and no store until one works.
   let unsaved = false;
   let pollStartedAt = 0;
@@ -338,7 +351,8 @@ export function startTrajectoryPoller(
   // A normal stop: a chat that appeared since the last poll gets its mark, so
   // the next start reads it. No model call.
   const finish = (): void => {
-    if (marks && lock.isMine() && updateMarks(marks, findTrajectoryFiles(), since)) save();
+    // Not after a time of not reading: what was said then stays out.
+    if (marks && lock.isMine() && !blocked && updateMarks(marks, findTrajectoryFiles(), since)) save();
     marks = undefined;
     lock.release();
   };
@@ -363,9 +377,14 @@ export function startTrajectoryPoller(
         standAside();
         throw err;
       }
-      // Without a model nothing is read and no mark moves (#1061). The lock is
-      // left to a program that can capture.
-      if (deps.isPairingPending() || deps.isImportActive() || (deps.hasModel && !deps.hasModel())) {
+      // Without a model nothing is read and no new mark is made (#1061). Facts
+      // that are already read wait only for their write, which needs no model:
+      // they alone are still tried, and the lock is kept only for them.
+      const closed = deps.hasModel ? !deps.hasModel() : false;
+      const away = deps.isPairingPending() || deps.isImportActive();
+      // What is said meanwhile stays out, also before the first read.
+      if (away || closed) blocked = true;
+      if (away || (closed && held.size === 0)) {
         standAside();
         return;
       }
@@ -387,23 +406,35 @@ export function startTrajectoryPoller(
         return;
       }
       saidWaiting = false;
+      replacedAt = lock.replaced() ?? replacedAt;
 
+      if (!closed && (!marks || blocked)) {
+        // After a crash, a chat that began just then is read from its start.
+        // Else, and after a time of not reading, what was said stays out.
+        if (blocked) since = Date.now();
+        else if (replacedAt !== undefined && Date.now() - replacedAt <= takeoverMs) since = replacedAt - TAKEOVER_MARGIN_MS;
+        else if (readBefore) since = Date.now();
+        if (!unsaved) marks = undefined; // read again
+      }
       if (!marks) {
-        if (readBefore) since = Date.now();
         // Read after the lock is taken: another program may have written it.
         marks = loadState(stateFile, deps.logger);
         if (!marks) return; // cannot be read now
+      }
+      if (!closed) {
         readBefore = true;
+        blocked = false;
+        replacedAt = undefined;
       }
       const state = marks;
-      const files = findTrajectoryFiles().sort((a, b) => (refused.get(a) ?? 0) - (refused.get(b) ?? 0));
+      const files = findTrajectoryFiles().sort((a, b) => (refused.get(a)?.order ?? 0) - (refused.get(b)?.order ?? 0));
       // New marks are saved at once.
-      if ((updateMarks(state, files, since) || unsaved) && !save()) return;
+      if (((!closed && updateMarks(state, files, since)) || unsaved) && !save()) return;
       // Facts that waited too long, and those of a partly stored window that a
       // restart dropped from memory, are given up: the mark moves past them.
       for (const [file, entry] of Object.entries(state)) {
         const waiting = entry.waiting;
-        if (!waiting) continue;
+        if (!waiting || (closed && !held.has(file))) continue;
         const expired = Date.now() - waiting.since >= HELD_MAX_MS;
         if (!expired && !(waiting.partly && !held.has(file))) continue;
         deps.logger.warn(
@@ -453,6 +484,9 @@ export function startTrajectoryPoller(
         turns: TurnContext[],
       ) => {
         stateChanged = true;
+        // The numbers of this window: a retry has no fresh read to take them from.
+        const seq = state[file]?.seq;
+        const endSeq = state[file]?.waiting?.endSeq;
         try {
           const stored = await deps.persistFacts(facts);
           deps.logger.info(`extractd: stored ${stored} facts to encrypted vault`);
@@ -468,7 +502,7 @@ export function startTrajectoryPoller(
               `extractd: ${path.basename(file)}: the write was refused ${refusals} times; giving up on ${remaining.length} facts`,
             );
             held.delete(file);
-            state[file] = { offset: batchEnd, turnsAccum: 0 };
+            state[file] = { offset: batchEnd, seq: endSeq, turnsAccum: 0 };
             return;
           }
           let waitMs =
@@ -493,6 +527,7 @@ export function startTrajectoryPoller(
           const partly = !!before?.partly || !!notStored?.someStored || unconfirmed.size > 0;
           state[file] = {
             offset,
+            seq,
             turnsAccum: 0,
             persistRetries: retries,
             ...(refusals > 0 ? { persistRefusals: refusals } : {}),
@@ -500,6 +535,7 @@ export function startTrajectoryPoller(
             waiting: {
               since: before?.since ?? Date.now(),
               end: batchEnd,
+              endSeq,
               count: remaining.length,
               ...(partly ? { partly } : {}),
             },
@@ -509,7 +545,7 @@ export function startTrajectoryPoller(
           return;
         }
         held.delete(file);
-        state[file] = { offset: batchEnd, turnsAccum: 0 };
+        state[file] = { offset: batchEnd, seq: endSeq, turnsAccum: 0 };
       };
 
       // A held fact that was sent without a clear answer is looked up by its
@@ -535,7 +571,7 @@ export function startTrajectoryPoller(
           return;
         }
         held.delete(file);
-        state[file] = { offset: waiting.batchEnd, turnsAccum: 0 };
+        state[file] = { offset: waiting.batchEnd, seq: state[file]?.waiting?.endSeq, turnsAccum: 0 };
         stateChanged = true;
       };
 
@@ -543,6 +579,7 @@ export function startTrajectoryPoller(
         if (!stillMine() || unsaved) return;
         // An error in one file does not stop the files after it.
         try {
+          if (closed && !held.has(file)) continue;
           // Stale-file skip: trajectory files untouched for STALE_TRAJECTORY_AGE_MS
           // are likely abandoned sessions (old test runs, dead chats). Skip them
           // entirely — don't burn LLM budget on extraction from stale content
@@ -556,12 +593,13 @@ export function startTrajectoryPoller(
           // A window with facts still to write is not stale.
           if (Date.now() - mtimeMs > STALE_TRAJECTORY_AGE_MS && !state[file]?.persistRetries) continue;
 
-          // Just before it is read: OpenClaw may have cut the file meanwhile.
-          if (updateMarks(state, [file], since)) stateChanged = true;
-          const lastEntry = state[file];
-          if (!lastEntry) continue; // no mark yet: not read
+          const entry = state[file];
+          if (!entry) continue; // no mark yet: not read
           // A window waiting out an LLM outage is not touched until its backoff elapsed.
-          if (lastEntry.retryAt !== undefined && Date.now() < lastEntry.retryAt) continue;
+          if (entry.retryAt !== undefined && Date.now() < entry.retryAt) continue;
+          // Just before it is read: OpenClaw may have cut the file meanwhile.
+          if (updateMarks(state, [file], since, true)) stateChanged = true;
+          const lastEntry = state[file]!;
           const waiting = held.get(file);
           if (waiting && (waiting.offset === lastEntry.offset || (waiting.seq !== undefined && waiting.seq === lastEntry.seq))) {
             waiting.offset = lastEntry.offset;
@@ -579,6 +617,7 @@ export function startTrajectoryPoller(
             continue;
           }
           held.delete(file);
+          if (closed) continue;
 
           // Everything since the last CONSUMED offset: turns are recounted from
           // there each poll, so deferred turns are not lost.
@@ -658,12 +697,21 @@ export function startTrajectoryPoller(
           let rawFacts: ExtractedFactLike[];
           try {
             rawFacts = await deps.runExtraction(batch, mode, existing, undefined);
+            answers++;
             refused.delete(file);
           } catch (err) {
             // No model, or one that was refused: that says nothing about the chat.
             // Not a try, the mark stays, and hasModel() holds the next calls back.
-            if (err instanceof NoAnswerError && !err.counted) {
-              if (err.reason === 'model_refused') refused.set(file, ++refusals);
+            let thisChatOnly = false;
+            if (err instanceof NoAnswerError && err.reason === 'model_refused') {
+              const before = refused.get(file);
+              // A 403 again, and another chat was answered since the first one:
+              // the provider refuses this text (a moderation, say), not the key.
+              thisChatOnly = err.status === 403 && before !== undefined && answers > before.answers;
+              refused.set(file, { order: ++refusals, answers: before?.answers ?? answers });
+              if (thisChatOnly) deps.reopenModel?.();
+            }
+            if (err instanceof NoAnswerError && !err.counted && !thisChatOnly) {
               inFlight = null;
               continue;
             }
@@ -689,6 +737,7 @@ export function startTrajectoryPoller(
               const why = outage ? `an outage of 24 hours (${errName})` : `extraction failed ${tries} times in a row (${errName})`;
               deps.logger.warn(`extractd: ${base}: ${why}; giving up on ${batch.length} messages`);
               state[file] = { offset: batchEnd, turnsAccum: 0 };
+              refused.delete(file);
             } else {
               const waitMs = outageBackoffMs(tries);
               deps.logger.warn(
@@ -740,6 +789,8 @@ export function startTrajectoryPoller(
           }
         }
       }
+      // Facts stored or given up: the lock goes to a program that can capture.
+      if (closed && held.size === 0) standAside();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       deps.logger.error(`extractd: poll iteration failed: ${msg}`);
