@@ -71,7 +71,8 @@ import weakref
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
-from . import chat_gate
+from . import chat_gate, group_notes
+from .memory_reconcile import entry_key
 from ..phrase_account import refused_phrase_of
 
 if TYPE_CHECKING:
@@ -937,7 +938,13 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
     ) -> None:
         if action not in _MIRROR_ACTIONS or target not in _MIRROR_TARGETS:
             return
-        if not self._state.is_configured() or not self._memory_allowed():
+        if not self._state.is_configured():
+            return
+        if not self._memory_allowed():
+            # The note stays in Hermes' file; the later copy must skip it too.
+            written = content.get("text") if isinstance(content, dict) else content
+            if isinstance(written, str) and written.strip():
+                group_notes.remember([entry_key(written.strip())])
             return
 
         if isinstance(content, dict):

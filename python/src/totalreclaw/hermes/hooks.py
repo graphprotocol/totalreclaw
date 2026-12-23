@@ -1189,6 +1189,10 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
                 state.turn_count,
             )
 
+    group_notice = chat_gate.group_notice()
+    if group_notice:
+        context_parts.append(group_notice)
+
     # Inject quota warning (once per session)
     try:
         queue = getattr(state.get_client(), "pending_store", None)

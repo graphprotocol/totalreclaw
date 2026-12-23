@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
+import stat
 import sys
 import types
 from unittest.mock import MagicMock
@@ -496,3 +497,217 @@ def test_the_idle_roll_and_compaction_drop_them_too(host, state, work, tmp_path,
     monkeypatch.setattr(state, "should_roll_idle_session", lambda s: True)
     hooks._maybe_roll_idle_session(state)
     assert "extract" not in work and state.get_all_messages() == []
+
+
+# --- the command and the notice ---------------------------------------------
+
+
+@pytest.fixture
+def command(monkeypatch):
+    from totalreclaw import hermes
+
+    ctx = MagicMock()
+    monkeypatch.setattr(hermes, "get_shared_state", PluginState)
+    register(ctx)
+    [call] = ctx.register_command.call_args_list
+    assert call.args[0] == "totalreclaw-groups"
+    assert "totalreclaw-groups" not in str([c.kwargs["name"] for c in ctx.register_tool.call_args_list])
+    return call.args[1]
+
+
+def test_the_command_in_a_direct_chat(host, command):
+    host.chat(GROUP)
+    chat_gate.note_group()
+    host.chat(DIRECT)
+    assert "1. Family (Telegram): off." in command("")
+    command("allow 1")
+    host.chat(GROUP)
+    assert chat_gate.decide().allowed
+
+
+@pytest.mark.parametrize("allowed", [False, True])
+def test_the_command_does_nothing_in_a_group(host, command, tmp_path, allowed):
+    """Also in an allowed group: only the owner decides, in the direct chat."""
+    chat_groups.note_seen("telegram:-7", "Other")
+    if allowed:
+        allow(tmp_path, GID)
+    before = chat_groups.allowed_groups()
+    for chat in (GROUP, {"platform": "telegram", "chat_id": "55"}):
+        host.chat(chat)
+        for args in ("", "allow 1", "allow telegram:-7", f"block {GID}"):
+            answer = command(args)
+            assert answer.startswith("Please use this command in our direct chat") and "Other" not in answer
+    assert chat_groups.allowed_groups() == before
+
+
+def test_an_older_host_without_commands_still_loads(monkeypatch):
+    from totalreclaw import hermes
+
+    ctx = MagicMock(spec=["register_tool", "register_hook"])
+    monkeypatch.setattr(hermes, "get_shared_state", PluginState)
+    register(ctx)
+    assert ctx.register_tool.called
+
+
+def test_the_notice_is_for_the_owners_direct_chat(host, state, work, monkeypatch, tmp_path):
+    chat_groups.note_seen(GID, "Family")
+    allow(tmp_path, "telegram:-7")
+
+    def context():
+        return (hooks.pre_llm_call(state, user_message="hi", is_first_turn=True) or {}).get("context", "")
+
+    host.chat(GROUP)
+    assert "You use me in" not in context()
+    host.chat({**GROUP, "chat_id": "-7"})  # an allowed group
+    assert chat_gate.decide().allowed and "You use me in" not in context()
+    host.cron(None)
+    assert "You use me in" not in context()
+    host.chat(DIRECT)
+    delegation = types.ModuleType("agent.delegation_context")
+    delegation.is_delegated_child_context = lambda: True
+    monkeypatch.setitem(sys.modules, "agent", types.ModuleType("agent"))
+    monkeypatch.setitem(sys.modules, "agent.delegation_context", delegation)
+    assert "You use me in" not in context()
+    delegation.is_delegated_child_context = lambda: False
+    assert "You use me in 1 group. To allow one, send /totalreclaw-groups." in context()
+    assert "You use me in" not in context()
+
+
+# --- the notes Hermes writes itself -----------------------------------------
+
+
+@pytest.fixture
+def notes(host, state, monkeypatch, tmp_path):
+    """Hermes' USER.md, its ``memory`` tool and our later copy."""
+    from totalreclaw.hermes import group_notes, memory_reconcile as mr
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+    monkeypatch.setattr(mr, "_builtin_memory_off", lambda home: False)
+    monkeypatch.setattr(mr, "_already_in_vault", lambda s, texts: [False] * len(texts))
+    monkeypatch.setattr(mr, "_state_dir", lambda: tmp_path)
+    group_notes._running.clear()
+    group_notes._unsaved.clear()
+    file = tmp_path / "hermes" / "memories" / "USER.md"
+    file.parent.mkdir(parents=True)
+    copied: list = []
+    monkeypatch.setattr(mp, "_mirror_remember_many", lambda s, texts: copied.extend(texts) or [True] * len(texts))
+    monkeypatch.setattr(mp, "_mirror_remember", lambda s, a, **k: copied.append(a["text"]) or True)
+
+    class Notes:
+        def write(self, text, *, replace=False, call="c1"):
+            ids = {"session_id": "s", "tool_call_id": call}
+            assert group_notes.before_tool(tool_name="memory", args={}, **ids) is None
+            old = [] if replace else mr.read_entries(file)
+            file.write_text(mr.ENTRY_DELIMITER.join([*old, text]))
+            group_notes.after_tool(tool_name="memory", args={}, result="{}", **ids)
+
+        def copy(self):
+            copied.clear()
+            out = mr.reconcile(state, force=True)
+            return list(copied) or out.get("skipped")
+
+        def restart(self):
+            group_notes._running.clear()
+            group_notes._unsaved.clear()
+            mr._LAST_CLEAN_STAT.clear()
+
+    Notes.gn, Notes.mr, Notes.file = group_notes, mr, file
+    return Notes()
+
+
+def test_a_note_written_in_a_group_is_never_copied(host, notes, tmp_path):
+    host.chat(DIRECT)
+    notes.write("likes tea")
+    host.chat(GROUP)
+    notes.write("Bob owes Ann money")
+    host.chat(DIRECT)
+    assert notes.copy() == ["likes tea"]
+    notes.restart()
+    assert notes.copy() == 1  # skipped again
+    notes.write("has a dog")
+    assert notes.copy() == ["has a dog"]
+    raw = (tmp_path / "hermes-group-notes.json")
+    assert "Bob" not in raw.read_text() and stat.S_IMODE(raw.stat().st_mode) == 0o600
+
+
+def test_a_note_rewritten_in_a_group_is_not_copied(host, notes):
+    host.chat(DIRECT)
+    notes.write("The user likes green tea")
+    assert notes.copy() == ["The user likes green tea"]
+    host.chat(GROUP)
+    notes.write("The user likes green tea and Bob", replace=True)
+    host.chat(DIRECT)
+    assert notes.copy() == 1
+
+
+def test_a_note_of_an_allowed_group_is_copied(host, notes, tmp_path):
+    allow(tmp_path, GID)
+    host.chat(GROUP)
+    notes.write("the trip is in May")
+    assert notes.copy() == ["the trip is in May"]
+
+
+def test_a_note_from_an_unknown_chat_is_not_copied(host, notes):
+    """The background review of a chat that cannot be found."""
+    host.vars = {}
+    notes.write("something")
+    host.chat(DIRECT)
+    assert notes.copy() == 1
+
+
+def test_no_copy_while_a_group_writes(host, notes):
+    host.chat(GROUP)
+    notes.gn.before_tool(tool_name="memory", session_id="s", tool_call_id="x")
+    notes.file.write_text("half done")
+    host.chat(DIRECT)
+    assert notes.copy() == "group_notes_unknown"
+    host.chat(GROUP)
+    notes.gn.after_tool(tool_name="memory", session_id="s", tool_call_id="x")
+    assert notes.copy() == 1
+
+
+def test_a_call_without_an_end_does_not_stop_the_copy_for_ever(host, notes, monkeypatch):
+    host.chat(GROUP)
+    notes.gn.before_tool(tool_name="memory", session_id="s", tool_call_id="x")
+    now = notes.gn.time.monotonic()
+    monkeypatch.setattr(notes.gn.time, "monotonic", lambda: now + 601)
+    assert notes.gn.excluded() == set()
+
+
+def test_an_unreadable_hash_file_copies_nothing_and_loses_nothing(host, notes, tmp_path):
+    host.chat(DIRECT)
+    notes.write("likes tea")
+    (tmp_path / "hermes-group-notes.json").write_text("broken")
+    assert notes.copy() == "group_notes_unknown"
+    host.chat(GROUP)
+    notes.write("Bob owes Ann money")
+    assert (tmp_path / "hermes-group-notes.json").read_text() == "broken"
+    (tmp_path / "hermes-group-notes.json").unlink()
+    assert notes.copy() == ["likes tea"]
+
+
+def test_the_mirror_marks_the_note_too(host, state, notes, work):
+    """A host that does not call the tool hooks."""
+    host.chat(GROUP)
+    provider = mp.TotalReclawMemoryProvider(state)
+    provider.initialize("g", **GROUP)
+    provider.on_memory_write("add", "user", "Bob owes Ann money")
+    notes.file.write_text("Bob owes Ann money")
+    host.chat(DIRECT)
+    assert work == [] and notes.copy() == 1
+
+
+def test_the_watcher_is_registered_and_leaves_other_tools_alone(host, monkeypatch):
+    from totalreclaw import hermes
+    from totalreclaw.hermes import group_notes
+
+    ctx = MagicMock()
+    monkeypatch.setattr(hermes, "get_shared_state", PluginState)
+    register(ctx)
+    registered = {c.args[0]: c.args[1] for c in ctx.register_hook.call_args_list}
+    assert registered["pre_tool_call"] is group_notes.before_tool
+    assert registered["post_tool_call"] is group_notes.after_tool
+    host.chat(GROUP)
+    monkeypatch.setattr(group_notes, "_current_keys", lambda: pytest.fail("read"))
+    group_notes.before_tool(tool_name="terminal", session_id="s", tool_call_id="1")
+    group_notes.after_tool(tool_name="terminal", session_id="s", tool_call_id="1")

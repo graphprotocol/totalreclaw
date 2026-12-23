@@ -35,6 +35,8 @@ from totalreclaw.chat_groups import (
     is_allowed,
     kind_of_id,
     note_seen,
+    owner_command as _owner_command,
+    take_notice,
 )
 
 logger = logging.getLogger(__name__)
@@ -42,7 +44,7 @@ logger = logging.getLogger(__name__)
 ERROR_CODE = "memory_off_in_group"
 USER_NOTE = (
     "I do not use memory in group chats, so I did not save that. Tell me in our "
-    "direct chat. The owner can also allow this group."
+    "direct chat. The owner can also allow this group there with /totalreclaw-groups."
 )
 #: The same text for every request: it never says whether a memory exists.
 TURN_CONTEXT = (
@@ -191,6 +193,35 @@ def note_group() -> None:
             note_seen(chat.group_id, host["chat_name"])
     except Exception as exc:  # noqa: BLE001
         logger.debug("TotalReclaw: group not noted (%s)", type(exc).__name__)
+
+
+def owner_command(raw_args: str = "", **_kwargs: Any) -> str:
+    """``/totalreclaw-groups``. A typed command and not a tool, so that text in
+    a page or a memory cannot allow a group. Only in a direct chat."""
+    note_group()
+    if decide().kind != DIRECT:
+        return "Please use this command in our direct chat, or run `totalreclaw groups` in the terminal."
+    return _owner_command(raw_args)
+
+
+def group_notice() -> Optional[str]:
+    """The one-time notice for the running turn: only in a direct chat, not in
+    a scheduled job or a sub-agent, where nobody reads it. Never raises."""
+    try:
+        if _host_session()["cron"] == "1" or _is_sub_agent() or decide().kind != DIRECT:
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+    text = take_notice()
+    return text and f'## TotalReclaw notice\nStart your answer with this sentence, word for word: "{text}"'
+
+
+def _is_sub_agent() -> bool:
+    try:
+        from agent.delegation_context import is_delegated_child_context  # type: ignore[import-not-found]
+    except ImportError:
+        return False
+    return bool(is_delegated_child_context())
 
 
 def refusal() -> str:

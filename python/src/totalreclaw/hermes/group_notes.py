@@ -1,0 +1,121 @@
+"""Notes Hermes wrote in a group stay out of the vault.
+
+Hermes keeps its own notes (``USER.md``, ``MEMORY.md``) and
+:mod:`.memory_reconcile` copies them later, when the chat they came from is no
+longer known. This module watches Hermes' ``memory`` tool, also in Hermes'
+background review, which no memory provider sees. An entry that appears while
+memory is off for the chat is remembered by its hash and never copied.
+
+``hermes-group-notes.json`` (mode 0600) holds the hashes, no text.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import time
+from pathlib import Path
+from typing import Any, Iterable, Optional
+
+from ..chat_groups import _state_dir, _write_json
+from ..local_files import file_lock
+from . import chat_gate
+
+logger = logging.getLogger(__name__)
+
+FILENAME = "hermes-group-notes.json"
+_MAX_HASHES = 5000
+#: A ``memory`` call that never reports its end stops counting after this.
+_MAX_CALL_S = 600.0
+
+_lock = threading.Lock()
+_running: dict = {}  # call -> (start, keys before)
+_unsaved: set = set()  # hashes that could not be written to disk
+
+
+def _path() -> Path:
+    return _state_dir() / FILENAME
+
+
+def _load() -> list:
+    try:
+        hashes = json.loads(_path().read_text(encoding="utf-8"))["hashes"]
+    except FileNotFoundError:
+        return []
+    if not isinstance(hashes, list):
+        raise ValueError("no list")
+    return [h for h in hashes if isinstance(h, str)]
+
+
+def _current_keys() -> set:
+    from . import memory_reconcile as mr
+
+    folder = mr._hermes_home() / "memories"
+    return {
+        mr.entry_key(mr.scrub(raw).strip())
+        for name in mr.TARGET_FILES.values() for raw in mr.read_entries(folder / name)
+    }
+
+
+def remember(keys: Iterable[str]) -> None:
+    """Never copy the entries with these hashes. Never raises."""
+    new = set(keys)
+    if not new:
+        return
+    with _lock:
+        _unsaved.update(new)
+        try:
+            with file_lock(_path().with_suffix(".lock")):
+                known = _load()
+                known += sorted(_unsaved - set(known))
+                _write_json(_path(), {"hashes": known[-_MAX_HASHES:]})
+            _unsaved.clear()
+        except Exception as exc:  # noqa: BLE001 - kept in memory, tried again with the next note
+            logger.warning("TotalReclaw: %s not updated (%s)", FILENAME, type(exc).__name__)
+
+
+def excluded() -> Optional[set]:
+    """Hashes that are not copied. ``None``: not known right now, copy nothing."""
+    now = time.monotonic()
+    with _lock:
+        for call in [c for c, (start, _) in _running.items() if now - start > _MAX_CALL_S]:
+            del _running[call]
+        if _running:
+            return None
+        try:
+            return set(_load()) | _unsaved
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("TotalReclaw: %s cannot be read (%s); notes are not copied", FILENAME, type(exc).__name__)
+            return None
+
+
+def before_tool(tool_name: str = "", session_id: str = "", tool_call_id: str = "", **_kwargs: Any) -> None:
+    """``pre_tool_call``. Returns nothing: it never blocks or changes a call."""
+    if tool_name != "memory" or chat_gate.decide().allowed:
+        return
+    with _lock:
+        _running[(session_id, tool_call_id)] = (time.monotonic(), None)
+    try:
+        keys = _current_keys()
+    except Exception:  # noqa: BLE001
+        keys = set()  # then every entry counts as new
+    with _lock:
+        _running[(session_id, tool_call_id)] = (time.monotonic(), keys)
+
+
+def after_tool(tool_name: str = "", session_id: str = "", tool_call_id: str = "", **_kwargs: Any) -> None:
+    """``post_tool_call``: what is new in the files came from this chat."""
+    if tool_name != "memory":
+        return
+    call = (session_id, tool_call_id)
+    with _lock:
+        started = _running.get(call)
+    if started is None:
+        return
+    try:
+        remember(_current_keys() - (started[1] or set()))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("TotalReclaw: a note of a group was not marked (%s)", type(exc).__name__)
+    finally:
+        with _lock:
+            _running.pop(call, None)

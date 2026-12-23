@@ -449,15 +449,21 @@ Memory works in direct chats. Groups need to be allowed by the owner.
 - A sub-agent follows the chat it was started from. A scheduled job follows the chat it was created in and every chat it delivers to; if one of them is a group that is not allowed, memory is off in the job.
 - If Hermes does not say what kind of chat it is, memory is off in that chat.
 
-To allow a group, put its id into `~/.totalreclaw/groups.json` (mode 0600). No restart is needed; the file is read at every message. Remove the id to block the group again; what was not saved yet is dropped.
+To allow a group:
 
-```json
-{"allowed": ["telegram:-1001234567890"]}
-```
+1. Write to the agent once in the group.
+2. In your direct chat with the agent, send `/totalreclaw-groups`. It lists the groups: `1. Family (Telegram): off.`
+3. Send `/totalreclaw-groups allow 1`. To block the group again, send `/totalreclaw-groups block 1`; what was not saved yet is dropped.
 
-The id is `<platform>:<chat id>`. Upper and lower case do not matter. Groups that wrote to the agent are listed with their name in `~/.totalreclaw/groups-seen.json` (at most 20, no message text). One id covers all topics of a Telegram group and all threads of a Slack channel. A Discord thread has its own id. There is no value for "all groups". If the file cannot be read, no group is allowed.
+No restart is needed. In the terminal, use `totalreclaw groups`, `totalreclaw groups allow 1` and `totalreclaw groups block 1`. The command works only in a direct chat or in the terminal, and it is not a tool that the agent can call. A number always means the same group. Anybody who may write to the agent directly can use the command.
+
+After the agent has seen a group that is not allowed, it tells you about this rule once in your direct chat.
+
+The setting is in `~/.totalreclaw/groups.json` (mode 0600), as `{"allowed": ["telegram:-1001234567890"]}`. The id is `<platform>:<chat id>`; upper and lower case do not matter. The list of groups, with their name and date and without message text, is in `~/.totalreclaw/groups-seen.json` (at most 20). One id covers all topics of a Telegram group and all threads of a Slack channel. A Discord thread has its own id. There is no value for "all groups". If the file cannot be read, no group is allowed.
 
 Everybody in an allowed group who can talk to the agent can read, change and add to your memory.
+
+**Hermes' own notes:** Hermes can still write to its `USER.md` and `MEMORY.md` in a group. TotalReclaw does not copy a note that was written in a group that is not allowed, also not later. If the note is changed later in a direct chat, the new text is copied.
 
 **An agent with a shell:** this setting covers TotalReclaw's own tools and automatic memory. An agent that has a shell or file tool in a group can still run the `totalreclaw` command or read the TotalReclaw folder. Use Hermes' tool settings or a sandbox to take those tools away in groups.
 

@@ -18,11 +18,12 @@ import json
 import logging
 import os
 import tempfile
-import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
+
+from .local_files import file_lock
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +42,8 @@ _PERSONAL_PLATFORMS = frozenset({"email", "sms"})
 GROUPS_FILENAME = "groups.json"
 SEEN_FILENAME = "groups-seen.json"
 MAX_SEEN = 20
+#: The owner's command in a direct chat.
+COMMAND = "totalreclaw-groups"
 _MAX_NAME = 80
 _MAX_ID = 300
 
@@ -103,6 +106,10 @@ def classify(platform: Any, chat_type: Any, chat_id: Any) -> Chat:
     return Chat(DIRECT)
 
 
+def _today() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
 def _state_dir() -> Path:
     override = os.environ.get("TOTALRECLAW_STATE_DIR")
     return Path(override) if override else Path.home() / ".totalreclaw"
@@ -159,16 +166,28 @@ def _write_json(path: Path, data: dict) -> None:
         raise
 
 
-def seen_groups() -> list[dict]:
-    """Groups a message came from, oldest first. Empty when unreadable."""
+def _read_seen() -> dict:
+    """``groups-seen.json``. Every entry has a number ``n`` that is never used
+    again, so "allow 2" means the group the owner saw as 2."""
     try:
-        entries = _read_list(seen_path(), "seen")
-    except (OSError, ValueError, RecursionError):
-        return []
-    return [e for e in entries if isinstance(e, dict) and isinstance(e.get("id"), str)][-MAX_SEEN:]
+        data = json.loads(seen_path().read_text(encoding="utf-8"))
+        entries = data["seen"]
+        seen = [dict(e) for e in entries if isinstance(e, dict) and isinstance(e.get("id"), str)]
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        data, seen = {}, []
+    numbers = [e["n"] for e in seen if type(e.get("n")) is int]
+    following = max([data.get("next") if type(data.get("next")) is int else 1, *(n + 1 for n in numbers)])
+    used: set = set()
+    for e in seen:
+        if type(e.get("n")) is not int or e["n"] in used:
+            e["n"], following = following, following + 1
+        used.add(e["n"])
+    return {"seen": seen, "next": following, "notice": data.get("notice")}
 
 
-_seen_lock = threading.Lock()
+def seen_groups() -> list[dict]:
+    """Groups a message came from. Empty when unreadable."""
+    return _read_seen()["seen"]
 
 
 def note_seen(gid: Optional[str], name: Any = None) -> None:
@@ -177,15 +196,109 @@ def note_seen(gid: Optional[str], name: Any = None) -> None:
     if not gid or len(gid) > _MAX_ID:
         return
     label = "".join(ch for ch in str(name or "") if ch.isprintable()).strip()[:_MAX_NAME]
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    today = _today()
+
+    def fresh(seen: list) -> bool:
+        return any(e["id"] == gid and e.get("date") == today and label in ("", e.get("name")) for e in seen)
+
     try:
-        with _seen_lock:
-            seen = seen_groups()
-            old = next((e for e in seen if e["id"] == gid), None)
-            entry = {"id": gid, "name": label or str((old or {}).get("name") or ""), "date": today}
-            if old == entry:
+        if fresh(seen_groups()):
+            return
+        with file_lock(seen_path().with_suffix(".lock")):
+            data = _read_seen()
+            seen = data["seen"]
+            if fresh(seen):
                 return
-            seen = [e for e in seen if e["id"] != gid] + [entry]
-            _write_json(seen_path(), {"seen": seen[-MAX_SEEN:]})
+            entry = next((e for e in seen if e["id"] == gid), None)
+            if entry is None:
+                entry = {"id": gid, "name": "", "n": data["next"]}
+                data["next"] += 1
+                seen.append(entry)
+            entry.update(date=today, name=label or str(entry.get("name") or ""))
+            allowed = allowed_groups()
+            while len(seen) > MAX_SEEN:
+                # The one not seen for the longest time, an allowed one last.
+                seen.remove(min(seen, key=lambda e: (e is entry, e["id"] in allowed, str(e.get("date")))))
+            _write_json(seen_path(), data)
     except Exception as exc:  # noqa: BLE001 - the list is a help, never a reason to fail
         logger.debug("TotalReclaw: group list not updated (%s)", type(exc).__name__)
+
+
+def take_notice() -> Optional[str]:
+    """The sentence that tells the owner about the rule: once per machine,
+    after a group that is not allowed was seen. Never raises."""
+    def due(data: dict) -> int:
+        allowed = allowed_groups()
+        return 0 if data["notice"] else sum(e["id"] not in allowed for e in data["seen"])
+
+    try:
+        if not due(_read_seen()):
+            return None
+        with file_lock(seen_path().with_suffix(".lock")):
+            data = _read_seen()
+            count = due(data)
+            if not count:
+                return None
+            data["notice"] = _today()
+            _write_json(seen_path(), data)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("TotalReclaw: group notice skipped (%s)", type(exc).__name__)
+        return None
+    groups = "1 group" if count == 1 else f"{count} groups"
+    return (
+        f"New: I no longer use memory in group chats. You use me in {groups}. "
+        f"To allow one, send /{COMMAND}."
+    )
+
+
+# --- the owner's command ----------------------------------------------------
+
+
+def _label(entry: dict) -> str:
+    platform, _, chat = entry["id"].partition(":")
+    return f"{entry.get('name') or chat} ({platform.capitalize()})"
+
+
+def _list_text() -> str:
+    allowed = allowed_groups()
+    seen = seen_groups()
+    lines = [f"{e['n']}. {_label(e)}: {'on' if e['id'] in allowed else 'off'}." for e in seen]
+    lines += [f"{gid}: on." for gid in sorted(allowed - {e["id"] for e in seen})]
+    head = "Memory works in direct chats. Groups need to be allowed by the owner."
+    if not lines:
+        return f"{head}\nI have not seen a group yet. Write to me in the group once, then try again."
+    return "\n".join([head, *lines, "To change one: allow <number> or block <number>."])
+
+
+def owner_command(args: Any = "") -> str:
+    """``""`` lists the groups; ``allow N`` and ``block N`` change one. *N* is
+    the number from the list or the full id. The caller makes sure that the
+    owner is asking."""
+    words = str(args or "").split()
+    if not words or words[0].lower() == "list":
+        return _list_text()
+    action, target = words[0].lower(), _clean(" ".join(words[1:])).rstrip(".")
+    if action not in ("allow", "block") or not target:
+        return "I know: list, allow <number>, block <number>."
+    entry = next((e for e in seen_groups() if target in (str(e["n"]), e["id"])), None)
+    gid = entry["id"] if entry else target
+    platform, _, chat = gid.partition(":")
+    if entry is None and not (platform and chat):
+        return "There is no group with this number.\n" + _list_text()
+    label = _label(entry or {"id": gid})
+    try:
+        with file_lock(groups_path().with_suffix(".lock")):
+            # An unreadable file raises here: it is not replaced by a shorter list.
+            allowed = [e for e in _read_list(groups_path(), "allowed") if isinstance(e, str) and _clean(e) != gid]
+            if action == "allow":
+                allowed.append(gid)
+            _write_json(groups_path(), {"allowed": allowed})
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("TotalReclaw: %s not changed (%s)", GROUPS_FILENAME, type(exc).__name__)
+        return f"Nothing was changed: {groups_path()} cannot be read or written."
+    if action == "block":
+        return f"{label}: off. I no longer use memory there. What is already stored stays."
+    return (
+        f"{label}: on. Everybody in this group who can talk to me can now read, change "
+        "and add to your memory."
+    )

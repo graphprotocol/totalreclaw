@@ -699,7 +699,24 @@ def main(argv: Optional[list[str]] = None) -> int:
         help="Model id on your chat provider, or `default` to reset.",
     )
 
+    # `groups` — the owner's list of group chats. Same as /totalreclaw-groups
+    # in a direct chat with the agent.
+    sp_groups = sub.add_parser(
+        "groups",
+        help=(
+            "Memory works in direct chats; groups need to be allowed by the owner. "
+            "Lists the groups, or changes one: `totalreclaw groups allow 1`, `block 1`."
+        ),
+    )
+    sp_groups.add_argument("action", nargs="*", help="list | allow <number> | block <number>")
+
     args = parser.parse_args(argv)
+
+    if args.command == "groups":
+        from totalreclaw.chat_groups import owner_command
+
+        print(owner_command(" ".join(args.action)))
+        return 0
 
     if args.command == "setup":
         return run_setup(
