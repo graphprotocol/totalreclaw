@@ -31,7 +31,6 @@ import totalreclaw_core
 
 from .llm_client import (
     LLMConfig,
-    LLMTruncatedError,
     LLMUpstreamOutageError,
     chat_completion,
     complete_with_extraction_fallback,
@@ -1259,8 +1258,7 @@ async def extract_facts_llm(
             chat_config, EXTRACTION_SYSTEM_PROMPT, user_prompt,
             completion=chat_completion,
         )
-    except (LLMUpstreamOutageError, LLMTruncatedError) as e:
-        # A cut-off reply is a failed call too: the window is kept (#917).
+    except LLMUpstreamOutageError as e:
         logger.warning("extract_facts_llm: chat_completion threw: %s", e)
         _set("outage")
         return []

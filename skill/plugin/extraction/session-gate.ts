@@ -17,6 +17,10 @@ export const MAX_TRIES = 5;
 
 /** What an earlier release read on the first run of a session. */
 const FIRST_RUN_MESSAGES = 6;
+/** How many read messages make up a session's mark. */
+const MARK_MESSAGES = 3;
+/** A compaction or reset hook reads at most this many parts. */
+export const MAX_HOOK_PARTS = 5;
 
 /**
  * One run at a time per session. A call that arrives while one is running
@@ -92,36 +96,48 @@ export function readBatch(
 /**
  * Where each session was last extracted: `pending` returns everything since the
  * last `done`. The first run of a process takes the last 6 messages that hold
- * text. When the host's history no longer matches the mark (compaction,
- * reset), it is read from the start; the store-time dedup handles what was
- * already saved.
+ * text. The mark is the role and text of the last messages read, not the whole
+ * objects: after a reset the host hands them over with extra fields, and after
+ * a compaction at another position. When they are not found (reset history),
+ * it is read from the start; the store-time dedup handles what was saved.
  */
-export function createSessionMarks(isText: (message: unknown) => boolean, log?: (line: string) => void) {
+export function createSessionMarks(toText: (message: unknown) => unknown, log?: (line: string) => void) {
   const marks = new Map<string, { count: number; hash: string }>();
-  const at = (messages: unknown[], count: number) => ({
-    count,
-    hash: count > 0 ? createHash('sha256').update(JSON.stringify(messages[count - 1] ?? null)).digest('base64') : '',
-  });
+  /** The last three messages with text before `end`: one "ok" is not enough to find a place. */
+  const tail = (texts: unknown[], end: number) => {
+    const last: unknown[] = [];
+    for (let i = end - 1; i >= 0 && last.length < MARK_MESSAGES; i--) if (texts[i]) last.push(texts[i]);
+    return last.length > 0 ? createHash('sha256').update(JSON.stringify(last)).digest('base64') : '';
+  };
+  const textsOf = (messages: unknown[]) => messages.map((m) => toText(m) || null);
+  /** How many messages of this history have been read. */
+  const readUpTo = (texts: unknown[], mark: { count: number; hash: string }) => {
+    if (mark.count <= texts.length && tail(texts, mark.count) === mark.hash) return mark.count;
+    for (let end = texts.length; end > 0; end--) {
+      if (texts[end - 1] && tail(texts, end) === mark.hash) return end;
+    }
+    log?.('the history changed since it was last read; reading it from the start');
+    return 0;
+  };
   return {
     pending(key: string, messages: unknown[]): unknown[] {
+      const texts = textsOf(messages);
       let mark = marks.get(key);
       if (!mark) {
         let from = messages.length;
         for (let found = 0; from > 0 && found < FIRST_RUN_MESSAGES; from--) {
-          if (isText(messages[from - 1])) found++;
+          if (texts[from - 1]) found++;
         }
-        mark = at(messages, from);
+        mark = { count: from, hash: tail(texts, from) };
       }
       if (remember(marks, key, mark)) {
         log?.(`more than ${MAX_SESSIONS} sessions: forgot how far the one unused longest was read`);
       }
-      const intact = mark.count <= messages.length && at(messages, mark.count).hash === mark.hash;
-      if (!intact) log?.('the history changed since it was last read; reading it from the start');
-      return messages.slice(intact ? mark.count : 0);
+      return messages.slice(readUpTo(texts, mark));
     },
     /** The first `count` messages of the history have been read. */
     done(key: string, messages: unknown[], count: number = messages.length): void {
-      remember(marks, key, at(messages, count));
+      remember(marks, key, { count, hash: tail(textsOf(messages), count) });
     },
   };
 }

@@ -208,6 +208,41 @@ for (const [hook, key] of [['before_compaction', 'lag1'], ['before_reset', 'lag2
   assert(!tags(prompts).includes('h'), `${hook}: they count as read (${tags(prompts)})`);
 }
 
+// A reset hands the messages over with extra fields: nothing is read twice.
+model = 'empty';
+await turn('reset', 'k1');
+await turn('reset', 'k2');
+prompts = [];
+await hooks.get('before_reset')!(
+  { messages: history.get('reset')!.map((m, i) => ({ ...m, __openclaw: { id: `i${i}`, seq: i } })) },
+  { sessionKey: 'reset' },
+);
+assert(!prompts.some((p) => p.startsWith('Extract ') && tags([p])), 'before_reset: read turns are not read again');
+
+// The host's array grows while the hook runs: the new messages stay unread.
+await turn('live', 'm1');
+const live = history.get('live')!;
+live.push({ role: 'user', content: 'm2 is what I tell you now' }, { role: 'assistant', content: 'ok then' });
+hold = (r) => { release = r; };
+const hook = hooks.get('before_compaction')!({ messages: live }, { sessionKey: 'live' });
+while (hold) await new Promise((r) => setTimeout(r, 10));
+live.push({ role: 'user', content: 'm3 is what I tell you now' }, { role: 'assistant', content: 'ok then' });
+release();
+await hook;
+assert(tags(await turn('live', 'm4')) === 'm3,m4', `what arrived during the hook is read later (${tags(prompts)})`);
+
+// A hook reads at most 5 parts and says what it left.
+await turn('capped', 'n1');
+const long = history.get('capped')!;
+for (let i = 2; i <= 16; i++) long.push({ role: 'user', content: `n${i} is what ${'w'.repeat(5000)}` }, { role: 'assistant', content: 'ok then' });
+lines.length = 0;
+prompts = [];
+await hooks.get('before_compaction')!({ messages: [...long] }, { sessionKey: 'capped' });
+assert(prompts.filter((p) => p.startsWith('Extract ')).length === 5 && lines.some((l) => /read 5 parts; \d+ messages left/.test(l)), 'before_compaction: 5 parts, and the rest is logged');
+prompts = [];
+await hooks.get('agent_end')!({ messages: [...long], success: true }, { sessionKey: 'capped' });
+assert(tags(prompts).startsWith('n12'), `the next run goes on from there (${tags(prompts)})`);
+
 // A used-up allowance: the model is not called.
 model = 'fact';
 assert((await turn('quota', 'q1')).length > 0, 'the write that meets the limit');

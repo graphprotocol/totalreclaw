@@ -177,13 +177,27 @@ assert(models.every((m) => m === CHEAP), 'an override is never replaced');
 // ── A dropped or reset mark is logged ──
 {
   const lines: string[] = [];
-  const marks = createSessionMarks(() => true, (l) => lines.push(l));
+  const marks = createSessionMarks((m) => (m as { content: string }).content, (l) => lines.push(l));
   marks.done('a', [{ content: 'secret one' }]);
   marks.pending('a', [{ content: 'secret two' }]);
   assert(lines.length === 1 && lines[0].includes('from the start') && !lines[0].includes('secret'), `a reset is logged, without text (${lines})`);
   lines.length = 0;
   for (let i = 0; i < MAX_SESSIONS; i++) marks.pending(`s${i}`, []);
   assert(lines.length === 1 && lines[0].includes('forgot'), `a dropped session is logged (${lines.length})`);
+}
+
+// ── The mark is the role and text, wherever they are ──
+{
+  const marks = createSessionMarks((m) => {
+    const { role, content } = m as { role: string; content: string };
+    return { role, content };
+  });
+  const history = Array.from({ length: 20 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: `message ${i}` }));
+  marks.done('a', history);
+  const fromDisk = history.map((m, i) => ({ ...m, __openclaw: { id: `i${i}`, seq: i } }));
+  assert(marks.pending('a', fromDisk).length === 0, 'extra fields do not make messages new');
+  const compacted = [{ role: 'user', content: 'summary' }, ...history.slice(14), { role: 'user', content: 'new' }];
+  assert(marks.pending('a', compacted).length === 1, `found at another position (${marks.pending('a', compacted).length})`);
 }
 
 // ── JSON without a facts list is no answer ──
@@ -196,7 +210,7 @@ for (const content of ['{"error":"overloaded"}', '{"memories":[]}', '{"topics":[
 
 // ── Nothing is skipped ─────────────────────────────────────────────────────
 {
-  const marks = createSessionMarks((m) => (m as { role: string }).role !== 'tool');
+  const marks = createSessionMarks((m) => ((m as { role: string }).role === 'tool' ? null : { ...(m as object) }));
   const msg = (i: number, role = 'user') => ({ role, content: `message ${i}` });
   const ids = (list: unknown[]) => list.map((m) => (m as { content: string }).content.split(' ')[1]).join();
   let history = Array.from({ length: 10 }, (_, i) => msg(i, i === 6 ? 'tool' : 'user'));
@@ -281,36 +295,6 @@ for (const content of ['{"error":"overloaded"}', '{"memories":[]}', '{"topics":[
   models = [];
   await EXTRACTORS[0][1]();
   assert(models.join() === PRIMARY, `its own short limit does not end the 30 minutes (${models.join()})`);
-}
-
-// ── The switch and the #917 timeouts ───────────────────────────────────────
-{
-  const realTimeout = AbortSignal.timeout;
-  AbortSignal.timeout = (ms: number) => { timeouts.push(ms); return realTimeout.call(AbortSignal, ms); };
-  models = [];
-  timeouts = [];
-  initLLMClient({
-    primaryModel: 'openrouter/anthropic/claude-sonnet-9',
-    openclawProviders: { openrouter: { apiKey: 'test-key', models: [{ id: 'small-mini' }] } },
-  });
-  reply = (m) => (m === 'small-mini' ? 'timeout' : ok);
-  await extractFacts(MESSAGES, 'turn', undefined, undefined, undefined, { switchOnOutage: true });
-  assert(models.join() === 'small-mini,anthropic/claude-sonnet-9', `no second try on the model that timed out (${models.join()})`);
-  assert(timeouts.join() === '30000,120000', `a Claude primary gets the Claude timeout (${timeouts.join()})`);
-  AbortSignal.timeout = realTimeout;
-}
-
-// A slow 504 from a model with the long timeout is repeated once at most.
-{
-  models = [];
-  reply = () => ({ status: 504 });
-  let clock = 0;
-  await chatCompletion(
-    { apiKey: 'k', baseUrl: 'http://llm.test', model: 'anthropic/claude-x', apiFormat: 'openai' },
-    [{ role: 'user', content: 'x' }],
-    { retry: { baseDelayMs: 100, random: () => 0, now: () => (clock += 40_000) } },
-  ).catch(() => {});
-  assert(models.length === 2, `two slow tries, not five (${models.length})`);
 }
 
 // ── index.ts and the poller wiring ─────────────────────────────────────────

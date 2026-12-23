@@ -207,9 +207,8 @@ export function startTrajectoryPoller(
 ): TrajectoryPollerHandle {
   const pollIntervalMs = opts.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
   const stateFile = opts.stateFile ?? STATE_FILE;
-  // Reentrancy guard: a poll can outlast the interval (an extraction can take
-  // about 4 minutes: two 120 s attempts), and state is saved only at the end of
-  // an iteration.
+  // Reentrancy guard: a poll can outlast the interval (an LLM attempt takes up
+  // to ~97 s), and state is saved only at the end of an iteration.
   let polling = false;
   // Newest end offset already logged as "deferred" per file (log-noise guard only).
   const lastSeen = new Map<string, number>();

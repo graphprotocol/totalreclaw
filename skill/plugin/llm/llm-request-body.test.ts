@@ -27,9 +27,9 @@ ok('OpenAI non-reasoning model (gpt-4o-mini): no reasoning_effort, temperature k
   assert.equal('reasoning_effort' in b, false);
   assert.equal(b.temperature, 0);
 });
-ok('OpenAI reasoning model without reasoningEffort: temperature omitted too (#917)', () => {
+ok('OpenAI reasoning model WITHOUT reasoningEffort keeps temperature (other callers unchanged)', () => {
   const b = buildOpenAIRequestBody(cfg('https://api.openai.com/v1', 'gpt-5'), msgs, 2048, 0);
-  assert.equal('temperature' in b, false);
+  assert.equal(b.temperature, 0);
   assert.equal('reasoning_effort' in b, false);
 });
 ok('OpenRouter openai/gpt-5-mini and openai/o3: reasoning.effort sent, temperature omitted', () => {
@@ -40,7 +40,7 @@ ok('OpenRouter openai/gpt-5-mini and openai/o3: reasoning.effort sent, temperatu
   }
 });
 ok('OpenRouter non-OpenAI vendors keep temperature, even with a gpt-5 / o3 looking name', () => {
-  for (const model of ['deepseek/o3-clone', 'someone/gpt-5-fork', 'x/y']) {
+  for (const model of ['anthropic/claude-sonnet-5', 'deepseek/o3-clone', 'someone/gpt-5-fork', 'x/y']) {
     const b = buildOpenAIRequestBody(cfg('https://openrouter.ai/api/v1', model), msgs, 2000, 0, extra);
     assert.equal(b.temperature, 0, model);
   }

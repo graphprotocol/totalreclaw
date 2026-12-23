@@ -66,7 +66,7 @@
  * sees plaintext.
  */
 
-import { createFailureCounter, createSessionGate, createSessionMarks, MAX_TRIES, readBatch } from './extraction/session-gate.js';
+import { createFailureCounter, createSessionGate, createSessionMarks, MAX_HOOK_PARTS, MAX_TRIES, readBatch } from './extraction/session-gate.js';
 import {
   deriveKeys,
   deriveLshSeed,
@@ -336,7 +336,7 @@ let turnsSinceLastExtraction = 0;
 const extractionGate = createSessionGate();
 /** Where each session was last extracted (#929). */
 let markLogger: OpenClawPluginApi['logger'] | undefined;
-const sessionMarks = createSessionMarks((m) => messageToText(m) !== null, (line) => markLogger?.info(`extraction: ${line}`));
+const sessionMarks = createSessionMarks((m) => messageToText(m), (line) => markLogger?.info(`extraction: ${line}`));
 const extractionFailures = createFailureCounter();
 /** When the relay last refused a write because the monthly allowance is used up. */
 let quotaRefusedAt = 0;
@@ -365,12 +365,20 @@ async function extractUnread(
   extract: (part: unknown[]) => Promise<ExtractedFact[]>,
   logger: OpenClawPluginApi['logger'],
 ): Promise<string[]> {
+  // The host hands over its live array and does not wait: what arrives while
+  // this runs must not count as read.
+  history = [...history];
   const unread = sessionMarks.pending(session, history);
   const texts: string[] = [];
+  let parts = 0;
   let at = 0;
   while (at < unread.length) {
     if (quotaUsedUp()) {
       logger.info(`${hook}: monthly allowance used up; ${unread.length - at} messages not read`);
+      break;
+    }
+    if (parts++ === MAX_HOOK_PARTS) {
+      logger.info(`${hook}: read ${MAX_HOOK_PARTS} parts; ${unread.length - at} messages left for a later run`);
       break;
     }
     const { batch, read } = readBatch(unread.slice(at), messageToText, (line) => logger.info(`${hook}: ${line}`));

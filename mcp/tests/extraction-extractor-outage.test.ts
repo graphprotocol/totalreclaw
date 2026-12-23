@@ -11,7 +11,7 @@ jest.mock('../src/extraction/llm-client.js', () => {
     })),
   };
 });
-import { chatCompletion, LLMTruncatedError, LLMUpstreamOutageError } from '../src/extraction/llm-client.js';
+import { chatCompletion, LLMUpstreamOutageError } from '../src/extraction/llm-client.js';
 import { extractFacts } from '../src/extraction/extractor.js';
 
 const MSGS = [
@@ -50,16 +50,4 @@ it('hard-cuts a single oversized first message instead of dropping it', async ()
   expect(userPrompt).toContain('I work at Tidewater.');
   expect(userPrompt.length).toBeGreaterThan(11_000);
   expect(userPrompt.length).toBeLessThan(12_500);
-});
-
-it('rethrows LLMTruncatedError, so a cut-off reply is not "nothing to extract" (#917)', async () => {
-  mocked.mockRejectedValueOnce(new LLMTruncatedError('claude-sonnet-5-6', 16_000));
-  await expect(extractFacts(MSGS, 'turn')).rejects.toBeInstanceOf(LLMTruncatedError);
-});
-
-it('leaves the timeout to chatCompletion, which knows the API format (#917)', async () => {
-  mocked.mockClear();
-  mocked.mockResolvedValueOnce('{"topics":[],"facts":[]}');
-  await extractFacts(MSGS, 'turn');
-  expect(mocked.mock.calls[0][2]).not.toHaveProperty('timeoutMs');
 });
