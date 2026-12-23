@@ -66,11 +66,21 @@ class FakeJudge:
         self.script = script or {}
         self.default = default
         self.calls: list[tuple[str, str]] = []
+        #: Pairs the second question answers with SEPARATE; the rest get CHANGED.
+        self.separate: dict[tuple[str, str], str] = {}
+        self.checks: list[tuple[str, str]] = []
         self.kwargs: list[dict] = []
         self.active = 0
         self.peak = 0
 
     async def __call__(self, config, system, user, **kw):
+        stored = re.search(r"^STORED: (.*)\nNEW: (.*)$", user, re.M)
+        if stored:
+            self.checks.append(stored.groups())
+            answer = self.separate.get(stored.groups(), "CHANGED")
+            if answer == "RAISE":
+                raise RuntimeError("boom")
+            return json.dumps({"check": answer})
         existing = re.search(r"^EXISTING: (.*)$", user, re.M).group(1)
         cand = re.search(r"^CANDIDATE: (.*)$", user, re.M).group(1)
         self.calls.append((existing, cand))
@@ -256,6 +266,83 @@ def test_supersede_goes_through_update_path(judge, caplog):
     assert client.writes == ["User moved to Porto"]
     assert client.forgotten == [old]
     assert "judged=1 superseded=1 fallback=0" in _summary(caplog)
+
+
+LISBON_PORTO = ("User lives in Lisbon", "User moved to Porto")
+
+
+def test_an_update_of_a_separate_fact_keeps_both(judge, caplog):
+    client = PinClient()
+    client.seed("User lives in Lisbon")
+    state = _plugin_state(client)
+    judge.script = {LISBON_PORTO: "UPDATE"}
+    judge.separate = {LISBON_PORTO: "SEPARATE"}
+    with caplog.at_level(logging.INFO):
+        stored = _extract(state, [_fact("User moved to Porto")])
+    assert stored == ["User moved to Porto"]
+    assert client.forgotten == []
+    assert judge.checks == [LISBON_PORTO]
+    assert "superseded=0 fallback=0 kept-both=1" in _summary(caplog)
+
+
+@pytest.mark.parametrize("answer", ["CHANGED", "COVERED", "MAYBE", "RAISE"])
+def test_any_other_answer_replaces_as_before(judge, caplog, answer):
+    client = PinClient()
+    old = client.seed("User lives in Lisbon")
+    state = _plugin_state(client)
+    judge.script = {LISBON_PORTO: "UPDATE"}
+    judge.separate = {LISBON_PORTO: answer}
+    with caplog.at_level(logging.INFO):
+        _extract(state, [_fact("User moved to Porto")])
+    assert client.forgotten == [old]
+    assert judge.checks == [LISBON_PORTO]
+    assert "kept-both" not in _summary(caplog)
+
+
+@pytest.mark.parametrize("relation", ["SUPERSET", "NEGATION", "SAME", "RELATED"])
+def test_only_an_update_is_asked_twice(judge, relation):
+    client = PinClient()
+    client.seed("User lives in Lisbon")
+    judge.script = {LISBON_PORTO: relation}
+    _extract(_plugin_state(client), [_fact("User moved to Porto")])
+    assert judge.checks == []
+
+
+def test_a_separate_fact_of_the_same_batch_is_kept(judge):
+    client = PinClient()
+    judge.script = {("I have a dog", "My dog Rex is a beagle"): "UPDATE"}
+    judge.separate = {("I have a dog", "My dog Rex is a beagle"): "SEPARATE"}
+    stored = _extract(_plugin_state(client), [_fact("I have a dog"), _fact("My dog Rex is a beagle")])
+    assert stored == ["I have a dog", "My dog Rex is a beagle"]
+
+
+async def _decide(judge, verdicts, separate, budget):
+    """Two stored facts close to the new one, in this order."""
+    judge.script = {("one", "new"): verdicts[0], ("two", "new"): verdicts[1]}
+    judge.separate = {(name, "new"): "SEPARATE" for name in separate}
+    candidates = [{"id": "1", "text": "one", "embedding": [1.0, 0.0]},
+                  {"id": "2", "text": "two", "embedding": [0.9, 0.1]}]
+    return await runner.judge_write_decision(CFG, "new", [1.0, 0.0], candidates, budget)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verdicts, separate, action, target", [
+    (("UPDATE", "UPDATE"), ["one"], "supersede", "2"),
+    (("UPDATE", "RELATED"), [], "supersede", "1"),
+    (("UPDATE", "RELATED"), ["one"], "store", None),
+    (("UPDATE", "UPDATE"), ["one", "two"], "store", None),
+])
+async def test_the_next_match_gets_its_turn(judge, verdicts, separate, action, target):
+    decision = await _decide(judge, verdicts, separate, runner.JudgeBudget())
+    assert decision["action"] == action
+    assert (decision["match"] or {}).get("fact_id") == target
+
+
+@pytest.mark.asyncio
+async def test_without_budget_the_first_verdict_stands(judge):
+    decision = await _decide(judge, ("UPDATE", "RELATED"), ["one"], runner.JudgeBudget(max_calls=2))
+    assert decision["action"] == "supersede"
+    assert judge.checks == []
 
 
 def test_store_on_related(judge):

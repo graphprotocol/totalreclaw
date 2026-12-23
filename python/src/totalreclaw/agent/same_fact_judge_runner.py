@@ -95,6 +95,9 @@ class JudgeBudget:
         #: Supersedes / UPDATE / DELETE the protected-target guard refused
         #: (internal#842). Shown in the summary only when non-zero.
         self.protected_skipped = 0
+        #: Replacements not made because the two facts were separate ones. Shown
+        #: in the summary only when non-zero.
+        self.kept_both = 0
         #: Why :meth:`reserve` last refused a call (``calls`` or ``deadline``),
         #: and whether the one cap-hit log line of this cycle was written.
         self.cap_reason: Optional[str] = None
@@ -137,6 +140,8 @@ class JudgeBudget:
             line += f" stale-skipped={self.stale_skipped}"
         if self.protected_skipped:
             line += f" protected={self.protected_skipped}"
+        if self.kept_both:
+            line += f" kept-both={self.kept_both}"
         return line
 
 
@@ -150,27 +155,45 @@ async def _judge_completion(config: LLMConfig, system_prompt: str, user_prompt: 
     )
 
 
+async def _ask(llm_config: LLMConfig, prompt: dict, timeout: float) -> Optional[str]:
+    """The model's reply, or ``None``."""
+    try:
+        response, _used = await asyncio.wait_for(
+            complete_with_extraction_fallback(
+                llm_config,
+                prompt["system"],
+                prompt["user"],
+                completion=_judge_completion,
+            ),
+            timeout,
+        )
+    except Exception as exc:  # noqa: BLE001 - every failure means "no answer"
+        if is_interpreter_shutdown_error(exc):
+            raise InterpreterShutdownError(str(exc)) from exc
+        logger.debug("same-fact judge call failed (%s)", type(exc).__name__)
+        return None
+    return response
+
+
 async def _judge_one(
     llm_config: LLMConfig, existing: str, candidate: str, timeout: float, gate: asyncio.Semaphore,
 ) -> Optional[str]:
-    prompt = sfj.judge_prompt(existing, candidate)
     async with gate:
-        try:
-            response, _used = await asyncio.wait_for(
-                complete_with_extraction_fallback(
-                    llm_config,
-                    prompt["system"],
-                    prompt["user"],
-                    completion=_judge_completion,
-                ),
-                timeout,
-            )
-        except Exception as exc:  # noqa: BLE001 - every failure means "no answer"
-            if is_interpreter_shutdown_error(exc):
-                raise InterpreterShutdownError(str(exc)) from exc
-            logger.debug("same-fact judge call failed (%s)", type(exc).__name__)
-            return None
+        response = await _ask(llm_config, sfj.judge_prompt(existing, candidate), timeout)
     return sfj.parse_judge_answer(response)
+
+
+async def _are_separate(
+    llm_config: Optional[LLMConfig], existing: str, candidate: str, budget: JudgeBudget,
+) -> bool:
+    """Whether an ``UPDATE`` pair is really two facts that are both true. False
+    without a clear answer: the replacement then goes ahead, as before."""
+    timeout = budget.reserve() if llm_config is not None else None
+    if timeout is None:
+        budget.log_cap_hit()
+        return False
+    reply = await _ask(llm_config, sfj.update_check_prompt(existing, candidate), timeout)
+    return sfj.parse_update_check(reply) == "SEPARATE"
 
 
 async def judge_pairs(
@@ -238,6 +261,15 @@ async def judge_write_decision(
         pairs = plan["pairs"]
         verdicts = await judge_pairs(llm_config, [(p["text"], text) for p in pairs], budget)
         decision = sfj.resolve_judged_write(text, plan, verdicts)
+        # About one UPDATE verdict in four is two separate facts, and replacing
+        # would erase one of them. Ask again before a stored fact goes.
+        while decision["action"] in ("supersede", "replace_pending") and decision["relation"] == "UPDATE":
+            old = decision["match"]
+            if not await _are_separate(llm_config, old["text"], text, budget):
+                break
+            budget.kept_both += 1
+            verdicts[[p["fact_id"] for p in pairs].index(old["fact_id"])] = "RELATED"
+            decision = sfj.resolve_judged_write(text, plan, verdicts)
         judged_pairs = [
             {"fact_id": p["fact_id"], "verdict": v} for p, v in zip(pairs, verdicts)
         ]

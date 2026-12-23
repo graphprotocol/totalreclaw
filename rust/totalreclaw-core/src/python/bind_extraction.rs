@@ -326,6 +326,21 @@ pub(crate) fn py_parse_judge_answer(raw: &str) -> PyResult<String> {
     crate::same_fact_judge::parse_judge_answer_json(raw).map_err(to_pyerr)
 }
 
+/// The second question about an ``UPDATE`` verdict: JSON ``{"system", "user"}``.
+#[pyfunction]
+#[pyo3(name = "update_check_prompt")]
+pub(crate) fn py_update_check_prompt(existing: &str, candidate: &str) -> PyResult<String> {
+    crate::same_fact_judge::update_check_prompt_json(existing, candidate).map_err(to_pyerr)
+}
+
+/// Parse its reply. Returns JSON: ``"CHANGED"``, ``"COVERED"``, ``"SEPARATE"``
+/// or ``null``.
+#[pyfunction]
+#[pyo3(name = "parse_update_check")]
+pub(crate) fn py_parse_update_check(raw: &str) -> PyResult<String> {
+    crate::same_fact_judge::parse_update_check_json(raw).map_err(to_pyerr)
+}
+
 /// Pick the pairs the LLM should judge for a new fact (auto mode).
 ///
 /// ``candidates_json``: JSON array of ``{"id", "text", "embedding"?, "pinned"?, "pending"?}``.
