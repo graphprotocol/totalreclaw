@@ -55,7 +55,6 @@ from datetime import datetime, timezone
 from typing import Any, Optional, TypedDict
 
 from .memory_types import (
-    V0_TO_V1_TYPE,
     VALID_MEMORY_SCOPES,
     VALID_MEMORY_SOURCES,
     VALID_MEMORY_TYPES,
@@ -65,6 +64,11 @@ from .claims_helper import (
     PROTOBUF_VERSION_V4,
     VALID_PIN_STATUSES,
     build_canonical_claim_v1,
+    original_created_at,
+    public_date,
+    carried_identity,
+    is_v1_rewrite_blob,
+    V0_CATEGORY_TO_V1_TYPE,
     compute_entity_trapdoors,
 )
 from .crypto import (
@@ -132,13 +136,7 @@ def _project_from_decrypted(decrypted: str) -> Optional[ProjectedFact]:
         return None
 
     # 1. v1 JSON payload — long-form fields + ``schema_version`` "1.x"
-    schema_version = obj.get("schema_version")
-    if (
-        isinstance(obj.get("text"), str)
-        and isinstance(obj.get("type"), str)
-        and isinstance(schema_version, str)
-        and schema_version.startswith("1.")
-    ):
+    if is_v1_rewrite_blob(obj):
         v1_type = obj["type"] if obj["type"] in VALID_MEMORY_TYPES else "claim"
         raw_source = obj.get("source")
         v1_source = (
@@ -207,7 +205,7 @@ def _project_from_decrypted(decrypted: str) -> Optional[ProjectedFact]:
     c_val = obj.get("c")
     if isinstance(t_val, str) and isinstance(c_val, str):
         v0_type_token = c_val
-        v1_type = V0_TO_V1_TYPE.get(v0_type_token, "claim")
+        v1_type = V0_CATEGORY_TO_V1_TYPE.get(v0_type_token, "claim")
         raw_imp = obj.get("i")
         try:
             importance = int(raw_imp) if isinstance(raw_imp, (int, float)) else 5
@@ -423,10 +421,13 @@ async def _rewrite_with_mutation(
         volatility=next_state.get("volatility"),
     )
     try:
+        original_timestamp = public_date(fact.get("createdAt"), timestamp)
         new_blob_plaintext = build_canonical_claim_v1(
             projected,
+            **carried_identity(plaintext),
+            env_agent_name=False,
             importance=next_state["importance"],
-            created_at=timestamp,
+            created_at=original_created_at(plaintext) or original_timestamp,
             superseded_by=fact_id,
             claim_id=new_fact_id,
             pin_status=next_state.get("pin_status"),
@@ -479,7 +480,8 @@ async def _rewrite_with_mutation(
 
     new_payload = FactPayload(
         id=new_fact_id,
-        timestamp=timestamp,
+        # The old row's public createdAt: the subgraph's "originally created" (#954).
+        timestamp=original_timestamp,
         owner=owner,
         encrypted_blob=new_encrypted_hex,
         blind_indices=new_blind_indices,

@@ -222,6 +222,7 @@ function buildMockDeps(opts: {
         encryptedEmbedding: null,
         decayScore: '1000000',
         timestamp: new Date().toISOString(),
+        createdAt: '1741305600',
         isActive: true,
       };
     },
@@ -601,6 +602,91 @@ function decodePayload(payload: Buffer): string {
     v1View!.pinStatus === 'pinned',
     `issue#117 R5: pin_status='pinned' preserved across retype (got: ${v1View!.pinStatus})`,
   );
+}
+
+// Protobuf field 2 (outer timestamp): field 1 (id) comes first, both short strings.
+const outerTimestamp = (p: Buffer): string => p.subarray(4 + p[1], 4 + p[1] + p[3 + p[1]]).toString('utf8');
+
+// ── #954: retype / set_scope keep metadata, expiry, agent_name and created_at ──
+{
+  const metadata = { session_id: 'sess-954', import_source: 'gemini' };
+  const source = JSON.stringify({
+    id: 'src-954', text: 'I prefer PostgreSQL over MySQL', type: 'claim', source: 'user',
+    created_at: '2025-01-02T03:04:05.000Z', schema_version: '1.0',
+    expires_at: '2030-01-01T00:00:00.000Z', agent_name: 'John', metadata,
+  });
+  for (const op of ['retype', 'set_scope'] as const) {
+    const deps = buildMockDeps({ existingV1Blob: source });
+    const r = op === 'retype'
+      ? await retype('src-954', 'preference', deps)
+      : await setScope('src-954', 'work', deps);
+    assert(r.success === true, `#954 ${op}: success`);
+    const out = JSON.parse(decodePayload(deps._captured.payloads![1]));
+    assert(JSON.stringify(out.metadata) === JSON.stringify(metadata), `#954 ${op}: metadata kept`);
+    assert(out.expires_at === '2030-01-01T00:00:00.000Z', `#954 ${op}: expires_at kept`);
+    assert(out.agent_name === 'John', `#954 ${op}: agent_name kept`);
+    assert(out.created_at === '2025-01-02T03:04:05.000Z', `#954 ${op}: created_at kept`);
+    assert(outerTimestamp(deps._captured.payloads![1]) === '2025-03-07T00:00:00.000Z', `#954 ${op}: outer timestamp is the row's createdAt`);
+  }
+}
+
+// ── #954: a row without createdAt publishes now, never the blob date ─────────
+{
+  const source = JSON.stringify({
+    id: 'src-954', text: 'I prefer PostgreSQL over MySQL', type: 'claim', source: 'user',
+    created_at: '2025-01-02T03:04:05.000Z', schema_version: '1.0',
+  });
+  for (const op of ['retype', 'set_scope'] as const) {
+    const deps = buildMockDeps({ existingV1Blob: source });
+    const lookup = deps.fetchFactById;
+    deps.fetchFactById = async (id: string) => ({ ...(await lookup(id))!, createdAt: undefined });
+    const before = new Date(Date.now() - 1000).toISOString();
+    if (op === 'retype') await retype('src-954', 'preference', deps);
+    else await setScope('src-954', 'work', deps);
+    assert(outerTimestamp(deps._captured.payloads![1]) >= before, `#954 ${op}: without createdAt the public date is now`);
+  }
+}
+
+// ── #954: pre-v1 rewrites keep the type, the pin and do not raise the source ──
+{
+  const codes: Array<[string, string]> = [
+    ['fact', 'claim'], ['claim', 'claim'], ['ctx', 'claim'], ['dec', 'claim'], ['pref', 'preference'],
+    ['rule', 'directive'], ['goal', 'commitment'], ['epi', 'episode'], ['sum', 'summary'],
+  ];
+  for (const [code, type] of codes) {
+    const deps = buildMockDeps({
+      existingV1Blob: JSON.stringify({ t: 'x y z', c: code, i: 7, st: 'p', sa: 'openclaw-plugin' }),
+    });
+    const r = await setScope('src-954', 'work', deps);
+    assert(r.success === true, `#954 v0 ${code}: success`);
+    const out = JSON.parse(decodePayload(deps._captured.payloads![1]));
+    assert(out.type === type, `#954 v0 ${code}: type is ${type} (got ${out.type})`);
+    assert(out.pin_status === 'pinned', `#954 v0 ${code}: pin kept`);
+    assert(out.source === 'user-inferred', `#954 v0 ${code}: unknown source is user-inferred (got ${out.source})`);
+  }
+}
+
+// ── #954: a v1 blob without schema_version (Rust core leaves "1.0" out) ──────
+{
+  const source = JSON.stringify({
+    id: 'src-954', text: 'I prefer PostgreSQL over MySQL', type: 'preference', source: 'user',
+    scope: 'work', volatility: 'stable', reasoning: 'it has JSONB', created_at: '2025-01-02T03:04:05.000Z',
+    expires_at: '2030-01-01T00:00:00.000Z', agent_name: 'John', metadata: { session_id: 's' },
+    entities: [{ name: 'PostgreSQL', type: 'tool' }],
+  });
+  for (const op of ['retype', 'set_scope'] as const) {
+    const deps = buildMockDeps({ existingV1Blob: source });
+    const r = op === 'retype'
+      ? await retype('src-954', 'claim', deps)
+      : await setScope('src-954', 'health', deps);
+    assert(r.success === true, `#954 no schema_version ${op}: success (${r.error})`);
+    if (!r.success) continue;
+    const out = JSON.parse(decodePayload(deps._captured.payloads![1]));
+    assert(out.reasoning === 'it has JSONB' && out.volatility === 'stable', `#954 no schema_version ${op}: fields kept`);
+    assert(out.created_at === '2025-01-02T03:04:05.000Z', `#954 no schema_version ${op}: created_at kept`);
+    assert(out.expires_at === '2030-01-01T00:00:00.000Z' && out.agent_name === 'John', `#954 no schema_version ${op}: expiry and name kept`);
+    assert(out.metadata?.session_id === 's' && out.entities?.[0]?.name === 'PostgreSQL', `#954 no schema_version ${op}: metadata and entities kept`);
+  }
 }
 
 // ---------------------------------------------------------------------------
