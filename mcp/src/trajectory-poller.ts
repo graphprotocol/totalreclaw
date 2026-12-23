@@ -65,6 +65,7 @@ import {
   lockPathFor,
   POLL_HUNG_MS,
   readCaptureState,
+  rememberPlaces,
   updateMarks,
   writeCaptureState,
   type CaptureLockTimes,
@@ -158,14 +159,14 @@ export type ExtractedFactLike = {
  */
 export type PollerState = Record<
   string,
-  { offset: number; turnsAccum: number; outageRetries?: number; outageSince?: number; failures?: number; cutOffs?: number; persistRetries?: number; persistRefusals?: number;
+  { offset: number; turnsAccum: number; seq?: number; outageRetries?: number; outageSince?: number; failures?: number; cutOffs?: number; persistRetries?: number; persistRefusals?: number;
     retryAt?: number;
     /**
      * Set while facts of a window are not stored: since when, the mark once
      * they are, and how many. `partly`: some of the window may be in the vault,
      * so it is not extracted again after a restart.
      */
-    waiting?: { since: number; end: number; count: number; partly?: boolean };
+    waiting?: { since: number; end: number; endSeq?: number; count: number; partly?: boolean };
   }
 >;
 
@@ -281,6 +282,8 @@ export function startTrajectoryPoller(
   interface Held {
     offset: number;
     batchEnd: number;
+    /** The mark's event number: still the same window when the file was cut. */
+    seq?: number;
     facts: ExtractedFactLike[];
     unconfirmed: Map<ExtractedFactLike, string>;
   }
@@ -289,7 +292,10 @@ export function startTrajectoryPoller(
   // The marks, read once after the lock is taken and then kept here. Undefined
   // while this program does not read; `since` is when it started to.
   let marks: PollerState | undefined;
-  let since = 0;
+  // Since the start of this program at first, so that a chat that begins before
+  // the first poll is read; later since the reading started again.
+  let since = Date.now();
+  let readBefore = false;
   // The last save failed: no model call and no store until one works.
   let unsaved = false;
   let pollStartedAt = 0;
@@ -371,9 +377,11 @@ export function startTrajectoryPoller(
       saidWaiting = false;
 
       if (!marks) {
-        since = Date.now();
+        if (readBefore) since = Date.now();
         // Read after the lock is taken: another program may have written it.
         marks = loadState(stateFile, deps.logger);
+        if (!marks) return; // cannot be read now
+        readBefore = true;
       }
       const state = marks;
       const files = findTrajectoryFiles();
@@ -390,7 +398,7 @@ export function startTrajectoryPoller(
           `extractd: ${path.basename(file)}: gave up on ${waiting.count} waiting facts (${expired ? 'after 24 hours' : 'after a restart'})`,
         );
         held.delete(file);
-        state[file] = { offset: waiting.end, turnsAccum: 0 };
+        state[file] = { offset: waiting.end, seq: waiting.endSeq, turnsAccum: 0 };
         if (!save()) return;
       }
       if (files.length === 0) return;
@@ -440,7 +448,7 @@ export function startTrajectoryPoller(
                   Math.max((failure.retryAfterS ?? 0) * 1000, outageBackoffMs(retries))
                 : outageBackoffMs(retries);
           if (unconfirmed.size > 0) waitMs = Math.max(waitMs, UNCONFIRMED_WAIT_MS);
-          held.set(file, { offset, batchEnd, facts: remaining, unconfirmed });
+          held.set(file, { offset, batchEnd, seq: state[file]?.seq, facts: remaining, unconfirmed });
           const why = {
             quota: 'monthly write limit',
             busy: 'service busy',
@@ -517,24 +525,16 @@ export function startTrajectoryPoller(
           // A window with facts still to write is not stale.
           if (Date.now() - mtimeMs > STALE_TRAJECTORY_AGE_MS && !state[file]?.persistRetries) continue;
 
+          // Just before it is read: OpenClaw may have cut the file meanwhile.
+          if (updateMarks(state, [file], since)) stateChanged = true;
           const lastEntry = state[file];
           if (!lastEntry) continue; // no mark yet: not read
-  // The file shrank below the stored offset (truncated or recreated) since the
-  // marks were checked: go on at its end, so old text is not read again.
-  try {
-            if (fs.statSync(file).size < lastEntry.offset) {
-              state[file] = { offset: fs.statSync(file).size, turnsAccum: 0 };
-              stateChanged = true;
-              deps.logger.warn(`extractd: ${path.basename(file)}: file shrank below the stored offset; going on at its end`);
-              continue;
-            }
-          } catch {
-            continue;
-          }
           // A window waiting out an LLM outage is not touched until its backoff elapsed.
           if (lastEntry.retryAt !== undefined && Date.now() < lastEntry.retryAt) continue;
           const waiting = held.get(file);
-          if (waiting && waiting.offset === lastEntry.offset) {
+          if (waiting && (waiting.offset === lastEntry.offset || (waiting.seq !== undefined && waiting.seq === lastEntry.seq))) {
+            waiting.offset = lastEntry.offset;
+            waiting.batchEnd = lastEntry.waiting?.end ?? waiting.batchEnd;
             await retry(file, waiting);
             continue;
           }
@@ -543,6 +543,7 @@ export function startTrajectoryPoller(
           // Everything since the last CONSUMED offset: turns are recounted from
           // there each poll, so deferred turns are not lost.
           const { messages: windowMessages, newOffset: windowEnd, endOffsets } = parseNewMessages(file, lastEntry.offset);
+          rememberPlaces(file, lastEntry.offset, windowEnd);
           const messages = windowMessages;
           const newOffset = windowEnd;
           if (newOffset === lastEntry.offset) continue; // nothing unconsumed
@@ -836,11 +837,11 @@ export function countTurns(messages: Array<{ role: 'user' | 'assistant'; content
 // State file (per-file offset + turn accumulator)
 // ---------------------------------------------------------------------------
 
-/** The stored marks. See readCaptureState for a file that is damaged. */
+/** The stored marks; undefined when they cannot be read now. See readCaptureState. */
 export function loadState(
   stateFile: string,
   logger: TrajectoryPollerDeps['logger'],
-): PollerState {
+): PollerState | undefined {
   return readCaptureState<PollerState>(stateFile, logger);
 }
 

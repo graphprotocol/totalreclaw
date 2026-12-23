@@ -237,9 +237,11 @@ describe('trajectory-poller (ported from skill/plugin)', () => {
       fs.writeFileSync(stateFile, 'this is not json');
       const origHomedir = os.homedir;
       (os as unknown as { homedir: () => string }).homedir = () => path.join(TMP, 'empty-home');
+      const first = loadState(stateFile, silentLogger);
       const loaded = loadState(stateFile, silentLogger);
       (os as unknown as { homedir: () => string }).homedir = origHomedir;
-      assertEq(loaded, {}, 'loadState: corrupt file and no chats returns empty state (warns + recovers)');
+      assertEq(first, undefined, 'loadState: an unreadable file waits one try');
+      assertEq(loaded, {}, 'loadState: a file that stays unreadable returns empty state');
     }
 
     // -------------------------------------------------------------------

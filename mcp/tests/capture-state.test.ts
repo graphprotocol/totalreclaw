@@ -9,6 +9,7 @@ import path from 'node:path';
 import {
   captureLock,
   lockPathFor,
+  rememberPlaces,
   updateMarks,
   readCaptureState,
   writeCaptureState,
@@ -126,12 +127,28 @@ describe('state file', () => {
   it.each([
     ['is empty', ''],
     ['is cut off', '{"a":'],
-    ['holds null', 'null'],
-    ['holds a list', '[]'],
-  ])('a file that %s gives no marks and is not written by the read', (_what, content) => {
+  ])('a file that %s waits one try, then gives no marks, and is never written by the read', (_what, content) => {
     write(content);
+    expect(read()).toBeUndefined();
     expect(read()).toEqual({});
     expect(fs.readFileSync(stateFile, 'utf-8')).toBe(content);
+  });
+
+  it.each([
+    ['null', 'null'],
+    ['a list', '[]'],
+  ])('a file that holds %s gives no marks', (_what, content) => {
+    write(content);
+    expect(read()).toEqual({});
+  });
+
+  it('a file that is complete at the next try is read', () => {
+    write('{"a":');
+    expect(read()).toBeUndefined();
+    write('{"a":{"offset":3}}');
+    expect(read()).toEqual({ a: { offset: 3 } });
+    write('{');
+    expect(read()).toBeUndefined(); // counted from new
   });
 
   it.each([
@@ -166,6 +183,35 @@ describe('state file', () => {
     expect(fs.readdirSync(path.dirname(stateFile))).toEqual(['extract-state.json']);
   });
 
+  it('a chmod that fails is only a warning', () => {
+    write('{"a":{"offset":3}}');
+    fs.chmodSync(stateFile, 0o644);
+    const warnings: string[] = [];
+    const spy = jest.spyOn(require('node:fs') as typeof fs, 'chmodSync').mockImplementation(() => {
+      throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+    });
+    try {
+      expect(readCaptureState(stateFile, { warn: (m) => warnings.push(m) })).toEqual({ a: { offset: 3 } });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(warnings).toEqual([expect.stringContaining('private')]);
+  });
+
+  const notRoot = process.getuid?.() === 0 ? it.skip : it;
+  notRoot('a folder that cannot be written: the save says so and the lock is not taken', () => {
+    write('{"a":{"offset":3}}');
+    const dir = path.dirname(stateFile);
+    fs.chmodSync(dir, 0o500);
+    try {
+      expect(writeCaptureState(stateFile, { a: { offset: 4 } }, silent)).toBe(false);
+      expect(() => captureLock(lockFile).take()).toThrow();
+      expect(read()).toEqual({ a: { offset: 3 } });
+    } finally {
+      fs.chmodSync(dir, 0o700);
+    }
+  });
+
   it('is left alone when the writer lost the lock', () => {
     writeCaptureState(stateFile, { a: { offset: 2 } }, silent);
     expect(writeCaptureState(stateFile, { a: { offset: 1 } }, silent, () => false)).toBe(false);
@@ -186,15 +232,78 @@ describe('marks for the chats on disk', () => {
     const fresh = chatFile('fresh', line(since + 500));
     const marks: Record<string, CaptureMark> = {};
     expect(updateMarks(marks, [old, fresh], since)).toBe(true);
-    expect(marks).toEqual({ [old]: { offset: size(old), turnsAccum: 0 }, [fresh]: { offset: 0, turnsAccum: 0 } });
+    expect(marks).toEqual({ [old]: { offset: size(old), turnsAccum: 0, seq: since - 60_000 }, [fresh]: { offset: 0, turnsAccum: 0 } });
     expect(updateMarks(marks, [old, fresh], since)).toBe(false);
   });
 
-  it('without an event time the birth of the file decides', () => {
-    const chat = chatFile('plain', line());
+  it.each([
+    ['without an event time', line()],
+    ['that is damaged', 'not json\n'],
+  ])('a chat with a first line %s starts at its end', (_what, content) => {
+    const chat = chatFile('plain', content);
     const marks: Record<string, CaptureMark> = {};
-    updateMarks(marks, [chat], Date.now() + 60_000);
+    updateMarks(marks, [chat], 1);
     expect(marks[chat].offset).toBe(size(chat));
+  });
+
+  // OpenClaw up to 2026.7 writes a full file again without its oldest lines.
+  describe('a file that was cut at the front', () => {
+    const event = (seq: number, pad = 0) =>
+      `${JSON.stringify({ type: 'prompt.submitted', sourceSeq: seq, data: { pad: 'x'.repeat(pad) } })}\n`;
+    const events = (from: number, to: number, pad = 0) =>
+      Array.from({ length: to - from + 1 }, (_, i) => event(from + i, pad)).join('');
+    const after = (content: string, offset: number) => content.slice(offset).split('\n')[0];
+
+    it('the mark follows the last event that was read, also to the end', () => {
+      const chat = chatFile('cut', events(1, 4));
+      const marks: Record<string, CaptureMark> = { [chat]: { offset: events(1, 2).length } };
+      expect(updateMarks(marks, [chat], 1)).toBe(true);
+      expect(marks[chat].seq).toBe(2);
+
+      const cut = events(2, 9);
+      fs.writeFileSync(chat, cut);
+      updateMarks(marks, [chat], 1);
+      expect(after(cut, marks[chat].offset)).toBe(event(3).trim());
+
+      // Everything read is gone: all that is left is new.
+      fs.writeFileSync(chat, events(7, 9));
+      updateMarks(marks, [chat], 1);
+      expect(marks[chat].offset).toBe(0);
+
+      // Nothing new is left.
+      marks[chat] = { offset: size(chat), seq: 9 };
+      fs.writeFileSync(chat, events(9, 9));
+      updateMarks(marks, [chat], 1);
+      expect(marks[chat]).toEqual({ offset: event(9).length, seq: 9 });
+    });
+
+    it('the end of a waiting window follows too', () => {
+      const chat = chatFile('held', events(1, 6));
+      const marks: Record<string, CaptureMark> = {
+        [chat]: {
+          offset: events(1, 2).length,
+          seq: 2,
+          waiting: { since: 1, count: 1, end: events(1, 4).length, endSeq: 4 },
+        },
+      };
+      const cut = events(2, 6);
+      fs.writeFileSync(chat, cut);
+      updateMarks(marks, [chat], 1);
+      expect(after(cut, marks[chat].offset)).toBe(event(3).trim());
+      expect(after(cut, marks[chat].waiting!.end)).toBe(event(5).trim());
+    });
+
+    it('a mark saved after a read keeps the number of that read, also when the file was cut since', () => {
+      const chat = chatFile('slow', events(1, 4, 100_000));
+      const marks: Record<string, CaptureMark> = { [chat]: { offset: 0 } };
+      rememberPlaces(chat, 0, size(chat));
+      marks[chat] = { offset: size(chat) };
+      fs.writeFileSync(chat, events(3, 8, 100_000)); // during the model call
+      writeCaptureState(stateFile, marks, silent);
+      expect(marks[chat].seq).toBe(4);
+      updateMarks(marks, [chat], 1);
+      expect(marks[chat].offset).toBe(events(3, 4, 100_000).length);
+    });
   });
 
   it('a first line that is not complete gets no mark yet; a chat that cannot be read gets none', () => {
@@ -209,7 +318,7 @@ describe('marks for the chats on disk', () => {
     const known = chatFile('known', line(Date.now()));
     const marks: Record<string, CaptureMark> = { [shrunk]: { offset: 999_999 }, [known]: { offset: 3 } };
     expect(updateMarks(marks, [shrunk, known], 1)).toBe(true);
-    expect(marks).toEqual({ [shrunk]: { offset: size(shrunk), turnsAccum: 0 }, [known]: { offset: 3 } });
+    expect(marks).toEqual({ [shrunk]: { offset: size(shrunk), turnsAccum: 0, seq: expect.any(Number) }, [known]: { offset: 3 } });
   });
 });
 
@@ -254,6 +363,33 @@ describe('two real processes', () => {
     const first = running.find((c) => c.pid === pid)!;
     return { first, other: running.find((c) => c !== first)! };
   };
+
+  it('two programs that take one stale lock at the same time: one gets it', async () => {
+    const taker = `const { captureLock } = require(${JSON.stringify(path.join(__dirname, '..', 'dist', 'capture', 'capture-state.js'))});
+      const [lockFile, at] = process.argv.slice(1);
+      setTimeout(() => { process.stdout.write(String(captureLock(lockFile).take())); setTimeout(() => {}, 300); }, Number(at) - Date.now());`;
+    for (let round = 0; round < 5; round++) {
+      fs.mkdirSync(path.dirname(lockFile), { recursive: true });
+      fs.writeFileSync(lockFile, JSON.stringify({ pid: 2 ** 22 + 1, token: 'old', since: 1 }));
+      const old = new Date(Date.now() - 60 * 60_000);
+      fs.utimesSync(lockFile, old, old);
+      const at = Date.now() + 700;
+      const answers = await Promise.all(
+        [0, 1].map(
+          () =>
+            new Promise<string>((resolve) => {
+              const child = spawn(process.execPath, ['-e', taker, lockFile, String(at)]);
+              running.push(child);
+              let out = '';
+              child.stdout!.on('data', (data) => (out += data));
+              child.on('close', () => resolve(out));
+            }),
+        ),
+      );
+      expect(answers.sort()).toEqual(['false', 'true']);
+      fs.rmSync(lockFile);
+    }
+  }, 60_000);
 
   it('each item is done once, by one process', async () => {
     add(8);
