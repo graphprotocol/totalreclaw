@@ -118,6 +118,7 @@ import { rerank, detectQueryIntent, INTENT_WEIGHTS, type RerankerCandidate } fro
 import { deduplicateBatch } from './extraction/semantic-dedup.js';
 import { blobIsPinned, countStoredFacts } from './extraction/write-gate.js';
 import { JudgeCycle, pluginJudgeComplete } from './extraction/same-fact-judge.js';
+import { llmErrorLabel } from './llm/llm-error-label.js';
 import { errLabel, planFactWrite, resolveReplacements, type FactPlan } from './extraction/store-plan.js';
 import { gateExplicitSave, type ReplaceLookup } from './memory/explicit-gate.js';
 import { buildReplaceLookup } from './memory/replace-lookup.js';
@@ -4439,8 +4440,7 @@ const plugin = {
             turnsSinceLastExtraction = 0;
           }
         } catch (err: unknown) {
-          const message = err instanceof Error ? err.message : String(err);
-          api.logger.error(`agent_end extraction failed: ${message}`);
+          api.logger.error(`agent_end extraction failed: ${llmErrorLabel(err)}`);
           // Re-assert MEMORY.md header even on failure — last line of defense.
           ensureMemoryHeader(api.logger);
         }
@@ -4503,11 +4503,10 @@ const plugin = {
               api.logger.info('Session Crystal stored');
             }
           } catch (debriefErr: unknown) {
-            api.logger.warn(`before_compaction Crystal failed: ${debriefErr instanceof Error ? debriefErr.message : String(debriefErr)}`);
+            api.logger.warn(`before_compaction Crystal failed: ${llmErrorLabel(debriefErr)}`);
           }
         } catch (err: unknown) {
-          const message = err instanceof Error ? err.message : String(err);
-          api.logger.warn(`before_compaction extraction failed: ${message}`);
+          api.logger.warn(`before_compaction extraction failed: ${llmErrorLabel(err)}`);
         }
       },
       { priority: 5 },
@@ -4566,11 +4565,10 @@ const plugin = {
               api.logger.info('Session Crystal stored');
             }
           } catch (debriefErr: unknown) {
-            api.logger.warn(`before_reset Crystal failed: ${debriefErr instanceof Error ? debriefErr.message : String(debriefErr)}`);
+            api.logger.warn(`before_reset Crystal failed: ${llmErrorLabel(debriefErr)}`);
           }
         } catch (err: unknown) {
-          const message = err instanceof Error ? err.message : String(err);
-          api.logger.warn(`before_reset extraction failed: ${message}`);
+          api.logger.warn(`before_reset extraction failed: ${llmErrorLabel(err)}`);
         }
       },
       { priority: 5 },
