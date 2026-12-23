@@ -22,8 +22,8 @@
 #   - skill-nanoclaw/dist/       (npm: @totalreclaw/skill-nanoclaw)
 #   - client/dist/               (npm: @totalreclaw/client)
 #
-# Build outputs are scanned only if they exist (the script does not invoke
-# `npm run build` itself; CI is responsible for ordering).
+# The script does not build; CI builds all four first. With `CI` set, a missing
+# tree fails. Without it, a missing tree is skipped.
 #
 # WHAT IT FLAGS
 # -------------
@@ -113,6 +113,23 @@ EMISSION_PATTERNS=(
 #     mcp/tests/phrase-safety-dist.test.ts's own FORBIDDEN_PATTERNS.
 ALLOW_CONTEXT_RE='credentials\.json|writeFileSync|readFileSync|CREDENTIALS_PATH|SavedCredentials|generateMnemonic|validateMnemonic|mnemonicToAccount|mnemonicToSeedSync|process\.env|TOTALRECLAW_RECOVERY_PHRASE|subgraphState\.mnemonic|state\.mnemonic|parsed\.mnemonic|trimmed\.mnemonic|input\?\.\s*mnemonic|input\.mnemonic|description[[:space:]]*:|inputSchema|cli/setup|=[[:space:]]*undefined|kind[[:space:]]*:[[:space:]]*.mnemonic.'
 
+# Lines that were read and are allowed, each as `file|line without indent`
+# (#984). The whole line must match, in that file only. They read or write
+# credentials.json or keep the phrase in memory; none is a tool or command
+# output. The NanoClaw line is a placeholder in setup instructions.
+ALLOWED_LINES=(
+    'skill/plugin/dist/cli/tr-cli.js|(typeof creds.recovery_phrase === '\''string'\'' && creds.recovery_phrase.trim()) ||'
+    'skill/plugin/dist/fs-helpers.js|const alias = typeof creds.recovery_phrase === '\''string'\'' ? creds.recovery_phrase.trim() : '\'''\'';'
+    'skill/plugin/dist/fs-helpers.js|const updated = { ...parsed, mnemonic: existingMnemonic };'
+    'skill/plugin/dist/fs-helpers.js|mnemonic: existingMnemonic,'
+    'skill/plugin/dist/fs-helpers.js|mnemonic: newMnemonic,'
+    'skill/plugin/dist/index.js|(typeof existing?.recovery_phrase === '\''string'\'' && existing.recovery_phrase.trim()) ||'
+    'skill/plugin/dist/index.js|credsToSave.mnemonic = masterPassword;'
+    'skill/plugin/dist/pairing/onboarding-cli.js|(typeof creds?.recovery_phrase === '\''string'\'' && creds.recovery_phrase.trim().length > 0);'
+    'skill/plugin/dist/subgraph/subgraph-store.js|mnemonic: CONFIG.recoveryPhrase,'
+    'skill-nanoclaw/dist/onboarding/first-run.js|{ "mnemonic": "word1 word2 ... word12", "scope_address": "0x..." }'
+)
+
 # Partial-phrase patterns (#670). `totalreclaw_account` returned
 # `recovery_phrase_hint: "<first> ... <last>"`, built by splitting
 # `subgraphState.mnemonic`. Two of twelve words in model context shrink the
@@ -133,6 +150,16 @@ SLICE_PATTERNS=(
 
 violations=0
 debug="${PHRASE_SAFETY_DIST_DEBUG:-0}"
+
+# In CI every listed tree must have been built: a skipped tree is not a clean one.
+if [[ -n "${CI:-}" ]]; then
+    for dist_dir in "${DIST_PATHS[@]}"; do
+        if [[ ! -d "$dist_dir" ]]; then
+            echo "PHRASE-SAFETY-DIST VIOLATION: $dist_dir is not built (CI must build it before this scan)"
+            violations=$((violations + 1))
+        fi
+    done
+fi
 
 for dist_dir in "${DIST_PATHS[@]}"; do
     if [[ ! -d "$dist_dir" ]]; then
@@ -164,6 +191,20 @@ for dist_dir in "${DIST_PATHS[@]}"; do
                         continue
                         ;;
                 esac
+
+                allowed=0
+                for entry in "${ALLOWED_LINES[@]}"; do
+                    if [[ "$entry" == "${hit%%:*}|${stripped}" ]]; then
+                        allowed=1
+                        break
+                    fi
+                done
+                if [[ "$allowed" == 1 ]]; then
+                    if [[ "$debug" == "1" ]]; then
+                        echo "  ALLOW-LINE: $hit"
+                    fi
+                    continue
+                fi
 
                 # Whitelist check.
                 if echo "$content" | grep -iqE "$ALLOW_CONTEXT_RE"; then
@@ -216,8 +257,8 @@ LLM context. Setup must follow the URL-driven install flow documented at
 docs/guides/claude-code-setup.md (parity with OpenClaw + Hermes).
 
 If a hit is a legitimate edge case (e.g. a NEW persisted-credential shape),
-extend ALLOW_CONTEXT_RE in scripts/check-phrase-safety-dist.sh — do NOT
-delete the rule.
+add that exact line to ALLOWED_LINES in scripts/check-phrase-safety-dist.sh.
+Do NOT delete the rule or add a wide word to ALLOW_CONTEXT_RE.
 
 EOF
     exit 1

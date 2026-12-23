@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [3.5.0] - unreleased
 
+### Removed
+
+- **`openclaw totalreclaw onboard --emit-phrase` is removed: a command must never print the phrase (#984).** The flag put the recovery phrase in the command output, so an agent with a shell could read it into the model's context. No command output holds the phrase now; you find it in `credentials.json`. For agent-driven setup use `--pair-only`. Passing the old flag is an "unknown option" error.
+
 ### Fixed
 
 - **The standalone CLI no longer writes to the built-in DataEdge contract (#642).** `tr-cli.js` never asked billing, so its writes went to the address compiled into the core, which is the production one. It now asks the relay for `data_edge_address` and `chain_id` on every run (5 s limit). If there is no valid answer it stops before it writes, unless `TOTALRECLAW_DATA_EDGE_ADDRESS` is set. A zero or malformed address (from billing or the variable) and a `chain_id` other than 100 or 84532 are refused. `openclaw totalreclaw import` follows the same rule and is blocked with `reason: "routing_unknown"`. The CLI and the `openclaw totalreclaw import` (`from`, `status`, `abort`) and `upgrade` commands do not write or delete the gateway's billing cache. `export` needs no write routing and works when billing is down. In the gateway, a billing answer changes the contract and chain only when both are valid; otherwise the pair from before stays. Every billing request has the 5 s limit. With `--json`, a failure also prints `{"ok":false,"error":"..."}` on stdout.
