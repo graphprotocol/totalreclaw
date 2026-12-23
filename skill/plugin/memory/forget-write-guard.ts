@@ -12,6 +12,7 @@ import { MemoryBeingForgottenError, recordSubmittedPayloads, submitTracked, type
 import { submitOutcome } from '../forget/submit-outcome.js';
 import { sharedForgottenList, type SharedForgottenList } from './forget-ledger.js';
 import { pinConfirmations } from './pin-confirm.js';
+import { toPayloadId } from '../subgraph/fact-ids.js';
 import type { TrMemorySaveFn } from './memory-runtime.js';
 import type { ExtractedFact } from '../extraction/extractor.js';
 
@@ -54,6 +55,22 @@ export function forgottenRows(list: ForgottenList | null): ((plaintexts: string[
 }
 
 /**
+ * For search, get and the "Existing memories" block: the positions of the rows
+ * to leave out, because they state a forgotten fact or were just removed.
+ */
+export function hiddenRows(
+  owner: string,
+  rows: ReadonlyArray<{ id: string; plaintext: string }>,
+  list: ForgottenList | null,
+  writes: RecentWrites,
+): Set<number> {
+  const hidden = forgottenRows(list)?.(rows.map((r) => r.plaintext)) ?? new Set<number>();
+  // A V2 subgraph returns `<owner>:<payload id>`; removals are listed by payload id.
+  rows.forEach((r, i) => { if (writes.hides(owner, toPayloadId(owner, r.id))) hidden.add(i); });
+  return hidden;
+}
+
+/**
  * Right before a memory digest is stored: it was compiled from rows read
  * earlier, so a forget made meanwhile must stop it.
  */
@@ -72,6 +89,7 @@ interface Queued {
   text: string;
   embedding: number[] | null;
   summaryBlob?: string;
+  reasoning?: string;
 }
 
 /**
@@ -85,6 +103,9 @@ export function writeGuard(list: ForgottenList | null, askedIds: readonly string
   // Entries every queued fact was compared with: only newer ones are compared again.
   let checked: Set<string> | null = null;
   const newer = () => entries().filter((e) => !checked?.has(e.id));
+  /** The text or the reasoning states one of `forgotten`. */
+  const dropped = (q: Omit<Queued, 'id' | 'from' | 'to'>, forgotten: ForgottenEntry[]) =>
+    mustDrop(core(), q, forgotten) || (!!q.reasoning && !!checkWrite(core(), q.reasoning, null, forgotten));
 
   return {
     /** Before anything is computed from the facts: drop, or clean. */
@@ -115,15 +136,17 @@ export function writeGuard(list: ForgottenList | null, askedIds: readonly string
 
     /** Note which batch payloads `[from, to)` belong to one fact. */
     queued(id: string, from: number, to: number, fact: ExtractedFact, embedding: number[] | null, blob: string): void {
-      queued.push({ id, from, to, text: fact.text, embedding, ...(fact.type === 'summary' ? { summaryBlob: blob } : {}) });
+      const { reasoning } = fact as { reasoning?: string };
+      queued.push({ id, from, to, text: fact.text, reasoning, embedding, ...(fact.type === 'summary' ? { summaryBlob: blob } : {}) });
     },
 
     /** Right before a write: true when the fact must not be stored. */
     blocks(fact: ExtractedFact, embedding: number[] | null, blob: string): boolean {
       const forgotten = entries();
       checked ??= new Set(forgotten.map((e) => e.id));
-      return forgotten.length > 0 && mustDrop(
-        core(), { text: fact.text, embedding, ...(fact.type === 'summary' ? { summaryBlob: blob } : {}) }, forgotten,
+      const { reasoning } = fact as { reasoning?: string };
+      return forgotten.length > 0 && dropped(
+        { text: fact.text, reasoning, embedding, ...(fact.type === 'summary' ? { summaryBlob: blob } : {}) }, forgotten,
       );
     },
 
@@ -139,7 +162,7 @@ export function writeGuard(list: ForgottenList | null, askedIds: readonly string
       const forgotten = newer();
       for (let i = queued.length - 1; i >= 0; i--) {
         const q = queued[i];
-        if (!stopped(q.id) && !(forgotten.length > 0 && mustDrop(core(), q, forgotten))) continue;
+        if (!stopped(q.id) && !(forgotten.length > 0 && dropped(q, forgotten))) continue;
         const at = written.findIndex((p) => p.id === q.id);
         if (at >= 0) written.splice(at, 1);
         const length = q.to - q.from;
@@ -180,7 +203,7 @@ export function writeGuard(list: ForgottenList | null, askedIds: readonly string
     /** True when something queued was forgotten since `recheck`. */
     stale(): boolean {
       const forgotten = newer();
-      return forgotten.length > 0 && queued.some((q) => mustDrop(core(), q, forgotten));
+      return forgotten.length > 0 && queued.some((q) => dropped(q, forgotten));
     },
   };
 }

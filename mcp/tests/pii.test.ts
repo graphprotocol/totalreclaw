@@ -410,6 +410,7 @@ describe('totalreclaw_debrief is checked too', () => {
     expect(crystal.indexOf('screenDebrief(narrative, crystalMetadata,')).toBeGreaterThan(0);
     expect(crystal.indexOf('screenDebrief(')).toBeLessThan(crystal.indexOf('prepareSummary('));
     expect(crystal).toContain('metadata: screened.metadata,');
+    expect(crystal).toContain('removed_sensitive: screened.removed, removed_categories: screened.categories');
     expect(facts.indexOf('blockedDebriefItem(')).toBeGreaterThan(0);
     expect(facts.indexOf('blockedDebriefItem(')).toBeLessThan(facts.indexOf('prepareSummary('));
   });
@@ -552,6 +553,19 @@ describe('follow-up of the debrief check', () => {
     pii._setPiiFilterForTests(null);
   });
 
+  test('the text read together with the entries is checked once', () => {
+    let joined = 0;
+    pii._setPiiFilterForTests((text) => {
+      if (!(text.includes('alpha') && text.includes('beta'))) return JSON.stringify({ decision: 'allow' });
+      // A second run would fail, and a failed run does not block.
+      if (joined++ > 0) throw new Error('no filter');
+      return JSON.stringify({ decision: 'block', category: 'password' });
+    });
+    expect(pii.screenDebrief('alpha', { lessons: ['beta'] }, false).notice).toMatchObject({ blocked: 'sensitive' });
+    expect(joined).toBe(1);
+    pii._setPiiFilterForTests(null);
+  });
+
   test('a filter that fails on a list is reported, so no half summary is stored', () => {
     pii._setPiiFilterForTests((text) => {
       if (text.includes('boom')) throw new Error('no filter');
@@ -564,4 +578,20 @@ describe('follow-up of the debrief check', () => {
     expect(pii.screenDebrief('boom', {}, false)).toMatchObject({ notice: null, failed: false });
     pii._setPiiFilterForTests(null);
   });
+});
+
+// A pinned `replaces` asks its own question after the sensitive one.
+test('a confirmed sensitive value passes again until it is stored', () => {
+  let now = 0;
+  const store = new pii.ConfirmationStore(() => now);
+  const memory = { text: 'User card 4111 1111 1111 1111' };
+  const screen = (token?: unknown, keep = true) => pii.screenExplicit(memory, true, token, store, keep).notice;
+  const asked = screen();
+  now += pii.CONFIRM_TOKEN_MIN_AGE_MS;
+  expect(screen(asked!.confirm_token)).toBeNull();
+  expect(screen('the token of the pinned question')).toBeNull();
+  expect(pii.screenExplicit(memory, false, undefined, store, true).notice).not.toBeNull();
+  expect(screen(undefined, false)).not.toBeNull();
+  pii.sensitiveStored(memory, store);
+  expect(screen('the token of the pinned question')).not.toBeNull();
 });

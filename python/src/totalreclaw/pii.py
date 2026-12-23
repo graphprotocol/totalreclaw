@@ -130,8 +130,9 @@ def screen_summary(text: str, metadata: Optional[dict]) -> tuple[PiiResult, dict
     Returns the :func:`check_memory` result for its text and its single strings
     (title, summary text), and the metadata without the list items that are not
     ``allow``: one file name or topic does not cost the whole summary. The
-    result is also a block when only the text read together with the kept list
-    items holds a value, and not ``allow`` when the filter cannot run on that.
+    result is also a block when only the text read together with the single
+    strings and the kept list items holds a value, and not ``allow`` when the
+    filter cannot run on that.
     A blocked ``session_id`` is left out."""
     cleaned: dict = {}
     single: list[str] = []
@@ -159,9 +160,10 @@ def screen_summary(text: str, metadata: Optional[dict]) -> tuple[PiiResult, dict
             "summary: removed sensitive part(s) (categories=%s)", ",".join(sorted(removed)),
         )
     result = check_memory(text, others=single)
-    if entries and result.decision != "block":
-        # They go into one memory: "PIN code" and "4821".
-        together = check("\n".join([text, *entries]))
+    if (single or entries) and result.decision != "block":
+        # All of it goes into one memory: "PIN code" and "4821". An imported
+        # Crystal holds its narrative in a single field, not in the text.
+        together = check("\n".join([text, *single, *entries]))
         # A check that cannot run is not a pass.
         if together.decision == "block" or together.category == FILTER_ERROR_CATEGORY:
             result = together

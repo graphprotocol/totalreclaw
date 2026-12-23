@@ -102,8 +102,8 @@ export interface MemoryFields {
   reasoning?: unknown;
   /** Other free text that is stored, by field name. */
   others?: Record<string, unknown>;
-  /** The list entries of a summary that are stored next to the text. */
-  entries?: string[];
+  /** A summary's text read together with its list entries, and the filter's answer for it. */
+  withEntries?: { field: string; result: PiiDecision };
 }
 
 interface BlockedField {
@@ -124,10 +124,9 @@ function checkFields(m: MemoryFields): { decision: PiiDecision; blocked: Blocked
       results.push({ name: 'text and reasoning together', field, result });
     }
   }
-  if (m.entries?.length) {
+  if (m.withEntries) {
     // A summary's text and its entries go into one memory: "PIN code" and "4821".
-    const field = [m.text, ...m.entries].join('\n');
-    const result = piiDecision(field);
+    const { field, result } = m.withEntries;
     if (result.decision === 'block' && !results.some((r) => r.result.decision === 'block' && r.result.category === result.category)) {
       results.push({ name: 'text and list entries together', field, result });
     }
@@ -384,11 +383,15 @@ export function screenDebrief(
       }
     }
   }
-  // A check that cannot run on the text read together with the entries is not a pass.
-  if (entries.length > 0 && piiDecision([text, ...entries].join('\n')).category === FILTER_ERROR_CATEGORY) {
-    failed = true;
+  // Asked once: a second run could fail where the first one found a value.
+  let withEntries: MemoryFields['withEntries'];
+  if (entries.length > 0) {
+    const field = [text, ...entries].join('\n');
+    withEntries = { field, result: piiDecision(field) };
+    // A check that cannot run on it is not a pass.
+    if (withEntries.result.category === FILTER_ERROR_CATEGORY) failed = true;
   }
-  const { notice } = screenExplicit({ text, entries }, allowSensitive, confirmToken, store);
+  const { notice } = screenExplicit({ text, withEntries }, allowSensitive, confirmToken, store);
   if (notice?.next_step) {
     notice.next_step = notice.next_step.replace('totalreclaw_remember', 'totalreclaw_debrief');
   }
