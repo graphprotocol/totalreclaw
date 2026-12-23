@@ -59,7 +59,7 @@ pub fn wasm_canonical_phrase(phrase: &str) -> String {
 #[wasm_bindgen(js_name = "deriveLshSeed")]
 pub fn wasm_derive_lsh_seed(mnemonic: &str, salt_hex: &str) -> Result<String, JsError> {
     let salt_bytes =
-        hex::decode(salt_hex).map_err(|e| JsError::new(&format!("invalid salt hex: {}", e)))?;
+        hex::decode(salt_hex).map_err(|_| JsError::new("invalid salt hex"))?;
     if salt_bytes.len() != 32 {
         return Err(JsError::new(&format!(
             "salt must be 32 bytes, got {}",
@@ -79,7 +79,7 @@ pub fn wasm_derive_lsh_seed(mnemonic: &str, salt_hex: &str) -> Result<String, Js
 #[wasm_bindgen(js_name = "computeAuthKeyHash")]
 pub fn wasm_compute_auth_key_hash(auth_key_hex: &str) -> Result<String, JsError> {
     let key_bytes = hex::decode(auth_key_hex)
-        .map_err(|e| JsError::new(&format!("invalid auth_key hex: {}", e)))?;
+        .map_err(|_| JsError::new("invalid auth_key hex"))?;
     if key_bytes.len() != 32 {
         return Err(JsError::new(&format!(
             "auth_key must be 32 bytes, got {}",
@@ -190,7 +190,8 @@ impl WasmBlindIndexer {
 #[wasm_bindgen(js_name = "sortDedupTags")]
 pub fn wasm_sort_dedup_tags(tags: JsValue) -> Result<JsValue, JsError> {
     let tags: Vec<String> =
-        serde_wasm_bindgen::from_value(tags).map_err(|e| JsError::new(&e.to_string()))?;
+        serde_wasm_bindgen::from_value(tags)
+            .map_err(|_| JsError::new("tags must be an array of strings"))?;
     serde_wasm_bindgen::to_value(&blind::sort_dedup_tags(tags))
         .map_err(|e| JsError::new(&e.to_string()))
 }

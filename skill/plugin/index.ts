@@ -3745,6 +3745,7 @@ const plugin = {
     api.on(
       'message_received',
       async (event: unknown, ctx: unknown) => {
+        pinConfirmations.noteUserTurn(); // before any check: web chat may have no sender
         try {
           const evt = event as { from?: string } | undefined;
           const c = ctx as { channelId?: string } | undefined;
@@ -3812,9 +3813,8 @@ const plugin = {
 
     api.on(
       'before_agent_start',
-      async (event: unknown, ctx: unknown) => {
+      async (event: unknown) => {
         try {
-          pinConfirmations.noteRun(ctx);
           // Prevent cleartext leakage from OpenClaw's native memory system.
           ensureMemoryHeader(api.logger);
 

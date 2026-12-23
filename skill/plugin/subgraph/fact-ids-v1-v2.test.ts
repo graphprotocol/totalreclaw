@@ -25,6 +25,7 @@ CONFIG.serverUrl = 'https://relay.test';
 CONFIG.pageSize = 50;
 
 const { searchSubgraph, searchSubgraphBroadened, fetchFactById, fetchFactByIdAnyState } = await import('./subgraph-search.js');
+const { getDigestRecencyProbe } = await import('../digest/digest-sync.js');
 const { confirmIndexed } = await import('./confirm-indexed.js');
 const { ownPayloadId, toPayloadId, lookupIds, byPayloadId } = await import('./fact-ids.js');
 const { executePinOperation } = await import('../memory/pin.js');
@@ -279,6 +280,10 @@ for (const mode of ['V1', 'V2'] as Mode[]) {
       eq(hits.map((h) => h.id), [ID], tag('searchSubgraph returns payload ids'));
       const broad = await searchSubgraphBroadened(OWNER, 10);
       eq(broad.map((h) => h.id), [ID], tag('searchSubgraphBroadened returns payload ids'));
+      // #954: the digest leaves its own row out by id, so both reads need one form.
+      const probe = await getDigestRecencyProbe(OWNER, '', { searchSubgraphBroadened });
+      check(probe.maxCreatedAt > 0, tag('digest probe sees the row'));
+      eq(probe.excluding(hits[0].id).maxCreatedAt, 0, tag('digest probe excludes a row by the id of the other search'));
 
       for (const [label, input] of [
         ['bare', ID],
@@ -288,6 +293,7 @@ for (const mode of ['V1', 'V2'] as Mode[]) {
         const row = await fetchFactById(OWNER, input);
         check(row !== null && row.id === ID, tag(`fetchFactById finds the fact by a ${label} id (result carries the payload id)`));
       }
+      check(/\bcreatedAt\b/.test(sg.queries.at(-1)!.query), tag('the by-id query asks for createdAt (#954)'));
       const before = sg.queries.length;
       const foreign = await fetchFactById(OWNER, `${OTHER}:${ID}`);
       eq(foreign, null, tag("fetchFactById: another account's id reads as nothing"));

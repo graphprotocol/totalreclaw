@@ -179,6 +179,14 @@ REFUSALS = [
     ("bad.row_hits", lambda: core.row_hits("x", BAD_ENTRIES)),
     ("bad.rows_hits", lambda: core.rows_hits(f'"{SECRET}"', OK_ENTRIES)),
     ("bad.clean", lambda: core.clean_summary("x", BAD_ENTRIES)),
+    ("match.embedding", lambda: core.match_forgotten("x", BROKEN, "[]")),
+    ("match.entries", lambda: core.match_forgotten("x", "null", BROKEN)),
+    ("release.embedding", lambda: core.forget_release_ids("x", BROKEN, "[]")),
+    ("release.entries", lambda: core.forget_release_ids("x", "null", BROKEN)),
+    ("bad.match.embedding", lambda: core.match_forgotten("x", f'"{SECRET}"', "[]")),
+    ("bad.match.entries", lambda: core.match_forgotten("x", "null", BAD_ENTRIES)),
+    ("bad.release.embedding", lambda: core.forget_release_ids("x", f'"{SECRET}"', "[]")),
+    ("bad.release.entries", lambda: core.forget_release_ids("x", "null", BAD_ENTRIES)),
 ]
 
 
@@ -195,5 +203,7 @@ def test_plain_text_with_a_lone_surrogate_is_read_like_wasm():
     assert core.is_forgotten_note(BROKEN, OK_ENTRIES) is False
     assert json.loads(core.split_units(BROKEN))[0].startswith(f"User is {SECRET}")
     assert core.check_forgotten_write(BROKEN, "null", OK_ENTRIES) == "null"
+    assert core.match_forgotten(BROKEN, "null", OK_ENTRIES) == "null"
+    assert core.forget_release_ids(BROKEN, "null", OK_ENTRIES) == "[]"
     assert core.is_forget_request(BROKEN) is False
     assert core.forget_user_note(False, "\ud83d") == "Nothing was removed."

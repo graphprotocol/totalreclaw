@@ -168,7 +168,7 @@ class ChatGPTAdapter(BaseImportAdapter):
             return True
 
         if os.path.isdir(resolved):
-            paths = sorted(glob.glob(os.path.join(resolved, 'conversations*.json')))
+            paths = sorted(glob.glob(os.path.join(glob.escape(resolved), 'conversations*.json')))
             if not paths:
                 errors.append(
                     f'No conversations*.json found in directory {resolved}. '
@@ -227,11 +227,11 @@ class ChatGPTAdapter(BaseImportAdapter):
         total_messages = 0
         conv_index = 0
 
-        for conv in conversations:
+        for position, conv in enumerate(conversations):
             mapping = conv.get('mapping')
             if not mapping or not isinstance(mapping, dict):
                 warnings.append(
-                    f'Conversation "{conv.get("title", "untitled")}" has no mapping -- skipped'
+                    f'Conversation {position} has no mapping -- skipped'
                 )
                 continue
 

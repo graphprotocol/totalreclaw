@@ -4,7 +4,8 @@
  * MCP server's (`../forget/`).
  */
 
-import { ForgottenList, mayForget } from '../forget/guard.js';
+import { createRequire } from 'node:module';
+import { copiesForgotten, ForgottenList, mayForget, type GuardCore } from '../forget/guard.js';
 import { RecentWrites, recordSubmittedPayloads } from '../forget/recent-writes.js';
 import { submitOutcome } from '../forget/submit-outcome.js';
 import { completeForget, createSerial, type SweepCore, type SweepCrypto, type VaultRow } from '../forget/sweep.js';
@@ -44,6 +45,18 @@ const named = (p: FactPayload): FactPayload => ({
 /** What this process wrote lately: the subgraph may not show it yet. */
 export const recentWrites = new RecentWrites();
 
+/** The process's forgotten lists, one per account: forget and curation share them. */
+export const forgottenLists = new Map<string, ForgottenList>();
+
+function listFor(lists: Map<string, ForgottenList>, owner: string): ForgottenList {
+  const key = owner.toLowerCase();
+  const list = lists.get(key) ?? new ForgottenList();
+  lists.set(key, list);
+  return list;
+}
+
+const guardCore = () => createRequire(import.meta.url)('@totalreclaw/core') as GuardCore;
+
 const GONE = 'This memory was forgotten or replaced. Nothing was changed.';
 
 /** Pin, unpin, retype and set_scope never copy a memory a forget is removing. */
@@ -51,15 +64,26 @@ export function guardCuration<D extends {
   owner: string;
   fetchFactById(id: string): Promise<unknown>;
   submitBatch(payloads: Buffer[]): Promise<unknown>;
-}>(deps: D, writes = recentWrites): D & { written?(rows: FactPayload[]): void } {
+  encryptBlob?(plaintext: string): string;
+}>(deps: D, writes = recentWrites, lists = forgottenLists): D & { written?(rows: FactPayload[]): void } {
   let target = '';
+  let copy = ''; // the text of the new row
+  const encrypt = deps.encryptBlob;
   const check = () => {
     if (writes.isRemoving(deps.owner, target) || writes.isTombstoned(deps.owner, target)) throw new Error(GONE);
   };
   return {
     ...deps,
-    // A forget must see the new row before the subgraph does.
-    written: (rows: FactPayload[]) => recordSubmittedPayloads(writes, deps.owner, rows, { success: true }),
+    // A forget must see the new row, and the removal, before the subgraph does.
+    written: (rows: FactPayload[]) => {
+      for (const row of rows) {
+        if (row.decayScore === 0) writes.recordTombstone(deps.owner, row.id);
+        else recordSubmittedPayloads(writes, deps.owner, [row], { success: true });
+      }
+    },
+    ...(encrypt
+      ? { encryptBlob: (plaintext: string) => { copy = plaintext; return encrypt(plaintext); } }
+      : {}),
     fetchFactById: async (id: string) => {
       target = id;
       check();
@@ -67,22 +91,16 @@ export function guardCuration<D extends {
     },
     submitBatch: async (payloads: Buffer[]) => {
       check();
+      if (copy && copiesForgotten(guardCore(), copy, listFor(lists, deps.owner).entries())) throw new Error(GONE);
       return deps.submitBatch(payloads);
     },
   };
 }
 
 /** The process's forgotten lists (one per account) and recent writes, with one forget at a time. */
-export function createForgetOp(shared?: ForgottenList, writes = recentWrites) {
+export function createForgetOp(shared?: ForgottenList, writes = recentWrites, lists = new Map<string, ForgottenList>()) {
   const oneAtATime = createSerial();
-  const lists = new Map<string, ForgottenList>();
-  const listOf = (owner: string): ForgottenList => {
-    if (shared) return shared;
-    const key = owner.toLowerCase();
-    const list = lists.get(key) ?? new ForgottenList();
-    lists.set(key, list);
-    return list;
-  };
+  const listOf = (owner: string): ForgottenList => shared ?? listFor(lists, owner);
 
   async function run(deps: ForgetOpDeps, factId: string, confirmToken: unknown): Promise<ForgetResult> {
     const forgotten = deps.list ?? listOf(deps.owner);
