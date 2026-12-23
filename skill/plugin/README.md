@@ -90,7 +90,7 @@ You have three ways to set up TotalReclaw, depending on where your OpenClaw gate
 openclaw totalreclaw onboard
 ```
 
-The wizard generates or accepts a 12-word BIP-39 TotalReclaw account key directly on your terminal. The phrase never touches the LLM, the chat transcript, or the network -- it's written straight to `~/.totalreclaw/credentials.json` (mode 0600).
+The wizard generates or accepts a 12-word BIP-39 TotalReclaw account key directly on your terminal; it does not run in a shell that OpenClaw started for the agent. The phrase never touches the LLM, the chat transcript, or the network -- it's written straight to `~/.totalreclaw/credentials.json` (mode 0600).
 
 **Remote gateway (VPS, home server, shared / team):** use QR-pairing (new in v3.3.0).
 

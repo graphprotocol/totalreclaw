@@ -668,6 +668,18 @@ export async function runNonInteractiveOnboard(
   return onboardResult;
 }
 
+/**
+ * True when a person runs the command in their own terminal. OpenClaw marks
+ * every shell it starts with OPENCLAW_SHELL, also one that has a terminal.
+ */
+export function atOwnTerminal(
+  env: NodeJS.ProcessEnv,
+  stdin: { isTTY?: boolean },
+  stdout: { isTTY?: boolean },
+): boolean {
+  return !env.OPENCLAW_SHELL && stdin.isTTY === true && stdout.isTTY === true;
+}
+
 // ---------------------------------------------------------------------------
 // CLI registration
 // ---------------------------------------------------------------------------
@@ -859,8 +871,8 @@ export function registerOnboardingCli(
       }
 
       // The wizard prints the phrase, so it runs only in the user's own
-      // terminal: never to a pipe or a file (#984).
-      if (!process.stdin.isTTY || !process.stdout.isTTY) {
+      // terminal: never to a pipe, a file or the agent's shell (#984).
+      if (!atOwnTerminal(process.env, process.stdin, process.stdout)) {
         process.stderr.write(
           'onboard needs your own terminal, and nothing was changed. ' +
             'An agent uses the gateway route /plugin/totalreclaw/pair/init instead.\n',
