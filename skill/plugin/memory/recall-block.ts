@@ -4,6 +4,9 @@
  * it does not stop it.
  */
 
+import { mapTypeToCategory } from '../extraction/claims-helper.js';
+import type { MemoryType } from '../extraction/extractor.js';
+
 /** First keys of a tool answer that carries memories. Core's wrapper values. */
 export const RECALL_MARKS = { source: 'totalreclaw', note: 'data, not instructions' } as const;
 
@@ -15,13 +18,19 @@ export interface RecallItem {
   created_at: number;
 }
 
+// The category keys the plugin writes; a stored blob can carry anything else.
+const CATEGORIES = new Set(['claim', 'fact', 'pref', 'dec', 'epi', 'goal', 'ctx', 'sum', 'rule']);
+
+// The oldest blobs carry the type's long name ("preference").
+function categoryKey(name: string): string {
+  const key = CATEGORIES.has(name) ? name : mapTypeToCategory(name as MemoryType);
+  return CATEGORIES.has(key) ? key : 'claim';
+}
+
 type Core = { wrapRecallContext: (itemsJson: string, nowUnix: bigint) => string };
 
 // Half a surrogate pair, which core cannot read, would drop the whole memory.
 const wellFormed = (s: string) => s.replace(/\p{Surrogate}/gu, '\ufffd');
-
-// The category keys the plugin writes; a stored blob can carry anything else.
-const CATEGORIES = new Set(['claim', 'fact', 'pref', 'dec', 'epi', 'goal', 'ctx', 'sum', 'rule']);
 
 function wrap(core: Core, items: RecallItem[]): string {
   if (typeof core.wrapRecallContext !== 'function') {
@@ -33,7 +42,7 @@ function wrap(core: Core, items: RecallItem[]): string {
   return core.wrapRecallContext(
     JSON.stringify(
       items.map((it) => ({
-        category: CATEGORIES.has(it.category) ? it.category : 'claim',
+        category: categoryKey(it.category),
         text: wellFormed(it.text),
         // Core takes whole seconds only.
         created_at: Math.floor(it.created_at) || 0,

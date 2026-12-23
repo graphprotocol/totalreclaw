@@ -183,7 +183,8 @@ const hostile = recallBlock(getSmartImportWasm(), [
 ]);
 // The one heading is the block's own.
 assert.equal(hostile.split(/[\n\r\u2028\u2029]/).filter((l) => l.startsWith('##')).length, 1, hostile);
-assert.match(hostile, /- \[claim\] \(2023-11-14\) a .*\ufffd/);
+assert.match(hostile, /- \[fact\] \(2023-11-14\) a .*\ufffd/);
+assert.match(recallBlock(getSmartImportWasm(), [{ category: 'preference', text: 'tea', created_at: 0 }]), /- \[pref\] tea/);
 assert.throws(() => recallBlock({} as never, []), { name: 'CoreWithoutRecallWrapper' });
 
 console.log('ok - auto-recall');
