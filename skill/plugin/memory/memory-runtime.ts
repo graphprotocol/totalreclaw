@@ -71,6 +71,7 @@ import { EXTRACTION_SYSTEM_PROMPT } from '../extraction/extractor.js';
 // (mirrors memory/pin.ts:26), so it adds no runtime coupling and does not
 // affect this file's scanner-clean posture.
 import type { MemoryType, MemoryScope, ExtractedEntity } from '../extraction/extractor.js';
+import { RECALL_MARKS } from './recall-block.js';
 
 // ---------------------------------------------------------------------------
 // Types — injected caller shapes. Kept loose (no OpenClaw type import) so
@@ -295,6 +296,7 @@ export function createTrMemorySearchManager(deps: TrMemorySearchManagerDeps) {
       snippet: f.plaintext.slice(0, SNIPPET_MAX),
       source: 'memory' as const,
       citation: f.id,
+      note: RECALL_MARKS.note,
     }));
   }
 
@@ -322,6 +324,7 @@ export function createTrMemorySearchManager(deps: TrMemorySearchManagerDeps) {
     const nextFrom = truncated ? from + want! : undefined;
 
     return {
+      ...RECALL_MARKS,
       text,
       // The payload id, whichever id form the caller passed.
       path: `${FACT_PATH_PREFIX}${f.id || id}`,

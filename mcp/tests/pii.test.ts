@@ -366,6 +366,7 @@ describe('trajectory poller stores only allow verdicts', () => {
             { text: 'User pays by card', reasoning: `the card is ${CARD}`, importance: 9 },
           ],
           filterByImportance: (facts) => ({ kept: facts, dropped: 0 }),
+          isStored: async () => false,
           persistFacts: async (facts) => {
             persisted.push(...(facts as Array<{ text: string }>));
             return facts.length;
