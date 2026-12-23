@@ -148,7 +148,8 @@ fn every_encryption_takes_a_new_nonce() {
 
 #[test]
 fn encrypt_does_not_panic_without_a_random_source() {
-    // The failure cannot be caused here, so check the call that reports it.
+    // `crypto.rs` tests the failure itself; this checks that `encrypt` takes
+    // its nonce with the call that can report one.
     let source = include_str!("../src/crypto.rs");
     assert!(source.contains("OsRng.try_fill_bytes("));
     assert!(!source.contains("OsRng.fill_bytes("));

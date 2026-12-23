@@ -4,7 +4,8 @@
 
 ### Security
 
-- `{:?}` on `RelayConfig` leaves out the auth key.
+- `{:?}` on `RelayConfig` leaves out the auth key, and `{:?}` on `EmbeddingMode` leaves out the API key.
+- `load_credentials` gives a fixed error with line and column. It quotes nothing from the file.
 - Random values now come straight from the operating system.
 
 ### Changed
