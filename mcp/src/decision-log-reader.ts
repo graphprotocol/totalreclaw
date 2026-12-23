@@ -18,9 +18,10 @@
  */
 
 import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
+import { decisionsLogPath } from './decision-log.js';
 import { lookupIds } from './subgraph/fact-ids.js';
+
+export { decisionsLogPath };
 
 // Lazy-load WASM core (same pattern as tools/pin.ts + claims-helper.ts)
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -38,17 +39,27 @@ interface MinimalDecisionRow {
   action?: string;
   existing_claim_id?: string;
   loser_claim_json?: string;
+  loser_claim_enc?: string;
 }
 
-function resolveStateDir(): string {
-  const override = process.env.TOTALRECLAW_STATE_DIR;
-  if (override && override.length > 0) return override;
-  return path.join(os.homedir(), '.totalreclaw');
-}
+/** Turns a stored `loser_claim_enc` back into the claim JSON; throws if it cannot. */
+export type OpenClaim = (enc: string) => string;
 
-/** Path to `decisions.jsonl` in the active state dir. */
-export function decisionsLogPath(): string {
-  return path.join(resolveStateDir(), 'decisions.jsonl');
+/** In memory only: give each encrypted row the text the walk below looks for. */
+function openRows(content: string, open: OpenClaim): string {
+  return content
+    .split('\n')
+    .map((line) => {
+      if (!line.includes('"loser_claim_enc"')) return line;
+      try {
+        const row = JSON.parse(line) as MinimalDecisionRow;
+        row.loser_claim_json = open(row.loser_claim_enc as string);
+        return JSON.stringify(row);
+      } catch {
+        return line; // another account's row, or a damaged one
+      }
+    })
+    .join('\n');
 }
 
 /**
@@ -66,14 +77,18 @@ export function decisionsLogPath(): string {
  * Mirrors `findLoserClaimInDecisionLog` in
  * `skill/plugin/contradiction-sync.ts:1090`.
  */
-export function findLoserClaimInDecisionLog(factId: string, owner?: string): string | null {
-  const direct = findLoserClaimForId(factId);
+export function findLoserClaimInDecisionLog(
+  factId: string,
+  owner?: string,
+  open?: OpenClaim,
+): string | null {
+  const direct = findLoserClaimForId(factId, open);
   if (direct !== null || !owner) return direct;
   // A V2 row written before the payload-id rule carries `<owner>:<id>`.
   try {
     for (const id of lookupIds(owner, factId)) {
       if (id === factId) continue;
-      const found = findLoserClaimForId(id);
+      const found = findLoserClaimForId(id, open);
       if (found !== null) return found;
     }
   } catch {
@@ -82,7 +97,7 @@ export function findLoserClaimInDecisionLog(factId: string, owner?: string): str
   return null;
 }
 
-function findLoserClaimForId(factId: string): string | null {
+function findLoserClaimForId(factId: string, open?: OpenClaim): string | null {
   let logContent = '';
   try {
     logContent = fs.readFileSync(decisionsLogPath(), 'utf-8');
@@ -90,6 +105,7 @@ function findLoserClaimForId(factId: string): string | null {
     return null;
   }
   if (!logContent || logContent.length === 0) return null;
+  if (open) logContent = openRows(logContent, open);
 
   try {
     const result = getWasm().findLoserClaimInDecisionLog(factId, logContent);

@@ -90,6 +90,8 @@ export interface DecisionLogEntry {
    * pre-Phase-2.1 log rows.
    */
   loser_claim_json?: string;
+  /** `loser_claim_json` encrypted with the vault key: what is on disk (#1020). */
+  loser_claim_enc?: string;
   mode?: string;
 }
 
@@ -683,7 +685,9 @@ export async function executePinOperation(
         error: `Failed to decrypt fact: ${errMsg}`,
       };
     }
-    const recovered = findLoserClaimInDecisionLog(factId, deps.owner);
+    const recovered = findLoserClaimInDecisionLog(factId, deps.owner, (enc) =>
+      deps.decryptBlob(Buffer.from(enc, 'base64').toString('hex')),
+    );
     if (!recovered) {
       return {
         success: false,

@@ -148,6 +148,7 @@ import { ForgottenGate, ForgottenList, checkWrite, mayForget, mustDrop } from '.
 import { isForgotten, prepareSummary, sendFactGroups, submitRewrite, type FactGroup, type SummaryDeps } from './forget/write-path.js';
 import { completeForget, createSerial, type SweepCore } from './forget/sweep.js';
 import { submitOutcome } from './forget/submit-outcome.js';
+import { removeDecisionRows, sealDecisionLog } from './decision-log.js';
 import { cosineSimilarity } from './subgraph/reranker.js';
 import { mergeBlockedResults } from './blocked-results.js';
 import {
@@ -2083,6 +2084,9 @@ async function handleForgetSubgraph(
       // Not active, but forgotten by this process: go on, another forget of the
       // same id can remove what is left.
       if (lookup !== 'exists' && !mayForget(lookup, forgottenList, factId)) {
+        // A replaced memory is not active, but the decision log still has it.
+        // A missing one is left alone: it may only not be indexed yet.
+        if (lookup === 'inactive') removeDecisionRows({ ids: [factId], owner: state.smartAccountAddress });
         return forgetNotFoundResponse(factId, lookup);
       }
 
@@ -2125,6 +2129,15 @@ async function handleForgetSubgraph(
       );
       if ('response' in result) return result.response;
 
+      // The decision log keeps replaced memories: theirs go too (#1020).
+      const listed = forgottenList.get(factId);
+      const { unopened } = removeDecisionRows({
+        ids: [...(result.deleted || listed ? [factId] : []), ...result.also_removed],
+        owner: state.smartAccountAddress,
+        text: listed?.text,
+        open: (enc) => decrypt(enc, state.encryptionKey),
+      });
+      if (unopened > 0) console.error(`[forget] ${unopened} decision log rows could not be opened and stay`);
       invalidateMemoryContextCache();
 
       // Read-after-write: poll the subgraph until the fact is no longer
@@ -2520,6 +2533,8 @@ const credentialActivator = createCredentialActivator<SubgraphState>({
     if (phase === 'reload' && next) armSetupNote();
     if (hadState) resetPerAccountState();
     subgraphState = next;
+    // Rows an older client left readable in the decision log (#1020).
+    if (next) sealDecisionLog(next.encryptionKey);
     currentMode = next ? 'subgraph' : 'unconfigured';
     if (hadState) onMutate();
   },
