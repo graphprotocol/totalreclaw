@@ -896,6 +896,14 @@ async def _write_crystal(
     )
 
 
+#: The write mode can lose data (#1068). Only its own tests switch it on.
+_EXECUTE_ENABLED = False
+_EXECUTE_OFF = (
+    "the write mode is switched off because it is not safe to run yet, see "
+    "https://github.com/graphprotocol/totalreclaw/issues/1068"
+)
+
+
 async def execute_recrystallize(
     client: Any,
     plan: RecrystallizePlan,
@@ -955,6 +963,8 @@ async def execute_recrystallize(
     RecrystallizeCheckpoint
         The final checkpoint (``status=completed`` on a full run).
     """
+    if not _EXECUTE_ENABLED:
+        raise RuntimeError(f"execute_recrystallize refused: {_EXECUTE_OFF}")
     if plan is None:
         raise RuntimeError(
             "execute_recrystallize refused: a plan artifact is required. Run "

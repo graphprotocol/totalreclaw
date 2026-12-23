@@ -162,24 +162,45 @@ def copy_file_aside(path: Path, data: bytes, suffix: str) -> Path:
 
 
 @contextlib.contextmanager
-def credentials_lock(path: Optional[Path] = None) -> Iterator[None]:
+def credentials_lock(
+    path: Optional[Path] = None, *, wait_s: float = 0.0
+) -> Iterator[None]:
     """One lock for everything that writes ``credentials.json``: pairing,
     setup, the local migration and a start that saves it again (#1065).
 
     Reentrant, across threads and processes. Raises
     :class:`~totalreclaw.local_files.LockBusy` when it cannot be taken; the
     caller then writes nothing. Without a *path* it does nothing outside
-    ``file`` credential mode, where no file is written.
+    ``file`` credential mode, where no file is written. With *wait_s* (pairing,
+    which runs on a thread) a busy lock is tried again for that long.
     """
-    from .local_files import file_lock
+    from .local_files import LockBusy, file_lock
 
     if path is None:
         if get_credential_provider().mode != "file":
             yield
             return
         path = _resolve_credentials_path()
-    with file_lock(path.parent / f".{path.name}.lock"):
+    # Resolved, so that two spellings of one folder share one lock.
+    lock_path = path.parent.resolve() / f".{path.name}.lock"
+    deadline = time.monotonic() + wait_s
+    while True:
+        lock = file_lock(lock_path)
+        try:
+            lock.__enter__()
+            break
+        except LockBusy:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+    try:
         yield
+    finally:
+        lock.__exit__(None, None, None)
+
+
+#: How long a pairing waits for another writer (a start, a migration).
+PAIRING_LOCK_WAIT_S = 10.0
 
 
 class CredentialsNotKept(RuntimeError):
@@ -228,11 +249,14 @@ def _is_json_object(data: bytes) -> bool:
         return False
 
 
-def atomic_write_text(path: Path, text: str) -> None:
+def atomic_write_text(path: Path, text: str, *, only_if: Optional[bytes] = None) -> bool:
     """Write *text* to *path* atomically with mode 0600.
 
     Raises ``OSError`` on failure; the previous file (if any) is never
     left half-written and the temp file is removed.
+
+    With *only_if*, the file is replaced only when it still holds these bytes,
+    compared directly before the replace; otherwise returns ``False``.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.parent / f".{path.name}.{secrets.token_hex(6)}.tmp"
@@ -244,6 +268,9 @@ def atomic_write_text(path: Path, text: str) -> None:
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
+        if only_if is not None and (not path.is_file() or path.read_bytes() != only_if):
+            tmp.unlink()
+            return False
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -260,6 +287,7 @@ def atomic_write_text(path: Path, text: str) -> None:
             os.close(dfd)
     except OSError:
         pass
+    return True
 
 
 # ---------------------------------------------------------------------------

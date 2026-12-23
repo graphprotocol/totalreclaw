@@ -520,19 +520,27 @@ async def _drive_full_pair_session(
     paired_client = None
 
     # 3. Wait for the encrypted-phrase forward, decrypt, persist.
+    # Both handlers run on a thread: on the event loop a busy credentials lock
+    # is waited for only 0.1 s, and a start that holds it would fail the pairing.
     async def _complete_pairing(phrase: str) -> dict:
+        return await asyncio.to_thread(_complete_pairing_sync, phrase)
+
+    def _complete_pairing_sync(phrase: str) -> dict:
         nonlocal paired_client
         # Local import to avoid pulling agent + client modules into
         # spawn-time path.
         from totalreclaw.agent.state import AgentState
-        from totalreclaw.credential_provider import credentials_lock
+        from totalreclaw.credential_provider import (
+            PAIRING_LOCK_WAIT_S,
+            credentials_lock,
+        )
         from totalreclaw.hermes.auto_migrate import (
             credentials_file_holds_account,
             stored_text_for,
         )
 
         phrase = stored_text_for(phrase)
-        with credentials_lock():
+        with credentials_lock(wait_s=PAIRING_LOCK_WAIT_S):
             kept = None
             # A replace session is here only after the user confirmed on the
             # pairing page (await_phrase_upload checks first). A stored account
@@ -549,7 +557,7 @@ async def _drive_full_pair_session(
 
             state = AgentState()
             try:
-                state.configure(phrase, require_save=True) if replacing else state.configure(phrase)
+                state.configure(phrase, require_save=True)
                 if replacing:
                     from totalreclaw.hermes.auto_migrate import (
                         finish_credentials_replace,
@@ -588,10 +596,14 @@ async def _drive_full_pair_session(
     # never persist a bundle that did not validate, and this handler only
     # ever sees ones that did.
     async def _complete_pairing_bundle(bundle) -> dict:
+        return await asyncio.to_thread(_complete_pairing_bundle_sync, bundle)
+
+    def _complete_pairing_bundle_sync(bundle) -> dict:
         # Local imports — same rationale as _complete_pairing above.
         from totalreclaw import credentials_wrap
         from totalreclaw.agent.state import AgentState
         from totalreclaw.credential_provider import (
+            PAIRING_LOCK_WAIT_S,
             credentials_lock,
             get_credential_provider,
         )
@@ -604,7 +616,7 @@ async def _drive_full_pair_session(
             v2_credentials_dict,
         )
 
-        with credentials_lock():
+        with credentials_lock(wait_s=PAIRING_LOCK_WAIT_S):
             kept = None
             replacing = replace or credentials_file_holds_account()
             if replacing:
@@ -643,7 +655,7 @@ async def _drive_full_pair_session(
                 provider = get_credential_provider()
                 if provider.mode == "file":
                     saved = provider.save(v2_creds)
-                    if not saved:
+                    if not saved or provider.load() != v2_creds:
                         raise RuntimeError(
                             "pair completion: failed to write credentials.json"
                         )

@@ -307,10 +307,10 @@ def _run_relay_pair_on_thread(
         """Synchronous credential write — runs on the thread's executor."""
         from .auto_migrate import credentials_file_holds_account, stored_text_for
 
-        from ..credential_provider import credentials_lock
+        from ..credential_provider import PAIRING_LOCK_WAIT_S, credentials_lock
 
         phrase = stored_text_for(phrase)
-        with credentials_lock():
+        with credentials_lock(wait_s=PAIRING_LOCK_WAIT_S):
             kept = None
             # A replace session is here only after the user confirmed on the
             # pairing page. A stored account that appeared later is kept too.
@@ -321,7 +321,7 @@ def _run_relay_pair_on_thread(
 
                 kept = preserve_credentials_before_replace()
             try:
-                state.configure(phrase, require_save=True) if replacing else state.configure(phrase)
+                state.configure(phrase, require_save=True)
                 if replacing:
                     from .auto_migrate import finish_credentials_replace
 

@@ -223,6 +223,14 @@ def _write_credentials(
     return kept, replaced.copy_path if replaced else None
 
 
+def _note_link(io: _IO, path: Path) -> None:
+    if path.is_symlink():
+        io.write_err(
+            f"Note: {path} is a link. It is replaced by a normal file; the file it "
+            "pointed to is left as it is.\n"
+        )
+
+
 def _try_eager_resolve_scope_address(credentials_path: Path, mnemonic: str, io: _IO) -> None:
     """2.3.1rc2 — resolve the Smart Account address immediately after setup
     and persist it back to credentials.json so status / doctor see the
@@ -375,6 +383,7 @@ def _run_restore(io: _IO, credentials_path: Path) -> int:
 
     phrase = stored_text_for(phrase, credentials_path)
     try:
+        _note_link(io, credentials_path)
         copies = _write_credentials(credentials_path, phrase)
     except (OSError, CredentialsNotKept) as e:
         io.write_err(f"\nCould not write credentials file: {e}\n")
@@ -460,6 +469,7 @@ def _run_generate(io: _IO, credentials_path: Path, emit_phrase: bool = False) ->
 
     # Silent-save path (default): persist without ever showing the phrase.
     try:
+        _note_link(io, credentials_path)
         copies = _write_credentials(credentials_path, mnemonic)
     except (OSError, CredentialsNotKept) as e:
         io.write_err(f"\nCould not write credentials file: {e}\n")
