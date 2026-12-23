@@ -104,7 +104,8 @@ function change(dir: string, edit: (now: { allowed: string[]; jobs: boolean }) =
     const { data, list } = readFile(file, 'allowed');
     const next = { allowed: cleanIds(list), jobs: data.jobs === true };
     edit(next);
-    writeJson(file, next);
+    // Fields this version does not know stay.
+    writeJson(file, { ...data, ...next });
   } finally {
     fs.rmSync(lock, { force: true });
   }
@@ -126,7 +127,7 @@ export function setJobs(dir: string, allow: boolean): void {
   });
 }
 
-/** Groups that sent a message, in the order first seen. Empty when unreadable. */
+/** Groups that sent a message, newest last. Empty when unreadable. */
 export function seenGroups(dir: string): SeenGroup[] {
   try {
     return readFile(path.join(dir, SEEN_FILE), 'seen')
@@ -150,7 +151,7 @@ export function noteSeen(dir: string, gid: string | undefined, name?: unknown, n
     const date = now.toISOString().slice(0, 10);
     const entry: SeenGroup = { id: gid, name: cleanName(name) || old?.name || '', first: old?.first ?? date, date };
     if (old && old.name === entry.name && old.date === date) return;
-    writeJson(path.join(dir, SEEN_FILE), { seen: old ? seen.map((e) => (e === old ? entry : e)) : [...seen, entry] });
+    writeJson(path.join(dir, SEEN_FILE), { seen: [...seen.filter((e) => e !== old), entry] });
   } catch {
     // The list is a help, never a reason to fail a turn.
   }

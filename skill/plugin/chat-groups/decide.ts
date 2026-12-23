@@ -34,10 +34,10 @@ export interface Lookups {
   entry(sessionKey: string): SessionEntry | undefined | Promise<SessionEntry | undefined>;
   /** The groups the owner allowed, as `<platform>:<chat id>`, lower case. */
   allowed: ReadonlySet<string>;
-  /** The owner's switch for scheduled jobs. */
+  /** The owner's switch for scheduled jobs and heartbeats. */
   jobs?: boolean;
   /** Groups whose messages reached this session since its last reset. */
-  groupsInSession?(sessionKey: string): readonly string[];
+  groupsInSession(sessionKey: string): readonly string[];
 }
 
 export interface Decision {
@@ -51,6 +51,9 @@ export interface Decision {
 
 /** Surfaces of the machine or account itself. */
 const LOCAL_PROVIDERS = new Set(['webchat', 'cli', 'tui', 'desktop', 'local']);
+/** Not a chat: the host woke the agent. 2026.6.11 runs a main-session job this way. */
+const EVENT_PROVIDERS = new Set(['heartbeat', 'cron-event', 'exec-event']);
+const ADDRESS_WORDS = /^(group|channel|room|conversation|chat):/;
 const MAX_DEPTH = 10;
 
 const clean = (v: unknown): string => (typeof v === 'string' ? v.trim().toLowerCase() : '');
@@ -59,7 +62,7 @@ export function groupId(platform: unknown, chatId: unknown): string | undefined 
   const p = clean(platform);
   let c = clean(chatId);
   if (c.startsWith(`${p}:`)) c = c.slice(p.length + 1);
-  c = c.replace(/^(group|channel):/, '').replace(/:(topic|thread):.*$/, '');
+  c = c.replace(ADDRESS_WORDS, '').replace(/:(topic|thread):.*$/, '');
   return p && c ? `${p}:${c}` : undefined;
 }
 
@@ -68,20 +71,25 @@ export function kindOfAddress(platform: unknown, chatId: unknown): 'direct' | 'g
   const p = clean(platform);
   const c = groupId(p, chatId)?.slice(p.length + 1);
   if (!c) return undefined;
-  if (p === 'telegram') return c.startsWith('-') ? 'group' : /^\d+$/.test(c) ? 'direct' : undefined;
-  if (p === 'slack') return c[0] === 'd' ? 'direct' : c[0] === 'c' || c[0] === 'g' ? 'group' : undefined;
+  if (p === 'telegram' && /^-?\d+$/.test(c)) return c.startsWith('-') ? 'group' : 'direct';
+  if (p === 'slack' && /^[dcg]/.test(c)) return c[0] === 'd' ? 'direct' : 'group';
   if (c.endsWith('@g.us')) return 'group';
-  return undefined;
+  const raw = clean(chatId);
+  return /^(group|channel):/.test(raw.startsWith(`${p}:`) ? raw.slice(p.length + 1) : raw) ? 'group' : undefined;
 }
 
 export interface ParsedKey {
-  /** `main` also stands for the shared `global` session. */
+  /** `main` stands for every session of the agent that names no chat. */
   form: 'group' | 'direct' | 'main' | 'subagent' | 'job' | 'other';
   groupId?: string;
+  platform?: string;
 }
 
+/** The key without the end that a helper run of the host adds to it. */
+export const baseKey = (sessionKey: string): string => sessionKey.trim().replace(/:active-memory:[^:]+$/i, '');
+
 export function parseSessionKey(sessionKey: string): ParsedKey {
-  const key = clean(sessionKey);
+  const key = clean(baseKey(sessionKey));
   if (key === 'global') return { form: 'main' };
   const parts = key.split(':');
   if (parts[0] !== 'agent' || parts.length < 3) return { form: 'other' };
@@ -91,16 +99,21 @@ export function parseSessionKey(sessionKey: string): ParsedKey {
   // Group before direct: a peer id can then only turn memory off.
   const at = rest.findIndex((p) => p === 'group' || p === 'channel');
   if (at >= 0) {
-    return { form: 'group', groupId: at > 0 ? groupId(rest[0], rest.slice(at + 1).join(':')) : undefined };
+    const platform = at > 0 ? rest[0] : undefined;
+    return { form: 'group', platform, groupId: platform ? groupId(platform, rest.slice(at + 1).join(':')) : undefined };
   }
   const old = rest.findIndex((p) => p.endsWith('@g.us') || p.startsWith('guild-'));
   if (old >= 0) {
     const platform = old > 0 ? rest[0] : 'whatsapp';
     const id = rest[old].startsWith('guild-') ? rest[old + 1]?.replace(/^channel-/, '') : rest[old];
-    return { form: 'group', groupId: groupId(platform, id) };
+    return { form: 'group', platform, groupId: groupId(platform, id) };
   }
-  if (rest.includes('direct') || rest.includes('dm')) return { form: 'direct' };
+  // `direct:<peer>`, `<channel>:direct:<peer>`, `<channel>:<account>:direct:<peer>`.
+  if (rest.slice(0, 3).some((p) => p === 'direct' || p === 'dm')) return { form: 'direct' };
   if (rest[0] === 'main' && (rest.length === 1 || rest[1] === 'thread' || rest[1] === 'topic')) {
+    return { form: 'main' };
+  }
+  if (rest[0] === 'explicit' || rest[0] === 'dashboard' || (rest[0] === 'global' && rest.length === 1)) {
     return { form: 'main' };
   }
   return { form: 'other' };
@@ -116,77 +129,97 @@ const off = (reason: string, kind: ChatKind = 'unknown', gid?: string): Decision
 /** Never throws: when something cannot be read, the answer is off. */
 export async function memoryAllowed(turn: TurnContext, lookups: Lookups): Promise<Decision> {
   try {
-    return await decide(turn, lookups, new Set());
+    return await decide(turn, lookups, new Set(), false);
   } catch {
     return off('lookup_failed');
   }
 }
 
-async function decide(turn: TurnContext, lookups: Lookups, seen: Set<string>): Promise<Decision> {
-  const sessionKey = turn.sessionKey?.trim();
+/** The platform an address names itself, as in `telegram:-100`. */
+function addressPlatform(chat: string): string | undefined {
+  const named = /^([a-z0-9_-]+):./.exec(chat)?.[1];
+  return named && !ADDRESS_WORDS.test(`${named}:`) && named !== 'agent' && named !== 'user' ? named : undefined;
+}
+
+/** `related`: the session asked for this turn, or started this session. */
+async function decide(turn: TurnContext, lookups: Lookups, seen: Set<string>, related: boolean): Promise<Decision> {
+  const sessionKey = turn.sessionKey ? baseKey(turn.sessionKey) : '';
   if (!sessionKey) return off('no_session_key');
-  if (seen.has(sessionKey) || seen.size >= MAX_DEPTH) return off('parent_loop');
-  seen.add(sessionKey);
+  const lower = sessionKey.toLowerCase();
+  if (seen.has(lower) || seen.size >= MAX_DEPTH) return off('parent_loop');
+  seen.add(lower);
 
   const key = parseSessionKey(sessionKey);
-  // Nothing tells where a scheduled job was made, so it gets memory only with the owner's switch.
-  const job = key.form === 'job' || turn.trigger === 'cron' || !!turn.jobId;
+  const provider = clean(turn.provider);
+  // Nothing tells where a job was made, so it gets memory only with the owner's switch.
+  const job =
+    key.form === 'job' || turn.trigger === 'cron' || turn.trigger === 'heartbeat' || !!turn.jobId ||
+    EVENT_PROVIDERS.has(provider);
   if (job && !lookups.jobs) return off('scheduled_job');
 
   // Another session asks: that one must be allowed too.
   if (turn.inputProvenance?.kind === 'inter_session') {
-    const source = await decide({ sessionKey: turn.inputProvenance.sourceSessionKey }, lookups, new Set(seen));
-    if (!source.on) return off('asked_by_a_session_without_memory', source.kind, source.groupId);
+    const source = turn.inputProvenance.sourceSessionKey;
+    const from = await decide({ sessionKey: source }, lookups, new Set(seen), true);
+    if (!from.on) return off('asked_by_a_session_without_memory', from.kind, from.groupId);
   }
 
-  const entry = await lookups.entry(sessionKey);
+  const entry = (await lookups.entry(sessionKey)) ?? (lower === sessionKey ? undefined : await lookups.entry(lower));
+  // A session that asked or started something has an entry.
+  if (related && !entry && key.form === 'main') return off('unknown_session');
   const parents = [entry?.spawnedBy, entry?.parentSessionKey].filter((p): p is string => !!p);
   for (const parent of parents) {
-    const from = await decide({ sessionKey: parent }, lookups, new Set(seen));
+    const from = await decide({ sessionKey: parent }, lookups, new Set(seen), true);
     if (!from.on) return off('parent_without_memory', from.kind, from.groupId);
   }
+  if (key.form === 'subagent' && !parents.length) return off('parent_unknown');
 
-  const provider = clean(turn.provider);
   const local = LOCAL_PROVIDERS.has(provider);
-  const allow = (gid: string | undefined): Decision =>
-    gid && lookups.allowed.has(gid)
-      ? { on: true, reason: 'allowed_group', kind: 'group', groupId: gid }
-      : off('group_not_allowed', 'group', gid);
+  const chatProvider = local || EVENT_PROVIDERS.has(provider) ? '' : provider;
+  const entryChannel = clean(entry?.channel);
 
-  if (key.form === 'group') return allow(key.groupId);
-
-  // From here the key names no group. One can still be in this turn or session.
-  const platform = local ? clean(entry?.channel) : provider || clean(entry?.channel);
-  const groups = [...(lookups.groupsInSession?.(sessionKey) ?? [])];
-  const here = groupId(platform, turn.chatId);
-  if (!local && here && (kindOfAddress(platform, turn.chatId) === 'group' || here === groupId(platform, entry?.groupId))) {
+  // Every group that the key, the turn, the entry or a noted message names must be allowed.
+  const groups: Array<string | undefined> = [];
+  if (key.form === 'group') groups.push(key.groupId);
+  const chat = clean(turn.chatId);
+  const platform = chatProvider || addressPlatform(chat) || (local ? '' : entryChannel);
+  const here = chat.startsWith('agent:') ? undefined : groupId(platform, chat);
+  if (here && (kindOfAddress(platform, chat) === 'group' || here === groupId(platform, entry?.groupId))) {
     groups.push(here);
   }
   // `origin` follows each message on 2026.6.11; `chatType` there does not.
   const chatType = clean(entry?.origin?.chatType ?? entry?.chatType);
   const entrySaysGroup = chatType === 'group' || chatType === 'channel' || chatType === 'thread';
-  if (key.form !== 'direct' && !local && entrySaysGroup) {
-    const gid = groupId(platform, entry?.groupId);
-    if (!gid) return off('group_not_allowed', 'group');
-    groups.push(gid);
+  // On a surface of the machine, the main session still says what its last chat was.
+  if (entrySaysGroup && !(local && key.form === 'main')) {
+    groups.push(groupId(entryChannel || key.platform || chatProvider, entry?.groupId));
   }
-  const blocked = groups.find((g) => !lookups.allowed.has(g));
-  if (blocked) return off('group_not_allowed', 'group', blocked);
-  if (groups.length) return { on: true, reason: 'allowed_group', kind: 'group', groupId: groups[0] };
+  groups.push(...lookups.groupsInSession(sessionKey));
+  if (lower !== sessionKey) groups.push(...lookups.groupsInSession(lower));
+  if (groups.some((g) => !g || !lookups.allowed.has(g))) {
+    return off('group_not_allowed', 'group', groups.find((g) => !!g && !lookups.allowed.has(g)));
+  }
 
   const direct: Decision = { on: true, reason: 'direct', kind: 'direct' };
+  const answer: Decision = groups.length
+    ? { on: true, reason: 'allowed_group', kind: 'group', groupId: groups[0] }
+    : direct;
   switch (key.form) {
+    case 'group':
     case 'direct':
-      return direct;
-    case 'job':
-      return { ...direct, reason: 'jobs_allowed' };
+      return answer;
     case 'subagent':
-      return parents.length ? { ...direct, reason: 'parent' } : off('parent_unknown');
-    case 'main':
+      return groups.length ? answer : { ...direct, reason: 'parent' };
+    case 'job':
+      return groups.length ? answer : { ...direct, reason: 'jobs_allowed' };
+    case 'main': {
       // A chat platform that gives no chat type could be a group.
-      return !provider || local || chatType === 'direct' || chatType === 'dm' ? direct : off('no_chat_type');
+      const platformOfChat = chatProvider || (LOCAL_PROVIDERS.has(entryChannel) ? '' : entryChannel);
+      const known = local || !platformOfChat || groups.length > 0 || chatType === 'direct' || chatType === 'dm';
+      return known ? answer : off('no_chat_type');
+    }
     default:
-      if (local) return direct;
+      if (groups.length || local) return answer;
       return parents.length ? { ...direct, reason: 'parent' } : off('unknown_session');
   }
 }
