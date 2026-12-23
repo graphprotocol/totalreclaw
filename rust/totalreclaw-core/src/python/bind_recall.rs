@@ -48,6 +48,29 @@ pub(crate) fn py_format_recall_context(items_json: &str, now_unix: i64) -> Strin
     recall_context::format_recall_context(items_json, now_unix)
 }
 
+/// Escape ``<memories`` and ``</memories`` in one memory string (#924).
+#[pyfunction]
+#[pyo3(name = "neutralize_recall_tags")]
+pub(crate) fn py_neutralize_recall_tags(text: &str) -> String {
+    recall_context::neutralize_recall_tags(text)
+}
+
+/// ``format_recall_context`` wrapped as data, with the wrapper tags escaped in
+/// every item. ``""`` for no items or unreadable JSON (#924).
+#[pyfunction]
+#[pyo3(name = "wrap_recall_context")]
+pub(crate) fn py_wrap_recall_context(items_json: &str, now_unix: i64) -> String {
+    recall_context::wrap_recall_context(items_json, now_unix)
+}
+
+/// The wrapped block plus the store-new-facts reminder line, as MCP's recall
+/// tool returns it. The reminder alone when there is nothing to show (#924).
+#[pyfunction]
+#[pyo3(name = "format_recall_block")]
+pub(crate) fn py_format_recall_block(items_json: &str, now_unix: i64) -> String {
+    recall_context::format_recall_block(items_json, now_unix)
+}
+
 // ---------------------------------------------------------------------------
 // Session segmentation (import Crystal grouping) — #368 core hoist
 // ---------------------------------------------------------------------------
