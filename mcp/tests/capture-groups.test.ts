@@ -174,5 +174,6 @@ it('facts that wait for a write are dropped when their group is blocked', async 
   handle.marks()![file].retryAt = 1;
   await polls(2);
   expect(written).toEqual([]);
-  expect(stored(file)).toEqual({ offset: fs.statSync(file).size, turnsAccum: 0 });
+  expect(stored(file)).toMatchObject({ offset: fs.statSync(file).size, turnsAccum: 0 });
+  expect(stored(file).waiting).toBeUndefined();
 });

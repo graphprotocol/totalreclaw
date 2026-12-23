@@ -241,7 +241,7 @@ describe('a chat file that OpenClaw cuts at the front', () => {
     let lines: string[] = [];
     let seq = 0;
     const event = (type: string, data: object) =>
-      `${JSON.stringify({ type, ts: new Date().toISOString(), sourceSeq: ++seq, data })}\n`;
+      `${JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type, ts: new Date().toISOString(), sourceSeq: ++seq, data })}\n`;
     const read: string[] = [];
     const handle = startTrajectoryPoller(
       {

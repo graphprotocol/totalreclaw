@@ -286,6 +286,8 @@ Only one program at a time reads the OpenClaw session files. The code is `mcp/sr
 
 Known limits: after a crash, another program takes over after 3 minutes, or after 10 minutes when the process id is in use again or the holder ran in another container; up to one poll interval (60 s) of a brand-new chat can be lost. A chat reached under two paths (two containers, a linked home) has two marks. An older MCP server writes the same state file without the lock and can put older marks back while both run.
 
+**Group chats.** Memory works in direct chats. Groups need to be allowed by the owner. The reader asks the plugin's own decision for each message (`skill/plugin/chat-groups/decide.ts`, copied to `mcp/src/chat-groups/`), with the `sessionKey` of its line and the trigger and channel of its run, the session entry from `sessions.json` beside the chat, and `groups.json` in the TotalReclaw folder. A line without a session key is not read. What is not read is passed over: the mark moves, so it is not read on the day a group is allowed. While `sessions.json` cannot be read, the chat waits. A session whose entry ever said group counts as a group. A question from another session and its answer are not read.
+
 ### Session Debrief
 
 | Parameter | Value | Notes |
