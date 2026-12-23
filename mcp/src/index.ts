@@ -2561,7 +2561,7 @@ function sessionFilesNotice(): { session_files: 'none' | 'old'; reason: string }
   const found =
     files.length === 0
       ? 'No OpenClaw session file (.trajectory.jsonl) is on this computer.'
-      : 'No OpenClaw session file (.trajectory.jsonl) has changed in the last 7 days, so chats since then are not captured.';
+      : 'No OpenClaw session file (.trajectory.jsonl) has changed in the last 7 days. If you chatted with OpenClaw since then, those chats were not captured.';
   return {
     session_files: files.length === 0 ? 'none' : 'old',
     reason:

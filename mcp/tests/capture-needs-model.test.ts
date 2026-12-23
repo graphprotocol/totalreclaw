@@ -397,6 +397,7 @@ test('the status says when OpenClaw writes no session files the capture can read
     fs.utimesSync(server.chat, before, before);
     const old = await server.status();
     expect(old.automatic_capture).toMatchObject({ session_files: 'old' });
+    expect(old.formatted).toContain('If you chatted with OpenClaw since then, those chats were not captured.');
     expect(old.formatted).toContain('newer OpenClaw versions (2026.9.2 and later) do not write them');
     expect(old.formatted).toContain('@totalreclaw/totalreclaw');
 
