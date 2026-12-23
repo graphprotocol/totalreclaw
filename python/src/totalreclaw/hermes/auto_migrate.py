@@ -227,6 +227,11 @@ def _move_to_new_name(source: Path, target: Path) -> None:
     os.unlink(source)
 
 
+#: A younger empty ``credentials.json`` may be another program's file that it is
+#: about to write (the MCP server makes the file first).
+_EMPTY_FILE_AGE_S = 10.0
+
+
 def finish_cut_short_migration(creds_path: Path) -> None:
     """Deal with a ``.migrating`` file: put it back when there is no credentials
     file, else keep it as the backup. Never writes over a file. Call it under
@@ -242,8 +247,10 @@ def finish_cut_short_migration(creds_path: Path) -> None:
     except FileExistsError:
         pass
     if creds_path.is_file() and creds_path.stat().st_size == 0:
-        # A kill between the two steps of a move without hard links.
-        os.replace(moving, creds_path)
+        # A kill between the two steps of a move without hard links. A young
+        # one is left for a later start.
+        if time.time() - creds_path.stat().st_mtime >= _EMPTY_FILE_AGE_S:
+            os.replace(moving, creds_path)
         return
     bak = creds_path.parent / f"{creds_path.name}.bak"
     if os.path.lexists(bak):

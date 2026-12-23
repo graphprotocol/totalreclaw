@@ -189,9 +189,12 @@ def credentials_lock(
         try:
             lock.__enter__()
             break
-        except LockBusy:
+        except LockBusy as err:
             if time.monotonic() >= deadline:
-                raise
+                message = f"cannot take the lock {lock_path}: {err}"
+                if wait_s:  # pairing reports only the error type
+                    logger.warning("TotalReclaw: %s", message)
+                raise LockBusy(message) from err
             time.sleep(0.05)
     try:
         yield

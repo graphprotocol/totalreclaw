@@ -372,7 +372,10 @@ def test_a_killed_migration_is_undone_or_finished_at_the_next_start(
 
     assert not (creds.parent / "credentials.json.migrating").exists()
     assert state.is_configured()
-    if step != "backup":
+    if step == "backup":  # finished: the old phrase is in the backup
+        backup = creds.parent / "credentials.json.bak"
+        assert json.loads(backup.read_text()) == {"mnemonic": A}
+    else:
         assert json.loads(creds.read_text()) == {"mnemonic": A}
 
 
@@ -539,8 +542,42 @@ def test_the_phrase_variable_does_not_write_over_another_account(
 def test_an_empty_file_left_by_a_move_without_hard_links_is_replaced(creds):
     os.rename(creds, creds.parent / "credentials.json.migrating")
     creds.touch()
+    moving = creds.parent / "credentials.json.migrating"
 
     am.finish_cut_short_migration(creds)
 
+    # Just made: another program may be about to write it.
+    assert creds.read_bytes() == b"" and moving.exists()
+
+    os.utime(creds, (time.time() - 60,) * 2)
+    am.finish_cut_short_migration(creds)
+
     assert json.loads(creds.read_text()) == {"mnemonic": A}
-    assert not (creds.parent / "credentials.json.migrating").exists()
+    assert not moving.exists()
+
+
+def test_a_start_narrows_a_file_that_others_can_read(creds, fake_client, monkeypatch):
+    from totalreclaw.agent.state import AgentState
+
+    monkeypatch.setenv("TOTALRECLAW_NO_KEYCHAIN", "1")
+    creds.chmod(0o644)
+    before = (creds.read_bytes(), creds.stat().st_ino)
+
+    AgentState()
+
+    assert creds.stat().st_mode & 0o777 == 0o600
+    assert (creds.read_bytes(), creds.stat().st_ino) == before
+
+
+def test_a_lock_that_cannot_be_taken_is_named(creds, caplog):
+    from totalreclaw.credential_provider import credentials_lock
+    from totalreclaw.local_files import LockBusy
+
+    lock = creds.parent / ".credentials.json.lock"
+    lock.unlink(missing_ok=True)
+    lock.mkdir()
+
+    with pytest.raises(LockBusy, match=str(lock.resolve())):
+        with credentials_lock(wait_s=0.1):
+            pass
+    assert str(lock.resolve()) in caplog.text

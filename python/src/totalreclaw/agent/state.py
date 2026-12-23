@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import stat
 import threading
 import time
 import uuid
@@ -249,6 +250,22 @@ def _recover_credentials_file() -> None:
             "TotalReclaw: could not check for a cut-short migration (%s)",
             type(err).__name__,
         )
+
+
+def _narrow_credentials_mode() -> None:
+    """A ``credentials.json`` that others can read goes back to 0600. A start
+    that writes nothing would otherwise leave it as another program made it."""
+    from totalreclaw.credential_provider import get_credential_provider
+
+    path = getattr(get_credential_provider(), "credentials_path", None)
+    if path is None:
+        return
+    try:
+        mode = os.stat(path).st_mode
+        if stat.S_ISREG(mode) and mode & 0o077:
+            os.chmod(path, 0o600)
+    except OSError:
+        pass  # no file, or not ours to change
 
 
 def _move_phrase_to_keychain(path, read_bytes: bytes, mnemonic: str) -> bool:
@@ -518,15 +535,22 @@ class AgentState:
         take long. The file is remembered as it was read, and a later write
         replaces only that (#1065), so a pairing meanwhile is kept and the next
         call reloads it."""
+        if persist:
+            _narrow_credentials_mode()
         self._read_fingerprint = self._credentials_fingerprint()
-        self._read_bytes = _bytes_of_credentials_file()
+        read_bytes = _bytes_of_credentials_file()
         try:
-            self._configure_from_payload(previous_refusal, persist=persist)
+            self._configure_from_payload(
+                previous_refusal, persist=persist, only_if=read_bytes
+            )
         finally:
-            self._read_fingerprint = self._read_bytes = None
+            self._read_fingerprint = None
 
     def _configure_from_payload(
-        self, previous_refusal: Optional[RefusedPhrase], persist: bool
+        self,
+        previous_refusal: Optional[RefusedPhrase],
+        persist: bool,
+        only_if: Optional[bytes] = None,
     ) -> None:
         # cred-3 stage 3 — route credential discovery through the
         # credential-provider abstraction so Hermes can boot against an
@@ -586,7 +610,7 @@ class AgentState:
             if self._refuse_stored_phrase(mnemonic, False, previous_refusal):
                 return
             try:
-                self.configure(mnemonic, persist=persist)
+                self.configure(mnemonic, persist=persist, only_if=only_if)
             except ValueError:
                 if not self._record_unusable_phrase(mnemonic, False, previous_refusal):
                     raise
@@ -705,7 +729,12 @@ class AgentState:
         self.configure_from_bundle(parsed_bundle)
 
     def configure(
-        self, mnemonic: str, *, persist: bool = True, require_save: bool = False
+        self,
+        mnemonic: str,
+        *,
+        persist: bool = True,
+        require_save: bool = False,
+        only_if: Optional[bytes] = None,
     ) -> None:
         """Configure the TotalReclaw client with a mnemonic.
 
@@ -723,7 +752,9 @@ class AgentState:
         read-only reload path). ``require_save=True`` (replace-mode
         pairing) makes a failed ``credentials.json`` write raise
         ``RuntimeError`` BEFORE the in-memory client is switched, so the
-        process never runs on a phrase the file does not hold.
+        process never runs on a phrase the file does not hold. ``only_if``
+        (an automatic start) is the file as it was read: the only write is
+        then the keychain move, and only while the file still holds that.
         """
         from totalreclaw.client import TotalReclaw
         # 2.3.3-rc.1 — single-source-of-truth default URL resolution.
@@ -745,9 +776,6 @@ class AgentState:
 
         provider = get_credential_provider()
 
-        # Set during an automatic start from the file.
-        read_bytes = getattr(self, "_read_bytes", None)
-
         should_preserve_legacy = False
         if provider.mode == "file":
             existing = provider.load()
@@ -764,9 +792,9 @@ class AgentState:
 
         wrote = False
         if not should_preserve_legacy and persist:
-            if provider.mode == "file" and read_bytes is not None:
+            if provider.mode == "file" and only_if is not None:
                 wrote = _move_phrase_to_keychain(
-                    provider.credentials_path, read_bytes, mnemonic
+                    provider.credentials_path, only_if, mnemonic
                 )
             elif provider.mode == "file":
                 # cred-2 (internal#262): keychain-wrap the mnemonic at rest.
