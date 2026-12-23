@@ -145,6 +145,10 @@ def _normalize_value(text: str) -> str:
 _MAX_TRACKED_CONVERSATIONS = 256
 
 
+#: The category of a token that only carries answers (:meth:`Answers.keep`).
+_KEPT_CATEGORY = "carried"
+
+
 class ConfirmationStore:
     """Process-wide store of single-use confirmation tokens for sensitive writes.
 
@@ -210,24 +214,46 @@ class ConfirmationStore:
                 self._tokens.popitem(last=False)
             return token
 
-    def carry(self, token: str, given: Iterable[bytes], conversation_id: Optional[str] = None) -> None:
+    def carry(
+        self,
+        token: str,
+        given: Iterable[bytes],
+        conversation_id: Optional[str] = None,
+        since: Optional[float] = None,
+    ) -> None:
         """Note the answers already given (:func:`approval` keys) on *token*, the
-        next question about the same write. A call has one token field."""
+        next question about the same write. A call has one token field. They
+        count for the token lifetime from *since*, when the first was given."""
         with self._lock:
             self._carried = {t: v for t, v in self._carried.items() if t in self._tokens}
             if token in self._tokens and given:
-                self._carried[token] = (frozenset(given), conversation_id or None)
+                since = self._clock() if since is None else since
+                self._carried[token] = (frozenset(given), conversation_id or None, since)
 
-    def carried(self, token: Optional[str], conversation_id: Optional[str] = None) -> frozenset:
-        """The answers a live *token* carries in this conversation. It consumes
-        nothing: the token's own question still has to redeem it."""
+    def spend(self, given: Iterable[bytes]) -> None:
+        """A write used these answers: no token brings one of them back."""
+        used = frozenset(given)
+        with self._lock:
+            for token, value in list(self._carried.items()):
+                if not value[0] & used:
+                    continue
+                del self._carried[token]
+                if self._tokens.get(token, ("",))[0] == _KEPT_CATEGORY:
+                    del self._tokens[token]
+
+    def carried(
+        self, token: Optional[str], conversation_id: Optional[str] = None
+    ) -> tuple[frozenset, Optional[float]]:
+        """The answers a live *token* carries in this conversation, and since
+        when. It consumes nothing: the token's own question still has to redeem
+        it."""
         with self._lock:
             entry = self._tokens.get(token) if isinstance(token, str) else None
             value = self._carried.get(token) if entry is not None else None
-            if value is None or self._clock() - entry[1] >= CONFIRM_TOKEN_TTL_SECONDS:
-                return frozenset()
-            given, conv = value
-            return given if conv == (conversation_id or None) else frozenset()
+            if value is None or self._clock() - value[2] >= CONFIRM_TOKEN_TTL_SECONDS:
+                return frozenset(), None
+            given, conv, since = value
+            return (given, since) if conv == (conversation_id or None) else (frozenset(), None)
 
     def redeem(
         self,
@@ -312,8 +338,13 @@ class Answers:
         self.token = token if isinstance(token, str) else None
         self.conversation_id = conversation_id
         self.given: set = set()
+        #: When the first of these answers was given.
+        self.since: Optional[float] = None
         for store in [confirmations, *_extra_stores]:
-            self.given |= store.carried(self.token, conversation_id)
+            given, since = store.carried(self.token, conversation_id)
+            self.given |= given
+            if since is not None:
+                self.since = since if self.since is None else min(self.since, since)
 
     def redeem(self, store: ConfirmationStore, category: Optional[str], value: str) -> Optional[str]:
         """``None`` when this question is answered, else the reject reason."""
@@ -323,6 +354,8 @@ class Answers:
         reason = store.redeem(self.token, category, value, self.conversation_id)
         if reason is None:
             self.given.add(key)
+            if self.since is None:
+                self.since = confirmations._clock()
         return reason
 
     def keep(self, result: dict) -> bool:
@@ -330,13 +363,18 @@ class Answers:
         that carries the answers given, so the next call is not asked again."""
         if not self.given:
             return False
-        result["confirm_token"] = confirmations.issue("carried", None, self.conversation_id)
+        result["confirm_token"] = confirmations.issue(_KEPT_CATEGORY, None, self.conversation_id)
         self.carry_to(result["confirm_token"])
         return True
 
     def carry_to(self, token: str) -> None:
         for store in [confirmations, *_extra_stores]:
-            store.carry(token, self.given, self.conversation_id)
+            store.carry(token, self.given, self.conversation_id, self.since)
+
+    def spend(self) -> None:
+        """Call once something was stored, or may have been."""
+        for store in [confirmations, *_extra_stores]:
+            store.spend(self.given)
 
 
 def note_turn_completed(conversation_id: Optional[str] = None) -> None:

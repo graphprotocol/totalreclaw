@@ -430,7 +430,13 @@ async def remember(
                 # In a thread: there it can wait for another process's lock.
                 await asyncio.to_thread(_release_forgotten, client, confirmed_forgotten_ids)
 
-    if not force_write and replaces_id is None and state.manual_remember_is_dup_of_pending(text):
+    # Automatic extraction stores only allowed text, so it never gets this one.
+    if (
+        not force_write
+        and replaces_id is None
+        and pii_result.decision == "allow"
+        and state.manual_remember_is_dup_of_pending(text)
+    ):
         state.increment_suppressed_writes()
         logger.info("totalreclaw_remember suppressed (duplicate of pending auto-extract)")
         return _keep_answers({
@@ -664,6 +670,7 @@ async def remember(
             confidence=1.0,  # explicit remember = highest confidence
             **write_kw,
         )
+        answers.spend()
         record_write(client, fact_id, text, embedding)
         if replaced_ids:
             ledger_for(client).note_copy(replaced_ids, text, fact_id)
@@ -708,6 +715,7 @@ async def remember(
             # #646/#650: the op was sent and its fate is open. The write MAY be
             # stored: remember it in the write ledger so a repeat is blocked,
             # and say so instead of reporting a failure.
+            answers.spend()
             from totalreclaw.write_gate import record_write as _record_write
 
             for fid in e.fact_ids:

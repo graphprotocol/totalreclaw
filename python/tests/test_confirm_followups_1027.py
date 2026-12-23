@@ -78,7 +78,12 @@ def test_a_yes_to_the_request_question_answers_no_other(env):  # noqa: F811
 @pytest.mark.parametrize("why", ["possible_duplicate", "suppressed"])
 def test_a_result_that_stores_nothing_keeps_the_yes(env, why, monkeypatch):  # noqa: F811
     state, client, vault = env
-    _, first = _ask(state, None)
+    # Sensitive text is never "already pending": that case needs another yes.
+    text, args = SECRET_FACT, ARGS
+    if why == "suppressed":
+        text, args = SCUBA, {}
+        client.forget_ledger.record("s1", SCUBA, fake_embedding(SCUBA))
+    _, first = _ask(state, None, args, text)
 
     async def similar(client_, text, emb, mode="explicit", exclude_ids=(), **kw):
         if mode == "exact_only":
@@ -89,10 +94,10 @@ def test_a_result_that_stores_nothing_keeps_the_yes(env, why, monkeypatch):  # n
     if why == "suppressed":
         monkeypatch.setattr(state, "manual_remember_is_dup_of_pending", lambda t: True)
     with patch("totalreclaw.write_gate.check_store", new=similar):
-        _, second = _ask(state, first["confirm_token"])
+        _, second = _ask(state, first["confirm_token"], args, text)
         assert second.get(why), second
-        assert "allow_sensitive" in second["reason"] and _stored(vault) == []
-        question, out = _ask(state, second["confirm_token"], args={**ARGS, "force": True})
+        assert ("allow_sensitive" in second["reason"]) is bool(args) and _stored(vault) == []
+        question, out = _ask(state, second["confirm_token"], {**args, "force": True}, text)
     assert question is None and out["stored"] is True, out
 
 
