@@ -197,6 +197,13 @@ _SLOT_FIELDS = (
 _SLOT_DEFAULTS = {"_extraction_deferred": False, "_extraction_outage_streak": 0, "_last_turn_at": 0.0}
 
 
+def _quiet_seconds(last_activity: float, last_turn_at: float) -> float:
+    """Seconds since the last turn. ``time.monotonic()`` stops while the machine
+    sleeps, so the wall clock counts too when it shows a longer silence."""
+    quiet = time.monotonic() - last_activity
+    return max(quiet, time.time() - last_turn_at) if last_turn_at > 0 else quiet
+
+
 # The drain worker pushes notices from its own thread (#835 review); one
 # process-wide lock covers the quota-warning read-modify-write of every state.
 _QUOTA_LOCK = threading.Lock()
@@ -901,10 +908,7 @@ class AgentState:
         yesterday's date, before today's first turn joins them."""
         if idle_seconds <= 0 or not self._messages or self._last_activity <= 0:
             return False
-        quiet = time.monotonic() - self._last_activity
-        if self._last_turn_at > 0:
-            quiet = max(quiet, time.time() - self._last_turn_at)
-        return quiet >= idle_seconds
+        return _quiet_seconds(self._last_activity, self._last_turn_at) >= idle_seconds
 
     def find_idle_slots(self, idle_seconds: int) -> list[str]:
         """Keys of STASHED conversation slots idle past *idle_seconds* — the
@@ -912,16 +916,15 @@ class AgentState:
 
         The live/active slot is never returned (it's the conversation currently
         being talked to). Returns ``[]`` when *idle_seconds* <= 0 (disabled) or a
-        slot's activity clock was never set. Uses ``time.monotonic()``.
+        slot's activity clock was never set. Time the machine slept counts.
         """
         self._ensure_slot_store()
         if idle_seconds <= 0:
             return []
-        now = time.monotonic()
         idle: list[str] = []
         for key, slot in self._session_slots.items():
             last = slot.get("_last_activity", 0.0) or 0.0
-            if last > 0 and (now - last) >= idle_seconds:
+            if last > 0 and _quiet_seconds(last, slot.get("_last_turn_at", 0.0) or 0.0) >= idle_seconds:
                 idle.append(key)
         return idle
 
@@ -969,7 +972,7 @@ class AgentState:
         the flush time is not when its messages were said."""
         if self._last_turn_at <= 0:
             return None
-        return datetime.fromtimestamp(self._last_turn_at, timezone.utc).isoformat()
+        return datetime.fromtimestamp(self._last_turn_at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     def should_roll_idle_session(self, idle_seconds: int) -> bool:
         """True when the active session has been idle past *idle_seconds*.
@@ -984,7 +987,7 @@ class AgentState:
             return False
         if self._last_activity <= 0:
             return False
-        return (time.monotonic() - self._last_activity) >= idle_seconds
+        return _quiet_seconds(self._last_activity, self._last_turn_at) >= idle_seconds
 
     # Turn tracking
     def reset_turn_counter(self) -> None:

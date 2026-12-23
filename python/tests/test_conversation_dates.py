@@ -224,6 +224,21 @@ def test_messages_from_before_the_machine_slept_get_their_own_day(prompts, clock
     assert morning in second and "appointment three" in second
 
 
+def test_every_idle_check_counts_the_time_the_machine_slept(clock):
+    state = AgentState()
+    state.activate_conversation("other chat")
+    state.note_activity()
+    state.add_message("user", "My dentist is on Friday.")
+    state.activate_conversation("live chat")
+    state.start_session()
+    state.note_activity()
+    state.add_message("user", "I moved to Porto.")
+    checks = lambda: (state.is_idle(3600), state.should_roll_idle_session(3600), state.find_idle_slots(3600))
+    assert checks() == (False, False, [])
+    clock(7200)
+    assert checks() == (True, True, ["other chat"])
+
+
 @pytest.fixture
 def queue(queue_vault, tmp_path, monkeypatch):
     monkeypatch.setattr(pending_drain, "_pending_path", lambda: tmp_path / "pending.jsonl")
