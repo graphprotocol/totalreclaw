@@ -2168,8 +2168,6 @@ async function handleForgetSubgraph(
       // an id that isn't an active fact of this owner.
       let lookup: 'exists' | 'missing' | 'inactive';
       let lookedUpFact: { isActive?: boolean; encryptedBlob?: string | null } | null = null;
-      // The list of this account, also if the account changes while this runs.
-      const list = new AccountForgottenList(() => savedListOf(state));
       const forgetLookup = createForgetLookup({
         owner: state.smartAccountAddress,
         cache: recentWrites,
@@ -2193,7 +2191,9 @@ async function handleForgetSubgraph(
             : {}),
         });
       }
-      // Not active, but forgotten by this process: go on, another forget of the
+      // The list of this account, also if the account changes while this runs.
+      const list = new AccountForgottenList(() => savedListOf(state));
+      // Not active, but forgotten before: go on, another forget of the
       // same id can remove what is left.
       if (lookup !== 'exists' && !mayForget(lookup, list, factId)) {
         // A replaced memory is not active, but the decision log still has it.
