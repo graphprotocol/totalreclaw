@@ -2084,7 +2084,8 @@ async function handleForgetSubgraph(
       // same id can remove what is left.
       if (lookup !== 'exists' && !mayForget(lookup, forgottenList, factId)) {
         // A replaced memory is not active, but the decision log still has it.
-        removeDecisionRows([factId], state.smartAccountAddress);
+        // A missing one is left alone: it may only not be indexed yet.
+        if (lookup === 'inactive') removeDecisionRows({ ids: [factId], owner: state.smartAccountAddress });
         return forgetNotFoundResponse(factId, lookup);
       }
 
@@ -2128,10 +2129,14 @@ async function handleForgetSubgraph(
       if ('response' in result) return result.response;
 
       // The decision log keeps replaced memories: theirs go too (#1020).
-      removeDecisionRows(
-        [...(result.deleted || forgottenList.get(factId) ? [factId] : []), ...result.also_removed],
-        state.smartAccountAddress,
-      );
+      const listed = forgottenList.get(factId);
+      const { unopened } = removeDecisionRows({
+        ids: [...(result.deleted || listed ? [factId] : []), ...result.also_removed],
+        owner: state.smartAccountAddress,
+        text: listed?.text,
+        open: (enc) => decrypt(enc, state.encryptionKey),
+      });
+      if (unopened > 0) console.error(`[forget] ${unopened} decision log rows could not be opened and stay`);
       invalidateMemoryContextCache();
 
       // Read-after-write: poll the subgraph until the fact is no longer

@@ -112,8 +112,11 @@ describe('forget (spec sections 3 and 4)', () => {
 describe('decision log (#1020)', () => {
   test('a forget removes the rows of what it removed', () => {
     const forget = body('handleForgetSubgraph');
-    expect(forget).toContain('removeDecisionRows([factId], state.smartAccountAddress)');
+    expect(forget).toContain(
+      "if (lookup === 'inactive') removeDecisionRows({ ids: [factId], owner: state.smartAccountAddress })",
+    );
     expect(forget).toContain('...result.also_removed');
+    expect(forget).toContain('text: listed?.text');
     expect(forget.indexOf('...result.also_removed')).toBeGreaterThan(forget.indexOf('completeForget('));
   });
 

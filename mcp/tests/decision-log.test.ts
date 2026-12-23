@@ -127,24 +127,102 @@ describe('pin recovery', () => {
 });
 
 describe('removeDecisionRows', () => {
-  it('removes the rows whose loser or winner is named, in either id form', () => {
-    fs.writeFileSync(
-      file,
-      plain('gone', 'x') + plain('y', 'gone') + plain(`${OWNER}:gone`, 'z') + plain('keep', 'also-keep'),
-    );
+  const vector = JSON.parse(
+    fs.readFileSync(path.join(__dirname, '..', '..', 'tests', 'parity', 'fixtures', 'decision-log-v1.json'), 'utf-8'),
+  );
+  const names = (): string[] => {
+    const byLine = new Map(Object.entries(vector.lines).map(([name, line]) => [line, name]));
+    return read().split('\n').filter(Boolean).map((l) => byLine.get(l) as string);
+  };
+  const vectorOpen = (enc: string): string => decrypt(enc, Buffer.from(vector.key_hex, 'hex'));
+  const text = 'I use Neovim as my editor';
 
-    removeDecisionRows(['gone'], OWNER);
+  it('reads the shared vector', () => {
+    expect(vectorOpen(vector.loser_claim_enc)).toBe(vector.claim_json);
+  });
 
-    expect(rows().map((r) => r.existing_claim_id)).toEqual(['keep']);
+  it.each(vector.forget_cases)('$name', (c: any) => {
+    fs.writeFileSync(file, Object.values(vector.lines).map((l) => `${l}\n`).join(''));
+
+    const result = removeDecisionRows({ ids: c.ids, owner: vector.owner, text: c.text ?? undefined, open: vectorOpen });
+
+    expect(names()).toEqual(c.kept);
+    expect(result.unopened).toBe(c.unopened);
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    expect(fs.readdirSync(dir)).toEqual(['decisions.jsonl']);
+  });
+
+  it('forgetting a memory that pin brought back removes the old row', () => {
+    // L was replaced by W; pin brought L back as L2.
+    appendDecisionLog(entry('l', 'w', CLAIM), KEY);
+
+    removeDecisionRows({ ids: ['l2'], text: 'MARKER the old memory', open });
+
+    expect(findLoserClaimInDecisionLog('l', OWNER, open)).toBeNull();
+  });
+
+  it('forgetting the replacement keeps the memory it replaced', () => {
+    appendDecisionLog(entry('l', 'w', CLAIM), KEY);
+
+    removeDecisionRows({ ids: ['w'], text: 'the wrong replacement', open });
+
+    expect(findLoserClaimInDecisionLog('l', OWNER, open)).toBe(CLAIM);
   });
 
   it('leaves the file alone when no row matches', () => {
     fs.writeFileSync(file, plain('a', 'b'));
     const before = fs.statSync(file).ino;
 
-    removeDecisionRows(['other'], OWNER);
+    removeDecisionRows({ ids: ['other'], owner: OWNER });
 
     expect(fs.statSync(file).ino).toBe(before);
+  });
+});
+
+describe('a damaged or unreadable file', () => {
+  it('drops a row that lost its start', () => {
+    fs.writeFileSync(file, `MARKER the old memory","mode":"active"}\n[1]\n${plain('a', 'b')}`);
+
+    sealDecisionLog(KEY);
+
+    expect(read()).not.toContain('MARKER');
+    expect(rows().map((r) => r.existing_claim_id)).toEqual(['a']);
+  });
+
+  it('is not replaced when it cannot be read', () => {
+    fs.writeFileSync(file, plain('a', 'b'));
+    fs.chmodSync(file, 0o000);
+
+    appendDecisionLog(entry('c', 'd'), KEY);
+
+    fs.chmodSync(file, 0o600);
+    expect(read()).toBe(plain('a', 'b'));
+  });
+
+  it('keeps the old file when the new one does not read back', () => {
+    fs.writeFileSync(file, plain('a', 'b'));
+    const real = fs.readFileSync;
+    const spy = jest.spyOn(fs, 'readFileSync').mockImplementation(((p: any, o?: any) =>
+      String(p).includes('.tmp-') ? Buffer.from('cut') : real(p, o)) as typeof fs.readFileSync);
+    try {
+      sealDecisionLog(KEY);
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(read()).toBe(plain('a', 'b'));
+    expect(fs.readdirSync(dir)).toEqual(['decisions.jsonl']);
+  });
+
+  it('keeps a link and encrypts its target', () => {
+    const target = path.join(dir, 'elsewhere.jsonl');
+    fs.writeFileSync(target, plain('a', 'b'));
+    fs.symlinkSync(target, file);
+
+    sealDecisionLog(KEY);
+
+    expect(fs.lstatSync(file).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(target, 'utf-8')).not.toContain('MARKER');
   });
 });
 

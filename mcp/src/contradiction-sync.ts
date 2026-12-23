@@ -196,8 +196,9 @@ export function appendDecisionLog(entry: DecisionLogEntry, encryptionKey?: Buffe
     let existing = '';
     try {
       existing = fs.readFileSync(decisionsLogPath(), 'utf-8');
-    } catch {
-      existing = '';
+    } catch (err) {
+      // Only a missing file is an empty log: rows we cannot read are not replaced.
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return;
     }
     if (encryptionKey) existing = sealDecisionRows(existing, encryptionKey);
     // The memory text goes to disk only encrypted (#1020).
