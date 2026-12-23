@@ -338,12 +338,29 @@ describe('built self-hosted server with a credentials file that is not JSON', ()
   it('returns a fixed message with no part of the file', async () => {
     const credentialsPath = path.join(mockHome, 'self-hosted.json');
     fs.writeFileSync(credentialsPath, 'MARKERVALUE not json');
-    const server = await startServer({
-      TOTALRECLAW_SELF_HOSTED: 'true',
-      TOTALRECLAW_RECOVERY_PHRASE: VALID,
-      TOTALRECLAW_CREDENTIALS_PATH: credentialsPath,
-      TOTALRECLAW_SERVER_URL: 'http://127.0.0.1:9',
-    });
+    // Stands in for a model download that does not end (#980): the client
+    // downloads the embedding model when it starts, and the file has to be
+    // reported without it.
+    const preload = path.join(mockHome, 'no-model.cjs');
+    fs.writeFileSync(
+      preload,
+      `const Module = require('module');
+       const load = Module._load;
+       const never = () => new Promise(() => {});
+       Module._load = function (request, ...rest) {
+         if (request !== '@huggingface/transformers') return load.call(this, request, ...rest);
+         return { AutoTokenizer: { from_pretrained: never }, AutoModel: { from_pretrained: never }, pipeline: never, env: {} };
+       };`,
+    );
+    const server = await startServer(
+      {
+        TOTALRECLAW_SELF_HOSTED: 'true',
+        TOTALRECLAW_RECOVERY_PHRASE: VALID,
+        TOTALRECLAW_CREDENTIALS_PATH: credentialsPath,
+        TOTALRECLAW_SERVER_URL: 'http://127.0.0.1:9',
+      },
+      { preload },
+    );
     try {
       const text = await server.call('totalreclaw_recall', { query: 'anything' });
       expect(text).toContain('is not valid JSON.');
