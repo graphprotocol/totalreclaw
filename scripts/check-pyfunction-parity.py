@@ -25,8 +25,9 @@ This script provides two modes:
      * ``python.rs`` ``#[pymodule]``  -- declarations in ``python.rs`` +
        ``python/bind_*.rs``; registrations (``wrap_pyfunction!``) in ``python.rs``.
      * each external module that self-registers via
-       ``register_python_functions`` (``consolidation.rs``,
-       ``import_parsers.rs``, ``memory_types.rs``, ``smart_import.rs``) --
+       ``register_python_functions`` (``consolidation.rs``, ``import_gate.rs``,
+       ``import_parsers.rs``, ``local_file.rs``, ``memory_types.rs``,
+       ``smart_import.rs``) --
        declarations + registrations both live in that one file.
 
 2. ``check-pyfunction-parity.py --expected-exports`` -- emit the sorted list of
@@ -233,7 +234,9 @@ PYTHON_REG_FILES = ["src/python.rs"]
 # registrations both live in the single named file.
 EXTERNAL_MODULES = [
     "src/consolidation.rs",
+    "src/import_gate.rs",
     "src/import_parsers.rs",
+    "src/local_file.rs",
     "src/memory_types.rs",
     "src/smart_import.rs",
 ]
