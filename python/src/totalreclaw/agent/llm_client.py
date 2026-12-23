@@ -1204,6 +1204,22 @@ def _parse_retry_after(response: "httpx.Response") -> Optional[float]:
         return None
 
 
+def _status_and_code(response: httpx.Response) -> str:
+    """``HTTP <status>``, plus the error code or type from a JSON body. Never
+    the body's text: a provider can quote the prompt, which holds memories."""
+    summary = f"HTTP {response.status_code}"
+    try:
+        body = response.json()
+        error = body.get("error", body)
+        for key in ("code", "type"):
+            value = str(error.get(key) or "")
+            if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", value):
+                return f"{summary} ({key} {value})"
+    except Exception:  # noqa: BLE001 - not JSON, or not the usual shape
+        pass
+    return summary
+
+
 class LLMUpstreamOutageError(RuntimeError):
     """Raised by :func:`chat_completion` when the extraction LLM upstream is
     unreachable after the full retry budget is exhausted.
@@ -1324,7 +1340,7 @@ async def chat_completion(
                 err_body = e.response.text or ""
             except Exception:
                 err_body = ""
-            err_str = f"{e.response.status_code}: {err_body}"
+            err_str = _status_and_code(e.response)
 
             # A pinned Standard (PAYG) endpoint has no rate-limit meaning for
             # 1113: the model is just not covered by the balance. Let the
@@ -1399,8 +1415,7 @@ async def chat_completion(
                 # Non-retryable HTTP error (400/401/403/404/etc.) — propagate
                 # as-is so callers can distinguish config errors from outages.
                 logger.warning(
-                    "LLM call failed (non-retryable HTTP %d): %s",
-                    e.response.status_code, repr(e),
+                    "LLM call failed (non-retryable): %s", err_str,
                 )
                 raise
 
@@ -1408,7 +1423,7 @@ async def chat_completion(
             # we've exhausted attempts / the retry budget.
             if attempt >= _MAX_RETRIES:
                 raise LLMUpstreamOutageError(
-                    f"LLM upstream outage (exhausted {_MAX_RETRIES} attempts): {err_str[:200]}",
+                    f"LLM upstream outage (exhausted {_MAX_RETRIES} attempts): {err_str}",
                     attempts=attempt,
                     last_status=last_status,
                 ) from e
@@ -1425,14 +1440,14 @@ async def chat_completion(
                 if retry_after is not None and retry_after > delay:
                     if retry_after > _RETRY_AFTER_CEILING_S:
                         raise LLMUpstreamOutageError(
-                            f"LLM upstream outage (Retry-After={retry_after:.0f}s exceeds ceiling {_RETRY_AFTER_CEILING_S:.0f}s): {err_str[:200]}",
+                            f"LLM upstream outage (Retry-After={retry_after:.0f}s exceeds ceiling {_RETRY_AFTER_CEILING_S:.0f}s): {err_str}",
                             attempts=attempt,
                             last_status=last_status,
                         ) from e
                     delay = retry_after
             if cumulative_delay_s + delay > budget_s:
                 raise LLMUpstreamOutageError(
-                    f"LLM upstream outage (budget {budget_s:.0f}s exhausted after {attempt} attempts): {err_str[:200]}",
+                    f"LLM upstream outage (budget {budget_s:.0f}s exhausted after {attempt} attempts): {err_str}",
                     attempts=attempt,
                     last_status=last_status,
                 ) from e
@@ -1442,12 +1457,12 @@ async def chat_completion(
             if attempt == 1:
                 logger.warning(
                     "LLM call failed (attempt %d/%d, retrying in %.0fs): %s",
-                    attempt, _MAX_RETRIES, delay, repr(e),
+                    attempt, _MAX_RETRIES, delay, err_str,
                 )
             else:
                 logger.debug(
                     "LLM retry (attempt %d/%d, wait %.0fs): %s",
-                    attempt, _MAX_RETRIES, delay, repr(e),
+                    attempt, _MAX_RETRIES, delay, err_str,
                 )
             await _asyncio.sleep(delay)
             continue
@@ -1486,13 +1501,13 @@ async def chat_completion(
             await _asyncio.sleep(delay)
             continue
         except Exception as e:
-            logger.warning("LLM call failed: %s", repr(e))
+            logger.warning("LLM call failed: %s", type(e).__name__)
             return None
 
     # Fell through the loop with a retryable error on the final attempt —
     # surface structured outage.
     raise LLMUpstreamOutageError(
-        f"LLM upstream outage (exhausted {_MAX_RETRIES} attempts): {repr(last_exc)}",
+        f"LLM upstream outage (exhausted {_MAX_RETRIES} attempts): {type(last_exc).__name__}",
         attempts=_MAX_RETRIES,
         last_status=last_status,
     )

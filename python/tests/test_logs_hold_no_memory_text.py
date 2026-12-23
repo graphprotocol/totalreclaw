@@ -7,9 +7,11 @@ import logging
 import urllib.error
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 from totalreclaw.agent import extraction as ex
+from totalreclaw.agent import lifecycle, llm_client, recall
 from totalreclaw.agent.lifecycle import _process_batch_results, auto_extract
 from totalreclaw.agent.pending_drain import drain_pending
 from totalreclaw.hermes import import_tools, tools
@@ -185,3 +187,68 @@ def test_blocked_redirect_names_the_host_only(allowlist, scheme):
     with pytest.raises(urllib.error.URLError) as err:
         handler.redirect_request(None, None, 302, "Found", {}, url)
     assert "files.example.net" in str(err.value) and SECRET not in str(err.value)
+
+
+def _echo():
+    return RuntimeError(SECRET)
+
+
+def test_window_and_query_embedding_failures(logs):
+    with patch("totalreclaw.embedding.is_model_available_locally", return_value=True), \
+         patch("totalreclaw.embedding.is_model_loaded", return_value=True), \
+         patch("totalreclaw.embedding.get_embedding", side_effect=_echo()):
+        assert lifecycle._embed_extraction_window([{"role": "user", "content": SECRET}]) is None
+        assert recall._embed_query_or_none(SECRET, 5.0) is None
+    assert "window embedding failed" in logs.text and "query embedding skipped" in logs.text
+    _assert_clean(logs)
+
+
+@pytest.mark.parametrize("body, shown", [
+    ({"error": {"code": "content_filter", "message": SECRET}}, "HTTP 400 (code content_filter)"),
+    ({"error": {"type": f"bad {SECRET}"}}, "HTTP 400"),
+    (f"<html>{SECRET}</html>", "HTTP 400"),
+])
+def test_provider_error_body(logs, body, shown):
+    kw = {"json": body} if isinstance(body, dict) else {"text": body}
+
+    async def refuse(*args):
+        response = httpx.Response(400, request=httpx.Request("POST", "http://llm.invalid"), **kw)
+        response.raise_for_status()
+
+    config = ex.LLMConfig(base_url="http://llm.invalid", api_key="k", model="m", api_format="openai")
+    with patch.object(llm_client, "_call_openai", new=refuse), pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(llm_client.chat_completion(config, "s", SECRET))
+    assert shown in logs.text
+    _assert_clean(logs)
+
+
+def test_provider_outage_error_holds_no_body():
+    async def busy(*args):
+        response = httpx.Response(
+            503, request=httpx.Request("POST", "http://llm.invalid"), text=SECRET)
+        response.raise_for_status()
+
+    config = ex.LLMConfig(base_url="http://llm.invalid", api_key="k", model="m", api_format="openai")
+    with patch.object(llm_client, "_call_openai", new=busy), \
+         patch.object(llm_client, "_BACKOFF_DELAYS", [0] * 10), \
+         pytest.raises(llm_client.LLMUpstreamOutageError) as err:
+        asyncio.run(llm_client.chat_completion(config, "s", SECRET))
+    assert "HTTP 503" in str(err.value) and SECRET not in str(err.value)
+
+
+def test_import_errors_and_warnings_name_no_title(logs):
+    from totalreclaw.imports.adapters.chatgpt_adapter import ChatGPTAdapter
+
+    parsed = ChatGPTAdapter().parse(content=json.dumps([{"title": SECRET}]))
+    assert parsed.warnings and SECRET not in " ".join(parsed.warnings)
+
+    async def llm_extract(messages, timestamp, *, enriched_system_prompt=None):
+        raise _echo()
+
+    chunk = ConversationChunk(
+        title=SECRET, messages=[{"role": "user", "text": "hi"}], timestamp="2026-01-15T10:00:00Z")
+    engine = ImportEngine(client=MagicMock(), llm_extract=llm_extract)
+    result = asyncio.run(engine._process_chunk_batch(
+        AdapterParseResult(facts=[], chunks=[chunk], total_messages=1, warnings=[], errors=[]),
+        offset=0, batch_size=1, start_ms=0))
+    assert result.errors and SECRET not in " ".join(result.errors)

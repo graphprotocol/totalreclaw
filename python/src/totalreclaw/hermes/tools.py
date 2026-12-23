@@ -315,7 +315,7 @@ async def remember(
     embedding_ready = False
     confirmed_forgotten_ids: list = []
     if not kwargs.get("_from_mirror"):
-        embedding = _embed_for_remember(text, pii_result)
+        embedding = _embed_for_remember(text)
         embedding_ready = True
         # internal#715: a restatement of a forgotten fact needs the user's
         # confirmation (a token from an earlier turn) before it is stored.
@@ -334,7 +334,7 @@ async def remember(
                 conversation_id=(
                     kwargs.get("session_id") if isinstance(kwargs.get("session_id"), str) else None
                 ),
-                embed_fn=lambda t: _embed_for_remember(t, pii_result),
+                embed_fn=_embed_for_remember,
                 llm_config=_forget_llm_config,
                 confirmed_ids=confirmed_forgotten_ids,
             )
@@ -381,7 +381,7 @@ async def remember(
 
     try:
         if not embedding_ready:
-            embedding = _embed_for_remember(text, pii_result)
+            embedding = _embed_for_remember(text)
 
         from totalreclaw.write_gate import check_store, record_write
 
@@ -697,7 +697,7 @@ async def _settle_pending(client) -> None:
         await res
 
 
-def _embed_for_remember(text: str, pii_result) -> Optional[list]:
+def _embed_for_remember(text: str) -> Optional[list]:
     """Embedding of *text*, or ``None`` when it cannot be computed (the write
     degrades to blind indices only)."""
     try:

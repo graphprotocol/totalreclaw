@@ -712,7 +712,7 @@ class ImportEngine:
                 # NOT recorded as imported (a transient failure must stay
                 # re-importable).
                 self._failed_chunk_indices.add(global_index)
-                errors.append(f"Extraction failed for chunk '{chunk.title}': {repr(res)}")
+                errors.append(f"Extraction failed for chunk {global_index}: {type(res).__name__}")
                 if len(errors) >= 20:
                     # Bailing early leaves the rest of this batch's extractions
                     # unverified — treat them as failed too so their

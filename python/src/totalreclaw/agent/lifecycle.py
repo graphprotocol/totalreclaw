@@ -272,7 +272,7 @@ def _embed_extraction_window(window: list[dict]) -> Optional[list[float]]:
     except Exception as e:
         if is_interpreter_shutdown_error(e):
             raise InterpreterShutdownError(str(e)) from e
-        logger.debug("Dedup context: window embedding failed: %s", e)
+        logger.debug("Dedup context: window embedding failed: %s", type(e).__name__)
         return None
     return list(vector) if vector else None
 
@@ -2438,7 +2438,7 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
             from totalreclaw.embedding import get_embedding
             embedding = get_embedding(text)
         except Exception as e:
-            logger.debug("embed failed for queued fact: %s", e)
+            logger.debug("embed failed for queued fact: %s", type(e).__name__)
         why = _restates_forgotten(text, embedding, ledger)
         if why:
             logger.info("pending store: dropping queued fact: %s", why)
