@@ -97,7 +97,7 @@ pub fn wasm_hash_userop(
 #[wasm_bindgen(js_name = "signUserOp")]
 pub fn wasm_sign_userop(hash_hex: &str, private_key_hex: &str) -> Result<String, JsError> {
     let hash_bytes = hex::decode(hash_hex.trim_start_matches("0x"))
-        .map_err(|e| JsError::new(&format!("Invalid hash hex: {}", e)))?;
+        .map_err(|_| JsError::new("Invalid hash hex"))?;
     let mut hash = [0u8; 32];
     if hash_bytes.len() != 32 {
         return Err(JsError::new(&format!(
@@ -108,7 +108,7 @@ pub fn wasm_sign_userop(hash_hex: &str, private_key_hex: &str) -> Result<String,
     hash.copy_from_slice(&hash_bytes);
 
     let pk_bytes = hex::decode(private_key_hex.trim_start_matches("0x"))
-        .map_err(|e| JsError::new(&format!("Invalid private key hex: {}", e)))?;
+        .map_err(|_| JsError::new("Invalid private key hex"))?;
     let mut pk = [0u8; 32];
     if pk_bytes.len() != 32 {
         return Err(JsError::new(&format!(

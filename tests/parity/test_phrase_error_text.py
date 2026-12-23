@@ -104,3 +104,18 @@ def test_lone_surrogate_in_a_bundle_is_refused_without_the_bundle(name):
     printed = "".join(traceback.format_exception(error))
     assert bundle["signing"]["private_key"] not in printed
     assert bundle["vault"]["encryption_key"] not in printed
+
+
+@pytest.mark.parametrize("argument", ["provisioned_by", "smart_account"])
+def test_bundle_derivation_arguments_are_not_quoted(argument):
+    """A lone surrogate, and a phrase passed in the wrong argument."""
+    for value in (VECTOR + "\udcff", VECTOR):
+        arguments = {"provisioned_by": "test", "smart_account": ACCOUNT, argument: value}
+        with pytest.raises(ValueError) as caught:
+            core.derive_bundle_from_mnemonic(VECTOR, 100, **arguments)
+        error = caught.value
+        assert type(error) is ValueError
+        text = "\n".join(
+            [str(error), repr(error), repr(error.args), "".join(traceback.format_exception(error))]
+        )
+        assert not [w for w in WORDS if w in text]

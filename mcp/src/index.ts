@@ -40,7 +40,7 @@ import {
   invalidateMemoryContextCache,
 } from './resources/index.js';
 import { serveTotalReclawStdio, type createTotalReclawServer } from './server-setup.js';
-import { buildRecallResponse } from './recall-format.js';
+import { buildRecallResponse, recallDate } from './recall-format.js';
 import { createRecallTimer } from './recall-timing.js';
 import {
   createCallToolHandler,
@@ -1703,16 +1703,7 @@ async function handleRecallSubgraph(
 
     if (candidates.length === 0) {
       timer.emit({ candidates: 0, k, outcome: 'empty' });
-      return {
-        content: [{
-          type: 'text',
-          text: JSON.stringify({
-            memories: [],
-            latency_ms: Date.now() - startTime,
-            mode: 'subgraph',
-          }),
-        }],
-      };
+      return buildRecallResponse({ memories: [], latency_ms: Date.now() - startTime, mode: 'subgraph' }, []);
     }
 
     // 5. Decrypt candidates. Surfaces v1 provenance (`source`) when the blob
@@ -1815,9 +1806,7 @@ async function handleRecallSubgraph(
       age_days: r.createdAt
         ? Math.floor((Date.now() / 1000 - r.createdAt) / 86400)
         : 0,
-      date: r.createdAt != null
-        ? subgraphCore.formatMemoryDate(BigInt(r.createdAt))
-        : '',
+      date: recallDate(r.createdAt ?? 0, (unix) => subgraphCore.formatMemoryDate(unix)),
     }));
 
     timer.mark('format');
