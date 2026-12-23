@@ -54,8 +54,25 @@ export function setImportStateDirForTests(dir: string): void {
   IMPORT_STATE_DIR = dir;
 }
 
+/** Letters, digits, `_` and `-`. */
+export function isPlainImportId(importId: unknown): importId is string {
+  return typeof importId === 'string' && /^[A-Za-z0-9_-]+$/.test(importId);
+}
+
+/** Throws for an id that is not plain. */
 export function getImportStatePath(importId: string): string {
+  if (!isPlainImportId(importId)) throw new Error('Invalid import id.');
   return path.join(IMPORT_STATE_DIR, `${importId}.json`);
+}
+
+function ensureStateDir(): void {
+  fs.mkdirSync(IMPORT_STATE_DIR, { recursive: true, mode: 0o700 });
+  // A folder from an older version can be open to other users.
+  try {
+    if (fs.statSync(IMPORT_STATE_DIR).mode & 0o077) fs.chmodSync(IMPORT_STATE_DIR, 0o700);
+  } catch {
+    // Not ours to change. Writing still works, or fails on its own.
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -63,12 +80,12 @@ export function getImportStatePath(importId: string): string {
 // ---------------------------------------------------------------------------
 
 export function writeImportState(state: ImportState): void {
-  fs.mkdirSync(IMPORT_STATE_DIR, { recursive: true });
+  ensureStateDir();
   state.last_updated = new Date().toISOString();
   // Temporary file and rename: a crash never leaves half a file.
   const target = getImportStatePath(state.import_id);
   const tmp = `${target}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf-8');
+  fs.writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600 });
   try {
     fs.renameSync(tmp, target);
   } finally {
@@ -79,7 +96,9 @@ export function writeImportState(state: ImportState): void {
 export function readImportState(importId: string): ImportState | null {
   try {
     const raw = fs.readFileSync(getImportStatePath(importId), 'utf-8');
-    return JSON.parse(raw) as ImportState;
+    const state = JSON.parse(raw) as ImportState | null;
+    // A record that carries another id is not this import.
+    return state?.import_id === importId ? state : null;
   } catch {
     return null;
   }
@@ -89,11 +108,16 @@ export function readImportState(importId: string): ImportState | null {
 // One running copy per import (#970)
 // ---------------------------------------------------------------------------
 // The claim is the file `<id>.claim.<n>` next to the state file. It holds the
-// owner's process id; its modification time is the last refresh. Creating it
-// with 'wx' lets exactly one process win each <n>.
+// owner's process id; its modification time is the last refresh. It is written
+// under another name and then hard linked, so exactly one process wins each <n>
+// and nobody reads a half-written claim.
 
 const CLAIM_REFRESH_MS = 30_000;
 const CLAIM_STALE_MS = 5 * 60_000;
+/** An import that has not moved for this long is no longer refreshed. */
+const CLAIM_IDLE_MS = 60 * 60_000;
+/** A claim without hard links is empty for a moment after it appears. */
+const CLAIM_WRITING_MS = 10_000;
 /** Claim file to the content this process wrote in it. */
 const heldClaims = new Map<string, string>();
 
@@ -110,14 +134,19 @@ export function importFileGone(state: ImportState): boolean {
 export interface ImportClaim {
   /** False once another process has taken the import over. */
   stillMine(): boolean;
+  /** The import moved. */
+  progress(): void;
   release(): void;
 }
 
 /** 'gone' when the file was removed while we read it. */
 function claimState(file: string): 'live' | 'dead' | 'gone' {
   try {
-    if (Date.now() - fs.statSync(file).mtimeMs > CLAIM_STALE_MS) return 'dead';
-    const pid = Number(fs.readFileSync(file, 'utf-8').split(' ')[0]);
+    const age = Date.now() - fs.statSync(file).mtimeMs;
+    if (age > CLAIM_STALE_MS) return 'dead';
+    const content = fs.readFileSync(file, 'utf-8');
+    if (content === '' && age < CLAIM_WRITING_MS) return 'live';
+    const pid = Number(content.split(' ')[0]);
     if (!Number.isInteger(pid) || pid <= 0) return 'dead';
     // A restarted gateway can get its old process id back.
     if (pid === process.pid) return heldClaims.has(file) ? 'live' : 'dead';
@@ -130,9 +159,32 @@ function claimState(file: string): 'live' | 'dead' | 'gone' {
   }
 }
 
+/** False when the claim file exists already. */
+function createClaim(file: string, content: string): boolean {
+  const tmp = path.join(IMPORT_STATE_DIR, `${crypto.randomUUID()}.tmp`);
+  fs.writeFileSync(tmp, content, { flag: 'wx', mode: 0o600 });
+  try {
+    try {
+      fs.linkSync(tmp, file);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code ?? '';
+      if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EACCES'].includes(code)) throw err;
+      // A file system without hard links.
+      fs.writeFileSync(file, content, { flag: 'wx', mode: 0o600 });
+    }
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw err;
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
+
 /** Claim an import. Null when a live copy of it already runs. */
 export function claimImport(importId: string): ImportClaim | null {
-  fs.mkdirSync(IMPORT_STATE_DIR, { recursive: true });
+  getImportStatePath(importId); // plain ids only
+  ensureStateDir();
   const prefix = `${importId}.claim.`;
   const file = (n: number): string => path.join(IMPORT_STATE_DIR, `${prefix}${n}`);
   const numbers = (): number[] =>
@@ -140,10 +192,19 @@ export function claimImport(importId: string): ImportClaim | null {
       .filter((f) => f.startsWith(prefix))
       .map((f) => Number(f.slice(prefix.length)))
       .sort((a, b) => a - b);
+  const read = (n: number): string | null => {
+    try {
+      return fs.readFileSync(file(n), 'utf-8');
+    } catch {
+      return null;
+    }
+  };
   let old = numbers();
   let last = old[old.length - 1] ?? 0;
   // The newest claim can be released while we read it: list again.
+  let seen: string | null = null;
   for (let tries = 0; last; tries++) {
+    seen = read(last);
     const state = claimState(file(last));
     if (state === 'live') return null;
     if (state === 'dead') break;
@@ -162,19 +223,23 @@ export function claimImport(importId: string): ImportClaim | null {
       return false;
     }
   };
-  try {
-    fs.writeFileSync(mine, content, { flag: 'wx' });
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return null;
-    throw err;
+  if (!createClaim(mine, content)) return null;
+  // Only the dead claim that we saw is taken over. If it changed meanwhile,
+  // another copy was here: give ours up.
+  if (last && (read(last) !== seen || claimState(file(last)) !== 'dead')) {
+    fs.rmSync(mine, { force: true });
+    return null;
   }
   for (const n of old) fs.rmSync(file(n), { force: true });
   heldClaims.set(mine, content);
+  let movedAt = Date.now();
   const timer = setInterval(() => {
     if (!isMine()) {
       clearInterval(timer);
       return;
     }
+    // A hung import must become stale.
+    if (Date.now() - movedAt > CLAIM_IDLE_MS) return;
     try {
       const now = new Date();
       fs.utimesSync(mine, now, now);
@@ -187,6 +252,9 @@ export function claimImport(importId: string): ImportClaim | null {
     stillMine: () => {
       const all = numbers();
       return all[all.length - 1] === next && isMine();
+    },
+    progress: () => {
+      movedAt = Date.now();
     },
     release: () => {
       clearInterval(timer);
@@ -223,7 +291,7 @@ export function readMostRecentActiveImport(): ImportState | null {
       try {
         const raw = fs.readFileSync(path.join(IMPORT_STATE_DIR, file), 'utf-8');
         const state = JSON.parse(raw) as ImportState;
-        if (state.status === 'running' || state.status === 'pending') {
+        if (isPlainImportId(state.import_id) && (state.status === 'running' || state.status === 'pending')) {
           if (!mostRecent || state.started_at > mostRecent.started_at) {
             mostRecent = state;
           }
@@ -249,7 +317,8 @@ export function listAllImportStates(): ImportState[] {
     for (const file of files) {
       try {
         const raw = fs.readFileSync(path.join(IMPORT_STATE_DIR, file), 'utf-8');
-        states.push(JSON.parse(raw) as ImportState);
+        const state = JSON.parse(raw) as ImportState;
+        if (isPlainImportId(state.import_id)) states.push(state);
       } catch {
         // skip corrupted
       }
