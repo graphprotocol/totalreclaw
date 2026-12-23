@@ -419,6 +419,7 @@ def test_mirror_remember_suppressed_by_f7_is_not_stored():
 
     client = LaggyClient()
     state = _plugin_state(client)
+    state._extraction_works = True
     with patch.object(state, "manual_remember_is_dup_of_pending", return_value=True):
         assert _mirror_remember(state, {"text": "User lives in Porto"}) is False
     assert client.writes == []
@@ -432,6 +433,7 @@ def test_mirror_remember_suppressed_with_exclude_ids_is_not_stored():
     client = LaggyClient()
     old = client.seed("User is vegetarian")
     state = _plugin_state(client)
+    state._extraction_works = True
     with patch.object(state, "manual_remember_is_dup_of_pending", return_value=True):
         assert _mirror_remember(state, {"text": "User is vegan"}, exclude_ids=[old]) is False
     assert client.forgotten == [] and old in client.facts

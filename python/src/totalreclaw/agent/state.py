@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+from ..chat_groups import all_allowed, allowed_groups, groups_of
 from ..relay import ReadBlockState
 from totalreclaw.phrase_account import (
     DAMAGED_BUNDLE_MESSAGE,
@@ -197,14 +198,13 @@ _SLOT_FIELDS = (
     "_pending_extract_buffer",
     "_extraction_deferred",
     "_extraction_outage_streak",
-    "_chat_group",
+    "_extraction_cut_off_streak",
 )
 
 # Fields added after the slot layout shipped: a slot captured without them
 # restores to these defaults instead of raising KeyError.
-_SLOT_DEFAULTS = {
-    "_extraction_deferred": False, "_extraction_outage_streak": 0, "_last_turn_at": 0.0, "_chat_group": None,
-}
+_SLOT_DEFAULTS = {"_extraction_deferred": False, "_extraction_outage_streak": 0,
+                  "_extraction_cut_off_streak": 0, "_last_turn_at": 0.0}
 
 
 def _quiet_seconds(last_activity: float, last_turn_at: float) -> float:
@@ -278,6 +278,7 @@ class AgentState:
         # Consecutive extraction cycles that hit an LLM upstream outage
         # (internal #604); per slot, 0 when the last cycle was not an outage.
         self._extraction_outage_streak: int = 0
+        self._extraction_cut_off_streak: int = 0
         # Per-conversation session isolation (parallel-chat fix). When the host
         # supplies a per-conversation id every turn (Hermes
         # ``MemoryProvider.sync_turn`` / the per-turn hooks), each conversation
@@ -293,8 +294,6 @@ class AgentState:
         # buffer to suppress duplicates of content the next auto-
         # extraction batch will capture. Bounded to last 10 entries.
         self._pending_extract_buffer: list[dict] = []
-        # The allowed group the live conversation is, None for a direct chat.
-        self._chat_group: Optional[str] = None
         self._suppressed_manual_writes: int = 0
         # #662 — latch for the relay read-pause (episode, kind) last
         # announced in full to the user (via auto-recall or a tool
@@ -872,7 +871,7 @@ class AgentState:
         self._last_turn_at = 0.0
         self._extraction_deferred = False
         self._extraction_outage_streak = 0
-        self._chat_group = None
+        self._extraction_cut_off_streak = 0
 
     def activate_conversation(self, external_id: Optional[str]) -> None:
         """Route the live per-conversation state to the slot for *external_id*.
@@ -1087,17 +1086,41 @@ class AgentState:
         return self._turn_count
 
     # Message buffer
-    def add_message(self, role: str, content: str) -> None:
-        """Add a message to the buffer."""
+    def add_message(self, role: str, content: str, group: Optional[str] = None) -> None:
+        """Add a message to the buffer. ``group`` is the id of the allowed
+        group it comes from; it stays with the message, also in the queue."""
         if content:
-            self._messages.append({"role": role, "content": content})
+            self._messages.append({"role": role, "content": content, **({"group": group} if group else {})})
+
+    def _drop_blocked_messages(self) -> None:
+        """Forget the messages of a group that is no longer allowed. Every
+        reader of the buffer asks this first."""
+        groups = groups_of(self._messages)
+        if not groups or all_allowed(groups):
+            return
+        allowed = allowed_groups()
+
+        def keep(messages: list) -> list:
+            return [m for m in messages if not m.get("group") or m["group"] in allowed]
+
+        done = len(keep(self._messages[:self._last_processed_idx]))
+        kept = keep(self._messages)
+        logger.info(
+            "TotalReclaw: a group is no longer allowed; %d of its messages were dropped",
+            len(self._messages) - len(kept),
+        )
+        self._messages[:] = kept
+        self._last_processed_idx = done
+        self._pending_extract_buffer = []
 
     def get_unprocessed_messages(self) -> list[dict]:
         """Return messages that haven't been processed for extraction."""
+        self._drop_blocked_messages()
         return self._messages[self._last_processed_idx:]
 
     def has_unprocessed_messages(self) -> bool:
         """Return True if there are unprocessed messages."""
+        self._drop_blocked_messages()
         return self._last_processed_idx < len(self._messages)
 
     def mark_messages_processed(self) -> None:
@@ -1106,6 +1129,7 @@ class AgentState:
 
     def get_all_messages(self) -> list[dict]:
         """Return all messages from the session (processed + unprocessed)."""
+        self._drop_blocked_messages()
         return list(self._messages)
 
     def clear_messages(self) -> None:
@@ -1114,6 +1138,7 @@ class AgentState:
         self._last_processed_idx = 0
         self._extraction_deferred = False
         self._extraction_outage_streak = 0
+        self._extraction_cut_off_streak = 0
 
     # ------------------------------------------------------------------
     # 2.4.4rc2 (F7) — pending-auto-extract buffer + suppression API.

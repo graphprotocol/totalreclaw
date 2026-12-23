@@ -14,6 +14,7 @@ a group can never write back an old list of allowed groups.
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import os
@@ -23,7 +24,7 @@ import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -68,10 +69,13 @@ _ADDRESS_WORDS = re.compile(r"^(group|channel|room|conversation|chat):")
 
 def group_id(platform: Any, chat_id: Any) -> Optional[str]:
     """``<platform>:<chat id>``, lower case; ``None`` when a part is missing.
-    The same group gets the same id on every host, so words such as ``group:``
-    in front of the id are removed."""
+    The same group gets the same id on every host: words such as ``group:`` in
+    front of the id are removed, and a topic or thread follows its group. A
+    Discord thread is its own place."""
     p, c = _clean(platform), _clean(chat_id)
     c = _ADDRESS_WORDS.sub("", c.removeprefix(f"{p}:"))
+    if p != "discord":
+        c = re.sub(r":(topic|thread):.*$", "", c)
     return f"{p}:{c}" if p and c else None
 
 
@@ -117,6 +121,39 @@ def classify(platform: Any, chat_type: Any, chat_id: Any) -> Chat:
     if p not in PERSON_PLATFORMS or (p == "slack" and by_id != DIRECT):
         return Chat(UNKNOWN, gid)
     return Chat(DIRECT)
+
+
+def _id_in_key(platform: str, rest: list) -> str:
+    """The chat id at the end of a session key: ``[<workspace>:]<chat id>[:...]``."""
+    if platform == "slack":  # a workspace id (T... or E...) can come first
+        return next((p for p in rest if p[:1] in ("c", "d", "g")), "")
+    if rest and rest[0] in ("group", "channel"):
+        rest = rest[1:]
+    if platform == "discord" and rest[1:2] == ["thread"]:
+        return ":".join(rest[:3])
+    # ``!room:server`` and ``19:abc@thread.v2`` hold a colon.
+    two = platform == "teams" or (rest and rest[0].startswith("!"))
+    return ":".join(rest[:2 if two else 1])
+
+
+def chat_of_key(key: Any, chat_id: Any = None) -> Optional[Chat]:
+    """The chat that a session key names: ``agent:<profile>:<platform>:<type>[:...]``.
+    ``None`` when the key does not tell. *chat_id* is what the host says about
+    the chat; it is used when it stands in the key."""
+    parts = _clean(key).split(":")
+    if len(parts) < 4 or parts[0] != "agent":
+        return None
+    platform, word, rest = parts[2], parts[3], parts[4:]
+    if platform in ("main", "detached", "subagent", "cron"):
+        return None
+    if platform in _DIRECT_TYPES:
+        return Chat(DIRECT)
+    if word.endswith("@g.us"):
+        return classify(platform, GROUP, word)
+    known = _clean(chat_id)
+    if not known or f":{known}:" not in f":{':'.join(rest)}:":
+        known = _id_in_key(platform, rest)
+    return classify(platform, word, known)
 
 
 def _state_dir() -> Path:
@@ -168,6 +205,23 @@ def jobs_allowed() -> bool:
 
 def is_allowed(gid: Optional[str]) -> bool:
     return bool(gid) and gid in allowed_groups()
+
+
+#: The groups whose messages the running extraction or summary reads. What a
+#: retry queue keeps from it carries them (``agent.pending_store``).
+GROUPS_IN_WORK: contextvars.ContextVar = contextvars.ContextVar("totalreclaw_groups_in_work", default=())
+
+
+def groups_of(messages: Iterable[Any]) -> tuple:
+    """The groups these messages come from. A direct chat's message has none."""
+    return tuple(sorted({
+        m["group"] for m in messages if isinstance(m, dict) and isinstance(m.get("group"), str)
+    }))
+
+
+def all_allowed(gids: Any) -> bool:
+    """True when every group in *gids* is allowed now, and when there is none."""
+    return not gids or (isinstance(gids, (list, tuple)) and set(map(str, gids)) <= allowed_groups())
 
 
 def _write_json(path: Path, data: dict) -> None:

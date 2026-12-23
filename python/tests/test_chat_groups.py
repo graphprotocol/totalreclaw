@@ -37,6 +37,21 @@ def test_chat_ids(case):
     assert cg.kind_of_id(case["platform"], case["chat_id"]) == case["kind"]
 
 
+#: In the shared table as soon as the plugin has them too.
+MORE_KEYS = [
+    {"name": "direct key, group peer", "key": "agent:main:telegram:direct:-100", "kind": "group", "group_id": "telegram:-100"},
+    {"name": "discord thread", "key": "agent:main:discord:channel:99:thread:77", "kind": "group", "group_id": "discord:99:thread:77"},
+    {"name": "matrix thread", "key": "agent:main:matrix:channel:!r:s.org:thread:$e", "kind": "group", "group_id": "matrix:!r:s.org"},
+    {"name": "not a session key", "key": "telegram:group:-100:x", "kind": None, "group_id": None},
+]
+
+
+@pytest.mark.parametrize("case", FIXTURE["session_keys"] + MORE_KEYS, ids=lambda c: c["name"])
+def test_session_keys(case):
+    chat = cg.chat_of_key(case["key"])
+    assert ((chat.kind, chat.group_id) if chat else (None, None)) == (case["kind"], case["group_id"])
+
+
 @pytest.mark.parametrize("case", FIXTURE["allowed"], ids=lambda c: c["name"])
 def test_allowed(case, folder):
     if case["file"] is not None:

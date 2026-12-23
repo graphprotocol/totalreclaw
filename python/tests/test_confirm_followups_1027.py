@@ -93,6 +93,7 @@ def test_a_result_that_stores_nothing_keeps_the_yes(env, why, monkeypatch):  # n
 
     if why == "suppressed":
         monkeypatch.setattr(state, "manual_remember_is_dup_of_pending", lambda t: True)
+        state._extraction_works = True
     with patch("totalreclaw.write_gate.check_store", new=similar):
         _, second = _ask(state, first["confirm_token"], args, text)
         assert second.get(why), second
@@ -103,6 +104,7 @@ def test_a_result_that_stores_nothing_keeps_the_yes(env, why, monkeypatch):  # n
 
 def test_an_ordinary_duplicate_result_has_no_token(env):  # noqa: F811
     state, client, vault = env
+    state._extraction_works = True
     with patch.object(state, "manual_remember_is_dup_of_pending", return_value=True):
         out = _remember(state, "User likes jazz")
     assert out["suppressed"] and "confirm_token" not in out, out

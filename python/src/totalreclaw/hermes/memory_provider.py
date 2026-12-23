@@ -665,8 +665,9 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         """
         for name, module, attr in _TOOL_HANDLERS:
             if name == tool_name:
-                if not self._memory_allowed():
-                    return chat_gate.refusal()
+                chat = chat_gate.decide(self._chat)
+                if not chat.allowed:
+                    return chat_gate.refusal(chat)
                 if module == "tools":
                     from . import tools as _mod
                 else:
@@ -850,7 +851,6 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         if not self._state.is_configured() or not self._memory_allowed():
             return ""
 
-        chat_gate.drop_if_blocked(self._state)
         if not self._state.has_unprocessed_messages():
             return ""
 
