@@ -455,8 +455,11 @@ def _state_dir() -> Path:
 
 
 def _whole(text: Any) -> Any:
-    """*text* with half a surrogate pair replaced: it cannot be written."""
-    return text.encode("utf-8", "replace").decode("utf-8") if isinstance(text, str) else text
+    """*text* with half a surrogate pair replaced by U+FFFD, as core does: it
+    cannot be written."""
+    if not isinstance(text, str):
+        return text
+    return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 
 
 def _with_time(entry: dict) -> dict:
@@ -655,7 +658,7 @@ class ForgetLedger:
         entries = self._load()
         if not entries:
             return None
-        return match_forgotten(text, embedding, entries)
+        return match_forgotten(_whole(text), embedding, entries)
 
     def _drop(self, select: Callable[[list[dict]], set]) -> tuple[int, int]:
         """Drop the entries whose ids *select* returns: ``(dropped, total)``.
