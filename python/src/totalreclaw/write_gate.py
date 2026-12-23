@@ -540,6 +540,7 @@ class RecentWriteLedger:
         with self._lock:
             self._entries.pop(fact_id, None)
             self._claimed.discard(fact_id)
+            self._drop_notes(fact_id)  # a replacement must not count on it (#887)
             if fact_id in self._blobs:
                 self._unsent.add(fact_id)
             self._prune(now)

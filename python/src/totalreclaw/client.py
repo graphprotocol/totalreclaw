@@ -1474,7 +1474,7 @@ class TotalReclaw:
             on_lost = self._release_lost_writes
         write = register_writes(ledger_for(self), [{
             "text": text, "fact_type": fact_type, "provenance": provenance,
-            "extra_metadata": extra_metadata,
+            "extra_metadata": extra_metadata, "reasoning": reasoning, "entities": entities,
         }])[0]
         return await store_fact(
             text=text,

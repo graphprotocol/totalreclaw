@@ -676,7 +676,8 @@ def test_945_forget_says_when_the_list_was_not_written(env, monkeypatch):
 
     state, client, vault = env
     monkeypatch.setattr(local_files, "file_lock", _busy_lock)
-    assert "could not be saved" in _forget(state, "f2")["note"]
+    out = _forget(state, "f2")
+    assert out["reason"] == "ledger" and out["complete"] is False, out
 
 
 def test_945_remember_says_when_the_list_was_not_written(env, monkeypatch):
