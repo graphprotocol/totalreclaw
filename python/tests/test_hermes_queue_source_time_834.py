@@ -176,6 +176,17 @@ def test_stale_update_is_skipped_for_a_drained_batch(caplog):
     assert budget.summary().endswith("stale-skipped=1")
 
 
+def test_the_drain_sets_the_time_and_no_second_question_is_asked():
+    """As in production: the time comes from the drain, not from an argument."""
+    newer = _cand("x", "Miso is a short-haired tabby", NEAR, created_at=T + 300)
+    token = lifecycle._FACT_TIME_STAMP.set(_iso(T))
+    try:
+        action, *_, budget = _apply([newer], {"Miso is a short-haired tabby": "UPDATE"}, check="SEPARATE")
+    finally:
+        lifecycle._FACT_TIME_STAMP.reset(token)
+    assert action == "skip" and budget.update_checks == 0
+
+
 def test_live_path_unchanged_without_source_at():
     newer = _cand("x", "Miso is a short-haired tabby", NEAR, created_at=T + 300)
     action, fact, claimed, budget = _apply([newer], {"Miso is a short-haired tabby": "UPDATE"}, None)

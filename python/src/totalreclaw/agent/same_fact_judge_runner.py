@@ -97,8 +97,11 @@ class JudgeBudget:
         #: Supersedes / UPDATE / DELETE the protected-target guard refused
         #: (internal#842). Shown in the summary only when non-zero.
         self.protected_skipped = 0
-        #: Second questions asked (:meth:`reserve_update_check`).
+        #: Second questions asked, and those not asked because the cap or the
+        #: deadline was reached (:meth:`reserve_update_check`). The second one
+        #: is shown in the summary when non-zero.
         self.update_checks = 0
+        self.update_unchecked = 0
         #: Replacements not made because the two facts were separate ones. Shown
         #: in the summary only when non-zero.
         self.kept_both = 0
@@ -125,7 +128,9 @@ class JudgeBudget:
         has its own small cap, so it takes no judge call from a later fact, and
         shares the cycle deadline."""
         timeout = self._time_for_a_call() if self.update_checks < JUDGE_MAX_UPDATE_CHECKS else None
-        if timeout is not None:
+        if timeout is None:
+            self.update_unchecked += 1
+        else:
             self.update_checks += 1
         return timeout
 
@@ -159,6 +164,8 @@ class JudgeBudget:
             line += f" protected={self.protected_skipped}"
         if self.kept_both:
             line += f" kept-both={self.kept_both}"
+        if self.update_unchecked:
+            line += f" unchecked={self.update_unchecked}"
         return line
 
 

@@ -354,6 +354,7 @@ async def test_after_the_last_second_question_the_verdict_stands(judge):
         for _ in range(runner.JUDGE_MAX_UPDATE_CHECKS + 1)
     ]
     assert actions == ["store"] * runner.JUDGE_MAX_UPDATE_CHECKS + ["supersede"]
+    assert budget.summary().endswith(f"kept-both={runner.JUDGE_MAX_UPDATE_CHECKS} unchecked=1")
 
 
 @pytest.mark.asyncio
