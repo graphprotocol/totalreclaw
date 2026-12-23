@@ -150,14 +150,9 @@ tests.push(['what one account forgot is not listed for another', async () => {
   assert.equal(out.not_found, true, JSON.stringify(out));
 }]);
 
-tests.push(['a pin or retype lists what it wrote', async () => {
-  const writes = new RecentWrites();
-  const deps = guardCuration({ owner: OWNER, fetchFactById: async () => null, submitBatch: async () => null }, writes);
-  const row = { id: randomUUID(), timestamp: new Date().toISOString(), encryptedBlob: hex('x'), decayScore: 1 };
-  deps.written!([row as FactPayload]);
-  assert.deepEqual(writes.entriesFor(OWNER).map((r) => r.id), [row.id]);
+tests.push(['pin and retype hand over their rows before they submit', async () => {
   for (const file of ['pin.ts', 'retype-setscope.ts']) {
-    assert.match(readFileSync(new URL(`./${file}`, import.meta.url), 'utf8'), /deps\.written\?\.\(\[tombstonePayload, newPayload\]\)/);
+    assert.match(readFileSync(new URL(`./${file}`, import.meta.url), 'utf8'), /deps\.sending\?\.\(\[tombstonePayload, newPayload\]\);[\s\S]*deps\.submitBatch\(payloads\)/);
   }
 }]);
 
@@ -167,14 +162,25 @@ tests.push(['the message hook counts the turn, the agent run does not', async ()
   assert.equal(source.match(/noteUserTurn/g)?.length, 1);
 }]);
 
-tests.push(['a removed row of a pin or retype is known as removed', async () => {
+tests.push(['the rows of a pin or retype are listed while they are sent and known afterwards', async () => {
   const writes = new RecentWrites();
-  const deps = guardCuration({ owner: OWNER, fetchFactById: async () => 'row', submitBatch: async () => null }, writes);
   const at = new Date().toISOString();
-  deps.written!([
+  let during: string[] = [];
+  const deps = guardCuration({
+    owner: OWNER, fetchFactById: async () => 'row',
+    submitBatch: async (_payloads: Buffer[], beforeSend?: () => void) => {
+      beforeSend?.();
+      during = writes.pendingFor(OWNER).map((r) => r.id);
+      return { success: true };
+    },
+  }, writes);
+  await deps.fetchFactById('old');
+  deps.sending!([
     { id: 'old', timestamp: at, encryptedBlob: '00', decayScore: 0 },
     { id: 'new', timestamp: at, encryptedBlob: hex('x'), decayScore: 1 },
   ] as FactPayload[]);
+  await deps.submitBatch([]);
+  assert.deepEqual(during, ['new']);
   assert.equal(writes.isTombstoned(OWNER, 'old'), true);
   assert.deepEqual(writes.entriesFor(OWNER).map((r) => r.id), ['new']);
   await assert.rejects(deps.fetchFactById('old') as Promise<unknown>, /forgotten or replaced/);
@@ -190,7 +196,7 @@ tests.push(['a pin or retype does not write a forgotten text back', async () => 
     owner: OWNER,
     encryptBlob: hex,
     fetchFactById: async () => 'row',
-    submitBatch: async () => { sent++; return null; },
+    submitBatch: async () => { sent++; return { success: true }; },
   }, new RecentWrites(), list);
   deps.encryptBlob!(JSON.stringify({ id: 'n', text: SCUBA, type: 'claim' }));
   await assert.rejects(deps.submitBatch([]) as Promise<unknown>, /forgotten or replaced/);
@@ -208,6 +214,25 @@ tests.push(['a pin or retype checks the saved list too', async () => {
   }, new RecentWrites(), saved);
   deps.encryptBlob!(JSON.stringify({ id: 'n', text: SCUBA, type: 'claim' }));
   await assert.rejects(deps.submitBatch([]) as Promise<unknown>, /forgotten or replaced/);
+}]);
+
+tests.push(['a pin or retype checks the list at the send', async () => {
+  const saved = new ForgottenList();
+  let sent = 0;
+  const deps = guardCuration({
+    owner: OWNER,
+    encryptBlob: hex,
+    fetchFactById: async () => 'row',
+    submitBatch: async (_payloads: Buffer[], beforeSend?: () => void) => {
+      saved.add({ id: 'x', text: SCUBA });
+      beforeSend?.();
+      sent++;
+      return null;
+    },
+  }, new RecentWrites(), saved);
+  deps.encryptBlob!(JSON.stringify({ id: 'n', text: SCUBA, type: 'claim' }));
+  await assert.rejects(deps.submitBatch([]) as Promise<unknown>, /forgotten or replaced/);
+  assert.equal(sent, 0);
 }]);
 
 tests.push(['a yes counts only after a later message of the same speaker', async () => {

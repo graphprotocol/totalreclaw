@@ -7,7 +7,7 @@
 import { createRequire } from 'node:module';
 import { removeDecisionRows } from '../contradiction/contradiction-sync.js';
 import { copiesForgotten, ForgottenList, mayForget, type GuardCore } from '../forget/guard.js';
-import { RecentWrites, recordSubmittedPayloads } from '../forget/recent-writes.js';
+import { RecentWrites, recordSubmittedPayloads, submitTracked, TOMBSTONE_BLOB_HEX } from '../forget/recent-writes.js';
 import { submitOutcome } from '../forget/submit-outcome.js';
 import { completeForget, createSerial, type SweepCore, type SweepCrypto, type VaultRow } from '../forget/sweep.js';
 import { pinConfirmations } from './pin-confirm.js';
@@ -64,24 +64,20 @@ const GONE = 'This memory was forgotten or replaced. Nothing was changed.';
 export function guardCuration<D extends {
   owner: string;
   fetchFactById(id: string): Promise<unknown>;
-  submitBatch(payloads: Buffer[]): Promise<unknown>;
+  submitBatch(payloads: Buffer[], beforeSend?: () => void): Promise<unknown>;
   encryptBlob?(plaintext: string): string;
-}>(deps: D, writes = recentWrites, saved: ForgottenList | null = null): D & { written?(rows: FactPayload[]): void } {
+}>(deps: D, writes = recentWrites, saved: ForgottenList | null = null): D & { sending?(rows: FactPayload[]): void } {
   let target = '';
   let copy = ''; // the text of the new row
+  let rows: FactPayload[] = [];
   const encrypt = deps.encryptBlob;
   const check = () => {
     if (writes.isRemoving(deps.owner, target) || writes.isTombstoned(deps.owner, target)) throw new Error(GONE);
   };
   return {
     ...deps,
-    // A forget must see the new row, and the removal, before the subgraph does.
-    written: (rows: FactPayload[]) => {
-      for (const row of rows) {
-        if (row.decayScore === 0) writes.recordTombstone(deps.owner, row.id);
-        else recordSubmittedPayloads(writes, deps.owner, [row], { success: true });
-      }
-    },
+    // A forget must see the new row while it is sent, and the removal before the subgraph does.
+    sending: (next: FactPayload[]) => { rows = next; },
     ...(encrypt
       ? { encryptBlob: (plaintext: string) => { copy = plaintext; return encrypt(plaintext); } }
       : {}),
@@ -90,12 +86,17 @@ export function guardCuration<D extends {
       check();
       return deps.fetchFactById(id);
     },
-    submitBatch: async (payloads: Buffer[]) => {
-      check();
-      const forgotten = saved?.entries() ?? [];
-      if (copy && copiesForgotten(guardCore(), copy, forgotten)) throw new Error(GONE);
-      return deps.submitBatch(payloads);
-    },
+    submitBatch: async (payloads: Buffer[]) =>
+      // Checked here and again right before the send.
+      submitTracked({
+        cache: writes,
+        owner: deps.owner,
+        replaces: target,
+        records: rows.map((r) => (r.decayScore === 0 ? { ...r, encryptedBlob: TOMBSTONE_BLOB_HEX } : r)),
+        outcome: submitOutcome,
+        blocked: () => !!copy && copiesForgotten(guardCore(), copy, saved?.entries() ?? []),
+        submit: (beforeSend) => deps.submitBatch(payloads, beforeSend) as Promise<{ success: boolean }>,
+      }),
   };
 }
 

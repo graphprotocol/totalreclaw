@@ -568,6 +568,17 @@ def test_a_filter_that_fails_on_the_joined_summary_is_not_a_pass(monkeypatch) ->
     assert (result.decision, result.category) == ("flag", pii.FILTER_ERROR_CATEGORY)
 
 
+def test_a_merely_flagged_joined_summary_is_stored(monkeypatch) -> None:
+    def fake(text: str) -> pii.PiiResult:
+        if "alpha" in text and "beta" in text:
+            return pii.PiiResult(decision="flag", category="government_id")
+        return pii.PiiResult(decision="allow")
+
+    monkeypatch.setattr(pii, "check", fake)
+    result, meta = pii.screen_summary("alpha", {"lessons": ["beta"]})
+    assert result.is_allow and meta == {"lessons": ["beta"]}
+
+
 def test_a_filter_that_fails_on_one_entry_drops_that_entry(monkeypatch) -> None:
     def fake(text: str) -> pii.PiiResult:
         if "boom" in text:
@@ -631,6 +642,19 @@ class TestImportDropsSensitive:
         meta = client.remember.call_args.kwargs["extra_metadata"]
         assert meta == {**kept["extra_metadata"], "topics_discussed": ["travel"]}
         assert len(kept["extra_metadata"]["topics_discussed"]) == 3, "the input is not changed"
+
+    async def test_an_imported_summary_is_read_together_with_its_entries(self) -> None:
+        from totalreclaw.import_engine import ImportEngine
+
+        client = _import_client()
+        # An imported Crystal: the title is the text, the narrative a single field.
+        split = {"text": "Trip to Porto", "importance": 8, "fact_type": "summary", "extra_metadata": {
+            "subtype": "session_crystal", "session_title": "Trip to Porto",
+            "session_summary": "User reset the door PIN code", "topics_discussed": ["4821"],
+        }}
+        stored, _, dropped, _ = await ImportEngine(client=client)._store_facts_chunked([split])
+        assert (stored, dropped) == (0, 1)
+        client.remember.assert_not_called()
 
     async def test_chunk_extraction_path_drops_card_fact(self, caplog) -> None:
         from tests.test_import_crystals import _GEMINI_ONE_CONVO
