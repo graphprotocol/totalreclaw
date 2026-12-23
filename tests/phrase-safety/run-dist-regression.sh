@@ -105,4 +105,20 @@ mkdir -p "$WORK/repo/skill/plugin/dist/subgraph"
 printf '%s\n%s\n' "$ALLOWED" "$ALLOWED" > "$WORK/repo/$ALLOWED_FILE"
 expect 1 true "an allowed line used more often than counted fails"
 
+tree
+printf '%s\n' '/* a */ return { mnemonic: phrase };' > "$WORK/repo/client/dist/tool.js"
+expect 1 true "code after a closed comment is checked"
+
+tree
+printf '%s\n' ' * a */ return { mnemonic: phrase };' > "$WORK/repo/client/dist/tool.js"
+expect 1 true "code after the last line of a comment is checked"
+
+tree
+printf '%s\n' '/* a */ /* b */ return { mnemonic: phrase };' > "$WORK/repo/client/dist/tool.js"
+expect 1 true "code after two closed comments is checked"
+
+tree
+printf '%s\n' '/** mnemonic: the phrase */' '/* mnemonic: a */ // mnemonic: b' ' * mnemonic: c' '/* mnemonic: d */ const ok = 1;' > "$WORK/repo/client/dist/tool.js"
+expect 0 true "a match inside a comment passes"
+
 [[ "$failures" == 0 ]] || exit 1

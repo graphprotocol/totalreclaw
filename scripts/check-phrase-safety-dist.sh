@@ -135,6 +135,25 @@ dist_files() {
     find -L "$1" -type f \( -name '*.js' -o -name '*.mjs' -o -name '*.cjs' \)
 }
 
+# Sets `code` to what a line holds besides the comments it starts with.
+code_part() {
+    code="$1"
+    while true; do
+        case "$code" in
+            "//"*) code="" ;;
+            "/*"*|"*"*)
+                if [[ "$code" == *"*/"* ]]; then
+                    code="${code#*\*/}"
+                    code="${code#"${code%%[![:space:]]*}"}"
+                    continue
+                fi
+                code=""
+                ;;
+        esac
+        return 0
+    done
+}
+
 # matches <file> <pattern>...: `line:content` of every matching line that is
 # more than a comment. -a reads a file with a NUL byte as text. Returns 2 when
 # grep could not look.
@@ -148,9 +167,15 @@ matches() {
     while IFS= read -r hit; do
         [[ -n "$hit" ]] || continue
         stripped="$(echo "${hit#*:}" | sed -e 's/^[[:space:]]*//')"
-        case "$stripped" in
-            "//"*|"/*"*|"*"*) continue ;;
-        esac
+        code_part "$stripped"
+        [[ -n "$code" ]] || continue
+        if [[ "$code" != "$stripped" ]]; then
+            # The match must be in the code, not in the comment before it.
+            rc=0
+            grep -aqE "${args[@]}" <<< "$code" || rc=$?
+            [[ "$rc" -le 1 ]] || return 2
+            [[ "$rc" == 0 ]] || continue
+        fi
         echo "${hit%%:*}:$stripped"
     done <<< "$out"
 }
