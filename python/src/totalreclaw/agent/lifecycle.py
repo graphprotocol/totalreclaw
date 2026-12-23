@@ -14,6 +14,7 @@ closed" bug).
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import contextvars
 import logging
@@ -44,6 +45,9 @@ from .same_fact_judge_runner import (
     judge_forget_by_parts,
     judge_forget_decision,
     judge_write_decision,
+)
+from .pin_check import (
+    PIN_CHECK_CYCLE_BUDGET_S, PIN_CHECK_MIN_REMAINING_S, PIN_CHECK_TIMEOUT_S, llm_parts_against_pin,
 )
 from .pin_guard import apply_pin_guard, fail_closed_actions
 from .debrief import Crystal, generate_crystal
@@ -2852,6 +2856,84 @@ def _scrub_crystal(crystal, ledger: Optional[ForgetLedger]):
     return crystal
 
 
+#: Pinned facts a session Crystal is checked against, the closest first.
+CRYSTAL_PIN_MAX_FACTS = 3
+#: A pinned fact further away than this is about something else.
+CRYSTAL_PIN_MIN_COSINE = 0.5
+
+
+def _drop_pin_conflicts(crystal, client, llm_config):
+    """Remove the parts of a session Crystal that go against a pinned fact.
+
+    A pin wins over automatic memory. Extracted facts are checked in
+    ``detect_and_resolve_contradictions``; the Crystal is written from the whole
+    conversation, so it can turn "maybe we move back" into a decision. One
+    question per pinned fact, asked twice at most. Returns the Crystal, or
+    ``None`` when its narrative has nothing left or the question got no answer.
+    When the vault cannot be read the Crystal is kept, like a fact.
+    """
+    from totalreclaw.embedding import get_embedding
+
+    names = ("key_outcomes", "open_threads", "lessons")
+    parts = [(None, x) for x in _SENTENCE_SPLIT.split(crystal.narrative.strip()) if x]
+    parts += [(n, x) for n in names for x in getattr(crystal, n, None) or []]
+    texts = [x for _, x in parts]
+    try:
+        embedding = get_embedding(crystal.narrative)
+        found = run_sync(client.recall(" ".join(texts)[:1000], query_embedding=embedding, top_k=20))
+        pins = [r for r in found or [] if getattr(r, "pinned", False) is True and r.text]
+        if not pins:
+            return crystal
+        vectors = [embedding] + [get_embedding(x) for x in texts]
+    except InterpreterShutdownError:
+        raise
+    except Exception as e:
+        if is_interpreter_shutdown_error(e):
+            raise InterpreterShutdownError(str(e)) from e
+        logger.info("Session Crystal: pinned facts not checked (%s)", type(e).__name__)
+        return crystal
+
+    def _closeness(pin) -> float:
+        # A pin without a vector is asked about rather than skipped.
+        return max((c for c in (_cosine_or_none(v, pin.embedding) for v in vectors) if c is not None), default=1.0)
+
+    ranked = sorted(((_closeness(p), p) for p in pins), key=lambda x: -x[0])
+    close = [p for c, p in ranked if c >= CRYSTAL_PIN_MIN_COSINE][:CRYSTAL_PIN_MAX_FACTS]
+
+    async def _ask() -> list:
+        deadline = time.monotonic() + PIN_CHECK_CYCLE_BUDGET_S
+
+        async def one(pin):
+            for _ in range(2):
+                left = deadline - time.monotonic()
+                if left < PIN_CHECK_MIN_REMAINING_S:
+                    break
+                hit = await llm_parts_against_pin(
+                    llm_config, pin.text, texts, timeout=min(PIN_CHECK_TIMEOUT_S, left)
+                )
+                if hit is not None:
+                    return hit
+            return None
+
+        return await asyncio.gather(*(one(p) for p in close))
+
+    against: set[int] = set()
+    for pin, hit in zip(close, run_sync(_ask())):
+        if hit is None:
+            logger.info("Session Crystal not stored: no answer about pinned fact %s", pin.id)
+            return None
+        if hit:
+            logger.info("Session Crystal: dropped %d part(s) against pinned fact %s", len(hit), pin.id)
+        against |= hit
+    if not against:
+        return crystal
+    kept = [part for i, part in enumerate(parts) if i not in against]
+    for name in names:
+        setattr(crystal, name, [x for n, x in kept if n == name])
+    crystal.narrative = " ".join(x for n, x in kept if n is None)
+    return crystal if crystal.narrative else None
+
+
 def _is_session_crystal(fact: dict) -> bool:
     meta = fact.get("extra_metadata")
     return isinstance(meta, dict) and meta.get("subtype") == "session_crystal"
@@ -2910,8 +2992,8 @@ def session_debrief(
             against this run's possibly smaller fact list.
         session_id: tag the Crystal with this (original) session id instead of
             the active session's.
-        skip_reasons: collects why the Crystal was not stored (``sensitive`` or
-            ``forgotten``), for a caller that tells the user.
+        skip_reasons: collects why the Crystal was not stored (``sensitive``,
+            ``forgotten`` or ``pinned``), for a caller that tells the user.
         said_at: ISO 8601 time the messages were said, for a deferred Crystal.
             ``None`` (the live path) uses the time of the last turn.
 
@@ -2966,6 +3048,10 @@ def session_debrief(
             crystal = _scrub_crystal(crystal, _forget_ledger(client))
             if crystal is None and skip_reasons is not None:
                 skip_reasons.append("forgotten")
+        if crystal:
+            crystal = _drop_pin_conflicts(crystal, client, detect_llm_config())
+            if crystal is None and skip_reasons is not None:
+                skip_reasons.append("pinned")
         if crystal:
             # Tag the Crystal with the active conversation's session_id so it
             # groups with the same conversation's atomic facts in a vault reader

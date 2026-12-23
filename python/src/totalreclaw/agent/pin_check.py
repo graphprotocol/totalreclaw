@@ -114,3 +114,71 @@ async def llm_confirms_pin_conflict(
         logger.debug("Pin conflict check failed (%s)", type(exc).__name__)
         return None
     return _parse_answer(response)
+
+
+# ---------------------------------------------------------------------------
+# Session summaries: which parts go against a pinned fact?
+# ---------------------------------------------------------------------------
+
+PIN_PARTS_SYSTEM_PROMPT = (
+    "You check a session summary against one statement from the same user's memory. PINNED is a "
+    "decision the user locked. PARTS are numbered statements of the summary. A part is in conflict "
+    "only if it says or clearly implies that PINNED is no longer true: it reverses, replaces, "
+    "cancels or contradicts it. A part is not in conflict if it agrees with PINNED, adds detail to "
+    "it, is about a different subject, only mentions the same names, or says the user only thought "
+    'about a change. Reply with JSON only: {"conflicts": [numbers]}, or {"conflicts": []} for none.'
+)
+
+
+def _parse_parts(resp: object, count: int) -> Optional[set[int]]:
+    """0-based indexes from ``{"conflicts": [1, 3]}``; ``None`` for any other reply."""
+    if not isinstance(resp, str):
+        return None
+    text = re.sub(r"^```[A-Za-z0-9_-]*\s*|\s*```$", "", resp.strip()).strip()
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    numbers = data.get("conflicts") if isinstance(data, dict) else None
+    if not isinstance(numbers, list):
+        return None
+    found = set()
+    for n in numbers:
+        if isinstance(n, str) and n.strip().isdigit():
+            n = int(n)
+        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= count:
+            return None
+        found.add(n - 1)
+    return found
+
+
+async def llm_parts_against_pin(
+    llm_config: Optional[LLMConfig],
+    pinned_text: str,
+    parts: list[str],
+    timeout: float = PIN_CHECK_TIMEOUT_S,
+) -> Optional[set[int]]:
+    """Indexes of the *parts* that say *pinned_text* is no longer true.
+
+    ``None`` when there is no clear answer. Never logs either text. Raises
+    :class:`InterpreterShutdownError` only for interpreter shutdown.
+    """
+    if llm_config is None or not parts:
+        return None
+    lines = "\n".join(f"{i}. {' '.join(p.split())}" for i, p in enumerate(parts, 1))
+    try:
+        response, _used = await asyncio.wait_for(
+            complete_with_extraction_fallback(
+                llm_config,
+                PIN_PARTS_SYSTEM_PROMPT,
+                f"PINNED: {' '.join(pinned_text.split())}\nPARTS:\n{lines}",
+                completion=chat_completion,
+            ),
+            timeout,
+        )
+    except Exception as exc:
+        if is_interpreter_shutdown_error(exc):
+            raise InterpreterShutdownError(str(exc)) from exc
+        logger.debug("Pin check of a summary failed (%s)", type(exc).__name__)
+        return None
+    return _parse_parts(response, len(parts))

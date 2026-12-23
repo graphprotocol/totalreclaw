@@ -54,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A session summary no longer goes against a pinned memory.** Extracted facts were checked against pinned memories, but the summary written at the end of a session was not, so "maybe we move analytics back" could be saved as a decision and recalled as one. The parts that contradict a pinned memory are now dropped. If that leaves nothing, or the check gets no answer, no summary is stored for the session.
 - **A save that did not get an answer is checked against the forgotten list before it is sent again (#934).**
 - **A forget also removes the memory from the local decision log (#1020)**, also for a memory that was already replaced.
 - **More forget fixes (#934).** A memory that ends in half an emoji can be forgotten. One unreadable entry in the forgotten list no longer switches the check off for the others. A summary that is still being saved is not reported as "not found" by a second forget. The answer never names the forgotten text as "not stored", lists each memory once, and says how many old entries a full forgotten list (500) drops.
