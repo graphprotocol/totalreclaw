@@ -18,12 +18,13 @@ import type { ExtractedFact } from '../extraction/extractor.js';
 const requireWasm = createRequire(import.meta.url);
 export const guardCore = () => requireWasm('@totalreclaw/core') as GuardCore;
 
+/** The address that names an account's list. */
+export const accountAddress = (phrase: string): string =>
+  (requireWasm('@totalreclaw/core') as { deriveEoa(m: string): { address: string } }).deriveEoa(phrase).address;
+
 /** The account's saved list. Hermes on the same machine uses the same file. */
-export function forgottenListFor(dir: string, mnemonic: string, encryptionKey: Buffer): SharedForgottenList {
-  const eoa = (requireWasm('@totalreclaw/core') as { deriveEoa(m: string): { address: string } })
-    .deriveEoa(mnemonic).address;
-  return sharedForgottenList(dir, eoa, encryptionKey);
-}
+export const forgottenListFor = (dir: string, account: string, encryptionKey: Buffer): SharedForgottenList =>
+  sharedForgottenList(dir, account, encryptionKey);
 
 /** Without the vectors, for checks that compare no vector: far cheaper for core to read. */
 const words = (entries: ForgottenEntry[]) => entries.map(({ embedding: _, ...e }) => e);

@@ -51,7 +51,7 @@ globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
 }) as typeof fetch;
 
 const { deriveKeys } = await import('../crypto/crypto.js');
-const { forgottenListFor } = await import('./forget-write-guard.js');
+const { accountAddress, forgottenListFor } = await import('./forget-write-guard.js');
 const { default: plugin } = await import('../index.js');
 
 interface Tool { name: string; execute: (id: string, params: unknown) => Promise<unknown> }
@@ -89,7 +89,7 @@ await check('memory_save sends when nothing was forgotten', async () => {
 
 await check('a forget between the check and the send stops the write', async () => {
   const { encryptionKey } = deriveKeys(process.env.TOTALRECLAW_RECOVERY_PHRASE!);
-  const list = forgottenListFor(home, process.env.TOTALRECLAW_RECOVERY_PHRASE!, encryptionKey);
+  const list = forgottenListFor(home, accountAddress(process.env.TOTALRECLAW_RECOVERY_PHRASE!), encryptionKey);
   onSponsor = () => list.add({ id: 'gone', text: FACT });
   const out = await run(FACT);
   assert.equal(list.size, 1);

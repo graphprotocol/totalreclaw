@@ -176,7 +176,7 @@ import { recallBlock, digestBlock } from './memory/recall-block.js';
 import { buildNativeStore } from './memory/native-store.js';
 import { buildNativeCurate } from './memory/curation-runtime.js';
 import { buildNativeForget } from './memory/forget-runtime.js';
-import { digestStop, forgottenListFor, forgottenRows, guardedStore, sendGuarded, writeGuard } from './memory/forget-write-guard.js';
+import { accountAddress, digestStop, forgottenListFor, forgottenRows, guardedStore, sendGuarded, writeGuard } from './memory/forget-write-guard.js';
 import { pinConfirmations } from './memory/pin-confirm.js';
 import { CONFIG, openclawDirs, setRecoveryPhraseOverride } from './config.js';
 import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.js';
@@ -295,7 +295,7 @@ const CREDENTIALS_PATH = CONFIG.credentialsPath;
 /** The saved list of forgotten facts, once the account is known (#934). */
 const forgottenList = () =>
   encryptionKey && CONFIG.recoveryPhrase
-    ? forgottenListFor(nodePath.dirname(CREDENTIALS_PATH), CONFIG.recoveryPhrase, encryptionKey)
+    ? forgottenListFor(nodePath.dirname(CREDENTIALS_PATH), accountAddress(CONFIG.recoveryPhrase), encryptionKey)
     : null;
 
 // ---------------------------------------------------------------------------

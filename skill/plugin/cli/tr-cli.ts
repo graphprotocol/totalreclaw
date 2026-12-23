@@ -83,7 +83,7 @@ import { sealDecisionLog } from '../contradiction/contradiction-sync.js';
 import { buildForgetDeps } from '../memory/forget-deps.js';
 import { RecentWrites } from '../forget/recent-writes.js';
 import { reportForget } from './forget-report.js';
-import { forgottenListFor, guardCore } from '../memory/forget-write-guard.js';
+import { accountAddress, forgottenListFor, guardCore } from '../memory/forget-write-guard.js';
 import type { SharedForgottenList } from '../memory/forget-ledger.js';
 import { checkWrite } from '../forget/guard.js';
 import { validateRetypeArgs, validateSetScopeArgs } from '../memory/retype-setscope.js';
@@ -305,7 +305,7 @@ async function buildContext(opts: { writes: boolean } = { writes: true }): Promi
   }
 
   return {
-    forgotten: forgottenListFor(dirname(CREDENTIALS_PATH), mnemonic, keys.encryptionKey),
+    forgotten: forgottenListFor(dirname(CREDENTIALS_PATH), accountAddress(mnemonic), keys.encryptionKey),
     authKeyHex,
     encryptionKey: keys.encryptionKey,
     dedupKey: keys.dedupKey,
