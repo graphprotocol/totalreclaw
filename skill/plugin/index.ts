@@ -128,6 +128,8 @@ import { buildReplaceLookup } from './memory/replace-lookup.js';
 import { guardCuration, recentWrites } from './memory/forget-op.js';
 import { startTrajectoryPoller, type ExtractedFactLike } from './subgraph/trajectory-poller.js';
 import { createChatGate, offLine, sessionEntryReader } from './chat-groups/gate.js';
+import * as chatGroups from './chat-groups/command.js';
+import { setNoticeGiven } from './chat-groups/files.js';
 import {
   clusterFacts,
   getStoreDedupThreshold,
@@ -2800,6 +2802,8 @@ const plugin = {
   configSchema: CONFIG_SCHEMA,
 
   register(api: OpenClawPluginApi) {
+    /** Where the files of the group rule are. */
+    const groupDir = nodePath.join(CONFIG.home, '.totalreclaw');
     const thisGateway = () => ({
       version: (api as { runtime?: { version?: string } }).runtime?.version,
       restartOff: (api.config as { commands?: { restart?: boolean } } | undefined)?.commands?.restart === false,
@@ -3491,6 +3495,20 @@ const plugin = {
               }
             });
 
+          // `openclaw totalreclaw groups` — the owner in a terminal. Not for the
+          // agent: a shell that the agent runs is refused.
+          tr.command('groups')
+            .description('Choose the group chats in which memory works: list, allow <n>, block <n>, remove <n>, allow jobs, block jobs.')
+            .argument('[words...]', 'what to do; nothing lists the groups')
+            .action((words: string[]) => {
+              if (chatGroups.inAgentShell() || !process.stdin.isTTY) {
+                process.stderr.write('Run this command yourself in a terminal. It is not for the agent.\n');
+                process.exitCode = 1;
+                return;
+              }
+              process.stdout.write(chatGroups.groupsCommand(groupDir, (words ?? []).join(' ')) + '\n');
+            });
+
           // `openclaw totalreclaw upgrade` — Stripe checkout URL for Pro.
           // Restores the retired totalreclaw_upgrade agent tool (cd21176).
           // Self-contained: POST /v1/billing/checkout → checkout_url.
@@ -3790,6 +3808,22 @@ const plugin = {
         },
       });
 
+      // The owner's command for groups. `operator.admin` makes the host tell
+      // whether the sender is the owner.
+      api.registerCommand({
+        name: chatGroups.COMMAND,
+        description: 'Choose the group chats in which memory works (owner only, in a direct chat)',
+        acceptsArgs: true,
+        requireAuth: true,
+        requiredScopes: ['operator.admin'],
+        handler: async (ctx) => ({
+          text:
+            (await chatGroups.refusal(ctx as chatGroups.CommandContext, sessionEntryReader(api))) ??
+            // Turns kept for a compaction go at once when something is blocked.
+            chatGroups.groupsCommand(groupDir, ctx.args ?? '', () => sessionMarks.dropHeld()),
+        }),
+      });
+
       // ---------------------------------------------------------------
       // 3.3.7-rc.2 (issue #215, follow-up) — `/totalreclaw-restart`
       // ---------------------------------------------------------------
@@ -3918,7 +3952,7 @@ const plugin = {
     // Memory works in direct chats. Groups need to be allowed by the owner.
     // One gate for every entry: hooks, tools, search manager and poller.
     const chatGate = createChatGate({
-      dir: nodePath.join(CONFIG.home, '.totalreclaw'),
+      dir: groupDir,
       entry: sessionEntryReader(api),
       log: (line) => api.logger.warn(`TotalReclaw: ${line}`),
     });
@@ -4511,13 +4545,24 @@ const plugin = {
           ensureMemoryHeader(api.logger);
           return { prependContext: offLine(decision) };
         }
-        return oncePerRun(event, ctx, async (dontKeep) => {
+        const built = await oncePerRun(event, ctx, async (dontKeep) => {
           let digest = '';
           const found = await keepNoticesUnlessDelivered((keep) =>
             buildRecallContext(event, keep, (block) => (digest = block), dontKeep),
           );
           return withDigest(found, digest);
         });
+        // The one-time notice about groups: in a direct chat that a person reads.
+        const c = ctx as { trigger?: string; sessionKey?: string } | undefined;
+        const personReads =
+          decision.kind === 'direct' && (!c?.trigger || c.trigger === 'user') &&
+          !/:subagent:/.test(c?.sessionKey ?? '');
+        const notice = personReads ? chatGroups.pendingNotice(groupDir) : undefined;
+        if (!notice) return built;
+        return {
+          ...built,
+          prependContext: [chatGroups.noticeContext(notice), built?.prependContext].filter(Boolean).join('\n\n'),
+        };
       },
       { priority: 10, timeoutMs: HOOK_BUDGET_MS },
     );
@@ -4551,6 +4596,15 @@ const plugin = {
           if (!(await chatGate.hook(ctx)).on) {
             await skipHistory(ctx, evt?.messages);
             return { memoryHandled: true };
+          }
+          // The notice counts as given only when an answer carries it.
+          const answer = [...(evt?.messages ?? [])].reverse().map(messageToText).find((m) => m?.role === 'assistant');
+          if (answer && chatGroups.carriesNotice(answer.content)) {
+            try {
+              setNoticeGiven(groupDir);
+            } catch {
+              api.logger.warn('agent_end: the group notice could not be marked as given');
+            }
           }
           if (!evt?.messages || evt.messages.length < 2) {
             api.logger.info('agent_end: skipping extraction (no messages)');

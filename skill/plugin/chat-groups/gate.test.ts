@@ -74,6 +74,7 @@ const noop = (): void => {};
 const log = (line: string): void => { logs.push(line); };
 const services: string[] = [];
 const commands: string[] = [];
+let groupsHandler: ((ctx: object) => Promise<{ text: string }>) | undefined;
 plugin.register({
   logger: { info: log, warn: log, error: log, debug: noop },
   config: {
@@ -88,7 +89,10 @@ plugin.register({
   registerTool: (factory: (ctx: unknown) => Tool) => factories.push(factory),
   registerMemoryCapability: (c: { runtime: unknown }) => { memoryRuntime = c.runtime; },
   registerService: (s: { id: string }) => services.push(s.id),
-  registerCommand: (c: { name: string }) => commands.push(c.name),
+  registerCommand: (c: { name: string; handler: typeof groupsHandler }) => {
+    commands.push(c.name);
+    if (c.name === 'totalreclaw-groups') groupsHandler = c.handler;
+  },
   registerHttpRoute: noop, registerCli: noop,
   on: (name: string, fn: (event: unknown, ctx: unknown) => unknown) => { hooks.set(name, fn); },
 } as unknown as Parameters<typeof plugin.register>[0]);
@@ -114,7 +118,14 @@ assert([...hooks.keys()].sort().join() === 'agent_end,before_compaction,before_p
 // The service is the trajectory poller; its check is `mayRead`.
 assert(services.join() === 'totalreclaw', `the services (${services})`);
 // The slash commands give fixed help and status texts; they do not read the vault.
-assert(commands.sort().join() === 'totalreclaw,totalreclaw-restart', `the commands (${commands})`);
+assert(commands.sort().join() === 'totalreclaw,totalreclaw-groups,totalreclaw-restart', `the commands (${commands})`);
+// The group command: only the owner in a direct chat or on their own surface.
+{
+  const run = async (extra: object) => (await groupsHandler!({ args: '', config: { commands: { ownerAllowFrom: ['telegram:55'] } }, ...extra })).text;
+  const inGroup = await run({ channel: 'telegram', from: 'telegram:group:-100', senderIsOwner: true, sessionKey: GROUP });
+  assert(inGroup.includes('direct chat') && !inGroup.includes('-100'), 'in a group: one line, no names');
+  assert((await run({ channel: 'telegram', from: 'telegram:55', senderIsOwner: true, sessionKey: DIRECT })).includes('Groups need to be allowed'), 'the owner gets the list');
+}
 
 // The hooks.
 const recall = await hooks.get('before_prompt_build')!({ prompt: 'what do you know about me', messages: [] }, hookCtx(GROUP));
@@ -157,6 +168,19 @@ assert(calls.length === 0, 'and no relay call');
     assert(prompts.length === 0, `${name}: blocking the group dropped the kept turns`);
     allowed([]);
   }
+  // Blocked with the command and allowed again, with nothing in between.
+  allowed(['telegram:-100']);
+  reply = 'not an answer';
+  await hooks.get('agent_end')!({ messages: turn('rr kept while allowed'), success: true }, hookCtx(GROUP));
+  reply = '{"topics":[],"facts":[]}';
+  const command = { channel: 'telegram', from: 'telegram:55', senderIsOwner: true, sessionKey: DIRECT, config: { commands: { ownerAllowFrom: ['telegram:55'] } } };
+  await groupsHandler!({ ...command, args: 'block telegram:-100' });
+  await groupsHandler!({ ...command, args: 'allow telegram:-100' });
+  prompts = [];
+  await hooks.get('before_compaction')!({ messageCount: 2 }, hookCtx(GROUP));
+  assert(prompts.length === 0, 'block with the command drops the kept turns');
+  allowed([]);
+
   // Without a session key the chat is not known: kept turns are not read.
   reply = 'not an answer';
   await hooks.get('agent_end')!({ messages: turn('qq kept in a direct chat'), success: true }, hookCtx('agent:main:telegram:direct:66'));
@@ -175,6 +199,30 @@ assert(calls.length === 0, 'and no relay call');
   prompts = [];
   await hooks.get('before_compaction')!({ messageCount: 2 }, hookCtx('agent:main:telegram:direct:88'));
   assert(prompts.join().includes('pp kept'), 'a direct chat: the kept turns are read');
+  calls = [];
+  prompts = [];
+}
+
+// The one-time notice: asked for in a direct turn, given only when an answer
+// carries it.
+{
+  const build = async (key: string, run: string, extra = {}) =>
+    (await hooks.get('before_prompt_build')!({ prompt: 'hello', messages: [] }, hookCtx(key, { runId: run, ...extra })))?.prependContext ?? '';
+  // A message from a group puts it on the owner's list.
+  await hooks.get('message_received')!(
+    { from: 'telegram:group:-100', content: 'hello' },
+    { channelId: 'telegram', conversationId: 'telegram:-100', sessionKey: GROUP },
+  );
+  assert((await build(GROUP, 'n1')).includes('New: I no longer') === false, 'never in a group');
+  const NOTICE = 'agent:main:telegram:direct:99';
+  assert((await build(NOTICE, 'n2', { trigger: 'heartbeat' })).includes('New: I no longer') === false, 'never in a heartbeat');
+  const asked = await build(NOTICE, 'n3');
+  assert(asked.includes('New: I no longer use memory in group chats. You use me in 1 group.'), 'in a direct turn');
+  await hooks.get('agent_end')!({ messages: [{ role: 'user', content: 'hello' }, { role: 'assistant', content: 'Hi.' }], success: true }, hookCtx(NOTICE));
+  assert((await build(NOTICE, 'n4')).includes('New: I no longer'), 'asked again when the answer did not carry it');
+  const said = /word for word: "([^"]+)"/.exec(asked)![1];
+  await hooks.get('agent_end')!({ messages: [{ role: 'user', content: 'hello' }, { role: 'assistant', content: `${said} Hi.` }], success: true }, hookCtx(NOTICE));
+  assert((await build(NOTICE, 'n5')).includes('New: I no longer') === false, 'once');
   calls = [];
   prompts = [];
 }
