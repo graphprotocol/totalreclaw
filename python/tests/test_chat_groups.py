@@ -37,6 +37,21 @@ def test_chat_ids(case):
     assert cg.kind_of_id(case["platform"], case["chat_id"]) == case["kind"]
 
 
+#: In the shared table as soon as the plugin has them too.
+MORE_KEYS = [
+    {"name": "direct key, group peer", "key": "agent:main:telegram:direct:-100", "kind": "group", "group_id": "telegram:-100"},
+    {"name": "discord thread", "key": "agent:main:discord:channel:99:thread:77", "kind": "group", "group_id": "discord:99:thread:77"},
+    {"name": "matrix thread", "key": "agent:main:matrix:channel:!r:s.org:thread:$e", "kind": "group", "group_id": "matrix:!r:s.org"},
+    {"name": "not a session key", "key": "telegram:group:-100:x", "kind": None, "group_id": None},
+]
+
+
+@pytest.mark.parametrize("case", FIXTURE["session_keys"] + MORE_KEYS, ids=lambda c: c["name"])
+def test_session_keys(case):
+    chat = cg.chat_of_key(case["key"])
+    assert ((chat.kind, chat.group_id) if chat else (None, None)) == (case["kind"], case["group_id"])
+
+
 @pytest.mark.parametrize("case", FIXTURE["allowed"], ids=lambda c: c["name"])
 def test_allowed(case, folder):
     if case["file"] is not None:
@@ -84,27 +99,31 @@ def test_a_full_list_takes_no_new_group(folder):
     assert [(e["n"], e["id"]) for e in cg.seen_groups()] == [(n, f"telegram:-{n}") for n in range(1, 21)]
     cg.note_seen("telegram:-1", "New name")
     assert cg.seen_groups()[0]["name"] == "New name"
-    assert "The list is full" in cg.owner_command()
-    cg.owner_command("allow telegram:-25")
-    assert cg.is_allowed("telegram:-25")
 
 
 def test_noting_a_group_never_fails_and_never_allows_it(folder):
     cg.note_seen(None)
     cg.note_seen("telegram:" + "1" * 400)
     assert cg.seen_groups() == []
-    (folder / "groups-seen.json").write_text("broken")
+    (folder / "groups-seen.json").mkdir()
     cg.note_seen("telegram:-1", "Family")
-    assert cg.seen_groups() == [] and cg.take_notice() is None
-    assert (folder / "groups-seen.json").read_text() == "broken"
+    assert cg.seen_groups() == []
     assert not cg.is_allowed("telegram:-1")
+
+
+@pytest.mark.parametrize("text, n", [("broken", 1), ('{"seen": [{"id": "telegram:-9", "n": 12}, {"n": 3', 13), ('{"next": 5}', 6)])
+def test_a_broken_list_is_put_aside(folder, text, n):
+    """A number the owner saw never means another group."""
+    (folder / "groups-seen.json").write_text(text)
+    cg.note_seen("telegram:-1", "Family")
+    assert [(e["id"], e["n"]) for e in cg.seen_groups()] == [("telegram:-1", n)]
+    assert (folder / "groups-seen.json.broken").read_text() == text
 
 
 # --- two programs, one folder -----------------------------------------------
 
 
 def test_fields_of_other_clients_stay(folder):
-    (folder / "groups.json").write_text(json.dumps({"allowed": ["slack:c1"], "jobs": True}))
     (folder / "groups-seen.json").write_text(json.dumps(
         {"seen": [{"id": "telegram:-1", "name": "A", "first": "2026-12-01", "date": "2026-12-01", "x": 1}],
          "next": 7, "other": "y"}))
@@ -114,28 +133,23 @@ def test_fields_of_other_clients_stay(folder):
     assert data["other"] == "y" and data["next"] == 9
     assert (data["seen"][0]["n"], data["seen"][0]["x"], data["seen"][0]["first"]) == (7, 1, "2026-12-01")
     assert data["seen"][1]["n"] == 8
-    cg.owner_command("allow 8")
-    assert json.loads((folder / "groups.json").read_text()) == {"allowed": ["slack:c1", "telegram:-2"], "jobs": True}
 
 
 def test_the_lock_of_another_program_is_respected(folder, monkeypatch):
     monkeypatch.setattr(cg.time, "sleep", lambda s: None)
-    lock = folder / "groups.json.lock"
+    lock = folder / "groups-seen.json.lock"
     lock.touch()
-    assert cg.owner_command("allow telegram:-1").startswith("Nothing was changed")
-    assert lock.exists() and not cg.allowed_groups()
-    (folder / "groups-seen.json.lock").touch()
     cg.note_seen("telegram:-1", "Family")
-    assert cg.seen_groups() == []
+    assert lock.exists() and cg.seen_groups() == []
 
 
 def test_an_old_lock_was_left_by_a_crash(folder):
-    lock = folder / "groups.json.lock"
+    lock = folder / "groups-seen.json.lock"
     lock.touch()
     os.utime(lock, (1, 1))
-    cg.owner_command("allow telegram:-1")
-    assert cg.is_allowed("telegram:-1")
-    assert sorted(p.name for p in folder.iterdir()) == ["groups.json"]
+    cg.note_seen("telegram:-1", "Family")
+    assert len(cg.seen_groups()) == 1
+    assert sorted(p.name for p in folder.iterdir()) == ["groups-seen.json"]
 
 
 # --- the owner's command ----------------------------------------------------
@@ -150,7 +164,11 @@ def test_list_allow_block(folder):
     assert "I have not seen a group yet" in cg.owner_command()
     _seen("Family", "Work notes")
     cg.owner_command("allow 2")
-    assert cg.owner_command("").splitlines()[1:3] == ["1. Family (Telegram): off.", "2. Work notes (Telegram): on."]
+    today = cg._today()
+    assert cg.owner_command("").splitlines()[1:4] == [
+        f"1. Family (Telegram): off. Id telegram:-1, first seen {today}.",
+        f"2. Work notes (Telegram): on. Id telegram:-2, first seen {today}.",
+        "Scheduled jobs: off."]
     assert json.loads((folder / "groups.json").read_text()) == {"allowed": ["telegram:-2"]}
     assert stat.S_IMODE(os.stat(folder / "groups.json").st_mode) == 0o600
     assert cg.owner_command("BLOCK 2").startswith("Work notes (Telegram): off.")
@@ -164,7 +182,7 @@ def test_allow_says_what_it_means():
         "read, change and add to your memory.")
 
 
-@pytest.mark.parametrize("args", ["allow", "allow 9", "allow all", "allow *", "block 9", "allow -1", "on 1", "allow 1 2"])
+@pytest.mark.parametrize("args", ["allow", "allow 9", "allow all", "allow *", "block 9", "allow -1", "on 1", "allow 1 2", "remove", "remove 9", "remove jobs", "jobs"])
 def test_anything_else_changes_nothing(folder, args):
     _seen("Family")
     cg.owner_command(args)
@@ -192,7 +210,97 @@ def test_an_unreadable_file_is_not_replaced(folder):
     assert (folder / "groups.json").read_text() == "broken"
 
 
-def test_the_terminal_has_the_same_command(capsys):
+def test_a_number_is_never_used_again(folder):
+    _seen("Family", "Work")
+    cg.owner_command("allow 2")
+    assert "no longer on the list" in cg.owner_command("remove 2")
+    assert not cg.allowed_groups() and [e["n"] for e in cg.seen_groups()] == [1]
+    cg.note_seen("telegram:-3", "Third")
+    assert [(e["n"], e["id"]) for e in cg.seen_groups()] == [(1, "telegram:-1"), (3, "telegram:-3")]
+    assert cg.owner_command("allow 2").startswith("There is no group with this number.")
+    assert not cg.allowed_groups()
+
+
+def test_remove_makes_room_in_a_full_list(folder):
+    for n in range(1, 22):
+        cg.note_seen(f"telegram:-{n}", str(n))
+    assert "To make room: remove <number>." in cg.owner_command()
+    cg.owner_command("remove 5")
+    cg.note_seen("telegram:-21", "21")
+    assert (cg.seen_groups()[-1]["n"], cg.seen_groups()[-1]["id"]) == (21, "telegram:-21")
+
+
+def test_remove_still_blocks_when_the_list_is_locked(folder, monkeypatch):
+    _seen("Family")
+    cg.owner_command("allow 1")
+    monkeypatch.setattr(cg.time, "sleep", lambda s: None)
+    (folder / "groups-seen.json.lock").touch()
+    assert "It is still on the list" in cg.owner_command("remove 1")
+    assert not cg.allowed_groups() and len(cg.seen_groups()) == 1
+
+
+def test_the_switch_for_jobs(folder):
+    (folder / "groups.json").write_text(json.dumps({"allowed": ["slack:c1"], "other": 1}))
+    assert cg.owner_command("allow jobs").startswith("Scheduled jobs: on.")
+    assert cg.jobs_allowed() and "Scheduled jobs: on." in cg.owner_command()
+    assert cg.owner_command("block jobs").startswith("Scheduled jobs: off.")
+    assert json.loads((folder / "groups.json").read_text()) == {"allowed": ["slack:c1"], "other": 1, "jobs": False}
+
+
+def test_other_settings_stay(folder):
+    (folder / "groups.json").write_text(json.dumps({"allowed": ["slack:c1"], "jobs": True, "other": 1}))
+    cg.owner_command("allow telegram:-1")
+    cg.owner_command("block slack:c1")
+    assert json.loads((folder / "groups.json").read_text()) == {"allowed": ["telegram:-1"], "jobs": True, "other": 1}
+
+
+def test_the_command_waits_for_the_lock_of_another_program(folder, monkeypatch):
+    monkeypatch.setattr(cg.time, "sleep", lambda s: None)
+    lock = folder / "groups.json.lock"
+    lock.touch()
+    assert cg.owner_command("allow telegram:-1").startswith("Nothing was changed")
+    assert lock.exists() and not cg.allowed_groups()
+    os.utime(lock, (1, 1))  # left by a crash
+    cg.owner_command("allow telegram:-1")
+    assert cg.is_allowed("telegram:-1")
+
+
+def test_a_broken_list_is_named_in_the_answer(folder):
+    (folder / "groups-seen.json").write_text("broken")
+    answer = cg.owner_command()
+    assert "I cannot read the list of groups" in answer and "not seen a group" not in answer
+    cg.note_seen("telegram:-1", "Family")
+    assert "1. Family (Telegram): off." in cg.owner_command()
+
+
+@pytest.fixture
+def terminal(monkeypatch):
+    """A person at a terminal, not the shell of an agent."""
+    from totalreclaw.hermes import cli
+
+    monkeypatch.setattr("sys.stdin", type("Tty", (), {"isatty": lambda self: True})())
+    for name in (*cli._AGENT_RUNTIME_ENV_MARKERS, "HERMES_SESSION_KEY", "HERMES_SESSION_PLATFORM", "HERMES_KANBAN_TASK"):
+        monkeypatch.delenv(name, raising=False)
+    return monkeypatch
+
+
+@pytest.mark.parametrize("name", ["HERMES_SESSION_KEY", "HERMES_SESSION_PLATFORM", "HERMES_KANBAN_TASK", "HERMES_AGENT_RUN", None])
+def test_the_shell_of_an_agent_cannot_change_the_list(terminal, capsys, folder, name):
+    from totalreclaw.cli import main
+
+    _seen("Family")
+    if name:
+        terminal.setenv(name, "x")
+    else:
+        terminal.setattr("sys.stdin", type("Pipe", (), {"isatty": lambda self: False})())
+    for args in (["allow", "1"], ["ALLOW", "jobs"], ["block", "1"], ["remove", "1"]):
+        assert main(["groups", *args]) == 3
+    assert "Only the owner can change this" in capsys.readouterr().err
+    assert not (folder / "groups.json").exists() and len(cg.seen_groups()) == 1
+    assert main(["groups", "list"]) == 0
+
+
+def test_the_terminal_has_the_same_command(terminal, capsys):
     from totalreclaw.cli import main
 
     _seen("Family")
@@ -202,17 +310,21 @@ def test_the_terminal_has_the_same_command(capsys):
     assert cg.is_allowed("telegram:-1")
 
 
-def test_the_notice_comes_once():
-    assert cg.take_notice() is None
+def test_the_notice_comes_until_it_was_shown(folder):
+    cg.notice_shown()  # nothing to mark
+    assert cg.notice() is None
+    (folder / "groups-seen.json").unlink()
     _seen("Family", "Work")
-    assert cg.take_notice() == (
-        "New: I no longer use memory in group chats. You use me in 2 groups. To allow one, send /totalreclaw-groups.")
-    assert cg.take_notice() is None
+    for _ in range(2):
+        assert cg.notice() == (
+            "New: I no longer use memory in group chats. You use me in 2 groups. To allow one, send /totalreclaw-groups.")
+    cg.notice_shown()
+    assert cg.notice() is None
     cg.note_seen("telegram:-3", "Third")
-    assert cg.take_notice() is None
+    assert cg.notice() is None and len(cg.seen_groups()) == 3
 
 
 def test_no_notice_when_every_group_is_allowed():
     _seen("Family")
     cg.owner_command("allow 1")
-    assert cg.take_notice() is None
+    assert cg.notice() is None

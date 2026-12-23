@@ -14,6 +14,7 @@ a group can never write back an old list of allowed groups.
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import os
@@ -25,7 +26,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Iterable, Iterator, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -34,8 +35,13 @@ GROUP = "group"
 UNKNOWN = "unknown"
 
 #: Hosts' own surfaces, where only the owner of the machine or account writes.
-LOCAL_PLATFORMS = frozenset({
-    "acp", "api_server", "cli", "codex", "desktop", "gateway", "kanban", "local", "oneshot", "tool", "tui",
+LOCAL_PLATFORMS = frozenset({"acp", "api_server", "cli", "desktop", "local", "tui"})
+#: Platforms where "direct" means a chat with one person. Elsewhere the word can
+#: stand for another agent or an open topic, so there it does not count.
+PERSON_PLATFORMS = frozenset({
+    "bluebubbles", "buzz", "dingtalk", "discord", "email", "feishu", "google_chat", "irc", "line", "matrix",
+    "mattermost", "photon", "qqbot", "signal", "simplex", "slack", "sms", "teams", "telegram", "wecom",
+    "wecom_callback", "weixin", "whatsapp", "whatsapp_cloud", "yuanbao",
 })
 _DIRECT_TYPES = frozenset({"dm", "direct"})
 #: Platforms on which every address is one person.
@@ -44,11 +50,9 @@ _PERSONAL_PLATFORMS = frozenset({"email", "sms"})
 GROUPS_FILENAME = "groups.json"
 SEEN_FILENAME = "groups-seen.json"
 MAX_SEEN = 20
-#: The owner's command in a direct chat.
-COMMAND = "totalreclaw-groups"
 _MAX_NAME = 40
-_STALE_LOCK_S = 10.0
 _MAX_ID = 300
+_STALE_LOCK_S = 10.0
 
 
 @dataclass(frozen=True)
@@ -63,9 +67,18 @@ def _clean(value: Any) -> str:
     return str(value).strip().lower() if value is not None else ""
 
 
+_ADDRESS_WORDS = re.compile(r"^(group|channel|room|conversation|chat):")
+
+
 def group_id(platform: Any, chat_id: Any) -> Optional[str]:
-    """``<platform>:<chat id>``, lower case; ``None`` when a part is missing."""
+    """``<platform>:<chat id>``, lower case; ``None`` when a part is missing.
+    The same group gets the same id on every host: words such as ``group:`` in
+    front of the id are removed, and a topic or thread follows its group. A
+    Discord thread is its own place."""
     p, c = _clean(platform), _clean(chat_id)
+    c = _ADDRESS_WORDS.sub("", c.removeprefix(f"{p}:"))
+    if p != "discord":
+        c = re.sub(r":(topic|thread):.*$", "", c)
     return f"{p}:{c}" if p and c else None
 
 
@@ -74,6 +87,8 @@ def kind_of_id(platform: Any, chat_id: Any) -> Optional[str]:
     p, c = _clean(platform), _clean(chat_id)
     if not c:
         return None
+    if c.removeprefix(f"{p}:").startswith(("group:", "channel:")):
+        return GROUP
     if p in _PERSONAL_PLATFORMS:
         return DIRECT
     if p == "telegram":
@@ -86,6 +101,8 @@ def kind_of_id(platform: Any, chat_id: Any) -> Optional[str]:
         if c.endswith("@g.us"):
             return GROUP
         return DIRECT if c.endswith(("@s.whatsapp.net", "@lid")) else None
+    if p == "teams" and "@thread." in c:
+        return GROUP  # Hermes says "dm" when Teams sends no type
     return None
 
 
@@ -104,9 +121,42 @@ def classify(platform: Any, chat_type: Any, chat_id: Any) -> Chat:
     by_id = kind_of_id(p, chat_id)
     if by_id == GROUP:
         return Chat(GROUP, gid)
-    if p == "slack" and by_id != DIRECT:
+    if p not in PERSON_PLATFORMS or (p == "slack" and by_id != DIRECT):
         return Chat(UNKNOWN, gid)
     return Chat(DIRECT)
+
+
+def _id_in_key(platform: str, rest: list) -> str:
+    """The chat id at the end of a session key: ``[<workspace>:]<chat id>[:...]``."""
+    if platform == "slack":  # a workspace id (T... or E...) can come first
+        return next((p for p in rest if p[:1] in ("c", "d", "g")), "")
+    if rest and rest[0] in ("group", "channel"):
+        rest = rest[1:]
+    if platform == "discord" and rest[1:2] == ["thread"]:
+        return ":".join(rest[:3])
+    # ``!room:server`` and ``19:abc@thread.v2`` hold a colon.
+    two = platform == "teams" or (rest and rest[0].startswith("!"))
+    return ":".join(rest[:2 if two else 1])
+
+
+def chat_of_key(key: Any, chat_id: Any = None) -> Optional[Chat]:
+    """The chat that a session key names: ``agent:<profile>:<platform>:<type>[:...]``.
+    ``None`` when the key does not tell. *chat_id* is what the host says about
+    the chat; it is used when it stands in the key."""
+    parts = _clean(key).split(":")
+    if len(parts) < 4 or parts[0] != "agent":
+        return None
+    platform, word, rest = parts[2], parts[3], parts[4:]
+    if platform in ("main", "detached", "subagent", "cron"):
+        return None
+    if platform in _DIRECT_TYPES:
+        return Chat(DIRECT)
+    if word.endswith("@g.us"):
+        return classify(platform, GROUP, word)
+    known = _clean(chat_id)
+    if not known or f":{known}:" not in f":{':'.join(rest)}:":
+        known = _id_in_key(platform, rest)
+    return classify(platform, word, known)
 
 
 def _today() -> str:
@@ -126,31 +176,58 @@ def seen_path() -> Path:
     return _state_dir() / SEEN_FILENAME
 
 
-def _read_list(path: Path, key: str) -> list:
-    """The list under *key*. Missing file: empty. Anything else that is not a
-    list raises ``ValueError`` or ``OSError``."""
+def _read(path: Path, key: str) -> dict:
+    """The file, with a list under *key*. Missing file: an empty list. Anything
+    else raises ``ValueError`` or ``OSError``."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return []
-    value = data.get(key) if isinstance(data, dict) else None
-    if not isinstance(value, list):
+        return {key: []}
+    if not isinstance(data, dict) or not isinstance(data.get(key), list):
         raise ValueError(f"{path.name} has no list {key!r}")
-    return value
+    return data
 
 
 def allowed_groups() -> frozenset:
     """The ids the owner allowed. Empty when the file is missing or unreadable."""
     try:
-        entries = _read_list(groups_path(), "allowed")
+        entries = _read(groups_path(), "allowed")["allowed"]
     except (OSError, ValueError, RecursionError) as exc:
         logger.warning("TotalReclaw: %s cannot be read (%s); memory is off in all groups", GROUPS_FILENAME, type(exc).__name__)
         return frozenset()
     return frozenset(_clean(e) for e in entries if isinstance(e, str) and e.strip())
 
 
+def jobs_allowed() -> bool:
+    """The owner's switch ``"jobs": true`` for work that no chat stands behind."""
+    try:
+        return _read(groups_path(), "allowed").get("jobs") is True
+    except (OSError, ValueError, RecursionError):
+        return False
+
+
 def is_allowed(gid: Optional[str]) -> bool:
     return bool(gid) and gid in allowed_groups()
+
+
+#: The owner's command in a direct chat.
+COMMAND = "totalreclaw-groups"
+
+#: The groups whose messages the running extraction or summary reads. What a
+#: retry queue keeps from it carries them (``agent.pending_store``).
+GROUPS_IN_WORK: contextvars.ContextVar = contextvars.ContextVar("totalreclaw_groups_in_work", default=())
+
+
+def groups_of(messages: Iterable[Any]) -> tuple:
+    """The groups these messages come from. A direct chat's message has none."""
+    return tuple(sorted({
+        m["group"] for m in messages if isinstance(m, dict) and isinstance(m.get("group"), str)
+    }))
+
+
+def all_allowed(gids: Any) -> bool:
+    """True when every group in *gids* is allowed now, and when there is none."""
+    return not gids or (isinstance(gids, (list, tuple)) and set(map(str, gids)) <= allowed_groups())
 
 
 def _write_json(path: Path, data: dict) -> None:
@@ -217,8 +294,8 @@ def _read_seen() -> dict:
     """``groups-seen.json`` with every field, also the ones this version does
     not know. Each entry has a number ``n``: "allow 2" means the group the owner
     saw as 2. Raises when the file is broken."""
-    seen = [dict(e) for e in _read_list(seen_path(), "seen") if isinstance(e, dict) and isinstance(e.get("id"), str)]
-    data = json.loads(seen_path().read_text(encoding="utf-8")) if seen_path().exists() else {}
+    data = _read(seen_path(), "seen")
+    seen = [dict(e) for e in data["seen"] if isinstance(e, dict) and isinstance(e.get("id"), str)]
     used = [e["n"] for e in seen if type(e.get("n")) is int]
     following = max([data["next"] if type(data.get("next")) is int else 1, *(n + 1 for n in used)])
     for e in seen:
@@ -233,6 +310,17 @@ def seen_groups() -> list[dict]:
         return _read_seen()["seen"]
     except (OSError, ValueError, RecursionError):
         return []
+
+
+def _replace_broken() -> dict:
+    """Put a broken list aside as ``groups-seen.json.broken`` and start a new
+    one. The numbers go on after the highest old one: a number that the owner
+    saw never means another group. Raises when the file cannot be read."""
+    text = seen_path().read_bytes().decode("utf-8", "replace")
+    os.replace(seen_path(), seen_path().with_name(SEEN_FILENAME + ".broken"))
+    logger.warning("TotalReclaw: %s was broken; a new list was started", SEEN_FILENAME)
+    used = [int(n) for n in re.findall(r'"(?:n|next)"\s*:\s*(\d{1,9})', text)]
+    return {"seen": [], "next": max(used, default=0) + 1}
 
 
 def _clean_name(name: Any) -> str:
@@ -259,10 +347,16 @@ def note_seen(gid: Optional[str], name: Any = None) -> None:
         return old.get("date") == today and label in ("", old.get("name"))
 
     try:
-        if done(_read_seen()["seen"]):
-            return
+        try:
+            if done(_read_seen()["seen"]):
+                return
+        except (ValueError, RecursionError):
+            pass  # broken; replaced below
         with _locked(seen_path()):
-            data = _read_seen()
+            try:
+                data = _read_seen()
+            except (ValueError, RecursionError):
+                data = _replace_broken()
             seen = data["seen"]
             if done(seen):
                 return
@@ -277,25 +371,21 @@ def note_seen(gid: Optional[str], name: Any = None) -> None:
         logger.debug("TotalReclaw: group list not updated (%s)", type(exc).__name__)
 
 
-def take_notice() -> Optional[str]:
-    """The sentence that tells the owner about the rule: once per machine,
-    after a group that is not allowed was seen. Never raises."""
-    def due(data: dict) -> int:
-        allowed = allowed_groups()
-        return 0 if data.get("notice") else sum(e["id"] not in allowed for e in data["seen"])
+def _open_notice() -> int:
+    """How many groups the notice is about; 0 when it was shown or not due."""
+    data = _read_seen()
+    allowed = allowed_groups()
+    return 0 if data.get("notice") else sum(e["id"] not in allowed for e in data["seen"])
 
+
+def notice() -> Optional[str]:
+    """The sentence that tells the owner about the rule, after a group that is
+    not allowed was seen. None after :func:`notice_shown`. Never raises."""
     try:
-        if not due(_read_seen()):
-            return None
-        with _locked(seen_path()):
-            data = _read_seen()
-            count = due(data)
-            if not count:
-                return None
-            data["notice"] = _today()
-            _write_json(seen_path(), data)
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("TotalReclaw: group notice skipped (%s)", type(exc).__name__)
+        count = _open_notice()
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not count:
         return None
     groups = "1 group" if count == 1 else f"{count} groups"
     return (
@@ -304,7 +394,18 @@ def take_notice() -> Optional[str]:
     )
 
 
+def notice_shown() -> None:
+    """The owner has read it: never show it again on this machine. Never raises."""
+    try:
+        with _locked(seen_path()):
+            _write_json(seen_path(), {**_read_seen(), "notice": _today()})
+    except Exception as exc:  # noqa: BLE001 - it is shown once more
+        logger.debug("TotalReclaw: group notice not marked (%s)", type(exc).__name__)
+
+
 # --- the owner's command ----------------------------------------------------
+
+_HELP = "I know: list, allow <number>, block <number>, remove <number>, allow jobs, block jobs."
 
 
 def _label(entry: dict) -> str:
@@ -314,48 +415,94 @@ def _label(entry: dict) -> str:
 
 def _list_text() -> str:
     allowed = allowed_groups()
-    seen = seen_groups()
-    lines = [f"{e['n']}. {_label(e)}: {'on' if e['id'] in allowed else 'off'}." for e in seen]
+    lines = ["Memory works in direct chats. Groups need to be allowed by the owner."]
+    try:
+        seen = _read_seen()["seen"]
+    except (OSError, ValueError, RecursionError):
+        seen = []
+        lines.append("I cannot read the list of groups. Write to me in the group once, then try again.")
+    else:
+        if not seen and not allowed:
+            lines.append("I have not seen a group yet. Write to me in the group once, then try again.")
+    # The group chooses its name. The id and the date tell two equal names apart.
+    lines += [
+        f"{e['n']}. {_label(e)}: {'on' if e['id'] in allowed else 'off'}. "
+        f"Id {e['id']}, first seen {str(e.get('first') or e.get('date') or 'before')[:10]}."
+        for e in seen
+    ]
     lines += [f"{gid}: on." for gid in sorted(allowed - {e["id"] for e in seen})]
-    head = "Memory works in direct chats. Groups need to be allowed by the owner."
-    if not lines:
-        return f"{head}\nI have not seen a group yet. Write to me in the group once, then try again."
+    lines.append(f"Scheduled jobs: {'on' if jobs_allowed() else 'off'}.")
     if len(seen) >= MAX_SEEN:
-        lines.append("The list is full. Another group can be named by its id: allow <platform>:<chat id>.")
-    return "\n".join([head, *lines, "To change one: allow <number> or block <number>."])
+        lines.append("The list is full. To make room: remove <number>.")
+    return "\n".join([*lines, "To change one: allow <number> or block <number>."])
+
+
+def _change_groups(change: Any) -> None:
+    """Rewrite ``groups.json``. Other settings in it stay. A file that cannot be
+    read raises: it is not replaced by a shorter list."""
+    with _locked(groups_path()):
+        data = _read(groups_path(), "allowed")
+        change(data)
+        _write_json(groups_path(), data)
 
 
 def owner_command(args: Any = "") -> str:
-    """``""`` lists the groups; ``allow N`` and ``block N`` change one. *N* is
-    the number from the list or the full id. The caller makes sure that the
+    """``""`` lists the groups; ``allow N`` and ``block N`` change one, ``remove
+    N`` blocks it and takes it off the list. *N* is the number from the list or
+    the full id; a number is never used again for another group. ``allow jobs``
+    and ``block jobs`` set the switch for jobs. The caller makes sure that the
     owner is asking."""
     words = str(args or "").split()
     if not words or words[0].lower() == "list":
         return _list_text()
     action, target = words[0].lower(), _clean(" ".join(words[1:])).rstrip(".")
-    if action not in ("allow", "block") or not target:
-        return "I know: list, allow <number>, block <number>."
+    if action not in ("allow", "block", "remove") or not target:
+        return _HELP
+    on = action == "allow"
+    if target == "jobs" and action != "remove":
+        return _saved(lambda data: data.update(jobs=on)) or (
+            "Scheduled jobs: on. A job or a worker of the task board can now use your memory, also when I "
+            "cannot tell who made it. Groups stay off unless you allow them."
+            if on else "Scheduled jobs: off. A job uses memory only between direct chats."
+        )
     entry = next((e for e in seen_groups() if target in (str(e["n"]), e["id"])), None)
     gid = entry["id"] if entry else target
     platform, _, chat = gid.partition(":")
     if entry is None and not (platform and chat):
         return "There is no group with this number.\n" + _list_text()
     label = _label(entry or {"id": gid})
+
+    def change(data: dict) -> None:
+        data["allowed"] = [e for e in data["allowed"] if not (isinstance(e, str) and _clean(e) == gid)]
+        if on:
+            data["allowed"].append(gid)
+
+    failed = _saved(change)
+    if failed:
+        return failed
+    if on:
+        return (
+            f"{label}: on. Everybody in this group who can talk to me can now read, change "
+            "and add to your memory."
+        )
+    if action == "block":
+        return f"{label}: off. I no longer use memory there. What is already stored stays."
     try:
-        with _locked(groups_path()):
-            # An unreadable file raises here: it is not replaced by a shorter list.
-            allowed = [e for e in _read_list(groups_path(), "allowed") if isinstance(e, str) and _clean(e) != gid]
-            if action == "allow":
-                allowed.append(gid)
-            # Other clients keep more settings in this file; they stay.
-            data = json.loads(groups_path().read_text(encoding="utf-8")) if groups_path().exists() else {}
-            _write_json(groups_path(), {**data, "allowed": allowed})
+        with _locked(seen_path()):
+            data = _read_seen()  # keeps ``next``: the number is not used again
+            data["seen"] = [e for e in data["seen"] if e["id"] != gid]
+            _write_json(seen_path(), data)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("TotalReclaw: %s not changed (%s)", SEEN_FILENAME, type(exc).__name__)
+        return f"{label}: off. It is still on the list, because {seen_path()} cannot be read or written."
+    return f"{label}: off and no longer on the list. It comes back, off, when somebody writes to me there."
+
+
+def _saved(change: Any) -> Optional[str]:
+    """None, or why nothing was changed."""
+    try:
+        _change_groups(change)
+        return None
     except Exception as exc:  # noqa: BLE001
         logger.warning("TotalReclaw: %s not changed (%s)", GROUPS_FILENAME, type(exc).__name__)
         return f"Nothing was changed: {groups_path()} cannot be read or written."
-    if action == "block":
-        return f"{label}: off. I no longer use memory there. What is already stored stays."
-    return (
-        f"{label}: on. Everybody in this group who can talk to me can now read, change "
-        "and add to your memory."
-    )

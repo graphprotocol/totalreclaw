@@ -294,12 +294,14 @@ def register(ctx):
     # issue #101 for the failure mode this avoids.
     ctx.register_hook("pre_tool_call", group_notes.before_tool)
     ctx.register_hook("post_tool_call", group_notes.after_tool)
-    if callable(getattr(ctx, "register_command", None)):
+    try:
         ctx.register_command(
             COMMAND, chat_gate.owner_command,
             description="Memory in group chats: list the groups, allow one, block one",
-            args_hint="[allow <number> | block <number>]",
+            args_hint="[allow <number> | block <number> | remove <number> | allow jobs | block jobs]",
         )
+    except Exception as exc:  # noqa: BLE001 - the terminal has the same command
+        logger.warning("TotalReclaw: /%s is not available (%s); use `totalreclaw groups`", COMMAND, type(exc).__name__)
     ctx.register_hook("on_session_start", lambda **kw: hooks.on_session_start(state, **kw))
     ctx.register_hook("pre_llm_call", lambda **kw: hooks.pre_llm_call(state, **kw))
     ctx.register_hook("post_llm_call", lambda **kw: hooks.post_llm_call(state, **kw))

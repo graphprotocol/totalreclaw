@@ -72,7 +72,7 @@ def _planned(args: Any) -> list:
     operations = args.get("operations")
     out = []
     for op in operations if isinstance(operations, list) else [args]:
-        text = op.get("content") if isinstance(op, dict) else None
+        text = (op.get("content") or op.get("new_text")) if isinstance(op, dict) else None
         if not isinstance(text, str) or not text.strip():
             continue
         old = op.get("old_text")
@@ -115,16 +115,30 @@ def excluded() -> Optional[set]:
             return None
 
 
-def before_tool(tool_name: str = "", session_id: str = "", tool_call_id: str = "", **_kwargs: Any) -> None:
+def _planned_keys(args: Any) -> set:
+    try:
+        return _keys(_planned(args))
+    except Exception:  # noqa: BLE001 - the files cannot be read; the entry itself is known
+        operations = args.get("operations") if isinstance(args, dict) else None
+        texts = [op.get("content") or op.get("new_text")
+                 for op in (operations if isinstance(operations, list) else [args]) if isinstance(op, dict)]
+        return _keys(t for t in texts if isinstance(t, str))
+
+
+def before_tool(
+    tool_name: str = "", session_id: str = "", tool_call_id: str = "", args: Any = None, **_kwargs: Any,
+) -> None:
     """``pre_tool_call``. Returns nothing: it never blocks or changes a call."""
     if tool_name != "memory" or chat_gate.decide().allowed:
         return
     with _lock:
         _running[(session_id, tool_call_id)] = (time.monotonic(), None)
+    # Marked now, so that a call whose end is never reported leaves its mark.
+    remember(_planned_keys(args))
     try:
         keys = _current_keys()
-    except Exception:  # noqa: BLE001
-        keys = set()  # then every entry counts as new
+    except Exception:  # noqa: BLE001 - then only what the call asks for is marked
+        keys = None
     with _lock:
         _running[(session_id, tool_call_id)] = (time.monotonic(), keys)
 
@@ -141,7 +155,8 @@ def after_tool(
     if started is None:
         return
     try:
-        remember((_current_keys() - (started[1] or set())) | _keys(_planned(args)))
+        new = _current_keys() - started[1] if started[1] is not None else set()
+        remember(new | _planned_keys(args))
     except Exception as exc:  # noqa: BLE001
         logger.warning("TotalReclaw: a note of a group was not marked (%s)", type(exc).__name__)
     finally:

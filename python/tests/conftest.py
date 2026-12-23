@@ -53,6 +53,26 @@ def _stub_wallet_privates(client) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _hermes_command_line(monkeypatch):
+    """Without Hermes the chat gate cannot tell which chat it is and turns
+    memory off. Most tests run as on the Hermes command line; the tests of the
+    gate bring their own host."""
+    import importlib.util
+    import sys
+    import types
+
+    try:
+        installed = importlib.util.find_spec("gateway.session_context") is not None
+    except (ImportError, ValueError):
+        installed = False
+    if not installed:
+        host = types.ModuleType("gateway.session_context")
+        host.get_session_env = os.environ.get
+        host.session_context_engaged = lambda: False
+        monkeypatch.setitem(sys.modules, "gateway.session_context", host)
+
+
+@pytest.fixture(autouse=True)
 def _reset_read_backoff():
     """The relay read-failure backoff is process-level state: no test may
     inherit another test's 5xx / network failure."""
@@ -140,12 +160,13 @@ def _record_curated_state_dir():
 
 
 @pytest.fixture(autouse=True)
-def _fake_import_state_dir(_no_real_credentials, monkeypatch):
+def _fake_import_state_dir(monkeypatch, tmp_path_factory):
     """``imports.state.IMPORT_STATE_DIR`` is bound at import (real home).
-    Point it at the fake HOME; tests that need their own dir override it."""
+    Give every test its own empty dir: the "already imported" registries of one
+    test must not skip the parts of the next (#1064)."""
     from totalreclaw.imports import state as ist
 
-    monkeypatch.setattr(ist, "IMPORT_STATE_DIR", Path(os.environ["HOME"]) / ".totalreclaw" / "import-state")
+    monkeypatch.setattr(ist, "IMPORT_STATE_DIR", tmp_path_factory.mktemp("import-state"))
 
 
 @pytest.fixture(autouse=True)

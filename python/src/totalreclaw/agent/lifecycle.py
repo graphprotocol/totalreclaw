@@ -62,11 +62,12 @@ from .write_quota import (
     lookup_write_quota_details,
 )
 from .. import forget_write
+from ..chat_groups import GROUPS_IN_WORK, all_allowed, groups_of
 from ..forget_guard import (
     ForgetLedger, check_parts, check_units, is_forget_request, match_forgotten_units,
 )
 from ..local_files import LocalVault
-from ..pii import check as pii_check, drop_sensitive_facts, screen_summary
+from ..pii import FILTER_ERROR_CATEGORY, check as pii_check, check_memory, drop_sensitive_facts, screen_summary
 
 
 def per_fact_results(*args, **kwargs):
@@ -714,16 +715,18 @@ ON_PAUSED_QUEUE = "queue"  # persist to the #148 pending queue (buffer is about 
 ON_PAUSED_BLIND = "blind"  # extract anyway, WARNING (messages may be lost otherwise)
 
 
-#: LLM upstream outage policy (internal #604 / product #553). A window whose
-#: extraction call stayed rate-limited or down through its whole retry budget
-#: is kept: first in the live buffer for ``LLM_OUTAGE_LIVE_RETRIES`` more
-#: cycles, then in the pending queue for the next session(s). After
-#: ``LLM_OUTAGE_MAX_ATTEMPTS`` failed cycles it is dropped with a WARNING.
-LLM_OUTAGE_MAX_ATTEMPTS = 5
+#: LLM upstream outage policy (internal #604 / product #553, #1063). A window
+#: whose extraction call stayed rate-limited or down through its whole retry
+#: budget is kept: first in the live buffer for ``LLM_OUTAGE_LIVE_RETRIES`` more
+#: cycles, then in the pending queue for the next session(s). An outage is never
+#: a try that counts, and never drops a window.
 LLM_OUTAGE_LIVE_RETRIES = 2
-#: A window whose reply is cut off is dropped sooner: it costs a full reply
-#: (and one retry) each time and rarely fits later (#917).
+#: A try counts when the model answered and the answer could not be used: a
+#: reply cut off at a token limit. It costs a full reply (and one retry) each
+#: time and rarely fits later, so the window is dropped after two (#917).
 LLM_CUT_OFF_MAX_ATTEMPTS = 2
+#: ``outcome["llm"]`` when no working model could be asked (#1063).
+_NO_MODEL = ("unavailable", "error", "empty")
 
 
 # Session id to stamp on facts of a drained batch (the ORIGINAL session, #657);
@@ -837,11 +840,19 @@ def _enqueue_unprocessed(
         return None
 
 
-def _outage_streak(state) -> int:
+def _outage_streak(state, name: str = "_extraction_outage_streak") -> int:
     """Consecutive LLM-outage cycles of the active slot (0 when unset or not a
     plain non-negative int, so a ``MagicMock`` state stays safe)."""
-    v = getattr(state, "_extraction_outage_streak", 0)
+    v = getattr(state, name, 0)
     return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
+
+
+def _counted_tries(state) -> int:
+    """The tries a re-queued batch keeps: its cut-off replies, carried while it
+    is drained. Outages are no tries (#1063)."""
+    if getattr(state, "_extraction_drain", False) is not True:
+        return 0
+    return _outage_streak(state, "_extraction_cut_off_streak")
 
 
 def _set_flag(state, name: str, value) -> None:
@@ -855,23 +866,25 @@ def _requeue_after_llm_outage(
     state: "AgentState", client, messages: list[dict], on_paused: str,
     cut_off: bool = False,
 ) -> None:
-    """Keep, queue or drop a window whose extraction hit an LLM upstream outage,
-    or, with ``cut_off``, whose reply was cut off (counted the same way, but
-    reported in ``_extraction_llm_cut_off`` so that a drain goes on).
+    """Keep or queue a window whose extraction hit an LLM upstream outage, or,
+    with ``cut_off``, whose reply was cut off (reported in
+    ``_extraction_llm_cut_off`` so that a drain goes on).
 
-    Bounded: ``LLM_OUTAGE_MAX_ATTEMPTS`` failed cycles in a row
-    (``LLM_CUT_OFF_MAX_ATTEMPTS`` for a cut-off reply) drop the window
-    (WARNING). Before that, the live buffer keeps it for
-    ``LLM_OUTAGE_LIVE_RETRIES`` cycles (policy permitting), then the #148
-    pending queue carries it, with its attempt count, to the next session.
+    The live buffer keeps it for ``LLM_OUTAGE_LIVE_RETRIES`` cycles (policy
+    permitting), then the #148 pending queue carries it to the next session.
+    Only a cut-off reply counts as a try and ends, after
+    ``LLM_CUT_OFF_MAX_ATTEMPTS``, in dropping the window (WARNING).
     """
-    attempt = _outage_streak(state) + 1
+    # Two streaks: outages must not use up the tries of a cut-off reply.
+    counter = "_extraction_cut_off_streak" if cut_off else "_extraction_outage_streak"
+    attempt = _outage_streak(state, counter) + 1
     n = len(messages)
     reason = "the LLM reply was cut off" if cut_off else "LLM upstream outage"
-    limit = LLM_CUT_OFF_MAX_ATTEMPTS if cut_off else LLM_OUTAGE_MAX_ATTEMPTS
-    _set_flag(state, "_extraction_llm_cut_off" if cut_off else "_extraction_llm_outage", True)
+    tried = f"attempt {attempt}/{LLM_CUT_OFF_MAX_ATTEMPTS}" if cut_off else f"{attempt} in a row"
+    if cut_off:
+        _set_flag(state, "_extraction_llm_cut_off", True)
     _set_flag(state, "_extraction_requeued", False)
-    if attempt >= limit:
+    if cut_off and attempt >= LLM_CUT_OFF_MAX_ATTEMPTS:
         logger.warning(
             "auto-extraction gave up: %s on %d attempts in a row; "
             "%d messages dropped, not extracted", reason, attempt, n,
@@ -884,23 +897,14 @@ def _requeue_after_llm_outage(
         and n <= DEFER_MAX_MESSAGES
     ):
         logger.info(
-            "auto-extraction deferred: %s (attempt %d/%d, %d messages kept "
-            "for the next cycle)", reason, attempt, limit, n,
+            "auto-extraction deferred: %s (%s, %d messages kept "
+            "for the next cycle)", reason, tried, n,
         )
         streak = attempt
         _set_flag(state, "_extraction_deferred", True)  # next cycle reads the whole buffer
-    elif where := _enqueue_unprocessed(state, client, messages, attempts=attempt, last_resort=True):
-        if where == "memory":
-            _set_flag(state, "_requeue_in_memory", True)
-        logger.info(
-            "auto-extraction deferred: %s (attempt %d/%d, %d messages queued "
-            "%s)", reason, attempt, limit, n,
-            "for the next session" if where == "disk" else "in memory only, lost if this process exits",
-        )
-        state.mark_messages_processed()
+    elif _queue_window(state, client, messages, attempts=attempt if cut_off else 0,
+                       why=f"{reason} ({tried})"):
         streak = 0
-        _set_flag(state, "_extraction_deferred", False)
-        _set_flag(state, "_extraction_requeued", True)
     else:
         logger.warning(
             "auto-extraction dropped %d messages: %s and the pending "
@@ -908,50 +912,27 @@ def _requeue_after_llm_outage(
         )
         state.mark_messages_processed()
         streak = 0
-    _set_flag(state, "_extraction_outage_streak", streak)
+    _set_flag(state, counter, streak)
 
 
-def requeue_batch_after_outage(
-    state: "AgentState", messages: list[dict], session_id: Optional[str], prior_attempts: int,
-    crystal: bool = False, source_at: Optional[str] = None, token: Optional[str] = None,
+def _queue_window(
+    state: "AgentState", client, messages: list[dict], attempts: int, why: str,
 ) -> bool:
-    """Count one failed attempt for a drained batch the session-start drain did
-    not try (the LLM was just down) and put it back on the pending queue.
-
-    Returns ``False`` when the batch was dropped instead: the attempt limit was
-    reached, there is no owner, or the queue write failed (each logged WARNING).
-
-    With ``token`` (a claimed batch) the record is changed where it is, or
-    removed at the attempt limit.
-    """
-    attempt = prior_attempts + 1
-    n = len(messages)
-    if attempt >= LLM_OUTAGE_MAX_ATTEMPTS:
-        logger.warning(
-            "auto-extraction gave up: LLM upstream outage on %d attempts in a row; "
-            "%d queued messages not extracted", attempt, n,
-        )
-        if token:
-            discard_record(token, vault=_local_vault(state))
+    """Put a window the model did not see on the pending queue and mark it
+    processed. ``False`` when it could not be kept."""
+    where = _enqueue_unprocessed(state, client, messages, attempts=attempts, last_resort=True)
+    if not where:
         return False
-    if token:
-        return release_record(token, attempts=attempt, vault=_local_vault(state))
-    owner = _owner_address(state)
-    if not owner:
-        logger.warning(
-            "auto-extraction gave up: LLM upstream outage and no owner to queue %d messages for", n,
-        )
-        return False
-    ok = "disk" == enqueue_messages(
-        owner, list(messages), session_id=session_id, attempts=attempt, crystal=crystal,
-        source_at=source_at, vault=_local_vault(state),
+    if where == "memory":
+        _set_flag(state, "_requeue_in_memory", True)
+    logger.info(
+        "auto-extraction deferred: %s, %d messages queued %s", why, len(messages),
+        "for the next session" if where == "disk" else "in memory only, lost if this process exits",
     )
-    if not ok:
-        logger.warning(
-            "auto-extraction dropped %d queued messages: LLM upstream outage and the "
-            "pending queue write failed", n,
-        )
-    return bool(ok)
+    state.mark_messages_processed()
+    _set_flag(state, "_extraction_deferred", False)
+    _set_flag(state, "_extraction_requeued", True)
+    return True
 
 
 def _defer_for_paused_reads(
@@ -990,7 +971,7 @@ def _defer_for_paused_reads(
             pass
         return True
     if on_paused == ON_PAUSED_QUEUE and _enqueue_unprocessed(
-        state, client, messages, attempts=_outage_streak(state),
+        state, client, messages, attempts=_counted_tries(state),
     ) == "disk":
         if backoff is not None:
             logger.info(read_backoff.describe(backoff, "extraction", n, "message(s)"))
@@ -1053,7 +1034,7 @@ def _defer_for_busy_lock(state, client, messages: list[dict], on_paused: str) ->
         _set_flag(state, "_extraction_deferred", True)
         return True
     if on_paused == ON_PAUSED_QUEUE and _enqueue_unprocessed(
-        state, client, messages, attempts=_outage_streak(state),
+        state, client, messages, attempts=_counted_tries(state),
     ) == "disk":
         logger.info(
             "auto-extraction deferred: a background extraction is running (%d messages queued "
@@ -1137,11 +1118,10 @@ def auto_extract(
             is queued again. ``None`` (the live path) changes nothing.
 
     An LLM upstream outage (the extraction call stayed rate-limited or down
-    through its retry budget) never marks the window processed: it is kept
-    for up to ``LLM_OUTAGE_LIVE_RETRIES`` more cycles, then queued with an
-    attempt count, and dropped with a WARNING after
-    ``LLM_OUTAGE_MAX_ATTEMPTS`` failed cycles (internal #604). A zero-facts
-    answer or a non-retryable error still marks the window processed.
+    through its retry budget) never marks the window processed and never drops
+    it: it is kept for up to ``LLM_OUTAGE_LIVE_RETRIES`` more cycles, then
+    queued (internal #604, #1063). A zero-facts answer or a non-retryable error
+    still marks a live window processed.
 
     Returns:
         List of stored fact texts (for debrief context).
@@ -1176,6 +1156,7 @@ def auto_extract(
     try:
         stamp_token = _FACT_SESSION_STAMP.set(session_id_override or None)
         time_token = _FACT_TIME_STAMP.set(source_at or None)
+        groups_token = GROUPS_IN_WORK.set(groups_of(messages))
         try:
             # A live extraction (no ``source_at``) never waits long on a worker
             # batch: it defers to the next cycle instead (#835 review). A
@@ -1207,6 +1188,7 @@ def auto_extract(
             finally:
                 _EXTRACTION_LOCK.release()
         finally:
+            GROUPS_IN_WORK.reset(groups_token)
             _FACT_TIME_STAMP.reset(time_token)
             _FACT_SESSION_STAMP.reset(stamp_token)
     except InterpreterShutdownError:
@@ -1227,7 +1209,7 @@ def auto_extract(
         if owner:
             where = enqueue_messages(
                 owner, list(messages), session_id=source_session_id,
-                attempts=_outage_streak(state), source_at=source_at or _last_message_time(state),
+                attempts=_counted_tries(state), source_at=source_at or _last_message_time(state),
                 vault=_local_vault(state),
             )
         else:
@@ -1284,7 +1266,6 @@ def _auto_extract_inner(
     """Inner auto_extract body — kept separate so the outer wrapper can
     catch ``InterpreterShutdownError`` from any nested ``run_sync``."""
     on_paused = _ON_PAUSED_POLICY.get()
-    _set_flag(state, "_extraction_llm_outage", False)
     _set_flag(state, "_extraction_llm_cut_off", False)
 
     # Existing memories for the LLM dedup context (PRD-04 DEP-3) and the
@@ -1380,15 +1361,25 @@ def _auto_extract_inner(
         )
         logger.debug("auto-extract: LLM extraction failed: %s", e)
 
+    llm = outcome.get("llm")
+    # Read by ``totalreclaw_remember``: may it leave a save to this path?
+    _set_flag(state, "_extraction_works", llm in ("ok", "skipped"))
+    # A queued batch and no working model: nothing was looked at. The drain
+    # gives its claim back and stops; no try is counted (#1063).
+    if getattr(state, "_extraction_drain", False) is True and llm not in ("ok", "skipped", "truncated"):
+        _set_flag(state, "_extraction_give_back", llm or "error")
+        return []
+
     # LLM upstream outage (internal #604) or a cut-off reply (#917): the window
     # was NOT looked at, so it must not be marked processed like a real
     # zero-facts answer.
-    if outcome.get("llm") in ("outage", "truncated"):
+    if llm in ("outage", "truncated"):
         _requeue_after_llm_outage(
             state, client, messages, on_paused, cut_off=outcome["llm"] == "truncated",
         )
         return []
     _set_flag(state, "_extraction_outage_streak", 0)
+    _set_flag(state, "_extraction_cut_off_streak", 0)
 
     if not facts and outcome.get("llm") == "unavailable":
         facts = heuristic_fallback_facts(messages, max_facts, existing_memories)
@@ -1396,6 +1387,14 @@ def _auto_extract_inner(
             "auto-extract: no LLM configured; pattern extractor proposed %d fact(s)",
             len(facts),
         )
+
+    # The buffer is about to go (session end, idle roll) and no model looked
+    # at it: keep the conversation for a later run (#1063).
+    if (
+        not facts and llm in _NO_MODEL and on_paused == ON_PAUSED_QUEUE
+        and _queue_window(state, client, messages, attempts=0, why="no working model")
+    ):
+        return []
 
     # PRD-04 DEP-4: automatic extraction stores only facts the core PII
     # filter allows — block AND flag are dropped (logged by category only).
@@ -2364,6 +2363,13 @@ def drain_pending_stores(
     except Exception as e:
         logger.warning("pending store: cannot read the queue: %s", e)
         return 0
+    blocked = [e for e in entries if not all_allowed(e.get("groups"))]
+    if blocked:
+        logger.info("pending store: a group is no longer allowed; %d of its fact(s) were dropped", len(blocked))
+        entries = [e for e in entries if e not in blocked]
+        if not entries:
+            queue.finish(blocked)
+        # Otherwise they go with the others: one claim covers all of them.
     if not entries:
         return 0
     try:
@@ -2638,6 +2644,21 @@ def _drain_entries(state: "AgentState", client, queue: PendingStoreQueue, entrie
     return resolved_stored + _drain_ready_entries(state, client, queue, entries)
 
 
+def _screen_queued(fact: dict):
+    """The sensitive-data check of one queued entry: ``(result, metadata)``.
+    Raises on an entry of a shape nothing writes."""
+    text, reasoning = fact.get("text") or "", fact.get("reasoning")
+    if not isinstance(text, str) or not isinstance(reasoning or "", str):
+        raise TypeError("queued text or reason is not a string")
+    res, meta = screen_summary(text, fact.get("extra_metadata"))
+    if res.is_allow:
+        entities = [e if isinstance(e, dict) else vars(e) for e in fact.get("entities") or []]
+        res = check_memory(
+            text, reasoning, [str(e[key]) for e in entities for key in ("name", "role") if e.get(key)],
+        )
+    return res, meta
+
+
 def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, entries: list[dict]) -> int:
     recent: list[dict] = []
     fetch = getattr(client, "fetch_recent_facts", None)
@@ -2658,12 +2679,31 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
     to_store: list[dict] = []
     to_store_entries: list[dict] = []
     to_store_old: list[Optional[str]] = []  # fact each queued UPDATE replaces (internal#804)
+    odd: list[dict] = []
+    unchecked: list[dict] = []
+    sensitive = 0
     for entry in entries:
         fact = dict(entry["fact"])
         old_id = fact.pop("existingFactId", None)
         if not isinstance(old_id, str) or not old_id:
             old_id = None
         _decode_legacy_queued_importance(fact)
+        # An older version can have queued it with fewer checks (#1042).
+        try:
+            res, meta = _screen_queued(fact)
+        except Exception as e:
+            logger.warning("pending store: cannot check a queued entry (%s)", type(e).__name__)
+            odd.append(entry)  # alone: it must not stop the others
+            continue
+        if FILTER_ERROR_CATEGORY in str(res.category):
+            unchecked.append(entry)  # the check did not run: keep, no try counted
+            continue
+        if not res.is_allow:
+            logger.info("pending store: dropping queued fact: sensitive (category=%s)", res.category)
+            sensitive += 1
+            continue
+        if fact.get("extra_metadata"):
+            fact["extra_metadata"] = meta
         if _is_session_crystal(fact):
             # Stored the way session_debrief stores it: forget scrub per
             # sentence, no write gate, no embedding (#749).
@@ -2715,6 +2755,15 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
     to_store = [fact for _, fact in kept]
     to_store_entries = [to_store_entries[i] for i, _ in kept]
     to_store_old = [to_store_old[i] for i, _ in kept]
+    if unchecked:
+        queue.put_back(unchecked)
+    if odd:
+        _retry_later(queue, odd)
+    if sensitive:
+        state.push_quota_notice(
+            f"TotalReclaw: {sensitive} waiting memory(ies) were not stored because they hold "
+            "sensitive data."
+        )
     if not to_store:
         return 0
 
@@ -2991,6 +3040,7 @@ def session_debrief(
         return []
 
     stored_fact_ids: list[str] = []
+    groups_token = GROUPS_IN_WORK.set(groups_of(all_messages))
     try:
         crystal = run_sync(generate_crystal(
             all_messages, stored_fact_texts, host_type=host_type,
@@ -3081,4 +3131,6 @@ def session_debrief(
             )
         else:
             logger.warning("Session Crystal generation failed: %s", e)
+    finally:
+        GROUPS_IN_WORK.reset(groups_token)
     return stored_fact_ids
