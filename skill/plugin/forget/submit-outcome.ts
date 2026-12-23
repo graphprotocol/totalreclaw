@@ -9,6 +9,8 @@
  * A reverted operation does not throw: it comes back with `success: false`.
  */
 
+import { busyMayHaveArrived } from './shims.js';
+
 /** Set by the submit code once the bundler has accepted the UserOp. */
 export interface SentUserOpError {
   userOpSent?: boolean;
@@ -54,7 +56,8 @@ export function userOpSends(beforeSend?: () => void): {
     },
     mark: (err) => {
       if (stop && sends === 0) return stop.error;
-      return sends > 1 || stop ? markUserOpSent(err) : err;
+      const perhaps = sends > 1 || !!stop || (sends > 0 && busyMayHaveArrived(err));
+      return perhaps ? markUserOpSent(err) : err;
     },
   };
 }
@@ -69,6 +72,8 @@ export function submitOutcome(error: unknown): 'refused' | 'unknown' {
     if (e.userOpNotSent === true) return 'refused';
     // Accepted by the bundler: a later failure says nothing about the chain.
     if (e.userOpSent === true) return 'unknown';
+    // Busy, and not marked above: turned away, or stopped before the send.
+    if (e.name === 'RelayBusyError') return 'refused';
     if (e.name === 'TimeoutError' || e.name === 'AbortError') return 'unknown';
     if (e.name === 'HttpRequestError') {
       const status = typeof e.status === 'number' ? e.status : 0;
