@@ -23,7 +23,7 @@ import {
   type TrajectoryPollerDeps,
 } from '../src/trajectory-poller.js';
 
-import { LLMTruncatedError, LLMUpstreamOutageError } from '../src/extraction/llm-client.js';
+import { LLMTruncatedError, LLMUpstreamOutageError, NoAnswerError } from '../src/extraction/llm-client.js';
 
 type Msg = { role: 'user' | 'assistant'; content: string };
 
@@ -156,6 +156,29 @@ function presetState(stateFile: string, entries: Record<string, unknown>): void 
   const before = fs.existsSync(stateFile) ? readState(stateFile) : {};
   fs.writeFileSync(stateFile, JSON.stringify({ ...before, ...entries }));
 }
+
+describe('a chat the provider refuses', () => {
+  it('goes behind the others, so they are still read', async () => {
+    const r = setup();
+    writeFile(r.home, 'a', 2, 'refused ');
+    writeFile(r.home, 'b', 2, 'b ');
+    writeFile(r.home, 'c', 2, 'c ');
+    const read: string[] = [];
+    r.extractor = async (messages) => {
+      const tag = messages[0].content.split(' ')[0];
+      read.push(tag);
+      if (tag === 'refused') throw new NoAnswerError('model_refused', 403);
+      return [];
+    };
+    await r.poll(1, 6);
+    expect(read).toContain('b');
+    expect(read).toContain('c');
+    // Still kept and tried again, after the others.
+    expect(read.filter((tag) => tag === 'refused').length).toBeGreaterThan(1);
+    const state = readState(r.stateFile);
+    expect(state[path.join(sessionsDir(r.home), 'a.trajectory.jsonl')]?.offset ?? 0).toBe(0);
+  });
+});
 
 describe('outage retry', () => {
   it('keeps the offset and schedules a retry when extraction throws', async () => {

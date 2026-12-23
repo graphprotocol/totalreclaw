@@ -296,6 +296,11 @@ export function startTrajectoryPoller(
   }
   const held = new Map<string, Held>();
   const lock = captureLock(lockPathFor(stateFile), opts.lockTimes);
+  // The order of the refusals of this run, per file. A refused file is read
+  // after the others, so that a provider that refuses one chat does not keep
+  // the rest unread.
+  const refused = new Map<string, number>();
+  let refusals = 0;
   // The marks, read once after the lock is taken and then kept here. Undefined
   // while this program does not read; `since` is when it started to.
   let marks: PollerState | undefined;
@@ -391,7 +396,7 @@ export function startTrajectoryPoller(
         readBefore = true;
       }
       const state = marks;
-      const files = findTrajectoryFiles();
+      const files = findTrajectoryFiles().sort((a, b) => (refused.get(a) ?? 0) - (refused.get(b) ?? 0));
       // New marks are saved at once.
       if ((updateMarks(state, files, since) || unsaved) && !save()) return;
       // Facts that waited too long, and those of a partly stored window that a
@@ -653,10 +658,12 @@ export function startTrajectoryPoller(
           let rawFacts: ExtractedFactLike[];
           try {
             rawFacts = await deps.runExtraction(batch, mode, existing, undefined);
+            refused.delete(file);
           } catch (err) {
             // No model, or one that was refused: that says nothing about the chat.
             // Not a try, the mark stays, and hasModel() holds the next calls back.
             if (err instanceof NoAnswerError && !err.counted) {
+              if (err.reason === 'model_refused') refused.set(file, ++refusals);
               inFlight = null;
               continue;
             }

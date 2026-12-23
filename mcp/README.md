@@ -123,11 +123,13 @@ In managed mode the server also reads the OpenClaw chat files on this computer (
 
 The mark moves only when the model has read the text:
 
-- The provider refuses the call (HTTP 401, 402, 403 or 404: key, credit or model name): nothing is marked, `totalreclaw_status` says why, and the server asks again after 30 minutes, or at once when the key or model changes.
+- The provider refuses the call (HTTP 401, 402, 403 or 404: key, credit or model name): nothing is marked, `totalreclaw_status` says why, and the server asks again after 30 minutes, or at once when the key or model changes. It then asks about the other chats first, so one refused chat does not keep the rest unread.
 - Another failed call, an empty or refused answer or an answer that cannot be read: the part is tried 5 times over about half an hour, then given up with one log line.
 - An outage (rate limit, server error, time-out, no connection): the part is retried for 24 hours, at most every 30 minutes.
 
 `totalreclaw_status` names the last failure.
+
+A chat file that was never read and that nothing has been written to for 7 days is not read any more: once a model is there again, the mark moves to its end. So after a key problem of more than 7 days, such chats are not captured.
 
 ## Available Tools
 
