@@ -29,6 +29,7 @@
 import * as fs from 'node:fs';
 
 import { UnsupportedCredentialsError, type ResolvedCredential } from './subgraph/credentials.js';
+import type { PhraseWarning } from './subgraph/phrase.js';
 import type { UnusableCredentials } from './dispatch.js';
 
 export type ActivationPhase = 'startup' | 'reload';
@@ -41,7 +42,7 @@ export interface ActivatorDeps<S> {
   /** `resolveManagedCredential()` — the existing validated reader. */
   resolveCredential: () => ResolvedCredential | undefined;
   initFromBundle: (bundle: Extract<ResolvedCredential, { kind: 'bundle' }>['bundle']) => Promise<S>;
-  initFromMnemonic: (mnemonic: string) => Promise<S>;
+  initFromMnemonic: (mnemonic: string, phraseWarning?: PhraseWarning) => Promise<S>;
   /** True when a resolved mnemonic is valid for managed mode (`detectServerMode`). */
   isUsableMnemonic: (mnemonic: string) => boolean;
   /** Smart Account address of a state, for log lines. */
@@ -134,7 +135,7 @@ export function createCredentialActivator<S>(deps: ActivatorDeps<S>): Credential
         // Not evidence of tampering: a credential from another client or a
         // newer version. Unconfigured, reason on every tool call. Nothing in
         // the file is used.
-        deps.setUnusable({ reason: err.reason, message: err.message });
+        deps.setUnusable({ reason: err.reason, message: err.message, source: err.source });
         drop();
         log(
           phase === 'startup'
@@ -165,7 +166,7 @@ export function createCredentialActivator<S>(deps: ActivatorDeps<S>): Credential
         next = await deps.initFromBundle(credential.bundle);
         how = 'managed service, bundle-mode';
       } else if (credential?.kind === 'mnemonic' && deps.isUsableMnemonic(credential.mnemonic)) {
-        next = await deps.initFromMnemonic(credential.mnemonic);
+        next = await deps.initFromMnemonic(credential.mnemonic, credential.phraseWarning);
         how = 'managed service';
       }
 
@@ -246,8 +247,10 @@ export function createCredentialActivator<S>(deps: ActivatorDeps<S>): Credential
       const sig = fileSignature(deps.credentialsPath);
       if (sig === 'absent') {
         // The file is gone: a stored reason or failure no longer applies.
-        // Report plain not_configured.
-        if (deps.getUnusable()) deps.setUnusable(undefined);
+        // Report plain not_configured. A reason that came from the env var is
+        // still true without a file (#926).
+        const unusable = deps.getUnusable();
+        if (unusable && unusable.source !== 'env') deps.setUnusable(undefined);
         lastFailureAt = undefined;
         lastSignature = sig;
         return;

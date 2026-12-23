@@ -154,10 +154,20 @@ async def test_pin_lookup_failure_fails_closed(op):
 
 @pytest.mark.asyncio
 async def test_mirror_forget_does_not_prompt():
+    """It cannot ask, so a pinned memory is kept (#886)."""
     fn, client, mutator, state, args, _ = _setup("forget")
     out = json.loads(await fn(args, state, _from_mirror=True))
+    assert out["deleted"] is False and out["kept_pinned"] is True
+    assert "confirmation_required" not in out
+    mutator.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_mirror_forget_of_an_unpinned_memory_goes_through():
+    fn, client, mutator, state, args, _ = _setup("forget", pinned=False)
+    out = json.loads(await fn(args, state, _from_mirror=True))
     assert out["deleted"] is True
-    client.get_fact_pin_status.assert_not_awaited()
+    mutator.assert_awaited_once()
 
 
 @pytest.mark.asyncio

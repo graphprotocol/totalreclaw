@@ -67,7 +67,11 @@ import queue
 import threading
 import time
 import uuid
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
+import weakref
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
+
+from ..phrase_account import refused_phrase_of
 
 if TYPE_CHECKING:
     from .state import PluginState
@@ -221,6 +225,51 @@ def _same_fact(old: str, new: str) -> bool:
     return difflib.SequenceMatcher(None, a, b).ratio() >= SAME_FACT_RATIO
 
 
+#: Passes that may find a fact the vault cannot return by id before the mirror
+#: stops trying to forget it (#886).
+MIRROR_NOT_FOUND_LIMIT = 5
+_NOT_FOUND: "weakref.WeakKeyDictionary[Any, Dict[str, int]]" = weakref.WeakKeyDictionary()
+_NOT_FOUND_LOCK = threading.Lock()
+#: Ids counted per client; the oldest is dropped first.
+_NOT_FOUND_MAX = 100
+
+
+def _count_not_found(client: Any, fact_id: str) -> int:
+    """One more pass in which the vault did not return ``fact_id``. The count
+    stays at or above the limit, so a given-up id stays given up. 0 when there
+    is no client to count for."""
+    try:
+        with _NOT_FOUND_LOCK:
+            tries = _NOT_FOUND.setdefault(client, {})
+            tries[fact_id] = tries.get(fact_id, 0) + 1
+            if len(tries) > _NOT_FOUND_MAX:
+                del tries[next(iter(tries))]
+            return tries.get(fact_id, 0)
+    except TypeError:
+        return 0
+
+
+def _clear_not_found(client: Any, fact_id: str) -> None:
+    try:
+        with _NOT_FOUND_LOCK:
+            _NOT_FOUND.get(client, {}).pop(fact_id, None)
+    except TypeError:
+        pass
+
+
+def _recent_writes(client: Any) -> List[Any]:
+    """Facts this process wrote moments ago, in the shape of recall results:
+    the subgraph may not list them yet (#886). Without their embedding: a
+    recent write is newer than the old entry, so only the same text may match
+    it, never a similar one."""
+    from totalreclaw.write_gate import ledger_for
+
+    return [
+        SimpleNamespace(id=e["id"], text=e.get("text") or "", embedding=None)
+        for e in ledger_for(client).candidates()
+    ]
+
+
 def _find_mirrored_facts(
     state: "PluginState", text: str, exclude_text: Optional[str] = None,
 ) -> List[str]:
@@ -244,10 +293,10 @@ def _find_mirrored_facts(
     a second copy (internal#803).
     """
     from totalreclaw.agent.loop_runner import run_sync
-    from totalreclaw.agent.state import _normalize_for_dedup
+    from totalreclaw.write_gate import normalize_fact_text
 
     client = state.get_client()
-    wanted = _normalize_for_dedup(text)
+    wanted = normalize_fact_text(text)
     if not client or not wanted:
         return []
 
@@ -268,11 +317,14 @@ def _find_mirrored_facts(
         )
     )
 
-    if exclude_text:
-        skip = _normalize_for_dedup(exclude_text)
-        results = [r for r in results if _normalize_for_dedup(r.text or "") != skip]
+    seen = {r.id for r in results}
+    results = list(results) + [r for r in _recent_writes(client) if r.id not in seen]
 
-    exact = [r.id for r in results if _normalize_for_dedup(r.text or "") == wanted]
+    if exclude_text:
+        skip = normalize_fact_text(exclude_text)
+        results = [r for r in results if normalize_fact_text(r.text or "") != skip]
+
+    exact = [r.id for r in results if normalize_fact_text(r.text or "") == wanted]
     if exact:
         if len(exact) > _MIRROR_MAX_FORGETS:
             logger.warning(
@@ -295,9 +347,14 @@ def _find_mirrored_facts(
     return []
 
 
+#: ``_mirror_remember``: the new entry is never stored (it restates a forgotten
+#: memory, or it is blocked), so the old one stays and there is nothing to retry.
+KEEP_OLD = "keep_old"
+
+
 def _mirror_remember(
     state: "PluginState", args: Dict[str, Any], exclude_ids: Optional[List[str]] = None,
-) -> bool:
+) -> Any:
     """Store a mirrored entry through ``tools.remember``. False on error.
 
     The store-time gate runs in ``exact_only`` mode: an entry already in the
@@ -307,12 +364,18 @@ def _mirror_remember(
     ("lives in Porto" vs "lives in Lisbon") must not be dropped.
     ``exclude_ids`` are facts this entry replaces (they are forgotten next).
 
+    With ``exclude_ids`` only two results count as stored: the write landed, or
+    the vault shows the same text as an active fact. A forgotten match, or a
+    line blocked for good (sensitive text, agent self-directive), returns
+    :data:`KEEP_OLD`.
+
     Only a write that is in the vault counts as stored: a result the F7
     pending-duplicate check suppressed, an agent-self-directive or PII block,
     an unconfirmed write and any other not-stored shape return False, so a
     replace keeps the old fact and a reconcile pass retries (internal#803).
-    "Already stored" and "forgotten" are terminal and count as stored: the
-    text is in the vault, or the user deleted it on purpose.
+    Without ``exclude_ids``, "already stored" and "forgotten" are terminal and
+    count as stored: the text is in the vault, or the user deleted it on
+    purpose.
     """
     from .tools import remember as _remember, mirror_write_outcome
     from totalreclaw.agent.loop_runner import run_sync
@@ -325,13 +388,39 @@ def _mirror_remember(
         logger.warning("memory mirror: remember failed: %s", result["error"])
         return False
     outcome = mirror_write_outcome(result)
-    if outcome is False or (outcome == "skipped" and result.get("blocked") and exclude_ids):
-        # Not stored (or blocked for good): a replace keeps its old fact.
+    if outcome == "skipped" and result.get("blocked") and exclude_ids:
+        logger.info(
+            "memory mirror: the new entry is blocked (%s); kept %s",
+            result["blocked"], ", ".join(exclude_ids),
+        )
+        return KEEP_OLD
+    if outcome is False:
+        # Not stored: a replace keeps its old fact.
         logger.info(
             "memory mirror: remember not stored (%s); keeping the old entry",
             result.get("suppressed") or result.get("blocked")
             or ("unconfirmed" if result.get("unconfirmed") else "other"),
         )
+        return False
+    if not exclude_ids or result.get("stored") is True:
+        return True
+    if result.get("skipped") == "forgotten":
+        logger.info(
+            "memory mirror: the new entry matches a forgotten memory; kept %s",
+            ", ".join(exclude_ids),
+        )
+        return KEEP_OLD
+    # "Already stored" may be a recent write that has not landed. Before a
+    # replace removes the old fact, the vault must show the new one (#887).
+    active = False
+    if result.get("already_stored") and result.get("fact_id"):
+        try:
+            client = state.get_client()
+            active = run_sync(client.get_fact_state(result["fact_id"])).get("active")
+        except Exception as exc:
+            logger.debug("memory mirror: new-entry lookup failed (%s)", type(exc).__name__)
+    if not active:
+        logger.info("memory mirror: new entry not confirmed yet; keeping the old entry")
         return False
     return True
 
@@ -351,23 +440,36 @@ def _mirror_remember_many(state: "PluginState", texts: List[str]) -> List[Any]:
         return [False] * len(texts)
 
 
-def _mirror_forget(state: "PluginState", fact_ids: List[str]) -> int:
+def _mirror_forget(state: "PluginState", fact_ids: List[str]) -> Tuple[int, int]:
     """Forget *fact_ids* through ``tools.forget``, one at a time. Returns
-    how many were forgotten."""
+    ``(forgotten, failed)``. A fact kept because it is pinned (#886) is in
+    neither count: there is nothing to retry."""
     from .tools import forget as _forget
     from totalreclaw.agent.loop_runner import run_sync
 
-    forgotten = 0
+    forgotten = failed = 0
     for fact_id in fact_ids:
         result = _parse_tool_result(run_sync(_forget({"fact_id": fact_id}, state, _from_mirror=True)))
+        if result.get("kept_pinned"):
+            _clear_not_found(state.get_client(), fact_id)
+            continue
+        if result.get("not_found"):
+            if _count_not_found(state.get_client(), fact_id) >= MIRROR_NOT_FOUND_LIMIT:
+                logger.warning(
+                    "memory mirror: giving up on forgetting %s, the vault does not return it",
+                    fact_id,
+                )
+                continue
         if result.get("error") or not result.get("deleted", True):
+            failed += 1
             logger.warning(
                 "memory mirror: forget %s failed: %s",
                 fact_id, result.get("error", "not deleted"),
             )
         else:
+            _clear_not_found(state.get_client(), fact_id)
             forgotten += 1
-    return forgotten
+    return forgotten, failed
 
 
 def _queue_reconcile(state: "PluginState") -> None:
@@ -615,6 +717,12 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
                 "automatically, so never save a fact with both. To "
                 "forget, call `totalreclaw_forget` and also remove it from "
                 "the built-in memory if present."
+            )
+        refused = refused_phrase_of(self._state)
+        if refused:  # #926: there is an account; never offer a new one.
+            return (
+                "## TotalReclaw cannot use the stored recovery phrase\n"
+                + refused.tool_message()
             )
         return (
             "## TotalReclaw setup pending\n"
@@ -906,7 +1014,7 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         logger.info("memory mirror: add target=%s stored=%d forgotten=0", target, int(stored))
 
     def _mirror_replace(self, target: str, previous: str, text: str, exact_previous: bool = False) -> None:
-        from totalreclaw.agent.state import _normalize_for_dedup
+        from totalreclaw.write_gate import normalize_fact_text
         from .memory_reconcile import snapshot_for
 
         snap = snapshot_for(self._state)
@@ -922,7 +1030,7 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         if tracked and snap.has(target, text) and not (exact_previous and snap.has(target, previous)):
             logger.info("memory mirror: replace target=%s already reconciled; skipped", target)
             return
-        if previous and _normalize_for_dedup(previous) == _normalize_for_dedup(text):
+        if previous and normalize_fact_text(previous) == normalize_fact_text(text):
             _record()  # whitespace / punctuation-only edit: same fact
             logger.info("memory mirror: replace target=%s stored=0 forgotten=0", target)
             return
@@ -930,24 +1038,38 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         # Look the old fact up BEFORE storing the new one, so the new fact
         # can never be the one matched and forgotten.
         old_ids: List[str] = []
+        lookup_failed = False
         if supersede:
             try:
                 old_ids = _find_mirrored_facts(self._state, previous, exclude_text=text)
             except Exception as exc:  # e.g. reads paused: still store the new entry
+                lookup_failed = True
                 logger.info("memory mirror: old-entry lookup failed: %s", exc)
-        if not _mirror_remember(self._state, {"text": text}, exclude_ids=old_ids):
+        stored = _mirror_remember(self._state, {"text": text}, exclude_ids=old_ids)
+        if stored == KEEP_OLD:
+            _record()
+            logger.info("memory mirror: replace target=%s stored=0 forgotten=0", target)
+            return
+        if not stored:
             # Keep the old fact rather than lose both.
             logger.info("memory mirror: replace target=%s stored=0 forgotten=0", target)
             return
-        forgotten = _mirror_forget(self._state, old_ids) if old_ids else 0
-        if forgotten < len(old_ids):
-            # The old fact is still active: leave the snapshot alone so the next
-            # pass sees the pair again, finds the new text already stored and
-            # retries the forget.
+        forgotten, failed = _mirror_forget(self._state, old_ids) if old_ids else (0, 0)
+        if failed:
+            # The old fact may still be active: keep it in the snapshot so the
+            # next pass sees the pair again and retries the forget. Marked, so
+            # that going back to it runs as a replacement of its own.
+            if tracked:
+                snap.mark_unfinished(target, previous)
+                snap.save()
             logger.info(
                 "memory mirror: replace target=%s stored=1 forgotten=%d of %d; will retry the forget",
                 target, forgotten, len(old_ids),
             )
+            return
+        if lookup_failed:
+            # The old fact may still be active: the next pass looks it up again.
+            logger.info("memory mirror: replace target=%s stored=1 forgotten=0; will retry the forget", target)
             return
         _record()
         logger.info(

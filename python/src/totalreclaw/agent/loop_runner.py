@@ -218,6 +218,11 @@ def _atexit_shutdown() -> None:  # pragma: no cover — exit path
         _singleton = None
 
 
+def is_runner_loop(loop: asyncio.AbstractEventLoop) -> bool:
+    """True for the persistent loop that :func:`run_sync` uses."""
+    return _singleton is not None and _singleton._loop is loop
+
+
 def shutdown_sync_loop_runner() -> None:
     """Test-visible shutdown for deterministic teardown."""
     global _singleton

@@ -22,7 +22,7 @@
 
 | Parameter | Value | Notes |
 |-----------|-------|-------|
-| Trigger | First turn of each session | Hook: `before_agent_start` / `pre_llm_call` |
+| Trigger | First turn of each session | Hook: `before_prompt_build` (OpenClaw) / `before-agent-start` (NanoClaw) / `pre_llm_call` (Hermes) |
 | top_k | 16 (default) | After reranking. Server-driven via `billing.features.recall_top_k`; env override `TOTALRECLAW_RECALL_TOP_K`; an explicit caller `k` always wins (public #365) |
 | Query | Raw user message | No preprocessing |
 
@@ -143,6 +143,10 @@ the recovery phrase. Unknown `kind` values MUST be rejected loudly — never tre
 - `kind == "session-key"` ⇒ `grant` present and `grant.account == account.smart_account`,
   `grant.signer == signing.address`, `grant.domain.chainId == account.chain_id`.
 - `kind == "owner-eoa"` ⇒ `grant` absent.
+
+A client that loads plugins may start unconfigured on such a failure instead of not
+starting, if it uses nothing from the bundle and says so: Hermes logs a warning, every
+tool gives a fixed message, and only a confirmed replace pairing changes the file (#926).
 
 **Behavioural requirements for a bundle-configured client:**
 

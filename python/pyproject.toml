@@ -82,8 +82,9 @@ dependencies = [
     # internal plan 2026-12-01) first ships in core 2.8.0rc3. `search_facts`
     # calls it with no fallback to the unfiltered function.
     # >=2.9.0rc1: the sealed local state files (#945) need `seal_local_file`,
-    # `open_local_file` and `local_file_version`. With an older core nothing
-    # is sealed and queued turns stay in memory only.
+    # `open_local_file` and `local_file_version`, and the complete forget
+    # (#934) its new functions. With an older core nothing is sealed and
+    # queued turns stay in memory only.
     "totalreclaw-core>=2.9.0rc1,<3.0.0",
     # <1: httpx 1.0 (pre-releases on PyPI since 2026-08-31, e.g. 1.0.dev6) is a
     # rewrite with no `httpx.HTTPStatusError`, which `relay.py` subclasses at

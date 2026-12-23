@@ -75,9 +75,29 @@ def complete_pairing(
     The id is used only for log-line correlation — callers don't need
     the same shape on both paths.
     """
+    from .auto_migrate import (
+        abort_credentials_replace,
+        credentials_file_holds_account,
+        finish_credentials_replace,
+        preserve_credentials_before_replace,
+        stored_text_for,
+    )
+
     sid_frag = _session_id_fragment(session)
     try:
-        state.configure(phrase)
+        phrase = stored_text_for(phrase)
+        # This path has no replace mode (pair_tool refuses it), but a stored
+        # account can appear after the session was opened. Keep it first.
+        if credentials_file_holds_account():
+            kept = preserve_credentials_before_replace()
+            try:
+                state.configure(phrase, require_save=True)
+            except Exception:
+                abort_credentials_replace(kept)
+                raise
+            finish_credentials_replace(kept)
+        else:
+            state.configure(phrase)
         client = state.get_client()
         eoa = client.eoa_address if client else None
         logger.info(

@@ -12,7 +12,12 @@ import crypto from 'node:crypto';
 import type { ToolContext } from './types.js';
 import { resolveMemoryId } from './helpers.js';
 import type { SubgraphSearchFact } from '../subgraph/search.js';
-import { TOMBSTONE_BLOB_HEX, type RecentWriteInput } from '../subgraph/recent-writes.js';
+import {
+  MemoryBeingForgottenError,
+  TOMBSTONE_BLOB_HEX,
+  type RecentWriteInput,
+  type Rewrite,
+} from '../subgraph/recent-writes.js';
 import { encodeFactProtobuf } from '../subgraph/store.js';
 import { liveDecayScore } from '../subgraph/decay.js';
 import {
@@ -131,7 +136,11 @@ export interface MetadataOpDeps {
   fetchFactById: (factId: string) => Promise<SubgraphSearchFact | null>;
   decryptBlob: (hexEncryptedBlob: string) => string;
   encryptBlob: (plaintext: string) => string; // returns hex
-  submitBatch: (protobufPayloads: Buffer[]) => Promise<{ txHash: string; success: boolean }>;
+  /**
+   * One UserOp. `rewrite` names the memory the new row copies, so that a
+   * forget running beside it stops the write (#934).
+   */
+  submitBatch: (protobufPayloads: Buffer[], rewrite: Rewrite) => Promise<{ txHash: string; success: boolean }>;
   generateIndices: (text: string, entityNames: string[]) => Promise<{
     blindIndices: string[];
     encryptedEmbedding?: string;
@@ -488,7 +497,11 @@ export async function executeMetadataOp<T>(
 
   // 8. Submit
   try {
-    const { txHash, success } = await deps.submitBatch(payloads);
+    const { txHash, success } = await deps.submitBatch(payloads, {
+      replaces: memoryId,
+      records: [tombstonePayload, newPayload],
+      blob: newBlobPlain,
+    });
     if (!success) {
       return {
         success: false,
@@ -528,6 +541,9 @@ export async function executeMetadataOp<T>(
       ...(indexed ? {} : { partial: true }),
     };
   } catch (err) {
+    if (err instanceof MemoryBeingForgottenError) {
+      return { success: false, memory_id: memoryId, previous_value: String(current), error: err.message };
+    }
     rethrowIfQuota(err);
     logWriteError('Metadata batch submission failed', err);
     return {

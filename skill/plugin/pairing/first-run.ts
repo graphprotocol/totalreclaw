@@ -1,6 +1,6 @@
 /**
  * first-run — detect a fresh machine and return the welcome/branch-question
- * copy that the `before_agent_start` hook prepends to the first agent prompt
+ * copy that the `before_prompt_build` hook prepends to the first agent prompt
  * after install.
  *
  * Shipped 2026-04-20 as part of the 3.3.0-rc.2 UX polish. Paired with the
@@ -42,7 +42,7 @@ import { loadCredentialsJson, extractBootstrapMnemonic } from '../fs-helpers.js'
 // ---------------------------------------------------------------------------
 // Canonical copy — single source of truth for the welcome-on-first-run UX.
 // Tests import these constants and assert on exact-match substrings; the
-// `index.ts` before_agent_start hook consumes them via `buildWelcomePrepend`.
+// `index.ts` before_prompt_build hook consumes them via `buildWelcomePrepend`.
 // ---------------------------------------------------------------------------
 
 export const WELCOME =

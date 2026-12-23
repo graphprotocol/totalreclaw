@@ -18,6 +18,8 @@ import time
 import uuid
 from typing import Optional, TYPE_CHECKING
 
+from ..phrase_account import refused_phrase_of
+
 if TYPE_CHECKING:
     from .state import PluginState
 
@@ -33,6 +35,7 @@ from totalreclaw.agent.lifecycle import (
     _local_vault,
     _owner_addresses,
     _enqueue_unprocessed,
+    _last_message_time,
     requeue_batch_after_outage,
     _outage_streak,
     STORE_DEDUP_THRESHOLD,
@@ -987,6 +990,7 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
                         stored_fact_texts=drained_texts,
                         gate_already_passed=True,
                         session_id=session_id,
+                        said_at=source_at,
                     )
                     _deferred_crystals_done.add(crystal_key)
                 except Exception as exc:
@@ -1122,6 +1126,12 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
         shown = getattr(state, "_totalreclaw_setup_nudge_shown", False)
         if not shown:
             state._totalreclaw_setup_nudge_shown = True
+            refused = refused_phrase_of(state)
+            if refused:  # #926: there is an account; never offer a new one.
+                return {"context": (
+                    "## TotalReclaw cannot use the stored recovery phrase\n"
+                    + refused.tool_message()
+                )}
             return {"context": _SETUP_NUDGE}
         return None
 
@@ -1170,9 +1180,9 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
     try:
         queue = getattr(state.get_client(), "pending_store", None)
         if isinstance(queue, PendingStoreQueue):
-            unsaved = queue.take_unsaved_notice()
-            if unsaved:
-                state.push_quota_notice(unsaved)
+            for notice in (queue.take_unsaved_notice(), queue.take_given_up_notice()):
+                if notice:
+                    state.push_quota_notice(notice)
     except Exception:
         pass
     quota_warning = state.get_quota_warning()
@@ -1229,7 +1239,7 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
                 continue
 
             dups = (
-                f", {done.dups_skipped} duplicate(s) skipped"
+                f", {done.dups_skipped} skipped (already stored or forgotten)"
                 if done.dups_skipped else ""
             )
             # Surface batch progress + duration so the agent can give a useful
@@ -1608,7 +1618,8 @@ def _journal_messages(
     ``saved_only`` also ``None`` when they could not be put on disk.
 
     ``source_at`` is the time the messages were said (#834): a batch journaled
-    again keeps its original value. ``None`` means now (a first write)."""
+    again keeps its original value, a first write passes the time of the last
+    turn. ``None`` means now."""
     if not messages:
         return None
     try:
@@ -1648,7 +1659,9 @@ def _discard_journal(state: "PluginState", token: Optional[str]) -> None:
 def _defer_conversation(state: "PluginState", messages: list, with_crystal: bool) -> bool:
     """Queue ``messages`` for the next session. ``False`` when the write
     failed (the caller then keeps them in the live buffer)."""
-    if _journal_messages(state, messages, crystal=with_crystal, saved_only=True) is None:
+    if _journal_messages(
+        state, messages, crystal=with_crystal, saved_only=True, source_at=_last_message_time(state),
+    ) is None:
         return False
     state.mark_messages_processed()
     return True
@@ -1703,7 +1716,7 @@ def _finalize_one_conversation(state: "PluginState", deadline: Optional[float] =
                     )
                 return eligible
             # Queue write failed: fall through and try inline rather than drop.
-        token = _journal_messages(state, unprocessed)
+        token = _journal_messages(state, unprocessed, source_at=_last_message_time(state))
         try:
             state._requeue_in_memory = False
         except Exception:
@@ -1728,7 +1741,9 @@ def _finalize_one_conversation(state: "PluginState", deadline: Optional[float] =
     if eligible and deadline - _clock() < _stage_estimate("crystal"):
         # Facts are in; only the summary is outstanding. Queue the conversation
         # with the Crystal flag (the drain re-extracts, deduped, then writes it).
-        if _journal_messages(state, all_messages, crystal=True, saved_only=True) is not None:
+        if _journal_messages(
+            state, all_messages, crystal=True, saved_only=True, source_at=_last_message_time(state),
+        ) is not None:
             logger.info("TotalReclaw finalize: Crystal queued for the next session (budget).")
             return eligible
     started = _clock()
