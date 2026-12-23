@@ -1394,7 +1394,7 @@ async def forget_fact(
     except Exception as e:
         # Not raised: callers read ``success``. The class only, no message.
         logger.warning(
-            "forget_fact: tombstone for %s not written (%s); the fact stays active",
+            "forget_fact: tombstone for %s not confirmed (%s); the fact may still be active",
             fact_id, type(e).__name__,
         )
         return ForgetResult(success=False, fact_id=fact_id)

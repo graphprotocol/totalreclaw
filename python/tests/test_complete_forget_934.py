@@ -1231,3 +1231,14 @@ def test_a_server_that_repeats_a_page_ends_the_read(env):
     out = _forget(state, target)
     assert out["reason"] == "reads_unavailable" and out["deleted"] is False, out
     assert len(calls) <= 3, calls  # not "until something else broke"
+
+
+def test_an_unconfirmed_forget_marks_what_it_tried_to_remove(env):
+    from totalreclaw.write_gate import ledger_for
+
+    state, client, vault = env
+    target, copy = vault.add(SCUBA), vault.add(SCUBA + ".")
+    vault.send_errors = [UserOpAmbiguousError("?")]
+    out = _forget(state, target)
+    assert out["reason"] == "write_unknown", out
+    assert all(ledger_for(client).removal_unsure(i) for i in (target, copy))

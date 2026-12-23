@@ -357,6 +357,23 @@ class RecentWriteLedger:
         self._claimed: set[str] = set()  # ids a send was started for
         self._blocked: set[str] = set()  # ids a forget stopped from being sent
         self._targets: dict[str, dict] = {}
+        # Ids with a removal that was tried and not confirmed; oldest first.
+        self._unsure: "OrderedDict[str, None]" = OrderedDict()
+
+    def mark_removal_unsure(self, fact_id: str) -> None:
+        """A tombstone for ``fact_id`` is about to be sent. Until
+        :meth:`forget` confirms it, the fact may disappear at any time, also
+        while the vault still shows it. Kept for the life of the process: a
+        parked tombstone can be sent again much later."""
+        with self._lock:
+            self._unsure.pop(fact_id, None)
+            self._unsure[fact_id] = None
+            while len(self._unsure) > self._max:
+                self._unsure.popitem(last=False)
+
+    def removal_unsure(self, fact_id: str) -> bool:
+        with self._lock:
+            return fact_id in self._unsure
 
     def _prune(self, now: float) -> None:
         cutoff = now - self._ttl
@@ -412,6 +429,7 @@ class RecentWriteLedger:
             return
         now = self._clock()
         with self._lock:
+            self._unsure.pop(fact_id, None)
             self._entries.pop(fact_id, None)
             self._blobs.pop(fact_id, None)
             self._unsent.discard(fact_id)

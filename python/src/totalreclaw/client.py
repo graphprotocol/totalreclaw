@@ -1793,6 +1793,9 @@ class TotalReclaw:
             snapshot = await fetch_fact_plaintext(
                 fact_id, self._wallet_address, self._relay, self._keys
             )
+        # Until the removal is confirmed below, "going back" to this fact
+        # must not count on it (#887).
+        ledger_for(self).mark_removal_unsure(fact_id)
         outcome = await forget_fact(
             fact_id,
             self._wallet_address,
