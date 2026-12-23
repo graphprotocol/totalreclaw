@@ -12,11 +12,12 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from totalreclaw.agent import _text, debrief, extraction
+from tests.test_write_gate import LaggyClient, _plugin_state
+from totalreclaw.agent import _text, debrief, extraction, lifecycle
 from totalreclaw.agent._text import conversation_date_note
 from totalreclaw.agent.llm_client import LLMConfig
 from totalreclaw.agent.state import AgentState
-from totalreclaw.hermes import import_tools
+from totalreclaw.hermes import hooks, import_tools
 
 CASES = json.loads(
     (Path(__file__).parents[2] / "tests/parity/fixtures/conversation-date-note-v1.json").read_text("utf-8")
@@ -127,3 +128,56 @@ def test_an_idle_chat_is_dated_by_its_last_turn(monkeypatch):
     monkeypatch.setattr("totalreclaw.agent.state.time.monotonic", lambda: a_day_later)
     said = datetime.fromisoformat(state.last_message_time())
     assert abs(datetime.now(timezone.utc) - timedelta(days=1) - said) < timedelta(seconds=5)
+
+
+@pytest.fixture
+def prompts(monkeypatch):
+    """User prompts sent to the LLM by the real save paths, by kind."""
+    sent = {"facts": [], "summary": []}
+
+    async def facts(config, system, user, **_):
+        sent["facts"].append(user)
+        return '{"topics": [], "facts": []}'
+
+    async def summary(config, system, user, **_):
+        sent["summary"].append(user)
+        return "null"
+
+    monkeypatch.setattr(extraction, "chat_completion", facts)
+    monkeypatch.setattr(debrief, "chat_completion", summary)
+    for module in (debrief, lifecycle):
+        monkeypatch.setattr(module, "detect_llm_config", lambda *a, **k: CONFIG)
+    monkeypatch.setattr(hooks, "_get_hermes_llm_config", lambda *a, **k: CONFIG)
+    monkeypatch.setattr("totalreclaw.embedding.get_embedding", lambda text: [1.0, 0.0])
+    return sent
+
+
+@pytest.fixture
+def state(monkeypatch):
+    state = _plugin_state(LaggyClient())
+    # The last turn of this chat was in May; the queued batch below is from June.
+    monkeypatch.setattr(type(state), "last_message_time", lambda self: "2023-05-04T12:00:00Z")
+    return state
+
+
+MAY_4 = "Thursday, 04 May 2023"
+
+
+def test_a_live_chat_and_its_summary_are_dated_by_the_last_turn(prompts, state):
+    for m in CHAT:
+        state.add_message(m["role"], m["content"])
+    lifecycle.auto_extract(state, mode="full", llm_config=CONFIG)
+    lifecycle.session_debrief(state)
+    assert [MAY_4 in p for p in prompts["facts"]] == [True]
+    assert [MAY_4 in p for p in prompts["summary"]] == [True]
+
+
+@pytest.mark.usefixtures("queue_vault")
+def test_a_queued_chat_and_its_summary_keep_their_own_date(prompts, state, tmp_path, monkeypatch):
+    monkeypatch.setattr("totalreclaw.agent.pending_drain._pending_path", lambda: tmp_path / "pending.jsonl")
+    hooks._deferred_crystals_done.clear()
+    hooks._drain_batches(state, [
+        {"messages": CHAT, "session_id": "june", "crystal": True, "source_at": "2023-06-01T12:00:00Z"},
+    ])
+    assert [JUNE_1 in p for p in prompts["facts"]] == [True]
+    assert [JUNE_1 in p for p in prompts["summary"]] == [True]
