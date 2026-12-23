@@ -1312,14 +1312,17 @@ pub(crate) fn parse_private<T: serde::de::DeserializeOwned>(
     what: &str,
     json: &str,
 ) -> Result<T, String> {
-    serde_json::from_str(json).map_err(|e| {
-        format!(
-            "bad {what} JSON: {:?} error at line {} column {}",
-            e.classify(),
-            e.line(),
-            e.column()
-        )
-    })
+    serde_json::from_str(json).map_err(|e| format!("bad {what} JSON: {}", json_place(&e)))
+}
+
+/// What is wrong and where, and no input. serde's own message can quote a value.
+pub(crate) fn json_place(e: &serde_json::Error) -> String {
+    format!(
+        "{:?} error at line {} column {}",
+        e.classify(),
+        e.line(),
+        e.column()
+    )
 }
 
 /// JSON wrapper of [`mentions_forgotten`]: `"null"` or the entry id.

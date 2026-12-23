@@ -13,6 +13,7 @@ import base64
 
 import pytest
 
+import totalreclaw.operations as operations
 from totalreclaw.crypto import derive_keys_from_mnemonic, encrypt, generate_query_blind_indices
 from totalreclaw.operations import (
     BROADENED_SEARCH_QUERY,
@@ -31,6 +32,13 @@ LONG_QUERY = (
     "about the distance limit? Also compare parking options, vegetarian menus, "
     "wheelchair access, noise levels and cancellation policies."
 )
+
+
+@pytest.fixture(autouse=True)
+def _one_chunk_per_request(monkeypatch):
+    """These fakes answer one chunk per request. Grouped requests (#936) are
+    covered in test_grouped_search_936.py."""
+    monkeypatch.setattr(operations, "SEARCH_SUBQUERIES_PER_REQUEST", 1)
 
 
 def _fact(keys, fact_id: str, text: str) -> dict:
