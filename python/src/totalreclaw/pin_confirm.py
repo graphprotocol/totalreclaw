@@ -16,7 +16,7 @@ import logging
 from typing import Any, Optional
 
 from .fact_ids import FactNotFoundError
-from .pii import ConfirmationStore, register_turn_store
+from .pii import Answers, ConfirmationStore, register_turn_store
 from .write_gate import ledger_for
 
 logger = logging.getLogger(__name__)
@@ -61,14 +61,17 @@ def confirm_or_notice(
     subject: str,
     confirm_token: Optional[str] = None,
     conversation_id: Optional[str] = None,
+    answers: Optional[Answers] = None,
 ) -> Optional[dict]:
     """``None`` when the change may proceed (a valid token from an earlier
     turn), else the confirmation-required tool result. Call only once the
     target is known to be pinned."""
     tool, done_key, message = _ACTIONS[action]
     cat = category(action)
+    if answers is None:
+        answers = Answers(confirm_token, conversation_id)
     if confirm_token:
-        reason = confirmations.redeem(confirm_token, cat, subject, conversation_id)
+        reason = answers.redeem(confirmations, cat, subject)
         if reason is None:
             logger.info("%s on a pinned memory: proceeding after user confirmation", action)
             return None
