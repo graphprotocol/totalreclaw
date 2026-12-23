@@ -213,12 +213,14 @@ describe('setup wizard, existing phrase', () => {
     jest.spyOn(console, 'log').mockImplementation(() => {});
     jest.spyOn(console, 'warn').mockImplementation(() => {});
   };
+  /** The user's own terminal: `setup` runs nowhere else (#984). */
+  const TERMINAL = { env: {}, stdin: { isTTY: true }, stdout: { isTTY: true } };
 
   it('saves the canonical, lower-cased form', async () => {
     quiet();
     const fetchMock = okFetch({ user_id: 'u1' });
     mockAnswers.push('y', VALID.toUpperCase().split(' ').join('\u00A0'));
-    await runSetup();
+    await runSetup(TERMINAL);
     expect(CREDENTIALS_PATH.startsWith(mockHome)).toBe(true);
     expect(JSON.parse(fs.readFileSync(CREDENTIALS_PATH, 'utf-8')).mnemonic).toBe(VALID);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -233,7 +235,7 @@ describe('setup wizard, existing phrase', () => {
     }) as never);
     const fetchMock = okFetch({ user_id: 'u1' });
     mockAnswers.push('y', BAD_CHECKSUM);
-    await expect(runSetup()).rejects.toThrow('exit 1');
+    await expect(runSetup(TERMINAL)).rejects.toThrow('exit 1');
     expect(errors.mock.calls.flat().join(' ')).toContain(PHRASE_CHECKSUM_MESSAGE);
     expect(errors.mock.calls.flat().join(' ')).not.toContain('abandon');
     expect(fetchMock).not.toHaveBeenCalled();

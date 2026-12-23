@@ -351,7 +351,7 @@ describe('every stored field is checked, not only the text', () => {
 
   test('the managed handler checks the whole item', () => {
     const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.ts'), 'utf-8');
-    expect(src).toContain('screenExplicit(item, allowSensitive, confirmToken)');
+    expect(src).toContain('screenExplicit(item, allowSensitive, confirmToken, confirmations, true)');
   });
 });
 
@@ -468,4 +468,20 @@ describe('trajectory poller stores only allow verdicts', () => {
     }
     expect(persisted.map((f) => f.text)).toEqual([CLEAN_TEXT]);
   });
+});
+
+// A pinned `replaces` asks its own question after the sensitive one.
+test('a confirmed sensitive value passes again until it is stored', () => {
+  let now = 0;
+  const store = new pii.ConfirmationStore(() => now);
+  const memory = { text: 'User card 4111 1111 1111 1111' };
+  const screen = (token?: unknown, keep = true) => pii.screenExplicit(memory, true, token, store, keep).notice;
+  const asked = screen();
+  now += pii.CONFIRM_TOKEN_MIN_AGE_MS;
+  expect(screen(asked!.confirm_token)).toBeNull();
+  expect(screen('the token of the pinned question')).toBeNull();
+  expect(pii.screenExplicit(memory, false, undefined, store, true).notice).not.toBeNull();
+  expect(screen(undefined, false)).not.toBeNull();
+  pii.sensitiveStored(memory, store);
+  expect(screen('the token of the pinned question')).not.toBeNull();
 });

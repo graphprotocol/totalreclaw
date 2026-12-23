@@ -175,6 +175,7 @@ def test_explicit_note_asks_and_keeps_the_entry(forgot):
     out = _remember(state, NOTE)
     assert out["stored"] is False and out.get("confirm_token")
     assert _stored(vault) == []
+    assert out["restates"] == [] and SCUBA.lower() not in str(out).lower()
 
     note_turn_completed()
     out = _remember(state, NOTE, args={"confirm_token": out["confirm_token"]})
