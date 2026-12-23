@@ -90,18 +90,60 @@ await appendDecisionLog(entry('old', 'new', CLAIM), OTHER_KEY);
 check(findLoserClaimInDecisionLog('old', OWNER, open) === null, 'recovery: nothing for a row of another key');
 
 // -- forget -----------------------------------------------------------------
-fs.writeFileSync(
-  file,
-  plain('gone', 'x') + plain('y', 'gone') + plain(`${OWNER}:gone`, 'z') + plain('keep', 'also-keep'),
+const here = path.dirname(fileURLToPath(import.meta.url));
+const vector = JSON.parse(
+  fs.readFileSync(path.join(here, '..', '..', '..', 'tests', 'parity', 'fixtures', 'decision-log-v1.json'), 'utf-8'),
 );
-removeDecisionRows(['gone'], OWNER);
-check(rows().map((r) => r.existing_claim_id).join() === 'keep', 'forget: removes loser and winner rows, both id forms');
+const vectorOpen = (enc: string): string => decrypt(enc, Buffer.from(vector.key_hex, 'hex'));
+const byLine = new Map(Object.entries(vector.lines).map(([name, line]) => [line, name]));
+const names = (): string => read().split('\n').filter(Boolean).map((l) => byLine.get(l)).join();
+check(vectorOpen(vector.loser_claim_enc) === vector.claim_json, 'vector: the plugin reads it');
+for (const c of vector.forget_cases) {
+  fs.writeFileSync(file, Object.values(vector.lines).map((l) => `${l}\n`).join(''));
+  const result = removeDecisionRows({ ids: c.ids, owner: vector.owner, text: c.text ?? undefined, open: vectorOpen });
+  check(names() === c.kept.join() && result.unopened === c.unopened, `forget: ${c.name}`);
+}
+
+// L was replaced by W; pin brought L back as L2.
+clear();
+await appendDecisionLog(entry('l', 'w', CLAIM), KEY);
+removeDecisionRows({ ids: ['l2'], text: 'MARKER the old memory', open });
+check(findLoserClaimInDecisionLog('l', OWNER, open) === null, 'forget: a memory pin brought back takes the old row');
+
+clear();
+await appendDecisionLog(entry('l', 'w', CLAIM), KEY);
+removeDecisionRows({ ids: ['w'], text: 'the wrong replacement', open });
+check(findLoserClaimInDecisionLog('l', OWNER, open) === CLAIM, 'forget: the replaced memory stays when its replacement goes');
+
+// -- a damaged or unreadable file ------------------------------------------
+fs.writeFileSync(file, `MARKER the old memory","mode":"active"}\n[1]\n${plain('a', 'b')}`);
+sealDecisionLog(KEY);
+check(!read().includes('MARKER') && rows().map((r) => r.existing_claim_id).join() === 'a', 'a row that lost its start is dropped');
+
+clear();
+fs.writeFileSync(file, plain('a', 'b'));
+fs.chmodSync(file, 0o000);
+await appendDecisionLog(entry('c', 'd'), KEY);
+fs.chmodSync(file, 0o600);
+check(read() === plain('a', 'b'), 'a file that cannot be read is not replaced');
+
+clear();
+const target = path.join(stateDir, 'elsewhere.jsonl');
+fs.writeFileSync(target, plain('a', 'b'));
+fs.symlinkSync(target, file);
+sealDecisionLog(KEY);
+check(
+  fs.lstatSync(file).isSymbolicLink() && !fs.readFileSync(target, 'utf-8').includes('MARKER'),
+  'a link is kept and its target encrypted',
+);
 
 // -- wiring -----------------------------------------------------------------
-const here = path.dirname(fileURLToPath(import.meta.url));
 const src = (name: string): string => fs.readFileSync(path.join(here, '..', name), 'utf-8');
 check(src('index.ts').includes('sealDecisionLog(encryptionKey)'), 'wiring: old rows are encrypted when keys are derived');
-check(src('cli/tr-cli.ts').includes('removeDecisionRows([factId], ctx.walletAddress)'), 'wiring: tr forget removes rows');
+check(
+  src('cli/tr-cli.ts').includes('removeDecisionRows({ ids: [factId], owner: ctx.walletAddress, text, open })'),
+  'wiring: tr forget removes rows',
+);
 check(src('memory/pin.ts').includes('findLoserClaimInDecisionLog(factId, deps.owner, '), 'wiring: pin recovery decrypts');
 
 fs.rmSync(stateDir, { recursive: true, force: true });

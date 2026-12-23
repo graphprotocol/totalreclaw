@@ -95,7 +95,7 @@ import { ownPayloadId } from '../subgraph/fact-ids.js';
 import { generateEmbedding, getEmbeddingDims } from '../embedding/embedding.js';
 import { LSHHasher } from '../embedding/lsh.js';
 import { encodeEmbeddingPayload } from '../embedding/embedding-codec.js';
-import { computeEntityTrapdoor } from '../extraction/claims-helper.js';
+import { computeEntityTrapdoor, readClaimFromBlob } from '../extraction/claims-helper.js';
 import { liveDecayScore } from '../subgraph/decay-score.js';
 
 // ---------------------------------------------------------------------------
@@ -511,6 +511,17 @@ async function cmdForget(rawArgs: string[]): Promise<void> {
     // No `version` → legacy v3 (matches pin/unpin & native forget).
   };
 
+  // Read before the tombstone: the decision log is searched for this text too.
+  const open = (enc: string): string => decrypt(enc, ctx.encryptionKey);
+  let text: string | undefined;
+  try {
+    const row = await fetchFactById(ctx.walletAddress, factId, ctx.authKeyHex);
+    const hex = row?.encryptedBlob.replace(/^0x/, '');
+    if (hex) text = readClaimFromBlob(open(Buffer.from(hex, 'hex').toString('base64'))).text;
+  } catch {
+    // Not readable: the rows are removed by id only.
+  }
+
   try {
     const protobuf = encodeFactProtobuf(tombstone);
     const config = {
@@ -529,7 +540,8 @@ async function cmdForget(rawArgs: string[]): Promise<void> {
     }
 
     // The local decision log can hold the memory, encrypted (#1020).
-    removeDecisionRows([factId], ctx.walletAddress);
+    const { unopened } = removeDecisionRows({ ids: [factId], owner: ctx.walletAddress, text, open });
+    if (unopened > 0) console.error(`${unopened} decision log rows could not be opened and stay`);
 
     // A forget is confirmed only by an inactive row, never by a missing one
     // (not indexed yet, or the wrong deployment answered). Unconfirmed after

@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
-- **The local decision log no longer holds readable memory text (#1020).** A replaced memory in `~/.totalreclaw/decisions.jsonl` is stored encrypted with the vault key (`loser_claim_enc`). Rows written before are encrypted when the plugin derives its keys and on the next write. `tr forget` removes the rows of the forgotten memory. The file is 0600. Rows carry no account: on a machine with two accounts, rows encrypted for one cannot be read back by the other.
+- **The local decision log no longer holds readable memory text (#1020).** A replaced memory in `~/.totalreclaw/decisions.jsonl` is stored encrypted with the vault key (`loser_claim_enc`). Rows written before are encrypted when the plugin derives its keys and on the next write. `tr forget` removes the rows that hold the forgotten memory, including a copy under an older id. The file is 0600. Known limits: rows carry no account, so on a machine with two accounts, rows encrypted for one cannot be read back by the other; there is no lock between processes.
 
 ### Fixed
 
