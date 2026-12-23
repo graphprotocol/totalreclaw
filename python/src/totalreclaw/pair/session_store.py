@@ -68,11 +68,11 @@ class PairSession:
     """
 
     sid: str
-    sk_gateway_b64: str
+    sk_gateway_b64: str = field(repr=False)
     pk_gateway_b64: str
     created_at_ms: int
     expires_at_ms: int
-    secondary_code: str
+    secondary_code: str = field(repr=False)
     secondary_code_attempts: int
     operator_context: PairOperatorContext
     mode: PairSessionMode

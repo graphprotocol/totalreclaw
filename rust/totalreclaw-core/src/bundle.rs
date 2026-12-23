@@ -64,7 +64,7 @@ fn parse_hex32(s: &str) -> Result<[u8; 32]> {
             "key material must be lowercase hex with no 0x prefix".into(),
         ));
     }
-    let decoded = hex::decode(s).map_err(|e| Error::Parse(format!("invalid hex: {e}")))?;
+    let decoded = hex::decode(s).map_err(|_| Error::Parse("invalid hex".into()))?;
     let mut out = [0u8; 32];
     out.copy_from_slice(&decoded);
     Ok(out)
@@ -99,11 +99,12 @@ mod hex32 {
 // vector in `test_eip55_checksum_known_answer`.
 // ---------------------------------------------------------------------------
 
-fn to_eip55_checksum(address: &str) -> Result<String> {
+fn to_eip55_checksum(address: &str, field: &str) -> Result<String> {
     let stripped = address.strip_prefix("0x").unwrap_or(address);
     if stripped.len() != 40 || !stripped.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(Error::InvalidInput(format!(
-            "not a valid 20-byte hex address: {address}"
+            "{field} is not a valid 20-byte hex address (length {})",
+            address.chars().count()
         )));
     }
     let lower = stripped.to_ascii_lowercase();
@@ -147,7 +148,7 @@ fn addresses_equal_ignoring_case(a: &str, b: &str) -> bool {
 /// These must be byte-identical on every host sharing a vault — they decrypt
 /// and index one immutable on-chain corpus and cannot be scoped, rotated, or
 /// made per-host.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VaultKeys {
     #[serde(with = "hex32")]
@@ -162,7 +163,7 @@ pub struct VaultKeys {
 
 /// The signing half — a discriminated union on `kind`. Only this half is
 /// scopable (Phase 3); the vault half above cannot be.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
 pub enum SigningMaterial {
     /// Phase 2's shipping configuration. `private_key` is the BIP-44
@@ -189,6 +190,23 @@ pub enum SigningMaterial {
         /// `SessionKeyPermissionGrant` v1, verbatim — opaque to this crate.
         grant: serde_json::Value,
     },
+}
+
+/// Shows no key. [`DerivedBundleV1`] derives `Debug` through these two impls.
+impl std::fmt::Debug for VaultKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VaultKeys").finish_non_exhaustive()
+    }
+}
+
+/// Shows the kind and the address, never the key or the grant.
+impl std::fmt::Debug for SigningMaterial {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SigningMaterial")
+            .field("kind", &self.kind())
+            .field("address", &self.address())
+            .finish_non_exhaustive()
+    }
 }
 
 impl SigningMaterial {
@@ -331,11 +349,11 @@ pub fn derive_bundle_from_mnemonic(
 
     let signing = SigningMaterial::OwnerEoa {
         private_key: eth_wallet.private_key,
-        address: to_eip55_checksum(&eth_wallet.address)?,
+        address: to_eip55_checksum(&eth_wallet.address, "signing.address")?,
     };
 
     let account = AccountRef {
-        smart_account: to_eip55_checksum(smart_account)?,
+        smart_account: to_eip55_checksum(smart_account, "smart_account")?,
         chain_id,
     };
 
@@ -382,8 +400,7 @@ pub fn bundle_to_json(bundle: &DerivedBundleV1) -> Result<String> {
 /// `signing.address` that does not match `address(signing.private_key)`.
 /// Runs every invariant in derived-bundle-v1.md §4.7 via [`validate_bundle_v1`].
 pub fn parse_bundle_v1(json: &str) -> Result<DerivedBundleV1> {
-    let wire: BundleWire =
-        serde_json::from_str(json).map_err(|e| Error::Parse(format!("malformed bundle JSON: {e}")))?;
+    let wire: BundleWire = serde_json::from_str(json).map_err(|e| bundle_json_error(json, e))?;
 
     if wire.version != BUNDLE_VERSION {
         return Err(Error::Parse(format!(
@@ -393,8 +410,8 @@ pub fn parse_bundle_v1(json: &str) -> Result<DerivedBundleV1> {
     }
     if wire.schema != BUNDLE_SCHEMA {
         return Err(Error::Parse(format!(
-            "unsupported bundle schema {:?} (expected {BUNDLE_SCHEMA:?})",
-            wire.schema
+            "unsupported bundle schema (length {}, expected {BUNDLE_SCHEMA:?})",
+            wire.schema.chars().count()
         )));
     }
 
@@ -408,6 +425,57 @@ pub fn parse_bundle_v1(json: &str) -> Result<DerivedBundleV1> {
 
     validate_bundle_v1(&bundle)?;
     Ok(bundle)
+}
+
+/// Whether the `signing` object, read on its own, fails with the same error.
+/// serde gives errors from inside that tagged object no field context.
+fn fails_in_signing(json: &str, error_text: &str) -> bool {
+    let same = |text: &str| text.split(" at line ").next() == error_text.split(" at line ").next();
+    serde_json::from_str::<serde_json::Value>(json)
+        .ok()
+        .and_then(|value| value.get("signing").cloned())
+        .and_then(|signing| serde_json::from_value::<SigningMaterial>(signing).err())
+        .is_some_and(|error| same(&error.to_string()))
+}
+
+/// serde_json's own messages quote input values and unknown keys, so a secret
+/// pasted into the wrong place would come back in the error. Keep what is wrong
+/// and where. Keep the full text only when this module wrote every part of it.
+fn bundle_json_error(json: &str, error: serde_json::Error) -> Error {
+    let text = error.to_string();
+    let ours = [
+        // The name in these two is one of this module's own field names.
+        "missing field `",
+        "duplicate field `",
+        // parse_hex32.
+        "expected exactly 64 lowercase hex chars",
+        "key material must be lowercase hex",
+    ];
+    let problem = if ours.iter().any(|start| text.starts_with(start)) {
+        text.split(" at line ").next().unwrap_or_default()
+    } else {
+        [
+            "unknown field",
+            "unknown variant",
+            "invalid type",
+            "invalid value",
+            "invalid length",
+        ]
+        .into_iter()
+        .find(|kind| text.starts_with(kind))
+        .unwrap_or("invalid JSON")
+    };
+    let member = if fails_in_signing(json, &text) {
+        " in `signing`"
+    } else {
+        ""
+    };
+    // Some errors carry no position (line 0).
+    let place = match error.line() {
+        0 => String::new(),
+        line => format!(" at line {line} column {}", error.column()),
+    };
+    Error::Parse(format!("malformed bundle JSON: {problem}{member}{place}"))
 }
 
 // ---------------------------------------------------------------------------
@@ -435,8 +503,8 @@ pub fn validate_bundle_v1(bundle: &DerivedBundleV1) -> Result<()> {
     let derived_address = address_from_private_key(bundle.signing.private_key())?;
     if !addresses_equal_ignoring_case(&derived_address, bundle.signing.address()) {
         return Err(Error::InvalidInput(format!(
-            "signing.address {} does not match the address derived from signing.private_key ({derived_address}) — corrupt or tampered provisioning payload",
-            bundle.signing.address()
+            "signing.address (length {}) does not match the address derived from signing.private_key ({derived_address}) — corrupt or tampered provisioning payload",
+            bundle.signing.address().chars().count()
         )));
     }
 
@@ -469,7 +537,8 @@ pub fn validate_bundle_v1(bundle: &DerivedBundleV1) -> Result<()> {
         })?;
         if !addresses_equal_ignoring_case(grant_account, &bundle.account.smart_account) {
             return Err(Error::InvalidInput(format!(
-                "session-key grant.account ({grant_account}) does not match account.smart_account ({})",
+                "session-key grant.account (length {}) does not match account.smart_account ({})",
+                grant_account.chars().count(),
                 bundle.account.smart_account
             )));
         }
@@ -479,7 +548,8 @@ pub fn validate_bundle_v1(bundle: &DerivedBundleV1) -> Result<()> {
         })?;
         if !addresses_equal_ignoring_case(grant_signer, address) {
             return Err(Error::InvalidInput(format!(
-                "session-key grant.signer ({grant_signer}) does not match signing.address ({address})"
+                "session-key grant.signer (length {}) does not match signing.address ({address})",
+                grant_signer.chars().count()
             )));
         }
 
@@ -504,12 +574,13 @@ pub fn validate_bundle_v1(bundle: &DerivedBundleV1) -> Result<()> {
 }
 
 fn require_valid_address(address: &str, field: &str) -> Result<()> {
+    let length = address.chars().count();
     let stripped = address.strip_prefix("0x").ok_or_else(|| {
-        Error::InvalidInput(format!("{field} must be 0x-prefixed, got {address:?}"))
+        Error::InvalidInput(format!("{field} must be 0x-prefixed (length {length})"))
     })?;
     if stripped.len() != 40 || !stripped.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(Error::InvalidInput(format!(
-            "{field} is not a valid 20-byte hex address: {address:?}"
+            "{field} is not a valid 20-byte hex address (length {length})"
         )));
     }
     Ok(())
@@ -519,7 +590,7 @@ fn require_valid_address(address: &str, field: &str) -> Result<()> {
 /// Caller must have already run [`require_valid_address`] — this assumes
 /// well-formed 20-byte hex.
 fn require_eip55_checksum(address: &str, field: &str) -> Result<()> {
-    let checksummed = to_eip55_checksum(address)?;
+    let checksummed = to_eip55_checksum(address, field)?;
     if checksummed != address {
         return Err(Error::InvalidInput(format!(
             "{field} is not EIP-55 checksummed (expected {checksummed}, got {address}) — \
@@ -543,7 +614,8 @@ fn require_bounded_provisioned_by(value: &str) -> Result<()> {
         return Err(Error::InvalidInput(format!(
             "provisioned_by must match ^[a-z0-9-]{{1,32}}$ (a short lowercase slug — \
              \"spa\" | \"local-migration\" | \"external\" today, others may be added later), \
-             got {value:?}"
+             length {}",
+            value.chars().count()
         )));
     }
     Ok(())
@@ -565,7 +637,7 @@ fn address_from_private_key(private_key: &[u8; 32]) -> Result<String> {
     keccak.finalize(&mut hash);
 
     let address = format!("0x{}", hex::encode(&hash[12..]));
-    to_eip55_checksum(&address)
+    to_eip55_checksum(&address, "signing.address")
 }
 
 // ---------------------------------------------------------------------------
@@ -595,14 +667,14 @@ mod tests {
     fn test_eip55_checksum_known_answer() {
         // Ground truth: eth_account.Account.from_mnemonic(TEST_MNEMONIC).address
         // for the canonical vector — see python/tests/test_userop.py.
-        let checksummed = to_eip55_checksum("0x9858effd232b4033e47d90003d41ec34ecaeda94").unwrap();
+        let checksummed = to_eip55_checksum("0x9858effd232b4033e47d90003d41ec34ecaeda94", "address").unwrap();
         assert_eq!(checksummed, "0x9858EfFD232B4033E47d90003D41EC34EcaEda94");
     }
 
     #[test]
     fn test_eip55_checksum_idempotent_on_already_checksummed_input() {
-        let once = to_eip55_checksum("0x9858effd232b4033e47d90003d41ec34ecaeda94").unwrap();
-        let twice = to_eip55_checksum(&once).unwrap();
+        let once = to_eip55_checksum("0x9858effd232b4033e47d90003d41ec34ecaeda94", "address").unwrap();
+        let twice = to_eip55_checksum(&once, "address").unwrap();
         assert_eq!(once, twice);
     }
 
@@ -1135,6 +1207,7 @@ mod tests {
         // It must derive the same keyed tags as the phrase path (strict and lenient).
         let bundle = derive_test_bundle();
         let strict = crypto::derive_keys_from_mnemonic(TEST_MNEMONIC).unwrap();
+        #[allow(deprecated)]
         let lenient = crypto::derive_keys_from_mnemonic_lenient(TEST_MNEMONIC).unwrap();
         let from_bundle = crate::blind::BlindIndexer::new(&bundle.vault.encryption_key).unwrap();
         let from_strict = crate::blind::BlindIndexer::new(&strict.encryption_key).unwrap();

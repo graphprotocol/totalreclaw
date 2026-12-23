@@ -147,9 +147,9 @@ function mkTmp(): string {
   assert(out.includes('Welcome to TotalReclaw — encrypted, agent-portable memory.'), 'buildWelcomePrepend: includes brand WELCOME line');
   assert(out.includes('OpenClaw, Hermes, or NanoClaw'), 'buildWelcomePrepend: mentions portable clients');
   assert(out.includes("Let's set up your account."), 'buildWelcomePrepend: includes BRANCH_QUESTION');
-  assert(out.includes('openclaw plugin totalreclaw onboard restore'), 'buildWelcomePrepend local: restore command');
-  assert(out.includes('openclaw plugin totalreclaw onboard generate'), 'buildWelcomePrepend local: generate command');
-  assert(!out.includes('pair start'), 'buildWelcomePrepend local: does NOT include remote pair command');
+  assert(out.includes('/plugin/totalreclaw/pair/init'), 'buildWelcomePrepend local: the agent pairs through the route');
+  assert(out.includes('openclaw totalreclaw onboard'), 'buildWelcomePrepend local: the terminal command');
+  assert(!out.includes('openclaw plugin totalreclaw'), 'buildWelcomePrepend local: no command that does not exist');
   assert(out.includes('Your recovery phrase is 12 words.'), 'buildWelcomePrepend: includes STORAGE_GUIDANCE');
 }
 
@@ -160,13 +160,10 @@ function mkTmp(): string {
 {
   const out = buildWelcomePrepend('remote');
   assert(out.includes('## Welcome to TotalReclaw'), 'buildWelcomePrepend remote: includes section heading');
-  assert(out.includes('openclaw plugin totalreclaw pair start'), 'buildWelcomePrepend remote: pair command');
-  assert(
-    out.includes('browser page with a QR code'),
-    'buildWelcomePrepend remote: explains QR flow',
-  );
-  assert(!out.includes('openclaw plugin totalreclaw onboard restore'), 'buildWelcomePrepend remote: does NOT include local restore command');
-  assert(!out.includes('openclaw plugin totalreclaw onboard generate'), 'buildWelcomePrepend remote: does NOT include local generate command');
+  assert(out.includes('/plugin/totalreclaw/pair/init'), 'buildWelcomePrepend remote: the agent pairs through the route');
+  assert(out.includes('their own terminal: openclaw totalreclaw pair'), 'buildWelcomePrepend remote: the terminal command');
+  assert(out.includes('browser page'), 'buildWelcomePrepend remote: explains the browser flow');
+  assert(!out.includes('openclaw plugin totalreclaw'), 'buildWelcomePrepend remote: no command that does not exist');
   assert(out.includes('Your recovery phrase is 12 words.'), 'buildWelcomePrepend remote: includes STORAGE_GUIDANCE');
 }
 
@@ -186,16 +183,9 @@ function mkTmp(): string {
     BRANCH_QUESTION === "Let's set up your account. Do you already have a recovery phrase, or should we generate a new one?",
     'copy parity: BRANCH_QUESTION canonical text',
   );
-  assert(
-    LOCAL_MODE_INSTRUCTIONS ===
-      'If you have one, run: openclaw plugin totalreclaw onboard restore\n' +
-      'If you need a new one, run: openclaw plugin totalreclaw onboard generate',
-    'copy parity: LOCAL_MODE_INSTRUCTIONS canonical text',
-  );
-  assert(
-    REMOTE_MODE_INSTRUCTIONS.startsWith('Run: openclaw plugin totalreclaw pair start\n'),
-    'copy parity: REMOTE_MODE_INSTRUCTIONS starts with pair-start command',
-  );
+  for (const text of [LOCAL_MODE_INSTRUCTIONS, REMOTE_MODE_INSTRUCTIONS]) {
+    assert(text.includes('/pair/init') && text.includes('their own terminal'), 'copy parity: route for the agent, CLI for the user');
+  }
   assert(
     REMOTE_MODE_INSTRUCTIONS.includes('your recovery phrase never passes through the chat.'),
     'copy parity: REMOTE_MODE_INSTRUCTIONS ends with safety note',
