@@ -113,10 +113,10 @@ This table is the requirement. Core `clean_summary` edits the decrypted JSON and
 |---|---|---|---|
 | `reads_unavailable` | a page failed | false | Nothing was removed. |
 | `write_unknown` | 4.1 | false | I could not confirm the removal. Ask me again in a minute. |
-| `quota` | batch refused for the allowance | true if the target is gone | true: Removed, but some other memories may still mention it. false: Nothing was removed. |
+| `quota` | batch refused for the allowance | true if the target is gone | true: Removed, but some other memories may also mention it. false: Nothing was removed. |
 | `write_failed` | batch refused or reverted for another cause | same | same |
 | `unreadable` | a row could not be read, or `weak_target` | true; false if the target itself cannot be read | true: Removed, but some memories could not be checked. false: this memory cannot be read here and was not removed. |
-| `remaining` | rows are left in `remaining`, also a summary that only may speak of the fact (6.2) | true | Removed, but some other memories may still mention it. |
+| `remaining` | rows are left in `remaining`, also a summary that only may speak of the fact (6.2) | true | Removed, but some other memories may also mention it. |
 | `ledger` | the ledger could not be written | true | Removed, but it could come back from a later conversation. |
 | none (complete) | | true | Removed from your memories. |
 
@@ -125,7 +125,7 @@ When `deleted` is true, add: **"An encrypted copy stays on the public blockchain
 `next_step` is for the agent, also from core:
 
 - always: "Tell the user `user_note`. Do not save a note about this request, and do not repeat what was removed." The tool description says this too.
-- `remaining`: "Forget the same id again; it may remove more. Then read what is still in `remaining`. If one says the same thing, forget it. If it also holds other things, save it again without that part, with replaces. Ask the user if you are not sure."
+- `remaining`: "Forget the same id again; it may remove more. Then read each memory in `remaining`. One can be about something else: leave that one as it is. If one says the same thing, forget it. If it also holds other things, save it again without that part, with replaces. Ask the user if you are not sure."
 - `similar`: "Read `similar`. If one says the same thing in other words, forget it."
 - summary target: "Only this summary was removed. Facts from that session are still stored."
 
@@ -277,7 +277,7 @@ First match wins. The target is skipped; if it is still in `rows`, it is removed
 - its `text` has a *telling word* of the fact and its cosine is at least 0.55;
 - a telling word is in another field (a topic, an open thread), or there is no cosine, and at most 3 summaries (2% in a vault with more than 150) have that word like this.
 
-Telling words are the names in the fact (words with a capital letter), and every word of a fact with at most two words. Relation words, numbers, weekdays and months are not. At most 3 summaries are listed, the closest first. A cleaned summary is tested too, without its old cosine. It is then in `rewrite` and, with the cleaned text, in `remaining` (the client lists each id once); the next forget lists it under its new id. A cleaned copy is not listed while the row it replaced is still in `rows`.
+Telling words are the names in the fact (words with a capital letter), and every word of a fact with at most two words. Relation words, numbers, weekdays and months are not. At most 3 summaries are listed, the closest first. A cleaned summary is tested too, without its old cosine. It is then in `rewrite` and, with the cleaned text, in `remaining`. The client lists it once: under its new id, or with its old text when the rewrite was not written. A cleaned copy is not listed while the row it replaced is still in `rows`.
 
 Measured on an invented vault of 115 facts and 150 summaries with real embeddings, forgetting each fact once: 23 of 29 summaries about the fact are cleaned or listed (11 without this rule), and 15 forgets list one or more unrelated summaries (3 without it). The same vault was used to choose the limits. The share grows with the number of summaries: 2% of forgets in a vault of 30 memories, 5% at 100, 9% at 200.
 
@@ -346,7 +346,7 @@ Rules for every client (core cannot enforce them), for PRs 2 to 4:
 5. Never pass ciphertext or a failed decryption as `blob`: count it as unreadable.
 6. An error from a core function stops the forget or gives `complete: false`. On the write path, decide whether it means store or refuse.
 7. The first summary pair ignores the byte limit. If the relay refuses that batch, send the target alone.
-8. Repeated forgets finish; the user sees that other memories may still mention it until then.
+8. Repeated forgets finish; the user sees that other memories may also mention it until then.
 9. Show the agent `dropped` for `rewrite` and for `emptied`; an emptied summary is a `rewritten` item with `new_id: null`.
 10. Call `rows_hits` with at most 200 rows at a time.
 
@@ -357,7 +357,8 @@ Not covered: the vault app's delete, which still removes one row.
 - The chain keeps the encrypted copy and its search tags.
 - The current chat, the host's transcripts and its memory files (`USER.md`, `MEMORY.md`) are outside the vault.
 - Another device that is running can write the content again. The ledger is local. Two processes on one machine: a write whose last check ran just before `tr forget` started can still land after it. The next forget finds it.
-- The rules compare words of 3 or more letters. Similar words can match by mistake ("new" / "news"), and a short fact with one common word gives false alarms. A tag with only some of a fact's words stays in a summary that has no other hit; the summary is listed only if it may speak of the fact (6.2). A summary that says the fact in other words, with a low cosine, is not listed ("all without meat" after "User is vegetarian"). A listed summary can also be about something else. The folding, the relation words and the note rule are English only.
+- The rules compare words of 3 or more letters. Similar words can match by mistake ("new" / "news"), and a short fact with one common word gives false alarms. A tag with only some of a fact's words stays in a summary that has no other hit; the summary is listed only if it may speak of the fact (6.2). A summary that says the fact in other words, with a low cosine, is not listed ("all without meat" after "User is vegetarian"). The folding, the relation words and the note rule are English only.
+- **A listed summary can be about something else, and this grows with the vault.** On the measured vault (6.2), 13% of forgets (15 of 115, at 265 memories) list at least one unrelated summary; smaller vaults gave 2% (30 memories), 5% (100) and 9% (200). Larger vaults were not measured. This is accepted: at most 3 are listed, nothing is changed, and the agent asks. So the texts say that a memory "may also mention it", never that the fact is still stored. In the same test 6 of 29 summaries about the fact were not found.
 - In a script without spaces between words, a fact inside a longer sentence is not found. A forget of such a fact is never reported as complete.
 - One long sentence that holds two statements is not split, so a row with only one of them and new words can stay unlisted.
 - Content that exists only inside a fact with several topics cannot be forgotten by id. The agent saves that fact again without it, with `replaces`: no ledger entry, no sweep, no `complete`.
@@ -380,7 +381,7 @@ It does not work today ([#951](https://github.com/graphprotocol/totalreclaw/issu
 
 I recommend "yes" for D1 to D8.
 
-- **D1:** A forget can say "some other memories may still mention it" and need a second step.
+- **D1:** A forget can say "some other memories may also mention it" and need a second step.
 - **D2:** Session summaries are cleaned automatically.
 - **D3:** A forget can use up to 15 units of the allowance; the result says how many.
 - **D4:** The user always hears that an encrypted copy stays on the blockchain and that words may be recoverable.
