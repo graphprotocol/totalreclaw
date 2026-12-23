@@ -23,7 +23,7 @@ function rightBefore(code: string, check: string, submit: string): void {
 }
 
 describe('write guards (spec section 5)', () => {
-  const remember = body('handleRememberSubgraph');
+  const remember = body('rememberSubgraph');
   const debrief = body('handleDebriefSubgraph');
 
   test('explicit remember asks before the sensitive-data screen', () => {
