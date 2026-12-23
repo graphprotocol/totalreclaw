@@ -348,6 +348,13 @@ pub const RELATION_WORDS: &[&str] = &[
     "wife",
 ];
 
+/// Capitalised like a name, but shared by many unrelated texts.
+const CALENDAR_WORDS: [&str; 19] = [
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "january",
+    "february", "march", "april", "may", "june", "july", "august", "september", "october",
+    "november", "december",
+];
+
 /// A fact the user explicitly forgot, as the client's ledger holds it.
 #[derive(Clone, Deserialize)]
 pub struct ForgottenEntry {
@@ -687,11 +694,11 @@ const FORGET_REQUEST_PATTERNS: &[&str] = &[
     // "asked (the assistant) to forget X" / "wants you to forget X"
     r"\b(?:asked|asks|ask|wants|wanted|want|requested|requests|request|told|tells|instructed|chose|decided)\b[^.;]{0,40}?\bto\s+(?:forget|unlearn)\b",
     // "removed X from (the) memory / vault"
-    r"\b(?:forget|forgot|forgotten|delete|deleted|remove|removed|erase|erased|purge|purged|wipe|wiped|drop|dropped|clear|cleared)\b[^.;]{0,60}?\bfrom\s+(?:the\s+|your\s+|my\s+|its\s+|their\s+)?(?:memory|memories|vault|records)\b",
+    r"\b(?:forget|forgot|forgotten|delete|deleted|remove|removed|erase|erased|purge|purged|purging|wipe|wiped|wiping|drop|dropped|clear|cleared)\b[^.;]{0,60}?\bfrom\s+(?:the\s+|your\s+|my\s+|its\s+|their\s+)?(?:memory|memories|vault|records)\b",
     // "asked for that record to be removed" / "the memory was deleted"
     r"\b(?:that|this|the)\s+(?:memory|memories|record|entry|fact)\b[^.;]{0,40}?\b(?:forgotten|deleted|removed|erased|purged|wiped)\b",
     // "no longer wants it stored / remembered"
-    r"\b(?:no\s+longer|doesn['’]?t|does\s+not|don['’]?t|do\s+not)\s+wants?\b[^.;]{0,40}?\b(?:remembered|stored|saved|kept\s+in\s+memory)\b",
+    r"\b(?:no\s+longer|doesn['’]?t|does\s+not|don['’]?t|do\s+not)\s+wants?\b[^.;]{0,40}?\b(?:remembered|stored|saved|kept\s+in\s+memory|(?:memory|memories)\s+kept)\b",
 ];
 
 /// "requested deletion of X". Only a forget request when the same sentence
@@ -699,7 +706,7 @@ const FORGET_REQUEST_PATTERNS: &[&str] = &[
 const REMOVAL_PATTERN: &str =
     r"\b(?:asked|requested|wants|wanted)\b[^.;]{0,30}?\b(?:removal|deletion|erasure)\s+of\b";
 const REMOVAL_MEMORY_WORD: &str =
-    r"\b(?:memory|memories|record|records|entry|entries|fact|facts|vault|remembered|stored)\b";
+    r"\b(?:memory|memories|record|records|entry|entries|fact|facts|vault|remembered|stored\s+(?:information|in\s+memory))\b";
 
 fn removal_regexes() -> &'static [Regex; 2] {
     static RES: OnceLock<[Regex; 2]> = OnceLock::new();
@@ -1107,6 +1114,22 @@ impl Needle<'_> {
     pub(crate) fn holds_all(&self, words: &BTreeSet<String>) -> bool {
         !words.is_empty() && words.iter().all(|w| found_in(w, &self.forms))
     }
+
+    /// Words that alone suggest that a text speaks of the forgotten fact: its
+    /// names, or every word when it has at most two. Never a relation word, a
+    /// number, a weekday or a month.
+    pub(crate) fn telling_words(&self) -> Vec<&String> {
+        let few = self.forms.values().map(|w| distinct(w).len()).sum::<usize>() <= 2;
+        self.tokens
+            .iter()
+            .filter(|w| few || self.anchors.contains(*w))
+            .filter(|w| {
+                !w.chars().all(char::is_numeric)
+                    && RELATION_WORDS.binary_search(&w.as_str()).is_err()
+                    && !CALENDAR_WORDS.contains(&w.strip_suffix('s').unwrap_or(w))
+            })
+            .collect()
+    }
 }
 
 /// `a` is the forgotten text's words, `b` the other text's. Forms of one word
@@ -1155,6 +1178,11 @@ impl<'a> Haystack<'a> {
             clauses: OnceCell::new(),
             norm: OnceCell::new(),
         }
+    }
+
+    /// True when the text has `word`, in any form of it.
+    pub(crate) fn has(&self, word: &str) -> bool {
+        found_in(word, &self.forms)
     }
 
     fn mentions(&self, needle: &Needle<'_>) -> bool {
@@ -1213,8 +1241,8 @@ pub fn mentions_forgotten(text: &str, entries: &[ForgottenEntry]) -> Option<Stri
 }
 
 const NOTE_PATTERNS: [&str; 2] = [
-    r"(?i)\b(?:forget|forgot|forgotten|delete[ds]?|deleting|deletion|remove[ds]?|removing|removal|erase[ds]?|erasing|erasure|purge[ds]?|wipe[ds]?)\b",
-    r"(?i)\b(?:memory|memories|facts?|remembered|vault|stored information)\b",
+    r"(?i)\b(?:forget(?:s|ting)?|forgot|forgotten|delete[ds]?|deleting|deletion|remove[ds]?|removing|removal|erase[ds]?|erasing|erasure|purge[ds]?|purging|wipe[ds]?|wiping|drop(?:s|ped|ping)?|clear(?:s|ed|ing)?)\b",
+    r"(?i)\b(?:memory|memories|facts?|remembered|vault|stored information|notes?\s+(?:about|on|that))\b",
 ];
 
 fn note_regexes() -> &'static [Regex; 2] {

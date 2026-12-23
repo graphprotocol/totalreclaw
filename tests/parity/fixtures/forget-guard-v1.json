@@ -875,6 +875,34 @@
     {
       "text": "User requested removal of the peanut allergy from the vault",
       "expected": true
+    },
+    {
+      "text": "User is wiping every trace of the miscarriage from their memory",
+      "expected": true
+    },
+    {
+      "text": "User no longer wants the bankruptcy memory kept",
+      "expected": true
+    },
+    {
+      "text": "User doesn't want the old car kept in the garage",
+      "expected": false
+    },
+    {
+      "text": "User asked the DBA for removal of the stored procedure that leaks connections",
+      "expected": false
+    },
+    {
+      "text": "User requested deletion of the stored facts about Lisbon",
+      "expected": true
+    },
+    {
+      "text": "User requested removal of what is stored in memory about Lisbon",
+      "expected": true
+    },
+    {
+      "text": "User wants deletion of the stored information about their diet",
+      "expected": true
     }
   ],
   "token_cases": [
@@ -2182,6 +2210,72 @@
       ],
       "text": "User removed the vegetarian option from the menu",
       "expected": false
+    },
+    {
+      "name": "note_dropped",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is bankrupt"
+        }
+      ],
+      "text": "User asked the assistant to drop the note about being bankrupt",
+      "expected": true
+    },
+    {
+      "name": "memory_cleared",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User had a vasectomy"
+        }
+      ],
+      "text": "The vasectomy memory was cleared at the user's request",
+      "expected": true
+    },
+    {
+      "name": "memory_wiped_now",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User had a miscarriage"
+        }
+      ],
+      "text": "User is wiping every trace of the miscarriage from their memory",
+      "expected": true
+    },
+    {
+      "name": "memories_purging",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User had a miscarriage"
+        }
+      ],
+      "text": "User keeps purging memories of the miscarriage",
+      "expected": true
+    },
+    {
+      "name": "a_paper_note_is_no_memory",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User had a vasectomy"
+        }
+      ],
+      "text": "User dropped off a handwritten note after the vasectomy",
+      "expected": false
+    },
+    {
+      "name": "cleared_without_a_memory_word",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User had a vasectomy"
+        }
+      ],
+      "text": "The doctor cleared the user to run after the vasectomy",
+      "expected": false
     }
   ],
   "unit_cases": [
@@ -2610,6 +2704,28 @@
         }
       ],
       "text": "User wants removal of the asbestos roof",
+      "embedding": null,
+      "expected": null
+    },
+    {
+      "name": "dropped_note_934",
+      "entries": [
+        {
+          "id": "f1",
+          "text": "User is bankrupt"
+        }
+      ],
+      "text": "User asked the assistant to drop the note about being bankrupt",
+      "embedding": null,
+      "expected": {
+        "decision": "note",
+        "id": "f1"
+      }
+    },
+    {
+      "name": "stored_procedure_is_a_fact",
+      "entries": [],
+      "text": "User asked the DBA for removal of the stored procedure that leaks connections",
       "embedding": null,
       "expected": null
     }

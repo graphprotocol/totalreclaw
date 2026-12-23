@@ -31,6 +31,8 @@
 //! 8. Repeat a forget of the same id until nothing more is removed.
 //! 9. Show the agent `dropped`, for `rewrite` and for `emptied`.
 //! 10. Call [`rows_hits`] with at most 200 rows at a time.
+//! 11. `remaining` can name a summary that is also in `rewrite`: do not list it
+//!     twice when the batch was refused.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
@@ -58,6 +60,10 @@ const BYTES_PER_EMBEDDING: usize = 6_060;
 pub const SIMILAR_MIN_COSINE: f64 = 0.63;
 /// Most similar facts listed.
 pub const MAX_SIMILAR: usize = 3;
+/// Minimum cosine for a summary whose text has one telling word of the fact.
+pub const TELLING_WORD_MIN_COSINE: f64 = 0.55;
+/// Most summaries listed in `remaining` that may only speak of the fact.
+pub const MAX_MAY_MENTION: usize = 3;
 
 /// Keys that hold ids, at any depth.
 const ID_KEYS: [&str; 5] = [
@@ -139,7 +145,7 @@ pub struct EmptiedSummary {
     pub dropped: Vec<String>,
 }
 
-/// A row the forget did not change, shown to the agent.
+/// A row that holds the content, or may hold it, shown to the agent.
 #[derive(Clone, Serialize)]
 pub struct RemainingRow {
     pub id: String,
@@ -158,7 +164,10 @@ pub struct SweepPlan {
     pub rewrite: Vec<SummaryRewrite>,
     /// The summaries in `tombstone` that are removed whole, newest first.
     pub emptied: Vec<EmptiedSummary>,
-    /// Rows that still hold the content, including any that did not fit.
+    /// Rows that still hold the content, including any that did not fit, and
+    /// up to [`MAX_MAY_MENTION`] summaries that may speak of it in other words.
+    /// Such a summary can also be in `rewrite`: `text` is then the cleaned text,
+    /// and a second forget lists the summary under its new id.
     pub remaining: Vec<RemainingRow>,
     /// Facts close in meaning that no word rule caught.
     pub similar: Vec<RemainingRow>,
@@ -596,9 +605,10 @@ impl Cleaner<'_> {
 /// A summary whose `text` is missing, blank or not a string is returned
 /// unchanged.
 ///
-/// `None` when no text is left: the summary is only removed, and no other
-/// field takes the text's place. Also `None` for a blob that is not a JSON
-/// object and hits. When nothing is removed, `blob` is returned unchanged.
+/// When no text is left, the first sentence left in `metadata.session_summary`
+/// becomes the text: an imported summary keeps its title in `text`. `None` when
+/// there is none: the summary is only removed. Also `None` for a blob that is
+/// not a JSON object and hits. When nothing is removed, `blob` is returned unchanged.
 ///
 /// The result can still hit as a whole, or in a place that is not cleaned:
 /// check it with [`row_hits`] before storing it.
@@ -626,7 +636,13 @@ pub fn clean_summary(blob: &str, entries: &[ForgottenEntry]) -> Option<CleanedSu
     }
     let changed = cleaner.clean(&mut obj);
     if string(&obj, text).map_or(true, |t| t.trim().is_empty()) {
-        return None;
+        // An imported summary has its title as `text` and its sentences in
+        // the metadata: a hit on the title alone does not remove them.
+        let first = string(&metadata(&obj)?, "session_summary")?;
+        let first = split_units(&first)
+            .into_iter()
+            .find(|u| !guard::guard_tokens(u).is_empty())?;
+        obj.insert(text.to_string(), raw(&first)?);
     }
 
     if !changed {
@@ -711,13 +727,79 @@ fn remaining(id: &str, row: &Row) -> RemainingRow {
     }
 }
 
+/// A summary that no word rule caught, or the cleaned text of one.
+struct MayMention {
+    listed: RemainingRow,
+    cleaned: bool,
+    cosine: Option<f64>,
+    created_at: i64,
+    /// The vector says that the text is close to the fact.
+    close: bool,
+    /// Telling words of the fact that the vector cannot judge.
+    words: Vec<usize>,
+}
+
+impl MayMention {
+    /// `None` when nothing suggests that `row` speaks of the fact. The vector
+    /// covers `text` only: it does not judge a word that is only elsewhere.
+    fn new(id: &str, row: &Row, cosine: Option<f64>, telling: &[&String]) -> Option<Self> {
+        let text = Haystack::new(&row.text);
+        let others: Vec<Haystack<'_>> = row.checked.iter().map(|s| Haystack::new(s)).collect();
+        let mut close = cosine.is_some_and(|c| c >= SIMILAR_MIN_COSINE);
+        let mut words = Vec::new();
+        for (index, word) in telling.iter().enumerate() {
+            match cosine {
+                Some(c) if text.has(word) => close |= c >= TELLING_WORD_MIN_COSINE,
+                _ if others.iter().any(|o| o.has(word)) => words.push(index),
+                _ => {}
+            }
+        }
+        (close || !words.is_empty()).then(|| MayMention {
+            listed: remaining(id, row),
+            cleaned: false,
+            cosine,
+            created_at: row.created_at,
+            close,
+            words,
+        })
+    }
+}
+
+/// The summaries to list, the most likely first. A word that the vector cannot
+/// judge counts only when few summaries have it.
+fn may_mention(mut found: Vec<MayMention>, summaries: usize) -> Vec<RemainingRow> {
+    let mut having: BTreeMap<usize, usize> = BTreeMap::new();
+    for word in found.iter().flat_map(|m| &m.words) {
+        *having.entry(*word).or_default() += 1;
+    }
+    let few = (summaries / 50).max(3);
+    found.retain(|m| m.close || m.words.iter().any(|w| having[w] <= few));
+    let score = |m: &MayMention| m.cosine.unwrap_or(0.0);
+    found.sort_by(|a, b| {
+        (b.cleaned.cmp(&a.cleaned))
+            .then(score(b).total_cmp(&score(a)))
+            .then(b.created_at.cmp(&a.created_at))
+    });
+    found.truncate(MAX_MAY_MENTION);
+    found.into_iter().map(|m| m.listed).collect()
+}
+
+/// True when `blob` replaced a row that is still in `ids`: that row stands for
+/// both until it is gone.
+fn replaces_one_of(blob: &str, ids: &HashSet<&str>) -> bool {
+    object(blob)
+        .and_then(|o| string(&o, "superseded_by"))
+        .is_some_and(|old| ids.contains(old.rsplit(':').next().unwrap_or(&old)))
+}
+
 /// Plan one forget of `target` over every active row of the vault. An error
 /// when the target has no text.
 ///
 /// `target_active` is false when an earlier forget already tombstoned the
 /// target; a target that is still in `rows` is removed anyway. A fact is
 /// removed only when it is an exact copy: every other hit goes to
-/// `remaining`. Order in the batch: target, digest, copies, then summaries,
+/// `remaining`. A summary that may speak of the fact in other words is listed
+/// there too, and is never changed for that. Order in the batch: target, digest, copies, then summaries,
 /// newest first. What does not fit goes to `remaining`, and a second forget of
 /// the same id continues. A pinned fact or summary is never changed; a digest
 /// is removed whether pinned or not, since it is compiled again.
@@ -753,6 +835,10 @@ pub fn plan_forget_sweep(
     let mut removals = Vec::new();
     let mut summaries = Vec::new();
     let mut similar: Vec<(f64, RemainingRow)> = Vec::new();
+    let telling = needle.telling_words();
+    let ids: HashSet<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+    let mut maybe: Vec<MayMention> = Vec::new();
+    let mut summary_count = 0;
     let mut seen = BTreeSet::from([target.id.as_str()]);
 
     for input in rows {
@@ -772,14 +858,18 @@ pub fn plan_forget_sweep(
         if row.unreadable && row.kind != RowKind::Digest {
             plan.unreadable.push(input.id.clone());
         }
+        let cosine = input.cosine.filter(|c| c.is_finite());
         match row.kind {
             RowKind::Digest => digests.push((input, row)),
             RowKind::Summary => {
+                summary_count += 1;
                 let hit = row_has_hit(&row, &needles);
                 if hit && !row.pinned && !row.unreadable {
                     summaries.push((input, row));
                 } else if hit || row_vetoed(&row, &needles) || states_a_part(&row, &parts) {
                     plan.remaining.push(remaining(&input.id, &row));
+                } else if !row.unreadable && !replaces_one_of(&input.blob, &ids) {
+                    maybe.extend(MayMention::new(&input.id, &row, cosine, &telling));
                 }
             }
             RowKind::Fact => {
@@ -795,7 +885,6 @@ pub fn plan_forget_sweep(
                     removals.push((input, row));
                     continue;
                 }
-                let cosine = input.cosine.filter(|c| c.is_finite());
                 let paraphrase = cosine.is_some_and(|c| {
                     let (tokens, anchors) = guard::guard_tokens_with_anchors(&row.text);
                     guard::is_paraphrase((&needle.tokens, &needle.anchors), (&tokens, &anchors), c)
@@ -844,6 +933,12 @@ pub fn plan_forget_sweep(
             Some(cleaned) => {
                 let fits = batch.pair(&cleaned);
                 if fits {
+                    // The vector is of the text before the cleaning.
+                    let left = read_row(&cleaned.blob);
+                    maybe.extend(
+                        MayMention::new(&input.id, &left, None, &telling)
+                            .map(|m| MayMention { cleaned: true, ..m }),
+                    );
                     plan.rewrite.push(SummaryRewrite {
                         id: input.id.clone(),
                         blob: cleaned.blob,
@@ -858,6 +953,7 @@ pub fn plan_forget_sweep(
         }
     }
 
+    plan.remaining.extend(may_mention(maybe, summary_count));
     similar.sort_by(|a, b| b.0.total_cmp(&a.0));
     plan.similar = similar.into_iter().take(MAX_SIMILAR).map(|s| s.1).collect();
     let tombstone = &plan.tombstone;
@@ -950,7 +1046,7 @@ pub fn forget_user_note(deleted: bool, reason: Option<&str>) -> String {
         (_, false) => "Nothing was removed.",
         (None, true) => "Removed from your memories.",
         (Some("quota" | "write_failed" | "remaining"), true) => {
-            "Removed, but some other memories still mention it."
+            "Removed, but some other memories may still mention it."
         }
         (Some("ledger"), true) => "Removed, but it could come back from a later conversation.",
         (Some(_), true) => "Removed, but some memories could not be checked.",

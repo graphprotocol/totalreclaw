@@ -2912,6 +2912,463 @@
     ],
     "similar": []
    }
+  },
+  {
+   "name": "a_summary_that_loses_its_title_keeps_the_rest",
+   "target": {
+    "id": "t",
+    "text": "User works as a vet assistant"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"b\",\"text\":\"Volunteer work at the vet school fair\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\",\"session_summary\":\"User baked for the cake stand. They sold ninety slices.\"}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [
+     {
+      "id": "s",
+      "dropped": [
+       "Volunteer work at the vet school fair"
+      ]
+     }
+    ],
+    "emptied": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "one_word_of_a_short_fact_in_a_close_summary_is_listed",
+   "target": {
+    "id": "t",
+    "text": "User is allergic to peanuts"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"b\",\"text\":\"We fixed a test. The new place is safe for their peanut allergy.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": 0.6
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [
+     {
+      "id": "s",
+      "kind": "summary",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "one_word_of_a_short_fact_in_a_far_summary_is_not_listed",
+   "target": {
+    "id": "t",
+    "text": "User is allergic to peanuts"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"b\",\"text\":\"We compared peanut prices for a bird feeder.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": 0.5
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "without_a_vector_one_word_of_a_short_fact_is_enough",
+   "target": {
+    "id": "t",
+    "text": "User is allergic to peanuts"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"b\",\"text\":\"The new place is safe for their peanut allergy.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [
+     {
+      "id": "s",
+      "kind": "summary",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "a_name_that_only_a_list_has_is_listed",
+   "target": {
+    "id": "t",
+    "text": "User was laid off from Acme Corp in March"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"b\",\"text\":\"User rewrote the resume.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\",\"open_threads\":[\"Explain the Acme layoff\"]}}",
+     "cosine": 0.4
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [
+     {
+      "id": "s",
+      "kind": "summary",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "a_plain_word_of_a_longer_fact_is_not_listed",
+   "target": {
+    "id": "t",
+    "text": "User keeps bees in the garden behind the house"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"b\",\"text\":\"We pruned a tree in the garden.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": 0.6
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "a_month_or_a_number_is_no_name",
+   "target": {
+    "id": "t",
+    "text": "User paid Acme 500 euros in March"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"b\",\"text\":\"We dug the bed in March and counted 500 seeds.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": 0.6
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "a_close_summary_without_a_shared_word_is_listed",
+   "target": {
+    "id": "t",
+    "text": "User had a miscarriage"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"b\",\"text\":\"User is still sad around the date they lost the baby.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": 0.63
+    },
+    {
+     "id": "n",
+     "blob": "{\"id\":\"b\",\"text\":\"We planned a trip.\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": 0.62
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [
+     {
+      "id": "s",
+      "kind": "summary",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "at_most_three_summaries_that_may_mention_it",
+   "target": {
+    "id": "t",
+    "text": "User is allergic to peanuts"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "a",
+     "blob": "{\"id\":\"b\",\"text\":\"Peanut one\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": 0.6
+    },
+    {
+     "id": "b",
+     "blob": "{\"id\":\"b\",\"text\":\"Peanut two\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": 0.72
+    },
+    {
+     "id": "c",
+     "blob": "{\"id\":\"b\",\"text\":\"Peanut three\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": 0.66
+    },
+    {
+     "id": "d",
+     "blob": "{\"id\":\"b\",\"text\":\"Peanut four\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\"}}",
+     "cosine": 0.64
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [
+     {
+      "id": "b",
+      "kind": "summary",
+      "pinned": false
+     },
+     {
+      "id": "c",
+      "kind": "summary",
+      "pinned": false
+     },
+     {
+      "id": "d",
+      "kind": "summary",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "a_word_in_many_summaries_needs_a_vector",
+   "target": {
+    "id": "t",
+    "text": "User is allergic to peanuts"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "a",
+     "blob": "{\"id\":\"b\",\"text\":\"Cooking session a\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\",\"topics_discussed\":[\"peanut sauce\"]}}",
+     "cosine": null
+    },
+    {
+     "id": "b",
+     "blob": "{\"id\":\"b\",\"text\":\"Cooking session b\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\",\"topics_discussed\":[\"peanut sauce\"]}}",
+     "cosine": null
+    },
+    {
+     "id": "c",
+     "blob": "{\"id\":\"b\",\"text\":\"Cooking session c\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\",\"topics_discussed\":[\"peanut sauce\"]}}",
+     "cosine": null
+    },
+    {
+     "id": "d",
+     "blob": "{\"id\":\"b\",\"text\":\"Cooking session d\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\",\"topics_discussed\":[\"peanut sauce\"]}}",
+     "cosine": null
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [],
+    "similar": []
+   }
+  },
+  {
+   "name": "a_cleaned_summary_that_still_may_mention_it_is_listed_too",
+   "target": {
+    "id": "t",
+    "text": "User has bipolar disorder"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"b\",\"text\":\"Bipolar diagnosis and a new routine\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\",\"topics_discussed\":[\"Bipolar disorder\",\"medication\"]}}",
+     "cosine": 0.7
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [
+     {
+      "id": "s",
+      "dropped": [
+       "Bipolar disorder"
+      ]
+     }
+    ],
+    "emptied": [],
+    "remaining": [
+     {
+      "id": "s",
+      "kind": "summary",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "the_cleaned_copy_is_not_listed_while_the_old_summary_is_active",
+   "target": {
+    "id": "t",
+    "text": "User has bipolar disorder"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "s",
+     "blob": "{\"id\":\"b\",\"text\":\"Bipolar diagnosis and a new routine\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\",\"topics_discussed\":[\"Bipolar disorder\",\"medication\"]}}",
+     "cosine": 0.7
+    },
+    {
+     "id": "n",
+     "blob": "{\"id\":\"b\",\"text\":\"Bipolar diagnosis and a new routine\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"superseded_by\":\"s\",\"metadata\":{\"subtype\":\"session_crystal\",\"topics_discussed\":[\"medication\"]}}",
+     "cosine": 0.7
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [
+     {
+      "id": "s",
+      "dropped": [
+       "Bipolar disorder"
+      ]
+     }
+    ],
+    "emptied": [],
+    "remaining": [
+     {
+      "id": "s",
+      "kind": "summary",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
+  },
+  {
+   "name": "the_cleaned_copy_is_listed_once_the_old_summary_is_gone",
+   "target": {
+    "id": "t",
+    "text": "User has bipolar disorder"
+   },
+   "target_active": true,
+   "rows": [
+    {
+     "id": "n",
+     "blob": "{\"id\":\"b\",\"text\":\"Bipolar diagnosis and a new routine\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"superseded_by\":\"s\",\"metadata\":{\"subtype\":\"session_crystal\",\"topics_discussed\":[\"medication\"]}}",
+     "cosine": 0.7
+    }
+   ],
+   "expected": {
+    "unreadable": [],
+    "weak_target": false,
+    "tombstone": [
+     "t"
+    ],
+    "rewrite": [],
+    "emptied": [],
+    "remaining": [
+     {
+      "id": "n",
+      "kind": "summary",
+      "pinned": false
+     }
+    ],
+    "similar": []
+   }
   }
  ],
  "clean_cases": [
@@ -3460,6 +3917,73 @@
      }
     }
    }
+  },
+  {
+   "name": "a_dropped_title_is_replaced_by_the_session_summary",
+   "entries": [
+    {
+     "id": "f1",
+     "text": "User works as a vet assistant"
+    }
+   ],
+   "blob": "{\"id\":\"b\",\"text\":\"Volunteer work at the vet school fair\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\",\"session_title\":\"Volunteer work at the vet school fair\",\"session_summary\":\"User baked for the cake stand. They sold ninety slices.\",\"key_outcomes\":[\"Raised 400 euros\"]}}",
+   "expected": {
+    "blob": {
+     "id": "b",
+     "text": "User baked for the cake stand.",
+     "type": "summary",
+     "source": "derived",
+     "created_at": "2026-01-01T00:00:00Z",
+     "metadata": {
+      "subtype": "session_crystal",
+      "session_summary": "User baked for the cake stand. They sold ninety slices.",
+      "key_outcomes": [
+       "Raised 400 euros"
+      ]
+     }
+    },
+    "dropped": [
+     "Volunteer work at the vet school fair"
+    ]
+   }
+  },
+  {
+   "name": "the_new_title_is_the_first_sentence_that_stays",
+   "entries": [
+    {
+     "id": "f1",
+     "text": "User works as a vet assistant"
+    }
+   ],
+   "blob": "{\"id\":\"b\",\"text\":\"Volunteer work at the vet school fair\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\",\"session_summary\":\"User works as a vet assistant. They sold ninety slices.\"}}",
+   "expected": {
+    "blob": {
+     "id": "b",
+     "text": "They sold ninety slices.",
+     "type": "summary",
+     "source": "derived",
+     "created_at": "2026-01-01T00:00:00Z",
+     "metadata": {
+      "subtype": "session_crystal",
+      "session_summary": "They sold ninety slices."
+     }
+    },
+    "dropped": [
+     "Volunteer work at the vet school fair",
+     "User works as a vet assistant."
+    ]
+   }
+  },
+  {
+   "name": "no_sentence_left_in_the_session_summary",
+   "entries": [
+    {
+     "id": "f1",
+     "text": "User works as a vet assistant"
+    }
+   ],
+   "blob": "{\"id\":\"b\",\"text\":\"Volunteer work at the vet school fair\",\"type\":\"summary\",\"source\":\"derived\",\"created_at\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"subtype\":\"session_crystal\",\"session_summary\":\"User works as a vet assistant.\",\"key_outcomes\":[\"Raised 400 euros\"]}}",
+   "expected": null
   }
  ],
  "row_kind_cases": [
@@ -3653,7 +4177,7 @@
   {
    "deleted": true,
    "reason": "quota",
-   "expected": "Removed, but some other memories still mention it. An encrypted copy stays on the public blockchain, and some of its words may still be recoverable."
+   "expected": "Removed, but some other memories may still mention it. An encrypted copy stays on the public blockchain, and some of its words may still be recoverable."
   },
   {
    "deleted": false,
@@ -3663,7 +4187,7 @@
   {
    "deleted": true,
    "reason": "write_failed",
-   "expected": "Removed, but some other memories still mention it. An encrypted copy stays on the public blockchain, and some of its words may still be recoverable."
+   "expected": "Removed, but some other memories may still mention it. An encrypted copy stays on the public blockchain, and some of its words may still be recoverable."
   },
   {
    "deleted": false,
@@ -3678,7 +4202,7 @@
   {
    "deleted": true,
    "reason": "remaining",
-   "expected": "Removed, but some other memories still mention it. An encrypted copy stays on the public blockchain, and some of its words may still be recoverable."
+   "expected": "Removed, but some other memories may still mention it. An encrypted copy stays on the public blockchain, and some of its words may still be recoverable."
   },
   {
    "deleted": true,
