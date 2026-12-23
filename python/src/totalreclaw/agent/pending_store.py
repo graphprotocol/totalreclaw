@@ -124,6 +124,13 @@ _UNWRITTEN_LOCK = threading.Lock()
 #: In the ``fact`` of an entry that is only a note to the user (see ``give_up``).
 _GIVEN_UP_KEY = "given_up"
 
+#: Notes this process has told, by queue path: removed at its next take.
+_TOLD: dict[str, set[tuple]] = {}
+
+
+def _note_key(entry: dict) -> tuple:
+    return entry.get("queued_at"), entry["fact"][_GIVEN_UP_KEY]
+
 
 def _given_up(entry: dict) -> bool:
     return _GIVEN_UP_KEY in entry.get("fact", {})
@@ -336,17 +343,26 @@ class PendingStoreQueue:
 
     def take_given_up_notice(self) -> Optional[str]:
         """One sentence about forgotten memories that are still stored, or
-        ``None``. Each is reported once."""
+        ``None``.
+
+        A note is removed at the take after the one that told it, so a restart
+        in between tells it again instead of losing it."""
+        key = str(self.path)
+        told = _TOLD.get(key, set())
         try:
-            if not any(_given_up(e) for e in self._load()):
+            if not any(self._file.stamp()):  # no file: no note, and no lock
                 return None
             with self._file.lock():
                 stored = self._load()
-                ids = [e["fact"][_GIVEN_UP_KEY] for e in stored if _given_up(e)]
-                if not ids or not self._save([e for e in stored if not _given_up(e)]):
-                    return None
-        except LockBusy:
+                notes = {_note_key(e): e["fact"][_GIVEN_UP_KEY] for e in stored if _given_up(e)}
+                ids = [fact_id for note, fact_id in notes.items() if note not in told]
+                kept = [e for e in stored if not (_given_up(e) and _note_key(e) in told)]
+                removed = len(kept) == len(stored) or self._save(kept)
+                _TOLD[key] = set(notes) if not removed else set(notes) - told
+        except (LockBusy, OSError):
             return None  # next turn
+        if not ids:
+            return None
         return (
             f"TotalReclaw: {len(ids)} memory(ies) you asked to forget could not be removed and "
             f"are still stored (id: {', '.join(ids)}). Tell the user. They can ask to forget "

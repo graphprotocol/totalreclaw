@@ -66,6 +66,7 @@
  * sees plaintext.
  */
 
+import { createFailureCounter, createSessionGate, createSessionMarks, CUT_OFF_TRIES, MAX_HOOK_PARTS, MAX_RESET_PARTS, MAX_TRIES, readBatch } from './extraction/session-gate.js';
 import {
   deriveKeys,
   deriveLshSeed,
@@ -79,6 +80,8 @@ import {
 import { createApiClient, type StoreFactPayload } from './billing/api-client.js';
 import {
   extractFacts,
+  ExtractionFailedError,
+  messageToText,
   extractCrystal,
   isValidMemoryType,
   parseEntity,
@@ -119,7 +122,7 @@ import { deduplicateBatch } from './extraction/semantic-dedup.js';
 import { blobIsPinned, countStoredFacts } from './extraction/write-gate.js';
 import { JudgeCycle, pluginJudgeComplete } from './extraction/same-fact-judge.js';
 import { llmErrorLabel } from './llm/llm-error-label.js';
-import { errLabel, planFactWrite, resolveReplacements, type FactPlan } from './extraction/store-plan.js';
+import { errLabel, failureLabel, planFactWrite, resolveReplacements, type FactPlan } from './extraction/store-plan.js';
 import { gateExplicitSave, type ReplaceLookup } from './memory/explicit-gate.js';
 import { buildReplaceLookup } from './memory/replace-lookup.js';
 import { guardCuration, recentWrites } from './memory/forget-op.js';
@@ -342,6 +345,103 @@ let lshInitFailed = false; // If true, skip LSH on future calls (provider doesn'
 
 // Auto-extract throttle (C3): only extract every N turns in agent_end hook
 let turnsSinceLastExtraction = 0;
+/** One `agent_end` extraction at a time per session (#929). */
+const extractionGate = createSessionGate();
+/** Where each session was last extracted (#929). */
+let markLogger: OpenClawPluginApi['logger'] | undefined;
+const sessionMarks = createSessionMarks((m) => messageToText(m), (line) => markLogger?.info(`extraction: ${line}`));
+const extractionFailures = createFailureCounter();
+/** When the relay last refused a write because the monthly allowance is used up. */
+let quotaRefusedAt = 0;
+
+/**
+ * No model call while the allowance is used up: nothing could be stored. A Free
+ * account says so in the billing cache; else one try per hour finds out (Pro
+ * has a grace above its limit, and an upgrade or a new month ends it).
+ */
+function quotaUsedUp(): boolean {
+  if (!quotaRefusedAt) return false;
+  if (Date.now() - quotaRefusedAt < 60 * 60 * 1000) return true;
+  const cache = readBillingCache();
+  return cache?.tier === 'free' && cache.free_writes_limit > 0 && cache.free_writes_used >= cache.free_writes_limit;
+}
+
+/**
+ * For `before_compaction` and `before_reset`, the last chance before messages
+ * go: extract everything the session has not had read, one part at a time. A
+ * failed part ends the run. Returns the texts of the facts handed to the store.
+ */
+async function extractUnread(
+  hook: 'before_compaction' | 'before_reset',
+  session: string,
+  history: unknown[],
+  extract: (part: unknown[]) => Promise<ExtractedFact[]>,
+  logger: OpenClawPluginApi['logger'],
+): Promise<string[]> {
+  // The host hands over its live array and does not wait: what arrives while
+  // this runs must not count as read.
+  history = [...history];
+  // Without a model nothing is read, so no mark may move.
+  if (!resolveLLMConfig()) {
+    logger.info(`${hook}: no model for extraction; nothing read`);
+    return [];
+  }
+  // An extraction of this session that is still running moves the mark first.
+  await extractionGate.idle(session);
+  const unread = sessionMarks.pending(session, history);
+  const texts: string[] = [];
+  let parts = 0;
+  let at = 0;
+  /** Reads parts until `limit` in all. True: stopped there, with messages left. */
+  const readParts = async (limit: number, mark: boolean): Promise<boolean> => {
+    while (at < unread.length) {
+      if (quotaUsedUp()) {
+        logger.info(`${hook}: monthly allowance used up; ${unread.length - at} messages not read`);
+        return false;
+      }
+      if (parts === limit) return true;
+      parts++;
+      const { batch, read } = readBatch(unread.slice(at), messageToText, (line) => logger.info(`${hook}: ${line}`));
+      try {
+        if (batch.length > 0) {
+          const { kept } = filterByImportance(await extract(batch), logger);
+          const maxFacts = getMaxFactsPerExtraction();
+          if (kept.length > maxFacts) logger.info(`${hook}: capped extraction from ${kept.length} to ${maxFacts} facts`);
+          const facts = kept.slice(0, maxFacts);
+          if (facts.length > 0) await storeExtractedFacts(facts, logger);
+          texts.push(...facts.map((f) => f.text));
+        }
+      } catch (err) {
+        logger.warn(`${hook}: ${failureLabel(err)}; ${unread.length - at} messages not read`);
+        return false;
+      }
+      at += read;
+      if (mark) sessionMarks.done(session, history, history.length - unread.length + at);
+    }
+    return false;
+  };
+  if (!(await readParts(MAX_HOOK_PARTS, true))) return texts;
+  if (hook === 'before_compaction') {
+    logger.info(`${hook}: read ${MAX_HOOK_PARTS} parts; ${unread.length - at} messages left for a later run`);
+    return texts;
+  }
+  // A reset has no later run: go on without holding the hook, one reset after
+  // the other. No mark is set, it would replace the new conversation's one.
+  const hookTexts = [...texts];
+  resetReads = resetReads.then(async () => {
+    try {
+      if (await readParts(MAX_RESET_PARTS, false)) {
+        logger.info(`${hook}: read ${MAX_RESET_PARTS} parts; ${unread.length - at} messages not read`);
+      }
+    } catch (err) {
+      logger.warn(`${hook}: ${failureLabel(err)}; ${unread.length - at} messages not read`);
+    }
+  });
+  return hookTexts;
+}
+
+/** The background reads after resets, chained. */
+let resetReads: Promise<void> = Promise.resolve();
 
 const AUTO_EXTRACT_EVERY_TURNS_ENV = CONFIG.extractInterval;
 
@@ -2061,6 +2161,7 @@ async function storeExtractedFacts(
         logger.info(`Batch group of ${g.batchSize}: submitted on-chain (tx=${g.txHash.slice(0, 10)}…)`);
       }
       if (!submitResult.success) {
+        if (submitResult.errors.some((e) => e.includes('quota_exceeded'))) quotaRefusedAt = Date.now();
         batchError = `On-chain batch submission partially failed (${submitResult.batchSize}/${pendingPayloads.length} stored): ${submitResult.errors.join('; ')}`;
         logger.warn(batchError);
         // A mid-batch 403/quota (earlier groups landed, a later one hit the
@@ -2073,6 +2174,7 @@ async function storeExtractedFacts(
       }
     } catch (err: unknown) {
       const errMsg = err instanceof Error ? err.message : String(err);
+      if (errMsg.includes('quota_exceeded')) quotaRefusedAt = Date.now();
       if (errMsg.includes('403') || errMsg.toLowerCase().includes('quota')) {
         invalidateBillingCache();
         batchError = `Quota exceeded — billing cache invalidated. ${errMsg}`;
@@ -3043,14 +3145,18 @@ const plugin = {
           ensureInitialized: () => ensureInitialized(api.logger),
           isPairingPending: () => needsSetup,
           isImportActive: () => isImportInProgress(),
+          hasModel: () => resolveLLMConfig() !== null,
           getExtractInterval,
           getMaxFactsPerExtraction,
           isDedupEnabled: isLlmDedupEnabled,
           getDedupCandidates: (limit, messages) => fetchExistingMemoriesForExtraction(api.logger, limit, messages),
           runExtraction: (messages, mode, existing, extra) =>
-            extractFacts(messages, mode, existing as never[], extra as undefined, api.logger) as Promise<ExtractedFactLike[]>,
+            extractFacts(messages, mode, existing as never[], extra as undefined, api.logger, {
+              allMessages: true, switchOnOutage: true, // the poller passes one batch of what is new
+            }) as Promise<ExtractedFactLike[]>,
           filterByImportance: (facts) => filterByImportance(facts as never, api.logger),
           persistFacts: (facts) => storeExtractedFacts(facts as never, api.logger),
+          isQuotaUsedUp: quotaUsedUp,
         });
         void resumeInterruptedImport(api.logger).catch((err: unknown) => {
           api.logger.warn(`TotalReclaw: import auto-resume failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -4384,7 +4490,7 @@ const plugin = {
 
     api.on(
       'agent_end',
-      async (event: unknown) => {
+      async (event: unknown, ctx: unknown) => {
         // CRITICAL: Always return { memoryHandled: true } so OpenClaw's default
         // memory system does NOT fall back to writing plaintext MEMORY.md.
         // Losing facts on error is acceptable; leaking them in cleartext is not.
@@ -4431,47 +4537,98 @@ const plugin = {
           api.logger.info(
             `agent_end: turn ${turnsSinceLastExtraction}/${extractInterval} (messages=${evt.messages.length})`,
           );
+          markLogger = api.logger;
           if (turnsSinceLastExtraction >= extractInterval) {
-            const existingMemories = isLlmDedupEnabled()
-              ? await fetchExistingMemoriesForExtraction(api.logger, 20, evt.messages)
-              : [];
-            const rawFacts = await extractFacts(
-              evt.messages,
-              'turn',
-              existingMemories,
-              undefined,
-              api.logger,
-            );
-            api.logger.info(
-              `agent_end: extractFacts returned ${rawFacts.length} raw facts`,
-            );
-            const { kept: importanceFiltered, dropped } = filterByImportance(
-              rawFacts,
-              api.logger,
-            );
-            api.logger.info(
-              `agent_end: after importance filter: kept=${importanceFiltered.length}, dropped=${dropped}`,
-            );
-            const maxFacts = getMaxFactsPerExtraction();
-            if (importanceFiltered.length > maxFacts) {
-              api.logger.info(
-                `Capped extraction from ${importanceFiltered.length} to ${maxFacts} facts`,
+            const session = (ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default';
+            const ran = await extractionGate(session, async () => {
+              // Turns that arrive while this runs stay counted for the next run.
+              const turnsCovered = turnsSinceLastExtraction;
+              const cycleDone = () => {
+                turnsSinceLastExtraction = Math.max(0, turnsSinceLastExtraction - turnsCovered);
+              };
+              // A new session gets its mark now, so nothing is left out later.
+              sessionMarks.pending(session, evt.messages!);
+              if (quotaUsedUp()) {
+                api.logger.info('agent_end: monthly allowance used up; not extracting');
+                cycleDone();
+                return;
+              }
+              if (!resolveLLMConfig()) {
+                api.logger.info('agent_end: no model for extraction; not read');
+                cycleDone();
+                return;
+              }
+              if (!extractionFailures.ready(session)) {
+                api.logger.info('agent_end: waiting after a failed extraction');
+                cycleDone();
+                return;
+              }
+              // Everything since the last success, oldest first; the rest next cycle.
+              const history = evt.messages!;
+              const unread = sessionMarks.pending(session, history);
+              const { batch, read, chars } = readBatch(unread, messageToText, (line) => api.logger.info(`agent_end: ${line}`));
+              const upTo = history.length - unread.length + read;
+              try {
+              const existingMemories = isLlmDedupEnabled()
+                ? await fetchExistingMemoriesForExtraction(api.logger, 20, evt.messages)
+                : [];
+              const rawFacts = await extractFacts(
+                batch,
+                'turn',
+                existingMemories,
+                undefined,
+                api.logger,
+                { allMessages: true, switchOnOutage: true },
               );
-            }
-            const facts = importanceFiltered.slice(0, maxFacts);
-            if (facts.length > 0) {
-              await storeExtractedFacts(facts, api.logger);
-              api.logger.info(`agent_end: stored ${facts.length} facts to encrypted vault`);
-            } else {
-              // Phase 2.2.5: no longer silent when extraction produces nothing.
               api.logger.info(
-                `agent_end: extraction produced 0 storable facts (raw=${rawFacts.length}, after-importance=${importanceFiltered.length})`,
+                `agent_end: extractFacts returned ${rawFacts.length} raw facts`,
               );
-            }
-            turnsSinceLastExtraction = 0;
+              const { kept: importanceFiltered, dropped } = filterByImportance(
+                rawFacts,
+                api.logger,
+              );
+              api.logger.info(
+                `agent_end: after importance filter: kept=${importanceFiltered.length}, dropped=${dropped}`,
+              );
+              const maxFacts = getMaxFactsPerExtraction();
+              if (importanceFiltered.length > maxFacts) {
+                api.logger.info(
+                  `Capped extraction from ${importanceFiltered.length} to ${maxFacts} facts`,
+                );
+              }
+              const facts = importanceFiltered.slice(0, maxFacts);
+              if (facts.length > 0) {
+                await storeExtractedFacts(facts, api.logger);
+                api.logger.info(`agent_end: stored ${facts.length} facts to encrypted vault`);
+              } else {
+                // Phase 2.2.5: no longer silent when extraction produces nothing.
+                api.logger.info(
+                  `agent_end: extraction produced 0 storable facts (raw=${rawFacts.length}, after-importance=${importanceFiltered.length})`,
+                );
+              }
+                extractionFailures.clear(session);
+                sessionMarks.done(session, history, upTo);
+              } catch (err) {
+                cycleDone();
+                // A used-up allowance is no failure of this part: it is read later.
+                if (quotaUsedUp()) throw err;
+                const tries = extractionFailures.failed(session);
+                const reason = err instanceof ExtractionFailedError ? err.reason : 'store';
+                if (tries >= (reason === 'cut_off' ? CUT_OFF_TRIES : MAX_TRIES)) {
+                  api.logger.warn(
+                    `agent_end: giving up on ${batch.length} messages (${chars} characters) after ${tries} tries, reason=${reason}`,
+                  );
+                  extractionFailures.clear(session);
+                  sessionMarks.done(session, history, upTo);
+                }
+                throw err;
+              }
+              cycleDone();
+            });
+            if (!ran) api.logger.info('agent_end: an extraction for this session is still running');
           }
         } catch (err: unknown) {
-          api.logger.error(`agent_end extraction failed: ${llmErrorLabel(err)}`);
+          api.logger.error(`agent_end extraction failed: ${failureLabel(err)}`);
           // Re-assert MEMORY.md header even on failure — last line of defense.
           ensureMemoryHeader(api.logger);
         }
@@ -4487,13 +4644,18 @@ const plugin = {
 
     api.on(
       'before_compaction',
-      async (event: unknown) => {
+      async (event: unknown, ctx: unknown) => {
         try {
           const evt = event as { messages?: unknown[]; messageCount?: number } | undefined;
           if (!evt?.messages || evt.messages.length < 2) return;
 
           await ensureInitialized(api.logger);
           if (needsSetup) return;
+          markLogger = api.logger;
+          if (quotaUsedUp()) {
+            api.logger.info('before_compaction: monthly allowance used up; not extracting');
+            return;
+          }
 
           api.logger.info(
             `pre_compaction: using compaction-aware extraction (importance >= 5), processing ${evt.messages.length} messages`,
@@ -4502,24 +4664,18 @@ const plugin = {
           const existingMemories = isLlmDedupEnabled()
             ? await fetchExistingMemoriesForExtraction(api.logger, 50, evt.messages)
             : [];
-          const rawCompactFacts = await extractFactsForCompaction(evt.messages, existingMemories, api.logger);
-          const { kept: compactImportanceFiltered } = filterByImportance(rawCompactFacts, api.logger);
-          const maxFactsCompact = getMaxFactsPerExtraction();
-          if (compactImportanceFiltered.length > maxFactsCompact) {
-            api.logger.info(
-              `Capped compaction extraction from ${compactImportanceFiltered.length} to ${maxFactsCompact} facts`,
-            );
-          }
-          const facts = compactImportanceFiltered.slice(0, maxFactsCompact);
-          if (facts.length > 0) {
-            await storeExtractedFacts(facts, api.logger);
-          }
+          const storedTexts = await extractUnread(
+            'before_compaction',
+            (ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default',
+            evt.messages,
+            (part) => extractFactsForCompaction(part, existingMemories, api.logger, { allMessages: true }),
+            api.logger,
+          );
           turnsSinceLastExtraction = 0; // Reset C3 counter on compaction.
 
           // Session Crystal (am-1) — one structured summary replaces 5 free-form debrief items.
           // Stored as v1 summary + metadata.subtype="session_crystal" for filtered recall.
           try {
-            const storedTexts = facts.map((f) => f.text);
             const crystal = await extractCrystal(evt.messages, storedTexts, 'coding');
             if (crystal) {
               const crystalFact: ExtractedFact = {
@@ -4549,13 +4705,18 @@ const plugin = {
 
     api.on(
       'before_reset',
-      async (event: unknown) => {
+      async (event: unknown, ctx: unknown) => {
         try {
           const evt = event as { messages?: unknown[]; reason?: string } | undefined;
           if (!evt?.messages || evt.messages.length < 2) return;
 
           await ensureInitialized(api.logger);
           if (needsSetup) return;
+          markLogger = api.logger;
+          if (quotaUsedUp()) {
+            api.logger.info('before_reset: monthly allowance used up; not extracting');
+            return;
+          }
 
           api.logger.info(
             `Pre-reset extraction (${evt.reason ?? 'unknown'}): processing ${evt.messages.length} messages`,
@@ -4564,24 +4725,18 @@ const plugin = {
           const existingMemories = isLlmDedupEnabled()
             ? await fetchExistingMemoriesForExtraction(api.logger, 50, evt.messages)
             : [];
-          const rawResetFacts = await extractFacts(evt.messages, 'full', existingMemories);
-          const { kept: resetImportanceFiltered } = filterByImportance(rawResetFacts, api.logger);
-          const maxFactsReset = getMaxFactsPerExtraction();
-          if (resetImportanceFiltered.length > maxFactsReset) {
-            api.logger.info(
-              `Capped reset extraction from ${resetImportanceFiltered.length} to ${maxFactsReset} facts`,
-            );
-          }
-          const facts = resetImportanceFiltered.slice(0, maxFactsReset);
-          if (facts.length > 0) {
-            await storeExtractedFacts(facts, api.logger);
-          }
+          const storedTexts = await extractUnread(
+            'before_reset',
+            (ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default',
+            evt.messages,
+            (part) => extractFacts(part, 'full', existingMemories, undefined, api.logger, { allMessages: true, switchOnOutage: true }),
+            api.logger,
+          );
           turnsSinceLastExtraction = 0; // Reset C3 counter on reset.
 
           // Session Crystal (am-1) — one structured summary replaces 5 free-form debrief items.
           // Stored as v1 summary + metadata.subtype="session_crystal" for filtered recall.
           try {
-            const storedTexts = facts.map((f) => f.text);
             const crystal = await extractCrystal(evt.messages, storedTexts, 'coding');
             if (crystal) {
               const crystalFact: ExtractedFact = {
@@ -4724,4 +4879,5 @@ export function __resetForTesting(): void {
   cachedFactCount = null;
   lastFactCountFetch = 0;
   turnsSinceLastExtraction = 0;
+  quotaRefusedAt = 0;
 }

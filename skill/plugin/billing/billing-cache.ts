@@ -108,7 +108,8 @@ function applyBillingRouting(cache: BillingCache): void {
 function withValidRouting(next: BillingCache): BillingCache {
   if ('address' in readRouting({ ...next })) return next;
   const { chain_id: _chain, data_edge_address: _address, ...rest } = next;
-  const before = readCacheFile();
+  // Not in a read-only process: the shared cache may be from another relay.
+  const before = readOnly ? null : readCacheFile();
   const saved = before ? readRouting({ ...before }) : null;
   return saved && 'address' in saved ? { ...rest, chain_id: saved.chainId, data_edge_address: saved.address } : rest;
 }
