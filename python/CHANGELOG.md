@@ -50,6 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A `USER.md` edit that changes only punctuation, case or spaces no longer removes a similar memory.** The same holds for `MEMORY.md`.
 - **A new memory no longer erases a different one as often.** When the same-fact judge said a new fact updates a stored one, the stored one was deleted. In test conversations about one in four of those were two separate facts ("uses the Calm app" and "plans to try Headspace"). The client now asks the LLM a second question before it deletes: did this change, or are these two facts? If they are two facts, both are kept.
   - Measured on 338 pairs the judge or a person had marked as an update, with GLM-5.3-flash and Claude Haiku 4.5: it stops 50 of 68 wrong deletions with either model. It also blocks 4 (GLM) or 10 (Haiku) of 220 correct ones, which leaves the old and the new fact side by side.
   - One more short LLM call per update: at most 4 per cycle, next to the 8 judge calls and inside the same 20 seconds. Without a clear answer the fact is replaced, as before. `TOTALRECLAW_SAME_FACT_JUDGE=off` turns this off with the judge.
