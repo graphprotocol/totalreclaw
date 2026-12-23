@@ -138,6 +138,11 @@ def screen_summary(text: str, metadata: Optional[dict]) -> tuple[PiiResult, dict
             results = [(item, check(str(item))) for item in value]
             removed |= {str(r.category) for _, r in results if not r.is_allow}
             value = [item for item, r in results if r.is_allow]
+            # Two harmless entries can hold one value: "PIN code" and "4821".
+            joined = check("\n".join(str(item) for item in value))
+            if len(value) > 1 and not joined.is_allow:
+                removed.add(str(joined.category))
+                value = []
         elif key not in _CODE_KEYS and value is not None:
             single.append(str(value))
         cleaned[key] = value
@@ -177,11 +182,13 @@ CONFIRM_NEXT_STEP = (
     "was stored while stored is false."
 )
 
-#: Added to ``next_step`` when the text alone would not have been blocked.
-REASON_NEXT_STEP = (
-    "The sensitive part is not in text alone: show the user every field "
-    "you sent (also reasoning, type and scope), and send them again unchanged."
-)
+def fields_next_step(fields: list[str]) -> str:
+    """Added to ``next_step`` when a field besides the text was blocked."""
+    return (
+        f"Sensitive part: {', '.join(fields)}. Show the user what you sent there, "
+        "and send it again unchanged."
+    )
+
 
 #: ``next_step`` for a redeem that failed on ``value_mismatch`` (internal#848).
 VALUE_MISMATCH_NEXT_STEP = (
@@ -213,6 +220,10 @@ def _normalize_value(text: str) -> str:
 
 #: Cap on per-conversation turn counters kept (oldest dropped first).
 _MAX_TRACKED_CONVERSATIONS = 256
+
+
+#: The category of a token that only carries answers (:meth:`Answers.keep`).
+_KEPT_CATEGORY = "carried"
 
 
 class ConfirmationStore:
@@ -280,24 +291,46 @@ class ConfirmationStore:
                 self._tokens.popitem(last=False)
             return token
 
-    def carry(self, token: str, given: Iterable[bytes], conversation_id: Optional[str] = None) -> None:
+    def carry(
+        self,
+        token: str,
+        given: Iterable[bytes],
+        conversation_id: Optional[str] = None,
+        since: Optional[float] = None,
+    ) -> None:
         """Note the answers already given (:func:`approval` keys) on *token*, the
-        next question about the same write. A call has one token field."""
+        next question about the same write. A call has one token field. They
+        count for the token lifetime from *since*, when the first was given."""
         with self._lock:
             self._carried = {t: v for t, v in self._carried.items() if t in self._tokens}
             if token in self._tokens and given:
-                self._carried[token] = (frozenset(given), conversation_id or None)
+                since = self._clock() if since is None else since
+                self._carried[token] = (frozenset(given), conversation_id or None, since)
 
-    def carried(self, token: Optional[str], conversation_id: Optional[str] = None) -> frozenset:
-        """The answers a live *token* carries in this conversation. It consumes
-        nothing: the token's own question still has to redeem it."""
+    def spend(self, given: Iterable[bytes]) -> None:
+        """A write used these answers: no token brings one of them back."""
+        used = frozenset(given)
+        with self._lock:
+            for token, value in list(self._carried.items()):
+                if not value[0] & used:
+                    continue
+                del self._carried[token]
+                if self._tokens.get(token, ("",))[0] == _KEPT_CATEGORY:
+                    del self._tokens[token]
+
+    def carried(
+        self, token: Optional[str], conversation_id: Optional[str] = None
+    ) -> tuple[frozenset, Optional[float]]:
+        """The answers a live *token* carries in this conversation, and since
+        when. It consumes nothing: the token's own question still has to redeem
+        it."""
         with self._lock:
             entry = self._tokens.get(token) if isinstance(token, str) else None
             value = self._carried.get(token) if entry is not None else None
-            if value is None or self._clock() - entry[1] >= CONFIRM_TOKEN_TTL_SECONDS:
-                return frozenset()
-            given, conv = value
-            return given if conv == (conversation_id or None) else frozenset()
+            if value is None or self._clock() - value[2] >= CONFIRM_TOKEN_TTL_SECONDS:
+                return frozenset(), None
+            given, conv, since = value
+            return (given, since) if conv == (conversation_id or None) else (frozenset(), None)
 
     def redeem(
         self,
@@ -382,8 +415,13 @@ class Answers:
         self.token = token if isinstance(token, str) else None
         self.conversation_id = conversation_id
         self.given: set = set()
+        #: When the first of these answers was given.
+        self.since: Optional[float] = None
         for store in [confirmations, *_extra_stores]:
-            self.given |= store.carried(self.token, conversation_id)
+            given, since = store.carried(self.token, conversation_id)
+            self.given |= given
+            if since is not None:
+                self.since = since if self.since is None else min(self.since, since)
 
     def redeem(self, store: ConfirmationStore, category: Optional[str], value: str) -> Optional[str]:
         """``None`` when this question is answered, else the reject reason."""
@@ -393,11 +431,27 @@ class Answers:
         reason = store.redeem(self.token, category, value, self.conversation_id)
         if reason is None:
             self.given.add(key)
+            if self.since is None:
+                self.since = confirmations._clock()
         return reason
+
+    def keep(self, result: dict) -> bool:
+        """For a result that stored nothing and asks no question: add a token
+        that carries the answers given, so the next call is not asked again."""
+        if not self.given:
+            return False
+        result["confirm_token"] = confirmations.issue(_KEPT_CATEGORY, None, self.conversation_id)
+        self.carry_to(result["confirm_token"])
+        return True
 
     def carry_to(self, token: str) -> None:
         for store in [confirmations, *_extra_stores]:
-            store.carry(token, self.given, self.conversation_id)
+            store.carry(token, self.given, self.conversation_id, self.since)
+
+    def spend(self) -> None:
+        """Call once something was stored, or may have been."""
+        for store in [confirmations, *_extra_stores]:
+            store.spend(self.given)
 
 
 def note_turn_completed(conversation_id: Optional[str] = None) -> None:
@@ -457,13 +511,14 @@ def screen_explicit(
     blocked, flagged = _blocked_fields(text, reasoning, ())
     result = _merged(blocked, flagged)
     if blocked:
-        in_reason = any(field != text for field, _ in blocked)
+        known = {reasoning: "reasoning", text: "text"}
+        names = [known.get(field, "text and reasoning together") for field, _ in blocked]
         text = "\n".join(field for field, _ in blocked)
 
         def notice(token: Optional[str] = None, rejected: Optional[str] = None) -> dict:
             out = block_notice(result, token, rejected)
-            if in_reason and token is not None:
-                out["next_step"] = f"{out['next_step']} {REASON_NEXT_STEP}"
+            if token is not None and any(name != "text" for name in names):
+                out["next_step"] = f"{out['next_step']} {fields_next_step(names)}"
             return out
 
         rejected: Optional[str] = None

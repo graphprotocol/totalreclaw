@@ -25,7 +25,7 @@ function assert(cond: boolean, name: string): void {
 const PRIMARY = 'glm-5.1';
 const CHEAP = 'glm-9-flash';
 
-type Reply = { status: number; content?: string; retryAfter?: string } | 'timeout';
+type Reply = { status: number; content?: string; finish?: string; retryAfter?: string } | 'timeout';
 let reply: (model: string) => Reply;
 let models: string[] = [];
 let prompts: string[] = [];
@@ -39,7 +39,7 @@ globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
   if (r.status !== 200) {
     return new Response('nope', { status: r.status, headers: r.retryAfter ? { 'retry-after': r.retryAfter } : {} });
   }
-  return new Response(JSON.stringify({ choices: [{ message: { content: r.content } }] }), { status: 200 });
+  return new Response(JSON.stringify({ choices: [{ message: { content: r.content }, finish_reason: r.finish }] }), { status: 200 });
 }) as typeof fetch;
 
 const EMPTY = '{"topics":[],"facts":[]}';
@@ -140,7 +140,7 @@ for (const [label, bad] of [['timeout', 'timeout'], ['500', { status: 500 }], ['
   models = [];
   assert((await reasonOf(EXTRACTORS[0][1])) === 'no error' && models.join() === `${PRIMARY},${CHEAP}`, `back within the call (${models.join()})`);
 
-  // A rate limit on the primary does not end the switch.
+  // A rate limit on the primary ends the call, and the switch.
   init();
   reply = (m) => (m === CHEAP ? { status: 503 } : ok);
   await EXTRACTORS[0][1]();
@@ -151,7 +151,21 @@ for (const [label, bad] of [['timeout', 'timeout'], ['500', { status: 500 }], ['
   reply = () => ok;
   models = [];
   await EXTRACTORS[0][1]();
-  assert(models.join() === PRIMARY, `and keeps the switch (${models.join()})`);
+  assert(models.join() === CHEAP, `and the next try starts with the cheap model (${models.join()})`);
+
+  // A cut-off or empty answer of the primary ends the switch within the call.
+  for (const [name, bad] of [['cut off', { status: 200, content: '{"facts":[', finish: 'length' }], ['empty', { status: 200, content: '' }]] as const) {
+    init();
+    reply = (m) => (m === CHEAP ? { status: 503 } : ok);
+    await EXTRACTORS[0][1]();
+    reply = (m) => (m === CHEAP ? ok : bad);
+    models = [];
+    assert((await reasonOf(EXTRACTORS[0][1])) === 'no error' && models.at(-1) === CHEAP, `${name} on the primary: back to the cheap model in the same call (${models.join()})`);
+    reply = () => ok;
+    models = [];
+    await EXTRACTORS[0][1]();
+    assert(models.join() === CHEAP, `${name}: and the switch has ended (${models.join()})`);
+  }
 }
 
 // The primary of another provider is never the fallback.

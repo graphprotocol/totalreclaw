@@ -266,8 +266,16 @@ describe('every stored field is checked, not only the text', () => {
     expect(pii.memoryDecision({ text: 'User moved', reasoning: 'closer to work' }).decision).toBe('allow');
     expect(pii.memoryDecision({ text: REASON_TEXT, reasoning: REASON }).category).toBe('payment_card');
     // Only the two together give the value away.
+    expect(pii.memoryDecision({ text: 'Set a new PIN code for the phone', reasoning: 'it is 4821' }).category).toBe('password');
+    // Core's own window, as in one text: the keyword first, the value near it.
+    for (const [text, reasoning] of [['Set a new PIN code for the phone', '4821'], ['4821', 'my PIN code']]) {
+      expect(pii.piiDecision(`${text} ${reasoning}`).decision).toBe('allow');
+      expect(pii.memoryDecision({ text, reasoning }).decision).toBe('allow');
+    }
+    // The value whole in the text, whatever the reason says.
+    expect(pii.memoryDecision({ text: "User's PIN code is 4821", reasoning: 'it changed' }).category).toBe('password');
     expect(pii.memoryDecision({ text: "User's PIN code", reasoning: '4821' }).category).toBe('password');
-    expect(pii.memoryDecision({ text: 'User has a form', others: [undefined, CARD] }).category).toBe('payment_card');
+    expect(pii.memoryDecision({ text: 'User has a form', others: { type: undefined, scope: CARD } }).category).toBe('payment_card');
     expect(pii.memoryDecision({ text: 'User has a form', reasoning: 'number 123-45-6789' }).decision).toBe('flag');
   });
 
@@ -281,14 +289,14 @@ describe('every stored field is checked, not only the text', () => {
   });
 
   test.each([
-    ['top level', { fact: REASON_TEXT, reasoning: REASON }],
-    ['metadata', { fact: REASON_TEXT, metadata: { reasoning: REASON } }],
+    ['reasoning', { fact: REASON_TEXT, reasoning: REASON }],
+    ['reasoning', { fact: REASON_TEXT, metadata: { reasoning: REASON } }],
     ['type', { fact: REASON_TEXT, metadata: { type: CARD } }],
     ['scope', { fact: REASON_TEXT, scope: CARD }],
-  ])('explicit save asks, then stores after the confirmation (%s)', async (_name, args) => {
+  ])('explicit save asks, then stores after the confirmation (%s)', async (name, args) => {
     const first = parse(await handleRemember(ctx, args));
     expect(first).toMatchObject({ stored: false, blocked: 'sensitive', category: 'payment_card' });
-    expect(String(first.next_step).endsWith(pii.REASON_NEXT_STEP)).toBe(true);
+    expect(String(first.next_step).endsWith(pii.fieldsNextStep([name]))).toBe(true);
     expect(mockRemember).not.toHaveBeenCalled();
     expect(loggedText()).not.toContain(CARD);
     later();
@@ -309,7 +317,7 @@ describe('every stored field is checked, not only the text', () => {
       pii.screenExplicit(m, token !== undefined, token, store).notice;
     const reason = ask({ text: REASON_TEXT, reasoning: REASON })!;
     const text = ask({ text: CARD_TEXT, reasoning: 'they asked' })!;
-    expect(text.next_step).not.toContain(pii.REASON_NEXT_STEP);
+    expect(text.next_step).toBe(pii.CONFIRM_NEXT_STEP);
     later();
     expect(ask({ text: REASON_TEXT, reasoning: 'the card is 5555 5555 5555 4444' }, reason.confirm_token)).not.toBeNull();
     expect(ask({ text: CARD_TEXT }, text.confirm_token)).toBeNull();
@@ -344,6 +352,64 @@ describe('every stored field is checked, not only the text', () => {
   test('the managed handler checks the whole item', () => {
     const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.ts'), 'utf-8');
     expect(src).toContain('screenExplicit(item, allowSensitive, confirmToken)');
+  });
+});
+
+describe('totalreclaw_debrief is checked too', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { handleDebrief } = require('../src/tools/debrief') as typeof import('../src/tools/debrief');
+  const later = () => advanceClock(pii.CONFIRM_TOKEN_MIN_AGE_MS + 1000);
+
+  test('a sensitive list entry is removed, the rest of the summary stays', () => {
+    const metadata = {
+      subtype: 'session_crystal',
+      key_outcomes: ['trip booked', `paid with ${CARD}`],
+      files_affected: ['src/a.ts', 'ab'.repeat(32)],
+      lessons: [],
+      session_id: 'ab'.repeat(32),
+    };
+    expect(pii.screenDebrief('Planned the Porto trip.', metadata, false)).toEqual({
+      notice: null,
+      removed: 2,
+      metadata: { ...metadata, key_outcomes: ['trip booked'], files_affected: ['src/a.ts'] },
+    });
+    // A value split over two entries costs that list, not the summary.
+    expect(pii.screenDebrief('Planned the trip.', { lessons: ['the PIN code', '4821'], open_threads: ['book'] }, false))
+      .toEqual({ notice: null, removed: 2, metadata: { lessons: [], open_threads: ['book'] } });
+    expect(pii.screenDebrief('Planned the trip.', { session_id: CARD }, false).metadata).toEqual({});
+    expect(loggedText()).not.toContain(CARD);
+  });
+
+  test('a sensitive narrative asks, names this tool, and is stored after the confirmation', async () => {
+    const args = { crystal: { narrative: `Paid the trip with ${CARD}` } };
+    const first = parse(await handleDebrief(ctx, args));
+    expect(first).toMatchObject({ success: false, stored: false, blocked: 'sensitive', category: 'payment_card' });
+    expect(first.next_step).toContain('call totalreclaw_debrief again');
+    expect(mockRemember).not.toHaveBeenCalled();
+    later();
+    const out = parse(await handleDebrief(ctx, { ...args, allow_sensitive: true, confirm_token: first.confirm_token }));
+    expect(out).toMatchObject({ success: true, stored: 1 });
+  });
+
+  test('facts[]: the sensitive item is reported with its place, the others are stored', async () => {
+    const out = parse(await handleDebrief(ctx, { facts: [{ text: 'no' }, { text: CARD_TEXT }, { text: CLEAN_TEXT }] }));
+    const results = out.results as Array<Record<string, unknown>>;
+    expect(results[0]).toMatchObject({ success: false, index: 1, blocked: 'sensitive', category: 'payment_card' });
+    expect(results[0].next_step).toContain('Send only this item in facts.');
+    expect(out).toMatchObject({ success: true, stored: 1 });
+    expect(mockRemember.mock.calls.map((c) => c[0])).toEqual([CLEAN_TEXT]);
+    expect(loggedText()).not.toContain(CARD);
+  });
+
+  test('the managed handler screens both forms before the summary is prepared', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.ts'), 'utf-8');
+    const start = src.indexOf('async function handleDebriefSubgraph(');
+    const [crystal, facts] = src.slice(start, src.indexOf('\n}\n', start)).split('Legacy facts array path');
+    expect(crystal.indexOf('screenDebrief(narrative, crystalMetadata,')).toBeGreaterThan(0);
+    expect(crystal.indexOf('screenDebrief(')).toBeLessThan(crystal.indexOf('prepareSummary('));
+    expect(crystal).toContain('metadata: screened.metadata,');
+    expect(facts.indexOf('blockedDebriefItem(')).toBeGreaterThan(0);
+    expect(facts.indexOf('blockedDebriefItem(')).toBeLessThan(facts.indexOf('prepareSummary('));
   });
 });
 

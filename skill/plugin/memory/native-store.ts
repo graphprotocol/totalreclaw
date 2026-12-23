@@ -39,7 +39,7 @@ import type { ExplicitGateInput, ExplicitGateOutcome } from './explicit-gate.js'
 export interface NativeStoreCtx {
   ensureInit: () => Promise<void>;
   isPaired: () => boolean;
-  storeFacts: (facts: ExtractedFact[], opts?: { skipStoreGate?: boolean }) => Promise<number>;
+  storeFacts: (facts: ExtractedFact[], opts?: { skipStoreGate?: boolean; askedIds?: string[] }) => Promise<number>;
   gate?: (input: ExplicitGateInput) => Promise<ExplicitGateOutcome>;
 }
 
@@ -108,7 +108,8 @@ export function buildNativeStore(ctx: NativeStoreCtx): TrMemorySaveFn {
     };
 
     try {
-      const stored = await ctx.storeFacts([fact], ctx.gate ? { skipStoreGate: true } : undefined);
+      const asked = input.askedIds ? { askedIds: input.askedIds } : undefined;
+      const stored = await ctx.storeFacts([fact], ctx.gate ? { skipStoreGate: true, ...asked } : asked);
       if (!ctx.gate) return { ok: true, stored };
       if (stored > 0) {
         return replaceId

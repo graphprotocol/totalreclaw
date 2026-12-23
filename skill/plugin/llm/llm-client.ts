@@ -1076,7 +1076,9 @@ export async function chatCompletion(
   for (let attempt = 1; attempt <= attempts; attempt++) {
     const startedAt = nowFn();
     try {
-      return await callOnce();
+      const reply = await callOnce();
+      if (!reply?.trim() && activeConfig.model !== config.model) throw new Error('empty reply');
+      return reply;
     } catch (err) {
       lastErr = err;
       const msg = err instanceof Error ? err.message : String(err);
@@ -1086,6 +1088,17 @@ export async function chatCompletion(
       // that callers without a logger, or that swallow errors, still say why.
       if (err instanceof LLMTruncatedError) {
         warn(err.message);
+        // The primary cannot finish: the switch ends, the small model gets its turn again.
+        if (activeConfig.model !== config.model) {
+          config.switchedUntil = 0;
+          if (!changedModel) {
+            changedModel = true;
+            activeConfig.model = config.model;
+            timeoutMs = timeoutFor(config.model);
+            attempt--;
+            continue;
+          }
+        }
         throw err;
       }
 
@@ -1130,6 +1143,7 @@ export async function chatCompletion(
             continue;
           }
         } else {
+          config.switchedUntil = 0;
           throw new LLMUpstreamOutageError(`LLM upstream outage: ${msg.slice(0, 200)}`, attempt, lastStatus, err);
         }
       } else if (
