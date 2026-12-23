@@ -3,6 +3,7 @@
  * and the one-time notice. Not a tool: the agent cannot call it, so text in a
  * page or a memory cannot allow a group.
  */
+import { inAgentShell } from './agent-shell.js';
 import { memoryAllowed, groupId, kindOfAddress, normalizeId, parseSessionKey } from './decide.js';
 import type { SessionEntry } from './decide.js';
 import {
@@ -96,8 +97,7 @@ function list(dir: string): string {
   return out.join('\n');
 }
 
-/** A shell that the agent runs. The owner's commands refuse it. */
-export const inAgentShell = (): boolean => process.env.OPENCLAW_SHELL === 'exec';
+export { inAgentShell };
 
 /** `args` is what follows the command. The caller has checked who is asking. */
 export function groupsCommand(dir: string, args: string, blocked: () => void = () => {}): string {

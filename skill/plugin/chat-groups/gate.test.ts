@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-gate-'));
 const dir = path.join(home, '.totalreclaw');
@@ -66,6 +67,7 @@ const entries: Record<string, Record<string, unknown>> = {};
 let unreadable = false;
 
 const { default: plugin } = await import('../index.js');
+const { sessionEntryReader } = await import('./gate.js');
 const hooks = new Map<string, (event: unknown, ctx: unknown) => any>();
 type Tool = { name: string; execute: (...args: unknown[]) => Promise<any> };
 const factories: Array<(ctx: unknown) => Tool> = [];
@@ -100,7 +102,7 @@ plugin.register({
 const toolCtx = (sessionKey: string, extra = {}) => ({ sessionKey, messageChannel: 'telegram', ...extra });
 const hookCtx = (sessionKey: string, extra = {}) => ({ sessionKey, messageProvider: 'telegram', ...extra });
 const answer = async (tool: Tool) => JSON.parse((await tool.execute('call', { query: 'x', text: 'y', path: 'z', factId: 'z' })).content[0].text);
-const TURN = [{ role: 'user', content: 'gg is what I tell you now' }, { role: 'assistant', content: 'Noted.' }];
+const TURN = [{ role: 'user', content: 'gg is what I tell you now', timestamp: Date.now() + 60_000 }, { role: 'assistant', content: 'Noted.', timestamp: Date.now() + 60_000 }];
 
 // Every tool the plugin registers, also one added later.
 const manifest = JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../openclaw.plugin.json'), 'utf-8'));
@@ -114,7 +116,7 @@ assert(calls.length === 0, `no tool call leaves the machine (${calls})`);
 
 // Everything else that runs by itself. A new one fails here until it has the
 // group check and a case in this test.
-assert([...hooks.keys()].sort().join() === 'agent_end,before_compaction,before_prompt_build,before_reset,before_tool_call,message_received', `the hooks (${[...hooks.keys()]})`);
+assert([...hooks.keys()].sort().join() === 'agent_end,before_compaction,before_prompt_build,before_reset,before_tool_call,message_received,subagent_spawned', `the hooks (${[...hooks.keys()]})`);
 // The service is the trajectory poller; its check is `mayRead`.
 assert(services.join() === 'totalreclaw', `the services (${services})`);
 // The slash commands give fixed help and status texts; they do not read the vault.
@@ -147,7 +149,7 @@ assert(calls.length === 0, 'and no relay call');
 // `agent_end` (#1056). Nothing of a chat without memory is kept there, and
 // blocking a group drops what was.
 {
-  const turn = (text: string) => [{ role: 'user', content: text }, { role: 'assistant', content: 'ok' }];
+  const turn = (text: string) => [{ role: 'user', content: text, timestamp: Date.now() }, { role: 'assistant', content: 'ok', timestamp: Date.now() }];
   const allowed = (groups: string[]) => fs.writeFileSync(path.join(dir, 'groups.json'), JSON.stringify({ allowed: groups }));
   for (const name of ['before_compaction', 'before_reset']) {
     // Said in a group that was not allowed.
@@ -261,7 +263,7 @@ await hooks.get('agent_end')!({ messages: [...TURN], success: true }, hookCtx(DI
 assert(prompts.length === 1, 'a direct turn is extracted');
 
 // Allow, then block, without a restart.
-const allow = (groups: string[]) => fs.writeFileSync(path.join(dir, 'groups.json'), JSON.stringify({ allowed: groups }));
+const allow = (groups: string[]) => fs.writeFileSync(path.join(dir, 'groups.json'), JSON.stringify({ allowed: groups, since: Object.fromEntries(groups.map((g) => [g, 0])) }));
 const inGroup = factories[0](toolCtx(GROUP));
 allow(['telegram:-100']);
 assert((await answer(inGroup)).error === undefined, 'an allowed group');
@@ -295,10 +297,13 @@ await hooks.get('before_prompt_build')!({ prompt: '[Inter-session message] searc
 assert((await answer(factories[0](toolCtx(DIRECT, { sessionId: 's2' })))).error === 'memory_off', 'a turn another session asked for');
 
 // Blocking a group also drops what waits for a second try.
-const turn = (text: string) => [{ role: 'user', content: text }, { role: 'assistant', content: 'ok' }];
+const turn = (text: string) => [{ role: 'user', content: text, timestamp: Date.now() }, { role: 'assistant', content: `ok, ${text.slice(0, 2)}`, timestamp: Date.now() }];
 allow(['telegram:-100']);
 reply = 'not an answer';
 prompts = [];
+await new Promise((r) => setTimeout(r, 3));
+// As on a host: every turn starts with this hook.
+await hooks.get('before_prompt_build')!({ prompt: 'jj', messages: [] }, hookCtx(GROUP));
 await hooks.get('agent_end')!({ messages: turn('jj waits for a second try'), success: true }, hookCtx(GROUP));
 assert(prompts.join().includes('jj waits'), 'the first try ran and failed');
 reply = '{"topics":[],"facts":[]}';
@@ -338,6 +343,7 @@ const DAY = 'agent:main:telegram:direct:77';
 const NIGHT = 'agent:main:subagent:n1';
 entries[NIGHT] = { spawnedBy: DAY };
 await hooks.get('before_prompt_build')!({ prompt: 'run', messages: [] }, hookCtx(DAY, { sessionId: 's7', trigger: 'heartbeat' }));
+await hooks.get('subagent_spawned')!({ childSessionKey: NIGHT }, { childSessionKey: NIGHT, requesterSessionKey: DAY });
 assert((await answer(factories[0](toolCtx(NIGHT)))).error === 'memory_off', 'a sub-agent of a heartbeat');
 await hooks.get('before_prompt_build')!({ prompt: 'hi', messages: [] }, hookCtx(DAY, { sessionId: 's8', trigger: 'user' }));
 assert((await answer(factories[0](toolCtx(DAY, { sessionId: 's8' })))).error === undefined, 'the parent is direct again');
@@ -346,7 +352,66 @@ assert((await answer(factories[0](toolCtx(NIGHT)))).error === 'memory_off', 'the
 // No entry of the plugin goes around the gate.
 const source = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../index.ts'), 'utf-8').replace(/^\s*\/\/.*$/gm, '');
 assert(!/api\.registerTool\(|api\.registerMemoryCapability\(/.test(source) && source.includes('registerNativeMemory(chatGate.guard(api)'), 'tools are registered through the gate only');
-assert(source.includes('mayRead: async (sessionKey) => (await chatGate.check({ sessionKey })).on'), 'the poller asks the gate');
+assert(source.includes('mayRead: async (sessionKey) => (await chatGate.chat({ sessionKey })).on') && source.includes('readableAt: (sessionKey) => chatGate.readableAt(sessionKey)'), 'the poller asks the gate');
+
+// A job turn closes only itself: the owner's unread turns before it are read,
+// also after a compaction or a reset that follows the job.
+for (const name of ['agent_end', 'before_compaction', 'before_reset']) {
+  const key = `agent:main:telegram:direct:6${name.length}`;
+  let time = Date.now() - 100_000;
+  const at = (text: string) => [{ role: 'user', content: text, timestamp: ++time }, { role: 'assistant', content: 'ok', timestamp: ++time }];
+  const mine = [...at('a1 I live in Porto'), ...at('a2 I like tea')];
+  await hooks.get('before_prompt_build')!({ prompt: 'x', messages: mine }, hookCtx(key, { sessionId: 'b1', trigger: 'heartbeat' }));
+  const job = [...mine, { role: 'user', content: 'jobtext from the heartbeat', timestamp: Date.now() }, { role: 'assistant', content: 'jobreply', timestamp: Date.now() }];
+  prompts = [];
+  await hooks.get('agent_end')!({ messages: job, success: true }, hookCtx(key, { sessionId: 'b1', trigger: 'heartbeat' }));
+  assert(prompts.length === 0, `${name}: nothing read in the job turn`);
+  await new Promise((r) => setTimeout(r, 5));
+  if (name === 'agent_end') await hooks.get('before_prompt_build')!({ prompt: 'x', messages: job }, hookCtx(key, { sessionId: 'b1', trigger: 'user' }));
+  const all = name === 'agent_end' ? [...job, { role: 'user', content: 'a3 now', timestamp: Date.now() }, { role: 'assistant', content: 'ok', timestamp: Date.now() }] : job;
+  await hooks.get(name)!({ messages: all, success: true }, hookCtx(key, { sessionId: 'b1' }));
+  const read = prompts.join();
+  assert(read.includes('a1 I live') && !read.includes('jobtext') && !read.includes('jobreply'), `${name}: the owner's turns, not the job's`);
+  prompts = [];
+}
+
+// A compaction or reset asks again before it stores the summary.
+for (const name of ['before_compaction', 'before_reset']) {
+  const key = 'agent:main:telegram:group:-300';
+  allow(['telegram:-300']);
+  const messages = [...turn(`${name} one two three`), ...turn('four five six'), ...turn('seven eight'), ...turn('nine ten')];
+  calls = [];
+  during = () => allow([]);
+  reply = '{"narrative":"crystaltext of the session","key_outcomes":[],"open_threads":[],"lessons":[]}';
+  await hooks.get(name)!({ messages }, hookCtx(key));
+  assert(!calls.some((c) => c.includes('bundler')), `${name}: blocked while the model read, nothing is written`);
+  during = undefined;
+  reply = '{"topics":[],"facts":[]}';
+  prompts = [];
+}
+
+// A marks file that is broken does not keep memory off for good.
+{
+  fs.writeFileSync(path.join(dir, 'groups-marks.json'), '{broken');
+  logs = [];
+  assert((await answer(factories[0](toolCtx('agent:main:telegram:direct:6000')))).error === undefined, 'a direct chat works again');
+  assert(fs.existsSync(path.join(dir, 'groups-marks.json.broken')) && logs.some((l) => /moved aside/.test(l)), 'moved aside, and the log says so');
+}
+
+{
+  const host = { runtime: { agent: { session: { found: { chatType: 'direct' }, getSessionEntry() { return this.found; } } } } };
+  assert((await sessionEntryReader(host)('agent:main:main'))?.chatType === 'direct', 'getSessionEntry is called on its object');
+}
+
+// The command line tool does not reach memory from an agent's shell.
+for (const cmd of ['remember', 'recall', 'export', 'forget']) {
+  const run = spawnSync('npx', ['tsx', path.join(path.dirname(fileURLToPath(import.meta.url)), '../cli/tr-cli.ts'), cmd, 'x'], {
+    env: { ...process.env, HOME: home, OPENCLAW_SHELL: 'exec' },
+    encoding: 'utf-8',
+    timeout: 60_000,
+  });
+  assert(run.status === 1 && /agent's shell/.test(run.stderr + run.stdout), `tr ${cmd} in an agent's shell is refused`);
+}
 
 fs.rmSync(home, { recursive: true, force: true });
 console.log(`# ${passed}/${passed + failed} passed`);

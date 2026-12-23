@@ -446,6 +446,30 @@ async function runTests(): Promise<void> {
     });
   }
 
+  // A position of an earlier release with turns already counted.
+  {
+    const home = path.join(TMP, 'home-accum');
+    const file = writeTrajectoryFile(home, 'sess-accum', [['user 1', 'a']]);
+    saveState(path.join(home, '.totalreclaw', 'extract-state.json'), { [file]: { offset: 0, turnsAccum: 1 } }, silentLogger);
+    await withPoller(home, {}, async (h, calls) => {
+      await h.pollOnce();
+      assertEq(calls.extraction, 1, 'turns counted earlier still count: one new turn reaches the interval of 2');
+    });
+  }
+
+  // A line cut inside a character of several bytes is read when it is whole.
+  {
+    const file = path.join(TMP, 'multibyte.trajectory.jsonl');
+    const line = (t: string) => Buffer.from(JSON.stringify({ type: 'prompt.submitted', data: { prompt: t } }) + '\n');
+    const second = line('Zoë 🙂 lives here');
+    const cut = second.indexOf(Buffer.from('🙂')) + 2;
+    fs.writeFileSync(file, Buffer.concat([line('first'), second.subarray(0, cut)]));
+    const before = parseNewMessages(file, 0);
+    fs.appendFileSync(file, second.subarray(cut));
+    const later = parseNewMessages(file, before.newOffset);
+    assertEq([before.messages.map((m) => m.content), later.messages.map((m) => m.content)], [['first'], ['Zoë 🙂 lives here']], 'a cut multi-byte line is read whole, once');
+  }
+
   // At most 5 parts in one poll; a skipped old file is logged once.
   {
     const home = path.join(TMP, 'home-cap');
@@ -523,6 +547,34 @@ async function runTests(): Promise<void> {
       memoryOn = true;
       for (let i = 0; i < 50; i++) await h.pollOnce();
       assertEq(asks, 1, 'blocked: what waited is not read, also after it is allowed again');
+    });
+
+    // Blocked while the model reads: asked again before the store. A line that
+    // names no session is never read.
+    const mid = path.join(TMP, 'home-mid');
+    writeTrajectoryFile(mid, 'sess-mid', [['user 1', 'assistant 1'], ['user 2', 'assistant 2']]);
+    let on = true;
+    let stored = 0;
+    await withPoller(mid, {
+      runExtraction: async () => { on = false; return [{ text: 'x', importance: 8 }]; },
+      mayRead: async () => on,
+      persistFacts: async (facts) => { stored += facts.length; return facts.length; },
+    }, async (h) => {
+      await h.pollOnce();
+      assertEq(stored, 0, 'blocked while the model read: nothing stored');
+    });
+
+    const unnamed = path.join(TMP, 'home-unnamed');
+    writeTrajectoryFile(unnamed, 'sess-unnamed', [['user 1', 'assistant 1'], ['user 2', 'assistant 2']]);
+    const sessions = path.join(unnamed, '.openclaw/agents/main/sessions');
+    for (const name of fs.readdirSync(sessions)) {
+      const p = path.join(sessions, name);
+      fs.writeFileSync(p, fs.readFileSync(p, 'utf-8').replace(/"sessionKey":"[^"]*",?/g, '').replace(/,}/g, '}'));
+    }
+    let reads = 0;
+    await withPoller(unnamed, { runExtraction: async () => { reads++; return []; }, mayRead: async () => true }, async (h) => {
+      await h.pollOnce();
+      assertEq(reads, 0, 'lines without a session are not read');
     });
 
     const quota = path.join(TMP, 'home-quota');

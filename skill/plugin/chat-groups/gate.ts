@@ -5,7 +5,11 @@
  */
 import { groupId, isJobTurn, kindOfAddress, memoryAllowed, parseSessionKey } from './decide.js';
 import type { Decision, SessionEntry, TurnContext } from './decide.js';
-import { addMark, clearMark, noteSeen, readAllowed, readFloor, readMarks, setFloor } from './files.js';
+import { closeRange, endOpen, isReadable, openRange } from './closed.js';
+import type { Range } from './closed.js';
+import {
+  addMark, allowedSince, clearMark, noteSeen, readAllowed, readClosed, readMarks, replaceBrokenMarks, setChild, setClosed,
+} from './files.js';
 
 const GROUP_NOTE =
   'I do not use memory in group chats, so I did not save that. Tell me in our direct chat. ' +
@@ -31,7 +35,7 @@ export function sessionEntryReader(api: unknown): (sessionKey: string) => Promis
     const session = host.runtime?.agent?.session;
     const agentId = sessionKey.startsWith('agent:') ? sessionKey.split(':')[1] : 'main';
     const read = session?.getSessionEntryAsync ?? session?.getSessionEntry;
-    if (read) return (await read({ sessionKey, agentId })) ?? undefined;
+    if (read) return (await read.call(session, { sessionKey, agentId })) ?? undefined;
     if (!session?.loadSessionStore) throw new Error('this host gives no session entries');
     return session.loadSessionStore(session.resolveStorePath(host.config?.session?.store, { agentId }))[sessionKey];
   };
@@ -53,20 +57,82 @@ export function createChatGate(opts: {
   const told = new Set<string>();
   /** Sessions whose last turn was a job or heartbeat. */
   const jobSessions = new Set<string>();
-  const children = new Set<string>();
+  /** By session id: the turn started without memory, and keeps that also after a reset. */
+  const offStart = new Map<string, Decision>();
+  /** Where the running turn of a session began, and where the last one ended. */
+  const turnFrom = new Map<string, number>();
+  const lastEnd = new Map<string, number>();
+  /** Marks and ranges that could not be saved: kept here, and memory stays off. */
+  const heldMarks = new Map<string, Set<string>>();
+  const heldClosed = new Map<string, Range[]>();
 
-  const startedByJob = (key: string): boolean => jobSessions.has(key) || !!readMarks(dir)[key]?.includes(JOB_MARK);
+  const capMap = (map: Map<string, unknown>): void => {
+    for (const key of map.keys()) {
+      if (map.size <= TURNS_KEPT) break;
+      map.delete(key);
+    }
+  };
+
+  const groupsOf = (key: string): string[] => [...new Set([...(readMarks(dir)[key] ?? []), ...(heldMarks.get(key) ?? [])])];
+  const startedByJob = (key: string): boolean => !!readMarks(dir)[key]?.includes(JOB_MARK);
+
+  const notSaved = (): void => {
+    if (told.has('unsaved')) return;
+    told.add('unsaved');
+    opts.log('memory is off for a session: the list of sessions with a group message cannot be written');
+  };
+
+  function mark(key: string, gid: string): void {
+    try {
+      addMark(dir, key, gid);
+      heldMarks.get(key)?.delete(gid);
+    } catch {
+      heldMarks.set(key, (heldMarks.get(key) ?? new Set()).add(gid));
+      notSaved();
+    }
+  }
+
+  const closedOf = (key: string): { ranges: Range[]; before: number } => {
+    const saved = readClosed(dir, key);
+    const held = heldClosed.get(key);
+    return held ? { ranges: [...saved.ranges, ...held], before: saved.before } : saved;
+  };
+
+  function update(key: string, change: (ranges: Range[]) => Range[]): void {
+    let next: Range[] | undefined;
+    try {
+      const { ranges } = closedOf(key);
+      next = change(ranges);
+      if (JSON.stringify(next) !== JSON.stringify(ranges) || heldClosed.has(key)) setClosed(dir, key, next);
+      heldClosed.delete(key);
+    } catch {
+      heldClosed.set(key, next ?? change(heldClosed.get(key) ?? []));
+      notSaved();
+    }
+  }
+
+  /** Something of this session still waits to be saved. */
+  function unsaved(key: string): boolean {
+    for (const gid of heldMarks.get(key) ?? []) mark(key, gid);
+    if (heldClosed.has(key)) update(key, (ranges) => ranges);
+    return !!heldMarks.get(key)?.size || heldClosed.has(key);
+  }
+
+  /** A broken marks file is replaced once, so that direct chats work again. */
+  function repair(): void {
+    try {
+      if (replaceBrokenMarks(dir)) opts.log('the list of sessions with a group message was broken: moved aside, nothing said before now is read');
+    } catch {
+      // It cannot be read or written at all: the decision is off.
+    }
+  }
 
   /**
    * A sub-agent can hold what its parent was told, so it takes the parent's mark
-   * with it. A reset of the parent does not end the child's mark.
+   * with it. Whether a job started it is stamped at the spawn.
    */
   async function copyMarks(child: string): Promise<void> {
     if (parseSessionKey(child).form !== 'subagent') return;
-    // A job counts when it started the child, not when the parent has one later.
-    const isNew = !children.has(child);
-    children.add(child);
-    const marks = readMarks(dir);
     const seen = new Set([child]);
     let key = child;
     for (let depth = 0; depth < PARENT_DEPTH; depth++) {
@@ -74,18 +140,19 @@ export function createChatGate(opts: {
       const parent = entry?.spawnedBy ?? entry?.parentSessionKey;
       if (!parent || seen.has(parent)) return;
       seen.add(parent);
-      if (isNew && jobSessions.has(parent) && !marks[child]?.includes(JOB_MARK)) addMark(dir, child, JOB_MARK);
-      for (const gid of marks[parent] ?? []) {
-        if (!marks[child]?.includes(gid)) addMark(dir, child, gid);
+      for (const gid of groupsOf(parent)) {
+        if (gid !== JOB_MARK && !groupsOf(child).includes(gid)) mark(child, gid);
       }
       key = parent;
     }
   }
 
-  async function check(turn: TurnContext, sessionId?: string): Promise<Decision> {
+  /** `chatOnly`: who is in the chat, not what kind of turn asks. */
+  async function check(turn: TurnContext, sessionId?: string, chatOnly = false): Promise<Decision> {
+    repair();
     // A failure here shows again in the decision, which is then off.
     if (turn.sessionKey) await copyMarks(turn.sessionKey).catch(() => {});
-    const start = turns.get(sessionId || turn.sessionKey || '');
+    const start = chatOnly ? undefined : turns.get(sessionId || turn.sessionKey || '');
     const { allowed, jobs } = readAllowed(dir);
     const decision = await memoryAllowed(
       { ...turn, ...start, inputProvenance: turn.inputProvenance ?? start?.inputProvenance },
@@ -93,16 +160,27 @@ export function createChatGate(opts: {
         entry: opts.entry,
         allowed,
         jobs,
-        groupsInSession: (key) => (readMarks(dir)[key] ?? []).filter((gid) => gid !== JOB_MARK),
-        startedByJob,
+        groupsInSession: (key) => groupsOf(key).filter((gid) => gid !== JOB_MARK),
+        startedByJob: chatOnly ? startedByJob : (key) => jobSessions.has(key) || startedByJob(key),
       },
     );
     if (decision.reason === 'lookup_failed' && !told.has('lookup')) {
       told.add('lookup');
       opts.log('memory is off: the chat type of a session could not be read');
     }
+    const started = !chatOnly && sessionId ? offStart.get(sessionId) : undefined;
+    if (started) return started;
+    if (decision.on && turn.sessionKey && unsaved(turn.sessionKey)) return { ...decision, on: false, reason: 'lookup_failed' };
     return decision;
   }
+
+  const textAt = (messages: unknown, pick: (at: number[]) => number, role?: string): number | undefined => {
+    const at = (Array.isArray(messages) ? messages : [])
+      .filter((m) => !role || (m as Loose)?.role === role)
+      .map((m) => Number((m as Loose)?.timestamp))
+      .filter(Number.isFinite);
+    return at.length ? pick(at) : undefined;
+  };
 
   const fromHook = (ctx: Loose): TurnContext => ({
     sessionKey: ctx.sessionKey,
@@ -113,17 +191,29 @@ export function createChatGate(opts: {
     inputProvenance: ctx.inputProvenance,
   });
 
-  /** Floors that could not be written: kept for this process. */
-  const floors = new Map<string, number>();
-  const floorOf = (key: string): number | undefined => {
-    const inMemory = floors.get(key);
-    try {
-      const stored = readFloor(dir, key);
-      return stored === undefined ? inMemory : Math.max(stored, inMemory ?? 0);
-    } catch {
-      return Number.MAX_SAFE_INTEGER;
-    }
+  /** What the session is, whatever the turn that asks: for reading older text. */
+  async function chat(ctx: unknown): Promise<Decision> {
+    const c = (ctx ?? {}) as Loose;
+    return check({ sessionKey: c.sessionKey, provider: c.messageProvider, chatId: c.chatId }, undefined, true);
+  }
+
+  /** Nothing up to then of a group's own session: it was not allowed yet. */
+  const floorOf = (key: string, before: number): number => {
+    const parsed = parseSessionKey(key);
+    if (parsed.form !== 'group' || !parsed.groupId) return before;
+    return Math.max(before, allowedSince(dir, parsed.groupId));
   };
+
+  /** The test for one session: may a text said at this time be read? */
+  function readableAt(sessionKey: string): (saidAt: unknown) => boolean {
+    try {
+      const { ranges, before } = closedOf(sessionKey);
+      const floor = floorOf(sessionKey, before);
+      return (saidAt) => isReadable(saidAt, ranges, floor);
+    } catch {
+      return () => false;
+    }
+  }
 
   /** The group's name, as the stored session has it. */
   async function noteName(gid: string, sessionKey: string): Promise<void> {
@@ -131,36 +221,95 @@ export function createChatGate(opts: {
     if (entry?.subject) noteSeen(dir, gid, entry.subject);
   }
 
+  const hook = async (ctx: unknown): Promise<Decision> => {
+    const c = (ctx ?? {}) as Loose;
+    const decision = await check(fromHook(c), c.sessionId);
+    if (!decision.on && decision.groupId && c.sessionKey) await noteName(decision.groupId, c.sessionKey).catch(() => {});
+    return decision;
+  };
+
   return {
     check,
     /** A hook of a turn. */
-    hook: async (ctx: unknown): Promise<Decision> => {
+    hook,
+    chat,
+    readableAt,
+
+    /**
+     * A turn starts. Without memory, everything it says is closed from here on,
+     * saved before the turn goes on.
+     */
+    async beginTurn(event: unknown, ctx: unknown): Promise<Decision> {
       const c = (ctx ?? {}) as Loose;
-      const decision = await check(fromHook(c), c.sessionId);
-      if (!decision.on && decision.groupId && c.sessionKey) await noteName(decision.groupId, c.sessionKey).catch(() => {});
+      this.startTurn(event, ctx);
+      offStart.delete(c.sessionId);
+      const decision = await hook(ctx);
+      if (c.sessionId && !decision.on) offStart.set(c.sessionId, decision);
+      capMap(offStart);
+      const key: string = c.sessionKey;
+      if (!key) return decision;
+      const last = Math.max(textAt((event as Loose)?.messages, (at) => Math.max(...at)) ?? 0, lastEnd.get(key) ?? 0);
+      const from = last ? last + 1 : 0;
+      turnFrom.set(key, from);
+      capMap(turnFrom);
+      // A group that is not allowed closes all of its session, a job only itself.
+      if (!decision.on) {
+        const all = !(await chat(ctx)).on;
+        update(key, (ranges) => openRange(ranges, all ? 0 : from));
+      } else update(key, (ranges) => endOpen(ranges, from ? from - 1 : Date.now() - 60_000));
       return decision;
     },
 
-    /** A turn without memory just ended: nothing from before now is read later. */
-    closed(sessionKey: string): void {
-      const now = Date.now();
-      floors.set(sessionKey, now);
-      try {
-        setFloor(dir, sessionKey, now);
-      } catch {
-        opts.log('the list of sessions with a group message cannot be written');
+    /**
+     * A turn ended. `on`: it may be read. `chatOn`: older unread text of the
+     * session may be read by a later turn.
+     */
+    async endTurn(ctx: unknown, messages?: unknown[]): Promise<{ on: boolean; chatOn: boolean }> {
+      const c = (ctx ?? {}) as Loose;
+      const turn = await hook(ctx);
+      const chatOn = (await chat(ctx)).on;
+      const key: string = c.sessionKey;
+      const on = turn.on && chatOn;
+      if (key) {
+        const now = Date.now();
+        if (!on) {
+          const asked = textAt(messages, (at) => Math.max(...at), 'user');
+          const started = turnFrom.get(key) ?? asked ?? 0;
+          const from = chatOn ? Math.min(started, asked ?? started) : 0;
+          update(key, (ranges) => closeRange(ranges, from, now));
+        }
+        lastEnd.set(key, now);
+        capMap(lastEnd);
       }
+      return { on: on && !(key && unsaved(key)), chatOn };
+    },
+
+    /** The chat is off: everything said up to now is closed. */
+    close(sessionKey: string): void {
+      update(sessionKey, (ranges) => closeRange(ranges, 0, Date.now()));
     },
 
     /**
-     * The history without what was said up to the last turn without memory. The
-     * places stay (an emptied message), so that the read marks still count. A
-     * message without a time counts as old.
+     * The history without what was said where memory was off. The places stay
+     * (an emptied message), so that the read marks still count.
      */
     readable(sessionKey: string, messages: unknown[]): unknown[] {
-      const floor = floorOf(sessionKey);
-      if (floor === undefined) return messages;
-      return messages.map((m) => (Number((m as Loose)?.timestamp) > floor ? m : {}));
+      const may = readableAt(sessionKey);
+      return messages.map((m) => (may((m as Loose)?.timestamp) ? m : {}));
+    },
+
+    /** A sub-agent starts: a job counts when it started it, not one the parent has later. */
+    spawned(event: unknown, ctx: unknown): void {
+      const child: string = (ctx as Loose)?.childSessionKey ?? (event as Loose)?.childSessionKey;
+      const parent: string = (ctx as Loose)?.requesterSessionKey;
+      if (!child || !parent) return;
+      try {
+        setChild(dir, child, parent);
+        for (const gid of groupsOf(parent)) if (gid !== JOB_MARK) mark(child, gid);
+        if (jobSessions.has(parent) || startedByJob(parent)) mark(child, JOB_MARK);
+      } catch {
+        mark(child, JOB_MARK);
+      }
     },
     /** A tool call, checked when the tool runs. */
     tool: (ctx: unknown): Promise<Decision> => {
@@ -216,11 +365,8 @@ export function createChatGate(opts: {
       if (gid && readAllowed(dir).allowed.has(gid)) return true;
       // A session of one group can get messages of another one.
       if (sessionKey && !(key.form === 'group' && key.groupId === gid)) {
-        try {
-          addMark(dir, sessionKey, gid ?? `${String(c.channelId ?? '').toLowerCase()}:unknown`);
-        } catch {
-          // The file cannot be read, so memory is off already.
-        }
+        repair();
+        mark(sessionKey, gid ?? `${String(c.channelId ?? '').toLowerCase()}:unknown`);
       }
       return false;
     },
@@ -228,8 +374,11 @@ export function createChatGate(opts: {
     reset(ctx: unknown): void {
       const sessionKey = (ctx as Loose)?.sessionKey;
       if (!sessionKey) return;
-      floors.delete(sessionKey);
       try {
+        // A turn that still runs keeps the answer it had.
+        const id = (ctx as Loose)?.sessionId;
+        if (id && groupsOf(sessionKey).length) offStart.set(id, { on: false, reason: 'group_message', kind: 'group' });
+        heldMarks.delete(sessionKey);
         clearMark(dir, sessionKey);
       } catch {
         opts.log('the list of sessions with a group message cannot be read');

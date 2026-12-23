@@ -192,6 +192,8 @@ import {
   setBillingCacheReadOnly,
   invalidateBillingCache,
   writeBillingCache,
+  billingAnswerThisMonth,
+  markAllowanceUsedUp,
   cachedPlanTier,
   resolveRecallTopK,
   type BillingCache,
@@ -349,9 +351,25 @@ let lshInitFailed = false; // If true, skip LSH on future calls (provider doesn'
 // Auto-extract throttle (C3): only extract every N turns in agent_end hook
 let turnsSinceLastExtraction = 0;
 /** One `agent_end` extraction at a time per session (#929). */
-const extractionGate = createSessionGate();
+const extractionGate = createSessionGate((err) => markLogger?.warn(`agent_end: ${failureLabel(err)}`));
 /** Where each session was last extracted (#929). */
 let markLogger: OpenClawPluginApi['logger'] | undefined;
+let lastUnnamed = '';
+/**
+ * The session an event belongs to. A host that names none: the first words of
+ * the conversation name it, so it has a mark too. '' when there are neither.
+ */
+function sessionOf(ctx: unknown, messages: unknown[] = []): string {
+  const c = ctx as { sessionKey?: string; sessionId?: string } | undefined;
+  const named = c?.sessionKey || c?.sessionId;
+  if (named) return named;
+  for (const message of messages) {
+    const turn = messageToText(message);
+    if (turn) return (lastUnnamed = `first:${crypto.createHash('sha256').update(turn.content).digest('base64')}`);
+  }
+  // A compaction or reset without messages: the one seen last.
+  return messages.length ? '' : lastUnnamed;
+}
 const sessionMarks = createSessionMarks((m) => messageToText(m), (line) => markLogger?.info(`extraction: ${line}`));
 const extractionFailures = createFailureCounter();
 /** When the relay last refused a write because the monthly allowance is used up. */
@@ -365,7 +383,7 @@ let quotaRefusedAt = 0;
 function quotaUsedUp(): boolean {
   if (!quotaRefusedAt) return false;
   if (Date.now() - quotaRefusedAt < 60 * 60 * 1000) return true;
-  const cache = readBillingCache();
+  const cache = billingAnswerThisMonth();
   return cache?.tier === 'free' && cache.free_writes_limit > 0 && cache.free_writes_used >= cache.free_writes_limit;
 }
 
@@ -387,10 +405,7 @@ async function skipHistory(ctx: unknown, messages?: unknown[]): Promise<void> {
   await extractionGate.idle(session);
   extractionFailures.clear(session);
   if (history) sessionMarks.done(session, history);
-  closeHistory(session);
 }
-/** Set by `register`: nothing said up to now is read later in this session. */
-let closeHistory: (session: string) => void = () => {};
 
 async function extractUnread(
   hook: 'before_compaction' | 'before_reset',
@@ -399,6 +414,8 @@ async function extractUnread(
   extract: (part: unknown[]) => Promise<ExtractedFact[]>,
   logger: OpenClawPluginApi['logger'],
   memoryOn: () => Promise<boolean>,
+  /** The group rule: empties what was said where memory was off. */
+  readable: (messages: unknown[]) => unknown[],
 ): Promise<string[]> {
   // The host hands over its live array and does not wait: what arrives while
   // this runs must not count as read.
@@ -408,9 +425,7 @@ async function extractUnread(
     logger.info(`${hook}: no model for extraction; nothing read`);
     return [];
   }
-  // An extraction of this session that is still running moves the mark first.
-  await extractionGate.idle(session);
-  const unread = sessionMarks.pending(session, history);
+  let unread: unknown[] = [];
   const texts: string[] = [];
   let parts = 0;
   let at = 0;
@@ -444,7 +459,14 @@ async function extractUnread(
     }
     return false;
   };
-  if (!(await readParts(MAX_HOOK_PARTS, true))) return texts;
+  // The session's one extraction: it waits for a running one, and an
+  // `agent_end` that arrives meanwhile runs after it.
+  let more = false;
+  await extractionGate.exclusive(session, async () => {
+    unread = readable(sessionMarks.pending(session, history));
+    more = await readParts(MAX_HOOK_PARTS, true);
+  });
+  if (!more) return texts;
   if (hook === 'before_compaction') {
     logger.info(`${hook}: read ${MAX_HOOK_PARTS} parts; ${unread.length - at} messages left for a later run`);
     return texts;
@@ -2140,7 +2162,8 @@ async function storeExtractedFacts(
       // before_prompt_build re-fetches and warns the user.
       const factErrMsg = err instanceof Error ? err.message : String(err);
       if (factErrMsg.includes('403') || factErrMsg.toLowerCase().includes('quota')) {
-        invalidateBillingCache();
+        if (factErrMsg.includes('quota_exceeded')) markAllowanceUsedUp();
+          else invalidateBillingCache();
         logger.warn(`Quota exceeded — billing cache invalidated. ${factErrMsg}`);
         break; // Stop trying to store remaining facts — they'll all fail too
       }
@@ -2193,14 +2216,16 @@ async function storeExtractedFacts(
         // cache here too so the next session re-fetches and warns, matching
         // the old per-fact loop's behavior (#531 review follow-up).
         if (submitResult.errors.some((e) => e.includes('403') || e.toLowerCase().includes('quota'))) {
-          invalidateBillingCache();
+          if (submitResult.errors.some((e) => e.includes('quota_exceeded'))) markAllowanceUsedUp();
+          else invalidateBillingCache();
         }
       }
     } catch (err: unknown) {
       const errMsg = err instanceof Error ? err.message : String(err);
       if (errMsg.includes('quota_exceeded')) quotaRefusedAt = Date.now();
       if (errMsg.includes('403') || errMsg.toLowerCase().includes('quota')) {
-        invalidateBillingCache();
+        if (errMsg.includes('quota_exceeded')) markAllowanceUsedUp();
+          else invalidateBillingCache();
         batchError = `Quota exceeded — billing cache invalidated. ${errMsg}`;
         logger.warn(batchError);
       } else {
@@ -3178,11 +3203,12 @@ const plugin = {
           getDedupCandidates: (limit, messages) => fetchExistingMemoriesForExtraction(api.logger, limit, messages),
           runExtraction: (messages, mode, existing, extra) =>
             extractFacts(messages, mode, existing as never[], extra as undefined, api.logger, {
-              allMessages: true, switchOnOutage: true, // the poller passes one batch of what is new
+              allMessages: true, switchOnOutage: true, maxFacts: getMaxFactsPerExtraction(), // the poller passes one batch of what is new
             }) as Promise<ExtractedFactLike[]>,
           filterByImportance: (facts) => filterByImportance(facts as never, api.logger),
           persistFacts: (facts) => storeExtractedFacts(facts as never, api.logger),
-          mayRead: async (sessionKey) => (await chatGate.check({ sessionKey })).on,
+          mayRead: async (sessionKey) => (await chatGate.chat({ sessionKey })).on,
+          readableAt: (sessionKey) => chatGate.readableAt(sessionKey),
           isQuotaUsedUp: quotaUsedUp,
         });
         void resumeInterruptedImport(api.logger).catch((err: unknown) => {
@@ -3959,12 +3985,10 @@ const plugin = {
       entry: sessionEntryReader(api),
       log: (line) => api.logger.warn(`TotalReclaw: ${line}`),
     });
-    closeHistory = (session) => chatGate.closed(session);
-    /** The event with only the messages that may be read (group rule). */
-    const readableEvent = <E extends { messages?: unknown[] } | undefined>(e: E, ctx: unknown): E => {
-      const key = (ctx as { sessionKey?: string } | undefined)?.sessionKey;
-      return e?.messages && key ? ({ ...e, messages: chatGate.readable(key, e.messages) } as E) : e;
-    };
+    api.on('subagent_spawned', (event: unknown, ctx: unknown) => chatGate.spawned(event, ctx), { priority: 10 });
+    /** The messages that may be read for memory (group rule). */
+    const readableFor = (ctx: unknown) => (messages: unknown[]) =>
+      chatGate.readable((ctx as { sessionKey?: string } | undefined)?.sessionKey ?? '', messages);
 
     api.on(
       'message_received',
@@ -4548,8 +4572,7 @@ const plugin = {
     api.on(
       'before_prompt_build',
       async (event: unknown, ctx: unknown) => {
-        chatGate.startTurn(event, ctx);
-        const decision = await chatGate.hook(ctx);
+        const decision = await chatGate.beginTurn(event, ctx);
         if (!decision.on) {
           ensureMemoryHeader(api.logger);
           return { prependContext: offLine(decision) };
@@ -4601,9 +4624,11 @@ const plugin = {
           }
 
           let evt = event as { messages?: unknown[]; success?: boolean } | undefined;
-          // Nothing of a turn without memory is kept, also not for later.
-          if (!(await chatGate.hook(ctx)).on) {
-            await skipHistory(ctx, evt?.messages);
+          // Nothing of a turn without memory is read, now or later. A turn that
+          // is off by itself (a job) leaves the older unread turns for the next one.
+          const end = await chatGate.endTurn(ctx, evt?.messages);
+          if (!end.on) {
+            if (!end.chatOn) await skipHistory(ctx, evt?.messages);
             return { memoryHandled: true };
           }
           // The notice counts as given only when an answer carries it.
@@ -4630,11 +4655,11 @@ const plugin = {
 
           await ensureInitialized(api.logger);
           if (needsSetup) return { memoryHandled: true };
-          evt = readableEvent(evt, ctx)!;
+          const readable = readableFor(ctx);
 
           markLogger = api.logger;
           // For a compaction or reset without messages (#1056).
-          sessionMarks.hold((ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default', evt.messages!);
+          sessionMarks.hold(sessionOf(ctx, evt.messages), evt.messages!, readable);
 
           // C3: Throttle auto-extraction to every N turns (configurable via env).
           // Phase 2.2.5: every branch of the extraction pipeline now logs its
@@ -4650,7 +4675,7 @@ const plugin = {
           );
           markLogger = api.logger;
           if (turnsSinceLastExtraction >= extractInterval) {
-            const session = (ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default';
+            const session = sessionOf(ctx, (event as { messages?: unknown[] } | undefined)?.messages);
             const ran = await extractionGate(session, async () => {
               // Turns that arrive while this runs stay counted for the next run.
               const turnsCovered = turnsSinceLastExtraction;
@@ -4659,11 +4684,11 @@ const plugin = {
               };
               // This run may have waited: memory can be off by now.
               const off = async (): Promise<boolean> => {
-                if ((await chatGate.hook(ctx)).on) return false;
+                if ((await chatGate.chat(ctx)).on) return false;
                 extractionFailures.clear(session);
                 sessionMarks.held(session, true);
-                sessionMarks.done(session, evt.messages!);
-                closeHistory(session);
+                sessionMarks.done(session, evt!.messages!);
+                chatGate.close(session);
                 cycleDone();
                 return true;
               };
@@ -4687,12 +4712,12 @@ const plugin = {
               }
               // Everything since the last success, oldest first; the rest next cycle.
               const history = evt.messages!;
-              const unread = sessionMarks.pending(session, history);
+              const unread = readable(sessionMarks.pending(session, history));
               const { batch, read, chars } = readBatch(unread, messageToText, (line) => api.logger.info(`agent_end: ${line}`));
               const upTo = history.length - unread.length + read;
               try {
               const existingMemories = isLlmDedupEnabled()
-                ? await fetchExistingMemoriesForExtraction(api.logger, 20, evt.messages)
+                ? await fetchExistingMemoriesForExtraction(api.logger, 20, readable(evt!.messages!))
                 : [];
               const rawFacts = await extractFacts(
                 batch,
@@ -4700,7 +4725,7 @@ const plugin = {
                 existingMemories,
                 undefined,
                 api.logger,
-                { allMessages: true, switchOnOutage: true },
+                { allMessages: true, switchOnOutage: true, maxFacts: getMaxFactsPerExtraction() },
               );
               api.logger.info(
                 `agent_end: extractFacts returned ${rawFacts.length} raw facts`,
@@ -4771,19 +4796,22 @@ const plugin = {
       async (event: unknown, ctx: unknown) => {
         try {
           const evt = event as { messages?: unknown[]; messageCount?: number } | undefined;
-          if (!(await chatGate.hook(ctx)).on) {
+          if (!(await chatGate.chat(ctx)).on) {
             await skipHistory(ctx, evt?.messages);
+            const key = (ctx as { sessionKey?: string } | undefined)?.sessionKey;
+            if (key) chatGate.close(key);
             return;
           }
 
           await ensureInitialized(api.logger);
           if (needsSetup) return;
           markLogger = api.logger;
-          const session = (ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default';
+          const session = sessionOf(ctx, (event as { messages?: unknown[] } | undefined)?.messages);
           // Some hosts send counts only: then what `agent_end` saw is read (#1056).
           const kept = sessionMarks.held(session);
           // Kept turns were filtered when they were kept.
-          const messages = evt?.messages?.length ? readableEvent(evt, ctx)!.messages! : kept;
+          const readable = evt?.messages?.length ? readableFor(ctx) : (all: unknown[]) => all;
+          const messages = evt?.messages?.length ? evt.messages : kept;
           if (messages.length < (messages === kept ? 1 : 2)) return;
           if (quotaUsedUp()) {
             api.logger.info('before_compaction: monthly allowance used up; not extracting');
@@ -4795,15 +4823,16 @@ const plugin = {
           );
 
           const existingMemories = isLlmDedupEnabled()
-            ? await fetchExistingMemoriesForExtraction(api.logger, 50, messages)
+            ? await fetchExistingMemoriesForExtraction(api.logger, 50, readable(messages))
             : [];
           const storedTexts = await extractUnread(
             'before_compaction',
             session,
             messages,
-            (part) => extractFactsForCompaction(part, existingMemories, api.logger, { allMessages: true }),
+            (part) => extractFactsForCompaction(part, existingMemories, api.logger, { allMessages: true, maxFacts: getMaxFactsPerExtraction() }),
             api.logger,
-            async () => (await chatGate.hook(ctx)).on,
+            async () => (await chatGate.chat(ctx)).on,
+            readable,
           );
           turnsSinceLastExtraction = 0; // Reset C3 counter on compaction.
 
@@ -4811,8 +4840,8 @@ const plugin = {
           // Stored as v1 summary + metadata.subtype="session_crystal" for filtered recall.
           try {
             // Kept turns are only the end of the conversation: no summary of the session from them.
-            const crystal = messages === kept ? null : await extractCrystal(messages, storedTexts, 'coding');
-            if (crystal && (await chatGate.hook(ctx)).on) {
+            const crystal = messages === kept ? null : await extractCrystal(readable(messages), storedTexts, 'coding');
+            if (crystal && (await chatGate.chat(ctx)).on) {
               const crystalFact: ExtractedFact = {
                 text: crystal.narrative,
                 type: 'summary' as MemoryType,
@@ -4843,24 +4872,25 @@ const plugin = {
       async (event: unknown, ctx: unknown) => {
         try {
           const evt = event as { messages?: unknown[]; reason?: string } | undefined;
-          const on = (await chatGate.hook(ctx)).on;
-          // Read before the reset forgets where this session was without memory.
-          const readable = readableEvent(evt, ctx);
+          const on = (await chatGate.chat(ctx)).on;
           // The next history of this session starts empty.
           chatGate.reset(ctx);
           if (!on) {
             await skipHistory(ctx, evt?.messages);
+            const key = (ctx as { sessionKey?: string } | undefined)?.sessionKey;
+            if (key) chatGate.close(key);
             return;
           }
 
           await ensureInitialized(api.logger);
           if (needsSetup) return;
           markLogger = api.logger;
-          const session = (ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default';
+          const session = sessionOf(ctx, (event as { messages?: unknown[] } | undefined)?.messages);
           // Some hosts send counts only: then what `agent_end` saw is read (#1056).
           const kept = sessionMarks.held(session, true);
           // Kept turns were filtered when they were kept.
-          const messages = evt?.messages?.length ? readable!.messages! : kept;
+          const readable = evt?.messages?.length ? readableFor(ctx) : (all: unknown[]) => all;
+          const messages = evt?.messages?.length ? evt.messages : kept;
           if (messages.length < (messages === kept ? 1 : 2)) return;
           if (quotaUsedUp()) {
             api.logger.info('before_reset: monthly allowance used up; not extracting');
@@ -4872,15 +4902,16 @@ const plugin = {
           );
 
           const existingMemories = isLlmDedupEnabled()
-            ? await fetchExistingMemoriesForExtraction(api.logger, 50, messages)
+            ? await fetchExistingMemoriesForExtraction(api.logger, 50, readable(messages))
             : [];
           const storedTexts = await extractUnread(
             'before_reset',
             session,
             messages,
-            (part) => extractFacts(part, 'full', existingMemories, undefined, api.logger, { allMessages: true, switchOnOutage: true }),
+            (part) => extractFacts(part, 'full', existingMemories, undefined, api.logger, { allMessages: true, switchOnOutage: true, maxFacts: getMaxFactsPerExtraction() }),
             api.logger,
-            async () => (await chatGate.hook(ctx)).on,
+            async () => (await chatGate.chat(ctx)).on,
+            readable,
           );
           turnsSinceLastExtraction = 0; // Reset C3 counter on reset.
 
@@ -4888,8 +4919,8 @@ const plugin = {
           // Stored as v1 summary + metadata.subtype="session_crystal" for filtered recall.
           try {
             // Kept turns are only the end of the conversation: no summary of the session from them.
-            const crystal = messages === kept ? null : await extractCrystal(messages, storedTexts, 'coding');
-            if (crystal) {
+            const crystal = messages === kept ? null : await extractCrystal(readable(messages), storedTexts, 'coding');
+            if (crystal && (await chatGate.chat(ctx)).on) {
               const crystalFact: ExtractedFact = {
                 text: crystal.narrative,
                 type: 'summary' as MemoryType,
