@@ -294,13 +294,12 @@ describe('index.ts wiring (it boots a server on import, so checked as source)', 
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.ts'), 'utf-8');
   test('no write site calls the store submit functions directly', () => {
     const calls = src.match(/\bsubmitFact(Batch)?OnChain\(/g) ?? [];
-    // Only the two wrappers (submitBatchForState / submitFactForState) call them.
-    expect(calls).toHaveLength(2);
-    expect(src).toContain('submit: (config) => submitFactBatchOnChain(payloads, config)');
-    expect(src).toContain('submit: (config) => submitFactOnChain(payload, config)');
+    // Only the wrapper (submitBatchForState) calls them.
+    expect(calls).toHaveLength(1);
+    expect(src).toContain('submit: (config) => submitFactBatchOnChain(payloads, { ...config, beforeSend })');
   });
   test('the re-read is one billing attempt, with the env override passed through', () => {
     expect(src).toContain('const DATA_EDGE_REFRESH_RETRY = { attempts: 1');
-    expect(src.match(/envOverride: \(\) => process\.env\.TOTALRECLAW_DATA_EDGE_ADDRESS/g)).toHaveLength(2);
+    expect(src.match(/envOverride: \(\) => process\.env\.TOTALRECLAW_DATA_EDGE_ADDRESS/g)).toHaveLength(1);
   });
 });

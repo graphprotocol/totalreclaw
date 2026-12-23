@@ -15,10 +15,18 @@ import os
 import threading
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
 from ..relay import ReadBlockState
+from totalreclaw.phrase_account import (
+    DAMAGED_BUNDLE_MESSAGE,
+    INVALID_PHRASE_MESSAGE,
+    RefusedPhrase,
+    phrase_problem,
+    phrase_status,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -185,6 +193,7 @@ _SLOT_FIELDS = (
     "_session_id",
     "_session_id_from_host",
     "_last_activity",
+    "_last_turn_at",
     "_pending_extract_buffer",
     "_extraction_deferred",
     "_extraction_outage_streak",
@@ -192,7 +201,14 @@ _SLOT_FIELDS = (
 
 # Fields added after the slot layout shipped: a slot captured without them
 # restores to these defaults instead of raising KeyError.
-_SLOT_DEFAULTS = {"_extraction_deferred": False, "_extraction_outage_streak": 0}
+_SLOT_DEFAULTS = {"_extraction_deferred": False, "_extraction_outage_streak": 0, "_last_turn_at": 0.0}
+
+
+def _quiet_seconds(last_activity: float, last_turn_at: float) -> float:
+    """Seconds since the last turn. ``time.monotonic()`` stops while the machine
+    sleeps, so the wall clock counts too when it shows a longer silence."""
+    quiet = time.monotonic() - last_activity
+    return max(quiet, time.time() - last_turn_at) if last_turn_at > 0 else quiet
 
 
 # The drain worker pushes notices from its own thread (#835 review); one
@@ -225,6 +241,9 @@ class AgentState:
         # THIS process; a change made by someone else (a replace-mode pair
         # completed by the sidecar) triggers an in-process reload.
         self._creds_fingerprint: Optional[tuple] = None
+        # (#926) Set when the stored phrase is refused: the client stays
+        # unconfigured, and every surface says why instead of "no account".
+        self._refused_phrase: Optional[RefusedPhrase] = None
         self._turn_count = 0
         self._messages: list[dict] = []
         self._last_processed_idx = 0
@@ -248,6 +267,9 @@ class AgentState:
         self._session_id_from_host: bool = False
         # monotonic() of the last turn — drives idle-timeout session rollover.
         self._last_activity: float = 0.0
+        #: The same moment on the wall clock: the date of the messages, and the
+        #: silence of a machine that slept (``time.monotonic`` stops then).
+        self._last_turn_at: float = 0.0
         # Set when auto-extraction deferred (relay reads paused); per slot.
         self._extraction_deferred: bool = False
         # Consecutive extraction cycles that hit an LLM upstream outage
@@ -348,6 +370,8 @@ class AgentState:
         future-format credential file must never be silently
         re-interpreted as a different, weaker format.
         """
+        previous_refusal = getattr(self, "_refused_phrase", None)
+        self._refused_phrase = None
         # 1. TOTALRECLAW_RECOVERY_PHRASE env — retained, deprecated.
         mnemonic = os.environ.get("TOTALRECLAW_RECOVERY_PHRASE", "")
         if mnemonic:
@@ -360,11 +384,17 @@ class AgentState:
             )
             from totalreclaw.credential_provider import CredentialsNotKept
 
+            if self._refuse_stored_phrase(mnemonic, True, previous_refusal):
+                return
             try:
-                self.configure(mnemonic, persist=persist)
-            except CredentialsNotKept:
-                # The variable holds the phrase: run from it, leave the file.
-                self.configure(mnemonic, persist=False)
+                try:
+                    self.configure(mnemonic, persist=persist)
+                except CredentialsNotKept:
+                    # The variable holds the phrase: run from it, leave the file.
+                    self.configure(mnemonic, persist=False)
+            except ValueError:
+                if not self._record_unusable_phrase(mnemonic, True, previous_refusal):
+                    raise
             return
 
         # cred-3 stage 3 — route credential discovery through the
@@ -383,7 +413,13 @@ class AgentState:
         # both carry the same dict shape once loaded).
         version = creds.get("version")
         if version == 2:
-            self._configure_from_v2_credentials(creds)
+            try:
+                self._configure_from_v2_credentials(creds)
+            except (ValueError, TypeError, KeyError):
+                # A damaged bundle: stay unconfigured so that the plugin loads
+                # and pairing can replace it. The exception is not logged: it
+                # can hold key material.
+                self._record_refusal(DAMAGED_BUNDLE_MESSAGE, False, previous_refusal)
             return
         if version is not None:
             # A number as it is; for anything else only its type (#926).
@@ -416,7 +452,59 @@ class AgentState:
             logger.warning("%s", str(err))
             return
         if mnemonic:
-            self.configure(mnemonic, persist=persist)
+            if self._refuse_stored_phrase(mnemonic, False, previous_refusal):
+                return
+            try:
+                self.configure(mnemonic, persist=persist)
+            except ValueError:
+                if not self._record_unusable_phrase(mnemonic, False, previous_refusal):
+                    raise
+
+    def _record_refusal(
+        self, message: str, from_env: bool, previous: Optional[RefusedPhrase]
+    ) -> None:
+        self._refused_phrase = RefusedPhrase(message, from_env)
+        if previous != self._refused_phrase:
+            logger.warning("TotalReclaw: %s", message)
+
+    def _record_unusable_phrase(
+        self, mnemonic: str, from_env: bool, previous: Optional[RefusedPhrase]
+    ) -> bool:
+        """After :meth:`configure` failed: record a phrase that is not valid.
+        ``False`` for a valid phrase, where something else failed."""
+        try:
+            if phrase_status(mnemonic.strip()) == "valid":
+                return False
+        except ValueError:  # a text core cannot read
+            pass
+        self._record_refusal(INVALID_PHRASE_MESSAGE, from_env, previous)
+        return True
+
+    def _refuse_stored_phrase(
+        self, mnemonic: str, from_env: bool, previous: Optional[RefusedPhrase]
+    ) -> bool:
+        """Record a stored phrase that cannot be used (#926). Nothing is written.
+
+        An explicit :meth:`configure` still raises; only the automatic start
+        stays unconfigured, so that the plugin loads and can say why.
+        """
+        if not isinstance(mnemonic, str):
+            return False
+        try:
+            problem = phrase_problem(mnemonic.strip())
+        except ValueError:  # a text core cannot read
+            problem = INVALID_PHRASE_MESSAGE
+        if problem is None:
+            return False
+        self._record_refusal(problem, from_env, previous)
+        return True
+
+    @property
+    def refused_phrase(self) -> Optional[RefusedPhrase]:
+        """The refusal of the stored phrase or bundle, while there is no client."""
+        if self._client is not None:
+            return None
+        return getattr(self, "_refused_phrase", None)
 
     def _configure_from_v2_credentials(self, creds: dict) -> None:
         """Build a ``DerivedBundle`` from a ``version: 2`` credentials dict
@@ -432,8 +520,9 @@ class AgentState:
         it is an operational condition (temporarily can't reach the
         secret), not evidence of a corrupted credential file. A malformed
         bundle (bad hex, address/private-key mismatch, unknown
-        ``signing.kind``, …), by contrast, propagates loudly: that IS
-        evidence of corruption or tampering and must never be papered over.
+        ``signing.kind``, …) raises here: that IS evidence of corruption or
+        tampering. The automatic start records it as a refusal (#926), so
+        that the plugin loads and says so.
         """
         import json as _json
 
@@ -729,6 +818,8 @@ class AgentState:
             self._session_id = _uuid7()
             self._session_id_from_host = False
         self._last_activity = time.monotonic()
+        if not self._messages:  # messages left from before keep their time
+            self._last_turn_at = time.time()
         return self._session_id
 
     def end_session(self) -> None:
@@ -773,6 +864,7 @@ class AgentState:
         self._session_id = None
         self._session_id_from_host = False
         self._last_activity = 0.0
+        self._last_turn_at = 0.0
         self._extraction_deferred = False
         self._extraction_outage_streak = 0
 
@@ -807,7 +899,7 @@ class AgentState:
             self._blank_live_slot()
             self._session_id = _session_id_from_host(external_id)
             self._session_id_from_host = True
-            self._last_activity = time.monotonic()
+            self.note_activity()
         self._active_conversation_key = external_id
 
     def stash_active_conversation(self) -> None:
@@ -887,10 +979,13 @@ class AgentState:
         """True when the LIVE conversation has messages and its last turn was
         *idle_seconds* or more ago. Unlike ``should_roll_idle_session`` this
         covers host-derived session ids too: a gateway chat that Hermes never
-        ends still gets a Crystal per burst (#630). ``0`` disables."""
+        ends still gets a Crystal per burst (#630). ``0`` disables.
+
+        Time the machine slept counts: yesterday's messages must be saved with
+        yesterday's date, before today's first turn joins them."""
         if idle_seconds <= 0 or not self._messages or self._last_activity <= 0:
             return False
-        return (time.monotonic() - self._last_activity) >= idle_seconds
+        return _quiet_seconds(self._last_activity, self._last_turn_at) >= idle_seconds
 
     def find_idle_slots(self, idle_seconds: int) -> list[str]:
         """Keys of STASHED conversation slots idle past *idle_seconds* — the
@@ -898,16 +993,15 @@ class AgentState:
 
         The live/active slot is never returned (it's the conversation currently
         being talked to). Returns ``[]`` when *idle_seconds* <= 0 (disabled) or a
-        slot's activity clock was never set. Uses ``time.monotonic()``.
+        slot's activity clock was never set. Time the machine slept counts.
         """
         self._ensure_slot_store()
         if idle_seconds <= 0:
             return []
-        now = time.monotonic()
         idle: list[str] = []
         for key, slot in self._session_slots.items():
             last = slot.get("_last_activity", 0.0) or 0.0
-            if last > 0 and (now - last) >= idle_seconds:
+            if last > 0 and _quiet_seconds(last, slot.get("_last_turn_at", 0.0) or 0.0) >= idle_seconds:
                 idle.append(key)
         return idle
 
@@ -946,6 +1040,16 @@ class AgentState:
     def note_activity(self) -> None:
         """Record that a turn just happened (feeds idle-timeout rollover)."""
         self._last_activity = time.monotonic()
+        self._last_turn_at = time.time()
+
+    def last_message_time(self) -> Optional[str]:
+        """When the last turn happened (ISO 8601 UTC), ``None`` when unknown.
+
+        An idle conversation is flushed on a later turn, maybe the next day, so
+        the flush time is not when its messages were said."""
+        if self._last_turn_at <= 0:
+            return None
+        return datetime.fromtimestamp(self._last_turn_at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     def should_roll_idle_session(self, idle_seconds: int) -> bool:
         """True when the active session has been idle past *idle_seconds*.
@@ -960,7 +1064,7 @@ class AgentState:
             return False
         if self._last_activity <= 0:
             return False
-        return (time.monotonic() - self._last_activity) >= idle_seconds
+        return _quiet_seconds(self._last_activity, self._last_turn_at) >= idle_seconds
 
     # Turn tracking
     def reset_turn_counter(self) -> None:

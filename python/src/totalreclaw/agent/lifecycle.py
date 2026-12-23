@@ -41,6 +41,7 @@ from .llm_client import detect_llm_config
 from .same_fact_judge_runner import (
     JudgeBudget,
     judge_enabled,
+    judge_forget_by_parts,
     judge_forget_decision,
     judge_write_decision,
 )
@@ -59,7 +60,10 @@ from .write_quota import (
     format_write_recovered_notice,
     lookup_write_quota_details,
 )
-from ..forget_guard import ForgetLedger, check_units, is_forget_request, match_forgotten_units
+from .. import forget_write
+from ..forget_guard import (
+    ForgetLedger, check_parts, check_units, is_forget_request, match_forgotten_units,
+)
 from ..local_files import LocalVault
 from ..pii import check as pii_check, drop_sensitive_facts
 
@@ -526,21 +530,18 @@ def _restates_forgotten(
     restatement of a fact the user explicitly forgot (see
     :mod:`totalreclaw.forget_guard`). Write-time, client-side only.
     """
-    if is_forget_request(text):
-        return "forget-request note"
-    if ledger is None:
-        return None
-    try:
-        from totalreclaw.embedding import get_embedding
+    hit = forget_write.write_hit(text, embedding, _entries(ledger))
+    return forget_write.describe(hit) if hit else None
 
-        match = match_forgotten_units(text, embedding, ledger.entries(), get_embedding)
+
+def _entries(ledger: Optional[ForgetLedger]) -> list[dict]:
+    if ledger is None:
+        return []
+    try:
+        return ledger.entries()
     except Exception as e:
-        logger.debug("forget ledger match failed: %s", type(e).__name__)
-        return None
-    if match:
-        reason = f"{match.get('reason', '?')}, unit" if match.get("unit") else match.get("reason", "?")
-        return f"restates forgotten fact {match.get('id', '?')} ({reason})"
-    return None
+        logger.debug("forget ledger read failed: %s", type(e).__name__)
+        return []
 
 
 def _judged_restates_forgotten(
@@ -558,12 +559,12 @@ def _judged_restates_forgotten(
     the forgotten id and the verdict category only, never forgotten text.
     Any failure of the judge machinery falls back to the rules.
     """
-    entries: list[dict] = []
-    if ledger is not None:
-        try:
-            entries = ledger.entries()
-        except Exception as e:
-            logger.debug("forget ledger read failed: %s", type(e).__name__)
+    entries = _entries(ledger)
+    # What core finds is never the judge's call (#934): a forget request, a
+    # note about one, or a forgotten text inside this one.
+    hit = forget_write.core_check(text, None, entries)
+    if hit:
+        return forget_write.describe(hit)
     try:
         match = run_sync(judge_forget_decision(llm_config, text, embedding, entries, budget))
     except InterpreterShutdownError:
@@ -604,6 +605,8 @@ def _judged_restates_forgotten(
                 logger.debug("forget judge failed on a unit (%s); using the rules", type(e).__name__)
                 match = match_forgotten_units(text, embedding, entries, _embed)
                 unit_hit = bool(match and match.get("unit"))
+    if not match and entries:
+        match = _judged_by_parts(text, embedding, entries, llm_config, budget)
     if not match:
         return None
     reason = match.get("reason", "?")
@@ -614,6 +617,28 @@ def _judged_restates_forgotten(
     cosine = match.get("cosine")
     sim = f", cosine={cosine:.2f}" if isinstance(cosine, (int, float)) else ""
     return f"restates forgotten fact {match.get('id', '?')} ({reason}{sim})"
+
+
+def _judged_by_parts(
+    text: str, embedding: Optional[list[float]], entries: list[dict], llm_config, budget: JudgeBudget
+) -> Optional[dict]:
+    """The forgotten entry *text* restates in one part of a sentence, or ``None``."""
+    if budget.cap_reason is not None or not any(e.get("embedding") for e in entries):
+        return None
+    try:
+        from totalreclaw.embedding import get_embedding
+
+        parts = [get_embedding(p) for p in check_parts(text)]
+        if not parts:
+            return None
+        return run_sync(judge_forget_by_parts(llm_config, text, embedding, parts, entries, budget))
+    except InterpreterShutdownError:
+        raise
+    except Exception as e:
+        if is_interpreter_shutdown_error(e):
+            raise InterpreterShutdownError(str(e)) from e
+        logger.debug("forget check by parts failed (%s)", type(e).__name__)
+        return None
 
 
 #: Unprocessed-message count above which auto-extraction stops waiting for
@@ -633,6 +658,9 @@ ON_PAUSED_BLIND = "blind"  # extract anyway, WARNING (messages may be lost other
 #: ``LLM_OUTAGE_MAX_ATTEMPTS`` failed cycles it is dropped with a WARNING.
 LLM_OUTAGE_MAX_ATTEMPTS = 5
 LLM_OUTAGE_LIVE_RETRIES = 2
+#: A window whose reply is cut off is dropped sooner: it costs a full reply
+#: (and one retry) each time and rarely fits later (#917).
+LLM_CUT_OFF_MAX_ATTEMPTS = 2
 
 
 # Session id to stamp on facts of a drained batch (the ORIGINAL session, #657);
@@ -652,6 +680,14 @@ _FACT_TIME_STAMP: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar
 #: A stored fact newer than the drained turn by more than this is "newer than
 #: the source" for the staleness guard (covers journal-to-store latency).
 STALE_SLACK_SECONDS = 60.0
+
+
+def _last_message_time(state) -> Optional[str]:
+    """``state.last_message_time()``, or ``None`` from a state without it."""
+    fn = getattr(state, "last_message_time", None)
+    said_at = fn() if callable(fn) else None
+    return said_at if isinstance(said_at, str) else None
+
 
 #: A fact the user curated through a tool this recently is never superseded by
 #: the auto path (internal#847).
@@ -725,7 +761,8 @@ def _enqueue_unprocessed(
     try:
         where = enqueue_messages(
             owner, list(messages), session_id=session_id, attempts=attempts, crystal=bool(crystal),
-            source_at=_FACT_TIME_STAMP.get(), vault=_local_vault(state), token=token,
+            source_at=_FACT_TIME_STAMP.get() or _last_message_time(state),
+            vault=_local_vault(state), token=token,
         )
         if where == "memory" and not last_resort:
             # The caller goes on with these messages itself; no second copy.
@@ -753,22 +790,28 @@ def _set_flag(state, name: str, value) -> None:
 
 def _requeue_after_llm_outage(
     state: "AgentState", client, messages: list[dict], on_paused: str,
+    cut_off: bool = False,
 ) -> None:
-    """Keep, queue or drop a window whose extraction hit an LLM upstream outage.
+    """Keep, queue or drop a window whose extraction hit an LLM upstream outage,
+    or, with ``cut_off``, whose reply was cut off (counted the same way, but
+    reported in ``_extraction_llm_cut_off`` so that a drain goes on).
 
-    Bounded: ``LLM_OUTAGE_MAX_ATTEMPTS`` failed cycles in a row drop the window
+    Bounded: ``LLM_OUTAGE_MAX_ATTEMPTS`` failed cycles in a row
+    (``LLM_CUT_OFF_MAX_ATTEMPTS`` for a cut-off reply) drop the window
     (WARNING). Before that, the live buffer keeps it for
     ``LLM_OUTAGE_LIVE_RETRIES`` cycles (policy permitting), then the #148
     pending queue carries it, with its attempt count, to the next session.
     """
     attempt = _outage_streak(state) + 1
     n = len(messages)
-    _set_flag(state, "_extraction_llm_outage", True)
+    reason = "the LLM reply was cut off" if cut_off else "LLM upstream outage"
+    limit = LLM_CUT_OFF_MAX_ATTEMPTS if cut_off else LLM_OUTAGE_MAX_ATTEMPTS
+    _set_flag(state, "_extraction_llm_cut_off" if cut_off else "_extraction_llm_outage", True)
     _set_flag(state, "_extraction_requeued", False)
-    if attempt >= LLM_OUTAGE_MAX_ATTEMPTS:
+    if attempt >= limit:
         logger.warning(
-            "auto-extraction gave up: LLM upstream outage on %d attempts in a row; "
-            "%d messages not extracted", attempt, n,
+            "auto-extraction gave up: %s on %d attempts in a row; "
+            "%d messages dropped, not extracted", reason, attempt, n,
         )
         state.mark_messages_processed()
         streak = 0
@@ -778,8 +821,8 @@ def _requeue_after_llm_outage(
         and n <= DEFER_MAX_MESSAGES
     ):
         logger.info(
-            "auto-extraction deferred: LLM upstream outage (attempt %d/%d, %d messages kept "
-            "for the next cycle)", attempt, LLM_OUTAGE_MAX_ATTEMPTS, n,
+            "auto-extraction deferred: %s (attempt %d/%d, %d messages kept "
+            "for the next cycle)", reason, attempt, limit, n,
         )
         streak = attempt
         _set_flag(state, "_extraction_deferred", True)  # next cycle reads the whole buffer
@@ -787,8 +830,8 @@ def _requeue_after_llm_outage(
         if where == "memory":
             _set_flag(state, "_requeue_in_memory", True)
         logger.info(
-            "auto-extraction deferred: LLM upstream outage (attempt %d/%d, %d messages queued "
-            "%s)", attempt, LLM_OUTAGE_MAX_ATTEMPTS, n,
+            "auto-extraction deferred: %s (attempt %d/%d, %d messages queued "
+            "%s)", reason, attempt, limit, n,
             "for the next session" if where == "disk" else "in memory only, lost if this process exits",
         )
         state.mark_messages_processed()
@@ -797,8 +840,8 @@ def _requeue_after_llm_outage(
         _set_flag(state, "_extraction_requeued", True)
     else:
         logger.warning(
-            "auto-extraction dropped %d messages: LLM upstream outage and the pending "
-            "queue write failed", n,
+            "auto-extraction dropped %d messages: %s and the pending "
+            "queue write failed", n, reason,
         )
         state.mark_messages_processed()
         streak = 0
@@ -1121,7 +1164,7 @@ def auto_extract(
         if owner:
             where = enqueue_messages(
                 owner, list(messages), session_id=source_session_id,
-                attempts=_outage_streak(state), source_at=source_at,
+                attempts=_outage_streak(state), source_at=source_at or _last_message_time(state),
                 vault=_local_vault(state),
             )
         else:
@@ -1179,6 +1222,7 @@ def _auto_extract_inner(
     catch ``InterpreterShutdownError`` from any nested ``run_sync``."""
     on_paused = _ON_PAUSED_POLICY.get()
     _set_flag(state, "_extraction_llm_outage", False)
+    _set_flag(state, "_extraction_llm_cut_off", False)
 
     # Existing memories for the LLM dedup context (PRD-04 DEP-3) and the
     # store-time write gate: topical + just-written (ledger) + newest.
@@ -1242,6 +1286,9 @@ def _auto_extract_inner(
     # With the judge on, the extractor's own cosine dedup pass compares nothing
     # (the write gate below judges in-batch and stored pairs alike).
     extract_extra: dict = {"judge_active": True} if judge_on else {}
+    said_at = _FACT_TIME_STAMP.get() or _last_message_time(state)
+    if said_at:
+        extract_extra["said_at"] = said_at
 
     # LLM extraction. An empty answer is final (the facts may already be in
     # the vault); the pattern extractor runs only when no LLM is configured.
@@ -1270,10 +1317,13 @@ def _auto_extract_inner(
         )
         logger.debug("auto-extract: LLM extraction failed: %s", e)
 
-    # LLM upstream outage (internal #604): the window was NOT looked at, so it
-    # must not be marked processed like a real zero-facts answer.
-    if outcome.get("llm") == "outage":
-        _requeue_after_llm_outage(state, client, messages, on_paused)
+    # LLM upstream outage (internal #604) or a cut-off reply (#917): the window
+    # was NOT looked at, so it must not be marked processed like a real
+    # zero-facts answer.
+    if outcome.get("llm") in ("outage", "truncated"):
+        _requeue_after_llm_outage(
+            state, client, messages, on_paused, cut_off=outcome["llm"] == "truncated",
+        )
         return []
     _set_flag(state, "_extraction_outage_streak", 0)
 
@@ -1365,6 +1415,7 @@ def _auto_extract_inner(
     # and the write below ends as a typed "not sent" error that queues the chunk.
     _settle_before_gate(client)
     forget_ledger = _forget_ledger(client)
+    checked_ids = {e.get("id") for e in _entries(forget_ledger)}
 
     judge_budget = JudgeBudget()
     if drained_source_at:
@@ -1513,6 +1564,10 @@ def _auto_extract_inner(
             if fact.action == "UPDATE" and fact.existing_fact_id:
                 # Only read by the retry queue (internal#804); the writer ignores it.
                 fact_dict["existingFactId"] = fact.existing_fact_id
+            entries = _entries(forget_ledger)
+            fact_dict = forget_write.drop_forgotten_entities(
+                forget_write.drop_forgotten_reason(fact_dict, entries), entries
+            )
             pending_store.append((fact, embedding, fact_dict))
 
         except InterpreterShutdownError:
@@ -1524,8 +1579,18 @@ def _auto_extract_inner(
 
     # Submit pending ADD/UPDATE facts in chunks of _LIFECYCLE_MAX_BATCH.
     wrote_ok = False
+    late_dropped = False
     for chunk_start in range(0, len(pending_store), _LIFECYCLE_MAX_BATCH):
         chunk = pending_store[chunk_start : chunk_start + _LIFECYCLE_MAX_BATCH]
+        # Check again just before submit, against what was forgotten since the
+        # facts were first checked (#934).
+        late = [e for e in _entries(forget_ledger) if e.get("id") not in checked_ids]
+        if late:
+            kept, dropped = forget_write.screen_writes([fd for (_, _, fd) in chunk], late)
+            late_dropped = late_dropped or bool(dropped)
+            chunk = [(chunk[i][0], chunk[i][1], fd) for i, fd in kept]
+            if not chunk:
+                continue
         chunk_dicts = [fd for (_, _, fd) in chunk]
 
         try:
@@ -1597,7 +1662,11 @@ def _auto_extract_inner(
             client, chunk, per_fact_results(fact_ids, len(chunk)), stored_texts, log_missing=True
         )
 
-    state.mark_messages_processed()
+    # A forget that landed during this run can drop a fact that another one was
+    # skipped as a duplicate of (#934): read these messages again next time.
+    # No loop: the next run knows the entry from its start.
+    if not late_dropped:
+        state.mark_messages_processed()
     logger.info(
         "auto-extract: %d proposals, %d pii-dropped, %d noop, %d gate-skipped, "
         "%d forget-skipped, %d stored, %d other %s",
@@ -1651,7 +1720,10 @@ def _apply_judged_write(
         client, existing_memories, in_batch, exclude_ids=claimed_old_ids,
     )
     try:
-        decision = run_sync(judge_write_decision(llm_config, fact.text, embedding, candidates, budget))
+        decision = run_sync(judge_write_decision(
+            llm_config, fact.text, embedding, candidates, budget,
+            is_stale=lambda pairs: bool(source_at and _stale_pair(source_at, pairs, candidates)),
+        ))
     except InterpreterShutdownError:
         raise
     except Exception as e:
@@ -2263,6 +2335,10 @@ def _decode_legacy_queued_importance(fact: dict) -> None:
 _MAYBE_OP_MAX_AGE_S = 24 * 3600
 
 
+#: Most drains that try to remove one forgotten queued fact.
+_MAX_FORGET_TRIES = 5
+
+
 def _parse_iso(ts: object) -> Optional[float]:
     import calendar
     import time as _time
@@ -2335,7 +2411,26 @@ def _resolve_maybe_entries(client, queue: PendingStoreQueue, entries: list[dict]
         verdict = verdicts[key]
         fact = entry.get("fact") or {}
         fact_id = maybe.get("fact_id") or ""
-        if verdict == "stored":
+        forgotten = (
+            _tombstone_forgotten_queued(client, fact_id, fact)
+            if verdict == "stored" and fact_id else None
+        )
+        if forgotten is False:
+            # Still on-chain: try again at the next drain, and leave the fact
+            # it was meant to replace alone.
+            entry["forget_tries"] = entry.get("forget_tries", 0) + 1
+            if entry["forget_tries"] < _MAX_FORGET_TRIES:
+                keep.append(entry)
+            else:
+                logger.warning(
+                    "pending store: giving up on removing forgotten fact %s after %d tries; "
+                    "it is still in the vault", fact_id, _MAX_FORGET_TRIES,
+                )
+                if not queue.give_up(entry, fact_id):  # tells the user at the next turn
+                    keep.append(entry)
+        elif forgotten:
+            stored += 1
+        elif verdict == "stored":
             record_write(client, fact_id, fact.get("text") or "", None)
             stored += 1
             logger.info("pending store: a maybe-stored fact was confirmed on-chain; dropping its entry")
@@ -2363,8 +2458,51 @@ def _resolve_maybe_entries(client, queue: PendingStoreQueue, entries: list[dict]
                 keep.append(entry)
     if keep:
         queue.put_back(keep)
-        logger.info("pending store: %d maybe-stored fact(s) still unresolved; kept with no attempt counted", len(keep))
+        logger.info("pending store: %d maybe-stored fact(s) kept for later, with no attempt counted", len(keep))
     return out, stored
+
+
+def _tombstone_forgotten_queued(client, fact_id: str, fact: dict) -> Optional[bool]:
+    """A queued fact that reached the chain and restates one the user has
+    since forgotten: tombstone it (#934). ``True`` when tombstoned, ``False``
+    when the tombstone failed (logged), ``None`` when there is nothing to
+    remove: a ``request`` or ``note`` row stays, and the next forget lists it."""
+    entries = _entries(_forget_ledger(client))
+    text = fact.get("text") or ""
+    embedding = None
+    if entries and text:  # the rule that would have dropped it before the write
+        try:
+            from totalreclaw.embedding import get_embedding
+
+            embedding = get_embedding(text)
+        except Exception as e:  # noqa: BLE001
+            logger.debug("embed failed for a queued fact: %s", type(e).__name__)
+    hit = forget_write.write_hit(text, embedding, entries) if entries else None
+    if not hit or hit["decision"] != "restates":
+        return None
+    try:
+        if run_sync(client.fact_removed(fact_id)) is True:  # nothing left to remove
+            return True
+    except InterpreterShutdownError:
+        raise
+    except Exception as e:  # unknown: send the removal
+        if is_interpreter_shutdown_error(e):
+            raise InterpreterShutdownError(str(e)) from e
+        logger.debug("pending store: could not read a queued fact's state (%s)", type(e).__name__)
+    try:
+        written = run_sync(client.forget(fact_id))
+    except InterpreterShutdownError:
+        raise
+    except Exception as e:
+        if is_interpreter_shutdown_error(e):
+            raise InterpreterShutdownError(str(e)) from e
+        logger.warning("pending store: could not tombstone a forgotten fact (%s)", type(e).__name__)
+        return False
+    if not written:  # ``forget_fact`` logged why
+        logger.warning("pending store: a forgotten fact was not tombstoned; kept for the next try")
+        return False
+    logger.info("pending store: a queued fact the user forgot was on-chain; tombstoned")
+    return True
 
 
 def _tombstone_replaced_fact(
@@ -2416,7 +2554,7 @@ def _tombstone_replaced_fact(
         logger.info("pending store: queued UPDATE target is pinned; not tombstoned")
         return False
     try:
-        run_sync(client.forget(old_id))
+        written = run_sync(client.forget(old_id))
     except InterpreterShutdownError:
         raise
     except Exception as e:
@@ -2427,7 +2565,7 @@ def _tombstone_replaced_fact(
         # quota drain the forget is usually refused too. No retry queue yet.
         logger.warning("Failed to tombstone old fact %s after a queued UPDATE: %s", old_id, e)
         return False
-    return True
+    return bool(written)  # False: not written; ``forget_fact`` logged why
 
 
 def _drain_entries(state: "AgentState", client, queue: PendingStoreQueue, entries: list[dict]) -> int:
@@ -2514,6 +2652,12 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
         to_store_entries.append(entry)
         to_store_old.append(old_id)
 
+    # Directly before the submit: nothing the user forgot (#934). Queued
+    # Crystals were cleaned above.
+    kept, _ = forget_write.screen_writes(to_store, _entries(ledger), clean=False)
+    to_store = [fact for _, fact in kept]
+    to_store_entries = [to_store_entries[i] for i, _ in kept]
+    to_store_old = [to_store_old[i] for i, _ in kept]
     if not to_store:
         return 0
 
@@ -2681,7 +2825,18 @@ def _scrub_crystal(crystal, ledger: Optional[ForgetLedger]):
             embedding = None
         return _restates_forgotten(text, embedding, ledger) is None
 
-    sentences = [s for s in _SENTENCE_SPLIT.split(crystal.narrative.strip()) if s]
+    # First the parts that only mention a forgotten fact (#934, core
+    # ``clean_summary``), then the restatement rules per sentence.
+    lists = ("key_outcomes", "open_threads", "lessons", "topics_discussed", "files_affected")
+    meta = {n: getattr(crystal, n) for n in lists if getattr(crystal, n, None)}
+    cleaned = forget_write.clean_summary_parts(crystal.narrative.strip(), meta, _entries(ledger))
+    if cleaned is None:
+        return None
+    narrative, cleaned_meta = cleaned
+    for name in meta:
+        setattr(crystal, name, cleaned_meta.get(name) or [])
+
+    sentences = [s for s in _SENTENCE_SPLIT.split(narrative) if s]
     kept = [s for s in sentences if _keep(s)]
     dropped = len(sentences) - len(kept)
     for name in ("key_outcomes", "open_threads", "lessons", "topics_discussed"):
@@ -2737,6 +2892,8 @@ def session_debrief(
     host_type: str = "chat",
     gate_already_passed: bool = False,
     session_id: Optional[str] = None,
+    skip_reasons: Optional[list] = None,
+    said_at: Optional[str] = None,
 ) -> list[str]:
     """Run session debrief: generate one Crystal summary and store it.
 
@@ -2753,6 +2910,10 @@ def session_debrief(
             against this run's possibly smaller fact list.
         session_id: tag the Crystal with this (original) session id instead of
             the active session's.
+        skip_reasons: collects why the Crystal was not stored (``sensitive`` or
+            ``forgotten``), for a caller that tells the user.
+        said_at: ISO 8601 time the messages were said, for a deferred Crystal.
+            ``None`` (the live path) uses the time of the last turn.
 
     Returns:
         List containing the Crystal fact id, or empty list on failure.
@@ -2777,6 +2938,7 @@ def session_debrief(
         crystal = run_sync(generate_crystal(
             all_messages, stored_fact_texts, host_type=host_type,
             skip_depth_gate=gate_already_passed,
+            said_at=said_at or _last_message_time(state),
         ))
         blocked = None
         if crystal:
@@ -2795,10 +2957,14 @@ def session_debrief(
                 blocked.category,
             )
             crystal = None
+            if skip_reasons is not None:
+                skip_reasons.append("sensitive")
         if crystal:
             # The Crystal reads the whole conversation, including a fact the
             # user forgot mid-session (#605 / #640). Drop those parts.
             crystal = _scrub_crystal(crystal, _forget_ledger(client))
+            if crystal is None and skip_reasons is not None:
+                skip_reasons.append("forgotten")
         if crystal:
             # Tag the Crystal with the active conversation's session_id so it
             # groups with the same conversation's atomic facts in a vault reader
@@ -2813,6 +2979,15 @@ def session_debrief(
                 "scope": "unspecified",
                 "extra_metadata": crystal.to_metadata(),
             }
+            # Cleaned above; checked again directly before the submit (#934).
+            if not forget_write.screen_writes(
+                [{"text": crystal.narrative, "extra_metadata": fields["extra_metadata"]}],
+                _entries(_forget_ledger(client)),
+                clean=False,
+            )[0]:
+                if skip_reasons is not None:
+                    skip_reasons.append("forgotten")
+                return stored_fact_ids
             try:
                 fact_id = run_sync(
                     client.remember(crystal.narrative, source="hermes_debrief", **fields)

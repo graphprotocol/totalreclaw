@@ -16,6 +16,7 @@
 
 import { createPublicClient, createWalletClient, http, type Hex, type Address, type Chain, type LocalAccount } from 'viem';
 import { getClientId } from '../client-id.js';
+import { markUserOpSent, userOpSends } from '../forget/submit-outcome.js';
 import { sponsoredOnly } from './sponsored-only.js';
 import { entryPoint07Address } from 'viem/account-abstraction';
 import { mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
@@ -23,6 +24,7 @@ import { gnosis, baseSepolia, foundry } from 'viem/chains';
 import { createSmartAccountClient } from 'permissionless';
 import { toSimpleSmartAccount } from 'permissionless/accounts';
 import { createPimlicoClient } from 'permissionless/clients/pimlico';
+import { boundedFetch } from './relay-busy.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -66,6 +68,8 @@ export interface SubgraphStoreConfig {
   entryPointAddress: string;  // ERC-4337 EntryPoint v0.7
   authKeyHex?: string;        // HKDF auth key hex for relay Authorization header
   walletAddress?: string;     // Smart Account address for X-Wallet-Address header
+  /** Called right before each send of the UserOp; throws to stop it (#934). */
+  beforeSend?: () => void;
 }
 
 /**
@@ -174,9 +178,11 @@ export async function submitFactOnChain(
   if (config.authKeyHex) headers['Authorization'] = `Bearer ${config.authKeyHex}`;
   if (config.walletAddress) headers['X-Wallet-Address'] = config.walletAddress;
 
+  const sends = userOpSends(config.beforeSend);
+  const fetchFn = boundedFetch();
   const authTransport = Object.keys(headers).length > 0
-    ? http(bundlerRpcUrl, { fetchOptions: { headers } })
-    : http(bundlerRpcUrl);
+    ? http(bundlerRpcUrl, { fetchFn, fetchOptions: { headers }, onFetchRequest: sends.onFetchRequest })
+    : http(bundlerRpcUrl, { fetchFn, onFetchRequest: sends.onFetchRequest });
 
   // 1. Resolve the owner signer — mnemonic-derived EOA (BIP-44
   //    m/44'/60'/0'/0/0) or bundle-mode `ownerPrivateKeyHex` directly.
@@ -185,7 +191,7 @@ export async function submitFactOnChain(
   // 2. Create a public client for chain reads (use default RPC, not bundler proxy)
   const publicClient = createPublicClient({
     chain,
-    transport: http(),
+    transport: http(undefined, { fetchFn }),
   });
 
   // 3. Create Pimlico client for bundler + paymaster operations (via relay)
@@ -230,20 +236,26 @@ export async function submitFactOnChain(
   const calldata = `0x${protobufPayload.toString('hex')}` as Hex;
 
   // Use sendUserOperation to get the userOpHash, then wait for receipt
-  const userOpHash = await (smartAccountClient as any).sendUserOperation({
-    calls: [
-      {
-        to: dataEdgeAddress,
-        value: 0n,
-        data: calldata,
-      },
-    ],
-  });
+  const userOpHash = await (smartAccountClient as any)
+    .sendUserOperation({
+      calls: [
+        {
+          to: dataEdgeAddress,
+          value: 0n,
+          data: calldata,
+        },
+      ],
+    })
+    .catch((err: unknown) => {
+      throw sends.mark(err);
+    });
 
   // 7. Wait for the UserOp to be included in a transaction
-  const receipt = await pimlicoClient.waitForUserOperationReceipt({
-    hash: userOpHash,
-  });
+  const receipt = await pimlicoClient
+    .waitForUserOperationReceipt({ hash: userOpHash })
+    .catch((err: unknown) => {
+      throw markUserOpSent(err);
+    });
 
   return {
     txHash: receipt.receipt.transactionHash,
@@ -293,14 +305,16 @@ export async function submitFactBatchOnChain(
   if (config.authKeyHex) headers['Authorization'] = `Bearer ${config.authKeyHex}`;
   if (config.walletAddress) headers['X-Wallet-Address'] = config.walletAddress;
 
+  const sends = userOpSends(config.beforeSend);
+  const fetchFn = boundedFetch();
   const authTransport = Object.keys(headers).length > 0
-    ? http(bundlerRpcUrl, { fetchOptions: { headers } })
-    : http(bundlerRpcUrl);
+    ? http(bundlerRpcUrl, { fetchFn, fetchOptions: { headers }, onFetchRequest: sends.onFetchRequest })
+    : http(bundlerRpcUrl, { fetchFn, onFetchRequest: sends.onFetchRequest });
 
   const ownerAccount = resolveOwnerAccount(config);
   const publicClient = createPublicClient({
     chain,
-    transport: http(),
+    transport: http(undefined, { fetchFn }),
   });
 
   const pimlicoClient = createPimlicoClient({
@@ -341,8 +355,16 @@ export async function submitFactBatchOnChain(
     data: `0x${payload.toString('hex')}` as Hex,
   }));
 
-  const userOpHash = await (smartAccountClient as any).sendUserOperation({ calls });
-  const receipt = await pimlicoClient.waitForUserOperationReceipt({ hash: userOpHash });
+  const userOpHash = await (smartAccountClient as any)
+    .sendUserOperation({ calls })
+    .catch((err: unknown) => {
+      throw sends.mark(err);
+    });
+  const receipt = await pimlicoClient
+    .waitForUserOperationReceipt({ hash: userOpHash })
+    .catch((err: unknown) => {
+      throw markUserOpSent(err);
+    });
 
   return {
     txHash: receipt.receipt.transactionHash,

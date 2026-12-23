@@ -236,6 +236,10 @@ jobs:
       - name: Scanner-sim (env-harvesting false-positive check)
         run: node skill/scripts/check-scanner.mjs
 
+      # skill/plugin/forget/ is a generated copy of the MCP server's forget (#934).
+      - name: Forget sources in step with mcp/
+        run: node skill/scripts/sync-forget.mjs --check
+
       # Chromium for pairing/pair-page-csp-browser.test.ts (strict-CSP walk of
       # the local pair page). The test skips itself when no browser is found.
       - name: Install Chromium for the pair-page CSP browser test
@@ -427,6 +431,8 @@ jobs:
           pip install -e ".[dev]" playwright
           # Chromium for tests/test_pair_page_csp_browser.py (skips itself if absent).
           python -m playwright install --with-deps chromium
+          # #925: show in the build log whether this interpreter is hybrid-capable.
+          python -c "from totalreclaw.tls_info import tls_pq_status; print(tls_pq_status())"
           python -m pytest tests/ -v --ignore=tests/test_staging_integration.py --ignore=tests/cross_client_e2e.py --ignore=tests/test_cross_client.py -x
       - name: Outer protobuf fields 9/11 absent — Python calldata parity (PRD-04 F8 / DEP-6)
         run: cd python && python -m pytest ../tests/parity/test_outer_protobuf_parity.py -v -p no:cacheprovider
@@ -447,7 +453,7 @@ jobs:
       - name: Phrase status fixtures are reproducible from the independent generator (#926)
         run: |
           python -m venv /tmp/phrase-generator
-          /tmp/phrase-generator/bin/pip install --only-binary :all: -r tests/parity/fixtures/requirements-phrase-generator.txt
+          /tmp/phrase-generator/bin/pip install --only-binary :all: --no-deps -r tests/parity/fixtures/requirements-phrase-generator.txt
           /tmp/phrase-generator/bin/python tests/parity/fixtures/generate-phrase-status-v1.py
           git diff --exit-code -- tests/parity/fixtures/phrase-status-v1.json tests/parity/fixtures/phrase-canonical-v1.json
       - name: Sealed local files — PyO3 parity (#945)
@@ -457,6 +463,8 @@ jobs:
         run: cd python && python -m pytest ../tests/parity/test_forget_sweep_parity.py -v -p no:cacheprovider
       - name: Recalled memories marked as data — PyO3 parity (#924)
         run: cd python && python -m pytest ../tests/parity/test_recall_block_parity.py -v -p no:cacheprovider
+      - name: Conversation date note — PyO3 parity
+        run: cd python && python -m pytest ../tests/parity/test_conversation_date_note_parity.py -v -p no:cacheprovider
       # Hermes runs its own bundled Python 3.14. Install the client there with
       # --only-binary :all:, reusing the abi3 core wheel built above, so any
       # dependency (core included) that would need a compiler on 3.14 fails
@@ -564,6 +572,8 @@ jobs:
         run: cd tests/parity && npx tsx forget-sweep-parity.test.ts
       - name: Recalled memories marked as data — WASM parity (#924)
         run: cd tests/parity && npx tsx recall-block-parity.test.ts
+      - name: Conversation date note — WASM parity
+        run: cd tests/parity && npx tsx conversation-date-note-parity.test.ts
       - name: Topical dedup-context parity (TS/WASM side, PRD-04 DEP-3)
         run: cd tests/parity && npx tsx dedup-context-parity.test.ts
       - name: Store-time write gate parity (TS/WASM side)

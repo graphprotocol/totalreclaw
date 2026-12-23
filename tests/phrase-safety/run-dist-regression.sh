@@ -136,6 +136,31 @@ tree
 echo 'const out = { mnemonic: phrase };' > "$WORK/repo/skill/plugin/postinstall.mjs"
 expect 1 true "the shipped postinstall file is read"
 
+# The MCP resolver's lines (#984): once each, in their own file only.
+RESOLVER=mcp/dist/subgraph/credentials.js
+resolver_lines() {
+    printf '        %s\n' \
+        "return { kind: 'mnemonic', mnemonic: phrase };" \
+        "return { kind: 'mnemonic', mnemonic: phrase, phraseWarning: 'non_canonical_whitespace' };" \
+        "return storedPhraseCredential(phrase, 'env') ?? { kind: 'mnemonic', mnemonic: phrase };"
+}
+resolver_tree() {
+    tree
+    mkdir -p "$WORK/repo/mcp/dist/subgraph"
+    resolver_lines > "$WORK/repo/$RESOLVER"
+}
+
+resolver_tree
+expect 0 true "the resolver lines pass in their own file"
+
+resolver_tree
+echo 'return { content: JSON.stringify({ ok: true, mnemonic: phrase }) };' >> "$WORK/repo/$RESOLVER"
+expect 1 true "an output line with the phrase in the resolver file fails"
+
+resolver_tree
+resolver_lines >> "$WORK/repo/$RESOLVER"
+expect 1 true "a resolver line a second time fails"
+
 tree
 for d in "${DISTS[@]}"; do rm -rf "$WORK/repo/$d"; done
 rm "$WORK/repo/skill/plugin/postinstall.mjs"

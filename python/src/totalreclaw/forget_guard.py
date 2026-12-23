@@ -95,9 +95,9 @@ STOPWORDS = frozenset((
 #: Mirrors ``totalreclaw_core::forget_guard::FORGET_REQUEST_PATTERNS``.
 _FORGET_REQUEST_PATTERNS = (
     r"\b(?:asked|asks|ask|wants|wanted|want|requested|requests|request|told|tells|instructed|chose|decided)\b[^.;]{0,40}?\bto\s+(?:forget|unlearn)\b",
-    r"\b(?:forget|forgot|forgotten|delete|deleted|remove|removed|erase|erased|purge|purged|wipe|wiped|drop|dropped|clear|cleared)\b[^.;]{0,60}?\bfrom\s+(?:the\s+|your\s+|my\s+|its\s+|their\s+)?(?:memory|memories|vault|records)\b",
+    r"\b(?:forget|forgot|forgotten|delete|deleted|remove|removed|erase|erased|purge|purged|purging|wipe|wiped|wiping|drop|dropped|clear|cleared)\b[^.;]{0,60}?\bfrom\s+(?:the\s+|your\s+|my\s+|its\s+|their\s+)?(?:memory|memories|vault|records)\b",
     r"\b(?:that|this|the)\s+(?:memory|memories|record|entry|fact)\b[^.;]{0,40}?\b(?:forgotten|deleted|removed|erased|purged|wiped)\b",
-    r"\b(?:no\s+longer|doesn['’]?t|does\s+not|don['’]?t|do\s+not)\s+wants?\b[^.;]{0,40}?\b(?:remembered|stored|saved|kept\s+in\s+memory)\b",
+    r"\b(?:no\s+longer|doesn['’]?t|does\s+not|don['’]?t|do\s+not)\s+wants?\b[^.;]{0,40}?\b(?:remembered|stored|saved|kept\s+in\s+memory|(?:the|that|this|their|his|her|my|your)\s+(?:[\w'’-]+\s+){0,3}?memory\s+kept)\b",
 )
 _FORGET_REQUEST_RES = tuple(re.compile(p, re.IGNORECASE) for p in _FORGET_REQUEST_PATTERNS)
 #: "requested deletion of X" counts only when the same sentence names a memory.
@@ -106,7 +106,7 @@ _REMOVAL_RE = re.compile(
     re.IGNORECASE,
 )
 _REMOVAL_MEMORY_WORD_RE = re.compile(
-    r"\b(?:memory|memories|record|records|entry|entries|fact|facts|vault|remembered|stored)\b",
+    r"\b(?:memory|memories|record|records|entry|entries|fact|facts|vault|remembered|stored\s+(?:information|in\s+memory))\b",
     re.IGNORECASE,
 )
 
@@ -335,6 +335,25 @@ def _ends_in_abbreviation(part: str) -> bool:
     return last.lower() in _ABBREVIATIONS or re.fullmatch(r"[A-Z]\.", last) is not None
 
 
+def _merge_abbreviations(pieces: Sequence[str]) -> list[str]:
+    """Merge a fragment that ends mid-abbreviation or on an initial ("Dr.",
+    "p.m.", "J.") into the next piece, so "We met Dr. Smith at 5 p.m.
+    yesterday." stays one unit and does not eat the unit cap."""
+    merged: list[str] = []
+    carry = ""
+    for part in pieces:
+        part = part.strip()
+        if not part:
+            continue
+        part = f"{carry} {part}".strip() if carry else part
+        carry = part if _ends_in_abbreviation(part) else ""
+        if not carry:
+            merged.append(part)
+    if carry:
+        merged.append(carry)
+    return merged
+
+
 def check_units(text: str) -> list[str]:
     """Sentence units of a compound *text* for the forget check (internal#833).
 
@@ -349,25 +368,51 @@ def check_units(text: str) -> list[str]:
     """
     if not isinstance(text, str) or not text.strip():
         return []
-    # Merge a fragment that ends mid-abbreviation or on an initial ("Dr.",
-    # "p.m.", "J.") into the next piece, so "We met Dr. Smith at 5 p.m.
-    # yesterday." stays one unit and does not eat the unit cap.
-    merged: list[str] = []
-    carry = ""
-    for part in _UNIT_SPLIT_RE.split(text.strip()):
-        part = part.strip()
-        if not part:
-            continue
-        part = f"{carry} {part}".strip() if carry else part
-        carry = part if _ends_in_abbreviation(part) else ""
-        if not carry:
-            merged.append(part)
-    if carry:
-        merged.append(carry)
+    merged = _merge_abbreviations(_UNIT_SPLIT_RE.split(text.strip()))
     units = [p for p in merged if _tokens_and_anchors(p)[0]]
     if len(units) < 2:
         return []
     return units[:MAX_CHECK_UNITS]
+
+
+#: Where a sentence splits into parts for :func:`check_parts`.
+_PART_SPLIT_RE = re.compile(
+    r"(?<=[.!?;])\s+|\s+\u2014\s+|,\s+"
+    r"|\s+(?=(?:and|but|while|because|after|before|since|so|which|who|when)\s)",
+    re.IGNORECASE,
+)
+#: Joining words at the start of a part.
+_PART_LEAD_RE = re.compile(
+    r"^(?:(?:and|but|while|because|after|before|since|so|which|who|when)\s+)+", re.IGNORECASE
+)
+#: Most parts :func:`check_parts` returns.
+MAX_CHECK_PARTS = 8
+
+
+def check_parts(text: str) -> list[str]:
+    """Parts of a sentence, only to find which forgotten facts *text* is close to.
+
+    One long sentence can restate a forgotten fact and add something else
+    ("User starts the day with a flat white and was comparing coffee prices"):
+    the rest lowers the cosine of the whole text below the judge's floor. A part
+    is a search key, never a verdict: the judge reads the whole text. A part that
+    lost its subject gets "User" back ("and does not eat meat"). Parts with fewer
+    than 2 content tokens are dropped. Returns ``[]`` unless *text* splits, and
+    at most ``MAX_CHECK_PARTS`` (the first ones). The joining words are English;
+    other languages split at commas and sentence ends only.
+    """
+    if not isinstance(text, str) or not text.strip():
+        return []
+    pieces = _merge_abbreviations(_PART_SPLIT_RE.split(text.strip()))
+    if len(pieces) < 2:
+        return []
+    parts = []
+    for piece in pieces:
+        part = _PART_LEAD_RE.sub("", piece)
+        if len(_tokens_and_anchors(part)[0]) < 2:
+            continue
+        parts.append(part if re.match(r"(?:the )?user\b", part, re.IGNORECASE) else f"User {part}")
+    return parts[:MAX_CHECK_PARTS]
 
 
 def match_forgotten_units(
@@ -455,8 +500,11 @@ def _state_dir() -> Path:
 
 
 def _whole(text: Any) -> Any:
-    """*text* with half a surrogate pair replaced: it cannot be written."""
-    return text.encode("utf-8", "replace").decode("utf-8") if isinstance(text, str) else text
+    """*text* with half a surrogate pair replaced by U+FFFD, as core does: it
+    cannot be written."""
+    if not isinstance(text, str):
+        return text
+    return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 
 
 def _with_time(entry: dict) -> dict:
@@ -655,7 +703,7 @@ class ForgetLedger:
         entries = self._load()
         if not entries:
             return None
-        return match_forgotten(text, embedding, entries)
+        return match_forgotten(_whole(text), embedding, entries)
 
     def _drop(self, select: Callable[[list[dict]], set]) -> tuple[int, int]:
         """Drop the entries whose ids *select* returns: ``(dropped, total)``.

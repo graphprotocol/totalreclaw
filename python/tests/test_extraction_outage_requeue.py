@@ -19,7 +19,7 @@ from .test_defer_extraction_reads_paused import ASSIST4, USER4, _Env, _fact
 from totalreclaw.agent import lifecycle, pending_drain
 from totalreclaw.agent.extraction import ExtractedFact
 from totalreclaw.agent.extraction import extract_facts_llm
-from totalreclaw.agent.llm_client import LLMConfig
+from totalreclaw.agent.llm_client import LLMConfig, LLMTruncatedError
 
 from tests.conftest import QUEUE_VAULT, queue_file, queue_text  # noqa: F401
 
@@ -100,7 +100,7 @@ class _OutageEnv(_Env):
         self.error = False
 
     async def fake_llm(self, messages, mode="turn", existing_memories=None,
-                       llm_config=None, dedup_context=None, outcome=None):
+                       llm_config=None, dedup_context=None, outcome=None, said_at=None):
         self.llm_calls.append({"messages": list(messages), "mode": mode, "ctx": dedup_context})
         if self.outage:
             outcome["llm"] = "outage"
@@ -328,3 +328,114 @@ def test_drain_isolation_keeps_live_outage_streak(pending_path):
     _drain(env, [_batch(0)])
     attempts = sorted(b["attempts"] for b in _drained(pending_path))
     assert attempts == [1, 1]  # the queued live window kept its count; the drained batch aged once
+
+
+# ---- A cut-off reply is not an outage (#917) --------------------------------
+
+CUT_MARKER = "Atacama"
+_FACTS_JSON = json.dumps({
+    "topics": ["home"],
+    "facts": [{"text": "User lives in Porto and works at Tidewater.", "type": "claim",
+               "source": "user", "scope": "work", "importance": 8, "action": "ADD"}],
+})
+
+
+class _CutOffEnv(_Env):
+    """The real ``extract_facts_llm``; the LLM reply for any window that holds
+    ``CUT_MARKER`` is cut off."""
+
+    async def fake_llm(self, messages, mode="turn", existing_memories=None,
+                       llm_config=None, dedup_context=None, outcome=None, said_at=None):
+        self.llm_calls.append({"messages": list(messages)})
+        cut = any(CUT_MARKER in m["content"] for m in messages)
+
+        async def completion(config, system, user, **kwargs):
+            if cut:
+                raise LLMTruncatedError("claude-sonnet-5-6", 16_000)
+            return _FACTS_JSON
+
+        with patch("totalreclaw.agent.extraction.chat_completion", new=completion):
+            return await extract_facts_llm(messages, mode, llm_config=CHAT, outcome=outcome)
+
+
+def _cut_batch(attempts=0, crystal=False):
+    text = f"A long talk about the {CUT_MARKER} trip that fills the whole reply."
+    return {"messages": [{"role": "user", "content": text},
+                         {"role": "assistant", "content": ASSIST4}],
+            "session_id": "sess-cut", "attempts": attempts, "crystal": crystal}
+
+
+def _calls_were_cut(env):
+    return [any(CUT_MARKER in m["content"] for m in c["messages"]) for c in env.llm_calls]
+
+
+def test_cut_off_live_window_is_kept_and_counted(caplog):
+    env = _CutOffEnv()
+    env.turn(user=f"Tell me about the {CUT_MARKER} desert, all of it, please.")
+    with caplog.at_level(logging.INFO):
+        assert env.run() == []
+    assert env.state.has_unprocessed_messages()
+    assert env.state._extraction_outage_streak == 1
+    assert "reply was cut off (attempt 1/2, 2 messages kept" in caplog.text
+    assert "outage" not in caplog.text
+
+
+def test_drain_cut_off_batch_does_not_stop_or_age_the_others(pending_path):
+    env = _CutOffEnv()
+    assert _drain(env, [_cut_batch(), _batch(0), _batch(4, sid="sess-other")]) == 4
+    assert _calls_were_cut(env) == [True, False, False]
+    (b,) = _drained(pending_path)
+    assert b["attempts"] == 1 and b["session_id"] == "sess-cut"
+
+
+@pytest.mark.parametrize("attempts", [0, 4])
+def test_drain_cut_off_batch_gets_no_crystal(pending_path, caplog, attempts):
+    """Queued again (the flag travels with it) or given up: nothing has landed."""
+    from totalreclaw.hermes import hooks
+
+    env = _CutOffEnv()
+    with patch.object(hooks, "_session_debrief") as debrief, caplog.at_level(logging.WARNING):
+        assert _drain(env, [_cut_batch(attempts=attempts, crystal=True)]) == 0
+    debrief.assert_not_called()
+    if attempts == 4:
+        assert not pending_path.exists()
+        assert "gave up: the LLM reply was cut off on 5 attempts" in caplog.text
+    else:
+        (b,) = _drained(pending_path)
+        assert b["crystal"] is True and b["attempts"] == 1
+
+
+def test_worker_goes_on_after_a_cut_off_batch(pending_path):
+    from totalreclaw.hermes import drain_worker, hooks
+
+    env = _CutOffEnv()
+    for b in (_cut_batch(), _batch(0)):
+        assert pending_drain.enqueue_messages("0xabc", b["messages"], session_id=b["session_id"], vault=QUEUE_VAULT)
+
+    async def passthrough(fs, *a, **k):
+        return fs
+
+    with patch("totalreclaw.agent.lifecycle.extract_facts_llm", new=env.fake_llm), \
+         patch("totalreclaw.agent.lifecycle.detect_and_resolve_contradictions", new=passthrough), \
+         patch("totalreclaw.agent.lifecycle.apply_pin_guard", new=passthrough), \
+         patch("totalreclaw.embedding.is_model_available_locally", return_value=False), \
+         patch("totalreclaw.embedding.get_embedding", return_value=None), \
+         patch.object(hooks, "_get_hermes_llm_config", return_value=object()):
+        landed = drain_worker.DrainWorker(
+            gap_s=0, active_window_s=0, requeue_sleep_s=0,
+        ).run_until_idle(env.state)
+
+    assert landed == 2
+    assert _calls_were_cut(env)[:2] == [True, False]
+    assert not pending_path.exists() or not _drained(pending_path)
+
+
+def test_batch_that_is_always_cut_off_is_dropped_after_two_cycles(caplog):
+    env = _CutOffEnv()
+    env.turn(user=f"Tell me about the {CUT_MARKER} desert, all of it, please.")
+    with caplog.at_level(logging.INFO):
+        env.run()
+        env.run()
+    assert "gave up: the LLM reply was cut off on 2 attempts in a row" in caplog.text
+    assert len(env.llm_calls) == 2
+    assert not env.state.has_unprocessed_messages()

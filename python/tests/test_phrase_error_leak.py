@@ -99,16 +99,20 @@ def test_refused_phrase_is_in_no_error_or_log(entry, form, caplog, capsys):
 @pytest.mark.parametrize("form", REFUSED)
 def test_env_var_phrase_is_in_no_error_or_log(form, monkeypatch, caplog, capsys):
     monkeypatch.setenv("TOTALRECLAW_RECOVERY_PHRASE", REFUSED[form])
-    with pytest.raises(ValueError) as caught:
-        AgentState()
+    # A refused stored phrase: the start stays unconfigured (#926 §4.1).
+    state = AgentState()
+    assert not state.is_configured()
     output = capsys.readouterr()
-    assert_clean(caught.value, caplog.text, output.out, output.err)
+    reply = state.refused_phrase.tool_message()
+    assert not leaked(reply, caplog.text, output.out, output.err)
 
 
 @pytest.mark.parametrize("form", REFUSED)
 def test_setup_tool_returns_and_logs_no_part_of_the_phrase(form, caplog):
     result = hermes_tools.setup({"recovery_phrase": REFUSED[form]}, AgentState())
-    assert "error" in json.loads(result)
+    # A phrase that is being entered gets standard spacing first (#926 §4.5 row 17).
+    spacing_only = form in ("double_space", "newline", "tab")
+    assert ("error" in json.loads(result)) is not spacing_only
     assert not leaked(result, caplog.text)
 
 
@@ -551,8 +555,12 @@ def test_keychain_entry_that_is_not_a_bundle(stored, monkeypatch, caplog):
         {"version": 2, "keychain_wrapped": True, "account": {"smart_account": "0x" + "1" * 40}},
     )
     monkeypatch.setattr(credentials_wrap, "unwrap_bundle", lambda _: stored)
-    with pytest.raises(ValueError) as info:
-        AgentState()
+    # The start stays unconfigured and says why.
+    state = AgentState()
+    assert not state.is_configured()
+    assert not leaked(state.refused_phrase.tool_message(), caplog.text)
     # The fixed error, not the decode error (which is a ValueError too).
+    with pytest.raises(ValueError) as info:
+        state._configure_from_v2_credentials(credential_provider.get_credential_provider().load())
     assert str(info.value) == "The keychain entry for this bundle is not a JSON object."
     assert_clean(info.value, caplog.text)

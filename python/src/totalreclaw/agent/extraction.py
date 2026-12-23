@@ -31,6 +31,7 @@ import totalreclaw_core
 
 from .llm_client import (
     LLMConfig,
+    LLMTruncatedError,
     LLMUpstreamOutageError,
     chat_completion,
     complete_with_extraction_fallback,
@@ -38,7 +39,7 @@ from .llm_client import (
 )
 # Re-exported under its historical private name so existing callers
 # (hermes/extractor.py, hermes/tools.py, tests) keep importing it from here.
-from ._text import truncate_messages as _truncate_messages
+from ._text import conversation_date_note, truncate_messages as _truncate_messages
 
 logger = logging.getLogger(__name__)
 
@@ -1157,6 +1158,7 @@ async def extract_facts_llm(
     dedup_context: Optional[str] = None,
     outcome: Optional[dict] = None,
     judge_active: bool = False,
+    said_at: Optional[str] = None,
 ) -> list[ExtractedFact]:
     """Extract facts using the v1 G-pipeline. Returns [] if no LLM available.
 
@@ -1165,7 +1167,8 @@ async def extract_facts_llm(
     ``outcome["llm"]`` set to ``"unavailable"`` (no LLM config), ``"outage"``
     (the LLM stayed rate-limited or down through its whole retry budget, e.g.
     z.ai 1302, 429, 5xx, timeouts; the caller should keep the window),
-    ``"error"`` (the call raised anything else, e.g. a deterministic HTTP
+    ``"truncated"`` (the reply was cut off at a token limit; keep this window,
+    other windows can still be tried), ``"error"`` (the call raised anything else, e.g. a deterministic HTTP
     400), ``"empty"`` (every candidate answered empty), ``"ok"``
     (a response arrived, whatever it parsed to) or ``"skipped"`` (nothing to
     process).
@@ -1196,6 +1199,9 @@ async def extract_facts_llm(
     judge_active : bool
         True when the caller's write gate judges close matches with the
         same-fact judge. The cosine dedup pass then compares nothing.
+    said_at : str, optional
+        ISO 8601 time the messages were said (now when not given). The LLM
+        works out calendar dates from it (``conversation_date_note``).
     """
     def _set(state: str) -> None:
         if isinstance(outcome, dict):
@@ -1234,11 +1240,12 @@ async def extract_facts_llm(
         return []
 
     memories_ctx = _memories_prompt_suffix(existing_memories, dedup_context)
+    dated_text = conversation_date_note(said_at) + conversation_text
 
     user_prompt = (
-        f"Extract important facts from these recent conversation turns:\n\n{conversation_text}{memories_ctx}"
+        f"Extract important facts from these recent conversation turns:\n\n{dated_text}{memories_ctx}"
         if mode == "turn"
-        else f"Extract ALL valuable long-term memories from this conversation before it is lost:\n\n{conversation_text}{memories_ctx}"
+        else f"Extract ALL valuable long-term memories from this conversation before it is lost:\n\n{dated_text}{memories_ctx}"
     )
 
     # Same-provider cheap-model selection (rc.24 F2, Pedro 2026-04-26) with
@@ -1253,6 +1260,12 @@ async def extract_facts_llm(
             chat_config, EXTRACTION_SYSTEM_PROMPT, user_prompt,
             completion=chat_completion,
         )
+    except LLMTruncatedError as e:
+        # A failed call too, so the window is kept, but the LLM is up: the
+        # caller goes on with its other windows (#917).
+        logger.warning("extract_facts_llm: chat_completion threw: %s", e)
+        _set("truncated")
+        return []
     except LLMUpstreamOutageError as e:
         logger.warning("extract_facts_llm: chat_completion threw: %s", e)
         _set("outage")
@@ -1346,11 +1359,13 @@ async def extract_facts_compaction(
     llm_config: Optional[LLMConfig] = None,
     *,
     dedup_context: Optional[str] = None,
+    said_at: Optional[str] = None,
 ) -> list[ExtractedFact]:
     """Compaction-aware extraction (importance floor 5, not 6).
 
     Uses :data:`COMPACTION_SYSTEM_PROMPT` and always processes the full
     conversation. Mirrors ``extractFactsForCompaction`` in the TS plugin.
+    ``said_at`` as in :func:`extract_facts_llm`.
     """
     chat_config = llm_config or detect_llm_config()
     if not chat_config:
@@ -1376,7 +1391,7 @@ async def extract_facts_compaction(
 
     user_prompt = (
         f"Extract ALL valuable long-term memories from this conversation before it is compacted and lost:\n\n"
-        f"{conversation_text}{memories_ctx}"
+        f"{conversation_date_note(said_at)}{conversation_text}{memories_ctx}"
     )
 
     # Same candidate walk as ``extract_facts_llm`` (compaction is the same

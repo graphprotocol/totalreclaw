@@ -25,6 +25,12 @@
  * so decision-log formats stay byte-for-byte compatible with the plugin.
  */
 
+import {
+  decisionsLogPath,
+  sealDecisionLine,
+  sealDecisionRows,
+  writeDecisionLog,
+} from './decision-log.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -146,6 +152,8 @@ export interface DecisionLogEntry {
    * recovery path — see the plugin's `contradiction-sync.ts` for rationale.
    */
   loser_claim_json?: string;
+  /** `loser_claim_json` encrypted with the vault key: what is on disk (#1020). */
+  loser_claim_enc?: string;
   mode: AutoResolveMode;
 }
 
@@ -160,19 +168,7 @@ function resolveStateDir(): string {
   return path.join(os.homedir(), '.totalreclaw');
 }
 
-function ensureStateDir(): string {
-  const dir = resolveStateDir();
-  try {
-    fs.mkdirSync(dir, { recursive: true });
-  } catch {
-    // Caller handles downstream read/write failures.
-  }
-  return dir;
-}
-
-export function decisionsLogPath(): string {
-  return path.join(resolveStateDir(), 'decisions.jsonl');
-}
+export { decisionsLogPath };
 
 export function weightsFilePath(): string {
   return path.join(resolveStateDir(), 'weights.json');
@@ -195,17 +191,18 @@ export const TIE_ZONE_SCORE_TOLERANCE = 0.01;
  * Append one entry to the decision log, rotating if it grows past the cap.
  * Never throws — logging is best-effort.
  */
-export function appendDecisionLog(entry: DecisionLogEntry): void {
+export function appendDecisionLog(entry: DecisionLogEntry, encryptionKey?: Buffer): void {
   try {
-    const dir = ensureStateDir();
-    const p = path.join(dir, 'decisions.jsonl');
     let existing = '';
     try {
-      existing = fs.readFileSync(p, 'utf-8');
-    } catch {
-      existing = '';
+      existing = fs.readFileSync(decisionsLogPath(), 'utf-8');
+    } catch (err) {
+      // Only a missing file is an empty log: rows we cannot read are not replaced.
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return;
     }
-    const line = JSON.stringify(entry);
+    if (encryptionKey) existing = sealDecisionRows(existing, encryptionKey);
+    // The memory text goes to disk only encrypted (#1020).
+    const line = sealDecisionLine(JSON.stringify(entry), encryptionKey) as string;
     let next = existing;
     if (next.length === 0) {
       next = line + '\n';
@@ -214,8 +211,7 @@ export function appendDecisionLog(entry: DecisionLogEntry): void {
     } else {
       next = next + '\n' + line + '\n';
     }
-    const rotated = getWasm().rotateFeedbackLog(next, BigInt(DECISION_LOG_MAX_LINES));
-    fs.writeFileSync(p, rotated, 'utf-8');
+    writeDecisionLog(getWasm().rotateFeedbackLog(next, BigInt(DECISION_LOG_MAX_LINES)));
   } catch {
     // Logging failures are never fatal.
   }
@@ -698,7 +694,7 @@ export async function detectAndResolveContradictions(
       );
       const entries: DecisionLogEntry[] = JSON.parse(entriesJson);
       for (const entry of entries) {
-        appendDecisionLog(entry);
+        appendDecisionLog(entry, encryptionKey);
         if (entry.action === 'tie_leave_both') {
           logger.info(
             `Contradiction: tie (gap=${Math.abs((entry.winner_score ?? 0) - (entry.loser_score ?? 0)).toFixed(6)} < ${TIE_ZONE_SCORE_TOLERANCE}, sim=${entry.similarity.toFixed(3)}, entity=${entry.entity_id}) — leaving both active`,
@@ -708,10 +704,10 @@ export async function detectAndResolveContradictions(
     } catch (err) {
       const name = err instanceof Error ? err.name : typeof err;
       logger.warn(`Contradiction: buildDecisionLogEntries failed, falling back to inline: ${name}`);
-      await _appendDecisionLogInline(decisions, newClaimId, nowUnixSeconds, mode, logger);
+      await _appendDecisionLogInline(decisions, newClaimId, nowUnixSeconds, mode, logger, encryptionKey);
     }
   } else {
-    await _appendDecisionLogInline(decisions, newClaimId, nowUnixSeconds, mode, logger);
+    await _appendDecisionLogInline(decisions, newClaimId, nowUnixSeconds, mode, logger, encryptionKey);
   }
 
   // Shadow-mode filtering via core.filterShadowMode (>= 1.5.0).
@@ -782,6 +778,7 @@ async function _appendDecisionLogInline(
   nowUnixSeconds: number,
   mode: AutoResolveMode,
   logger: ContradictionLogger,
+  encryptionKey: Buffer,
 ): Promise<void> {
   for (const d of decisions) {
     if (d.action === 'supersede_existing') {
@@ -796,7 +793,7 @@ async function _appendDecisionLogInline(
         winner_score: d.winnerScore, loser_score: d.loserScore,
         winner_components: d.winnerComponents, loser_components: d.loserComponents,
         loser_claim_json: loserClaimJson, mode,
-      });
+      }, encryptionKey);
     } else if (d.action === 'skip_new') {
       appendDecisionLog({
         ts: nowUnixSeconds, entity_id: d.entityId,
@@ -807,7 +804,7 @@ async function _appendDecisionLogInline(
         winner_score: d.winnerScore, loser_score: d.loserScore,
         winner_components: d.winnerComponents, loser_components: d.loserComponents,
         mode,
-      });
+      }, encryptionKey);
     } else if (d.action === 'tie_leave_both') {
       appendDecisionLog({
         ts: nowUnixSeconds, entity_id: d.entityId,
@@ -817,7 +814,7 @@ async function _appendDecisionLogInline(
         winner_score: d.winnerScore, loser_score: d.loserScore,
         winner_components: d.winnerComponents, loser_components: d.loserComponents,
         mode,
-      });
+      }, encryptionKey);
       logger.info(
         `Contradiction: tie (gap=${Math.abs(d.winnerScore - d.loserScore).toFixed(6)} < ${TIE_ZONE_SCORE_TOLERANCE}, sim=${d.similarity.toFixed(3)}, entity=${d.entityId}) — leaving both active`,
       );

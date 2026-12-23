@@ -90,7 +90,7 @@ export function createForgetLookup<F extends { isActive?: boolean }>(opts: {
   const { totalMs, pollMs, sleep, now } = resolveRetry(opts.retry);
 
   return async (id: string) => {
-    if (cache.isTombstoned(owner, id)) return { isActive: false };
+    if (cache.hides(owner, id)) return { isActive: false };
     let fact = await fetchForForget(id);
     if (fact) {
       if (fact.isActive === false) cache.recordTombstone(owner, id);

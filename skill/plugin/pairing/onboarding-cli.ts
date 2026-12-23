@@ -417,8 +417,8 @@ export async function runOnboardingWizard(deps: WizardDeps): Promise<WizardResul
   } else if (choiceRaw === '3' || choiceRaw.toLowerCase() === 'skip') {
     choice = 'skip';
   } else {
-    io.stderr.write(`\nUnrecognised choice "${choiceRaw}". Aborting.\n`);
-    return { choice: 'skip', error: `invalid-choice:${choiceRaw}` };
+    io.stderr.write('\nInvalid choice. Aborting.\n');
+    return { choice: 'skip', error: 'invalid-choice' };
   }
 
   if (choice === 'skip') {
