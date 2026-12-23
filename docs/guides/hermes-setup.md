@@ -276,6 +276,13 @@ BIP-39 checksum:
 
 A phrase you type or pair is put into standard form before it is checked.
 
+Stored credentials are never treated as "no account". If Hermes cannot load them
+(a refused phrase, or a locked or missing keychain entry), pairing needs
+`replace` and your confirmation on the pairing page. Pairing and `hermes setup`
+keep a copy of the old file before they write over it
+(`credentials.json.replaced-<time>`, readable only by you). Delete the copy when
+you no longer need the old account.
+
 When a stored phrase is refused, the plugin still loads, and every memory tool
 says why. Your account and its file are left as they are.
 

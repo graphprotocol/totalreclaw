@@ -179,7 +179,9 @@ def _generate_mnemonic() -> str:
     return mnemonic.strip()
 
 
-def _write_credentials(credentials_path: Path, mnemonic: str) -> Optional[Path]:
+def _write_credentials(
+    credentials_path: Path, mnemonic: str
+) -> tuple[Optional[Path], Optional[Path]]:
     """Write credentials.json at mode 0600, keychain-wrapping the mnemonic.
 
     Canonical shape — matches plugin 3.2.0+ and Python 2.2.2+. This is
@@ -192,21 +194,30 @@ def _write_credentials(credentials_path: Path, mnemonic: str) -> Optional[Path]:
     backend) it returns plaintext ``{"mnemonic": ...}`` unchanged, so
     this path keeps working everywhere and records nothing sensitive.
 
-    Returns where the old file was copied, if it could not be read. Raises
-    ``CredentialsNotKept`` (nothing written) if that copy cannot be made.
+    An existing file is copied before it is replaced. Returns where it was
+    copied, as ``(unreadable, readable)``. Raises ``CredentialsNotKept`` or
+    ``OSError`` (nothing written) if that copy cannot be made.
     """
     from totalreclaw.credential_provider import keep_unreadable_credentials
     from totalreclaw.credentials_wrap import wrap_credentials
+    from totalreclaw.hermes.auto_migrate import (
+        finish_credentials_replace,
+        preserve_credentials_before_replace,
+    )
 
     credentials_path.parent.mkdir(parents=True, exist_ok=True)
     kept = keep_unreadable_credentials(credentials_path)
+    replaced = None
+    if kept is None and credentials_path.is_file() and credentials_path.stat().st_size:
+        replaced = preserve_credentials_before_replace(credentials_path)
     credentials_path.write_text(json.dumps(wrap_credentials({"mnemonic": mnemonic})))
     try:
         credentials_path.chmod(0o600)
     except OSError:
         # Windows / read-only FS — best-effort, user can tighten perms.
         logger.debug("Could not chmod 0600 on %s", credentials_path, exc_info=True)
-    return kept
+    finish_credentials_replace(replaced, credentials_path)
+    return kept, replaced.copy_path if replaced else None
 
 
 def _try_eager_resolve_scope_address(credentials_path: Path, mnemonic: str, io: _IO) -> None:
@@ -272,6 +283,16 @@ def _last_n_words(mnemonic: str, n: int = 3) -> list[str]:
 # ---------------------------------------------------------------------------
 # Wizard flows
 # ---------------------------------------------------------------------------
+
+
+def _report_copies(
+    io: _IO, copies: tuple[Optional[Path], Optional[Path]]
+) -> None:
+    unreadable, replaced = copies
+    if unreadable:
+        io.write(f"\nThe old credentials file could not be read. A copy is at {unreadable}\n")
+    if replaced:
+        io.write(f"\nThe previous credentials were kept. A copy is at {replaced}\n")
 
 
 def _confirm_overwrite(io: _IO, credentials_path: Path) -> bool:
@@ -347,12 +368,11 @@ def _run_restore(io: _IO, credentials_path: Path) -> int:
         return 1
 
     try:
-        kept = _write_credentials(credentials_path, phrase)
+        copies = _write_credentials(credentials_path, phrase)
     except (OSError, CredentialsNotKept) as e:
         io.write_err(f"\nCould not write credentials file: {e}\n")
         return 2
-    if kept:
-        io.write(f"\nThe old credentials file could not be read. A copy is at {kept}\n")
+    _report_copies(io, copies)
 
     io.write(
         f"\nAccount restored. Credentials saved to {credentials_path} "
@@ -433,12 +453,11 @@ def _run_generate(io: _IO, credentials_path: Path, emit_phrase: bool = False) ->
 
     # Silent-save path (default): persist without ever showing the phrase.
     try:
-        kept = _write_credentials(credentials_path, mnemonic)
+        copies = _write_credentials(credentials_path, mnemonic)
     except (OSError, CredentialsNotKept) as e:
         io.write_err(f"\nCould not write credentials file: {e}\n")
         return 2
-    if kept:
-        io.write(f"\nThe old credentials file could not be read. A copy is at {kept}\n")
+    _report_copies(io, copies)
 
     io.write("\n" + GENERATED_CONFIRMATION + "\n")
     io.write(

@@ -380,6 +380,46 @@ async def test_sidecar_replaces_a_refused_phrase_and_keeps_the_file(home, monkey
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["sidecar", "thread"])
+async def test_a_normal_session_keeps_a_stored_phrase_that_appeared(
+    home, monkeypatch, path
+):
+    """#926: the file can appear after the session was opened."""
+    import totalreclaw.agent.state as state_module
+    from totalreclaw.hermes import pair_tool
+    from totalreclaw.hermes.state import PluginState
+
+    monkeypatch.setenv("TOTALRECLAW_NO_KEYCHAIN", "1")
+    monkeypatch.delenv("TOTALRECLAW_RECOVERY_PHRASE", raising=False)
+    monkeypatch.setattr(
+        state_module.AgentState, "get_client", lambda self: _FakeClient([])
+    )
+    state = PluginState()
+    creds = _write_existing_creds(home)
+    old = json.dumps({"mnemonic": " ".join(["abandon"] * 12)})
+    creds.write_text(old)
+    relay = _RelayStub()
+    await relay.start()
+    monkeypatch.setenv("TOTALRECLAW_PAIR_RELAY_URL", relay.url)
+    try:
+        if path == "sidecar":
+            await asyncio.to_thread(
+                _run_sidecar, relay.url, replace=False, handshake_id="appeared"
+            )
+        else:
+            await asyncio.to_thread(
+                pair_tool._run_relay_pair_on_thread, state, "generate", replace=False
+            )
+        await asyncio.wait_for(relay.done.wait(), timeout=15)
+    finally:
+        await relay.stop()
+
+    assert relay.reply == {"type": "ack"}
+    assert json.loads(creds.read_text()) == {"mnemonic": TEST_PHRASE}
+    assert [p.read_text() for p in creds.parent.glob("credentials.json.replaced-*")] == [old]
+
+
+@pytest.mark.asyncio
 async def test_sidecar_unconfirmed_replace_changes_nothing(home, fake_state):
     creds = _write_existing_creds(home)
     before = sorted(p.name for p in creds.parent.iterdir())

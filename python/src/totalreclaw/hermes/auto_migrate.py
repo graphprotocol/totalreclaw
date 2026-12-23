@@ -318,7 +318,26 @@ class ReplacePreservation:
     stamp: str
 
 
-def preserve_credentials_before_replace() -> Optional[ReplacePreservation]:
+def credentials_file_holds_account() -> bool:
+    """True when ``credentials.json`` holds a phrase, a key bundle or a
+    keychain marker, whether or not this process could load it (#926).
+
+    Pairing decides by this and not by ``state.is_configured()``: a refused
+    phrase or a locked keychain must not look like "no account". ``False``
+    outside ``file`` credential mode, where pairing writes no file.
+    """
+    from totalreclaw.credential_provider import get_credential_provider
+
+    provider = get_credential_provider()
+    if provider.mode != "file":
+        return False
+    creds = provider.load() or {}
+    return any(creds.get(key) for key in ("mnemonic", "recovery_phrase", "version"))
+
+
+def preserve_credentials_before_replace(
+    path: Optional[Path] = None,
+) -> Optional[ReplacePreservation]:
     """Copy the outgoing account's ``credentials.json`` to
     ``credentials.json.replaced-<UTC>`` before a user-confirmed replacement
     pairing overwrites it.
@@ -332,8 +351,9 @@ def preserve_credentials_before_replace() -> Optional[ReplacePreservation]:
     The copy is made with an exclusive open (mode 0600 from the first byte,
     millisecond stamp + random suffix) so two replaces can never overwrite
     each other's copy. Bytes-for-bytes: no parsing, nothing logged but
-    paths. Returns ``None`` outside ``file`` credential mode. Raises
-    ``OSError`` if the copy cannot be made, so the caller fails the pairing
+    paths. ``path`` is for ``hermes setup``, which writes a file it was
+    given; without it, returns ``None`` outside ``file`` credential mode.
+    Raises ``OSError`` if the copy cannot be made, so the caller fails the pairing
     rather than overwrite unpreserved files.
     """
     from totalreclaw.credential_provider import (
@@ -342,10 +362,10 @@ def preserve_credentials_before_replace() -> Optional[ReplacePreservation]:
         unique_stamp,
     )
 
-    if get_credential_provider().mode != "file":
+    if path is None and get_credential_provider().mode != "file":
         return None
 
-    creds_path = _credentials_path()
+    creds_path = path or _credentials_path()
     stamp = unique_stamp()
     dest: Optional[Path] = None
 
@@ -355,14 +375,16 @@ def preserve_credentials_before_replace() -> Optional[ReplacePreservation]:
     return ReplacePreservation(copy_path=dest, stamp=stamp)
 
 
-def finish_credentials_replace(kept: Optional[ReplacePreservation]) -> None:
+def finish_credentials_replace(
+    kept: Optional[ReplacePreservation], path: Optional[Path] = None
+) -> None:
     """Call only AFTER the new credentials are durably written: move the
     previous ``credentials.json.bak`` aside so migrating the NEW account
     cannot overwrite it. Best-effort (never fails the pairing)."""
     if kept is None:
         return
     try:
-        creds_path = _credentials_path()
+        creds_path = path or _credentials_path()
         bak_path = creds_path.parent / f"{creds_path.name}.bak"
         if bak_path.exists():
             dest = creds_path.parent / f"{bak_path.name}.replaced-{kept.stamp}"

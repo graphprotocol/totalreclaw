@@ -18,6 +18,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable, Optional
 
+from .. import credentials_wrap
+from ..credential_provider import get_credential_provider
 from ..fact_ids import payload_id_for
 from ..relay import ReadBlockState, RelayReadBlocked, RelayWriteQuotaExceeded
 from ..agent.read_block import read_block_tool_payload
@@ -1499,6 +1501,13 @@ def setup(args: dict, state: "PluginState", **kwargs) -> str:
                 PHRASE_CHECKSUM_MESSAGE if status_of_phrase == "bad_checksum"
                 else INVALID_PHRASE_MESSAGE
             )})
+        # A stored text in an unusual form whose standard form is this phrase
+        # stays as it is: the vault keys come from that text (#926).
+        stored = credentials_wrap.resolve_mnemonic(
+            get_credential_provider().load() or {}
+        ).strip()
+        if stored and entered_phrase(stored) == recovery_phrase:
+            recovery_phrase = stored
         state.configure(recovery_phrase)
         client = state.get_client()
         # The Smart Account address is resolved lazily on the first
