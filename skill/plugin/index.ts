@@ -178,7 +178,7 @@ import { buildNativeStore } from './memory/native-store.js';
 import { buildNativeCurate } from './memory/curation-runtime.js';
 import { buildNativeForget } from './memory/forget-runtime.js';
 import { pinConfirmations } from './memory/pin-confirm.js';
-import { CONFIG, setRecoveryPhraseOverride } from './config.js';
+import { CONFIG, openclawDirs, setRecoveryPhraseOverride } from './config.js';
 import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.js';
 import { buildRelayHeaders } from './billing/relay-headers.js';
 import {
@@ -229,6 +229,7 @@ import { detectFirstRun, buildWelcomePrepend, type GatewayMode } from './pairing
 import { buildPairRoutes } from './pairing/pair-http.js';
 import { detectGatewayHost } from './billing/gateway-url.js';
 import { registerNativeMemory, type TrNativeMemoryDeps } from './memory/native-memory.js';
+import { flushWorkspaces, tidyOldFlushFiles } from './memory/old-flush-files.js';
 import { ensureSkillRegistered } from './setup/skill-register.js';
 import type { OpenClawPluginApi, MigrationFact, SmartImportContext } from './runtime/types.js';
 import {
@@ -2966,6 +2967,18 @@ const plugin = {
       id: 'totalreclaw',
       start: () => {
         api.logger.info('TotalReclaw plugin loaded');
+        // Older releases had OpenClaw write readable flush files (#1025). They
+        // are kept, made private, and named once in the gateway log.
+        try {
+          tidyOldFlushFiles({
+            workspaces: flushWorkspaces({ home: CONFIG.home, ...openclawDirs(), cfg: api.config }),
+            noticePath: nodePath.join(CONFIG.home, '.totalreclaw', 'old-flush-files-told'),
+            log: (line) => api.logger.warn(`TotalReclaw: ${line}`),
+          });
+        } catch (err) {
+          const name = (err as NodeJS.ErrnoException).code ?? (err instanceof Error ? err.name : typeof err);
+          api.logger.warn(`TotalReclaw: old flush files could not be checked (${name})`);
+        }
         // Deferred so that start-up finishes before the restart begins.
         setTimeout(() => {
           const manual = 'Restart the gateway for the patched config to take effect.';
