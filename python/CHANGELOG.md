@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - Import tools accept only a plain import id.
+- Import tools do not read files from the TotalReclaw folder. They read normal files only, and a URL must be a web address.
 
 ### Fixed
 

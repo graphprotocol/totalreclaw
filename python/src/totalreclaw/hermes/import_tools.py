@@ -523,6 +523,10 @@ def _fetch_export_url(url: str, *, require_allowlist: bool = True) -> str:
     import urllib.request
     from urllib.parse import urlparse
 
+    # urllib also opens local files (``file:``), which is not a download.
+    if urlparse(url).scheme not in ("http", "https"):
+        raise ValueError("The URL must start with https:// or http://.")
+
     cap = 500 * 1024 * 1024
     suffix = os.path.splitext(urlparse(url).path)[1] or ".download"
     req = urllib.request.Request(url, headers={"User-Agent": "totalreclaw-import"})
@@ -1064,6 +1068,14 @@ def _refused_import_id(value: object) -> Optional[str]:
     return json.dumps({"error": INVALID_IMPORT_ID_MESSAGE})
 
 
+def _refused_file_path(file_path: object) -> Optional[str]:
+    """The error reply for a file the import tools do not open."""
+    from totalreclaw.imports.paths import import_path_refusal
+
+    refusal = import_path_refusal(file_path)
+    return json.dumps({"error": refusal}) if refusal else None
+
+
 async def import_from(args: dict, state: "PluginState", **kwargs) -> str:
     """Import memories from other AI tools (Gemini, ChatGPT, Claude, Mem0, etc.)."""
     _tools = _dispatch_module()
@@ -1076,9 +1088,9 @@ async def import_from(args: dict, state: "PluginState", **kwargs) -> str:
     content = args.get("content")
     dry_run = args.get("dry_run", False)
     resume_id = args.get("resume_id")
-    refused_id = _refused_import_id(resume_id)
-    if refused_id:
-        return refused_id
+    refused = _refused_import_id(resume_id) or _refused_file_path(file_path)
+    if refused:
+        return refused
     url = args.get("url")
     url_confirmed = bool(args.get("url_confirmed", False))
 
@@ -1185,9 +1197,9 @@ async def import_batch(args: dict, state: "PluginState", **kwargs) -> str:
     offset = args.get("offset", 0)
     batch_size = args.get("batch_size", 25)
 
-    refused_id = _refused_import_id(args.get("import_id"))
-    if refused_id:
-        return refused_id
+    refused = _refused_import_id(args.get("import_id")) or _refused_file_path(file_path)
+    if refused:
+        return refused
 
     if not source:
         return json.dumps({"error": "No source specified"})
