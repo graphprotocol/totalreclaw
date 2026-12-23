@@ -184,6 +184,8 @@ export const CONFIRM_TOKEN_MAX_LIVE = 32;
  */
 export class ConfirmationStore {
   private tokens = new Map<string, { category: string; issuedAt: number; valueHash: Buffer }>();
+  /** Values the user confirmed that are not stored yet, with their end of life. */
+  private answered = new Map<string, number>();
   private readonly salt = randomBytes(32);
 
   constructor(private clock: () => number = () => Date.now()) {}
@@ -191,6 +193,30 @@ export class ConfirmationStore {
   private hash(text: string | undefined): Buffer {
     const normalized = String(text ?? '').normalize('NFKC').toLowerCase().split(/\s+/).filter(Boolean).join(' ');
     return createHmac('sha256', this.salt).update(normalized, 'utf8').digest();
+  }
+
+  private answerKey(category: string | undefined, text?: string): string {
+    return `${String(category)}:${this.hash(text).toString('hex')}`;
+  }
+
+  /**
+   * A yes stays until the value is stored, so that a second confirmation on the
+   * same call (a pinned `replaces`) cannot make the two ask for ever.
+   */
+  keep(category: string | undefined, text?: string): void {
+    this.answered.set(this.answerKey(category, text), this.clock() + CONFIRM_TOKEN_TTL_MS);
+    while (this.answered.size > CONFIRM_TOKEN_MAX_LIVE) {
+      this.answered.delete(this.answered.keys().next().value as string);
+    }
+  }
+
+  isKept(category: string | undefined, text?: string): boolean {
+    return (this.answered.get(this.answerKey(category, text)) ?? 0) > this.clock();
+  }
+
+  /** The value is stored: its yes is used up. */
+  used(category: string | undefined, text?: string): void {
+    this.answered.delete(this.answerKey(category, text));
   }
 
   issue(category: string | undefined, text?: string): string {
@@ -245,13 +271,15 @@ export function sensitiveBlockNotice(d: PiiDecision, confirmToken?: string): Sen
  * the decision and a notice to return instead of storing, or `notice: null`
  * when the write may proceed. `allowSensitive` overrides a block only with a
  * valid `confirmToken`. The token covers the blocked fields: a harmless one can
- * change.
+ * change. With `keepAnswer`, a confirmed value passes again until
+ * `sensitiveStored` is called for it.
  */
 export function screenExplicit(
   memory: string | MemoryFields,
   allowSensitive: boolean,
   confirmToken?: unknown,
   store: ConfirmationStore = confirmations,
+  keepAnswer = false,
 ): { decision: PiiDecision; notice: SensitiveBlockNotice | null } {
   const m = typeof memory === 'string' ? { text: memory } : memory;
   const { decision, blocked } = checkFields(m);
@@ -259,10 +287,14 @@ export function screenExplicit(
     const text = blocked.map((b) => b.field).join('\n');
     const names = blocked.map((b) => b.name);
     try {
+      if (allowSensitive && keepAnswer && store.isKept(decision.category, text)) {
+        return { decision, notice: null };
+      }
       if (allowSensitive) {
         const reason = store.redeem(confirmToken, decision.category, text);
         if (reason === null) {
           console.error(`[pii] remember storing sensitive text on explicit request (category=${decision.category})`);
+          if (keepAnswer) store.keep(decision.category, text);
           return { decision, notice: null };
         }
         console.error(`[pii] remember blocked: allow_sensitive without a valid confirmation (reason=${reason}, category=${decision.category})`);
@@ -282,6 +314,12 @@ export function screenExplicit(
     console.error(`[pii] remember storing flagged text on explicit request (category=${decision.category})`);
   }
   return { decision, notice: null };
+}
+
+/** `memory` is stored: a kept confirmation for it is used up. */
+export function sensitiveStored(memory: MemoryFields, store: ConfirmationStore = confirmations): void {
+  const { decision, blocked } = checkFields(memory);
+  if (blocked.length > 0) store.used(decision.category, blocked.map((b) => b.field).join('\n'));
 }
 
 /**

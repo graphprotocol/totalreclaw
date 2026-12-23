@@ -1184,12 +1184,18 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
     # Inject quota warning (once per session)
     try:
         queue = getattr(state.get_client(), "pending_store", None)
-        if isinstance(queue, PendingStoreQueue):
-            for notice in (queue.take_unsaved_notice(), queue.take_given_up_notice()):
+    except Exception:
+        queue = None
+    if isinstance(queue, PendingStoreQueue):
+        # One at a time: a notice is gone once taken, so it is queued before
+        # the next one can fail.
+        for take in (queue.take_unsaved_notice, queue.take_given_up_notice):
+            try:
+                notice = take()
                 if notice:
                     state.push_quota_notice(notice)
-    except Exception:
-        pass
+            except Exception as e:
+                logger.debug("pending store notice failed (%s)", type(e).__name__)
     quota_warning = state.get_quota_warning()
     if quota_warning:
         context_parts.append(quota_warning)

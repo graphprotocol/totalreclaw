@@ -53,4 +53,16 @@ await test('the vault read asks for the page size it is given, with a time limit
   assert.equal(asked.size, 100);
   assert.ok(asked.signal, 'no signal on the read');
 });
+await test('every bundler call has a time limit', async () => {
+  const signals: unknown[] = [];
+  globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+    signals.push(init!.signal);
+    return new Response(JSON.stringify({ result: '0x1' }));
+  }) as typeof fetch;
+  const { rpcRequest, rpcWithRetry } = await import('../billing/relay.js');
+  const call = { url: 'http://relay.invalid', headers: {}, method: 'eth_chainId', params: [] };
+  await rpcRequest(call);
+  await rpcWithRetry(call);
+  assert.equal(signals.filter(Boolean).length, 2);
+});
 process.exit(failed ? 1 : 0);
