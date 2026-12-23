@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import totalreclaw.import_state as ist
-from totalreclaw.hermes import import_tools
+from totalreclaw.hermes import import_tools, tools
 from totalreclaw.hermes.state import PluginState
 from totalreclaw.import_state import ImportState
 
@@ -32,7 +32,9 @@ def _files(root: Path) -> dict:
 def _not_plain(tmp_path: Path) -> list:
     return [
         "../x", "../../x", str(tmp_path / "x"), "a/b", "a\\b", "..", "a.b", "a b",
-        "x\n", "x\x00", 5,
+        "x\n", "x\x00", 5, 0, False, [], {},
+        "imported-conversations-gemini", "imported-conversations-x",
+        "import-onboarding-nudge-shown", "import-onboarding-nudge-shown-2",
     ]
 
 
@@ -92,6 +94,68 @@ def test_a_source_name_that_is_not_plain_writes_nothing(tmp_path, state_dir):
         ist.record_imported_conversations(source, ["1"])
         assert ist.load_imported_conversations(source) == set()
     assert _files(tmp_path) == before
+
+
+def test_an_empty_id_is_no_id():
+    assert import_tools._refused_import_id(None) is None
+    assert import_tools._refused_import_id("") is None
+
+
+@pytest.mark.parametrize("inner", ["other", "../x", None])
+def test_a_record_is_read_only_under_its_own_id(state_dir, inner):
+    (state_dir / "old.json").write_text(
+        json.dumps({**_record("old").__dict__, "import_id": inner})
+    )
+    assert ist.read_import_state("old") is None
+    assert list(ist.iter_import_state_records()) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
+def test_a_consent_token_file_is_private(state_dir):
+    from totalreclaw.hermes import consent_tokens
+
+    state_dir.chmod(0o755)
+    token = consent_tokens.mint("disclosure", "gemini")
+    (written,) = state_dir.iterdir()
+    assert stat.S_IMODE(state_dir.stat().st_mode) == 0o700
+    assert stat.S_IMODE(written.stat().st_mode) == 0o600
+    assert consent_tokens.redeem("disclosure", "gemini", token) is True
+
+
+@pytest.mark.parametrize("tool, key", [("import_from", "resume_id"), ("import_batch", "import_id")])
+async def test_an_import_of_an_older_version_resumes(state_dir, monkeypatch, tool, key):
+    """An older version wrote the record 0644 under a UUID."""
+    from totalreclaw.import_adapters import BatchImportResult
+    from totalreclaw.import_engine import ImportEngine
+
+    async def process_batch(self, **_kwargs):
+        return BatchImportResult(
+            success=True, batch_offset=0, batch_size=25, chunks_processed=1,
+            total_chunks=1, facts_extracted=1, facts_stored=1,
+            remaining_chunks=0, is_complete=True,
+        )
+
+    monkeypatch.setattr(
+        ImportEngine, "estimate",
+        lambda self, **k: {"total_chunks": 1, "estimated_facts": 1, "batch_size": 25},
+    )
+    monkeypatch.setattr(ImportEngine, "process_batch", process_batch)
+    monkeypatch.setattr(tools, "_extraction_provider_label", lambda: "a provider")
+    import_id = "0b6f0c1e-7d1a-4a2b-9c3d-1e2f3a4b5c6d"
+    record = state_dir / f"{import_id}.json"
+    record.write_text(json.dumps(
+        _record(import_id, disclosure_confirmed=True, disclosure_provider="a provider").__dict__
+    ))
+    record.chmod(0o644)
+    state = _state()
+    state.get_client().status.return_value.tier = "pro"
+
+    args = {"source": "gemini", "content": "x", key: import_id}
+    answer = json.loads(await getattr(import_tools, tool)(args, state))
+
+    assert "error" not in answer and "disclosure_required" not in answer, answer
+    assert json.loads(record.read_text())["status"] == "completed"
+    assert stat.S_IMODE(record.stat().st_mode) == 0o600
 
 
 def test_a_record_with_an_id_that_is_not_plain_is_ignored(state_dir):

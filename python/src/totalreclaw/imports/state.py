@@ -79,8 +79,19 @@ _PLAIN_ID = re.compile(r"[A-Za-z0-9_-]+")
 INVALID_IMPORT_ID_MESSAGE = "Invalid import id. Import tools accept only a plain import id."
 
 
+# Names of the other files in the state folder. An import id must not start with
+# one: its record would replace such a file.
+_REGISTRY_PREFIX = "imported-conversations-"
+_NUDGE_SENTINEL_NAME = "import-onboarding-nudge-shown"
+_RESERVED_PREFIXES = (_REGISTRY_PREFIX, _NUDGE_SENTINEL_NAME)
+
+
 def is_plain_import_id(value: object) -> bool:
-    return isinstance(value, str) and _PLAIN_ID.fullmatch(value) is not None
+    return (
+        isinstance(value, str)
+        and _PLAIN_ID.fullmatch(value) is not None
+        and not value.startswith(_RESERVED_PREFIXES)
+    )
 
 
 def _state_path(import_id: str) -> Path:
@@ -115,6 +126,9 @@ def write_import_state(state: ImportState) -> None:
 def read_import_state(import_id: str) -> Optional[ImportState]:
     try:
         data = json.loads(_state_path(import_id).read_text(encoding="utf-8"))
+        # A record answers only to its own id: a write goes to the id inside.
+        if data.get("import_id") != import_id:
+            return None
         return _coerce_state(data)
     except Exception:
         return None
@@ -195,7 +209,11 @@ def iter_import_state_records() -> Iterator[ImportState]:
             data = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if not isinstance(data, dict) or not is_plain_import_id(data.get("import_id")):
+        if (
+            not isinstance(data, dict)
+            or data.get("import_id") != p.stem
+            or not is_plain_import_id(p.stem)
+        ):
             continue
         try:
             yield _coerce_state(data)
@@ -276,9 +294,6 @@ def mark_import_announced(import_id: str) -> None:
 
 
 # ── imp-2 (#244): one-time import-onboarding nudge bookkeeping ────────────
-
-_NUDGE_SENTINEL_NAME = "import-onboarding-nudge-shown"
-
 
 def import_nudge_shown() -> bool:
     """True once the one-time import-discovery nudge has been emitted."""

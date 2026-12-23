@@ -1,10 +1,12 @@
 """Which files the import tools open.
 
 Import tools do not read files from the TotalReclaw folder, and they read
-normal files only.
+normal files only. A ChatGPT export folder is read file by file, and each file
+passes the same rule.
 """
 from __future__ import annotations
 
+import glob
 import os
 import stat
 from pathlib import Path
@@ -17,12 +19,15 @@ NOT_A_FILE_MESSAGE = "Import tools read normal files only."
 _SYSTEM_FOLDERS = ("/proc/", "/sys/", "/dev/")
 
 
-def _identity(path: str) -> Optional[Tuple[int, int]]:
-    """Device and inode, links followed. ``None`` when nothing is there."""
+def _identity(path: str) -> Optional[Tuple[object, ...]]:
+    """Device and inode, links followed; the resolved path where the file
+    system gives no inode. ``None`` when nothing is there."""
     try:
         found = os.stat(path)
     except OSError:
         return None
+    if not found.st_ino:
+        return "path", os.path.normcase(os.path.realpath(path))
     return found.st_dev, found.st_ino
 
 
@@ -78,13 +83,18 @@ def _is_totalreclaw_file(real: str) -> bool:
         current = parent
 
 
-def import_path_refusal(file_path: object) -> Optional[str]:
+def import_path_refusal(
+    file_path: object, export_folder: bool = False
+) -> Optional[str]:
     """Why ``file_path`` must not be imported, or ``None``. Call it before the
     file is opened.
 
     ``~`` is expanded as the import adapters expand it. Files and folders are
     compared by identity, so another spelling of the same place does not pass.
     A path with nothing behind it passes: the adapter reports it.
+
+    With ``export_folder`` a folder passes if every ``conversations*.json`` in
+    it, the files the ChatGPT adapter reads, passes.
     """
     if not file_path:
         return None
@@ -104,6 +114,10 @@ def import_path_refusal(file_path: object) -> Optional[str]:
         path.startswith(_SYSTEM_FOLDERS)
         for path in (real, os.path.abspath(expanded))
     )
+    if not system and export_folder and stat.S_ISDIR(found.st_mode):
+        pattern = os.path.join(glob.escape(expanded), "conversations*.json")
+        refusals = map(import_path_refusal, glob.glob(pattern))
+        return next((refusal for refusal in refusals if refusal), None)
     if system or not stat.S_ISREG(found.st_mode):
         return NOT_A_FILE_MESSAGE
     return None

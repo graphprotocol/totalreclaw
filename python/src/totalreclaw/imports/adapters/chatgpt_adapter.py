@@ -168,7 +168,7 @@ class ChatGPTAdapter(BaseImportAdapter):
             return True
 
         if os.path.isdir(resolved):
-            paths = sorted(glob.glob(os.path.join(resolved, 'conversations*.json')))
+            paths = sorted(glob.glob(os.path.join(glob.escape(resolved), 'conversations*.json')))
             if not paths:
                 errors.append(
                     f'No conversations*.json found in directory {resolved}. '

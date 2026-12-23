@@ -1060,19 +1060,21 @@ def _spawn_background_import(state, engine, source, file_path, content, import_i
 
 
 def _refused_import_id(value: object) -> Optional[str]:
-    """The error reply for an import id that is not plain. No id is fine."""
+    """The error reply for an import id that is not plain. ``None`` and ""
+    are no id; 0, False, [] and {} are refused."""
     from totalreclaw.import_state import INVALID_IMPORT_ID_MESSAGE, is_plain_import_id
 
-    if not value or is_plain_import_id(value):
+    if value is None or value == "" or is_plain_import_id(value):
         return None
     return json.dumps({"error": INVALID_IMPORT_ID_MESSAGE})
 
 
-def _refused_file_path(file_path: object) -> Optional[str]:
+def _refused_file_path(file_path: object, source: str) -> Optional[str]:
     """The error reply for a file the import tools do not open."""
     from totalreclaw.imports.paths import import_path_refusal
 
-    refusal = import_path_refusal(file_path)
+    # A ChatGPT export can be an unpacked folder.
+    refusal = import_path_refusal(file_path, export_folder=source == "chatgpt")
     return json.dumps({"error": refusal}) if refusal else None
 
 
@@ -1088,7 +1090,7 @@ async def import_from(args: dict, state: "PluginState", **kwargs) -> str:
     content = args.get("content")
     dry_run = args.get("dry_run", False)
     resume_id = args.get("resume_id")
-    refused = _refused_import_id(resume_id) or _refused_file_path(file_path)
+    refused = _refused_import_id(resume_id) or _refused_file_path(file_path, source)
     if refused:
         return refused
     url = args.get("url")
@@ -1197,7 +1199,7 @@ async def import_batch(args: dict, state: "PluginState", **kwargs) -> str:
     offset = args.get("offset", 0)
     batch_size = args.get("batch_size", 25)
 
-    refused = _refused_import_id(args.get("import_id")) or _refused_file_path(file_path)
+    refused = _refused_import_id(args.get("import_id")) or _refused_file_path(file_path, source)
     if refused:
         return refused
 
@@ -1395,11 +1397,11 @@ async def import_abort(args: dict, state: "PluginState", **kwargs) -> str:
     from totalreclaw.import_state import read_import_state
 
     import_id = args.get("import_id")
-    if not import_id:
-        return json.dumps({"error": "import_id is required"})
     refused_id = _refused_import_id(import_id)
     if refused_id:
         return refused_id
+    if not import_id:
+        return json.dumps({"error": "import_id is required"})
 
     s = read_import_state(import_id)
     if not s:

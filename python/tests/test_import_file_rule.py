@@ -11,6 +11,7 @@ import pytest
 from totalreclaw.hermes import import_tools, tools
 from totalreclaw.hermes.state import PluginState
 from totalreclaw.import_engine import ImportEngine
+from totalreclaw.imports.paths import import_path_refusal
 
 REFUSED = "Import tools do not read files from the TotalReclaw folder."
 NOT_A_FILE = "Import tools read normal files only."
@@ -166,6 +167,77 @@ async def test_another_file_still_reaches_the_engine(tool, home, engine_calls):
     path = str(_file(home / "exports" / "credentials.json.export"))
     await _call(tool, file_path=path, dry_run=True)
     assert engine_calls == [path]
+
+
+def _no_inodes(monkeypatch) -> None:
+    """A file system that gives every file the inode 0."""
+    real = os.stat
+
+    def stat_without_inode(path, *args, **kwargs):
+        found = list(real(path, *args, **kwargs))
+        found[1] = 0
+        return os.stat_result(found)
+
+    monkeypatch.setattr(os, "stat", stat_without_inode)
+
+
+@pytest.mark.parametrize("case", ["in_the_folder", "symlink", "configured", "configured_copy"])
+def test_without_inodes_paths_are_compared(case, home, monkeypatch):
+    path = _case(case, home, monkeypatch)
+    other = str(_file(home / "exports" / "a.json"))
+    _no_inodes(monkeypatch)
+    assert import_path_refusal(path) == REFUSED
+    assert import_path_refusal(other) is None
+
+
+@pytest.mark.parametrize("tool", TOOLS)
+@pytest.mark.parametrize("folder", ["export", "export [1] *"])
+async def test_an_unpacked_chatgpt_export_folder_still_imports(
+    tool, folder, home, engine_calls
+):
+    path = home.parent / "out" / folder
+    _file(path / "conversations-000.json").write_text("[]")
+    await _call(tool, source="chatgpt", file_path=str(path), dry_run=True)
+    assert engine_calls == [str(path)]
+
+
+def test_the_adapter_reads_only_the_folder_it_was_given(home):
+    from totalreclaw.imports.adapters.chatgpt_adapter import ChatGPTAdapter
+
+    out = home.parent / "out"
+    _file(out / "a1" / "conversations.json").write_text("[]")
+    (out / "a[1]").mkdir()
+    documents, errors = ChatGPTAdapter()._read_export_documents(str(out / "a[1]"))
+    assert documents == [] and errors
+
+
+@pytest.mark.parametrize("tool", TOOLS)
+@pytest.mark.parametrize("member", ["symlink", "hard_link", "pipe", "folder"])
+async def test_every_file_of_a_folder_passes_the_rule(tool, member, home, engine_calls):
+    folder = home.parent / "out" / "export"
+    folder.mkdir()
+    inside = folder / "conversations-000.json"
+    stored = _file(home / ".totalreclaw" / "credentials.json")
+    if member == "symlink":
+        _link(os.symlink, stored, inside)
+    elif member == "hard_link":
+        _link(os.link, stored, inside)
+    elif member == "pipe":
+        if not hasattr(os, "mkfifo"):
+            pytest.skip("no pipes here")
+        os.mkfifo(inside)
+    else:
+        inside.mkdir()
+    answer = await _call(tool, source="chatgpt", file_path=str(folder))
+    assert answer in ({"error": REFUSED}, {"error": NOT_A_FILE})
+    assert engine_calls == []
+
+
+@pytest.mark.parametrize("tool", TOOLS)
+async def test_a_totalreclaw_folder_is_not_an_export_folder(tool, home, engine_calls):
+    path = str(home / ".totalreclaw")
+    assert await _call(tool, source="chatgpt", file_path=path) == {"error": REFUSED}
+    assert engine_calls == []
 
 
 @pytest.mark.parametrize("url", ["file://{}", "FILE://{}"])
