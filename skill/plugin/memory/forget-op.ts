@@ -9,7 +9,7 @@ import { copiesForgotten, ForgottenList, mayForget, type GuardCore } from '../fo
 import { RecentWrites, recordSubmittedPayloads } from '../forget/recent-writes.js';
 import { submitOutcome } from '../forget/submit-outcome.js';
 import { completeForget, createSerial, type SweepCore, type SweepCrypto, type VaultRow } from '../forget/sweep.js';
-import { RelayReadBlocked } from '../forget/shims.js';
+import { forgetNotFoundResponse, RelayReadBlocked } from '../forget/shims.js';
 import { ownPayloadId } from '../subgraph/fact-ids.js';
 import { PROTOBUF_VERSION_V4, type FactPayload } from '../subgraph/subgraph-store.js';
 
@@ -19,7 +19,7 @@ export interface ForgetOpDeps {
   core: SweepCore;
   crypto: SweepCrypto;
   /** One page of active rows after `afterId`, ordered by id. Throws on any error. */
-  readPage(afterId: string | null): Promise<VaultRow[]>;
+  readPage(afterId: string | null, size: number): Promise<VaultRow[]>;
   /** The row by payload id, active or not; `null` when there is none. Throws on any error. */
   lookup(id: string): Promise<{ isActive?: boolean; encryptedBlob?: string | null } | null>;
   /** One atomic UserOp. */
@@ -117,7 +117,7 @@ export function createForgetOp(shared?: ForgottenList, writes = recentWrites, li
     }
     const lookup = !found ? 'missing' : found.isActive === false ? 'inactive' : 'exists';
     if (lookup !== 'exists' && !mayForget(lookup, list, factId)) {
-      return { deleted: false, fact_id: factId, not_found: true, error: 'Memory not found' };
+      return JSON.parse(forgetNotFoundResponse(factId, lookup as 'missing' | 'inactive').content[0].text) as ForgetResult;
     }
     const result = await completeForget(
       {
@@ -160,8 +160,14 @@ export function createForgetOp(shared?: ForgottenList, writes = recentWrites, li
     } catch {
       return Promise.resolve({ deleted: false, error: "That is not one of this account's memory ids." });
     }
-    // Held from before the first await: no pin or retype copies the target meanwhile.
-    const release = writes.markRemoving(deps.owner, [factId]);
-    return oneAtATime(() => run(deps, factId, confirmToken)).finally(release);
+    return oneAtATime(async () => {
+      // Set when this forget starts, not while it waits for another one.
+      const release = writes.markRemoving(deps.owner, [factId]);
+      try {
+        return await run(deps, factId, confirmToken);
+      } finally {
+        release();
+      }
+    });
   };
 }

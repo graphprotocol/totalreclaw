@@ -158,7 +158,7 @@ tests.push(['a pin or retype lists what it wrote', async () => {
 
 tests.push(['the message hook counts the turn, the agent run does not', async () => {
   const source = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
-  assert.match(source, /'message_received',\s*async \(event: unknown, ctx: unknown\) => \{\s*pinConfirmations\.noteUserTurn\(\);/);
+  assert.match(source, /pinConfirmations\.noteUserTurn\(`\$\{channel\}\\n\$\{sender\}`\);/);
   assert.equal(source.match(/noteUserTurn/g)?.length, 1);
 }]);
 
@@ -193,6 +193,74 @@ tests.push(['a pin or retype does not write a forgotten text back', async () => 
   deps.encryptBlob!(JSON.stringify({ id: 'm', text: PIZZA, type: 'claim' }));
   await deps.submitBatch([]);
   assert.equal(sent, 1);
+}]);
+
+tests.push(['a yes counts only after a later message of the same speaker', async () => {
+  const v = vault();
+  const target = v.add(SCUBA, { pin_status: 'pinned' });
+  const forget = createForgetOp();
+  const realNow = Date.now;
+  let ahead = 0; // each step 10 s after the last one: a token needs 5
+  const later = async <T>(run: () => Promise<T>) => {
+    const offset = (ahead += 10_000);
+    Date.now = () => realNow() + offset;
+    try { return await run(); } finally { Date.now = realNow; }
+  };
+  pinConfirmations.noteUserTurn('chat\nalice');
+  const asked = await forget(v.deps, target);
+  pinConfirmations.noteUserTurn('chat\nbob');
+  const afterStranger = await later(() => forget(v.deps, target, asked.confirm_token));
+  assert.equal(afterStranger.confirmation_required, 'pinned_forget', JSON.stringify(afterStranger));
+  // The new token is still alice's question, not bob's.
+  pinConfirmations.noteUserTurn('chat\nbob');
+  const again = await later(() => forget(v.deps, target, afterStranger.confirm_token));
+  assert.equal(again.confirmation_required, 'pinned_forget', JSON.stringify(again));
+  assert.equal(v.sends.length, 0);
+  pinConfirmations.noteUserTurn('chat\nalice');
+  const out = await later(() => forget(v.deps, target, again.confirm_token));
+  assert.equal(out.deleted, true, JSON.stringify(out));
+}]);
+
+tests.push(['a page that fails is read again with fewer rows', async () => {
+  const v = vault();
+  const target = v.add(SCUBA);
+  const sizes: number[] = [];
+  const read = v.deps.readPage;
+  const out = await createForgetOp()({
+    ...v.deps,
+    readPage: async (after, size) => {
+      sizes.push(size);
+      if (size > 100) throw new Error('too heavy');
+      return read(after, size);
+    },
+  }, target);
+  assert.equal(out.deleted, true, JSON.stringify(out));
+  assert.deepEqual(sizes.slice(0, 2), [1000, 100]);
+}]);
+
+tests.push(['an unknown id is answered with what to do next', async () => {
+  const out = await createForgetOp()(vault().deps, randomUUID());
+  assert.match(String(out.next_step), /memory_search/);
+}]);
+
+tests.push(['the vault read asks for the page size it is given, with a time limit', async () => {
+  const original = globalThis.fetch;
+  let asked: { size?: number; signal?: unknown } = {};
+  globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+    asked = { size: JSON.parse(init!.body as string).variables.first, signal: init!.signal };
+    return new Response(JSON.stringify({ data: { facts: [] } }));
+  }) as typeof fetch;
+  try {
+    const { buildForgetDeps } = await import('./forget-deps.js');
+    await buildForgetDeps({
+      owner: OWNER, authKeyHex: 'a', encryptionKey: Buffer.alloc(32), dedupKey: Buffer.alloc(32),
+      lshHash: () => [],
+    }).readPage(null, 100);
+  } finally {
+    globalThis.fetch = original;
+  }
+  assert.equal(asked.size, 100);
+  assert.ok(asked.signal, 'no signal on the read');
 }]);
 
 let failed = 0;

@@ -3717,12 +3717,13 @@ const plugin = {
     api.on(
       'message_received',
       async (event: unknown, ctx: unknown) => {
-        pinConfirmations.noteUserTurn(); // before any check: web chat may have no sender
+        const evt = event as { from?: string } | undefined;
+        const c = ctx as { channelId?: string } | undefined;
+        const sender = String(evt?.from ?? '').trim();
+        const channel = String(c?.channelId ?? '').trim();
+        // Before any check: web chat may have no sender.
+        pinConfirmations.noteUserTurn(`${channel}\n${sender}`);
         try {
-          const evt = event as { from?: string } | undefined;
-          const c = ctx as { channelId?: string } | undefined;
-          const sender = (evt?.from ?? '').toString().trim();
-          const channel = (c?.channelId ?? '').toString().trim();
           if (!sender || !channel) return undefined;
           const trackerPath = resolveTrackerPath(CREDENTIALS_PATH);
           recordInboundUser(trackerPath, channel, sender);
