@@ -139,12 +139,10 @@ def test_store_failure_keeps_conversation_unrecorded_and_re_importable(monkeypat
     assert "X" in ist.load_imported_conversations("chatgpt")
 
 
-# ── (b) multi-chunk: one sibling stores, sibling's store fails ⇒ recorded ──────
-def test_partial_store_failure_records_conversation_if_sibling_stored(monkeypatch):
-    """#466 dup guard, now store-derived: conversation A spans 2 facts. The
-    combined batch store raises (one fact rejects), halves, and the GOOD half
-    stores while the bad half errors. A stored ≥1 fact ⇒ recorded (so re-import
-    skips it) — even though a sibling fact's store failed."""
+# ── (b) multi-chunk: one sibling stores, sibling's store fails ⇒ open (#1064) ──
+def test_partial_store_failure_leaves_conversation_open_without_duplicates(monkeypatch):
+    """One part stores, the other is refused. The conversation stays open; the
+    next run skips the stored part (the #466 dup guard) and stores the other."""
     _install_fake_embedding(monkeypatch)
     # a0 stores cleanly; a1's fact carries the marker the fake store raises on.
     chunks = [
@@ -156,9 +154,19 @@ def test_partial_store_failure_records_conversation_if_sibling_stored(monkeypatc
     engine = ImportEngine(client=client, llm_extract=_extractor())
     result = asyncio.run(engine.process_batch(source="chatgpt", content="x"))
 
-    assert result.facts_stored >= 1          # the good sibling durably stored
-    assert result.errors                     # the bad sibling's failure surfaced
-    # A recorded because ≥1 fact stored — re-import must skip it (no dups).
+    assert result.facts_stored == 1
+    assert result.facts_not_stored == 1
+    assert result.errors
+    assert "A" not in ist.load_imported_conversations("chatgpt")
+
+    client.fail_texts = []
+    result2 = asyncio.run(
+        ImportEngine(client=client, llm_extract=_extractor()).process_batch(
+            source="chatgpt", content="x",
+        )
+    )
+    assert result2.chunks_already_imported == 1
+    assert result2.facts_stored == 1
     assert "A" in ist.load_imported_conversations("chatgpt")
 
 
