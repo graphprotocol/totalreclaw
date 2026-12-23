@@ -136,6 +136,20 @@ class BatchImportResult:
     # numbers: facts_stored ≈ facts_extracted + derived_facts − dups_skipped.
     derived_facts: int = 0
     smart_import: Optional[dict] = None
+    # #1064: what is left of this batch. ``chunks_open``: parts not extracted or
+    # not fully stored. ``facts_not_stored``: extracted facts that are not in the
+    # vault. ``not_finished`` says both, and why, for the user.
+    chunks_open: int = 0
+    facts_not_stored: int = 0
+    quota_exceeded: bool = False
+    not_finished: Optional[str] = None
+    open_reasons: list = field(default_factory=list)
+    chunks_already_imported: int = 0
+    # Extracted memories the sensitive-data check left out (not in
+    # ``dups_skipped``), per category, and the sentence for the user.
+    sensitive_left_out: int = 0
+    sensitive_categories: dict = field(default_factory=dict)
+    left_out_note: str = ""
     # Per-chunk "0 facts" diagnostics (issue #389 follow-up): one
     # ``{index, title, reason}`` dict per chunk that produced 0 storable facts
     # (excluding triage-skips and exceptions, which have their own reporting).
