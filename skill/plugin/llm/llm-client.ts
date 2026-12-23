@@ -985,6 +985,26 @@ export class LLMTruncatedError extends Error {
 }
 
 /**
+ * For a reply without a stop reason: it starts like JSON and ends inside it.
+ */
+function endsInsideJson(content: string | null | undefined): boolean {
+  const text = (content ?? '').replace(/^\s*```(?:json)?/i, '').trimStart();
+  if (!text.startsWith('{') && !text.startsWith('[')) return false;
+  let depth = 0;
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      if (c === '\\') i++;
+      else if (c === '"') inString = false;
+    } else if (c === '"') inString = true;
+    else if (c === '{' || c === '[') depth++;
+    else if ((c === '}' || c === ']') && --depth === 0) return false;
+  }
+  return true;
+}
+
+/**
  * Call the LLM chat completion endpoint.
  *
  * Supports both OpenAI-compatible format and Anthropic Messages API,
@@ -1097,9 +1117,9 @@ export async function chatCompletion(
       // before the retry below.
       const down = timedOut || (parseHttpStatus(msg) ?? 0) >= 500;
       if (activeConfig.model !== config.model) {
-        // The primary is down too: go back at once. Anything else (a 429, a
-        // refused request) is retried on the primary like any call.
-        if (down) {
+        // The primary is down or refuses (401, 403, 404, model not found): go
+        // back at once. A rate limit keeps the switch and ends the call.
+        if (down || !isRetryable(msg)) {
           logger?.warn?.(`chatCompletion: ${activeConfig.model} failed as well; back to ${config.model}`);
           config.switchedUntil = 0;
           activeConfig.model = config.model;
@@ -1109,6 +1129,8 @@ export async function chatCompletion(
             attempt--;
             continue;
           }
+        } else {
+          throw new LLMUpstreamOutageError(`LLM upstream outage: ${msg.slice(0, 200)}`, attempt, lastStatus, err);
         }
       } else if (
         options?.switchOnOutage &&
@@ -1438,14 +1460,19 @@ async function chatCompletionOpenAI(
     }
 
     let json = (await res.json()) as ChatCompletionResponse;
-    if (isClaudeViaOpenAIFormat(config.model) && json.choices?.[0]?.finish_reason === 'length') {
+    const cutOff = (reply: ChatCompletionResponse): boolean => {
+      const choice = reply.choices?.[0];
+      return choice?.finish_reason ? choice.finish_reason === 'length' : endsInsideJson(choice?.message?.content);
+    };
+    if (cutOff(json)) {
       // Never the same request again: once with twice the limit (#917).
       body.max_completion_tokens = (body.max_completion_tokens as number) * 2;
       const retry = await post().catch(() => null);
       const second = retry?.ok ? ((await retry.json().catch(() => null)) as ChatCompletionResponse | null) : null;
-      if (second?.choices?.[0]?.finish_reason) json = second;
+      // Only an answer with a stop reason, or a whole one, replaces the cut-off one.
+      if (second?.choices?.[0]?.finish_reason || (second?.choices?.[0]?.message?.content && !cutOff(second))) json = second;
     }
-    if (isClaudeViaOpenAIFormat(config.model) && json.choices?.[0]?.finish_reason === 'length') {
+    if (cutOff(json)) {
       throw new LLMTruncatedError(config.model, body.max_completion_tokens as number, 'length');
     }
     const content = json.choices?.[0]?.message?.content ?? null;
@@ -1551,15 +1578,19 @@ async function chatCompletionAnthropic(
     let json = (await res.json()) as AnthropicMessagesResponse;
     // A cut-off reply: never the same request again. Once with twice the limit;
     // a model that refuses that leaves the reply cut off (#917).
-    if (json.stop_reason === 'max_tokens') {
+    const cutOff = (reply: AnthropicMessagesResponse): boolean =>
+      reply.stop_reason
+        ? reply.stop_reason === 'max_tokens'
+        : endsInsideJson(reply.content?.find((block) => block.type === 'text')?.text);
+    if (cutOff(json)) {
       body.max_tokens = (body.max_tokens as number) * 2;
       const retry = await post().catch(() => null);
-      // Only an answer with a stop reason replaces the cut-off one.
+      // Only an answer with a stop reason, or a whole one, replaces the cut-off one.
       const second = retry?.ok ? ((await retry.json().catch(() => null)) as AnthropicMessagesResponse | null) : null;
-      if (second?.stop_reason) json = second;
+      if (second?.stop_reason || (second?.content?.some((block) => block.text) && !cutOff(second))) json = second;
     }
-    if (json.stop_reason === 'max_tokens' || json.stop_reason === 'model_context_window_exceeded') {
-      throw new LLMTruncatedError(config.model, body.max_tokens as number, json.stop_reason);
+    if (cutOff(json) || json.stop_reason === 'model_context_window_exceeded') {
+      throw new LLMTruncatedError(config.model, body.max_tokens as number, json.stop_reason ?? 'no stop reason');
     }
     if (json.stop_reason === 'refusal') warn('LLM reply ended with stop_reason=refusal');
     const textBlock = json.content?.find((block) => block.type === 'text');

@@ -115,6 +115,8 @@ export interface TrajectoryPollerDeps {
 
   /** True when an import is mid-flight — skip to avoid re-import loops. */
   isImportActive: () => boolean;
+  /** False: nothing is read and the saved positions are not touched. */
+  hasModel?: () => boolean;
 
   /** Number of conversation turns between extraction passes. */
   getExtractInterval: () => number;
@@ -329,10 +331,12 @@ export function startTrajectoryPoller(
       await deps.ensureInitialized();
       if (deps.isPairingPending()) return;
       if (deps.isImportActive()) return;
+      if (deps.hasModel?.() === false) return;
 
       const state = loadState(stateFile, deps.logger);
       const files = findTrajectoryFiles();
-      const first = firstScan;
+      // Without any saved position (a new install, a lost state file).
+      const first = firstScan && Object.keys(state).length === 0;
       firstScan = false;
       if (files.length === 0) return;
 

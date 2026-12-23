@@ -432,6 +432,19 @@ async function runTests(): Promise<void> {
     });
   }
 
+  // Without a model the poller does not run and does not touch the state file.
+  {
+    const home = path.join(TMP, 'home-nomodel');
+    writeTrajectoryFile(home, 'sess-nomodel', [['user 1', 'a'], ['user 2', 'b']]);
+    const stateFile = path.join(home, '.totalreclaw', 'extract-state.json');
+    fs.mkdirSync(path.dirname(stateFile), { recursive: true });
+    fs.writeFileSync(stateFile, '{}');
+    await withPoller(home, { hasModel: () => false }, async (h, calls) => {
+      await h.pollOnce();
+      assertEq([calls.extraction, fs.readFileSync(stateFile, 'utf-8')], [0, '{}'], 'no model: nothing read, state untouched');
+    });
+  }
+
   // At most 5 parts in one poll; a skipped old file is logged once.
   {
     const home = path.join(TMP, 'home-cap');

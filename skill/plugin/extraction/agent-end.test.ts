@@ -29,7 +29,7 @@ Object.assign(process.env, {
 /** What the extraction model does, and the prompts it got. */
 /** The two forms in which the relay refuses a write. */
 let refusal: 'http' | 'rpc' = 'http';
-let model: 'empty' | 'fact' | 'down' | 'cut' = 'empty';
+let model: 'empty' | 'fact' | 'down' | 'cut' | 'unfinished' = 'empty';
 let prompts: string[] = [];
 /** Set to hold the next model call until it is called. */
 let hold: ((release: () => void) => void) | null = null;
@@ -52,6 +52,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     }
     if (gate && prompts.at(-1)!.includes(gate.text)) await gate.open;
     if (model === 'down') return json({}, 401);
+    if (model === 'unfinished') return json({ choices: [{ message: { content: '{"topics":["a}"],"facts":[' } }] });
     if (model === 'cut') return json({ choices: [{ message: { content: '{"topics":[' }, finish_reason: 'length' }] });
     return json({ choices: [{ message: { content: model === 'fact' ? FACT : '{"topics":[],"facts":[]}' } }] });
   }
@@ -100,8 +101,7 @@ plugin.register({
     agents: { defaults: { model: { primary: 'zai/glm-5.1' } } },
     models: { providers: { zai: { apiKey: 'test-key', baseUrl: 'http://llm.test', models: [{ id: 'glm-5.1' }] } } },
   },
-  // A Claude model by name: only there is a cut-off OpenAI-format reply told apart (#917).
-  pluginConfig: { extraction: { model: 'glm-claude-test' } },
+  pluginConfig: {},
   registerTool: noop, registerService: noop, registerCommand: noop, registerHttpRoute: noop, registerCli: noop,
   on: (name: string, fn: (event: unknown, ctx: unknown) => Promise<unknown>) => { hooks.set(name, fn); },
 } as unknown as Parameters<typeof plugin.register>[0]);
@@ -325,6 +325,13 @@ prompts = [];
 await hooks.get('before_compaction')!({ messages: [...pair] }, { sessionKey: 'pair' });
 assert(parts().every((p) => [...p.matchAll(/\b(w\d) is what/g)].every((m) => p.includes(`reply to ${m[1]} `))), `every prompt in a part has its reply (${parts().map((p) => tags([p])).join(' / ')})`);
 
+// The same without a stop reason: the reply starts like JSON and does not end.
+await turn('silent', 's0');
+model = 'unfinished';
+lines.length = 0;
+for (let i = 1; i <= 2; i++) await turn('silent', `t${i}`);
+assert(lines.filter((l) => /giving up on .* after 2 tries, reason=cut_off/.test(l)).length === 1, 'no stop reason, unfinished JSON: cut off');
+
 // A used-up allowance: the model is not called.
 model = 'fact';
 assert((await turn('quota', 'q1')).length > 0, 'the write that meets the limit');
@@ -353,6 +360,21 @@ for (let i = 1; i <= 7; i++) {
   await turn('refused', `z${i}`);
 }
 assert(!lines.some((l) => l.includes('giving up')) && tags(prompts).startsWith('z1,'), `seven refusals: nothing is given up (${tags(prompts)})`);
+Date.now = realNow;
+
+// Without a model nothing is read and nothing counts as read.
+const { initLLMClient } = await import('../llm/llm-client.js');
+model = 'empty';
+// Past the used-up allowance of the tests above.
+Date.now = () => realNow() + 30 * 61 * 60 * 1000;
+await turn('nomodel', 'f0');
+initLLMClient({ pluginConfig: { extraction: { enabled: false } } });
+lines.length = 0;
+await turn('nomodel', 'f1');
+await hooks.get('before_compaction')!({ messages: [...history.get('nomodel')!] }, { sessionKey: 'nomodel' });
+assert(prompts.length === 0 && lines.some((l) => l.includes('agent_end: no model')) && lines.some((l) => l.includes('before_compaction: no model')), 'no model: nothing is read');
+initLLMClient({ primaryModel: 'zai/glm-5.1', openclawProviders: { zai: { apiKey: 'test-key', baseUrl: 'http://llm.test', models: [{ id: 'glm-5.1' }] } } } as Parameters<typeof initLLMClient>[0]);
+assert(tags(await turn('nomodel', 'f2')) === 'f1,f2', `what came without a model is read with one (${tags(prompts)})`);
 Date.now = realNow;
 
 fs.rmSync(home, { recursive: true, force: true });

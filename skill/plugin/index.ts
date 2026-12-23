@@ -374,6 +374,11 @@ async function extractUnread(
   // The host hands over its live array and does not wait: what arrives while
   // this runs must not count as read.
   history = [...history];
+  // Without a model nothing is read, so no mark may move.
+  if (!resolveLLMConfig()) {
+    logger.info(`${hook}: no model for extraction; nothing read`);
+    return [];
+  }
   // An extraction of this session that is still running moves the mark first.
   await extractionGate.idle(session);
   const unread = sessionMarks.pending(session, history);
@@ -3078,6 +3083,7 @@ const plugin = {
           ensureInitialized: () => ensureInitialized(api.logger),
           isPairingPending: () => needsSetup,
           isImportActive: () => isImportInProgress(),
+          hasModel: () => resolveLLMConfig() !== null,
           getExtractInterval,
           getMaxFactsPerExtraction,
           isDedupEnabled: isLlmDedupEnabled,
@@ -4470,6 +4476,11 @@ const plugin = {
               sessionMarks.pending(session, evt.messages!);
               if (quotaUsedUp()) {
                 api.logger.info('agent_end: monthly allowance used up; not extracting');
+                cycleDone();
+                return;
+              }
+              if (!resolveLLMConfig()) {
+                api.logger.info('agent_end: no model for extraction; not read');
                 cycleDone();
                 return;
               }
