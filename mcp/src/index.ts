@@ -1096,6 +1096,7 @@ async function handleRememberSubgraph(
   // so everything arriving here is an explicit tool call.
   const allowSensitive = parseAllowSensitive(input?.allow_sensitive);
   const confirmToken = input?.confirm_token;
+  const passedSensitive = new Set<string>();
   const blockedResults: Array<{ index: number; result: Record<string, unknown> }> = [];
   const screenedItems: typeof textsToStore = [];
   // #934: what this process forgot must not come back. The explicit path asks
@@ -1119,7 +1120,7 @@ async function handleRememberSubgraph(
       }
       forgetState.set(item, verdict);
     }
-    const screened = screenExplicit(item, allowSensitive, confirmToken, confirmations, true);
+    const screened = screenExplicit(item, allowSensitive, confirmToken, confirmations, true, passedSensitive);
     if (screened.notice) {
       blockedResults.push({ index: itemIndex, result: { success: false, fact_id: '', action: 'skipped', ...screened.notice } });
     } else {
@@ -1606,6 +1607,8 @@ async function handleRememberSubgraph(
         ),
     });
     if (out) {
+      // Sent without a clear answer: it may be stored, so a kept yes is used up.
+      for (const g of out.unknown) sensitiveStored(g.item);
       // The whole call refused for the quota: the same answer as for one operation.
       if (out.batches.length === 0) rethrowIfQuota(out.error);
       const report = reportBatches({ out, meta: metaOf, index: inputIndex, notWritten });
@@ -1637,6 +1640,9 @@ async function handleRememberSubgraph(
     batchError = message;
     opts.onWriteFailure?.(writeFailure(error));
     const status = submitOutcome(error) === 'refused' ? 'not_stored' : 'unconfirmed';
+    if (status === 'unconfirmed') {
+      for (const g of factGroups) sensitiveStored(g.item);
+    }
     for (const meta of pendingFactMeta) {
       const index = factGroups.find((g) => g.factId === meta.factId)?.item.position;
       results.push({ success: false, fact_id: meta.factId, tx_hash: undefined, status, index, error: message });

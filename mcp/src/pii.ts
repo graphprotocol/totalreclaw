@@ -281,7 +281,8 @@ export function sensitiveBlockNotice(d: PiiDecision, confirmToken?: string): Sen
  * when the write may proceed. `allowSensitive` overrides a block only with a
  * valid `confirmToken`. The token covers the blocked fields: a harmless one can
  * change. With `keepAnswer`, a confirmed value passes again until
- * `sensitiveStored` is called for it.
+ * `sensitiveStored` is called for it. `usedInCall` holds what one call already
+ * passed: the same value a second time in that call asks again.
  */
 export function screenExplicit(
   memory: string | MemoryFields,
@@ -289,22 +290,27 @@ export function screenExplicit(
   confirmToken?: unknown,
   store: ConfirmationStore = confirmations,
   keepAnswer = false,
+  usedInCall?: Set<string>,
 ): { decision: PiiDecision; notice: SensitiveBlockNotice | null } {
   const m = typeof memory === 'string' ? { text: memory } : memory;
   const { decision, blocked } = checkFields(m);
   if (blocked.length > 0) {
     const text = blocked.map((b) => b.field).join('\n');
     const names = blocked.map((b) => b.name);
+    const key = `${decision.category}\n${text}`;
+    const again = usedInCall?.has(key) === true;
     try {
-      if (allowSensitive && keepAnswer && store.isKept(decision.category, text)) {
+      if (allowSensitive && !again && keepAnswer && store.isKept(decision.category, text)) {
+        usedInCall?.add(key);
         console.error(`[pii] remember storing sensitive text on an earlier confirmation (category=${decision.category})`);
         return { decision, notice: null };
       }
-      if (allowSensitive) {
+      if (allowSensitive && !again) {
         const reason = store.redeem(confirmToken, decision.category, text);
         if (reason === null) {
           console.error(`[pii] remember storing sensitive text on explicit request (category=${decision.category})`);
           if (keepAnswer) store.keep(decision.category, text);
+          usedInCall?.add(key);
           return { decision, notice: null };
         }
         console.error(`[pii] remember blocked: allow_sensitive without a valid confirmation (reason=${reason}, category=${decision.category})`);

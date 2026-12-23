@@ -351,7 +351,7 @@ describe('every stored field is checked, not only the text', () => {
 
   test('the managed handler checks the whole item', () => {
     const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.ts'), 'utf-8');
-    expect(src).toContain('screenExplicit(item, allowSensitive, confirmToken, confirmations, true)');
+    expect(src).toContain('screenExplicit(item, allowSensitive, confirmToken, confirmations, true, passedSensitive)');
   });
 });
 
