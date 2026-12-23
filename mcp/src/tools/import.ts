@@ -83,7 +83,7 @@ function parseJsonContent(content: string): { facts: ParsedFact[]; errors: strin
   try {
     const parsedJson = JSON.parse(content);
 
-    const factArray = Array.isArray(parsedJson) ? parsedJson : parsedJson.facts;
+    const factArray = Array.isArray(parsedJson) ? parsedJson : parsedJson?.facts;
     if (!Array.isArray(factArray)) {
       errors.push('JSON must contain a facts array');
       return { facts, errors };
@@ -91,7 +91,7 @@ function parseJsonContent(content: string): { facts: ParsedFact[]; errors: strin
 
     for (let i = 0; i < factArray.length; i++) {
       const item = factArray[i];
-      if (!item.text || typeof item.text !== 'string') {
+      if (!item?.text || typeof item.text !== 'string') {
         errors.push(`Fact ${i}: missing or invalid text field`);
         continue;
       }

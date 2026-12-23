@@ -290,7 +290,7 @@ export function removalFailure(error: unknown, quotaMessage: () => string): stri
   return `An older memory that was to be removed with this write may still be there. ${causeOf(error, quotaMessage, true)}`;
 }
 
-const UNCONFIRMED_TEXT = 'May be stored; check with totalreclaw_recall before you save it again.';
+export const UNCONFIRMED_TEXT = 'May be stored; check with totalreclaw_recall before you save it again.';
 
 /**
  * What a call says when not every fact is stored: the fields of the answer, and

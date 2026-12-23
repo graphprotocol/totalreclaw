@@ -136,10 +136,19 @@ test('after a write that was not stored, the yes still holds', async () => {
   expect(await remember({ fact: card, allow_sensitive: true })).toMatchObject({ action: 'created' });
 });
 
-test('one yes stores the same value once in one call', async () => {
+test('an exact repeat in one call is one fact, and one yes stores it', async () => {
   const card = { text: 'My card is 4012 8888 8888 1881' };
   const asked = await remember({ facts: [card, card] });
-  const out = await remember({ facts: [card, card], allow_sensitive: true, confirm_token: asked.results[0].confirm_token });
+  expect(asked).toMatchObject({ blocked: 'sensitive' });
+  const out = await remember({ facts: [card, card], allow_sensitive: true, confirm_token: asked.confirm_token });
+  expect(out).toMatchObject({ action: 'created' });
+  expect(mockSubmit).toHaveBeenCalledTimes(1);
+});
+
+test('a yes for one value of a call stores that one only', async () => {
+  const facts = [{ text: 'My card is 4222 2222 2222 2' }, { text: 'My card is 3530 1113 3330 0000' }];
+  const asked = await remember({ facts });
+  const out = await remember({ facts, allow_sensitive: true, confirm_token: asked.results[0].confirm_token });
   expect(out.results[0]).toMatchObject({ action: 'created' });
   expect(out.results[1]).toMatchObject({ success: false, blocked: 'sensitive' });
   expect(out.complete).toBe(false);
@@ -175,5 +184,7 @@ test('an account change forgets every yes and every token', async () => {
   expect(store.redeem(token, 'payment_card', card)).toBe('unknown_token');
   const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.ts'), 'utf-8');
   const reset = source.slice(source.indexOf('function resetPerAccountState('));
-  expect(reset.slice(0, reset.indexOf('\n}'))).toContain('confirmations.clear();');
+  for (const store of ['confirmations', 'pinConfirmations', 'forgottenConfirmations']) {
+    expect(reset.slice(0, reset.indexOf('\n}'))).toContain(` ${store}.clear();`);
+  }
 });

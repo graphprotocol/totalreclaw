@@ -473,6 +473,72 @@ describe('trajectory poller stores only allow verdicts', () => {
   });
 });
 
+describe('follow-up of the debrief check', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { handleDebrief } = require('../src/tools/debrief') as typeof import('../src/tools/debrief');
+  const later = () => advanceClock(pii.CONFIRM_TOKEN_MIN_AGE_MS + 1000);
+  const narrative = 'User reset the door PIN code';
+
+  test('a value split over the narrative and a list entry asks, and stores after the confirmation', () => {
+    const store = new pii.ConfirmationStore();
+    const metadata = { key_outcomes: ['4821'], lessons: ['test first'] };
+    const first = pii.screenDebrief(narrative, metadata, false, undefined, store).notice!;
+    expect(first).toMatchObject({ blocked: 'sensitive', category: 'password' });
+    expect(first.next_step).toContain('Sensitive part: text and list entries together.');
+    later();
+    expect(pii.screenDebrief(narrative, metadata, true, first.confirm_token, store)).toMatchObject({
+      notice: null,
+      metadata,
+    });
+    // Without the entry the narrative is stored.
+    expect(pii.screenDebrief(narrative, { lessons: ['test first'] }, false).notice).toBeNull();
+  });
+
+  test('a value split over two lists asks', () => {
+    const metadata = { key_outcomes: ['the PIN code'], lessons: ['4821'] };
+    expect(pii.screenDebrief('Planned the trip.', metadata, false).notice)
+      .toMatchObject({ blocked: 'sensitive', category: 'password' });
+  });
+
+  test('a filter that fails on the text read together with the entries is reported', () => {
+    pii._setPiiFilterForTests((text) => {
+      if (text.includes('alpha') && text.includes('beta')) throw new Error('no filter');
+      return JSON.stringify({ decision: 'allow' });
+    });
+    // Each part passes alone: the narrative with an entry, two entries of one list, two lists.
+    expect(pii.screenDebrief('alpha', { lessons: ['beta'] }, false).failed).toBe(true);
+    expect(pii.screenDebrief('Planned.', { lessons: ['alpha', 'beta'] }, false).failed).toBe(true);
+    expect(pii.screenDebrief('Planned.', { lessons: ['alpha'], open_threads: ['beta'] }, false).failed).toBe(true);
+    pii._setPiiFilterForTests(null);
+  });
+
+  test('the text read together with the entries is checked once', () => {
+    let joined = 0;
+    pii._setPiiFilterForTests((text) => {
+      if (!(text.includes('alpha') && text.includes('beta'))) return JSON.stringify({ decision: 'allow' });
+      // A second run would fail, and a failed run does not block.
+      if (joined++ > 0) throw new Error('no filter');
+      return JSON.stringify({ decision: 'block', category: 'password' });
+    });
+    expect(pii.screenDebrief('alpha', { lessons: ['beta'] }, false).notice).toMatchObject({ blocked: 'sensitive' });
+    expect(joined).toBe(1);
+    pii._setPiiFilterForTests(null);
+  });
+
+  test('a filter that fails on a list is reported, so no half summary is stored', () => {
+    pii._setPiiFilterForTests((text) => {
+      if (text.includes('boom')) throw new Error('no filter');
+      return JSON.stringify({ decision: 'allow' });
+    });
+    expect(pii.screenDebrief('Planned the trip.', { lessons: ['boom'] }, false).failed).toBe(true);
+    expect(pii.screenDebrief('Planned the trip.', { lessons: ['a', 'boom'] }, false).failed).toBe(true);
+    expect(pii.screenDebrief('Planned the trip.', { lessons: ['book'] }, false).failed).toBe(false);
+    // No lists: the text is stored, as an explicit memory is.
+    expect(pii.screenDebrief('boom', {}, false)).toMatchObject({ notice: null, failed: false });
+    pii._setPiiFilterForTests(null);
+  });
+});
+
 // A pinned `replaces` asks its own question after the sensitive one.
 test('a confirmed sensitive value passes again when nothing was sent', () => {
   let now = 0;
@@ -585,19 +651,4 @@ describe('follow-up of the debrief check', () => {
     expect(pii.screenDebrief('boom', {}, false)).toMatchObject({ notice: null, failed: false });
     pii._setPiiFilterForTests(null);
   });
-});
-
-// A pinned `replaces` asks its own question after the sensitive one.
-test('a confirmed value that was not sent passes again, and a sent one asks again', () => {
-  let now = 0;
-  const store = new pii.ConfirmationStore(() => now);
-  const memory = { text: 'User card 4111 1111 1111 1111' };
-  const screen = (token?: unknown, keep = true) => pii.screenExplicit(memory, true, token, store, keep);
-  const asked = screen().notice;
-  now += pii.CONFIRM_TOKEN_MIN_AGE_MS;
-  const used = screen(asked!.confirm_token);
-  expect(used.notice).toBeNull();
-  used.putBack!(); // the call ended before the send
-  expect(screen('the token of the pinned question').notice).toBeNull(); // taken, not put back: sent
-  expect(screen('the token of the pinned question').notice).not.toBeNull();
 });

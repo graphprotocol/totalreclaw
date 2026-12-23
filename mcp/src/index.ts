@@ -144,13 +144,14 @@ import {
   blobIsPinned,
 } from './claims-helper.js';
 import { blockedDebriefItem, parseAllowSensitive, screenDebrief, screenExplicit, confirmations } from './pii.js';
-import { ForgottenGate, ForgottenList, checkWrite, mayForget, mustDrop } from './forget/guard.js';
-import { batchFailure, isForgotten, prepareSummary, removalFailure, reportBatches, sendFactGroups, submitRewrite, writeFailure, type FactGroup, type FactResult, type SummaryDeps, type WriteFailure } from './forget/write-path.js';
+import { ForgottenGate, ForgottenList, checkWrite, forgottenConfirmations, mayForget, mustDrop } from './forget/guard.js';
+import { batchFailure, isForgotten, prepareSummary, removalFailure, reportBatches, sendFactGroups, submitRewrite, UNCONFIRMED_TEXT, writeFailure, type FactGroup, type FactResult, type SummaryDeps, type WriteFailure } from './forget/write-path.js';
 
 const FACT_TOO_LARGE = 'This fact is too long to store. Split it into shorter facts and save those.';
 const WRITE_NOT_ACCEPTED = 'The write was not accepted, so nothing was stored.';
 import { completeForget, createSerial, type SweepCore } from './forget/sweep.js';
 import { submitOutcome } from './forget/submit-outcome.js';
+import { pinConfirmations } from './pin-confirm.js';
 import { removeDecisionRows, sealDecisionLog } from './decision-log.js';
 import { cosineSimilarity } from './subgraph/reranker.js';
 import { mergeBlockedResults } from './blocked-results.js';
@@ -351,6 +352,8 @@ function resetPerAccountState(): void {
   forgottenList.clear();
   forgottenGate.clear();
   confirmations.clear();
+  pinConfirmations.clear();
+  forgottenConfirmations.clear();
   billingCache = null;
   billingFetchInProgress = false;
   resetLastBillingResponse();
@@ -529,10 +532,18 @@ const DATA_EDGE_REFRESH_RETRY = { attempts: 1, timeoutMs: 8000, backoffMs: [] as
  * since startup), re-read the address once and retry the same payloads on it.
  */
 function submitBatchForState(state: SubgraphState, payloads: Buffer[], beforeSend?: () => void) {
+  let sent = false;
   return submitWithDataEdgeRefresh({
     state,
     buildConfig: () => writeConfigFor(state),
-    submit: (config) => submitFactBatchOnChain(payloads, { ...config, beforeSend }),
+    submit: (config) => submitFactBatchOnChain(payloads, {
+      ...config,
+      beforeSend: () => {
+        sent = true;
+        beforeSend?.();
+      },
+    }),
+    sent: () => sent,
     refetch: () => lookupChainConfig(state, 'DataEdge re-read: ', DATA_EDGE_REFRESH_RETRY),
     envOverride: () => process.env.TOTALRECLAW_DATA_EDGE_ADDRESS,
   });
@@ -1093,6 +1104,14 @@ async function rememberSubgraph(
       force: normalizeForce(input?.force),
       replaces: normalizeReplaces(input?.replaces),
     });
+  }
+
+  // An exact repeat is one fact: two copies would ask for a yes without end.
+  const seen = new Set<string>();
+  for (let i = 0; i < textsToStore.length; i++) {
+    const key = JSON.stringify({ ...textsToStore[i], position: 0 });
+    if (seen.has(key)) textsToStore.splice(i--, 1);
+    else seen.add(key);
   }
 
   if (textsToStore.length === 0) {
@@ -1771,6 +1790,7 @@ async function handleDebriefSubgraph(
     const forgottenReply = () => ({
       content: [{ type: 'text', text: JSON.stringify({ success: true, stored: 0, skipped_forgotten: 1, crystal: true }) }],
     });
+    let sending: string | undefined; // the id of a summary that may have left
     try {
       // #934: a new summary loses the sentences about what was forgotten.
       const prepared = await prepareSummary(
@@ -1794,6 +1814,7 @@ async function handleDebriefSubgraph(
         mustDrop(forgetCore(), { text, embedding, summaryBlob: blob }, forgottenList.entries());
 
       if (forgotten()) return forgottenReply();
+      sending = factId;
       const batchResult = await sendTracked(state, [factPayload], undefined, { blocked: forgotten });
       console.error(`Crystal debrief stored (tx=${batchResult.txHash.slice(0, 10)}...)`);
       return {
@@ -1805,6 +1826,9 @@ async function handleDebriefSubgraph(
       rethrowIfQuota(error);
       const message = shortErrorMessage(error);
       logWriteError('Crystal debrief failed', error);
+      if (sending && submitOutcome(error) === 'unknown') {
+        return { content: [{ type: 'text', text: JSON.stringify({ success: false, status: 'unconfirmed', stored: 0, fact_id: sending, error: UNCONFIRMED_TEXT }) }] };
+      }
       return { content: [{ type: 'text', text: JSON.stringify({ success: false, error: message }) }] };
     }
   }
@@ -1833,7 +1857,7 @@ async function handleDebriefSubgraph(
   // #934: items left out because they are about something this process forgot.
   let skippedForgotten = 0;
 
-  const results: Array<{ success: boolean; fact_id: string; index?: number; tx_hash?: string; error?: string }> = [];
+  const results: Array<{ success: boolean; fact_id: string; index?: number; tx_hash?: string; error?: string; status?: 'unconfirmed' }> = [];
   let batchError: string | undefined;
 
   for (const item of validated) {
@@ -1861,7 +1885,7 @@ async function handleDebriefSubgraph(
       pendingRecords.push(payload);
       pendingFactMeta.push({ factId: payload.id, text, embedding, blob });
     } catch (error) {
-      console.error(`Failed to prepare debrief item: ${error instanceof Error ? error.message : String(error)}`);
+      console.error(`Failed to prepare debrief item (${error instanceof Error ? error.name : 'error'})`);
       // The place of the item in `facts`, as for a sensitive one. No error text:
       // it can quote the item.
       const index = factsInput.findIndex((s) => String((s as { text?: unknown } | null)?.text).startsWith(item.text));
@@ -1871,6 +1895,7 @@ async function handleDebriefSubgraph(
 
   const items = pendingFactMeta.map((meta, i) => ({ meta, payload: pendingPayloads[i], record: pendingRecords[i] }));
   const unsent = new Set(items);
+  let sending = false;
   try {
     // Checked right before each send: a forget may run while it is prepared.
     const out = await sendUnblocked({
@@ -1882,8 +1907,10 @@ async function handleDebriefSubgraph(
         unsent.delete(item);
         skippedForgotten++;
       },
-      send: (kept, blocked) =>
-        sendTracked(state, kept.map((k) => k.record), kept.map((k) => k.payload), { blocked }),
+      send: (kept, blocked) => {
+        sending = true;
+        return sendTracked(state, kept.map((k) => k.record), kept.map((k) => k.payload), { blocked });
+      },
     });
     if (out) {
       const batchResult = out.result;
@@ -1894,9 +1921,10 @@ async function handleDebriefSubgraph(
     }
   } catch (error) {
     rethrowIfQuota(error);
-    batchError = shortErrorMessage(error);
+    const unconfirmed = sending && submitOutcome(error) === 'unknown';
+    batchError = unconfirmed ? UNCONFIRMED_TEXT : shortErrorMessage(error);
     for (const { meta } of unsent) {
-      results.push({ success: false, fact_id: meta.factId, error: batchError });
+      results.push({ success: false, fact_id: meta.factId, ...(unconfirmed ? { status: 'unconfirmed' } : {}), error: batchError });
     }
     logWriteError('Debrief batch submission failed', error);
   }
@@ -2711,24 +2739,6 @@ const callToolHandler: typeof callToolHandlerInner = (name, args) => {
   return callToolHandlerInner(name, args);
 };
 
-// ── Show-phrase CLI subcommand ────────────────────────────────────────────────
-
-async function showPhrase(): Promise<void> {
-  try {
-    const credentialsRaw = fs.readFileSync(CREDENTIALS_PATH, 'utf-8');
-    const parsed = JSON.parse(credentialsRaw) as { mnemonic?: string };
-    if (parsed.mnemonic) {
-      console.log(parsed.mnemonic);
-    } else {
-      console.error('No recovery phrase found in credentials. Re-run setup.');
-      process.exit(1);
-    }
-  } catch {
-    console.error(`No credentials found at ${CREDENTIALS_PATH}. Run setup first.`);
-    process.exit(1);
-  }
-}
-
 // ── Main ─────────────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
@@ -2739,7 +2749,15 @@ async function main(): Promise<void> {
   }
 
   if (process.argv[2] === 'show-phrase') {
-    await showPhrase();
+    const { showPhrase } = await import('./cli/show-phrase.js');
+    process.exitCode = showPhrase({
+      env: process.env,
+      stdin: process.stdin,
+      stdout: process.stdout,
+      credentialsPath: CREDENTIALS_PATH,
+      print: (line) => console.log(line),
+      fail: (line) => console.error(line),
+    });
     return;
   }
 

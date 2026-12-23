@@ -34,10 +34,20 @@ jest.mock('../src/forget/write-path', () => ({
     return { payload, text: 'User moved to Porto', embedding: [1], blob };
   },
 }));
-// The service answers that the operation did not go through.
+// The service answers that the operation did not go through, unless a test says more.
+const REFUSED = async () => ({ success: false, txHash: '0x1234567890ab', batchSize: 1 });
+let mockSend: () => Promise<unknown> = REFUSED;
 jest.mock('../src/subgraph/dataedge-refresh', () => ({
   ...jest.requireActual('../src/subgraph/dataedge-refresh'),
-  submitWithDataEdgeRefresh: async () => ({ success: false, txHash: '0x1234567890ab', batchSize: 1 }),
+  submitWithDataEdgeRefresh: async (o: { submit: (c: object) => Promise<unknown> }) => o.submit({}),
+}));
+jest.mock('../src/subgraph/store', () => ({
+  ...jest.requireActual('../src/subgraph/store'),
+  submitFactBatchOnChain: (_payloads: unknown, config: { beforeSend?: () => void }) => {
+    // As the real one does: after this the operation may be on its way.
+    config.beforeSend?.();
+    return mockSend();
+  },
 }));
 
 type Handler = (state: never, args: unknown) => Promise<{ content: Array<{ text: string }> }>;
@@ -72,6 +82,7 @@ beforeAll(() => { h = handlers(); });
 beforeEach(() => {
   prepared.length = 0;
   prepare = 'fails';
+  mockSend = REFUSED;
   jest.spyOn(console, 'error').mockImplementation(() => undefined);
 });
 afterEach(() => { jest.restoreAllMocks(); });
@@ -108,6 +119,19 @@ test.each([
   expect(out.error).toContain('not accepted');
 });
 
+test.each([
+  ['crystal', { crystal: { narrative: 'Planned the trip to Porto' } }],
+  ['facts', { facts: [{ text: 'User moved to Porto' }] }],
+])('debrief (%s): a write with no clear answer is unconfirmed, not a failure to send again', async (_form, args) => {
+  prepare = 'ready';
+  mockSend = async () => { throw new Error('no receipt'); };
+  const out = await call(h.handleDebriefSubgraph, args);
+  expect(out).toMatchObject({ success: false, stored: 0 });
+  const entry = (out.results as Array<Record<string, unknown>> | undefined)?.[0] ?? out;
+  expect(entry).toMatchObject({ status: 'unconfirmed' });
+  expect(out.error).toContain('May be stored; check with totalreclaw_recall');
+});
+
 test('remember: `fact` with `facts`, and a `replaces` that is not text, are refused', async () => {
   for (const args of [
     { fact: 'User likes tea', facts: [{ text: 'User likes coffee' }] },
@@ -135,6 +159,11 @@ test('a rewrite over the size limit is refused before it is sent', async () => {
   expect(submit).not.toHaveBeenCalled();
 });
 
+test('pin, unpin, retype and set_scope give the size of what they send to the check', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.ts'), 'utf-8');
+  expect(src).toContain('payloadBytes: payloads.reduce((n, p) => n + p.length, 0),');
+});
+
 async function importContent(content: string, remember: () => Promise<string>) {
   const client = { recall: async () => [], remember, forget: async () => undefined };
   const out = await handleImport({ client } as never, { content, format: 'json' });
@@ -152,6 +181,12 @@ test('import: a JSON error does not quote the content', async () => {
   expect(out.success).toBe(false);
   expect(out.errors[0].error).toContain('JSON parse error');
   expect(JSON.stringify(out)).not.toContain('MARKER');
+});
+
+test('import: valid JSON with one bad item is not called invalid JSON', async () => {
+  const out = await importContent('{"facts":[{"text":"a fact"},null]}', async () => 'id');
+  expect(out).toMatchObject({ facts_imported: 1 });
+  expect(out.errors[0].error).toContain('Fact 1: missing or invalid text field');
 });
 
 test('debrief: a value at the length limit is checked before the cut', async () => {

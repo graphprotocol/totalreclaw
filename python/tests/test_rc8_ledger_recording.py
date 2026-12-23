@@ -1,17 +1,9 @@
-"""rc8 — #466: the #436 conversation ledger must satisfy stored-implies-recorded.
+"""rc8 (#466) and #1064: what a second import does after a partial first one.
 
-rc7 pre-stable QA: after two completed imports the conversation ledger was NEVER
-written, so a re-import stored 10 duplicates. Root cause: the recording filter
-excluded a conversation if ANY of its chunks failed extraction (#436-review
-Finding-2), but under heavy z.ai 429s a MULTI-CHUNK conversation can have one
-chunk transiently fail while a SIBLING chunk stores facts — so the conversation
-had stored facts yet was withheld from the ledger, and the re-import re-extracted
-it → dups.
-
-The invariant that matters: any conversation whose facts were STORED must be
-recorded (so a re-import skips it). A conversation that produced NO stored facts
-AND had a failed chunk stays unrecorded, so a genuine transient failure is
-retried on re-import (Finding-2).
+#466: a re-import stored duplicates of the facts a partly failed conversation
+had already stored. #1064: recording such a conversation as imported lost the
+rest of it. The conversation now stays open, and the parts that are fully
+stored are recorded, so the next run extracts only the others.
 
 Pure/unit: a recording client + fake adapter; no network, no LLM.
 """
@@ -81,11 +73,9 @@ def _flaky_extractor(fail_texts):
     return _extract
 
 
-# ── the exact #466 repro: multi-chunk conversation, one sibling 429-fails ──
-def test_conversation_with_stored_facts_is_recorded_despite_sibling_failure(monkeypatch):
+# ── multi-chunk conversations, one part of each 429-fails ──
+def test_partly_failed_conversations_stay_open_and_resume_without_duplicates(monkeypatch):
     _install_fake_embedding(monkeypatch)
-    # Conversation A spans 2 chunks: a0 stores facts, a1 transiently fails.
-    # Conversation B likewise. Single process_batch call completes everything.
     chunks = [
         _chunk("A", "alpha one stored"),
         _chunk("A", "alpha two boom429"),
@@ -93,19 +83,23 @@ def test_conversation_with_stored_facts_is_recorded_despite_sibling_failure(monk
         _chunk("B", "bravo two boom429"),
     ]
     _install_adapter(monkeypatch, chunks)
-    engine = ImportEngine(
-        client=_BatchClient(),
-        llm_extract=_flaky_extractor(fail_texts=["boom429"]),
-    )
+    client = _BatchClient()
+    engine = ImportEngine(client=client, llm_extract=_flaky_extractor(fail_texts=["boom429"]))
 
     result = asyncio.run(engine.process_batch(source="chatgpt", content="x"))
 
-    # Facts WERE stored (from the surviving sibling of each conversation).
-    assert result.facts_stored >= 2
-    # stored-implies-recorded: both conversations must be in the ledger so a
-    # re-import skips them — this is the regression that shipped 10 dups.
-    recorded = ist.load_imported_conversations("chatgpt")
-    assert recorded == {"A", "B"}
+    assert result.facts_stored == 2
+    assert result.chunks_open == 2
+    assert ist.load_imported_conversations("chatgpt") == set()
+
+    result2 = asyncio.run(
+        ImportEngine(client=client, llm_extract=_flaky_extractor(fail_texts=[])).process_batch(
+            source="chatgpt", content="x",
+        )
+    )
+    assert result2.chunks_already_imported == 2
+    assert result2.facts_stored == 2
+    assert ist.load_imported_conversations("chatgpt") == {"A", "B"}
 
 
 def test_conversation_with_no_stored_facts_and_failure_stays_unrecorded(monkeypatch):
