@@ -263,7 +263,7 @@ export const CONFIG = {
   // TOTALRECLAW_RPC_URL (undocumented; internal knobs).
   //
   // Reads the runtime override set from the relay's authoritative chain_id
-  // (syncChainIdFromBilling). Falls back to 100 (Gnosis) pre-billing-lookup —
+  // (applyBillingRouting). Falls back to 100 (Gnosis) pre-billing-lookup —
   // after ops-1 both tiers are on Gnosis, so 84532 is never the default (#402).
   // Must be a getter, not a literal — a literal would freeze UserOps to the
   // wrong chainId and fail signature validation at the bundler.
@@ -424,6 +424,16 @@ export const CONFIG = {
   embedderBundleUrlTemplate: process.env.TOTALRECLAW_EMBEDDER_BUNDLE_URL || '',
   embedderManifestUrlTemplate: process.env.TOTALRECLAW_EMBEDDER_MANIFEST_URL || '',
 } as const;
+
+/** OpenClaw's state folder and workspace override, from the variables it honours. */
+export function openclawDirs(): { stateDir: string; workspaceDir?: string } {
+  const profile = process.env.OPENCLAW_PROFILE?.trim();
+  const suffix = profile && profile.toLowerCase() !== 'default' ? `-${profile}` : '';
+  return {
+    stateDir: process.env.OPENCLAW_STATE_DIR?.trim() || path.join(home, `.openclaw${suffix}`),
+    workspaceDir: process.env.OPENCLAW_WORKSPACE_DIR?.trim() || undefined,
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Server-side tuning resolution

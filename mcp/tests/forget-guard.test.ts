@@ -183,6 +183,13 @@ describe('text with a broken character', () => {
     expect(checkWrite(core, SCUBA, null, list.entries())?.id).toBe('f-1');
   });
 
+  test('an entry left empty, or with an empty vector, does not switch the others off', () => {
+    const { list } = setup();
+    list.add(forgotten());
+    list.add({ id: 'f-2', text: '\ud83d', embedding: [] });
+    expect(checkWrite(core, SCUBA, [1, 0], list.entries())?.id).toBe('f-1');
+  });
+
   test('a vector that core cannot read is left out of its entry alone', () => {
     const { list } = setup();
     list.add(forgotten());

@@ -27,7 +27,8 @@ import asyncio
 import logging
 import os
 import time
-from typing import Callable, Optional, Sequence
+from contextlib import contextmanager
+from typing import Callable, Iterator, Optional, Sequence
 
 from .. import same_fact_judge as sfj
 from ..forget_guard import _cosine as cosine
@@ -50,6 +51,12 @@ JUDGE_MIN_REMAINING_S = 0.5
 JUDGE_MAX_CALLS_PER_CYCLE = 8
 #: Second questions about an ``UPDATE`` per cycle, not counted in the cap above.
 JUDGE_MAX_UPDATE_CHECKS = 4
+#: Forget questions about a part of a sentence per cycle, not counted in the cap
+#: above: they must not use up the calls of the other questions.
+JUDGE_MAX_PART_CALLS = 4
+#: With less than this left in the cycle budget no such question is started: the
+#: write gate's questions come after them.
+JUDGE_PART_RESERVE_S = 8.0
 #: Max calls in flight at once.
 JUDGE_MAX_PARALLEL = 4
 #: Output token limit of one call.
@@ -112,19 +119,44 @@ class JudgeBudget:
         #: and whether the one cap-hit log line of this cycle was written.
         self.cap_reason: Optional[str] = None
         self._cap_logged = False
+        #: Calls :meth:`reserve` refused.
+        self.refused = 0
+        #: Facts with a part close to a forgotten one that were not asked about
+        #: (the part limit or the time). Shown in the summary when non-zero.
+        self.parts_unchecked = 0
+        self._min_remaining_s = JUDGE_MIN_REMAINING_S
 
     def reserve(self) -> Optional[float]:
         """Reserve one call. Returns its timeout in seconds, or ``None`` when
         the call cap or the cycle deadline is used up."""
         if self.calls >= self.max_calls:
             self.cap_reason = "calls"
+            self.refused += 1
             return None
         timeout = self._time_for_a_call()
         if timeout is None:
             self.cap_reason = "deadline"
+            self.refused += 1
             return None
         self.calls += 1
         return timeout
+
+    @contextmanager
+    def part_calls(self) -> Iterator[None]:
+        """Inside, :meth:`reserve` counts against the small cap of the questions
+        about sentence parts. The cycle deadline stays shared, and
+        :data:`JUDGE_PART_RESERVE_S` of it is left to the later questions."""
+        saved = self.calls, self.max_calls, self.cap_reason, self._cap_logged
+        self.calls, self.max_calls = 0, JUDGE_MAX_PART_CALLS
+        if self.cap_reason == "calls":
+            self.cap_reason = None
+        self._cap_logged = True  # the line is about the main cap
+        self._min_remaining_s = JUDGE_PART_RESERVE_S
+        try:
+            yield
+        finally:
+            self._min_remaining_s = JUDGE_MIN_REMAINING_S
+            self.calls, self.max_calls, self.cap_reason, self._cap_logged = saved
 
     def reserve_update_check(self) -> Optional[float]:
         """Like :meth:`reserve`, for the second question about an ``UPDATE``. It
@@ -142,7 +174,7 @@ class JudgeBudget:
         if self._started is None:
             self._started = now
         remaining = self.cycle_budget_s - (now - self._started)
-        return None if remaining < JUDGE_MIN_REMAINING_S else min(self.call_timeout_s, remaining)
+        return None if remaining < self._min_remaining_s else min(self.call_timeout_s, remaining)
 
     def log_cap_hit(self) -> None:
         """Log, once per cycle, that the call cap or the cycle deadline stopped
@@ -169,6 +201,8 @@ class JudgeBudget:
             line += f" kept-both={self.kept_both}"
         if self.update_unchecked:
             line += f" unchecked={self.update_unchecked}"
+        if self.parts_unchecked:
+            line += f" parts-unchecked={self.parts_unchecked}"
         return line
 
 
@@ -354,20 +388,14 @@ async def _forget_verdicts(
     return verdicts
 
 
-async def judge_forget_by_parts(
-    llm_config: Optional[LLMConfig],
-    text: str,
+def close_by_parts(
     embedding: Optional[Sequence[float]],
     part_embeddings: Sequence[Sequence[float]],
     entries: Sequence[dict],
-    budget: JudgeBudget,
-) -> Optional[dict]:
-    """Judge *text* against the forgotten entries that only a part of it is close to.
-
-    The part finds the entry, the judge reads the whole text. Entries the whole
-    text is already close to are left out: :func:`judge_forget_decision` had
-    them. Returns ``None`` or the blocking match ``{id, reason, cosine}``.
-    """
+) -> list[tuple[float, dict]]:
+    """The forgotten entries that only a part of a text is close to, closest
+    first, as ``(cosine, entry)``. Entries the whole text is already close to
+    are left out: :func:`judge_forget_decision` had them."""
     close: list[tuple[float, dict]] = []
     for e in entries:
         emb = e.get("embedding")
@@ -377,9 +405,19 @@ async def judge_forget_by_parts(
         if best >= sfj.JUDGE_FLOOR_FORGET:
             close.append((best, e))
     close.sort(key=lambda c: -c[0])
-    close = close[: sfj.JUDGE_MAX_PAIRS_PER_FACT]
-    if not close:
-        return None
+    return close[: sfj.JUDGE_MAX_PAIRS_PER_FACT]
+
+
+async def judge_forget_by_parts(
+    llm_config: Optional[LLMConfig],
+    text: str,
+    close: Sequence[tuple[float, dict]],
+    budget: JudgeBudget,
+) -> Optional[dict]:
+    """Judge *text* against the entries of :func:`close_by_parts`: the part
+    found the entry, the judge reads the whole text. Returns ``None`` or the
+    blocking match ``{id, reason, cosine}``.
+    """
     verdicts = await _forget_verdicts(llm_config, [e.get("text", "") for _, e in close], text, budget)
     for (best, e), v in zip(close, verdicts):
         if v in _FORGET_BLOCKING:

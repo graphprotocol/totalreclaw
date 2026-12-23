@@ -1,6 +1,6 @@
 /**
  * Input-schema fragment for the block-and-tell override on
- * `totalreclaw_remember` (PRD-04 DEP-4). The descriptions are the ones the
+ * `totalreclaw_remember` and `totalreclaw_debrief` (PRD-04 DEP-4). The descriptions are the ones the
  * Hermes tool schema ships (`python/src/totalreclaw/hermes/schemas.py`).
  */
 export const SENSITIVE_PARAM_SCHEMA = {

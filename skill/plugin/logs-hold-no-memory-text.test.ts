@@ -62,7 +62,8 @@ const runs = [
 for (const [name, run] of runs) {
   await check(`${name}: an answer that is not JSON`, 'not JSON', () => {
     answer = `${TEXT} {broken`;
-    return run();
+    // An answer that cannot be read is an error since #929.
+    return run().catch(() => {});
   });
   await check(`${name}: topics and an importance bump`, 'lexical bump', () => {
     answer = JSON.stringify({
@@ -249,6 +250,10 @@ const ALLOWED = new Set([
   "pairing/pair-http.ts: pair-http /init: relay session open failed: *",
   "pairing/pair-http.ts: pair-http /init: session * failed: *",
   "subgraph/trajectory-poller.ts: extractd: poll iteration failed: *",
+  // #929: `reason` in these is a fixed word (timeout, http_<code>, parse, store, ...).
+  "index.ts: agent_end: giving up on * messages (* characters) after * tries, reason=*",
+  "subgraph/trajectory-poller.ts: extractd: * -> giving up on * messages (* characters) after * tries, reason=*",
+  "extraction/same-fact-judge.ts: Same-fact judge: no answer reason=* id=* ",
 ]);
 
 for (const [name, run] of runs) {
@@ -257,7 +262,8 @@ for (const [name, run] of runs) {
     globalThis.fetch = (async () =>
       new Response(`{"error":{"type":"invalid_request_error","message":"${TEXT}"}}`, { status: 400 })) as typeof fetch;
     try {
-      await run();
+      // A failed call is an error since #929.
+      await run().catch(() => {});
     } finally {
       globalThis.fetch = realFetch;
     }

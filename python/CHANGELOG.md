@@ -8,10 +8,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-
-- **Memory works in direct chats. Groups need to be allowed by the owner.** In a group, a channel or a thread the Hermes plugin does not recall, save or summarize, and its tools answer `memory_off_in_group`. The owner allows a group with `/totalreclaw-groups` in the direct chat or `totalreclaw groups` in the terminal; no restart is needed. The agent says so once in the direct chat. A note that Hermes writes to its own files in such a group is not copied. Sub-agents and scheduled jobs follow the chat they come from. If you use the agent in a group, allow that group after the update. Stored memories do not change. Guide: `docs/guides/hermes-setup.md`, "Group chats".
-
 ### Added
 
 - **Memories hold calendar dates.** The extraction LLM is now told when the conversation took place, so "the dentist is tomorrow" is saved with the date instead of "tomorrow". This covers automatic extraction, the pre-compaction pass, the session summary and imports.
@@ -58,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Follow-ups to the confirmations (#1027).** A result that stores nothing (possible duplicate, or left to automatic extraction) keeps the answers already given, so they are not asked again. A yes to "this reads as a forget request" has its own question. One failing notice no longer loses the other, and no queue file is locked when there is none. A yes counts for 30 minutes from when it was given, also across new tokens, and ends with the save that used it. A text that the sensitive-data check did not allow is never left to automatic extraction. The note about a memory that could not be removed leaves the queue only at the take after the one that told it, so a restart in between tells it again.
 - **A save that did not get an answer is checked against the forgotten list before it is sent again (#934).**
 - **A forget also removes the memory from the local decision log (#1020)**, also for a memory that was already replaced.
 - **More forget fixes (#934).** A memory that ends in half an emoji can be forgotten. One unreadable entry in the forgotten list no longer switches the check off for the others. A summary that is still being saved is not reported as "not found" by a second forget. The answer never names the forgotten text as "not stored", lists each memory once, and says how many old entries a full forgotten list (500) drops.

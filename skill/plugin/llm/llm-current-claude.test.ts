@@ -122,10 +122,10 @@ await ok('any model name that contains "claude" gets the Claude rules', async ()
     assert.equal('temperature' in sent[0]!, false, model);
   }
 });
-await ok('other models keep their limit and their "length" answers', async () => {
+await ok('other models keep their limit; a "length" answer is a failed call for them too', async () => {
   reply(choice('partial', 'length'));
-  assert.equal(await chatCompletion({ ...claude, model: 'x/y' }, msgs, { maxTokens: 2000 }), 'partial');
-  assert.equal(sent[0]!.max_completion_tokens, 2000);
+  await assert.rejects(chatCompletion({ ...claude, model: 'x/y' }, msgs, { maxTokens: 2000 }), LLMTruncatedError);
+  assert.deepEqual(sent.map((b) => b.max_completion_tokens), [2000, 4000]);
 });
 /** One scripted HTTP answer per request; `sent` keeps every body. */
 function script(...answers: Array<[number, unknown]>): void {
