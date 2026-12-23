@@ -236,6 +236,38 @@ assert(models.every((m) => m === CHEAP), 'an override is never replaced');
   assert(newest.length < long.length / 2 && newest[0].startsWith('q') && newest.at(-1) === 'a39' && lines.length === 1, `no match: the newest part only (${newest.length} of ${long.length})`);
 }
 
+// ── Repeated short texts and pictures (#929) ──
+{
+  const m = (role: string, content: string) => ({ role, content });
+  const ok = () => [m('user', 'yes, ok'), m('assistant', 'done')];
+  const said = (messages: unknown[]) => messages.map((x) => messageToText(x)?.content ?? '-').join();
+  const step = (marks: ReturnType<typeof createSessionMarks>, history: unknown[]) => {
+    const pending = marks.pending('s', history);
+    marks.done('s', history);
+    return pending.length;
+  };
+
+  const marks = createSessionMarks(messageToText);
+  const history: unknown[] = [];
+  const read = [1, 2, 3, 4, 5].map(() => { history.push(...ok()); return step(marks, history); });
+  assert(read.join() === '2,2,2,2,2', `the same words again and again: each turn is read once (${read})`);
+
+  // A compaction cuts the front: the mark must not jump to the newest look-alike.
+  const after = [m('assistant', 'summary of before'), ...ok(), ...ok()];
+  const unread = marks.pending('s', [...after, m('user', 'a new thing'), m('assistant', 'done'), ...ok(), ...ok()]);
+  assert(said(unread).includes('a new thing'), `after a compaction, repeated words skip nothing (${said(unread)})`);
+
+  // Only a picture: no words, before and after the blocks are removed.
+  const picture = m('user', 'Sender (untrusted metadata):\n```json\n{"id":"1"}\n```\n\n');
+  assert(messageToText(picture) === null, 'a message with only host blocks has no text');
+  const p = createSessionMarks(messageToText);
+  const chat: unknown[] = [m('user', 'look at this'), m('assistant', 'fine')];
+  step(p, chat);
+  step(p, [...chat, picture, m('assistant', 'a nice picture')]);
+  chat.push(m('user', ''), m('assistant', 'a nice picture'), m('user', 'thank you'), m('assistant', 'welcome'));
+  assert(said(p.pending('s', chat)) === 'thank you,welcome', `after a picture: only what is new (${said(p.pending('s', chat))})`);
+}
+
 // ── A dropped or reset mark is logged ──
 {
   const lines: string[] = [];

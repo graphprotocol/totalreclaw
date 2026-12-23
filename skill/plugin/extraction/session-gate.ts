@@ -129,6 +129,8 @@ export function createSessionMarks(toText: (message: unknown) => unknown, log?: 
   type Mark = {
     count: number;
     hash: string;
+    /** The first message with text: another one means the front was cut or replaced. */
+    head: string;
     /** The messages before the newest user message that was read, how many were read from it on, and their replies. */
     prior: string;
     since: number;
@@ -145,11 +147,12 @@ export function createSessionMarks(toText: (message: unknown) => unknown, log?: 
   const roleOf = (text: unknown) => (text as { role?: string } | null)?.role;
   const repliesIn = (texts: unknown[], from: number, to: number) =>
     JSON.stringify(texts.slice(from, to).filter((t) => t && roleOf(t) !== 'user'));
+  const headOf = (texts: unknown[]) => JSON.stringify(texts.find(Boolean) ?? null);
   const markAt = (texts: unknown[], count: number): Mark => {
     let user = count - 1;
     while (user >= 0 && roleOf(texts[user]) !== 'user') user--;
     const from = Math.max(user, 0);
-    return { count, hash: tail(texts, count), prior: tail(texts, from), since: count - from, replies: repliesIn(texts, from, count) };
+    return { count, hash: tail(texts, count), head: headOf(texts), prior: tail(texts, from), since: count - from, replies: repliesIn(texts, from, count) };
   };
   /** Where the newest messages that fit one part begin, at a user message if there is one. */
   const newestPart = (texts: unknown[]) => {
@@ -164,17 +167,26 @@ export function createSessionMarks(toText: (message: unknown) => unknown, log?: 
     while (from > 0 && from < texts.length - 1 && roleOf(texts[from]) !== 'user') from++;
     return from;
   };
-  /** How many messages of this history have been read. */
+  /**
+   * How many messages of this history have been read. With the same words said
+   * again and again several places look alike: the old position counts only
+   * while the front is unchanged, else the earliest place is taken, so that a
+   * turn is read twice rather than skipped.
+   */
   const readUpTo = (texts: unknown[], mark: Mark) => {
-    if (mark.count <= texts.length && tail(texts, mark.count) === mark.hash) return mark.count;
-    for (let end = texts.length; end > 0; end--) {
+    const unchanged = headOf(texts) === mark.head;
+    if (unchanged && mark.count <= texts.length && tail(texts, mark.count) === mark.hash) return mark.count;
+    for (let end = 1; end <= texts.length; end++) {
       if (texts[end - 1] && tail(texts, end) === mark.hash) return end;
     }
     // The newest user message read can look different now (the host changed
     // it): find the place by what came before it and what was answered.
-    for (let at = texts.length - mark.since; at >= 0 && mark.since > 0; at--) {
-      if (roleOf(texts[at]) !== 'user' || tail(texts, at) !== mark.prior) continue;
-      if (repliesIn(texts, at, at + mark.since) === mark.replies) return at + mark.since;
+    const found = (at: number) =>
+      at >= 0 && at + mark.since <= texts.length && roleOf(texts[at]) === 'user' && tail(texts, at) === mark.prior &&
+      repliesIn(texts, at, at + mark.since) === mark.replies;
+    if (mark.since > 0) {
+      if (unchanged && found(mark.count - mark.since)) return mark.count;
+      for (let at = 0; at < texts.length; at++) if (found(at)) return at + mark.since;
     }
     log?.('the history changed since it was last read; reading only the newest messages');
     return newestPart(texts);
