@@ -12,7 +12,7 @@
  * The exact strings below are the spec's; changing one is a spec change.
  */
 
-import { quotaExceededMessage } from '../src/quota-copy';
+import { forgetQuotaFields, quotaExceededMessage } from '../src/quota-copy';
 
 describe('quotaExceededMessage (billing snapshot copy, spec §4.1)', () => {
   test('free with figure', () => {
@@ -63,5 +63,19 @@ describe('quotaExceededMessage (billing snapshot copy, spec §4.1)', () => {
       'You have reached your monthly memory limit. The counter resets on the 1st of the month. '
       + 'Call totalreclaw_status for your current cap; on Free, totalreclaw_upgrade raises it.',
     );
+  });
+});
+
+// #934: a forget answers in its own shape, so it carries these two keys itself.
+describe('a forget that ran out of allowance', () => {
+  const snapshot = { tier: 'free', free_writes_limit: 250, upgrade_writes_limit: 3000 };
+
+  test('says quota_exceeded, with the reset date and the upgrade hint', () => {
+    expect(forgetQuotaFields('quota', snapshot)).toEqual({
+      error: 'quota_exceeded',
+      message: quotaExceededMessage(snapshot),
+    });
+    expect(forgetQuotaFields('write_failed', snapshot)).toEqual({});
+    expect(forgetQuotaFields(undefined, snapshot)).toEqual({});
   });
 });
