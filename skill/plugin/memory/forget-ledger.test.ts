@@ -1,0 +1,92 @@
+/**
+ * The saved forgotten list, with the real core's sealed format (#934).
+ * Run with: npx tsx memory/forget-ledger.test.ts
+ */
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { mkdtempSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync, unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SharedForgottenList } from './forget-ledger.js';
+
+const core = createRequire(import.meta.url)('@totalreclaw/core');
+const EOA = `0x${'Ab'.repeat(20)}`;
+const KEY = Buffer.alloc(32, 7);
+const dir = () => mkdtempSync(join(tmpdir(), 'ledger-'));
+const open = (d: string) => new SharedForgottenList(d, EOA, KEY);
+const file = (d: string) => join(d, `forget-ledger-${EOA.toLowerCase()}.sealed`);
+const lock = (d: string) => `${file(d)}.node-lock`;
+
+const tests: Array<[string, () => void]> = [
+  ['is sealed, shared and in the Hermes format', () => {
+    const d = dir();
+    assert.equal(open(d).add({ id: 'a', text: 'User likes scuba', embedding: [0.5] }), true);
+    assert.ok(!readFileSync(file(d)).toString('latin1').includes('scuba'));
+    const doc = JSON.parse(Buffer.from(core.openLocalFile(KEY.toString('hex'), 'forget-ledger', EOA.toLowerCase(), readFileSync(file(d)))).toString());
+    assert.equal(doc.v, 1);
+    assert.deepEqual(Object.keys(doc.entries[0]).sort(), ['at', 'embedding', 'id', 'text']);
+    assert.equal(statSync(file(d)).mode & 0o777, 0o600);
+    assert.equal(open(d).get('a')?.text, 'User likes scuba');
+  }],
+  ['sees what another process wrote, and removes', () => {
+    const d = dir();
+    const one = open(d);
+    const two = open(d);
+    one.add({ id: 'a', text: 'x' });
+    two.add({ id: 'b', text: 'y' });
+    assert.deepEqual(one.entries().map((e) => e.id).sort(), ['a', 'b']);
+    one.remove('b');
+    assert.deepEqual(two.entries().map((e) => e.id), ['a']);
+  }],
+  ['a busy lock keeps the change in memory and saves it later', () => {
+    const d = dir();
+    const list = open(d);
+    writeFileSync(lock(d), '');
+    list.add({ id: 'a', text: 'x' });
+    assert.equal(list.unsaved, true);
+    assert.equal(list.get('a')?.text, 'x');
+    unlinkSync(lock(d));
+    assert.equal(list.flush(), true);
+    assert.equal(open(d).get('a')?.text, 'x');
+  }],
+  ['a lock left behind is taken over', () => {
+    const d = dir();
+    writeFileSync(lock(d), '');
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(lock(d), old, old);
+    const list = open(d);
+    list.add({ id: 'a', text: 'x' });
+    assert.equal(list.unsaved, false);
+  }],
+  ['a damaged file is set aside, never written over, and stays reported', () => {
+    const d = dir();
+    writeFileSync(file(d), 'garbage');
+    const list = open(d);
+    assert.deepEqual(list.entries(), []);
+    assert.equal(list.unreadable, true);
+    const aside = readdirSync(d).find((n) => n.includes('.unreadable-'))!;
+    assert.equal(readFileSync(join(d, aside), 'utf8'), 'garbage');
+    assert.equal(open(d).unreadable, true);
+  }],
+  ['past 500 entries only the embeddings go', () => {
+    const d = dir();
+    const list = open(d);
+    for (let i = 0; i < 502; i++) list.add({ id: `i${i}`, text: `t${i}`, embedding: [1] });
+    const all = open(d).entries();
+    assert.equal(all.length, 502);
+    assert.equal(all.filter((e) => e.embedding).length, 500);
+    assert.equal(all.find((e) => e.id === 'i0')?.embedding, undefined);
+  }],
+];
+
+let failed = 0;
+for (const [name, run] of tests) {
+  try {
+    run();
+    console.log(`ok - ${name}`);
+  } catch (err) {
+    failed++;
+    console.log(`not ok - ${name}: ${err instanceof Error ? err.message.slice(0, 300) : err}`);
+  }
+}
+process.exit(failed ? 1 : 0);

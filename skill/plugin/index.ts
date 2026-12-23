@@ -174,6 +174,7 @@ import { PluginHotCache, type HotFact } from './memory/hot-cache-wrapper.js';
 import { buildNativeStore } from './memory/native-store.js';
 import { buildNativeCurate } from './memory/curation-runtime.js';
 import { buildNativeForget } from './memory/forget-runtime.js';
+import { forgottenListFor, forgottenRow, guardedStore, writeGuard } from './memory/forget-write-guard.js';
 import { pinConfirmations } from './memory/pin-confirm.js';
 import { CONFIG, setRecoveryPhraseOverride } from './config.js';
 import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.js';
@@ -283,6 +284,12 @@ const __cjsRequire = createRequire(import.meta.url);
 
 /** Path where we persist userId + salt across restarts. */
 const CREDENTIALS_PATH = CONFIG.credentialsPath;
+
+/** The saved list of forgotten facts, once the account is known (#934). */
+const forgottenList = () =>
+  encryptionKey && CONFIG.recoveryPhrase
+    ? forgottenListFor(nodePath.dirname(CREDENTIALS_PATH), CONFIG.recoveryPhrase, encryptionKey)
+    : null;
 
 // ---------------------------------------------------------------------------
 // 3.3.0 — pairing URL resolution
@@ -1279,6 +1286,7 @@ function scheduleDigestRecompile(
       {
         searchSubgraphBroadened: async (o, n, a) => searchSubgraphBroadened(o, n, a),
         decryptFromHex: (hex, key) => decryptFromHex(hex, key),
+        forgotten: forgottenRow(forgottenList()),
       },
       logger,
     );
@@ -1632,6 +1640,10 @@ async function storeExtractedFacts(
 ): Promise<number> {
   if (!encryptionKey || !dedupKey || !authKeyHex || !userId || !apiClient) return 0;
 
+  // Nothing forgotten comes back (#934); an explicit save was asked about.
+  const guard = writeGuard(forgottenList(), !!opts?.skipStoreGate);
+  facts = guard.screen(facts);
+
   // Phase 1: Generate embeddings for all facts (needed for dedup + storage).
   const embeddingMap = new Map<string, number[]>();
   const embeddingResultMap = new Map<
@@ -1839,6 +1851,10 @@ async function storeExtractedFacts(
       });
 
       const factId = crypto.randomUUID();
+      if (guard.blocks(factForBlob, embeddingResult?.embedding ?? null, blobPlaintext)) {
+        skipped++;
+        continue;
+      }
 
       // Phase 2 Slice 2d: contradiction detection + auto-resolution.
       //
@@ -1951,6 +1967,7 @@ async function storeExtractedFacts(
           encryptedEmbedding: embeddingResult?.encryptedEmbedding,
         };
         written.push(payload);
+        const from = pendingPayloads.length;
         pendingPayloads.push(encodeFactProtobuf(payload));
         payloadKinds.push('fact');
         preparedForSubgraph++;
@@ -1958,6 +1975,7 @@ async function storeExtractedFacts(
         for (const oldId of resolved.tombstones) {
           await tombstoneFact(oldId, plan.replaceId === oldId ? `Replace (${plan.replaceSource})` : 'Auto-resolve');
         }
+        guard.queued(factId, from, pendingPayloads.length, factForBlob, embeddingResult?.embedding ?? null, blobPlaintext);
         superseded += resolved.tombstones.length;
       } else {
         const payload: StoreFactPayload = {
@@ -2005,6 +2023,7 @@ async function storeExtractedFacts(
   // stored total (never the input length), so a partially failed batch
   // reports only what landed on-chain.
   let batchError: string | undefined;
+  guard.recheck(pendingPayloads, payloadKinds, written); // forgotten while we worked
   if (pendingPayloads.length > 0 && isSubgraphMode()) {
     const batchConfig = { ...getSubgraphConfig(), authKeyHex: authKeyHex!, walletAddress: subgraphOwner ?? undefined };
     try {
@@ -2451,7 +2470,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
   // over this module's live singletons; `isPaired` is read AFTER ensureInit
   // (inside buildNativeStore) so a hot-reload-completed pairing is honored,
   // and mirrors storeExtractedFacts' own precondition (index.ts l.1506).
-  const store: TrNativeMemoryDeps['store'] = buildNativeStore({
+  const saveTool: TrNativeMemoryDeps['store'] = buildNativeStore({
     ensureInit: () => ensureInitialized(logger),
     isPaired: () =>
       !(needsSetup || !encryptionKey || !dedupKey || !authKeyHex || !userId || !apiClient),
@@ -2511,6 +2530,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
         input,
       ),
   });
+  const store = guardedStore(saveTool, forgottenList);
 
   // -------------------------------------------------------------------
   // curate(): the CURATION closure (#573). Routes pin / unpin / retype /
@@ -2599,6 +2619,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
             encryptionKey,
             dedupKey,
             lshHash: (embedding) => getLSHHasher(logger)?.hash(embedding) ?? [],
+            list: forgottenList() ?? undefined,
             log: (m) => logger.warn(m),
           },
   });
@@ -4008,6 +4029,7 @@ const plugin = {
                     searchSubgraphBroadened: async (o, n, a) => searchSubgraphBroadened(o, n, a),
                   },
                   recompileFn: (prev) => scheduleDigestRecompile(prev, api.logger),
+                  forgottenAt: forgottenList()?.changedAt,
                   logger: api.logger,
                 });
                 if (injectResult.promptText) {
@@ -4030,6 +4052,11 @@ const plugin = {
               const config = getSubgraphConfig();
               pluginHotCache = new PluginHotCache(config.cachePath, encryptionKey.toString('hex'));
               pluginHotCache.load();
+            }
+
+            if (pluginHotCache?.clearIfOlderThan(forgottenList()?.changedAt ?? 0)) {
+              lastSearchTimestamp = 0;
+              lastQueryEmbedding = null;
             }
 
             // Try to return cached facts instantly.

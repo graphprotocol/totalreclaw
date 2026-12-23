@@ -44,6 +44,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
+import { dirname } from 'node:path';
 
 import { CONFIG, setRecoveryPhraseOverride } from '../config.js';
 import { loadCredentialsJson } from '../fs-helpers.js';
@@ -79,6 +80,9 @@ import { setBillingCacheReadOnly } from '../billing/billing-cache.js';
 import { validatePinArgs, type PinOpDeps } from '../memory/pin.js';
 import { createForgetOp } from '../memory/forget-op.js';
 import { buildForgetDeps } from '../memory/forget-deps.js';
+import { forgottenListFor, guardCore } from '../memory/forget-write-guard.js';
+import type { SharedForgottenList } from '../memory/forget-ledger.js';
+import { checkWrite } from '../forget/guard.js';
 import { validateRetypeArgs, validateSetScopeArgs } from '../memory/retype-setscope.js';
 // runCurationOp + the Curation* types live in memory/curation-op.ts so the
 // agent-tool path (memory/tools.ts → index.ts) reuses the SAME normalizer the
@@ -157,6 +161,8 @@ function toHexBlob(plaintext: string, encryptionKey: Buffer): string {
 // ---------------------------------------------------------------------------
 
 interface CliContext {
+  /** The saved list of forgotten facts (#934). */
+  forgotten: SharedForgottenList;
   authKeyHex: string;
   encryptionKey: Buffer;
   dedupKey: Buffer;
@@ -294,6 +300,7 @@ async function buildContext(opts: { writes: boolean } = { writes: true }): Promi
   }
 
   return {
+    forgotten: forgottenListFor(dirname(CREDENTIALS_PATH), mnemonic, keys.encryptionKey),
     authKeyHex,
     encryptionKey: keys.encryptionKey,
     dedupKey: keys.dedupKey,
@@ -386,6 +393,11 @@ async function cmdRemember(rawArgs: string[]): Promise<void> {
   }
 
   const ctx = await buildContext();
+
+  // No model here, so the word check only: anything it finds is refused (#934).
+  if (ctx.forgotten.size > 0 && checkWrite(guardCore(), text, null, ctx.forgotten.entries())) {
+    die('remember refused: this restates something you asked to forget. Ask the agent to save it (memory_save).');
+  }
 
   // Build a Memory Taxonomy v1 claim blob (matches storeExtractedFacts shape).
   const now = new Date().toISOString();
@@ -505,6 +517,7 @@ async function cmdForget(rawArgs: string[]): Promise<void> {
         encryptionKey: ctx.encryptionKey,
         dedupKey: ctx.dedupKey,
         lshHash: (embedding) => new LSHHasher(ctx.lshSeed, getEmbeddingDims()).hash(embedding),
+        list: ctx.forgotten,
         log: (line) => process.stderr.write(`tr: ${line}\n`),
       }),
       factId,

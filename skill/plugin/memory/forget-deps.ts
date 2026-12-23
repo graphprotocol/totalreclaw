@@ -11,6 +11,7 @@ import { decryptFromHex, encryptToHex } from '../runtime/format-helpers.js';
 import { lookupForgetTarget, readForgetPage } from '../subgraph/forget-read.js';
 import { encodeFactProtobuf, getSubgraphConfig, submitFactBatchOnChain } from '../subgraph/subgraph-store.js';
 import type { SweepCore } from '../forget/sweep.js';
+import type { SharedForgottenList } from './forget-ledger.js';
 
 const requireWasm = createRequire(import.meta.url);
 
@@ -21,6 +22,8 @@ export interface ForgetAccount {
   encryptionKey: Buffer;
   dedupKey: Buffer;
   lshHash(embedding: number[]): string[];
+  /** The saved forgotten list; without it the list lasts as long as the process. */
+  list?: SharedForgottenList;
   log?(line: string): void;
 }
 
@@ -57,5 +60,7 @@ export function buildForgetDeps(a: ForgetAccount): ForgetOpDeps {
       return message.includes('403') || message.toLowerCase().includes('quota');
     },
     log: a.log,
+    list: a.list,
+    listSaved: () => !a.list || (a.list.flush() && !a.list.unreadable),
   };
 }

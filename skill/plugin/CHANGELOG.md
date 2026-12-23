@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- **Forgetting is complete (#934).** New agent tool `memory_forget`; `tr forget` does the same. A forget now also removes copies of the memory and cleans session summaries that repeat it, in one write, and says what remains when it could not finish. A pinned memory needs the user's yes in a later message (`tr forget` changes nothing for it). Pin, unpin, retype and set_scope do not copy a memory that is being forgotten. Not yet covered: a later extraction or import can store the fact again, and the forgotten list lasts only as long as the process. Needs `@totalreclaw/core` with the forget functions. Self-hosted servers: `memory_forget` is not available.
+- **Forgetting is complete (#934).** New agent tool `memory_forget`; `tr forget` does the same. A forget now also removes copies of the memory and cleans session summaries that repeat it, in one write, and says what remains when it could not finish. A pinned memory needs the user's yes in a later message (`tr forget` changes nothing for it). Pin, unpin, retype and set_scope do not copy a memory that is being forgotten. The forgotten list is saved on the machine, sealed, and shared with Hermes. Extraction, imports and session summaries do not store a forgotten fact again; `memory_save` asks first and `tr remember` refuses. The memory digest and the hot cache are rebuilt after a forget. If the list cannot be saved or read, a forget does not report `complete`. Limit: a save by Hermes and one by the plugin at the same instant can lose an entry. Needs `@totalreclaw/core` with the forget functions. Self-hosted servers: `memory_forget` is not available.
 
 ### Fixed
 

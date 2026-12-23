@@ -399,6 +399,8 @@ export interface FetchAllActiveClaimsDeps {
     authKeyHex: string,
   ) => Promise<Array<{ id: string; encryptedBlob: string; isActive?: boolean }>>;
   decryptFromHex: (hex: string, key: Buffer) => string;
+  /** True for a row that states a forgotten fact: the subgraph may still list it (#934). */
+  forgotten?: (plaintext: string) => boolean;
 }
 
 export async function fetchAllActiveClaims(
@@ -429,6 +431,7 @@ export async function fetchAllActiveClaims(
     if (isStubBlob(row.encryptedBlob)) continue;
     try {
       const decrypted = deps.decryptFromHex(row.encryptedBlob, encryptionKey);
+      if (deps.forgotten?.(decrypted)) continue;
       const canonicalJson = getWasm().parseClaimOrLegacy(decrypted);
       const claim = JSON.parse(canonicalJson) as { c?: string };
       // Skip infrastructure claims — digest and entity records aren't user memories.
@@ -518,6 +521,8 @@ export interface MaybeInjectDigestInput {
   probeDeps: GetDigestRecencyProbeDeps;
   /** Fired (fire-and-forget) if the guard + state say so. */
   recompileFn: (previousClaimId: string | null) => void;
+  /** When the forgotten list last changed (ms). An older digest is not used (#934). */
+  forgottenAt?: number;
   logger: DigestLogger;
 }
 
@@ -525,8 +530,10 @@ export interface MaybeInjectDigestResult {
   /** When non-null, the caller injects this string into `## Your Memory`. */
   promptText: string | null;
   /** For debugging / session debrief. */
-  state: 'off' | 'fresh' | 'stale' | 'first-compile' | 'no-llm-yet';
+  state: 'off' | 'fresh' | 'stale' | 'first-compile' | 'no-llm-yet' | 'forgot';
 }
+
+let _recompiledForForget = 0;
 
 /**
  * Top-level read path helper. Decides whether to return a promptText from
@@ -574,6 +581,16 @@ export async function maybeInjectDigest(
     ? loaded.digest.version
     : parseInt(String(loaded.digest.version ?? 0), 10) || 0;
   const compiledAt = typeof loaded.digest.compiled_at === 'string' ? loaded.digest.compiled_at : '';
+
+  // Compiled before a forget: it may still state the fact. Once per change.
+  const forgottenAt = input.forgottenAt ?? 0;
+  if (forgottenAt > 0 && !(Date.parse(compiledAt) > forgottenAt)) {
+    if (_recompiledForForget !== forgottenAt && !isRecompileInProgress()) {
+      _recompiledForForget = forgottenAt;
+      recompileFn(loaded.claimId);
+    }
+    return { promptText: null, state: 'forgot' };
+  }
 
   const state = evaluateDigestState({
     digestVersion,

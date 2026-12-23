@@ -24,6 +24,10 @@ export interface ForgetOpDeps {
   /** One atomic UserOp. */
   submit(payloads: FactPayload[]): Promise<{ success: boolean; txHash: string }>;
   isQuotaError(error: unknown): boolean;
+  /** The list to use instead of the process's own. */
+  list?: ForgottenList;
+  /** False when a forgotten fact is not on disk: the forget is then not complete. */
+  listSaved?(): boolean;
   log?(line: string): void;
 }
 
@@ -71,6 +75,7 @@ export function createForgetOp(list = new ForgottenList(), writes = recentWrites
   const oneAtATime = createSerial();
 
   async function run(deps: ForgetOpDeps, factId: string, confirmToken: unknown): Promise<ForgetResult> {
+    const forgotten = deps.list ?? list;
     const notRemoved = (reason: string, retryAfter?: number | null): ForgetResult => ({
       deleted: false,
       complete: false,
@@ -87,14 +92,14 @@ export function createForgetOp(list = new ForgottenList(), writes = recentWrites
       return notRemoved('reads_unavailable', err instanceof RelayReadBlocked ? err.retryAfterS : null);
     }
     const lookup = !found ? 'missing' : found.isActive === false ? 'inactive' : 'exists';
-    if (lookup !== 'exists' && !mayForget(lookup, list, factId)) {
+    if (lookup !== 'exists' && !mayForget(lookup, forgotten, factId)) {
       return { deleted: false, fact_id: factId, not_found: true, error: 'Memory not found' };
     }
     const result = await completeForget(
       {
         owner: deps.owner,
         core: deps.core,
-        list,
+        list: forgotten,
         crypto: deps.crypto,
         readPage: deps.readPage,
         recentRows: () => writes.entriesFor(deps.owner),
@@ -121,6 +126,12 @@ export function createForgetOp(list = new ForgottenList(), writes = recentWrites
     );
     if ('response' in result) return JSON.parse(result.response.content[0].text) as ForgetResult;
     const { tombstonedTarget: _, ...report } = result;
+    if (report.complete && deps.listSaved && !deps.listSaved()) {
+      return {
+        fact_id: factId, ...report, complete: false, reason: 'ledger',
+        user_note: deps.core.forgetUserNote(report.deleted, 'ledger'),
+      };
+    }
     return { fact_id: factId, ...report };
   }
 

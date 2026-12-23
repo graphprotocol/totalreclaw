@@ -69,6 +69,26 @@ export class PluginHotCache {
     return (Date.now() - this.lastUpdatedAt) < ttlMs;
   }
 
+  /**
+   * Drop the cache when it was written before `changedAt` (ms): a fact was
+   * forgotten since, also by another process (#934). True when dropped.
+   */
+  clearIfOlderThan(changedAt: number): boolean {
+    let written = 0;
+    try {
+      written = fs.statSync(this.cachePath).mtimeMs;
+    } catch {
+      // no file: only memory to drop
+    }
+    if (changedAt === 0 || written >= changedAt) return false;
+    this.hotFacts = [];
+    this.factCount = 0;
+    this.lastSyncedBlock = 0;
+    this.lastQueryEmbedding = null;
+    fs.rmSync(this.cachePath, { force: true });
+    return true;
+  }
+
   flush(): void {
     const payload: CachePayload = {
       hotFacts: this.hotFacts,

@@ -665,7 +665,7 @@ export function createMemorySaveTool(store: TrMemorySaveFn): AgentToolLike {
         confirm_token: {
           type: 'string',
           description:
-            'Only for a pinned memory named by replaces. The first call returns confirmation_required with a message and a confirm_token and changes nothing. Ask the user; only after they said yes, call again with the same arguments and this token.',
+            'For a pinned memory named by replaces, or a text that restates something forgotten. The first call returns confirmation_required with a message and a confirm_token and changes nothing. Ask the user; only after they said yes, call again with the same arguments and this token.',
         },
       },
       required: ['text'],
