@@ -368,6 +368,10 @@ Before cross-client E2E, validate crypto parity offline:
 
 See `python/tests/fixtures/crypto_vectors.json` for the fixture format and `tests/parity/cross-impl-test.ts` for the validation script.
 
+## The forgotten list
+
+The Hermes client and the OpenClaw plugin keep the list in the same file, so both use one limit: `FORGET_LIST_MAX_ENTRIES` = 500 entries. A client that drops old entries tells the user how many. An entry that cannot be read is skipped alone: the check still runs for the others.
+
 ## Reference Implementations
 
 | Language | Location | Tests |
