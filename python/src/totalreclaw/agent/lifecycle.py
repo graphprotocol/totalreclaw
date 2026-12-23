@@ -653,6 +653,14 @@ _FACT_TIME_STAMP: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar
 #: the source" for the staleness guard (covers journal-to-store latency).
 STALE_SLACK_SECONDS = 60.0
 
+
+def _last_message_time(state) -> Optional[str]:
+    """``state.last_message_time()``, or ``None`` from a state without it."""
+    fn = getattr(state, "last_message_time", None)
+    said_at = fn() if callable(fn) else None
+    return said_at if isinstance(said_at, str) else None
+
+
 #: A fact the user curated through a tool this recently is never superseded by
 #: the auto path (internal#847).
 CURATED_PROTECT_SECONDS = 2 * 3600.0
@@ -725,7 +733,8 @@ def _enqueue_unprocessed(
     try:
         where = enqueue_messages(
             owner, list(messages), session_id=session_id, attempts=attempts, crystal=bool(crystal),
-            source_at=_FACT_TIME_STAMP.get(), vault=_local_vault(state), token=token,
+            source_at=_FACT_TIME_STAMP.get() or _last_message_time(state),
+            vault=_local_vault(state), token=token,
         )
         if where == "memory" and not last_resort:
             # The caller goes on with these messages itself; no second copy.
@@ -1121,7 +1130,7 @@ def auto_extract(
         if owner:
             where = enqueue_messages(
                 owner, list(messages), session_id=source_session_id,
-                attempts=_outage_streak(state), source_at=source_at,
+                attempts=_outage_streak(state), source_at=source_at or _last_message_time(state),
                 vault=_local_vault(state),
             )
         else:
@@ -1242,6 +1251,9 @@ def _auto_extract_inner(
     # With the judge on, the extractor's own cosine dedup pass compares nothing
     # (the write gate below judges in-batch and stored pairs alike).
     extract_extra: dict = {"judge_active": True} if judge_on else {}
+    said_at = _FACT_TIME_STAMP.get() or _last_message_time(state)
+    if said_at:
+        extract_extra["said_at"] = said_at
 
     # LLM extraction. An empty answer is final (the facts may already be in
     # the vault); the pattern extractor runs only when no LLM is configured.
@@ -1651,7 +1663,10 @@ def _apply_judged_write(
         client, existing_memories, in_batch, exclude_ids=claimed_old_ids,
     )
     try:
-        decision = run_sync(judge_write_decision(llm_config, fact.text, embedding, candidates, budget))
+        decision = run_sync(judge_write_decision(
+            llm_config, fact.text, embedding, candidates, budget,
+            is_stale=lambda pairs: bool(source_at and _stale_pair(source_at, pairs, candidates)),
+        ))
     except InterpreterShutdownError:
         raise
     except Exception as e:
@@ -2416,7 +2431,7 @@ def _tombstone_replaced_fact(
         logger.info("pending store: queued UPDATE target is pinned; not tombstoned")
         return False
     try:
-        run_sync(client.forget(old_id))
+        written = run_sync(client.forget(old_id))
     except InterpreterShutdownError:
         raise
     except Exception as e:
@@ -2427,7 +2442,7 @@ def _tombstone_replaced_fact(
         # quota drain the forget is usually refused too. No retry queue yet.
         logger.warning("Failed to tombstone old fact %s after a queued UPDATE: %s", old_id, e)
         return False
-    return True
+    return bool(written)  # False: not written; ``forget_fact`` logged why
 
 
 def _drain_entries(state: "AgentState", client, queue: PendingStoreQueue, entries: list[dict]) -> int:
@@ -2737,6 +2752,7 @@ def session_debrief(
     host_type: str = "chat",
     gate_already_passed: bool = False,
     session_id: Optional[str] = None,
+    said_at: Optional[str] = None,
 ) -> list[str]:
     """Run session debrief: generate one Crystal summary and store it.
 
@@ -2753,6 +2769,8 @@ def session_debrief(
             against this run's possibly smaller fact list.
         session_id: tag the Crystal with this (original) session id instead of
             the active session's.
+        said_at: ISO 8601 time the messages were said, for a deferred Crystal.
+            ``None`` (the live path) uses the time of the last turn.
 
     Returns:
         List containing the Crystal fact id, or empty list on failure.
@@ -2777,6 +2795,7 @@ def session_debrief(
         crystal = run_sync(generate_crystal(
             all_messages, stored_fact_texts, host_type=host_type,
             skip_depth_gate=gate_already_passed,
+            said_at=said_at or _last_message_time(state),
         ))
         blocked = None
         if crystal:

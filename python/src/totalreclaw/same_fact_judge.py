@@ -11,6 +11,8 @@ the part every client shares:
 * Write gate: :func:`plan_judged_write` picks the pairs to judge; the caller
   asks the LLM; :func:`resolve_judged_write` maps the verdicts to an action.
 * Forget guard: :func:`plan_forget_judge` and :func:`resolve_forget_judge`.
+* Second look at an ``UPDATE`` verdict: :func:`update_check_prompt` and
+  :func:`parse_update_check`.
 
 Every function uses the ``totalreclaw_core`` binding when the installed wheel
 has it and the identical pure-Python rules otherwise (same parity fixture,
@@ -206,6 +208,57 @@ def parse_judge_answer(raw: object) -> Optional[str]:
     if fn is not None:
         return json.loads(fn(raw))
     return _py_parse_judge_answer(raw)
+
+
+# ---------------------------------------------------------------------------
+# Second question about an UPDATE verdict
+# ---------------------------------------------------------------------------
+
+# Byte-identical to core's prompts/update-check.md. Measured: do not edit it
+# without measuring again.
+UPDATE_CHECK_SYSTEM = "You check a deletion in a personal memory. Answer with JSON only."
+_UPDATE_CHECK_USER = """A personal memory about one user is about to delete the STORED fact, because the NEW fact is meant to replace it.
+
+CHANGED: NEW gives the newer state of the thing STORED is about: it changed, ended, moved, was replaced, decided, done or cancelled. STORED is out of date, even if it has details that NEW does not repeat.
+COVERED: NEW repeats the point of STORED, in other words or with more detail.
+SEPARATE: STORED and NEW are two different facts, events, plans, items, people or interests, and both can be true. Deleting STORED would lose a fact.
+
+STORED: %s
+NEW: %s
+
+Which one holds? Reply {"check": "<one of CHANGED|COVERED|SEPARATE>"}."""
+
+
+def _py_update_check_prompt(existing: str, candidate: str) -> dict:
+    user = _UPDATE_CHECK_USER % (_single_line(existing), _single_line(candidate))
+    return {"system": UPDATE_CHECK_SYSTEM, "user": user}
+
+
+def update_check_prompt(existing: str, candidate: str) -> dict:
+    """``{"system", "user"}``: did the thing change, or are these two separate
+    facts? Asked only when an ``UPDATE`` verdict is about to replace a fact."""
+    fn = _core_fn("update_check_prompt")
+    if fn is not None:
+        return json.loads(fn(existing or "", candidate or ""))
+    return _py_update_check_prompt(existing or "", candidate or "")
+
+
+def _py_parse_update_check(raw: str) -> Optional[str]:
+    try:
+        data = json.loads(_strip_fences(_strip_think(raw)))
+    except ValueError:
+        return None
+    word = data.get("check") if isinstance(data, dict) else None
+    word = _ascii_upper(word.strip(_EDGE)) if isinstance(word, str) else None
+    return word if word in ("CHANGED", "COVERED", "SEPARATE") else None
+
+
+def parse_update_check(raw: object) -> Optional[str]:
+    """``"CHANGED"``, ``"COVERED"``, ``"SEPARATE"`` or ``None`` (no answer)."""
+    if not isinstance(raw, str):
+        return None
+    fn = _core_fn("parse_update_check")
+    return json.loads(fn(raw)) if fn is not None else _py_parse_update_check(raw)
 
 
 # ---------------------------------------------------------------------------

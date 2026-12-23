@@ -52,6 +52,7 @@ from totalreclaw.phrase_account import (
     phrase_problem,
     phrase_status,
 )
+from totalreclaw.tls_info import classical_tls_message, tls_pq_status
 
 
 # ---------------------------------------------------------------------------
@@ -134,6 +135,51 @@ def run_setup(
 # ---------------------------------------------------------------------------
 
 
+def _copies_with_secrets(path: Path) -> list[str]:
+    """Names of ``<credentials>.*`` files (``.bak``, ``.unreadable-<time>``, …)
+    that hold a secret, or cannot be read and so may. Contents are not shown."""
+    from totalreclaw.credentials_wrap import is_plaintext
+
+    found = []
+    try:
+        # The second pattern is a write that was cut short (atomic_write_text).
+        copies = sorted({
+            *path.parent.glob(f"{path.name}.*"),
+            *path.parent.glob(f".{path.name}.*.tmp"),
+        })
+    except OSError:
+        return []
+    for copy in copies:
+        try:
+            if not copy.is_file():
+                continue
+            data = copy.read_bytes()
+            if not data.strip():
+                continue
+            parsed = json.loads(data.decode("utf-8"))
+        except (OSError, ValueError):
+            parsed = None
+        if not isinstance(parsed, dict) or is_plaintext(parsed):
+            found.append(copy.name)
+    return found
+
+
+_MAY_HOLD_PLAINTEXT = (
+    "The file may hold your recovery phrase in plaintext. An agent with a shell "
+    "or file tool can read it."
+)
+
+
+def _other_credentials_source() -> bool:
+    """True when the client may read credentials from somewhere else."""
+    from totalreclaw import credential_provider as cp
+
+    return os.environ.get(cp.ENV_PROVIDER, "").strip().lower() == "external" or any(
+        os.environ.get(name, "").strip()
+        for name in (cp.ENV_EXTERNAL_JSON, cp.ENV_EXTERNAL_PATH, cp.ENV_CREDENTIALS_PATH)
+    )
+
+
 def run_doctor(credentials_path: Optional[Path] = None, relay_url: Optional[str] = None) -> int:
     """Walk through a fixed checklist and print pass/fail for each step."""
     path = credentials_path if credentials_path is not None else CANONICAL_CREDENTIALS_PATH
@@ -141,6 +187,21 @@ def run_doctor(credentials_path: Optional[Path] = None, relay_url: Optional[str]
     setup_started = True
 
     print("TotalReclaw doctor — health check\n")
+
+    # Check 0 — post-quantum TLS (#925). First, so it shows before setup too.
+    # An advisory: it never counts as an issue.
+    tls = tls_pq_status()
+    if tls.hybrid_capable:
+        print(_ok(
+            f"TLS: this Python's {tls.short_version} can offer X25519MLKEM768; "
+            "the connection uses it only if the relay offers it too"
+        ))
+    else:
+        print(_warn(
+            f"{classical_tls_message(tls)} Fix: run TotalReclaw on Python linked "
+            "to OpenSSL 3.5 or newer (see "
+            "docs/guides/hermes-setup.md#post-quantum-tls)."
+        ))
 
     # --------------------------------------------------------------------
     # Check 1 — credentials.json exists + parses
@@ -155,17 +216,34 @@ def run_doctor(credentials_path: Optional[Path] = None, relay_url: Optional[str]
             data = json.loads(raw) if raw.strip() else {}
             if not isinstance(data, dict):
                 print(_fail(f"credentials.json is not a JSON object"))
+                print(_warn(_MAY_HOLD_PLAINTEXT))
                 issues += 1
             else:
                 print(_ok(f"credentials.json exists at {path}"))
         except (OSError, json.JSONDecodeError) as err:
             print(_fail(f"credentials.json is corrupt: {err}"))
+            print(_warn(_MAY_HOLD_PLAINTEXT))
             issues += 1
             setup_started = False
         except UnicodeDecodeError:
             print(_fail("credentials.json is corrupt: not UTF-8 text"))
+            print(_warn(_MAY_HOLD_PLAINTEXT))
             issues += 1
             setup_started = False
+
+    if _other_credentials_source():
+        print(_warn(
+            "Another credentials source is configured. doctor does not check it."
+        ))
+
+    # #924: older copies beside the file can still hold the phrase.
+    copies = _copies_with_secrets(path)
+    if copies:
+        print(_warn(
+            "Other copies beside it may hold a secret in plaintext: "
+            + ", ".join(copies)
+        ))
+        print("        Delete them once your recovery phrase is saved somewhere else.")
 
     if not setup_started:
         # No point running the rest of the checks; user needs to set up first.
@@ -177,13 +255,19 @@ def run_doctor(credentials_path: Optional[Path] = None, relay_url: Optional[str]
         data = json.loads(raw) if raw.strip() else {}
     except Exception:
         data = {}
+    if not isinstance(data, dict):  # already reported above
+        data = {}
 
     # cred-2 (internal#262): the mnemonic field may be a keychain marker —
     # resolve it to the real phrase before validating. On a wrapped file
     # whose keychain entry is gone/locked (or the kill-switch is armed on a
     # headless box), surface a clean, non-sensitive FAIL and skip the
     # BIP-39 check rather than crash.
-    from totalreclaw.credentials_wrap import KeychainEntryMissing, resolve_mnemonic
+    from totalreclaw.credentials_wrap import (
+        KeychainEntryMissing,
+        is_plaintext,
+        resolve_mnemonic,
+    )
 
     mnemonic = ""
     keychain_resolve_failed = False
@@ -231,6 +315,16 @@ def run_doctor(credentials_path: Optional[Path] = None, relay_url: Optional[str]
             except Exception:
                 print(_fail("Recovery phrase validation failed (not a valid BIP-39 mnemonic)"))
                 issues += 1
+
+    # #924: an advisory, not an issue. Says nothing from the file.
+    if is_plaintext(data):
+        print(_warn(
+            "Credentials are stored in plaintext. An agent with a shell or file "
+            "tool can read them."
+        ))
+        print("        Use the OS keychain, or an external secret provider to keep the "
+              "phrase off the disk (docs/guides/headless-deployment.md).")
+        print("        Neither keeps it from an agent that runs as your user.")
 
     # --------------------------------------------------------------------
     # Check 3 — Smart Account address
