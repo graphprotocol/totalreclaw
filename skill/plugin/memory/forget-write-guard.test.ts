@@ -4,15 +4,15 @@
  * Run with: npx tsx memory/forget-write-guard.test.ts
  */
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SharedForgottenList } from './forget-ledger.js';
-import { forgottenRows, guardedStore, sendGuarded, writeGuard } from './forget-write-guard.js';
+import { digestStop, forgottenRows, guardedStore, sendGuarded, writeGuard } from './forget-write-guard.js';
 import { groupAndStoreAdaptive } from '../subgraph/batch-sizing.js';
 import { RecentWrites } from '../forget/recent-writes.js';
-import { maybeInjectDigest } from '../digest/digest-sync.js';
+import { maybeInjectDigest, recompileDigest } from '../digest/digest-sync.js';
 import { buildDigestClaim } from '../extraction/claims-helper.js';
 import { pinConfirmations } from './pin-confirm.js';
 import type { ExtractedFact } from '../extraction/extractor.js';
@@ -255,6 +255,49 @@ tests.push(['a send with no new forget does not compare the facts again', () => 
   assert.equal(guard.stale(), true);
   guard.recheck(payloads, ['fact'], [{ id: 'p' }]);
   assert.deepEqual(payloads, []);
+}]);
+
+tests.push(['a forget during a digest compile: the old digest is not stored', async () => {
+  const claims = JSON.stringify([SCUBA, PIZZA].map((t) => ({ t, c: 'fact', cf: 1, i: 9, sa: 'test', ea: '2026-01-01T00:00:00Z' })));
+  for (const forgets of [false, true]) {
+    const l = list();
+    const stored: string[] = [];
+    const warned: string[] = [];
+    await recompileDigest({
+      mode: 'template', previousClaimId: null, nowUnixSeconds: 1_760_000_000,
+      logger: { info: () => {}, warn: (m: string) => warned.push(m) },
+      deps: {
+        fetchAllActiveClaimsFn: async () => {
+          if (forgets) l.add({ id: 'x', text: SCUBA });
+          return claims;
+        },
+        llmFn: null,
+        tombstoneDigest: async () => {},
+        storeDigestClaim: async (claim) => { digestStop(() => l, claim)(); stored.push(claim); },
+      },
+    });
+    assert.equal(stored.length, forgets ? 0 : 1, warned.join(' | '));
+  }
+}]);
+
+tests.push(['a core error hides the row and stops nothing', () => {
+  const core = createRequire(import.meta.url)('@totalreclaw/core');
+  const real = core.rowsHits;
+  core.rowsHits = () => { throw new Error('refused'); };
+  try {
+    const row = (text: string) => JSON.stringify({ id: 'r', text, type: 'claim', source: 'user', schema_version: '1.0', created_at: '2026-01-01T00:00:00Z' });
+    assert.deepEqual([...forgottenRows(list(SCUBA))!([row(PIZZA), row(SCUBA)])], [1]);
+  } finally {
+    core.rowsHits = real;
+  }
+}]);
+
+tests.push(['memory_save says so when the list cannot be read', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'guard-'));
+  writeFileSync(join(dir, `forget-ledger-0x${'ab'.repeat(20)}.sealed`), 'broken');
+  const l = new SharedForgottenList(dir, `0x${'ab'.repeat(20)}`, Buffer.alloc(32, 1));
+  const out = await guardedStore(async () => ({ ok: true, stored: 1 }), () => l)({ text: PIZZA });
+  assert.match(String((out.details as { forgotten_check?: string })?.forgotten_check), /cannot be read/);
 }]);
 
 let failed = 0;

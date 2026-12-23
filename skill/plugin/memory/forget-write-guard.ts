@@ -6,7 +6,7 @@
 
 import { createRequire } from 'node:module';
 import {
-  checkWrite, cleanNewSummary, ForgottenGate, mustDrop, type ForgottenEntry, type ForgottenList, type GuardCore,
+  checkWrite, cleanNewSummary, copiesForgotten, ForgottenGate, mustDrop, type ForgottenEntry, type ForgottenList, type GuardCore,
 } from '../forget/guard.js';
 import { MemoryBeingForgottenError, recordSubmittedPayloads, submitTracked, type RecentWriteInput, type RecentWrites } from '../forget/recent-writes.js';
 import { submitOutcome } from '../forget/submit-outcome.js';
@@ -41,9 +41,26 @@ export function forgottenRows(list: ForgottenList | null): ((plaintexts: string[
     const hits = new Set<number>();
     for (let i = 0; i < plaintexts.length; i += ROWS_PER_CALL) {
       const rows = plaintexts.slice(i, i + ROWS_PER_CALL).map((blob, j) => ({ id: String(i + j), blob }));
-      for (const id of JSON.parse(core.rowsHits(JSON.stringify(rows), json)) as string[]) hits.add(Number(id));
+      try {
+        for (const id of JSON.parse(core.rowsHits(JSON.stringify(rows), json)) as string[]) hits.add(Number(id));
+      } catch {
+        // Row by row: one that core refuses is left out, and nothing throws.
+        for (const row of rows) if (copiesForgotten(core, row.blob, entries)) hits.add(Number(row.id));
+      }
     }
     return hits;
+  };
+}
+
+/**
+ * Right before a memory digest is stored: it was compiled from rows read
+ * earlier, so a forget made meanwhile must stop it.
+ */
+export function digestStop(list: () => ForgottenList | null, claim: string): () => void {
+  return () => {
+    if (copiesForgotten(guardCore(), claim, words(list()?.entries() ?? []))) {
+      throw new Error('the digest states a forgotten memory; not stored');
+    }
   };
 }
 
@@ -263,6 +280,9 @@ export async function sendGuarded<R extends {
   }
 }
 
+const CHECK_OFF =
+  'The list of forgotten memories cannot be read, so this save was not checked against all of it. Tell the user.';
+
 /** `memory_save` asks before it brings a forgotten fact back. */
 export function guardedStore(
   store: TrMemorySaveFn,
@@ -273,10 +293,18 @@ export function guardedStore(
   },
 ): TrMemorySaveFn {
   const gates = new WeakMap<ForgottenList, ForgottenGate>();
-  return async (input) => {
+  const save: TrMemorySaveFn = async (input) => {
     await account.ensureInit(); // before this, there is no list to read
     const forgotten = list();
-    if (!forgotten || forgotten.size === 0) return store(input);
+    if (forgotten && (forgotten as Partial<SharedForgottenList>).unreadable) {
+      const result = await ask(forgotten, input);
+      return { ...result, details: { ...result.details, forgotten_check: CHECK_OFF } };
+    }
+    return forgotten && forgotten.size > 0 ? ask(forgotten, input) : store(input);
+  };
+
+  async function ask(forgotten: ForgottenList, input: Parameters<TrMemorySaveFn>[0]) {
+    if (forgotten.size === 0) return store(input);
     let gate = gates.get(forgotten);
     if (!gate) {
       gate = new ForgottenGate(forgotten, guardCore, pinConfirmations);
@@ -312,5 +340,7 @@ export function guardedStore(
       for (const id of verdict.releaseIds) forgotten.remove(id);
     }
     return result;
-  };
+  }
+
+  return save;
 }

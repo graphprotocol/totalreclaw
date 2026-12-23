@@ -122,7 +122,7 @@ import { llmErrorLabel } from './llm/llm-error-label.js';
 import { errLabel, planFactWrite, resolveReplacements, type FactPlan } from './extraction/store-plan.js';
 import { gateExplicitSave, type ReplaceLookup } from './memory/explicit-gate.js';
 import { buildReplaceLookup } from './memory/replace-lookup.js';
-import { forgottenLists, guardCuration, recentWrites } from './memory/forget-op.js';
+import { guardCuration, recentWrites } from './memory/forget-op.js';
 import { startTrajectoryPoller, type ExtractedFactLike } from './subgraph/trajectory-poller.js';
 import {
   clusterFacts,
@@ -176,7 +176,7 @@ import { recallBlock, digestBlock } from './memory/recall-block.js';
 import { buildNativeStore } from './memory/native-store.js';
 import { buildNativeCurate } from './memory/curation-runtime.js';
 import { buildNativeForget } from './memory/forget-runtime.js';
-import { forgottenListFor, forgottenRows, guardedStore, sendGuarded, writeGuard } from './memory/forget-write-guard.js';
+import { digestStop, forgottenListFor, forgottenRows, guardedStore, sendGuarded, writeGuard } from './memory/forget-write-guard.js';
 import { pinConfirmations } from './memory/pin-confirm.js';
 import { CONFIG, setRecoveryPhraseOverride } from './config.js';
 import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.js';
@@ -1299,6 +1299,7 @@ function scheduleDigestRecompile(
       if (!apiClient) throw new Error('apiClient not initialized');
       const encryptedBlob = encryptToHex(canonicalClaimJson, encKey);
       const contentFp = generateContentFingerprint(canonicalClaimJson, dedupKey!);
+      digestStop(forgottenList, canonicalClaimJson)();
       const payload: StoreFactPayload = {
         id: crypto.randomUUID(),
         timestamp: compiledAt,
@@ -1329,7 +1330,9 @@ function scheduleDigestRecompile(
       version: PROTOBUF_VERSION_V4,
     });
     const config = { ...getSubgraphConfig(), authKeyHex: authKey, walletAddress: ownerForBatch };
-    const batchResult = await submitFactBatchOnChain([protobuf], config);
+    const batchResult = await submitFactBatchOnChain([protobuf], config, {
+      beforeSend: digestStop(forgottenList, canonicalClaimJson),
+    });
     if (!batchResult.success) {
       throw new Error('Digest store UserOp did not succeed on-chain');
     }
@@ -2621,7 +2624,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
             encryptedEmbedding,
           };
         },
-      }, recentWrites, forgottenLists, forgottenList());
+      }, recentWrites, forgottenList());
     },
   });
 

@@ -49,9 +49,6 @@ const named = (p: FactPayload): FactPayload => ({
 /** What this process wrote lately: the subgraph may not show it yet. */
 export const recentWrites = new RecentWrites();
 
-/** The process's forgotten lists, one per account: forget and curation share them. */
-export const forgottenLists = new Map<string, ForgottenList>();
-
 function listFor(lists: Map<string, ForgottenList>, owner: string): ForgottenList {
   const key = owner.toLowerCase();
   const list = lists.get(key) ?? new ForgottenList();
@@ -69,7 +66,7 @@ export function guardCuration<D extends {
   fetchFactById(id: string): Promise<unknown>;
   submitBatch(payloads: Buffer[]): Promise<unknown>;
   encryptBlob?(plaintext: string): string;
-}>(deps: D, writes = recentWrites, lists = forgottenLists, saved: ForgottenList | null = null): D & { written?(rows: FactPayload[]): void } {
+}>(deps: D, writes = recentWrites, saved: ForgottenList | null = null): D & { written?(rows: FactPayload[]): void } {
   let target = '';
   let copy = ''; // the text of the new row
   const encrypt = deps.encryptBlob;
@@ -95,7 +92,7 @@ export function guardCuration<D extends {
     },
     submitBatch: async (payloads: Buffer[]) => {
       check();
-      const forgotten = [...(saved?.entries() ?? []), ...listFor(lists, deps.owner).entries()];
+      const forgotten = saved?.entries() ?? [];
       if (copy && copiesForgotten(guardCore(), copy, forgotten)) throw new Error(GONE);
       return deps.submitBatch(payloads);
     },
@@ -103,7 +100,8 @@ export function guardCuration<D extends {
 }
 
 /** The process's forgotten lists (one per account) and recent writes, with one forget at a time. */
-export function createForgetOp(shared?: ForgottenList, writes = recentWrites, lists = new Map<string, ForgottenList>()) {
+export function createForgetOp(shared?: ForgottenList, writes = recentWrites) {
+  const lists = new Map<string, ForgottenList>();
   const oneAtATime = createSerial();
   const listOf = (owner: string): ForgottenList => shared ?? listFor(lists, owner);
 

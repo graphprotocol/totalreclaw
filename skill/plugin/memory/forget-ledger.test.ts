@@ -90,6 +90,19 @@ const tests: Array<[string, () => void]> = [
     list.add({ id: 'a', text: 'x', embedding: [Number.NaN] });
     assert.deepEqual(list.entries().map((e) => [e.id, e.embedding]), [['h', undefined], ['a', undefined]]);
   }],
+  ['a file that does not open is read again before it is set aside', () => {
+    const d = dir();
+    open(d).add({ id: 'a', text: 'x' });
+    const real = core.openLocalFile;
+    let calls = 0;
+    core.openLocalFile = (...args: unknown[]) => { if (++calls === 1) throw new Error('half written'); return real(...args); };
+    try {
+      assert.deepEqual(open(d).entries().map((e) => e.id), ['a']);
+    } finally {
+      core.openLocalFile = real;
+    }
+    assert.ok(!readdirSync(d).some((n) => n.includes('.unreadable-')));
+  }],
   ['an unsaved change counts as a change', () => {
     const d = dir();
     const list = open(d);

@@ -181,8 +181,8 @@ tests.push(['a removed row of a pin or retype is known as removed', async () => 
 }]);
 
 tests.push(['a pin or retype does not write a forgotten text back', async () => {
-  const lists = new Map();
-  const forget = createForgetOp(undefined, new RecentWrites(), lists);
+  const list = new ForgottenList();
+  const forget = createForgetOp(list, new RecentWrites());
   const v = vault();
   await forget(v.deps, v.add(SCUBA));
   let sent = 0;
@@ -191,7 +191,7 @@ tests.push(['a pin or retype does not write a forgotten text back', async () => 
     encryptBlob: hex,
     fetchFactById: async () => 'row',
     submitBatch: async () => { sent++; return null; },
-  }, new RecentWrites(), lists);
+  }, new RecentWrites(), list);
   deps.encryptBlob!(JSON.stringify({ id: 'n', text: SCUBA, type: 'claim' }));
   await assert.rejects(deps.submitBatch([]) as Promise<unknown>, /forgotten or replaced/);
   await deps.fetchFactById('other');
@@ -205,7 +205,7 @@ tests.push(['a pin or retype checks the saved list too', async () => {
   saved.add({ id: 'x', text: SCUBA });
   const deps = guardCuration({
     owner: OWNER, encryptBlob: hex, fetchFactById: async () => 'row', submitBatch: async () => null,
-  }, new RecentWrites(), new Map(), saved);
+  }, new RecentWrites(), saved);
   deps.encryptBlob!(JSON.stringify({ id: 'n', text: SCUBA, type: 'claim' }));
   await assert.rejects(deps.submitBatch([]) as Promise<unknown>, /forgotten or replaced/);
 }]);

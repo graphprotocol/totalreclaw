@@ -2,7 +2,7 @@
 
 import { buildForgetDeps, type ForgetAccount } from './forget-deps.js';
 import { pinConfirmations } from './pin-confirm.js';
-import { createForgetOp, forgottenLists, recentWrites, type ForgetResult } from './forget-op.js';
+import { createForgetOp, recentWrites, type ForgetResult } from './forget-op.js';
 
 export type TrForgetFn = (memoryId: string, confirmToken?: unknown) => Promise<ForgetResult>;
 
@@ -13,7 +13,7 @@ export interface NativeForgetCtx {
 }
 
 export function buildNativeForget(ctx: NativeForgetCtx): TrForgetFn {
-  const forget = createForgetOp(undefined, recentWrites, forgottenLists);
+  const forget = createForgetOp(undefined, recentWrites);
   return async (memoryId, confirmToken) => {
     const speaker = pinConfirmations.currentSpeaker;
     try {

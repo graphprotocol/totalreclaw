@@ -78,9 +78,10 @@ import { setBillingCacheReadOnly } from '../billing/billing-cache.js';
 // `buildPinDepsFromState` (mcp/src/index.ts); argument shapes follow the MCP
 // `totalreclaw_pin` / `totalreclaw_retype` / `totalreclaw_set_scope` tools.
 import { validatePinArgs, type PinOpDeps } from '../memory/pin.js';
-import { createForgetOp } from '../memory/forget-op.js';
+import { createForgetOp, guardCuration } from '../memory/forget-op.js';
 import { sealDecisionLog } from '../contradiction/contradiction-sync.js';
 import { buildForgetDeps } from '../memory/forget-deps.js';
+import { RecentWrites } from '../forget/recent-writes.js';
 import { reportForget } from './forget-report.js';
 import { forgottenListFor, guardCore } from '../memory/forget-write-guard.js';
 import type { SharedForgottenList } from '../memory/forget-ledger.js';
@@ -451,7 +452,14 @@ async function cmdRemember(rawArgs: string[]): Promise<void> {
       authKeyHex: ctx.authKeyHex,
       walletAddress: ctx.walletAddress,
     };
-    const submitResult = await submitFactBatchOnChain([protobuf], config);
+    // Again right before the send: a forget may have run meanwhile.
+    const submitResult = await submitFactBatchOnChain([protobuf], config, {
+      beforeSend: () => {
+        if (ctx.forgotten.size > 0 && checkWrite(guardCore(), text, null, ctx.forgotten.entries())) {
+          throw new Error('this restates something you asked to forget');
+        }
+      },
+    });
 
     if (!submitResult.success) {
       die(
@@ -755,7 +763,8 @@ async function cmdCuration(op: CurationOp, rawArgs: string[]): Promise<void> {
   }
 
   const ctx = await buildContext();
-  const deps = buildCurationDeps(ctx);
+  // Never copies a forgotten memory (#934).
+  const deps = guardCuration(buildCurationDeps(ctx), new RecentWrites(), ctx.forgotten);
   const result = await runCurationOp(parsed.args, deps);
 
   if (!result.ok) {

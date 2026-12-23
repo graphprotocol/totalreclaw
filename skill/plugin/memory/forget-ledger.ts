@@ -27,6 +27,10 @@ const LOCK_STALE_MS = 10_000;
 const LOCK_TRIES = 20;
 const LOCK_WAIT_MS = 10;
 const SAVE_TRIES = 3;
+const BUSY_PAUSE_MS = 5_000;
+const REREAD_WAIT_MS = 100;
+const UNREADABLE_WARNING =
+  'TotalReclaw: the list of forgotten memories does not open. It is set aside, and the facts in it are not checked.';
 
 interface Saved extends ForgottenEntry {
   at: number;
@@ -59,10 +63,11 @@ export class SharedForgottenList extends ForgottenList {
   /** Top-level keys of the file that this plugin does not know (Hermes adds some). */
   private extra: Record<string, unknown> = {};
   private changedInMemory = 0;
+  /** After a lock that stayed busy: no more waiting on it for a while. */
+  private busyUntil = 0;
+  private warned = false;
   /** Entries this process's saves took off the full list. */
   dropped = 0;
-  /** Raised on each own write; part of the generation. */
-  private writes = 0;
 
   constructor(dir: string, eoa: string, encryptionKey: Buffer) {
     super();
@@ -98,22 +103,37 @@ export class SharedForgottenList extends ForgottenList {
         return [];
       }
       data = readFileSync(this.path);
-      try {
-        const plain = this.core().openLocalFile(this.key, ROLE, this.owner, data);
-        const doc = JSON.parse(Buffer.from(plain).toString('utf8')) as { v?: number; entries?: Saved[] };
-        if (doc.v !== 1 || !Array.isArray(doc.entries)) throw new Error('unknown shape');
-        this.blocked = false;
-        const { v: _v, entries, ...extra } = doc;
-        this.extra = extra;
-        this.cache = { stamp, entries: entries!.filter(usable).map(clean) };
-        return this.cache.entries;
-      } catch {
+      let doc = this.parse(data);
+      if (!doc) {
+        // Perhaps read while it was being written: once more, a moment later.
+        sleep(REREAD_WAIT_MS);
+        data = readFileSync(this.path);
+        doc = this.parse(data);
+      }
+      if (!doc) {
+        if (!this.warned) console.warn(UNREADABLE_WARNING);
+        this.warned = true;
         this.setAside(data);
         return this.cache.entries;
       }
+      this.blocked = false;
+      const { v: _v, entries, ...extra } = doc;
+      this.extra = extra;
+      this.cache = { stamp, entries: entries!.filter(usable).map(clean) };
+      return this.cache.entries;
     } catch {
       this.blocked = true;
       return this.cache.entries;
+    }
+  }
+
+  private parse(data: Buffer): { v?: number; entries?: Saved[] } | null {
+    try {
+      const plain = this.core().openLocalFile(this.key, ROLE, this.owner, data);
+      const doc = JSON.parse(Buffer.from(plain).toString('utf8')) as { v?: number; entries?: Saved[] };
+      return doc.v === 1 && Array.isArray(doc.entries) ? doc : null;
+    } catch {
+      return null;
     }
   }
 
@@ -157,7 +177,8 @@ export class SharedForgottenList extends ForgottenList {
 
   private lock(): (() => void) | null {
     const path = `${this.path}.node-lock`;
-    for (let i = 0; i < LOCK_TRIES; i++) {
+    const tries = Date.now() < this.busyUntil ? 1 : LOCK_TRIES;
+    for (let i = 0; i < tries; i++) {
       try {
         closeSync(openSync(path, 'wx', 0o600));
         return () => unlinkSync(path);
@@ -171,6 +192,7 @@ export class SharedForgottenList extends ForgottenList {
         }
       }
     }
+    this.busyUntil = Date.now() + BUSY_PAUSE_MS;
     return null;
   }
 
@@ -211,7 +233,6 @@ export class SharedForgottenList extends ForgottenList {
         }
         renameSync(tmp, this.path);
         this.dropped += entries.length - kept.length;
-        this.writes++;
         this.cache = { stamp, entries: kept };
         for (const [id, change] of included) {
           if (this.changes.get(id) === change) this.changes.delete(id);
@@ -243,15 +264,6 @@ export class SharedForgottenList extends ForgottenList {
       return readdirSync(dirname(this.path)).some((n) => n.startsWith(prefix));
     } catch (err) {
       return !missing(err);
-    }
-  }
-
-  /** Changes when the list does, in this process or another. */
-  get generation(): string {
-    try {
-      return `${this.stamp()}:${this.writes}`;
-    } catch {
-      return `?:${this.writes}`;
     }
   }
 
