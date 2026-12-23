@@ -192,6 +192,15 @@ test('the write says whether something of it is stored, and the forget guard is 
   await expect(mockCaptured.poller!.persistFacts(error.remaining)).resolves.toBe(error.remaining.length - 1);
 });
 
+test('a fact dropped as forgotten counts as settled: after a restart the window is not extracted again', async () => {
+  const input = facts(3);
+  mockCaptured.list!.add({ id: 'gone-3', text: input[0].text });
+  failOn(0, refusal());
+  const error = await notStored(input);
+  expect(error.remaining).toEqual(input.slice(1));
+  expect(error.someStored).toBe(true);
+});
+
 test('a spent allowance after a stored operation: incomplete, and nothing says to send now', async () => {
   failOn(1, refusal('quota_exceeded'));
   const answer = await remember(facts(6));

@@ -2924,7 +2924,7 @@ function startPollerSafely(): void {
         const parsed = JSON.parse(inner) as {
           created?: number;
           error?: string;
-          results?: Array<{ success?: boolean; status?: string; index?: number; fact_id?: string }>;
+          results?: Array<{ success?: boolean; action?: string; status?: string; index?: number; fact_id?: string }>;
         };
         // A status is a fact that did not land, not one refused for good.
         const open = (parsed.results ?? []).filter(
@@ -2936,7 +2936,8 @@ function startPollerSafely(): void {
             open.length > 0 ? open.map((r) => facts[r.index!]) : facts,
             failure,
             new Map(open.filter((r) => r.status === 'unconfirmed').map((r) => [facts[r.index!], r.fact_id!])),
-            (parsed.results ?? []).some((r) => r.success),
+            // Stored, or dropped for good: the forgotten list does not outlive a restart.
+            (parsed.results ?? []).some((r) => r.success || r.action === 'skipped_forgotten'),
           );
         }
         return typeof parsed.created === 'number' ? parsed.created : 0;
