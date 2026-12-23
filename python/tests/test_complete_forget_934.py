@@ -1230,3 +1230,4 @@ def test_a_server_that_repeats_a_page_ends_the_read(env):
     client._relay.query_subgraph = same
     out = _forget(state, target)
     assert out["reason"] == "reads_unavailable" and out["deleted"] is False, out
+    assert len(calls) <= 3, calls  # not "until something else broke"
