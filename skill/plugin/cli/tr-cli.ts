@@ -536,6 +536,9 @@ async function cmdForget(rawArgs: string[]): Promise<void> {
     } else {
       const head = result.complete === true ? `ok — forgot ${factId}` : `incomplete — removed ${factId}, not everything`;
       log(`${head}${result.user_note ? `. ${result.user_note}` : ''}`);
+      if (result.list_dropped) {
+        log(`The forget list is full: the ${result.list_dropped} oldest forgotten memories can be saved again.`);
+      }
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

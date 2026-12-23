@@ -254,6 +254,29 @@ tests.push(['an unknown id is answered with what to do next', async () => {
   assert.match(String(out.next_step), /memory_search/);
 }]);
 
+tests.push(['a full forgotten list says how many entries left it', async () => {
+  const v = vault();
+  const target = v.add(SCUBA);
+  let dropped = 3;
+  const out = await createForgetOp()({
+    ...v.deps,
+    listDropped: () => dropped,
+    submit: async (payloads) => { dropped = 5; return v.deps.submit(payloads); },
+  }, target);
+  assert.equal(out.list_dropped, 2, JSON.stringify(out));
+  assert.match(String(out.next_step), /2 oldest/);
+}]);
+
+tests.push(['a memory that ends in half an emoji is forgotten', async () => {
+  const v = vault();
+  const target = v.add(`${SCUBA} \ud83d`);
+  v.add(PIZZA);
+  const out = await createForgetOp()(v.deps, target);
+  assert.equal(out.deleted, true, JSON.stringify(out));
+  assert.equal(out.complete, true, JSON.stringify(out));
+  assert.deepEqual(v.texts(), [PIZZA]);
+}]);
+
 let failed = 0;
 for (const [name, run] of tests) {
   try {

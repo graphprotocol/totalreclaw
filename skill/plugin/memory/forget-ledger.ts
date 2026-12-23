@@ -17,11 +17,12 @@ import {
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { basename, dirname, join } from 'node:path';
-import { ForgottenList, type ForgottenEntry } from '../forget/guard.js';
+import { ForgottenList, readable, type ForgottenEntry } from '../forget/guard.js';
 
 const requireWasm = createRequire(import.meta.url);
 const ROLE = 'forget-ledger';
-const EMBEDDED_MAX = 500;
+/** The same limit as Hermes: past it the oldest entries leave the list. */
+const MAX_ENTRIES = 500;
 const LOCK_STALE_MS = 10_000;
 const LOCK_TRIES = 20;
 const LOCK_WAIT_MS = 10;
@@ -37,11 +38,10 @@ interface LocalFileCore {
   localFileVersion(data: Uint8Array): number | undefined;
 }
 
-/** Core refuses a whole list over one bad entry; drop it, or its bad vector. */
+/** Core refuses a whole list over one bad entry: keep it in a readable form. */
 const clean = <E extends ForgottenEntry>(e: E): E => {
-  if (e.embedding === undefined || (Array.isArray(e.embedding) && e.embedding.every(Number.isFinite))) return e;
   const { embedding: _, ...rest } = e;
-  return rest as E;
+  return { ...rest, ...readable(e) } as E;
 };
 const usable = (e: Saved) => !!e && typeof e.id === 'string' && typeof e.text === 'string';
 
@@ -59,6 +59,8 @@ export class SharedForgottenList extends ForgottenList {
   /** Top-level keys of the file that this plugin does not know (Hermes adds some). */
   private extra: Record<string, unknown> = {};
   private changedInMemory = 0;
+  /** Entries this process's saves took off the full list. */
+  dropped = 0;
   /** Raised on each own write; part of the generation. */
   private writes = 0;
 
@@ -188,12 +190,7 @@ export class SharedForgottenList extends ForgottenList {
         const seen = this.fileBytes();
         const entries = this.view();
         if (this.blocked) return false;
-        const oldest = entries.length - EMBEDDED_MAX;
-        const kept = entries.map((e, i) => {
-          if (i >= oldest) return e;
-          const { embedding: _, ...rest } = e;
-          return rest as Saved;
-        });
+        const kept = entries.slice(-MAX_ENTRIES);
         const sealed = this.core().sealLocalFile(
           this.key, ROLE, this.owner, Buffer.from(JSON.stringify({ v: 1, ...this.extra, entries: kept }), 'utf8'),
         );
@@ -213,6 +210,7 @@ export class SharedForgottenList extends ForgottenList {
           continue;
         }
         renameSync(tmp, this.path);
+        this.dropped += entries.length - kept.length;
         this.writes++;
         this.cache = { stamp, entries: kept };
         for (const [id, change] of included) {

@@ -107,11 +107,6 @@ tests.push(['rows that state a forgotten fact are left out', () => {
   assert.deepEqual([...hits(rows)], [0, 201, 402]);
   assert.equal(forgottenRows(list()), undefined);
 }]);
-  cache.flush();
-  assert.equal(cache.clearIfOlderThan(0), false);
-  assert.equal(cache.clearIfOlderThan(Date.now() + 60_000), true);
-  assert.deepEqual(cache.getHotFacts(), []);
-}]);
 
 const sendable = (l: SharedForgottenList, asked: string[] = []) => {
   const guard = writeGuard(l, asked);
@@ -220,6 +215,26 @@ tests.push(['a forget between two UserOps does not lose the other facts', async 
   assert.deepEqual(cache.entriesFor('o').map((r) => r.id), ['a', 'b', 'd']);
   assert.deepEqual(cache.pendingFor('o'), []);
   assert.deepEqual(payloads, ['payload-a', 'payload-b', 'payload-d']);
+}]);
+
+tests.push(['after another error, the unsent rest is not sent again: a row could be stored twice', async () => {
+  const l = list();
+  const s = sendable(l);
+  // A third row, not forgotten: the unsent rest.
+  s.guard.queued('o', 2, 3, fact('User likes green tea'), null, '{}');
+  s.payloads.push('tea');
+  s.kinds.push('fact');
+  s.written.push({ ...s.written[0], id: 'o' });
+  let calls = 0;
+  await sendGuarded({ ...s, submit: async (beforeSend) => {
+    calls++;
+    beforeSend();
+    l.add({ id: 'x', text: SCUBA });
+    let stop = '';
+    try { beforeSend(); } catch (err) { stop = (err as Error).message; }
+    return { success: false, stored: [s.payloads[0]], errors: ['network down', stop], batchSize: 1, txHash: '0x1' };
+  } });
+  assert.equal(calls, 1);
 }]);
 
 tests.push(['a send with no new forget does not compare the facts again', () => {

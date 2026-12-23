@@ -25,6 +25,8 @@ export interface ForgetOpDeps {
   /** One atomic UserOp. */
   submit(payloads: FactPayload[]): Promise<{ success: boolean; txHash: string }>;
   isQuotaError(error: unknown): boolean;
+  /** How many entries saving has taken off the full forgotten list so far. */
+  listDropped?(): number;
   /** The list to use instead of the process's own. */
   list?: ForgottenList;
   /** False when a forgotten fact is not on disk: the forget is then not complete. */
@@ -124,6 +126,7 @@ export function createForgetOp(shared?: ForgottenList, writes = recentWrites, li
     if (lookup !== 'exists' && !mayForget(lookup, forgotten, factId)) {
       return JSON.parse(forgetNotFoundResponse(factId, lookup as 'missing' | 'inactive').content[0].text) as ForgetResult;
     }
+    const droppedBefore = deps.listDropped?.() ?? 0;
     const result = await completeForget(
       {
         owner: deps.owner,
@@ -155,6 +158,14 @@ export function createForgetOp(shared?: ForgottenList, writes = recentWrites, li
     );
     if ('response' in result) return JSON.parse(result.response.content[0].text) as ForgetResult;
     const { tombstonedTarget: _, ...report } = result;
+    const dropped = (deps.listDropped?.() ?? 0) - droppedBefore;
+    if (dropped > 0) {
+      Object.assign(report, {
+        list_dropped: dropped,
+        next_step: `${report.next_step ?? ''} The forget list is full: tell the user that the ${dropped} oldest `
+          + 'forgotten memories can be saved again from a later conversation.',
+      });
+    }
     if (report.complete && deps.listSaved && !deps.listSaved()) {
       return {
         fact_id: factId, ...report, complete: false, reason: 'ledger',

@@ -64,5 +64,6 @@ export function buildForgetDeps(a: ForgetAccount): ForgetOpDeps {
     log: a.log,
     list: a.list,
     listSaved: () => !a.list || (a.list.flush() && !a.list.unreadable),
+    listDropped: () => a.list?.dropped ?? 0,
   };
 }

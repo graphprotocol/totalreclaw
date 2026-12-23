@@ -117,14 +117,24 @@ const tests: Array<[string, () => void]> = [
     assert.equal(readFileSync(join(d, aside), 'utf8'), 'garbage');
     assert.equal(open(d).unreadable, true);
   }],
-  ['past 500 entries only the embeddings go', () => {
+  ['past 500 entries the oldest leave the list, and they are counted', () => {
     const d = dir();
     const list = open(d);
     for (let i = 0; i < 502; i++) list.add({ id: `i${i}`, text: `t${i}`, embedding: [1] });
     const all = open(d).entries();
-    assert.equal(all.length, 502);
-    assert.equal(all.filter((e) => e.embedding).length, 500);
-    assert.equal(all.find((e) => e.id === 'i0')?.embedding, undefined);
+    assert.equal(all.length, 500);
+    assert.equal(all[0].id, 'i2');
+    assert.ok(all.every((e) => e.embedding));
+    assert.equal(list.dropped, 2);
+  }],
+  ['half a character is taken out, on add and on read', () => {
+    const d = dir();
+    const doc = { v: 1, entries: [{ id: 'f', text: 'from the file \ud83d', at: 1, more: 'kept' }] };
+    writeFileSync(file(d), core.sealLocalFile(KEY.toString('hex'), 'forget-ledger', EOA.toLowerCase(), Buffer.from(JSON.stringify(doc))));
+    const list = open(d);
+    list.add({ id: 'a', text: 'added \udc00' });
+    assert.deepEqual(list.entries().map((e) => e.text), ['from the file ', 'added ']);
+    assert.equal((list.entries()[0] as { more?: string }).more, 'kept');
   }],
 ];
 

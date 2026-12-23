@@ -17,6 +17,8 @@ const wiring: Array<[string, string, RegExp]> = [
   ['extraction notes what it queued', index, /guard\.queued\(factId,/],
   ['the batch is sent guarded', index, /await sendGuarded\(\{\s*guard,/],
   ['memory_save asks', index, /guardedStore\(saveTool, forgottenList,/],
+  ['memory_save hands on what was asked about', read('./native-store.ts'), /ctx\.gate \? \{ skipStoreGate: true, \.\.\.asked \} : asked\)/],
+  ['extraction gets what was asked about', index, /writeGuard\(forgottenList\(\), opts\?\.askedIds\)/],
   ['memory_forget uses the saved list', index, /list: forgottenList\(\) \?\? undefined,/],
   ['the digest is not used after a forget', index, /forgottenAt: forgottenList\(\)\?\.changedAt,/],
   ['the digest is compiled without forgotten rows', index, /forgotten: forgottenRows\(forgottenList\(\)\),/],
