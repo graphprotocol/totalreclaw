@@ -987,6 +987,7 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
                         stored_fact_texts=drained_texts,
                         gate_already_passed=True,
                         session_id=session_id,
+                        said_at=source_at,
                     )
                     _deferred_crystals_done.add(crystal_key)
                 except Exception as exc:

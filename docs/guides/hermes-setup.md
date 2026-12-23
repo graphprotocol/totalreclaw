@@ -407,6 +407,10 @@ filesystem.
 
 ---
 
+## Dates in memories
+
+When a memory depends on a date, TotalReclaw saves the calendar date: "the dentist is tomorrow" becomes the actual day. It uses the timezone set in Hermes (`timezone` in `~/.hermes/config.yaml`), or the machine's if none is set. On a server in another timezone, set it, or dates can be a day off.
+
 ## Extraction model
 
 TotalReclaw extracts memories with the LLM provider Hermes already uses (same key), and picks the model automatically: a tested default per provider (on z.ai: `glm-5.3-flash` on the Coding Plan, `glm-4.5-flash` on the Standard/PAYG endpoint). If that model isn't available on the user's plan, it moves to the next candidate and finally to the chat model. There is nothing to configure. Extraction calls go to the z.ai endpoint Hermes is configured for (`model.base_url` in `config.yaml`, or `GLM_BASE_URL` / `ZAI_BASE_URL` in `.env`); a configured endpoint is never switched, so Coding-plan calls stay on the Coding endpoint.

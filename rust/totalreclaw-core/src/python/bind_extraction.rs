@@ -51,6 +51,16 @@ pub(crate) fn py_get_extraction_system_prompt() -> &'static str {
     crate::prompts::get_extraction_system_prompt()
 }
 
+/// The line that tells the extraction LLM when the conversation took place.
+///
+/// ``date``: ``YYYY-MM-DD``, the user's local date when the messages were said.
+/// Returns ``""`` for anything else.
+#[pyfunction]
+#[pyo3(name = "conversation_date_note")]
+pub(crate) fn py_conversation_date_note(date: &str) -> String {
+    crate::prompts::conversation_date_note(date)
+}
+
 /// Get the canonical v1 compaction system prompt.
 ///
 /// Used on the pre-compaction surface (importance floor 5, not 6).

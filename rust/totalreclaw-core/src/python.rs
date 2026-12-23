@@ -174,6 +174,7 @@ fn totalreclaw_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // Canonical extraction + compaction system prompts (core 2.2.0 hoist).
     m.add_function(wrap_pyfunction!(py_get_extraction_system_prompt, m)?)?;
+    m.add_function(wrap_pyfunction!(py_conversation_date_note, m)?)?;
     m.add_function(wrap_pyfunction!(py_get_compaction_system_prompt, m)?)?;
 
     // Topical dedup context for the extraction prompt (PRD-04 DEP-3).

@@ -15,6 +15,7 @@ import os
 import threading
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -946,6 +947,16 @@ class AgentState:
     def note_activity(self) -> None:
         """Record that a turn just happened (feeds idle-timeout rollover)."""
         self._last_activity = time.monotonic()
+
+    def last_message_time(self) -> Optional[str]:
+        """When the last turn happened (ISO 8601 UTC), ``None`` when unknown.
+
+        An idle conversation is flushed on a later turn, maybe the next day, so
+        the flush time is not when its messages were said."""
+        if self._last_activity <= 0:
+            return None
+        quiet = max(0.0, time.monotonic() - self._last_activity)
+        return datetime.fromtimestamp(time.time() - quiet, timezone.utc).isoformat()
 
     def should_roll_idle_session(self, idle_seconds: int) -> bool:
         """True when the active session has been idle past *idle_seconds*.
