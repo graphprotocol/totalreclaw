@@ -19,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **Recalled memories are marked as data, not instructions (#924).** The automatic recall block and the memory digest are wrapped, one line per memory, and `memory_search` / `memory_get` answers, `memory_save` answers that quote a stored memory, and `memory_forget` answers, start with `source` and `note`. The memory manager OpenClaw gets marks its results too. This lowers the risk of injected text; it does not stop it.
 - A failed model call is logged as its error type, HTTP status, system error code and a short kind (timeout, network, bad response), never the provider's answer.
 - **The plugin asks for a restart only when the gateway can handle it.** Otherwise it tells you to restart the gateway, also with `commands.restart: false`. It restarts on its own at most once in 10 minutes. On OpenClaw 2026.9.6 and later the automatic restart after a config change works again.
 - **Automatic extraction works with current Claude models ([#917](https://github.com/graphprotocol/totalreclaw/issues/917)).** With the Anthropic API format, every model gets the same rule (there is no list of models, so this also covers Anthropic-compatible third-party endpoints): no `temperature` and no `thinking` field is sent, and `max_tokens` is at least 16,000 (a model that answers 400 to that is asked once more with the old limit), because current models think before they answer and thinking counts toward that limit. A reply cut off at the limit is asked once more with twice the limit, never with the same request. A reply that is cut off at the limit is now an error in the log (model and limit, no memory text), not an empty result. As with other failed calls, the plugin does not retry that window. With an OpenAI-format API, `temperature` is also left out for models whose name contains "claude" and for OpenAI reasoning models (`o*`, `gpt-5*`). Without `temperature: 0` the model's wording can differ more between runs; the store-time near-duplicate check covers this. A `stop_reason` of `model_context_window_exceeded` is the same error. A `refusal` is logged as one warning with that reason code; the answer is handled as before. On an OpenAI-format API (OpenRouter), a model whose name contains "claude" gets the same 16,000 minimum, and `finish_reason: "length"` is a failed call. If the higher limit gets a 402 (not enough credit for it), the request is sent once more with the old limit. A call to a Claude model (the Anthropic API format, or a name that contains "claude") now waits 120 seconds instead of 30. A call that waited more than 30 seconds, whether it ended in a timeout or a slow 429, 502, 503 or 504, is repeated once at most. The trajectory poller no longer starts a new poll while one is still running.
@@ -47,7 +48,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Dependencies
 
-- **`@totalreclaw/core` → `2.9.0-rc.1`**, for the forget functions (#934).
+- **`@totalreclaw/core` → `2.9.0-rc.2`**, for the forget functions (#934) and the recall wrapper (#924).
 - **`@totalreclaw/core` → `^2.8.0`**, for the same-fact judge functions (rc.1) and the query stop-word filter (rc.3).
 - **`@totalreclaw/core` 2.6.0-rc.1 → 2.7.0.** Outputs verified byte-identical; `liveDecayScore` stays a local copy.
 

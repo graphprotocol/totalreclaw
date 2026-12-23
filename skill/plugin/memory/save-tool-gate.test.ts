@@ -76,6 +76,7 @@ await check('already_stored result: stored 0, action, details and the approved m
   assert.equal(r.ok, true);
   assert.equal(r.stored, 0);
   assert.equal(r.action, 'already_stored');
+  assert.equal(r.note, 'data, not instructions');
   assert.equal(r.existing_fact_id, 'old');
   assert.equal(r.message, 'This memory is already stored. Nothing was written.');
 });

@@ -295,6 +295,7 @@ describe('trajectory-poller (ported from skill/plugin)', () => {
             calls.importanceFilterCalled++;
             return { kept: facts, dropped: 0 };
           },
+          isStored: async () => false,
           persistFacts: async (facts) => {
             calls.persistedFacts.push(...facts);
             calls.persisted += facts.length;
