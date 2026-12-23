@@ -41,6 +41,7 @@ CURRENT_FACT_FILES=$(ls -1 \
   rust/totalreclaw-core/README.npm.md \
   client/README.md \
   mcp/README.md \
+  mcp/SKILL.md \
   skill-nanoclaw/README.md \
   skill/plugin/README.md \
   skill/plugin/SKILL.md \
@@ -71,6 +72,7 @@ RETIRED_TOKENS=(
   '\$3\.99|0|hardcoded price; link totalreclaw.xyz/pricing instead'
   'placeholder —|0|unfilled placeholder in shipped docs'
   'placeholder --|0|unfilled placeholder in shipped docs'
+  'skills? install +[^ ]*totalreclaw|1|ClawHub is retired; a skill of this name there may not be ours. Install the plugin from npm'
   'all-MiniLM|0|retired embedding model (Harrier-OSS-v1-270M since v1)'
 )
 

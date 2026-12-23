@@ -197,7 +197,7 @@ IronClaw has its own `memory_write`/`memory_read` tools. If the agent uses those
 Your recovery phrase works across all TotalReclaw-compatible agents:
 
 - **IronClaw** (this guide)
-- **OpenClaw** (`openclaw skills install totalreclaw`)
+- **OpenClaw** (`openclaw plugins install @totalreclaw/totalreclaw`)
 - **Claude Desktop / Cursor / Windsurf** (`npx @totalreclaw/mcp-server setup`)
 
 Same phrase, same memories. Switch agents without losing anything.
