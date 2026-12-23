@@ -167,7 +167,7 @@ class ConfirmationStore:
         # token -> (category, issued_at, issued_global_turn, issued_conv_turn,
         #           value_hash, conversation_id)
         self._tokens: "OrderedDict[str, tuple[str, float, int, int, bytes, Optional[str]]]" = OrderedDict()
-        self._carried: dict = {}  # token -> (text hash, conversation)
+        self._carried: dict = {}  # token -> (earlier answers, conversation)
         self._turns = 0
         self._conv_turns: "OrderedDict[str, int]" = OrderedDict()
         self._salt = secrets.token_bytes(32)
@@ -210,27 +210,24 @@ class ConfirmationStore:
                 self._tokens.popitem(last=False)
             return token
 
-    def carry(self, token: str, text: str, conversation_id: Optional[str] = None) -> None:
-        """Note that the sensitive-data question about *text* was already
-        answered yes, and *token* is the next question about the same write
-        (#934): a text can be both sensitive and forgotten, and the call that
-        answers the second question has one token field."""
+    def carry(self, token: str, given: Iterable[bytes], conversation_id: Optional[str] = None) -> None:
+        """Note the answers already given (:func:`approval` keys) on *token*, the
+        next question about the same write. A call has one token field."""
         with self._lock:
             self._carried = {t: v for t, v in self._carried.items() if t in self._tokens}
-            if token in self._tokens:
-                self._carried[token] = (self._hash(text), conversation_id or None)
+            if token in self._tokens and given:
+                self._carried[token] = (frozenset(given), conversation_id or None)
 
-    def carried(
-        self, token: Optional[str], text: str, conversation_id: Optional[str] = None,
-    ) -> bool:
-        """True while *token* lives and carries the yes for *text*. It consumes
+    def carried(self, token: Optional[str], conversation_id: Optional[str] = None) -> frozenset:
+        """The answers a live *token* carries in this conversation. It consumes
         nothing: the token's own question still has to redeem it."""
         with self._lock:
             entry = self._tokens.get(token) if isinstance(token, str) else None
             value = self._carried.get(token) if entry is not None else None
             if value is None or self._clock() - entry[1] >= CONFIRM_TOKEN_TTL_SECONDS:
-                return False
-            return value == (self._hash(text), conversation_id or None)
+                return frozenset()
+            given, conv = value
+            return given if conv == (conversation_id or None) else frozenset()
 
     def redeem(
         self,
@@ -295,6 +292,44 @@ def register_turn_store(store: ConfirmationStore) -> ConfirmationStore:
     return store
 
 
+_APPROVAL_SALT = secrets.token_bytes(32)
+
+
+def approval(category: Optional[str], value: str) -> bytes:
+    """What one yes covers: its question and the value the question named.
+    Kept as a keyed hash, never as text."""
+    message = f"{category}\x00{_normalize_value(value or '')}"
+    return hmac.new(_APPROVAL_SALT, message.encode("utf-8"), hashlib.sha256).digest()
+
+
+class Answers:
+    """The yeses of one call (#1027). A save can need several questions (pinned,
+    sensitive, forgotten) and has one token field, so each question's token
+    carries the answers given before it. Each answer covers only what its own
+    question named."""
+
+    def __init__(self, token: Optional[str], conversation_id: Optional[str] = None) -> None:
+        self.token = token if isinstance(token, str) else None
+        self.conversation_id = conversation_id
+        self.given: set = set()
+        for store in [confirmations, *_extra_stores]:
+            self.given |= store.carried(self.token, conversation_id)
+
+    def redeem(self, store: ConfirmationStore, category: Optional[str], value: str) -> Optional[str]:
+        """``None`` when this question is answered, else the reject reason."""
+        key = approval(category, value)
+        if key in self.given:
+            return None
+        reason = store.redeem(self.token, category, value, self.conversation_id)
+        if reason is None:
+            self.given.add(key)
+        return reason
+
+    def carry_to(self, token: str) -> None:
+        for store in [confirmations, *_extra_stores]:
+            store.carry(token, self.given, self.conversation_id)
+
+
 def note_turn_completed(conversation_id: Optional[str] = None) -> None:
     """Record a completed conversation turn (called from the per-turn sync)."""
     confirmations.note_turn_completed(conversation_id)
@@ -338,6 +373,7 @@ def screen_explicit(
     allow_sensitive: bool,
     confirm_token: Optional[str] = None,
     conversation_id: Optional[str] = None,
+    answers: Optional["Answers"] = None,
 ) -> tuple[PiiResult, Optional[dict]]:
     """Gate for an explicit remember.
 
@@ -351,11 +387,9 @@ def screen_explicit(
         rejected: Optional[str] = None
         try:
             if allow_sensitive:
-                if confirmations.carried(confirm_token, text, conversation_id):
-                    return result, None
-                reason = confirmations.redeem(
-                    confirm_token, result.category, text, conversation_id
-                )
+                if answers is None:
+                    answers = Answers(confirm_token, conversation_id)
+                reason = answers.redeem(confirmations, result.category, text)
                 if reason is None:
                     logger.info(
                         "remember storing sensitive text on explicit request (decision=%s category=%s)",
