@@ -488,6 +488,31 @@ test('a confirmed sensitive value passes again until it is stored', () => {
   expect(screen('the token of the pinned question')).not.toBeNull();
 });
 
+test('a kept confirmation ends after 30 minutes, and its use is logged without the text', () => {
+  let now = 0;
+  const store = new pii.ConfirmationStore(() => now);
+  const memory = { text: 'User card 4111 1111 1111 1111' };
+  const screen = (token?: unknown) => pii.screenExplicit(memory, true, token, store, true).notice;
+  const log = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  const asked = screen();
+  now += pii.CONFIRM_TOKEN_MIN_AGE_MS;
+  expect(screen(asked!.confirm_token)).toBeNull();
+  log.mockClear();
+  now += pii.CONFIRM_TOKEN_TTL_MS - 1;
+  expect(screen()).toBeNull();
+  expect(log.mock.calls).toEqual([[
+    '[pii] remember storing sensitive text on an earlier confirmation (category=payment_card)',
+  ]]);
+  now += 1;
+  expect(screen()).not.toBeNull();
+  log.mockRestore();
+});
+
+test('the managed handler uses up a confirmation when the memory is stored', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.ts'), 'utf-8');
+  expect(src).toContain('sensitiveStored(g.item);');
+});
+
 describe('follow-up of the debrief check', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { handleDebrief } = require('../src/tools/debrief') as typeof import('../src/tools/debrief');

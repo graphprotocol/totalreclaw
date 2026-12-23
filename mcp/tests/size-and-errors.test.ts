@@ -12,6 +12,14 @@ import { rememberInputError } from '../src/remember-gate';
 import { handleImport } from '../src/tools/import';
 
 const prepared: string[] = [];
+const embedded: string[] = [];
+jest.mock('../src/subgraph/embedding', () => ({
+  ...jest.requireActual('../src/subgraph/embedding'),
+  generateEmbedding: async (text: string) => {
+    embedded.push(text);
+    throw new Error('no embedding');
+  },
+}));
 let prepare: 'fails' | 'ready' = 'fails';
 jest.mock('../src/forget/write-path', () => ({
   ...jest.requireActual('../src/forget/write-path'),
@@ -113,6 +121,11 @@ test('remember: `fact` with `facts`, and a `replaces` that is not text, are refu
   }
   expect(rememberInputError({ fact: 'x', replaces: null })).toBeNull();
   expect(rememberInputError({ fact: '', facts: [{ text: 'x', replaces: 'id' }, null] })).toBeNull();
+});
+
+test('remember: half a character is cleaned before anything reads the text', async () => {
+  await call(h.handleRememberSubgraph, { fact: 'User likes tea \ud83d' }).catch(() => undefined);
+  expect(embedded[0]).toBe('User likes tea \ufffd');
 });
 
 test('a rewrite over the size limit is refused before it is sent', async () => {

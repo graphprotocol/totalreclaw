@@ -1035,13 +1035,13 @@ async function handleRememberSubgraph(
       if (f.text && typeof f.text === 'string' && f.text.trim().length > 0) {
         textsToStore.push({
           position,
-          text: f.text.trim(),
+          text: wellFormed(f.text.trim()),
           importance: f.importance ?? 5,
           type: resolveType(f.type),
           typeV1: normalizeTypeToV1(f.type),
           scope: normalizeScope(f.scope),
           reasoning: typeof f.reasoning === 'string' && f.reasoning.trim().length > 0
-            ? f.reasoning.trim()
+            ? wellFormed(f.reasoning.trim())
             : undefined,
           force: normalizeForce(f.force),
           replaces: normalizeReplaces(f.replaces),
@@ -1065,13 +1065,13 @@ async function handleRememberSubgraph(
       topLevelReasoning ?? (typeof singleMetadata?.reasoning === 'string' ? singleMetadata.reasoning : undefined);
     textsToStore.push({
       position: 0,
-      text: factText.trim(),
+      text: wellFormed(factText.trim()),
       importance: (input?.importance as number) ?? 5,
       type: resolveType(singleMetadata?.type),
       typeV1: normalizeTypeToV1(singleMetadata?.type),
       scope: resolvedScope,
       reasoning: resolvedReasoning && resolvedReasoning.trim().length > 0
-        ? resolvedReasoning.trim()
+        ? wellFormed(resolvedReasoning.trim())
         : undefined,
       force: normalizeForce(input?.force),
       replaces: normalizeReplaces(input?.replaces),
@@ -1710,7 +1710,7 @@ async function handleDebriefSubgraph(
   // ── Crystal path (am-1, preferred) ──────────────────────────────────────
   if (input?.crystal !== undefined) {
     const raw = input.crystal as Record<string, unknown>;
-    const narrative = typeof raw?.narrative === 'string' ? raw.narrative.trim().slice(0, 512) : '';
+    const narrative = typeof raw?.narrative === 'string' ? wellFormed(raw.narrative.trim().slice(0, 512)) : '';
     if (narrative.length < 10) {
       return { content: [{ type: 'text', text: JSON.stringify({ success: false, error: 'crystal.narrative (10+ chars) is required' }) }] };
     }

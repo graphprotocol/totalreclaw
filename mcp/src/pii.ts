@@ -298,6 +298,7 @@ export function screenExplicit(
     const names = blocked.map((b) => b.name);
     try {
       if (allowSensitive && keepAnswer && store.isKept(decision.category, text)) {
+        console.error(`[pii] remember storing sensitive text on an earlier confirmation (category=${decision.category})`);
         return { decision, notice: null };
       }
       if (allowSensitive) {
