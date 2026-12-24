@@ -448,34 +448,67 @@ function buildConfigForProvider(
   return { config, reason };
 }
 
-type AgentModel = { id?: unknown; default?: unknown; model?: unknown };
+type AgentModel = { id: string; default?: unknown; model?: unknown };
 
-/** The agents of `agents.list` (an array) or `agents.entries` (by id). */
-function agentList(agents: unknown): AgentModel[] {
-  const a = agents as { list?: unknown; entries?: unknown } | undefined;
-  if (Array.isArray(a?.list)) return a.list as AgentModel[];
-  return Object.entries((a?.entries ?? {}) as Record<string, AgentModel>).map(([id, entry]) => ({ ...entry, id }));
+/** An agent id as OpenClaw writes it (its `normalizeAgentId`). */
+function agentKey(id: unknown): string {
+  const name = String(id ?? '').trim().toLowerCase();
+  if (/^[a-z0-9][a-z0-9_-]{0,63}$/.test(name)) return name;
+  return name.replace(/[^a-z0-9_-]+/g, '-').replace(/^-+/, '').replace(/-+$/, '').slice(0, 64) || 'main';
 }
 
-const defaultAgent = (list: AgentModel[]): AgentModel | undefined =>
-  list.find((a) => a?.default === true) ?? list.find((a) => a?.id === 'main') ?? list[0];
+/** The agents of `agents.entries` (by id), else of `agents.list`: OpenClaw's order. */
+function agentList(agents: unknown): AgentModel[] {
+  const a = agents as { list?: unknown; entries?: unknown } | undefined;
+  const found: unknown[] =
+    a?.entries !== undefined
+      ? Object.entries((a.entries ?? {}) as Record<string, object>).map(([id, entry]) => ({ ...entry, id }))
+      : Array.isArray(a?.list) ? a.list : [];
+  return found
+    .filter((entry): entry is AgentModel => !!entry && typeof entry === 'object')
+    .map((entry) => ({ ...entry, id: agentKey(entry.id) }));
+}
+
+type AgentDefaults = { model?: unknown; models?: Record<string, { alias?: unknown }>; systemAgent?: { agentId?: unknown } };
+const agentDefaults = (agents: unknown): AgentDefaults | undefined =>
+  (agents as { defaults?: AgentDefaults } | undefined)?.defaults;
+
+/**
+ * The agent whose model OpenClaw uses for a call of no chat: the system agent,
+ * else the one marked as default, else the only one. Undefined: none of these.
+ */
+export function ownerAgentId(agents: unknown): string | undefined {
+  const system = agentDefaults(agents)?.systemAgent?.agentId;
+  if (typeof system === 'string' && system.trim()) return agentKey(system);
+  const list = agentList(agents);
+  if (list.length <= 1) return list[0]?.id ?? 'main';
+  // With `ownership: explicit` OpenClaw does not go by the default mark.
+  const explicit = (agents as { ownership?: unknown } | undefined)?.ownership === 'explicit';
+  const marked = explicit ? [] : list.filter((a) => a.default === true);
+  return marked.length === 1 ? marked[0].id : undefined;
+}
 
 /** A model setting (a string or `{ primary }`, maybe an alias) as "provider/model". */
 function modelRef(set: unknown, agents: unknown): string | undefined {
   const name = typeof set === 'string' ? set : (set as { primary?: unknown } | undefined)?.primary;
   if (typeof name !== 'string' || !name.trim()) return undefined;
   if (name.includes('/')) return name.trim();
-  const models = (agents as { defaults?: { models?: Record<string, { alias?: unknown }> } } | undefined)?.defaults?.models;
-  return Object.entries(models ?? {}).find(([, m]) => m?.alias === name.trim())?.[0] ?? name.trim();
+  const wanted = name.trim().toLowerCase();
+  const alias = Object.entries(agentDefaults(agents)?.models ?? {}).find(
+    ([, m]) => typeof m?.alias === 'string' && m.alias.trim().toLowerCase() === wanted,
+  );
+  return alias?.[0] ?? name.trim();
 }
 
-/**
- * OpenClaw's main model as "provider/model": the default agent's own model,
- * else `agents.defaults.model`.
- */
+/** The model an agent's chats use: its own, else `agents.defaults.model`. */
+function effectiveModelRef(agents: unknown, agentId: string | undefined): string | undefined {
+  const own = agentList(agents).find((a) => a.id === agentId)?.model;
+  return modelRef(own, agents) ?? modelRef(agentDefaults(agents)?.model, agents);
+}
+
+/** OpenClaw's main model as "provider/model": the one of `ownerAgentId`. */
 export function mainModelRef(agents: unknown): string | undefined {
-  const defaults = (agents as { defaults?: { model?: unknown } } | undefined)?.defaults;
-  return modelRef(defaultAgent(agentList(agents))?.model, agents) ?? modelRef(defaults?.model, agents);
+  return effectiveModelRef(agents, ownerAgentId(agents));
 }
 
 /** Other names OpenClaw and its profile files use for a provider. */
@@ -487,26 +520,38 @@ const providerOf = (ref: string | undefined): string => {
 };
 
 let _agents: unknown;
-/** True when `extraction.llm` names where all chats go. */
+/** True when `extraction.llm` names where all chats go (a provider or an address). */
 let _oneChoice = false;
 
 /**
- * Why this agent gets no automatic memory, or null. An agent with its own model
- * of another provider than the default model is not read: its chats would go to
- * a provider that was not chosen for them.
+ * Why the chats of this agent are not read, or null. They are read only when
+ * the agent's model is of the provider that reads them, unless the user named
+ * one for all. `undefined`: the agent of a chat is not known.
  */
 export function agentMemoryOff(agentId: string | undefined): string | null {
-  if (_oneChoice || !agentId) return null;
-  const own = modelRef(agentList(_agents).find((a) => a?.id === agentId)?.model, _agents);
-  if (!own) return null;
-  const provider = providerOf(own);
-  if (provider && provider === providerOf(mainModelRef(_agents))) return null;
-  return `Automatic memory is off for agent "${agentId}": its model is of another provider than the default model. To use one model for all agents, set ${SET_EXTRACTION_LLM}.`;
+  if (_oneChoice) return null;
+  if (!agentId) {
+    return agentsOffNotes().length
+      ? `Automatic memory is off for a chat of an unknown agent. To use one model for all agents, set ${SET_EXTRACTION_LLM}.`
+      : null;
+  }
+  const id = agentKey(agentId);
+  const off = (why: string): string =>
+    `Automatic memory is off for agent "${id}": ${why}. To use one model for all agents, set ${SET_EXTRACTION_LLM}.`;
+  const list = agentList(_agents);
+  if (list.length ? !list.some((a) => a.id === id) : _agents !== undefined && id !== 'main') {
+    return off('it is not in agents of openclaw.json');
+  }
+  const provider = providerOf(effectiveModelRef(_agents, id));
+  const main = providerOf(mainModelRef(_agents));
+  if (provider === main) return null;
+  if (!main) return off('no main model with a provider is named');
+  return off(provider ? 'its model is of another provider than the main model' : 'its model names no provider');
 }
 
 /** The notes of `agentMemoryOff` for every configured agent. */
 export function agentsOffNotes(): string[] {
-  return agentList(_agents).map((a) => agentMemoryOff(String(a?.id ?? ''))).filter((note): note is string => !!note);
+  return agentList(_agents).map((a) => agentMemoryOff(a.id)).filter((note): note is string => !!note);
 }
 
 /** This computer or its own network: such a server is used without a key. */
@@ -638,14 +683,21 @@ function chooseModel(options: LLMClientOptions): void {
   const setUrl = text(llmOverride?.baseUrl);
   const setKey = text(llmOverride?.apiKey);
   const wanted = text(llmOverride?.model) ?? modelOverride;
-  _oneChoice = !!(setProvider || setUrl || setKey);
-  if (hostComplete && !_oneChoice && !wanted) {
+  _oneChoice = !!(setProvider || setUrl);
+  const ownCall = !!(setProvider || setUrl || setKey || wanted);
+  if (hostComplete && !ownCall) {
+    // OpenClaw chooses the agent itself; without one it refuses the call.
+    if (!ownerAgentId(options.agents)) {
+      _noModel = `OpenClaw has several agents and none is the default, so it can not choose a model. Mark one with default: true in agents, or set ${SET_EXTRACTION_LLM}.`;
+      _logger?.warn(`TotalReclaw extraction LLM: ${_noModel}`);
+      return;
+    }
     _cachedConfig = { apiKey: '', baseUrl: '', model: 'the main model', apiFormat: 'openai', host: hostComplete };
     _logger?.info?.('TotalReclaw extraction LLM: the main model of OpenClaw, called through OpenClaw');
     return;
   }
   const provider = setProvider ? canonicalProvider(setProvider) : mainProvider;
-  const modelOnly = hostComplete && !_oneChoice ? ' Or remove the extraction model setting to use the main model through OpenClaw.' : '';
+  const modelOnly = hostComplete && !(setProvider || setUrl || setKey) ? ' Or remove the extraction model setting to use the main model through OpenClaw.' : '';
   // The name the user wrote, not the one it stands for here.
   const shown = setProvider ?? primaryModel?.slice(0, slash) ?? provider;
   const none = (why: string, fix = `Set it, or set ${SET_EXTRACTION_LLM}.`): void => {
@@ -662,7 +714,13 @@ function chooseModel(options: LLMClientOptions): void {
   // The entry with exactly this name first, then one with another name for it.
   const entries = unnamedLocal ? [] : Object.entries(openclawProviders ?? {});
   const entry = (entries.find(([name]) => name === shown) ?? entries.find(([name]) => canonicalProvider(name) === provider))?.[1];
-  const profiles = (authProfileKeys ?? []).filter((k) => canonicalProvider(k.provider) === provider);
+  // The default agent's keys first; of the others the last one by name.
+  const owner = ownerAgentId(options.agents) ?? 'main';
+  const agentOfKey = (k: AuthProfileKeyInput) => k.sourcePath?.split(/[\\/]/).at(-3);
+  const profiles = (authProfileKeys ?? [])
+    .filter((k) => canonicalProvider(k.provider) === provider)
+    .reverse()
+    .sort((a, b) => Number(agentOfKey(b) === owner) - Number(agentOfKey(a) === owner));
   const profile = profiles.find((k) => k.profileId?.split(':')[0] === shown) ?? profiles[0];
   // A key stored with an address of its own goes to that address only.
   const profileUrl = !setUrl && !text(entry?.apiKey) ? text(profile?.baseUrl) : undefined;
@@ -696,7 +754,11 @@ function chooseModel(options: LLMClientOptions): void {
     ['auth-profiles.json', stored && profileFits ? real(profile?.apiKey) : undefined],
     ['env var', stored ? envKey : undefined],
   ];
-  const [source, apiKey] = sources.find(([, key]) => key) ?? (local ? ['local server, no key', ''] : [undefined, undefined]);
+  const [found, apiKey] = sources.find(([, key]) => key) ?? (local ? ['local server, no key', ''] : [undefined, undefined]);
+  // The profile by its name, never its key.
+  const source = found === 'auth-profiles.json' && profile?.profileId
+    ? `${found}: profile "${profile.profileId}" of agent "${agentOfKey(profile) ?? '?'}"`
+    : found;
   if (apiKey === undefined) {
     if (!stored) {
       none('extraction.llm.baseUrl is set without a provider, so no stored key is sent there.', 'Set extraction.llm.provider or extraction.llm.apiKey.');
@@ -1283,8 +1345,8 @@ async function chatCompletionHost(
     const stop = typeof result?.stopReason === 'string' ? result.stopReason : undefined;
     // 2026.6.11 gives no stop reason: a reply that used the whole limit was cut off.
     const used = Number(result?.usage?.outputTokens ?? result?.usage?.output ?? 0);
-    if (stop === 'length' || (!stop && (used >= maxTokens || endsInsideJson(text)))) {
-      throw new LLMTruncatedError('the main model', maxTokens, 'length');
+    if (stop === 'length' || stop === 'max_tokens' || stop === 'content_filter' || (!stop && (used >= maxTokens || endsInsideJson(text)))) {
+      throw new LLMTruncatedError('the main model', maxTokens, stop || 'length');
     }
     if (stop === 'error' || stop === 'aborted' || !text.trim()) {
       throw new Error('the model call through OpenClaw ended without an answer');
@@ -1296,7 +1358,11 @@ async function chatCompletionHost(
     return await ask(Math.max(own, ANTHROPIC_MIN_MAX_TOKENS));
   } catch (err) {
     if (err instanceof LLMTruncatedError || (err instanceof Error && err.message.includes('(timeout)'))) throw err;
-    // Once more with the caller's own limit: some models refuse the higher one.
+    // Once more with the caller's own limit: some models refuse the higher
+    // one. After a wait, in case the provider is busy.
+    if (options?.retry?.attempts !== 1) {
+      await new Promise((resolve) => setTimeout(resolve, options?.retry?.baseDelayMs ?? 2000));
+    }
     return ask(own);
   }
 }

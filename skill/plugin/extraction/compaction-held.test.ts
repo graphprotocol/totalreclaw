@@ -91,6 +91,12 @@ function assert(cond: boolean, name: string): void {
   console.log(`${cond ? 'ok' : 'not ok'} ${n} - ${name}`);
 }
 
+/** True: the settings of OpenClaw cannot be read. */
+let unreadable = false;
+const settings = {
+  agents: { defaults: { model: { primary: 'zai/glm-5.1' } } },
+  models: { providers: { zai: { apiKey: 'test-key', baseUrl: 'http://llm.test', models: [{ id: 'glm-5.1' }] } } },
+};
 const { default: plugin } = await import('../index.js');
 // A direct chat: memory is on.
 const direct = (session: string): string => `agent:main:test:direct:${session}`;
@@ -100,12 +106,12 @@ const log = (line: string) => { lines.push(line); };
 const noop = (): void => {};
 plugin.register({
   logger: { info: log, warn: log, error: log, debug: noop },
-  config: {
-    agents: { defaults: { model: { primary: 'zai/glm-5.1' } } },
-    models: { providers: { zai: { apiKey: 'test-key', baseUrl: 'http://llm.test', models: [{ id: 'glm-5.1' }] } } },
-  },
+  config: settings,
   pluginConfig: {},
-  runtime: { agent: { session: { getSessionEntry: () => undefined } } },
+  runtime: {
+    agent: { session: { getSessionEntry: () => undefined } },
+    config: { current: () => { if (unreadable) throw new Error('not now'); return settings; } },
+  },
   registerTool: noop, registerService: noop, registerCommand: noop, registerHttpRoute: noop, registerCli: noop,
   on: (name: string, fn: (event: unknown, ctx: unknown) => Promise<unknown>) => { hooks.set(name, fn); },
 } as unknown as Parameters<typeof plugin.register>[0]);
@@ -162,6 +168,21 @@ assert(read().filter((t) => t === 'g5').length === 1, `a compaction during agent
 await turn('h', 'h1');
 assert((await compact('h', 'before_reset', { reason: 'new' })) === 'h1', 'a reset without messages reads the unread turns');
 assert((await compact('h', 'before_reset', { reason: 'new' })) === '', 'nothing is kept after a reset');
+
+// The settings become unreadable while a compaction waits: nothing is marked as read.
+for (let i = 1; i <= 4; i++) await turn('w', `w${i}`);
+hold = (r) => { release = r; };
+const busy = turn('w', 'w5');
+while (hold) await new Promise((r) => setTimeout(r, 10));
+const later = [...history.get(direct('w').split(':').at(-1)!)!, { role: 'user', content: 'w6 is what I tell you now' }, { role: 'assistant', content: 'Noted.' }];
+const waiting = hooks.get('before_compaction')!({ ...counts, messages: later }, { sessionKey: direct('w') });
+await new Promise((r) => setTimeout(r, 100));
+unreadable = true;
+release();
+await Promise.all([busy, waiting]);
+unreadable = false;
+const again = await compact('w', 'before_compaction', { ...counts, messages: later });
+assert(again.includes('w6'), `turns not read for want of a model are read later (${again})`);
 
 // A session the plugin never saw: nothing to read.
 assert((await compact('never')) === '', 'an unknown session: no model call');

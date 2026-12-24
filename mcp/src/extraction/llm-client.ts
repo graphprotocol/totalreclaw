@@ -327,65 +327,6 @@ interface ExtractionLlmOverride {
 // ---------------------------------------------------------------------------
 
 /**
- * A model entry from the user's OpenClaw provider config
- * (`models.providers.<provider>.models[]`). Real entries carry
- * `{ id, name, contextWindow, maxTokens }` — NO price field, so cheapness is
- * proxied by the cheap-tier indicator on the id plus the smallest `maxTokens`.
- */
-export interface ConfiguredModel {
-  id: string;
-  maxTokens?: unknown;
-  contextWindow?: unknown;
-}
-
-/**
- * Pick the cheapest model id from the USER'S OWN configured models list.
- *
- * Selection rule (Pedro directive):
- *   a. keep only ids that carry a genuine cheap-tier indicator
- *      (`CHEAP_INDICATOR_RE`: flash / mini / nano / lite / small / fast /
- *      haiku at a word boundary — the same regex that rejects the "mini"
- *      inside "gemini");
- *   b. among the matches, rank by smallest `maxTokens` (proxy for the
- *      cheapest/faster tier; `contextWindow` is a secondary proxy when
- *      `maxTokens` is absent; both absent → largest so a known-small value
- *      wins), then lexical id for determinism;
- *   c. if NOTHING matches a cheap indicator, return `null` — do NOT invent a
- *      model. The caller then falls to the hardcoded `CHEAP_MODEL_BY_PROVIDER`
- *      table (tier 4, last resort).
- *
- * So on the QA box (zai models [glm-5-turbo, glm-4.7, glm-4.5-flash]) this
- * returns `glm-4.5-flash` *from the user's config*, and for an OpenAI user on
- * [gpt-5, gpt-5-mini] it returns `gpt-5-mini` — no baked-in model names.
- */
-export function selectCheapestConfiguredModel(
-  configuredModels: ReadonlyArray<ConfiguredModel> | undefined,
-): string | null {
-  if (!configuredModels || configuredModels.length === 0) return null;
-  const cheap = configuredModels.filter(
-    (m) => m && typeof m.id === 'string' && CHEAP_INDICATOR_RE.test(m.id),
-  );
-  if (cheap.length === 0) return null;
-
-  // Cheapness proxy: smaller output budget = cheaper/faster tier. Missing
-  // maxTokens falls back to contextWindow, then to MAX_SAFE_INTEGER so a model
-  // with a known small budget ranks above one with an unknown budget.
-  const tokenRank = (m: ConfiguredModel): number => {
-    if (typeof m.maxTokens === 'number' && Number.isFinite(m.maxTokens)) return m.maxTokens;
-    if (typeof m.contextWindow === 'number' && Number.isFinite(m.contextWindow)) return m.contextWindow;
-    return Number.MAX_SAFE_INTEGER;
-  };
-
-  cheap.sort((a, b) => {
-    const da = tokenRank(a);
-    const db = tokenRank(b);
-    if (da !== db) return da - db;
-    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-  });
-  return cheap[0].id;
-}
-
-/**
  * Build an LLMClientConfig for a known provider + apiKey, picking a
  * cheap default model if none is specified. Returns null if the
  * provider is unknown and no baseUrl is available.
@@ -398,7 +339,6 @@ function buildConfigForProvider(
     modelOverride?: string;
     primaryModelHint?: string;
     apiFormatOverride?: 'openai' | 'anthropic';
-    configuredModels?: ReadonlyArray<ConfiguredModel>;
   } = {},
 ): LLMClientConfig | null {
   // zai's base URL is resolved via `getZaiBaseUrl()` (reads CONFIG) so
@@ -409,46 +349,77 @@ function buildConfigForProvider(
     provider === 'zai' ? getZaiBaseUrl() : PROVIDER_BASE_URLS[provider] ?? '';
   const baseUrl = (opts.baseUrlOverride ?? defaultForProvider).replace(/\/+$/, '');
   if (!baseUrl) return null;
-  const hint = opts.primaryModelHint;
   const model =
     opts.modelOverride ??
-    (hint && CHEAP_INDICATOR_RE.test(hint) ? hint : null) ??
-    selectCheapestConfiguredModel(opts.configuredModels) ??
-    (hint ? deriveCheapModel(provider, hint) : CHEAP_MODEL_BY_PROVIDER[provider]);
+    (opts.primaryModelHint ? deriveCheapModel(provider, opts.primaryModelHint) : null) ??
+    CHEAP_MODEL_BY_PROVIDER[provider];
   if (!model) return null;
   const apiFormat: 'openai' | 'anthropic' =
     opts.apiFormatOverride ?? (provider === 'anthropic' ? 'anthropic' : 'openai');
   return { apiKey, baseUrl, model, apiFormat };
 }
 
-type AgentModel = { id?: unknown; default?: unknown; model?: unknown };
+type AgentModel = { id: string; default?: unknown; model?: unknown };
 
-/** The agents of `agents.list` (an array) or `agents.entries` (by id). */
-function agentList(agents: unknown): AgentModel[] {
-  const a = agents as { list?: unknown; entries?: unknown } | undefined;
-  if (Array.isArray(a?.list)) return a.list as AgentModel[];
-  return Object.entries((a?.entries ?? {}) as Record<string, AgentModel>).map(([id, entry]) => ({ ...entry, id }));
+/** An agent id as OpenClaw writes it (its `normalizeAgentId`). */
+function agentKey(id: unknown): string {
+  const name = String(id ?? '').trim().toLowerCase();
+  if (/^[a-z0-9][a-z0-9_-]{0,63}$/.test(name)) return name;
+  return name.replace(/[^a-z0-9_-]+/g, '-').replace(/^-+/, '').replace(/-+$/, '').slice(0, 64) || 'main';
 }
 
-const defaultAgent = (list: AgentModel[]): AgentModel | undefined =>
-  list.find((a) => a?.default === true) ?? list.find((a) => a?.id === 'main') ?? list[0];
+/** The agents of `agents.entries` (by id), else of `agents.list`: OpenClaw's order. */
+function agentList(agents: unknown): AgentModel[] {
+  const a = agents as { list?: unknown; entries?: unknown } | undefined;
+  const found: unknown[] =
+    a?.entries !== undefined
+      ? Object.entries((a.entries ?? {}) as Record<string, object>).map(([id, entry]) => ({ ...entry, id }))
+      : Array.isArray(a?.list) ? a.list : [];
+  return found
+    .filter((entry): entry is AgentModel => !!entry && typeof entry === 'object')
+    .map((entry) => ({ ...entry, id: agentKey(entry.id) }));
+}
+
+type AgentDefaults = { model?: unknown; models?: Record<string, { alias?: unknown }>; systemAgent?: { agentId?: unknown } };
+const agentDefaults = (agents: unknown): AgentDefaults | undefined =>
+  (agents as { defaults?: AgentDefaults } | undefined)?.defaults;
+
+/**
+ * The agent whose model OpenClaw uses for a call of no chat: the system agent,
+ * else the one marked as default, else the only one. Undefined: none of these.
+ */
+export function ownerAgentId(agents: unknown): string | undefined {
+  const system = agentDefaults(agents)?.systemAgent?.agentId;
+  if (typeof system === 'string' && system.trim()) return agentKey(system);
+  const list = agentList(agents);
+  if (list.length <= 1) return list[0]?.id ?? 'main';
+  // With `ownership: explicit` OpenClaw does not go by the default mark.
+  const explicit = (agents as { ownership?: unknown } | undefined)?.ownership === 'explicit';
+  const marked = explicit ? [] : list.filter((a) => a.default === true);
+  return marked.length === 1 ? marked[0].id : undefined;
+}
 
 /** A model setting (a string or `{ primary }`, maybe an alias) as "provider/model". */
 function modelRef(set: unknown, agents: unknown): string | undefined {
   const name = typeof set === 'string' ? set : (set as { primary?: unknown } | undefined)?.primary;
   if (typeof name !== 'string' || !name.trim()) return undefined;
   if (name.includes('/')) return name.trim();
-  const models = (agents as { defaults?: { models?: Record<string, { alias?: unknown }> } } | undefined)?.defaults?.models;
-  return Object.entries(models ?? {}).find(([, m]) => m?.alias === name.trim())?.[0] ?? name.trim();
+  const wanted = name.trim().toLowerCase();
+  const alias = Object.entries(agentDefaults(agents)?.models ?? {}).find(
+    ([, m]) => typeof m?.alias === 'string' && m.alias.trim().toLowerCase() === wanted,
+  );
+  return alias?.[0] ?? name.trim();
 }
 
-/**
- * OpenClaw's main model as "provider/model": the default agent's own model,
- * else `agents.defaults.model`.
- */
+/** The model an agent's chats use: its own, else `agents.defaults.model`. */
+function effectiveModelRef(agents: unknown, agentId: string | undefined): string | undefined {
+  const own = agentList(agents).find((a) => a.id === agentId)?.model;
+  return modelRef(own, agents) ?? modelRef(agentDefaults(agents)?.model, agents);
+}
+
+/** OpenClaw's main model as "provider/model": the one of `ownerAgentId`. */
 export function mainModelRef(agents: unknown): string | undefined {
-  const defaults = (agents as { defaults?: { model?: unknown } } | undefined)?.defaults;
-  return modelRef(defaultAgent(agentList(agents))?.model, agents) ?? modelRef(defaults?.model, agents);
+  return effectiveModelRef(agents, ownerAgentId(agents));
 }
 
 /** Other names OpenClaw and its profile files use for a provider. */
@@ -460,26 +431,38 @@ const providerOf = (ref: string | undefined): string => {
 };
 
 let _agents: unknown;
-/** True when `extraction.llm` names where all chats go. */
+/** True when `extraction.llm` names where all chats go (a provider or an address). */
 let _oneChoice = false;
 
 /**
- * Why this agent gets no automatic memory, or null. An agent with its own model
- * of another provider than the default model is not read: its chats would go to
- * a provider that was not chosen for them.
+ * Why the chats of this agent are not read, or null. They are read only when
+ * the agent's model is of the provider that reads them, unless the user named
+ * one for all. `undefined`: the agent of a chat is not known.
  */
 export function agentMemoryOff(agentId: string | undefined): string | null {
-  if (_oneChoice || !agentId) return null;
-  const own = modelRef(agentList(_agents).find((a) => a?.id === agentId)?.model, _agents);
-  if (!own) return null;
-  const provider = providerOf(own);
-  if (provider && provider === providerOf(mainModelRef(_agents))) return null;
-  return `Automatic memory is off for agent "${agentId}": its model is of another provider than the default model. To use one model for all agents, set ${SET_EXTRACTION_LLM}.`;
+  if (_oneChoice) return null;
+  if (!agentId) {
+    return agentsOffNotes().length
+      ? `Automatic memory is off for a chat of an unknown agent. To use one model for all agents, set ${SET_EXTRACTION_LLM}.`
+      : null;
+  }
+  const id = agentKey(agentId);
+  const off = (why: string): string =>
+    `Automatic memory is off for agent "${id}": ${why}. To use one model for all agents, set ${SET_EXTRACTION_LLM}.`;
+  const list = agentList(_agents);
+  if (list.length ? !list.some((a) => a.id === id) : _agents !== undefined && id !== 'main') {
+    return off('it is not in agents of openclaw.json');
+  }
+  const provider = providerOf(effectiveModelRef(_agents, id));
+  const main = providerOf(mainModelRef(_agents));
+  if (provider === main) return null;
+  if (!main) return off('no main model with a provider is named');
+  return off(provider ? 'its model is of another provider than the main model' : 'its model names no provider');
 }
 
 /** The notes of `agentMemoryOff` for every configured agent. */
 export function agentsOffNotes(): string[] {
-  return agentList(_agents).map((a) => agentMemoryOff(String(a?.id ?? ''))).filter((note): note is string => !!note);
+  return agentList(_agents).map((a) => agentMemoryOff(a.id)).filter((note): note is string => !!note);
 }
 
 /** This computer or its own network: such a server is used without a key. */
@@ -573,7 +556,7 @@ export function initLLMClient(options: {
   const setUrl = text(llmOverride?.baseUrl);
   const setKey = text(llmOverride?.apiKey);
   const wanted = text(llmOverride?.model) ?? modelOverride;
-  _oneChoice = !!(setProvider || setUrl || setKey);
+  _oneChoice = !!(setProvider || setUrl);
   const provider = setProvider ? canonicalProvider(setProvider) : mainProvider;
   // The name the user wrote, not the one it stands for here.
   const shown = setProvider ?? primaryModel?.slice(0, slash) ?? provider;
@@ -598,7 +581,13 @@ export function initLLMClient(options: {
   // The entry with exactly this name first, then one with another name for it.
   const entries = unnamedLocal ? [] : Object.entries(openclawProviders ?? {});
   const entry = (entries.find(([name]) => name === shown) ?? entries.find(([name]) => canonicalProvider(name) === provider))?.[1];
-  const profiles = (authProfileKeys ?? []).filter((k) => canonicalProvider(k.provider) === provider).reverse();
+  // The default agent's keys first; of the others the last one by name.
+  const owner = ownerAgentId(options.agents) ?? 'main';
+  const agentOfKey = (k: AuthProfileKeyInput) => k.sourcePath?.split(/[\\/]/).at(-3);
+  const profiles = (authProfileKeys ?? [])
+    .filter((k) => canonicalProvider(k.provider) === provider)
+    .reverse()
+    .sort((a, b) => Number(agentOfKey(b) === owner) - Number(agentOfKey(a) === owner));
   const profile = profiles.find((k) => k.profileId?.split(':')[0] === shown) ?? profiles[0];
   // A key stored with an address of its own goes to that address only.
   const profileUrl = !setUrl && !text(entry?.apiKey) ? text(profile?.baseUrl) : undefined;
@@ -639,7 +628,11 @@ export function initLLMClient(options: {
     ['auth-profiles.json', stored && profileFits ? real(profile?.apiKey) : undefined],
     ['env var', stored ? envKey : undefined],
   ];
-  const [source, apiKey] = sources.find(([, key]) => key) ?? (local ? ['local server, no key', ''] : [undefined, undefined]);
+  const [found, apiKey] = sources.find(([, key]) => key) ?? (local ? ['local server, no key', ''] : [undefined, undefined]);
+  // The profile by its name, never its key.
+  const source = found === 'auth-profiles.json' && profile?.profileId
+    ? `${found}: profile "${profile.profileId}" of agent "${agentOfKey(profile) ?? '?'}"`
+    : found;
   if (apiKey === undefined) {
     if (!stored) {
       none('extraction.llm.baseUrl is set without a provider, so no stored key is sent there.', 'Set extraction.llm.provider or extraction.llm.apiKey.');
@@ -656,7 +649,6 @@ export function initLLMClient(options: {
     // run elsewhere (an Ollama ":cloud" model).
     modelOverride: wanted ?? (local ? mainHint : undefined),
     primaryModelHint: mainHint,
-    configuredModels: entry?.models,
     apiFormatOverride: entry?.api === 'anthropic-messages' || (provider === 'anthropic' && !unnamedLocal) ? 'anthropic' : 'openai',
   });
   if (!config) {

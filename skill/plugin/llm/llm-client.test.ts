@@ -671,7 +671,7 @@ type Host = NonNullable<Parameters<typeof initLLMClient>[0]['hostComplete']>;
     calls.push(p);
     return answer(p);
   };
-  const ask = () => chatCompletion(resolveLLMConfig()!, [{ role: 'system', content: 'S' }, { role: 'user', content: 'U' }], { maxTokens: 800, timeoutMs: 50 });
+  const ask = () => chatCompletion(resolveLLMConfig()!, [{ role: 'system', content: 'S' }, { role: 'user', content: 'U' }], { maxTokens: 800, timeoutMs: 50, retry: { baseDelayMs: 100 } });
   const failure = () => ask().then(() => new Error('no failure'), (e: Error) => e);
 
   initLLMClient({ primaryModel: 'openai-codex/gpt-5.6', hostComplete: host });
@@ -694,10 +694,16 @@ type Host = NonNullable<Parameters<typeof initLLMClient>[0]['hostComplete']>;
   assert((await failure()) instanceof LLMTruncatedError, 'host: a cut-off reply is seen (stop reason)');
   answer = async (p) => ({ text: '{"facts":[', usage: { output: p.maxTokens } });
   assert((await failure()) instanceof LLMTruncatedError, 'host: a cut-off reply is seen without a stop reason');
+  for (const stopReason of ['max_tokens', 'content_filter']) {
+    answer = async () => ({ text: '{"facts":[]}', stopReason });
+    assert((await failure()) instanceof LLMTruncatedError, `host: ${stopReason} counts as cut off`);
+  }
   answer = async () => ({ text: '', stopReason: 'error' });
   calls.length = 0;
+  const started = Date.now();
   assert((await failure()).message === 'the model call through OpenClaw ended without an answer', 'host: a refusal is a failure');
   assertEq(calls.map((c) => c.maxTokens), [16000, 800], "host: asked once more with the caller's own limit");
+  assert(Date.now() - started >= 90, 'host: it waits before asking again');
   answer = async () => ({ text: '' });
   assert((await failure()).message.includes('without an answer'), 'host: an empty reply without a stop reason is a failure');
   answer = async () => {
@@ -727,7 +733,7 @@ type Host = NonNullable<Parameters<typeof initLLMClient>[0]['hostComplete']>;
   const off = () => ['main', 'same', 'other', 'bare', 'alias', 'unknown', undefined].map((id) => agentMemoryOff(id) !== null);
   for (const hostComplete of [host, undefined]) {
     initLLMClient({ agents, hostComplete, authProfileKeys: [{ provider: 'anthropic', apiKey: 'a' }] });
-    assertEq(off(), [false, false, true, true, true, false, false], `agents: other provider is off (${hostComplete ? 'host call' : 'own key'})`);
+    assertEq(off(), [false, false, true, true, true, true, true], `agents: other provider is off (${hostComplete ? 'host call' : 'own key'})`);
   }
   assert(agentsOffNotes().length === 3 && agentsOffNotes()[0].includes('"other"') && agentsOffNotes()[0].includes('extraction.llm'), 'agents: the status names them and the setting');
   initLLMClient({ agents, hostComplete: host, pluginConfig: { extraction: { llm: { provider: 'ollama', model: 'llama3' } } } });
@@ -736,6 +742,45 @@ type Host = NonNullable<Parameters<typeof initLLMClient>[0]['hostComplete']>;
   assert(agentMemoryOff('own') !== null && agentMemoryOff('main') === null, 'agents: the entries form of newer OpenClaw');
   initLLMClient({ agents: { defaults: agents.defaults, list: [{ id: 'work', default: true, model: 'openai/gpt-5' }, { id: 'b' }, { id: 'c', model: 'openai/gpt-4.1' }] }, authProfileKeys: [{ provider: 'openai', apiKey: 'o' }] });
   assert(resolveLLMConfig()?.apiKey === 'o' && agentMemoryOff('c') === null, "agents: the default agent's own model is the main model");
+  assert(agentMemoryOff('b') !== null, 'agents: an agent on agents.defaults.model is off when the main model is elsewhere');
+}
+
+// Each agent is read only when its own model is of the provider that reads.
+{
+  const host: Host = async () => ({ text: 'x' });
+  const keys = [{ provider: 'openai', apiKey: 'o' }, { provider: 'anthropic', apiKey: 'a' }];
+  const read = (agents: unknown, ids: string[], llm?: Record<string, string>) => {
+    initLLMClient({ agents, hostComplete: host, authProfileKeys: keys, pluginConfig: llm ? { extraction: { llm } } : undefined });
+    return ids.filter((id) => agentMemoryOff(id) === null);
+  };
+  const defaults = { model: 'openai/gpt-5' };
+  const other = 'ollama/llama3';
+  assertEq(read({ defaults, list: [{ id: 'main', default: true }, { id: 'Home Notes', model: other }] }, ['main', 'home-notes', 'Home Notes']), ['main'], 'ids: written as OpenClaw writes them');
+  assertEq(read({ defaults, entries: { main: { default: true }, Private: { model: other } } }, ['main', 'private']), ['main'], 'ids: capitals in the entries form');
+  assertEq(read({ defaults, list: [{ id: 'main', default: true }], entries: { main: { default: true }, private: { model: other } } }, ['main', 'private']), ['main'], 'agents: entries before list');
+  assertEq(read({ defaults: { model: 'anthropic/claude-x', systemAgent: { agentId: 'Ops' } }, list: [{ id: 'main', default: true }, { id: 'ops', model: 'openai/gpt-5' }] }, ['main', 'ops']), ['ops'], 'agents: the system agent makes the call');
+  assertEq(read({ defaults: { ...defaults, models: { 'ollama/llama3': { alias: 'home' } } }, list: [{ id: 'main', default: true }, { id: 'b', model: 'HOME' }] }, ['main', 'b']), ['main'], 'agents: an alias in other capitals');
+  assertEq(read({ defaults, list: [{ id: 'main', default: true }, { id: 'private', model: other }] }, ['main', 'private'], { apiKey: 'own' }), ['main'], 'agents: a key alone is no choice for all');
+  assertEq(read({ defaults, list: [{ id: 'main', default: true }] }, ['main', 'old']), ['main'], 'agents: one no longer in the settings is not read');
+  const open = { defaults, list: [{ id: 'a', model: 'anthropic/claude-x' }, { id: 'b' }] };
+  assertEq(read(open, ['a', 'b']), ['b'], 'agents: without a default agent the default model decides');
+  assert(resolveLLMConfig() === null && (noModelReason() ?? '').includes('default: true'), 'host: without a default agent the status says what to set');
+  read({ defaults, list: [{ id: 'main', default: true }, { id: 'private', model: other }] }, []);
+  assert(agentMemoryOff(undefined) !== null, 'agents: a chat of an unknown agent is not read while one is off');
+  read({ defaults, list: [{ id: 'main', default: true }] }, []);
+  assert(agentMemoryOff(undefined) === null, 'agents: and is read when none is off');
+  read({ list: [{ id: 'main', default: true }, { id: 'b', model: other }] }, []);
+  assert((agentMemoryOff('b') ?? '').includes('no main model'), 'agents: the note says that no default model is named');
+}
+
+// Of several keys for one provider the default agent's is used, and its profile is named.
+{
+  const key = (agent: string, apiKey: string) => ({ provider: 'openai', apiKey, profileId: `openai:${agent}`, sourcePath: `/h/.openclaw/agents/${agent}/agent/auth-profiles.json` });
+  const logs = mkLogger();
+  initLLMClient({ agents: { list: [{ id: 'main', default: true }, { id: 'zeta' }] }, primaryModel: 'openai/gpt-5', authProfileKeys: [key('main', 'mine'), key('zeta', 'theirs')], logger: logs.logger });
+  assertEq(resolveLLMConfig()?.apiKey, 'mine', "keys: the default agent's profile first");
+  const line = [...logs.warns, ...logs.infos].join();
+  assert(line.includes('"openai:main" of agent "main"') && !line.includes('mine'), 'keys: the log names the profile, never the key');
 }
 
 // The settings are read again before each use; the same choice keeps its object.

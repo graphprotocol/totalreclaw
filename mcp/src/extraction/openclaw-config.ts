@@ -31,6 +31,12 @@ export function readOpenClawModelSettings(
     const why = code === 'ENOENT' ? 'there is no such file' : (code ?? 'it is not valid JSON5');
     return { configProblem: `The main model is not known: ${file} could not be read (${why}).` };
   }
+  // Settings kept in other files are not followed, so they are not known.
+  const includes = (value: unknown): boolean =>
+    !!value && typeof value === 'object' && Object.entries(value).some(([k, v]) => k === '$include' || includes(v));
+  if (config?.$include !== undefined || [config?.agents, config?.plugins, config?.models].some(includes)) {
+    return { configProblem: `The main model is not known: ${file} uses $include, which is not followed here.` };
+  }
   const vars: Record<string, unknown> = { ...config?.env, ...config?.env?.vars };
   // "${NAME}" in a setting stands for an environment variable. One that this
   // process does not have stays as written in an address or a provider name.

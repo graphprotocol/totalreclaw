@@ -99,9 +99,28 @@ describe('which provider gets the chat text', () => {
     expect(noModelReason()).toContain('COMPANY_PROXY');
   });
 
-  it('takes the cheapest listed model, and the later of two keys for one provider', () => {
-    const config = main('openrouter/some/big-model', { models: { providers: { openrouter: { models: [{ id: 'a/big' }, { id: 'a/tiny-mini' }] } } } });
-    expect(chosen(config, [{ provider: 'openrouter', apiKey: 'first' }, { provider: 'openrouter', apiKey: 'last' }])?.slice(1)).toEqual(['a/tiny-mini', 'last']);
+  it("takes the default agent's profile, else the last by name", () => {
+    const key = (agent: string, apiKey: string) => ({ provider: 'openai', apiKey, sourcePath: `/h/.openclaw/agents/${agent}/agent/auth-profiles.json` });
+    const keys = [key('main', 'mine'), key('zeta', 'theirs')];
+    expect(chosen(main('openai/gpt-5'), keys)?.[2]).toBe('mine');
+    expect(chosen(main('openai/gpt-5'), [key('a', 'first'), key('zeta', 'last')])?.[2]).toBe('last');
+  });
+
+  it.each([
+    ['at the top', { $include: './other.json5' }],
+    ['in agents', { agents: { $include: './agents.json5' } }],
+    ['in plugins', { plugins: { entries: { $include: './p.json5' } } }],
+  ])('is off when the settings use $include %s', (_name, extra) => {
+    expect(chosen({ ...main('openai/gpt-5'), ...extra }, [{ provider: 'openai', apiKey: 'k' }])).toBeNull();
+    expect(noModelReason()).toContain('$include');
+  });
+
+  it('reads an agent only when its own model is of the provider that reads', () => {
+    const config = {
+      agents: { defaults: { model: 'ollama/llama3' }, list: [{ id: 'Main', default: true, model: 'openai/gpt-5' }, { id: 'private' }] },
+    };
+    chosen(config, [{ provider: 'openai', apiKey: 'k' }]);
+    expect(['main', 'private', 'old'].map((id) => agentMemoryOff(id) !== null)).toEqual([false, true, true]);
   });
 
   it('keeps a key stored with an address at that address', () => {

@@ -114,7 +114,6 @@ import {
 import {
   defaultAuthProfilesRoot,
   readAllProfileKeys,
-  dedupeByProvider,
 } from './llm/llm-profile-reader.js';
 import { LSHHasher } from './embedding/lsh.js';
 import {
@@ -528,6 +527,11 @@ async function extractUnread(
         return false;
       }
       if (parts === limit) return true;
+      // Without a model nothing is read, and no mark may move.
+      if (!resolveLLMConfig()) {
+        logger.info(`${hook}: no model for extraction now; ${unread.length - at} messages not read`);
+        return false;
+      }
       parts++;
       const { batch, read } = readBatch(unread.slice(at), messageToText, (line) => logger.info(`${hook}: ${line}`));
       try {
@@ -3210,8 +3214,8 @@ const plugin = {
         // 3.3.1-rc.2 — readAllProfileKeys merges auth-profiles.json AND
         // the legacy models.json format (pre-auth-profiles OpenClaw
         // installs). Auth-profiles wins when both have the same provider.
-        // Deduped so each provider appears once (last-wins).
-        return root ? Object.values(dedupeByProvider(readAllProfileKeys({ root }))) : [];
+        // All of them: the choice prefers the default agent's profile.
+        return root ? readAllProfileKeys({ root }) : [];
       } catch (err) {
         // Never crash plugin init on a bad auth-profiles.json / models.json.
         const msg = err instanceof Error ? err.message : String(err);
