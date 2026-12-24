@@ -19,7 +19,7 @@ import uuid
 from typing import Optional, TYPE_CHECKING
 
 from ..chat_groups import may_use, new_text, screen
-from . import chat_gate
+from . import chat_gate, group_notes
 from ..phrase_account import refused_phrase_of
 
 if TYPE_CHECKING:
@@ -1170,6 +1170,7 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
     """
     chat_gate.turn_began(kwargs.get("session_id"), kwargs.get("conversation_history"))
     chat_gate.note_group()
+    group_notes.turn_began(kwargs.get("session_id"), bool(kwargs.get("is_first_turn")))
     chat = chat_gate.decide(platform=kwargs.get("platform"))
     if not chat.allowed:
         chat_gate.turn_was_off(kwargs.get("session_id"))

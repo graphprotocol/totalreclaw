@@ -843,6 +843,8 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         double-count against ``sync_turn``.
         """
         chat_gate.turn_author(kwargs.get("author_id"), kwargs.get("author_name"), kwargs.get("author_is_bot"))
+        if kwargs.get("author_is_bot"):  # known only here in some starts of Hermes
+            group_notes.turn_began(self._session_id)
 
     def on_pre_compress(self, messages: Optional[List[Dict[str, Any]]] = None, **kwargs: Any) -> str:
         """Hermes compaction hook — extract facts before context discard."""
@@ -943,9 +945,10 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         # The note stays in Hermes' file; the later copy must skip it too.
         written = content.get("text") if isinstance(content, dict) else content
         note = group_notes.keys_of([written]) if isinstance(written, str) and action != "remove" else set()
-        if not chat_gate.may_copy_note(chat, self._session_id):
-            if chat_gate.of_a_group(chat):
-                group_notes.remember(note)
+        fate = group_notes.fate(chat, self._session_id)
+        if fate == "never":
+            group_notes.remember(note)
+        if fate != "copy":
             return
 
         if isinstance(content, dict):

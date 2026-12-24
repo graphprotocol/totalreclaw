@@ -416,6 +416,22 @@ def of_a_group(chat: Decision) -> bool:
     return chat.kind in (GROUP, CONTINUED) or bool(chat.group_id)
 
 
+def sender_is_off() -> bool:
+    """Did another agent that is not allowed write the message of this turn?"""
+    try:
+        sender, _ = _sender(_host_session()[0])
+        return sender is not None and not is_allowed(sender.group_id)
+    except Exception:  # noqa: BLE001 - memory is off for this turn too, see decide
+        return True
+
+
+def conversation_key() -> Optional[str]:
+    """What stays the same when Hermes gives the conversation a new id. The
+    command line has one conversation; a gateway without a key has many."""
+    host, serves = _host_session()
+    return host["session_key"] or (None if serves else "")
+
+
 def note_group() -> None:
     """Put the group of the running turn on the owner's list. Never raises."""
     try:

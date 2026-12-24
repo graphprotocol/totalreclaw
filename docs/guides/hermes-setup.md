@@ -487,7 +487,7 @@ If the file cannot be read, no group is allowed. What waits to be saved is kept 
 
 Everybody in an allowed group who can talk to the agent can read, change and add to your memory. If you allow a Discord text channel, this also includes everybody who speaks in a voice channel that is linked to it.
 
-**Hermes' own notes:** Hermes can still write to its `USER.md` and `MEMORY.md` in a group. TotalReclaw does not copy a note that was written in a group that is not allowed, also not later. The same is true in an allowed group while Hermes' conversation is older than the "allow" or was compacted; start a new conversation with `/new` to have such notes copied. If Hermes changes such a note or merges it with another one in a direct chat, the new text is copied.
+**Hermes' own notes:** Hermes can still write to its `USER.md` and `MEMORY.md` in a group. TotalReclaw does not copy a note that was written in a group that is not allowed, also not later. The same is true in an allowed group while Hermes' conversation is older than the "allow" or was compacted; start a new conversation with `/new` to have such notes copied. The same is also true after another agent that is not allowed wrote in a conversation: notes from the rest of it, also from your own messages there, are not copied. If Hermes changes such a note or merges it with another one in a direct chat, the new text is copied.
 
 **Known limits:**
 

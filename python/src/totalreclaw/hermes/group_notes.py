@@ -6,20 +6,24 @@ longer known. This module watches Hermes' ``memory`` tool, also in Hermes'
 background review, which no memory provider sees. An entry that appears while
 memory is off for the group, or while the conversation still holds text from
 such a time, is remembered by its hash and never copied. So is one from a
-conversation that was begun in another chat and goes on in the app. Where Hermes
+conversation that was begun in another chat and goes on in the app, and one from
+a conversation in which another agent wrote that was not allowed. Where Hermes
 names no chat and nothing says that the conversation came from a group, nothing
 is copied at that moment, but a later direct chat may copy it.
 
-``hermes-group-notes.json`` (mode 0600) holds the hashes, no text.
+``hermes-group-notes.json`` (mode 0600) holds the hashes of those entries and of the ids
+of the conversations with another agent, no text.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
 import shutil
 import threading
 import time
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
@@ -38,6 +42,8 @@ _lock = threading.Lock()
 _running: dict = {}  # call -> (start, keys before)
 _unsaved: set = set()  # hashes that could not be written to disk
 _blind = False
+_conversations: "OrderedDict[str, str]" = OrderedDict()  # key -> id at its last turn
+_MAX_CONVERSATIONS = 1000
 
 
 def _path() -> Path:
@@ -119,6 +125,49 @@ def remember(keys: Iterable[str]) -> None:
             logger.warning("TotalReclaw: %s not updated (%s)", FILENAME, type(exc).__name__)
 
 
+def _mark(session_id: str) -> str:
+    return hashlib.sha256(f"conversation:{session_id}".encode()).hexdigest()
+
+
+def turn_began(session_id: Any = "", first_turn: bool = False) -> None:
+    """Mark the conversation when another agent that is not allowed writes in
+    it: Hermes can use that text in every later note. A compaction or a branch
+    gives the conversation a new id, so the mark goes along. Never raises."""
+    try:
+        session_id, key = str(session_id or ""), chat_gate.conversation_key()
+        before = _conversations.pop(key, "") if key is not None else ""
+        if key is not None:
+            _conversations[key] = session_id
+            while len(_conversations) > _MAX_CONVERSATIONS:
+                _conversations.popitem(last=False)
+        goes_on = not first_turn and before not in ("", session_id)
+        if session_id and (chat_gate.sender_is_off() or (goes_on and _marked(before))):
+            remember([_mark(session_id)])
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("TotalReclaw: the turn of another agent was not noted (%s)", type(exc).__name__)
+
+
+def _marked(*session_ids: Any) -> bool:
+    marks = {_mark(str(i)) for i in session_ids if i}
+    with _lock:
+        return bool(marks & _unsaved) or bool(marks & set(_load()[0]))
+
+
+def fate(chat: "chat_gate.Decision", session_id: Any = "") -> str:
+    """What becomes of a note written now: ``copy``, ``never``, or ``later``
+    (not now; a later direct chat may copy it)."""
+    try:
+        # The id can have changed since the turn began.
+        if _marked(session_id, _conversations.get(chat_gate.conversation_key())):
+            return "never"
+    except Exception as exc:  # noqa: BLE001 - while the file cannot be read nothing is copied
+        logger.warning("TotalReclaw: %s cannot be read (%s)", FILENAME, type(exc).__name__)
+        return "never"
+    if chat_gate.may_copy_note(chat, session_id):
+        return "copy"
+    return "never" if chat_gate.of_a_group(chat) else "later"
+
+
 def cannot_watch() -> None:
     """Hermes did not take the hooks, so nobody knows which chat a note is
     from: copy none."""
@@ -158,8 +207,7 @@ def before_tool(
     """``pre_tool_call``. Returns nothing: it never blocks or changes a call."""
     if tool_name != "memory":
         return
-    chat = chat_gate.decide()
-    if not chat_gate.of_a_group(chat) or chat_gate.may_copy_note(chat, session_id):
+    if fate(chat_gate.decide(), session_id) != "never":
         return
     with _lock:
         _running[(session_id, tool_call_id)] = (time.monotonic(), None)
