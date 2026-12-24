@@ -124,13 +124,13 @@ await check('import of a titled conversation', 'extracting facts from chunk', as
   chat = JSON.stringify([
     { title: `Trip to ${SECRET}`, create_time: 1, mapping: { a: node('a', 'user', TEXT, null), b: node('b', 'assistant', 'Noted.', 'a') } },
   ]);
-  await handlePluginImportFrom({ source: 'chatgpt', content: chat }, logger);
+  await handlePluginImportFrom({ source: 'chatgpt', content: chat, disclosure_confirmed: true }, logger);
   await waitFor('extracting facts from chunk');
 });
 
 await check('a skip reason written by the triage model', 'triage: skip', async () => {
   answer = JSON.stringify([{ chunk_index: 0, decision: 'SKIP', reason: `about their ${SECRET} project` }]);
-  await handlePluginImportFrom({ source: 'chatgpt', content: chat }, logger);
+  await handlePluginImportFrom({ source: 'chatgpt', content: chat, disclosure_confirmed: true }, logger);
   await waitFor('skipping chunk');
 });
 
