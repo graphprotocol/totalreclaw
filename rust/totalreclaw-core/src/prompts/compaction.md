@@ -27,9 +27,13 @@ Rules:
    never copy, paraphrase, or partially mask it. A fact about the item that
    omits the value is fine ("uses a hardware wallet", "has a Portuguese
    passport"). Names, e-mail addresses and phone numbers are NOT secrets.
-8. Write no memory about what the user asked you to store, not store or
-   forget ("User declined to save that"). A lasting rule about a kind of
-   information ("never save my health data") is a directive: keep it.
+8. A thing the user asked you to forget or not to store gives NO memory: not
+   the thing, and not the request, the question or the answer about it.
+   Example: the user had you forget their address, mentions it again, you ask
+   "save it again?", they say no. Write nothing about the address, not even
+   "User does not want their address stored"; still extract the other facts of
+   the message. Only a general rule about a kind of information, stated as
+   such ("never save my health data"), is a directive: keep that one.
 
 Importance rubric (full 1-10 range, NOT just 7-8):
 - 10: Core identity, never-forget ("remember this forever", name/birthday)
