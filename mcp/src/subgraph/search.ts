@@ -42,7 +42,7 @@ import {
   getReadBlock,
   setReadBlock,
 } from './read-block.js';
-import { lookupIds, rowsByPayloadId, selectFactRow } from './fact-ids.js';
+import { lookupIds, rowsByPayloadId, selectFactRow, toPayloadId } from './fact-ids.js';
 
 export {
   RelayReadBlocked,
@@ -130,6 +130,54 @@ export interface ActiveRow {
 
 /** One page of a forget's vault read must not hang the tool call. */
 const PAGE_READ_TIMEOUT_MS = 30_000;
+/** A save waits for this read, and goes on without it. */
+const KNOWN_READ_TIMEOUT_MS = 5_000;
+
+/**
+ * Which of these payload ids the index knows, and whether each is active.
+ * Throws on every failed read.
+ */
+export async function readKnownIds(
+  owner: string,
+  payloadIds: string[],
+  relayUrl?: string,
+  authKeyHex?: string,
+): Promise<Map<string, boolean>> {
+  const paused = getReadBlock(owner);
+  if (paused) throw paused.error;
+  const endpoint =
+    process.env.TOTALRECLAW_SUBGRAPH_URL || `${relayUrl ?? getSubgraphConfig().relayUrl}/v1/subgraph`;
+  const known = new Map<string, boolean>();
+  for (let at = 0; at < payloadIds.length; at += 100) {
+    const ids = payloadIds.slice(at, at + 100).flatMap((id) => lookupIds(owner, id));
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: buildSubgraphHeaders({ walletAddress: owner, authKeyHex }),
+      body: JSON.stringify({
+        query: `query KnownRows($ids: [ID!]!, $owner: Bytes!, $first: Int!) {
+          facts(where: { id_in: $ids, owner: $owner }, first: $first) { id isActive }
+        }`,
+        variables: { ids, owner: owner.toLowerCase(), first: ids.length },
+      }),
+      signal: AbortSignal.timeout(KNOWN_READ_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      const bodyText = await Promise.resolve(response.text?.()).catch(() => '') ?? '';
+      const err = classifySubgraphError(response.status, bodyText, response.headers?.get?.('retry-after') ?? null);
+      if (err instanceof RelayReadBlocked) setReadBlock(err, owner);
+      throw err;
+    }
+    clearReadBlock(owner);
+    const json = await response.json() as { data?: { facts?: Array<{ id: string; isActive?: boolean }> }; errors?: unknown[] };
+    if (json.errors || !Array.isArray(json.data?.facts)) throw new Error('subgraph query failed');
+    for (const fact of json.data.facts) {
+      const id = toPayloadId(owner, fact.id);
+      // Both id forms can name one fact: the bare row wins.
+      if (!known.has(id) || !fact.id.includes(':')) known.set(id, fact.isActive !== false);
+    }
+  }
+  return known;
+}
 
 /**
  * One page of every ACTIVE row of `owner`, ordered by id, after `afterId`

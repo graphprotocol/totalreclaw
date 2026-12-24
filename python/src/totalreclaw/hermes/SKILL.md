@@ -175,6 +175,8 @@ Only fall back to a shell command for a chat-app user if `/restart` answered "no
 - `totalreclaw_pair` returns `already_configured` → an account is already set up; tell the user. Only if they ask to replace it, or they pasted a recovery phrase into chat (then with `mode=generate`), call again with `replace=true`: the pairing page warns them and only they can confirm there. Never move, rename or delete `credentials.json` to get around this.
 - `TotalReclaw not configured` → no account yet: call `totalreclaw_pair`. A message that a stored phrase or key bundle cannot be used is different: relay it, and don't offer a new account.
 - `memory_off_in_group` → memory is off in this group, job or agent message. Relay `user_note` once. It does not mean that there are no memories. Only the owner can allow it, with `/totalreclaw-groups`; you cannot, so don't edit `groups.json` or try another way.
+- `memory_off_several_profiles` → Hermes has a second profile and serves them in one process. Relay `user_note` once. Each profile has automatic memory again when it runs alone (`gateway.standalone: true`); the setup guide has the steps.
+- `totalreclaw_status` says that no model can be used → automatic memory is off until the chosen provider has a key (or a model, or an address). Tell the user what the status names. `totalreclaw_remember` and `totalreclaw_recall` still work.
 
 ## Tool surface
 

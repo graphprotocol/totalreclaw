@@ -102,6 +102,12 @@ The embedding model (about 230 MB) downloads automatically on first use.
 
 The Hermes plugin ships in this package (there is no `hermes` extra). Install it into the Hermes environment's own Python, verify that the Hermes interpreter imports the new version, enable the plugin and restart the gateway, then set up the account by pairing. Follow the install and verify steps in the [Hermes setup guide](https://github.com/graphprotocol/totalreclaw/blob/main/docs/guides/hermes-setup.md); a plain `pip install totalreclaw` can land where Hermes never looks.
 
+What to know:
+
+- Memory works in direct chats. A group has memory after the owner allows it (`/totalreclaw-groups`).
+- Automatic memory uses the model provider that you chose in Hermes. Without a key for it, it is off; `totalreclaw_status` says what to set.
+- With a second Hermes profile, automatic memory is off unless each profile runs alone (`gateway.standalone: true`).
+
 ## Architecture
 
 ```
