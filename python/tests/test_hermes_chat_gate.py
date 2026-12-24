@@ -8,6 +8,7 @@ import json
 import sys
 import time
 import types
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -1198,8 +1199,10 @@ def test_a_block_stops_a_running_summary(host, state, writes, tmp_path, monkeypa
     allow(tmp_path, GID)
     state.add_message("user", "book the train", groups={GID: 5})
     why: list = []
-    writes.lifecycle.session_debrief(state, gate_already_passed=True, skip_reasons=why)
+    became: list = []
+    writes.lifecycle.session_debrief(state, gate_already_passed=True, skip_reasons=why, outcome=became)
     assert why == (["group"] if change else [])
+    assert became == [{"block": "group", "break": "queued", None: "stored"}[change]]
     assert len(writes.stored) == stored and writes.queue.count() == queued
 
 
@@ -1220,6 +1223,30 @@ def test_a_block_stops_waiting_facts(host, state, writes, tmp_path, monkeypatch,
     monkeypatch.setattr(writes.lifecycle, "_settle_before_gate", during)
     writes.lifecycle.drain_pending_stores(state)
     assert len(writes.stored) == stored and "Likes green tea in the morning" in writes.stored
+    assert writes.queue.count() == queued
+
+
+@pytest.mark.parametrize("change, stored, queued", [("block", 1, 0), ("break", 1, 1), (None, 2, 0)])
+def test_a_block_stops_a_waiting_fact_that_is_sent_alone(
+        host, state, writes, tmp_path, monkeypatch, change, stored, queued):
+    """A fact whose save failed before goes alone, after the others (#1063)."""
+    allow(tmp_path, GID)
+    token = chat_groups.GROUPS_IN_WORK.set({GID: 5})
+    writes.queue.add([{"text": "The train leaves at nine on Friday"}], reason="not_sent")
+    entry = {**writes.queue.take(1)[0], "refusals": 2}
+    writes.queue.put_back([entry])
+    chat_groups.GROUPS_IN_WORK.reset(token)
+    writes.queue.add([{"text": "Likes green tea in the morning"}], reason="not_sent")
+    send = state._client.remember_batch
+
+    async def during(facts, **k):
+        ids = await send(facts, **k)
+        {"block": lambda: allow(tmp_path), "break": lambda: _broken(tmp_path), None: lambda: None}[change]()
+        return ids
+
+    state._client.remember_batch = during
+    writes.lifecycle.drain_pending_stores(state)
+    assert writes.stored == ["Likes green tea in the morning", "The train leaves at nine on Friday"][:stored]
     assert writes.queue.count() == queued
 
 
@@ -1280,6 +1307,38 @@ def test_a_message_from_another_agent(host, tmp_path, written_by, author, gid):
     assert not chat_gate.decide().allowed
     allow(tmp_path, gid)
     assert chat_gate.decide().allowed is (not gid.endswith("?"))
+
+
+SENDERS = json.loads(
+    (Path(__file__).resolve().parents[2] / "tests/parity/fixtures/chat-groups-v1.json").read_text(encoding="utf-8")
+)["hermes_senders"]
+
+
+@pytest.mark.parametrize("case", SENDERS, ids=[c["name"] for c in SENDERS])
+def test_the_shared_table_of_senders(host, tmp_path, monkeypatch, case):
+    host.chat(case["chat"])
+    if case["author"]:
+        assert chat_gate.decide().allowed
+        _from_gateway(monkeypatch, case["author"])
+    assert chat_gate.decide() == chat_gate.Decision(False, chat_gate.AGENT, case["group_id"])
+    allow(tmp_path, case["group_id"])
+    assert chat_gate.decide().allowed
+
+
+def test_a_summary_without_a_queue_says_that_it_is_not_stored(host, state, writes, tmp_path, monkeypatch):
+    from totalreclaw.agent.debrief import Crystal
+
+    async def crystal(*a, **k):
+        _broken(tmp_path)
+        return Crystal(narrative="They booked the train for Friday.", importance=8)
+
+    state._client.pending_store = None
+    monkeypatch.setattr(writes.lifecycle, "generate_crystal", crystal)
+    allow(tmp_path, GID)
+    state.add_message("user", "book the train", groups={GID: 5})
+    became: list = []
+    writes.lifecycle.session_debrief(state, gate_already_passed=True, outcome=became)
+    assert became == ["group"] and writes.stored == []
 
 
 def test_every_tool_and_hook_is_off_for_another_agent(host, state, written_by, monkeypatch):
