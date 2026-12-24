@@ -817,3 +817,73 @@ it('a restart while a write fails stores no turn twice', async () => {
     clock.mockRestore();
   }
 });
+
+describe('beside a program without the lock', () => {
+  /** It reads a chat to its end and writes that into the state file. */
+  const oldReads = (id: string) => {
+    const file = path.join(home, '.openclaw', 'agents', 'main', 'sessions', `${id}.trajectory.jsonl`);
+    const marks = JSON.parse(fs.readFileSync(stateFile, 'utf-8'));
+    marks[file] = { offset: fs.statSync(file).size, turnsAccum: 0 };
+    fs.writeFileSync(stateFile, JSON.stringify(marks));
+  };
+
+  it('what it read is not read again', async () => {
+    const r = reader();
+    try {
+      await r.handle.pollOnce();
+      await sleep(5);
+      const first = chat('a', 1, 2);
+      await r.handle.pollOnce();
+      chat('a', 3, 4);
+      oldReads('a');
+      await r.handle.pollOnce();
+      const last = chat('a', 5, 5);
+      await r.handle.pollOnce();
+      expect(r.read).toEqual([...first, ...last]);
+    } finally {
+      r.handle.stop();
+    }
+  });
+
+  it('its mark for another chat stays when this one saves after a long model call', async () => {
+    const read: string[] = [];
+    const r = reader({
+      runExtraction: async (messages) => {
+        read.push(...messages.filter((m) => m.role === 'user').map((m) => m.content));
+        oldReads(read[0].startsWith('a ') ? 'b' : 'a');
+        return [];
+      },
+    });
+    try {
+      await r.handle.pollOnce();
+      await sleep(5);
+      chat('a', 1, 1);
+      chat('b', 1, 1);
+      await r.handle.pollOnce();
+      await r.handle.pollOnce();
+      expect(read).toHaveLength(1);
+    } finally {
+      r.handle.stop();
+    }
+  });
+
+  it('a chat with facts that wait keeps its own mark', async () => {
+    const r = reader({
+      persistFacts: async () => {
+        throw new Error('relay down');
+      },
+    });
+    try {
+      await r.handle.pollOnce();
+      await sleep(5);
+      chat('a', 1, 1);
+      await r.handle.pollOnce();
+      oldReads('a');
+      chat('b', 1, 1); // a save happens
+      await r.handle.pollOnce();
+      expect(markOf('a')).toMatchObject({ offset: 0, waiting: { count: 1 } });
+    } finally {
+      r.handle.stop();
+    }
+  });
+});

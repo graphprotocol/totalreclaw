@@ -478,6 +478,7 @@ def _matching(
     return [
         r for r in records
         if str(r.get("owner") or "").lower() in accept and not _claimed(r, now) and not _stuck(r)
+        and not r.get(DROPPED_KEY)
     ]
 
 
@@ -587,7 +588,7 @@ def _as_batch(record: dict) -> dict:
 
 def _take(
     owner: OwnerSpec, path: Optional[Path], limit: Optional[int],
-    vault: Optional[LocalVault], remove: bool,
+    vault: Optional[LocalVault], remove: bool, skip: Iterable[str] = (),
 ) -> list[dict]:
     """Claim (or remove) the oldest unclaimed batches of *owner*, disk first."""
     accept = _normalize_owners(owner)
@@ -599,7 +600,8 @@ def _take(
         found = [
             r for r in records
             if str(r.get("owner") or "").lower() in accept and not _claimed(r, now)
-            and not _stuck(r)
+            and not _stuck(r) and not r.get(DROPPED_KEY) and r.get("token") not in skip
+            and (remove or not _refused_lately(r, now))
         ]
         # A batch that may have killed a process goes behind the others.
         found.sort(key=_claims)
@@ -666,7 +668,7 @@ _unreleased: dict[str, tuple] = {}
 
 def claim_pending(
     owner: OwnerSpec, path: Optional[Path] = None, limit: Optional[int] = None,
-    vault: Optional[LocalVault] = None,
+    vault: Optional[LocalVault] = None, skip: Iterable[str] = (),
 ) -> list[dict]:
     """Claim the oldest batches of ``owner`` for work. They stay queued.
 
@@ -684,7 +686,7 @@ def claim_pending(
     for token, args in list(_unreleased.items()):
         del _unreleased[token]
         release_record(token, *args)
-    return _take(owner, path, limit, vault, remove=False)
+    return _take(owner, path, limit, vault, remove=False, skip=skip)
 
 
 def drain_pending(
@@ -764,6 +766,95 @@ def discard_record(
     (the store-time dedup absorbs it) rather than a lost fact.
     """
     return _change(token, path, vault, lambda r: None)
+
+
+#: Answers that can be about one conversation: the drain goes on with the next
+#: batch, up to ``REFUSED_IN_A_ROW`` of them.
+REFUSALS = ("error", "empty")
+REFUSED_IN_A_ROW = 3
+#: A batch with this many counted refusals is dropped, at most one counted per
+#: ``REFUSED_GAP_S``. The caller counts one only when the model refused this
+#: text and answered for another batch in the same run.
+REFUSED_RUNS = 3
+REFUSED_GAP_S = 24 * 3600.0
+#: Marks what stays of a dropped batch until the user was told.
+DROPPED_KEY = "dropped_untold"
+REFUSED_NOTICE = (
+    "TotalReclaw: the model refused a waiting conversation several times while others worked. "
+    "It was dropped and will not be added to memory."
+)
+
+
+def _refused_lately(record: dict, now: float) -> bool:
+    """Did the model refuse this batch's text within ``REFUSED_GAP_S``? It is
+    not taken again until then, so it holds back no other batch."""
+    at = record.get("refused_last")
+    return isinstance(at, (int, float)) and 0 <= now - at < REFUSED_GAP_S
+
+
+def mark_refused(
+    token: str, path: Optional[Path] = None, vault: Optional[LocalVault] = None,
+) -> None:
+    """Note that the model refused this batch's text just now."""
+    _change(token, path, vault, lambda r: {**r, "refused_last": time.time()})
+
+
+def count_refusal(
+    token: str, path: Optional[Path] = None, vault: Optional[LocalVault] = None,
+) -> bool:
+    """Count one refusal of the batch. ``True`` when that was the last one and
+    the batch was dropped. A batch that holds a save the user asked for is
+    never dropped, and one that somebody is reading is left alone."""
+    dropped: list = []
+
+    def edit(r: dict) -> Optional[dict]:
+        if "claim" in r or any(isinstance(m, dict) and m.get("explicit_save") for m in r.get("messages") or []):
+            return r
+        at = r.get("refused_at")
+        if isinstance(at, (int, float)) and 0 <= time.time() - at < REFUSED_GAP_S:
+            return r
+        refused = r.get("refused")
+        refused = (refused if isinstance(refused, int) else 0) + 1
+        if refused >= REFUSED_RUNS:
+            dropped.append(True)
+            return {
+                "owner": r.get("owner"), "token": r.get("token"), "queued_at": r.get("queued_at"),
+                "messages": [], DROPPED_KEY: True,
+            }
+        return {**r, "refused": refused, "refused_at": time.time()}
+
+    stored = _change(token, path, vault, edit)
+    if stored and dropped:
+        logger.warning("TotalReclaw: dropped a batch the model refused %d times", REFUSED_RUNS)
+    return bool(stored and dropped)
+
+
+def take_refused_notice(
+    owner: OwnerSpec, path: Optional[Path] = None, vault: Optional[LocalVault] = None,
+) -> Optional[str]:
+    """The notice about a dropped batch, once, for the turn that shows it. It
+    waits in the queue until then, so a restart does not lose it."""
+    accept = _normalize_owners(owner)
+
+    def told(r: dict) -> bool:
+        return bool(r.get(DROPPED_KEY)) and str(r.get("owner") or "").lower() in accept
+
+    with _MEMORY_LOCK:
+        found = any(told(r) for r in _MEMORY)
+        _MEMORY[:] = [r for r in _MEMORY if not told(r)]
+    pending = path or _pending_path()
+    if accept and is_durable(vault, pending):
+        try:
+            if not _nothing_on_disk(vault, pending):
+                with file_lock(_lock_path(pending)):
+                    records = _load(vault, pending, accept) or []
+                    kept = [r for r in records if not told(r)]
+                    if len(kept) != len(records):
+                        _save(vault, pending, kept)
+                        found = True
+        except (LockBusy, OSError) as exc:
+            logger.warning("TotalReclaw: failed to read pending queue: %s", type(exc).__name__)
+    return REFUSED_NOTICE if found else None
 
 
 def release_record(

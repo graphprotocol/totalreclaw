@@ -66,6 +66,7 @@ import {
   LOCK_STALE_MS,
   POLL_HUNG_MS,
   readCaptureState,
+  takeNewerMarks,
   rememberPlaces,
   updateMarks,
   writeCaptureState,
@@ -344,7 +345,16 @@ export function startTrajectoryPoller(
     if (held.size === 0) lock.release();
   };
 
+  // The file whose window is with the model, by name.
+  let inFlight: string | null = null;
+  // An older server or plugin without the lock moves marks in the same file.
+  // Not the ones of a window that is being read or whose facts wait.
+  const takeNewer = (): void => {
+    if (marks) takeNewerMarks(marks, stateFile, deps.logger, (file) => held.has(file) || path.basename(file) === inFlight);
+  };
+
   const save = (): boolean => {
+    takeNewer();
     if (marks) unsaved = !saveState(stateFile, marks, deps.logger, lock.isMine);
     return !unsaved;
   };
@@ -378,7 +388,7 @@ export function startTrajectoryPoller(
   };
 
   const pollBody = async (): Promise<void> => {
-    let inFlight: string | null = null; // file whose extraction is mid-pipeline
+    inFlight = null;
     try {
       try {
         await deps.ensureInitialized();
@@ -436,6 +446,7 @@ export function startTrajectoryPoller(
         blocked = false;
         replacedAt = undefined;
       }
+      takeNewer();
       const state = marks;
       const files = findTrajectoryFiles().sort((a, b) => (refused.get(a)?.order ?? 0) - (refused.get(b)?.order ?? 0));
       // New marks are saved at once.

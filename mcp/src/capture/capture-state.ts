@@ -291,6 +291,14 @@ export function rememberPlaces(chat: string, from: number, to: number): void {
   readPlaces.set(chat, places);
 }
 
+/** Per state file: the offsets that this program last read or wrote there. */
+const seenMarks = new Map<string, Map<string, number>>();
+
+const noteSeenMarks = (stateFile: string, state: object): void => {
+  const offsets = Object.entries(state as Record<string, CaptureMark>).map(([chat, mark]) => [chat, mark.offset] as const);
+  seenMarks.set(stateFile, new Map(offsets));
+};
+
 /** Write the marks. False when they are not on disk now. `mayWrite` is the holder's `lock.isMine`. */
 export function writeCaptureState(
   stateFile: string,
@@ -306,7 +314,9 @@ export function writeCaptureState(
   }
   try {
     fs.mkdirSync(path.dirname(stateFile), { recursive: true });
-    return writePrivateFile(stateFile, JSON.stringify(state, null, 2), mayWrite);
+    const written = writePrivateFile(stateFile, JSON.stringify(state, null, 2), mayWrite);
+    if (written) noteSeenMarks(stateFile, state);
+    return written;
   } catch (err) {
     log.warn(`extractd: state save failed: ${err instanceof Error ? err.message : String(err)}`);
     return false;
@@ -349,7 +359,56 @@ export function readCaptureState<T extends Record<string, CaptureMark>>(stateFil
   if (!whole || good.length < entries.length) {
     log.warn('extractd: the state file is damaged; chats without a mark continue from their end');
   }
-  return Object.fromEntries(good) as T;
+  const marks = Object.fromEntries(good) as T;
+  noteSeenMarks(stateFile, marks);
+  return marks;
+}
+
+/** Does `offset` stand at the end of a line that is in the file? */
+function endsLine(chat: string, offset: number): boolean {
+  if (offset === 0) return fs.existsSync(chat);
+  try {
+    const fd = fs.openSync(chat, 'r');
+    try {
+      const byte = Buffer.alloc(1);
+      return fs.readSync(fd, byte, 0, 1, offset - 1) === 1 && byte[0] === 10;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A program without the lock (an older release) keeps its marks in the same
+ * state file. Take each mark that it moved further, so that what it read is not
+ * read again. A mark that this program wrote itself is not taken back (after a
+ * cut it moved down), nor one that stands in no line end of the file as it is
+ * now. `holds`: chats whose own mark stays. Call before reading and before each
+ * write.
+ */
+export function takeNewerMarks<T extends Record<string, CaptureMark>>(
+  state: T,
+  stateFile: string,
+  log: CaptureLog,
+  holds: (chat: string) => boolean = () => false,
+): void {
+  const before = seenMarks.get(stateFile);
+  const disk = readCaptureState<T>(stateFile, log);
+  const seen = seenMarks.get(stateFile);
+  for (const [chat, other] of Object.entries(disk ?? {})) {
+    const was = before?.get(chat);
+    if (holds(chat)) {
+      // Looked at again once the chat is free.
+      if (was === undefined) seen?.delete(chat);
+      else seen?.set(chat, was);
+      continue;
+    }
+    const mine: CaptureMark | undefined = state[chat];
+    if (other.offset === was || (mine && other.offset <= mine.offset)) continue;
+    if (endsLine(chat, other.offset)) (state as Record<string, CaptureMark>)[chat] = other;
+  }
 }
 
 const FIRST_LINE_MAX = 256 * 1024;
