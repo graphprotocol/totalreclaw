@@ -522,8 +522,6 @@ it('an unreadable session store is said once and is not an error', async () => {
   expect(warned.filter((line) => line.includes('sessions.json'))).toHaveLength(1);
 });
 
-/** The block as OpenClaw writes it. */
-const info = (body: object) => `Conversation info (untrusted metadata):\n\`\`\`json\n${JSON.stringify(body, null, 2)}\n\`\`\`\n\n`;
 const hint = 'Delivery: to send a message, use the `message` tool.\n\n';
 
 describe("only the host's own line names the chat", () => {
