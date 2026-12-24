@@ -869,6 +869,7 @@ async function executeCurate(
         op === 'pin' ? 'Pinned' : op === 'unpin' ? 'Unpinned' : op === 'retype' ? 'Retyped' : 'Re-scoped';
       message = `${verb} the memory${newId}.${partial}`;
     }
+    if (result.forgotten_check) message += ` ${result.forgotten_check}`;
     return jsonResult({ ...result, message });
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);

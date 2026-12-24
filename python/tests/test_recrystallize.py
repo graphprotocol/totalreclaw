@@ -32,6 +32,14 @@ from totalreclaw.recrystallize import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _execute_on(monkeypatch):
+    """The write mode is switched off in the package (#1068); test it anyway."""
+    import totalreclaw.crystals.recrystallize as module
+
+    monkeypatch.setattr(module, "_EXECUTE_ENABLED", True)
+
+
 OWNER = "0x" + "ab" * 20
 OWNER_UPPER = "0x" + "AB" * 20
 
