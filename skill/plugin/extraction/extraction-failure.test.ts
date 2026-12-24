@@ -283,6 +283,27 @@ assert(models.every((m) => m === CHEAP), 'an override is never replaced');
   assert(said(p.pending('s', chat)) === 'thank you,welcome', `after a picture: only what is new (${said(p.pending('s', chat))})`);
 }
 
+// ── A run queued behind a hook ──
+{
+  const logged: unknown[] = [];
+  const gate = createSessionGate((err) => logged.push(err));
+  let open!: () => void;
+  const held = new Promise<void>((r) => { open = r; });
+  let done = false;
+  const hook = gate.exclusive('s', () => held).then(() => { done = true; });
+  await new Promise((r) => setTimeout(r, 5));
+  let queuedRan = false;
+  let finish!: () => void;
+  await gate('s', async () => { queuedRan = true; await new Promise<void>((r) => { finish = r; }); throw new Error('queued failed'); });
+  open();
+  await new Promise((r) => setTimeout(r, 5));
+  assert(done && queuedRan, `exclusive ends with its own run, not with what waited behind it (${done} ${queuedRan})`);
+  finish();
+  await hook;
+  await new Promise((r) => setTimeout(r, 5));
+  assert(logged.length === 1 && String(logged[0]).includes('queued failed'), `the queued run's error is logged (${logged.length})`);
+}
+
 // ── A dropped or reset mark is logged ──
 {
   const lines: string[] = [];
@@ -404,6 +425,13 @@ for (const content of ['{"error":"overloaded"}', '{"memories":[]}', '{"topics":[
   models = [];
   await EXTRACTORS[0][1]();
   assert(models.join() === PRIMARY, `its own short limit does not end the 30 minutes (${models.join()})`);
+
+  // Both models time out: one change there, one back, and the call ends within its attempts.
+  init();
+  reply = () => 'timeout';
+  models = [];
+  const reason = await reasonOf(EXTRACTORS[0][1]);
+  assert(reason === 'timeout' && models.filter((m) => m === PRIMARY).length === 1 && models.length <= 6, `both time out: the call ends (${reason}: ${models.join()})`);
 }
 
 // ── The switch and the #917 timeouts ───────────────────────────────────────
@@ -431,8 +459,9 @@ assert(
   'index.ts: the poller that start() runs knows when the quota is used up',
 );
 
+const agentEnd = index.slice(index.indexOf("'agent_end',"));
 assert(
-  index.indexOf('sessionMarks.pending(session') < index.indexOf('if (quotaUsedUp()) {'),
+  agentEnd.indexOf('sessionMarks.pending(session') < agentEnd.indexOf('if (quotaUsedUp()) {'),
   'index.ts: a new session gets its mark while the allowance is used up',
 );
 

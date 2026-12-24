@@ -727,6 +727,11 @@ export class ExtractionFailedError extends Error {
   }
 }
 
+/** Asks for no more memories than the caller will store: the rest would be lost. */
+function atMost(max: number | undefined): string {
+  return max ? `\n\nReturn at most ${max} memories, the most important ones.` : '';
+}
+
 function failureReason(message: string): string {
   if (message.includes('cut off at a token limit')) return 'cut_off';
   if (/timeout|abort/i.test(message)) return 'timeout';
@@ -755,7 +760,7 @@ export async function extractFactsForCompaction(
   existingMemories?: Array<{ id: string; text: string }>,
   logger?: ExtractorLogger,
   /** `allMessages`: the caller already cut the part to size (#929). */
-  opts?: { allMessages?: boolean },
+  opts?: { allMessages?: boolean; maxFacts?: number },
 ): Promise<ExtractedFact[]> {
   const config = resolveLLMConfig();
   if (!config) {
@@ -794,7 +799,7 @@ export async function extractFactsForCompaction(
     memoriesContext = `\n\nExisting memories (use these for dedup — classify as UPDATE/DELETE/NOOP if they conflict or overlap):\n${memoriesStr}`;
   }
 
-  const userPrompt = `Extract ALL valuable long-term memories from this conversation before it is compacted and lost:\n\n${conversationText}${memoriesContext}`;
+  const userPrompt = `Extract ALL valuable long-term memories from this conversation before it is compacted and lost:\n\n${conversationText}${memoriesContext}${atMost(opts?.maxFacts)}`;
 
   let response: string | null | undefined;
   try {
@@ -1609,7 +1614,7 @@ export async function extractFacts(
    * `allMessages`: the caller passes only what is new, so read all of it (#929).
    * `switchOnOutage`: see `ChatCompletionOptions`; the hooks and the poller set it, imports do not.
    */
-  opts?: { allMessages?: boolean; switchOnOutage?: boolean },
+  opts?: { allMessages?: boolean; switchOnOutage?: boolean; maxFacts?: number },
 ): Promise<ExtractedFact[]> {
   const config = resolveLLMConfig();
   if (!config) {
@@ -1656,7 +1661,7 @@ export async function extractFacts(
   try {
     response = await chatCompletion(config, [
       { role: 'system', content: systemPrompt },
-      { role: 'user', content: userPrompt },
+      { role: 'user', content: userPrompt + atMost(opts?.maxFacts) },
     ], {
       // #502: inherit chatCompletion's resilient default retry (5 attempts /
       // full-jitter backoff, per-attempt ceiling 2/4/8/16s → ~30s worst-case
