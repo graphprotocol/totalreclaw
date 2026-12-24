@@ -3249,9 +3249,10 @@ def crystal_gate_passes(n_messages: int, n_stored_facts: int) -> bool:
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
 
 
-def _scrub_crystal(crystal, ledger: Optional[ForgetLedger]):
+def _scrub_crystal(crystal, ledger: Optional[ForgetLedger], since: Optional[float] = None):
     """Remove the parts of a session Crystal that restate a forgotten fact or
-    note a deletion. Returns the Crystal, or ``None`` when its narrative has
+    note a deletion. Of what was forgotten since *since* (this conversation),
+    every mention counts. Returns the Crystal, or ``None`` when its narrative has
     nothing left (internal#605 / #640)."""
     has_entries = ledger is not None and len(ledger) > 0
 
@@ -3272,7 +3273,8 @@ def _scrub_crystal(crystal, ledger: Optional[ForgetLedger]):
     # ``clean_summary``), then the restatement rules per sentence.
     lists = ("key_outcomes", "open_threads", "lessons", "topics_discussed", "files_affected")
     meta = {n: getattr(crystal, n) for n in lists if getattr(crystal, n, None)}
-    cleaned = forget_write.clean_summary_parts(crystal.narrative.strip(), meta, _entries(ledger))
+    entries = forget_write.strict_since(_entries(ledger), since)
+    cleaned = forget_write.clean_summary_parts(crystal.narrative.strip(), meta, entries)
     if cleaned is None:
         return None
     narrative, cleaned_meta = cleaned
@@ -3585,12 +3587,17 @@ def session_debrief(
 
     stored_fact_ids: list[str] = []
     model_failed: list[str] = []
+    said_at = said_at or _last_message_time(state)
     groups_token = GROUPS_IN_WORK.set(groups_of(all_messages))
+    since = forget_write.conversation_since(all_messages, _epoch_of(said_at))
     try:
+        # The prompt lists what was stored, not what was forgotten since.
+        entries = _entries(_forget_ledger(client))
+        stored_fact_texts = [t for t in stored_fact_texts if not forget_write.core_check(t, None, entries)]
         crystal = run_sync(generate_crystal(
             all_messages, stored_fact_texts, host_type=host_type,
-            skip_depth_gate=gate_already_passed,
-            said_at=said_at or _last_message_time(state),
+            skip_depth_gate=True,  # passed above, with the forgotten facts counted
+            said_at=said_at,
             failures=model_failed,
         ))
         if model_failed and skip_reasons is not None:
@@ -3621,7 +3628,7 @@ def session_debrief(
         if crystal:
             # The Crystal reads the whole conversation, including a fact the
             # user forgot mid-session (#605 / #640). Drop those parts.
-            crystal = _scrub_crystal(crystal, _forget_ledger(client))
+            crystal = _scrub_crystal(crystal, _forget_ledger(client), since)
             if crystal is None:
                 word = "forgotten"
                 if skip_reasons is not None:

@@ -12,6 +12,7 @@ confirmation, see :mod:`totalreclaw.pii`).
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Callable, Optional, Sequence
 
@@ -186,6 +187,7 @@ async def forgotten_notice(
             or any(match_forgotten_units(line, None, [e], embed) for line in lines)
         }
         named = sorted(i for i in named if i)
+        about = named
         total = len({e.get("text") for e in entries if e.get("id") in named})
         if len(named) > MAX_NAMED:  # too many to ask at once: only the one found
             named = [i for i in named if i == match.get("id")]
@@ -204,6 +206,9 @@ async def forgotten_notice(
             logger.info("remember: restates a forgotten fact; confirm_token refused (reason=%s)", reason)
         else:
             logger.info("remember: restates a forgotten fact; confirmation required")
+        # This conversation is now about them: its summary leaves them out. In
+        # a thread, because the list can wait for another process's lock.
+        await asyncio.to_thread(ledger.asked_about, about)
         token: Optional[str] = confirmations.issue(CATEGORY, bound, conversation_id)
     except Exception as exc:  # noqa: BLE001 - fail closed: never store, never raise
         logger.warning("forgotten confirm: confirmation store error (%s)", type(exc).__name__)
