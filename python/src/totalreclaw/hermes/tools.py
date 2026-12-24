@@ -430,11 +430,14 @@ async def remember(
                 # In a thread: there it can wait for another process's lock.
                 await asyncio.to_thread(_release_forgotten, client, confirmed_forgotten_ids)
 
-    # Automatic extraction stores only allowed text, so it never gets this one.
+    # Left to automatic extraction only when its last run reached a model
+    # (#1063): without one, nothing would store this. It stores allowed text
+    # only, so it never gets any other.
     if (
         not force_write
         and replaces_id is None
         and pii_result.decision == "allow"
+        and getattr(state, "_extraction_works", False) is True
         and state.manual_remember_is_dup_of_pending(text)
     ):
         state.increment_suppressed_writes()
@@ -1871,6 +1874,7 @@ async def top_up(args: dict, state: "PluginState", **kwargs) -> str:
 _DEBRIEF_SKIPPED = {
     "forgotten": "Nothing was stored: the summary held only content you asked me to forget.",
     "sensitive": "Nothing was stored: the summary held sensitive data.",
+    "model": "Nothing was stored: the model could not be reached to write the summary.",
 }
 
 

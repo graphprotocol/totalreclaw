@@ -97,6 +97,17 @@ tests.push(['a digest compiled before a forget is not injected, and one recompil
   assert.equal(first.promptText, null);
   await run(later);
   assert.equal(recompiles, 1);
+  // The recompile failed: the next session start tries again.
+  await recompileDigest({
+    mode: 'template', previousClaimId: null, nowUnixSeconds: 1_760_000_000,
+    logger: { info: () => {}, warn: () => {} },
+    deps: {
+      fetchAllActiveClaimsFn: async () => { throw new Error('down'); },
+      llmFn: null, storeDigestClaim: async () => {}, tombstoneDigest: async () => {},
+    },
+  });
+  await run(later);
+  assert.equal(recompiles, 2);
 }]);
 
 tests.push(['rows that state a forgotten fact are left out', () => {
@@ -326,6 +337,40 @@ tests.push(['the last check sees a forgotten text in the reasoning', () => {
   const payloads: unknown[] = ['p'];
   queued.recheck(payloads, ['fact'], [{ id: 'n' }]);
   assert.deepEqual(payloads, []);
+}]);
+
+const factOf = (text: string) => ({ text, type: 'claim', importance: 8, action: 'ADD' }) as ExtractedFact;
+const HOME = 'User lives at 12 Elm Street';
+const leftAfter = (text: string, embedding: number[]) => {
+  const l = list();
+  l.add({ id: 'h', text: HOME, embedding: [1, 0] });
+  const guard = writeGuard(l);
+  const [kept] = guard.screen([factOf(text)]);
+  const blocked = !kept || guard.blocks(kept, embedding, '');
+  return { blocked, leftOut: guard.leftOut };
+};
+
+tests.push(['a new value and another person are stored after a forget', () => {
+  for (const text of ['User lives at 40 Oak Road', "User's sister lives at 12 Elm Street"]) {
+    assert.deepEqual(leftAfter(text, [1, 0]), { blocked: false, leftOut: 0 }, text);
+  }
+}]);
+
+// What the rule does today: the words keep a negation, a close vector does not.
+tests.push(['a negation of a forgotten fact is left out when its vector is close, and counted', () => {
+  const text = 'User no longer lives at 12 Elm Street';
+  assert.deepEqual(leftAfter(text, [1, 0]), { blocked: true, leftOut: 1 });
+  assert.deepEqual(leftAfter(text, [0, 1]), { blocked: false, leftOut: 0 });
+}]);
+
+tests.push(['facts left out before and at the send are counted', () => {
+  const l = list(HOME);
+  const guard = writeGuard(l);
+  assert.equal(guard.screen([factOf(HOME), factOf(PIZZA)]).length, 1);
+  guard.queued('p', 0, 1, factOf(PIZZA), null, '');
+  l.add({ id: 'late', text: PIZZA });
+  guard.recheck(['payload'], ['fact'], [{ id: 'p' }]);
+  assert.equal(guard.leftOut, 2);
 }]);
 
 let failed = 0;

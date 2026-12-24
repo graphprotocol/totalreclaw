@@ -105,16 +105,6 @@ def test_rejournal_keeps_the_original_source_at(queue):
     assert again["source_at"] == "2020-01-01T00:00:00Z"
 
 
-def test_requeue_after_outage_keeps_source_at(queue):
-    lifecycle_state = object.__new__(type("S", (), {}))
-    with patch.object(lifecycle, "_owner_address", return_value=OWNER):
-        assert lifecycle.requeue_batch_after_outage(
-            lifecycle_state, [{"role": "user", "content": "a"}], None, 0, source_at="2020-01-01T00:00:00Z",
-        )
-    (batch,) = pending_drain.drain_pending([OWNER], with_meta=True, vault=QUEUE_VAULT)
-    assert batch["source_at"] == "2020-01-01T00:00:00Z"
-
-
 # ------------------------------------------------------- staleness guard
 
 

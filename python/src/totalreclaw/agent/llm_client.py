@@ -1279,6 +1279,32 @@ class LLMTruncatedError(RuntimeError):
         )
 
 
+def _ends_inside_json(content: Optional[str]) -> bool:
+    """For a reply without a stop reason: it starts like JSON and ends inside it."""
+    text = re.sub(r"^\s*```(?:json)?", "", content or "", flags=re.IGNORECASE).lstrip()
+    if not text.startswith(("{", "[")):
+        return False
+    depth = 0
+    in_string = escaped = False
+    for char in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char in "{[":
+            depth += 1
+        elif char in "}]":
+            depth -= 1
+            if depth == 0:
+                return False
+    return True
+
+
 async def chat_completion(
     config: LLMConfig,
     system_prompt: str,
@@ -1888,19 +1914,32 @@ async def _call_openai(
         resp.raise_for_status()
         data = resp.json()
         choice = (data.get("choices") or [{}])[0]
-        if claude and choice.get("finish_reason") == "length":
+
+        def cut_off(reply_choice: dict) -> bool:
+            content = (reply_choice.get("message") or {}).get("content")
+            finish = reply_choice.get("finish_reason")
+            if not finish:
+                return isinstance(content, str) and _ends_inside_json(content)
+            # An empty "length" reply of another model stays an empty answer:
+            # the extraction walk then tries its next model (#376).
+            return finish == "length" and (claude or bool(content))
+
+        if cut_off(choice):
             # Never the same request again: once with twice the limit (#917).
             body["max_completion_tokens"] *= 2
             try:
                 retry = await client.post(f"{config.base_url}/chat/completions", headers=headers, json=body)
                 retry.raise_for_status()
-                second = retry.json()
-                # Only an answer with a stop reason replaces the cut-off one.
-                if (second.get("choices") or [{}])[0].get("finish_reason"):
-                    data, choice = second, second["choices"][0]
+                second = (retry.json().get("choices") or [{}])[0]
+                # Only an answer with a stop reason, or a whole one, replaces
+                # the cut-off one.
+                content = (second.get("message") or {}).get("content")
+                if second.get("finish_reason") or (content and not cut_off(second)):
+                    choice = second
+                    data = retry.json()
             except (httpx.HTTPError, ValueError):
                 pass  # refused or unreachable: the reply stays cut off
-        if claude and choice.get("finish_reason") == "length":
+        if cut_off(choice):
             error = LLMTruncatedError(config.model, body["max_completion_tokens"], "length")
             logger.warning("%s", error)
             raise error
@@ -2002,8 +2041,17 @@ async def _call_anthropic(
             resp = await post()
         resp.raise_for_status()
         data = resp.json()
-        stop = data.get("stop_reason")
-        if stop == "max_tokens":
+        def text_of(reply: dict) -> Optional[str]:
+            for block in reply.get("content", []):
+                if block.get("type") == "text":
+                    return block.get("text")
+            return None
+
+        def cut_off(reply: dict) -> bool:
+            reason = reply.get("stop_reason")
+            return reason == "max_tokens" if reason else _ends_inside_json(text_of(reply))
+
+        if cut_off(data):
             # Never the same request again: once with twice the limit. A model
             # that refuses that leaves the reply cut off (#917).
             body = {**body, "max_tokens": body["max_tokens"] * 2}
@@ -2011,12 +2059,13 @@ async def _call_anthropic(
                 retry = await post()
                 retry.raise_for_status()
                 second = retry.json()
-                if second.get("stop_reason"):
-                    data, stop = second, second["stop_reason"]
+                if second.get("stop_reason") or (text_of(second) and not cut_off(second)):
+                    data = second
             except (httpx.HTTPError, ValueError):
                 pass
-        if stop in ("max_tokens", "model_context_window_exceeded"):
-            error = LLMTruncatedError(config.model, body["max_tokens"], stop)
+        stop = data.get("stop_reason")
+        if cut_off(data) or stop == "model_context_window_exceeded":
+            error = LLMTruncatedError(config.model, body["max_tokens"], stop or "no stop reason")
             logger.warning("%s", error)
             raise error
         if stop == "refusal":
