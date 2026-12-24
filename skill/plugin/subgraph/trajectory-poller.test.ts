@@ -934,11 +934,30 @@ async function runTests(): Promise<void> {
         await h.pollOnce();
         assert(fs.existsSync(lockFile), 'positions not saved: the lock is kept');
       } finally {
+        fs.chmodSync(stateFile, 0o700); // the reader tightens the mode of what it reads
         fs.rmSync(stateFile, { recursive: true });
         fs.writeFileSync(stateFile, kept);
       }
       await h.pollOnce();
       assert(!fs.existsSync(lockFile), 'and given up once they are saved');
+    });
+  }
+
+  // A program without the lock (an older release) moved a position on: its turns are not read again.
+  {
+    const home = path.join(TMP, 'home-older');
+    const stateFile = path.join(home, '.totalreclaw', 'extract-state.json');
+    const file = writeTrajectoryFile(home, 'sess-older', [['user 1', 'a']]);
+    saveState(stateFile, { [file]: { offset: 0, turnsAccum: 0 } }, silentLogger);
+    await withPoller(home, {}, async (h, calls) => {
+      await h.pollOnce(); // one turn: below the threshold, the position stays
+      await tick();
+      writeTrajectoryFile(home, 'sess-older', [['user 1', 'a'], ['user 2', 'b']]);
+      const size = fs.statSync(file).size;
+      saveState(stateFile, { [file]: { offset: size, turnsAccum: 0 } }, silentLogger);
+      await h.pollOnce();
+      assertEq(calls.extraction, 0, 'turns another program has read are not read again');
+      assertEq(loadState(stateFile, silentLogger)?.[file]?.offset, size, 'its position is kept');
     });
   }
 
