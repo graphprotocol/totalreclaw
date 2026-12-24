@@ -49,7 +49,10 @@ const turn = (i: number): string =>
   `${JSON.stringify({ type: 'prompt.submitted', data: { prompt: `fact ${i}` } })}\n` +
   `${JSON.stringify({ type: 'model.completed', data: { assistantTexts: ['ok'] } })}\n`;
 
-/** A home with one chat of four turns and a state file that another reader wrote. */
+/**
+ * A home with one chat of four turns and a state file that another reader wrote.
+ * The reader knows the chat (mark at 0): one without a mark starts at its end.
+ */
 function makeHome(state: (chat: string) => unknown): { home: string; chat: string; stateFile: string } {
   const home = fs.mkdtempSync(path.join(root, 'home-'));
   const sessions = path.join(home, '.openclaw', 'agents', 'main', 'sessions');
@@ -58,7 +61,7 @@ function makeHome(state: (chat: string) => unknown): { home: string; chat: strin
   fs.writeFileSync(chat, [1, 2, 3, 4].map(turn).join(''));
   fs.mkdirSync(path.join(home, '.totalreclaw'), { recursive: true });
   const stateFile = path.join(home, '.totalreclaw', 'extract-state.json');
-  fs.writeFileSync(stateFile, JSON.stringify(state(chat)));
+  fs.writeFileSync(stateFile, JSON.stringify({ [chat]: { offset: 0, turnsAccum: 0 }, ...(state(chat) as object) }));
   return { home, chat, stateFile };
 }
 
@@ -111,7 +114,8 @@ test('without a model the state file stays byte for byte, and a later model star
   expect(d.seen).toEqual([]);
   expect(fs.readFileSync(stateFile).equals(bytes)).toBe(true);
 
-  fs.writeFileSync(stateFile, JSON.stringify({ '/other': { offset: 0, turnsAccum: 0 } }));
+  // A chat with a mark goes on at it; one without a mark would start at its end.
+  fs.writeFileSync(stateFile, JSON.stringify({ [chat]: { offset: 0, turnsAccum: 0 } }));
   model = true;
   await pollWithHome(home, stateFile, d);
   expect(d.seen).toEqual(['fact 1', 'fact 2', 'fact 3', 'fact 4']);
@@ -119,7 +123,7 @@ test('without a model the state file stays byte for byte, and a later model star
 });
 
 test('"no model" from the extractor is not an empty result: the window is not consumed or counted', async () => {
-  const { home, stateFile } = makeHome(() => ({}));
+  const { home, chat, stateFile } = makeHome((file) => ({ [file]: { offset: 0, turnsAccum: 0 } }));
   const d = deps({
     runExtraction: async () => {
       throw new NoAnswerError('no_model');
@@ -127,7 +131,7 @@ test('"no model" from the extractor is not an empty result: the window is not co
   });
   await pollWithHome(home, stateFile, d);
   await pollWithHome(home, stateFile, d);
-  expect(JSON.parse(fs.readFileSync(stateFile, 'utf-8'))).toEqual({});
+  expect(JSON.parse(fs.readFileSync(stateFile, 'utf-8'))).toEqual({ [chat]: { offset: 0, turnsAccum: 0 } });
 });
 
 test('extractFacts rejects without a model', async () => {

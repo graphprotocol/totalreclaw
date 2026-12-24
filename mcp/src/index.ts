@@ -177,7 +177,8 @@ import { type MemoryTypeV1, type MemoryScope } from './v1-types.js';
 import { validateMnemonic, generateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { gnosis } from 'viem/chains';
-import { deriveSmartAccountAddress } from './smart-account-address.js';
+import { privateKeyToAccount } from 'viem/accounts';
+import { deriveSmartAccountAddress, isAccountAddress, lookupAccountAddress } from './smart-account-address.js';
 import crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -771,8 +772,14 @@ async function initSubgraphStateFromBundle(bundle: DerivedBundleV1): Promise<Sub
   const lshHasher = new LSHHasher(vault.lshSeed, dims);
 
   // account.smart_account is already resolved — no RPC round-trip, no
-  // mnemonic-derived owner. See the docstring above, point 2.
-  const smartAccountAddress = bundle.account.smart_account.toLowerCase();
+  // mnemonic-derived owner. See the docstring above, point 2. Except when it
+  // cannot be an account: zero, or the signing key's own address (which some
+  // Hermes versions wrote there). Then it is looked up.
+  const signer = privateKeyToAccount(`0x${bundle.signing.private_key.replace(/^0x/, '')}`);
+  let smartAccountAddress = bundle.account.smart_account.toLowerCase();
+  if (!isAccountAddress(smartAccountAddress, signer.address)) {
+    smartAccountAddress = await lookupAccountAddress(signer);
+  }
 
   // See the docstring above, point 4 — the load-bearing fix. #689: retried
   // with backoff like mnemonic mode; bundle mode still fails closed below if
@@ -2957,6 +2964,7 @@ async function main(): Promise<void> {
       callTool: callToolHandler,
       isManagedMode: () => !!subgraphState,
       isUnconfigured: () => currentMode === 'unconfigured',
+      unconfiguredReason: () => unusableCredentials?.message,
       getClient,
     },
     {

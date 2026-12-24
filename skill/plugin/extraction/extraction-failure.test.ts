@@ -466,5 +466,16 @@ assert(
   'index.ts: a new session gets its mark while the allowance is used up',
 );
 
+{
+  const lines: string[] = [];
+  const marks = createSessionMarks(messageToText, (l) => lines.push(l));
+  const m = (content: string) => ({ role: 'user', content });
+  marks.done('s', [m('one'), m('two')]);
+  const other = [m('x'.repeat(20_000)), m('y'.repeat(20_000)), m('new one')];
+  marks.pending('s', other);
+  marks.pending('s', other);
+  assert(lines.length === 1 && /\(2 earlier ones left out\)/.test(lines[0]), `nothing matches: one line, with the count (${lines.join(' | ')})`);
+}
+
 console.log(`# ${passed}/${passed + failed} passed`);
 if (failed > 0) process.exit(1);

@@ -420,10 +420,10 @@ def test_record_does_not_let_another_record_in_between(state, monkeypatch):
     loaded, go = threading.Event(), threading.Event()
     real_save = first._save
 
-    def paused_save(entries):
+    def paused_save():
         loaded.set()
         assert go.wait(10)
-        return real_save(entries)
+        return real_save()
 
     monkeypatch.setattr(first, "_save", paused_save)
     a = threading.Thread(target=first.record, args=("a", "fact a"))

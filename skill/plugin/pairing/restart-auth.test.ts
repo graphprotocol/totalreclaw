@@ -239,6 +239,61 @@ function makeDeps(overrides: Partial<RestartAuthDeps> = {}): RestartAuthDeps {
 }
 
 // ---------------------------------------------------------------------------
+// A configured list is asked first: no later tier opens it for others.
+// ---------------------------------------------------------------------------
+{
+  const paired = makeDeps({
+    loadCredentialsExists: () => true,
+    wasPairedViaChannel: () => true,
+    getDistinctInboundUserCount: () => 1,
+  });
+  const owner = resolveRestartAuth(
+    { senderId: '33333', channel: 'telegram', config: { commands: { ownerAllowFrom: ['12345'] } } }, paired);
+  assert(owner.allow === false && owner.reason === 'explicit-deny-owner', 'owner list set: paired channel does not allow another sender');
+  const chan = resolveRestartAuth(
+    { senderId: '33333', channel: 'telegram', config: { channels: { telegram: { allowFrom: ['12345'] } } } }, paired);
+  assert(chan.allow === false && chan.reason === 'explicit-deny-channel', 'channel list set: paired channel does not allow another sender');
+  const cmd = resolveRestartAuth(
+    { senderId: '33333', channel: 'telegram', config: { commands: { allowFrom: { telegram: ['12345'] } } } }, paired);
+  assert(cmd.allow === false && cmd.reason === 'explicit-deny-owner', 'commands list set: paired channel does not allow another sender');
+}
+
+// ---------------------------------------------------------------------------
+// A chat `*` does not open the command when a command list is set.
+// ---------------------------------------------------------------------------
+{
+  const chat = { telegram: { allowFrom: ['*'] } };
+  for (const commands of [{ ownerAllowFrom: ['1'] }, { allowFrom: { telegram: ['1'] } }]) {
+    const v = resolveRestartAuth({ senderId: '2', channel: 'telegram', config: { commands, channels: chat } }, makeDeps());
+    assert(v.allow === false && v.reason === 'explicit-deny-owner', `command list + chat "*": another sender refused (${Object.keys(commands)[0]})`);
+  }
+  const open = resolveRestartAuth({ senderId: '2', channel: 'telegram', config: { channels: chat } }, makeDeps());
+  assert(open.allow === true, 'no command list: chat "*" allows, as before');
+}
+
+// ---------------------------------------------------------------------------
+// Lists per channel account.
+// ---------------------------------------------------------------------------
+{
+  const paired = makeDeps({
+    loadCredentialsExists: () => true,
+    wasPairedViaChannel: () => true,
+    getDistinctInboundUserCount: () => 1,
+  });
+  const config: RestartAuthConfig = { channels: { telegram: { accounts: { Work: { allowFrom: ['1'] }, home: {} } } } };
+  const ask = (senderId: string, accountId?: string, cfg = config) =>
+    resolveRestartAuth({ senderId, channel: 'telegram', accountId, config: cfg }, paired);
+  assert(ask('1', 'work').allow === true, 'account list: listed sender allowed');
+  for (const id of ['work', 'home', undefined]) {
+    const v = ask('2', id);
+    assert(v.allow === false && v.reason === 'explicit-deny-channel', `account list: another sender refused (account ${id})`);
+  }
+  const both: RestartAuthConfig = { channels: { telegram: { allowFrom: ['9'], accounts: { work: { allowFrom: ['1'] } } } } };
+  assert(ask('9', 'work', both).allow === false, "account list replaces the channel's list");
+  assert(ask('9', 'home', both).allow === true, "an account without a list uses the channel's");
+}
+
+// ---------------------------------------------------------------------------
 // Done
 // ---------------------------------------------------------------------------
 console.log(`\n# tests ${passed + failed}`);

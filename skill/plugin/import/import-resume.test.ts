@@ -220,6 +220,10 @@ async function parent(): Promise<void> {
       `${mode}: old flush files are ${mode === 'gateway' ? 'made private and named' : 'left to the gateway'}`,
       `tidied=${tidied} told=${told}`,
     );
+    assert(
+      fs.existsSync(path.join(home, '.totalreclaw', 'groups-marks.json')) === (mode === 'gateway'),
+      `${mode}: ${mode === 'gateway' ? 'starts' : 'does not start'} the time from which chats are read`,
+    );
     const want = mode === 'gateway' ? /resumed=1 poller=1 restarts=1/ : /resumed=0 poller=0 restarts=0/;
     assert(want.test(err), `${mode}: ${mode === 'gateway' ? 'resumes the import and polls' : 'starts no background work'}`, err);
     fs.rmSync(home, { recursive: true, force: true });

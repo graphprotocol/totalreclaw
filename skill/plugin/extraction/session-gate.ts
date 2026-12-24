@@ -155,6 +155,8 @@ export function createSessionMarks(toText: (message: unknown) => unknown, log?: 
     replies: string;
   };
   const marks = new Map<string, Mark>();
+  /** Marks for which a lost place was already logged. */
+  const told = new WeakSet<Mark>();
   /** The last three messages with text before `end`: one "ok" is not enough to find a place. */
   const tail = (texts: unknown[], end: number) => {
     const last: unknown[] = [];
@@ -206,8 +208,13 @@ export function createSessionMarks(toText: (message: unknown) => unknown, log?: 
       if (unchanged && found(mark.count - mark.since)) return mark.count;
       for (let at = 0; at < texts.length; at++) if (found(at)) return at + mark.since;
     }
-    log?.('the history changed since it was last read; reading only the newest messages');
-    return newestPart(texts);
+    const from = newestPart(texts);
+    // Asked twice for the same mark in one run; said once.
+    if (!told.has(mark)) {
+      told.add(mark);
+      log?.(`the history changed since it was last read; reading only the newest messages (${from} earlier ones left out)`);
+    }
+    return from;
   };
   const held = new Map<string, unknown[]>();
   const marked = {
@@ -245,11 +252,11 @@ export function createSessionMarks(toText: (message: unknown) => unknown, log?: 
       }
       if (key) remember(held, key, textsOf(readable(messages)).slice(from).filter(Boolean));
     },
-    /** What `hold` kept; with `drop` it is forgotten (a reset ends the conversation). */
-    /** Forget all kept turns: what is allowed has changed. */
+    /** Forget all kept turns. */
     dropHeld(): void {
       held.clear();
     },
+    /** What `hold` kept; with `drop` it is forgotten (a reset ends the conversation). */
     held(key: string, drop = false): unknown[] {
       const messages = held.get(key) ?? [];
       if (drop) held.delete(key);
