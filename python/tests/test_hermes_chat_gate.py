@@ -1077,9 +1077,11 @@ def test_a_broken_list_is_told_three_times_at_most(host, monkeypatch, tmp_path):
     monkeypatch.setattr(chat_groups, "_broken_turns", (None, 0))
     _broken(tmp_path)
     host.chat(DIRECT)
-    for _ in range(3):
-        assert "I cannot read groups.json" in chat_gate.group_notice()
-    assert chat_gate.group_notice() is None
+    for changed in (5, 6):  # each state of the file
+        os.utime(tmp_path / "groups.json", (changed, changed))
+        for _ in range(3):
+            assert "I cannot read groups.json" in chat_gate.group_notice()
+        assert chat_gate.group_notice() is None
 
 
 def test_a_block_keeps_the_turns_of_a_direct_chat(host, state, command, tmp_path):
@@ -1354,7 +1356,8 @@ def test_a_broken_hash_file_is_put_aside(host, notes, tmp_path, damage):
     assert notes.copy() == ["likes tea"]
     host.chat(GROUP)
     notes.write("Ann is moving")
-    assert (tmp_path / "hermes-group-notes.json.broken").read_bytes() == broken
+    aside = tmp_path / "hermes-group-notes.json.broken"
+    assert aside.read_bytes() == broken and stat.S_IMODE(aside.stat().st_mode) == 0o600
     assert set(json.loads(path.read_text())["hashes"]) == notes.gn.keys_of(["Bob owes Ann money", "Ann is moving"])
 
 

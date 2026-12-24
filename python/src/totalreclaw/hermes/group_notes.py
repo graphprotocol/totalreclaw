@@ -108,7 +108,7 @@ def remember(keys: Iterable[str]) -> None:
             with file_lock(_path().with_suffix(".lock")):
                 known, broken = _load()
                 if broken:
-                    shutil.copyfile(_path(), _path().with_name(FILENAME + ".broken"))
+                    shutil.copy(_path(), _path().with_name(FILENAME + ".broken"))
                     logger.warning("TotalReclaw: %s was broken; a new one was started", FILENAME)
                 known += sorted(_unsaved - set(known))
                 _write_json(_path(), {"hashes": known[-_MAX_HASHES:]})
