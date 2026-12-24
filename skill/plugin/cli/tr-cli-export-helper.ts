@@ -40,7 +40,9 @@ export interface ExportedFact {
 
 /**
  * Pull every active fact for `walletAddress` from the subgraph, decrypt
- * each blob, and return a flat array sorted in subgraph-cursor order.
+ * each blob, and return a flat array sorted in subgraph-cursor order, with the
+ * number of memories that could not be decrypted or read. When there are such
+ * memories and not one can be read, that is an error, not an empty export.
  *
  * Uses /v1/subgraph relay endpoint with cursor-based pagination (id_gt).
  * Mirrors the totalreclaw_export native tool path (index.ts:4352-4415).
@@ -49,7 +51,7 @@ export async function exportAllFacts(
   walletAddress: string,
   authKeyHex: string,
   encryptionKey: Buffer,
-): Promise<ExportedFact[]> {
+): Promise<{ facts: ExportedFact[]; unreadable: number }> {
   const relayUrl = CONFIG.serverUrl || 'https://api.totalreclaw.xyz';
   const subgraphUrl = `${relayUrl}/v1/subgraph`;
   const PAGE_SIZE = 1000;
@@ -83,6 +85,7 @@ export async function exportAllFacts(
   }
 
   const allFacts: ExportedFact[] = [];
+  let unreadable = 0;
   let lastId = '';
 
   while (true) {
@@ -120,7 +123,7 @@ export async function exportAllFacts(
             : new Date(0).toISOString(),
         });
       } catch {
-        // Skip undecryptable facts
+        unreadable++;
       }
     }
 
@@ -128,5 +131,8 @@ export async function exportAllFacts(
     lastId = facts[facts.length - 1].id;
   }
 
-  return allFacts;
+  if (unreadable > 0 && allFacts.length === 0) {
+    throw new Error(`export could not decrypt any of the ${unreadable} memories in the vault; nothing was exported.`);
+  }
+  return { facts: allFacts, unreadable };
 }

@@ -1,5 +1,6 @@
 /**
- * An export that cannot read every page is an error, not a short export.
+ * An export that cannot read every page is an error, not a short export, and
+ * memories that cannot be decrypted are never left out without a word.
  *
  * Run with: npx tsx cli/tr-cli-export-helper.test.ts
  */
@@ -35,6 +36,24 @@ await assert.rejects(exportAllFacts(owner, 'k', key), /export could not read/);
 let calls = 0;
 globalThis.fetch = (async () =>
   new Response(++calls === 1 ? firstPage : JSON.stringify({ data: { facts: [row(1000)] } }))) as typeof fetch;
-assert.equal((await exportAllFacts(owner, 'k', key)).length, 1001);
+const whole = await exportAllFacts(owner, 'k', key);
+assert.equal(whole.facts.length, 1001);
+assert.equal(whole.unreadable, 0);
+
+// Memories that cannot be decrypted are counted.
+const bad = (i: number) => ({ ...row(i), encryptedBlob: '0x' + '00'.repeat(48) });
+const page = (facts: unknown[]) =>
+  (globalThis.fetch = (async () => new Response(JSON.stringify({ data: { facts } }))) as typeof fetch);
+page([row(1), bad(2), bad(3)]);
+const part = await exportAllFacts(owner, 'k', key);
+assert.deepEqual([part.facts.map((f) => f.text), part.unreadable], [['t1'], 2]);
+
+// Not one can be decrypted: an error, not an empty list.
+page([bad(1), bad(2)]);
+await assert.rejects(exportAllFacts(owner, 'k', key), /could not decrypt any of the 2 memories/);
+
+// An empty vault stays an empty list.
+page([]);
+assert.deepEqual(await exportAllFacts(owner, 'k', key), { facts: [], unreadable: 0 });
 
 console.log('tr-cli-export-helper.test: ok');

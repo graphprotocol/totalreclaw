@@ -463,7 +463,7 @@ for (const mode of ['V1', 'V2'] as Mode[]) {
     row.encryptedBlob = enc('fact one');
     const restore = install(sg);
     try {
-      const out = await exportAllFacts(OWNER, 'ab'.repeat(32), key);
+      const { facts: out } = await exportAllFacts(OWNER, 'ab'.repeat(32), key);
       eq(out.map((f) => f.id), [ID], tag('export lists payload ids'));
     } finally {
       restore();

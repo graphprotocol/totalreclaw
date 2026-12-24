@@ -562,11 +562,14 @@ async function cmdExport(rawArgs: string[]): Promise<void> {
   // tr-cli.ts already includes `fs.readFileSync` (status command), and
   // adding outbound HTTP here would trip the OpenClaw scanner's
   // potential-exfiltration rule. See tr-cli-export-helper.ts.
-  const allFacts = await exportAllFacts(
+  const { facts: allFacts, unreadable } = await exportAllFacts(
     ctx.walletAddress,
     ctx.authKeyHex,
     ctx.encryptionKey,
   );
+  if (unreadable > 0) {
+    process.stderr.write(`tr: ${unreadable} memories could not be decrypted and are not in this export.\n`);
+  }
 
   if (format === 'markdown') {
     if (allFacts.length === 0) {
@@ -584,7 +587,7 @@ async function cmdExport(rawArgs: string[]): Promise<void> {
 
   // json format (default — both --json mode and --format=json end up here)
   if (jsonMode) {
-    log(JSON.stringify({ count: allFacts.length, facts: allFacts }));
+    log(JSON.stringify({ count: allFacts.length, unreadable, facts: allFacts }));
   } else {
     log(JSON.stringify(allFacts, null, 2));
   }

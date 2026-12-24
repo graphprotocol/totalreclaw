@@ -28,7 +28,9 @@
  *
  * Tier order (highest priority first):
  *   1. `commands.ownerAllowFrom` explicitly lists invoker → allow
- *   2. `channels.<provider>.allowFrom` explicitly lists invoker → allow
+ *   2. `channels.<provider>.allowFrom`, or the list of the message's account,
+ *      explicitly lists invoker → allow. A `*` there does not count when a
+ *      list of 1 is set
  *      (with any of these lists configured, everyone else is refused here)
  *   3. Invoker is the same identity this channel session is bound to → allow
  *   4. `credentials.json` exists AND was paired via this same channel → allow
@@ -51,6 +53,7 @@ export interface RestartAuthConfig {
     string,
     {
       allowFrom?: ReadonlyArray<string | number>;
+      accounts?: Record<string, { allowFrom?: ReadonlyArray<string | number> } | undefined>;
     } | undefined
   >;
 }
@@ -122,6 +125,8 @@ export interface RestartAuthInput {
   senderId: string | undefined | null;
   /** Channel slug (e.g. `telegram`, `discord`, `slack`). May be undefined for in-process / CLI invocations. */
   channel: string | undefined | null;
+  /** The channel account the message came in on. */
+  accountId?: string | null;
   /** OpenClaw config object (the plugin command handler receives this). */
   config: RestartAuthConfig | undefined | null;
 }
@@ -175,17 +180,29 @@ export function resolveRestartAuth(
   }
 
   // ---------------------------------------------------------------
-  // Tier 2: channels.<provider>.allowFrom explicitly lists invoker.
+  // Tier 2: the channel's allowFrom explicitly lists invoker.
+  // An account's list replaces the channel's, as in OpenClaw.
   // ---------------------------------------------------------------
-  const channelAllowFrom = channel ? cfg.channels?.[channel]?.allowFrom : undefined;
-  const channelListConfigured = Array.isArray(channelAllowFrom) && channelAllowFrom.length > 0;
-  if (channelListConfigured && senderId && entryMatches(channelAllowFrom!, senderId)) {
+  const commandListConfigured = ownerListConfigured || cmdAllowFromConfigured;
+  const channelCfg = channel ? cfg.channels?.[channel] : undefined;
+  const accounts = Object.entries(channelCfg?.accounts ?? {});
+  const accountId = (input.accountId ?? '').toString().trim().toLowerCase() || 'default';
+  const account = accounts.find(([name]) => name.toLowerCase() === accountId)?.[1];
+  const channelAllowFrom = account?.allowFrom ?? channelCfg?.allowFrom;
+  // With a command list set, a chat `*` (who may write) names nobody who may restart.
+  const named = Array.isArray(channelAllowFrom)
+    ? channelAllowFrom.filter((e) => !commandListConfigured || normalizeEntry(e) !== '*')
+    : [];
+  if (entryMatches(named, senderId)) {
     return { allow: true, reason: 'tier2-channel-allow-from' };
   }
+  // A list on any account: this channel is not open to everyone.
+  const channelListConfigured = [channelCfg, ...accounts.map(([, a]) => a)]
+    .some((e) => Array.isArray(e?.allowFrom) && e.allowFrom.length > 0);
 
   // A configured list is the answer: the tiers below are for a gateway with
   // no list, and never widen one.
-  if (ownerListConfigured || cmdAllowFromConfigured) return { allow: false, reason: 'explicit-deny-owner' };
+  if (commandListConfigured) return { allow: false, reason: 'explicit-deny-owner' };
   if (channelListConfigured) return { allow: false, reason: 'explicit-deny-channel' };
 
   // ---------------------------------------------------------------

@@ -3887,7 +3887,7 @@ const plugin = {
           };
 
           const verdict = resolveRestartAuth(
-            { senderId, channel, config: api.config as RestartAuthConfig | undefined },
+            { senderId, channel, accountId: ctx.accountId, config: api.config as RestartAuthConfig | undefined },
             {
               loadCredentialsExists: credentialsExists,
               wasPairedViaChannel: pairedViaChannel,
