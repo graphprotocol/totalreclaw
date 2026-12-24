@@ -100,7 +100,7 @@ describe('extraction/llm-client — pure helpers', () => {
       initLLMClient({
         primaryModel: 'anthropic/claude-sonnet-4-5',
         authProfileKeys: [
-          { provider: 'anthropic', apiKey: 'sk-ant-from-authprof', sourcePath: '/x', profileId: 'anthropic:default' },
+          { provider: 'anthropic', apiKey: 'sk-ant-from-authprof', sourcePath: '/h/.openclaw/agents/main/agent/auth-profiles.json', profileId: 'anthropic:default' },
         ],
       });
       const cfg = resolveLLMConfig();
@@ -116,8 +116,8 @@ describe('extraction/llm-client — pure helpers', () => {
       initLLMClient({
         primaryModel: 'zai/glm-4.6',
         authProfileKeys: [
-          { provider: 'openai', apiKey: 'sk-openai', sourcePath: '/x', profileId: 'openai:default' },
-          { provider: 'zai', apiKey: 'zai-key', sourcePath: '/x', profileId: 'zai:default' },
+          { provider: 'openai', apiKey: 'sk-openai', sourcePath: '/h/.openclaw/agents/main/agent/auth-profiles.json', profileId: 'openai:default' },
+          { provider: 'zai', apiKey: 'zai-key', sourcePath: '/h/.openclaw/agents/main/agent/auth-profiles.json', profileId: 'zai:default' },
         ],
       });
       const cfg = resolveLLMConfig();
@@ -129,7 +129,7 @@ describe('extraction/llm-client — pure helpers', () => {
         primaryModel: 'openai/gpt-4.1',
         pluginConfig: { extraction: { enabled: false } },
         authProfileKeys: [
-          { provider: 'openai', apiKey: 'sk-openai', sourcePath: '/x', profileId: 'openai:default' },
+          { provider: 'openai', apiKey: 'sk-openai', sourcePath: '/h/.openclaw/agents/main/agent/auth-profiles.json', profileId: 'openai:default' },
         ],
       });
       expect(resolveLLMConfig()).toBeNull();

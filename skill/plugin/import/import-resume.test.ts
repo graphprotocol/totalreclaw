@@ -83,7 +83,7 @@ async function pluginChild(mode: string): Promise<void> {
   let service: { start: () => unknown; stop: () => unknown } | undefined;
   plugin.register({
     logger: { info, warn: noop, error: noop, debug: noop },
-    config: { agents: { defaults: { model: {} } }, models: { providers: {} } },
+    config: { agents: { defaults: { model: 'openai/gpt-4.1-mini' } }, models: { providers: {} } },
     runtime: { version: '2026.12.18' },
     pluginConfig: {},
     registerTool: noop, on: noop, registerCommand: noop, registerHttpRoute: noop,
@@ -111,6 +111,8 @@ async function importChild(out: string, file: string, takenOverBy?: string, how?
     });
     return json({ choices: [{ message: { content } }] });
   }) as typeof fetch;
+  const { initLLMClient } = await import('../llm/llm-client.js');
+  initLLMClient({ primaryModel: 'openai/gpt-4.1-mini' }); // as register() does
   const runtime = await import('./import-runtime.js');
   runtime.configureImportRuntime({
     getImportPlan: async () => ({ managed: true, tier: 'pro' }),
