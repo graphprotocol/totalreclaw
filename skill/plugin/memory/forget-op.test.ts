@@ -308,6 +308,22 @@ tests.push(['entries that leave the list in the last save are told too', async (
   assert.equal(out.list_dropped, 1, JSON.stringify(out));
 }]);
 
+tests.push(['an unsaved list is told, also when the forget is not complete', async () => {
+  const v = vault();
+  const target = v.add(SCUBA);
+  const whole = await createForgetOp()({ ...v.deps, listSaved: () => false }, target);
+  assert.deepEqual([whole.complete, whole.reason, (whole as { list_saved?: boolean }).list_saved], [false, 'ledger', false]);
+
+  const w = vault();
+  const other = w.add(SCUBA);
+  w.add(`${SCUBA} and to learn to sail a small boat this summer`); // stays, so not complete
+  const part = await createForgetOp()({ ...w.deps, listSaved: () => false }, other);
+  assert.equal(part.complete, false, JSON.stringify(part));
+  assert.notEqual(part.reason, 'ledger');
+  assert.equal((part as { list_saved?: boolean }).list_saved, false);
+  assert.match(String(part.user_note), /could not be saved/);
+}]);
+
 tests.push(['a memory that ends in half an emoji is forgotten', async () => {
   const v = vault();
   const target = v.add(`${SCUBA} \ud83d`);
