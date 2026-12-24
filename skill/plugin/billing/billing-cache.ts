@@ -108,7 +108,8 @@ function applyBillingRouting(cache: BillingCache): void {
 function withValidRouting(next: BillingCache): BillingCache {
   if ('address' in readRouting({ ...next })) return next;
   const { chain_id: _chain, data_edge_address: _address, ...rest } = next;
-  const before = readCacheFile();
+  // Not in a read-only process: the shared cache may be from another relay.
+  const before = readOnly ? null : readCacheFile();
   const saved = before ? readRouting({ ...before }) : null;
   return saved && 'address' in saved ? { ...rest, chain_id: saved.chainId, data_edge_address: saved.address } : rest;
 }
@@ -126,7 +127,7 @@ function isPositiveInt(v: unknown): v is number {
 
 /**
  * Resolve how many facts a recall returns when the caller passes no limit
- * (memory_search without maxResults, and the before_agent_start auto-recall).
+ * (memory_search without maxResults, and the before_prompt_build auto-recall).
  * Priority, mirroring the Python client (`AgentState.get_recall_top_k`):
  *   1. env `TOTALRECLAW_RECALL_TOP_K` (passed in as `envOverride` — env reads
  *      stay centralized in config.ts),
@@ -175,6 +176,26 @@ export function readBillingCache(): BillingCache | null {
   const raw = readFreshCache();
   if (raw && !readOnly) applyBillingRouting(raw);
   return raw;
+}
+
+/**
+ * The last billing answer of this calendar month, however old: a used-up
+ * allowance stays used up until the month ends (#929). Applies no routing.
+ */
+export function billingAnswerThisMonth(): BillingCache | null {
+  const raw = readCacheFile();
+  return raw?.checked_at && new Date(raw.checked_at).toISOString().slice(0, 7) === new Date().toISOString().slice(0, 7) ? raw : null;
+}
+
+/**
+ * The relay refused a write: keep the answer, marked as used up, and stale so
+ * that the next turn asks again (#929).
+ */
+export function markAllowanceUsedUp(): void {
+  const raw = readOnly ? null : readCacheFile();
+  if (!raw?.checked_at) return;
+  const checked_at = Math.min(raw.checked_at, Date.now() - BILLING_CACHE_TTL - 1);
+  writeBillingCache({ ...raw, free_writes_used: raw.free_writes_limit, checked_at });
 }
 
 /**

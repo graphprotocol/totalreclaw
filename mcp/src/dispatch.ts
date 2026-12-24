@@ -27,6 +27,7 @@
 import type { Tool } from '@modelcontextprotocol/server';
 import type { ToolResponse } from './tools/types.js';
 import { shortErrorMessage } from './tools/write-errors.js';
+import { isRefusedPhraseReason } from './subgraph/phrase.js';
 import {
   rememberToolDefinition,
   recallToolDefinition,
@@ -182,8 +183,37 @@ export function setupRemovedResponse(): ToolResponse {
  * read (see `UnsupportedCredentialsError` in `subgraph/credentials.ts`).
  */
 export interface UnusableCredentials {
-  reason: 'keychain_wrapped' | 'unknown_version' | 'invalid_credentials' | 'activation_failed';
+  reason:
+    | 'keychain_wrapped'
+    | 'unknown_version'
+    | 'bad_checksum'
+    | 'non_canonical_whitespace'
+    | 'invalid_credentials'
+    | 'activation_failed';
   message: string;
+  /** Set with `UnsupportedCredentialsError`: where the credential came from. */
+  source?: 'env' | 'file';
+}
+
+function nextStepFor(unusable: UnusableCredentials): string {
+  if (!isRefusedPhraseReason(unusable.reason)) {
+    return (
+      'Do not call totalreclaw_pair (it would refuse), and do not move, rename or delete the ' +
+      'credentials file.'
+    );
+  }
+  if (unusable.source === 'env') {
+    return (
+      'TOTALRECLAW_RECOVERY_PHRASE takes precedence over any pairing: the user must remove ' +
+      "TOTALRECLAW_RECOVERY_PHRASE from the MCP server's configuration and restart it. Do not " +
+      'call totalreclaw_pair until then.'
+    );
+  }
+  return (
+    'The user can pair a valid phrase: call totalreclaw_pair with replace=true only if the user ' +
+    'asks; the pairing page makes the user confirm it. Do not move, rename or delete the ' +
+    'credentials file.'
+  );
 }
 
 /** Response when a tool is called before the server is configured. */
@@ -195,9 +225,7 @@ export function notConfiguredResponse(unusable?: UnusableCredentials): ToolRespo
         text: JSON.stringify({
           error: 'not_configured',
           reason: unusable.reason,
-          message:
-            `${unusable.message} Tell the user this plainly. Do not call totalreclaw_pair ` +
-            '(it would refuse), and do not move, rename or delete the credentials file.',
+          message: `${unusable.message} Tell the user this plainly. ${nextStepFor(unusable)}`,
         }),
       }],
       isError: true,

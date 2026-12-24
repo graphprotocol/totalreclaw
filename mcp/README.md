@@ -83,7 +83,9 @@ See the [IronClaw setup guide](../docs/guides/ironclaw-setup.md) for the full wa
 
 Restart your MCP client, then ask your agent: *"Set up TotalReclaw."* It calls `totalreclaw_pair` and gives you a link and a 6-digit PIN. Open the link in any browser, on this computer or your phone. The page creates your 12-word recovery phrase, or takes the one you already have. Your phrase never goes through the chat and is never written into your MCP config. The link works for about 10 minutes; if it stops working, ask your agent for a new one. When the page says "You're all set", TotalReclaw works in the same chat right away; no second restart. (If a memory tool still says it is not set up, fully quit and reopen your MCP client once.) Full walkthrough: [Claude Desktop setup guide](../docs/guides/claude-desktop-setup.md).
 
-> **Save your recovery phrase somewhere safe.** It's the only way to recover your encrypted memories.
+> **Save your recovery phrase somewhere safe.** It's the only way to recover your encrypted memories. To read it back later, run `npx @totalreclaw/mcp-server show-phrase` yourself: `show-phrase` and `setup` refuse to run through a pipe and in a shell that OpenClaw or a coding agent marks as its own (this is not a complete block, so never ask your agent to run them). On Windows use PowerShell or Windows Terminal for them, not Git Bash.
+
+**Group chats.** Memory works in direct chats. Groups need to be allowed by the owner: the automatic capture saves nothing from a group until then. To see the groups and allow one, run `npx @totalreclaw/mcp-server groups` and then `groups allow <number>` in your own terminal. Changes are refused through a pipe and in a shell that OpenClaw or a coding agent marks as its own (this is not a complete block, so never ask your agent to run them).
 
 > **Note:** The first run downloads a ~600MB embedding model for local inference. This is cached locally and only happens once.
 
@@ -92,7 +94,7 @@ If another TotalReclaw client on this computer (OpenClaw, Hermes) already saved 
 <details>
 <summary>Legacy: manual setup (discouraged): terminal wizard or phrase in the config</summary>
 
-`npx @totalreclaw/mcp-server setup` generates a phrase in your own terminal and prints a config snippet that contains it. Run it yourself, never through your AI agent. Putting the phrase into the config as `TOTALRECLAW_RECOVERY_PHRASE` stores it in plain text in a config file: anything that can read that file gets full access to your memories, and the server does not convert it to derived keys. If your client supports a credential vault, store the variable there instead. See the [setup guide](../docs/guides/claude-desktop-setup.md#advanced-recovery-phrase-in-the-config-not-recommended).
+`npx @totalreclaw/mcp-server setup` generates a phrase in your own terminal, shows it once, saves it to `~/.totalreclaw/credentials.json` and prints a config snippet (without the phrase). Run it yourself, never through your AI agent. Putting the phrase into the config as `TOTALRECLAW_RECOVERY_PHRASE` stores it in plain text in a config file: anything that can read that file gets full access to your memories, and the server does not convert it to derived keys. If your client supports a credential vault, store the variable there instead. See the [setup guide](../docs/guides/claude-desktop-setup.md#advanced-recovery-phrase-in-the-config-not-recommended).
 
 </details>
 
@@ -112,10 +114,26 @@ All encryption happens **client-side** inside the MCP server process on your mac
 
 1. Facts are encrypted with XChaCha20-Poly1305 before leaving your device
 2. Search uses blind indices (SHA-256 hashes) -- the server never sees your queries
-3. Your recovery phrase derives all keys via Argon2id + HKDF
+3. In managed mode your recovery phrase derives all keys (BIP-39 seed, then HKDF)
 4. Encrypted facts are stored on-chain (Gnosis Chain) and indexed by The Graph
 
 The server only ever sees ciphertext and hashed tokens.
+
+## Automatic Capture of OpenClaw Chats
+
+**Needs `.trajectory.jsonl` session files.** The automatic capture of this server reads only these files. OpenClaw 2026.7.1 writes them; OpenClaw 2026.9.2 and newer do not, and with those the server captures nothing by itself (`totalreclaw_remember` and `totalreclaw_recall` work as before). `totalreclaw_status` says so when no such file was written in the last 7 days. For automatic capture on a newer OpenClaw, use the [TotalReclaw OpenClaw plugin](https://github.com/graphprotocol/totalreclaw/blob/main/docs/guides/openclaw-setup.md) in place of this server, not beside it. The plugin captures there only when OpenClaw allows it conversation access (`plugins.entries.totalreclaw.hooks.allowConversationAccess: true`).
+
+In managed mode the server also reads the OpenClaw chat files on this computer (`~/.openclaw/agents/*/sessions/`) every minute and stores what it finds in them. This needs a model: a key in OpenClaw's auth profiles, or an API key environment variable such as `OPENAI_API_KEY`. Without one the server does not read the chats and does not change the shared mark in `~/.totalreclaw/extract-state.json`, and `totalreclaw_status` says that the automatic capture is off. A key added later to the auth profiles is found without a restart.
+
+The mark moves only when the model has read the text:
+
+- The provider refuses the call (HTTP 401, 402, 403 or 404, or an error code for no credit, a reached spend limit or an ended plan: key, credit or model name): nothing is marked, `totalreclaw_status` says why, and the server asks again after 30 minutes, or at once when the key or model changes. It then asks about the other chats first, so one refused chat does not keep the rest unread. A chat that gets HTTP 403 again after another chat was answered is taken as refused for its text: it is tried 5 times like any failed call, and the other chats go on.
+- Another failed call, an empty or refused answer or an answer that cannot be read: the part is tried 5 times over about half an hour, then given up with one log line.
+- An outage (rate limit, server error, time-out, no connection): the part is retried for 24 hours, at most every 30 minutes.
+
+`totalreclaw_status` names the last failure.
+
+A chat file that was never read and that nothing has been written to for 7 days is not read any more: once a model is there again, the mark moves to its end. So after a key problem of more than 7 days, such chats are not captured.
 
 ## Available Tools
 
@@ -175,6 +193,31 @@ See [`docs/specs/totalreclaw/memory-taxonomy-v1.md`](../docs/specs/totalreclaw/m
 | `TOTALRECLAW_CACHE_PATH` | Override encrypted cache file location | `~/.totalreclaw/cache.enc` |
 
 > **v1 env cleanup:** `TOTALRECLAW_CHAIN_ID`, `TOTALRECLAW_EMBEDDING_MODEL`, `TOTALRECLAW_STORE_DEDUP`, `TOTALRECLAW_LLM_MODEL`, `TOTALRECLAW_SESSION_ID`, `TOTALRECLAW_TAXONOMY_VERSION`, `TOTALRECLAW_CLAIM_FORMAT`, and `TOTALRECLAW_DIGEST_MODE` were removed. All tiers use Gnosis mainnet; chain selection is no longer user-configurable. The MCP server silently ignores these vars for a transition period. See the [env vars reference](../docs/guides/env-vars-reference.md).
+
+## Recovery phrase checks
+
+A recovery phrase must be generated, never invented. In managed mode the server
+checks the BIP-39 checksum:
+
+| What the server finds | What happens |
+|---|---|
+| Wrong checksum | The server starts unconfigured and every tool call says why. Nothing is registered or written. |
+| Extra spaces, tabs or line breaks between the words | Refused the same way. Keep an exact copy of the old text first, then write the words with single spaces, or pair again. |
+| Other unusual characters that still work (for example a no-break space) | The vault opens as before. `totalreclaw_status` shows a warning. Keep the stored text as it is. |
+
+A refused phrase from `credentials.json` can be replaced: ask your agent to pair
+again (`totalreclaw_pair` with `replace=true`; the pairing page asks you to
+confirm). A refused `TOTALRECLAW_RECOVERY_PHRASE` takes precedence over pairing,
+so remove it from the MCP configuration and restart first.
+
+`credentials.json` can be the only copy of your phrase. `setup` and pairing with
+`replace=true` keep the old file as `credentials.json.replaced-<time>` (mode
+0600) before writing over it, and write nothing if the copy fails. After `setup`
+has written the new file and read it back, it removes the copy that this run
+made, if the new file holds everything that the copy holds. All other copies
+stay on disk, also older ones with the same phrase, and `setup` prints their
+paths. A copy can hold a phrase in plain text: delete it only when you have that
+phrase written down.
 
 ## Credential Material
 

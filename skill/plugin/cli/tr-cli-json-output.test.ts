@@ -211,12 +211,12 @@ assert(
 );
 const forgetFn = src.match(/async function cmdForget[\s\S]*?\n\}\n/);
 assert(
-  forgetFn !== null && forgetFn[0].includes('submitFactBatchOnChain'),
-  "tr-cli.ts: cmdForget submits an on-chain tombstone via submitFactBatchOnChain",
+  forgetFn !== null && forgetFn[0].includes('createForgetOp()') && forgetFn[0].includes('buildForgetDeps'),
+  "tr-cli.ts: cmdForget runs the same complete forget as memory_forget (#934)",
 );
 assert(
-  forgetFn !== null && forgetFn[0].includes("source: 'tombstone'"),
-  "tr-cli.ts: cmdForget writes a tombstone payload (source='tombstone')",
+  forgetFn !== null && forgetFn[0].includes('reportForget(result') && !forgetFn[0].includes('confirm_token)'),
+  "tr-cli.ts: cmdForget never confirms a pinned forget itself",
 );
 
 // cmdExport must exist + use the subgraph helper
@@ -286,15 +286,6 @@ assert(
   'tr-cli.ts: cmdRemember body has no unqualified result.txHash reference (#639 regression)',
 );
 
-assert(
-  forgetFn !== null && /tx=\$\{submitResult\.txHash/.test(forgetFn[0]),
-  'tr-cli.ts: cmdForget human-mode success log reports submitResult.txHash (#639 regression)',
-);
-
-assert(
-  forgetFn !== null && !bareResultTxHash.test(forgetFn[0]),
-  'tr-cli.ts: cmdForget body has no unqualified result.txHash reference (#639 regression)',
-);
 
 // ---------------------------------------------------------------------------
 

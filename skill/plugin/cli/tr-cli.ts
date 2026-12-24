@@ -7,9 +7,10 @@
  * `memory_get` tools (backed by the MemoryPluginCapability + TrMemorySearchManager
  * adapter registered in `index.ts`). This CLI no longer ships a recall path.
  *
- * What's still CLI-only (no native agent-facing surface):
- *   - explicit write (`tr remember`) — the conventional memory contract has no
- *     agent-facing write tool; auto-extraction stores facts via hooks.
+ * What the CLI offers (run as `node <plugin dir>/dist/cli/tr-cli.js <command>`;
+ * in the list below `tr` stands for that, never for the coreutils binary):
+ *   - explicit write (`tr remember`), for manual use. The agent uses the
+ *     `memory_save` tool.
  *   - curation (`tr pin` / `tr unpin` / `tr retype` / `tr set_scope`) + lifecycle
  *     (`tr forget`, `tr export`). Curation landed in #563 — the pure operations
  *     already existed in memory/, this CLI is the wiring that calls them.
@@ -23,7 +24,7 @@
  *   tr status [--json]          — print onboarding + credentials state
  *   tr pair [--json]            — start a relay pairing session, print URL+PIN+QR
  *   tr remember [--json] <text> — store a memory in the encrypted vault (on-chain)
- *   tr forget [--json] <factId> — tombstone a memory on-chain (find the id via memory_search)
+ *   tr forget [--json] <factId> — forget a memory and its copies (find the id via memory_search)
  *   tr pin [--json] <factId> [--reason <text>]   — pin a memory so nothing supersedes it
  *   tr unpin [--json] <factId>                     — remove a pin (allow auto-supersede again)
  *   tr retype [--json] <factId> <type>             — change a memory's type (claim|preference|directive|commitment|episode|summary)
@@ -41,8 +42,10 @@
  * Usage from container: `docker exec tr-openclaw node ~/.openclaw/extensions/totalreclaw/dist/cli/tr-cli.js status --json`
  */
 
+import { FILTER_ERROR_CATEGORY, piiDecision } from '../forget/pii-check.js';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
+import { dirname } from 'node:path';
 
 import { CONFIG, setRecoveryPhraseOverride } from '../config.js';
 import { loadCredentialsJson } from '../fs-helpers.js';
@@ -76,6 +79,14 @@ import { setBillingCacheReadOnly } from '../billing/billing-cache.js';
 // `buildPinDepsFromState` (mcp/src/index.ts); argument shapes follow the MCP
 // `totalreclaw_pin` / `totalreclaw_retype` / `totalreclaw_set_scope` tools.
 import { validatePinArgs, type PinOpDeps } from '../memory/pin.js';
+import { createForgetOp, guardCuration } from '../memory/forget-op.js';
+import { sealDecisionLog } from '../contradiction/contradiction-sync.js';
+import { buildForgetDeps, submitAsOne } from '../memory/forget-deps.js';
+import { RecentWrites } from '../forget/recent-writes.js';
+import { reportForget } from './forget-report.js';
+import { accountAddress, forgottenListFor, guardCore, CHECK_OFF } from '../memory/forget-write-guard.js';
+import type { SharedForgottenList } from '../forget/ledger.js';
+import { checkWrite } from '../forget/guard.js';
 import { validateRetypeArgs, validateSetScopeArgs } from '../memory/retype-setscope.js';
 // runCurationOp + the Curation* types live in memory/curation-op.ts so the
 // agent-tool path (memory/tools.ts → index.ts) reuses the SAME normalizer the
@@ -95,6 +106,7 @@ import { LSHHasher } from '../embedding/lsh.js';
 import { encodeEmbeddingPayload } from '../embedding/embedding-codec.js';
 import { computeEntityTrapdoor } from '../extraction/claims-helper.js';
 import { liveDecayScore } from '../subgraph/decay-score.js';
+import { inAgentShell } from '../chat-groups/agent-shell.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -154,6 +166,8 @@ function toHexBlob(plaintext: string, encryptionKey: Buffer): string {
 // ---------------------------------------------------------------------------
 
 interface CliContext {
+  /** The saved list of forgotten facts (#934). */
+  forgotten: SharedForgottenList;
   authKeyHex: string;
   encryptionKey: Buffer;
   dedupKey: Buffer;
@@ -194,7 +208,10 @@ interface CliContext {
  */
 export function resolveCliMnemonicOrDie(creds: Record<string, unknown> | null): string {
   if (!creds) {
-    die('TotalReclaw is not set up. Run: node ~/.openclaw/extensions/totalreclaw/dist/cli/tr-cli.js pair --json');
+    die(
+      'TotalReclaw is not set up. Agent: GET http://localhost:<gateway-port>/plugin/totalreclaw/pair/init and give the user the url and pin. ' +
+        'User: run `openclaw totalreclaw pair` in your own terminal.',
+    );
   }
 
   const mnemonic =
@@ -203,7 +220,7 @@ export function resolveCliMnemonicOrDie(creds: Record<string, unknown> | null): 
     '';
 
   if (!mnemonic) {
-    die('No recovery phrase in credentials.json. Run: tr pair --json');
+    die('No recovery phrase in credentials.json. Run: openclaw totalreclaw pair');
   }
 
   if (isKeychainMarker(mnemonic)) {
@@ -239,6 +256,8 @@ async function buildContext(opts: { writes: boolean } = { writes: true }): Promi
 
   const keys = deriveKeys(mnemonic, existingSalt);
   const authKeyHex = keys.authKey.toString('hex');
+  // Rows an older release left readable in the decision log (#1020).
+  sealDecisionLog(keys.encryptionKey, (line) => process.stderr.write(`tr: ${line}\n`));
 
   const apiClient = createApiClient(SERVER_URL);
 
@@ -288,6 +307,7 @@ async function buildContext(opts: { writes: boolean } = { writes: true }): Promi
   }
 
   return {
+    forgotten: forgottenListFor(dirname(CREDENTIALS_PATH), accountAddress(mnemonic), keys.encryptionKey),
     authKeyHex,
     encryptionKey: keys.encryptionKey,
     dedupKey: keys.dedupKey,
@@ -325,7 +345,7 @@ async function cmdStatus(jsonMode: boolean): Promise<void> {
     printStatus(CREDENTIALS_PATH, STATE_PATH, process.stdout);
     process.stdout.write(
       `\n  plugin:      loaded (version=${PLUGIN_VERSION})\n` +
-      `  hooks:       before_agent_start, agent_end, message_received, before_reset\n`,
+      `  hooks:       before_prompt_build, agent_end, message_received, before_reset\n`,
     );
   }
 }
@@ -372,14 +392,31 @@ async function cmdPair(args: string[]): Promise<void> {
 // Command: remember
 // ---------------------------------------------------------------------------
 
-async function cmdRemember(rawArgs: string[]): Promise<void> {
+export async function cmdRemember(rawArgs: string[]): Promise<void> {
   const [jsonMode, args] = popFlag(rawArgs, '--json');
   const text = args.join(' ').trim();
   if (!text) {
-    die('Usage: tr remember [--json] <text>');
+    die('Usage: node <plugin dir>/dist/cli/tr-cli.js remember [--json] <text>');
   }
 
   const ctx = await buildContext();
+
+  // No model here, so the word check only: anything it finds is refused (#934).
+  const checkOff = ctx.forgotten.cannotRead ? CHECK_OFF : undefined;
+  if (ctx.forgotten.size > 0 && checkWrite(guardCore(), text, null, ctx.forgotten.entries())) {
+    die('remember refused: this restates something you asked to forget. Ask the agent to save it (memory_save).');
+  }
+
+  // No user turn here, so no question: a blocked text is refused (#1095).
+  const sensitive = piiDecision(text);
+  if (sensitive.decision === 'block') {
+    die(`remember refused: ${sensitive.message ?? 'this text holds sensitive data.'} Ask the agent to save it (memory_save).`);
+  }
+  const unchecked = sensitive.category === FILTER_ERROR_CATEGORY
+    ? 'The sensitive-data check could not run, so this text was not checked.' : undefined;
+  if (unchecked) {
+    process.stderr.write(`${unchecked}\n`);
+  }
 
   // Build a Memory Taxonomy v1 claim blob (matches storeExtractedFacts shape).
   const now = new Date().toISOString();
@@ -429,7 +466,14 @@ async function cmdRemember(rawArgs: string[]): Promise<void> {
       authKeyHex: ctx.authKeyHex,
       walletAddress: ctx.walletAddress,
     };
-    const submitResult = await submitFactBatchOnChain([protobuf], config);
+    // Again right before the send: a forget may have run meanwhile.
+    const submitResult = await submitFactBatchOnChain([protobuf], config, {
+      beforeSend: () => {
+        if (ctx.forgotten.size > 0 && checkWrite(guardCore(), text, null, ctx.forgotten.entries())) {
+          throw new Error('this restates something you asked to forget');
+        }
+      },
+    });
 
     if (!submitResult.success) {
       die(
@@ -444,8 +488,9 @@ async function cmdRemember(rawArgs: string[]): Promise<void> {
       // claim_count = 1 here (single fact stored). Computing the full vault
       // count would require an extra subgraph query on every remember and
       // isn't worth the latency.
-      log(JSON.stringify({ ok: true, id: factId, claim_count: 1 }));
+      log(JSON.stringify({ ok: true, id: factId, claim_count: 1, ...(checkOff ? { forgotten_check: checkOff } : {}), ...(unchecked ? { sensitive_check: unchecked } : {}) }));
     } else {
+      if (checkOff) log(checkOff);
       log(`ok — stored memory (id=${factId}, tx=${submitResult.txHash || 'pending'})`);
     }
   } catch (err) {
@@ -462,7 +507,7 @@ async function cmdForget(rawArgs: string[]): Promise<void> {
   const [jsonMode, args] = popFlag(rawArgs, '--json');
   const inputId = (args[0] ?? '').trim();
   if (!inputId) {
-    die('Usage: tr forget [--json] <factId>');
+    die('Usage: node <plugin dir>/dist/cli/tr-cli.js forget [--json] <factId>');
   }
 
   const ctx = await buildContext();
@@ -476,7 +521,7 @@ async function cmdForget(rawArgs: string[]): Promise<void> {
   } catch {
     die(
       `forget failed: "${inputId.slice(0, 60)}" is not one of this account's memory ids. ` +
-        `Ask the agent to look it up via memory_search (or tr export) and pass a result's id.`,
+        `Ask the agent to look it up via memory_search (or node <plugin dir>/dist/cli/tr-cli.js export) and pass a result's id.`,
     );
   }
   // UUID-v4-ish shape check — same validation the old totalreclaw_forget
@@ -485,69 +530,27 @@ async function cmdForget(rawArgs: string[]): Promise<void> {
   if (!/^[0-9a-f-]{8,}$/i.test(factId)) {
     die(
       `forget failed: "${inputId.slice(0, 60)}" doesn't look like a memory ID. ` +
-        `Ask the agent to look it up via memory_search (or tr export) and pass a result's id.`,
+        `Ask the agent to look it up via memory_search (or node <plugin dir>/dist/cli/tr-cli.js export) and pass a result's id.`,
     );
   }
 
-  // Tombstone shape (pin/unpin & native forget use the same one — see
-  // index.ts:4253-4267 + pin.ts:611-621). Deliberately NO version field
-  // → uses legacy v3 default so the subgraph's contradiction handler
-  // matches and flips isActive=false.
-  const tombstone: FactPayload = {
-    id: factId,
-    timestamp: new Date().toISOString(),
-    owner: ctx.walletAddress,
-    encryptedBlob: '00',
-    blindIndices: [],
-    decayScore: 0,
-    source: 'tombstone',
-    contentFp: '',
-    agentId: 'tr-cli',
-    // No `version` → legacy v3 (matches pin/unpin & native forget).
-  };
-
+  // The same complete forget as the memory_forget tool (#934): copies go too.
+  // A pinned memory changes nothing here; the tool can ask the user.
   try {
-    const protobuf = encodeFactProtobuf(tombstone);
-    const config = {
-      ...getSubgraphConfig(),
-      authKeyHex: ctx.authKeyHex,
-      walletAddress: ctx.walletAddress,
-    };
-    const submitResult = await submitFactBatchOnChain([protobuf], config);
-
-    if (!submitResult.success) {
-      die(
-        `forget failed: on-chain tombstone did not succeed (userOpHash=${
-          submitResult.userOpHash || 'none'
-        })`,
-      );
-    }
-
-    // A forget is confirmed only by an inactive row, never by a missing one
-    // (not indexed yet, or the wrong deployment answered). Unconfirmed after
-    // the poll budget -> `partial: true`; the chain write is acknowledged.
-    const confirm = await confirmIndexed(factId, {
-      owner: ctx.walletAddress,
-      authKeyHex: ctx.authKeyHex,
-      expect: 'inactive',
-    });
-    const partial = !confirm.indexed;
-
-    if (jsonMode) {
-      log(
-        JSON.stringify({
-          ok: true,
-          id: factId,
-          tx_hash: submitResult.txHash,
-          ...(partial ? { partial: true } : {}),
-        }),
-      );
-    } else {
-      log(
-        `ok — tombstoned ${factId} (tx=${submitResult.txHash || 'pending'})` +
-          (partial ? ' — written on-chain, not yet confirmed by the subgraph' : ''),
-      );
-    }
+    const result = await createForgetOp()(
+      buildForgetDeps({
+        owner: ctx.walletAddress,
+        authKeyHex: ctx.authKeyHex,
+        encryptionKey: ctx.encryptionKey,
+        dedupKey: ctx.dedupKey,
+        lshHash: (embedding) => new LSHHasher(ctx.lshSeed, getEmbeddingDims()).hash(embedding),
+        list: ctx.forgotten,
+        log: (line) => process.stderr.write(`tr: ${line}\n`),
+      }),
+      factId,
+    );
+    const failure = reportForget(result, factId, jsonMode, log);
+    if (failure) die(failure);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     die(`forget failed: ${msg}`);
@@ -563,7 +566,7 @@ async function cmdExport(rawArgs: string[]): Promise<void> {
   const [format, _argsAfterFormat] = popOptionFlag(argsAfterJson, '--format', 'json');
 
   if (format !== 'json' && format !== 'markdown') {
-    die('Usage: tr export [--json] [--format json|markdown]');
+    die('Usage: node <plugin dir>/dist/cli/tr-cli.js export [--json] [--format json|markdown]');
   }
 
   const ctx = await buildContext({ writes: false });
@@ -572,11 +575,14 @@ async function cmdExport(rawArgs: string[]): Promise<void> {
   // tr-cli.ts already includes `fs.readFileSync` (status command), and
   // adding outbound HTTP here would trip the OpenClaw scanner's
   // potential-exfiltration rule. See tr-cli-export-helper.ts.
-  const allFacts = await exportAllFacts(
+  const { facts: allFacts, unreadable } = await exportAllFacts(
     ctx.walletAddress,
     ctx.authKeyHex,
     ctx.encryptionKey,
   );
+  if (unreadable > 0) {
+    process.stderr.write(`tr: ${unreadable} memories could not be decrypted and are not in this export.\n`);
+  }
 
   if (format === 'markdown') {
     if (allFacts.length === 0) {
@@ -594,7 +600,7 @@ async function cmdExport(rawArgs: string[]): Promise<void> {
 
   // json format (default — both --json mode and --format=json end up here)
   if (jsonMode) {
-    log(JSON.stringify({ count: allFacts.length, facts: allFacts }));
+    log(JSON.stringify({ count: allFacts.length, unreadable, facts: allFacts }));
   } else {
     log(JSON.stringify(allFacts, null, 2));
   }
@@ -637,7 +643,7 @@ function curationUsage(op: CurationOp): string {
     : op === 'retype' ? '<factId> <type>'
     : op === 'set_scope' ? '<factId> <scope>'
     : '<factId>';
-  return `Usage: tr ${op} [--json] ${tail}`;
+  return `Usage: node <plugin dir>/dist/cli/tr-cli.js ${op} [--json] ${tail}`;
 }
 
 /**
@@ -669,7 +675,7 @@ export function parseCurationCliArgs(op: CurationOp, argv: string[]): CurationPa
       ok: false,
       error:
         `"${factId.slice(0, 60)}" doesn't look like a memory ID. ` +
-        `Ask the agent to look it up via memory_search (or tr export) and pass a result's id.`,
+        `Ask the agent to look it up via memory_search (or node <plugin dir>/dist/cli/tr-cli.js export) and pass a result's id.`,
     };
   }
 
@@ -731,13 +737,13 @@ export function buildCurationDeps(ctx: CliContext): PinOpDeps {
       const b64 = encrypt(plaintext, ctx.encryptionKey);
       return Buffer.from(b64, 'base64').toString('hex');
     },
-    submitBatch: async (payloads: Buffer[]) => {
+    submitBatch: async (payloads: Buffer[], beforeSend?: () => void) => {
       const config = {
         ...getSubgraphConfig(),
         authKeyHex: ctx.authKeyHex,
         walletAddress: ctx.walletAddress,
       };
-      const result = await submitFactBatchOnChain(payloads, config);
+      const result = await submitAsOne(payloads, config, beforeSend);
       return { txHash: result.txHash, success: result.success };
     },
     generateIndices: async (text: string, entityNames: string[]) => {
@@ -775,7 +781,8 @@ async function cmdCuration(op: CurationOp, rawArgs: string[]): Promise<void> {
   }
 
   const ctx = await buildContext();
-  const deps = buildCurationDeps(ctx);
+  // Never copies a forgotten memory (#934).
+  const deps = guardCuration(buildCurationDeps(ctx), new RecentWrites(), ctx.forgotten);
   const result = await runCurationOp(parsed.args, deps);
 
   if (!result.ok) {
@@ -788,6 +795,7 @@ async function cmdCuration(op: CurationOp, rawArgs: string[]): Promise<void> {
   }
 
   // Human-readable summary (plain-text mode is for direct user CLI use only).
+  if (result.forgotten_check) log(result.forgotten_check);
   const tx = result.tx_hash ? ` (tx=${result.tx_hash.slice(0, 18)}…)` : '';
   const partial = result.partial
     ? ' [indexing — may take a few seconds to appear in recall]'
@@ -830,6 +838,11 @@ export async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const cmd = args[0];
 
+  // In an agent's shell there is no chat to check, so memory is not reachable
+  // from it: the agent has the memory tools, which follow the group rule.
+  if (inAgentShell() && ['remember', 'recall', 'forget', 'pin', 'unpin', 'retype', 'set_scope', 'export', 'import'].includes(cmd ?? '')) {
+    die(`${cmd} does not run in an agent's shell. Use the memory tools, or run it in your own terminal.`);
+  }
   switch (cmd) {
     case 'status': {
       const [jsonMode] = popFlag(args.slice(1), '--json');
@@ -851,9 +864,9 @@ export async function main(): Promise<void> {
       // a clear pointer instead of falling through to "unknown command"
       // so agents / users running stale prompts get actionable guidance.
       die(
-        'tr recall was retired — recall is now native. ' +
+        'The recall subcommand was retired — recall is now native. ' +
           'The agent reads memories via the memory_search tool automatically; ' +
-          'use `tr export` to dump every memory outside the agent.',
+          'use `node <plugin dir>/dist/cli/tr-cli.js export` to dump every memory outside the agent.',
       );
 
     case 'forget':
@@ -889,7 +902,7 @@ export async function main(): Promise<void> {
       // plugin runtime). Point users at the registerCli surface instead
       // of silently no-op'ing or falling through to "unknown command".
       die(
-        `${cmd} is not available on the standalone \`tr\` binary. ` +
+        `${cmd} is not available on this standalone CLI. ` +
           `Run it on the gateway host via:\n` +
           `  openclaw totalreclaw ${cmd === 'import' ? 'import from <source>' : 'upgrade'}${cmd === 'import' ? ' [--file <path>] [--dry-run] [--json]' : ' [--json]'}\n` +
           (cmd === 'import'
@@ -904,22 +917,22 @@ export async function main(): Promise<void> {
     case '-h':
       process.stdout.write(
         `TotalReclaw CLI v${PLUGIN_VERSION} (recall is native — memory_search tool)\n\n` +
-        'Usage:\n' +
-        '  tr status [--json]                          — onboarding + plugin load state\n' +
-        '  tr pair [--json]                            — start a relay pairing session\n' +
-        '  tr remember [--json] <text>                 — store a memory (on-chain UserOp)\n' +
-        '  tr forget [--json] <factId>                 — tombstone a memory on-chain (ONLY when the user asks to forget; to correct a memory use memory_save with replaces)\n' +
-        '  tr pin [--json] <factId> [--reason <text>]  — pin a memory (nothing supersedes it)\n' +
-        '  tr unpin [--json] <factId>                  — remove a pin (allow auto-supersede again)\n' +
-        '  tr retype [--json] <factId> <type>          — change type (claim|preference|directive|commitment|episode|summary)\n' +
-        '  tr set_scope [--json] <factId> <scope>      — change scope (work|personal|health|family|creative|finance|misc|unspecified)\n' +
-        '  tr export [--json] [--format json|markdown] — dump every memory in the vault\n\n' +
+        'Usage (run as `node <plugin dir>/dist/cli/tr-cli.js <command>`):\n' +
+        '  status [--json]                          — onboarding + plugin load state\n' +
+        '  pair [--json]                            — start a relay pairing session\n' +
+        '  remember [--json] <text>                 — store a memory (on-chain UserOp)\n' +
+        '  forget [--json] <factId>                 — forget a memory and its copies (ONLY when the user asks to forget; to correct a memory use memory_save with replaces)\n' +
+        '  pin [--json] <factId> [--reason <text>]  — pin a memory (nothing supersedes it)\n' +
+        '  unpin [--json] <factId>                  — remove a pin (allow auto-supersede again)\n' +
+        '  retype [--json] <factId> <type>          — change type (claim|preference|directive|commitment|episode|summary)\n' +
+        '  set_scope [--json] <factId> <scope>      — change scope (work|personal|health|family|creative|finance|misc|unspecified)\n' +
+        '  export [--json] [--format json|markdown] — dump every memory in the vault\n\n' +
         'Curation (pin/unpin/retype/set_scope): look up the factId via memory_search (or\n' +
-        '        tr export) first. Each is an on-chain supersession — tombstones the old fact,\n' +
+        '        the export command) first. Each is an on-chain supersession — tombstones the old fact,\n' +
         '        writes a fresh one with the changed field, returns {"ok":true,"new_fact_id":...,"tx_hash":...}.\n\n' +
         'Recall: NOT a CLI command. The agent recalls via the bundled memory_search tool.\n' +
-        '        To dump memories outside the agent, use `tr export`.\n\n' +
-        'Import + Upgrade: NOT on the standalone `tr` binary. They run inside the gateway\n' +
+        '        To dump memories outside the agent, use the export command.\n\n' +
+        'Import + Upgrade: NOT on the standalone CLI. They run inside the gateway\n' +
         '        process via the `openclaw totalreclaw` subcommand chain:\n' +
         '          openclaw totalreclaw import from <source> [--file <path>] [--dry-run] [--json]\n' +
         '          openclaw totalreclaw import status [--id <importId>] [--json]\n' +
@@ -932,7 +945,7 @@ export async function main(): Promise<void> {
         '  status:    {"version":"...","onboarded":bool,"next_step":"pair|none","tool_count":N,"hybrid_mode":bool}\n' +
         '  pair:      {"url":"...","pin":"123456","expires_at":"..."}\n' +
         '  remember:  {"ok":true,"id":"...","claim_count":N}\n' +
-        '  forget:    {"ok":true,"id":"...","tx_hash":"0x..."}\n' +
+        '  forget:    {"ok":true,"id":"...","complete":true,"also_removed":[...],"tx_hash":"0x..."} (ok is false when incomplete)\n' +
         '  pin/unpin: {"ok":true,"op":"pin","fact_id":"...","new_fact_id":"...","new_status":"pinned","tx_hash":"0x..."}\n' +
         '  retype:    {"ok":true,"op":"retype","fact_id":"...","new_type":"preference","tx_hash":"0x..."}\n' +
         '  set_scope: {"ok":true,"op":"set_scope","fact_id":"...","new_scope":"work","tx_hash":"0x..."}\n' +
@@ -945,7 +958,7 @@ export async function main(): Promise<void> {
       break;
 
     default:
-      die(`Unknown command: ${cmd}. Run \`tr --help\` for usage.`);
+      die(`Unknown command: ${cmd}. Run \`node <plugin dir>/dist/cli/tr-cli.js --help\` for usage.`);
   }
 }
 

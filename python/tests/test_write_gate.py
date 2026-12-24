@@ -114,6 +114,10 @@ class LaggyClient:
         # The subgraph keeps showing it until index().
         return {"success": True, "fact_id": fact_id}
 
+    async def complete_forget(self, fact_id, *, confirm_pinned=None):
+        await self.forget(fact_id)
+        return {"deleted": True, "fact_id": fact_id}
+
     async def recall(self, query, query_embedding=None, top_k=8, include_embeddings=True, **kw):
         out = []
         for fid in self.indexed:
@@ -415,6 +419,7 @@ def test_mirror_remember_suppressed_by_f7_is_not_stored():
 
     client = LaggyClient()
     state = _plugin_state(client)
+    state._extraction_works = True
     with patch.object(state, "manual_remember_is_dup_of_pending", return_value=True):
         assert _mirror_remember(state, {"text": "User lives in Porto"}) is False
     assert client.writes == []
@@ -428,6 +433,7 @@ def test_mirror_remember_suppressed_with_exclude_ids_is_not_stored():
     client = LaggyClient()
     old = client.seed("User is vegetarian")
     state = _plugin_state(client)
+    state._extraction_works = True
     with patch.object(state, "manual_remember_is_dup_of_pending", return_value=True):
         assert _mirror_remember(state, {"text": "User is vegan"}, exclude_ids=[old]) is False
     assert client.forgotten == [] and old in client.facts

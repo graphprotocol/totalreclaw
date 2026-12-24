@@ -125,6 +125,14 @@ class FakeDataEdge:
     # -- subgraph ------------------------------------------------------------
     async def query(self, gql: str, variables: dict, chain: Any = None) -> dict:
         rows = self.facts[self.read]
+        if "SearchByBlindIndexGroup" in gql:  # aliased c0.., each its own page
+            data = {}
+            for i in range(sum(1 for k in variables if re.fullmatch(r"t\d+", k))):
+                one = await self.query(
+                    "blindIndexes(", {**variables, "trapdoors": variables[f"t{i}"]}
+                )
+                data[f"c{i}"] = one["data"]["blindIndexes"]
+            return {"data": data}
         if "blindIndexes(" in gql:
             hits = [
                 e for e in self.indices[self.read]
@@ -152,6 +160,9 @@ class FakeDataEdge:
             found = [r for r in found if r["id"] in variables["ids"]]
         if "contentFp_in" in gql:
             found = [r for r in found if r["contentFp"] in variables["fps"]]
+        if "id_gt: $lastId" in gql:  # the whole-vault read of a forget, by id
+            found = sorted((r for r in found if r["id"] > variables["lastId"]), key=lambda r: r["id"])
+            return {"data": {"facts": [project(r) for r in found[: variables["first"]]]}}
         found.sort(key=lambda r: r["timestamp"], reverse=True)
         skip = variables.get("skip", 0)
         return {"data": {"facts": [project(r) for r in found[skip: skip + variables.get("first", 1000)]]}}

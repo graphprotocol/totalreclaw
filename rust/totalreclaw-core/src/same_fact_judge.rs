@@ -10,6 +10,12 @@
 //!    asks the LLM, [`resolve_judged_write`] maps the relations to an action.
 //! 4. Forget guard: [`plan_forget_judge`] and [`resolve_forget_judge`], same
 //!    shape.
+//! 5. Second look at an `UPDATE`: [`update_check_prompt`] and
+//!    [`parse_update_check`]. About one `UPDATE` verdict in four is two
+//!    separate facts, and replacing would erase one. When the decision is to
+//!    replace because of an `UPDATE`, the client asks this too. On `SEPARATE`
+//!    it sets that verdict to [`Relation::Related`] and resolves again, so both
+//!    facts are kept. Any other answer, or none, leaves the decision as it was.
 //!
 //! [`crate::write_gate::decide_write`] and [`crate::forget_guard::match_forgotten`]
 //! are unchanged. They stay the fallback whenever there is no LLM, no answer
@@ -57,6 +63,7 @@ pub const FORGET_REASON_REQUEST: &str = "forget_request";
 // ---------------------------------------------------------------------------
 
 const PROMPT_FILE: &str = include_str!("../prompts/same-fact-judge.md");
+const UPDATE_CHECK_FILE: &str = include_str!("../prompts/update-check.md");
 const SYSTEM_MARKER: &str = "@@SYSTEM@@\n";
 const USER_MARKER: &str = "\n@@USER@@\n";
 const EXISTING_SLOT: &str = "{{EXISTING}}";
@@ -76,20 +83,28 @@ struct PromptParts {
     after: &'static str,
 }
 
-fn prompt_parts() -> &'static PromptParts {
-    static PARTS: OnceLock<PromptParts> = OnceLock::new();
-    PARTS.get_or_init(|| {
-        let body = PROMPT_FILE
-            .strip_prefix(SYSTEM_MARKER)
-            .expect("same-fact-judge.md starts with the system marker");
-        let (system, user) = body
-            .split_once(USER_MARKER)
-            .expect("same-fact-judge.md has a user marker");
+impl PromptParts {
+    fn split(file: &'static str) -> Self {
+        let body = file.strip_prefix(SYSTEM_MARKER).expect("starts with the system marker");
+        let (system, user) = body.split_once(USER_MARKER).expect("has a user marker");
         let user = user.strip_suffix('\n').unwrap_or(user);
         let (before, rest) = user.split_once(EXISTING_SLOT).expect("existing slot");
         let (between, after) = rest.split_once(CANDIDATE_SLOT).expect("candidate slot");
         PromptParts { system, before, between, after }
-    })
+    }
+
+    /// Both facts on one line each, so neither can forge a line of the prompt.
+    fn fill(&self, existing: &str, candidate: &str) -> JudgePrompt {
+        let user = [
+            self.before,
+            &single_line(existing),
+            self.between,
+            &single_line(candidate),
+            self.after,
+        ]
+        .concat();
+        JudgePrompt { system: self.system.to_string(), user }
+    }
 }
 
 /// The system and user messages for one `(existing, candidate)` pair.
@@ -98,16 +113,16 @@ fn prompt_parts() -> &'static PromptParts {
 /// are collapsed to single spaces first, so a fact cannot forge an
 /// `EXISTING:` or `CANDIDATE:` line. Otherwise the text is the eval prompt.
 pub fn judge_prompt(existing: &str, candidate: &str) -> JudgePrompt {
-    let p = prompt_parts();
-    let mut user = String::with_capacity(
-        p.before.len() + p.between.len() + p.after.len() + existing.len() + candidate.len(),
-    );
-    user.push_str(p.before);
-    user.push_str(&single_line(existing));
-    user.push_str(p.between);
-    user.push_str(&single_line(candidate));
-    user.push_str(p.after);
-    JudgePrompt { system: p.system.to_string(), user }
+    static PARTS: OnceLock<PromptParts> = OnceLock::new();
+    PARTS.get_or_init(|| PromptParts::split(PROMPT_FILE)).fill(existing, candidate)
+}
+
+/// The second question about an `UPDATE` verdict: did the thing change, or are
+/// these two separate facts? Same line-break rule as [`judge_prompt`]. The
+/// wording is the one that was measured; measure again before changing it.
+pub fn update_check_prompt(existing: &str, candidate: &str) -> JudgePrompt {
+    static PARTS: OnceLock<PromptParts> = OnceLock::new();
+    PARTS.get_or_init(|| PromptParts::split(UPDATE_CHECK_FILE)).fill(existing, candidate)
 }
 
 // ---------------------------------------------------------------------------
@@ -228,6 +243,33 @@ pub fn parse_judge_answer(raw: &str) -> Option<Relation> {
     }
 }
 
+/// Answer to [`update_check_prompt`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum UpdateCheck {
+    /// The stored fact is out of date.
+    Changed,
+    /// The new fact says it too.
+    Covered,
+    /// Two facts that are both true: keep both.
+    Separate,
+}
+
+/// Parse a reply to [`update_check_prompt`]: a JSON object whose key `check`
+/// holds one of the three words (any case, edge punctuation removed), after
+/// removing `<think>` blocks and code fences. Anything else is `None`, and the
+/// caller then replaces the stored fact as before.
+pub fn parse_update_check(raw: &str) -> Option<UpdateCheck> {
+    let reply: serde_json::Value = serde_json::from_str(&strip_fences(&strip_think(raw))).ok()?;
+    let word = reply.get("check")?.as_str()?.trim_matches(EDGE_CHARS).to_ascii_uppercase();
+    match word.as_str() {
+        "CHANGED" => Some(UpdateCheck::Changed),
+        "COVERED" => Some(UpdateCheck::Covered),
+        "SEPARATE" => Some(UpdateCheck::Separate),
+        _ => None,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 3.3 Write gate
 // ---------------------------------------------------------------------------
@@ -277,13 +319,24 @@ impl JudgedDecision {
 }
 
 /// One stored or pending fact the judge compares the new fact against.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct JudgePair {
     pub fact_id: String,
     pub text: String,
     pub pending: bool,
     /// Cosine between the new fact and this fact.
     pub similarity: f64,
+}
+
+/// No memory text: lengths and ids only (#1008).
+impl std::fmt::Debug for JudgePair {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JudgePair")
+            .field("fact_id", &self.fact_id)
+            .field("text_len", &self.text.len())
+            .field("similarity", &self.similarity)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Result of [`plan_judged_write`].
@@ -593,7 +646,7 @@ fn to_json<T: Serialize>(what: &str, v: &T) -> crate::Result<String> {
 
 fn parse_verdicts(what: &str, verdicts_json: &str) -> crate::Result<Vec<Option<Relation>>> {
     let v: Option<Vec<Option<Relation>>> = serde_json::from_str(verdicts_json)
-        .map_err(|e| parse_err(what, format!("invalid verdicts JSON: {e}")))?;
+        .map_err(|e| parse_err(what, format!("invalid verdicts JSON: {}", crate::forget_guard::json_place(&e))))?;
     Ok(v.unwrap_or_default())
 }
 
@@ -605,6 +658,16 @@ pub fn judge_prompt_json(existing: &str, candidate: &str) -> crate::Result<Strin
 /// `"SAME"` (any of the seven words, upper case) or `null`.
 pub fn parse_judge_answer_json(raw: &str) -> crate::Result<String> {
     to_json("parse_judge_answer", &parse_judge_answer(raw))
+}
+
+/// `{"system": ..., "user": ...}`.
+pub fn update_check_prompt_json(existing: &str, candidate: &str) -> crate::Result<String> {
+    to_json("update_check_prompt", &update_check_prompt(existing, candidate))
+}
+
+/// `"CHANGED"`, `"COVERED"`, `"SEPARATE"` or `null`.
+pub fn parse_update_check_json(raw: &str) -> crate::Result<String> {
+    to_json("parse_update_check", &parse_update_check(raw))
 }
 
 /// `embedding_json`: JSON number array or `null` / `[]`. `candidates_json`:
@@ -619,9 +682,9 @@ pub fn plan_judged_write_json(
 ) -> crate::Result<String> {
     const W: &str = "plan_judged_write";
     let embedding: Option<Vec<f32>> = serde_json::from_str(embedding_json)
-        .map_err(|e| parse_err(W, format!("invalid embedding JSON: {e}")))?;
+        .map_err(|e| parse_err(W, format!("invalid embedding JSON: {}", crate::forget_guard::json_place(&e))))?;
     let candidates: Option<Vec<WriteGateCandidate>> = serde_json::from_str(candidates_json)
-        .map_err(|e| parse_err(W, format!("invalid candidates JSON: {e}")))?;
+        .map_err(|e| parse_err(W, format!("invalid candidates JSON: {}", crate::forget_guard::json_place(&e))))?;
     to_json(
         W,
         &plan_judged_write(text, embedding.as_deref().unwrap_or(&[]), candidates.as_deref().unwrap_or(&[])),
@@ -639,7 +702,7 @@ pub fn resolve_judged_write_json(
 ) -> crate::Result<String> {
     const W: &str = "resolve_judged_write";
     let plan: JudgePlan = serde_json::from_str(plan_json)
-        .map_err(|e| parse_err(W, format!("invalid plan JSON: {e}")))?;
+        .map_err(|e| parse_err(W, format!("invalid plan JSON: {}", crate::forget_guard::json_place(&e))))?;
     let verdicts = parse_verdicts(W, verdicts_json)?;
     to_json(W, &resolve_judged_write(text, &plan, &verdicts)?)
 }
@@ -655,9 +718,9 @@ pub fn plan_forget_judge_json(
 ) -> crate::Result<String> {
     const W: &str = "plan_forget_judge";
     let embedding: Option<Vec<f64>> = serde_json::from_str(embedding_json)
-        .map_err(|e| parse_err(W, format!("invalid embedding JSON: {e}")))?;
+        .map_err(|e| parse_err(W, format!("invalid embedding JSON: {}", crate::forget_guard::json_place(&e))))?;
     let entries: Option<Vec<ForgottenEntry>> = serde_json::from_str(entries_json)
-        .map_err(|e| parse_err(W, format!("invalid entries JSON: {e}")))?;
+        .map_err(|e| parse_err(W, format!("invalid entries JSON: {}", crate::forget_guard::json_place(&e))))?;
     let embedding = embedding.filter(|e| !e.is_empty());
     to_json(W, &plan_forget_judge(text, embedding.as_deref(), entries.as_deref().unwrap_or(&[])))
 }
@@ -666,7 +729,7 @@ pub fn plan_forget_judge_json(
 pub fn resolve_forget_judge_json(plan_json: &str, verdicts_json: &str) -> crate::Result<String> {
     const W: &str = "resolve_forget_judge";
     let plan: ForgetPlan = serde_json::from_str(plan_json)
-        .map_err(|e| parse_err(W, format!("invalid plan JSON: {e}")))?;
+        .map_err(|e| parse_err(W, format!("invalid plan JSON: {}", crate::forget_guard::json_place(&e))))?;
     let verdicts = parse_verdicts(W, verdicts_json)?;
     to_json(W, &resolve_forget_judge(&plan, &verdicts)?)
 }
@@ -753,6 +816,20 @@ mod tests {
             let raw = case["raw"].as_str().unwrap();
             let got: Value = serde_json::from_str(&parse_judge_answer_json(raw).unwrap()).unwrap();
             assert_eq!(got, case["expected"], "parse {raw:?}");
+        }
+
+        for case in f["update_check"]["prompt"].as_array().unwrap() {
+            let got = update_check_prompt(
+                case["existing"].as_str().unwrap(),
+                case["candidate"].as_str().unwrap(),
+            );
+            assert_eq!(got.system, case["system"], "update check {}", case["name"]);
+            assert_eq!(got.user, case["user"], "update check {}", case["name"]);
+        }
+        for case in f["update_check"]["parse"].as_array().unwrap() {
+            let raw = case["raw"].as_str().unwrap();
+            let got: Value = serde_json::from_str(&parse_update_check_json(raw).unwrap()).unwrap();
+            assert_eq!(got, case["expected"], "update check reply {raw:?}");
         }
 
         for case in f["plan_write"].as_array().unwrap() {

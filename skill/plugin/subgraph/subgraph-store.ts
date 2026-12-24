@@ -14,6 +14,8 @@
 // Lazy-load WASM via createRequire — the shipped bundle is ESM-only and
 // the bare `require` global is undefined there (issue #124). Same pattern
 // as crypto / lsh / claims-helper / consolidation / digest-sync.
+import { markNotSent, markUserOpSent, type SentUserOpError } from '../forget/submit-outcome.js';
+import type { BeforeSend } from '../forget/recent-writes.js';
 import { createRequire } from 'node:module';
 const requireWasm = createRequire(import.meta.url);
 let _wasm: typeof import('@totalreclaw/core') | null = null;
@@ -43,6 +45,7 @@ export interface SubgraphStoreConfig {
   chainId: number;            // Gnosis mainnet (100) after ops-1; from relay chain_id (#402)
   dataEdgeAddress: string;    // EventfulDataEdge contract address
   entryPointAddress: string;  // ERC-4337 EntryPoint v0.7
+  receiptLimitMs?: number;    // How long to wait for a receipt, in total; default 4 minutes
   authKeyHex?: string;        // HKDF auth key for relay server Authorization header
   rpcUrl?: string;            // Override chain RPC URL for public client reads
   walletAddress?: string;     // Smart Account address for billing (X-Wallet-Address header)
@@ -173,8 +176,13 @@ export async function deriveSmartAccountAddress(mnemonic: string, chainId?: numb
   if (!json.result || json.result === '0x') {
     throw new Error('Failed to resolve Smart Account address: empty result');
   }
-  // Result is a 32-byte ABI-encoded address — take last 20 bytes
-  return `0x${(json.result as string).slice(-40)}`.toLowerCase();
+  // Result is a 32-byte ABI-encoded address — take last 20 bytes. Anything
+  // else, or the zero address, is no answer: the address is saved for later.
+  const result = String(json.result);
+  if (!/^0x0{24}[0-9a-f]{40}$/i.test(result) || /^0x0{64}$/.test(result)) {
+    throw new Error('Failed to resolve Smart Account address: the answer is not an address');
+  }
+  return `0x${result.slice(-40)}`.toLowerCase();
 }
 
 // ---------------------------------------------------------------------------
@@ -394,35 +402,65 @@ async function getInitCode(
   return { factory, factoryData };
 }
 
+/** The only fields of a sponsor answer that go into the operation. */
+const SPONSOR_FIELDS = [
+  'callGasLimit',
+  'verificationGasLimit',
+  'preVerificationGas',
+  'maxFeePerGas',
+  'maxPriorityFeePerGas',
+  'paymaster',
+  'paymasterData',
+  'paymasterVerificationGasLimit',
+  'paymasterPostOpGasLimit',
+] as const;
+
+/** A 20-byte address. All zeros means "no paymaster" to the EntryPoint. */
+const PAYMASTER_ADDRESS = /^0x(?!0{40})[0-9a-fA-F]{40}$/;
+const HEX_NUMBER = /^0x[0-9a-fA-F]{1,64}$/;
+const HEX_BYTES = /^0x(?:[0-9a-fA-F]{2})*$/;
+const NUMBER_FIELDS = [
+  'callGasLimit',
+  'verificationGasLimit',
+  'preVerificationGas',
+  'maxFeePerGas',
+  'maxPriorityFeePerGas',
+  'paymasterVerificationGasLimit',
+  'paymasterPostOpGasLimit',
+] as const;
+
 /**
- * Re-assert the initCode decision after sponsorship (#391, AA24 guard).
- *
- * ERC-4337 v0.7 `pm_sponsorUserOperation` is documented (Pimlico) to return
- * ONLY gas-limit + paymaster fields — it does not echo `factory`/`factoryData`
- * back. But the response is merged with a bare `Object.assign`, so a relay
- * proxy or paymaster change that echoes `factory: null` (or junk) would
- * silently strip the initCode from a counterfactual UserOp — the bytes that
- * get hashed + signed would then omit the fields the EntryPoint validates,
- * reproducing the AA24 signature-error ship-stopper (first write from a fresh
- * pair stores 0 facts). Rather than trust every sponsor response forever,
- * re-apply the deployment decision `getInitCode` made for THIS attempt:
- * an undeployed sender gets its computed initCode restored; a deployed (or
- * AA10 force-deployed) sender gets any sponsor-added factory fields removed
- * (a stray `factory: null` key would otherwise change the hashed JSON and
- * trip bundler serde).
+ * The client signs only the call that it built itself: sender, nonce, callData,
+ * factory and factoryData stay as built. This also keeps the initCode of a
+ * first write through sponsorship (#391, AA24).
  */
-function reassertInitCodeAfterSponsorship(
-  op: Record<string, any>,
-  factory: string | null,
-  factoryData: string | null,
-): void {
-  if (factory) {
-    if (op.factory !== factory) op.factory = factory;
-    if (op.factoryData !== factoryData) op.factoryData = factoryData;
-  } else {
-    delete op.factory;
-    delete op.factoryData;
+function applySponsorship(op: Record<string, any>, sponsorResult: Record<string, any> | null): void {
+  const refused = () => new Error('The relay did not sponsor this write. Nothing was signed.');
+  for (const field of SPONSOR_FIELDS) {
+    const value = sponsorResult?.[field];
+    if (value != null) op[field] = value;
   }
+  if (typeof op.paymaster !== 'string' || !PAYMASTER_ADDRESS.test(op.paymaster)) throw refused();
+  // The finished operation is checked: a gas price or estimate value stays in it
+  // when the sponsor answer does not set that field.
+  for (const field of NUMBER_FIELDS) {
+    const value = op[field];
+    // The two paymaster limits are absent until a sponsor answer sets them.
+    if (value === undefined && field.startsWith('paymaster')) continue;
+    // EntryPoint v0.7 packs gas and fee values in 128 bits.
+    if (typeof value !== 'string' || !HEX_NUMBER.test(value) || BigInt(value) >= 1n << 128n) throw refused();
+  }
+  const data = op.paymasterData;
+  if (data !== undefined && (typeof data !== 'string' || !HEX_BYTES.test(data))) throw refused();
+}
+
+/** A nonce answer must be a hex value of nonce key 0 (below 2^64). Empty means 0. */
+function checkedNonce(answer: unknown): string {
+  const nonce = !answer || answer === '0x' ? '0x0' : answer;
+  if (typeof nonce !== 'string' || !/^0x[0-9a-fA-F]{1,64}$/.test(nonce) || BigInt(nonce) >= 1n << 64n) {
+    throw new Error('The account nonce is not usable. Nothing was signed.');
+  }
+  return nonce;
 }
 
 // ---------------------------------------------------------------------------
@@ -523,11 +561,50 @@ async function runWithDataEdgeRetry<T>(
 // On-chain submission (ERC-4337 UserOps via relay.ts network site)
 // ---------------------------------------------------------------------------
 
+const notSent = (err: unknown): never => {
+  markNotSent(err);
+  throw err;
+};
+
+/**
+ * An answer from the bundler (a JSON-RPC error, or HTTP 4xx) refused the
+ * operation. Without one it may have been accepted (#934, spec 4.1).
+ */
+const sendFailed = (err: unknown): never => {
+  // "Already being processed": the bundler has the operation, so it may land.
+  const answered = !/already being processed/i.test(err instanceof Error ? err.message : '') && (
+    typeof (err as { rpcCode?: unknown })?.rpcCode === 'number' ||
+    /HTTP 4(?!08)\d\d\b/.test(err instanceof Error ? err.message : ''));
+  if (answered) markNotSent(err);
+  else markUserOpSent(err);
+  throw err;
+};
+
 /** A malformed or zero `TOTALRECLAW_DATA_EDGE_ADDRESS` must not reach the calldata. */
 function assertDataEdgeOverride(): void {
   if (CONFIG.dataEdgeAddress && !isDataEdgeAddress(CONFIG.dataEdgeAddress)) {
     throw new Error('TOTALRECLAW_DATA_EDGE_ADDRESS is not a contract address. Nothing was written.');
   }
+}
+
+/** Wait before the second attempt. An object so that tests can shorten it. */
+export const RETRY_WAIT = { ms: 15_000 };
+
+/**
+ * May this failed attempt be built and sent again?
+ *
+ * AA10 (the account exists, or its creation is queued) and AA20 (the bundler
+ * does not see it yet): only when no send was made. After a send the rows are
+ * marked as sent, and a forget during the wait could not stop a second one
+ * (#934, #1060). `sent` is false for a caller with no check before the send
+ * (a removal): nothing there can be forgotten in the wait.
+ *
+ * AA25 (the nonce was taken): also after a refused send (#407). The rows are
+ * then released first, so that a forget can stop the second one.
+ */
+function mayTryAgain(message: string, sent: boolean): boolean {
+  if (/\bAA10\b|\bAA20\b|already being processed/i.test(message)) return !sent;
+  return /AA25|invalid account nonce/i.test(message);
 }
 
 /**
@@ -544,6 +621,7 @@ function assertDataEdgeOverride(): void {
 export async function submitFactOnChain(
   protobufPayload: Buffer,
   config: SubgraphStoreConfig,
+  beforeSend?: () => void,
 ): Promise<{ txHash: string; userOpHash: string; success: boolean }> {
   assertDataEdgeOverride();
   if (!config.relayUrl) {
@@ -562,8 +640,39 @@ export async function submitFactOnChain(
 
   const holder: DataEdgeRetryHolder = { config, refetched: false };
   return withSenderLock(sender, () => runWithDataEdgeRetry(
-    holder, sender, (cfg) => submitFactOnChainLocked(protobufPayload, cfg, eoa, sender),
+    holder, sender, (cfg) => submitFactOnChainLocked(protobufPayload, cfg, eoa, sender, beforeSend),
   ));
+}
+
+/**
+ * The receipt of a sent operation, or `null`: polled every 2 s, 60 times at
+ * most, and never longer than `limitMs` in total (one call can hang, or back
+ * off for minutes). `null` means the outcome is unknown.
+ */
+async function waitForReceipt(
+  rpc: (method: string, params: unknown[]) => Promise<any>,
+  userOpHash: string,
+  limitMs = 240_000,
+): Promise<any> {
+  let done = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), limitMs); });
+  const poll = (async () => {
+    for (let i = 0; i < 60 && !done; i++) {
+      await new Promise((r) => setTimeout(r, 2000));
+      try {
+        const receipt = await rpc('eth_getUserOperationReceipt', [userOpHash]);
+        if (receipt) return receipt;
+      } catch { /* not mined yet */ }
+    }
+    return null;
+  })();
+  try {
+    return await Promise.race([poll, limit]);
+  } finally {
+    done = true;
+    clearTimeout(timer);
+  }
 }
 
 async function submitFactOnChainLocked(
@@ -571,6 +680,7 @@ async function submitFactOnChainLocked(
   config: SubgraphStoreConfig,
   eoa: { private_key: string; address: string },
   sender: string,
+  beforeSend?: () => void,
 ): Promise<{ txHash: string; userOpHash: string; success: boolean }> {
   const bundlerUrl = `${config.relayUrl}/v1/bundler`;
   const overrides: Record<string, string> = {
@@ -601,7 +711,7 @@ async function submitFactOnChainLocked(
   const callData = `0x${Buffer.from(calldataBytes).toString('hex')}`;
 
   // 3. Get gas prices from Pimlico
-  const gasPrices = await rpc('pimlico_getUserOperationGasPrice', []);
+  const gasPrices = await rpc('pimlico_getUserOperationGasPrice', []).catch(notSent);
   const fast = gasPrices.fast;
 
   const rpcUrl = config.rpcUrl || CONFIG.rpcUrl || getDefaultRpcUrl(config.chainId);
@@ -637,16 +747,17 @@ async function submitFactOnChainLocked(
   const forceDeployed = new Set<string>();
 
   // Single retry loop: getInitCode → build UserOp → sponsor → sign → send
-  // On AA10 "sender already constructed", mark sender as force-deployed and retry.
-  // AA10 can occur at pm_sponsorUserOperation (initCode present on deployed sender)
-  // or eth_sendUserOperation (same root cause). This loop handles both.
+  // What is tried again, and when: see `mayTryAgain`.
   let userOpHash: string | undefined;
   let lastErr: unknown;
   let attempt = 0;
   const maxAttempts = 2;
+  let sending = false;
 
   while (attempt < maxAttempts) {
     attempt++;
+    // Only a send of this attempt can be refused below.
+    sending = false;
 
     try {
       // 4. Check if Smart Account is deployed (needed for factory/factoryData)
@@ -660,7 +771,7 @@ async function submitFactOnChainLocked(
       }
 
       // Fetch fresh nonce for each attempt
-      const nonce = await fetchNonce();
+      const nonce = checkedNonce(await fetchNonce());
 
       // 6. Build unsigned UserOp (v0.7 fields, camelCase for Rust JSON serde)
       const unsignedOp: Record<string, any> = {
@@ -683,9 +794,7 @@ async function submitFactOnChainLocked(
       // This is where AA10 "sender already constructed" can occur if initCode
       // is present but the sender is already deployed.
       const sponsorResult = await rpc('pm_sponsorUserOperation', [unsignedOp, entryPoint]);
-      Object.assign(unsignedOp, sponsorResult);
-      // #391 AA24 guard: the sponsor response must not strip (or add) initCode.
-      reassertInitCodeAfterSponsorship(unsignedOp, factory, factoryData);
+      applySponsorship(unsignedOp, sponsorResult);
 
       // 8. Hash and sign the UserOp via WASM
       const opJson = JSON.stringify(unsignedOp);
@@ -694,15 +803,20 @@ async function submitFactOnChainLocked(
       unsignedOp.signature = `0x${sigHex}`;
 
       // 9. Submit the signed UserOp
-      userOpHash = await rpc('eth_sendUserOperation', [unsignedOp, entryPoint]);
+      beforeSend?.();
+      sending = true;
+      userOpHash = await rpc('eth_sendUserOperation', [unsignedOp, entryPoint]).catch(sendFailed);
       // Success — break out of retry loop
       break;
     } catch (err: unknown) {
+      // Not from the send itself (`sendFailed` marked those): nothing left.
+      if (!(err as SentUserOpError)?.userOpSent) markNotSent(err);
       const msg = err instanceof Error ? err.message : String(err);
-      // AA10 "sender already constructed" or AA25 invalid nonce → retry
-      if (/AA25|AA10|invalid account nonce|already being processed/i.test(msg)) {
+      if (mayTryAgain(msg, sending && !!beforeSend)) {
+        // A clear refusal: nothing is under way, so a forget can stop these rows again.
+        if (sending && !(err as SentUserOpError)?.userOpSent) (beforeSend as BeforeSend | undefined)?.refused?.();
         lastErr = err;
-        console.error(`AA25/AA10 detected (attempt ${attempt}/${maxAttempts}), retrying...`);
+        console.error(`AA10/AA20/AA25 detected (attempt ${attempt}/${maxAttempts}), retrying...`);
         // On AA10, force-mark sender as deployed so next retry omits initCode
         if (/AA10/i.test(msg)) {
           forceDeployed.add(sender.toLowerCase());
@@ -710,7 +824,7 @@ async function submitFactOnChainLocked(
         }
         // Wait for previous UserOp to mine before retrying with fresh nonce.
         // Public RPC won't reflect the new nonce until the tx is on-chain.
-        await new Promise(r => setTimeout(r, 15000));
+        await new Promise(r => setTimeout(r, RETRY_WAIT.ms));
         // Continue to next iteration of retry loop
         continue;
       }
@@ -728,14 +842,7 @@ async function submitFactOnChainLocked(
   }
 
   // 10. Wait for receipt (poll up to 120s)
-  let receipt = null;
-  for (let i = 0; i < 60; i++) {
-    await new Promise(r => setTimeout(r, 2000));
-    try {
-      receipt = await rpc('eth_getUserOperationReceipt', [userOpHash]);
-      if (receipt) break;
-    } catch { /* not mined yet */ }
-  }
+  const receipt = await waitForReceipt(rpc, userOpHash, config.receiptLimitMs);
 
   const success = receipt?.success ?? false;
 
@@ -769,6 +876,8 @@ async function submitFactOnChainLocked(
  * `groupResults` has one entry.
  */
 export interface BatchSubmitResult {
+  /** The payloads that were stored; only for a batch that was split. */
+  stored?: Buffer[];
   txHash: string;
   userOpHash: string;
   success: boolean;
@@ -782,6 +891,9 @@ export interface BatchSubmitResult {
 export async function submitFactBatchOnChain(
   protobufPayloads: Buffer[],
   config: SubgraphStoreConfig,
+  /** `atomic`: one UserOp, never split. A forget must not land by halves (#934). */
+  /** `beforeSend` runs right before each UserOp is sent and throws to stop it. */
+  opts: { atomic?: boolean; beforeSend?: () => void } = {},
 ): Promise<BatchSubmitResult> {
   if (!protobufPayloads.length) {
     return { txHash: '', userOpHash: '', success: true, batchSize: 0, errors: [], groupResults: [] };
@@ -789,7 +901,7 @@ export async function submitFactBatchOnChain(
 
   // Single fact — use standard path (avoids multicall overhead)
   if (protobufPayloads.length === 1) {
-    const result = await submitFactOnChain(protobufPayloads[0], config);
+    const result = await submitFactOnChain(protobufPayloads[0], config, opts.beforeSend);
     return { ...result, batchSize: 1, errors: [], groupResults: [{ ...result, batchSize: 1 }] };
   }
 
@@ -830,9 +942,17 @@ export async function submitFactBatchOnChain(
     // group that sim-reverts (`-32500`) is halved and retried down to a single
     // fact, so oversized imports succeed instead of failing at the encode guard.
     const holder: DataEdgeRetryHolder = { config, refetched: false };
+    if (opts.atomic) {
+      const r = await runWithDataEdgeRetry(
+        holder, sender, (cfg) => submitFactBatchOnChainLocked(protobufPayloads, cfg, eoa, sender, opts.beforeSend),
+      );
+      const errors = r.success ? [] : ['receipt.success=false'];
+      return { ...r, errors, groupResults: [r] };
+    }
+    const stored: Buffer[] = []; // for a caller that sends the rest again (#934)
     const storeFn = async (group: Buffer[]) => {
       const r = await runWithDataEdgeRetry(
-        holder, sender, (cfg) => submitFactBatchOnChainLocked(group, cfg, eoa, sender),
+        holder, sender, (cfg) => submitFactBatchOnChainLocked(group, cfg, eoa, sender, opts.beforeSend),
       );
       if (!r.success) {
         // Mined-but-reverted receipt — NOT a sim-time size revert (isSimRevertError
@@ -841,6 +961,7 @@ export async function submitFactBatchOnChain(
           `Group of ${group.length} mined but receipt.success=false (tx=${(r.txHash || '').slice(0, 10)}…)`,
         );
       }
+      stored.push(...group);
       return r;
     };
     const { results, errors } = await groupAndStoreAdaptive(
@@ -863,6 +984,7 @@ export async function submitFactBatchOnChain(
       batchSize,
       errors,
       groupResults: results,
+      stored,
     };
   });
 }
@@ -872,6 +994,7 @@ async function submitFactBatchOnChainLocked(
   config: SubgraphStoreConfig,
   eoa: { private_key: string; address: string },
   sender: string,
+  beforeSend?: () => void,
 ): Promise<{ txHash: string; userOpHash: string; success: boolean; batchSize: number }> {
   const bundlerUrl = `${config.relayUrl}/v1/bundler`;
   const overrides: Record<string, string> = {
@@ -902,7 +1025,7 @@ async function submitFactBatchOnChainLocked(
   const callData = `0x${Buffer.from(calldataBytes).toString('hex')}`;
 
   // Get gas prices
-  const gasPrices = await rpc('pimlico_getUserOperationGasPrice', []);
+  const gasPrices = await rpc('pimlico_getUserOperationGasPrice', []).catch(notSent);
   const fast = gasPrices.fast;
 
   const rpcUrl = config.rpcUrl || CONFIG.rpcUrl || getDefaultRpcUrl(config.chainId);
@@ -937,9 +1060,12 @@ async function submitFactBatchOnChainLocked(
   let lastErr: unknown;
   let attempt = 0;
   const maxAttempts = 2;
+  let sending = false;
 
   while (attempt < maxAttempts) {
     attempt++;
+    // Only a send of this attempt can be refused below.
+    sending = false;
 
     try {
       // Check if Smart Account is deployed (needed for factory/factoryData)
@@ -953,7 +1079,7 @@ async function submitFactBatchOnChainLocked(
       }
 
       // Fetch fresh nonce for each attempt
-      const nonce = await fetchNonce();
+      const nonce = checkedNonce(await fetchNonce());
 
       // Build unsigned UserOp
       const unsignedOp: Record<string, any> = {
@@ -990,9 +1116,7 @@ async function submitFactBatchOnChainLocked(
       // This is where AA10 "sender already constructed" can occur if initCode
       // is present but the sender is already deployed.
       const sponsorResult = await rpc('pm_sponsorUserOperation', [unsignedOp, entryPoint]);
-      Object.assign(unsignedOp, sponsorResult);
-      // #391 AA24 guard: the sponsor response must not strip (or add) initCode.
-      reassertInitCodeAfterSponsorship(unsignedOp, factory, factoryData);
+      applySponsorship(unsignedOp, sponsorResult);
 
       // Hash and sign via WASM
       const opJson = JSON.stringify(unsignedOp);
@@ -1001,15 +1125,20 @@ async function submitFactBatchOnChainLocked(
       unsignedOp.signature = `0x${sigHex}`;
 
       // Submit the signed UserOp
-      userOpHash = await rpc('eth_sendUserOperation', [unsignedOp, entryPoint]);
+      beforeSend?.();
+      sending = true;
+      userOpHash = await rpc('eth_sendUserOperation', [unsignedOp, entryPoint]).catch(sendFailed);
       // Success — break out of retry loop
       break;
     } catch (err: unknown) {
+      // Not from the send itself (`sendFailed` marked those): nothing left.
+      if (!(err as SentUserOpError)?.userOpSent) markNotSent(err);
       const msg = err instanceof Error ? err.message : String(err);
-      // AA10 "sender already constructed" or AA25 invalid nonce → retry
-      if (/AA25|AA10|invalid account nonce|already being processed/i.test(msg)) {
+      if (mayTryAgain(msg, sending && !!beforeSend)) {
+        // A clear refusal: nothing is under way, so a forget can stop these rows again.
+        if (sending && !(err as SentUserOpError)?.userOpSent) (beforeSend as BeforeSend | undefined)?.refused?.();
         lastErr = err;
-        console.error(`AA25/AA10 detected (batch, attempt ${attempt}/${maxAttempts}), retrying...`);
+        console.error(`AA10/AA20/AA25 detected (batch, attempt ${attempt}/${maxAttempts}), retrying...`);
         // On AA10, force-mark sender as deployed so next retry omits initCode
         if (/AA10/i.test(msg)) {
           forceDeployed.add(sender.toLowerCase());
@@ -1017,7 +1146,7 @@ async function submitFactBatchOnChainLocked(
         }
         // Wait for previous UserOp to mine before retrying with fresh nonce.
         // Public RPC won't reflect the new nonce until the tx is on-chain.
-        await new Promise(r => setTimeout(r, 15000));
+        await new Promise(r => setTimeout(r, RETRY_WAIT.ms));
         // Continue to next iteration of retry loop
         continue;
       }
@@ -1034,15 +1163,7 @@ async function submitFactBatchOnChainLocked(
     throw lastErr ?? new Error('eth_sendUserOperation returned no result');
   }
 
-  // Wait for receipt (poll up to 120s)
-  let receipt = null;
-  for (let i = 0; i < 60; i++) {
-    await new Promise(r => setTimeout(r, 2000));
-    try {
-      receipt = await rpc('eth_getUserOperationReceipt', [userOpHash]);
-      if (receipt) break;
-    } catch { /* not mined yet */ }
-  }
+  const receipt = await waitForReceipt(rpc, userOpHash, config.receiptLimitMs);
 
   const batchSuccess = receipt?.success ?? false;
 

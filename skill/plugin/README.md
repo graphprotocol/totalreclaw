@@ -59,8 +59,8 @@ Most AI memory solutions force a tradeoff: **good recall OR privacy**. TotalRecl
 - **Intelligent Extraction**: G-pipeline — single merged-topic LLM call, provenance filter, comparative rescoring, volatility heuristic. v1 is the only write path.
 - **Semantic Search**: LSH blind indices with client-side BM25 + cosine + RRF fusion reranking
 - **Retrieval v2 Tier 1**: Source-weighted reranking — user=1.0, user-inferred=0.9, derived/external=0.7, assistant=0.55
-- **Lifecycle Hooks**: Seamlessly integrates with OpenClaw's agent lifecycle (before_agent_start, agent_end, before_compaction, before_reset)
-- **Forget on request**: "forget that" tombstones the memory on-chain via `tr forget`. Pin / retype / re-scope curation is not available in this client yet — it lives in the MCP server and NanoClaw ([#563](https://github.com/graphprotocol/totalreclaw/issues/563))
+- **Lifecycle Hooks**: Seamlessly integrates with OpenClaw's agent lifecycle (before_prompt_build, agent_end, before_compaction, before_reset)
+- **Forget on request**: "forget that" uses the `memory_forget` tool, which removes the memory and its copies (CLI: the `forget` subcommand). Pin, retype and re-scope use the `memory_pin` / `memory_unpin` / `memory_retype` / `memory_set_scope` tools
 - **Portable Export**: One-click plaintext export -- no vendor lock-in
 - **Decay Management**: Automatic memory decay with configurable thresholds
 
@@ -90,7 +90,7 @@ You have three ways to set up TotalReclaw, depending on where your OpenClaw gate
 openclaw totalreclaw onboard
 ```
 
-The wizard generates or accepts a 12-word BIP-39 TotalReclaw account key directly on your terminal. The phrase never touches the LLM, the chat transcript, or the network -- it's written straight to `~/.totalreclaw/credentials.json` (mode 0600).
+The wizard generates or accepts a 12-word BIP-39 TotalReclaw account key directly on your terminal; it does not run in a shell that OpenClaw started for the agent. The phrase never touches the LLM, the chat transcript, or the network -- it's written straight to `~/.totalreclaw/credentials.json` (mode 0600).
 
 **Remote gateway (VPS, home server, shared / team):** use QR-pairing (new in v3.3.0).
 
@@ -109,7 +109,7 @@ You'll see a QR code, a 6-digit secondary code, and a URL. Scan the QR with your
 
 The phrase never enters the LLM, the chat transcript, or the relay server in plaintext. The pairing URL embeds the gateway's ephemeral public key in the URL fragment -- this is TLS-MITM resistant and invisible to any server on the path. See `CHANGELOG.md` §3.3.0 for the full threat model.
 
-Browser support: Safari 17+, Chrome 123+, Firefox 130+ (these ship WebCrypto x25519 + ChaCha20-Poly1305).
+Browser support: Safari 17.2+, Chrome 133+, Firefox 130+ (these ship WebCrypto x25519 + AES-GCM).
 
 **Legacy / self-hosted:** set the env var directly (useful for containers / CI):
 
@@ -131,7 +131,7 @@ export TOTALRECLAW_SELF_HOSTED=true
 Once installed, TotalReclaw hooks into your agent lifecycle automatically. No code changes needed.
 
 Your agent will:
-- **Load relevant memories** before processing each message (`before_agent_start`)
+- **Load relevant memories** before processing each message (`before_prompt_build`)
 - **Extract and store facts** after each turn (`agent_end`)
 - **Flush all memories** before context compaction (`before_compaction`)
 
@@ -152,11 +152,13 @@ TotalReclaw is OpenClaw's **native `kind:"memory"` provider** — it does not ex
 
 - **Recall is native.** Use OpenClaw's standard `memory_search` / `memory_get` tools (the same surface the `active-memory` sub-agent uses). Relevant memories are surfaced automatically before the agent processes each message.
 - **Capture is automatic.** The plugin extracts facts from the conversation in the background — you do not call a tool on every preference the user states.
-- **Explicit capture + curation run through the `tr` CLI**, e.g. `tr remember "…"`, `tr pin` / `tr unpin`, `tr retype`, `tr set_scope`, `tr export`, `tr status`. The legacy `totalreclaw_*` agent tools and `tr recall` are retired — recall is `memory_search`, explicit capture is `tr remember`.
+- **Explicit capture is the `memory_save` tool.** Curation is `memory_pin` / `memory_unpin` / `memory_retype` / `memory_set_scope`. Forget, export and status run through the bundled script: `node <plugin dir>/dist/cli/tr-cli.js <command>` (`SKILL.md` shows how to find it). Do not type a bare `tr`: on most hosts that is GNU coreutils. The legacy `totalreclaw_*` agent tools and the CLI `recall` subcommand are retired — recall is `memory_search`.
 
-The plugin wires into the OpenClaw lifecycle automatically (`before_agent_start` → auto-recall, `agent_end` → auto-extract, `before_compaction` / `before_reset` → flush). No code changes are needed.
+The plugin wires into the OpenClaw lifecycle automatically (`before_prompt_build` → auto-recall, `agent_end` → auto-extract, `before_compaction` / `before_reset` → flush). No code changes are needed.
 
-For the full, authoritative agent surface — install, QR pairing, the `tr` CLI, and the autonomous restart flow — see [`SKILL.md`](./SKILL.md) and the [setup guide](../../docs/guides/openclaw-setup.md).
+Auto-recall and auto-extract read the conversation, so they need conversation access: approve it when OpenClaw asks, or set `plugins.entries.totalreclaw.hooks.allowConversationAccess: true` (the plugin sets this on first load). `plugins.entries.totalreclaw.hooks.allowPromptModification: false` (`allowPromptInjection` on 2026.6.11) turns auto-recall off.
+
+For the full, authoritative agent surface — install, QR pairing, the bundled CLI, and the autonomous restart flow — see [`SKILL.md`](./SKILL.md) and the [setup guide](../../docs/guides/openclaw-setup.md).
 
 ---
 
@@ -174,7 +176,7 @@ user-facing surface to 5 vars plus LLM provider keys. The short version:
 | `TOTALRECLAW_SERVER_URL` | No | `https://api.totalreclaw.xyz` | Relay URL (override for self-hosted / staging) |
 | `TOTALRECLAW_SELF_HOSTED` | No | `false` | Set `true` if running against a self-hosted PostgreSQL server |
 | `TOTALRECLAW_CREDENTIALS_PATH` | No | `~/.totalreclaw/credentials.json` | Credential file location |
-| `TOTALRECLAW_CACHE_PATH` | No | `~/.totalreclaw/cache.enc` | Encrypted cache file location |
+| `TOTALRECLAW_CACHE_PATH` | No | `~/.totalreclaw/cache.enc` | Result cache of earlier versions; the plugin deletes this file at start |
 
 Tuning knobs (extraction interval, importance threshold, cosine thresholds)
 now come from the relay billing response. Self-hosted operators can still
@@ -273,7 +275,7 @@ The server is cryptographically unable to read your memories, embeddings, or sea
 |   OpenClaw Agent  |     |  TotalReclaw Skill |     | TotalReclaw Server |
 +-------------------+     +-------------------+     +-------------------+
         |                         |                         |
-        | before_agent_start      |                         |
+        | before_prompt_build     |                         |
         |------------------------>| recall()                |
         |                         |------------------------>|
         |                         |<------------------------|

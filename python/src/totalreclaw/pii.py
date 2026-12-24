@@ -17,7 +17,7 @@ Semantics (PRD-04 Q2, "block-and-tell"):
   this, so the contract does not depend on the chat model's discretion.
 
 Logging rule: never log the screened text — log the decision and category
-only. :func:`log_label` gives a log-safe stand-in for the text.
+only.
 
 If the core binding is missing or raises, :func:`check` returns ``flag`` with
 category ``filter_error``: automatic extraction then drops the fact (never
@@ -84,6 +84,92 @@ def check(text: str) -> PiiResult:
         return PiiResult(decision="flag", category=FILTER_ERROR_CATEGORY)
 
 
+#: Metadata keys that hold ids and fixed codes, not memory content.
+_CODE_KEYS = frozenset({"subtype", "session_id", "source_message_ids", "import_source"})
+
+
+def _blocked_fields(
+    text: str, reasoning: Optional[str], others: Iterable[str],
+) -> tuple[list[tuple[str, PiiResult]], Optional[PiiResult]]:
+    """``(field, result)`` for each blocked field, and the first flag."""
+    fields = [text] + [f for f in (reasoning, *others) if f]
+    results = [(field, check(field)) for field in fields]
+    if reasoning:
+        # The reason is also read next to the text: "PIN code" and "4821".
+        joined = f"{text}\n{reasoning}"
+        result = check(joined)
+        if result.category not in {r.category for _, r in results if r.decision == "block"}:
+            results.append((joined, result))
+    blocked = [(field, r) for field, r in results if r.decision == "block"]
+    return blocked, next((r for _, r in results if not r.is_allow), None)
+
+
+def _merged(blocked: list[tuple[str, PiiResult]], flagged: Optional[PiiResult]) -> PiiResult:
+    if not blocked:
+        return flagged or PiiResult(decision="allow")
+    each = {r.category: r.message for _, r in blocked}
+    return PiiResult(
+        decision="block",
+        category=", ".join(str(c) for c in each),
+        message=" ".join(m for m in each.values() if m) or None,
+    )
+
+
+def check_memory(
+    text: str, reasoning: Optional[str] = None, others: Iterable[str] = (),
+) -> PiiResult:
+    """:func:`check` over every free text that is stored with a memory. *others*:
+    entity names and roles, a summary's title.
+    The strictest decision wins; blocked fields of two categories name both."""
+    return _merged(*_blocked_fields(text, reasoning, others))
+
+
+def screen_summary(text: str, metadata: Optional[dict]) -> tuple[PiiResult, dict]:
+    """Gate for an automatically written session summary.
+
+    Returns the :func:`check_memory` result for its text and its single strings
+    (title, summary text), and the metadata without the list items that are not
+    ``allow``: one file name or topic does not cost the whole summary. The
+    result is also a block when only the text read together with the single
+    strings and the kept list items holds a value, and not ``allow`` when the
+    filter cannot run on that.
+    A blocked ``session_id`` is left out."""
+    cleaned: dict = {}
+    single: list[str] = []
+    entries: list[str] = []
+    removed: set[str] = set()
+    for key, value in (metadata or {}).items():
+        if key not in _CODE_KEYS and isinstance(value, (list, tuple)):
+            results = [(item, check(str(item))) for item in value]
+            removed |= {str(r.category) for _, r in results if not r.is_allow}
+            value = [item for item, r in results if r.is_allow]
+            # Two harmless entries can hold one value: "PIN code" and "4821".
+            joined = check("\n".join(str(item) for item in value))
+            if len(value) > 1 and not joined.is_allow:
+                removed.add(str(joined.category))
+                value = []
+            entries += [str(item) for item in value]
+        elif key == "session_id" and value is not None and (sid := check(str(value))).decision == "block":
+            removed.add(str(sid.category))
+            continue
+        elif key not in _CODE_KEYS and value is not None:
+            single.append(str(value))
+        cleaned[key] = value
+    if removed:
+        logger.info(
+            "summary: removed sensitive part(s) (categories=%s)", ",".join(sorted(removed)),
+        )
+    result = check_memory(text, others=single)
+    if (single or entries) and result.decision != "block":
+        # All of it goes into one memory: "PIN code" and "4821". An imported
+        # Crystal holds its narrative in a single field, not in the text.
+        together = check("\n".join([text, *single, *entries]))
+        # A check that cannot run is not a pass.
+        if together.decision == "block" or together.category == FILTER_ERROR_CATEGORY:
+            result = together
+    return result, cleaned
+
+
 def auto_storable(text: str) -> bool:
     """True only when automatic extraction may store ``text``."""
     return check(text).is_allow
@@ -112,6 +198,14 @@ CONFIRM_NEXT_STEP = (
     "paraphrase or a description of the value instead, and never tell the user it "
     "was stored while stored is false."
 )
+
+def fields_next_step(fields: list[str]) -> str:
+    """Added to ``next_step`` when a field besides the text was blocked."""
+    return (
+        f"Sensitive part: {', '.join(fields)}. Show the user what you sent there, "
+        "and send it again unchanged."
+    )
+
 
 #: ``next_step`` for a redeem that failed on ``value_mismatch`` (internal#848).
 VALUE_MISMATCH_NEXT_STEP = (
@@ -145,6 +239,10 @@ def _normalize_value(text: str) -> str:
 _MAX_TRACKED_CONVERSATIONS = 256
 
 
+#: The category of a token that only carries answers (:meth:`Answers.keep`).
+_KEPT_CATEGORY = "carried"
+
+
 class ConfirmationStore:
     """Process-wide store of single-use confirmation tokens for sensitive writes.
 
@@ -167,6 +265,7 @@ class ConfirmationStore:
         # token -> (category, issued_at, issued_global_turn, issued_conv_turn,
         #           value_hash, conversation_id)
         self._tokens: "OrderedDict[str, tuple[str, float, int, int, bytes, Optional[str]]]" = OrderedDict()
+        self._carried: dict = {}  # token -> (earlier answers, conversation)
         self._turns = 0
         self._conv_turns: "OrderedDict[str, int]" = OrderedDict()
         self._salt = secrets.token_bytes(32)
@@ -208,6 +307,47 @@ class ConfirmationStore:
             while len(self._tokens) > CONFIRM_TOKEN_MAX_LIVE:
                 self._tokens.popitem(last=False)
             return token
+
+    def carry(
+        self,
+        token: str,
+        given: Iterable[bytes],
+        conversation_id: Optional[str] = None,
+        since: Optional[float] = None,
+    ) -> None:
+        """Note the answers already given (:func:`approval` keys) on *token*, the
+        next question about the same write. A call has one token field. They
+        count for the token lifetime from *since*, when the first was given."""
+        with self._lock:
+            self._carried = {t: v for t, v in self._carried.items() if t in self._tokens}
+            if token in self._tokens and given:
+                since = self._clock() if since is None else since
+                self._carried[token] = (frozenset(given), conversation_id or None, since)
+
+    def spend(self, given: Iterable[bytes]) -> None:
+        """A write used these answers: no token brings one of them back."""
+        used = frozenset(given)
+        with self._lock:
+            for token, value in list(self._carried.items()):
+                if not value[0] & used:
+                    continue
+                del self._carried[token]
+                if self._tokens.get(token, ("",))[0] == _KEPT_CATEGORY:
+                    del self._tokens[token]
+
+    def carried(
+        self, token: Optional[str], conversation_id: Optional[str] = None
+    ) -> tuple[frozenset, Optional[float]]:
+        """The answers a live *token* carries in this conversation, and since
+        when. It consumes nothing: the token's own question still has to redeem
+        it."""
+        with self._lock:
+            entry = self._tokens.get(token) if isinstance(token, str) else None
+            value = self._carried.get(token) if entry is not None else None
+            if value is None or self._clock() - value[2] >= CONFIRM_TOKEN_TTL_SECONDS:
+                return frozenset(), None
+            given, conv, since = value
+            return (given, since) if conv == (conversation_id or None) else (frozenset(), None)
 
     def redeem(
         self,
@@ -272,6 +412,65 @@ def register_turn_store(store: ConfirmationStore) -> ConfirmationStore:
     return store
 
 
+_APPROVAL_SALT = secrets.token_bytes(32)
+
+
+def approval(category: Optional[str], value: str) -> bytes:
+    """What one yes covers: its question and the value the question named.
+    Kept as a keyed hash, never as text."""
+    message = f"{category}\x00{_normalize_value(value or '')}"
+    return hmac.new(_APPROVAL_SALT, message.encode("utf-8"), hashlib.sha256).digest()
+
+
+class Answers:
+    """The yeses of one call (#1027). A save can need several questions (pinned,
+    sensitive, forgotten) and has one token field, so each question's token
+    carries the answers given before it. Each answer covers only what its own
+    question named."""
+
+    def __init__(self, token: Optional[str], conversation_id: Optional[str] = None) -> None:
+        self.token = token if isinstance(token, str) else None
+        self.conversation_id = conversation_id
+        self.given: set = set()
+        #: When the first of these answers was given.
+        self.since: Optional[float] = None
+        for store in [confirmations, *_extra_stores]:
+            given, since = store.carried(self.token, conversation_id)
+            self.given |= given
+            if since is not None:
+                self.since = since if self.since is None else min(self.since, since)
+
+    def redeem(self, store: ConfirmationStore, category: Optional[str], value: str) -> Optional[str]:
+        """``None`` when this question is answered, else the reject reason."""
+        key = approval(category, value)
+        if key in self.given:
+            return None
+        reason = store.redeem(self.token, category, value, self.conversation_id)
+        if reason is None:
+            self.given.add(key)
+            if self.since is None:
+                self.since = confirmations._clock()
+        return reason
+
+    def keep(self, result: dict) -> bool:
+        """For a result that stored nothing and asks no question: add a token
+        that carries the answers given, so the next call is not asked again."""
+        if not self.given:
+            return False
+        result["confirm_token"] = confirmations.issue(_KEPT_CATEGORY, None, self.conversation_id)
+        self.carry_to(result["confirm_token"])
+        return True
+
+    def carry_to(self, token: str) -> None:
+        for store in [confirmations, *_extra_stores]:
+            store.carry(token, self.given, self.conversation_id, self.since)
+
+    def spend(self) -> None:
+        """Call once something was stored, or may have been."""
+        for store in [confirmations, *_extra_stores]:
+            store.spend(self.given)
+
+
 def note_turn_completed(conversation_id: Optional[str] = None) -> None:
     """Record a completed conversation turn (called from the per-turn sync)."""
     confirmations.note_turn_completed(conversation_id)
@@ -310,34 +509,41 @@ def block_notice(
     return notice
 
 
-def log_label(text: str, result: PiiResult, limit: int = 200) -> str:
-    """Log-safe stand-in: the text preview when allowed, else ``<redacted:category>``."""
-    if result.is_allow:
-        return text[:limit]
-    return f"<redacted:{result.category}>"
-
-
 def screen_explicit(
     text: str,
     allow_sensitive: bool,
     confirm_token: Optional[str] = None,
     conversation_id: Optional[str] = None,
+    answers: Optional["Answers"] = None,
+    reasoning: Optional[str] = None,
 ) -> tuple[PiiResult, Optional[dict]]:
-    """Gate for an explicit remember.
+    """Gate for an explicit remember, over the text and the reason stored with it.
 
     Returns ``(result, notice)``. ``notice`` is the block-and-tell dict to
     return instead of storing, or ``None`` when the write may proceed.
     ``allow_sensitive`` overrides a block only with a valid ``confirm_token``
-    (see :class:`ConfirmationStore`); otherwise it is ignored.
+    (see :class:`ConfirmationStore`); otherwise it is ignored. The token covers
+    the blocked fields: a harmless one can change.
     """
-    result = check(text)
-    if result.decision == "block":
+    blocked, flagged = _blocked_fields(text, reasoning, ())
+    result = _merged(blocked, flagged)
+    if blocked:
+        known = {reasoning: "reasoning", text: "text"}
+        names = [known.get(field, "text and reasoning together") for field, _ in blocked]
+        text = "\n".join(field for field, _ in blocked)
+
+        def notice(token: Optional[str] = None, rejected: Optional[str] = None) -> dict:
+            out = block_notice(result, token, rejected)
+            if token is not None and any(name != "text" for name in names):
+                out["next_step"] = f"{out['next_step']} {fields_next_step(names)}"
+            return out
+
         rejected: Optional[str] = None
         try:
             if allow_sensitive:
-                reason = confirmations.redeem(
-                    confirm_token, result.category, text, conversation_id
-                )
+                if answers is None:
+                    answers = Answers(confirm_token, conversation_id)
+                reason = answers.redeem(confirmations, result.category, text)
                 if reason is None:
                     logger.info(
                         "remember storing sensitive text on explicit request (decision=%s category=%s)",
@@ -354,17 +560,17 @@ def screen_explicit(
                 rejected = reason
             else:
                 logger.info("remember blocked: sensitive text (category=%s)", result.category)
-            return result, block_notice(
-                result, confirmations.issue(result.category, text, conversation_id), rejected,
+            return result, notice(
+                confirmations.issue(result.category, text, conversation_id), rejected,
             )
         except Exception as exc:  # noqa: BLE001 — fail closed: never store, never raise
             logger.warning("remember blocked: confirmation store error (%s)", type(exc).__name__)
             try:
-                return result, block_notice(
-                    result, confirmations.issue(result.category, text, conversation_id), rejected,
+                return result, notice(
+                    confirmations.issue(result.category, text, conversation_id), rejected,
                 )
             except Exception:  # noqa: BLE001
-                return result, block_notice(result)
+                return result, notice()
     if not result.is_allow:
         logger.info(
             "remember storing sensitive text on explicit request (decision=%s category=%s)",
@@ -377,14 +583,22 @@ def screen_explicit(
 def drop_sensitive_facts(facts: Iterable[T]) -> list[T]:
     """Gate for automatic extraction over ``ExtractedFact``-like objects.
 
-    ADD/UPDATE facts are kept only when their ``text`` is ``allow``;
-    DELETE/NOOP facts pass through untouched (they write no text).
+    ADD/UPDATE facts are kept only when their text, reason and entity names and
+    roles are ``allow``; DELETE/NOOP facts pass through untouched (they write
+    no text).
     """
     kept: list[T] = []
     for fact in facts:
         action = str(getattr(fact, "action", "ADD") or "ADD").upper()
         if action in _STORING_ACTIONS:
-            result = check(str(getattr(fact, "text", "") or ""))
+            entities = [
+                e if isinstance(e, dict) else vars(e) for e in getattr(fact, "entities", None) or []
+            ]
+            result = check_memory(
+                str(getattr(fact, "text", "") or ""),
+                getattr(fact, "reasoning", None),
+                [str(e[key]) for e in entities for key in ("name", "role") if e.get(key)],
+            )
             if not result.is_allow:
                 logger.info(
                     "auto-extraction dropped a fact (decision=%s category=%s)",

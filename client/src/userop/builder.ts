@@ -30,6 +30,7 @@
 
 import type { Chain, Hex } from "viem";
 import { TotalReclawError, TotalReclawErrorCode } from "../types";
+import { sponsoredOnly } from "./sponsored-only";
 
 // ---------------------------------------------------------------------------
 // Well-known ERC-4337 v0.7 addresses (deployed on all supported chains)
@@ -313,7 +314,7 @@ export async function buildUserOperation(
   // 5. Create SmartAccountClient with paymaster sponsorship
   //    The paymaster covers gas fees so users don't need native tokens
   const smartAccountClient = createSmartAccountClient({
-    account: smartAccount,
+    account: sponsoredOnly(smartAccount),
     chain,
     bundlerTransport: http(rpcUrl),
     paymaster: pimlicoClient,

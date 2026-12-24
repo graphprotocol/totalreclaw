@@ -15,13 +15,22 @@ use crate::{Error, Result};
 /// Derived Ethereum wallet (EOA + signing key).
 ///
 /// Private key is serialized as a hex string for WASM/PyO3 interop.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct EthWallet {
     /// Private key bytes (32 bytes).
     #[serde(deserialize_with = "deserialize_privkey_hex")]
     pub private_key: [u8; 32],
     /// EOA address (0x-prefixed, lowercase hex).
     pub address: String,
+}
+
+/// Shows the address only.
+impl std::fmt::Debug for EthWallet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EthWallet")
+            .field("address", &self.address)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Serialize for EthWallet {
@@ -38,7 +47,7 @@ fn deserialize_privkey_hex<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<[u8; 32], D::Error> {
     let s = String::deserialize(deserializer)?;
-    let bytes = hex::decode(&s).map_err(serde::de::Error::custom)?;
+    let bytes = hex::decode(&s).map_err(|_| serde::de::Error::custom("invalid private key hex"))?;
     if bytes.len() != 32 {
         return Err(serde::de::Error::custom(format!(
             "expected 32 bytes, got {}",

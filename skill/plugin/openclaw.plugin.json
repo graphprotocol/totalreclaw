@@ -10,6 +10,7 @@
     "."
   ],
   "contracts": {
+    "conversationAccess": ["read"],
     "tools": [
       "memory_search",
       "memory_get",
@@ -17,7 +18,8 @@
       "memory_pin",
       "memory_unpin",
       "memory_retype",
-      "memory_set_scope"
+      "memory_set_scope",
+      "memory_forget"
     ]
   },
   "configSchema": {

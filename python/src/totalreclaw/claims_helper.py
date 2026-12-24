@@ -33,6 +33,8 @@ from typing import Any, Dict, List, Optional, Sequence
 
 import totalreclaw_core as _core
 
+from .subgraph_time import parse_subgraph_timestamp
+
 from .memory_types import (
     LEGACY_V0_MEMORY_TYPES,
     V0_TO_V1_TYPE,
@@ -196,6 +198,87 @@ def compose_provenance_label(client: str, agent_name: Optional[str]) -> str:
     return client
 
 
+def original_created_at(decrypted: str) -> Optional[str]:
+    """The creation date stored in a decrypted blob, or ``None``.
+
+    A rewrite of an existing fact (pin, unpin, retype, set_scope) keeps this
+    date (#954). Covers v1 (``created_at``), v0 short-key (``ea``) and legacy
+    ``{text, metadata}`` blobs.
+    """
+    try:
+        obj = json.loads(decrypted)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(obj, dict):
+        return None
+    metadata = obj.get("metadata")
+    legacy = metadata.get("created_at") if isinstance(metadata, dict) else None
+    for value in (obj.get("created_at"), obj.get("ea"), legacy):
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def public_date(created_at: Any, now: str) -> str:
+    """The public outer timestamp of a rewrite (#954).
+
+    The old row's ``createdAt`` from the subgraph (Unix seconds), which is
+    already public. Never a date from the encrypted blob, which may be older
+    (a queued or imported fact). Without one: ``now``.
+    """
+    seconds = parse_subgraph_timestamp(created_at)
+    if seconds <= 0:
+        return now
+    return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+#: Type codes of v0 short-key blobs (the ``c`` field). Same table as the MCP
+#: server's ``cMap``.
+V0_CATEGORY_TO_V1_TYPE: Dict[str, str] = {
+    "fact": "claim",
+    "claim": "claim",
+    "ctx": "claim",
+    "dec": "claim",
+    "pref": "preference",
+    "rule": "directive",
+    "goal": "commitment",
+    "epi": "episode",
+    "sum": "summary",
+}
+
+
+def is_v1_rewrite_blob(obj: Any) -> bool:
+    """Is this a v1 blob, for a rewrite (pin, unpin, retype, set_scope)?
+
+    ``text`` plus a ``schema_version`` of "1.x", or none at all with a v1
+    ``type``: the Rust core leaves the version out when it is "1.0".
+    """
+    if not isinstance(obj, dict):
+        return False
+    if not (isinstance(obj.get("text"), str) and isinstance(obj.get("type"), str)):
+        return False
+    version = obj.get("schema_version")
+    if version is None:
+        return obj["type"] in VALID_MEMORY_TYPES
+    return isinstance(version, str) and version.startswith("1.")
+
+
+def carried_identity(decrypted: str) -> Dict[str, Optional[str]]:
+    """``expires_at``, ``agent_name`` and ``embedding_model_id`` of a v1 blob,
+    for a rewrite (#954)."""
+    try:
+        obj = json.loads(decrypted)
+    except (ValueError, TypeError):
+        return {}
+    if not is_v1_rewrite_blob(obj):
+        return {}
+    return {
+        key: obj[key]
+        for key in ("expires_at", "agent_name", "embedding_model_id")
+        if isinstance(obj.get(key), str) and obj[key]
+    }
+
+
 def build_canonical_claim_v1(
     fact: Any,
     importance: int,
@@ -206,6 +289,8 @@ def build_canonical_claim_v1(
     pin_status: Optional[str] = None,
     extra_metadata: Optional[Dict[str, Any]] = None,
     agent_name: Optional[str] = None,
+    env_agent_name: bool = True,
+    embedding_model_id: Optional[str] = None,
 ) -> str:
     """Build a v1 ``MemoryClaimV1`` JSON blob.
 
@@ -334,6 +419,8 @@ def build_canonical_claim_v1(
     canonical["schema_version"] = V1_SCHEMA_VERSION
     if volatility and volatility in VALID_MEMORY_VOLATILITIES:
         canonical["volatility"] = volatility
+    if embedding_model_id:
+        canonical["embedding_model_id"] = embedding_model_id
     # Issue #317 — agent-instance provenance. ``agent_name`` is ADDITIVE
     # metadata (a different axis from the v1 ``source`` field, which stays
     # user/assistant/external/…). Carried as a top-level blob key, re-attached
@@ -346,7 +433,9 @@ def build_canonical_claim_v1(
     # re-attach is forward-compatible (a future core that models the field
     # would simply preserve it through validation). Absent → key omitted →
     # byte-identical to the pre-#317 blob (backward-compat).
-    resolved_agent_name = resolve_agent_name(agent_name)
+    # A rewrite passes ``env_agent_name=False``: a memory without a name stays
+    # without one (#954).
+    resolved_agent_name = resolve_agent_name(agent_name) if env_agent_name else agent_name
     if resolved_agent_name:
         canonical["agent_name"] = resolved_agent_name
     # am-1: Crystal-shaped debrief — re-attach structured metadata dict.

@@ -38,7 +38,7 @@ Source System (e.g., Mem0)
 
 Key properties:
 
-- **End-to-end encrypted** — Source data is fetched and processed entirely on your device. The TotalReclaw server never sees plaintext.
+- **End-to-end encrypted** — Mem0 and MCP Memory data is fetched and processed on your device. Imports that use LLM extraction (ChatGPT, Claude, Gemini) send the conversation text in cleartext to the LLM provider set up for extraction, which can read it. The TotalReclaw server never sees plaintext.
 - **Idempotent** — Content fingerprint dedup means running the same import twice won't create duplicates, except imports through the MCP server in self-hosted mode, which currently store duplicates ([#784](https://github.com/graphprotocol/totalreclaw/issues/784)).
 - **Searchable immediately** — Imported memories get the same blind indices and embeddings as natively stored ones. They appear in recall results right away.
 
@@ -148,6 +148,26 @@ There is no distinction between "imported" and "native" memories after import. T
 | **ZeroClaw** | No | Not implemented |
 
 **Storage mode support:** On the **managed service**, import works in OpenClaw and Hermes and is a Pro feature; each imported memory is written on-chain via the relay and counts toward your monthly allowance. On a **self-hosted server**, import works through the MCP server with no tier limits.
+
+**Which files (Hermes):** import tools do not read files from the TotalReclaw folder (`~/.totalreclaw`, or the state folder or credentials file you configured), and they read normal files only (for ChatGPT, also an unpacked export folder). Keep your export somewhere else. Downloads use http and https only.
+
+---
+
+## When a Hermes Import Does Not Finish
+
+In Hermes, an import is "completed" only when every part of the export was extracted and every extracted memory is in your vault. It stays open when:
+
+- no model is configured, the model call fails, or the model's reply is cut off or cannot be read (another model may help),
+- your monthly memory allowance ends during the import, or
+- a write fails.
+
+The answer, `totalreclaw_import_status` and the import state file say how many parts are open, how many memories were not stored, and why. The status is `failed`.
+
+Fix the cause, then run the same import again. Parts that were imported completely are skipped. A part whose memories were only partly stored is extracted again, which can rarely store a memory twice.
+
+What was imported is remembered per account on this computer. A list written by an earlier version names no account. It is used only when your vault already holds memories imported from that source.
+
+Memories that look sensitive (for example a card number) are left out. The import says how many and of which category.
 
 ---
 

@@ -47,6 +47,12 @@ from totalreclaw.pair.crypto import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _no_stored_account(tmp_path, monkeypatch):
+    """Pairing reads the credentials file, so each test starts without one."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+
 TEST_PHRASE = (
     "abandon abandon abandon abandon abandon abandon "
     "abandon abandon abandon abandon abandon about"
@@ -179,7 +185,7 @@ async def test_relay_pair_survives_tool_loop_teardown(monkeypatch):
         over this and invokes ``.configure()`` when the relay forwards a
         valid ciphertext."""
 
-        def configure(self, phrase: str) -> None:
+        def configure(self, phrase: str, **_kwargs) -> None:
             captured_phrases.append(phrase)
             configure_called.set()
 
@@ -261,7 +267,7 @@ async def test_relay_pair_returns_before_forward(monkeypatch):
     monkeypatch.setenv("TOTALRECLAW_PAIR_RELAY_URL", relay.url)
 
     class NoopState:
-        def configure(self, phrase: str) -> None:  # pragma: no cover
+        def configure(self, phrase: str, **_kwargs) -> None:  # pragma: no cover
             pass
 
         def get_client(self):  # pragma: no cover
@@ -309,7 +315,7 @@ async def test_relay_pair_surfaces_open_failure(monkeypatch):
         monkeypatch.setenv("TOTALRECLAW_PAIR_RELAY_URL", f"ws://127.0.0.1:{port}")
 
         class NoopState:
-            def configure(self, phrase: str) -> None:  # pragma: no cover
+            def configure(self, phrase: str, **_kwargs) -> None:  # pragma: no cover
                 pass
 
             def get_client(self):  # pragma: no cover

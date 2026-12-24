@@ -184,7 +184,9 @@ export function isSimRevertError(err: unknown): boolean {
   const msgL = msg.toLowerCase();
   // Token-bounded so an unrelated hex/id embedding "aa25" can't misclassify
   // a genuine size revert as an AA25 (review #531 finding 3).
-  if (/\baa25\b|invalid account nonce/.test(msgL)) return false;
+  // The same for AA10 and AA20, and halves of a batch that may land would
+  // store it twice (#1060).
+  if (/\baa(10|20|25)\b|invalid account nonce|already being processed/.test(msgL)) return false;
   return /reverted during simulation/.test(msgL) || msgL.includes('-32500');
 }
 

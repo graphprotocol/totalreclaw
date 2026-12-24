@@ -658,7 +658,7 @@ function assertEq<T>(actual: T, expected: T, name: string): void {
 
 // Helper: build a digest-claim blob as raw decrypted text, so the fake
 // decryptFromHex can return it without real crypto.
-function fakeDigestBlob(digestVersion: number, compiledAt: string): string {
+function fakeDigestBlob(digestVersion: number, compiledAt: string, promptText = 'You know three things.'): string {
   // Build the digest JSON with the required fields the reader cares about.
   const digest = {
     version: digestVersion,
@@ -671,7 +671,7 @@ function fakeDigestBlob(digestVersion: number, compiledAt: string): string {
     recent_decisions: [],
     active_projects: [],
     active_contradictions: 0,
-    prompt_text: 'You know three things.',
+    prompt_text: promptText,
   };
   const digestJson = JSON.stringify(digest);
   // Wrap in a canonical Claim via the helper.
@@ -750,7 +750,8 @@ function fakeDigestBlob(digestVersion: number, compiledAt: string): string {
     nowMs: Date.now(),
     loadDeps: {
       searchSubgraph: async () => [
-        { id: '0xdeadbeef', encryptedBlob: 'dummy', createdAt: String(digestVersion) },
+        // The digest row is mined after it was compiled.
+        { id: '0xdeadbeef', encryptedBlob: 'dummy', createdAt: String(Math.floor(Date.now() / 1000) + 40) },
       ],
       decryptFromHex: () => blob,
     },
@@ -833,7 +834,7 @@ function fakeDigestBlob(digestVersion: number, compiledAt: string): string {
     },
     probeDeps: {
       searchSubgraphBroadened: async () => [
-        { createdAt: String(digestVersion + 1) },
+        { createdAt: String(Math.floor(Date.now() / 1000) - 60) }, // mined after the compile
       ],
     },
     recompileFn: () => { recompileCalls++; },
@@ -1045,9 +1046,146 @@ function fakeDigestBlob(digestVersion: number, compiledAt: string): string {
   assert(recompileCalls === 1, 'maybeInjectDigest: subgraph error → schedule first compile');
 }
 
+// ── #954: "new" goes by block time against the compile time ─────────────────
+{
+  const { maybeInjectDigest, __resetDigestSyncState } = await import('./digest-sync.js');
+  const compiled = 1_800_000_000;
+  const mined = compiled + 40; // block time of the digest row
+  const own = { id: 'd', createdAt: String(mined), timestamp: String(mined) };
+  const run = async (facts: Array<Record<string, string>>, digestRows = [own]) => {
+    __resetDigestSyncState();
+    let compiles = 0;
+    let decrypted = '';
+    const result = await maybeInjectDigest({
+      owner: '0xowner',
+      authKeyHex: 'ab',
+      encryptionKey: Buffer.alloc(32),
+      mode: 'on',
+      nowMs: (compiled + 90_000) * 1000, // over 24 h later
+      loadDeps: {
+        searchSubgraph: async () => digestRows.map((r) => ({ ...r, encryptedBlob: `blob-${r.id}` })),
+        decryptFromHex: (hex: string) => {
+          decrypted = hex;
+          return fakeDigestBlob(1_700_000_000, new Date(compiled * 1000).toISOString());
+        },
+      },
+      probeDeps: { searchSubgraphBroadened: async () => facts },
+      recompileFn: () => { compiles++; },
+      logger: { info: () => {}, warn: () => {} },
+    });
+    return { state: result.state, compiles, decrypted };
+  };
+
+  const old = await run([own, { id: 'a', createdAt: '1', timestamp: String(compiled - 600) }]);
+  assert(old.state === 'fresh' && old.compiles === 0, `#954 digest: nothing new, no compile (${old.state})`);
+  const during = await run([own, { id: 'a', createdAt: '1', timestamp: String(compiled + 10) }]);
+  assert(during.compiles === 1, '#954 digest: a fact mined while the digest compiled is new');
+  const rewritten = await run([own, { id: 'a', createdAt: '1', timestamp: String(compiled + 4000) }]);
+  assert(rewritten.compiles === 1, '#954 digest: a rewrite after the digest is new');
+  const margin = await run([own, { id: 'a', createdAt: '1', timestamp: String(compiled - 200) }]);
+  assert(margin.compiles === 1, '#954 digest: a fact mined shortly before the compile may be missing from it (5-minute margin)');
+  // A host clock one hour ahead: compiled_at is later than the block that holds the digest.
+  const skew = compiled - 3600;
+  const ahead = await run(
+    [{ id: 'a', createdAt: '1', timestamp: String(skew + 600) }],
+    [{ id: 'd', createdAt: String(skew), timestamp: String(skew) }],
+  );
+  assert(ahead.compiles === 1, '#954 digest: with the host clock ahead, the digest row time counts');
+
+  const newest = await run(
+    [own],
+    [
+      { id: 'earlier', createdAt: String(mined + 100), timestamp: String(mined - 100) },
+      { id: 'later', createdAt: String(mined - 100), timestamp: String(mined + 100) },
+    ],
+  );
+  assert(newest.decrypted === 'blob-later', `#954 digest: the latest digest is picked by block time (${newest.decrypted})`);
+}
+
 // ---------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------
+
+// ── #954: the digest's own row does not hold the new-fact count under 10 ─────
+{
+  const rows = [
+    { id: 'digest', timestamp: '2000' },
+    ...Array.from({ length: 11 }, (_, i) => ({ id: `f${i}`, timestamp: String(1999 - i) })),
+  ];
+  const { getDigestRecencyProbe } = await import('./digest-sync.js');
+  const probe = await getDigestRecencyProbe('o', 'k', {
+    searchSubgraphBroadened: async (_o: string, n: number) => rows.slice(0, n),
+  });
+  assert(probe.excluding('digest').countNewerThan(1) >= 10, '#954 digest: 10 new facts are counted beside the digest row');
+}
+
+// A stored digest is checked when it is read, and a refused compile ends it at its normal age (#1095).
+{
+  const { maybeInjectDigest, recompileDigest, __resetDigestSyncState } = await import('./digest-sync.js');
+  __resetDigestSyncState();
+  const card = 'My card is 4111 1111 1111 1111';
+  const read = async (text: string | undefined, ageHours: number, recompileFn: (prev: string | null) => void = () => {}) => {
+    const compiledAt = new Date(Date.now() - ageHours * 3600_000).toISOString();
+    return (await maybeInjectDigest({
+      owner: '0xabc',
+      authKeyHex: 'ff',
+      encryptionKey: Buffer.alloc(32),
+      mode: 'on',
+      nowMs: Date.now(),
+      loadDeps: {
+        searchSubgraph: async () => [{ id: 'd', encryptedBlob: 'dummy', createdAt: String(Math.floor(Date.now() / 1000)) }],
+        decryptFromHex: () => fakeDigestBlob(1776000000, compiledAt, text),
+      },
+      probeDeps: { searchSubgraphBroadened: async () => [] },
+      recompileFn,
+      logger: { info: () => {}, warn: () => {} },
+    })).promptText;
+  };
+  assert((await read(card, 1)) === null, '#1095 digest: a stored digest with a card number is not shown');
+  assert((await read(undefined, 25)) === 'You know three things.', '#1095 digest: before a refused compile an old digest is shown');
+
+  let stored = 0;
+  await recompileDigest({
+    mode: 'on',
+    previousClaimId: 'd',
+    nowUnixSeconds: Math.floor(Date.now() / 1000),
+    deps: {
+      fetchAllActiveClaimsFn: async () => JSON.stringify([{ t: card, c: 'fact', cf: 1, i: 8, sa: 'x', ea: '2026-01-01T00:00:00Z' }]),
+      llmFn: null,
+      storeDigestClaim: async () => { stored++; },
+      tombstoneDigest: async () => {},
+    } as never,
+    logger: { info: () => {}, warn: () => {} },
+  });
+  assert(stored === 0, '#1095 digest: the refused compile is not stored');
+  assert((await read(undefined, 25)) === null, '#1095 digest: after it, the old digest ends at its normal age');
+  assert((await read(undefined, 1)) === 'You know three things.', '#1095 digest: a young one is still shown');
+  __resetDigestSyncState();
+
+  // The model's text is refused, the template of the same facts is not: that one is stored.
+  let kept = '';
+  await recompileDigest({
+    mode: 'on',
+    previousClaimId: 'd',
+    nowUnixSeconds: Math.floor(Date.now() / 1000),
+    deps: {
+      fetchAllActiveClaimsFn: async () => JSON.stringify([{ t: 'User keeps bees', c: 'fact', cf: 1, i: 8, sa: 'x', ea: '2026-01-01T00:00:00Z' }]),
+      llmFn: async () => JSON.stringify({ identity: card, top_claims: [], recent_decisions: [], active_projects: [] }),
+      storeDigestClaim: async (canonical: string) => { kept = canonical; },
+      tombstoneDigest: async () => {},
+    } as never,
+    logger: { info: () => {}, warn: () => {} },
+  });
+  assert(kept.includes('bees') && !kept.includes('4111'), '#1095 digest: a refused compile stores the template digest');
+
+  // A refused stored digest asks for a new one.
+  __resetDigestSyncState();
+  const asked: Array<string | null> = [];
+  await read(card, 1, (prev) => asked.push(prev));
+  await read(card, 1, (prev) => asked.push(prev));
+  assert(asked.length === 1 && asked[0] === 'd', '#1095 digest: a refused stored digest is compiled again, once');
+  __resetDigestSyncState();
+}
 
 console.log(`\n# ${passed}/${passed + failed} passed`);
 if (failed > 0) {

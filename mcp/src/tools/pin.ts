@@ -15,7 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { ToolContext } from './types.js';
 import { resolveMemoryId } from './helpers.js';
-import { buildV1ClaimBlob, readBlobUnified, type PinStatus } from '../claims-helper.js';
+import { buildV1ClaimBlob, publicDate, isV1RewriteBlob, readBlobUnified, storedCreatedAt, type PinStatus } from '../claims-helper.js';
 import { findLoserClaimInDecisionLog } from '../decision-log-reader.js';
 import { ownPayloadIdOrRefusal, toPayloadId } from '../subgraph/fact-ids.js';
 import type {
@@ -27,7 +27,12 @@ import type {
 } from '../v1-types.js';
 import { LEGACY_TYPE_TO_V1 } from '../v1-types.js';
 import type { SubgraphSearchFact } from '../subgraph/search.js';
-import { TOMBSTONE_BLOB_HEX, type RecentWriteInput } from '../subgraph/recent-writes.js';
+import {
+  MemoryBeingForgottenError,
+  TOMBSTONE_BLOB_HEX,
+  type RecentWriteInput,
+  type Rewrite,
+} from '../subgraph/recent-writes.js';
 import { encodeFactProtobuf } from '../subgraph/store.js';
 import { liveDecayScore } from '../subgraph/decay.js';
 import { carriedFields, extractV1Fields } from './retype.js';
@@ -85,6 +90,8 @@ export interface DecisionLogEntry {
    * pre-Phase-2.1 log rows.
    */
   loser_claim_json?: string;
+  /** `loser_claim_json` encrypted with the vault key: what is on disk (#1020). */
+  loser_claim_enc?: string;
   mode?: string;
 }
 
@@ -259,7 +266,7 @@ export const pinToolDefinition = {
         type: 'string',
         description:
           'Optional ISO 8601 timestamp at which the pin should lapse. ' +
-          'Recorded on the new claim; enforcement (auto-unpin after expiry) lives in a future revision.',
+          'Not used yet: enforcement (auto-unpin after expiry) lives in a future revision.',
       },
     },
     // No `required`: the handler accepts either `memory_id` or its `fact_id`
@@ -344,12 +351,7 @@ export function parseBlobForPin(decrypted: string): ParsedBlob {
   // dereference `claim.t` / `claim.e` keep working — the actual REWRITE path
   // in executePinOperation uses `plaintext` directly (re-parsed via
   // projectToV1) so no data loss.
-  if (
-    typeof decodedClaim.text === 'string' &&
-    typeof decodedClaim.type === 'string' &&
-    typeof decodedClaim.schema_version === 'string' &&
-    decodedClaim.schema_version.startsWith('1.')
-  ) {
+  if (isV1RewriteBlob(decodedClaim)) {
     const rawPin = typeof decodedClaim.pin_status === 'string' ? decodedClaim.pin_status : undefined;
     const human: HumanStatus = rawPin === 'pinned' ? 'pinned' : 'active';
     // Build a v0-shape projection for legacy callers (tests, etc) that inspect
@@ -464,6 +466,16 @@ function projectToV1(
   // full surface; if it's v0 / legacy it returns only `{text, importance,
   // category, metadata}` and we upgrade.
   const unified = readBlobUnified(plaintext);
+  // `readBlobUnified` (recall, export) knows only "1.0"; a rewrite takes any 1.x.
+  if (!unified.v1) {
+    let blob: unknown;
+    try {
+      blob = JSON.parse(plaintext);
+    } catch {
+      blob = undefined;
+    }
+    if (isV1RewriteBlob(blob)) return extractV1Fields(plaintext);
+  }
   if (unified.v1) {
     return {
       text: unified.text,
@@ -543,6 +555,7 @@ function projectToV1(
     type: v1Type,
     source: v1Source,
     importance,
+    confidence: typeof parsed.claim.cf === 'number' ? (parsed.claim.cf as number) : undefined,
     entities,
   };
 }
@@ -555,7 +568,11 @@ export interface PinOpDeps {
   fetchFactById: (factId: string) => Promise<SubgraphSearchFact | null>;
   decryptBlob: (hexEncryptedBlob: string) => string;
   encryptBlob: (plaintext: string) => string; // returns hex
-  submitBatch: (protobufPayloads: Buffer[]) => Promise<{ txHash: string; success: boolean }>;
+  /**
+   * One UserOp. `rewrite` names the memory the new row copies, so that a
+   * forget running beside it stops the write (#934).
+   */
+  submitBatch: (protobufPayloads: Buffer[], rewrite: Rewrite) => Promise<{ txHash: string; success: boolean }>;
   /**
    * Regenerate blind indices + encrypted embedding for the pinned claim.
    * The new fact needs trapdoors pointing to its content so trapdoor-based
@@ -668,7 +685,9 @@ export async function executePinOperation(
         error: `Failed to decrypt fact: ${errMsg}`,
       };
     }
-    const recovered = findLoserClaimInDecisionLog(factId, deps.owner);
+    const recovered = findLoserClaimInDecisionLog(factId, deps.owner, (enc) =>
+      deps.decryptBlob(Buffer.from(enc, 'base64').toString('hex')),
+    );
     if (!recovered) {
       return {
         success: false,
@@ -727,6 +746,8 @@ export async function executePinOperation(
 
   const v1View = projectToV1(plaintext, parsed, deps.sourceAgent);
 
+  const timestamp = publicDate(existing.createdAt, new Date().toISOString());
+
   let canonicalJson: string;
   try {
     canonicalJson = buildV1ClaimBlob({
@@ -740,10 +761,11 @@ export async function executePinOperation(
       entities: v1View.entities,
       importance: v1View.importance,
       confidence: v1View.confidence,
-      createdAt: new Date().toISOString(),
+      // The blob keeps its own date, whatever its shape (#954).
+      createdAt: storedCreatedAt(plaintext) ?? timestamp,
       supersededBy: factId,
-      // Keep expiry, provenance metadata and agent_name across the rewrite (same as retype / set_scope).
-      ...(({ expiresAt, metadata, agentName }) => ({ expiresAt, metadata, agentName }))(
+      // Keep expiry, provenance metadata, agent_name and embedding model across the rewrite (same as retype / set_scope).
+      ...(({ expiresAt, metadata, agentName, embeddingModelId }) => ({ expiresAt, metadata, agentName, embeddingModelId }))(
         carriedFields(extractV1Fields(plaintext)),
       ),
       pinStatus,
@@ -801,7 +823,8 @@ export async function executePinOperation(
 
   const newPayload: FactPayloadMinimal = {
     id: newFactId,
-    timestamp: new Date().toISOString(),
+    // The old row's public createdAt: the subgraph's "originally created" (#954).
+    timestamp,
     owner: deps.owner,
     encryptedBlob: newBlobHex,
     blindIndices: regenerated.blindIndices,
@@ -826,7 +849,11 @@ export async function executePinOperation(
 
   // 7. Submit both in a single batch UserOp
   try {
-    const { txHash, success } = await deps.submitBatch(payloads);
+    const { txHash, success } = await deps.submitBatch(payloads, {
+      replaces: factId,
+      records: [tombstonePayload, newPayload],
+      blob: canonicalJson,
+    });
     if (!success) {
       return {
         success: false,
@@ -864,6 +891,9 @@ export async function executePinOperation(
       ...(indexed ? {} : { partial: true }),
     };
   } catch (err) {
+    if (err instanceof MemoryBeingForgottenError) {
+      return { success: false, fact_id: factId, previous_status: parsed.currentStatus, error: err.message };
+    }
     rethrowIfQuota(err);
     logWriteError('Pin batch submission failed', err);
     return {

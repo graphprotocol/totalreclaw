@@ -83,7 +83,7 @@ def _forced_supersede(target_id, relation, cosine=0.73):
     ``_apply_judged_write`` directly with a candidate text that is not longer
     than the stored one (the core turns SUPERSET into a skip then). The
     end-to-end tests below use the real ``judge_write_decision`` instead."""
-    async def decide(llm_config, text, embedding, candidates, budget):
+    async def decide(llm_config, text, embedding, candidates, budget, **_):
         text_of = {c["id"]: c["text"] for c in candidates}
         return {
             "action": "supersede",
@@ -309,9 +309,10 @@ def test_replace_pending_does_not_inherit_a_user_target():
         action = lifecycle._apply_judged_write(
             Vault(), fact, fake_embedding(MOVED), mem, in_batch, pending, set(), CFG, budget, source_at="",
         )
-    assert action == "replace_pending"
+    # Nor does it take the place of the batch fact the user said (internal#928).
+    assert action == "store"
     assert fact.action == "ADD" and fact.existing_fact_id is None
-    assert pending == []
+    assert [p[0] for p in pending] == [pending_fact]
     assert budget.protected_skipped == 1
 
 

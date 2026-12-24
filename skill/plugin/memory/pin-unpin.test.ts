@@ -24,7 +24,7 @@ import {
   runCurationOp,
   type CurationParsedArgs,
 } from './curation-op.js';
-import { buildCanonicalClaim, computeEntityTrapdoor } from '../extraction/claims-helper.js';
+import { buildCanonicalClaim, computeEntityTrapdoor, publicDate, readCarriedFields } from '../extraction/claims-helper.js';
 import {
   appendDecisionLog,
   decisionsLogPath,
@@ -175,6 +175,7 @@ function seedFact(
     encryptedEmbedding: null,
     decayScore: '0.8',
     timestamp: '1700000000',
+    createdAt: '1741305600', // 2025-03-07: the row's public date
     isActive: true,
   };
   state.facts.set(id, { blobPlain: plaintext, hexBlob: hex, fact });
@@ -772,9 +773,9 @@ async function runTests(): Promise<void> {
     assert(capturedPlaintext!.includes('"superseded_by":"sup-link-1"'), 'sup-link: v1 superseded_by set to old id');
     assert(capturedPlaintext!.includes('"pin_status":"pinned"'), 'sup-link: v1 pin_status=pinned');
     assert(capturedPlaintext!.includes('"schema_version":"1.0"'), 'sup-link: output is v1');
-    // created_at must be refreshed (non-empty, different from source ea)
+    // The rewrite keeps the original date (#954).
     const match = capturedPlaintext!.match(/"created_at":"([^"]+)"/);
-    assert(match !== null && match![1] !== '2026-04-12T10:00:00.000Z', 'sup-link: created_at refreshed to a new timestamp');
+    assert(match !== null && match![1] === '2026-04-12T10:00:00.000Z', 'sup-link: created_at kept from the source');
   }
 
   // ── Slice 2f: pin → feedback.jsonl wiring ────────────────────────────────
@@ -1048,7 +1049,8 @@ async function runTests(): Promise<void> {
       loser_score: 0.74,
       winner_components: sampleComponents(0.91),
       loser_components: sampleComponents(0.74),
-      loser_claim_json: JSON.stringify(loserClaim),
+      // On disk the claim is encrypted; the stub cipher below is hex of UTF-8.
+      loser_claim_enc: Buffer.from(JSON.stringify(loserClaim), 'utf8').toString('base64'),
       mode: 'active',
     };
     await appendDecisionLog(decision);
@@ -1334,8 +1336,92 @@ async function runTests(): Promise<void> {
     assert(!Object.prototype.hasOwnProperty.call(parsed, 'sup'), 'parity: no v0 sup field');
   }
 
+  // Protobuf field 2 (outer timestamp): field 1 (id) comes first, both short strings.
+  const outerTimestamp = (p: Buffer): string => p.subarray(4 + p[1], 4 + p[1] + p[3 + p[1]]).toString('utf8');
+
+  // ── #954: pin / unpin keep metadata, expiry, agent_name and created_at ──────
+  {
+    const metadata = {
+      session_id: 'sess-954',
+      import_source: 'gemini',
+      subtype: 'session_crystal',
+      open_questions: ['q1'],
+    };
+    const source = JSON.stringify({
+      id: 'src-954', text: 'Session summary about the roadmap', type: 'summary', source: 'derived',
+      created_at: '2025-01-02T03:04:05.000Z', schema_version: '1.0',
+      expires_at: '2030-01-01T00:00:00.000Z', agent_name: 'John', metadata,
+    });
+    for (const [target, pinStatus] of [['pinned', undefined], ['active', 'pinned']] as const) {
+      const state: MockState = { facts: new Map(), submittedBatches: [] };
+      let written = '';
+      seedFact(state, 'src-954', pinStatus
+        ? JSON.stringify({ ...JSON.parse(source), pin_status: pinStatus })
+        : source);
+      const deps = makeDeps(state, {
+        encryptBlob: (p: string) => { written = p; return Buffer.from(p, 'utf8').toString('hex'); },
+      });
+      const r = await pin('src-954', target, deps);
+      assert(r.success, `#954 ${target}: success`);
+      const out = JSON.parse(written);
+      assertEq(out.metadata, metadata, `#954 ${target}: metadata kept`);
+      assertEq(out.expires_at, '2030-01-01T00:00:00.000Z', `#954 ${target}: expires_at kept`);
+      assertEq(out.agent_name, 'John', `#954 ${target}: agent_name kept`);
+      assertEq(out.created_at, '2025-01-02T03:04:05.000Z', `#954 ${target}: created_at kept`);
+      const [tombstone, fresh] = state.submittedBatches[0];
+      assertEq(outerTimestamp(fresh), '2025-03-07T00:00:00.000Z', `#954 ${target}: outer timestamp is the row's createdAt, not the blob date`);
+      assert(outerTimestamp(tombstone) > '2026-01-01', `#954 ${target}: the tombstone keeps the time of the write`);
+    }
+    // v0 short-key and legacy blobs keep their original date too.
+    for (const [name, blob] of [
+      ['v0', JSON.stringify({ t: 'Uses Vim', c: 'pref', cf: 0.9, i: 8, sa: 'oc', ea: '2025-03-04T00:00:00.000Z' })],
+      ['legacy', JSON.stringify({ text: 'Uses Vim', metadata: { created_at: '2025-03-04T00:00:00.000Z' } })],
+    ] as const) {
+      const state: MockState = { facts: new Map(), submittedBatches: [] };
+      let written = '';
+      seedFact(state, name, blob);
+      const deps = makeDeps(state, {
+        encryptBlob: (p: string) => { written = p; return Buffer.from(p, 'utf8').toString('hex'); },
+      });
+      await pin(name, 'pinned', deps);
+      assertEq(JSON.parse(written).created_at, '2025-03-04T00:00:00.000Z', `#954 ${name}: created_at kept`);
+      assertEq(outerTimestamp(state.submittedBatches[0][1]), '2025-03-07T00:00:00.000Z', `#954 ${name}: outer timestamp`);
+    }
+    // The blob date is not judged; the row without createdAt gets now.
+    {
+      const state: MockState = { facts: new Map(), submittedBatches: [] };
+      let written = '';
+      seedFact(state, 'future', JSON.stringify({ id: 'future', text: 'x y z', type: 'claim', source: 'user', created_at: '2099-01-01T00:00:00.000Z', schema_version: '1.0' }));
+      const deps = makeDeps(state, {
+        encryptBlob: (p: string) => { written = p; return Buffer.from(p, 'utf8').toString('hex'); },
+      });
+      const lookup = deps.fetchFactById;
+      deps.fetchFactById = async (id) => ({ ...(await lookup(id))!, createdAt: undefined });
+      const before = new Date(Date.now() - 1000).toISOString();
+      await pin('future', 'pinned', deps);
+      const stamp = outerTimestamp(state.submittedBatches[0][1]);
+      assertEq(JSON.parse(written).created_at, '2099-01-01T00:00:00.000Z', '#954: the blob date stays as stored');
+      assert(stamp >= before && stamp < '2099', '#954: without createdAt the public date is now');
+    }
+  }
+
   // Cleanup: remove the temp state dir.
   try { fs.rmSync(TEST_STATE_DIR, { recursive: true, force: true }); } catch {}
+
+  // ── #954: a v1 blob without schema_version keeps its pin and fields ──────
+  {
+    const blob = JSON.stringify({
+      text: 'x y z', type: 'summary', source: 'derived', pin_status: 'pinned',
+      created_at: '2025-01-02T03:04:05.000Z', agent_name: 'John', metadata: { session_id: 's' },
+      expires_at: '2030-01-01T00:00:00.000Z', scope: 'work',
+    });
+    const parsed = parseBlobForPin(blob);
+    assertEq(parsed.currentStatus, 'pinned', '#954 no schema_version: pinned');
+    assertEq(parsed.source.kind, 'v1', '#954 no schema_version: read as v1');
+    assertEq(readCarriedFields(blob).agentName, 'John', '#954 no schema_version: name carried');
+    assertEq(readCarriedFields(blob).metadata, { session_id: 's' }, '#954 no schema_version: metadata carried');
+    assertEq(publicDate('1e20', 'now'), 'now', '#954: a date out of range is now');
+  }
 
   // ── Summary ────────────────────────────────────────────────────────────────
   console.log(`\n# ${passed}/${passed + failed} passed`);

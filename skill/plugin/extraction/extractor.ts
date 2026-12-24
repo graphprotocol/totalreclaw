@@ -5,7 +5,10 @@
  * Matches the extraction prompts described in SKILL.md.
  */
 
+import { withoutInjectedBlocks } from './injected-blocks.js';
 import { chatCompletion, resolveLLMConfig } from '../llm/llm-client.js';
+import { llmErrorLabel } from '../llm/llm-error-label.js';
+import { cutChecked } from '../forget/pii-check.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -260,7 +263,7 @@ interface ConversationMessage {
  *
  * We also handle the simpler { role, content: "string" } format.
  */
-function messageToText(msg: unknown): { role: string; content: string } | null {
+export function messageToText(msg: unknown): { role: string; content: string } | null {
   if (!msg || typeof msg !== 'object') return null;
 
   const m = msg as ConversationMessage;
@@ -288,6 +291,7 @@ function messageToText(msg: unknown): { role: string; content: string } | null {
     return null;
   }
 
+  if (role === 'user') textContent = withoutInjectedBlocks(textContent);
   if (textContent.length < 3) return null;
 
   return { role, content: textContent };
@@ -321,9 +325,9 @@ export function parseEntity(raw: unknown): ExtractedEntity | null {
   if (name.length === 0) return null;
   const type = String(e.type ?? '').toLowerCase() as EntityType;
   if (!ALLOWED_ENTITY_TYPES.has(type)) return null;
-  const entity: ExtractedEntity = { name: name.slice(0, 128), type };
+  const entity: ExtractedEntity = { name: cutChecked(name, 128), type };
   if (typeof e.role === 'string' && e.role.trim().length > 0) {
-    entity.role = e.role.trim().slice(0, 128);
+    entity.role = cutChecked(e.role.trim(), 128);
   }
   return entity;
 }
@@ -483,6 +487,13 @@ Rules:
 3. Skip generic knowledge, greetings, small talk
 4. Score importance 1-10 (5+ = worth storing during compaction)
 5. Every memory MUST attribute a source (provenance critical)
+6. NEVER extract secrets or sensitive identifiers: passwords, PINs, API
+   keys, access tokens, private keys, wallet recovery phrases, payment card
+   numbers, bank account numbers (IBAN), or government ID numbers (passport,
+   national ID, tax number, social security number). Skip the value itself —
+   never copy, paraphrase, or partially mask it. A fact about the item that
+   omits the value is fine ("uses a hardware wallet", "has a Portuguese
+   passport"). Names, e-mail addresses and phone numbers are NOT secrets.
 
 Importance rubric (full 1-10 range, NOT just 7-8):
 - 10: Core identity, never-forget ("remember this forever", name/birthday)
@@ -578,8 +589,8 @@ If nothing worth extracting: {"topics": [], "facts": []}`;
 export function parseFactsResponseForCompaction(
   response: string,
   logger?: ExtractorLogger,
+  strict = false,
 ): ExtractedFact[] {
-  const originalPreview = response.trim().slice(0, 200);
   let cleaned = response.trim();
 
   // Strip <think>...</think> and <thinking>...</thinking> tags
@@ -625,8 +636,9 @@ export function parseFactsResponseForCompaction(
 
   if (!parsed || typeof parsed !== 'object') {
     logger?.warn?.(
-      `parseFactsResponseForCompaction: could not parse LLM output as JSON object. Preview: ${JSON.stringify(originalPreview)}`,
+      `parseFactsResponseForCompaction: could not parse: LLM output is not JSON (${response.length} chars)`,
     );
+    if (strict) throw new ExtractionFailedError('parse');
     return [];
   }
 
@@ -639,6 +651,7 @@ export function parseFactsResponseForCompaction(
     logger?.warn?.(
       `parseFactsResponseForCompaction: expected { facts: [...] } object, got ${typeof parsed}`,
     );
+    if (strict) throw new ExtractionFailedError('parse');
     return [];
   }
 
@@ -674,7 +687,7 @@ export function parseFactsResponseForCompaction(
         ? (rawScope as MemoryScope)
         : 'unspecified';
 
-      const reasoning = typeof f.reasoning === 'string' ? f.reasoning.slice(0, 256) : undefined;
+      const reasoning = typeof f.reasoning === 'string' ? cutChecked(f.reasoning, 256) : undefined;
 
       const action = validActions.includes(String(f.action) as ExtractionAction)
         ? (String(f.action) as ExtractionAction)
@@ -689,7 +702,7 @@ export function parseFactsResponseForCompaction(
       }
 
       const extractedFact: ExtractedFact = {
-        text: String(f.text).slice(0, 512),
+        text: cutChecked(String(f.text), 512),
         type,
         source,
         scope,
@@ -708,6 +721,30 @@ export function parseFactsResponseForCompaction(
     .filter((f) => f.importance >= 5 || f.action === 'DELETE');
 
   return facts;
+}
+
+/**
+ * The extraction call or its answer failed (#929). Not the same as an answer
+ * with no facts: the caller must not treat the messages as handled.
+ * `reason` is `timeout`, `http_<code>`, `parse` or `llm_error`; no text.
+ */
+export class ExtractionFailedError extends Error {
+  constructor(readonly reason: string) {
+    super(`extraction failed (reason=${reason})`);
+    this.name = 'ExtractionFailedError';
+  }
+}
+
+/** Asks for no more memories than the caller will store: the rest would be lost. */
+function atMost(max: number | undefined): string {
+  return max ? `\n\nReturn at most ${max} memories, the most important ones.` : '';
+}
+
+function failureReason(message: string): string {
+  if (message.includes('cut off at a token limit')) return 'cut_off';
+  if (/timeout|abort/i.test(message)) return 'timeout';
+  const status = message.match(/\b([45]\d\d)\b/);
+  return status ? `http_${status[1]}` : 'llm_error';
 }
 
 /**
@@ -730,6 +767,8 @@ export async function extractFactsForCompaction(
   rawMessages: unknown[],
   existingMemories?: Array<{ id: string; text: string }>,
   logger?: ExtractorLogger,
+  /** `allMessages`: the caller already cut the part to size (#929). */
+  opts?: { allMessages?: boolean; maxFacts?: number },
 ): Promise<ExtractedFact[]> {
   const config = resolveLLMConfig();
   if (!config) {
@@ -748,7 +787,9 @@ export async function extractFactsForCompaction(
   }
 
   // Always full mode — process entire conversation for compaction
-  const conversationText = truncateMessages(parsed, 12_000);
+  const conversationText = opts?.allMessages
+    ? parsed.map((m) => `[${m.role}]: ${m.content}`).join('\n\n')
+    : truncateMessages(parsed, 12_000);
 
   if (conversationText.length < 20) {
     logger?.info?.(
@@ -766,7 +807,7 @@ export async function extractFactsForCompaction(
     memoriesContext = `\n\nExisting memories (use these for dedup — classify as UPDATE/DELETE/NOOP if they conflict or overlap):\n${memoriesStr}`;
   }
 
-  const userPrompt = `Extract ALL valuable long-term memories from this conversation before it is compacted and lost:\n\n${conversationText}${memoriesContext}`;
+  const userPrompt = `Extract ALL valuable long-term memories from this conversation before it is compacted and lost:\n\n${conversationText}${memoriesContext}${atMost(opts?.maxFacts)}`;
 
   let response: string | null | undefined;
   try {
@@ -779,24 +820,24 @@ export async function extractFactsForCompaction(
       // over 4 waits, capped by a 60s total budget; Retry-After honored up to
       // a 60s ceiling) — the old {attempts:3, baseDelayMs:1000} override was a
       // stale rc.2 leftover that undercut the shared default.
-      timeoutMs: 30_000,
+      switchOnOutage: true,
       logger,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    logger?.warn?.(`extractFactsForCompaction: chatCompletion threw: ${msg}`);
-    return [];
+    logger?.warn?.(`extractFactsForCompaction: chatCompletion threw: ${llmErrorLabel(err)}`);
+    throw new ExtractionFailedError(failureReason(msg));
   }
 
   if (!response) {
     logger?.info?.('extractFactsForCompaction: chatCompletion returned null/empty response');
-    return [];
+    throw new ExtractionFailedError('parse');
   }
 
   logger?.debug?.(
     `extractFactsForCompaction: LLM returned ${response.length} chars; handing to parseFactsResponseForCompaction`,
   );
-  let facts = parseFactsResponseForCompaction(response, logger);
+  let facts = parseFactsResponseForCompaction(response, logger, true);
 
   // v1 provenance filter (tag-don't-drop). Uses importance >= 5 floor because
   // the filter's own floor is 5 in lax mode, matching compaction semantics.
@@ -815,7 +856,7 @@ export async function extractFactsForCompaction(
       const effectiveBump = f.importance >= 8 ? Math.min(bump, 1) : bump;
       f.importance = Math.min(10, f.importance + effectiveBump);
       logger?.debug?.(
-        `extractFactsForCompaction: lexical bump +${bump} for "${f.text.slice(0, 60)}..." (${oldImportance} → ${f.importance})`,
+        `extractFactsForCompaction: lexical bump +${bump} (${oldImportance} → ${f.importance})`,
       );
     }
   }
@@ -891,7 +932,7 @@ export function parseDebriefResponse(response: string): DebriefItem[] {
         const type: 'summary' | 'context' = d.type === 'summary' ? 'summary' : 'context';
         const rawImportance = typeof d.importance === 'number' ? d.importance : 7;
         const importance = Math.max(1, Math.min(10, rawImportance));
-        return { text: String(d.text).slice(0, 512), type, importance };
+        return { text: cutChecked(String(d.text), 512), type, importance };
       })
       .filter((d) => d.importance >= 6)
       .slice(0, 5);
@@ -940,7 +981,6 @@ export async function extractDebrief(
       // over 4 waits, capped by a 60s total budget; Retry-After honored up to
       // a 60s ceiling) — the old {attempts:3, baseDelayMs:1000} override was a
       // stale rc.2 leftover that undercut the shared default.
-      timeoutMs: 30_000,
     });
 
     if (!response) return [];
@@ -961,7 +1001,15 @@ const _CRYSTAL_COMMON_FIELDS = `Return a JSON object (no markdown, no code fence
   "open_threads": ["unfinished item 1"],
   "lessons": ["lesson or gotcha 1"],
   "importance": 8
-}`;
+}
+
+NEVER extract secrets or sensitive identifiers: passwords, PINs, API
+   keys, access tokens, private keys, wallet recovery phrases, payment card
+   numbers, bank account numbers (IBAN), or government ID numbers (passport,
+   national ID, tax number, social security number). Skip the value itself —
+   never copy, paraphrase, or partially mask it. A fact about the item that
+   omits the value is fine ("uses a hardware wallet", "has a Portuguese
+   passport"). Names, e-mail addresses and phone numbers are NOT secrets.`;
 
 export const CRYSTAL_SYSTEM_PROMPT_CHAT = `You are crystallising a finished conversation into one structured session summary.
 
@@ -1025,7 +1073,7 @@ export function parseCrystalResponse(
   if (typeof parsed !== 'object' || Array.isArray(parsed)) return null;
 
   const d = parsed as Record<string, unknown>;
-  const narrative = typeof d.narrative === 'string' ? d.narrative.trim().slice(0, 512) : '';
+  const narrative = typeof d.narrative === 'string' ? cutChecked(d.narrative.trim(), 512) : '';
   if (narrative.length < 10) return null;
 
   const strList = (key: string): string[] => {
@@ -1093,7 +1141,6 @@ export async function extractCrystal(
       // over 4 waits, capped by a 60s total budget; Retry-After honored up to
       // a 60s ceiling) — the old {attempts:3, baseDelayMs:1000} override was a
       // stale rc.2 leftover that undercut the shared default.
-      timeoutMs: 30_000,
     });
 
     if (!response) return null;
@@ -1143,6 +1190,13 @@ Rules:
 3. Skip generic knowledge, greetings, small talk, ephemeral task coordination
 4. Score importance 1-10 (6+ = worth storing)
 5. Every memory MUST attribute a source (provenance critical)
+6. NEVER extract secrets or sensitive identifiers: passwords, PINs, API
+   keys, access tokens, private keys, wallet recovery phrases, payment card
+   numbers, bank account numbers (IBAN), or government ID numbers (passport,
+   national ID, tax number, social security number). Skip the value itself —
+   never copy, paraphrase, or partially mask it. A fact about the item that
+   omits the value is fine ("uses a hardware wallet", "has a Portuguese
+   passport"). Names, e-mail addresses and phone numbers are NOT secrets.
 
 Importance rubric (use FULL 1-10 range):
 - 10: Critical, core identity, never-forget content
@@ -1231,8 +1285,8 @@ export const EXTRACTION_SYSTEM_PROMPT_V1_MERGED = EXTRACTION_SYSTEM_PROMPT;
 export function parseMergedResponseV1(
   response: string,
   logger?: ExtractorLogger,
+  strict = false,
 ): { topics: string[]; facts: ExtractedFact[] } {
-  const originalPreview = response.trim().slice(0, 200);
   let cleaned = response.trim();
   cleaned = cleaned.replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, '').trim();
   if (cleaned.startsWith('```')) {
@@ -1269,8 +1323,9 @@ export function parseMergedResponseV1(
 
   if (!parsed || typeof parsed !== 'object') {
     logger?.warn?.(
-      `parseFactsResponse: could not parse LLM output as JSON. Preview: ${JSON.stringify(originalPreview)}`,
+      `parseFactsResponse: could not parse: LLM output is not JSON (${response.length} chars)`,
     );
+    if (strict) throw new ExtractionFailedError('parse');
     return { topics: [], facts: [] };
   }
 
@@ -1299,7 +1354,11 @@ export function parseMergedResponseV1(
     : [];
 
   const rawFacts = wrapper.facts;
-  if (!Array.isArray(rawFacts)) return { topics, facts: [] };
+  if (!Array.isArray(rawFacts)) {
+    // JSON, but not an answer to the question: not "nothing to remember" (#929).
+    if (strict) throw new ExtractionFailedError('parse');
+    return { topics, facts: [] };
+  }
 
   const validActions: ExtractionAction[] = ['ADD', 'UPDATE', 'DELETE', 'NOOP'];
 
@@ -1335,7 +1394,7 @@ export function parseMergedResponseV1(
           ? (rawScope as MemoryScope)
           : 'unspecified';
 
-      const reasoning = typeof f.reasoning === 'string' ? f.reasoning.slice(0, 256) : undefined;
+      const reasoning = typeof f.reasoning === 'string' ? cutChecked(f.reasoning, 256) : undefined;
 
       const action = validActions.includes(String(f.action) as ExtractionAction)
         ? (String(f.action) as ExtractionAction)
@@ -1350,7 +1409,7 @@ export function parseMergedResponseV1(
       }
 
       const fact: ExtractedFact = {
-        text: String(f.text).slice(0, 512),
+        text: cutChecked(String(f.text), 512),
         type,
         source,
         scope,
@@ -1478,6 +1537,7 @@ export async function comparativeRescoreV1(
   facts: ExtractedFact[],
   conversationText: string,
   logger?: ExtractorLogger,
+  switchOnOutage?: boolean,
 ): Promise<ExtractedFact[]> {
   // G-tuned behavior: force rescore when >= 5 facts
   if (facts.length < 2 || facts.length < 5) {
@@ -1509,12 +1569,11 @@ export async function comparativeRescoreV1(
       // over 4 waits, capped by a 60s total budget; Retry-After honored up to
       // a 60s ceiling) — the old {attempts:3, baseDelayMs:1000} override was a
       // stale rc.2 leftover that undercut the shared default.
-      timeoutMs: 30_000,
       logger,
+      switchOnOutage,
     });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    logger?.warn?.(`comparativeRescoreV1: chatCompletion threw: ${msg}`);
+    logger?.warn?.(`comparativeRescoreV1: chatCompletion threw: ${llmErrorLabel(err)}`);
     return facts.map((f) => ({ ...f, volatility: defaultVolatility(f) }));
   }
 
@@ -1574,6 +1633,11 @@ export async function extractFacts(
   existingMemories?: Array<{ id: string; text: string }>,
   profileContext?: string,
   logger?: ExtractorLogger,
+  /**
+   * `allMessages`: the caller passes only what is new, so read all of it (#929).
+   * `switchOnOutage`: see `ChatCompletionOptions`; the hooks and the poller set it, imports do not.
+   */
+  opts?: { allMessages?: boolean; switchOnOutage?: boolean; maxFacts?: number },
 ): Promise<ExtractedFact[]> {
   const config = resolveLLMConfig();
   if (!config) {
@@ -1590,8 +1654,9 @@ export async function extractFacts(
     return [];
   }
 
-  const relevantMessages = mode === 'turn' ? parsed.slice(-6) : parsed;
-  const conversationText = truncateMessages(relevantMessages, 12_000);
+  const conversationText = opts?.allMessages
+    ? parsed.map((m) => `[${m.role}]: ${m.content}`).join('\n\n') // cut to size by the caller (readBatch)
+    : truncateMessages(mode === 'turn' ? parsed.slice(-6) : parsed, 12_000);
 
   if (conversationText.length < 20) {
     logger?.info?.(
@@ -1619,7 +1684,7 @@ export async function extractFacts(
   try {
     response = await chatCompletion(config, [
       { role: 'system', content: systemPrompt },
-      { role: 'user', content: userPrompt },
+      { role: 'user', content: userPrompt + atMost(opts?.maxFacts) },
     ], {
       // #502: inherit chatCompletion's resilient default retry (5 attempts /
       // full-jitter backoff, per-attempt ceiling 2/4/8/16s → ~30s worst-case
@@ -1627,33 +1692,33 @@ export async function extractFacts(
       // 60s ceiling) — the old {attempts:3, baseDelayMs:1000} override was a
       // stale rc.2 leftover that undercut the shared default and caused the
       // rc.1/rc.2 429 data loss.
-      timeoutMs: 30_000,
+      switchOnOutage: opts?.switchOnOutage,
       logger,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    logger?.warn?.(`extractFacts: chatCompletion threw: ${msg}`);
-    return [];
+    logger?.warn?.(`extractFacts: chatCompletion threw: ${llmErrorLabel(err)}`);
+    throw new ExtractionFailedError(failureReason(msg));
   }
 
   if (!response) {
     logger?.info?.('extractFacts: chatCompletion returned null/empty response');
-    return [];
+    throw new ExtractionFailedError('parse');
   }
 
   logger?.debug?.(
     `extractFacts: LLM returned ${response.length} chars; parsing merged response`,
   );
-  const { topics, facts: rawFacts } = parseMergedResponseV1(response, logger);
+  const { topics, facts: rawFacts } = parseMergedResponseV1(response, logger, true);
   if (topics.length > 0) {
-    logger?.debug?.(`extractFacts: topics = ${JSON.stringify(topics)}`);
+    logger?.debug?.(`extractFacts: ${topics.length} topics`);
   }
 
   // Provenance filter (tag-don't-drop)
   let facts = applyProvenanceFilterLax(rawFacts, conversationText);
 
   // Comparative rescore (forces re-rank when >= 5 facts)
-  facts = await comparativeRescoreV1(facts, conversationText, logger);
+  facts = await comparativeRescoreV1(facts, conversationText, logger, opts?.switchOnOutage);
 
   // Ensure every fact has a volatility (defensive: rescore may have skipped)
   facts = facts.map((f) => ({ ...f, volatility: f.volatility ?? defaultVolatility(f) }));
@@ -1666,7 +1731,7 @@ export async function extractFacts(
       const effectiveBump = f.importance >= 8 ? Math.min(bump, 1) : bump;
       f.importance = Math.min(10, f.importance + effectiveBump);
       logger?.debug?.(
-        `extractFacts: lexical bump +${bump} for "${f.text.slice(0, 60)}..." (${oldImportance} → ${f.importance})`,
+        `extractFacts: lexical bump +${bump} (${oldImportance} → ${f.importance})`,
       );
     }
   }

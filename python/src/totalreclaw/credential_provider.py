@@ -43,13 +43,16 @@ Phrase-safety:
 
 from __future__ import annotations
 
+import contextlib
+
 import json
 import logging
 import os
 import secrets
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, Optional, Protocol
+from typing import Any, Literal, Optional, Protocol, Iterator
 
 logger = logging.getLogger(__name__)
 
@@ -128,11 +131,135 @@ class CredentialProvider(Protocol):
         ...
 
 
-def atomic_write_text(path: Path, text: str) -> None:
+def unique_stamp() -> str:
+    """A UTC stamp with a random suffix, for the name of a kept copy."""
+    now = time.time()
+    ms = int((now % 1) * 1000)
+    return (
+        time.strftime("%Y%m%dT%H%M%S", time.gmtime(now))
+        + f"{ms:03d}Z-{secrets.token_hex(3)}"
+    )
+
+
+def copy_file_aside(path: Path, data: bytes, suffix: str) -> Path:
+    """Write *data* to a new file ``<path>.<suffix>`` (mode 0600, exclusive).
+
+    Never overwrites an existing file. Raises ``OSError`` if the copy cannot
+    be made, and leaves no half-written copy behind.
+    """
+    dest = path.parent / f"{path.name}.{suffix}"
+    fd = os.open(str(dest), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as f:  # takes ownership of fd
+            os.fchmod(f.fileno(), 0o600)  # os.open's mode is umask-masked
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+    except OSError:
+        dest.unlink(missing_ok=True)
+        raise
+    return dest
+
+
+@contextlib.contextmanager
+def credentials_lock(
+    path: Optional[Path] = None, *, wait_s: float = 0.0
+) -> Iterator[None]:
+    """One lock for everything that writes ``credentials.json``: pairing,
+    setup, the local migration and a start that saves it again (#1065).
+
+    Reentrant, across threads and processes. Raises
+    :class:`~totalreclaw.local_files.LockBusy` when it cannot be taken; the
+    caller then writes nothing. Without a *path* it does nothing outside
+    ``file`` credential mode, where no file is written. With *wait_s* (pairing,
+    which runs on a thread) a busy lock is tried again for that long.
+    """
+    from .local_files import LockBusy, file_lock
+
+    if path is None:
+        if get_credential_provider().mode != "file":
+            yield
+            return
+        path = _resolve_credentials_path()
+    # Resolved, so that two spellings of one folder share one lock.
+    lock_path = path.parent.resolve() / f".{path.name}.lock"
+    deadline = time.monotonic() + wait_s
+    while True:
+        lock = file_lock(lock_path)
+        try:
+            lock.__enter__()
+            break
+        except LockBusy as err:
+            if time.monotonic() >= deadline:
+                message = f"cannot take the lock {lock_path}: {err}"
+                if wait_s:  # pairing reports only the error type
+                    logger.warning("TotalReclaw: %s", message)
+                raise LockBusy(message) from err
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        lock.__exit__(None, None, None)
+
+
+#: How long a pairing waits for another writer (a start, a migration).
+PAIRING_LOCK_WAIT_S = 10.0
+
+
+class CredentialsNotKept(RuntimeError):
+    """A credentials file that cannot be read could not be copied, so nothing
+    was written over it."""
+
+
+def keep_unreadable_credentials(path: Path) -> Optional[Path]:
+    """Call before any write over *path*.
+
+    A file that cannot be read as credentials (not UTF-8, or not a JSON
+    object) can be the only copy of a phrase. Its bytes are copied to a new
+    file beside it, and that path is returned. ``None`` when there is nothing
+    to keep: no file, an empty one, or a readable one.
+
+    Raises :class:`CredentialsNotKept` if the copy cannot be made. The caller
+    must not write then. Nothing from the file is logged or raised.
+    """
+    kept: Optional[Path] = None
+    try:
+        if not path.is_file():
+            return None
+        data = path.read_bytes()
+        if not data.strip() or _is_json_object(data):
+            return None
+        kept = copy_file_aside(path, data, f"unreadable-{unique_stamp()}")
+    except OSError:
+        pass
+    if kept is None:
+        message = (
+            f"{path} cannot be read, and no copy of it could be made, so nothing "
+            "was written. Move the file aside and try again."
+        )
+        logger.error(message)
+        raise CredentialsNotKept(message)
+    logger.warning(
+        "%s cannot be read. Its contents were copied to %s before writing.", path, kept
+    )
+    return kept
+
+
+def _is_json_object(data: bytes) -> bool:
+    try:
+        return isinstance(json.loads(data.decode("utf-8")), dict)
+    except ValueError:  # not UTF-8, or not JSON
+        return False
+
+
+def atomic_write_text(path: Path, text: str, *, only_if: Optional[bytes] = None) -> bool:
     """Write *text* to *path* atomically with mode 0600.
 
     Raises ``OSError`` on failure; the previous file (if any) is never
     left half-written and the temp file is removed.
+
+    With *only_if*, the file is replaced only when it still holds these bytes,
+    compared directly before the replace; otherwise returns ``False``.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.parent / f".{path.name}.{secrets.token_hex(6)}.tmp"
@@ -144,6 +271,9 @@ def atomic_write_text(path: Path, text: str) -> None:
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
+        if only_if is not None and (not path.is_file() or path.read_bytes() != only_if):
+            tmp.unlink()
+            return False
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -160,6 +290,7 @@ def atomic_write_text(path: Path, text: str) -> None:
             os.close(dfd)
     except OSError:
         pass
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -192,7 +323,7 @@ class FileCredentialProvider:
 
         try:
             raw = self.credentials_path.read_text()
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             return None
 
         if not raw.strip():
@@ -215,10 +346,18 @@ class FileCredentialProvider:
         ``os.replace``: at every instant the path holds either the complete
         old file or the complete new one. A symlinked path is replaced, not
         written through. On failure the old file is left untouched.
+
+        A file that cannot be read is copied first
+        (:func:`keep_unreadable_credentials`); if that fails this raises
+        :class:`CredentialsNotKept` and writes nothing.
         """
+        from .local_files import LockBusy
+
         try:
-            atomic_write_text(self.credentials_path, json.dumps(creds, indent=2))
-        except OSError:
+            with credentials_lock(self.credentials_path):
+                keep_unreadable_credentials(self.credentials_path)
+                atomic_write_text(self.credentials_path, json.dumps(creds, indent=2))
+        except (OSError, LockBusy):
             logger.warning(
                 "FileCredentialProvider.save: failed to write %s",
                 self.credentials_path,
@@ -255,7 +394,7 @@ class ExternalCredentialProvider:
     would create two competing sources of truth.
     """
 
-    inline_json: Optional[str]
+    inline_json: Optional[str] = field(repr=False)
     file_path: Optional[Path]
 
     @property
@@ -306,7 +445,7 @@ class ExternalCredentialProvider:
                 if not self.file_path.exists():
                     return None
                 return self.file_path.read_text()
-            except OSError:
+            except (OSError, UnicodeDecodeError):
                 return None
 
         return None

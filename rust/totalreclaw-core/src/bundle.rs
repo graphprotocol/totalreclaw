@@ -25,19 +25,11 @@
 //! keys exist there is nothing left to derive from it. See derived-bundle-v1.md
 //! §4.5 for the full "why", including a retracted-and-recorded earlier argument.
 //!
-//! # Smart Account address — a deliberate deviation from the design doc
+//! # Smart Account address
 //!
-//! The design doc's public-surface sketch shows
-//! `derive_bundle_from_mnemonic(mnemonic, chain_id, provisioned_by)` with no
-//! `smart_account` parameter, on the assumption core might already have a
-//! CREATE2 helper. It does not: the CREATE2 Smart Account address is derived
-//! today via an `eth_call` RPC round-trip to `SimpleAccountFactory.getAddress`
-//! (see `python/src/totalreclaw/client.py::_derive_smart_account_address`),
-//! which is network I/O and therefore cannot live in this crate (pure
-//! computation only). Per the design doc's own explicit fallback ("if core has
-//! no CREATE2 helper today, `smart_account` becomes a required argument..."),
-//! this module takes `smart_account: &str` as a required parameter rather than
-//! inventing a second CREATE2 implementation.
+//! `derive_bundle_from_mnemonic` takes `smart_account` as an argument.
+//! [`crate::account_address::smart_account_address`] computes it for an owner
+//! address, without a network call.
 
 use serde::{Deserialize, Serialize};
 use tiny_keccak::{Hasher, Keccak};
@@ -64,7 +56,7 @@ fn parse_hex32(s: &str) -> Result<[u8; 32]> {
             "key material must be lowercase hex with no 0x prefix".into(),
         ));
     }
-    let decoded = hex::decode(s).map_err(|e| Error::Parse(format!("invalid hex: {e}")))?;
+    let decoded = hex::decode(s).map_err(|_| Error::Parse("invalid hex".into()))?;
     let mut out = [0u8; 32];
     out.copy_from_slice(&decoded);
     Ok(out)
@@ -99,7 +91,7 @@ mod hex32 {
 // vector in `test_eip55_checksum_known_answer`.
 // ---------------------------------------------------------------------------
 
-fn to_eip55_checksum(address: &str, field: &str) -> Result<String> {
+pub(crate) fn to_eip55_checksum(address: &str, field: &str) -> Result<String> {
     let stripped = address.strip_prefix("0x").unwrap_or(address);
     if stripped.len() != 40 || !stripped.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(Error::InvalidInput(format!(
@@ -148,7 +140,7 @@ fn addresses_equal_ignoring_case(a: &str, b: &str) -> bool {
 /// These must be byte-identical on every host sharing a vault — they decrypt
 /// and index one immutable on-chain corpus and cannot be scoped, rotated, or
 /// made per-host.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VaultKeys {
     #[serde(with = "hex32")]
@@ -163,7 +155,7 @@ pub struct VaultKeys {
 
 /// The signing half — a discriminated union on `kind`. Only this half is
 /// scopable (Phase 3); the vault half above cannot be.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
 pub enum SigningMaterial {
     /// Phase 2's shipping configuration. `private_key` is the BIP-44
@@ -190,6 +182,23 @@ pub enum SigningMaterial {
         /// `SessionKeyPermissionGrant` v1, verbatim — opaque to this crate.
         grant: serde_json::Value,
     },
+}
+
+/// Shows no key. [`DerivedBundleV1`] derives `Debug` through these two impls.
+impl std::fmt::Debug for VaultKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VaultKeys").finish_non_exhaustive()
+    }
+}
+
+/// Shows the kind and the address, never the key or the grant.
+impl std::fmt::Debug for SigningMaterial {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SigningMaterial")
+            .field("kind", &self.kind())
+            .field("address", &self.address())
+            .finish_non_exhaustive()
+    }
 }
 
 impl SigningMaterial {
@@ -279,6 +288,7 @@ struct BundleWire {
     version: u32,
     schema: String,
     vault: VaultKeys,
+    #[serde(deserialize_with = "signing_member")]
     signing: SigningMaterial,
     account: AccountRef,
     provisioned_at: String,
@@ -297,9 +307,8 @@ struct BundleWire {
 /// §4.5), [`crypto::derive_lsh_seed`] for `lsh_seed`, [`wallet::derive_eoa`]
 /// for the signing key and address.
 ///
-/// `smart_account` must be supplied by the caller (see the module doc for
-/// why — core has no CREATE2 helper today). It is normalised to EIP-55
-/// checksum casing regardless of the casing passed in.
+/// `smart_account` must be supplied by the caller (see the module doc). It is
+/// normalised to EIP-55 checksum casing regardless of the casing passed in.
 ///
 /// `provisioned_by` is stored verbatim (informational only, not validated —
 /// see [`DerivedBundleV1::provisioned_by`]).
@@ -410,11 +419,25 @@ pub fn parse_bundle_v1(json: &str) -> Result<DerivedBundleV1> {
     Ok(bundle)
 }
 
+/// Marks errors from inside `signing`: serde gives them no field context.
+const IN_SIGNING: &str = "in signing: ";
+
+fn signing_member<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<SigningMaterial, D::Error> {
+    SigningMaterial::deserialize(deserializer)
+        .map_err(|e| serde::de::Error::custom(format_args!("{IN_SIGNING}{e}")))
+}
+
 /// serde_json's own messages quote input values and unknown keys, so a secret
 /// pasted into the wrong place would come back in the error. Keep what is wrong
 /// and where. Keep the full text only when this module wrote every part of it.
 fn bundle_json_error(error: serde_json::Error) -> Error {
-    let text = error.to_string();
+    let full = error.to_string();
+    let (member, text) = match full.strip_prefix(IN_SIGNING) {
+        Some(inner) => (" in `signing`", inner),
+        None => ("", full.as_str()),
+    };
     let ours = [
         // The name in these two is one of this module's own field names.
         "missing field `",
@@ -437,12 +460,12 @@ fn bundle_json_error(error: serde_json::Error) -> Error {
         .find(|kind| text.starts_with(kind))
         .unwrap_or("invalid JSON")
     };
-    // Errors inside the tagged `signing` object carry no position (line 0).
+    // Some errors carry no position (line 0).
     let place = match error.line() {
         0 => String::new(),
         line => format!(" at line {line} column {}", error.column()),
     };
-    Error::Parse(format!("malformed bundle JSON: {problem}{place}"))
+    Error::Parse(format!("malformed bundle JSON: {problem}{member}{place}"))
 }
 
 // ---------------------------------------------------------------------------
@@ -581,7 +604,7 @@ fn require_bounded_provisioned_by(value: &str) -> Result<()> {
         return Err(Error::InvalidInput(format!(
             "provisioned_by must match ^[a-z0-9-]{{1,32}}$ (a short lowercase slug — \
              \"spa\" | \"local-migration\" | \"external\" today, others may be added later), \
-             length {})",
+             length {}",
             value.chars().count()
         )));
     }
@@ -617,10 +640,8 @@ mod tests {
 
     const TEST_MNEMONIC: &str =
         "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-    // Deterministic CREATE2 Smart Account fixture used across the test suite —
-    // this crate has no CREATE2 helper (see the module doc), so tests supply a
-    // fixed placeholder rather than a real on-chain-queried address. Not a
-    // real Smart Account; just 20 arbitrary bytes in valid address shape.
+    // A fixed placeholder used across the test suite. Not a real Smart
+    // Account; just 20 arbitrary bytes in valid address shape.
     const TEST_SMART_ACCOUNT: &str = "0x1234567890AbcdEF1234567890aBcdef12345678";
 
     fn derive_test_bundle() -> DerivedBundleV1 {

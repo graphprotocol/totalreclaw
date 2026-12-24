@@ -14,17 +14,20 @@
 //! - [`fact_id`] — Fact ids on DataEdge V1 (bare) and V2 (`<sender>:<id>`)
 //! - [`fingerprint`] — Content fingerprint (HMAC-SHA256 with NFC normalization)
 //! - [`forget_guard`] — Write-time check that keeps auto-extraction from re-creating a fact the user forgot (internal#605)
+//! - [`forget_sweep`] — What else in the vault still holds a forgotten fact, and what a forget removes or rewrites (#934)
 //! - [`protobuf`] — Minimal protobuf encoder for fact payloads
 //! - [`reranker`] — BM25 + Cosine + RRF fusion reranker
 //! - [`debrief`] — Session debrief response parser
 //! - [`store`] — Store pipeline (pure computation: encrypt, index, encode)
 //! - [`search`] — Search pipeline (pure computation: trapdoors, parse, decrypt+rerank; feature: `managed`)
 //! - [`wallet`] — Ethereum wallet derivation (BIP-44 + Keccak256)
+//! - [`account_address`] — The Smart Account address of an owner (CREATE2)
 //! - [`userop`] — ERC-4337 v0.7 UserOp building + signing (feature: `managed`)
 //! - [`hotcache`] — Generic in-memory hot cache for semantic query dedup (no WASM binding)
 //! - [`consolidation`] — Store-time near-duplicate detection + supersede logic
 //! - [`import_gate`] — Import plan gate: import is Pro-only on the managed service (#911)
 //! - [`smart_import`] — Smart import profiling (prompt construction + response parsing)
+//! - [`local_file`] — Sealed local state files: one subkey per file role, bound to owner and version (#945)
 //! - [`memory_types`] — Memory Taxonomy v1 string-level constants + runtime guard
 //! - [`pii`] — PII / credential filter: allow | block | flag for candidate memories (PRD-04 DEP-4)
 //! - [`pin_intent`] — Natural-language pin/unpin intent classifier (kg-2 / F1 Pin UX 2.2.8)
@@ -37,6 +40,7 @@
 //! - [`write_gate`] — Store-time write gate: normalized exact match + cosine near-duplicate decision shared by every write path
 //! - [`kg_ffi`] — Shared JSON-in/JSON-out knowledge-graph marshalling helpers behind the WASM/PyO3 bindings
 
+pub mod account_address;
 pub mod blind;
 pub mod bundle;
 pub mod claims;
@@ -53,8 +57,10 @@ pub mod crypto;
 pub mod debrief;
 pub mod fingerprint;
 pub mod forget_guard;
+pub mod forget_sweep;
 pub mod hotcache;
 pub mod kg_ffi;
+pub mod local_file;
 pub mod lsh;
 pub mod memory_types;
 pub mod pii;

@@ -97,6 +97,9 @@
 // with no env or net token, so this file's scanner-clean posture is unchanged
 // (memory-runtime.ts already makes the same runtime import — see its l.68).
 // ---------------------------------------------------------------------------
+import { cutChecked } from '../forget/pii-check.js';
+import { RECALL_MARKS } from './recall-block.js';
+import type { TrForgetFn } from './forget-runtime.js';
 import {
   parseEntity,
   VALID_MEMORY_TYPES,
@@ -427,6 +430,7 @@ export function createMemorySearchTool(runtime: TrMemoryPluginRuntimeLike): Agen
         // TR's adapter is its own backend; we report provider:'totalreclaw'
         // so the agent's diagnostics attribute hits correctly.
         return jsonResult({
+          ...RECALL_MARKS,
           results,
           provider: 'totalreclaw',
           mode: 'builtin',
@@ -527,7 +531,7 @@ export function createMemoryGetTool(runtime: TrMemoryPluginRuntimeLike): AgentTo
           ...(from !== undefined ? { from } : {}),
           ...(lines !== undefined ? { lines } : {}),
         });
-        return jsonResult(result);
+        return jsonResult({ ...RECALL_MARKS, ...result });
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         return jsonResult({ path: relPath, text: '', disabled: true, error: msg });
@@ -606,8 +610,9 @@ export function createMemorySaveTool(store: TrMemorySaveFn): AgentToolLike {
       '"no, it is X now"), NEVER forget the old one: call this tool with ' +
       '`replaces=<old fact id>` (id from memory_search), or leave it to ' +
       'auto-extraction. Forgetting is only for when the user asks to forget. ' +
-      'For storing a NEW fact, prefer this tool over shelling out to `tr remember` ' +
-      '(it cannot be confused with GNU coreutils `tr`). Do NOT use this for ' +
+      'To store a NEW fact, use this tool. NEVER fall back to a shell command, ' +
+      'also not when this tool fails: tell the user the fact was not saved ' +
+      '(a bare `tr` command is GNU coreutils and stores nothing). Do NOT use this for ' +
       'background capture (that is automatic).',
     parameters: {
       type: 'object',
@@ -660,10 +665,15 @@ export function createMemorySaveTool(store: TrMemorySaveFn): AgentToolLike {
           description:
             'Id of a stored memory (from a possible_duplicate result or a memory_search result) that the new text corrects or updates. The new memory is stored and the old one is replaced.',
         },
+        allow_sensitive: {
+          type: 'boolean',
+          description:
+            'Only after a result with blocked="sensitive", and only once the user said yes in a new message.',
+        },
         confirm_token: {
           type: 'string',
           description:
-            'Only for a pinned memory named by replaces. The first call returns confirmation_required with a message and a confirm_token and changes nothing. Ask the user; only after they said yes, call again with the same arguments and this token.',
+            'For a pinned memory named by replaces, a text that restates something forgotten, or a blocked sensitive text. The first call returns confirmation_required with a message and a confirm_token and changes nothing. Ask the user; only after they said yes, call again with the same arguments and this token.',
         },
       },
       required: ['text'],
@@ -702,7 +712,7 @@ export function createMemorySaveTool(store: TrMemorySaveFn): AgentToolLike {
       if (scope) input.scope = scope;
 
       const reasoning = readStringParam(raw, 'reasoning');
-      if (reasoning) input.reasoning = reasoning.slice(0, 256);
+      if (reasoning) input.reasoning = cutChecked(reasoning, 256);
 
       const entitiesRaw = Array.isArray(raw.entities) ? raw.entities : [];
       const entities: ExtractedEntity[] = [];
@@ -721,6 +731,7 @@ export function createMemorySaveTool(store: TrMemorySaveFn): AgentToolLike {
       if (replaces) input.replaces = replaces;
       const confirmToken = readStringParam(raw, 'confirm_token');
       if (confirmToken) input.confirmToken = confirmToken;
+      if (raw.allow_sensitive === true || raw.allow_sensitive === 'true') input.allowSensitive = true;
 
       try {
         const result = await store(input);
@@ -732,12 +743,14 @@ export function createMemorySaveTool(store: TrMemorySaveFn): AgentToolLike {
             ? `Saved ${result.stored} memor${result.stored === 1 ? 'y' : 'ies'} to the encrypted vault.`
             : result.message ?? 'Nothing was written.';
         return jsonResult({
+          // The answer quotes a stored memory.
+          ...(result.details?.existing_text !== undefined ? RECALL_MARKS : {}),
           ok: result.ok,
           stored: result.stored,
           ...(result.action ? { action: result.action } : {}),
           ...(result.details ?? {}),
           ...(result.error ? { error: result.error } : {}),
-          message,
+          message: result.details?.sensitive_check ? `${message} ${String(result.details.sensitive_check)}` : message,
         });
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
@@ -856,6 +869,7 @@ async function executeCurate(
         op === 'pin' ? 'Pinned' : op === 'unpin' ? 'Unpinned' : op === 'retype' ? 'Retyped' : 'Re-scoped';
       message = `${verb} the memory${newId}.${partial}`;
     }
+    if (result.forgotten_check) message += ` ${result.forgotten_check}`;
     return jsonResult({ ...result, message });
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
@@ -1069,6 +1083,41 @@ export function createMemorySetScopeTool(curate: TrCurationFn): AgentToolLike {
       const raw = asParamsRecord(params);
       const newScope = readStringEnum(raw, 'scope', VALID_MEMORY_SCOPES) as MemoryScope | undefined;
       return executeCurate(curate, 'set_scope', params, newScope ? { newScope } : {});
+    },
+  };
+}
+
+/** memory_forget — remove one memory and every copy of it (#934). */
+export function createMemoryForgetTool(forget: TrForgetFn): AgentToolLike {
+  return {
+    name: 'memory_forget',
+    label: 'Memory Forget',
+    description:
+      'Forget ONE existing memory, only when the user asks for it. Removes that memory and its copies, ' +
+      'and cleans session summaries that repeat it. It cannot be undone. Look up the id with ' +
+      'memory_search first; never invent one. Report what the result says: show `user_note` to the user (and relay `next_step` when `similar`, `remaining` or `rewritten` is not empty), ' +
+      'and never claim something was forgotten when `complete` is not true. To CORRECT a memory use ' +
+      'memory_save with `replaces`, not this tool. Do not save a note about this request, and do not ' +
+      'repeat what was removed.',
+    parameters: {
+      type: 'object',
+      properties: {
+        memory_id: { type: 'string', description: 'The id of the memory to forget, from a memory_search result.' },
+        fact_id: { type: 'string', description: 'Back-compat alias for memory_id. Prefer memory_id.' },
+        confirm_token: {
+          type: 'string',
+          description: 'Only after confirmation_required: the token from that result, once the user said yes.',
+        },
+      },
+      required: ['memory_id'],
+      additionalProperties: false,
+    },
+    execute: async (_toolCallId, params) => {
+      const raw = asParamsRecord(params);
+      const id = resolveMemoryId(raw);
+      if (!id) return jsonResult({ deleted: false, error: 'memory_forget requires a "memory_id".' });
+      // The answer can quote stored memories.
+      return jsonResult({ ...RECALL_MARKS, ...(await forget(id, raw.confirm_token)) });
     },
   };
 }

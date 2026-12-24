@@ -1,42 +1,52 @@
 /**
- * Smart Account address derivation, shared by managed-mode startup
- * (`index.ts` `initSubgraphState`) and the pair flow's relay ack
- * (`tools/pair.ts`, totalreclaw-relay#79).
+ * The Smart Account address of the key on this computer, shared by managed-mode
+ * startup (`index.ts`) and the pair flow's relay ack (`tools/pair.ts`,
+ * totalreclaw-relay#79).
  *
- * The address is deterministic (CREATE2, byte-equal on every chain), but
- * computing it goes through the EntryPoint (`getSenderAddress`, an RPC
- * round-trip) — core has no CREATE2 helper, so this stays the single
- * client-side implementation rather than growing a second one.
+ * It is computed by core (CREATE2, the same on every chain): never looked up on
+ * the network, and never taken from typed text, a file or a server answer.
+ * Compare addresses without upper and lower case.
  */
-import { mnemonicToAccount } from 'viem/accounts';
-import { createPublicClient, http, type Address } from 'viem';
-import { baseSepolia } from 'viem/chains';
-import { toSimpleSmartAccount } from 'permissionless/accounts';
-import { entryPoint07Address } from 'viem/account-abstraction';
+import { mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
 
-/** Lowercased Smart Account address for `mnemonic`. Throws on RPC failure. */
+/** Lowercased Smart Account address of the account that `ownerAddress` owns. */
+export function accountAddressOf(ownerAddress: string): string {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const core = require('@totalreclaw/core') as typeof import('@totalreclaw/core');
+  return core.smartAccountAddress(ownerAddress);
+}
+
+/** Lowercased Smart Account address for `mnemonic`. */
 export async function deriveSmartAccountAddress(mnemonic: string): Promise<string> {
-  const entryPointAddr = (process.env.TOTALRECLAW_ENTRYPOINT_ADDRESS || entryPoint07Address) as Address;
-  const ownerAccount = mnemonicToAccount(mnemonic);
+  return accountAddressOf(mnemonicToAccount(mnemonic).address);
+}
 
-  // Smart Account address is deterministic via CREATE2 — use Base Sepolia for derivation
-  // (same address regardless of chain).
-  const publicClient = createPublicClient({
-    chain: baseSepolia,
-    transport: http(),
-  });
+/** Lowercased Smart Account address for the owner's private key (hex). */
+export function smartAccountAddressOfKey(privateKeyHex: string): string {
+  return accountAddressOf(privateKeyToAccount(`0x${privateKeyHex.replace(/^0x/, '')}`).address);
+}
 
-  const smartAccount = await toSimpleSmartAccount({
-    // @ts-ignore - viem/permissionless type intersection conflict
-    client: publicClient,
-    owner: ownerAccount,
-    entryPoint: {
-      address: entryPointAddr,
-      version: '0.7',
-    },
-  });
-
-  return smartAccount.address.toLowerCase();
+/**
+ * What `totalreclaw_status` and `totalreclaw_account` say when a credentials
+ * file names another account address than its key gives; `undefined` when it
+ * names the right one.
+ */
+export function fileAddressNote(fileAddress: string, ownerAddress: string, account: string): string | undefined {
+  const named = fileAddress.toLowerCase();
+  if (named === account.toLowerCase()) return undefined;
+  if (named === ownerAddress.toLowerCase()) {
+    // Some Hermes versions wrote this. An index that takes the owner from the
+    // record (DataEdge V1) holds what was saved with it under that address.
+    return (
+      "The credentials file names the signing key's own address as the account. " +
+      'TotalReclaw uses the account address of the key. Memories saved earlier under ' +
+      "the key's own address may not be shown."
+    );
+  }
+  return (
+    'The credentials file names another account address than its key gives. TotalReclaw uses the ' +
+    'address of the key; memories saved earlier under the other address are not shown.'
+  );
 }
 
 /**

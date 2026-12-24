@@ -235,8 +235,8 @@ This way the plugin **never writes the mnemonic to a persistent disk inside its 
 1. Read your existing `~/.totalreclaw/credentials.json`. Copy the JSON.
 2. Store it in your secret manager under whatever name you prefer (Railway: `TOTALRECLAW_EXTERNAL_CREDENTIALS_JSON`; AWS SM: secret id `totalreclaw/prod`; etc.).
 3. Update the deployment config to set `TOTALRECLAW_CREDENTIALS_PROVIDER=external` + the appropriate transport env var.
-4. Redeploy. The plugin will boot, find `credentialsProvider=external`, and load from the secret manager. Confirm via `tr status --json` (the userId + scope_address should match what was in your old `credentials.json`).
-5. Once you've confirmed external mode works, securely delete the on-disk file: `shred -u ~/.totalreclaw/credentials.json` (or `rm -P` on macOS).
+4. Redeploy. The plugin will boot, find `credentialsProvider=external`, and load from the secret manager. Confirm that a `memory_search` returns your memories.
+5. Once you've confirmed external mode works, and you have your own written copy of the recovery phrase as well as the secret manager's, securely delete the on-disk file: `shred -u ~/.totalreclaw/credentials.json` (or `rm -P` on macOS).
 
 Reversing the migration is symmetric — set `TOTALRECLAW_CREDENTIALS_PROVIDER=file` (or just unset the env var; `file` is the default) and write the JSON back to `~/.totalreclaw/credentials.json` with mode `0600`.
 

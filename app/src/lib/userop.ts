@@ -56,6 +56,42 @@ export interface SubmitResult {
 const DUMMY_SIGNATURE =
   "0xfffffffffffffffffffffffffffffff0000000000000000000000000000000007aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1c";
 
+const SPONSOR_FIELDS = [
+  "callGasLimit",
+  "verificationGasLimit",
+  "preVerificationGas",
+  "maxFeePerGas",
+  "maxPriorityFeePerGas",
+  "paymaster",
+  "paymasterData",
+  "paymasterVerificationGasLimit",
+  "paymasterPostOpGasLimit",
+] as const;
+
+/** A 20-byte address. All zeros means "no paymaster" to the EntryPoint. */
+const PAYMASTER_ADDRESS = /^0x(?!0{40})[0-9a-fA-F]{40}$/;
+const HEX_NUMBER = /^0x[0-9a-fA-F]{1,64}$/;
+const HEX_BYTES = /^0x(?:[0-9a-fA-F]{2})*$/;
+const NUMBER_FIELDS = [
+  "callGasLimit",
+  "verificationGasLimit",
+  "preVerificationGas",
+  "maxFeePerGas",
+  "maxPriorityFeePerGas",
+  "paymasterVerificationGasLimit",
+  "paymasterPostOpGasLimit",
+] as const;
+const NOT_SPONSORED = "The relay did not sponsor this write. Nothing was signed.";
+
+/** A nonce answer must be a hex value of nonce key 0 (below 2^64). Empty means 0. */
+function checkedNonce(answer: unknown): string {
+  const nonce = !answer || answer === "0x" ? "0x0" : answer;
+  if (typeof nonce !== "string" || !/^0x[0-9a-fA-F]{1,64}$/.test(nonce) || BigInt(nonce) >= 1n << 64n) {
+    throw new Error("The account nonce is not usable. Nothing was signed.");
+  }
+  return nonce;
+}
+
 const RECEIPT_POLL_ATTEMPTS = 60;
 const RECEIPT_POLL_INTERVAL_MS = 2000;
 
@@ -102,7 +138,7 @@ export async function submitUserOp(
   }
 
   // 4. Nonce (node read via relay).
-  const nonce = await getNonce(ctx.keys, entryPoint, sender);
+  const nonce = checkedNonce(await getNonce(ctx.keys, entryPoint, sender));
 
   // 5. Unsigned op (v0.7, camelCase for the Rust serde in hashUserOp).
   const unsignedOp: Record<string, unknown> = {
@@ -132,7 +168,26 @@ export async function submitUserOp(
 
   // 7. Paymaster sponsorship (fills gas limits + paymaster fields).
   const sponsor = await sponsorUserOperation(ctx.keys, unsignedOp, entryPoint);
-  Object.assign(unsignedOp, sponsor);
+  // The client signs only the call that it built itself: nothing but these
+  // fields of the answer goes into the op.
+  for (const field of SPONSOR_FIELDS) {
+    const value = sponsor?.[field];
+    if (value != null) unsignedOp[field] = value;
+  }
+  if (typeof unsignedOp.paymaster !== "string" || !PAYMASTER_ADDRESS.test(unsignedOp.paymaster)) {
+    throw new Error(NOT_SPONSORED);
+  }
+  // The finished operation is checked: a gas price or estimate value stays in it
+  // when the sponsor answer does not set that field.
+  for (const field of NUMBER_FIELDS) {
+    const value = unsignedOp[field];
+    // The two paymaster limits are absent until a sponsor answer sets them.
+    if (value === undefined && field.startsWith("paymaster")) continue;
+    // EntryPoint v0.7 packs gas and fee values in 128 bits.
+    if (typeof value !== "string" || !HEX_NUMBER.test(value) || BigInt(value) >= 1n << 128n) throw new Error(NOT_SPONSORED);
+  }
+  const data = unsignedOp.paymasterData;
+  if (data !== undefined && (typeof data !== "string" || !HEX_BYTES.test(data))) throw new Error(NOT_SPONSORED);
 
   // 8. Hash (WASM) → sign (withMasterKey → WASM signUserOp) → attach.
   const hashHex = core.hashUserOp(JSON.stringify(unsignedOp), entryPoint, BigInt(ctx.chainId));

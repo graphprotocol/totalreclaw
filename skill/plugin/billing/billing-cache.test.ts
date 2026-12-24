@@ -24,7 +24,7 @@ process.env.HOME = TEST_HOME;
 
 // Dynamic imports AFTER HOME override so CONFIG.billingCachePath picks up
 // the test location. Node ESM caches by URL; these are the first imports.
-const { readBillingCache, writeBillingCache, BILLING_CACHE_PATH, BILLING_CACHE_TTL } =
+const { readBillingCache, writeBillingCache, billingAnswerThisMonth, markAllowanceUsedUp, BILLING_CACHE_PATH, BILLING_CACHE_TTL } =
   await import('./billing-cache.js');
 const { CONFIG, __resetChainIdOverrideForTests, __resetDataEdgeAddressOverrideForTests } =
   await import('../config.js');
@@ -453,6 +453,54 @@ function resetCache(): void {
     resolveRecallTopK(undefined, readBillingCache()) === 12,
     'recall top-k: relay value read back from the on-disk cache',
   );
+}
+
+// ---------------------------------------------------------------------------
+// An answer without a valid routing pair and the saved pair (#953)
+// ---------------------------------------------------------------------------
+
+{
+  const { setBillingCacheReadOnly, resetBillingCacheReadOnlyForTests } = await import('./billing-cache.js');
+  const saved = { tier: 'free', free_writes_used: 0, free_writes_limit: 250, chain_id: 100, data_edge_address: STAGING_DATA_EDGE };
+  const noRouting: BillingCache = { tier: 'free', free_writes_used: 1, free_writes_limit: 250, checked_at: Date.now() };
+  const reset = () => {
+    resetCache();
+    __resetChainIdOverrideForTests();
+    __resetDataEdgeAddressOverrideForTests();
+    fs.mkdirSync(path.dirname(BILLING_CACHE_PATH), { recursive: true });
+    fs.writeFileSync(BILLING_CACHE_PATH, JSON.stringify({ ...saved, checked_at: Date.now() - 30 * BILLING_CACHE_TTL }));
+  };
+
+  reset();
+  writeBillingCache(noRouting);
+  const after = JSON.parse(fs.readFileSync(BILLING_CACHE_PATH, 'utf-8'));
+  assert(after.data_edge_address === STAGING_DATA_EDGE && after.chain_id === 100, 'the saved pair is kept whatever its age');
+  assert(getSubgraphConfig().dataEdgeAddress === STAGING_DATA_EDGE, 'and applied');
+
+  reset();
+  setBillingCacheReadOnly();
+  writeBillingCache(noRouting);
+  resetBillingCacheReadOnlyForTests();
+  assert(getSubgraphConfig().dataEdgeAddress === WASM_DEFAULT_DATA_EDGE, 'read-only: the pair of the shared cache is not borrowed');
+}
+
+// ---------------------------------------------------------------------------
+// An old answer of this month still says whether the allowance is used up (#929)
+// ---------------------------------------------------------------------------
+
+{
+  const startOfMonth = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1)).getTime();
+  const answer = (checked_at: number) => ({ tier: 'free', free_writes_used: 250, free_writes_limit: 250, checked_at });
+  writeBillingCache(answer(startOfMonth));
+  assertEq(billingAnswerThisMonth()?.free_writes_used, 250, 'this month: read at any age');
+  writeBillingCache(answer(startOfMonth - 1));
+  assertEq(billingAnswerThisMonth(), null, 'last month: not read');
+}
+
+{
+  writeBillingCache({ tier: 'free', free_writes_used: 10, free_writes_limit: 250, checked_at: Date.now() });
+  markAllowanceUsedUp();
+  assertEq([readBillingCache(), billingAnswerThisMonth()?.free_writes_used], [null, 250], 'a refusal: the answer is stale, and says used up');
 }
 
 // ---------------------------------------------------------------------------

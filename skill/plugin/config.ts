@@ -220,6 +220,8 @@ export const CONFIG = {
   // 3.2.0 onboarding state file — separate from credentials.json so it
   // never contains secrets. Loaded on every plugin init + on every
   // before_tool_call gate check.
+  // The state folder of the other TotalReclaw clients; import does not read it.
+  otherClientStateDir: process.env.TOTALRECLAW_STATE_DIR?.trim() ?? '',
   onboardingStatePath: process.env.TOTALRECLAW_STATE_PATH || path.join(home, '.totalreclaw', 'state.json'),
   // 3.3.0 QR-pairing session store. Separate file from both credentials.json
   // and state.json so the session-store module does not have to touch either
@@ -261,7 +263,7 @@ export const CONFIG = {
   // TOTALRECLAW_RPC_URL (undocumented; internal knobs).
   //
   // Reads the runtime override set from the relay's authoritative chain_id
-  // (syncChainIdFromBilling). Falls back to 100 (Gnosis) pre-billing-lookup —
+  // (applyBillingRouting). Falls back to 100 (Gnosis) pre-billing-lookup —
   // after ops-1 both tiers are on Gnosis, so 84532 is never the default (#402).
   // Must be a getter, not a literal — a literal would freeze UserOps to the
   // wrong chainId and fail signature validation at the bundler.
@@ -422,6 +424,16 @@ export const CONFIG = {
   embedderBundleUrlTemplate: process.env.TOTALRECLAW_EMBEDDER_BUNDLE_URL || '',
   embedderManifestUrlTemplate: process.env.TOTALRECLAW_EMBEDDER_MANIFEST_URL || '',
 } as const;
+
+/** OpenClaw's state folder and workspace override, from the variables it honours. */
+export function openclawDirs(): { stateDir: string; workspaceDir?: string } {
+  const profile = process.env.OPENCLAW_PROFILE?.trim();
+  const suffix = profile && profile.toLowerCase() !== 'default' ? `-${profile}` : '';
+  return {
+    stateDir: process.env.OPENCLAW_STATE_DIR?.trim() || path.join(home, `.openclaw${suffix}`),
+    workspaceDir: process.env.OPENCLAW_WORKSPACE_DIR?.trim() || undefined,
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Server-side tuning resolution

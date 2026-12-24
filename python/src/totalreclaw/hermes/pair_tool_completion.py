@@ -75,9 +75,32 @@ def complete_pairing(
     The id is used only for log-line correlation — callers don't need
     the same shape on both paths.
     """
+    from .auto_migrate import (
+        abort_credentials_replace,
+        credentials_file_holds_account,
+        finish_credentials_replace,
+        preserve_credentials_before_replace,
+        stored_text_for,
+    )
+
+    from ..credential_provider import PAIRING_LOCK_WAIT_S, credentials_lock
+
     sid_frag = _session_id_fragment(session)
     try:
-        state.configure(phrase)
+        phrase = stored_text_for(phrase)
+        with credentials_lock(wait_s=PAIRING_LOCK_WAIT_S):
+            # This path has no replace mode (pair_tool refuses it), but a stored
+            # account can appear after the session was opened. Keep it first.
+            if credentials_file_holds_account():
+                kept = preserve_credentials_before_replace()
+                try:
+                    state.configure(phrase, require_save=True)
+                except Exception:
+                    abort_credentials_replace(kept)
+                    raise
+                finish_credentials_replace(kept)
+            else:
+                state.configure(phrase, require_save=True)
         client = state.get_client()
         eoa = client.eoa_address if client else None
         logger.info(
@@ -111,11 +134,11 @@ def complete_pairing(
         return CompletePairingResult(state="active", account_id=eoa)
     except Exception as err:  # pragma: no cover — defensive
         logger.error(
-            "pair-tool: complete_pairing failed for session %s…: %r",
+            "pair-tool: complete_pairing failed for session %s…: %s",
             sid_frag,
-            err,
+            type(err).__name__,
         )
-        return CompletePairingResult(state="error", error=str(err))
+        return CompletePairingResult(state="error", error=type(err).__name__)
     finally:
         # Best-effort phrase zeroization.
         phrase = ""  # noqa: F841

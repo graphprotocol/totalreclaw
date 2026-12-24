@@ -31,18 +31,23 @@ from .crypto import (
     derive_keys_from_mnemonic,
     derive_lsh_seed,
     compute_auth_key_hash,
+    decrypt,
     DerivedKeys,
 )
 from .lsh import LSHHasher
+from .phrase_account import account_from_phrase, phrase_problem
 from .relay import (
     RelayClient,
     BillingStatus,
+    RelayReadBlocked,
     RelayWriteQuotaExceeded,
     _default_relay_url,
     _client_header_value,
 )
 from .reranker import RerankerResult
 from .forget_guard import ForgetLedger
+from .tuning_loop import remove_decision_rows
+from .local_files import LocalVault
 from .operations import (
     ForgetResult,
     WalletContext,
@@ -55,7 +60,9 @@ from .operations import (
     pin_fact,
     unpin_fact,
     get_fact_pin_status,
+    get_fact_source,
     get_fact_state,
+    fact_removed,
     find_existing_content_fps,
     fetch_recent_facts as _fetch_recent_facts,
     # internal#448 — byte-capped batching + halve-on-simfail hoisted into the
@@ -65,11 +72,15 @@ from .operations import (
     MAX_BATCH_GROUP_COUNT,
 )
 from .retype_setscope import execute_retype, execute_set_scope
-from .write_gate import ledger_for, update_view, view_cache_for
+from .forget_op import forget_memory
+from .write_gate import ledger_for, register_writes, store_unblocked, update_view, view_cache_for
 from .userop import DATA_EDGE_ADDRESS as _PROD_DATA_EDGE_ADDRESS_DEFAULT
 from .userop import (
+    _is_shutdown_error,
     NothingSentError,
     UserOpAmbiguousError,
+    UserOpDroppedError,
+    UserOpRevertedError,
     DataEdgeOverrideInUse,
     register_data_edge_refresher,
     resolve_op_fate,
@@ -204,6 +215,15 @@ class BundleDataEdgeUnresolvedError(RuntimeError):
     """
 
 
+def _drop_copy_note(client, fact_id: str) -> None:
+    """Before a rewrite removes ``fact_id``: a replacement must not reuse it,
+    also while the vault still shows it (#887)."""
+    try:
+        ledger_for(client).drop_copy(_fact_ids.own_payload_id(client._wallet_address, fact_id))
+    except ValueError:  # not this account's id: the rewrite refuses it
+        pass
+
+
 def _ledger_rename(client, fact_id: str, result, pinned) -> None:
     """Keep the store-time write gate's ledger in step with a rewrite
     (pin / unpin / retype / set_scope tombstone ``fact_id`` and write a new
@@ -224,9 +244,7 @@ def _get_eoa_account(mnemonic: str):
     Returns the full ``LocalAccount`` so callers can access both address and
     private key.
     """
-    from eth_account import Account
-    Account.enable_unaudited_hdwallet_features()
-    return Account.from_mnemonic(mnemonic.strip(), account_path="m/44'/60'/0'/0/0")
+    return account_from_phrase(mnemonic.strip())
 
 
 def _get_eoa_address(mnemonic: str) -> str:
@@ -499,8 +517,17 @@ class BatchStoreError(RuntimeError):
         *,
         unsent: Optional[list[int]] = None,
         maybe_ops: Optional[list[dict]] = None,
+        not_stored: Optional[list[int]] = None,
+        refused: Optional[list[int]] = None,
     ):
         super().__init__(message)
+        #: Positions whose group failed with proof that nothing was stored
+        #: (the op reverted or was dropped). Unlike ``unsent``, sending again
+        #: counts as a try (#1063).
+        self.not_stored: list[int] = list(not_stored or [])
+        #: The part of ``unsent`` where every build of the group was refused:
+        #: the cause can be one of its facts, not the account or the network.
+        self.refused: list[int] = list(refused or [])
         self.batch_results: list[Optional[str]] = list(batch_results)
         self.unsent: list[int] = list(unsent or [])
         self.maybe_ops: list[dict] = [dict(m) for m in (maybe_ops or [])]
@@ -594,6 +621,10 @@ class TotalReclaw:
                     pass
             raise ValueError("recovery_phrase is required")
         self._mnemonic = resolved_mnemonic.strip()
+        # #926: a wrong checksum, or a form the EOA library cannot read.
+        problem = phrase_problem(self._mnemonic)
+        if problem:
+            raise ValueError(problem)
         self._keys = derive_keys_from_mnemonic(self._mnemonic)
         self._lsh_seed = derive_lsh_seed(self._mnemonic, self._keys.salt)
         self._lsh_hasher: Optional[LSHHasher] = None
@@ -1316,7 +1347,7 @@ class TotalReclaw:
         ledger so the write gate lets them be stored again."""
         led = ledger_for(self)
         for fact_id in fact_ids:
-            led.forget(fact_id)
+            led.lost(fact_id)
 
     async def settle_pending_writes(
         self, *, profile: str = "background", deadline_s: Optional[float] = None
@@ -1440,10 +1471,14 @@ class TotalReclaw:
             (Hermes)". ``None`` (default) → resolved from
             ``TOTALRECLAW_AGENT_NAME``; unset there too → key omitted
             (behaves exactly as before).
-        confirm : {"accept", "receipt"}
+        confirm : {"accept", "receipt", "executed"}
             ``"accept"`` (default) returns when the bundler accepts the op;
             the next write resolves it by hash first. ``"receipt"`` waits for
-            this write's own fate (interactive tools, #646/#650).
+            this write's own fate (interactive tools, #646/#650). It still
+            returns the id if the op is pending at the deadline.
+            ``"executed"`` returns only once the op executed, and raises
+            :class:`~totalreclaw.userop.UserOpAmbiguousError` otherwise. Use it
+            before removing a fact this one replaces (#887).
         profile : {"interactive", "background"}
             Deadline profile (see ``userop.PROFILES``).
         deadline_s : float, optional
@@ -1458,6 +1493,10 @@ class TotalReclaw:
         lsh = self._get_lsh_hasher() if embedding else None
         if on_lost is None:
             on_lost = self._release_lost_writes
+        write = register_writes(ledger_for(self), [{
+            "text": text, "fact_type": fact_type, "provenance": provenance,
+            "extra_metadata": extra_metadata, "reasoning": reasoning, "entities": entities,
+        }])[0]
         return await store_fact(
             text=text,
             wallet=self._wallet_context(chain_id),
@@ -1480,6 +1519,8 @@ class TotalReclaw:
             profile=profile,
             deadline_s=deadline_s,
             on_lost=on_lost,
+            on_blob=ledger_for(self).record_blob,
+            write_id=write["_write_id"],
         )
 
     async def remember_batch(
@@ -1578,17 +1619,32 @@ class TotalReclaw:
         """
         if not facts:
             raise ValueError("remember_batch requires at least one fact")
-        await self._ensure_address()
-        await self._ensure_registered()
-        chain_id = await self._ensure_chain_id()
-        # LSH is needed iff at least one fact carries an embedding. One hasher
-        # is shared across every group (store_fact_batch only uses it for the
-        # facts in a group that actually carry an embedding).
-        needs_lsh = any(
-            isinstance(f, dict) and f.get("embedding") for f in facts
-        )
-        lsh = self._get_lsh_hasher() if needs_lsh else None
-        wallet = self._wallet_context(chain_id)
+        # Before the first await: the callers screened these facts just now.
+        if all(isinstance(f, dict) for f in facts):  # else refused below
+            facts = register_writes(ledger_for(self), facts)
+        try:
+            await self._ensure_address()
+            await self._ensure_registered()
+            chain_id = await self._ensure_chain_id()
+            # LSH is needed iff at least one fact carries an embedding. One
+            # hasher is shared across every group (store_fact_batch only uses
+            # it for the facts in a group that actually carry an embedding).
+            needs_lsh = any(
+                isinstance(f, dict) and f.get("embedding") for f in facts
+            )
+            lsh = self._get_lsh_hasher() if needs_lsh else None
+            wallet = self._wallet_context(chain_id)
+        except (RelayWriteQuotaExceeded, RelayReadBlocked):
+            raise  # callers act on these types
+        except Exception as e:
+            if _is_shutdown_error(e):
+                raise
+            # No group was started: every fact is safe to send again.
+            raise BatchStoreError(
+                f"remember_batch: nothing was sent: {e}",
+                [None] * len(facts),
+                unsent=list(range(len(facts))),
+            ) from e
 
         # #747/#751: which input facts landed, and the first write-quota refusal.
         # The adaptive helper reduces failures to strings, and a group can be
@@ -1601,13 +1657,21 @@ class TotalReclaw:
         # sent but whose fate is unknown ("maybe stored").
         unsent: list[int] = []
         maybe_ops: list[dict] = []
+        not_stored: list[int] = []
+        refused: list[int] = []
         if on_lost is None:
             on_lost = self._release_lost_writes
 
         async def _store_group(group: list[dict]) -> list[str]:
+            # A group is sent again in halves: only the last attempt says what
+            # is known about a fact, so an older proof does not count.
+            mine = {position[id(f)] for f in group if id(f) in position}
+            unsent[:] = [i for i in unsent if i not in mine]
+            not_stored[:] = [i for i in not_stored if i not in mine]
+            refused[:] = [i for i in refused if i not in mine]
             try:
-                group_ids = await store_fact_batch(
-                    facts=group,
+                stored, group_ids = await store_unblocked(ledger_for(self), group, lambda g: store_fact_batch(
+                    facts=g,
                     wallet=wallet,
                     relay=self._relay,
                     lsh_hasher=lsh,
@@ -1616,7 +1680,8 @@ class TotalReclaw:
                     profile=profile,
                     deadline_s=deadline_s,
                     on_lost=on_lost,
-                )
+                    on_blob=ledger_for(self).record_blob,
+                ))
             except RelayWriteQuotaExceeded as e:
                 quota_refusals.append(e)
                 raise
@@ -1630,7 +1695,15 @@ class TotalReclaw:
                     "indices": [position[id(f)] for f in group if id(f) in position],
                 })
                 raise
-            for fact, fact_id in zip(group, group_ids):
+            except Exception as e:
+                mine_now = [position[id(f)] for f in group if id(f) in position]
+                if getattr(e, "nothing_sent", False) is True:
+                    unsent.extend(mine_now)  # every build was refused
+                    refused.extend(mine_now)
+                elif isinstance(e, (UserOpDroppedError, UserOpRevertedError)):
+                    not_stored.extend(position[id(f)] for f in group if id(f) in position)
+                raise
+            for fact, fact_id in zip(stored, group_ids):
                 if id(fact) in position:
                     stored_at[position[id(fact)]] = fact_id
             return group_ids
@@ -1654,6 +1727,8 @@ class TotalReclaw:
                 results,
                 unsent=sorted(set(unsent)),
                 maybe_ops=maybe_ops,
+                not_stored=sorted(set(not_stored)),
+                refused=sorted(set(refused)),
             )
         return BatchIds(ids, results)
 
@@ -1706,6 +1781,11 @@ class TotalReclaw:
                 update_view(self, items)
         except Exception:  # noqa: BLE001 - never fail a recall over the cache
             pass
+
+    @property
+    def local_vault(self) -> LocalVault:
+        """What seals this account's local state files (#945)."""
+        return LocalVault(eoa=self._eoa_address, key=self._keys.encryption_key)
 
     @property
     def forget_ledger(self) -> ForgetLedger:
@@ -1779,6 +1859,9 @@ class TotalReclaw:
             snapshot = await fetch_fact_plaintext(
                 fact_id, self._wallet_address, self._relay, self._keys
             )
+        # From here the fact may disappear, also while the vault still shows
+        # it: a replacement must not reuse it (#887).
+        ledger_for(self).drop_copy(fact_id)
         outcome = await forget_fact(
             fact_id,
             self._wallet_address,
@@ -1804,10 +1887,23 @@ class TotalReclaw:
             # it indexes the tombstone; the ledger knows it is gone.
             ledger_for(self).forget(fact_id)
             view_cache_for(self).forget(fact_id)
+        if success and suppress_reextraction:
+            # The local decision log can hold this memory, encrypted (#1020).
+            unopened = await asyncio.to_thread(
+                remove_decision_rows,
+                [fact_id],
+                self._wallet_address,
+                snapshot["text"] if snapshot else None,
+                lambda enc: decrypt(enc, self._keys.encryption_key),
+            )
+            if unopened:
+                logger.warning("forget: %d decision log rows could not be opened and stay", unopened)
         if success and snapshot:
             try:
-                self.forget_ledger.record(
-                    fact_id, snapshot["text"], snapshot.get("embedding")
+                # In a thread: there it can wait for another process's lock.
+                await asyncio.to_thread(
+                    self.forget_ledger.record,
+                    fact_id, snapshot["text"], snapshot.get("embedding"),
                 )
             except Exception as e:  # never fail a forget over the ledger
                 logger.warning("forget ledger: record failed: %s", type(e).__name__)
@@ -1819,6 +1915,19 @@ class TotalReclaw:
         if snapshot and "pinned" in snapshot:
             result["pinned"] = bool(snapshot["pinned"])
         return result
+
+    async def complete_forget(
+        self,
+        fact_id: str,
+        *,
+        confirm_pinned: Optional[Callable[[str], Optional[dict]]] = None,
+    ) -> dict:
+        """The forget the user asks for (#934): the memory, its exact copies
+        and the parts of session summaries that state it, in one batch. The
+        result says what is left. See :mod:`totalreclaw.forget_op`.
+
+        :meth:`forget` removes one row and is for internal replacements."""
+        return await forget_memory(self, fact_id, confirm_pinned=confirm_pinned)
 
     async def pin_fact(
         self, fact_id: str, *, profile: str = "background", deadline_s: Optional[float] = None
@@ -1839,6 +1948,7 @@ class TotalReclaw:
         await self._ensure_address()
         await self._ensure_registered()
         chain_id = await self._ensure_chain_id()
+        _drop_copy_note(self, fact_id)
         result = await pin_fact(
             fact_id=fact_id,
             keys=self._keys,
@@ -1851,6 +1961,7 @@ class TotalReclaw:
             data_edge_address=self._data_edge_address,
             profile=profile,
             deadline_s=deadline_s,
+            recent=ledger_for(self),
         )
         _ledger_rename(self, fact_id, result, pinned=True)
         return result
@@ -1866,6 +1977,7 @@ class TotalReclaw:
         await self._ensure_address()
         await self._ensure_registered()
         chain_id = await self._ensure_chain_id()
+        _drop_copy_note(self, fact_id)
         result = await unpin_fact(
             fact_id=fact_id,
             keys=self._keys,
@@ -1878,6 +1990,7 @@ class TotalReclaw:
             data_edge_address=self._data_edge_address,
             profile=profile,
             deadline_s=deadline_s,
+            recent=ledger_for(self),
         )
         _ledger_rename(self, fact_id, result, pinned=False)
         return result
@@ -1896,6 +2009,27 @@ class TotalReclaw:
             owner=self._wallet_address,
             relay=self._relay,
         )
+
+    async def get_fact_source(self, fact_id: str) -> str:
+        """Where the stored fact ``fact_id`` comes from (internal#928).
+
+        Delegates to :func:`totalreclaw.operations.get_fact_source`.
+        Raises when the source cannot be read -- callers fail closed.
+        """
+        await self._ensure_address()
+        await self._ensure_registered()
+        return await get_fact_source(
+            fact_id=fact_id,
+            keys=self._keys,
+            owner=self._wallet_address,
+            relay=self._relay,
+        )
+
+    async def fact_removed(self, fact_id: str) -> bool:
+        """See :func:`totalreclaw.operations.fact_removed`."""
+        await self._ensure_address()
+        await self._ensure_registered()
+        return await fact_removed(fact_id, self._wallet_address, self._relay)
 
     async def get_fact_state(self, fact_id: str) -> dict:
         """``{"active", "pinned"}`` of ``fact_id`` (see
@@ -1930,6 +2064,7 @@ class TotalReclaw:
         await self._ensure_address()
         await self._ensure_registered()
         chain_id = await self._ensure_chain_id()
+        _drop_copy_note(self, fact_id)
         result = await execute_retype(
             fact_id=fact_id,
             new_type=new_type,
@@ -1943,6 +2078,7 @@ class TotalReclaw:
             data_edge_address=self._data_edge_address,
             profile=profile,
             deadline_s=deadline_s,
+            recent=ledger_for(self),
         )
         _ledger_rename(self, fact_id, result, pinned=None)
         return result
@@ -1959,6 +2095,7 @@ class TotalReclaw:
         await self._ensure_address()
         await self._ensure_registered()
         chain_id = await self._ensure_chain_id()
+        _drop_copy_note(self, fact_id)
         result = await execute_set_scope(
             fact_id=fact_id,
             new_scope=new_scope,
@@ -1972,6 +2109,7 @@ class TotalReclaw:
             data_edge_address=self._data_edge_address,
             profile=profile,
             deadline_s=deadline_s,
+            recent=ledger_for(self),
         )
         _ledger_rename(self, fact_id, result, pinned=None)
         return result

@@ -520,55 +520,72 @@ async def _drive_full_pair_session(
     paired_client = None
 
     # 3. Wait for the encrypted-phrase forward, decrypt, persist.
+    # Both handlers run on a thread: on the event loop a busy credentials lock
+    # is waited for only 0.1 s, and a start that holds it would fail the pairing.
     async def _complete_pairing(phrase: str) -> dict:
+        return await asyncio.to_thread(_complete_pairing_sync, phrase)
+
+    def _complete_pairing_sync(phrase: str) -> dict:
         nonlocal paired_client
         # Local import to avoid pulling agent + client modules into
         # spawn-time path.
         from totalreclaw.agent.state import AgentState
+        from totalreclaw.credential_provider import (
+            PAIRING_LOCK_WAIT_S,
+            credentials_lock,
+        )
+        from totalreclaw.hermes.auto_migrate import (
+            credentials_file_holds_account,
+            stored_text_for,
+        )
 
-        kept = None
-        if replace:
-            # Only reached once the user confirmed the replacement on the
-            # pairing page (await_phrase_upload checks first). Outside the
-            # try: if the outgoing credentials cannot be kept, raise so the
-            # relay is nacked and nothing is overwritten.
-            from totalreclaw.hermes.auto_migrate import (
-                preserve_credentials_before_replace,
-            )
-
-            kept = preserve_credentials_before_replace()
-
-        state = AgentState()
-        try:
-            state.configure(phrase, require_save=True) if replace else state.configure(phrase)
-            if replace:
+        phrase = stored_text_for(phrase)
+        with credentials_lock(wait_s=PAIRING_LOCK_WAIT_S):
+            kept = None
+            # A replace session is here only after the user confirmed on the
+            # pairing page (await_phrase_upload checks first). A stored account
+            # that appeared later is kept too.
+            replacing = replace or credentials_file_holds_account()
+            if replacing:
+                # Outside the try: if the outgoing credentials cannot be kept,
+                # raise so the relay is nacked and nothing is overwritten.
                 from totalreclaw.hermes.auto_migrate import (
-                    finish_credentials_replace,
+                    preserve_credentials_before_replace,
                 )
 
-                finish_credentials_replace(kept)
-            client = state.get_client()
-            eoa = client.eoa_address if client else None
-            logger.info(
-                "pair.sidecar: state.configure ok token=%s… eoa=%s",
-                token_tag,
-                eoa or "unknown",
-            )
-            paired_client = client
-            return {"state": "active", "account_id": eoa}
-        except Exception as err:
-            if replace:
-                from totalreclaw.hermes.auto_migrate import (
-                    abort_credentials_replace,
-                )
+                kept = preserve_credentials_before_replace()
 
-                abort_credentials_replace(kept)
-            logger.error(
-                "pair.sidecar: state.configure failed token=%s… err=%r",
-                token_tag,
-                err,
-            )
-            return {"state": "error", "error": str(err)}
+            state = AgentState()
+            try:
+                state.configure(phrase, require_save=True)
+                if replacing:
+                    from totalreclaw.hermes.auto_migrate import (
+                        finish_credentials_replace,
+                    )
+
+                    finish_credentials_replace(kept)
+                client = state.get_client()
+                eoa = client.eoa_address if client else None
+                logger.info(
+                    "pair.sidecar: state.configure ok token=%s… eoa=%s",
+                    token_tag,
+                    eoa or "unknown",
+                )
+                paired_client = client
+                return {"state": "active", "account_id": eoa}
+            except Exception as err:
+                if replacing:
+                    from totalreclaw.hermes.auto_migrate import (
+                        abort_credentials_replace,
+                    )
+
+                    abort_credentials_replace(kept)
+                logger.error(
+                    "pair.sidecar: state.configure failed token=%s… err=%s",
+                    token_tag,
+                    type(err).__name__,
+                )
+                return {"state": "error", "error": str(err)}
 
     # Option E Phase 2 / #581 (P2-10). Sibling of _complete_pairing above,
     # for payload_type == "derived-bundle-v1". Not registered here: per
@@ -579,92 +596,102 @@ async def _drive_full_pair_session(
     # never persist a bundle that did not validate, and this handler only
     # ever sees ones that did.
     async def _complete_pairing_bundle(bundle) -> dict:
+        return await asyncio.to_thread(_complete_pairing_bundle_sync, bundle)
+
+    def _complete_pairing_bundle_sync(bundle) -> dict:
         # Local imports — same rationale as _complete_pairing above.
         from totalreclaw import credentials_wrap
         from totalreclaw.agent.state import AgentState
-        from totalreclaw.credential_provider import get_credential_provider
+        from totalreclaw.credential_provider import (
+            PAIRING_LOCK_WAIT_S,
+            credentials_lock,
+            get_credential_provider,
+        )
         from totalreclaw.hermes.auto_migrate import (
             bundle_secret_subtree_json,
             abort_credentials_replace,
+            credentials_file_holds_account,
             finish_credentials_replace,
             preserve_credentials_before_replace,
             v2_credentials_dict,
         )
 
-        kept = None
-        if replace:
-            # Same as the phrase path: keep the outgoing credentials first,
-            # or fail the pairing without touching them.
-            kept = preserve_credentials_before_replace()
+        with credentials_lock(wait_s=PAIRING_LOCK_WAIT_S):
+            kept = None
+            replacing = replace or credentials_file_holds_account()
+            if replacing:
+                # Same as the phrase path: keep the outgoing credentials first,
+                # or fail the pairing without touching them.
+                kept = preserve_credentials_before_replace()
 
-        try:
-            # Defensive check beyond parse_bundle_v1's own validation
-            # (address/private-key match, signing.kind consistency, ...):
-            # account.chain_id must match what THIS host expects — single-
-            # chain Gnosis policy. parse_bundle_v1 deliberately does not
-            # enforce this (a client MAY warn rather than fail per §4.7,
-            # to keep self-hosted forks working) but pair completion is a
-            # managed-mode-only flow, so this host can be strict.
-            if bundle.account.chain_id != 100:
-                raise ValueError(
-                    f"pair completion: unexpected chain_id "
-                    f"{bundle.account.chain_id} (expected 100 — "
-                    f"single-chain Gnosis policy)"
-                )
-
-            if bundle.account.smart_account.strip().lower() == bundle.signing.address.strip().lower():
-                # internal#679: core accepts smart_account == EOA; the EOA has
-                # no code, so a bundle carrying it must never be persisted.
-                raise ValueError(
-                    "pair completion: bundle account.smart_account equals the owner EOA"
-                )
-
-            secret_subtree = bundle_secret_subtree_json(bundle)
-            wrapped_ok = credentials_wrap.wrap_bundle(
-                bundle.account.smart_account, secret_subtree
-            )
-            v2_creds = v2_credentials_dict(bundle, keychain_wrapped=wrapped_ok)
-
-            provider = get_credential_provider()
-            if provider.mode == "file":
-                saved = provider.save(v2_creds)
-                if not saved:
-                    raise RuntimeError(
-                        "pair completion: failed to write credentials.json"
+            try:
+                # Defensive check beyond parse_bundle_v1's own validation
+                # (address/private-key match, signing.kind consistency, ...):
+                # account.chain_id must match what THIS host expects — single-
+                # chain Gnosis policy. parse_bundle_v1 deliberately does not
+                # enforce this (a client MAY warn rather than fail per §4.7,
+                # to keep self-hosted forks working) but pair completion is a
+                # managed-mode-only flow, so this host can be strict.
+                if bundle.account.chain_id != 100:
+                    raise ValueError(
+                        f"pair completion: unexpected chain_id "
+                        f"{bundle.account.chain_id} (expected 100 — "
+                        f"single-chain Gnosis policy)"
                     )
-            # external mode: read-only by design (the secret manager owns
-            # the source of truth) — same no-additional-write contract
-            # AgentState.configure() already has for the legacy path.
-            if replace:
-                finish_credentials_replace(kept)
 
-            state = AgentState()
-            state.configure_from_bundle(bundle)
-            client = state.get_client()
-            address = client.eoa_address if client else bundle.signing.address
-            logger.info(
-                "pair.sidecar: state.configure_from_bundle ok token=%s… "
-                "address=%s keychain_wrapped=%s",
-                token_tag,
-                address,
-                wrapped_ok,
-            )
-            return {"state": "active", "account_id": address}
-        except Exception as err:
-            if replace:
-                abort_credentials_replace(kept)
-            # Exception-class-only logging (2026-08-03 fix, coordinator
-            # review on #592) — never %r/exc_info here. This branch
-            # handles a derived-bundle-v1 payload; a ValueError from
-            # bundle parsing/validation, keychain wrap, or credential
-            # persistence can echo fragments of the hex/JSON it was
-            # handling, and %r would print the full exception message.
-            logger.error(
-                "pair.sidecar: state.configure_from_bundle failed token=%s… err_type=%s",
-                token_tag,
-                type(err).__name__,
-            )
-            return {"state": "error", "error": str(err)}
+                if bundle.account.smart_account.strip().lower() == bundle.signing.address.strip().lower():
+                    # internal#679: core accepts smart_account == EOA; the EOA has
+                    # no code, so a bundle carrying it must never be persisted.
+                    raise ValueError(
+                        "pair completion: bundle account.smart_account equals the owner EOA"
+                    )
+
+                secret_subtree = bundle_secret_subtree_json(bundle)
+                wrapped_ok = credentials_wrap.wrap_bundle(
+                    bundle.account.smart_account, secret_subtree
+                )
+                v2_creds = v2_credentials_dict(bundle, keychain_wrapped=wrapped_ok)
+
+                provider = get_credential_provider()
+                if provider.mode == "file":
+                    saved = provider.save(v2_creds)
+                    if not saved or provider.load() != v2_creds:
+                        raise RuntimeError(
+                            "pair completion: failed to write credentials.json"
+                        )
+                # external mode: read-only by design (the secret manager owns
+                # the source of truth) — same no-additional-write contract
+                # AgentState.configure() already has for the legacy path.
+                if replacing:
+                    finish_credentials_replace(kept)
+
+                state = AgentState()
+                state.configure_from_bundle(bundle)
+                client = state.get_client()
+                address = client.eoa_address if client else bundle.signing.address
+                logger.info(
+                    "pair.sidecar: state.configure_from_bundle ok token=%s… "
+                    "address=%s keychain_wrapped=%s",
+                    token_tag,
+                    address,
+                    wrapped_ok,
+                )
+                return {"state": "active", "account_id": address}
+            except Exception as err:
+                if replacing:
+                    abort_credentials_replace(kept)
+                # Exception-class-only logging (2026-08-03 fix, coordinator
+                # review on #592) — never %r/exc_info here. This branch
+                # handles a derived-bundle-v1 payload; a ValueError from
+                # bundle parsing/validation, keychain wrap, or credential
+                # persistence can echo fragments of the hex/JSON it was
+                # handling, and %r would print the full exception message.
+                logger.error(
+                    "pair.sidecar: state.configure_from_bundle failed token=%s… err_type=%s",
+                    token_tag,
+                    type(err).__name__,
+                )
+                return {"state": "error", "error": str(err)}
 
     result = None
     try:
@@ -807,7 +834,7 @@ def _main(argv: Optional[list[str]] = None) -> int:
         logger.info("pair.sidecar: SIGINT — aborting")
         return 130
     except Exception as err:
-        logger.exception("pair.sidecar: unhandled error: %r", err)
+        logger.error("pair.sidecar: unhandled error: %s", type(err).__name__)
         return 1
     return 0
 

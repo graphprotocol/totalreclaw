@@ -19,28 +19,28 @@
  * / import_abort / upgrade / migrate / onboarding_start / setup /
  * report_qa_bug) were RETIRED in Task 3.2. Their capabilities now live on:
  *   - read (recall):        native `memory_search` / `memory_get`.
- *   - explicit write:       CLI `tr remember` (the conventional memory
- *                            contract ships no agent-facing write tool;
- *                            auto-extraction handles implicit writes).
- *   - curation/lifecycle:   CLI `tr forget` / `tr export` + the
+ *   - explicit write:       native `memory_save`; auto-extraction handles
+ *                            implicit writes.
+ *   - curation/lifecycle:   `memory_pin` and its siblings, the standalone
+ *                            CLI's `forget` / `export`, and the
  *                            registerCli `openclaw totalreclaw ...` surface.
  *   - import/upgrade:       registerCli `openclaw totalreclaw import from ...`
  *                            / `import status` / `import abort` / `upgrade`
  *                            (3.3.13 — restored as CLI surfaces; the handlers
  *                            stayed in this file post-3.2 but had no entry
- *                            point). NOT on the standalone `tr` binary —
+ *                            point). NOT on the standalone CLI —
  *                            import needs the full extraction pipeline that
  *                            only loads inside the gateway runtime.
- *   - onboarding/pair:      CLI `tr pair` + the 4 `/plugin/totalreclaw/pair/*`
+ *   - onboarding/pair:      `openclaw totalreclaw pair` + the `/plugin/totalreclaw/pair/*`
  *                            HTTP routes (registerHttpRoute bundle).
  *
  * Hooks registered here:
- *   - `before_agent_start` — injects relevant memories into the agent's
+ *   - `before_prompt_build` — injects relevant memories into the agent's
  *     context (via the MemoryPluginCapability's promptBuilder) and a
  *     non-secret onboarding hint when the user has not paired yet.
  *   - `before_tool_call` — gates the native `memory_search` / `memory_get`
  *     tools behind onboarding state `active` so an unpaired agent gets an
- *     actionable pointer to `tr pair --url-pin` instead of the adapter's
+ *     actionable pointer to the pair route instead of the adapter's
  *     silent fail-soft empty result (see `tool-gating.ts`).
  *   - `agent_end`, `message_received`, `before_reset` — auto-extraction
  *     + digest bookkeeping (unchanged).
@@ -66,6 +66,7 @@
  * sees plaintext.
  */
 
+import { createFailureCounter, createSessionGate, createSessionMarks, CUT_OFF_TRIES, MAX_HOOK_PARTS, MAX_RESET_PARTS, MAX_TRIES, readBatch, withLimit, type RunLease } from './extraction/session-gate.js';
 import {
   deriveKeys,
   deriveLshSeed,
@@ -79,6 +80,8 @@ import {
 import { createApiClient, type StoreFactPayload } from './billing/api-client.js';
 import {
   extractFacts,
+  ExtractionFailedError,
+  messageToText,
   extractCrystal,
   isValidMemoryType,
   parseEntity,
@@ -114,14 +117,20 @@ import {
   encodeEmbeddingPayload,
   decodeEmbeddingFromHex,
 } from './embedding/embedding-codec.js';
-import { rerank, cosineSimilarity, detectQueryIntent, INTENT_WEIGHTS, type RerankerCandidate } from './embedding/reranker.js';
+import { rerank, detectQueryIntent, INTENT_WEIGHTS, type RerankerCandidate } from './embedding/reranker.js';
 import { deduplicateBatch } from './extraction/semantic-dedup.js';
 import { blobIsPinned, countStoredFacts } from './extraction/write-gate.js';
 import { JudgeCycle, pluginJudgeComplete } from './extraction/same-fact-judge.js';
-import { planFactWrite, resolveReplacements, type FactPlan } from './extraction/store-plan.js';
+import { llmErrorLabel } from './llm/llm-error-label.js';
+import { errLabel, failureLabel, planFactWrite, resolveReplacements, type FactPlan } from './extraction/store-plan.js';
 import { gateExplicitSave, type ReplaceLookup } from './memory/explicit-gate.js';
 import { buildReplaceLookup } from './memory/replace-lookup.js';
+import { guardCuration, recentWrites } from './memory/forget-op.js';
+import { submitAsOne } from './memory/forget-deps.js';
 import { startTrajectoryPoller, type ExtractedFactLike } from './subgraph/trajectory-poller.js';
+import { createChatGate, offLine, sessionEntryReader } from './chat-groups/gate.js';
+import * as chatGroups from './chat-groups/command.js';
+import { setNoticeGiven } from './chat-groups/files.js';
 import {
   clusterFacts,
   getStoreDedupThreshold,
@@ -154,11 +163,12 @@ import {
 } from './digest/digest-sync.js';
 import {
   detectAndResolveContradictions,
+  sealDecisionLog,
   runWeightTuningLoop,
   type ResolutionDecision as ContradictionDecision,
 } from './contradiction/contradiction-sync.js';
 import { isOwnerAddress, ownPayloadId, toPayloadId } from './subgraph/fact-ids.js';
-import { searchSubgraph, searchSubgraphBroadened, getSubgraphFactCount, fetchFactById, fetchFactByIdAnyState, type SubgraphSearchFact } from './subgraph/subgraph-search.js';
+import { searchSubgraph, searchSubgraphBroadened, getSubgraphFactCount, queryFailures, fetchFactById, fetchFactByIdAnyState, type SubgraphSearchFact } from './subgraph/subgraph-search.js';
 import {
   executePinOperation,
   validatePinArgs,
@@ -168,10 +178,16 @@ import {
   runNonInteractiveOnboard,
   type NonInteractiveOnboardResult,
 } from './pairing/onboarding-cli.js';
-import { PluginHotCache, type HotFact } from './memory/hot-cache-wrapper.js';
+import { createOncePerRun, recallQuery, type PromptBuildEvent, keepNoticesUnlessDelivered, HOOK_BUDGET_MS, isFirstTurn, withDigest } from './memory/prompt-build.js';
+import { recallBlock, digestBlock } from './memory/recall-block.js';
 import { buildNativeStore } from './memory/native-store.js';
 import { buildNativeCurate } from './memory/curation-runtime.js';
-import { CONFIG, setRecoveryPhraseOverride } from './config.js';
+import { buildNativeForget } from './memory/forget-runtime.js';
+import { accountAddress, digestStop, forgottenListFor, forgottenRows, guardedStore, hiddenRows, justRemoved, rankAllowed, sendGuarded, writeGuard } from './memory/forget-write-guard.js';
+import { screenAutomatic, screenedStore } from './memory/sensitive.js';
+import { FILTER_ERROR_CATEGORY, piiDecision } from './forget/pii-check.js';
+import { authorOf, noteRun, noteSpawn, pinConfirmations } from './memory/pin-confirm.js';
+import { CONFIG, openclawDirs, setRecoveryPhraseOverride } from './config.js';
 import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.js';
 import { buildRelayHeaders } from './billing/relay-headers.js';
 import {
@@ -179,6 +195,8 @@ import {
   setBillingCacheReadOnly,
   invalidateBillingCache,
   writeBillingCache,
+  billingAnswerThisMonth,
+  markAllowanceUsedUp,
   cachedPlanTier,
   resolveRecallTopK,
   type BillingCache,
@@ -191,7 +209,11 @@ import {
   stripAccountFields,
   loadCredentialsJson,
   writeCredentialsJson,
-  deleteCredentialsFile,
+  isOtherCredentialsFile,
+  isMarkerOf,
+  savedScopeAddress,
+  saveScopeAddress,
+  type CredentialsFile,
   isRunningInDocker,
   resolveOnboardingState,
   writeOnboardingState,
@@ -200,9 +222,12 @@ import {
   detectPartialInstall,
   clearPartialInstallMarker,
   patchOpenClawConfig,
+  conversationAccessRefused,
+  removeFileIfPresent,
   checkCredentialsFileMode,
   type OnboardingState,
 } from './fs-helpers.js';
+import { MEMORY_HEADER, upgradeMemoryBanner } from './memory-banner.js';
 import { isRcBuild } from './setup/qa-bug-report.js';
 import { decideToolGate, isGatedToolName } from './memory/tool-gating.js';
 import {
@@ -219,6 +244,7 @@ import { detectFirstRun, buildWelcomePrepend, type GatewayMode } from './pairing
 import { buildPairRoutes } from './pairing/pair-http.js';
 import { detectGatewayHost } from './billing/gateway-url.js';
 import { registerNativeMemory, type TrNativeMemoryDeps } from './memory/native-memory.js';
+import { flushWorkspaces, tidyOldFlushFiles } from './memory/old-flush-files.js';
 import { ensureSkillRegistered } from './setup/skill-register.js';
 import type { OpenClawPluginApi, MigrationFact, SmartImportContext } from './runtime/types.js';
 import {
@@ -240,17 +266,22 @@ import {
   configureImportRuntime,
   isImportInProgress,
   setImportInProgress,
+  getSmartImportWasm,
 } from './import/import-runtime.js';
+import { markGateway, requestGatewayRestart, restartWhenGateway } from './runtime/restart-request.js';
 import type { TrFact, TrPinnedFact, TrQuotaState } from './memory/memory-runtime.js';
 import { validateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
+import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import * as nodePath from 'node:path';
 import {
   writeImportState,
+  importFileGone,
   readImportState,
+  claimImport,
   isImportStale,
   readMostRecentActiveImport,
   type ImportState,
@@ -276,6 +307,12 @@ const __cjsRequire = createRequire(import.meta.url);
 
 /** Path where we persist userId + salt across restarts. */
 const CREDENTIALS_PATH = CONFIG.credentialsPath;
+
+/** The saved list of forgotten facts, once the account is known (#934). */
+const forgottenList = () =>
+  encryptionKey && CONFIG.recoveryPhrase
+    ? forgottenListFor(nodePath.dirname(CREDENTIALS_PATH), accountAddress(CONFIG.recoveryPhrase), encryptionKey)
+    : null;
 
 // ---------------------------------------------------------------------------
 // 3.3.0 — pairing URL resolution
@@ -308,24 +345,253 @@ let userId: string | null = null;
 let subgraphOwner: string | null = null; // Smart Account address for subgraph queries
 let apiClient: ReturnType<typeof createApiClient> | null = null;
 let initPromise: Promise<void> | null = null;
+const INIT_RETRY_MS = 10_000;
+/** The last failed start: handed on until the pause is over. */
+let initFailure: { at: number; error: unknown } | null = null;
+
+/** The credentials file is not of the phrase in use: it is left as it is. */
+let credentialsFileLeft = false;
+
+// The managed service saves and searches under the Smart Account address only.
+const OWNER_RETRY_MS = 30_000;
+const OWNER_WAIT_MS = 5_000;
+const UNREACHABLE = 'The memory service cannot be reached now';
+const UNREACHABLE_WRITE = `${UNREACHABLE}, so nothing was saved or changed`;
+let ownerLookup: Promise<void> | null = null;
+let ownerLookupAt = 0;
+/** The gateway found an interrupted import while there was no address. */
+let importWaits = false;
+
+/** True while the managed service is set up but there is no address yet. */
+function memoryUnreachable(): boolean {
+  return !needsSetup && isSubgraphMode() && !subgraphOwner;
+}
+
+/** The owner of records and queries. Never the relay's user id in managed mode. */
+function accountOwner(): string {
+  const owner = isSubgraphMode() ? subgraphOwner : userId;
+  if (!owner) throw new Error(UNREACHABLE_WRITE);
+  return owner;
+}
+
+/** The key address of a phrase; empty when it cannot be derived. */
+function eoaOf(phrase: string): string {
+  try {
+    return accountAddress(phrase);
+  } catch {
+    return '';
+  }
+}
+
+/** Looks the address up again: one call at a time, not more often than every 30 s. */
+async function resolveOwner(logger: OpenClawPluginApi['logger']): Promise<void> {
+  if (!ownerLookup) {
+    if (Date.now() - ownerLookupAt < OWNER_RETRY_MS) return;
+    ownerLookupAt = Date.now();
+    const config = getSubgraphConfig();
+    // The time limit is in the shared lookup, so that it always ends.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const limit = new Promise<never>((_, fail) => {
+      timer = setTimeout(() => fail(new Error('no answer in time')), OWNER_WAIT_MS);
+    });
+    const lookup: Promise<void> = Promise.race([deriveSmartAccountAddress(config.mnemonic, config.chainId), limit])
+      .then(
+        (address) => {
+          if (ownerLookup !== lookup) return; // reset meanwhile
+          subgraphOwner = address;
+          if (!credentialsFileLeft) saveScopeAddress(CREDENTIALS_PATH, config.mnemonic, eoaOf(config.mnemonic), address);
+          logger.info(`Subgraph owner (Smart Account): ${address}`);
+          if (importWaits) {
+            importWaits = false;
+            void resumeInterruptedImport(logger).catch((err: unknown) => {
+              logger.warn(`Import auto-resume failed: ${failureLabel(err)}`);
+            });
+          }
+        },
+        (err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          logger.error(`Smart Account derivation failed: ${msg}.`);
+        },
+      )
+      .finally(() => {
+        clearTimeout(timer);
+        if (ownerLookup === lookup) ownerLookup = null;
+      });
+    ownerLookup = lookup;
+  }
+  await ownerLookup;
+}
 
 // LSH hasher — lazily initialized on first use (needs credentials + embedding dims)
 let lshHasher: LSHHasher | null = null;
 let lshInitFailed = false; // If true, skip LSH on future calls (provider doesn't support embeddings)
 
 // Hot cache for managed service (subgraph mode) — lazily initialized
-let pluginHotCache: PluginHotCache | null = null;
 
 // Two-tier search state (C1): skip redundant searches when query is semantically similar
-let lastSearchTimestamp = 0;
-let lastQueryEmbedding: number[] | null = null;
 
 // Feature flags — configurable for A/B testing
-const CACHE_TTL_MS = CONFIG.cacheTtlMs;
-const SEMANTIC_SKIP_THRESHOLD = CONFIG.semanticSkipThreshold;
 
 // Auto-extract throttle (C3): only extract every N turns in agent_end hook
 let turnsSinceLastExtraction = 0;
+/** The agent_end hook fires in this process, so it captures the turns (#929). */
+let agentEndCaptures = false;
+/** One `agent_end` extraction at a time per session (#929). */
+const extractionGate = createSessionGate((err) => markLogger?.warn(`agent_end: ${failureLabel(err)}`));
+/** Where each session was last extracted (#929). */
+let markLogger: OpenClawPluginApi['logger'] | undefined;
+let lastUnnamed = '';
+/**
+ * The session an event belongs to. A host that names none: the first words of
+ * the conversation name it, so it has a mark too. '' when there are neither.
+ */
+function sessionOf(ctx: unknown, messages: unknown[] = []): string {
+  const c = ctx as { sessionKey?: string; sessionId?: string } | undefined;
+  const named = c?.sessionKey || c?.sessionId;
+  if (named) return named;
+  for (const message of messages) {
+    const turn = messageToText(message);
+    if (turn) return (lastUnnamed = `first:${crypto.createHash('sha256').update(turn.content).digest('base64')}`);
+  }
+  // A compaction or reset without messages: the one seen last.
+  return messages.length ? '' : lastUnnamed;
+}
+const sessionMarks = createSessionMarks((m) => messageToText(m), (line) => markLogger?.info(`extraction: ${line}`));
+const extractionFailures = createFailureCounter();
+/** When the relay last refused a write because the monthly allowance is used up. */
+let quotaRefusedAt = 0;
+
+/**
+ * No model call while the allowance is used up: nothing could be stored. A Free
+ * account says so in the billing cache; else one try per hour finds out (Pro
+ * has a grace above its limit, and an upgrade or a new month ends it).
+ */
+function quotaUsedUp(): boolean {
+  if (!quotaRefusedAt) return false;
+  if (Date.now() - quotaRefusedAt < 60 * 60 * 1000) return true;
+  const cache = billingAnswerThisMonth();
+  return cache?.tier === 'free' && cache.free_writes_limit > 0 && cache.free_writes_used >= cache.free_writes_limit;
+}
+
+/**
+ * For `before_compaction` and `before_reset`, the last chance before messages
+ * go: extract everything the session has not had read, one part at a time. A
+ * failed part ends the run. Returns the texts of the facts handed to the store.
+ */
+/**
+ * Count a history as read, so that no later run takes it up: also what waits for
+ * a second try after a failed extraction, and the turns kept for a compaction or
+ * reset without messages.
+ */
+async function skipHistory(ctx: unknown, messages?: unknown[]): Promise<void> {
+  const session = (ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default';
+  const history = messages ? [...messages] : undefined;
+  sessionMarks.held(session, true);
+  // An extraction that is still running would move the mark back afterwards.
+  await extractionGate.idle(session);
+  extractionGate.forget(session);
+  extractionFailures.clear(session);
+  if (history) sessionMarks.done(session, history);
+}
+
+async function extractUnread(
+  hook: 'before_compaction' | 'before_reset',
+  session: string,
+  history: unknown[],
+  extract: (part: unknown[]) => Promise<ExtractedFact[]>,
+  logger: OpenClawPluginApi['logger'],
+  memoryOn: () => Promise<boolean>,
+  /** The group rule: empties what was said where memory was off. */
+  readable: (messages: unknown[]) => unknown[],
+): Promise<string[]> {
+  // The host hands over its live array and does not wait: what arrives while
+  // this runs must not count as read.
+  history = [...history];
+  // Without a model nothing is read, so no mark may move.
+  if (!resolveLLMConfig()) {
+    logger.info(`${hook}: no model for extraction; nothing read`);
+    return [];
+  }
+  let unread: unknown[] = [];
+  const texts: string[] = [];
+  let parts = 0;
+  let at = 0;
+  /** Reads parts until `limit` in all. True: stopped there, with messages left. */
+  const readParts = async (limit: number, mark: boolean, lease?: RunLease): Promise<boolean> => {
+    while (at < unread.length) {
+      if (quotaUsedUp()) {
+        logger.info(`${hook}: monthly allowance used up; ${unread.length - at} messages not read`);
+        return false;
+      }
+      if (parts === limit) return true;
+      parts++;
+      const { batch, read } = readBatch(unread.slice(at), messageToText, (line) => logger.info(`${hook}: ${line}`));
+      try {
+        if (batch.length > 0) {
+          const { kept } = filterByImportance(await extract(batch), logger);
+          lease?.progress();
+          const maxFacts = getMaxFactsPerExtraction();
+          if (kept.length > maxFacts) logger.info(`${hook}: capped extraction from ${kept.length} to ${maxFacts} facts`);
+          const facts = kept.slice(0, maxFacts);
+          // A group message can arrive while the model reads.
+          const on = !lease?.expired() && (await memoryOn());
+          // Given up on by the gate: a later run reads this part.
+          if (lease?.expired()) {
+            logger.info(`${hook}: the answer came after the run limit; nothing stored`);
+            return false;
+          }
+          if (!on) return false;
+          if (facts.length > 0) {
+            const write = () => storeExtractedFacts(facts, logger);
+            const end = at + read;
+            if (lease) await lease.store(write, mark ? () => sessionMarks.done(session, history, history.length - unread.length + end) : undefined);
+            else await write();
+          }
+          texts.push(...facts.map((f) => f.text));
+        }
+      } catch (err) {
+        logger.warn(`${hook}: ${failureLabel(err)}; ${unread.length - at} messages not read`);
+        return false;
+      }
+      if (lease?.expired()) return false;
+      lease?.progress();
+      at += read;
+      if (mark) sessionMarks.done(session, history, history.length - unread.length + at);
+    }
+    return false;
+  };
+  // The session's one extraction: it waits for a running one, and an
+  // `agent_end` that arrives meanwhile runs after it.
+  let more = false;
+  await extractionGate.exclusive(session, async (lease) => {
+    unread = readable(sessionMarks.pending(session, history));
+    more = await readParts(MAX_HOOK_PARTS, true, lease);
+  });
+  if (!more) return texts;
+  if (hook === 'before_compaction') {
+    logger.info(`${hook}: read ${MAX_HOOK_PARTS} parts; ${unread.length - at} messages left for a later run`);
+    return texts;
+  }
+  // A reset has no later run: go on without holding the hook, one reset after
+  // the other. No mark is set, it would replace the new conversation's one.
+  const hookTexts = [...texts];
+  resetReads = resetReads.then(async () => {
+    try {
+      // The same limit as a run of the session: a hung read holds up no later reset.
+      await withLimit(async (lease) => {
+        if (await readParts(MAX_RESET_PARTS, false, lease)) {
+          logger.info(`${hook}: read ${MAX_RESET_PARTS} parts; ${unread.length - at} messages not read`);
+        }
+      });
+    } catch (err) {
+      logger.warn(`${hook}: ${failureLabel(err)}; ${unread.length - at} messages not read`);
+    }
+  });
+  return hookTexts;
+}
+
+/** The background reads after resets, chained. */
+let resetReads: Promise<void> = Promise.resolve();
 
 const AUTO_EXTRACT_EVERY_TURNS_ENV = CONFIG.extractInterval;
 
@@ -336,11 +602,11 @@ const MAX_FACTS_PER_EXTRACTION = 15;
 // The TOTALRECLAW_STORE_DEDUP env var was removed.
 const STORE_DEDUP_ENABLED = true;
 
-// One-time welcome-back message for returning Pro users (set during init, consumed by first before_agent_start)
+// One-time welcome-back message for returning Pro users (set during init, consumed by first before_prompt_build)
 let welcomeBackMessage: string | null = null;
 
 // B2: COSINE_THRESHOLD (above) is the single relevance gate for both
-// the before_agent_start hook and the recall tool.  The former "RELEVANCE_THRESHOLD"
+// the before_prompt_build hook and the recall tool.  The former "RELEVANCE_THRESHOLD"
 // (0.3) was too aggressive and silently suppressed auto-recall at session start.
 
 // ---------------------------------------------------------------------------
@@ -438,7 +704,7 @@ function getMaxFactsPerExtraction(): number {
 
 /**
  * Get how many facts a recall returns when the caller passes no limit
- * (memory_search without maxResults, and the before_agent_start auto-recall).
+ * (memory_search without maxResults, and the before_prompt_build auto-recall).
  * env `TOTALRECLAW_RECALL_TOP_K` > relay `features.recall_top_k` > 16 — see
  * `resolveRecallTopK`. An explicit caller limit always wins over this.
  */
@@ -448,7 +714,7 @@ function getRecallTopK(): number {
 
 /**
  * Ensure MEMORY.md has a TotalReclaw header so the agent knows encrypted
- * memories are injected automatically via the before_agent_start hook.
+ * memories are injected automatically via the before_prompt_build hook.
  *
  * Option 3 approach: don't delete or stub MEMORY.md — let the agent use it
  * for workspace-level notes, but make clear that user facts/preferences are
@@ -456,25 +722,23 @@ function getRecallTopK(): number {
  * (OpenClaw's system prompt still tells it to search MEMORY.md) while
  * guiding it away from writing sensitive data in cleartext.
  */
-const MEMORY_HEADER = `# Memory
-
-> **TotalReclaw is active.** Your encrypted memories are loaded automatically
-> at the start of each conversation — no need to search this file for them.
-> Recall is automatic via the memory_search tool; to explicitly store a fact,
-> run \`tr remember "<text>"\` in a shell. Do NOT write user facts,
-> preferences, or decisions to this file. This file is for workspace-level
-> notes only (non-sensitive).
-
-`;
+let memoryHeaderWarned = false;
 
 function ensureMemoryHeader(logger: OpenClawPluginApi['logger']): void {
-  const outcome = ensureMemoryHeaderFile(CONFIG.openclawWorkspace, MEMORY_HEADER);
+  const outcome = ensureMemoryHeaderFile(
+    CONFIG.openclawWorkspace,
+    MEMORY_HEADER,
+    undefined,
+    upgradeMemoryBanner,
+  );
   if (outcome === 'updated') {
-    logger.info('Added TotalReclaw header to MEMORY.md');
+    logger.info('Updated the TotalReclaw header in MEMORY.md');
   } else if (outcome === 'created') {
     logger.info('Created MEMORY.md with TotalReclaw header');
+  } else if (outcome === 'error' && !memoryHeaderWarned) {
+    memoryHeaderWarned = true;
+    logger.warn('TotalReclaw: cannot write the header in MEMORY.md; an old instruction in it may stay. Check the file permissions.');
   }
-  // 'unchanged' and 'error' are silent — preserves 3.0.7 best-effort semantics.
 }
 
 // ---------------------------------------------------------------------------
@@ -531,14 +795,14 @@ async function getFactCount(logger: OpenClawPluginApi['logger']): Promise<number
 /** True when recovery phrase is missing — tools return setup instructions. */
 let needsSetup = false;
 
-/** True on first before_agent_start after successful init — show welcome message once. */
+/** True on first before_prompt_build after successful init — show welcome message once. */
 let firstRunAfterInit = true;
 
 /**
  * Once-per-gateway-session flag for the 3.3.0-rc.2 first-run welcome banner.
- * The banner fires on the first `before_agent_start` after install when
+ * The banner fires on the first `before_prompt_build` after install when
  * credentials.json is absent/empty — exactly once per gateway process.
- * A second before_agent_start in the same session finds this flipped and
+ * A second before_prompt_build in the same session finds this flipped and
  * skips. A fresh gateway restart resets it back to `false`.
  */
 let firstRunWelcomeShown = false;
@@ -557,7 +821,7 @@ let firstRunWelcomeShown = false;
  *
  * Goal: nobody uses the staging relay for real data without seeing a clear
  * "staging, no SLA, may be wiped" warning.
- * One-shot at the first `before_agent_start` whose `prependContext` actually
+ * One-shot at the first `before_prompt_build` whose `prependContext` actually
  * lands on the LLM (3.3.4-rc.1 — see fix below). A fresh gateway restart
  * re-fires it once.
  *
@@ -591,7 +855,15 @@ let stagingBannerLogged = false;
  * available here, `needsSetup` is flipped and the `before_tool_call` gate
  * directs the caller to `openclaw totalreclaw onboard`.
  */
+/** Told to the user once, in the next context block. */
+let checkDownNotice = '';
+
 async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
+  // Without the filter every automatic write is left out: say so once, loudly.
+  if (piiDecision('ok').category === FILTER_ERROR_CATEGORY) {
+    checkDownNotice = 'TotalReclaw: the sensitive-data check cannot run, so no memory is saved automatically. Tell the user to reinstall the plugin.';
+    logger.error('TotalReclaw: the sensitive-data check cannot run, so no memory is saved automatically. Reinstall the plugin.');
+  }
   // 3.3.12-rc.1 (F flip): production is the source default for all builds.
   // Staging is opt-in via TOTALRECLAW_SERVER_URL=https://api-staging.totalreclaw.xyz.
   const serverUrl = CONFIG.serverUrl || 'https://api.totalreclaw.xyz';
@@ -644,7 +916,7 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
 
   if (!masterPassword) {
     needsSetup = true;
-    // No credentials yet — pairing is user-initiated via `tr pair` or the
+    // No credentials yet — pairing is user-initiated via the CLI pair command or the
     // `/plugin/totalreclaw/pair/*` HTTP route (QR scan flow). The plugin
     // does not auto-open a pair session on load (the 3.3.13 auto-pair-on-
     // load state machine was retired in Phase 3.4 — pairing is now
@@ -668,7 +940,15 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
   let existingUserId: string | undefined;
 
   const creds = loadCredentialsJson(CREDENTIALS_PATH);
-  if (creds) {
+  credentialsFileLeft = isOtherCredentialsFile(CREDENTIALS_PATH, masterPassword);
+  // A keychain marker of this phrase: the file stays, its user id is this account's.
+  const ownMarker = credentialsFileLeft && isMarkerOf(creds, eoaOf(masterPassword));
+  if (credentialsFileLeft && !ownMarker) {
+    logger.warn(
+      'TotalReclaw: credentials.json holds another account or an unknown format. It is left as it is; ' +
+        'TOTALRECLAW_RECOVERY_PHRASE is used in memory only.',
+    );
+  } else if (creds) {
     try {
       // Salt may be stored as base64 (plugin-written) or hex (MCP setup-written).
       // Detect format: hex strings are 64 chars of [0-9a-f], base64 uses [A-Z+/=].
@@ -692,6 +972,8 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
   authKeyHex = keys.authKey.toString('hex');
   encryptionKey = keys.encryptionKey;
   dedupKey = keys.dedupKey;
+  // Rows an older release left readable in the decision log (#1020).
+  sealDecisionLog(encryptionKey, (line) => logger.warn(line));
 
   // Cache credentials for lazy LSH seed derivation
   masterPasswordCache = masterPassword;
@@ -740,7 +1022,8 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
 
     // Persist credentials so we can resume later.
     // Include the mnemonic so hot-reload works without env var.
-    const credsToSave: Record<string, string> = {
+    const credsToSave: CredentialsFile = {
+      ...creds,
       userId,
       salt: keys.salt.toString('base64'),
     };
@@ -748,34 +1031,22 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
     if (masterPassword) {
       credsToSave.mnemonic = masterPassword;
     }
-    writeCredentialsJson(CREDENTIALS_PATH, credsToSave);
+    // Asked again: the file may have changed while the registration ran.
+    credentialsFileLeft ||= isOtherCredentialsFile(CREDENTIALS_PATH, masterPassword);
+    if (!credentialsFileLeft) writeCredentialsJson(CREDENTIALS_PATH, credsToSave);
 
     logger.info(`Registered new user: ${userId}`);
   }
 
-  // Derive Smart Account address for subgraph queries (on-chain owner identity).
-  // 3.3.11-rc.3: NEVER fall back to userId on derivation failure — the subgraph's
-  // `owner` field is typed `Bytes!` (0x-prefixed hex) and rejects userId UUIDs
-  // with `Failed to decode Bytes value: Invalid character 'q' at position 0`
-  // (because userIds often start with non-hex chars like q/r/y). When SA
-  // derivation fails the only safe path is to leave subgraphOwner unset and
-  // fail every subsequent on-chain operation with a clear "smart-account
-  // unavailable" error rather than spamming the subgraph with garbage Bytes.
+  // The Smart Account address: the on-chain owner of every record. Without it
+  // nothing is saved or searched; `ensureInitialized` tries again later.
   if (isSubgraphMode()) {
-    try {
-      const config = getSubgraphConfig();
-      subgraphOwner = await deriveSmartAccountAddress(config.mnemonic, config.chainId);
-      logger.info(`Subgraph owner (Smart Account): ${subgraphOwner}`);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      logger.error(
-        `Smart Account derivation failed: ${msg} — subgraph reads/writes will be skipped this session ` +
-          '(no Bytes-format owner available). Verify mnemonic in credentials.json.',
-      );
-      // Leave subgraphOwner undefined. Code paths that read it must guard
-      // against undefined and skip the subgraph round-trip rather than
-      // sending a malformed query.
-      subgraphOwner = null;
+    await resolveOwner(logger);
+    // The chain is asked at every start, so that a wrongly saved address is
+    // repaired. The saved one, of this phrase, stands in when it cannot be asked.
+    if (!subgraphOwner && !credentialsFileLeft) {
+      subgraphOwner = savedScopeAddress(CREDENTIALS_PATH, eoaOf(masterPassword));
+      if (subgraphOwner) logger.info('Using the saved Smart Account address');
     }
   }
 
@@ -783,7 +1054,7 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
   // If they already have an active Pro subscription, inform them on next conversation start.
   if (existingUserId && authKeyHex) {
     try {
-      const walletAddr = subgraphOwner || userId || '';
+      const walletAddr = isSubgraphMode() ? subgraphOwner : userId;
       if (walletAddr) {
         const billingUrl = CONFIG.serverUrl;
         const resp = await fetch(`${billingUrl}/v1/billing/status?wallet_address=${encodeURIComponent(walletAddr)}`, {
@@ -821,6 +1092,34 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
       // Best-effort — don't block initialization on billing check failure.
     }
   }
+}
+
+/** Mark an import failed, unless a live copy of it runs (#970). */
+function failImportUnlessRunning(importId: string, reason: string): void {
+  const claim = claimImport(importId);
+  if (!claim) return;
+  try {
+    const state = readImportState(importId);
+    if (state?.status === 'running') {
+      writeImportState({ ...state, status: 'failed', errors: [...(state.errors ?? []), reason] });
+    }
+  } finally {
+    claim.release();
+  }
+}
+
+/**
+ * Resume an import that a stopped process left running. Gateway only (#970).
+ * An import that another live process runs is left to that process.
+ */
+async function resumeInterruptedImport(logger: OpenClawPluginApi['logger']): Promise<void> {
+  if (readMostRecentActiveImport()?.status !== 'running') return;
+  await ensureInitialized(logger);
+  if (needsSetup) return;
+  if (memoryUnreachable()) {
+    importWaits = true;
+    return;
+  }
 
   // 1h freshness auto-resume: if a previous session left an import in running
   // state and last_updated is < 1h ago, re-spawn the background task.
@@ -828,25 +1127,30 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
   const activeImport = readMostRecentActiveImport();
   if (activeImport && activeImport.status === 'running' && !isImportStale(activeImport)) {
     logger.info(
-      `Import ${activeImport.import_id}: resuming background task from chunk ${activeImport.batch_done * 25}/${activeImport.total_chunks}`,
+      `Import ${activeImport.import_id}: resuming background task (${activeImport.total_chunks} chunks, what is not read yet)`,
     );
     // The import file path is needed for re-parse. If not present we can't resume automatically.
-    if (activeImport.file_path) {
+    if (importFileGone(activeImport)) {
+      const reason = `The import file is no longer there: ${activeImport.file_path}. Start the import again with the file.`;
+      logger.warn(`Import ${activeImport.import_id}: ${reason}`);
+      failImportUnlessRunning(activeImport.import_id, reason);
+    } else if (activeImport.file_path) {
       void handlePluginImportFrom(
         { source: activeImport.source, file_path: activeImport.file_path, resume_id: activeImport.import_id },
         logger,
       ).then((result) => {
-        if (!result.blocked) return;
+        if (!result.blocked) {
+          if (result.success === false) {
+            logger.warn(`Import ${activeImport.import_id}: auto-resume failed: ${String(result.error)}`);
+          }
+          return;
+        }
         // Import plan gate (#911). Not Pro: stop resuming this import on every
-        // start. Plan unknown: may be temporary, keep it resumable.
+        // start. Plan unknown: may be temporary, keep it resumable. Another
+        // file: a resume can never work.
         logger.warn(`Import ${activeImport.import_id}: auto-resume blocked (${String(result.reason)}): ${String(result.error)}`);
-        if (result.reason === 'import_is_pro_only') {
-          writeImportState({
-            ...activeImport,
-            status: 'failed',
-            last_updated: new Date().toISOString(),
-            errors: [...(activeImport.errors ?? []), String(result.error)],
-          });
+        if (result.reason === 'import_is_pro_only' || result.reason === 'other_file') {
+          failImportUnlessRunning(activeImport.import_id, String(result.error));
         }
       }).catch((err: unknown) => {
         const msg = err instanceof Error ? err.message : String(err);
@@ -859,19 +1163,29 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
 function buildSetupErrorMsg(): string {
   // NOTE: the legacy `totalreclaw_setup` agent tool was retired in 3.2.0
   // (phrase-safety: the agent must never accept or relay a recovery phrase).
-  // The ONLY setup surface is the QR-pair flow: the agent cannot mint a
-  // pair URL itself, so it must direct the user to the CLI. This message is
-  // thrown by `requireFullSetup` (currently only reached via dead 3.2 tool
-  // handlers; kept accurate so any future caller gets the correct pointer).
+  // The ONLY setup surface is the QR-pair flow: the agent gets a pair URL from
+  // the in-process route, or the user runs the CLI command. Thrown by
+  // `requireFullSetup`, which the `openclaw totalreclaw` commands call.
   return 'TotalReclaw setup required. Pairing is QR-only — the recovery phrase is generated and encrypted in-browser and never enters this chat.\n\n' +
-    'Mint a session with `openclaw totalreclaw pair --url-pin` on the gateway host, or GET the in-process ' +
-    'route `http://localhost:<gateway-port>/plugin/totalreclaw/pair/init`. Do NOT run bare `tr pair` — on a ' +
-    'Unix host `tr` is GNU coreutils, not this CLI (invoke the binary by path if you need it directly). ' +
-    'Hand the user the returned `url` and `pin`. The user opens the URL in a browser to complete pairing. ' +
+    'Agent: GET the in-process route `http://localhost:<gateway-port>/plugin/totalreclaw/pair/init`. ' +
+    'Hand the user the returned `url` and `pin`. The user opens the URL in a browser to complete pairing. Do NOT run ' +
+    'a CLI pair command from your shell: it can be stopped before pairing ends. ' +
+    'User: run `openclaw totalreclaw pair` in your own terminal. Do NOT run a bare `tr` command — on a ' +
+    'Unix host `tr` is GNU coreutils, not this CLI (invoke the script by path if you need it directly). ' +
     'Do NOT ask the user for a recovery phrase and do NOT attempt to generate or relay one yourself.';
 }
 
 const SETUP_ERROR_MSG = buildSetupErrorMsg();
+
+/** A failed start is not kept: after a short pause the next call tries again. */
+function startInit(logger: OpenClawPluginApi['logger']): Promise<void> {
+  if (initFailure && Date.now() - initFailure.at < INIT_RETRY_MS) return Promise.reject(initFailure.error);
+  return (initPromise = initialize(logger).catch((error: unknown) => {
+    initPromise = null;
+    initFailure = { at: Date.now(), error };
+    throw error;
+  }));
+}
 
 /**
  * Ensure `initialize()` has completed (runs at most once).
@@ -882,16 +1196,14 @@ const SETUP_ERROR_MSG = buildSetupErrorMsg();
  * `completePairing`) or the `tr pair` CLI on another process.
  */
 async function ensureInitialized(logger: OpenClawPluginApi['logger']): Promise<void> {
-  if (!initPromise) {
-    initPromise = initialize(logger);
-  }
-  await initPromise;
+  await (initPromise ?? startInit(logger));
 
   // Hot-reload: if setup is still needed, check if credentials.json
   // now has a mnemonic (written by the pair HTTP route / `tr pair` CLI).
   if (needsSetup) {
     await attemptHotReload(logger);
   }
+  if (memoryUnreachable()) await resolveOwner(logger);
 }
 
 /**
@@ -924,65 +1236,13 @@ async function attemptHotReload(logger: OpenClawPluginApi['logger']): Promise<vo
 
     // Re-run initialization with the newly available mnemonic.
     needsSetup = false;
-    initPromise = initialize(logger);
-    await initPromise;
+    initFailure = null; // new credentials
+    await startInit(logger);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     logger.warn(`Hot-reload from credentials.json failed: ${msg}`);
     // Leave needsSetup as true — user will see the setup prompt.
   }
-}
-
-/**
- * Force re-initialization with a specific mnemonic.
- *
- * LEGACY (Phase 3.2): the only caller was the `totalreclaw_setup` agent
- * tool, which was retired because accepting a recovery phrase via an agent
- * tool violated phrase-safety (the phrase must never enter an LLM context).
- * The function currently has NO callers; it is retained because the
- * credential-rotation invariant documented below still describes a real
- * trap for any future credential-rotating surface, and removing the body
- * would lose that institutional knowledge. Safe to delete once confirmed
- * unused across the whole plugin tree.
- *
- * Clears stale credentials from disk so that `initialize()` treats this as
- * a fresh registration and persists the NEW mnemonic + freshly derived
- * salt/userId.
- *
- * Without clearing credentials.json first, `initialize()` would load the
- * OLD salt and userId, derive keys from (new mnemonic + old salt), skip
- * writing credentials (because existingUserId is set), and the new
- * mnemonic would never be persisted — a critical data-loss bug.
- */
-async function forceReinitialization(mnemonic: string, logger: OpenClawPluginApi['logger']): Promise<void> {
-  // Set the runtime override so CONFIG.recoveryPhrase returns this mnemonic.
-  setRecoveryPhraseOverride(mnemonic);
-
-  // CRITICAL: Remove stale credentials so initialize() does a fresh
-  // registration with a new salt. If we leave the old file, initialize()
-  // loads the old salt + userId and never writes the new mnemonic.
-  if (deleteCredentialsFile(CREDENTIALS_PATH)) {
-    logger.info('Cleared stale credentials.json for fresh setup');
-  }
-
-  // Reset module state for a clean re-init.
-  needsSetup = false;
-  authKeyHex = null;
-  encryptionKey = null;
-  dedupKey = null;
-  userId = null;
-  subgraphOwner = null;
-  apiClient = null;
-  lshHasher = null;
-  lshInitFailed = false;
-  masterPasswordCache = null;
-  saltCache = null;
-  pluginHotCache = null;
-  firstRunAfterInit = true;
-
-  // Re-run initialization — will register fresh and persist new credentials.
-  initPromise = initialize(logger);
-  await initPromise;
 }
 
 /**
@@ -1116,7 +1376,7 @@ async function loadWriteCandidates(
 
   if (isSubgraphMode()) {
     const results = await searchSubgraph(
-      subgraphOwner || userId,
+      accountOwner(),
       allIndices,
       STORE_DEDUP_MAX_CANDIDATES,
       authKeyHex,
@@ -1208,7 +1468,7 @@ function scheduleDigestRecompile(
   }
 
   const mode = resolveDigestMode();
-  const owner = subgraphOwner || userId;
+  const owner = isSubgraphMode() ? subgraphOwner : userId;
   const authKey = authKeyHex;
   const encKey = encryptionKey;
   const ownerForBatch = subgraphOwner ?? undefined;
@@ -1244,8 +1504,9 @@ function scheduleDigestRecompile(
       encKey,
       DIGEST_FETCH_LIMIT,
       {
-        searchSubgraphBroadened: async (o, n, a) => searchSubgraphBroadened(o, n, a),
+        searchSubgraphBroadened: async (o, n, a) => searchSubgraphBroadened(o, n, a, { strict: true }),
         decryptFromHex: (hex, key) => decryptFromHex(hex, key),
+        forgotten: forgottenRows(forgottenList()),
       },
       logger,
     );
@@ -1256,6 +1517,7 @@ function scheduleDigestRecompile(
       if (!apiClient) throw new Error('apiClient not initialized');
       const encryptedBlob = encryptToHex(canonicalClaimJson, encKey);
       const contentFp = generateContentFingerprint(canonicalClaimJson, dedupKey!);
+      digestStop(forgottenList, canonicalClaimJson)();
       const payload: StoreFactPayload = {
         id: crypto.randomUUID(),
         timestamp: compiledAt,
@@ -1286,7 +1548,9 @@ function scheduleDigestRecompile(
       version: PROTOBUF_VERSION_V4,
     });
     const config = { ...getSubgraphConfig(), authKeyHex: authKey, walletAddress: ownerForBatch };
-    const batchResult = await submitFactBatchOnChain([protobuf], config);
+    const batchResult = await submitFactBatchOnChain([protobuf], config, {
+      beforeSend: digestStop(forgottenList, canonicalClaimJson),
+    });
     if (!batchResult.success) {
       throw new Error('Digest store UserOp did not succeed on-chain');
     }
@@ -1512,18 +1776,23 @@ async function fetchExistingMemoriesForExtraction(
 
     if (isSubgraphMode()) {
       const rawResults = await searchSubgraph(
-        subgraphOwner || userId,
+        accountOwner(),
         trapdoors,
         limit,
         authKeyHex,
       );
+      const rows: Array<{ id: string; plaintext: string }> = [];
       for (const r of rawResults) {
         try {
-          const docJson = decryptFromHex(r.encryptedBlob, encryptionKey);
-          if (isDigestBlob(docJson)) continue;
-          const doc = readClaimFromBlob(docJson);
-          results.push({ id: r.id, text: doc.text });
+          rows.push({ id: r.id, plaintext: decryptFromHex(r.encryptedBlob, encryptionKey) });
         } catch { /* skip undecryptable */ }
+      }
+      const hidden = hiddenRows(accountOwner(), rows, forgottenList(), recentWrites);
+      for (const [at, r] of rows.entries()) {
+        try {
+          if (hidden.has(at) || isDigestBlob(r.plaintext)) continue;
+          results.push({ id: r.id, text: readClaimFromBlob(r.plaintext).text });
+        } catch { /* skip unreadable */ }
       }
     } else if (apiClient) {
       const candidates = await apiClient.search(userId, trapdoors, limit, authKeyHex);
@@ -1539,7 +1808,7 @@ async function fetchExistingMemoriesForExtraction(
 
     return results;
   } catch (err) {
-    logger.warn(`Failed to fetch existing memories for extraction context: ${err instanceof Error ? err.message : String(err)}`);
+    logger.warn(`Failed to fetch existing memories for extraction context: ${errLabel(err)}`);
     return [];
   }
 }
@@ -1593,11 +1862,22 @@ async function storeExtractedFacts(
      * tombstones its target, after the replacement passed every check.
      */
     skipStoreGate?: boolean;
+    askedIds?: string[];
     /** `false` = no same-fact judge calls (imports stay on the rules). Default: judged. */
     judge?: boolean;
+    /** Told how many the sensitive-data check left out. */
+    onLeftOut?: (count: number) => void;
   },
 ): Promise<number> {
   if (!encryptionKey || !dedupKey || !authKeyHex || !userId || !apiClient) return 0;
+  // A throw, not 0: the caller must not take these turns as read.
+  if (memoryUnreachable()) throw new Error(UNREACHABLE_WRITE);
+
+  // Nothing forgotten comes back (#934); an explicit save was asked about.
+  const guard = writeGuard(forgottenList(), opts?.askedIds);
+  facts = guard.screen(facts);
+  // `memory_save` was checked, and asked about, before it got here.
+  if (sourceOverride !== 'explicit') facts = screenAutomatic(facts, (m) => logger.warn(m), opts?.onLeftOut);
 
   // Phase 1: Generate embeddings for all facts (needed for dedup + storage).
   const embeddingMap = new Map<string, number[]>();
@@ -1635,6 +1915,7 @@ async function storeExtractedFacts(
   let skipped = 0;
   let failedFacts = 0;
   const pendingPayloads: Buffer[] = []; // Batched subgraph payloads
+  const written: FactPayload[] = []; // the facts among them, for a forget right after
   // Parallel to pendingPayloads: `batchSize` of a batch result counts tombstones too,
   // so the stored FACT count needs to know which payloads are facts.
   const payloadKinds: Array<'fact' | 'tombstone'> = [];
@@ -1667,7 +1948,7 @@ async function storeExtractedFacts(
       const tombstone: FactPayload = {
         id,
         timestamp: new Date().toISOString(),
-        owner: subgraphOwner || userId!,
+        owner: accountOwner(),
         encryptedBlob: '00',
         blindIndices: [],
         decayScore: 0,
@@ -1680,11 +1961,13 @@ async function storeExtractedFacts(
       payloadKinds.push('tombstone');
       logger.info(`${why}: queued tombstone for ${id}`);
     } else if (apiClient && authKeyHex) {
+      // Enough to match a server log or an export, without printing the id.
+      const idTag = crypto.createHash('sha256').update(id).digest('hex').slice(0, 8);
       try {
         await apiClient.deleteFact(id, authKeyHex);
-        logger.info(`${why}: removed ${id}`);
+        logger.info(`${why}: removed one fact (id#${idTag})`);
       } catch (delErr) {
-        logger.warn(`${why}: delete failed for ${id}: ${delErr instanceof Error ? delErr.message : String(delErr)}`);
+        logger.warn(`${why}: delete failed (id#${idTag}): ${errLabel(delErr)}`);
       }
     }
   };
@@ -1752,7 +2035,7 @@ async function storeExtractedFacts(
         } else if (plan.reason === 'pinned_target') {
           logger.info(`LLM dedup: DELETE target ${plan.matchId} is pinned — not deleted`);
         } else if (plan.reason === 'target_unreadable') {
-          logger.info(`LLM dedup: DELETE target ${plan.matchId} could not be read (no row, inactive or unreadable) — not deleted`);
+          logger.info(`LLM dedup: a DELETE target could not be read (no row, inactive or unreadable) — not deleted`);
         } else {
           logger.info(
             `Store-time dedup: skipping a fact (sim=${(plan.similarity ?? 0).toFixed(3)}, existing ID=${plan.matchId})`,
@@ -1790,9 +2073,10 @@ async function storeExtractedFacts(
       // Defensive: if the extraction hook didn't populate `fact.source`
       // (e.g. explicit tool path, legacy caller), default to 'user-inferred'
       // so v1 schema validation passes.
-      const factForBlob: ExtractedFact = fact.source
+      // A forgotten reason is left out here; the fact stays (#934).
+      const factForBlob: ExtractedFact = guard.withoutForgottenReason(fact.source
         ? fact
-        : { ...fact, source: 'user-inferred' };
+        : { ...fact, source: 'user-inferred' });
       const blobPlaintext = buildCanonicalClaim({
         fact: factForBlob,
         importance: effectiveImportance,
@@ -1805,6 +2089,10 @@ async function storeExtractedFacts(
       });
 
       const factId = crypto.randomUUID();
+      if (guard.blocks(factForBlob, embeddingResult?.embedding ?? null, blobPlaintext)) {
+        skipped++;
+        continue;
+      }
 
       // Phase 2 Slice 2d: contradiction detection + auto-resolution.
       //
@@ -1834,7 +2122,7 @@ async function storeExtractedFacts(
             newClaim: newClaimObj,
             newClaimId: factId,
             newEmbedding: embeddingResult.embedding,
-            subgraphOwner: subgraphOwner || userId!,
+            subgraphOwner: accountOwner(),
             authKeyHex: authKeyHex!,
             encryptionKey: encryptionKey!,
             deps: {
@@ -1858,8 +2146,8 @@ async function storeExtractedFacts(
         } catch (crErr) {
           // detectAndResolveContradictions is supposed to never throw — if
           // it does, we log and continue with Phase 1 behaviour.
-          const msg = crErr instanceof Error ? crErr.message : String(crErr);
-          logger.warn(`Contradiction detection failed (proceeding with store): ${msg}`);
+          const name = crErr instanceof Error ? crErr.name : typeof crErr;
+          logger.warn(`Contradiction detection failed (proceeding with store): ${name}`);
           decisions = [];
         }
 
@@ -1903,10 +2191,10 @@ async function storeExtractedFacts(
       const contentFp = generateContentFingerprint(fact.text, dedupKey);
 
       if (isSubgraphMode()) {
-        const protobuf = encodeFactProtobuf({
+        const payload: FactPayload = {
           id: factId,
           timestamp: new Date().toISOString(),
-          owner: subgraphOwner || userId!,
+          owner: accountOwner(),
           encryptedBlob: encryptedBlob,
           blindIndices: allIndices,
           decayScore: liveDecayScore(), // live fact = 1.0, importance is in the blob (#789)
@@ -1915,14 +2203,17 @@ async function storeExtractedFacts(
           agentId: 'openclaw-plugin-auto',
           version: PROTOBUF_VERSION_V4,
           encryptedEmbedding: embeddingResult?.encryptedEmbedding,
-        });
-        pendingPayloads.push(protobuf);
+        };
+        written.push(payload);
+        const from = pendingPayloads.length;
+        pendingPayloads.push(encodeFactProtobuf(payload));
         payloadKinds.push('fact');
         preparedForSubgraph++;
         // The replacement passed every check: now queue the tombstone(s).
         for (const oldId of resolved.tombstones) {
           await tombstoneFact(oldId, plan.replaceId === oldId ? `Replace (${plan.replaceSource})` : 'Auto-resolve');
         }
+        guard.queued(factId, from, pendingPayloads.length, factForBlob, embeddingResult?.embedding ?? null, blobPlaintext);
         superseded += resolved.tombstones.length;
       } else {
         const payload: StoreFactPayload = {
@@ -1946,10 +2237,11 @@ async function storeExtractedFacts(
       }
     } catch (err: unknown) {
       // Check for 403 / quota exceeded — invalidate billing cache so next
-      // before_agent_start re-fetches and warns the user.
+      // before_prompt_build re-fetches and warns the user.
       const factErrMsg = err instanceof Error ? err.message : String(err);
       if (factErrMsg.includes('403') || factErrMsg.toLowerCase().includes('quota')) {
-        invalidateBillingCache();
+        if (factErrMsg.includes('quota_exceeded')) markAllowanceUsedUp();
+          else invalidateBillingCache();
         logger.warn(`Quota exceeded — billing cache invalidated. ${factErrMsg}`);
         break; // Stop trying to store remaining facts — they'll all fail too
       }
@@ -1970,10 +2262,19 @@ async function storeExtractedFacts(
   // stored total (never the input length), so a partially failed batch
   // reports only what landed on-chain.
   let batchError: string | undefined;
+  guard.recheck(pendingPayloads, payloadKinds, written); // forgotten while we worked
   if (pendingPayloads.length > 0 && isSubgraphMode()) {
     const batchConfig = { ...getSubgraphConfig(), authKeyHex: authKeyHex!, walletAddress: subgraphOwner ?? undefined };
     try {
-      const submitResult = await submitFactBatchOnChain(pendingPayloads, batchConfig);
+      const submitResult = await sendGuarded({
+        guard,
+        cache: recentWrites,
+        owner: accountOwner(),
+        payloads: pendingPayloads,
+        kinds: payloadKinds,
+        written,
+        submit: (beforeSend) => submitFactBatchOnChain(pendingPayloads, batchConfig, { beforeSend }),
+      }) ?? { success: true, batchSize: 0, groupResults: [], errors: [] };
       // `batchSize` counts tombstones too; report the number of FACTS stored.
       stored += countStoredFacts({
         success: submitResult.success,
@@ -1985,6 +2286,7 @@ async function storeExtractedFacts(
         logger.info(`Batch group of ${g.batchSize}: submitted on-chain (tx=${g.txHash.slice(0, 10)}…)`);
       }
       if (!submitResult.success) {
+        if (submitResult.errors.some((e) => e.includes('quota_exceeded'))) quotaRefusedAt = Date.now();
         batchError = `On-chain batch submission partially failed (${submitResult.batchSize}/${pendingPayloads.length} stored): ${submitResult.errors.join('; ')}`;
         logger.warn(batchError);
         // A mid-batch 403/quota (earlier groups landed, a later one hit the
@@ -1992,13 +2294,16 @@ async function storeExtractedFacts(
         // cache here too so the next session re-fetches and warns, matching
         // the old per-fact loop's behavior (#531 review follow-up).
         if (submitResult.errors.some((e) => e.includes('403') || e.toLowerCase().includes('quota'))) {
-          invalidateBillingCache();
+          if (submitResult.errors.some((e) => e.includes('quota_exceeded'))) markAllowanceUsedUp();
+          else invalidateBillingCache();
         }
       }
     } catch (err: unknown) {
       const errMsg = err instanceof Error ? err.message : String(err);
+      if (errMsg.includes('quota_exceeded')) quotaRefusedAt = Date.now();
       if (errMsg.includes('403') || errMsg.toLowerCase().includes('quota')) {
-        invalidateBillingCache();
+        if (errMsg.includes('quota_exceeded')) markAllowanceUsedUp();
+          else invalidateBillingCache();
         batchError = `Quota exceeded — billing cache invalidated. ${errMsg}`;
         logger.warn(batchError);
       } else {
@@ -2017,13 +2322,18 @@ async function storeExtractedFacts(
     );
   }
 
+  // Before the throws: the count is also wanted when the batch fails.
+  if (guard.leftOut > 0 && sourceOverride !== 'explicit') {
+    logger.info(`forget check: left out ${guard.leftOut} extracted memories`);
+  }
+
   // If ANY batch failed, throw — even if some facts were stored earlier.
   // A failed/timed-out UserOp may still linger in the bundler mempool as a
   // "nonce zombie." If we return normally, the caller's next storeExtractedFacts
   // call will fetch the same on-chain nonce and hit AA25 ("invalid account nonce").
   // Throwing forces all callers (import loops, chunk handlers) to stop submitting.
   if (batchError) {
-    throw new Error(`Memory storage failed (${stored} stored before failure): ${batchError}`);
+    throw Object.assign(new Error(`Memory storage failed (${stored} stored before failure): ${batchError}`), { stored });
   }
   if (stored === 0 && failedFacts > 0) {
     throw new Error(`Memory storage failed: ${failedFacts} fact(s) failed to store`);
@@ -2049,13 +2359,14 @@ async function getImportPlan(): Promise<{ managed: boolean; tier: string | null;
   if (!isSubgraphMode()) return { managed: false, tier: null };
   // One billing answer gives the tier and the contract + chain to write to
   // (#642). The cached tier is a fallback for the gate only, never for routing.
+  const owner = subgraphOwner;
   const plan = await importRoutingPlan({
     relayUrl: CONFIG.serverUrl,
-    walletAddress: authKeyHex ? subgraphOwner || userId || '' : '',
+    walletAddress: authKeyHex ? owner ?? '' : '',
     authKeyHex: authKeyHex ?? undefined,
     warn: (message) => process.stderr.write(`${message}\n`),
   });
-  return { managed: true, tier: plan.tier ?? cachedPlanTier(), routingProblem: plan.routingProblem };
+  return { managed: true, tier: plan.tier ?? cachedPlanTier(), routingProblem: owner ? plan.routingProblem : UNREACHABLE_WRITE };
 }
 
 configureImportRuntime({ storeExtractedFacts, getImportPlan });
@@ -2138,15 +2449,13 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
     // credentials returning [] is benign; the agent treats empty
     // results as "no memories found").
     await ensureInitialized(logger);
+    // Thrown, so that memory_search says "unavailable" and never "no results".
+    if (memoryUnreachable()) throw new Error(UNREACHABLE);
 
     // Guard: if setup is incomplete OR we're missing the pipeline state,
     // return []. This is fail-soft: the user sees "no memories" rather
     // than a thrown error out of the memory_search tool boundary.
     if (needsSetup || !encryptionKey || !authKeyHex) return [];
-    // subgraphOwner may be null on SA-derivation failure (see initialize()).
-    // The subgraph path requires a non-null owner (Bytes!); if missing,
-    // we cannot run recall — return [].
-    if (isSubgraphMode() && !subgraphOwner) return [];
 
     const k = Math.min(opts?.maxResults ?? getRecallTopK(), 20);
 
@@ -2173,17 +2482,18 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
 
     // 4. Build reranker candidates from the decrypted subgraph results.
     const rerankerCandidates: RerankerCandidate[] = [];
+    const blobs = new Map<string, string>();
 
     if (isSubgraphMode()) {
       // --- Subgraph search path (the canonical path for managed installs) ---
-      const factCount = await getSubgraphFactCount(subgraphOwner || userId!, authKeyHex);
+      const factCount = await getSubgraphFactCount(accountOwner(), authKeyHex);
       const pool = computeCandidatePool(factCount);
-      let subgraphResults = await searchSubgraph(subgraphOwner || userId!, allTrapdoors, pool, authKeyHex);
+      let subgraphResults = await searchSubgraph(accountOwner(), allTrapdoors, pool, authKeyHex);
 
       // Broadened search + merge — vocabulary-mismatch safety net (mirrors
       // the recall tool: ensures "preferences" still matches "prefer").
       try {
-        const broadenedResults = await searchSubgraphBroadened(subgraphOwner || userId!, pool, authKeyHex);
+        const broadenedResults = await searchSubgraphBroadened(accountOwner(), pool, authKeyHex);
         const existingIds = new Set(subgraphResults.map((r) => r.id));
         for (const br of broadenedResults) {
           if (!existingIds.has(br.id)) subgraphResults.push(br);
@@ -2192,10 +2502,20 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
         // best-effort
       }
 
-      for (const result of subgraphResults) {
+      // Forgotten, or removed a moment ago; the index may still list them.
+      const rows = subgraphResults.map((result) => {
         try {
-          const docJson = decryptFromHex(result.encryptedBlob, encryptionKey);
-          if (isDigestBlob(docJson)) continue;
+          return { id: result.id, plaintext: decryptFromHex(result.encryptedBlob, encryptionKey!) };
+        } catch {
+          return { id: result.id, plaintext: '' }; // skipped below
+        }
+      });
+      for (const row of rows) blobs.set(row.id, row.plaintext);
+      for (const [at, result] of subgraphResults.entries()) {
+        try {
+          const docJson = rows[at].plaintext;
+          // Forgotten ones are checked after the ranking.
+          if (!docJson || isDigestBlob(docJson) || justRemoved(accountOwner(), result.id, recentWrites)) continue;
           const doc = readClaimFromBlob(docJson);
 
           let decryptedEmbedding: number[] | undefined;
@@ -2291,16 +2611,21 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
 
     // 5. Re-rank with BM25 + cosine + intent-weighted RRF fusion.
     const queryIntent = detectQueryIntent(query);
-    const reranked = rerank(
-      query,
-      queryEmbedding ?? [],
+    const reranked = rankAllowed(
       rerankerCandidates,
-      k,
-      INTENT_WEIGHTS[queryIntent],
-      // applySourceWeights=false — matches the recall tool's current
-      // behavior. TODO(task 2.7b / H1 gate): flip to true for the native
-      // path so Retrieval v2 Tier 1 source weighting takes effect.
-      false,
+      (pool) => rerank(
+        query,
+        queryEmbedding ?? [],
+        pool,
+        k,
+        INTENT_WEIGHTS[queryIntent],
+        // applySourceWeights=false — matches the recall tool's current
+        // behavior. TODO(task 2.7b / H1 gate): flip to true for the native
+        // path so Retrieval v2 Tier 1 source weighting takes effect.
+        false,
+      ),
+      (id) => blobs.get(id) ?? '',
+      forgottenList(),
     );
 
     // 6. Map RerankerResult -> TrFact. The score field is rrfScore (the
@@ -2324,6 +2649,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
     id,
   ): Promise<{ id: string; plaintext: string } | null> => {
     await ensureInitialized(logger);
+    if (memoryUnreachable()) throw new Error(UNREACHABLE);
 
     // Fail-soft on missing setup / encryption key.
     if (needsSetup || !encryptionKey || !authKeyHex) return null;
@@ -2338,7 +2664,8 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
         const fetchedFact = await fetchFactById(subgraphOwner, id, authKeyHex);
         if (!fetchedFact) return null;
         const docJson = decryptFromHex(fetchedFact.encryptedBlob, encryptionKey);
-        if (isDigestBlob(docJson)) return null;
+        const row = { id: fetchedFact.id, plaintext: docJson };
+        if (hiddenRows(subgraphOwner, [row], forgottenList(), recentWrites).size || isDigestBlob(docJson)) return null;
         const doc = readClaimFromBlob(docJson);
         // The caller may have passed either id form; the result carries the payload id.
         return { id: fetchedFact.id, plaintext: doc.text };
@@ -2415,7 +2742,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
   // over this module's live singletons; `isPaired` is read AFTER ensureInit
   // (inside buildNativeStore) so a hot-reload-completed pairing is honored,
   // and mirrors storeExtractedFacts' own precondition (index.ts l.1506).
-  const store: TrNativeMemoryDeps['store'] = buildNativeStore({
+  const saveTool: TrNativeMemoryDeps['store'] = buildNativeStore({
     ensureInit: () => ensureInitialized(logger),
     isPaired: () =>
       !(needsSetup || !encryptionKey || !dedupKey || !authKeyHex || !userId || !apiClient),
@@ -2475,6 +2802,10 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
         input,
       ),
   });
+  const store = screenedStore(guardedStore(saveTool, forgottenList, {
+    ensureInit: () => ensureInitialized(logger),
+    embed: (text) => generateEmbedding(text),
+  }), (m) => logger.info(m));
 
   // -------------------------------------------------------------------
   // curate(): the CURATION closure (#573). Routes pin / unpin / retype /
@@ -2509,7 +2840,7 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
       !(needsSetup || !encryptionKey || !authKeyHex || !subgraphOwner),
     buildDeps: (): PinOpDeps => {
       const owner = subgraphOwner!;
-      return {
+      return guardCuration({
         owner,
         sourceAgent: 'openclaw-plugin-curated',
         fetchFactById: (factId: string): Promise<SubgraphSearchFact | null> =>
@@ -2520,9 +2851,9 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
           decryptFromHex(hexEncryptedBlob, encryptionKey!),
         encryptBlob: (plaintext: string): string =>
           encryptToHex(plaintext, encryptionKey!),
-        submitBatch: async (payloads: Buffer[]) => {
+        submitBatch: async (payloads: Buffer[], beforeSend?: () => void) => {
           const config = { ...getSubgraphConfig(), authKeyHex: authKeyHex!, walletAddress: owner };
-          const result = await submitFactBatchOnChain(payloads, config);
+          const result = await submitAsOne(payloads, config, beforeSend);
           return { txHash: result.txHash, success: result.success };
         },
         generateIndices: async (text: string, entityNames: string[]) => {
@@ -2548,11 +2879,45 @@ function buildRecallDeps(logger: OpenClawPluginApi['logger']): TrNativeMemoryDep
             encryptedEmbedding,
           };
         },
-      };
+      }, recentWrites, forgottenList());
     },
   });
 
-  return { recall, getById, store, curate, quota, pinned };
+  const forget: TrNativeMemoryDeps['forget'] = buildNativeForget({
+    ensureInit: () => ensureInitialized(logger),
+    account: () =>
+      needsSetup || !isSubgraphMode() || !encryptionKey || !dedupKey || !authKeyHex || !subgraphOwner
+        ? null
+        : {
+            owner: subgraphOwner,
+            authKeyHex,
+            encryptionKey,
+            dedupKey,
+            lshHash: (embedding) => getLSHHasher(logger)?.hash(embedding) ?? [],
+            list: forgottenList() ?? undefined,
+            log: (m) => logger.warn(m),
+          },
+  });
+
+  /** True when a write cannot go out; asks for the address first. */
+  const unreachable = async (): Promise<boolean> => {
+    await ensureInitialized(logger).catch(() => {}); // the tool reports its own setup errors
+    return memoryUnreachable();
+  };
+  return {
+    recall,
+    getById,
+    store: async (input) =>
+      (await unreachable()) ? { ok: false, stored: 0, error: UNREACHABLE_WRITE } : store(input),
+    curate: async (input) =>
+      (await unreachable())
+        ? { ok: false, op: input.op, fact_id: input.factId, error: UNREACHABLE_WRITE }
+        : curate(input),
+    forget: async (memoryId, confirmToken) =>
+      (await unreachable()) ? { deleted: false, error: UNREACHABLE_WRITE } : forget(memoryId, confirmToken),
+    quota,
+    pinned,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -2573,6 +2938,14 @@ const plugin = {
   configSchema: CONFIG_SCHEMA,
 
   register(api: OpenClawPluginApi) {
+    /** Where the files of the group rule are. */
+    const groupDir = nodePath.join(CONFIG.home, '.totalreclaw');
+    const thisGateway = () => ({
+      version: (api as { runtime?: { version?: string } }).runtime?.version,
+      restartOff: (api.config as { commands?: { restart?: boolean } } | undefined)?.commands?.restart === false,
+    });
+    // Earlier versions kept recall results in a file, and served them after a forget.
+    removeFileIfPresent(CONFIG.cachePath);
     // NOTE: the body of register() below is intentionally NOT re-indent
     // under this `try` block — re-indenting would touch every line in a
     // 3,500-line function and obscure the actual hotfix diff. The closing
@@ -2634,30 +3007,15 @@ const plugin = {
       // `generateEmbedding()` call knows where to cache the bundle and
       // which RC's GitHub Release to fetch from.
       //
-      // 3.3.4-rc.1 — when readPluginVersion() returns null (rare, but
-      // possible if package.json is unreadable inside the OpenClaw
-      // sandbox), we previously passed the literal `'0.0.0-dev'` which
-      // resolves to a 404 GitHub Release URL. Now we let `embedding.ts`
-      // fall back to its `LAST_KNOWN_GOOD_RC_TAG` constant by SKIPPING
-      // the configure call entirely in the null case — the
-      // `activeRuntimeConfig()` helper picks the constant up. This way
-      // the constant lives in one place (embedding.ts) and the orch-
-      // estrator just doesn't fight it.
-      if (pluginVersion) {
-        try {
-          configureEmbedder({
-            cacheRoot: CONFIG.embedderCachePath,
-            rcTag: pluginVersion,
-          });
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          api.logger.warn(`TotalReclaw: configureEmbedder failed (will use defaults): ${msg}`);
-        }
-      } else {
-        api.logger.warn(
-          'TotalReclaw: pluginVersion unresolved — embedder will fall back to LAST_KNOWN_GOOD_RC_TAG. ' +
-            'Investigate package.json resolution; see fs-helpers.readPluginVersion docs.',
-        );
+      // Without a readable version the embedder says so when it has to download.
+      try {
+        configureEmbedder({
+          cacheRoot: CONFIG.embedderCachePath,
+          rcTag: pluginVersion ?? '',
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        api.logger.warn(`TotalReclaw: configureEmbedder failed (will use defaults): ${msg}`);
       }
 
       // 3.3.3-rc.1 (issue #187 — ONNX decouple): kick off a non-blocking
@@ -2732,7 +3090,7 @@ const plugin = {
       //
       //   2. plugins.entries.totalreclaw.hooks.allowConversationAccess = true
       //      Non-bundled plugins in 2026.5.x require this flag to receive
-      //      agent_end and before_agent_start hooks. Without it, auto-
+      //      agent_end and before_prompt_build hooks. Without it, auto-
       //      extraction and recall injection are silently disabled. #226.
       //
       //   3. channels.telegram.streaming.mode = "off" (only if unset)
@@ -2751,6 +3109,12 @@ const plugin = {
         // (#402) patchOpenClawConfig no longer consumes it (the Fix #6 installs
         // self-heal it fed was retired).
         const patchResult = patchOpenClawConfig(undefined, pluginVersion ?? undefined);
+        if (conversationAccessRefused()) {
+          api.logger.warn(
+            'TotalReclaw: plugins.entries.totalreclaw.hooks.allowConversationAccess is false in openclaw.json. ' +
+              'OpenClaw may block automatic recall and memory extraction until you remove it or set it to true.',
+          );
+        }
         if (patchResult === 'patched') {
           // 3.3.12-rc.6 (auto-QA finding 2026-05-09): previously we only
           // warned the user to manually restart. That created a silent
@@ -2761,11 +3125,10 @@ const plugin = {
           // every install. Auto-extraction QA reproduced it as 2/5
           // turns missed (hook silently no-op'd on turns 1-3).
           //
-          // Fix: when the patch wrote anything, fire SIGUSR1 to our own
-          // PID. The gateway accepts SIGUSR1 iff `commands.restart=true`
-          // (the default); see upstream `setGatewaySigusr1RestartPolicy`.
-          // The signal triggers an in-process restart that re-reads the
-          // freshly-patched openclaw.json and registers hook handlers
+          // Fix: when the patch wrote anything, ask the gateway to restart
+          // (see runtime/restart-request.ts). It accepts the request iff
+          // `commands.restart=true` (the default). The in-process restart
+          // re-reads the patched openclaw.json and registers hook handlers
           // with `allowConversationAccess=true` honoured.
           //
           // Idempotency: second boot reads the patched config and
@@ -2784,21 +3147,11 @@ const plugin = {
           // pattern.
           api.logger.warn(
             'TotalReclaw: updated openclaw.json with required 2026.5.x keys ' +
-              '(hooks.allowConversationAccess + channels.telegram.streaming.mode). ' +
-              'Auto-restarting gateway via SIGUSR1 to apply.',
+              '(hooks.allowConversationAccess + channels.telegram.streaming.mode).',
           );
-          setTimeout(() => {
-            try {
-              process.kill(process.pid, 'SIGUSR1');
-            } catch (err) {
-              const msg = err instanceof Error ? err.message : String(err);
-              api.logger.warn(
-                `TotalReclaw: auto-restart SIGUSR1 emit failed (${msg}). ` +
-                  'Run `/totalreclaw-restart` or restart the gateway manually ' +
-                  'for the patched config to take effect.',
-              );
-            }
-          }, 250);
+          // Sent when the service starts, which happens in the gateway only.
+          api.logger.warn('TotalReclaw: the gateway must restart to apply this.');
+          restartWhenGateway();
         } else if (patchResult === 'error') {
           api.logger.warn(
             'TotalReclaw: failed to auto-patch openclaw.json for OpenClaw 2026.5.x ' +
@@ -2880,15 +3233,89 @@ const plugin = {
     snapshotExtractionOverrides(api.pluginConfig);
 
     // ---------------------------------------------------------------
-    // Service registration (lifecycle logging)
+    // Service registration: all background work starts here (#970)
+    // ---------------------------------------------------------------
+    //
+    // OpenClaw calls a service's start() in the gateway process only. The
+    // `openclaw ...` CLI also loads this module and runs register(), so
+    // nothing that polls, resumes or writes on its own may start there.
+    //
+    // Trajectory poller (3.3.11-rc.1) — auto-extraction without the
+    // `agent_end` hook (which OpenClaw 2026.5.4 silently blocks for
+    // non-bundled plugins). Implementation lives in trajectory-poller.ts
+    // so disk I/O stays separate from this module's outbound-request
+    // surface (scanner constraint: a single file may not contain both
+    // fs.read* AND outbound-request trigger words). Deps are passed in
+    // here with neutral aliases for the same reason.
+    //
+    // Lifecycle (rc.20, #402): register() can run more than once per process
+    // (OpenClaw's SIGUSR1 restarts are IN-PROCESS, so the module cache and any
+    // running poller survive). No guard is needed here — startTrajectoryPoller
+    // holds a module-global singleton and stops the previous poller before
+    // starting a new one, and each tick self-terminates if the plugin's own
+    // module file is gone (uninstalled/replaced). This prevents the poller
+    // accumulation + zombie-old-version submitters seen on pop-os.
     // ---------------------------------------------------------------
 
+    let poller: ReturnType<typeof startTrajectoryPoller> | undefined;
     api.registerService({
       id: 'totalreclaw',
       start: () => {
         api.logger.info('TotalReclaw plugin loaded');
+        // Before anything is read: without the list of sessions without memory
+        // (a first start), what waits from before is not read.
+        chatGate.start();
+        // Older releases had OpenClaw write readable flush files (#1025). They
+        // are kept, made private, and named once in the gateway log.
+        try {
+          // `homedir()` is empty for a user without `HOME` and without an account entry.
+          const home = homedir() || CONFIG.home;
+          tidyOldFlushFiles({
+            workspaces: flushWorkspaces({ home, ...openclawDirs(), cfg: api.config }),
+            noticePath: nodePath.join(home, '.totalreclaw', 'old-flush-files-told'),
+            log: (line) => api.logger.warn(`TotalReclaw: ${line}`),
+          });
+        } catch (err) {
+          const name = (err as NodeJS.ErrnoException).code ?? (err instanceof Error ? err.name : typeof err);
+          api.logger.warn(`TotalReclaw: old flush files could not be checked (${name})`);
+        }
+        // Deferred so that start-up finishes before the restart begins.
+        setTimeout(() => {
+          const manual = 'Restart the gateway for the patched config to take effect.';
+          try {
+            if (!markGateway(thisGateway(), nodePath.join(nodePath.dirname(CREDENTIALS_PATH), 'last-auto-restart'))) api.logger.warn(`TotalReclaw: ${manual}`);
+          } catch (err) {
+            const name = (err as NodeJS.ErrnoException).code ?? (err instanceof Error ? err.name : typeof err);
+            api.logger.warn(`TotalReclaw: restart request failed (${name}). ${manual}`);
+          }
+        }, 250);
+        poller = startTrajectoryPoller({
+          hookCaptures: () => agentEndCaptures,
+          logger: api.logger,
+          ensureInitialized: () => ensureInitialized(api.logger),
+          isPairingPending: () => needsSetup || memoryUnreachable(),
+          isImportActive: () => isImportInProgress(),
+          hasModel: () => resolveLLMConfig() !== null,
+          getExtractInterval,
+          getMaxFactsPerExtraction,
+          isDedupEnabled: isLlmDedupEnabled,
+          getDedupCandidates: (limit, messages) => fetchExistingMemoriesForExtraction(api.logger, limit, messages),
+          runExtraction: (messages, mode, existing, extra) =>
+            extractFacts(messages, mode, existing as never[], extra as undefined, api.logger, {
+              allMessages: true, switchOnOutage: true, maxFacts: getMaxFactsPerExtraction(), // the poller passes one batch of what is new
+            }) as Promise<ExtractedFactLike[]>,
+          filterByImportance: (facts) => filterByImportance(facts as never, api.logger),
+          persistFacts: (facts) => storeExtractedFacts(facts as never, api.logger),
+          mayRead: async (sessionKey) => (await chatGate.chat({ sessionKey })).on,
+          readableAt: (sessionKey) => chatGate.readableAt(sessionKey),
+          isQuotaUsedUp: quotaUsedUp,
+        });
+        void resumeInterruptedImport(api.logger).catch((err: unknown) => {
+          api.logger.warn(`TotalReclaw: import auto-resume failed: ${err instanceof Error ? err.message : String(err)}`);
+        });
       },
       stop: () => {
+        poller?.stop();
         api.logger.info('TotalReclaw plugin stopped');
       },
     });
@@ -3090,6 +3517,7 @@ const plugin = {
                         `Dry run: ~${importResult.estimated_facts} facts from ${chunks} chunks ` +
                         `(~${importResult.estimated_minutes} min). Confirm without --dry-run to start.\n`,
                       );
+                      if (importResult.long_replies) process.stdout.write(`${importResult.long_replies}\n`);
                     } else {
                       process.stdout.write(
                         `Dry run: found ${importResult.total_found} facts. Confirm without --dry-run to import.\n`,
@@ -3148,6 +3576,8 @@ const plugin = {
                     process.stdout.write(
                       `Import ${statusResult.import_id}: ${status} — ${stored ?? 0} facts stored.\n`,
                     );
+                    for (const line of (statusResult.errors as string[] | undefined) ?? []) process.stdout.write(`${line}\n`);
+                    if (statusResult.message) process.stdout.write(`${statusResult.message}\n`);
                   }
                 }
               } catch (err: unknown) {
@@ -3179,6 +3609,7 @@ const plugin = {
                     process.stdout.write(
                       `Import ${importId}: abort requested. ${abortResult.facts_already_stored ?? 0} facts already stored (kept).\n`,
                     );
+                    if (abortResult.message) process.stdout.write(`${abortResult.message}\n`);
                   } else {
                     process.stdout.write(
                       `Import ${importId}: ${abortResult.error ?? 'abort failed'}\n`,
@@ -3196,6 +3627,20 @@ const plugin = {
               }
             });
 
+          // `openclaw totalreclaw groups` — the owner in a terminal. Not for the
+          // agent: a shell that the agent runs is refused.
+          tr.command('groups')
+            .description('Choose the group chats in which memory works: list, allow <n>, block <n>, remove <n>, allow jobs, block jobs.')
+            .argument('[words...]', 'what to do; nothing lists the groups')
+            .action((words: string[]) => {
+              if (chatGroups.inAgentShell() || !process.stdin.isTTY) {
+                process.stderr.write('Run this command yourself in a terminal. It is not for the agent.\n');
+                process.exitCode = 1;
+                return;
+              }
+              process.stdout.write(chatGroups.groupsCommand(groupDir, (words ?? []).join(' ')) + '\n');
+            });
+
           // `openclaw totalreclaw upgrade` — Stripe checkout URL for Pro.
           // Restores the retired totalreclaw_upgrade agent tool (cd21176).
           // Self-contained: POST /v1/billing/checkout → checkout_url.
@@ -3211,10 +3656,7 @@ const plugin = {
                 if (!authKeyHex) {
                   throw new Error('Auth credentials are not available. Pair first (`openclaw totalreclaw pair`).');
                 }
-                const walletAddr = subgraphOwner || userId || '';
-                if (!walletAddr) {
-                  throw new Error('Wallet address not available. Ensure the plugin is fully initialized.');
-                }
+                const walletAddr = accountOwner();
 
                 const response = await fetch(`${CONFIG.serverUrl}/v1/billing/checkout`, {
                   method: 'POST',
@@ -3337,11 +3779,16 @@ const plugin = {
               `pair: scope_address derivation failed (will retry lazily): ${err instanceof Error ? err.message : String(err)}`,
             );
           }
+          // Again, right before the write: another pairing may have finished
+          // during the address lookup.
+          if (existingAccountGuard(CREDENTIALS_PATH, { replace: false })) {
+            return { state: 'error', error: 'existing_account' };
+          }
           const creds = loadCredentialsJson(CREDENTIALS_PATH) ?? {};
           // Fresh slate for account fields: nothing of an older account
           // (salt, address) may be inherited by the new phrase.
           const next: typeof creds = { ...stripAccountFields(creds), mnemonic };
-          if (scopeAddress) next.scope_address = scopeAddress;
+          if (scopeAddress) Object.assign(next, { scope_address: scopeAddress, scope_address_eoa: eoaOf(mnemonic) });
           if (!writeCredentialsJson(CREDENTIALS_PATH, next)) {
             return { state: 'error', error: 'credentials_write_failed' };
           }
@@ -3495,6 +3942,24 @@ const plugin = {
         },
       });
 
+      // The owner's command for groups. `operator.admin` makes the host tell
+      // whether the sender is the owner.
+      api.registerCommand({
+        name: chatGroups.COMMAND,
+        description: 'Choose the group chats in which memory works (owner only, in a direct chat)',
+        acceptsArgs: true,
+        requireAuth: true,
+        requiredScopes: ['operator.admin'],
+        handler: async (ctx) => ({
+          text:
+            (await chatGroups.refusal(
+              ctx as chatGroups.CommandContext,
+              sessionEntryReader(api),
+              api.config as chatGroups.OwnerConfig | undefined,
+            )) ?? chatGroups.groupsCommand(groupDir, ctx.args ?? ''),
+        }),
+      });
+
       // ---------------------------------------------------------------
       // 3.3.7-rc.2 (issue #215, follow-up) — `/totalreclaw-restart`
       // ---------------------------------------------------------------
@@ -3519,12 +3984,9 @@ const plugin = {
       // auth check — the 5-tier fallback in `restart-auth.ts` decides
       // allow / reject per the same matrix as rc.1.
       //
-      // If allow → fire `process.kill(process.pid, 'SIGUSR1')`. The
-      // gateway accepts SIGUSR1 iff `commands.restart=true` (the
-      // default) — see upstream `setGatewaySigusr1RestartPolicy`.
-      // (The SIGUSR1 policy still keys on `commands.restart`, NOT on
-      // the plugin command name — gateways only honour one restart
-      // signal.)
+      // If allow → `requestGatewayRestart()`. The gateway accepts it iff
+      // `commands.restart=true` (the default), whatever the plugin command
+      // is called.
       //
       // If reject → return a short non-shaming message via
       // `rejectMessageFor` that points the user at the right config
@@ -3572,7 +4034,7 @@ const plugin = {
           };
 
           const verdict = resolveRestartAuth(
-            { senderId, channel, config: api.config as RestartAuthConfig | undefined },
+            { senderId, channel, accountId: ctx.accountId, config: api.config as RestartAuthConfig | undefined },
             {
               loadCredentialsExists: credentialsExists,
               wasPairedViaChannel: pairedViaChannel,
@@ -3591,19 +4053,21 @@ const plugin = {
             `TotalReclaw: /totalreclaw-restart allowed (channel=${channel || '<none>'} sender=${senderId || '<none>'} tier=${verdict.reason})`,
           );
 
-          // Trigger the gateway's SIGUSR1 restart path. Wrap in
-          // try/catch — `process.kill` can throw if the gateway is
-          // already shutting down (rare but seen in the wild).
+          // `process.kill` can throw if the gateway is already shutting down
+          // (rare but seen in the wild).
           try {
-            process.kill(process.pid, 'SIGUSR1');
+            if (!requestGatewayRestart(thisGateway())) {
+              return { text: 'This process cannot restart OpenClaw. Restart the gateway yourself.' };
+            }
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
-            api.logger.warn(`TotalReclaw: /totalreclaw-restart SIGUSR1 emit failed: ${msg}`);
+            const name = (err as NodeJS.ErrnoException).code ?? (err instanceof Error ? err.name : typeof err);
+            api.logger.warn(`TotalReclaw: /totalreclaw-restart failed: ${name}`);
             return {
-              text: `Restart request acknowledged but the gateway didn't accept the signal (${msg}). Try \`docker restart <container>\` if running in Docker.`,
+              text: `Restart request acknowledged but the gateway didn't accept it (${msg}). Try \`docker restart <container>\` if running in Docker.`,
             };
           }
-          return { text: 'Restarting OpenClaw — back in a few seconds.' };
+          return { text: 'Restarting OpenClaw. This can take a minute or two. If it is not back then, restart it.' };
         },
       });
     }
@@ -3621,14 +4085,37 @@ const plugin = {
     // Best-effort: we never throw out of this hook even if the disk
     // write fails — the auth fallback degrades gracefully (a stale
     // count doesn't break the explicit-allow tiers).
+    // Memory works in direct chats. Groups need to be allowed by the owner.
+    // One gate for every entry: hooks, tools, search manager and poller.
+    const chatGate = createChatGate({
+      dir: groupDir,
+      entry: sessionEntryReader(api),
+      log: (line) => api.logger.warn(`TotalReclaw: ${line}`),
+      onRepair: () => sessionMarks.dropHeld(),
+    });
+    api.on('subagent_spawned', (event: unknown, ctx: unknown) => {
+      noteSpawn(event, ctx);
+      chatGate.spawned(event, ctx);
+    }, { priority: 10 });
+    /** The messages that may be read for memory (group rule). */
+    const readableFor = (ctx: unknown) => (messages: unknown[]) =>
+      chatGate.readable((ctx as { sessionKey?: string } | undefined)?.sessionKey ?? '', messages);
+
     api.on(
       'message_received',
       async (event: unknown, ctx: unknown) => {
+        const evt = event as { from?: string; senderId?: string; metadata?: { senderId?: string } } | undefined;
+        const c = ctx as { channelId?: string; sessionKey?: string; senderId?: string } | undefined;
+        const sessionKey = c?.sessionKey ?? (event as { sessionKey?: string } | undefined)?.sessionKey;
+        const sender = String(evt?.from ?? '').trim();
+        const channel = String(c?.channelId ?? '').trim();
+        // Only a message from a chat with memory counts as the user's next one.
+        // Before any check: web chat may have no sender.
+        // Web chat has no `from`.
+        const author = sender && authorOf(sender, evt?.senderId ?? evt?.metadata?.senderId ?? c?.senderId, sessionKey);
+        // The group rule first: it also notes the chat for the owner's list.
+        if (chatGate.message(event, ctx) && author !== null) pinConfirmations.noteUserTurn(`${channel}\n${author}`, sessionKey);
         try {
-          const evt = event as { from?: string } | undefined;
-          const c = ctx as { channelId?: string } | undefined;
-          const sender = (evt?.from ?? '').toString().trim();
-          const channel = (c?.channelId ?? '').toString().trim();
           if (!sender || !channel) return undefined;
           const trackerPath = resolveTrackerPath(CREDENTIALS_PATH);
           recordInboundUser(trackerPath, channel, sender);
@@ -3649,7 +4136,7 @@ const plugin = {
     // Phase 3.3: gates the bundled NATIVE memory tools (memory_search,
     // memory_get) until onboarding state is `active`. The blockReason string
     // is LLM-visible but carries no secret — it's a pointer to the CLI pair
-    // surface (`tr pair --url-pin`). Without this gate, an unpaired agent
+    // surface (the in-process pair route). Without this gate, an unpaired agent
     // would hit the adapter's fail-soft empty-result path and surface
     // "no memories found" with no actionable guidance.
     //
@@ -3662,12 +4149,14 @@ const plugin = {
     // without a full plugin host.
     api.on(
       'before_tool_call',
-      async (event: unknown) => {
+      async (event: unknown, ctx: unknown) => {
         const evt = event as { toolName?: string } | undefined;
         const toolName = evt?.toolName;
-        if (!toolName || !isGatedToolName(toolName)) {
+        if (!toolName || !isGatedToolName(toolName) || credentialsFileLeft) {
           return undefined;
         }
+        // Where memory is off the tool itself says so, and no setup hint is shown.
+        if (!(await chatGate.hook(ctx)).on) return undefined;
         let state: OnboardingState | null = null;
         try {
           state = resolveOnboardingState(CREDENTIALS_PATH, CONFIG.onboardingStatePath);
@@ -3686,20 +4175,38 @@ const plugin = {
     );
 
     // ---------------------------------------------------------------
-    // Hook: before_agent_start
+    // Hook: before_prompt_build (#1016; before_agent_start is gone from
+    // current OpenClaw). Register one of the two only, or recall runs twice.
     // ---------------------------------------------------------------
 
-    api.on(
-      'before_agent_start',
-      async (event: unknown) => {
+    const oncePerRun = createOncePerRun<{ prependContext: string } | undefined>();
+    const buildRecallContext = async (
+      event: unknown,
+      keep: (restore: () => void) => void,
+      addDigest: (block: string) => void,
+      dontKeep: () => void,
+    ) => {
         try {
           // Prevent cleartext leakage from OpenClaw's native memory system.
           ensureMemoryHeader(api.logger);
 
-          const evt = event as { prompt?: string } | undefined;
+          const evt = { prompt: recallQuery(event as PromptBuildEvent | undefined) };
+
+          // Start the plugin on the first turn, also when its prompt is short.
+          await ensureInitialized(api.logger);
+
+          // Taken after init, which sets the welcome-back text.
+          const notices = { stagingBannerShown, firstRunWelcomeShown, firstRunAfterInit, welcomeBackMessage };
+          keep(() => ({ stagingBannerShown, firstRunWelcomeShown, firstRunAfterInit, welcomeBackMessage } = notices));
+
+          if (memoryUnreachable()) {
+            api.logger.warn(`Automatic recall: ${UNREACHABLE}`);
+            dontKeep();
+            return { prependContext: 'TotalReclaw cannot reach the memory service now; do not say that there are no memories.' };
+          }
 
           // Skip trivial or missing prompts.
-          if (!evt?.prompt || evt.prompt.length < 5) {
+          if (evt.prompt.length < 5) {
             return undefined;
           }
 
@@ -3714,7 +4221,7 @@ const plugin = {
           // then returned `undefined` (e.g. zero memory matches on the first
           // turn — multiple paths around lines 6103-6325 do this), the
           // banner block was silently discarded AND the flag was already
-          // flipped, so subsequent before_agent_start invocations never
+          // flipped, so subsequent before_prompt_build invocations never
           // reconstructed it. Net effect: QA on 3.3.3-rc.1 (Pedro
           // 2026-04-30) saw NO banner emitted across an entire conversation
           // even though the build was bound to staging.
@@ -3785,8 +4292,6 @@ const plugin = {
             return stagingBannerBlock;
           };
 
-          await ensureInitialized(api.logger);
-
           // 3.2.0 onboarding pending: emit a non-secret guidance banner so
           // the LLM knows how to respond when the user asks about setup.
           // This contains ZERO secret material — the phrase never enters an
@@ -3819,18 +4324,18 @@ const plugin = {
                 '## TotalReclaw setup pending\n\n' +
                 'TotalReclaw encrypted memory is installed but not yet set up on this machine. ' +
                 'If the user asks about memory features or wants to configure TotalReclaw, ' +
-                'pairing is QR-only and CLI-driven (there is no agent tool for it). Run ' +
-                '`tr pair --url-pin` in a shell on the gateway host — it emits a single JSON ' +
-                'line `{v,url,pin,expires_at_ms}` with no phrase material. Hand the user the ' +
+                'pairing is QR-only (there is no agent tool for it). GET the in-process route ' +
+                '`http://localhost:<gateway-port>/plugin/totalreclaw/pair/init` — it returns ' +
+                '`{url,pin,expires_at_ms}` with no phrase material. Hand the user the ' +
                 '`url` and `pin`; they open the URL in a browser where the recovery phrase is ' +
                 'generated and encrypted in-browser and never leaves their device in plaintext. ' +
                 'Once pairing completes, memory_search/memory_get unlock automatically and this ' +
                 'banner stops appearing.\n\n' +
                 '**Do NOT** attempt to generate, display, or relay a recovery phrase in chat. ' +
                 '**Do NOT** run `openclaw totalreclaw onboard` — that CLI emits the recovery ' +
-                'phrase on stdout and would leak it into the LLM transcript. Use `tr pair --url-pin` ' +
-                '(or `openclaw totalreclaw pair generate --url-pin-only`) instead; `onboard` is ' +
-                'reserved for users running it directly in their own local terminal.',
+                'phrase on stdout and would leak it into the LLM transcript. Do NOT run a CLI pair ' +
+                'command from your shell either: it can be stopped before pairing ends. A user who prefers ' +
+                'the terminal can run `openclaw totalreclaw pair` in their own local terminal.',
             };
           }
 
@@ -3857,7 +4362,7 @@ const plugin = {
             if (!cache && authKeyHex) {
               // Cache is stale or missing — fetch fresh billing status.
               const billingUrl = CONFIG.serverUrl;
-              const walletParam = encodeURIComponent(subgraphOwner || userId || '');
+              const walletParam = encodeURIComponent(accountOwner());
               const billingResp = await fetch(`${billingUrl}/v1/billing/status?wallet_address=${walletParam}`, {
                 method: 'GET',
                 headers: buildRelayHeaders({ 'Authorization': `Bearer ${authKeyHex}`, 'Accept': 'application/json' }),
@@ -3891,19 +4396,18 @@ const plugin = {
           }
 
           if (isSubgraphMode()) {
-            // --- Subgraph mode: digest fast path → hot cache → background refresh ---
+            // --- Subgraph mode: digest, then a new search on every turn ---
 
-            // Digest fast path (Stage 3b). When a digest exists and the mode is
-            // not 'off', inject its pre-compiled promptText instead of running
-            // the per-query search. A stale digest triggers a background
-            // recompile (non-blocking). Failures fall through to the legacy
-            // path silently.
+            // The digest never replaces the search (#1016): a fact newer than the
+            // digest, or left out of it, must still be found. Its text goes in
+            // front of the results on the first turn of a session only. A stale
+            // digest triggers a background recompile (non-blocking).
             const digestMode = resolveDigestMode();
             logDigestModeOnce(digestMode, api.logger);
-            if (digestMode !== 'off' && encryptionKey && authKeyHex && (subgraphOwner || userId)) {
+            if (isFirstTurn(event as PromptBuildEvent) && digestMode !== 'off' && encryptionKey && authKeyHex) {
               try {
                 const injectResult = await maybeInjectDigest({
-                  owner: subgraphOwner || userId!,
+                  owner: accountOwner(),
                   authKeyHex: authKeyHex!,
                   encryptionKey: encryptionKey!,
                   mode: digestMode,
@@ -3916,34 +4420,21 @@ const plugin = {
                     searchSubgraphBroadened: async (o, n, a) => searchSubgraphBroadened(o, n, a),
                   },
                   recompileFn: (prev) => scheduleDigestRecompile(prev, api.logger),
+                  forgottenAt: forgottenList()?.changedAt,
                   logger: api.logger,
                 });
                 if (injectResult.promptText) {
                   api.logger.info(`Digest injection: state=${injectResult.state}`);
-                  return {
-                    prependContext:
-                      consumeBannerForPrepend() +
-                      `## Your Memory\n\n${injectResult.promptText}` + welcomeBack + billingWarning,
-                  };
+                  addDigest(digestBlock(getSmartImportWasm(), injectResult.promptText));
                 }
               } catch (err) {
                 // Never block session start on digest failure.
-                const msg = err instanceof Error ? err.message : String(err);
-                api.logger.warn(`Digest fast path failed: ${msg}`);
+                const name = err instanceof Error ? err.name : typeof err;
+                api.logger.warn(`Digest fast path failed: ${name}`);
               }
             }
 
-            // Initialize hot cache if needed.
-            if (!pluginHotCache && encryptionKey) {
-              const config = getSubgraphConfig();
-              pluginHotCache = new PluginHotCache(config.cachePath, encryptionKey.toString('hex'));
-              pluginHotCache.load();
-            }
-
-            // Try to return cached facts instantly.
-            const cachedFacts = pluginHotCache?.getHotFacts() ?? [];
-
-            // Query subgraph in parallel for fresh results.
+            // Recall results always come from a new search (#1016): nothing is cached.
             // 1. Generate word trapdoors from the user prompt.
             const wordTrapdoors = generateQueryBlindIndices(evt.prompt);
 
@@ -3960,47 +4451,25 @@ const plugin = {
               // Embedding/LSH failed -- proceed with word-only trapdoors.
             }
 
-            // Two-tier search (C1): if cache is fresh AND query is semantically similar, return cached
-            const now = Date.now();
-            const cacheAge = now - lastSearchTimestamp;
-            if (cacheAge < CACHE_TTL_MS && cachedFacts.length > 0 && queryEmbedding && lastQueryEmbedding) {
-              const querySimilarity = cosineSimilarity(queryEmbedding, lastQueryEmbedding);
-              if (querySimilarity > SEMANTIC_SKIP_THRESHOLD) {
-                const lines = cachedFacts.slice(0, 8).map((f, i) =>
-                  `${i + 1}. ${f.text} (importance: ${f.importance}/10, cached)`,
-                );
-                return { prependContext: consumeBannerForPrepend() + `## Relevant Memories\n\n${lines.join('\n')}` + welcomeBack + billingWarning };
-              }
-            }
-
             // 3. Merge trapdoors — always include word trapdoors for small-dataset coverage.
             // LSH alone has low collision probability on <100 facts, causing 0 matches.
             const allTrapdoors = [...wordTrapdoors, ...lshTrapdoors];
 
-            // If we have cached facts and no trapdoors, return cached facts.
-            if (allTrapdoors.length === 0 && cachedFacts.length > 0) {
-              const lines = cachedFacts.slice(0, 8).map((f, i) =>
-                `${i + 1}. ${f.text} (importance: ${f.importance}/10, cached)`,
-              );
-              return { prependContext: consumeBannerForPrepend() + `## Relevant Memories\n\n${lines.join('\n')}` + welcomeBack + billingWarning };
-            }
-
             if (allTrapdoors.length === 0) return undefined;
 
-            // 4. Query subgraph for fresh results.
+            // 4. Query subgraph. A failed search is logged, and its block is not kept.
+            const failedBefore = queryFailures().count;
+            const searchFailed = (name: string) => {
+              api.logger.warn(`Automatic recall: search failed: ${name}`);
+              dontKeep();
+            };
             let subgraphResults: Awaited<ReturnType<typeof searchSubgraph>> = [];
             try {
-              const factCount = await getSubgraphFactCount(subgraphOwner || userId!, authKeyHex!);
+              const factCount = await getSubgraphFactCount(accountOwner(), authKeyHex!);
               const pool = computeCandidatePool(factCount);
-              subgraphResults = await searchSubgraph(subgraphOwner || userId!, allTrapdoors, pool, authKeyHex!);
-            } catch {
-              // Subgraph query failed -- fall back to cached facts if available.
-              if (cachedFacts.length > 0) {
-                const lines = cachedFacts.slice(0, 8).map((f, i) =>
-                  `${i + 1}. ${f.text} (importance: ${f.importance}/10, cached)`,
-                );
-                return { prependContext: consumeBannerForPrepend() + `## Relevant Memories\n\n${lines.join('\n')}` + welcomeBack + billingWarning };
-              }
+              subgraphResults = await searchSubgraph(accountOwner(), allTrapdoors, pool, authKeyHex!);
+            } catch (err) {
+              searchFailed(err instanceof Error ? err.name : typeof err);
               return undefined;
             }
 
@@ -4009,7 +4478,7 @@ const plugin = {
             // The reranker handles scoring; extra cost is ~1 GraphQL query per recall.
             try {
               const broadPool = computeCandidatePool(0);
-              const broadenedResults = await searchSubgraphBroadened(subgraphOwner || userId!, broadPool, authKeyHex!);
+              const broadenedResults = await searchSubgraphBroadened(accountOwner(), broadPool, authKeyHex!);
               // Merge broadened results with existing (deduplicate by ID)
               const existingIds = new Set(subgraphResults.map(r => r.id));
               for (const br of broadenedResults) {
@@ -4018,27 +4487,32 @@ const plugin = {
                 }
               }
             } catch { /* best-effort */ }
+            // The queries report a failure by returning nothing.
+            if (queryFailures().count > failedBefore) searchFailed(queryFailures().name);
 
-            if (subgraphResults.length === 0 && cachedFacts.length === 0) return undefined;
-
-            // If subgraph returned no results but we have cache, use cache.
-            if (subgraphResults.length === 0) {
-              const lines = cachedFacts.slice(0, 8).map((f, i) =>
-                `${i + 1}. ${f.text} (importance: ${f.importance}/10, cached)`,
-              );
-              return { prependContext: consumeBannerForPrepend() + `## Relevant Memories\n\n${lines.join('\n')}` + welcomeBack + billingWarning };
-            }
+            if (subgraphResults.length === 0) return undefined;
 
             // 5. Decrypt subgraph results and build reranker input.
             const rerankerCandidates: RerankerCandidate[] = [];
             const hookMetaMap = new Map<string, { importance: number; age: string; category?: string }>();
-
-            for (const result of subgraphResults) {
+            // The subgraph may still list forgotten rows. Checked in one go.
+            const plaintexts = subgraphResults.map((result) => {
               try {
-                const docJson = decryptFromHex(result.encryptedBlob, encryptionKey!);
+                return decryptFromHex(result.encryptedBlob, encryptionKey!);
+              } catch {
+                return null; // skipped below
+              }
+            });
+            const recallBlobs = new Map(subgraphResults.map((r, at) => [r.id, plaintexts[at] ?? '']));
+
+            for (const [at, result] of subgraphResults.entries()) {
+              try {
+                const docJson = plaintexts[at];
+                if (docJson === null) continue;
                 // Filter out digest infrastructure blobs — they have no user
                 // text and should never surface in recall results.
                 if (isDigestBlob(docJson)) continue;
+                if (justRemoved(accountOwner(), result.id, recentWrites)) continue;
                 const doc = readClaimFromBlob(docJson);
 
                 let decryptedEmbedding: number[] | undefined;
@@ -4075,33 +4549,19 @@ const plugin = {
 
             // 6. Re-rank with BM25 + cosine + intent-weighted RRF fusion.
             const hookQueryIntent = detectQueryIntent(evt.prompt);
-            const reranked = rerank(
-              evt.prompt,
-              queryEmbedding ?? [],
+            const reranked = rankAllowed(
               rerankerCandidates,
-              Math.min(getRecallTopK(), 20),
-              INTENT_WEIGHTS[hookQueryIntent],
-              /* applySourceWeights (Retrieval v2 Tier 1) */ false,
+              (pool) => rerank(
+                evt.prompt,
+                queryEmbedding ?? [],
+                pool,
+                Math.min(getRecallTopK(), 20),
+                INTENT_WEIGHTS[hookQueryIntent],
+                /* applySourceWeights (Retrieval v2 Tier 1) */ false,
+              ),
+              (id) => recallBlobs.get(id) ?? '',
+              forgottenList(),
             );
-
-            // Update hot cache with reranked results.
-            try {
-              if (pluginHotCache) {
-                const hotFacts: HotFact[] = rerankerCandidates.map((c) => {
-                  const meta = hookMetaMap.get(c.id);
-                  return { id: c.id, text: c.text, importance: meta?.importance ?? 5 };
-                });
-                pluginHotCache.setHotFacts(hotFacts);
-                pluginHotCache.setLastQueryEmbedding(queryEmbedding);
-                pluginHotCache.flush();
-              }
-            } catch {
-              // Hot cache update is best-effort.
-            }
-
-            // Record search state for two-tier cache (C1).
-            lastSearchTimestamp = Date.now();
-            lastQueryEmbedding = queryEmbedding;
 
             if (reranked.length === 0) return undefined;
 
@@ -4116,10 +4576,8 @@ const plugin = {
                 created_at: m.createdAt ?? 0,
               };
             });
-            const contextString = getSmartImportWasm().formatRecallContext(
-              JSON.stringify(recallItems),
-              BigInt(Math.floor(Date.now() / 1000)),
-            );
+            const contextString = recallBlock(getSmartImportWasm(), recallItems);
+            if (!contextString) return undefined;
 
             return { prependContext: consumeBannerForPrepend() + contextString + welcomeBack + billingWarning };
           }
@@ -4224,20 +4682,61 @@ const plugin = {
             text: m.text,
             created_at: m.createdAt ?? 0,
           }));
-          const contextString = getSmartImportWasm().formatRecallContext(
-            JSON.stringify(srvRecallItems),
-            BigInt(Math.floor(Date.now() / 1000)),
-          );
+          const contextString = recallBlock(getSmartImportWasm(), srvRecallItems);
+          if (!contextString) return undefined;
 
           return { prependContext: consumeBannerForPrepend() + contextString + welcomeBack + billingWarning };
         } catch (err: unknown) {
           // The hook must NEVER throw -- log and return undefined.
-          const message = err instanceof Error ? err.message : String(err);
-          api.logger.warn(`before_agent_start hook failed: ${message}`);
+          // The name only: a message here can carry memory text (see logs-hold-no-memory-text.test.ts).
+          const name = err instanceof Error ? err.name : typeof err;
+          api.logger.warn(`before_prompt_build hook failed: ${name}`);
           return undefined;
         }
+    };
+
+    /** Sessions whose running turn was asked for the group notice, with the run. */
+    const noticeAsked = new Map<string, string | undefined>();
+
+    api.on(
+      'before_prompt_build',
+      async (event: unknown, ctx: unknown) => {
+        // Before the run's tool calls: the chat they ask in.
+        noteRun(ctx);
+        const decision = await chatGate.beginTurn(event, ctx);
+        if (!decision.on) {
+          ensureMemoryHeader(api.logger);
+          return { prependContext: offLine(decision) };
+        }
+        const built = await oncePerRun(event, ctx, async (dontKeep) => {
+          let digest = '';
+          const found = await keepNoticesUnlessDelivered((keep) =>
+            buildRecallContext(event, keep, (block) => (digest = block), dontKeep),
+          );
+          const notice = checkDownNotice;
+          checkDownNotice = '';
+          return withDigest(withDigest(found, digest), notice);
+        });
+        // The one-time notice about groups: only in the owner's own direct chat.
+        const c = ctx as { trigger?: string; sessionKey?: string; runId?: string } | undefined;
+        const ownerReads =
+          decision.kind === 'direct' && (!c?.trigger || c.trigger === 'user') &&
+          !/:subagent:/.test(c?.sessionKey ?? '') &&
+          chatGroups.isOwnersChat(ctx, api.config as chatGroups.OwnerConfig | undefined);
+        const key = c?.sessionKey;
+        const notice = ownerReads && key ? chatGroups.pendingNotice(groupDir) : undefined;
+        if (!notice || !key) return built;
+        // A turn that is built again counts once. It counts before it is asked for.
+        if (!c?.runId || noticeAsked.get(key) !== c.runId) {
+          if (!chatGroups.countNoticeTry(groupDir)) return built;
+          noticeAsked.set(key, c?.runId);
+        }
+        return {
+          ...built,
+          prependContext: [chatGroups.noticeContext(notice), built?.prependContext].filter(Boolean).join('\n\n'),
+        };
       },
-      { priority: 10 },
+      { priority: 10, timeoutMs: HOOK_BUDGET_MS },
     );
 
     // ---------------------------------------------------------------
@@ -4246,7 +4745,7 @@ const plugin = {
 
     api.on(
       'agent_end',
-      async (event: unknown) => {
+      async (event: unknown, ctx: unknown) => {
         // CRITICAL: Always return { memoryHandled: true } so OpenClaw's default
         // memory system does NOT fall back to writing plaintext MEMORY.md.
         // Losing facts on error is acceptable; leaking them in cleartext is not.
@@ -4264,7 +4763,23 @@ const plugin = {
             return { memoryHandled: true };
           }
 
-          const evt = event as { messages?: unknown[]; success?: boolean } | undefined;
+          let evt = event as { messages?: unknown[]; success?: boolean } | undefined;
+          // Nothing of a turn without memory is read, now or later. A turn that
+          // is off by itself (a job) leaves the older unread turns for the next one.
+          const end = await chatGate.endTurn(ctx, evt?.messages);
+          if (!end.on) {
+            if (end.groupOff) await skipHistory(ctx, evt?.messages);
+            return { memoryHandled: true };
+          }
+          // The notice counts as given only when an answer to the owner carries it.
+          const answer = [...(evt?.messages ?? [])].reverse().map(messageToText).find((m) => m?.role === 'assistant');
+          if (noticeAsked.delete((ctx as { sessionKey?: string }).sessionKey ?? '') && answer && chatGroups.carriesNotice(answer.content)) {
+            try {
+              setNoticeGiven(groupDir);
+            } catch {
+              api.logger.warn('agent_end: the group notice could not be marked as given');
+            }
+          }
           if (!evt?.messages || evt.messages.length < 2) {
             api.logger.info('agent_end: skipping extraction (no messages)');
             return { memoryHandled: true };
@@ -4280,6 +4795,11 @@ const plugin = {
 
           await ensureInitialized(api.logger);
           if (needsSetup) return { memoryHandled: true };
+          const readable = readableFor(ctx);
+
+          markLogger = api.logger;
+          // For a compaction or reset without messages (#1056).
+          sessionMarks.hold(sessionOf(ctx, evt.messages), evt.messages!, readable);
 
           // C3: Throttle auto-extraction to every N turns (configurable via env).
           // Phase 2.2.5: every branch of the extraction pipeline now logs its
@@ -4288,53 +4808,142 @@ const plugin = {
           // timeouts / importance-filter-drops-everything scenarios left no
           // trace whatsoever in the gateway log. See the investigation report
           // in CHANGELOG for the full failure chain we uncovered.
+          agentEndCaptures = true; // the trajectory poller stands back
           turnsSinceLastExtraction++;
           const extractInterval = getExtractInterval();
           api.logger.info(
             `agent_end: turn ${turnsSinceLastExtraction}/${extractInterval} (messages=${evt.messages.length})`,
           );
+          markLogger = api.logger;
           if (turnsSinceLastExtraction >= extractInterval) {
-            const existingMemories = isLlmDedupEnabled()
-              ? await fetchExistingMemoriesForExtraction(api.logger, 20, evt.messages)
-              : [];
-            const rawFacts = await extractFacts(
-              evt.messages,
-              'turn',
-              existingMemories,
-              undefined,
-              api.logger,
-            );
-            api.logger.info(
-              `agent_end: extractFacts returned ${rawFacts.length} raw facts`,
-            );
-            const { kept: importanceFiltered, dropped } = filterByImportance(
-              rawFacts,
-              api.logger,
-            );
-            api.logger.info(
-              `agent_end: after importance filter: kept=${importanceFiltered.length}, dropped=${dropped}`,
-            );
-            const maxFacts = getMaxFactsPerExtraction();
-            if (importanceFiltered.length > maxFacts) {
-              api.logger.info(
-                `Capped extraction from ${importanceFiltered.length} to ${maxFacts} facts`,
+            const session = sessionOf(ctx, (event as { messages?: unknown[] } | undefined)?.messages);
+            const ran = await extractionGate(session, async (lease) => {
+              // Turns that arrive while this runs stay counted for the next run.
+              const turnsCovered = turnsSinceLastExtraction;
+              const cycleDone = () => {
+                turnsSinceLastExtraction = Math.max(0, turnsSinceLastExtraction - turnsCovered);
+              };
+              // This run may have waited: memory can be off by now.
+              const off = async (): Promise<boolean> => {
+                const state = await chatGate.chatState(ctx);
+                if (state.on) return false;
+                if (state.groupOff) {
+                  extractionFailures.clear(session);
+                  sessionMarks.held(session, true);
+                  sessionMarks.done(session, evt!.messages!);
+                  chatGate.close(session);
+                }
+                cycleDone();
+                return true;
+              };
+              if (await off()) return;
+              // A new session gets its mark now, so nothing is left out later.
+              sessionMarks.pending(session, evt.messages!);
+              if (quotaUsedUp()) {
+                api.logger.info('agent_end: monthly allowance used up; not extracting');
+                cycleDone();
+                return;
+              }
+              if (memoryUnreachable()) {
+                api.logger.info(`agent_end: ${UNREACHABLE}; not read`);
+                cycleDone();
+                return;
+              }
+              if (!resolveLLMConfig()) {
+                api.logger.info('agent_end: no model for extraction; not read');
+                cycleDone();
+                return;
+              }
+              if (!extractionFailures.ready(session)) {
+                api.logger.info('agent_end: waiting after a failed extraction');
+                cycleDone();
+                return;
+              }
+              // Everything since the last success, oldest first; the rest next cycle.
+              const history = evt.messages!;
+              const unread = readable(sessionMarks.pending(session, history));
+              const { batch, read, chars } = readBatch(unread, messageToText, (line) => api.logger.info(`agent_end: ${line}`));
+              const upTo = history.length - unread.length + read;
+              try {
+              const existingMemories = isLlmDedupEnabled()
+                ? await fetchExistingMemoriesForExtraction(api.logger, 20, readable(evt!.messages!))
+                : [];
+              const rawFacts = await extractFacts(
+                batch,
+                'turn',
+                existingMemories,
+                undefined,
+                api.logger,
+                { allMessages: true, switchOnOutage: true, maxFacts: getMaxFactsPerExtraction() },
               );
-            }
-            const facts = importanceFiltered.slice(0, maxFacts);
-            if (facts.length > 0) {
-              await storeExtractedFacts(facts, api.logger);
-              api.logger.info(`agent_end: stored ${facts.length} facts to encrypted vault`);
-            } else {
-              // Phase 2.2.5: no longer silent when extraction produces nothing.
+              lease.progress();
               api.logger.info(
-                `agent_end: extraction produced 0 storable facts (raw=${rawFacts.length}, after-importance=${importanceFiltered.length})`,
+                `agent_end: extractFacts returned ${rawFacts.length} raw facts`,
               );
-            }
-            turnsSinceLastExtraction = 0;
+              const { kept: importanceFiltered, dropped } = filterByImportance(
+                rawFacts,
+                api.logger,
+              );
+              api.logger.info(
+                `agent_end: after importance filter: kept=${importanceFiltered.length}, dropped=${dropped}`,
+              );
+              const maxFacts = getMaxFactsPerExtraction();
+              if (importanceFiltered.length > maxFacts) {
+                api.logger.info(
+                  `Capped extraction from ${importanceFiltered.length} to ${maxFacts} facts`,
+                );
+              }
+              const facts = importanceFiltered.slice(0, maxFacts);
+              /** Given up on by the gate: a later run reads these turns. */
+              const late = (): boolean => {
+                if (lease.expired()) api.logger.info('agent_end: the answer came after the run limit; nothing stored');
+                return lease.expired();
+              };
+              if (late()) return;
+              // A group message can arrive while the model reads.
+              if (await off()) return;
+              if (late()) return;
+              if (facts.length > 0) {
+                await lease.store(
+                  () => storeExtractedFacts(facts, api.logger),
+                  () => sessionMarks.done(session, history, upTo),
+                );
+                if (lease.expired()) return;
+                api.logger.info(`agent_end: stored ${facts.length} facts to encrypted vault`);
+              } else {
+                // Phase 2.2.5: no longer silent when extraction produces nothing.
+                api.logger.info(
+                  `agent_end: extraction produced 0 storable facts (raw=${rawFacts.length}, after-importance=${importanceFiltered.length})`,
+                );
+              }
+                if (lease.expired()) return;
+                extractionFailures.clear(session);
+                sessionMarks.done(session, history, upTo);
+              } catch (err) {
+                if (lease.expired()) {
+                  api.logger.info(`agent_end: ${failureLabel(err)} after the run limit; the turns are read again`);
+                  return;
+                }
+                cycleDone();
+                // A used-up allowance is no failure of this part: it is read later.
+                if (quotaUsedUp()) throw err;
+                const tries = extractionFailures.failed(session);
+                const reason = err instanceof ExtractionFailedError ? err.reason : 'store';
+                if (tries >= (reason === 'cut_off' ? CUT_OFF_TRIES : MAX_TRIES)) {
+                  api.logger.warn(
+                    `agent_end: giving up on ${batch.length} messages (${chars} characters) after ${tries} tries, reason=${reason}`,
+                  );
+                  extractionFailures.clear(session);
+                  sessionMarks.done(session, history, upTo);
+                }
+                throw err;
+              }
+              cycleDone();
+            });
+            if (!ran) api.logger.info('agent_end: an extraction for this session is still running');
           }
         } catch (err: unknown) {
-          const message = err instanceof Error ? err.message : String(err);
-          api.logger.error(`agent_end extraction failed: ${message}`);
+          api.logger.error(`agent_end extraction failed: ${failureLabel(err)}`);
           // Re-assert MEMORY.md header even on failure — last line of defense.
           ensureMemoryHeader(api.logger);
         }
@@ -4345,81 +4954,66 @@ const plugin = {
     );
 
     // ---------------------------------------------------------------
-    // ---------------------------------------------------------------
-    // Trajectory poller (3.3.11-rc.1) — auto-extraction without the
-    // `agent_end` hook (which OpenClaw 2026.5.4 silently blocks for
-    // non-bundled plugins). Implementation lives in trajectory-poller.ts
-    // so disk I/O stays separate from this module's outbound-request
-    // surface (scanner constraint: a single file may not contain both
-    // fs.read* AND outbound-request trigger words). Deps are passed in
-    // here with neutral aliases for the same reason.
-    //
-    // Lifecycle (rc.20, #402): register() can run more than once per process
-    // (OpenClaw's SIGUSR1 restarts are IN-PROCESS, so the module cache and any
-    // running poller survive). No guard is needed here — startTrajectoryPoller
-    // holds a module-global singleton and stops the previous poller before
-    // starting a new one, and each tick self-terminates if the plugin's own
-    // module file is gone (uninstalled/replaced). This prevents the poller
-    // accumulation + zombie-old-version submitters seen on pop-os.
-    // ---------------------------------------------------------------
-
-    startTrajectoryPoller({
-      logger: api.logger,
-      ensureInitialized: () => ensureInitialized(api.logger),
-      isPairingPending: () => needsSetup,
-      isImportActive: () => isImportInProgress(),
-      getExtractInterval,
-      getMaxFactsPerExtraction,
-      isDedupEnabled: isLlmDedupEnabled,
-      getDedupCandidates: (limit, messages) => fetchExistingMemoriesForExtraction(api.logger, limit, messages),
-      runExtraction: (messages, mode, existing, extra) =>
-        extractFacts(messages, mode, existing as never[], extra as undefined, api.logger) as Promise<ExtractedFactLike[]>,
-      filterByImportance: (facts) => filterByImportance(facts as never, api.logger),
-      persistFacts: (facts) => storeExtractedFacts(facts as never, api.logger),
-    });
-
-
-    // ---------------------------------------------------------------
     // Hook: before_compaction — extract ALL facts before context is lost
     // ---------------------------------------------------------------
 
     api.on(
       'before_compaction',
-      async (event: unknown) => {
+      async (event: unknown, ctx: unknown) => {
         try {
           const evt = event as { messages?: unknown[]; messageCount?: number } | undefined;
-          if (!evt?.messages || evt.messages.length < 2) return;
+          const state = await chatGate.chatState(ctx);
+          if (!state.on) {
+            if (state.groupOff) {
+              await skipHistory(ctx, evt?.messages);
+              chatGate.close((ctx as { sessionKey: string }).sessionKey);
+            }
+            return;
+          }
 
           await ensureInitialized(api.logger);
           if (needsSetup) return;
+          if (memoryUnreachable()) {
+            api.logger.info(`before_compaction: ${UNREACHABLE}; nothing read`);
+            return;
+          }
+          markLogger = api.logger;
+          const session = sessionOf(ctx, (event as { messages?: unknown[] } | undefined)?.messages);
+          // Some hosts send counts only: then what `agent_end` saw is read (#1056).
+          const kept = sessionMarks.held(session);
+          // Kept turns were filtered when they were kept.
+          const readable = evt?.messages?.length ? readableFor(ctx) : (all: unknown[]) => all;
+          const messages = evt?.messages?.length ? evt.messages : kept;
+          if (messages.length < (messages === kept ? 1 : 2)) return;
+          if (quotaUsedUp()) {
+            api.logger.info('before_compaction: monthly allowance used up; not extracting');
+            return;
+          }
 
           api.logger.info(
-            `pre_compaction: using compaction-aware extraction (importance >= 5), processing ${evt.messages.length} messages`,
+            `pre_compaction: using compaction-aware extraction (importance >= 5), processing ${messages.length} messages`,
           );
 
           const existingMemories = isLlmDedupEnabled()
-            ? await fetchExistingMemoriesForExtraction(api.logger, 50, evt.messages)
+            ? await fetchExistingMemoriesForExtraction(api.logger, 50, readable(messages))
             : [];
-          const rawCompactFacts = await extractFactsForCompaction(evt.messages, existingMemories, api.logger);
-          const { kept: compactImportanceFiltered } = filterByImportance(rawCompactFacts, api.logger);
-          const maxFactsCompact = getMaxFactsPerExtraction();
-          if (compactImportanceFiltered.length > maxFactsCompact) {
-            api.logger.info(
-              `Capped compaction extraction from ${compactImportanceFiltered.length} to ${maxFactsCompact} facts`,
-            );
-          }
-          const facts = compactImportanceFiltered.slice(0, maxFactsCompact);
-          if (facts.length > 0) {
-            await storeExtractedFacts(facts, api.logger);
-          }
+          const storedTexts = await extractUnread(
+            'before_compaction',
+            session,
+            messages,
+            (part) => extractFactsForCompaction(part, existingMemories, api.logger, { allMessages: true, maxFacts: getMaxFactsPerExtraction() }),
+            api.logger,
+            async () => (await chatGate.chat(ctx)).on,
+            readable,
+          );
           turnsSinceLastExtraction = 0; // Reset C3 counter on compaction.
 
           // Session Crystal (am-1) — one structured summary replaces 5 free-form debrief items.
           // Stored as v1 summary + metadata.subtype="session_crystal" for filtered recall.
           try {
-            const storedTexts = facts.map((f) => f.text);
-            const crystal = await extractCrystal(evt.messages, storedTexts, 'coding');
-            if (crystal) {
+            // Kept turns are only the end of the conversation: no summary of the session from them.
+            const crystal = messages === kept ? null : await extractCrystal(readable(messages), storedTexts, 'coding');
+            if (crystal && (await chatGate.chat(ctx)).on) {
               const crystalFact: ExtractedFact = {
                 text: crystal.narrative,
                 type: 'summary' as MemoryType,
@@ -4432,11 +5026,10 @@ const plugin = {
               api.logger.info('Session Crystal stored');
             }
           } catch (debriefErr: unknown) {
-            api.logger.warn(`before_compaction Crystal failed: ${debriefErr instanceof Error ? debriefErr.message : String(debriefErr)}`);
+            api.logger.warn(`before_compaction Crystal failed: ${llmErrorLabel(debriefErr)}`);
           }
         } catch (err: unknown) {
-          const message = err instanceof Error ? err.message : String(err);
-          api.logger.warn(`before_compaction extraction failed: ${message}`);
+          api.logger.warn(`before_compaction extraction failed: ${llmErrorLabel(err)}`);
         }
       },
       { priority: 5 },
@@ -4448,41 +5041,63 @@ const plugin = {
 
     api.on(
       'before_reset',
-      async (event: unknown) => {
+      async (event: unknown, ctx: unknown) => {
         try {
           const evt = event as { messages?: unknown[]; reason?: string } | undefined;
-          if (!evt?.messages || evt.messages.length < 2) return;
+          const state = await chatGate.chatState(ctx);
+          // The next history of this session starts empty.
+          chatGate.reset(ctx);
+          if (!state.on) {
+            if (state.groupOff) {
+              await skipHistory(ctx, evt?.messages);
+              chatGate.close((ctx as { sessionKey: string }).sessionKey);
+            }
+            return;
+          }
 
           await ensureInitialized(api.logger);
           if (needsSetup) return;
+          if (memoryUnreachable()) {
+            api.logger.info(`before_reset: ${UNREACHABLE}; nothing read`);
+            return;
+          }
+          markLogger = api.logger;
+          const session = sessionOf(ctx, (event as { messages?: unknown[] } | undefined)?.messages);
+          // Some hosts send counts only: then what `agent_end` saw is read (#1056).
+          const kept = sessionMarks.held(session, true);
+          // Kept turns were filtered when they were kept.
+          const readable = evt?.messages?.length ? readableFor(ctx) : (all: unknown[]) => all;
+          const messages = evt?.messages?.length ? evt.messages : kept;
+          if (messages.length < (messages === kept ? 1 : 2)) return;
+          if (quotaUsedUp()) {
+            api.logger.info('before_reset: monthly allowance used up; not extracting');
+            return;
+          }
 
           api.logger.info(
-            `Pre-reset extraction (${evt.reason ?? 'unknown'}): processing ${evt.messages.length} messages`,
+            `Pre-reset extraction (${evt?.reason ?? 'unknown'}): processing ${messages.length} messages`,
           );
 
           const existingMemories = isLlmDedupEnabled()
-            ? await fetchExistingMemoriesForExtraction(api.logger, 50, evt.messages)
+            ? await fetchExistingMemoriesForExtraction(api.logger, 50, readable(messages))
             : [];
-          const rawResetFacts = await extractFacts(evt.messages, 'full', existingMemories);
-          const { kept: resetImportanceFiltered } = filterByImportance(rawResetFacts, api.logger);
-          const maxFactsReset = getMaxFactsPerExtraction();
-          if (resetImportanceFiltered.length > maxFactsReset) {
-            api.logger.info(
-              `Capped reset extraction from ${resetImportanceFiltered.length} to ${maxFactsReset} facts`,
-            );
-          }
-          const facts = resetImportanceFiltered.slice(0, maxFactsReset);
-          if (facts.length > 0) {
-            await storeExtractedFacts(facts, api.logger);
-          }
+          const storedTexts = await extractUnread(
+            'before_reset',
+            session,
+            messages,
+            (part) => extractFacts(part, 'full', existingMemories, undefined, api.logger, { allMessages: true, switchOnOutage: true, maxFacts: getMaxFactsPerExtraction() }),
+            api.logger,
+            async () => (await chatGate.chat(ctx)).on,
+            readable,
+          );
           turnsSinceLastExtraction = 0; // Reset C3 counter on reset.
 
           // Session Crystal (am-1) — one structured summary replaces 5 free-form debrief items.
           // Stored as v1 summary + metadata.subtype="session_crystal" for filtered recall.
           try {
-            const storedTexts = facts.map((f) => f.text);
-            const crystal = await extractCrystal(evt.messages, storedTexts, 'coding');
-            if (crystal) {
+            // Kept turns are only the end of the conversation: no summary of the session from them.
+            const crystal = messages === kept ? null : await extractCrystal(readable(messages), storedTexts, 'coding');
+            if (crystal && (await chatGate.chat(ctx)).on) {
               const crystalFact: ExtractedFact = {
                 text: crystal.narrative,
                 type: 'summary' as MemoryType,
@@ -4495,11 +5110,10 @@ const plugin = {
               api.logger.info('Session Crystal stored');
             }
           } catch (debriefErr: unknown) {
-            api.logger.warn(`before_reset Crystal failed: ${debriefErr instanceof Error ? debriefErr.message : String(debriefErr)}`);
+            api.logger.warn(`before_reset Crystal failed: ${llmErrorLabel(debriefErr)}`);
           }
         } catch (err: unknown) {
-          const message = err instanceof Error ? err.message : String(err);
-          api.logger.warn(`before_reset extraction failed: ${message}`);
+          api.logger.warn(`before_reset extraction failed: ${llmErrorLabel(err)}`);
         }
       },
       { priority: 5 },
@@ -4548,7 +5162,7 @@ const plugin = {
     // cadence — they write to the subgraph directly, so memories keep
     // getting captured even if the agent can't read them mid-session.
     try {
-      registerNativeMemory(api, buildRecallDeps(api.logger));
+      registerNativeMemory(chatGate.guard(api), buildRecallDeps(api.logger));
       api.logger.info('TotalReclaw: registered native MemoryPluginCapability + memory_search/memory_get/memory_save tools');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -4615,16 +5229,19 @@ export function __resetForTesting(): void {
   dedupKey = null;
   userId = null;
   subgraphOwner = null;
+  ownerLookup = null;
+  ownerLookupAt = 0;
+  importWaits = false;
+  credentialsFileLeft = false;
   apiClient = null;
   initPromise = null;
+  initFailure = null;
   lshHasher = null;
   lshInitFailed = false;
   masterPasswordCache = null;
   saltCache = null;
   cachedFactCount = null;
   lastFactCountFetch = 0;
-  pluginHotCache = null;
-  lastSearchTimestamp = 0;
-  lastQueryEmbedding = null;
   turnsSinceLastExtraction = 0;
+  quotaRefusedAt = 0;
 }
