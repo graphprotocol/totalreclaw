@@ -442,6 +442,27 @@ class TestStatusToolReadsBlock:
         assert payload["reads"]["paused"] is False
 
 
+class TestStatusToolAccountNote:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("note", [None, "The credentials file names another account."])
+    async def test_status_passes_the_note_on(self, note):
+        from totalreclaw.relay import BillingStatus
+
+        state = _mk_state()
+        client = state.get_client()
+        client.read_block = client.read_block_episode = client.read_block_record = None
+        client.status = AsyncMock(
+            return_value=BillingStatus(tier="free", free_writes_used=1, free_writes_limit=250)
+        )
+        client.resolved_wallet_address = "0xabc"
+        client.eoa_address = "0xdef"
+        client.account_note = note
+
+        payload = json.loads(await tools.status({}, state))
+
+        assert payload.get("note") == note
+
+
 class TestRememberUnaffected:
     @pytest.mark.asyncio
     async def test_remember_succeeds_while_reads_paused(self):

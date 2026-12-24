@@ -421,6 +421,33 @@ async def test_wrong_chain_rejects_without_persisting_anything(
 
 
 @pytest.mark.asyncio
+async def test_a_bundle_that_names_another_account_gets_the_computed_one(
+    isolated_home: Path, fake_keychain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The file, the keychain entry and the ack carry the address of the key."""
+    from totalreclaw.pair.completion_sidecar import run_sidecar_inline
+
+    other = "0x" + "d4" * 20
+    bundle = totalreclaw_core.derive_bundle_from_mnemonic(TEST_MNEMONIC, 100, "spa", other)
+    relay = _BundleRelayStub(token="tok-other-account")
+    relay.set_bundle_payload("derived-bundle-v1", bundle.encode("utf-8"))
+    await relay.start()
+    monkeypatch.setenv("TOTALRECLAW_PAIR_RELAY_URL", relay.url)
+    try:
+        await asyncio.to_thread(
+            run_sidecar_inline, handshake_id="sidecar-bundle-other", mode="either", relay_url=None
+        )
+    finally:
+        await relay.stop()
+
+    text = (isolated_home / ".totalreclaw" / "credentials.json").read_text()
+    assert json.loads(text)["account"]["smart_account"] == TEST_SMART_ACCOUNT.lower()
+    assert other not in text
+    assert list(fake_keychain) == [cw.marker_for_v2(TEST_SMART_ACCOUNT.lower())]
+    assert relay.ack_received == {"type": "ack", "wallet_address": TEST_SMART_ACCOUNT.lower()}
+
+
+@pytest.mark.asyncio
 async def test_bundle_with_eoa_smart_account_is_not_persisted_and_nacks(
     isolated_home: Path, fake_keychain, monkeypatch: pytest.MonkeyPatch
 ) -> None:

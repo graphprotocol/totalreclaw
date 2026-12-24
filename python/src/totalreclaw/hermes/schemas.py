@@ -152,7 +152,7 @@ RECALL = {
             },
             "top_k": {
                 "type": "integer",
-                "description": "Maximum results to return (default 8)",
+                "description": "Maximum results to return (default 16)",
             },
         },
         "required": ["query"],
@@ -473,6 +473,14 @@ IMPORT_FROM = {
                     "earlier import of this file gave up."
                 ),
             },
+            "resume_id": {
+                "type": "string",
+                "description": (
+                    "Only to continue an import that stopped: the resume_id "
+                    "from totalreclaw_import_status, with the same source and "
+                    "file."
+                ),
+            },
             "disclosure_token": {
                 "type": "string",
                 "description": (
@@ -517,7 +525,7 @@ UPGRADE = {
         "Do NOT call this tool speculatively; only when the user has "
         "explicitly asked to upgrade, pay, or hit the quota limit. Pro "
         "raises the monthly memory cap (exact figures: totalreclaw_status) "
-        "and adds import and LLM-guided dedup; encryption, ownership, "
+        "and adds import; encryption, ownership, "
         "and on-chain durability are identical across tiers."
     ),
     "parameters": {
@@ -580,6 +588,10 @@ IMPORT_BATCH = {
     "description": (
         "Process one batch of an import while the user waits, for a one-shot "
         "session. Refused while a background import of the same source runs. "
+        "For ChatGPT/Gemini/Claude it asks for the privacy disclosure itself: "
+        "on disclosure_required, relay its message to the user VERBATIM, get "
+        "explicit consent, then call this tool again with "
+        "disclosure_confirmed=true AND the disclosure_token. "
         "Call repeatedly with "
         "increasing offset until the response contains is_complete=true. "
         "After each batch, report progress to the user: "
@@ -605,6 +617,13 @@ IMPORT_BATCH = {
                     "Set true ONLY after the user consented to the privacy "
                     "disclosure. Normally unnecessary — consent recorded by "
                     "the initial import_from call carries over."
+                ),
+            },
+            "disclosure_token": {
+                "type": "string",
+                "description": (
+                    "One-time token from the disclosure_required response. "
+                    "disclosure_confirmed without it is rejected."
                 ),
             },
             "content": {

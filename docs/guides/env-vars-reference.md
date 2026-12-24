@@ -13,14 +13,14 @@ If you had one of the removed vars set (see bottom of this page), you can delete
 
 ### `TOTALRECLAW_RECOVERY_PHRASE`
 
-**Required.** Your 12-word BIP-39 recovery phrase. All encryption keys are derived from this. Never sent to any server.
+Your 12-word BIP-39 recovery phrase. **Required** for the MCP server when it has no credentials file. OpenClaw and Hermes are set up by pairing and do not need it; never paste it into a chat. Not needed after pairing. All encryption keys are derived from this. Never sent to any server.
 
 ```bash
 export TOTALRECLAW_RECOVERY_PHRASE="your twelve word recovery phrase here"
 ```
 
-**Default:** none — you must set this.
-**When to override:** always set it once during setup.
+**Default:** none.
+**When to override:** MCP server setup.
 **Security:** treat this like a seed phrase. Losing it means losing access to every memory you have ever stored.
 
 ### `TOTALRECLAW_EXTRACTION_MODEL`
@@ -59,6 +59,8 @@ export TOTALRECLAW_SERVER_URL="http://localhost:8080"
 ### `TOTALRECLAW_SELF_HOSTED`
 
 **Optional.** Flag that tells the client it is talking to a self-hosted PostgreSQL server instead of the managed on-chain service.
+
+Self-hosted mode does not work at present: `@totalreclaw/client`, used by the MCP server, and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).
 
 ```bash
 export TOTALRECLAW_SELF_HOSTED=true

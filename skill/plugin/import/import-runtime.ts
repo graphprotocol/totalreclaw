@@ -39,6 +39,8 @@ import { resolveLLMConfig, chatCompletion } from '../llm/llm-client.js';
 import { encrypt } from '../crypto/crypto.js';
 import type { OpenClawPluginApi, SmartImportContext } from '../runtime/types.js';
 import { importTierGate, importGateBlockedMessage } from './import-gate.js';
+import { consentText, type ConsentAnswer } from './import-consent.js';
+import { modelTarget } from '../llm/model-target.js';
 
 const __cjsRequire = createRequire(import.meta.url);
 
@@ -151,6 +153,8 @@ function resumeCommand(state: Pick<ImportState, 'import_id' | 'source' | 'file_p
 export async function handlePluginImportFrom(
   params: Record<string, unknown>,
   logger: OpenClawPluginApi['logger'],
+  /** Puts the consent question to the user. Without it, nothing without a yes is sent. */
+  ask?: (text: string) => Promise<ConsentAnswer>,
 ): Promise<Record<string, unknown>> {
   // The id names files in the state folder: a plain name only.
   if (params.resume_id !== undefined && !isPlainImportId(params.resume_id)) {
@@ -314,16 +318,59 @@ export async function handlePluginImportFrom(
       };
     }
 
+    // A resume reads what the run before could not; none left is none. A state
+    // without a hash and with other counts: all of it.
+    const left = hasChunks && before?.total_chunks === parseResult.chunks.length
+      && before.total_messages === parseResult.totalMessages && before.unread_chunks ? before : null;
+    const toRead = left?.unread_chunks ?? (parseResult.chunks ?? []).map((_, i) => i);
+
+    // ── The user's yes: nothing is sent or stored without it ──
+    const target = modelTarget();
+    if (hasChunks && !target) {
+      return {
+        success: false,
+        blocked: true,
+        reason: 'unknown_provider',
+        import_id: importId,
+        error: 'Cannot tell which model provider would get the text, so nothing was read. Check the model settings.',
+      };
+    }
+    // A saved yes holds for the same file and provider. A run from before the
+    // two were recorded goes on by itself, but is asked about by hand.
+    const same = (saved: string | undefined, now: string | undefined) => saved === now || (!ask && saved === undefined);
+    const savedYes = !!before?.disclosure_confirmed && same(before.file_hash, fileHash)
+      && same(before.provider_host, target?.host);
+    if (params.disclosure_confirmed !== true && !savedYes) {
+      const conversations = parseResult.source_metadata?.conversations_count as number | undefined;
+      const counts = hasChunks
+        ? {
+          ...(toRead.length === parseResult.chunks.length && conversations ? { conversations } : {}),
+          total_chunks: toRead.length,
+          total_messages: toRead.reduce((n, i) => n + parseResult.chunks[i].messages.length, 0),
+        }
+        : { total_found: parseResult.facts.length };
+      const reply = ask ? await ask(consentText(counts, source, target?.label)) : 'no-terminal';
+      if (reply !== 'yes') {
+        return {
+          success: false,
+          blocked: true,
+          reason: reply === 'no' ? 'declined' : 'consent_required',
+          import_id: importId,
+          ...counts,
+          error: reply === 'no'
+            ? 'The import was not started. Nothing was sent.'
+            : 'Nothing was sent. This import needs a yes: the user runs the command in their own terminal' +
+              `${before ? ` (${resumeCommand(before)})` : ''}, or the agent asks the user first and then adds --yes.` +
+              (target ? ` The text would go to ${target.label}.` : ''),
+        };
+      }
+    }
+
     // ── Path 1: Conversation chunks (ChatGPT, Claude, Gemini) — background execution ──
     if (hasChunks) {
       const totalChunks = parseResult.chunks.length;
       const BATCH_SIZE = 25;
       const SECONDS_PER_BATCH = 45;
-      // A resume reads what the run before could not; none left is none. A state
-      // without a hash and with other counts: all of it.
-      const left = before?.total_chunks === totalChunks && before.total_messages === parseResult.totalMessages
-        && before.unread_chunks ? before : null;
-      const toRead = left?.unread_chunks ?? parseResult.chunks.map((_, i) => i);
       const estimatedBatches = Math.ceil(toRead.length / BATCH_SIZE);
       const estimatedMinutes = Math.ceil(estimatedBatches * SECONDS_PER_BATCH / 60);
       const estimatedTotalFacts = Math.round(totalChunks * 2.5);
@@ -351,7 +398,8 @@ export async function handlePluginImportFrom(
         estimated_total_facts: estimatedTotalFacts,
         estimated_minutes: estimatedMinutes,
         estimated_completion_iso: new Date(now.getTime() + estimatedBatches * SECONDS_PER_BATCH * 1000).toISOString(),
-        disclosure_confirmed: !!(params.disclosure_confirmed),
+        disclosure_confirmed: true,
+        provider_host: target?.host,
       };
       // One running copy per import (#970).
       const claim = claimImport(importId);

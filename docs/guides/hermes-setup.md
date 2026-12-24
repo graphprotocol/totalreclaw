@@ -347,6 +347,9 @@ as "no account":
 - Phrase in `TOTALRECLAW_RECOVERY_PHRASE`: remove or correct the variable and
   restart Hermes. Pairing and setup refuse until then.
 
+Changing or deleting `credentials.json` or a copy of it is never a step for the
+agent. Only the user does this, in their own terminal, after they have checked their written copy. The agent never deletes or edits these files.
+
 Pairing and `hermes setup` keep a copy of the old file before they write over it
 (`credentials.json.replaced-<time>`, readable only by you). Delete the copy only
 when you have the old account's recovery phrase written down, or no longer want
@@ -375,9 +378,18 @@ again. It prints a notice once. All memory tools work as before.
 - The old file is kept as `~/.totalreclaw/credentials.json.bak` (mode `0600`). It
   can hold your phrase in plain text. If the phrase was in the OS keychain, the
   entry stays there and the `.bak` file does not hold the phrase.
-- **Your own copy of the phrase is the only long-term way back to your vault.**
-  Check that you have it, then delete the backup:
-  `rm ~/.totalreclaw/credentials.json.bak`
+- **After the migration, the phrase cannot be recovered from this host.** Your
+  own copy of the phrase is the only long-term way back to your vault.
+- **The `.bak` file is the way back** to the old state: restore it and install
+  the previous version. It is kept for one release cycle.
+
+When you no longer need it, you can delete the backup.
+Only the user does this, in their own terminal, after they have checked their
+written copy. The agent never deletes or edits these files.
+
+```bash
+rm ~/.totalreclaw/credentials.json.bak
+```
 
 To keep the phrase on this host, set `TOTALRECLAW_NO_AUTO_MIGRATE=1` (see
 [env-vars-reference.md](env-vars-reference.md)). Anything that can read this
@@ -481,6 +493,7 @@ The extraction uses only the model provider that you chose.
 - **Address:** the one Hermes uses. A stored sign-in keeps its own address. Else `model.base_url`, else that provider's variable, else its default. For z.ai, `ZAI_BASE_URL` can pick one of z.ai's two addresses.
 - **No call when the address is not certain**, for example when `model.base_url` and the provider's variable differ, or when the provider is `openai` and `model.base_url` is set (Hermes does not use it: set `custom` or `openai-api`).
 - **Queued chats** are processed only under the Hermes home they came from.
+- **Other providers in Hermes (for example `nous`):** if `model.provider` or `active_provider` names one that TotalReclaw has no table entry for, the extraction calls it through Hermes, with Hermes' sign-in. An address of your own (`model.base_url`, or of the stored sign-in) is used, or there is no call. There is no other provider to fall back to.
 - **`/model` in one session** is not followed: the extraction reads `config.yaml`.
 - **If this cannot be resolved:** automatic memory is off. `totalreclaw_status` and `totalreclaw extraction-model` say why and what to set. `totalreclaw_remember` and `totalreclaw_recall` still work.
 
