@@ -14,11 +14,13 @@ import { submitOutcome } from '../src/forget/submit-outcome';
 import { RecentWrites, submitTracked } from '../src/subgraph/recent-writes';
 import { DEPLOY_WAIT, deployRefusal, resetDeployState } from '../src/subgraph/deploy-state';
 import { isQuotaExceededError, shortErrorMessage } from '../src/tools/write-errors';
+import { accountAddressOf } from '../src/smart-account-address';
 
 // Public BIP-39 test vector.
 const PHRASE = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
 const DATA_EDGE = '0xd3Dce61eDBCFc76c781a617BEd722bBDC23a57C6';
-const SENDER = '0x1111111111111111111111111111111111111111';
+/** The account of `PHRASE`'s key (core's fixture). */
+const SENDER = '0x2c0cf74b2b76110708ca431796367779e3738250';
 const FACTORY = '0x91E60e0613810449d098b0b5Ec8b51A0FE8c8985';
 const PAYMASTER = '0x2222222222222222222222222222222222222222';
 
@@ -255,6 +257,19 @@ test.each([
   expect((error as Error).name).toBe('RecordOwnerError');
   expect(submitOutcome(error)).toBe('refused');
   expect(sent).toHaveLength(0);
+});
+
+test('a record refused for its owner is not left pending', async () => {
+  const cache = new RecentWrites();
+  const config = { ...getSubgraphConfig(), relayUrl: 'http://relay.invalid', mnemonic: PHRASE, chainId: 100, dataEdgeAddress: DATA_EDGE, entryPointAddress: entryPoint07Address };
+  await expect(
+    submitTracked({
+      cache, owner: SENDER, records: [{ id: 'new0', encryptedBlob: 'ab', blindIndices: [] }] as never,
+      outcome: submitOutcome,
+      submit: (beforeSend) => submitFactOnChain(record('new0', OTHER_VALUES.sender), { ...config, beforeSend }),
+    }),
+  ).rejects.toThrow('the record does not name');
+  expect(cache.pendingFor(SENDER)).toHaveLength(0);
 });
 
 describe.each([
@@ -535,7 +550,7 @@ describe('the second write of a new account', () => {
   test('another account is not taken to exist', async () => {
     const relay = fake();
     await submit();
-    await submit(ONE, { mnemonic: OTHER });
+    await submit([record('fact-one', accountAddressOf(mnemonicToAccount(OTHER).address))], { mnemonic: OTHER });
     expect(relay.sent[1].factory).toBe(FACTORY);
   });
 

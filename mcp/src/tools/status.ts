@@ -11,6 +11,10 @@ import { getClientId } from '../client-id.js';
 import { getSessionId } from '../session-id.js';
 import { NON_CANONICAL_WARNING } from '../subgraph/phrase.js';
 
+const OTHER_ACCOUNT_NOTE =
+  'The credentials file names another account address than its key gives. TotalReclaw uses the ' +
+  'address of the key; memories saved earlier under the other address are not shown.';
+
 export const statusToolDefinition = {
   name: 'totalreclaw_status',
   description: STATUS_TOOL_DESCRIPTION,
@@ -162,6 +166,7 @@ export async function handleStatus(
       `Quota resets: 1st of each month`,
       expiresLabel,
       ...(ctx.phraseWarnings?.length ? [`Warning: ${NON_CANONICAL_WARNING}`] : []),
+      ...(ctx.fileNamesOtherAccount ? [`Note: ${OTHER_ACCOUNT_NOTE}`] : []),
     ].join('\n');
 
     return {
@@ -179,6 +184,7 @@ export async function handleStatus(
           expires_at: billingJson.expires_at,
           scope_address: walletAddress,
           ...(ctx.phraseWarnings?.length ? { warnings: ctx.phraseWarnings } : {}),
+          ...(ctx.fileNamesOtherAccount ? { note: OTHER_ACCOUNT_NOTE } : {}),
           ...(typeof billingJson.upgrade_writes_limit === 'number'
             ? { upgrade_writes_limit: billingJson.upgrade_writes_limit }
             : {}),

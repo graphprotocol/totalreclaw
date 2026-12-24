@@ -1,69 +1,29 @@
 /**
- * Smart Account address derivation, shared by managed-mode startup
- * (`index.ts` `initSubgraphState`) and the pair flow's relay ack
- * (`tools/pair.ts`, totalreclaw-relay#79).
+ * The Smart Account address of the key on this computer, shared by managed-mode
+ * startup (`index.ts`) and the pair flow's relay ack (`tools/pair.ts`,
+ * totalreclaw-relay#79).
  *
- * The address is deterministic (CREATE2, byte-equal on every chain), but
- * computing it goes through the EntryPoint (`getSenderAddress`, an RPC
- * round-trip) — core has no CREATE2 helper, so this stays the single
- * client-side implementation rather than growing a second one.
+ * It is computed by core (CREATE2, the same on every chain): never looked up on
+ * the network, and never taken from typed text, a file or a server answer.
+ * Compare addresses without upper and lower case.
  */
-import { mnemonicToAccount } from 'viem/accounts';
-import { createPublicClient, http, type Address, type LocalAccount } from 'viem';
-import { baseSepolia } from 'viem/chains';
-import { toSimpleSmartAccount } from 'permissionless/accounts';
-import { entryPoint07Address } from 'viem/account-abstraction';
+import { mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
 
-/** The address of the account could not be had. Worth another try later. */
-export class AccountAddressUnavailableError extends Error {
-  constructor(reason: string) {
-    super(`Smart Account lookup failed: ${reason}`);
-    this.name = 'AccountAddressUnavailableError';
-  }
+/** Lowercased Smart Account address of the account that `ownerAddress` owns. */
+export function accountAddressOf(ownerAddress: string): string {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const core = require('@totalreclaw/core') as typeof import('@totalreclaw/core');
+  return core.smartAccountAddress(ownerAddress);
 }
 
-/** A 20-byte address that is neither zero nor the owner key's own address. */
-export function isAccountAddress(address: string, ownerAddress: string): boolean {
-  const account = address.toLowerCase();
-  return /^0x[0-9a-f]{40}$/.test(account) && !/^0x0{40}$/.test(account) && account !== ownerAddress.toLowerCase();
-}
-
-/** Lowercased Smart Account address of `owner`. Throws `AccountAddressUnavailableError`. */
-export async function lookupAccountAddress(owner: LocalAccount): Promise<string> {
-  const entryPointAddr = (process.env.TOTALRECLAW_ENTRYPOINT_ADDRESS || entryPoint07Address) as Address;
-
-  // Smart Account address is deterministic via CREATE2 — use Base Sepolia for derivation
-  // (same address regardless of chain).
-  const publicClient = createPublicClient({
-    chain: baseSepolia,
-    transport: http(),
-  });
-
-  let address: string;
-  try {
-    const smartAccount = await toSimpleSmartAccount({
-      // @ts-ignore - viem/permissionless type intersection conflict
-      client: publicClient,
-      owner,
-      entryPoint: {
-        address: entryPointAddr,
-        version: '0.7',
-      },
-    });
-    address = smartAccount.address.toLowerCase();
-  } catch (err) {
-    const why = err instanceof Error ? err.message.split('\n')[0] : String(err);
-    throw new AccountAddressUnavailableError(`the network endpoint did not answer (${why})`);
-  }
-  if (!isAccountAddress(address, owner.address)) {
-    throw new AccountAddressUnavailableError('the network endpoint answered with an address that cannot be the account');
-  }
-  return address;
-}
-
-/** Lowercased Smart Account address for `mnemonic`. Throws `AccountAddressUnavailableError`. */
+/** Lowercased Smart Account address for `mnemonic`. */
 export async function deriveSmartAccountAddress(mnemonic: string): Promise<string> {
-  return lookupAccountAddress(mnemonicToAccount(mnemonic));
+  return accountAddressOf(mnemonicToAccount(mnemonic).address);
+}
+
+/** Lowercased Smart Account address for the owner's private key (hex). */
+export function smartAccountAddressOfKey(privateKeyHex: string): string {
+  return accountAddressOf(privateKeyToAccount(`0x${privateKeyHex.replace(/^0x/, '')}`).address);
 }
 
 /**
