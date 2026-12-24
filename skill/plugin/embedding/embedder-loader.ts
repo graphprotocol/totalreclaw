@@ -29,18 +29,27 @@ import {
   quickCacheProbe,
   verifyCache,
   isValidManifestShape,
+  listLayouts,
+  manifestHasHash,
+  unfinishedFolder,
+  linkModelCache,
   BUNDLE_FORMAT_VERSION,
   type BundleManifest,
   type CacheLayout,
+  dropUnfinished,
+  freeBytes,
+  recoverLeftovers,
+  swapIn,
 } from './embedder-cache.js';
 import {
   buildBundleUrl,
   buildManifestUrl,
   downloadAndExtractTarGz,
-  fetchManifestJson,
+  fetchManifestText,
   DEFAULT_BUNDLE_URL_TEMPLATE,
   DEFAULT_MANIFEST_URL_TEMPLATE,
 } from './embedder-network.js';
+import { BUNDLE_MANIFEST_SHA256 } from './bundle-pin.js';
 
 export interface LoadEmbedderOptions {
   /** Top-level cache directory (e.g. `~/.totalreclaw/embedder/`). */
@@ -55,7 +64,11 @@ export interface LoadEmbedderOptions {
   fetchImpl?: typeof globalThis.fetch;
   /** Optional logger. */
   log?: (msg: string) => void;
-  /** Optional per-attempt timeout for the bundle download (ms). */
+  /** Override of the release's manifest hash (test injection). */
+  manifestSha256?: string;
+  /** Fetch this release's bundle even when an older one on disk can serve. */
+  update?: boolean;
+  /** Time without data after which the bundle download is given up (ms). */
   bundleTimeoutMs?: number;
   /** Optional per-attempt timeout for the manifest pull (ms). */
   manifestTimeoutMs?: number;
@@ -86,6 +99,8 @@ export interface LoadedEmbedder {
   cacheImport: (specifier: string) => Promise<any>;
   /** True when the bundle was downloaded this call (vs. cache hit). */
   wasFetched: boolean;
+  /** True when the bundle on disk is not the one of this release. */
+  outdated?: boolean;
 }
 
 const DEFAULT_LOG = (msg: string) => console.error(msg);
@@ -93,86 +108,154 @@ const DEFAULT_LOG = (msg: string) => console.error(msg);
 /**
  * Top-level entry point. Idempotent: caching is by `cacheRoot` so repeat
  * calls with a hot cache return immediately.
+ *
+ * With a pinned release, a bundle of another release on disk keeps serving
+ * (a machine without a connection goes on working) until a call with `update`
+ * has this release's one complete.
  */
 export async function loadEmbedder(opts: LoadEmbedderOptions): Promise<LoadedEmbedder> {
   const log = opts.log ?? DEFAULT_LOG;
-  const layout = resolveCacheLayout(opts.cacheRoot);
+  const pin = opts.manifestSha256 ?? BUNDLE_MANIFEST_SHA256;
+  const first = resolveCacheLayout(opts.cacheRoot);
+  const own = pin ? resolveCacheLayout(opts.cacheRoot, pin) : first;
 
-  // --- Cache hit path -------------------------------------------------------
-  const probe = quickCacheProbe(layout);
-  if (probe.hasManifest && probe.manifest) {
+  /** The bundle in this folder, when it is complete and unchanged. */
+  const onDisk = (layout: CacheLayout): BundleManifest | null => {
+    const probe = quickCacheProbe(layout);
+    if (!probe.hasManifest || !probe.manifest) return null;
     const verify = verifyCache(layout, probe.manifest);
-    if (verify.ok) {
-      log(`[TotalReclaw] embedder: cache hit at ${layout.versionRoot} (model=${probe.manifest.model_id})`);
-      return {
-        layout,
-        manifest: probe.manifest,
-        cacheRequire: makeCacheRequire(layout),
-        cacheImport: makeCacheImport(layout),
-        wasFetched: false,
-      };
-    }
-    log(`[TotalReclaw] embedder: cache present but failed verify (${verify.reason}); rebuilding`);
-  } else {
-    log(`[TotalReclaw] embedder: no cache at ${layout.versionRoot}; pulling from GitHub Releases`);
-  }
-
-  // --- Build path -----------------------------------------------------------
-  const manifestUrl = buildManifestUrl(
-    { rcTag: opts.rcTag, bundleVersion: BUNDLE_FORMAT_VERSION },
-    opts.manifestUrlTemplate ?? DEFAULT_MANIFEST_URL_TEMPLATE,
-  );
-  const bundleUrl = buildBundleUrl(
-    { rcTag: opts.rcTag, bundleVersion: BUNDLE_FORMAT_VERSION },
-    opts.bundleUrlTemplate ?? DEFAULT_BUNDLE_URL_TEMPLATE,
-  );
-
-  const rawManifest = await fetchManifestJson(manifestUrl, {
-    fetchImpl: opts.fetchImpl,
-    log,
-    timeoutMs: opts.manifestTimeoutMs ?? 60_000,
-  });
-  if (!isValidManifestShape(rawManifest)) {
-    throw new Error(`embedder manifest at ${manifestUrl} failed shape validation`);
-  }
-  const manifest = rawManifest as BundleManifest;
-  if (manifest.version !== BUNDLE_FORMAT_VERSION) {
-    throw new Error(
-      `embedder manifest version "${manifest.version}" does not match plugin's expected "${BUNDLE_FORMAT_VERSION}"`,
-    );
-  }
-
-  await downloadAndExtractTarGz(bundleUrl, layout.versionRoot, manifest.tarball_sha256, {
-    fetchImpl: opts.fetchImpl,
-    log,
-    timeoutMs: opts.bundleTimeoutMs ?? 600_000,
-  });
-
-  // Persist the verified manifest alongside the extracted tree so the
-  // cache layout is self-describing on the next boot. Plain stdlib write.
-  const fs = await import('node:fs');
-  fs.writeFileSync(layout.manifestPath, JSON.stringify(manifest, null, 2), { encoding: 'utf8', mode: 0o644 });
-
-  // Re-run the integrity check against the on-disk tree.
-  const postVerify = verifyCache(layout, manifest);
-  if (!postVerify.ok) {
-    throw new Error(
-      `embedder bundle integrity check failed AFTER extraction: ${postVerify.reason}. ` +
-        `Cache at ${layout.versionRoot} has been left in place for inspection but will be discarded on next boot.`,
-    );
-  }
-
-  log(
-    `[TotalReclaw] embedder: bundle ready at ${layout.versionRoot} (model=${manifest.model_id}, files=${manifest.files.length})`,
-  );
-
-  return {
+    if (verify.ok) return probe.manifest;
+    log(`[TotalReclaw] embedder: cache present but failed verify (${verify.reason})`);
+    return null;
+  };
+  const hit = (layout: CacheLayout, manifest: BundleManifest, more?: Partial<LoadedEmbedder>): LoadedEmbedder => ({
     layout,
     manifest,
     cacheRequire: makeCacheRequire(layout),
     cacheImport: makeCacheImport(layout),
-    wasFetched: true,
+    wasFetched: false,
+    ...more,
+  });
+
+  /** A bundle that this load may use as `own`. */
+  const whole = (layout: CacheLayout): boolean => (!pin || manifestHasHash(layout, pin)) && onDisk(layout) !== null;
+  // A process stopped before its new folder was in place: no download needed.
+  recoverLeftovers(own, whole);
+
+  // --- Cache hit path -------------------------------------------------------
+  for (const layout of pin ? listLayouts(opts.cacheRoot) : [first]) {
+    if (pin && !manifestHasHash(layout, pin)) continue;
+    const manifest = onDisk(layout);
+    if (manifest) {
+      log(`[TotalReclaw] embedder: cache hit at ${layout.versionRoot} (model=${manifest.model_id})`);
+      return hit(layout, manifest);
+    }
+  }
+  let older: { layout: CacheLayout; manifest: BundleManifest } | undefined;
+  if (pin) {
+    for (const layout of listLayouts(opts.cacheRoot)) {
+      const manifest = onDisk(layout);
+      if (manifest) {
+        older = { layout, manifest };
+        break;
+      }
+    }
+  }
+  if (older && !opts.update) return hit(older.layout, older.manifest, { outdated: true });
+  if (!older) log(`[TotalReclaw] embedder: no cache at ${own.versionRoot}; pulling from GitHub Releases`);
+
+  // --- Build path -----------------------------------------------------------
+  const build = async (): Promise<LoadedEmbedder> => {
+    const version = { rcTag: opts.rcTag, bundleVersion: BUNDLE_FORMAT_VERSION };
+    if (!opts.rcTag) {
+      throw Object.assign(
+        new Error('the plugin version could not be read, so the embedder bundle of this release is not known'),
+        { permanent: true },
+      );
+    }
+    const manifestUrl = buildManifestUrl(version, opts.manifestUrlTemplate ?? DEFAULT_MANIFEST_URL_TEMPLATE);
+    const bundleUrl = buildBundleUrl(version, opts.bundleUrlTemplate ?? DEFAULT_BUNDLE_URL_TEMPLATE);
+
+    const text = await fetchManifestText(manifestUrl, {
+      fetchImpl: opts.fetchImpl,
+      log,
+      timeoutMs: opts.manifestTimeoutMs ?? 60_000,
+      expectedSha256: pin,
+    });
+    const manifest = JSON.parse(text) as BundleManifest;
+    if (!isValidManifestShape(manifest)) {
+      throw new Error(`embedder manifest at ${manifestUrl} failed shape validation`);
+    }
+    if (manifest.version !== BUNDLE_FORMAT_VERSION) {
+      throw new Error(
+        `embedder manifest version "${manifest.version}" does not match plugin's expected "${BUNDLE_FORMAT_VERSION}"`,
+      );
+    }
+
+    // The same files as those on disk: only the manifest was needed.
+    if (older && verifyCache(older.layout, manifest).ok) {
+      fs.writeFileSync(older.layout.manifestPath, text, { mode: 0o644 });
+      return hit(older.layout, manifest);
+    }
+
+    // The tarball and the unpacked files are on disk at the same time.
+    const need = manifest.tarball_size_bytes + manifest.files.reduce((sum, f) => sum + f.size, 0);
+    const free = freeBytes(opts.cacheRoot);
+    if (free !== null && free < need) {
+      const mb = (bytes: number): number => Math.ceil(bytes / 1024 / 1024);
+      throw Object.assign(
+        new Error(`not enough free disk space for the embedder bundle: ${mb(need)} MB needed, ${mb(free)} MB free at ${opts.cacheRoot}`),
+        { longPause: true },
+      );
+    }
+
+    // The bundle is put together aside and takes its place when complete.
+    const target = unfinishedFolder(own);
+    try {
+      await downloadAndExtractTarGz(bundleUrl, target.versionRoot, manifest.tarball_sha256, {
+        fetchImpl: opts.fetchImpl,
+        log,
+        timeoutMs: opts.bundleTimeoutMs ?? 120_000,
+        files: new Map(manifest.files.map((f) => [f.path, f])),
+        maxBytes: manifest.tarball_size_bytes,
+      });
+      // The manifest, as downloaded, is written last: it marks a complete folder.
+      fs.writeFileSync(target.manifestPath, text, { mode: 0o644 });
+
+      // Re-run the integrity check against the on-disk tree.
+      const postVerify = verifyCache(target, manifest);
+      if (!postVerify.ok) {
+        throw new Error(`embedder bundle integrity check failed AFTER extraction: ${postVerify.reason}.`);
+      }
+      // Another process may have put a whole one there meanwhile.
+      if (whole(own)) {
+        dropUnfinished(target);
+        return hit(own, manifest);
+      }
+      linkModelCache(older?.layout ?? own, target);
+      // Only our own folder, and only one that failed the check above.
+      swapIn(target, own);
+    } catch (err) {
+      dropUnfinished(target);
+      throw err;
+    }
+
+    log(
+      `[TotalReclaw] embedder: bundle ready at ${own.versionRoot} (model=${manifest.model_id}, files=${manifest.files.length})`,
+    );
+    return hit(own, manifest, { wasFetched: true });
   };
+
+  if (!older) return build();
+  try {
+    return await build();
+  } catch (err) {
+    log(
+      `[TotalReclaw] embedder: the bundle of this release could not be fetched; the one on disk stays in use ` +
+        `(${err instanceof Error ? err.message : String(err)})`,
+    );
+    return hit(older.layout, older.manifest, { outdated: true });
+  }
 }
 
 /**

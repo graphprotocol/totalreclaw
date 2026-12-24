@@ -44,6 +44,7 @@ from urllib.parse import urlparse
 
 from cryptography.exceptions import InvalidTag
 
+from ..phrase_account import entered_phrase, phrase_status
 from .crypto import decrypt_pairing_payload
 from .pair_page import pair_page_csp, render_pair_page
 from .session_store import (
@@ -99,15 +100,12 @@ class PairHttpConfig:
 
 
 # ---------------------------------------------------------------------------
-# Default BIP-39 word-count validator (same policy as the TS default)
+# Default phrase check: core's (words, word count and checksum, #926)
 # ---------------------------------------------------------------------------
 
 
 def _default_mnemonic_validator(phrase: str) -> bool:
-    words = phrase.strip().split(" ")
-    if len(words) not in (12, 24):
-        return False
-    return all(w.isascii() and w.isalpha() and w.islower() for w in words)
+    return phrase_status(phrase) == "valid"
 
 
 # ---------------------------------------------------------------------------
@@ -377,11 +375,7 @@ def build_pair_http_server(config: PairHttpConfig) -> PairHttpServer:
 
             try:
                 phrase = plaintext.decode("utf-8")
-                # NFKC + lowercase + collapse whitespace (BIP-39 norm).
-                import unicodedata
-
-                phrase = unicodedata.normalize("NFKC", phrase).strip().lower()
-                phrase = " ".join(phrase.split())
+                phrase = entered_phrase(phrase)
             except UnicodeDecodeError:
                 reject_pair_session(cfg.sessions_path, token, now_fn)
                 self._send_json(400, {"error": "bad_utf8"})
@@ -410,7 +404,7 @@ def build_pair_http_server(config: PairHttpConfig) -> PairHttpServer:
             try:
                 result = cfg.complete_pairing(phrase, session)
             except Exception as err:  # pragma: no cover — defensive
-                log.error("pair-http: complete_pairing raised: %r", err)
+                log.error("pair-http: complete_pairing raised: %s", type(err).__name__)
                 self._send_json(500, {"error": "completion_failed"})
                 return
             finally:
@@ -425,12 +419,9 @@ def build_pair_http_server(config: PairHttpConfig) -> PairHttpServer:
                 # treats any 2xx as success.
                 self._send_empty(204)
             else:
-                log.warning(
-                    "pair-http: session %s completion error: %s",
-                    _redact_sid(token),
-                    result.error or "unknown",
-                )
-                self._send_json(500, {"error": result.error or "completion_state_unknown"})
+                # The handler's error text stays on this machine.
+                log.warning("pair-http: session %s completion failed", _redact_sid(token))
+                self._send_json(500, {"error": "completion_failed"})
 
         # Silence the stdlib's verbose "code 200, message OK" default log.
         def log_request(self, code="-", size="-"):  # noqa: D401

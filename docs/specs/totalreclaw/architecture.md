@@ -169,7 +169,7 @@ On-chain writes are visible only after the subgraph indexes them. Empirically: *
 | Tier | Anchor | Cost | Persistence |
 |---|---|---|---|
 | **Free** | Gnosis mainnet (chain 100) | $0 | Permanent, permissionless — 250 memories/month |
-| **Pro** | Gnosis mainnet (chain 100) | subscription | Permanent, permissionless — 3,000 memories/month + LLM-guided dedup |
+| **Pro** | Gnosis mainnet (chain 100) | subscription | Permanent, permissionless — 3,000 memories/month |
 
 Both tiers use the same `EventfulDataEdge` contract pattern (single `fallback()` emitting `Log(msg.data)`), the same ERC-4337 Smart Account derivation, and the same paymaster-sponsored UserOps. Tier (free vs pro) is a quota + feature flag the relay enforces; it is not a chain choice — both tiers write to the same Gnosis contract, so a free→pro upgrade needs zero data migration.
 
@@ -219,7 +219,7 @@ This decouples install instructions from agent prompt-engineering and gives the 
 
 ### Lazy-CDN embedder (rc.22+)
 
-The plugin tarball is small (~5–10 MB) — small enough to install fast even on slow connections. The embedding model (~325 MB) is **not** in the tarball. On the first auto-extraction turn, the client downloads the embedder from GitHub Releases, caches it locally, and uses it from then on.
+The plugin tarball is small (~5–10 MB) — small enough to install fast even on slow connections. The embedding model (about 230 MB) is **not** in the tarball. On the first auto-extraction turn, the client downloads the embedder from GitHub Releases, caches it locally, and uses it from then on.
 
 **E2EE invariant preserved:** the embedder runs on the device. The relay never sees it, never proxies it, and could not host it without breaking the trust split.
 
@@ -270,7 +270,7 @@ The following are the architectural targets the system is designed around. Imple
 | Trapdoor generation + GIN lookup | < 15 ms |
 | Recall@8 on real-user corpora | ≥ 95% (validated 98.1% on benchmark) |
 | Plugin tarball size | ~5–10 MB |
-| Embedder download (first-turn lazy fetch) | ~325 MB |
+| Embedder download (first-turn lazy fetch) | about 230 MB model, plus the runtime |
 | On-chain write visibility (subgraph lag) | 5–30 s typical |
 | Smart-account derivation determinism | 100% — same mnemonic → same address, every client |
 

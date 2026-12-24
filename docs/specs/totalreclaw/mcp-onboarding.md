@@ -23,7 +23,7 @@ The billing architecture in `billing-and-onboarding.md` was designed for the Ope
 | Aspect | OpenClaw Skill | Generic MCP Server |
 |--------|---------------|-------------------|
 | **Runtime context** | Inside an agent that can converse with the user | Passive tool provider; host agent (Claude Desktop, etc.) calls tools |
-| **Lifecycle hooks** | `before_agent_start`, `agent_end`, `before_compaction` fire automatically | No hooks; server only acts when a tool is called |
+| **Lifecycle hooks** | `before_prompt_build`, `agent_end`, `before_compaction` fire automatically | No hooks; server only acts when a tool is called |
 | **UX guidance** | Agent can say "upgrade for $5/mo" proactively | Cannot initiate messages; can only return tool results |
 | **Seed generation** | Agent generates seed, displays it, asks user to write it down | Must happen before MCP server starts (env var or setup command) |
 | **Seed storage** | `credentials.json` in container workspace | `~/.totalreclaw/credentials.json` or env var on user's machine |
@@ -57,7 +57,7 @@ The MCP server uses the same BIP-39 mnemonic as the skill. Three scenarios:
 
 ### 2.2 Setup Command (Recommended Path)
 
-A CLI setup command handles seed generation and storage. This runs once, before the user configures their MCP client.
+A CLI setup command handles seed generation and storage. This runs once, before the user configures their MCP client. It runs only in the user's own terminal (#984): through a pipe, and in a shell that OpenClaw or a coding agent marks as its own, it refuses and does nothing. This is not a complete block.
 
 ```bash
 npx @totalreclaw/mcp-server setup
@@ -106,18 +106,19 @@ Verified. Saved credentials to ~/.totalreclaw/credentials.json
 
 ### 2.3 What Gets Stored
 
-The setup command derives keys from the mnemonic and stores derived credentials (NOT the mnemonic itself):
+The setup command registers the account and writes `credentials.json` (mode 0600):
 
 ```json
 // ~/.totalreclaw/credentials.json
 {
-  "userId": "sha256-of-auth-key-hex",
-  "salt": "base64-encoded-32-byte-salt",
-  "version": 1
+  "userId": "id from /v1/register",
+  "salt": "hex",
+  "serverUrl": "relay the account is registered with",
+  "mnemonic": "the 12-word recovery phrase"
 }
 ```
 
-The mnemonic is shown once and never stored on disk. This matches the skill's behavior: the `credentials.json` contains the userId and salt needed to re-derive keys at runtime, but requires the mnemonic (via env var `TOTALRECLAW_RECOVERY_PHRASE`) to actually derive the encryption key.
+The phrase is stored in this file in plain text. `show-phrase` reads it back in the user's own terminal.
 
 ### 2.4 Runtime Key Derivation
 

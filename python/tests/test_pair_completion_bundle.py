@@ -371,6 +371,33 @@ async def test_happy_path_lands_a_v2_credential_store(
 
 
 @pytest.mark.asyncio
+async def test_a_bundle_keeps_a_copy_of_a_stored_phrase(
+    isolated_home: Path, fake_keychain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#926: no replace flag, but the file holds a phrase. It is copied first."""
+    from totalreclaw.pair.completion_sidecar import run_sidecar_inline
+
+    creds_path = isolated_home / ".totalreclaw" / "credentials.json"
+    creds_path.parent.mkdir(parents=True)
+    old = json.dumps({"mnemonic": " ".join(["abandon"] * 12)})
+    creds_path.write_text(old)
+    relay = _BundleRelayStub(token="tok-sidecar-kept")
+    relay.set_bundle_payload("derived-bundle-v1", _canonical_bundle_json().encode("utf-8"))
+    await relay.start()
+    monkeypatch.setenv("TOTALRECLAW_PAIR_RELAY_URL", relay.url)
+    try:
+        await asyncio.to_thread(
+            run_sidecar_inline, handshake_id="sidecar-bundle-kept", mode="either", relay_url=None
+        )
+    finally:
+        await relay.stop()
+
+    assert json.loads(creds_path.read_text())["version"] == 2
+    kept = creds_path.parent.glob("credentials.json.replaced-*")
+    assert [p.read_text() for p in kept] == [old]
+
+
+@pytest.mark.asyncio
 async def test_wrong_chain_rejects_without_persisting_anything(
     isolated_home: Path, fake_keychain, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -391,6 +418,33 @@ async def test_wrong_chain_rejects_without_persisting_anything(
     creds_path = isolated_home / ".totalreclaw" / "credentials.json"
     assert not creds_path.exists()
     assert len(fake_keychain) == 0  # wrap_bundle never called
+
+
+@pytest.mark.asyncio
+async def test_a_bundle_that_names_another_account_gets_the_computed_one(
+    isolated_home: Path, fake_keychain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The file, the keychain entry and the ack carry the address of the key."""
+    from totalreclaw.pair.completion_sidecar import run_sidecar_inline
+
+    other = "0x" + "d4" * 20
+    bundle = totalreclaw_core.derive_bundle_from_mnemonic(TEST_MNEMONIC, 100, "spa", other)
+    relay = _BundleRelayStub(token="tok-other-account")
+    relay.set_bundle_payload("derived-bundle-v1", bundle.encode("utf-8"))
+    await relay.start()
+    monkeypatch.setenv("TOTALRECLAW_PAIR_RELAY_URL", relay.url)
+    try:
+        await asyncio.to_thread(
+            run_sidecar_inline, handshake_id="sidecar-bundle-other", mode="either", relay_url=None
+        )
+    finally:
+        await relay.stop()
+
+    text = (isolated_home / ".totalreclaw" / "credentials.json").read_text()
+    assert json.loads(text)["account"]["smart_account"] == TEST_SMART_ACCOUNT.lower()
+    assert other not in text
+    assert list(fake_keychain) == [cw.marker_for_v2(TEST_SMART_ACCOUNT.lower())]
+    assert relay.ack_received == {"type": "ack", "wallet_address": TEST_SMART_ACCOUNT.lower()}
 
 
 @pytest.mark.asyncio
@@ -510,3 +564,62 @@ async def test_bundle_completion_not_active_nacks_without_wallet():
         assert relay.nack_received == {"type": "nack", "error": "completion_failed"}
     finally:
         await relay.stop()
+
+
+# ---------------------------------------------------------------------------
+# A credentials file that cannot be read is copied first (#926)
+# ---------------------------------------------------------------------------
+
+
+async def _pair_bundle_over(isolated_home: Path, monkeypatch, content: bytes):
+    from totalreclaw.pair.completion_sidecar import run_sidecar_inline
+
+    creds_path = isolated_home / ".totalreclaw" / "credentials.json"
+    creds_path.parent.mkdir(parents=True, exist_ok=True)
+    creds_path.write_bytes(content)
+    relay = _BundleRelayStub(token="tok-unreadable")
+    relay.set_bundle_payload("derived-bundle-v1", _canonical_bundle_json().encode("utf-8"))
+    await relay.start()
+    monkeypatch.setenv("TOTALRECLAW_PAIR_RELAY_URL", relay.url)
+    try:
+        await asyncio.to_thread(
+            run_sidecar_inline, handshake_id="sidecar-bundle-unreadable", mode="either", relay_url=None
+        )
+    finally:
+        await relay.stop()
+    return relay, creds_path
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content, copies",
+    [(b"\xff\xfe{", 1), (b'{"mnemonic": "', 1), (b"", 0)],
+    ids=["not_utf8", "broken_json", "empty"],
+)
+async def test_bundle_pairing_keeps_an_unreadable_file(
+    isolated_home: Path, fake_keychain, monkeypatch: pytest.MonkeyPatch, content, copies
+) -> None:
+    relay, creds_path = await _pair_bundle_over(isolated_home, monkeypatch, content)
+
+    assert relay.ack_received is not None
+    assert json.loads(creds_path.read_text())["version"] == 2
+    kept = list(creds_path.parent.glob("credentials.json.unreadable-*"))
+    assert [k.read_bytes() for k in kept] == [content] * copies
+
+
+@pytest.mark.asyncio
+async def test_bundle_pairing_does_not_write_without_a_copy(
+    isolated_home: Path, fake_keychain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from totalreclaw import credential_provider
+
+    def fail(*_args, **_kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(credential_provider, "copy_file_aside", fail)
+
+    relay, creds_path = await _pair_bundle_over(isolated_home, monkeypatch, b"{broken")
+
+    assert relay.ack_received is None
+    assert relay.nack_received is not None
+    assert creds_path.read_bytes() == b"{broken"

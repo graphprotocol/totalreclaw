@@ -11,9 +11,8 @@
  * For small imports (<50 chunks), use totalreclaw_import_from directly.
  */
 
-import { resolve } from 'node:path';
 import type { ToolContext } from './types.js';
-import type { ImportSource, AdapterParseResult, ConversationChunk } from './import-from.js';
+import { parseImportSource, type ImportSource } from './import-from.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -30,7 +29,7 @@ const SECONDS_PER_BATCH = 45;
 export const importBatchToolDefinition = {
   name: 'totalreclaw_import_batch',
   description:
-    'Internal polling for LARGE imports (Gemini/ChatGPT/Claude 50+ convos). Self-hosted only (refused on the managed service). Slice per call.\n' +
+    'Internal polling for LARGE imports (Gemini/ChatGPT/Claude 50+ convos). Not available yet: Hermes and OpenClaw import (Pro). Slice per call.\n' +
     '\nINVOKE WHEN:\n' +
     '- totalreclaw_import_from returned total_chunks > 50\n' +
     '- large Takeout/conversations.json times out\n' +
@@ -76,27 +75,6 @@ export const importBatchToolDefinition = {
 };
 
 // ---------------------------------------------------------------------------
-// Adapter loader (reuses import-from's loader pattern)
-// ---------------------------------------------------------------------------
-
-interface ImportAdapter {
-  readonly source: ImportSource;
-  readonly displayName: string;
-  parse(
-    input: { content?: string; file_path?: string },
-  ): Promise<AdapterParseResult>;
-}
-
-async function loadAdapter(source: string): Promise<ImportAdapter> {
-  const adapterPath = resolve(__dirname, '..', '..', '..', 'skill', 'plugin', 'import-adapters', 'index.js');
-  const adaptersModule = await import(adapterPath);
-  if (typeof adaptersModule.getAdapter === 'function') {
-    return adaptersModule.getAdapter(source) as ImportAdapter;
-  }
-  throw new Error(`Import adapters module does not export getAdapter()`);
-}
-
-// ---------------------------------------------------------------------------
 // Handler
 // ---------------------------------------------------------------------------
 
@@ -123,13 +101,17 @@ export async function handleImportBatch(
   const batchSize = input.batch_size ?? DEFAULT_BATCH_SIZE;
 
   try {
-    const adapter = await loadAdapter(input.source);
-
     // Parse the file (fast: ~2s for large files)
-    const parseResult = await adapter.parse({
+    const read = await parseImportSource(input.source as ImportSource, {
       content: input.content,
       file_path: input.file_path,
     });
+    if ('refused' in read) {
+      return {
+        content: [{ type: 'text', text: JSON.stringify({ success: false, error: read.refused }) }],
+      };
+    }
+    const { parseResult } = read;
 
     if (parseResult.errors.length > 0 && parseResult.chunks.length === 0) {
       return {

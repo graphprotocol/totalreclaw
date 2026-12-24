@@ -19,6 +19,12 @@ import json
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _no_stored_account(tmp_path, monkeypatch):
+    """Pairing reads the credentials file, so each test starts without one."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+
 def _state(configured: bool, monkeypatch):
     from totalreclaw.hermes.state import PluginState
     state = PluginState()

@@ -46,7 +46,7 @@ Most AI memory products store your data unencrypted server-side, or leave encryp
 | Server can decrypt your memory text? | No — E2E encrypted on-device | Yes |
 | One-click plain-text export? | Yes | Varies |
 | Works across agents? | Yes — OpenClaw, Claude Desktop, Hermes, ZeroClaw, any MCP host | Usually SDK-locked |
-| Storage you control? | Yes — public chain or your own PostgreSQL | Vendor database |
+| Storage you control? | Yes — public chain (your own PostgreSQL does not work at present) | Vendor database |
 
 > **New in v1 (April 2026):** memory taxonomy (6 types), source-weighted reranking, 4 new MCP tools (`totalreclaw_pin` / `totalreclaw_unpin` / `totalreclaw_retype` / `totalreclaw_set_scope`), protobuf v4 wire format. v1 is the default on every client. Existing vaults decrypt transparently. See the [v1 migration guide](docs/guides/v1-migration.md).
 
@@ -58,8 +58,8 @@ One command per client. v1 is the default — no env toggles, no feature flags.
 
 | Client | Install |
 |---|---|
-| **OpenClaw** | `openclaw plugins install @totalreclaw/totalreclaw` |
-| **Claude Desktop** (and other MCP chat apps) | Add `npx -y @totalreclaw/mcp-server` to the app's MCP config, restart, then ask *"Set up TotalReclaw"* — see the [Claude Desktop guide](docs/guides/claude-desktop-setup.md) |
+| **OpenClaw** | `openclaw plugins install @totalreclaw/totalreclaw` then `openclaw plugins enable totalreclaw` |
+| **Claude Desktop** (and other MCP chat apps) | Install the TotalReclaw extension (or add `npx -y @totalreclaw/mcp-server` to the app's MCP config), then ask *"Set up TotalReclaw"* — see the [Claude Desktop guide](docs/guides/claude-desktop-setup.md) |
 | **Claude Code / Cursor / Windsurf** | `claude mcp add -s user totalreclaw -- npx -y @totalreclaw/mcp-server` (or the JSON config), then ask *"Set up TotalReclaw"* — see the [coding-tools guide](docs/guides/claude-code-setup.md) |
 | **Codex** (CLI, IDE extension, ChatGPT desktop app) | `codex plugin marketplace add graphprotocol/totalreclaw` then `codex plugin add totalreclaw@totalreclaw`, restart, then ask *"Set up TotalReclaw"* — see the [Codex guide](docs/guides/codex-setup.md) |
 | **Python / Hermes** | `pip install totalreclaw` |
@@ -68,13 +68,7 @@ One command per client. v1 is the default — no env toggles, no feature flags.
 
 NanoClaw is not supported.
 
-Then set one env var on your host:
-
-```bash
-export TOTALRECLAW_RECOVERY_PHRASE="your twelve word recovery phrase here"
-```
-
-If you don't have a phrase yet, the setup wizard generates one. See the [client setup guide](docs/guides/client-setup-v1.md) for per-platform details.
+Then ask your agent to *"Set up TotalReclaw"*. You create or enter your recovery phrase in your browser, never in a chat. ZeroClaw and the Python library take it from your own code or environment. In your own code, start from the [Python library quick start](python/README.md#quick-start) (install, create the client, remember, recall) or the [Rust crate quick start](rust/totalreclaw-memory/README.md#quick-start).
 
 ## How It Works
 
@@ -111,7 +105,7 @@ Already using another AI assistant with memory? Tell your agent:
 
 Supported sources: **ChatGPT** (memories or conversations.json), **Claude** (memory export), **Gemini** (Google Takeout), **Mem0** (API or file), **MCP Memory Server** (JSONL). All imports are encrypted client-side before storage. See the [import guide](docs/guides/importing-memories.md).
 
-On the managed service, import is a Pro feature, and every imported memory counts toward your monthly allowance. Import runs in OpenClaw and Hermes, and in the MCP server only with a self-hosted server. See [pricing](https://totalreclaw.xyz/pricing) and the [feature comparison](docs/guides/feature-comparison.md).
+On the managed service, import is a Pro feature, and every imported memory counts toward your monthly allowance. Import runs in OpenClaw and Hermes, not in the MCP server yet. See [pricing](https://totalreclaw.xyz/pricing) and the [feature comparison](docs/guides/feature-comparison.md).
 
 ## Your vault in the browser
 
@@ -121,24 +115,26 @@ View and curate your memories at [app.totalreclaw.xyz](https://app.totalreclaw.x
 
 | Package | Description | Install |
 | --- | --- | --- |
-| [@totalreclaw/totalreclaw](https://www.npmjs.com/package/@totalreclaw/totalreclaw) | OpenClaw plugin — automatic encrypted memory | `openclaw plugins install @totalreclaw/totalreclaw` |
-| [@totalreclaw/mcp-server](https://www.npmjs.com/package/@totalreclaw/mcp-server) | MCP server for Claude Desktop and other MCP clients | `npx @totalreclaw/mcp-server setup` |
+| [@totalreclaw/totalreclaw](https://www.npmjs.com/package/@totalreclaw/totalreclaw) | OpenClaw plugin — automatic encrypted memory | `openclaw plugins install @totalreclaw/totalreclaw` then `openclaw plugins enable totalreclaw` |
+| [@totalreclaw/mcp-server](https://www.npmjs.com/package/@totalreclaw/mcp-server) | MCP server for Claude Desktop and other MCP clients | Add it to your app's MCP config: see the [setup guides](docs/guides/client-setup-v1.md) |
 | [@totalreclaw/client](https://www.npmjs.com/package/@totalreclaw/client) | Client library (encryption, indexing, search, re-ranking) | `npm install @totalreclaw/client` |
 | [totalreclaw](https://pypi.org/project/totalreclaw/) | Python client + Hermes Agent plugin | `pip install totalreclaw` |
 
 ## Pricing
 
-**Free**: 250 memories/month, permanently stored on Gnosis mainnet, end-to-end encrypted — no credit card required. **Pro**: 3,000 memories/month, plus LLM-guided dedup and custom extraction intervals. [See pricing →](https://totalreclaw.xyz/pricing)
+**Free**: 250 memories/month, permanently stored on Gnosis mainnet, end-to-end encrypted — no credit card required. **Pro**: a higher write limit (3,000 memories/month), import, and a custom extraction interval. [See pricing →](https://totalreclaw.xyz/pricing)
 
 ## Self-Hosting
 
-Run the open-source server with PostgreSQL — no dependency on totalreclaw.xyz:
+Self-hosted mode does not work at present: `@totalreclaw/client`, used by the MCP server, and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).
+
+Once it works, you run the open-source server with PostgreSQL, with no dependency on totalreclaw.xyz:
 
 ```bash
 cd server && cp .env.example .env && docker-compose up -d
 ```
 
-Set `TOTALRECLAW_SELF_HOSTED=true` and `TOTALRECLAW_SERVER_URL=http://localhost:8080` on the client. Both modes encrypt identically — the difference is where the encrypted blobs are stored.
+Set `TOTALRECLAW_SELF_HOSTED=true`, `TOTALRECLAW_SERVER_URL=http://localhost:8080` and `TOTALRECLAW_RECOVERY_PHRASE` on the client (without the phrase the keys come from a fixed default password, [#943](https://github.com/graphprotocol/totalreclaw/issues/943)). Both modes encrypt identically — the difference is where the encrypted blobs are stored.
 
 ## Repository Structure
 
@@ -163,7 +159,7 @@ totalreclaw/
 ### Start here
 
 - [Universal install prompt](docs/guides/install.md) — one host-agnostic paste line; routes any agent to its runtime's setup guide.
-- [Client setup — v1](docs/guides/client-setup-v1.md) — one install command per client.
+- [Client setup](docs/guides/client-setup-v1.md) — one guide per app.
 - [Memory types guide](docs/guides/memory-types-guide.md) — what gets stored and how to override it via natural language.
 - [v1 migration guide](docs/guides/v1-migration.md) — if you're upgrading from v0.
 - [Environment variables](docs/guides/env-vars-reference.md) — the user-facing env vars that matter.

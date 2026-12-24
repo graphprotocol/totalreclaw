@@ -39,6 +39,8 @@ TEST_PHRASE = (
     "abandon abandon abandon abandon abandon abandon "
     "abandon abandon abandon abandon abandon about"
 )
+# The Smart Account of TEST_PHRASE (tests/parity/fixtures/account-address-v1.json).
+TEST_ACCOUNT = "0x2c0cf74b2b76110708ca431796367779e3738250"
 
 
 class _RelayStub:
@@ -298,7 +300,7 @@ async def test_sidecar_registers_the_new_vault_after_the_ack(home, fake_state):
     finally:
         await relay.stop()
 
-    assert relay.reply == {"type": "ack"}
+    assert relay.reply == {"type": "ack", "wallet_address": TEST_ACCOUNT}
     assert fake_state == ["configure", "register", "close"]
 
 
@@ -339,7 +341,7 @@ async def test_sidecar_confirmed_replace_keeps_the_old_credentials(home, fake_st
         await relay.stop()
 
     assert relay.open_frame["replace"] is True
-    assert relay.reply == {"type": "ack"}
+    assert relay.reply == {"type": "ack", "wallet_address": TEST_ACCOUNT}
     assert fake_state[:2] == ["configure", "register"]
     assert json.loads(creds.read_text()) == {"new": True}
     kept = sorted(p.name for p in creds.parent.iterdir() if ".replaced-" in p.name)
@@ -350,6 +352,73 @@ async def test_sidecar_confirmed_replace_keeps_the_old_credentials(home, fake_st
     assert json.loads(old_bak.read_text()) == {"old": "backup"}
     assert stat.S_IMODE(old_creds.stat().st_mode) == 0o600
     assert not (creds.parent / "credentials.json.bak").exists()
+
+
+@pytest.mark.asyncio
+async def test_sidecar_replaces_a_refused_phrase_and_keeps_the_file(home, monkeypatch):
+    """#926: the sidecar's own start must not fail on the phrase being replaced."""
+    import totalreclaw.agent.state as state_module
+
+    monkeypatch.setenv("TOTALRECLAW_NO_KEYCHAIN", "1")
+    monkeypatch.delenv("TOTALRECLAW_RECOVERY_PHRASE", raising=False)
+    monkeypatch.setattr(
+        state_module.AgentState, "get_client", lambda self: _FakeClient([])
+    )
+    creds = _write_existing_creds(home)
+    old = json.dumps({"mnemonic": " ".join(["abandon"] * 12)})
+    creds.write_text(old)
+    relay = _RelayStub(replace_confirmed=True)
+    await relay.start()
+    try:
+        await asyncio.to_thread(
+            _run_sidecar, relay.url, replace=True, handshake_id="replace-refused"
+        )
+    finally:
+        await relay.stop()
+
+    assert relay.reply == {"type": "ack", "wallet_address": TEST_ACCOUNT}
+    assert json.loads(creds.read_text()) == {"mnemonic": TEST_PHRASE}
+    assert next(creds.parent.glob("credentials.json.replaced-*")).read_text() == old
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["sidecar", "thread"])
+async def test_a_normal_session_keeps_a_stored_phrase_that_appeared(
+    home, monkeypatch, path
+):
+    """#926: the file can appear after the session was opened."""
+    import totalreclaw.agent.state as state_module
+    from totalreclaw.hermes import pair_tool
+    from totalreclaw.hermes.state import PluginState
+
+    monkeypatch.setenv("TOTALRECLAW_NO_KEYCHAIN", "1")
+    monkeypatch.delenv("TOTALRECLAW_RECOVERY_PHRASE", raising=False)
+    monkeypatch.setattr(
+        state_module.AgentState, "get_client", lambda self: _FakeClient([])
+    )
+    state = PluginState()
+    creds = _write_existing_creds(home)
+    old = json.dumps({"mnemonic": " ".join(["abandon"] * 12)})
+    creds.write_text(old)
+    relay = _RelayStub()
+    await relay.start()
+    monkeypatch.setenv("TOTALRECLAW_PAIR_RELAY_URL", relay.url)
+    try:
+        if path == "sidecar":
+            await asyncio.to_thread(
+                _run_sidecar, relay.url, replace=False, handshake_id="appeared"
+            )
+        else:
+            await asyncio.to_thread(
+                pair_tool._run_relay_pair_on_thread, state, "generate", replace=False
+            )
+        await asyncio.wait_for(relay.done.wait(), timeout=15)
+    finally:
+        await relay.stop()
+
+    assert relay.reply == {"type": "ack", "wallet_address": TEST_ACCOUNT}
+    assert json.loads(creds.read_text()) == {"mnemonic": TEST_PHRASE}
+    assert [p.read_text() for p in creds.parent.glob("credentials.json.replaced-*")] == [old]
 
 
 @pytest.mark.asyncio

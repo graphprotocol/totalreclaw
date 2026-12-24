@@ -32,6 +32,14 @@ from totalreclaw.recrystallize import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _execute_on(monkeypatch):
+    """The write mode is switched off in the package (#1068); test it anyway."""
+    import totalreclaw.crystals.recrystallize as module
+
+    monkeypatch.setattr(module, "_EXECUTE_ENABLED", True)
+
+
 OWNER = "0x" + "ab" * 20
 OWNER_UPPER = "0x" + "AB" * 20
 
@@ -862,3 +870,70 @@ def test_pinned_blob_detection():
     assert _blob_is_pinned('{"st": "p"}')
     assert not _blob_is_pinned('{"pin_status": "unpinned"}')
     assert not _blob_is_pinned("not json")
+
+
+@pytest.mark.asyncio
+async def test_execute_stops_a_session_with_a_fact_forgotten_since_the_plan(
+    monkeypatch, tmp_path, _no_confirm
+):
+    """#934: nothing of that session is written or tombstoned, the others run."""
+    import totalreclaw.recrystallize as rec
+    from totalreclaw import forget_write
+
+    monkeypatch.setattr(rec, "RECRYSTALLIZE_STATE_DIR", tmp_path)
+    plan = _sample_plan()
+    gone = next(f.text for s in plan.corrected_sessions for f in s.facts if f.fact_id == "a2")
+    monkeypatch.setattr(
+        forget_write,
+        "screen_writes",
+        lambda facts, entries, **kw: (
+            [(i, f) for i, f in enumerate(facts) if f["text"] != gone],
+            [{"index": i, "decision": "restates", "id": None}
+             for i, f in enumerate(facts) if f["text"] == gone],
+        ),
+    )
+    client = _FakeClient()
+    lines: list[str] = []
+    cp = await execute_recrystallize(
+        client, plan, write_side_fix_confirmed=True, confirm=True, progress=lines.append,
+    )
+    assert cp.status == "completed"
+    # Only the other session ran; a1, a2 and the old Crystal stay.
+    assert [c[1] for c in client.calls if c[0] == "forget"] == ["b1"]
+    assert [len(c[1]) for c in client.calls if c[0] == "remember_batch"] == [1]
+    report = "\n".join(lines)
+    assert "Stopped sessions: 1" in report and "a2 (restates)" in report
+    assert "run the tool again" in report and gone not in report
+    # No checkpoint entry for the old Crystals: a later run tombstones them.
+    assert "__old_crystals__" not in cp.sessions
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stuck", ["a1", "cry"])
+async def test_execute_keeps_an_unwritten_tombstone_open(monkeypatch, tmp_path, _no_confirm, stuck):
+    """``forget`` does not raise when the tombstone is not written (busy
+    account, relay error). The id must not be checkpointed as done."""
+    import totalreclaw.recrystallize as rec
+    monkeypatch.setattr(rec, "RECRYSTALLIZE_STATE_DIR", tmp_path)
+
+    class _Refuses(_FakeClient):
+        async def forget(self, fact_id):
+            await super().forget(fact_id)
+            return fact_id != stuck
+
+    plan = _sample_plan()
+    with pytest.raises(RuntimeError, match="could not be forgotten"):
+        await execute_recrystallize(
+            _Refuses(), plan, write_side_fix_confirmed=True, confirm=True,
+        )
+    cp = RecrystallizeCheckpoint.load(OWNER)
+    done = [i for sc in cp.sessions.values()
+            for i in sc.old_fact_ids_tombstoned + sc.old_crystal_ids_tombstoned]
+    assert stuck not in done
+
+    client = _FakeClient()
+    cp2 = await execute_recrystallize(
+        client, _sample_plan(), write_side_fix_confirmed=True, confirm=True, checkpoint=cp,
+    )
+    assert cp2.status == "completed"
+    assert ("forget", stuck) in client.calls, "the resume tries it again"

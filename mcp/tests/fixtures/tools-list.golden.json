@@ -206,13 +206,13 @@
   },
   {
     "name": "totalreclaw_forget",
-    "description": "Remove memory. MUST call ONLY when user asks to forget/delete/remove.\nINVOKE WHEN USER SAYS:\n- \"forget X\" / \"delete that fact\"\n- \"that's wrong — remove it\"\n- \"don't remember X\"\nWHEN NOT TO USE:\n- user corrects a memory (new car) → NEVER forget the old one: totalreclaw_remember replaces=<old id>\n- unsure → ask; pinned → ask first\nDOES: memory_id → tombstone. query → tombstone ≤50 matches (self-hosted only; managed service needs an id).\nPARAMS: memory_id = the fact_id from a recall result, query.",
+    "description": "Remove memory. MUST call ONLY when user asks to forget/delete/remove.\nINVOKE WHEN USER SAYS:\n- \"forget X\" / \"delete that fact\"\n- \"that's wrong — remove it\"\n- \"don't remember X\"\nWHEN NOT TO USE:\n- user corrects a memory (new car) → NEVER forget the old one: totalreclaw_remember replaces=<old id>\n- unsure → ask; pinned → ask first\nPARAMS: memory_id = fact_id from a recall result.\nAFTER: tell the user user_note. Do not save a note about this request, and do not repeat what was removed.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "memory_id": {
           "type": "string",
-          "description": "The ID of a specific memory to forget (from a prior totalreclaw_recall result). Preferred over `query` — avoids over-deletion."
+          "description": "The ID of a specific memory to forget (from a prior totalreclaw_recall result). Required."
         },
         "fact_id": {
           "type": "string",
@@ -220,7 +220,7 @@
         },
         "query": {
           "type": "string",
-          "description": "Semantic search string — every matching memory (up to 50) is tombstoned. Use sparingly; confirm with the user first."
+          "description": "Not supported: forget needs a memory_id from totalreclaw_recall."
         },
         "scope": {
           "type": "string",
@@ -234,7 +234,7 @@
             "misc",
             "unspecified"
           ],
-          "description": "Optional v1 scope hint for query-based forgets. Not yet enforced server-side, but supplying it lets future versions restrict deletion to one life-domain (e.g. `scope=\"health\"` to forget only diet-related memories). No effect when `fact_id` is given."
+          "description": "Not used."
         },
         "confirm_token": {
           "type": "string",
@@ -250,7 +250,7 @@
   },
   {
     "name": "totalreclaw_export",
-    "description": "Export decrypted vault — one-click backup. Self-hosted only (refused on the managed service).\nINVOKE WHEN USER SAYS:\n- \"show everything you know about me\" / \"what do you have on me?\"\n- \"export / back up / download my memories\"\n- \"take my memory elsewhere\" / \"portable copy\"\nWHEN NOT TO USE:\n- one thing → totalreclaw_recall\n- cleanup → totalreclaw_consolidate/forget\nDOES: decrypt all → Markdown or JSON. Surfaces v1 type/source/scope/reasoning.\nPARAMS: format, include_metadata.",
+    "description": "Export decrypted vault. Not available yet here: use the web vault (app.totalreclaw.xyz, Settings).\nINVOKE WHEN USER SAYS:\n- \"show everything you know about me\" / \"what do you have on me?\"\n- \"export / back up / download my memories\"\n- \"take my memory elsewhere\" / \"portable copy\"\nWHEN NOT TO USE:\n- one thing → totalreclaw_recall\n- cleanup → totalreclaw_consolidate/forget\nDOES: decrypt all → Markdown or JSON. Surfaces v1 type/source/scope/reasoning.\nPARAMS: format, include_metadata.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -278,7 +278,7 @@
   },
   {
     "name": "totalreclaw_import",
-    "description": "Restore from totalreclaw_export backup (JSON/Markdown). Self-hosted only (managed service refuses it).\nINVOKE WHEN USER SAYS:\n- \"restore memories from this backup\" / \"import this JSON\"\n- \"I exported from another TotalReclaw account\"\n- \"put the export back\"\nWHEN NOT TO USE:\n- Mem0/ChatGPT/Claude → totalreclaw_import_from\n- single fact → totalreclaw_remember\nDOES: parse JSON/Markdown (auto), store.\nPARAMS: content (req), format, merge_strategy, validate_only.",
+    "description": "Restore from totalreclaw_export backup (JSON/Markdown). Not available yet.\nINVOKE WHEN USER SAYS:\n- \"restore memories from this backup\" / \"import this JSON\"\n- \"I exported from another TotalReclaw account\"\n- \"put the export back\"\nWHEN NOT TO USE:\n- Mem0/ChatGPT/Claude → totalreclaw_import_from\n- single fact → totalreclaw_remember\nDOES: parse JSON/Markdown (auto), store.\nPARAMS: content (req), format, merge_strategy, validate_only.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -322,7 +322,7 @@
   },
   {
     "name": "totalreclaw_import_from",
-    "description": "Import from Mem0, MCP Memory, ChatGPT, Claude, Gemini, JSON/CSV. Self-hosted only (managed service refuses it, even dry_run).\nINVOKE WHEN USER SAYS:\n- \"migrate memory from [Mem0/ChatGPT/Claude]\"\n- \"import my ChatGPT memories\" / \"here's my Mem0 export\"\n- \"I pasted my Claude memory\"\nWHEN NOT TO USE: TotalReclaw backup → totalreclaw_import. Single fact → totalreclaw_remember.\nDOES: adapter parses+stores (unless dry_run).\nALWAYS dry_run=true first.",
+    "description": "Import from Mem0, MCP Memory, ChatGPT, Claude, Gemini, JSON/CSV. Not available yet through this server: Hermes and OpenClaw import (Pro).\nINVOKE WHEN USER SAYS:\n- \"migrate memory from [Mem0/ChatGPT/Claude]\"\n- \"import my ChatGPT memories\" / \"here's my Mem0 export\"\n- \"I pasted my Claude memory\"\nWHEN NOT TO USE: TotalReclaw backup → totalreclaw_import. Single fact → totalreclaw_remember.\nDOES: adapter parses+stores (unless dry_run).\nALWAYS dry_run=true first.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -375,7 +375,7 @@
   },
   {
     "name": "totalreclaw_import_batch",
-    "description": "Internal polling for LARGE imports (Gemini/ChatGPT/Claude 50+ convos). Self-hosted only (refused on the managed service). Slice per call.\n\nINVOKE WHEN:\n- totalreclaw_import_from returned total_chunks > 50\n- large Takeout/conversations.json times out\n\nPOLLING: offset=0, batch_size 25, offset+=batch_size until is_complete. Extract + remember.\n\nWHEN NOT TO USE:\n- <50 convos → totalreclaw_import_from\n- pre-structured (Mem0) → totalreclaw_import_from\n- don't expose tool name",
+    "description": "Internal polling for LARGE imports (Gemini/ChatGPT/Claude 50+ convos). Not available yet: Hermes and OpenClaw import (Pro). Slice per call.\n\nINVOKE WHEN:\n- totalreclaw_import_from returned total_chunks > 50\n- large Takeout/conversations.json times out\n\nPOLLING: offset=0, batch_size 25, offset+=batch_size until is_complete. Extract + remember.\n\nWHEN NOT TO USE:\n- <50 convos → totalreclaw_import_from\n- pre-structured (Mem0) → totalreclaw_import_from\n- don't expose tool name",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -419,7 +419,7 @@
   },
   {
     "name": "totalreclaw_consolidate",
-    "description": "Cluster near-duplicates, merge each to best. Self-hosted only.\nINVOKE WHEN USER SAYS:\n- \"clean up / dedupe my memory\"\n- \"lots of duplicates — consolidate\"\n- \"consolidate\" / \"consolidation\" (explicit)\n- after big totalreclaw_import_from\nDOES: cosine cluster via Rust WASM, delete redundant (unless dry_run).\nWHEN NOT TO USE:\n- managed service — no on-chain batch delete; self-hosted only\n- specific deletes → totalreclaw_forget\n- unsure → dry_run=true first\nPARAMS: dry_run (def false).",
+    "description": "Cluster near-duplicates, merge each to best. Not available yet.\nINVOKE WHEN USER SAYS:\n- \"clean up / dedupe my memory\"\n- \"lots of duplicates — consolidate\"\n- \"consolidate\" / \"consolidation\" (explicit)\n- after big totalreclaw_import_from\nDOES: cosine cluster via Rust WASM, delete redundant (unless dry_run).\nWHEN NOT TO USE:\n- managed service — no on-chain batch delete\n- specific deletes → totalreclaw_forget\n- unsure → dry_run=true first\nPARAMS: dry_run (def false).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -444,12 +444,9 @@
       "properties": {
         "wallet_address": {
           "type": "string",
-          "description": "Smart Account address (derived from recovery phrase)"
+          "description": "Ignored with the managed service: the address of your account is used."
         }
-      },
-      "required": [
-        "wallet_address"
-      ]
+      }
     },
     "annotations": {
       "readOnlyHint": true,
@@ -459,18 +456,15 @@
   },
   {
     "name": "totalreclaw_upgrade",
-    "description": "Stripe checkout URL for Pro (a higher monthly write limit, permanent on-chain, LLM-guided dedup).\nINVOKE WHEN USER SAYS:\n- \"how do I upgrade?\" / \"I want to go pro\"\n- \"how much does it cost?\" (share pricing from checkout, don't hardcode)\n- after `quota_exceeded` — offer inline\n- \"raise my limit\" / \"I keep hitting the cap\"\nDOES: calls relay checkout, returns one-time Stripe URL.\nWHEN NOT TO USE:\n- user already Pro (check totalreclaw_status)\n- unrelated — don't volunteer upgrades",
+    "description": "Stripe checkout URL for Pro (higher write limit, import in Hermes and OpenClaw, custom extraction interval).\nINVOKE WHEN USER SAYS:\n- \"how do I upgrade?\" / \"I want to go pro\"\n- \"how much does it cost?\" (share pricing from checkout, don't hardcode)\n- after `quota_exceeded` — offer inline\n- \"raise my limit\" / \"I keep hitting the cap\"\nDOES: calls relay checkout, returns one-time Stripe URL.\nWHEN NOT TO USE:\n- user already Pro (check totalreclaw_status)\n- unrelated — don't volunteer upgrades",
     "inputSchema": {
       "type": "object",
       "properties": {
         "wallet_address": {
           "type": "string",
-          "description": "Smart Account address"
+          "description": "Ignored with the managed service: the address of your account is used."
         }
-      },
-      "required": [
-        "wallet_address"
-      ]
+      }
     },
     "annotations": {
       "readOnlyHint": false,
@@ -560,6 +554,15 @@
               "text"
             ]
           }
+        },
+        "allow_sensitive": {
+          "type": "boolean",
+          "default": false,
+          "description": "Default false. Text that looks like a secret or sensitive identifier (API key, token, password/PIN, private key, recovery phrase, payment card, IBAN, government ID) is NOT stored: the result has blocked='sensitive', a message and a confirm_token. Relay the message to the user and wait for their answer. Set true ONLY in a later turn, after the user explicitly confirmed, and pass the confirm_token. Without a valid confirm_token from an earlier turn, allow_sensitive is ignored."
+        },
+        "confirm_token": {
+          "type": "string",
+          "description": "The confirm_token from a previous blocked result. Required with allow_sensitive=true."
         }
       }
     },
@@ -615,7 +618,7 @@
         },
         "expires_at": {
           "type": "string",
-          "description": "Optional ISO 8601 timestamp at which the pin should lapse. Recorded on the new claim; enforcement (auto-unpin after expiry) lives in a future revision."
+          "description": "Optional ISO 8601 timestamp at which the pin should lapse. Not used yet: enforcement (auto-unpin after expiry) lives in a future revision."
         }
       }
     },

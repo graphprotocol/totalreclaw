@@ -32,7 +32,7 @@ Last updated: 2026-03-01
 
 TotalReclaw has two fully-automatic integrations:
 
-1. **OpenClaw plugin** (`skill/plugin/`) -- Uses ACP hooks (`before_agent_start`, `agent_end`, `before_compaction`) to automatically recall relevant memories before each conversation turn and extract new facts after each turn. Zero user effort.
+1. **OpenClaw plugin** (`skill/plugin/`) -- Uses ACP hooks (`before_prompt_build`, `agent_end`, `before_compaction`) to automatically recall relevant memories before each conversation turn and extract new facts after each turn. Zero user effort.
 
 2. **NanoClaw MCP** (`skill-nanoclaw/`) -- Uses Claude Agent SDK hooks (`PreCompact`, `BeforeAgentStart`, `AgentEnd`) for the same automatic behavior. Zero user effort.
 

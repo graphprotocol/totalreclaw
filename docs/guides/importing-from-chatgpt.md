@@ -37,7 +37,7 @@ Then paste the copied text when asked. Or provide it directly:
 
 > "Import these ChatGPT memories: [paste text]"
 
-The agent calls `totalreclaw_import_from` with `source: "chatgpt"` and your pasted content. Each line is run through an LLM extraction pass that classifies it and normalises it into an atomic fact, then encrypted into your TotalReclaw vault.
+In Hermes and MCP, the agent calls `totalreclaw_import_from` with `source: "chatgpt"` and your pasted content. On OpenClaw, save the text to a file and run `openclaw totalreclaw import from chatgpt --file <path>`. Each line is run through an LLM extraction pass that classifies it and normalises it into an atomic fact, then encrypted into your TotalReclaw vault.
 
 ### What to expect
 
@@ -64,9 +64,9 @@ Tell your agent:
 
 > "Import my ChatGPT export from /path/to/chatgpt-export.zip"
 
-The zip works as-is: TotalReclaw reads the conversation files inside it directly (recent exports split them across `conversations-000.json`, `conversations-001.json`, ...). An unpacked export folder or a single `conversations.json` works too. Small exports can also be pasted as JSON content, but for anything sizeable the file path is recommended (drag-and-drop is the preferred path on OpenClaw + Hermes).
+The zip works as-is: TotalReclaw reads the conversation files inside it directly (recent exports split them across `conversations-000.json`, `conversations-001.json`, ...). An unpacked export folder or a single `conversations.json` works too. Small exports can also be pasted as JSON content, but for anything sizeable the file path is recommended (drag-and-drop is the preferred path in Hermes).
 
-The agent calls `totalreclaw_import_from` with `source: "chatgpt"` and the file path or content.
+In Hermes and MCP, the agent calls `totalreclaw_import_from` with `source: "chatgpt"` and the file path or content. On OpenClaw, the command reads one file, not a zip or a folder: unzip the export first and run `openclaw totalreclaw import from chatgpt --file <path to conversations.json>`, once for each `conversations-NNN.json` if the export is split.
 
 ### How extraction works
 
@@ -86,11 +86,13 @@ Because extraction is LLM-driven and runs per-chunk, processing time scales with
 - **Typical exports** (a few hundred conversations): 5-15 minutes
 - **Large exports** (3,000+ conversations): 10-60+ minutes depending on your LLM provider and rate limits
 
-The import runs in the **background** on OpenClaw + Hermes — you can keep chatting with your agent during the import. Ask "how's the import?" anytime to see progress. On MCP integrations (Claude Desktop, Claude Code, Cursor, Windsurf; self-hosted server only), the host's LLM drives the extraction loop one chunk per turn, so you'll see chunks process in the foreground.
+The import runs in the **background** on OpenClaw + Hermes — you can keep chatting with your agent during the import. Ask "how's the import?" anytime to see progress. On MCP integrations (Claude Desktop, Claude Code, Cursor, Windsurf; self-hosted server only), the host's LLM drives the extraction loop one chunk per turn, so you'll see chunks process in the foreground. Self-hosted mode does not work at present: `@totalreclaw/client`, used by the MCP server, and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).
 
 ### Privacy disclosure
 
-LLM extraction sends your conversation content **in cleartext** to your LLM provider. Before the import starts, your agent will show an explicit privacy disclosure naming the provider (e.g., "Anthropic via Claude on Hermes", "OpenAI via your OpenClaw gateway") and ask for explicit confirmation. TotalReclaw cannot decrypt your stored memories (search tags are [a limit](../SECURITY.md#what-the-search-tags-reveal)) — but the LLM doing the extraction reads the conversations in clear.
+LLM extraction sends your conversation content **in cleartext** to your LLM provider. In Hermes and MCP, before the import starts, your agent will show an explicit privacy disclosure naming the provider (e.g., "Anthropic via Claude on Hermes", "OpenAI via your OpenClaw gateway") and ask for explicit confirmation. The LLM provider set up for extraction receives the conversations in cleartext and can read them.
+
+On OpenClaw, import is a terminal command (`openclaw totalreclaw import from chatgpt --file <path>`), not an agent tool. The command says which provider gets the text and asks before it starts; a script or agent shell passes `--yes`.
 
 If you don't want to expose conversation content to your LLM, use **Method 1 (ChatGPT memories)** — the memories are already pre-curated short facts, and while they still go through LLM normalisation, the surface area is far smaller than full conversations.
 
@@ -102,15 +104,16 @@ Always preview before importing:
 
 > "Import my ChatGPT memories with dry run first"
 
-This parses your data and shows an estimate: `total_chunks`, `est_facts`, `est_minutes`, `est_completion_iso`, and the projected LLM cost. Review and confirm before running the actual import.
+On OpenClaw, add `--dry-run` to the command: `openclaw totalreclaw import from chatgpt --file <path> --dry-run`.
+
+This parses your data and shows an estimate: the number of parts, the memories and the minutes. Review and confirm before running the actual import.
 
 ---
 
 ## File size limits
 
 - **Hard cap**: 500 MB per import file. Larger files are rejected up-front with guidance to split.
-- **RAM pre-flight**: imports require ~10× the file size in free RAM (JSON parse peak overhead). The tool checks available memory before loading and aborts with a clear error if the gateway / host doesn't have enough headroom. Workarounds: split the export, or upgrade your VPS.
-- **Streaming parser**: not yet — phase 2 follow-up.
+- **RAM check**: an import needs free RAM of about 2× the file size. If there is less, it stops with a clear error before it loads the file. Split the export, or use a machine with more memory.
 
 ---
 
@@ -129,14 +132,14 @@ Imported memories behave identically to natively stored ones:
 - **Searchable immediately** via `totalreclaw_recall`
 - **Encrypted** with your recovery phrase (XChaCha20-Poly1305)
 - **Tagged** with `import_source:chatgpt` for filtering
-- **Deduplicated** -- re-importing the same data skips duplicates automatically (content fingerprint), except imports through the MCP server in self-hosted mode, which currently store duplicates ([#784](https://github.com/graphprotocol/totalreclaw/issues/784))
+- **Deduplicated** -- re-importing the same data skips duplicates automatically (content fingerprint), except imports through the MCP server in self-hosted mode, which would store duplicates once that mode works ([#784](https://github.com/graphprotocol/totalreclaw/issues/784))
 
 ---
 
 ## Abort + resume
 
-- **Abort**: say "stop the import" — the background loop exits at the next chunk boundary. Already-stored facts stay (dedup makes resume idempotent, except imports through the MCP server in self-hosted mode, which currently store duplicates ([#784](https://github.com/graphprotocol/totalreclaw/issues/784))).
-- **Resume**: re-run the import with the same file (not in self-hosted MCP mode, where it stores duplicates, #784). State persists in `~/.totalreclaw/import-state/<import_id>.json`; the loop picks up from the last completed chunk. On OpenClaw + Hermes, restarts auto-resume if the previous run was less than 1 hour ago.
+- **Abort**: say "stop the import" — the background loop exits at the next chunk boundary. Already-stored facts stay (dedup makes resume idempotent, except imports through the MCP server in self-hosted mode, which would store duplicates once that mode works ([#784](https://github.com/graphprotocol/totalreclaw/issues/784))).
+- **Resume**: re-run the import with the same file (not in self-hosted MCP mode, which would store duplicates once it works, #784). State persists in `~/.totalreclaw/import-state/<import_id>.json`; on OpenClaw a resumed import reads only the parts that were not read yet. In Hermes, a restart ends a running import: run the same import again, and finished parts are skipped. On OpenClaw the gateway resumes an import on its own at its next start if the previous run was less than 1 hour ago, and an import has at most one running copy. If the `import` command stops while the gateway is running, the gateway picks the import up only at its next start: run `openclaw totalreclaw import from <source> --file <path> --resume <import_id>` to go on at once.
 
 ---
 
@@ -144,5 +147,4 @@ Imported memories behave identically to natively stored ones:
 
 - **Start with memories, not conversations.** ChatGPT memories are pre-curated and import cleanly with minimal LLM cost. The full conversation export is noisier and costs more LLM tokens.
 - **Review after import.** Run `totalreclaw_recall` with a few queries to verify the imported facts make sense.
-- **Use consolidate after large imports.** If you import from both methods, run `totalreclaw_consolidate` with `dry_run=true` to find and merge near-duplicates.
 - **Curate manually if needed.** Use `totalreclaw_forget` to remove any imported facts that are outdated or incorrect.

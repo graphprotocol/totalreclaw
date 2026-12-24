@@ -32,9 +32,18 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 
-import { generateMnemonic, validateMnemonic } from '@scure/bip39';
+import { generateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import * as wasm from '@totalreclaw/core';
+
+import { PHRASE_CHECKSUM_MESSAGE, enteredPhrase, phraseStatus } from '../subgraph/phrase.js';
+import {
+  keepExistingCredentials,
+  listCredentialCopies,
+  removeOwnCopy,
+  writeFileAtomically,
+} from '../subgraph/credentials-copy.js';
+import { notOwnTerminal, type Terminal } from './own-terminal.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -142,7 +151,12 @@ export interface SavedCredentials {
   mnemonic?: string;
 }
 
-export function saveCredentials(credentials: SavedCredentials, filePath?: string): void {
+/**
+ * Write the credentials file. An old file is copied aside first. That copy is
+ * removed again only when the new file holds everything that it holds. Returns
+ * the copies of old files on disk, or undefined when they cannot be listed.
+ */
+export function saveCredentials(credentials: SavedCredentials, filePath?: string): string[] | undefined {
   const targetPath = filePath || CREDENTIALS_PATH;
   const dir = path.dirname(targetPath);
 
@@ -150,10 +164,22 @@ export function saveCredentials(credentials: SavedCredentials, filePath?: string
     fs.mkdirSync(dir, { recursive: true });
   }
 
-  fs.writeFileSync(targetPath, JSON.stringify(credentials, null, 2) + '\n', {
-    encoding: 'utf-8',
-    mode: 0o600, // Owner read/write only
-  });
+  const kept = keepExistingCredentials(targetPath);
+  const text = JSON.stringify(credentials, null, 2) + '\n';
+  // setup follows a link (pairing replaces it): a user who linked the file elsewhere keeps that place.
+  try {
+    writeFileAtomically(fs.existsSync(targetPath) ? fs.realpathSync(targetPath) : targetPath, text);
+  } catch (err) {
+    if (!kept) throw err;
+    throw new Error(`${(err as Error).message}\n${targetPath} is unchanged; a copy of it is at ${kept}`);
+  }
+  if (fs.readFileSync(targetPath, 'utf-8') !== text) {
+    throw new Error(
+      `${targetPath} could not be read back after writing.` + (kept ? ` The previous file is kept at ${kept}` : ''),
+    );
+  }
+  if (kept) removeOwnCopy(targetPath, kept, credentials);
+  return listCredentialCopies(targetPath);
 }
 
 export function loadCredentials(filePath?: string): SavedCredentials {
@@ -204,7 +230,19 @@ function printRecoveryPhraseWarning(): void {
 // Main Setup Flow
 // ---------------------------------------------------------------------------
 
-export async function runSetup(): Promise<void> {
+export async function runSetup(
+  terminal: Terminal = { env: process.env, stdin: process.stdin, stdout: process.stdout },
+): Promise<void> {
+  // The wizard prints a new phrase and echoes a typed one (#984).
+  const refusal = notOwnTerminal(terminal);
+  if (refusal) {
+    console.error(
+      `setup works only in your own terminal: ${refusal.cause}, so nothing was done. ${refusal.wayOut} ` +
+        'Or pair in the browser instead: ask your agent to set up TotalReclaw (totalreclaw_pair).',
+    );
+    process.exitCode = 1;
+    return;
+  }
   const rl = createInterface();
 
   console.log('');
@@ -222,11 +260,16 @@ export async function runSetup(): Promise<void> {
     if (hasExisting.toLowerCase() === 'y' || hasExisting.toLowerCase() === 'yes') {
       // Import existing mnemonic
       console.log('');
-      console.log('Enter your 12-word recovery phrase (space-separated):');
-      mnemonic = await ask(rl, '> ');
+      console.log('Enter your recovery phrase (space-separated):');
+      mnemonic = enteredPhrase(await ask(rl, '> '));
 
-      if (!validateMnemonic(mnemonic, wordlist)) {
-        console.error('\nError: Invalid mnemonic. Please check your words and try again.');
+      const status = phraseStatus(mnemonic);
+      if (status !== 'valid') {
+        console.error(
+          status === 'bad_checksum'
+            ? `\nError: ${PHRASE_CHECKSUM_MESSAGE}`
+            : '\nError: Invalid mnemonic. Please check your words and try again.',
+        );
         rl.close();
         process.exit(1);
       }
@@ -298,27 +341,24 @@ export async function runSetup(): Promise<void> {
       mnemonic,
     };
 
-    saveCredentials(credentials);
+    const copies = saveCredentials(credentials);
+    if (!copies) {
+      console.log(`\nThe folder of ${CREDENTIALS_PATH} cannot be read, so copies of old files are not listed.`);
+      console.log('Look there for files with ".replaced-" in the name: they can hold a recovery phrase in plain text.');
+    } else if (copies.length > 0) {
+      console.log('\nCopies of old credentials files are kept at:');
+      for (const copy of copies) console.log(`  ${copy}`);
+      console.log('They can hold another recovery phrase in plain text. Delete one only when you have its phrase written down.');
+    }
     console.log(`\nCredentials saved to ${CREDENTIALS_PATH}`);
     console.log('(Recovery phrase saved securely in credentials.json with owner-only permissions.)');
 
-    // ── Step 6: Pre-download Embedding Model ────────────────────────────
+    // Setup loads no model: a failed download must not end a setup whose
+    // credentials are already saved. The server downloads it on first use.
+    console.log('\nThe embedding model (~230MB, one time) is downloaded the first time a memory is stored or searched.');
+    console.log('It runs on your computer: no text is sent to an API for search.');
 
-    console.log('\nDownloading embedding model (one-time, ~164MB)...');
-    console.log('This enables local, private semantic search — no API calls needed.\n');
-    try {
-      const { pipeline } = await import('@huggingface/transformers');
-      await pipeline('feature-extraction', 'onnx-community/harrier-oss-v1-270m-ONNX', {
-        dtype: 'q8',
-      });
-      console.log('Embedding model downloaded and cached.');
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      console.warn(`\nWarning: Could not pre-download embedding model: ${message}`);
-      console.warn('The model will be downloaded automatically on first use.');
-    }
-
-    // ── Step 7: Print Config Snippet ──────────────────────────────────────
+    // ── Step 6: Print Config Snippet ──────────────────────────────────────
 
     printConfigSnippet(serverUrl);
 

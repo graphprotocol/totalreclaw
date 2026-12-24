@@ -299,6 +299,42 @@ describe('executePinOperation — pin-on-tombstone recovery', () => {
     expect(parsed.superseded_by).toBe('tombstoned-vim');
   });
 
+  test('recovers from a row that holds the claim encrypted', async () => {
+    clearLogs();
+    const claim = { t: 'I use Neovim as my primary editor', c: 'pref', cf: 0.95, i: 8, sa: 'auto-extraction' };
+    appendDecisionLog({
+      ts: 1_777_000_000,
+      entity_id: 'editor',
+      new_claim_id: 'new-vscode-id',
+      existing_claim_id: 'tombstoned-enc',
+      similarity: 0.55,
+      action: 'supersede_existing',
+      loser_claim_enc: Buffer.from(JSON.stringify(claim), 'utf-8').toString('base64'),
+      mode: 'active',
+    } as DecisionLogEntry);
+    const tombstonedFact = makeFact('tombstoned-enc', '00');
+    let written = '';
+    const deps = makeDeps({
+      async fetchFactById() {
+        return tombstonedFact;
+      },
+      // Hex ciphertext in, as the real one takes it.
+      decryptBlob(hex: string) {
+        if (hex === '00') throw new Error('Encrypted data too short');
+        return Buffer.from(hex, 'hex').toString('utf8');
+      },
+      encryptBlob(plaintext: string) {
+        written = plaintext;
+        return Buffer.from(plaintext, 'utf-8').toString('hex');
+      },
+    });
+
+    const result = await executePinOperation('tombstoned-enc', 'pinned', deps);
+
+    expect(result.success).toBe(true);
+    expect(JSON.parse(written).text).toBe(claim.t);
+  });
+
   test('returns error when tombstone blob has no matching decisions.jsonl row', async () => {
     // Tombstoned on-chain BUT no decision row — recovery can't help.
     const tombstonedFact = makeFact('lost-forever', '00');

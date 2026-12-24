@@ -41,6 +41,16 @@ import sys
 from pathlib import Path
 from typing import Optional, TextIO
 
+from totalreclaw.credential_provider import CredentialsNotKept
+from totalreclaw.phrase_account import (
+    ENV_PHRASE_REFUSED_MESSAGE,
+    PHRASE_CHECKSUM_MESSAGE,
+    account_from_phrase,
+    entered_phrase,
+    new_phrase_account,
+    phrase_problem,
+    phrase_status,
+)
 from totalreclaw.onboarding import (
     CANONICAL_CREDENTIALS_PATH,
     GENERATED_CONFIRMATION,
@@ -52,12 +62,6 @@ from totalreclaw.onboarding import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-# BIP-39 word count for the onboarding flow. 12 words = 128 bits of
-# entropy. Matches plugin-side generateMnemonic(wordlist, 128) +
-# plugin-side validation.
-_MNEMONIC_WORD_COUNT = 12
 
 
 # ---------------------------------------------------------------------------
@@ -131,38 +135,33 @@ class _IO:
 
 
 def _normalize_phrase(raw: str) -> str:
-    """Collapse whitespace + lowercase a pasted BIP-39 phrase.
+    """A pasted phrase in its standard form (the entry order, #926).
 
-    Accepts space-separated OR newline-separated input (matches the
-    task requirement "space-separated or one-per-line"). Does NOT
-    validate the checksum — that's :func:`_validate_mnemonic`.
+    Accepts space-separated OR one-per-line input. Raises ``ValueError`` for
+    text that cannot be a phrase at all. Does NOT check the checksum — that's
+    :func:`_validate_mnemonic`.
     """
-    import unicodedata
+    # Zero-width characters go first, the way the plugin does.
+    cleaned = "".join(ch for ch in raw if ch not in ("\u200b", "\u200c", "\u200d", "\ufeff"))
+    return entered_phrase(cleaned)
 
-    # NFKC + strip zero-width chars the way the plugin does.
-    cleaned = unicodedata.normalize("NFKC", raw)
-    cleaned = "".join(ch for ch in cleaned if ch not in ("\u200b", "\u200c", "\u200d", "\ufeff"))
-    words = cleaned.strip().lower().split()
-    return " ".join(words)
+
+def _env_phrase_refused(phrase: str) -> bool:
+    if not phrase:
+        return False
+    try:
+        return phrase_problem(phrase.strip()) is not None
+    except ValueError:  # text that core cannot read at all
+        return True
 
 
 def _validate_mnemonic(phrase: str) -> bool:
-    """True iff the phrase is a 12-word BIP-39 mnemonic with a valid checksum.
-
-    Uses :meth:`eth_account.Account.from_mnemonic` for the checksum check
-    — it raises ``eth_account.hdaccount.ValidationError`` on bad
-    checksums / unknown words. No new prod dependency needed; the
-    ``eth-account`` package is already in ``pyproject.toml`` for EOA
-    derivation.
-    """
-    words = phrase.split()
-    if len(words) != _MNEMONIC_WORD_COUNT:
-        return False
+    """True iff ``phrase`` is a valid BIP-39 phrase (12 to 24 words, checksum
+    correct) that ``eth_account``, the client's EOA path, can read."""
     try:
-        from eth_account import Account
-
-        Account.enable_unaudited_hdwallet_features()
-        Account.from_mnemonic(phrase, account_path="m/44'/60'/0'/0/0")
+        if phrase_status(phrase) != "valid":
+            return False
+        account_from_phrase(phrase)
     except Exception:
         return False
     return True
@@ -176,14 +175,13 @@ def _generate_mnemonic() -> str:
     regardless of whether the user onboards via the CLI or via the
     plugin tool call.
     """
-    from eth_account import Account
-
-    Account.enable_unaudited_hdwallet_features()
-    _acct, mnemonic = Account.create_with_mnemonic()
+    _acct, mnemonic = new_phrase_account()
     return mnemonic.strip()
 
 
-def _write_credentials(credentials_path: Path, mnemonic: str) -> None:
+def _write_credentials(
+    credentials_path: Path, mnemonic: str
+) -> tuple[Optional[Path], Optional[Path]]:
     """Write credentials.json at mode 0600, keychain-wrapping the mnemonic.
 
     Canonical shape — matches plugin 3.2.0+ and Python 2.2.2+. This is
@@ -195,72 +193,77 @@ def _write_credentials(credentials_path: Path, mnemonic: str) -> None:
     on success; on any failure (kill-switch, headless/container with no
     backend) it returns plaintext ``{"mnemonic": ...}`` unchanged, so
     this path keeps working everywhere and records nothing sensitive.
+
+    An existing file is copied before it is replaced. Returns where it was
+    copied, as ``(unreadable, readable)``. Raises ``CredentialsNotKept`` or
+    ``OSError`` (nothing written) if that copy cannot be made.
     """
+    from totalreclaw.credential_provider import (
+        atomic_write_text,
+        credentials_lock,
+        keep_unreadable_credentials,
+    )
     from totalreclaw.credentials_wrap import wrap_credentials
+    from totalreclaw.hermes.auto_migrate import (
+        finish_credentials_replace,
+        preserve_credentials_before_replace,
+    )
 
     credentials_path.parent.mkdir(parents=True, exist_ok=True)
-    credentials_path.write_text(json.dumps(wrap_credentials({"mnemonic": mnemonic})))
-    try:
-        credentials_path.chmod(0o600)
-    except OSError:
-        # Windows / read-only FS — best-effort, user can tighten perms.
-        logger.debug("Could not chmod 0600 on %s", credentials_path, exc_info=True)
+    with credentials_lock(credentials_path):
+        kept = keep_unreadable_credentials(credentials_path)
+        replaced = None
+        if kept is None and credentials_path.is_file() and credentials_path.stat().st_size:
+            replaced = preserve_credentials_before_replace(credentials_path)
+        # One step, mode 0600 from the start.
+        atomic_write_text(
+            credentials_path, json.dumps(wrap_credentials({"mnemonic": mnemonic}))
+        )
+        finish_credentials_replace(replaced, credentials_path)
+    return kept, replaced.copy_path if replaced else None
+
+
+def _note_link(io: _IO, path: Path) -> None:
+    if path.is_symlink():
+        io.write_err(
+            f"Note: {path} is a link. It is replaced by a normal file; the file it "
+            "pointed to is left as it is.\n"
+        )
 
 
 def _try_eager_resolve_scope_address(credentials_path: Path, mnemonic: str, io: _IO) -> None:
-    """2.3.1rc2 — resolve the Smart Account address immediately after setup
-    and persist it back to credentials.json so status / doctor see the
-    real address instead of ``pending``. Best-effort; a missing network
-    is non-fatal.
+    """2.3.1rc2 — compute the Smart Account address right after setup and write
+    it to credentials.json, so status / doctor show it instead of ``pending``.
+    Nothing reads the written value back as the account.
     """
     try:
-        import asyncio
+        from totalreclaw.client import _get_eoa_address, smart_account_of_owner
 
-        from totalreclaw.client import _derive_smart_account_address
-
-        try:
-            sa = asyncio.run(_derive_smart_account_address(mnemonic))
-        except RuntimeError as err:
-            from totalreclaw.client import SmartAccountLookupError
-
-            if isinstance(err, SmartAccountLookupError):
-                raise
-            # Already inside an event loop (rare but possible if the wizard is
-            # driven programmatically). Fall back to loop.run_until_complete.
-            loop = asyncio.new_event_loop()
-            try:
-                sa = loop.run_until_complete(_derive_smart_account_address(mnemonic))
-            finally:
-                loop.close()
-        if not sa:
-            return
+        sa = smart_account_of_owner(_get_eoa_address(mnemonic))
         # Merge ``scope_address`` into the existing JSON, preserving every
         # other field. cred-2 (#262): when the file is keychain-wrapped the
         # mnemonic field holds a marker — we must NOT clobber it with the
         # real phrase. Only ``scope_address`` is touched below.
-        try:
-            raw = credentials_path.read_text(encoding="utf-8")
-            data = json.loads(raw) if raw.strip() else {}
-        except Exception:
-            # Best-effort merge: if the file we just wrote doesn't parse,
-            # leave it untouched rather than risk rewriting it with the
-            # real mnemonic (phrase-safety). The address resolves lazily
-            # on the first remember/recall call instead.
-            return
-        if not isinstance(data, dict):
-            return
-        data["scope_address"] = sa
-        credentials_path.write_text(json.dumps(data, indent=2))
-        try:
-            credentials_path.chmod(0o600)
-        except OSError:
-            pass
-        io.write(f"Smart Account address resolved: {sa}\n")
+        from totalreclaw.credential_provider import atomic_write_text, credentials_lock
+        from totalreclaw.credentials_wrap import resolve_mnemonic
+
+        with credentials_lock(credentials_path):
+            try:
+                raw = credentials_path.read_text(encoding="utf-8")
+                data = json.loads(raw) if raw.strip() else {}
+                # Another account may have been paired meanwhile.
+                if resolve_mnemonic(data) != mnemonic:
+                    return
+            except Exception:
+                # Best-effort merge: if the file we just wrote doesn't parse,
+                # leave it untouched rather than risk rewriting it with the
+                # real mnemonic (phrase-safety).
+                return
+            data["scope_address"] = sa
+            atomic_write_text(credentials_path, json.dumps(data, indent=2))
+        io.write(f"Smart Account address: {sa}\n")
     except Exception as err:
-        io.write_err(
-            f"Note: Smart Account address could not be resolved right now ({err}). "
-            "It will be derived on the first remember/recall call.\n"
-        )
+        io.write_err(f"Note: the Smart Account address could not be written ({type(err).__name__}).\n")
 
 
 def _last_n_words(mnemonic: str, n: int = 3) -> list[str]:
@@ -270,6 +273,16 @@ def _last_n_words(mnemonic: str, n: int = 3) -> list[str]:
 # ---------------------------------------------------------------------------
 # Wizard flows
 # ---------------------------------------------------------------------------
+
+
+def _report_copies(
+    io: _IO, copies: tuple[Optional[Path], Optional[Path]]
+) -> None:
+    unreadable, replaced = copies
+    if unreadable:
+        io.write(f"\nThe old credentials file could not be read. A copy is at {unreadable}\n")
+    if replaced:
+        io.write(f"\nThe previous credentials were kept. A copy is at {replaced}\n")
 
 
 def _confirm_overwrite(io: _IO, credentials_path: Path) -> bool:
@@ -309,22 +322,19 @@ def _run_restore(io: _IO, credentials_path: Path) -> int:
             "Warning: stdin is not a TTY. Your recovery phrase will be visible "
             "in this prompt. Consider running 'hermes setup' on a real terminal.\n"
         )
-    io.write("(12 words, space-separated or one per line — press Enter twice when done)\n> ")
+    io.write("(your recovery phrase, space-separated or one per line — press Enter twice when done)\n> ")
 
     lines: list[str] = []
     try:
         # Accept: one-liner, OR multi-line input terminated by blank line
-        # OR EOF. Consume at most 24 lines to bound memory.
+        # OR EOF. No stop at a word count: a 24-word phrase must not be cut.
+        # Consume at most 32 lines to bound memory.
         for _ in range(32):
             line = io.stdin.readline()
             if line == "":
                 break  # EOF
             stripped = line.rstrip("\r\n")
             lines.append(stripped)
-            # Early exit if we already have 12 words on the first non-empty line
-            joined_so_far = _normalize_phrase(" ".join(lines))
-            if len(joined_so_far.split()) >= _MNEMONIC_WORD_COUNT:
-                break
             # Blank line terminator (user hit enter twice)
             if stripped.strip() == "" and any(prev.strip() for prev in lines[:-1]):
                 break
@@ -332,19 +342,31 @@ def _run_restore(io: _IO, credentials_path: Path) -> int:
         io.write_err("Failed to read recovery phrase from stdin.\n")
         return 2
 
-    phrase = _normalize_phrase(" ".join(lines))
+    try:
+        phrase = _normalize_phrase(" ".join(lines))
+        bad_checksum = phrase_status(phrase) == "bad_checksum"
+    except ValueError:
+        phrase, bad_checksum = "", False
     if not _validate_mnemonic(phrase):
-        io.write_err(
-            "\nThat is not a valid 12-word BIP-39 recovery phrase. "
-            "Check the word list + spelling and try again.\n"
-        )
+        if bad_checksum:
+            io.write_err(f"\n{PHRASE_CHECKSUM_MESSAGE}\n")
+        else:
+            io.write_err(
+                "\nThat is not a valid BIP-39 recovery phrase. "
+                "Check the word list + spelling and try again.\n"
+            )
         return 1
 
+    from totalreclaw.hermes.auto_migrate import stored_text_for
+
+    phrase = stored_text_for(phrase, credentials_path)
     try:
-        _write_credentials(credentials_path, phrase)
-    except OSError as e:
+        _note_link(io, credentials_path)
+        copies = _write_credentials(credentials_path, phrase)
+    except (OSError, CredentialsNotKept) as e:
         io.write_err(f"\nCould not write credentials file: {e}\n")
         return 2
+    _report_copies(io, copies)
 
     io.write(
         f"\nAccount restored. Credentials saved to {credentials_path} "
@@ -381,10 +403,8 @@ def _run_generate(io: _IO, credentials_path: Path, emit_phrase: bool = False) ->
         io.write_err(f"\nCould not generate recovery phrase: {e}\n")
         return 2
     words = mnemonic.split()
-    if len(words) != _MNEMONIC_WORD_COUNT:
-        io.write_err(
-            f"\nInternal error: generated phrase has {len(words)} words (expected 12).\n"
-        )
+    if phrase_status(mnemonic) != "valid":
+        io.write_err("\nInternal error: the generated phrase did not pass validation.\n")
         return 2
 
     # STORAGE_GUIDANCE copy — print regardless of emit-phrase, so the
@@ -427,10 +447,12 @@ def _run_generate(io: _IO, credentials_path: Path, emit_phrase: bool = False) ->
 
     # Silent-save path (default): persist without ever showing the phrase.
     try:
-        _write_credentials(credentials_path, mnemonic)
-    except OSError as e:
+        _note_link(io, credentials_path)
+        copies = _write_credentials(credentials_path, mnemonic)
+    except (OSError, CredentialsNotKept) as e:
         io.write_err(f"\nCould not write credentials file: {e}\n")
         return 2
+    _report_copies(io, copies)
 
     io.write("\n" + GENERATED_CONFIRMATION + "\n")
     io.write(
@@ -598,6 +620,12 @@ def run_setup(
 
     path = credentials_path if credentials_path is not None else CANONICAL_CREDENTIALS_PATH
     wizard_io = io if io is not None else _IO()
+
+    # #926: the variable takes precedence over any file, so nothing set up here
+    # would be used while it holds a refused phrase.
+    if _env_phrase_refused(os.environ.get("TOTALRECLAW_RECOVERY_PHRASE", "")):
+        wizard_io.write_err(f"\n{ENV_PHRASE_REFUSED_MESSAGE}\n")
+        return 1
 
     # Welcome banner — always printed for the setup subcommand (not
     # suppressed by the per-process flag in ``onboarding.py``). The

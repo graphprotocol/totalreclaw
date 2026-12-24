@@ -27,10 +27,14 @@ Usage::
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import math
 import time
+import uuid
 from dataclasses import asdict
+from datetime import datetime, timezone
 from typing import Callable, Awaitable, Optional
 
 from .adapters import (
@@ -41,6 +45,7 @@ from .adapters import (
     NormalizedFact,
     ConversationChunk,
 )
+from .state import MAX_PART_TRIES
 from .smart import (
     SmartImportContext,
     chunk_skip_reason,
@@ -92,6 +97,11 @@ def _import_concurrency() -> int:
 # ``totalreclaw.import_engine.{_estimate_payload_bytes,_group_payloads_by_size,
 # _MAX_BATCH_BYTES,IMPORT_MAX_BATCH_SIZE}`` keep working unchanged. The values
 # and the est>=real logic are byte-identical to the rc4 (internal#435) originals.
+from totalreclaw import forget_write  # noqa: E402
+from totalreclaw.agent.llm_client import LLMTruncatedError  # noqa: E402
+from totalreclaw.relay import RelayWriteQuotaExceeded  # noqa: E402
+from totalreclaw.userop import UserOpAmbiguousError  # noqa: E402
+from totalreclaw.write_gate import ledger_for, register_writes, store_unblocked  # noqa: E402
 from totalreclaw.operations import (  # noqa: E402,F401  (re-exports used by tests)
     estimate_payload_bytes as _estimate_payload_bytes,
     group_payloads_by_size as _group_payloads_by_size,
@@ -126,6 +136,129 @@ _IMPORT_PROVENANCE = "external"
 # stray private key is harmless. Crystals (session summaries) carry no single
 # conversation_id and are left unmarked — recording tracks per-conversation facts.
 _IMPORT_CONV_KEY = "__import_conv_id__"
+# #1064: private markers that travel with a fact through the store phase: the
+# part (chunk index) it came from, and its number within one store call.
+_IMPORT_PART_KEY = "__import_part__"
+_IMPORT_NO_KEY = "__import_no__"
+
+ALLOWANCE_USED_UP = "the monthly memory allowance is used up"
+CUT_OFF_ANSWER = "the model's reply was cut off (another model may help)"
+
+
+class ExtractionFailed(RuntimeError):
+    """The extractor got no usable answer for a part (#1064). The part stays
+    open. An answer with no facts is not this: return ``[]`` for it."""
+
+    reason = "the model gave no usable answer"
+
+
+class NoExtractionModel(ExtractionFailed):
+    reason = "no model is configured for extraction"
+
+
+class EmptyExtractionAnswer(ExtractionFailed):
+    reason = "the model gave an empty answer"
+
+
+class ModelErrorAnswer(ExtractionFailed):
+    """An error object in place of an answer, such as "overloaded"."""
+
+    reason = "the model answered with an error"
+
+
+class UnreadableExtractionAnswer(ExtractionFailed):
+    reason = "the model's reply could not be read (another model may help)"
+
+
+def _part_key(client, source: str, chunk) -> str:
+    """Identify one part of an export for the "already imported" registry: the
+    account, the source, the conversation and the messages."""
+    owner = getattr(client, "eoa_address", None)
+    blob = json.dumps([
+        owner if isinstance(owner, str) else "",
+        source,
+        getattr(chunk, "conversation_id", None),
+        [
+            [m.get("role"), m.get("text", m.get("content"))]
+            for m in chunk.messages
+        ],
+    ], ensure_ascii=False, default=str)
+    return hashlib.sha256(blob.encode("utf-8", "replace")).hexdigest()
+
+
+def left_out_message(categories: dict) -> str:
+    """What the user is told about memories the sensitive-data check left out."""
+    if not categories:
+        return ""
+    kinds = ", ".join(f"{name}: {n}" for name, n in sorted(categories.items()))
+    return (
+        f"{sum(categories.values())} extracted memories were left out because they "
+        f"look sensitive ({kinds}). They were not stored."
+    )
+
+
+_NOTE_STARTS = (
+    "Conversations without a summary: ",
+    "Summaries that may not be stored (write not confirmed): ",
+    "Given up after ",
+)
+
+
+def _date_title(chunk) -> tuple[str, str]:
+    date = str(getattr(chunk, "timestamp", None) or "")[:10]
+    return date, str(getattr(chunk, "title", "") or "")
+
+
+def _conversation_name(date: str, title: str) -> str:
+    return f"{date or 'no date'}: {title or 'no title'}"
+
+
+def _given_up_dates(given_up: list[tuple[str, str]]) -> str:
+    """The dates of the given-up conversations. No titles: the note is stored."""
+    dates = sorted({date for date, _title in given_up if date})
+    if not dates:
+        return "conversations without a date"
+    shown = ", ".join(dates[:5]) + (f" and {len(dates) - 5} more dates" if len(dates) > 5 else "")
+    return f"conversations of {shown}"
+
+
+def import_note(no_summary: int, unsure: int = 0, given_up: Optional[list] = None) -> str:
+    """One line about what an import leaves out for good."""
+    bits = []
+    if no_summary:
+        bits.append(f"{_NOTE_STARTS[0]}{no_summary}. Their memories are stored.")
+    if unsure:
+        bits.append(f"{_NOTE_STARTS[1]}{unsure}.")
+    if given_up:
+        bits.append(
+            f"{_NOTE_STARTS[2]}{MAX_PART_TRIES} unusable answers: parts of "
+            f"{_given_up_dates(given_up)}. Nothing was stored from those parts, and those "
+            "conversations have no summary. To try them again, import the same file again "
+            "and ask to include what was given up."
+        )
+    return " ".join(bits)
+
+
+def is_import_note(line: str) -> bool:
+    return line.startswith(_NOTE_STARTS)
+
+
+def not_finished_message(
+    parts_open: int, facts_not_stored: int, reasons: list[str],
+) -> Optional[str]:
+    """What the user is told about an import that has something left."""
+    if not parts_open and not facts_not_stored:
+        return None
+    bits = []
+    if parts_open:
+        bits.append(f"{parts_open} part(s) of the import are not finished")
+    if facts_not_stored:
+        bits.append(f"{facts_not_stored} extracted memories were not stored")
+    why = "; ".join(dict.fromkeys(reasons))
+    return (
+        f"{' and '.join(bits)}{': ' + why if why else ''}. Run the same import "
+        "again to continue. Parts already imported are skipped."
+    )
 
 
 def _uuid7() -> str:
@@ -141,6 +274,28 @@ def _uuid7() -> str:
 
     unix_ms = int(time.time() * 1000) & ((1 << 48) - 1)
     b = bytearray(unix_ms.to_bytes(6, "big") + os.urandom(10))
+    b[6] = (b[6] & 0x0F) | 0x70  # version 7
+    b[8] = (b[8] & 0x3F) | 0x80  # RFC-4122 variant
+    return str(uuid.UUID(bytes=bytes(b)))
+
+
+def _session_id_for(sess_i: int, chunks: list, part_keys: list[str]) -> str:
+    """The id of one session of an export: the same in every run over the same
+    export, so that an import that goes on keeps its sessions together. UUIDv7
+    layout, with the time of the session's first chunk; a time without a zone
+    is read as UTC. ``sess_i`` tells sessions apart that share one straddling
+    chunk."""
+    try:
+        stamp = str(chunks[0].timestamp).replace("Z", "+00:00")
+        when = datetime.fromisoformat(stamp)
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        # To the day only: the id is shown with recalled memories.
+        unix_ms = max(0, int(when.timestamp()) // 86400 * 86_400_000)
+    except (IndexError, ValueError, TypeError, OverflowError):
+        unix_ms = 0
+    digest = hashlib.sha256(json.dumps([sess_i, part_keys]).encode()).digest()
+    b = bytearray((unix_ms & ((1 << 48) - 1)).to_bytes(6, "big") + digest[:10])
     b[6] = (b[6] & 0x0F) | 0x70  # version 7
     b[8] = (b[8] & 0x3F) | 0x80  # RFC-4122 variant
     return str(uuid.UUID(bytes=bytes(b)))
@@ -284,45 +439,42 @@ class ImportEngine:
         #: Cross-batch accumulation state for Crystal emission. A session can
         #: span multiple _process_chunk_batch calls; we accumulate its facts
         #: and only emit its Crystal once, on whichever batch completes it.
-        #: chunk indices processed so far (across all batches):
-        self._processed_chunk_indices: set[int] = set()
+        #: #1064 — chunk indices that are finished (across all batches):
+        #: extracted, and every fact stored or already in the vault.
+        self._done_chunks: set[int] = set()
         #: session_id -> list of extracted facts seen so far across batches:
         self._session_facts_accum: dict[str, list[dict]] = {}
         #: session_ids whose Crystal has already been emitted (emit-once guard):
         self._crystallized_session_ids: set[str] = set()
+        #: parts whose facts this engine holds, and sessions it asked the
+        #: model about in this pass (a summary is tried once per run).
+        self._parts_in_memory: set[str] = set()
+        self._summaries_asked: set[str] = set()
+        #: over all batches: summaries with a write of unknown fate, and parts
+        #: given up after :data:`MAX_PART_TRIES` unusable answers.
+        self._summaries_unsure: set[str] = set()
+        self._given_up: set[str] = set()
+        #: part key -> (date, title) of its conversation, for the user.
+        self._given_up_names: dict[str, tuple[str, str]] = {}
+        #: the user asked to read given-up parts again.
+        self.retry_given_up = False
+        #: the model gave a usable answer in this pass over the export.
+        self._model_answered = False
+        #: set by a background run: an aborted import writes no more.
+        self.should_stop: Optional[Callable[[], bool]] = None
+        #: sessions of the last store call with a write of unknown fate.
+        self._may_be_stored: set[str] = set()
         #: #436 — conversation_ids this engine run has already recorded into
         #: the per-source imported-conversation registry. Prevents re-writing
         #: the registry for a conversation on every subsequent batch once it
         #: has been marked complete.
         self._recorded_conversations: set[str] = set()
-        #: #436 review — global chunk indices whose LLM extraction FAILED
-        #: (raised) this run. A conversation touching any of these is excluded
-        #: from the imported-conversation registry so a transient extraction
-        #: failure doesn't mark it imported and block the natural re-import
-        #: recovery. Persists across batches on the instance.
-        self._failed_chunk_indices: set[int] = set()
-        #: internal#473 — conversation_ids that ACTUALLY durably stored ≥1 fact
-        #: this run (store-result-aware). Populated AFTER the on-chain store
-        #: completes, from the per-conversation stored map `_store_facts_chunked`
-        #: returns — a fact extracting cleanly no longer counts: the store can
-        #: still raise/revert/drop it. A duplicate skipped client-side also
-        #: counts (those facts already exist on-chain; withholding them would
-        #: make a fully-duplicate conversation re-import forever). This drives
-        #: the store-result-implies-recorded invariant: a conversation that
-        #: stored ≥1 fact is recorded even if a sibling chunk's store failed,
-        #: while a conversation that extracted facts but stored NONE (store
-        #: raised/reverted) stays unrecorded → re-importable (#473). Persists
-        #: across batches on the instance so a straddling conversation records
-        #: once its final batch's store lands.
-        self._conv_with_stored_facts: set[str] = set()
-        #: internal#473 — conversation_ids that extracted ≥1 fact this run
-        #: (extraction-derived). Lets the recording filter tell apart the two
-        #: "stored nothing" outcomes: a conversation that extracted facts but
-        #: whose store FAILED must stay unrecorded (re-import retries the
-        #: store), whereas a conversation that extracted NOTHING and had no
-        #: failed chunk is genuinely empty → recorded so re-import doesn't
-        #: churn re-extracting it. Persists across batches on the instance.
-        self._conv_with_extracted_facts: set[str] = set()
+        #: #1064 — facts of the last store call that are not in the vault, and
+        #: whether the relay refused that call for the monthly allowance.
+        self._not_stored: list[dict] = []
+        self._quota_refused = False
+        #: category -> facts of the last store call left out as sensitive.
+        self._sensitive: dict[str, int] = {}
 
     # ── Estimate ─────────────────────────────────────────────────────────
 
@@ -545,6 +697,11 @@ class ImportEngine:
                     "No llm_extract callable provided. Conversation-based "
                     "sources require an LLM for fact extraction."
                 ],
+                chunks_open=total_chunks - offset,
+                not_finished=not_finished_message(
+                    total_chunks - offset, 0, [NoExtractionModel.reason],
+                ),
+                open_reasons=[NoExtractionModel.reason],
                 duration_ms=_now_ms() - start_ms,
             )
 
@@ -573,7 +730,15 @@ class ImportEngine:
         # session straddling a batch boundary would get a different id per batch
         # and its facts would never group together. Same applies to turn counts.
         turn_counts = self._session_turn_counts or []
-        session_ids = self._session_ids or []
+        # Ids that depend on the export and not on the run (#1099).
+        all_keys = [_part_key(self._client, source, c) for c in parsed.chunks]
+        session_ids = []
+        for sess_i, indices in enumerate(session_assignments):
+            inside = [i for i in indices if i < len(parsed.chunks)]
+            session_ids.append(_session_id_for(
+                sess_i, [parsed.chunks[i] for i in inside], [all_keys[i] for i in inside],
+            ))
+        self._session_ids = session_ids
         session_is_singleton: dict[int, bool] = {}  # chunk_index -> bool
         session_id_map: dict[int, str] = {}  # chunk_index -> session_id (shared)
         # chunk_index -> session index (into session_assignments), for accum keys
@@ -626,9 +791,62 @@ class ImportEngine:
         # ``conversations_skipped``. Gemini (no conversation_id) is unaffected.
         from .state import (
             load_imported_conversations,
+            load_imported_parts,
+            load_part_tries,
+            record_part_tries,
+            old_conversation_list_undecided,
             record_imported_conversations,
+            load_summary_sessions,
+            record_imported_parts,
+            record_summary_sessions,
+            start_conversation_list,
         )
-        imported_convs = load_imported_conversations(source) if source else set()
+        # The list of imported conversations belongs to one account.
+        owner = getattr(self._client, "eoa_address", None)
+        account = owner if isinstance(owner, str) else ""
+        if source and old_conversation_list_undecided(source, account):
+            # An old list names no account. It is this account's when the vault
+            # holds memories imported from this source; then re-extracting them
+            # would store them twice. Otherwise another account wrote it.
+            try:
+                held = await self._client.export_all()
+                mine = any(f.get("import_source") == source for f in held)
+                start_conversation_list(
+                    source, account,
+                    load_imported_conversations(source) if mine else [],
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "import: could not check the old import list (%s)", type(exc).__name__,
+                )
+                reason = "the vault could not be checked against an older import list"
+                message = not_finished_message(total_chunks - offset, 0, [reason])
+                return BatchImportResult(
+                    success=False,
+                    batch_offset=offset,
+                    batch_size=batch_size,
+                    chunks_processed=0,
+                    total_chunks=total_chunks,
+                    facts_extracted=0,
+                    facts_stored=0,
+                    remaining_chunks=0,
+                    is_complete=True,
+                    errors=[message],
+                    chunks_open=total_chunks - offset,
+                    not_finished=message,
+                    open_reasons=[reason],
+                    duration_ms=_now_ms() - start_ms,
+                )
+        imported_convs = load_imported_conversations(source, account) if source else set()
+        # #1064: parts an earlier run finished, also inside a conversation that
+        # is still open. Extracting them again would store a second wording.
+        imported_parts = load_imported_parts(source) if source else set()
+        tries = load_part_tries(source) if source else {}
+        if offset == 0:  # a new pass over the export
+            self._given_up.clear()
+            self._given_up_names.clear()
+        part_keys: dict[int, str] = {}
+        chunks_already_imported = 0
         skipped_conv_ids: set[str] = set()
 
         enriched = smart_ctx.enriched_system_prompt if smart_ctx else None
@@ -645,15 +863,27 @@ class ImportEngine:
                     "(chunk %d/%d)", conv_id, global_index + 1, total_chunks,
                 )
                 skipped_conv_ids.add(conv_id)
+                chunks_already_imported += 1
+                self._done_chunks.add(global_index)
+                continue
+            part_keys[global_index] = all_keys[global_index]
+            if part_keys[global_index] in imported_parts:
+                chunks_already_imported += 1
+                self._done_chunks.add(global_index)
+                continue
+            if not self.retry_given_up and tries.get(part_keys[global_index], 0) >= MAX_PART_TRIES:
+                self._give_up(part_keys.pop(global_index), chunk)  # not finished
                 continue
             if smart_ctx is not None:
-                reason = chunk_skip_reason(global_index, smart_ctx.decisions)
-                if reason is not None:
+                if chunk_skip_reason(global_index, smart_ctx.decisions) is not None:
+                    # The reason is model text about the conversation: not logged.
                     logger.info(
-                        "import: skipping chunk %d/%d: '%s' (%s)",
-                        global_index + 1, total_chunks, chunk.title, reason,
+                        "import: skipping chunk %d/%d (triage: skip)",
+                        global_index + 1, total_chunks,
                     )
                     chunks_skipped += 1
+                    # Finished for this run; not recorded as a part.
+                    self._done_chunks.add(global_index)
                     continue
 
             slices = straddle_slices.get(global_index)
@@ -701,25 +931,27 @@ class ImportEngine:
             return_exceptions=True,
         )
 
-        # NOTE: the original sequential loop short-circuited at >=20 errors and
-        # skipped remaining chunks' LLM calls. Under concurrency all calls have
-        # already fired by this point, so the cap now only stops *accumulating*
-        # later chunks' results (same stored-facts outcome at the cap).
-        for pos, ((global_index, chunk, session_id, is_singleton), res) in enumerate(zip(to_extract, raw_results)):
+        # #1064: a part is all or nothing. When one slice of a straddling chunk
+        # failed, the others are dropped and the whole part runs again later.
+        failed_parts: dict[int, str] = {}
+        unusable: set[int] = set()  # the model answered, and not usably
+        for (global_index, _, _, _), res in zip(to_extract, raw_results):
             if isinstance(res, BaseException):
                 extraction_failures += 1
-                # #436 review: mark this chunk failed so its conversation is
-                # NOT recorded as imported (a transient failure must stay
-                # re-importable).
-                self._failed_chunk_indices.add(global_index)
-                errors.append(f"Extraction failed for chunk '{chunk.title}': {repr(res)}")
-                if len(errors) >= 20:
-                    # Bailing early leaves the rest of this batch's extractions
-                    # unverified — treat them as failed too so their
-                    # conversations aren't recorded on incomplete evidence.
-                    for gi, _, _, _ in to_extract[pos + 1:]:
-                        self._failed_chunk_indices.add(gi)
-                    break
+                if isinstance(res, (UnreadableExtractionAnswer, LLMTruncatedError)):
+                    unusable.add(global_index)
+                failed_parts[global_index] = (
+                    res.reason if isinstance(res, ExtractionFailed)
+                    else CUT_OFF_ANSWER if isinstance(res, LLMTruncatedError)
+                    else f"extraction failed ({type(res).__name__})"
+                )
+                if len(errors) < 20:
+                    errors.append(
+                        f"Extraction failed for chunk {global_index}: {type(res).__name__}"
+                    )
+
+        for (global_index, chunk, session_id, is_singleton), res in zip(to_extract, raw_results):
+            if global_index in failed_parts:
                 continue
 
             extracted, zero_reason = res
@@ -732,19 +964,15 @@ class ImportEngine:
                 })
                 reason_counts[zero_reason] = reason_counts.get(zero_reason, 0) + 1
             else:
-                # internal#473: stamp this chunk's conversation_id onto each
-                # extracted fact so the STORE phase can report which
-                # conversations actually durably stored. Producing facts at
-                # EXTRACTION time no longer implies the conversation stored —
-                # `record_imported_conversations` now runs after the store and
-                # keys on the store result, so a chunk whose facts later
-                # raise/revert on store is NOT recorded (stays re-importable).
+                # The store phase reports by these markers which parts and
+                # conversations are in the vault.
+                for f in extracted:
+                    f[_IMPORT_PART_KEY] = global_index
                 cid = (
                     getattr(parsed.chunks[global_index], "conversation_id", None)
                     if global_index < len(parsed.chunks) else None
                 )
                 if cid:
-                    self._conv_with_extracted_facts.add(cid)
                     for f in extracted:
                         f[_IMPORT_CONV_KEY] = cid
             facts_extracted += len(extracted)
@@ -773,85 +1001,183 @@ class ImportEngine:
             all_extracted.extend(extracted)
 
 
-        # Mark EVERY chunk in this batch slice as processed — including chunks
-        # that were smart-import-skipped or that failed extraction. A chunk is
-        # "processed" once we've passed over it; otherwise a session containing
-        # a skipped chunk would never be considered complete and would never get
-        # a Crystal. This set persists across batches on the instance.
-        self._processed_chunk_indices.update(range(offset, offset + chunks_processed))
+        self._parts_in_memory.update(
+            all_keys[gi] for gi, _, _, _ in to_extract if gi not in failed_parts
+        )
+        if offset == 0:
+            self._summaries_asked.clear()  # a new pass over the export
+            self._model_answered = False
+        turn_counts = self._session_turn_counts or []
+        #: session ids that get a summary: multi-turn sessions, by index.
+        summary_sessions = {
+            sess_i: session_ids[sess_i]
+            for sess_i, indices in enumerate(session_assignments)
+            if sess_i < len(session_ids)
+            and (turn_counts[sess_i] if sess_i < len(turn_counts) else len(indices)) >= 2
+        }
+
+        def _mark_open(parts: list[int]) -> bool:
+            """"A summary is due", on disk no later than the part itself, so
+            that a stop cannot hide that it is missing."""
+            return not source or record_summary_sessions("open", source, account, [
+                sid for sess_i, sid in summary_sessions.items()
+                if self._session_facts_accum.get(sid)
+                and set(parts) & set(session_assignments[sess_i])
+            ])
+
+        batch_parts = range(offset, offset + chunks_processed)
+        # An answer that cannot be used counts against a part only when the
+        # model answered usably for another one: else it is the model that fails.
+        # (A part with almost no text is not sent to the model.)
+        if any(
+            gi not in failed_parts and sum(len(m.get("text") or "") for m in c.messages) >= 20
+            for gi, c, _, _ in to_extract
+        ):
+            self._model_answered = True
+        if not self._model_answered:
+            unusable.clear()
+        if source:
+            record_part_tries(source, {
+                all_keys[gi]: tries.get(all_keys[gi], 0) + 1 for gi in unusable
+            })
+        for gi in unusable:
+            if tries.get(all_keys[gi], 0) + 1 >= MAX_PART_TRIES:
+                self._give_up(all_keys[gi], parsed.chunks[gi])
+        extracted_parts = {gi for gi, _, _, _ in to_extract}
+        recorded: set[int] = set()
+
+        def _record_finished(not_stored: list[dict]) -> None:
+            """A part is recorded as soon as all of it is stored, so that a
+            stopped import does not extract it again (#1099). Triage-skipped
+            parts are not recorded: nothing was extracted."""
+            unfinished = set(failed_parts) | {f.get(_IMPORT_PART_KEY) for f in not_stored}
+            now = [
+                i for i in part_keys
+                if i in batch_parts and i not in unfinished and i not in recorded
+            ]
+            if not _mark_open(now):
+                return  # the parts stay open
+            recorded.update(now)
+            self._done_chunks.update(now)
+            if source:
+                record_imported_parts(
+                    source, [part_keys[i] for i in now if i in extracted_parts],
+                )
+
+        _record_finished(all_extracted)  # parts with nothing to store
+
+        # Store the facts first: what is finished depends on the result.
+        facts_stored, store_errors, dups_skipped, _ = await self._store_facts_chunked(
+            all_extracted, on_write=_record_finished,
+        )
+        errors.extend(store_errors)
+        quota_refused = self._quota_refused
+        facts_not_stored = len(self._not_stored)
+        sensitive = dict(self._sensitive)
+
+        _record_finished(self._not_stored)  # also when nothing was written
+        chunks_open = sum(
+            1 for i in batch_parts
+            if i not in self._done_chunks and all_keys[i] not in self._given_up
+        )
 
         # ── Crystal emission (cross-batch complete) ───────────────────────────
         # Emit ONE Crystal per multi-turn session, exactly once, on whichever
-        # batch completes the session (i.e. once ALL of its chunks have been
-        # processed across all batches so far). Facts are pulled from the
-        # cross-batch accumulator so the Crystal summarizes the WHOLE session
-        # even when its chunks straddled a batch boundary.
-        turn_counts = self._session_turn_counts or []
+        # batch finishes the session (all of its chunks extracted and stored).
+        # An open session gets its Crystal from the run that finishes it, so a
+        # second run does not add a second one.
+        recorded_parts = load_imported_parts(source) if source else set()
+        if source:
+            self._crystallized_session_ids |= load_summary_sessions("done", source, account)
+
+        def _skipped(idx: int) -> bool:
+            return smart_ctx is not None and chunk_skip_reason(idx, smart_ctx.decisions) is not None
+
+        def _finished(idx: int) -> bool:
+            return (
+                idx in self._done_chunks or all_keys[idx] in recorded_parts or _skipped(idx)
+                or getattr(parsed.chunks[idx], "conversation_id", None) in imported_convs
+            )
+
+        complete = {
+            sess_i: sid for sess_i, sid in summary_sessions.items()
+            if all(_finished(i) for i in session_assignments[sess_i] if i < len(all_keys))
+        }
         crystals_to_emit: list[dict] = []
-        for sess_i, sess_chunk_indices in enumerate(session_assignments):
-            # Singleton check uses TURN count (not chunk count): a session with
-            # 1 chunk but 2+ turns (merged Gemini entries) is NOT a singleton.
-            sess_turn_count = turn_counts[sess_i] if sess_i < len(turn_counts) else len(sess_chunk_indices)
-            if sess_turn_count < 2:
-                continue  # singleton — no Crystal
-
-            # Use the session's OWN stable id (by session index), NOT
-            # session_id_map[first_chunk] — a straddling chunk appears under
-            # multiple sessions, so the chunk->sid map would return the same
-            # (first) session's id for every session sharing that chunk and
-            # collapse their Crystals into one (#368 Part 2).
-            sid = session_ids[sess_i] if sess_i < len(session_ids) else None
-            if sid is None or sid in self._crystallized_session_ids:
-                continue  # no id, or already crystallized on an earlier batch
-
-            # Complete = all of this session's chunks processed (any batch).
-            if not all(idx in self._processed_chunk_indices for idx in sess_chunk_indices):
-                continue  # still waiting on chunks in a later batch
+        nothing_to_write: list[str] = []
+        for sess_i, sid in complete.items():
+            if quota_refused or self._stopped():
+                break  # no write gets through, so the model is not asked either
+            if sid in self._crystallized_session_ids or sid in self._summaries_asked:
+                continue
+            indices = [i for i in session_assignments[sess_i] if i < len(all_keys)]
+            # A summary of only a part of the session is not written: the facts
+            # of an earlier run are not here.
+            if not all(all_keys[i] in self._parts_in_memory or _skipped(i) for i in indices):
+                continue
 
             sess_facts = self._session_facts_accum.get(sid, [])
             if not sess_facts:
                 # Session complete but produced no facts (all extractions empty
-                # or skipped). Mark crystallized so we don't retry it forever.
-                self._crystallized_session_ids.add(sid)
+                # or skipped): no summary is due.
+                nothing_to_write.append(sid)
                 continue
 
-            # Gather all chunks for this session for the Crystal prompt context.
-            sess_chunks = [parsed.chunks[idx] for idx in sess_chunk_indices
-                           if idx < len(parsed.chunks)]
+            # Use the session's OWN stable id (by session index), NOT
+            # session_id_map[first_chunk] — a straddling chunk appears under
+            # multiple sessions (#368 Part 2).
+            self._summaries_asked.add(sid)
             try:
-                crystal = await self._make_crystal(sess_chunks, sess_facts, sid, source)
+                crystal = await self._make_crystal(
+                    [parsed.chunks[i] for i in indices], sess_facts, sid, source,
+                )
                 if crystal is not None:
                     crystals_to_emit.append(crystal)
+                else:
+                    nothing_to_write.append(sid)
             except Exception as e:
                 logger.debug("Crystal emission failed for session %s: %s", sid, e)
-            finally:
-                # Emit-once guard: mark crystallized whether or not _make_crystal
-                # produced output, so we never double-emit on a later batch.
-                self._crystallized_session_ids.add(sid)
 
-        # Prepend Crystals so the SPA receives the session header before its facts.
-        all_extracted = crystals_to_emit + all_extracted
+        def _mark_done(ids) -> None:
+            self._crystallized_session_ids.update(ids)
+            if source:
+                record_summary_sessions("done", source, account, ids)
 
-        # Store phase: one batched UserOp per ≤15-fact chunk on Gnosis, or
-        # per-fact remember() loop on free-tier / unresolvable chain.
-        # internal#473: `_store_facts_chunked` also returns the set of
-        # conversation_ids whose facts were ACTUALLY durably stored (or skipped
-        # as on-chain duplicates) — recording keys on THAT, not on extraction.
-        facts_stored, store_errors, dups_skipped, stored_conv_ids = await self._store_facts_chunked(all_extracted)
-        if store_errors:
-            errors.extend(store_errors)
-        # Accumulate across batches so a conversation straddling a batch
-        # boundary records once its final batch's store lands.
-        self._conv_with_stored_facts |= stored_conv_ids
+        _mark_done(nothing_to_write)
+        crystals_stored = 0
+        if crystals_to_emit:
+            emitted = {c["extra_metadata"]["session_id"] for c in crystals_to_emit}
+            try:
+                crystals_stored, crystal_errors, crystal_dups, _ = (
+                    await self._store_facts_chunked(crystals_to_emit)
+                )
+            except asyncio.CancelledError:
+                _mark_done(emitted)  # sent or about to be: never a second one
+                raise
+            errors.extend(crystal_errors)
+            dups_skipped += crystal_dups
+            for cat, n in self._sensitive.items():
+                sensitive[cat] = sensitive.get(cat, 0) + n
+            quota_refused = self._quota_refused
+            facts_stored += crystals_stored
+            # A summary is marked when it is in the vault, or may be (a second
+            # one must not be written), or is left out.
+            self._summaries_unsure |= emitted & self._may_be_stored
+            _mark_done(
+                emitted
+                - ({f["extra_metadata"]["session_id"] for f in self._not_stored}
+                   - self._may_be_stored)
+            )
+        # The memories themselves are stored; this does not keep them open.
+        due = load_summary_sessions("open", source, account) if source else set()
+        summary_note = import_note(sum(
+            1 for sid in complete.values()
+            if sid in due and sid not in self._crystallized_session_ids
+        ), len(self._summaries_unsure), list(self._given_up_names.values()))
+        if summary_note:
+            errors.append(summary_note)
 
-        # internal#473 — record conversations whose EVERY chunk has now been
-        # processed (across all batches so far) into the imported-conversation
-        # registry. This runs AFTER the store so the filter keys on what
-        # actually durably stored, not on extraction success. A conversation
-        # straddling a batch boundary is recorded only once its final chunk
-        # lands, so a partial first import never marks an incompletely-
-        # processed conversation as done. Already-registered conversations
-        # (imported_convs) and ones recorded earlier this run are skipped.
+        # Record conversations whose every chunk is finished.
         if source:
             conv_to_indices: dict[str, list[int]] = {}
             for idx, c in enumerate(parsed.chunks):
@@ -862,31 +1188,22 @@ class ImportEngine:
                 cid for cid, indices in conv_to_indices.items()
                 if cid not in self._recorded_conversations
                 and cid not in imported_convs
-                and all(ix in self._processed_chunk_indices for ix in indices)
-                # internal#473: store-result-implies-recorded. Record when the
-                # conversation durably stored ≥1 fact, OR when it extracted
-                # NOTHING and had no failed chunk (genuinely empty — recorded so
-                # re-import doesn't churn re-extracting it). Withhold when it
-                # extracted facts but stored NONE — either because the store
-                # raised/reverted (the #473 bug: stays re-importable so the
-                # store is retried) or because a chunk failed extraction
-                # (#436-review Finding-2: a genuine transient failure worth
-                # retrying). A surviving sibling that DID store still records
-                # the whole conversation via the first clause (#466 dup guard,
-                # preserved).
-                and (
-                    cid in self._conv_with_stored_facts
-                    or (
-                        cid not in self._conv_with_extracted_facts
-                        and not any(ix in self._failed_chunk_indices for ix in indices)
-                    )
-                )
+                and all(ix in self._done_chunks for ix in indices)
             ]
             if newly_complete:
-                record_imported_conversations(source, newly_complete)
+                record_imported_conversations(source, newly_complete, account)
                 self._recorded_conversations.update(newly_complete)
 
-        attempted = chunks_processed - chunks_skipped
+        reasons = list(failed_parts.values())
+        if quota_refused:
+            reasons.append(ALLOWANCE_USED_UP)
+        elif facts_not_stored:
+            reasons.append("the store refused or failed a write")
+        not_finished = not_finished_message(chunks_open, facts_not_stored, reasons)
+        if not_finished:
+            errors.insert(0, not_finished)
+
+        attempted = chunks_processed - chunks_skipped - chunks_already_imported
         if extraction_failures > 0:
             errors.insert(0, f"{extraction_failures} chunk(s) failed during LLM extraction")
         zero_summary = _summarize_zero_fact_reasons(reason_counts)
@@ -913,6 +1230,23 @@ class ImportEngine:
 
         return BatchImportResult(
             success=facts_stored > 0 or (not errors and chunks_with_no_facts == 0),
+            chunks_open=chunks_open,
+            facts_not_stored=facts_not_stored,
+            quota_exceeded=quota_refused,
+            not_finished=not_finished,
+            open_reasons=list(dict.fromkeys(reasons)),
+            chunks_already_imported=chunks_already_imported,
+            sensitive_left_out=sum(sensitive.values()),
+            sensitive_categories=sensitive,
+            left_out_note=left_out_message(sensitive),
+            summary_note=summary_note,
+            given_up_conversations=list(dict.fromkeys(
+                _conversation_name(*name) for name in self._given_up_names.values()
+            )),
+            open_conversations=list(dict.fromkeys(
+                _conversation_name(*_date_title(parsed.chunks[i])) for i in batch_parts
+                if i not in self._done_chunks and all_keys[i] not in self._given_up
+            ))[:20],
             batch_offset=offset,
             batch_size=batch_size,
             chunks_processed=chunks_processed,
@@ -926,7 +1260,7 @@ class ImportEngine:
             dups_skipped=dups_skipped,
             chunks_skipped=chunks_skipped,
             conversations_skipped=conversations_skipped,
-            derived_facts=len(crystals_to_emit),
+            derived_facts=crystals_stored,
             smart_import=smart_import_summary,
             chunk_diagnostics=chunk_diagnostics or None,
         )
@@ -989,9 +1323,22 @@ class ImportEngine:
         # conversation set (internal#473 4th return) is intentionally ignored
         # here — there is no per-conversation ledger to record for flat sources.
         facts_stored, errors, dups_skipped, _stored_conv_ids = await self._store_facts_chunked(fact_dicts)
+        facts_not_stored = len(self._not_stored)
+        not_finished = not_finished_message(
+            0, facts_not_stored,
+            [ALLOWANCE_USED_UP if self._quota_refused else "the store refused or failed a write"],
+        )
+        if not_finished:
+            errors.insert(0, not_finished)
 
         return BatchImportResult(
             success=facts_stored > 0 or not errors,
+            facts_not_stored=facts_not_stored,
+            quota_exceeded=self._quota_refused,
+            not_finished=not_finished,
+            sensitive_left_out=sum(self._sensitive.values()),
+            sensitive_categories=dict(self._sensitive),
+            left_out_note=left_out_message(self._sensitive),
             batch_offset=offset,
             batch_size=batch_size,
             chunks_processed=processed,
@@ -1389,7 +1736,7 @@ class ImportEngine:
                 from totalreclaw.embedding import get_embedding
                 emb = get_embedding(text) if text else [0.0] * 640
             except Exception as e:
-                logger.debug("embed failed for turn text %r: %s", (text or "")[:40], e)
+                logger.debug("embed failed for a turn text: %s", type(e).__name__)
                 # degrade: placeholder vector so session segmentation still runs
                 emb = [1.0] + [0.0] * 639
             embeddings.append(_l2norm(emb))
@@ -1519,7 +1866,7 @@ class ImportEngine:
             from totalreclaw.embedding import get_embedding
             embedding = get_embedding(text)
         except Exception as e:
-            logger.debug("embed failed for imported fact %r: %s", text[:40], e)
+            logger.debug("embed failed for an imported fact: %s", type(e).__name__)
             # degrade: store without embedding (search falls back to blind indices)
 
         payload = {
@@ -1542,8 +1889,9 @@ class ImportEngine:
         # payload so the store phase can report which conversations durably
         # stored. The real store reads only known keys, so this private key is
         # carried through untouched.
-        if fact.get(_IMPORT_CONV_KEY) is not None:
-            payload[_IMPORT_CONV_KEY] = fact[_IMPORT_CONV_KEY]
+        for key in (_IMPORT_CONV_KEY, _IMPORT_NO_KEY):
+            if fact.get(key) is not None:
+                payload[key] = fact[key]
         return payload
 
     @staticmethod
@@ -1708,7 +2056,16 @@ class ImportEngine:
             provenance=payload.get("provenance", "user"),
             fact_type=payload.get("fact_type", "claim"),
             extra_metadata=payload.get("extra_metadata"),
+            # A part is recorded from this answer: wait for the op itself.
+            confirm="receipt",
         )
+
+    def _give_up(self, key: str, chunk) -> None:
+        self._given_up.add(key)
+        self._given_up_names[key] = _date_title(chunk)
+
+    def _stopped(self) -> bool:
+        return self.should_stop is not None and self.should_stop()
 
     async def _resolve_chain_id_safely(self) -> Optional[int]:
         """Resolve ``client.chain_id`` defensively.
@@ -1726,8 +2083,12 @@ class ImportEngine:
     async def _store_facts_chunked(
         self,
         facts: list[dict],
+        on_write: Optional[Callable[[list[dict]], None]] = None,
     ) -> tuple[int, list[str], int, set[str]]:
-        """Store ``facts`` via chunked batched UserOps when the client is on
+        """``on_write`` is called after each write with the facts that are not
+        in the vault (yet).
+
+        Store ``facts`` via chunked batched UserOps when the client is on
         Gnosis (chain 100); otherwise via per-fact ``client.remember`` calls.
 
         Per spec ``docs/specs/imp/281-gnosis-batching-chain-gate.md`` §5 +
@@ -1755,9 +2116,37 @@ class ImportEngine:
         Both fail open — dedup must never block a store.
         """
         stored_conv_ids: set[str] = set()
+        self._not_stored = []
+        self._quota_refused = False
+        self._sensitive = {}
 
         if not facts:
             return 0, [], 0, stored_conv_ids
+
+        # #1064: number the facts. A number is "settled" when its fact is in the
+        # vault or is left out on purpose; the others are reported as not stored.
+        facts = [{**f, _IMPORT_NO_KEY: n} for n, f in enumerate(facts)]
+        numbered = list(facts)
+        settled: set[int] = set()
+        twins: dict[int, int] = {}  # in-call duplicate -> the fact kept for it
+        unconfirmed: set[int] = set()  # sent, and may be in the vault
+
+        def _open_facts() -> list[dict]:
+            settled.update(d for d, kept_no in twins.items() if kept_no in settled)
+            return [f for f in numbered if f[_IMPORT_NO_KEY] not in settled]
+
+        def _written() -> None:
+            if on_write is not None:
+                on_write(_open_facts())
+
+        def _finish(stored: int, errs: list[str], skipped: int):
+            self._not_stored = _open_facts()
+            self._may_be_stored = {
+                sid for f in numbered
+                if f[_IMPORT_NO_KEY] in unconfirmed
+                and (sid := (f.get("extra_metadata") or {}).get("session_id"))
+            }
+            return stored, errs, skipped, stored_conv_ids
 
         dups_skipped = 0
 
@@ -1772,10 +2161,13 @@ class ImportEngine:
         screened: list[dict] = []
         sensitive_categories: dict[str, int] = {}
         for f in facts:
-            res = _pii.check(str(f.get("text") or ""))
+            res, metadata = _pii.screen_summary(str(f.get("text") or ""), f.get("extra_metadata"))
             if res.is_allow:
+                if f.get("extra_metadata"):
+                    f = {**f, "extra_metadata": metadata}
                 screened.append(f)
             else:
+                settled.add(f[_IMPORT_NO_KEY])
                 cat = str(res.category)
                 sensitive_categories[cat] = sensitive_categories.get(cat, 0) + 1
         if sensitive_categories:
@@ -1785,10 +2177,10 @@ class ImportEngine:
                 n_dropped,
                 ",".join(sorted(sensitive_categories)),
             )
-            dups_skipped += n_dropped
+            self._sensitive = sensitive_categories
             facts = screened
             if not facts:
-                return 0, [], dups_skipped, stored_conv_ids
+                return _finish(0, [], dups_skipped)
 
         # (1) cross-vault dedup via content fingerprints (#422)
         try:
@@ -1796,12 +2188,20 @@ class ImportEngine:
             if callable(find_dups):
                 flags = await find_dups([f.get("text", "") for f in facts])
                 if flags and len(flags) == len(facts):
+                    # A summary's title can be the text of one of its facts (the
+                    # model is down): it is not a duplicate of that fact.
+                    flags = [
+                        dup and (f.get("extra_metadata") or {}).get("subtype")
+                        != _METADATA_SUBTYPE_SESSION_CRYSTAL
+                        for f, dup in zip(facts, flags)
+                    ]
                     kept = [f for f, dup in zip(facts, flags) if not dup]
                     for f, dup in zip(facts, flags):
                         # internal#473: a duplicate already exists on-chain →
                         # its conversation is durably stored; count it so a
                         # fully-duplicate conversation records.
                         if dup:
+                            settled.add(f[_IMPORT_NO_KEY])
                             _record_stored_conv(stored_conv_ids, f)
                     dups_skipped += len(facts) - len(kept)
                     facts = kept
@@ -1812,7 +2212,7 @@ class ImportEngine:
         # session_id so structurally-distinct claims with coincidentally
         # identical text survive — e.g. two sessions' Crystals sharing a
         # fallback title are two real session headers, not duplicates.
-        seen_keys: set = set()
+        seen_keys: dict = {}
         unique_facts: list[dict] = []
         for f in facts:
             text_norm = " ".join((f.get("text") or "").split()).lower()
@@ -1822,17 +2222,18 @@ class ImportEngine:
                 # internal#473: dropped as an in-batch duplicate of one we're
                 # keeping — the kept sibling stores, so the conversation is
                 # durably stored either way; record it now.
+                twins[f[_IMPORT_NO_KEY]] = seen_keys[key]
                 _record_stored_conv(stored_conv_ids, f)
                 dups_skipped += 1
                 continue
-            seen_keys.add(key)
+            seen_keys[key] = f[_IMPORT_NO_KEY]
             unique_facts.append(f)
         facts = unique_facts
 
         if dups_skipped:
             logger.info("Import dedup: skipped %d duplicate fact(s)", dups_skipped)
         if not facts:
-            return 0, [], dups_skipped, stored_conv_ids
+            return _finish(0, [], dups_skipped)
 
         chain_id = await self._resolve_chain_id_safely()
         errors: list[str] = []
@@ -1862,22 +2263,49 @@ class ImportEngine:
             # the Smart Account address) above; both calls are idempotent.
             await client._ensure_address()
             await client._ensure_registered()
-            all_payloads = [self._prepare_fact_payload(f) for f in facts]
+            # All of them registered before the first send (#934).
+            all_payloads = register_writes(
+                ledger_for(client), [self._prepare_fact_payload(f) for f in facts]
+            )
             needs_lsh = any(
                 isinstance(p, dict) and p.get("embedding") for p in all_payloads
             )
             lsh = client._get_lsh_hasher() if needs_lsh else None
             wallet = client._wallet_context(chain_id)
 
+            # A halved group is screened again: count each fact once.
+            forgotten: set[int] = set()
+
             async def _store_group(group: list) -> list[str]:
-                ids = await store_fact_batch(
-                    facts=group,
-                    wallet=wallet,
-                    relay=client._relay,
-                    lsh_hasher=lsh,
-                    source="import",
-                    data_edge_address=client._data_edge_address,
-                )
+                # Just before submit: nothing the user forgot (#934).
+                kept, dropped = forget_write.screen_writes(group, forget_write.ledger_entries(client))
+                forgotten.update(id(group[d["index"]]) for d in dropped)
+                settled.update(group[d["index"]][_IMPORT_NO_KEY] for d in dropped)
+                group = [p for _, p in kept]
+                if not group:
+                    return []
+                try:
+                    stored, ids = await store_unblocked(ledger_for(client), group, lambda g: store_fact_batch(
+                        facts=g,
+                        wallet=wallet,
+                        relay=client._relay,
+                        lsh_hasher=lsh,
+                        source="import",
+                        data_edge_address=client._data_edge_address,
+                        on_blob=ledger_for(client).record_blob,
+                    ))
+                except RelayWriteQuotaExceeded:
+                    self._quota_refused = True
+                    raise
+                except Exception as e:
+                    if is_duplicate_rejection(str(e)):  # already in the vault
+                        settled.update(p[_IMPORT_NO_KEY] for p in group)
+                    elif isinstance(e, UserOpAmbiguousError):
+                        unconfirmed.update(p[_IMPORT_NO_KEY] for p in group)
+                    raise
+                forgotten.update(id(p) for p in group if p not in stored)
+                settled.update(p[_IMPORT_NO_KEY] for p in group)
+                _written()
                 # internal#473: store_fact_batch returns (one id per input
                 # fact, in order) only on full success — a raise propagates
                 # out of this closure before we reach here, so reaching this
@@ -1886,36 +2314,68 @@ class ImportEngine:
                 # closure once per (sub)group that ultimately succeeds, so
                 # recording per-success-group is correct even under partial
                 # failure (failed sub-groups raise and never record).
-                for p in group:
+                for p in stored:
                     _record_stored_conv(stored_conv_ids, p)
                 return ids
 
-            ids, errors = await group_and_store_adaptive(
-                _store_group,
-                all_payloads,
-                IMPORT_MAX_BATCH_SIZE,
-                _MAX_BATCH_BYTES,
-                max_errors=20,
-                error_limit_msg=(
-                    "Error limit reached (20). Remaining facts in this batch skipped."
-                ),
-            )
-            return len(ids), errors, dups_skipped, stored_conv_ids
+            # Keep the facts of one part in one write where they fit: a refused
+            # write then leaves whole parts open, not half a part.
+            bins = _pack_by_part(facts, all_payloads)
+            ids: list[str] = []
+            for i, group in enumerate(bins):
+                if self._stopped():
+                    for unsent in bins[i:]:
+                        for p in unsent:
+                            ledger_for(client).record_blob(p["_write_id"], None)
+                    break
+                got, errs = await group_and_store_adaptive(
+                    _store_group, group, IMPORT_MAX_BATCH_SIZE, _MAX_BATCH_BYTES,
+                )
+                ids.extend(got)
+                if not self._quota_refused:
+                    errors.extend(errs)
+                    if len(errors) < 20:
+                        continue
+                    errors.append(
+                        "Error limit reached (20). Remaining facts in this batch skipped."
+                    )
+                # Nothing more is sent: the rest was never attempted.
+                for unsent in bins[i + 1:]:
+                    for p in unsent:
+                        ledger_for(client).record_blob(p["_write_id"], None)
+                break
+            return _finish(len(ids), errors, dups_skipped + len(forgotten))
 
         # Per-fact fallback: free-tier / non-Gnosis / chain probe failed.
         for fact in facts:
+            if self._stopped():
+                break
+            kept, _ = forget_write.screen_writes([fact], forget_write.ledger_entries(self._client))
+            if not kept:
+                settled.add(fact[_IMPORT_NO_KEY])
+                dups_skipped += 1
+                continue
+            fact = kept[0][1]
             try:
                 await self._store_fact(fact)
                 facts_stored += 1
+                settled.add(fact[_IMPORT_NO_KEY])
+                _written()
                 # internal#473: this fact durably stored → its conversation too.
                 _record_stored_conv(stored_conv_ids, fact)
+            except RelayWriteQuotaExceeded:
+                self._quota_refused = True
+                break
             except Exception as e:
                 msg = str(e)
                 if is_duplicate_rejection(msg):
-                    logger.debug("Skipped duplicate: %s", fact.get('text', '')[:60])
+                    logger.debug("Skipped a duplicate fact")
                     # Counted as on-chain duplicate → conversation durably stored.
                     _record_stored_conv(stored_conv_ids, fact)
+                    settled.add(fact[_IMPORT_NO_KEY])
                 else:
+                    if isinstance(e, UserOpAmbiguousError):
+                        unconfirmed.add(fact[_IMPORT_NO_KEY])
                     errors.append(f"Store failed: {msg}")
                     if len(errors) >= 20:
                         errors.append(
@@ -1923,7 +2383,26 @@ class ImportEngine:
                         )
                         break
 
-        return facts_stored, errors, dups_skipped, stored_conv_ids
+        return _finish(facts_stored, errors, dups_skipped)
+
+
+def _pack_by_part(facts: list[dict], payloads: list[dict]) -> list[list[dict]]:
+    """Bins of payloads for one write each; a part is not spread over two bins
+    unless it does not fit in one. ``payloads[i]`` belongs to ``facts[i]``. A
+    fact with no part is its own part."""
+    parts: dict = {}
+    for i, (fact, payload) in enumerate(zip(facts, payloads)):
+        key = fact.get(_IMPORT_PART_KEY)
+        parts.setdefault(("fact", i) if key is None else key, []).append(payload)
+    bins: list[list[dict]] = []
+    for part in parts.values():
+        if bins and len(list(_group_payloads_by_size(
+            bins[-1] + part, IMPORT_MAX_BATCH_SIZE, _MAX_BATCH_BYTES,
+        ))) == 1:
+            bins[-1].extend(part)
+        else:
+            bins.append(list(part))
+    return bins
 
 
 # ── Per-chunk "0 facts" diagnostics (issue #389 follow-up) ──────────────

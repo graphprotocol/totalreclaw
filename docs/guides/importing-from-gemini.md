@@ -28,7 +28,7 @@ Gemini's [**Saved info**](https://gemini.google.com/saved-info) page (the person
 
 > "Import these into TotalReclaw as Gemini saved info: «paste the bullets»"
 
-The agent passes the pasted text to `totalreclaw_import_from` with `source: "gemini"`; the adapter recognises a plain-text bullet list and treats each line as a memory.
+In Hermes and MCP, the agent passes the pasted text to `totalreclaw_import_from` with `source: "gemini"`; the adapter recognises a plain-text bullet list and treats each line as a memory. On OpenClaw, save the text to a file and run `openclaw totalreclaw import from gemini --file <path>`.
 
 ---
 
@@ -38,16 +38,16 @@ Ask your agent:
 
 > "Import my Gemini conversation history from ~/Downloads/Takeout/My Activity/Gemini Apps/My Activity.html"
 
-Or, on OpenClaw + Hermes, just drag the HTML file into the chat — drag-and-drop is the preferred input path.
+Or, in Hermes, just drag the HTML file into the chat — drag-and-drop is the preferred input path.
 
-The agent calls `totalreclaw_import_from` with `source: "gemini"` and the file path.
+In Hermes and MCP, the agent calls `totalreclaw_import_from` with `source: "gemini"` and the file path. On OpenClaw, the command reads one file, not a zip or a folder: unzip the export first and run `openclaw totalreclaw import from gemini --file <path to My Activity.html or MyActivity.json>`.
 
 The flow:
 
-1. **Dry run first**: the tool returns an estimate — `conversations_found`, `estimated_facts`, `estimated_minutes`, projected LLM cost.
+1. **Dry run first**: the tool returns an estimate: the number of parts, the memories and the minutes.
 2. **Privacy disclosure**: the agent shows what will be sent to your LLM provider for extraction (see [Privacy disclosure](#privacy-disclosure) below) and asks for explicit confirmation.
 3. **Background execution** (OpenClaw + Hermes): the actual extraction runs out-of-band. You can keep chatting with your agent and ask "how's the import?" any time.
-4. **Foreground execution** (MCP hosts — Claude Desktop, Claude Code, Cursor, Windsurf; self-hosted server only): your host's LLM drives the extraction loop one chunk per turn.
+4. **Foreground execution** (MCP hosts — Claude Desktop, Claude Code, Cursor, Windsurf; self-hosted server only): your host's LLM drives the extraction loop one chunk per turn. Self-hosted mode does not work at present: `@totalreclaw/client`, used by the MCP server, and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).
 5. **Completion notification**: when the import finishes, your agent injects a system message on your next turn — e.g., *"Import done. 234 memories stored, 18 dups skipped."*
 
 ---
@@ -71,7 +71,9 @@ TotalReclaw uses **LLM extraction** to identify facts from your Gemini conversat
 
 ## Privacy disclosure
 
-LLM extraction sends your Gemini conversation content **in cleartext** to your LLM provider. Before the import starts, your agent will show an explicit privacy disclosure naming the provider (e.g., "Anthropic via Claude on Hermes", "OpenAI via your OpenClaw gateway") and ask for explicit confirmation. TotalReclaw cannot decrypt your stored memories (search tags are [a limit](../SECURITY.md#what-the-search-tags-reveal)) — but the LLM doing the extraction reads the conversations in clear.
+LLM extraction sends your Gemini conversation content **in cleartext** to your LLM provider. In Hermes and MCP, before the import starts, your agent will show an explicit privacy disclosure naming the provider (e.g., "Anthropic via Claude on Hermes", "OpenAI via your OpenClaw gateway") and ask for explicit confirmation. The LLM provider set up for extraction receives the conversations in cleartext and can read them.
+
+On OpenClaw, import is a terminal command (`openclaw totalreclaw import from gemini --file <path>`), not an agent tool. The command says which provider gets the text and asks before it starts; a script or agent shell passes `--yes`.
 
 This is the same trade-off that applies to the `conversations.json` path for ChatGPT and is documented up-front. Inline "memory" sources like ChatGPT Memories or Claude memories have a smaller surface area because the data is already pre-curated short facts; full conversation imports (Gemini Takeout, ChatGPT conversations.json) involve the entire chat history.
 
@@ -89,7 +91,7 @@ This is the same trade-off that applies to the `conversations.json` path for Cha
 ## File size + RAM limits
 
 - **Hard cap**: 500 MB per import file. Larger exports are rejected up-front with guidance to split.
-- **RAM pre-flight**: imports require ~10× the file size in free RAM. The tool checks available memory before loading and aborts with a clear error if the gateway / host doesn't have enough headroom.
+- **RAM check**: an import needs free RAM of about 2× the file size. If there is less, it stops with a clear error before it loads the file.
 - **Large exports** (3,000+ conversations): expect 10-60+ minutes depending on your LLM provider and rate limits. Background execution on OpenClaw + Hermes means you can keep using your agent during the import.
 
 ---
@@ -108,14 +110,16 @@ Always preview before importing:
 
 > "Import my Gemini history with dry run first"
 
-This parses the export and shows the estimate (sessions found, chunks, estimated facts, time, projected LLM cost) without storing anything. Review and confirm before running the actual import.
+On OpenClaw, add `--dry-run` to the command: `openclaw totalreclaw import from gemini --file <path> --dry-run`.
+
+This parses the export and shows the estimate without storing anything. Review and confirm before running the actual import.
 
 ---
 
 ## Abort + resume
 
 - **Abort**: say "stop the import" — the background loop exits at the next chunk boundary. Already-stored facts stay (dedup makes resume idempotent).
-- **Resume**: re-run the import with the same file. State persists in `~/.totalreclaw/import-state/<import_id>.json`; the loop picks up from the last completed chunk. On OpenClaw + Hermes, restarts auto-resume if the previous run was less than 1 hour ago.
+- **Resume**: re-run the import with the same file. State persists in `~/.totalreclaw/import-state/<import_id>.json`; the loop picks up from the last completed chunk. In Hermes, a restart ends a running import: run the same import again. On OpenClaw, the gateway resumes it on its own if the previous run was less than 1 hour ago.
 
 ---
 
@@ -132,7 +136,6 @@ Imported memories behave identically to natively stored ones:
 
 ## Tips
 
-- **Run consolidate after large imports.** Gemini conversations often re-surface the same fact multiple times. After importing, run `totalreclaw_consolidate` with `dry_run=true` to find and merge near-duplicates.
 - **Spot-check after import.** Run `totalreclaw_recall` with a few topic queries to verify the imported facts make sense.
 - **Combine with ChatGPT + Claude imports.** Dedup is automatic — facts already stored from another source won't be duplicated.
 - **Curate manually if needed.** Use `totalreclaw_forget` to remove any imported facts that are outdated or incorrect.

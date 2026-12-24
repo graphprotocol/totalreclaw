@@ -15,7 +15,7 @@
  *     earlier block (see {@link screenExplicit} and {@link ConfirmationStore}).
  *
  * Logging rule: never log the screened text. Log the decision and category
- * only; {@link logLabel} gives a log-safe stand-in.
+ * only.
  *
  * If the core binding throws, {@link piiDecision} returns `flag` with category
  * `filter_error`: automatic extraction then drops the fact, while an explicit
@@ -23,17 +23,15 @@
  */
 
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import {
+  ALLOW_SENSITIVE_PARAM, FILTER_ERROR_CATEGORY, checkFields, cleanSummary, fieldsNextStep, memoryDecision, piiDecision,
+  type MemoryFields, type PiiDecision,
+} from './pii-check.js';
 
-/** Tool parameter that overrides a `block` on an explicit remember. */
-export const ALLOW_SENSITIVE_PARAM = 'allow_sensitive';
-/** Category reported when the core filter itself is unavailable or failed. */
-export const FILTER_ERROR_CATEGORY = 'filter_error';
-
-export interface PiiDecision {
-  decision: 'allow' | 'block' | 'flag';
-  category?: string;
-  message?: string;
-}
+export {
+  ALLOW_SENSITIVE_PARAM, FILTER_ERROR_CATEGORY, _setPiiFilterForTests, fieldsNextStep, memoryDecision,
+  parseAllowSensitive, piiDecision, type MemoryFields, type PiiDecision,
+} from './pii-check.js';
 
 /** Shape of the block-and-tell tool result. Key order matches Hermes. */
 export interface SensitiveBlockNotice {
@@ -51,59 +49,6 @@ export const CONFIRM_NEXT_STEP =
   'Relay message to the user and wait for their answer. Only if they confirm ' +
   'in a later message, call totalreclaw_remember again with ' +
   'allow_sensitive=true and this confirm_token.';
-
-type PiiFilterFn = (text: string) => string;
-
-let _filterOverride: PiiFilterFn | null = null;
-
-/** Test hook: replace the core binding. Pass `null` to restore it. */
-export function _setPiiFilterForTests(fn: PiiFilterFn | null): void {
-  _filterOverride = fn;
-}
-
-function coreFilter(): PiiFilterFn {
-  if (_filterOverride) return _filterOverride;
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const core = require('@totalreclaw/core') as typeof import('@totalreclaw/core');
-  return core.piiFilter;
-}
-
-/** Run the core filter on `text`. Never throws. */
-export function piiDecision(text: string): PiiDecision {
-  try {
-    const raw = JSON.parse(coreFilter()(text)) as Record<string, unknown>;
-    const decision = String(raw.decision);
-    if (decision !== 'allow' && decision !== 'block' && decision !== 'flag') {
-      throw new Error('unknown decision');
-    }
-    return {
-      decision,
-      category: typeof raw.category === 'string' ? raw.category : undefined,
-      message: typeof raw.message === 'string' ? raw.message : undefined,
-    };
-  } catch (err) {
-    console.error(
-      `[pii] pii_filter unavailable (${err instanceof Error ? err.name : 'error'}); ` +
-        `treating text as flag/${FILTER_ERROR_CATEGORY}`,
-    );
-    return { decision: 'flag', category: FILTER_ERROR_CATEGORY };
-  }
-}
-
-/**
- * Strict opt-in: only JSON `true` or the string "true" count. A stringly-typed
- * "false" must not override a block.
- */
-export function parseAllowSensitive(value: unknown): boolean {
-  if (value === true) return true;
-  return typeof value === 'string' && value.trim().toLowerCase() === 'true';
-}
-
-/** Log-safe stand-in: a text preview when allowed, else `<redacted:category>`. */
-export function logLabel(text: string, d: PiiDecision, limit = 60): string {
-  if (d.decision === 'allow') return text.slice(0, limit);
-  return `<redacted:${d.category}>`;
-}
 
 // ── Confirmation tokens ──────────────────────────────────────────────────────
 
@@ -134,6 +79,8 @@ export const CONFIRM_TOKEN_MAX_LIVE = 32;
  */
 export class ConfirmationStore {
   private tokens = new Map<string, { category: string; issuedAt: number; valueHash: Buffer }>();
+  /** Values the user confirmed that are not stored yet, with their end of life. */
+  private answered = new Map<string, number>();
   private readonly salt = randomBytes(32);
 
   constructor(private clock: () => number = () => Date.now()) {}
@@ -141,6 +88,50 @@ export class ConfirmationStore {
   private hash(text: string | undefined): Buffer {
     const normalized = String(text ?? '').normalize('NFKC').toLowerCase().split(/\s+/).filter(Boolean).join(' ');
     return createHmac('sha256', this.salt).update(normalized, 'utf8').digest();
+  }
+
+  private answerKey(category: string | undefined, text?: string): string {
+    return `${String(category)}:${this.hash(text).toString('hex')}`;
+  }
+
+  /** Changed by {@link clear}: a yes taken before it is not put back. */
+  epoch = 0;
+
+  /**
+   * A yes stays until the value is stored, so that a second confirmation on the
+   * same call (a pinned `replaces`) cannot make the two ask for ever.
+   */
+  keep(category: string | undefined, text?: string, until = this.clock() + CONFIRM_TOKEN_TTL_MS): void {
+    this.answered.set(this.answerKey(category, text), until);
+    while (this.answered.size > CONFIRM_TOKEN_MAX_LIVE) {
+      this.answered.delete(this.answered.keys().next().value as string);
+    }
+  }
+
+  /**
+   * Take the yes out while a call uses it, so that no second copy or second call
+   * passes on it. Returns how to put it back when nothing was sent.
+   */
+  take(category: string | undefined, text?: string): (() => void) | undefined {
+    const key = this.answerKey(category, text);
+    const until = this.answered.get(key) ?? 0;
+    this.answered.delete(key);
+    return until > this.clock() ? this.putBack(category, text, until) : undefined;
+  }
+
+  /** Keeps a yes later, unless the account changed meanwhile. */
+  putBack(category: string | undefined, text?: string, until = this.clock() + CONFIRM_TOKEN_TTL_MS): () => void {
+    const epoch = this.epoch;
+    return () => {
+      if (this.epoch === epoch) this.keep(category, text, until);
+    };
+  }
+
+  /** Another account: no token and no yes of the old one counts. */
+  clear(): void {
+    this.epoch++;
+    this.tokens.clear();
+    this.answered.clear();
   }
 
   issue(category: string | undefined, text?: string): string {
@@ -191,30 +182,44 @@ export function sensitiveBlockNotice(d: PiiDecision, confirmToken?: string): Sen
 }
 
 /**
- * Gate for one explicit remember text. Returns the decision and a notice to
- * return instead of storing, or `notice: null` when the write may proceed.
- * `allowSensitive` overrides a block only with a valid `confirmToken`.
+ * Gate for one explicit remember: its text and what is stored with it. Returns
+ * the decision and a notice to return instead of storing, or `notice: null`
+ * when the write may proceed. `allowSensitive` overrides a block only with a
+ * valid `confirmToken`. The token covers the blocked fields: a harmless one can
+ * change. With `keepAnswer`, a passing call gets `putBack`: the caller runs it
+ * when nothing was sent, and the confirmed value passes once more.
  */
 export function screenExplicit(
-  text: string,
+  memory: string | MemoryFields,
   allowSensitive: boolean,
   confirmToken?: unknown,
   store: ConfirmationStore = confirmations,
-): { decision: PiiDecision; notice: SensitiveBlockNotice | null } {
-  const decision = piiDecision(text);
-  if (decision.decision === 'block') {
+  keepAnswer = false,
+): { decision: PiiDecision; notice: SensitiveBlockNotice | null; putBack?: () => void } {
+  const m = typeof memory === 'string' ? { text: memory } : memory;
+  const { decision, blocked } = checkFields(m);
+  if (blocked.length > 0) {
+    const text = blocked.map((b) => b.field).join('\n');
+    const names = blocked.map((b) => b.name);
     try {
+      const kept = allowSensitive && keepAnswer ? store.take(decision.category, text) : undefined;
+      if (kept) {
+        console.error(`[pii] remember storing sensitive text on an earlier confirmation (category=${decision.category})`);
+        return { decision, notice: null, putBack: kept };
+      }
       if (allowSensitive) {
         const reason = store.redeem(confirmToken, decision.category, text);
         if (reason === null) {
           console.error(`[pii] remember storing sensitive text on explicit request (category=${decision.category})`);
-          return { decision, notice: null };
+          return { decision, notice: null, ...(keepAnswer ? { putBack: store.putBack(decision.category, text) } : {}) };
         }
         console.error(`[pii] remember blocked: allow_sensitive without a valid confirmation (reason=${reason}, category=${decision.category})`);
       } else {
         console.error(`[pii] remember blocked: sensitive text (category=${decision.category})`);
       }
-      return { decision, notice: sensitiveBlockNotice(decision, store.issue(decision.category, text)) };
+      const notice = sensitiveBlockNotice(decision, store.issue(decision.category, text));
+      if (names.some((n) => n !== 'text')) notice.next_step = `${notice.next_step} ${fieldsNextStep(names)}`;
+      return { decision, notice };
     } catch (err) {
       // Fail closed: never store, never throw.
       console.error(`[pii] remember blocked: confirmation store error (${err instanceof Error ? err.name : 'error'})`);
@@ -228,16 +233,66 @@ export function screenExplicit(
 }
 
 /**
- * Gate for automatic extraction: keep only `allow` items. Returns the kept
+ * Gate for a summary the host sends (`totalreclaw_debrief`). The text gets the
+ * usual question, also when only the text read together with the entries holds
+ * a value. A list entry (outcome, file name, …) that is not `allow` is removed
+ * on its own, and so is a blocked `session_id`: one file name does not cost the
+ * whole summary. `failed`: the filter itself did not run on an entry, or on the
+ * text read together with the entries, so the caller stores nothing rather than
+ * a summary without its lists. `categories`: what was left out.
+ */
+export function screenDebrief(
+  text: string,
+  metadata: Record<string, unknown>,
+  allowSensitive: boolean,
+  confirmToken?: unknown,
+  store: ConfirmationStore = confirmations,
+): {
+  notice: SensitiveBlockNotice | null;
+  metadata: Record<string, unknown>;
+  removed: number;
+  categories: string[];
+  failed: boolean;
+} {
+  const { metadata: cleaned, removed, categories, failed, withEntries } = cleanSummary(text, metadata);
+  const { notice } = screenExplicit({ text, withEntries }, allowSensitive, confirmToken, store);
+  if (notice?.next_step) {
+    notice.next_step = notice.next_step.replace('totalreclaw_remember', 'totalreclaw_debrief');
+  }
+  if (removed > 0) console.error(`[pii] debrief: removed ${removed} sensitive part(s) of a summary`);
+  return { notice, metadata: cleaned, removed, categories, failed };
+}
+
+/**
+ * The same gate for one item of the older `facts[]` form: the result entry to
+ * report, or `null` when the item may be stored. `index` is its place in `sent`.
+ */
+export function blockedDebriefItem(
+  text: string,
+  sent: unknown[],
+  allowSensitive: boolean,
+  confirmToken?: unknown,
+): ({ success: false; fact_id: string; index: number } & SensitiveBlockNotice) | null {
+  const { notice } = screenDebrief(text, {}, allowSensitive, confirmToken);
+  if (!notice) return null;
+  // The other items are stored, so they are not sent again.
+  if (notice.next_step) notice.next_step += ' Send only this item in facts.';
+  const index = sent.findIndex((s) => String((s as { text?: unknown } | null)?.text).startsWith(text));
+  return { success: false, fact_id: '', index, ...notice };
+}
+
+/**
+ * Gate for automatic extraction: keep only items whose text and reason are
+ * `allow` (the poller stores no entities). Returns the kept
  * items and the categories of the dropped ones (for logging).
  */
-export function filterForAutoExtraction<T extends { text: string }>(
+export function filterForAutoExtraction<T extends { text: string; reasoning?: unknown }>(
   items: T[],
 ): { kept: T[]; droppedCategories: string[] } {
   const kept: T[] = [];
   const droppedCategories: string[] = [];
   for (const item of items) {
-    const d = piiDecision(String(item.text ?? ''));
+    const d = memoryDecision({ text: String(item.text ?? ''), reasoning: item.reasoning });
     if (d.decision === 'allow') {
       kept.push(item);
     } else {

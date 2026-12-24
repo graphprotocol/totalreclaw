@@ -8,12 +8,14 @@ from __future__ import annotations
 import math
 import asyncio
 import base64
+import json
 import logging
 import re
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
+
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +67,10 @@ from .claims_helper import (
     is_digest_blob,
     is_stub_blob_hex,
     read_blob_unified,
+    original_created_at,
+    public_date,
+    carried_identity,
+    is_v1_rewrite_blob,
     read_claim_from_blob,
 )
 from .entity_extract import extract_query_entities
@@ -73,7 +79,7 @@ from .entity_extract import extract_query_entities
 # (``operations`` loads during ``totalreclaw`` bootstrap via ``client``) depend
 # on the whole ``agent`` subpackage, the exact root<->agent cycle the leaf was
 # extracted to break.
-from .memory_types import V0_TO_V1_TYPE, VALID_MEMORY_TYPES
+from .memory_types import V0_TO_V1_TYPE, VALID_MEMORY_SOURCES, VALID_MEMORY_TYPES
 
 # PRD-04 F1 / DEP-5: recall pin boost (core ``reranker::DEFAULT_PIN_BOOST``,
 # 1.5). ``None`` on a core wheel that predates the option -- ranking is then
@@ -203,6 +209,22 @@ EXPORT_QUERY = """
 
 DEFAULT_TRAPDOOR_BATCH_SIZE = 5
 DEFAULT_PAGE_SIZE = 1000
+#: Trapdoor chunks sent as aliased sub-queries of one request (#936). The relay
+#: counts one read per request. Not all of them: a request waits for its
+#: slowest sub-query and fails as a whole.
+SEARCH_SUBQUERIES_PER_REQUEST = 6
+
+
+def _grouped_search_query(count: int) -> str:
+    """``count`` copies of :data:`SEARCH_QUERY`'s selection under the aliases
+    ``c0``.., each with its own trapdoors, ``first``, order and filter."""
+    start = SEARCH_QUERY.index("blindIndexes(")
+    body = SEARCH_QUERY[start : SEARCH_QUERY.rindex("}")].rstrip()
+    params = ", ".join(f"$t{i}: [String!]!" for i in range(count))
+    parts = "\n".join(
+        f"    c{i}: " + body.replace("$trapdoors", f"$t{i}") for i in range(count)
+    )
+    return f"\n  query SearchByBlindIndexGroup({params}, $owner: Bytes!, $first: Int!) {{\n{parts}\n  }}\n"
 # Max subgraph queries in flight per search (#647). The relay caps reads per
 # hour, not per moment, so this only bounds the burst.
 SEARCH_QUERY_CONCURRENCY = 6
@@ -228,7 +250,7 @@ class WalletContext:
 
     keys: DerivedKeys
     owner: str
-    eoa_private_key: Optional[bytes] = None
+    eoa_private_key: Optional[bytes] = field(default=None, repr=False)
     eoa_address: Optional[str] = None
     sender: Optional[str] = None
     chain_id: int = 84532
@@ -327,6 +349,8 @@ async def store_fact(
     profile: str = "background",
     deadline_s: Optional[float] = None,
     on_lost: Optional[Callable[[list[str]], Any]] = None,
+    on_blob: Optional[Callable[[str, Optional[str], str], None]] = None,
+    write_id: Optional[str] = None,
 ) -> str:
     """Encrypt and store a fact on-chain via relay.
 
@@ -370,7 +394,7 @@ async def store_fact(
         )
 
     smart_account = wallet.smart_account
-    fact_id = str(uuid.uuid4())
+    fact_id = write_id or str(uuid.uuid4())
     timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
     # int -> 1-10 scale; float in (0, 1) -> legacy 0-1 scale (see
@@ -438,25 +462,36 @@ async def store_fact(
 
     protobuf_bytes = encode_fact_protobuf(payload)
 
+    if on_blob:  # before the send, so that a forget running now sees it (#934)
+        on_blob(fact_id, blob_plaintext, timestamp, pending=True)
     # Build and submit a proper ERC-4337 UserOperation
-    await build_and_send_userop(
-        sender=smart_account,
-        eoa_address=wallet.eoa_address,
-        eoa_private_key=wallet.eoa_private_key,
-        protobuf_payload=protobuf_bytes,
-        relay_url=relay.relay_url,
-        auth_key_hex=relay.auth_key_hex or "",
-        wallet_address=smart_account,
-        chain_id=wallet.chain_id,
-        client_id=relay.client_id,
-        session_id=relay.session_id,
-        data_edge_address=data_edge_address,
-        confirm=confirm,
-        profile=profile,
-        deadline_s=deadline_s,
-        fact_ids=[fact_id],
-        on_lost=on_lost,
-    )
+    try:
+        await build_and_send_userop(
+            sender=smart_account,
+            eoa_address=wallet.eoa_address,
+            eoa_private_key=wallet.eoa_private_key,
+            protobuf_payload=protobuf_bytes,
+            relay_url=relay.relay_url,
+            auth_key_hex=relay.auth_key_hex or "",
+            wallet_address=smart_account,
+            chain_id=wallet.chain_id,
+            client_id=relay.client_id,
+            session_id=relay.session_id,
+            data_edge_address=data_edge_address,
+            confirm=confirm,
+            profile=profile,
+            deadline_s=deadline_s,
+            fact_ids=[fact_id],
+            on_lost=on_lost,
+        )
+    except (UserOpAmbiguousError, asyncio.CancelledError):
+        raise  # may be stored
+    except BaseException:
+        if on_blob:
+            on_blob(fact_id, None, "")
+        raise
+    if on_blob:
+        on_blob(fact_id, blob_plaintext, timestamp)
 
     return fact_id
 
@@ -713,6 +748,7 @@ async def store_fact_batch(
     profile: str = "background",
     deadline_s: Optional[float] = None,
     on_lost: Optional[Callable[[list[str]], Any]] = None,
+    on_blob: Optional[Callable[[str, Optional[str], str], None]] = None,
 ) -> list[str]:
     """Encrypt and store N facts in a single batched on-chain UserOp.
 
@@ -793,6 +829,7 @@ async def store_fact_batch(
 
     fact_ids: list[str] = []
     protobuf_payloads: list[bytes] = []
+    written: list[tuple[str, str]] = []  # (id, blob) handed to on_blob
 
     for idx, raw in enumerate(facts):
         if not isinstance(raw, dict):
@@ -810,7 +847,7 @@ async def store_fact_batch(
         # ``store_fact``'s coercion logic.
         importance_int = normalize_importance(importance_raw)
 
-        fact_id = str(uuid.uuid4())
+        fact_id = raw.get("_write_id") or str(uuid.uuid4())
         fact_ids.append(fact_id)
 
         embedding = raw.get("embedding")
@@ -887,26 +924,39 @@ async def store_fact_batch(
         )
 
         protobuf_payloads.append(encode_fact_protobuf(payload))
+        if on_blob:  # before the send, so that a forget running now sees it (#934)
+            on_blob(fact_id, blob_plaintext, shared_timestamp, pending=True)
+            written.append((fact_id, blob_plaintext))
 
     # One UserOp for all N facts — ~8s regardless of N, vs 15 × ~4s
     # sequential = 60s for the single-fact path.
-    await build_and_send_userop_batch(
-        sender=smart_account,
-        eoa_address=wallet.eoa_address,
-        eoa_private_key=wallet.eoa_private_key,
-        protobuf_payloads=protobuf_payloads,
-        relay_url=relay.relay_url,
-        auth_key_hex=relay.auth_key_hex or "",
-        wallet_address=smart_account,
-        chain_id=wallet.chain_id,
-        client_id=relay.client_id,
-        session_id=relay.session_id,
-        data_edge_address=data_edge_address,
-        profile=profile,
-        deadline_s=deadline_s,
-        fact_ids=list(fact_ids),
-        on_lost=on_lost,
-    )
+    try:
+        await build_and_send_userop_batch(
+            sender=smart_account,
+            eoa_address=wallet.eoa_address,
+            eoa_private_key=wallet.eoa_private_key,
+            protobuf_payloads=protobuf_payloads,
+            relay_url=relay.relay_url,
+            auth_key_hex=relay.auth_key_hex or "",
+            wallet_address=smart_account,
+            chain_id=wallet.chain_id,
+            client_id=relay.client_id,
+            session_id=relay.session_id,
+            data_edge_address=data_edge_address,
+            profile=profile,
+            deadline_s=deadline_s,
+            fact_ids=list(fact_ids),
+            on_lost=on_lost,
+        )
+    except (UserOpAmbiguousError, asyncio.CancelledError):
+        raise  # may be stored
+    except BaseException:
+        if on_blob:
+            for fact_id in fact_ids:
+                on_blob(fact_id, None, "")
+        raise
+    for fact_id, blob_plaintext in written:
+        on_blob(fact_id, blob_plaintext, shared_timestamp)
 
     return fact_ids
 
@@ -1020,22 +1070,101 @@ async def search_facts(
             {"trapdoors": chunk, "owner": owner, "first": DEFAULT_PAGE_SIZE},
         )
 
-    first_pages: list = list(
-        await asyncio.gather(_batch_page(chunks[0]), return_exceptions=True)
+    async def _single_pages(group: list[list[str]]) -> list:
+        results = list(
+            await asyncio.gather(*map(_batch_page, group), return_exceptions=True)
+        )
+        _raise_if_fatal(results)
+        return results
+
+    broadened_query = (
+        BROADENED_SEARCH_QUERY
+        if include_embeddings
+        else BROADENED_SEARCH_QUERY_NO_EMBEDDING
     )
+    broadened_vars = {"owner": owner, "first": min(max_candidates, 1000)}
+    broadened_task: Optional[asyncio.Future] = None
+
+    def _page_error(page) -> Optional[Exception]:
+        return page if isinstance(page, Exception) else _recall_rows(page, "blindIndexes")[1]
+
+    async def _group_pages(group: list[list[str]]) -> list:
+        """One body or exception per chunk of ``group``, asked in one request.
+        A failed or partial answer is thrown away whole and the chunks are
+        asked one by one, once. A read refusal is raised: no second try."""
+        nonlocal group_failed, fell_back, broadened_task
+        if len(group) == 1 or group_failed:
+            return await _single_pages(group)
+        variables: dict = {"owner": owner, "first": DEFAULT_PAGE_SIZE}
+        variables.update({f"t{i}": chunk for i, chunk in enumerate(group)})
+        try:
+            async with sem:
+                # Another group may have failed while this one waited.
+                skip = group_failed
+                if not skip:
+                    answer = await relay.query_subgraph(
+                        _grouped_search_query(len(group)), variables
+                    )
+            if not skip:
+                data = parse_subgraph_data(answer)
+                rows = [data.get(f"c{i}") for i in range(len(group))]
+                if not all(isinstance(r, list) for r in rows):
+                    raise SubgraphQueryError("grouped search answer is incomplete")
+                return [{"data": {"blindIndexes": r}} for r in rows]
+        except RelayReadBlocked:
+            raise
+        except Exception as e:  # noqa: BLE001 - anything but a read refusal
+            group_failed = True
+            logger.info(
+                "Grouped search failed (%s); asking its %d chunks one by one",
+                type(e).__name__, len(group),
+            )
+            fell_back = True
+            if group is groups[0]:
+                # The broadened query goes out with the first fallback: it may
+                # answer when the index queries don't. Outside ``sem``, so it
+                # does not wait behind the chunks.
+                broadened_task = asyncio.ensure_future(
+                    relay.query_subgraph(broadened_query, broadened_vars)
+                )
+            return await _single_pages(group)
+        return await _single_pages(group)
+
+    groups = [
+        chunks[i : i + SEARCH_SUBQUERIES_PER_REQUEST]
+        for i in range(0, len(chunks), SEARCH_SUBQUERIES_PER_REQUEST)
+    ]
+    # One failed group and no other group is tried: in an outage each would
+    # wait out the relay's timeout twice.
+    group_failed = fell_back = False
+    try:
+        # The first request goes alone, so a read denial stops the fan-out (#662).
+        first_pages: list = await _group_pages(groups[0])
+        _raise_if_fatal(first_pages)
+        errors = [_page_error(p) for p in first_pages]
+        # Neither the group nor any of its chunks answered: ask no other chunk.
+        # The broadened query alone may still give recent memories.
+        dead = fell_back and all(errors)
+        other_groups = [] if dead else groups[1:]
+        *group_results, broadened = await asyncio.gather(
+            *map(_group_pages, other_groups),
+            broadened_task
+            if broadened_task is not None
+            else _bounded(broadened_query, broadened_vars),
+            return_exceptions=True,
+        )
+    finally:
+        # Left by a refusal or a cancel: end the task and take its result.
+        if broadened_task is not None:
+            broadened_task.cancel()
+            await asyncio.gather(broadened_task, return_exceptions=True)
+    _raise_if_fatal([*group_results, broadened])
+    if dead and (isinstance(broadened, Exception) or _recall_rows(broadened, "facts")[1]):
+        logger.warning("Search stopped, no query answered: %s", type(errors[-1]).__name__)
+        raise errors[-1]
+    for group, result in zip(other_groups, group_results):
+        first_pages += [result] * len(group) if isinstance(result, Exception) else result
     _raise_if_fatal(first_pages)
-    first_pages += await asyncio.gather(
-        *(_batch_page(chunk) for chunk in chunks[1:]),
-        _bounded(
-            BROADENED_SEARCH_QUERY
-            if include_embeddings
-            else BROADENED_SEARCH_QUERY_NO_EMBEDDING,
-            {"owner": owner, "first": min(max_candidates, 1000)},
-        ),
-        return_exceptions=True,
-    )
-    _raise_if_fatal(first_pages)
-    broadened = first_pages[-1]
 
     hit_ids: dict[str, None] = {}  # ordered set: batch order, first hit wins
     payloads: dict[str, dict] = {}
@@ -1047,7 +1176,7 @@ async def search_facts(
             if fact.get("encryptedBlob") and fact.get("isActive", True):
                 payloads.setdefault(fact["id"], fact)
 
-    for chunk, data in zip(chunks, first_pages[:-1]):
+    for chunk, data in zip(chunks, first_pages):
         try:
             if isinstance(data, Exception):
                 raise data
@@ -1250,7 +1379,7 @@ async def search_facts(
                 )
             )
         except Exception as e:
-            logger.warning("Failed to decrypt candidate %s: %s", fact_id, e)
+            logger.warning("Failed to decrypt candidate %s: %s", fact_id, type(e).__name__)
             continue
 
     if skipped_stub_ids:
@@ -1343,7 +1472,7 @@ async def forget_fact(
         indexed = False
         try:
             indexed = await _confirm_indexed(
-                fact_id, relay, owner=smart_account, expect="inactive"
+                fact_id, relay, owner=smart_account, expect="inactive", unmined=True
             )
             if not indexed:
                 logger.info(
@@ -1358,7 +1487,12 @@ async def forget_fact(
         if not indexed:
             result["partial"] = True
         return result
-    except Exception:
+    except Exception as e:
+        # Not raised: callers read ``success``. The class only, no message.
+        logger.warning(
+            "forget_fact: tombstone for %s not confirmed (%s); the fact may still be active",
+            fact_id, type(e).__name__,
+        )
         return ForgetResult(success=False, fact_id=fact_id)
 
 
@@ -1464,11 +1598,82 @@ async def get_fact_pin_status(
         return False
     if blob_hex.startswith(("0x", "0X")):
         blob_hex = blob_hex[2:]
-    blob_b64 = base64.b64encode(bytes.fromhex(blob_hex)).decode("ascii")
-    decrypted = decrypt(blob_b64, keys.encryption_key)
+    try:
+        blob_b64 = base64.b64encode(bytes.fromhex(blob_hex)).decode("ascii")
+        decrypted = decrypt(blob_b64, keys.encryption_key)
+    except Exception as e:
+        raise _fact_ids.FactUnreadableError() from e
     if _core.is_pinned_claim(decrypted):
         return True
     return _has_raw_pin_sentinel(decrypted)
+
+
+def blob_source(decrypted: str) -> str:
+    """The v1 ``source`` of a decrypted claim, or ``"user-inferred"`` when the
+    blob has none or an unknown one (internal#928).
+
+    A blob from before v1 carries its source *agent* in that field, not a
+    provenance, so it reads as ``user-inferred``: the value :func:`read_blob_unified`
+    and core's ``MemorySource::from_str_lossy`` give it.
+    """
+    try:
+        obj = _json.loads(decrypted)
+    except (ValueError, TypeError):
+        return "user-inferred"
+    if not is_v1_rewrite_blob(obj):
+        return "user-inferred"
+    source = obj.get("source")
+    source = source.strip().lower() if isinstance(source, str) else ""
+    return source if source in VALID_MEMORY_SOURCES else "user-inferred"
+
+
+async def get_fact_source(
+    fact_id: str,
+    keys: DerivedKeys,
+    owner: str,
+    relay: RelayClient,
+) -> str:
+    """Where the stored fact ``fact_id`` comes from (internal#928).
+
+    Returns its v1 ``source``: ``user`` for a fact the user said, or
+    ``user-inferred`` / ``assistant`` / ``external`` / ``derived`` for an
+    inference, the assistant's words, an import or a summary (see
+    :func:`blob_source`).
+
+    Raises :class:`FactNotFoundError` when the subgraph has no row: the fact
+    may be stored on a deployment that did not answer, or not indexed yet.
+    Raises also for a tombstone, for another account's id, on any relay error
+    (including :class:`RelayReadBlocked`), on an unreadable subgraph body and
+    on decrypt failure. Callers MUST treat a raise as "source unknown" and
+    fail closed (see ``_protected_target_reason`` in ``agent/lifecycle.py``).
+    """
+    if not isinstance(fact_id, str) or not fact_id.strip():
+        raise ValueError("fact_id must be a non-empty string")
+    fact = await _fetch_fact_by_id(fact_id.strip(), owner, relay)
+    if not fact:
+        raise FactNotFoundError()
+    blob_hex = fact.get("encryptedBlob", "") or ""
+    if is_stub_blob_hex(blob_hex):
+        raise _fact_ids.FactUnreadableError()
+    if blob_hex.startswith(("0x", "0X")):
+        blob_hex = blob_hex[2:]
+    try:
+        blob_b64 = base64.b64encode(bytes.fromhex(blob_hex)).decode("ascii")
+        decrypted = decrypt(blob_b64, keys.encryption_key)
+    except Exception as e:
+        raise _fact_ids.FactUnreadableError() from e
+    return blob_source(decrypted)
+
+
+async def fact_removed(fact_id: str, owner: str, relay: RelayClient) -> bool:
+    """True only when the subgraph has this account's row and it is removed
+    (inactive or a tombstone). A missing row is False: it may not be indexed
+    yet. Raises on a relay error."""
+    fact = await _fetch_fact_by_id(fact_id, owner, relay)
+    return bool(fact) and (
+        fact.get("isActive") is False
+        or is_stub_blob_hex(fact.get("encryptedBlob", "") or "")
+    )
 
 
 async def get_fact_state(
@@ -1636,13 +1841,7 @@ def _project_source_to_v1(
     attribute names.
     """
     # v1 source: schema_version "1.x" + long-form fields.
-    schema_version = source_claim.get("schema_version")
-    if (
-        isinstance(source_claim.get("text"), str)
-        and isinstance(source_claim.get("type"), str)
-        and isinstance(schema_version, str)
-        and schema_version.startswith("1.")
-    ):
+    if is_v1_rewrite_blob(source_claim):
         v1_type = source_claim["type"]
         if v1_type not in VALID_MEMORY_TYPES:
             v1_type = "claim"
@@ -1756,6 +1955,50 @@ class _ProjectedFact:
             setattr(self, k, kwargs.get(k))
 
 
+_FORGOTTEN_REFUSAL = "This memory was forgotten or replaced. Nothing was changed."
+
+
+def _on_forgotten_list(ledger: Any, old_id: str, blob: str) -> bool:
+    """``old_id``, or what its copy would hold, is on the forget list."""
+    from .forget_guard import ForgetLedger
+
+    if not isinstance(ledger, ForgetLedger):
+        return False
+    entries = ledger.entries()
+    if not entries:
+        return False
+    if any(e.get("id") == old_id for e in entries):
+        return True
+    try:
+        from totalreclaw_core import rows_hits
+
+        return bool(json.loads(rows_hits(
+            json.dumps([{"id": old_id, "blob": blob}]), json.dumps(entries)
+        )))
+    except Exception as e:  # not copied
+        logger.warning("forget check of a rewrite failed (%s)", type(e).__name__)
+        return True
+
+
+def refuse_if_forgotten(
+    recent: Any, old_id: str, new_id: str, blob: str, timestamp: str
+) -> Optional[dict]:
+    """A rewrite (pin / unpin / retype / set_scope) copies ``old_id`` to
+    ``new_id``. Register the copy first, then refuse when a forget is removing
+    the old row, so that one of the two always sees the other (#934). A row
+    that holds what is on the forget list is not copied either.
+    ``recent`` is the client's ``RecentWriteLedger``."""
+    if recent is None:
+        return None
+    recent.record_blob(new_id, blob, timestamp, pending=True)
+    if not recent.is_forgetting(old_id) and not _on_forgotten_list(
+        getattr(recent, "forget_list", None), old_id, blob
+    ):
+        return None
+    recent.record_blob(new_id, None)
+    return {"success": False, "fact_id": old_id, "error": _FORGOTTEN_REFUSAL}
+
+
 async def _change_claim_status(
     fact_id: str,
     target_status: str,
@@ -1770,6 +2013,7 @@ async def _change_claim_status(
     data_edge_address: Optional[str] = None,
     profile: str = "background",
     deadline_s: Optional[float] = None,
+    recent: Any = None,
 ) -> dict:
     """Shared implementation for ``pin_fact`` / ``unpin_fact``.
 
@@ -1861,13 +2105,7 @@ async def _change_claim_status(
     except (ValueError, TypeError):
         raw_claim_obj = None
 
-    is_v1_source = (
-        isinstance(raw_claim_obj, dict)
-        and isinstance(raw_claim_obj.get("text"), str)
-        and isinstance(raw_claim_obj.get("type"), str)
-        and isinstance(raw_claim_obj.get("schema_version"), str)
-        and raw_claim_obj["schema_version"].startswith("1.")
-    )
+    is_v1_source = is_v1_rewrite_blob(raw_claim_obj)
 
     # Derive ``current_status`` + short-key projection for idempotency.
     if is_v1_source:
@@ -1935,10 +2173,13 @@ async def _change_claim_status(
         volatility=v1_view["volatility"],
     )
 
+    original_timestamp = public_date(fact.get("createdAt"), timestamp)
     new_blob_plaintext = build_canonical_claim_v1(
         projected_fact,
+        **carried_identity(decrypted_plaintext),
+            env_agent_name=False,
         importance=v1_view["importance"],
-        created_at=timestamp,
+        created_at=original_created_at(decrypted_plaintext) or original_timestamp,
         superseded_by=fact_id,
         claim_id=new_fact_id,
         pin_status=pin_status_wire,
@@ -1973,7 +2214,8 @@ async def _change_claim_status(
 
     payload = FactPayload(
         id=new_fact_id,
-        timestamp=timestamp,
+        # The old row's public createdAt: the subgraph's "originally created" (#954).
+        timestamp=original_timestamp,
         owner=owner,
         encrypted_blob=encrypted_hex,
         blind_indices=new_blind_indices,
@@ -2044,21 +2286,35 @@ async def _change_claim_status(
     tombstone_bytes = encode_tombstone_protobuf(fact_id, owner)
     new_protobuf = encode_fact_protobuf(payload)
 
-    await build_and_send_userop_batch(
-        sender=smart_account,
-        eoa_address=eoa_address,
-        eoa_private_key=eoa_private_key,
-        protobuf_payloads=[tombstone_bytes, new_protobuf],
-        relay_url=relay.relay_url,
-        auth_key_hex=relay.auth_key_hex or "",
-        wallet_address=smart_account,
-        chain_id=chain_id,
-        client_id=relay.client_id,
-        session_id=relay.session_id,
-        data_edge_address=data_edge_address,
-        profile=profile,
-        deadline_s=deadline_s,
-    )
+    refused = refuse_if_forgotten(recent, fact_id, new_fact_id, new_blob_plaintext, timestamp)
+    if refused:
+        return refused
+
+    try:
+        await build_and_send_userop_batch(
+            sender=smart_account,
+            eoa_address=eoa_address,
+            eoa_private_key=eoa_private_key,
+            protobuf_payloads=[tombstone_bytes, new_protobuf],
+            relay_url=relay.relay_url,
+            auth_key_hex=relay.auth_key_hex or "",
+            wallet_address=smart_account,
+            chain_id=chain_id,
+            client_id=relay.client_id,
+            session_id=relay.session_id,
+            data_edge_address=data_edge_address,
+            profile=profile,
+            deadline_s=deadline_s,
+            fact_ids=[new_fact_id],
+        )
+    except (UserOpAmbiguousError, asyncio.CancelledError):
+        raise  # may be stored
+    except BaseException:
+        if recent is not None:
+            recent.record_blob(new_fact_id, None)
+        raise
+    if recent is not None:
+        recent.record_blob(new_fact_id, new_blob_plaintext, timestamp)
 
     # Read-after-write: poll the subgraph until the new (pinned/unpinned)
     # fact id is indexed and active. On timeout we still report success
@@ -2096,6 +2352,7 @@ async def pin_fact(
     data_edge_address: Optional[str] = None,
     profile: str = "background",
     deadline_s: Optional[float] = None,
+    recent: Any = None,
 ) -> dict:
     """Pin a claim so auto-resolution cannot supersede it.
 
@@ -2152,6 +2409,7 @@ async def pin_fact(
         data_edge_address=data_edge_address,
         profile=profile,
         deadline_s=deadline_s,
+        recent=recent,
     )
 
 
@@ -2168,6 +2426,7 @@ async def unpin_fact(
     data_edge_address: Optional[str] = None,
     profile: str = "background",
     deadline_s: Optional[float] = None,
+    recent: Any = None,
 ) -> dict:
     """Inverse of :func:`pin_fact` — move a pinned claim back to ``active``.
 
@@ -2189,6 +2448,7 @@ async def unpin_fact(
         data_edge_address=data_edge_address,
         profile=profile,
         deadline_s=deadline_s,
+        recent=recent,
     )
 
 

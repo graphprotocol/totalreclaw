@@ -24,7 +24,7 @@ process.env.HOME = TEST_HOME;
 
 // Dynamic imports AFTER HOME override so CONFIG.billingCachePath picks up
 // the test location. Node ESM caches by URL; these are the first imports.
-const { readBillingCache, writeBillingCache, BILLING_CACHE_PATH, BILLING_CACHE_TTL } =
+const { readBillingCache, writeBillingCache, billingAnswerThisMonth, markAllowanceUsedUp, setBillingCacheAccount, BILLING_CACHE_PATH, BILLING_CACHE_TTL } =
   await import('./billing-cache.js');
 const { CONFIG, __resetChainIdOverrideForTests, __resetDataEdgeAddressOverrideForTests } =
   await import('../config.js');
@@ -112,6 +112,7 @@ function resetCache(): void {
     free_writes_limit: 10,
     features: { llm_dedup: true, extraction_interval: 5 },
     chain_id: 100,
+    data_edge_address: STAGING_DATA_EDGE,
     checked_at: now,
   };
   writeBillingCache(cache);
@@ -131,8 +132,8 @@ function resetCache(): void {
   assertEq(read?.checked_at, now, 'readBillingCache: checked_at round-trips');
   assertEq(
     read?.data_edge_address,
-    undefined,
-    'readBillingCache: data_edge_address absent round-trips as undefined',
+    STAGING_DATA_EDGE,
+    'readBillingCache: data_edge_address round-trips with its chain_id',
   );
 
   // Side-effect (#402): Free tier no longer flips to 84532 — the relay's
@@ -184,6 +185,7 @@ function resetCache(): void {
     free_writes_used: 0,
     free_writes_limit: 0,
     chain_id: 84532,
+    data_edge_address: STAGING_DATA_EDGE,
     checked_at: Date.now(),
   });
   assertEq(CONFIG.chainId, 84532, 'writeBillingCache: chain_id honored verbatim over tier (pro + 84532 → 84532)');
@@ -243,8 +245,8 @@ function resetCache(): void {
 }
 
 {
-  // Missing data_edge_address (older relay / partial payload) → fall through to
-  // the WASM default (unchanged behavior — never a stale value).
+  // Missing data_edge_address with nothing valid before (older relay / partial
+  // payload) → the WASM default.
   resetCache();
   delete process.env.TOTALRECLAW_DATA_EDGE_ADDRESS;
   __resetDataEdgeAddressOverrideForTests();
@@ -263,8 +265,9 @@ function resetCache(): void {
 }
 
 {
-  // Malformed data_edge_address (not an 0x-address) is ignored → WASM default,
-  // and the override is CLEARED (does not leak a prior valid value).
+  // Malformed data_edge_address (not an 0x-address) is ignored; with nothing
+  // valid before, that is the WASM default. With a valid pair before, the pair
+  // stays (cli/routing-sync.test.ts, #642).
   resetCache();
   delete process.env.TOTALRECLAW_DATA_EDGE_ADDRESS;
   __resetDataEdgeAddressOverrideForTests();
@@ -450,6 +453,74 @@ function resetCache(): void {
     resolveRecallTopK(undefined, readBillingCache()) === 12,
     'recall top-k: relay value read back from the on-disk cache',
   );
+}
+
+// ---------------------------------------------------------------------------
+// An answer without a valid routing pair and the saved pair (#953)
+// ---------------------------------------------------------------------------
+
+{
+  const { setBillingCacheReadOnly, resetBillingCacheReadOnlyForTests } = await import('./billing-cache.js');
+  const saved = { tier: 'free', free_writes_used: 0, free_writes_limit: 250, chain_id: 100, data_edge_address: STAGING_DATA_EDGE };
+  const noRouting: BillingCache = { tier: 'free', free_writes_used: 1, free_writes_limit: 250, checked_at: Date.now() };
+  const reset = () => {
+    resetCache();
+    __resetChainIdOverrideForTests();
+    __resetDataEdgeAddressOverrideForTests();
+    fs.mkdirSync(path.dirname(BILLING_CACHE_PATH), { recursive: true });
+    fs.writeFileSync(BILLING_CACHE_PATH, JSON.stringify({ ...saved, checked_at: Date.now() - 30 * BILLING_CACHE_TTL }));
+  };
+
+  reset();
+  writeBillingCache(noRouting);
+  const after = JSON.parse(fs.readFileSync(BILLING_CACHE_PATH, 'utf-8'));
+  assert(after.data_edge_address === STAGING_DATA_EDGE && after.chain_id === 100, 'the saved pair is kept whatever its age');
+  assert(getSubgraphConfig().dataEdgeAddress === STAGING_DATA_EDGE, 'and applied');
+
+  reset();
+  setBillingCacheReadOnly();
+  writeBillingCache(noRouting);
+  resetBillingCacheReadOnlyForTests();
+  assert(getSubgraphConfig().dataEdgeAddress === WASM_DEFAULT_DATA_EDGE, 'read-only: the pair of the shared cache is not borrowed');
+}
+
+// ---------------------------------------------------------------------------
+// An old answer of this month still says whether the allowance is used up (#929)
+// ---------------------------------------------------------------------------
+
+{
+  const startOfMonth = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1)).getTime();
+  const answer = (checked_at: number) => ({ tier: 'free', free_writes_used: 250, free_writes_limit: 250, checked_at });
+  writeBillingCache(answer(startOfMonth));
+  assertEq(billingAnswerThisMonth()?.free_writes_used, 250, 'this month: read at any age');
+  writeBillingCache(answer(startOfMonth - 1));
+  assertEq(billingAnswerThisMonth(), null, 'last month: not read');
+}
+
+{
+  writeBillingCache({ tier: 'free', free_writes_used: 10, free_writes_limit: 250, checked_at: Date.now() });
+  markAllowanceUsedUp();
+  assertEq([readBillingCache(), billingAnswerThisMonth()?.free_writes_used], [null, 250], 'a refusal: the answer is stale, and says used up');
+}
+
+// --- The answer of another account is not used ---
+{
+  let account: string | null = '0xaaa';
+  setBillingCacheAccount(() => account);
+  writeBillingCache({ tier: 'pro', free_writes_used: 5, free_writes_limit: 3000, checked_at: Date.now() });
+  assertEq(readBillingCache()?.tier, 'pro', 'same account: the cache is read');
+  account = '0xbbb';
+  assertEq([readBillingCache(), billingAnswerThisMonth()], [null, null], 'another account: no cache');
+  account = null;
+  assertEq(readBillingCache()?.tier, 'pro', 'the account not known yet: the cache is read');
+  account = '0xaaa';
+  fs.writeFileSync(BILLING_CACHE_PATH, JSON.stringify({ tier: 'pro', free_writes_used: 5, free_writes_limit: 3000, checked_at: Date.now() }));
+  assertEq(readBillingCache(), null, 'a cache that names no account: not used');
+  // The routing is the relay's, not the account's: an answer without one keeps the saved pair.
+  fs.writeFileSync(BILLING_CACHE_PATH, JSON.stringify({ tier: 'pro', free_writes_used: 5, free_writes_limit: 3000, chain_id: 100, data_edge_address: STAGING_DATA_EDGE, checked_at: Date.now() }));
+  writeBillingCache({ tier: 'pro', free_writes_used: 6, free_writes_limit: 3000, checked_at: Date.now() });
+  assertEq(readBillingCache()?.data_edge_address, STAGING_DATA_EDGE, 'the saved routing pair is kept for any account');
+  setBillingCacheAccount(() => null);
 }
 
 // ---------------------------------------------------------------------------

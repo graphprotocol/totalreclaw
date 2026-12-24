@@ -79,7 +79,7 @@ pub fn serialize_weights_file(file: &WeightsFile) -> String {
 /// Parse a weights file from JSON; rejects unknown versions and malformed input.
 pub fn parse_weights_file(json: &str) -> crate::Result<WeightsFile> {
     let file: WeightsFile = serde_json::from_str(json)
-        .map_err(|e| crate::Error::Parse(format!("failed to parse weights file: {}", e)))?;
+        .map_err(|e| crate::Error::Parse(format!("failed to parse weights file: {}", crate::forget_guard::json_place(&e))))?;
     if file.version != WEIGHTS_FILE_VERSION {
         return Err(crate::Error::Parse(format!(
             "unsupported weights file version: {} (expected {})",
@@ -121,7 +121,7 @@ pub fn read_jsonl(content: &str) -> (Vec<FeedbackEntry>, Vec<String>) {
         }
         match serde_json::from_str::<FeedbackEntry>(line) {
             Ok(e) => entries.push(e),
-            Err(e) => warnings.push(format!("line {}: {}", idx + 1, e)),
+            Err(e) => warnings.push(format!("line {}: {}", idx + 1, crate::forget_guard::json_place(&e))),
         }
     }
     (entries, warnings)

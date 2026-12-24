@@ -28,3 +28,10 @@ pub fn wasm_derive_eoa_address(mnemonic: &str) -> Result<String, JsError> {
     wallet::derive_eoa_address(mnemonic).map_err(to_js_error)
 }
 
+
+/// The Smart Account address of `owner` (`SimpleAccountFactory` v0.7, salt 0),
+/// computed without a network call. Returns `"0x..."` (lowercase hex).
+#[wasm_bindgen(js_name = "smartAccountAddress")]
+pub fn wasm_smart_account_address(owner: &str) -> Result<String, JsError> {
+    crate::account_address::smart_account_address(owner).map_err(to_js_error)
+}

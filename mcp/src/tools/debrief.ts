@@ -11,6 +11,8 @@
 
 import { TotalReclaw, FactMetadata } from '@totalreclaw/client';
 import type { ToolContext } from './types.js';
+import { blockedDebriefItem, parseAllowSensitive, screenDebrief } from '../pii.js';
+import { SENSITIVE_PARAM_SCHEMA } from '../sensitive-schema.js';
 import { rethrowIfQuota, shortErrorMessage, logWriteError } from './write-errors.js';
 
 // ---------------------------------------------------------------------------
@@ -197,6 +199,7 @@ export const debriefToolDefinition = {
           required: ['text'],
         },
       },
+      ...SENSITIVE_PARAM_SCHEMA,
     },
   },
   annotations: {
@@ -221,6 +224,7 @@ export async function handleDebrief(
 ): Promise<{ content: Array<{ type: string; text: string }> }> {
   const client = ctx.client as TotalReclaw;
   const input = args as Record<string, unknown>;
+  const allowSensitive = parseAllowSensitive(input?.allow_sensitive);
 
   // Crystal path (preferred)
   if (input?.crystal !== undefined) {
@@ -229,6 +233,12 @@ export async function handleDebrief(
       return {
         content: [{ type: 'text', text: JSON.stringify({ success: false, error: 'Invalid crystal: narrative (10+ chars) is required' }) }],
       };
+    }
+
+    // Only the narrative is stored here (the lists are not).
+    const { notice } = screenDebrief(crystal.narrative, {}, allowSensitive, input.confirm_token);
+    if (notice) {
+      return { content: [{ type: 'text', text: JSON.stringify({ success: false, ...notice }) }] };
     }
 
     try {
@@ -275,6 +285,11 @@ export async function handleDebrief(
   let stored = 0;
   const results: Array<{ success: boolean; fact_id: string }> = [];
   for (const item of validated) {
+    const blocked = blockedDebriefItem(item.text, factsInput, allowSensitive, input.confirm_token);
+    if (blocked) {
+      results.push(blocked);
+      continue;
+    }
     try {
       const metadata: FactMetadata = { importance: item.importance / 10, source: 'mcp_debrief', tags: [item.type] };
       const factId = await client.remember(item.text, metadata);

@@ -45,6 +45,13 @@ from pathlib import Path
 from typing import Optional
 
 from totalreclaw.onboarding import CANONICAL_CREDENTIALS_PATH, detect_first_run
+from totalreclaw.phrase_account import (
+    NON_CANONICAL_WARNING,
+    account_from_phrase,
+    phrase_problem,
+    phrase_status,
+)
+from totalreclaw.tls_info import classical_tls_message, tls_pq_status
 
 
 # ---------------------------------------------------------------------------
@@ -127,6 +134,51 @@ def run_setup(
 # ---------------------------------------------------------------------------
 
 
+def _copies_with_secrets(path: Path) -> list[str]:
+    """Names of ``<credentials>.*`` files (``.bak``, ``.unreadable-<time>``, …)
+    that hold a secret, or cannot be read and so may. Contents are not shown."""
+    from totalreclaw.credentials_wrap import is_plaintext
+
+    found = []
+    try:
+        # The second pattern is a write that was cut short (atomic_write_text).
+        copies = sorted({
+            *path.parent.glob(f"{path.name}.*"),
+            *path.parent.glob(f".{path.name}.*.tmp"),
+        })
+    except OSError:
+        return []
+    for copy in copies:
+        try:
+            if not copy.is_file():
+                continue
+            data = copy.read_bytes()
+            if not data.strip():
+                continue
+            parsed = json.loads(data.decode("utf-8"))
+        except (OSError, ValueError):
+            parsed = None
+        if not isinstance(parsed, dict) or is_plaintext(parsed):
+            found.append(copy.name)
+    return found
+
+
+_MAY_HOLD_PLAINTEXT = (
+    "The file may hold your recovery phrase in plaintext. An agent with a shell "
+    "or file tool can read it."
+)
+
+
+def _other_credentials_source() -> bool:
+    """True when the client may read credentials from somewhere else."""
+    from totalreclaw import credential_provider as cp
+
+    return os.environ.get(cp.ENV_PROVIDER, "").strip().lower() == "external" or any(
+        os.environ.get(name, "").strip()
+        for name in (cp.ENV_EXTERNAL_JSON, cp.ENV_EXTERNAL_PATH, cp.ENV_CREDENTIALS_PATH)
+    )
+
+
 def run_doctor(credentials_path: Optional[Path] = None, relay_url: Optional[str] = None) -> int:
     """Walk through a fixed checklist and print pass/fail for each step."""
     path = credentials_path if credentials_path is not None else CANONICAL_CREDENTIALS_PATH
@@ -134,6 +186,21 @@ def run_doctor(credentials_path: Optional[Path] = None, relay_url: Optional[str]
     setup_started = True
 
     print("TotalReclaw doctor — health check\n")
+
+    # Check 0 — post-quantum TLS (#925). First, so it shows before setup too.
+    # An advisory: it never counts as an issue.
+    tls = tls_pq_status()
+    if tls.hybrid_capable:
+        print(_ok(
+            f"TLS: this Python's {tls.short_version} can offer X25519MLKEM768; "
+            "the connection uses it only if the relay offers it too"
+        ))
+    else:
+        print(_warn(
+            f"{classical_tls_message(tls)} Fix: run TotalReclaw on Python linked "
+            "to OpenSSL 3.5 or newer (see "
+            "docs/guides/hermes-setup.md#post-quantum-tls)."
+        ))
 
     # --------------------------------------------------------------------
     # Check 1 — credentials.json exists + parses
@@ -148,13 +215,34 @@ def run_doctor(credentials_path: Optional[Path] = None, relay_url: Optional[str]
             data = json.loads(raw) if raw.strip() else {}
             if not isinstance(data, dict):
                 print(_fail(f"credentials.json is not a JSON object"))
+                print(_warn(_MAY_HOLD_PLAINTEXT))
                 issues += 1
             else:
                 print(_ok(f"credentials.json exists at {path}"))
         except (OSError, json.JSONDecodeError) as err:
             print(_fail(f"credentials.json is corrupt: {err}"))
+            print(_warn(_MAY_HOLD_PLAINTEXT))
             issues += 1
             setup_started = False
+        except UnicodeDecodeError:
+            print(_fail("credentials.json is corrupt: not UTF-8 text"))
+            print(_warn(_MAY_HOLD_PLAINTEXT))
+            issues += 1
+            setup_started = False
+
+    if _other_credentials_source():
+        print(_warn(
+            "Another credentials source is configured. doctor does not check it."
+        ))
+
+    # #924: older copies beside the file can still hold the phrase.
+    copies = _copies_with_secrets(path)
+    if copies:
+        print(_warn(
+            "Other copies beside it may hold a secret in plaintext: "
+            + ", ".join(copies)
+        ))
+        print("        Delete them once your recovery phrase is saved somewhere else.")
 
     if not setup_started:
         # No point running the rest of the checks; user needs to set up first.
@@ -166,13 +254,19 @@ def run_doctor(credentials_path: Optional[Path] = None, relay_url: Optional[str]
         data = json.loads(raw) if raw.strip() else {}
     except Exception:
         data = {}
+    if not isinstance(data, dict):  # already reported above
+        data = {}
 
     # cred-2 (internal#262): the mnemonic field may be a keychain marker —
     # resolve it to the real phrase before validating. On a wrapped file
     # whose keychain entry is gone/locked (or the kill-switch is armed on a
     # headless box), surface a clean, non-sensitive FAIL and skip the
     # BIP-39 check rather than crash.
-    from totalreclaw.credentials_wrap import KeychainEntryMissing, resolve_mnemonic
+    from totalreclaw.credentials_wrap import (
+        KeychainEntryMissing,
+        is_plaintext,
+        resolve_mnemonic,
+    )
 
     mnemonic = ""
     keychain_resolve_failed = False
@@ -204,65 +298,84 @@ def run_doctor(credentials_path: Optional[Path] = None, relay_url: Optional[str]
             issues += 1
         else:
             try:
-                from eth_account import Account
-                Account.enable_unaudited_hdwallet_features()
-                Account.from_mnemonic(mnemonic.strip(), account_path="m/44'/60'/0'/0/0")
-                print(_ok("Recovery phrase is a valid BIP-39 12-word mnemonic"))
-            except Exception as err:
-                # eth_account's ValidationError embeds raw phrase words verbatim
-                # ("Language not detected for word(s): ..."); never echo it
-                # (#262 review finding 4). Static message only.
-                del err
+                stored = mnemonic.strip()
+                problem = phrase_problem(stored)
+                if problem:
+                    print(_fail(problem))
+                    issues += 1
+                else:
+                    status = phrase_status(stored)
+                    # eth_account is the client's own EOA path: keep proving it.
+                    account_from_phrase(stored)
+                    if status == "non_canonical_whitespace":
+                        print(_warn(NON_CANONICAL_WARNING))
+                    else:
+                        print(_ok("Recovery phrase is a valid BIP-39 phrase"))
+            except Exception:
                 print(_fail("Recovery phrase validation failed (not a valid BIP-39 mnemonic)"))
                 issues += 1
+
+    # #924: an advisory, not an issue. Says nothing from the file.
+    if is_plaintext(data):
+        print(_warn(
+            "Credentials are stored in plaintext. An agent with a shell or file "
+            "tool can read them."
+        ))
+        print("        Use the OS keychain, or an external secret provider to keep the "
+              "phrase off the disk (docs/guides/headless-deployment.md).")
+        print("        Neither keeps it from an agent that runs as your user.")
 
     # --------------------------------------------------------------------
     # Check 3 — Smart Account address
     # --------------------------------------------------------------------
-    cached_sa = data.get("scope_address") or data.get("wallet_address")
-    if not cached_sa and is_bundle:
-        account = data.get("account")
-        cached_sa = account.get("smart_account") if isinstance(account, dict) else None
-    cached_is_eoa = False
-    if isinstance(data.get("account"), dict) and isinstance(data.get("signing"), dict):
-        _acct = data["account"].get("smart_account")
-        _owner = data["signing"].get("address")
-        if isinstance(_acct, str) and isinstance(_owner, str) and _acct.strip().lower() == _owner.strip().lower():
-            cached_is_eoa = True
-    if (not cached_is_eoa and cached_sa and isinstance(cached_sa, str)
-            and isinstance(mnemonic, str) and mnemonic.strip()):
-        try:
-            from totalreclaw.client import is_eoa_address
+    # The address is computed from the key; a saved one is only compared.
+    # The variable comes first, as at a start of the client.
+    owner = computed = None
+    env_phrase = os.environ.get("TOTALRECLAW_RECOVERY_PHRASE", "")
+    try:
+        from totalreclaw.client import (
+            _get_eoa_address,
+            file_address_note,
+            smart_account_of_owner,
+        )
 
-            cached_is_eoa = is_eoa_address(mnemonic.strip(), cached_sa)
-        except Exception:
-            cached_is_eoa = False
-    if cached_is_eoa:
-        print(_fail("Cached Smart Account address is your EOA address (a leftover of a failed lookup)"))
-        print("        Fix: delete the `scope_address` / `wallet_address` field from credentials.json")
-        print("        (phrase file), or re-run `totalreclaw setup` / pairing (v2 bundle file), so the")
-        print("        real Smart Account is resolved. Memory commands resolve it automatically.")
+        if env_phrase:
+            if not phrase_problem(env_phrase.strip()):
+                owner = _get_eoa_address(env_phrase.strip())
+        elif is_bundle:
+            from eth_account import Account
+
+            key = data["signing"].get("private_key")
+            if not key:
+                # A keychain-wrapped file: the key is in the keychain entry.
+                # The file's own address fields are not used.
+                from totalreclaw.credentials_wrap import unwrap_bundle
+
+                entry = unwrap_bundle(data["account"]["smart_account"])
+                key = json.loads(entry)["signing"]["private_key"]
+            owner = Account.from_key(key).address
+        elif isinstance(mnemonic, str) and mnemonic.strip():
+            owner = _get_eoa_address(mnemonic.strip())
+        if owner:
+            computed = smart_account_of_owner(owner)
+    except Exception:
+        computed = None
+    saved = data.get("scope_address") or data.get("wallet_address")
+    if not saved and isinstance(data.get("account"), dict):
+        saved = data["account"].get("smart_account")
+    if computed and env_phrase:
+        print(_ok(
+            f"Smart Account address: {computed} "
+            "(of TOTALRECLAW_RECOVERY_PHRASE, which is used instead of the file)"
+        ))
+    elif computed:
+        print(_ok(f"Smart Account address: {computed}"))
+        note = file_address_note(saved, owner, computed) if isinstance(saved, str) and saved.strip() else None
+        if note:
+            print(_warn(note))
+    elif env_phrase or is_bundle or (isinstance(mnemonic, str) and mnemonic.strip()):
+        print(_warn("The Smart Account address could not be computed from the key"))
         issues += 1
-    elif cached_sa and isinstance(cached_sa, str):
-        print(_ok(f"Smart Account address cached: {cached_sa}"))
-    elif is_bundle:
-        print(_warn("Smart Account address not checked: credentials.json is a derived bundle with no account.smart_account"))
-    elif isinstance(mnemonic, str) and mnemonic.strip():
-        # Derive on-the-fly
-        try:
-            import asyncio
-            from totalreclaw.client import _derive_smart_account_address
-
-            sa = asyncio.run(_derive_smart_account_address(mnemonic.strip()))
-            if sa:
-                print(_ok(f"Smart Account address resolved on-the-fly: {sa}"))
-                print("        (not cached in credentials.json — run `totalreclaw setup` to cache)")
-            else:
-                print(_warn("Smart Account address could not be derived (RPC returned empty)"))
-                issues += 1
-        except Exception as err:
-            print(_warn(f"Smart Account address derivation failed: {err}"))
-            issues += 1
 
     # --------------------------------------------------------------------
     # Check 4 — embedding model cached
@@ -585,7 +698,33 @@ def main(argv: Optional[list[str]] = None) -> int:
         help="Model id on your chat provider, or `default` to reset.",
     )
 
+    # `groups` — the owner's list of group chats. Same as /totalreclaw-groups
+    # in a direct chat with the agent.
+    sp_groups = sub.add_parser(
+        "groups",
+        help=(
+            "Memory works in direct chats; groups need to be allowed by the owner. "
+            "Lists the groups, or changes one: `totalreclaw groups allow 1`, `block 1`, "
+            "`remove 1`, `allow jobs`, `block jobs`."
+        ),
+    )
+    sp_groups.add_argument("action", nargs="*", help="list | allow <number> | block <number> | remove <number> | allow jobs | block jobs")
+
     args = parser.parse_args(argv)
+
+    if args.command == "groups":
+        from totalreclaw.chat_groups import owner_command
+        from totalreclaw.hermes.cli import _is_agent_runtime
+
+        # Hermes gives the shell of an agent the values of its chat.
+        of_a_chat = any(os.environ.get(n) for n in ("HERMES_SESSION_KEY", "HERMES_SESSION_PLATFORM", "HERMES_KANBAN_TASK"))
+        if args.action and args.action[0].lower() != "list" and (of_a_chat or _is_agent_runtime()):
+            sys.stderr.write(
+                "Only the owner can change this. Send /totalreclaw-groups in a direct chat with the agent, "
+                "or run this command yourself in a terminal.\n")
+            return 3
+        print(owner_command(" ".join(args.action)))
+        return 0
 
     if args.command == "setup":
         return run_setup(

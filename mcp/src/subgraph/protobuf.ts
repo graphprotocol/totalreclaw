@@ -26,6 +26,9 @@
  * F8 / DEP-6. Pinned by tests/parity/fixtures/outer-protobuf-v1.json.
  */
 
+// Its own file: the OpenClaw plugin takes a copy (skill/scripts/sync-forget.mjs).
+export { factOwner } from './fact-owner.js';
+
 /**
  * Memory Taxonomy v1 outer protobuf wrapper version.
  *

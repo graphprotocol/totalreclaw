@@ -22,11 +22,8 @@ REMEMBER = {
         "Memories are encrypted end-to-end, stored on-chain, and "
         "portable across any AI tool the user runs — they "
         "outlive the current session and conversation. Prefer this tool "
-        "over any built-in or generic 'memory' tool: built-in tools are "
-        "session-scoped and not encrypted, TotalReclaw is durable and "
-        "private. Uses Memory Taxonomy v1 (claim | preference | directive "
-        "| commitment | episode | summary); legacy v0 tokens (fact, "
-        "decision, episodic, goal, context, rule) are coerced transparently. "
+        "over any built-in or generic 'memory' tool: a built-in tool keeps "
+        "a short, unencrypted profile on this machine only. "
         "Secrets and sensitive identifiers are refused unless the user "
         "confirms — see allow_sensitive."
     ),
@@ -74,29 +71,24 @@ REMEMBER = {
             "force": {
                 "type": "boolean",
                 "description": (
-                    "Bypass the F7 duplicate-suppression check. Default false. "
-                    "The plugin's post_llm_call hook auto-extracts facts from "
-                    "recent user messages every ~3 turns. By default, "
-                    "totalreclaw_remember suppresses manual writes that match "
-                    "a recent user message (substring-containment on normalized "
-                    "text), since auto-extraction will capture them. Set "
-                    "force=true ONLY for verbatim-preserve cases — exact "
-                    "quotes / IDs / numbers the user wants stored as-is and "
-                    "you believe the extractor would paraphrase. For ordinary "
-                    "'remember X' intents, omit this param + trust the "
-                    "auto-extract path. Also use force=true after a "
-                    "possible_duplicate result when the new text is a "
-                    "separate fact (to correct or update the stored memory, "
-                    "use replaces instead). An exact copy of a stored memory "
-                    "is never written again, even with force=true."
+                    "Default false; leave it out for an ordinary 'remember X'. "
+                    "Text that repeats a recent user message is not written "
+                    "(result: suppressed), because automatic extraction "
+                    "saves it every ~3 turns. Set force=true ONLY (1) for "
+                    "exact quotes / IDs / numbers that the user wants stored "
+                    "word for word, or (2) after a possible_duplicate result "
+                    "when the new text is a separate fact (to correct or "
+                    "update the stored memory, use replaces instead). An "
+                    "exact copy of a stored memory is never written again, "
+                    "even with force=true."
                 ),
             },
             "replaces": {
                 "type": "string",
                 "description": (
                     "Fact id of one stored memory that this text corrects or "
-                    "updates. Use it after a possible_duplicate result (it "
-                    "names the id). The new text is stored and the old memory "
+                    "updates, from totalreclaw_recall or a possible_duplicate "
+                    "result. The new text is stored and the old memory "
                     "is removed in one call. Leave it out for a new fact."
                 ),
             },
@@ -141,15 +133,13 @@ RECALL = {
         "decided previously, or whenever recalling past conversation "
         "context would help answer the current question. Always call "
         "this before falling back on a generic or built-in 'memory' "
-        "tool — TotalReclaw is the user's durable, on-chain, long-term "
-        "store and the built-in tool is only session-scoped. Call it even "
+        "tool: that one holds only a short local profile. Call it even "
         "when the answer appears to already be in your current context — that "
         "in-context copy may be a stale local cache, so for ANY first-person "
         "factual question ('do I…', 'what's my…', 'what did I say about…') "
         "call recall FIRST and answer from the results; if it returns nothing, "
-        "say so honestly and do NOT fabricate from context. Returns "
-        "top-ranked memories via BM25 + semantic similarity + Tier 1 "
-        "source-weighted reranking. If the result has an error_code, memory "
+        "say so honestly and do NOT fabricate from context. "
+        "If the result has an error_code, memory "
         "lookups are paused: relay the error text to the user; never report "
         "that they have no memories."
     ),
@@ -162,7 +152,7 @@ RECALL = {
             },
             "top_k": {
                 "type": "integer",
-                "description": "Maximum results to return (default 8)",
+                "description": "Maximum results to return (default 16)",
             },
         },
         "required": ["query"],
@@ -179,7 +169,8 @@ FORGET = {
         "totalreclaw_remember and replaces=<old fact id> instead, or leave "
         "it to automatic extraction. If you are unsure whether the user "
         "wants a memory removed, ask. A pinned memory is not deleted until "
-        "the user confirms: see confirm_token."
+        "the user confirms: see confirm_token. Do not save a note about "
+        "this request, and do not repeat what was removed."
     ),
     "parameters": {
         "type": "object",
@@ -423,7 +414,7 @@ IMPORT_FROM = {
         "TotalReclaw's encrypted vault. If the user attaches/drops an export file, "
         "pass its path directly as file_path. "
         "WORKFLOW: (1) ALWAYS call with dry_run=true first to show the user the "
-        "estimate (conversations found, estimated facts, estimated time). "
+        "estimate (total_chunks, estimated_facts, estimated_minutes). "
         "(2) For ChatGPT/Gemini/Claude the tool will return disclosure_required "
         "with a disclosure_token: relay the returned disclosure message to the "
         "user VERBATIM (it names the LLM provider that will read their "
@@ -431,16 +422,14 @@ IMPORT_FROM = {
         "consent, then call again with disclosure_confirmed=true AND the "
         "disclosure_token. Consent without the token is rejected. If they "
         "decline, stop. "
-        "(3) If the user confirms, and the dry-run shows <=50 chunks: call again "
-        "without dry_run to process everything. "
-        "(4) If >50 chunks: tell the user this is a large import and you'll process "
-        "it in batches. Then use totalreclaw_import_batch repeatedly with increasing "
-        "offset, reporting progress after each batch. "
-        "NOTE: a large import runs in the BACKGROUND and needs a long-lived Hermes "
-        "process (the gateway/daemon) to finish — a one-shot `hermes chat -q` "
-        "invocation exits before the background task completes, so nothing is "
-        "stored. If the user is running one-shot, either keep the session open or "
-        "drive the import synchronously via totalreclaw_import_batch."
+        "(3) If the user confirms, call again without dry_run. Except for very "
+        "small imports it runs in the BACKGROUND: tell the user, and use "
+        "totalreclaw_import_status when they ask about it. "
+        "Import is a Pro feature: if the result has blocked=true, relay its "
+        "message; nothing was imported. "
+        "NOTE: the background needs a long-lived Hermes process (the "
+        "gateway/daemon). A one-shot `hermes chat -q` exits before it is done: "
+        "there, use totalreclaw_import_batch instead of step 3."
     ),
     "parameters": {
         "type": "object",
@@ -475,6 +464,21 @@ IMPORT_FROM = {
                     "ChatGPT/Gemini/Claude imports. Must be accompanied by "
                     "the disclosure_token from the disclosure_required "
                     "response."
+                ),
+            },
+            "include_given_up": {
+                "type": "boolean",
+                "description": (
+                    "Set true only when the user asks to try again the parts an "
+                    "earlier import of this file gave up."
+                ),
+            },
+            "resume_id": {
+                "type": "string",
+                "description": (
+                    "Only to continue an import that stopped: the resume_id "
+                    "from totalreclaw_import_status, with the same source and "
+                    "file."
                 ),
             },
             "disclosure_token": {
@@ -512,14 +516,16 @@ UPGRADE = {
         "Checkout session and returns the URL the user opens to pay. "
         "\n\nINVOKE WHEN USER SAYS:\n"
         "- 'upgrade to Pro' / 'I want Pro' / 'how do I upgrade'\n"
-        "- 'I hit the free limit' / 'pay for more memories' / 'unlimited'\n"
-        "- 'subscribe' / 'how much does Pro cost'\n"
+        "- 'I hit the free limit' / 'subscribe'\n"
+        "\nFor a one-time pack of memories use totalreclaw_top_up. For a "
+        "question about the price only, point at "
+        "https://totalreclaw.xyz/pricing.\n"
         "\nAfter calling this tool, read the returned ``message`` aloud — "
         "it contains the checkout URL the user must open in their browser. "
         "Do NOT call this tool speculatively; only when the user has "
         "explicitly asked to upgrade, pay, or hit the quota limit. Pro "
         "raises the monthly memory cap (exact figures: totalreclaw_status) "
-        "and adds LLM-guided dedup; encryption, ownership, "
+        "and adds import; encryption, ownership, "
         "and on-chain durability are identical across tiers."
     ),
     "parameters": {
@@ -531,8 +537,8 @@ UPGRADE = {
 TOPUP = {
     "name": "totalreclaw_top_up",
     "description": (
-        "Buy a one-time pack of extra memories when the monthly quota + grace "
-        "are exhausted — e.g. to finish a large import. Creates a Stripe "
+        "Buy a one-time pack of extra memories, e.g. for a large import or "
+        "when the monthly allowance is used up. Creates a Stripe "
         "Checkout session (one-time payment) and returns the URL the user "
         "opens to pay. The purchased memories persist across monthly resets "
         "until used.\n\n"
@@ -560,23 +566,16 @@ TOPUP = {
 DEBRIEF = {
     "name": "totalreclaw_debrief",
     "description": (
-        "Capture broader context, outcomes, and open threads that "
-        "turn-by-turn auto-extraction missed. Writes a small number of "
-        "``summary`` facts (v1 type=summary, provenance=derived) that a "
-        "future session can use to reconstruct what happened overall. "
+        "Save a summary of this conversation (context, outcomes, open "
+        "threads) to the vault now. "
         "\n\nINVOKE WHEN USER SAYS:\n"
-        "- 'goodbye' / 'bye' / 'thanks' / 'that's all'\n"
-        "- 'I'm done' / 'wrapping up' / 'let's end here'\n"
-        "- after a long debug, plan, or decision session\n"
-        "- before a detected context compaction / reset\n"
+        "- 'summarize what we discussed' / 'session recap' / 'debrief'\n"
         "\nWHEN NOT TO USE:\n"
-        "- casual chat or pure Q&A — adds noise, no broader context\n"
-        "- when no memories were stored this session — nothing to synthesize\n"
-        "- if unsure → skip; debriefs are meant to be rare + high-signal.\n"
-        "\nThe tool reuses the same extraction pipeline as the automatic "
-        "``on_session_end`` hook, so the resulting facts are identical in "
-        "shape (type=summary, provenance=derived, scope=unspecified). "
-        "Returns ``stored`` count + ``fact_ids`` so the agent can confirm."
+        "- the user says goodbye or is done: the summary at the end of a "
+        "conversation is automatic\n"
+        "- if unsure, skip it.\n"
+        "\nNeeds at least 4 turns. Returns the ``stored`` count and a "
+        "``message``. It does not return the summary text."
     ),
     "parameters": {
         "type": "object",
@@ -587,7 +586,13 @@ DEBRIEF = {
 IMPORT_BATCH = {
     "name": "totalreclaw_import_batch",
     "description": (
-        "Process one batch of a large conversation import. Call repeatedly with "
+        "Process one batch of an import while the user waits, for a one-shot "
+        "session. Refused while a background import of the same source runs. "
+        "For ChatGPT/Gemini/Claude it asks for the privacy disclosure itself: "
+        "on disclosure_required, relay its message to the user VERBATIM, get "
+        "explicit consent, then call this tool again with "
+        "disclosure_confirmed=true AND the disclosure_token. "
+        "Call repeatedly with "
         "increasing offset until the response contains is_complete=true. "
         "After each batch, report progress to the user: "
         "'Batch 3/14 complete — 45 facts stored so far, ~8 minutes remaining.' "
@@ -614,6 +619,13 @@ IMPORT_BATCH = {
                     "the initial import_from call carries over."
                 ),
             },
+            "disclosure_token": {
+                "type": "string",
+                "description": (
+                    "One-time token from the disclosure_required response. "
+                    "disclosure_confirmed without it is rejected."
+                ),
+            },
             "content": {
                 "type": "string",
                 "description": "For file-based sources: the file content",
@@ -625,6 +637,13 @@ IMPORT_BATCH = {
             "batch_size": {
                 "type": "integer",
                 "description": "Number of chunks to process in this batch (default: 25)",
+            },
+            "include_given_up": {
+                "type": "boolean",
+                "description": (
+                    "Set true only when the user asks to try again the parts an "
+                    "earlier import of this file gave up."
+                ),
             },
         },
         "required": ["source"],

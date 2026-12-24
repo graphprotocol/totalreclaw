@@ -28,8 +28,10 @@ import asyncio
 import inspect
 import json
 import logging
+import re
 import os
 import random
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, NamedTuple, Optional
@@ -187,27 +189,78 @@ class UserOpAmbiguousError(RuntimeError):
 # ---------------------------------------------------------------------------
 #
 # Concurrent UserOp submissions for the SAME Smart Account used to race
-# at the nonce fetch. The fix: serialize per-``sender`` with an
-# ``asyncio.Lock`` so call B does not even START its nonce fetch until call A
-# has settled. Per-sender dict lives in module scope; keys are lowercased
-# addresses. Entries are never removed (bounded by # unique accounts per
-# process, typically 1).
-_sender_submission_locks: dict[str, asyncio.Lock] = {}
-_sender_locks_map_lock = asyncio.Lock()
+# at the nonce fetch. The fix: serialize per-``sender`` so call B does not even
+# START its nonce fetch until call A has settled. Per-sender dict lives in
+# module scope; keys are lowercased addresses. Entries are never removed
+# (bounded by # unique accounts per process, typically 1).
+#
+# The lock must work across event loops (#989): Hermes runs tools on its own
+# loop and background writes on the plugin's loop. An ``asyncio.Lock`` belongs
+# to one loop, so this is a thread lock that is polled without blocking.
+class AccountLock:
+    """Per-account write lock for any number of event loops.
+
+    There is no strict queue order. A caller that finds others waiting stands
+    back for one poll first, so a long batch that takes the lock again for its
+    next group does not get ahead of a waiting write.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._count = threading.Lock()
+        self._waiting = 0
+
+    def locked(self) -> bool:
+        return self._lock.locked()
+
+    def release(self) -> None:
+        self._lock.release()
+
+    async def acquire(self, timeout: Optional[float] = None) -> bool:
+        """Take the lock. Returns False when ``timeout`` seconds passed first.
+
+        The time limit is kept here: a cancel around it (``asyncio.wait_for``)
+        could lose a lock that was just taken.
+        """
+        if not self._waiting and self._lock.acquire(blocking=False):
+            return True
+        end = None if timeout is None else _now() + timeout
+        with self._count:
+            self._waiting += 1
+        try:
+            while True:
+                left = 0.05 if end is None else end - _now()
+                if left <= 0:
+                    return self._lock.acquire(blocking=False)
+                await _sleep(min(0.05, left))
+                if self._lock.acquire(blocking=False):
+                    return True
+        finally:
+            with self._count:
+                self._waiting -= 1
+
+    async def __aenter__(self) -> None:
+        await self.acquire()
+
+    async def __aexit__(self, *exc: object) -> None:
+        self.release()
 
 
-async def _get_sender_lock(sender: str) -> asyncio.Lock:
-    """Return the asyncio.Lock for the given Smart Account address.
+_sender_submission_locks: dict[str, AccountLock] = {}
+_sender_locks_map_lock = threading.Lock()
+
+
+async def _get_sender_lock(sender: str) -> AccountLock:
+    """Return the :class:`AccountLock` for the given Smart Account address.
 
     Lazily creates the lock on first use. Locking the creation step itself
-    prevents two coroutines from simultaneously allocating separate locks
-    for the same sender.
+    prevents two callers from allocating separate locks for the same sender.
     """
     key = sender.lower()
-    async with _sender_locks_map_lock:
+    with _sender_locks_map_lock:
         lock = _sender_submission_locks.get(key)
         if lock is None:
-            lock = asyncio.Lock()
+            lock = AccountLock()
             _sender_submission_locks[key] = lock
         return lock
 
@@ -247,18 +300,13 @@ class _Deadline:
         return self.send_by - _now()
 
 
-async def _acquire_sender_lock(lock: asyncio.Lock, deadline: _Deadline) -> None:
+async def _acquire_sender_lock(lock: AccountLock, deadline: _Deadline) -> None:
     """Take the per-account lock, or raise :class:`AccountBusyError`."""
-    if not lock.locked():
-        await lock.acquire()
-        return
-    try:
-        await asyncio.wait_for(lock.acquire(), timeout=max(deadline.send_remaining(), 0.0))
-    except asyncio.TimeoutError:
+    if not await lock.acquire(max(deadline.send_remaining(), 0.0)):
         raise AccountBusyError(
             "Another write for this account is still running; nothing was "
             "sent. Try again shortly."
-        ) from None
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1093,6 +1141,21 @@ async def _call_on_lost(cb: Optional[Callable[[list[str]], Any]], fact_ids: list
         logger.exception("on_lost callback failed")
 
 
+async def _resend_or_release(rec: _PendingRecord, lost_sink: Optional[list], proven: bool) -> None:
+    """A lost write is either queued in ``lost_sink`` to be sent again (same
+    fact ids, so ``on_lost`` waits) or released through ``on_lost`` now."""
+    fresh = _now() - rec.accepted_at <= STALE_MAX_AGE_S  # as for a stale one
+    if lost_sink is not None and rec.resend_ok and rec.resends < 1 and proven and fresh:
+        lost_sink.append(rec)
+    else:
+        await _call_on_lost(rec.on_lost, rec.fact_ids)
+
+
+async def _release(records: list) -> None:
+    for rec in records:
+        await _call_on_lost(rec.on_lost, rec.fact_ids)
+
+
 # ---------------------------------------------------------------------------
 # Predecessor gate (start of every call, after the lock, before the nonce read)
 # ---------------------------------------------------------------------------
@@ -1163,10 +1226,8 @@ async def _settle_pending(
                         "facts %s were not stored",
                         rec.hashes[-1], rec.nonce, rec.fact_ids,
                     )
-                await _call_on_lost(rec.on_lost, rec.fact_ids)
                 _drop_record(_pending, key, rec)
-                if lost_sink is not None and rec.resend_ok and rec.resends < 1 and proven:
-                    lost_sink.append(rec)
+                await _resend_or_release(rec, lost_sink, proven)
                 break
             now = _now()
             if now - rec.accepted_at >= PENDING_MAX_AGE_S:
@@ -1221,13 +1282,9 @@ async def _settle_pending(
                 "stale write %s is %s; facts %s were not stored",
                 rec.hashes[-1], fate.kind, rec.fact_ids,
             )
-            await _call_on_lost(rec.on_lost, rec.fact_ids)
             _drop_record(_stale, key, rec)
             # same proof rule as the live gate: dead, or terminal rejected / failed
-            if lost_sink is not None and rec.resend_ok and rec.resends < 1 and (
-                fate.kind == "dead" or fate.terminal
-            ):
-                lost_sink.append(rec)
+            await _resend_or_release(rec, lost_sink, fate.kind == "dead" or fate.terminal)
 
 
 def _drop_record(table: dict[str, list[_PendingRecord]], key: str, rec: _PendingRecord) -> None:
@@ -1293,6 +1350,7 @@ async def settle_pending_writes(
     When the signing identity is given (``eoa_address``, ``eoa_private_key``)
     a write PROVEN replaced or dropped is sent again (once), exactly as the
     next write would do."""
+    can_send = eoa_private_key is not None and eoa_address is not None
     relay_url = relay_url.rstrip("/")
     ctx = _make_ctx(sender, relay_url, auth_key_hex, wallet_address, chain_id, client_id, session_id)
     deadline = _Deadline(profile, deadline_s, batch=False)
@@ -1303,10 +1361,13 @@ async def settle_pending_writes(
         if not pending_records(sender):
             return
         async with httpx.AsyncClient(timeout=30.0) as http:
-            await _settle_pending(http, ctx, deadline, lost)
+            await _settle_pending(http, ctx, deadline, lost if can_send else None)
+    except BaseException:
+        await _release(lost)        # not sent again: let the facts be stored
+        raise
     finally:
         lock.release()
-    if lost and eoa_private_key is not None and eoa_address is not None:
+    if lost:
         await _resend_lost(lost, dict(
             sender=sender, eoa_address=eoa_address, eoa_private_key=eoa_private_key,
             relay_url=relay_url, auth_key_hex=auth_key_hex, wallet_address=wallet_address,
@@ -1315,13 +1376,21 @@ async def settle_pending_writes(
         ))
 
 
+def _parked_again(sender: str, rec) -> bool:
+    """True when the re-send of ``rec`` left an attempt that is still tracked."""
+    return any(
+        p.resends > rec.resends and set(p.fact_ids) == set(rec.fact_ids)
+        for p in pending_records(sender)
+    )
+
+
 async def _resend_lost(lost: list, base: dict) -> None:
     """Send again (once) the writes a gate PROVED replaced (dead) or dropped
     (gone): their nonce went to another op, or the bundler dropped them and the
     nonce is unused, so they can never execute and a second send cannot write
-    them twice. Same payloads, so the same fact ids. Failures are logged; the
-    ledger was already released by ``on_lost``."""
-    for rec in lost:
+    them twice. Same payloads, so the same fact ids. ``on_lost`` runs only for
+    a write that was not sent again; an unconfirmed re-send stays tracked."""
+    for i, rec in enumerate(lost):
         logger.warning(
             "re-sending write %s (proven %s): facts %s",
             rec.hashes[-1], "lost", rec.fact_ids,
@@ -1335,9 +1404,13 @@ async def _resend_lost(lost: list, base: dict) -> None:
             if new is not None:
                 base["data_edge_address"] = new     # later re-sends go straight there
         except asyncio.CancelledError:
+            # A send that was cut short is parked and may still be mined.
+            await _release(lost[i + 1:] if _parked_again(base["sender"], rec) else lost[i:])
             raise
         except Exception as e:  # noqa: BLE001
             logger.error("re-send of lost write %s failed (facts %s): %s", rec.hashes[-1], rec.fact_ids, str(e)[:200])
+            if not isinstance(e, UserOpAmbiguousError) and not _parked_again(base["sender"], rec):
+                await _release([rec])
 
 
 async def resolve_op_fate(
@@ -1412,6 +1485,28 @@ def _jsonrpc_error_from_http(exc: BaseException) -> Optional[Any]:
     return None
 
 
+def _may_have_arrived(err: Any, status: Optional[int] = None) -> bool:
+    """True when an error answer to a send does not say that the op was turned
+    away. Only a known refusal does: an AA code, a JSON-RPC code of the
+    bundler's own checks, a known ``data.reason``, or a 4xx the relay
+    answers before it passes anything on. All else is unknown (#1063).
+    """
+    code = err.get("code") if isinstance(err, dict) else None
+    refused = (
+        re.search(r"\bAA\d\d\b", str(err)) is not None
+        or (isinstance(code, int) and -32521 <= code <= -32500)
+        or _rpc_reason(err) in _REFUSAL_REASONS
+        or status in _RELAY_REFUSAL_STATUSES
+    )
+    return not refused
+
+
+#: ``data.reason`` values the relay gives before it passes a write on.
+_REFUSAL_REASONS = ("sponsorship_call_not_allowed", "sponsorship_check_unavailable")
+#: Answered by the relay itself, before it passes a write on.
+_RELAY_REFUSAL_STATUSES = (401, 402, 403, 429)
+
+
 async def _build_sign_send(
     http: httpx.AsyncClient,
     ctx: _Ctx,
@@ -1424,6 +1519,7 @@ async def _build_sign_send(
     sponsor_fail_msg: str,
     send_fail_msg: str,
     att: dict,
+    fact_ids: Optional[list[str]] = None,
 ) -> str:
     """Steps 4-8 of the write: build, gas price, sponsor, sign, send.
 
@@ -1488,6 +1584,8 @@ async def _build_sign_send(
     att["sent_block"] = await _eth_block_number(http, ctx.rpc_url)
 
     # Submit the signed UserOp to the bundler.
+    if not may_send(fact_ids):  # no await between this and the send
+        raise _SendBlocked("A forget stopped this write before it was sent.")
     att["sending"] = True
     try:
         send_data = await _relay_rpc(
@@ -1503,11 +1601,17 @@ async def _build_sign_send(
         if _is_shutdown_error(exc):
             raise           # att["sending"] stays True: the caller tracks the attempt
         err = _jsonrpc_error_from_http(exc)
-        if err is not None:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        if not _may_have_arrived(err, status):
             att["sending"] = False
-            raise _StageError(f"{send_fail_msg}{err}", "send", err if isinstance(err, dict) else None) from exc
+            raise _StageError(
+                f"{send_fail_msg}{err or f'HTTP {status}'}", "send",
+                err if isinstance(err, dict) else None,
+            ) from exc
         raise _SendAmbiguous(exc) from exc
     att["sending"] = False
+    if "error" in send_data and _may_have_arrived(send_data["error"]):
+        raise _SendAmbiguous(RuntimeError(f"{send_fail_msg}{send_data['error']}"))
     if "error" in send_data:
         raise _StageError(
             f"{send_fail_msg}{send_data['error']}", "send",
@@ -1599,6 +1703,31 @@ DATA_EDGE_ENV_OVERRIDE = "TOTALRECLAW_DATA_EDGE_ADDRESS"
 #: sender (lowercase) -> weak reference to an async ``refresher(used_address)``
 #: returning the address to retry with, or ``None`` (keep the original error).
 _DATA_EDGE_REFRESHERS: dict[str, Any] = {}
+
+
+#: The recent-write ledgers' ``claim_send``. Each is asked for every send.
+_SEND_CHECKS: list[Any] = []
+
+
+def register_send_check(check: Callable[[list[str]], bool]) -> None:
+    """Register ``check(fact_ids) -> bool``, asked immediately before every
+    send of those facts, a re-send too. ``False``: one of them must not be sent
+    (a forget, #934). Held weakly."""
+    import weakref
+    _SEND_CHECKS[:] = [ref for ref in _SEND_CHECKS if ref() is not None]
+    _SEND_CHECKS.append(weakref.WeakMethod(check))  # type: ignore[arg-type]
+
+
+def may_send(fact_ids: Optional[list[str]]) -> bool:
+    """Claim ``fact_ids`` for a send that follows at once."""
+    if not fact_ids:
+        return True
+    checks = [c for c in (ref() for ref in list(_SEND_CHECKS)) if c is not None]
+    return all([c(list(fact_ids)) for c in checks])  # ask each: each records
+
+
+class _SendBlocked(RuntimeError):
+    """A send that :func:`may_send` refused; nothing left the process."""
 
 
 def register_data_edge_refresher(sender: str, refresher: Callable[[Optional[str]], Any]) -> None:
@@ -1702,6 +1831,9 @@ async def _submit_userop(**kw) -> str:
         if lost:
             await _resend_lost(lost, {k: kw[k] for k in keys})
         raise
+    except BaseException:
+        await _release(lost)
+        raise
     if lost:
         await _resend_lost(lost, {k: kw[k] for k in keys})
     return result
@@ -1732,8 +1864,8 @@ async def _submit_userop_once(
     """Shared writer behind :func:`build_and_send_userop` (``kind="single"``)
     and :func:`build_and_send_userop_batch` (``kind="batch"``)."""
     batch = kind == "batch"
-    if confirm not in ("accept", "receipt"):
-        raise ValueError(f"confirm must be 'accept' or 'receipt', got {confirm!r}")
+    if confirm not in ("accept", "receipt", "executed"):
+        raise ValueError(f"confirm must be 'accept', 'receipt' or 'executed', got {confirm!r}")
     deadline = _Deadline(profile, deadline_s, batch=batch)
     relay_url = relay_url.rstrip("/")
     ctx = _make_ctx(sender, relay_url, auth_key_hex, wallet_address, chain_id, client_id, session_id)
@@ -1796,6 +1928,7 @@ async def _submit_userop_once(
                         eoa_address=eoa_address, eoa_private_key=eoa_private_key,
                         call_data=call_data, nonce=nonce, is_deployed=is_deployed,
                         sponsor_fail_msg=sponsor_fail, send_fail_msg=send_fail, att=att,
+                        fact_ids=facts,
                     )
                     sends += 1
                     sent = True
@@ -1813,9 +1946,16 @@ async def _submit_userop_once(
                         "send outcome unknown (stage=send nonce=%d chain_nonce=%d factory=%s hash=%s): %s",
                         nonce, chain_nonce, not is_deployed, local_hash, str(sa)[:200],
                     )
-                except RelayWriteQuotaExceeded:
+                except _SendBlocked as e:
                     if in_flight and not gone_confirmed:
-                        _park(sender, in_flight, facts, on_lost)
+                        raise _ambiguous(f"An earlier send may have been stored. {e}") from e
+                    raise NothingSentError(str(e)) from e
+                except RelayWriteQuotaExceeded as e:
+                    if in_flight and not gone_confirmed:
+                        raise _ambiguous(
+                            "The relay refused a second send for the allowance; an earlier "
+                            "attempt may still be stored."
+                        ) from e
                     raise
                 except asyncio.CancelledError:
                     _track_aborted_send(att, nonce, is_deployed, in_flight)
@@ -1936,6 +2076,7 @@ async def _submit_userop_once(
                                 f"A write may have been stored (op {in_flight[-1].hash}); "
                                 f"its outcome is not yet known: {err_str[:200]}"
                             ) from e
+                        e.nothing_sent = True  # type: ignore[attr-defined]
                         raise
 
                 # ---------------- a send happened (or may have) --------------
@@ -1955,6 +2096,13 @@ async def _submit_userop_once(
 
                 try:
                     fate = await _await_fate(http, ctx, in_flight, deadline)
+                except RelayWriteQuotaExceeded as e:
+                    if gone_confirmed:
+                        raise
+                    raise _ambiguous(
+                        "The write was sent, then the relay refused for the allowance; "
+                        "it may still be stored."
+                    ) from e
                 except BaseException:
                     # Cancelled, interpreter shutdown, quota refusal on a status
                     # call...: the op is in the bundler and nobody has seen its
@@ -2006,12 +2154,22 @@ async def _submit_userop_once(
                     continue
                 # timeout: fate still unknown at the deadline
                 if kind == "single":
-                    _park(sender, in_flight, facts, on_lost, payloads=payloads,
-                          kind=kind, resend_ok=True, resends=resends)
+                    # "executed": the caller gets an error and repeats the
+                    # write itself, so a re-send here would store it twice.
+                    rec = _park(sender, in_flight, facts, on_lost, payloads=payloads,
+                                kind=kind, resend_ok=confirm != "executed", resends=resends)
                     logger.warning(
                         "write %s not yet confirmed at the deadline; it stays tracked as pending",
                         in_flight[-1].hash,
                     )
+                    if confirm == "executed":
+                        # The caller must not treat it as stored (#887).
+                        raise UserOpAmbiguousError(
+                            f"UserOp {in_flight[-1].hash} was sent but is not confirmed "
+                            f"within the deadline; it may still be stored.",
+                            fact_ids=facts, hashes=rec.hashes,
+                            nonce=rec.nonce, sent_block=rec.sent_block,
+                        )
                     return in_flight[-1].hash
                 raise _ambiguous(
                     f"Batch UserOp {in_flight[-1].hash} was sent but is not confirmed "
@@ -2025,6 +2183,8 @@ async def _submit_userop_once(
                     "A write may have been stored; its outcome is not yet known."
                 )
             if last_exc is not None:
+                # Every build was refused and nothing is in flight.
+                last_exc.nothing_sent = True  # type: ignore[attr-defined]
                 raise last_exc
             raise WriteDeadlineError("The write could not be started; nothing was sent.")
     finally:
@@ -2074,11 +2234,14 @@ async def build_and_send_userop(
         Client identifier for X-TotalReclaw-Client header.
     session_id : str, optional
         QA-scoped session tag forwarded as ``X-TotalReclaw-Session``.
-    confirm : {"accept", "receipt"}
+    confirm : {"accept", "receipt", "executed"}
         ``"accept"`` (default) returns as soon as the bundler accepts the op
         and records it as pending; the NEXT write resolves it by hash before
         building (the predecessor gate). ``"receipt"`` waits for the op's own
-        fate inside the call, up to the deadline.
+        fate inside the call, up to the deadline, and still returns the hash
+        of a pending op. ``"executed"`` does the same but raises
+        :class:`UserOpAmbiguousError` instead: it returns only for an op that
+        executed.
     profile : {"interactive", "background"}
         Deadline profile (see :data:`PROFILES`).
     deadline_s : float, optional

@@ -263,7 +263,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write
+      id-token: write  # OIDC trusted publishing
     steps:
       - uses: actions/checkout@v5
 
@@ -323,18 +323,27 @@ jobs:
           fi
           echo "OK: $NAME@$VERSION not yet published, proceeding"
 
+      - name: Pin npm to 11 (required for tokenless OIDC publish)
+        if: inputs.dry-run == false
+        # Same reason and same pin as publish-core.
+        run: |
+          npm install -g npm@11
+          npm --version
+
       - name: Publish
         if: inputs.dry-run == false
+        # OIDC trusted publishing, as in publish-core. Requires a Trusted
+        # Publisher config for @totalreclaw/client on npmjs.com pointing at this
+        # workflow file. NO `NODE_AUTH_TOKEN` env: it would switch npm back to
+        # the expired token (E404).
         run: |
           cd client
           TAG="latest"
           if [ "${{ inputs.release-type }}" = "rc" ]; then
             TAG="rc"
           fi
-          echo "Publishing with dist-tag: $TAG"
-          npm publish --access public --tag "$TAG"
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          echo "Publishing with dist-tag: $TAG (OIDC trusted publishing)"
+          npm publish --access public --tag "$TAG" --provenance
 
       - name: Report version
         run: |
@@ -719,120 +728,38 @@ jobs:
           npm install -g npm@11
           npm --version
 
-      - name: Publish
-        if: inputs.dry-run == false
-        # OIDC trusted publishing — mirrors publish-core / publish-mcp-server.
-        # Requires a Trusted Publisher config for @totalreclaw/totalreclaw on
-        # npmjs.com pointing at this workflow file. NO `NODE_AUTH_TOKEN` env —
-        # setting it short-circuits OIDC back to the expired secret-token path
-        # (the 2026-06-22 E404 that blocked 3.3.12-rc.13).
+      # The embedder bundle (runtime dependencies the plugin downloads on first
+      # use, so that `openclaw plugins install` stays small). The package pins
+      # the manifest of its own release, so the bundle is built, checked and
+      # uploaded BEFORE `npm publish`. A stop in between leaves a release
+      # without a package, never a package without its bundle. Every step here
+      # may run again for the same commit.
+      - name: Build the embedder bundle, pin its manifest, check both
         run: |
-          cd skill/plugin
-          TAG="latest"
-          if [ "${{ inputs.release-type }}" = "rc" ]; then
-            TAG="rc"
-          fi
-          echo "Publishing with dist-tag: $TAG (OIDC trusted publishing)"
-          npm publish --access public --tag "$TAG" --provenance 2>&1 || {
-            # Tolerate "already published" (403/409) — version already exists on registry
-            if npm view @totalreclaw/totalreclaw@$(node -e "console.log(require('./package.json').version)") version 2>/dev/null; then
-              echo "Version already published, continuing"
-            else
-              exit 1
-            fi
-          }
-        env:
-          # Forwarded to `prepublishOnly` -> check-url-binding.mjs so it
-          # asserts the right URL invariant for the release type. NOT a publish
-          # auth token — OIDC publish is tokenless (no NODE_AUTH_TOKEN).
-          TOTALRECLAW_RELEASE_TYPE: ${{ inputs.release-type }}
-
-      - name: Report version
-        id: report
-        run: |
-          VERSION=$(node -e "console.log(require('./skill/plugin/package.json').version)")
-          echo "Published: @totalreclaw/totalreclaw@${VERSION}"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-
-      # Tag the source SHA the workflow published from. Idempotent: if the
-      # tag already exists on the remote (re-run, manual backfill), skip.
-      # Uses the RESOLVED version (e.g. 3.3.1-rc.22), so RCs and stables
-      # both get a tag. Closes the rc.21 finding #8 gap (no `v3.3.1-rc.*`
-      # tags in the public repo, only stables up to v3.0.4).
-      - name: Tag git commit with published version
-        if: inputs.dry-run == false
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          VERSION="${{ steps.report.outputs.version }}"
-          TAG="v${VERSION}"
-          if git ls-remote --tags origin "refs/tags/${TAG}" | grep -q "${TAG}$"; then
-            echo "Tag ${TAG} already exists on origin, skipping"
-            exit 0
-          fi
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git config user.name  "github-actions[bot]"
-          git tag "${TAG}"
-          git push origin "${TAG}"
-          echo "Tagged: ${TAG}"
-          node -e "const p = require('./skill/plugin/package.json'); console.log('Published:', p.name + '@' + p.version)"
-
-  # ---------------------------------------------------------------------------
-  # Lazy-embedder bundle (3.3.1-rc.22+)
-  # ---------------------------------------------------------------------------
-  #
-  # rc.21 NO-GO: `openclaw plugins install @totalreclaw/totalreclaw` OOM-killed
-  # the OpenClaw gateway on a 3.7 GB Hetzner VPS — the plugin's runtime
-  # dependencies (`@huggingface/transformers` + `onnxruntime-node`) required
-  # ~700 MB peak install RAM and tipped the host over.
-  #
-  # rc.22 fix: those heavy deps are no longer in the plugin's `dependencies`.
-  # On first call to `embed()` the plugin downloads `embedder-v1.tar.gz`
-  # from this GitHub Release, verifies the SHA-256 against the manifest, and
-  # extracts to `~/.totalreclaw/embedder/v1/`. This job builds the bundle and
-  # uploads it to the release tagged `v<plugin-version>` so the plugin's
-  # static URL template resolves it correctly.
-  #
-  # The bundle is identical for stable + RC publishes — same code, same model,
-  # same vector space. The release tag is what differs (`v3.3.1-rc.22` vs
-  # `v3.3.2`).
-  publish-embedder-bundle:
-    needs: [publish-plugin]
-    if: |
-      always() &&
-      (inputs.package == 'plugin' || inputs.package == 'all') &&
-      (needs.publish-plugin.result == 'success') &&
-      (inputs.dry-run == false)
-    name: Build + upload embedder-v1 bundle to GitHub Release
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write   # required by gh release upload
-    steps:
-      - uses: actions/checkout@v5
-
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '22'
-
-      - name: Compute release tag
-        id: tag
-        run: |
-          PLUGIN_VERSION=$(node -e "console.log(require('./skill/plugin/package.json').version)")
-          if [ "${{ inputs.release-type }}" = "rc" ]; then
-            BASE=${PLUGIN_VERSION%-*}
-            TAG="v${BASE}-rc.${{ inputs.rc-number }}"
-          else
-            TAG="v${PLUGIN_VERSION}"
-          fi
-          echo "Release tag: $TAG"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "plugin-version=$PLUGIN_VERSION" >> "$GITHUB_OUTPUT"
-
-      - name: Build embedder bundle
-        run: |
-          mkdir -p dist/embedder
-          node scripts/build-embedder-bundle.mjs --out-dir dist/embedder
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) node scripts/build-embedder-bundle.mjs --out-dir dist/embedder
           ls -la dist/embedder/
+          # A release that runs again must give the same files.
+          if [ "${{ inputs.dry-run }}" = "true" ]; then
+            SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) node scripts/build-embedder-bundle.mjs --out-dir dist/embedder-again
+            cmp dist/embedder/embedder-v1.tar.gz dist/embedder-again/embedder-v1.tar.gz
+            cmp dist/embedder/embedder-v1.manifest.json dist/embedder-again/embedder-v1.manifest.json
+          fi
+          PIN=$(sha256sum dist/embedder/embedder-v1.manifest.json | cut -d' ' -f1)
+          sed -i "s/^export const BUNDLE_MANIFEST_SHA256 = '';\$/export const BUNDLE_MANIFEST_SHA256 = '${PIN}';/" skill/plugin/embedding/bundle-pin.ts
+          node skill/scripts/check-bundle-pin.mjs
+          (cd skill/plugin && npm run build)
+          # The bundle's code runs here, without the publish token's variables in
+          # its environment. It is the same user as the job, so this is no wall.
+          env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
+            node scripts/check-embedder-bundle.mjs dist/embedder
+
+      - name: Check that the packed package carries the pin
+        run: |
+          mkdir -p dist/packed
+          (cd skill/plugin && npm pack --pack-destination ../../dist/packed)
+          tar -xzf dist/packed/*.tgz -C dist/packed
+          PIN=$(sha256sum dist/embedder/embedder-v1.manifest.json | cut -d' ' -f1)
+          grep -F "'${PIN}'" dist/packed/package/dist/embedding/bundle-pin.js
 
       # Pulls release notes from CHANGELOG-public.md so the Releases tab
       # (a prominent visitor surface) says something real instead of the
@@ -841,8 +768,9 @@ jobs:
       # `release-type=rc` and falls back to the stub below — expected.
       - name: Extract release notes from CHANGELOG-public.md
         id: notes
+        if: inputs.dry-run == false
         run: |
-          PLUGIN_VERSION="${{ steps.tag.outputs.plugin-version }}"
+          PLUGIN_VERSION=$(node -p "require('./skill/plugin/package.json').version")
           cat > /tmp/extract-release-notes.cjs <<'NODE_EOF'
           const fs = require('fs');
 
@@ -917,15 +845,17 @@ jobs:
           fi
 
       - name: Ensure GitHub Release exists for the tag
+        if: inputs.dry-run == false
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${{ steps.tag.outputs.tag }}"
+          TAG="v$(node -p "require('./skill/plugin/package.json').version")"
           NOTES_FOUND="${{ steps.notes.outputs.found }}"
           # `gh release view` exits non-zero if the release doesn't exist.
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             echo "Creating GitHub Release for tag $TAG"
-            FLAGS=""
+            # Not "latest" before npm has the package (a later step marks it).
+            FLAGS="--latest=false"
             if [ "${{ inputs.release-type }}" = "rc" ]; then
               FLAGS="--prerelease"
             fi
@@ -956,23 +886,93 @@ jobs:
             fi
           fi
 
+      # No `--clobber`: a published package pins what is here. An existing file
+      # with the same content is kept; other content stops the publish.
       - name: Upload embedder bundle + manifest
+        if: inputs.dry-run == false
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${{ steps.tag.outputs.tag }}"
-          # `gh release upload --clobber` replaces existing assets with the
-          # same name so re-runs of this job do not error out. The bundle is
-          # deterministic for a given commit; clobbering is safe.
-          gh release upload "$TAG" \
-            dist/embedder/embedder-v1.tar.gz \
-            dist/embedder/embedder-v1.manifest.json \
-            --clobber
-
-      - name: Report bundle URLs
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG="${{ steps.tag.outputs.tag }}"
+          TAG="v$(node -p "require('./skill/plugin/package.json').version")"
+          mkdir -p dist/uploaded
+          ASSETS=$(gh release view "$TAG" --json assets -q '.assets[].name')
+          for NAME in embedder-v1.tar.gz embedder-v1.manifest.json; do
+            if grep -qx "$NAME" <<<"$ASSETS"; then
+              gh release download "$TAG" --pattern "$NAME" --dir dist/uploaded
+              cmp "dist/embedder/$NAME" "dist/uploaded/$NAME" || {
+                echo "ERROR: $NAME of release $TAG exists with other content"
+                exit 1
+              }
+              rm "dist/uploaded/$NAME"
+            else
+              gh release upload "$TAG" "dist/embedder/$NAME"
+            fi
+          done
+          gh release download "$TAG" --pattern embedder-v1.manifest.json --dir dist/uploaded
+          PIN=$(sha256sum dist/uploaded/embedder-v1.manifest.json | cut -d' ' -f1)
+          grep -F "'${PIN}'" dist/packed/package/dist/embedding/bundle-pin.js
           echo "Embedder bundle: https://github.com/${{ github.repository }}/releases/download/${TAG}/embedder-v1.tar.gz"
-          echo "Manifest:       https://github.com/${{ github.repository }}/releases/download/${TAG}/embedder-v1.manifest.json"
+
+      - name: Publish
+        if: inputs.dry-run == false
+        # OIDC trusted publishing — mirrors publish-core / publish-mcp-server.
+        # Requires a Trusted Publisher config for @totalreclaw/totalreclaw on
+        # npmjs.com pointing at this workflow file. NO `NODE_AUTH_TOKEN` env —
+        # setting it short-circuits OIDC back to the expired secret-token path
+        # (the 2026-06-22 E404 that blocked 3.3.12-rc.13).
+        run: |
+          cd skill/plugin
+          TAG="latest"
+          if [ "${{ inputs.release-type }}" = "rc" ]; then
+            TAG="rc"
+          fi
+          echo "Publishing with dist-tag: $TAG (OIDC trusted publishing)"
+          npm publish --access public --tag "$TAG" --provenance 2>&1 || {
+            # Tolerate "already published" (403/409) — version already exists on registry
+            if npm view @totalreclaw/totalreclaw@$(node -e "console.log(require('./package.json').version)") version 2>/dev/null; then
+              echo "Version already published, continuing"
+            else
+              exit 1
+            fi
+          }
+        env:
+          # Forwarded to `prepublishOnly` -> check-url-binding.mjs so it
+          # asserts the right URL invariant for the release type. NOT a publish
+          # auth token — OIDC publish is tokenless (no NODE_AUTH_TOKEN).
+          TOTALRECLAW_RELEASE_TYPE: ${{ inputs.release-type }}
+
+      - name: Mark the stable release as latest
+        if: inputs.dry-run == false && inputs.release-type != 'rc'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "v$(node -p "require('./skill/plugin/package.json').version")" --latest
+
+      - name: Report version
+        id: report
+        run: |
+          VERSION=$(node -e "console.log(require('./skill/plugin/package.json').version)")
+          echo "Published: @totalreclaw/totalreclaw@${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      # Tag the source SHA the workflow published from. Idempotent: if the
+      # tag already exists on the remote (re-run, manual backfill), skip.
+      # Uses the RESOLVED version (e.g. 3.3.1-rc.22), so RCs and stables
+      # both get a tag. Closes the rc.21 finding #8 gap (no `v3.3.1-rc.*`
+      # tags in the public repo, only stables up to v3.0.4).
+      - name: Tag git commit with published version
+        if: inputs.dry-run == false
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION="${{ steps.report.outputs.version }}"
+          TAG="v${VERSION}"
+          if git ls-remote --tags origin "refs/tags/${TAG}" | grep -q "${TAG}$"; then
+            echo "Tag ${TAG} already exists on origin, skipping"
+            exit 0
+          fi
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git config user.name  "github-actions[bot]"
+          git tag "${TAG}"
+          git push origin "${TAG}"
+          echo "Tagged: ${TAG}"
+          node -e "const p = require('./skill/plugin/package.json'); console.log('Published:', p.name + '@' + p.version)"

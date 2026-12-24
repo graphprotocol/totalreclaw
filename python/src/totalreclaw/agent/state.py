@@ -12,13 +12,23 @@ from __future__ import annotations
 import json
 import logging
 import os
+import stat
 import threading
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+from ..chat_groups import screen
 from ..relay import ReadBlockState
+from totalreclaw.phrase_account import (
+    DAMAGED_BUNDLE_MESSAGE,
+    INVALID_PHRASE_MESSAGE,
+    RefusedPhrase,
+    phrase_problem,
+    phrase_status,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -185,19 +195,153 @@ _SLOT_FIELDS = (
     "_session_id",
     "_session_id_from_host",
     "_last_activity",
+    "_last_turn_at",
     "_pending_extract_buffer",
+    "_explicit_saves",
     "_extraction_deferred",
     "_extraction_outage_streak",
+    "_extraction_cut_off_streak",
 )
 
 # Fields added after the slot layout shipped: a slot captured without them
 # restores to these defaults instead of raising KeyError.
-_SLOT_DEFAULTS = {"_extraction_deferred": False, "_extraction_outage_streak": 0}
+_SLOT_DEFAULTS = {"_explicit_saves": [], "_extraction_deferred": False, "_extraction_outage_streak": 0,
+                  "_extraction_cut_off_streak": 0, "_last_turn_at": 0.0}
+
+
+def _quiet_seconds(last_activity: float, last_turn_at: float) -> float:
+    """Seconds since the last turn. ``time.monotonic()`` stops while the machine
+    sleeps, so the wall clock counts too when it shows a longer silence."""
+    quiet = time.monotonic() - last_activity
+    return max(quiet, time.time() - last_turn_at) if last_turn_at > 0 else quiet
 
 
 # The drain worker pushes notices from its own thread (#835 review); one
 # process-wide lock covers the quota-warning read-modify-write of every state.
 _QUOTA_LOCK = threading.Lock()
+
+
+def _bytes_of_credentials_file() -> Optional[bytes]:
+    from totalreclaw.credential_provider import get_credential_provider
+
+    path = getattr(get_credential_provider(), "credentials_path", None)
+    try:
+        return path.read_bytes() if path is not None else None
+    except OSError:
+        return None
+
+
+def _recover_credentials_file() -> None:
+    """Put the file back after a migration that was cut short, and remove old
+    temp files of killed writes (they hold the phrase or the keys)."""
+    from totalreclaw.credential_provider import (
+        credentials_lock,
+        get_credential_provider,
+    )
+    from totalreclaw.hermes.auto_migrate import finish_cut_short_migration
+    from totalreclaw.local_files import remove_stale_temps
+
+    path = getattr(get_credential_provider(), "credentials_path", None)
+    if path is None:
+        return
+    try:
+        remove_stale_temps(path.parent / f".{path.name}")
+        if os.path.lexists(path.parent / f"{path.name}.migrating"):
+            with credentials_lock(path):
+                finish_cut_short_migration(path)
+    except OSError as err:  # also a busy lock: a migration is running
+        logger.warning(
+            "TotalReclaw: could not check for a cut-short migration (%s)",
+            type(err).__name__,
+        )
+
+
+def _narrow_credentials_mode() -> None:
+    """A ``credentials.json`` that others can read goes back to 0600. A start
+    that writes nothing would otherwise leave it as another program made it."""
+    from totalreclaw.credential_provider import get_credential_provider
+
+    path = getattr(get_credential_provider(), "credentials_path", None)
+    if path is None:
+        return
+    try:
+        mode = os.stat(path).st_mode
+        if stat.S_ISREG(mode) and mode & 0o077:
+            os.chmod(path, 0o600)
+    except OSError:
+        pass  # no file, or not ours to change
+
+
+def _move_phrase_to_keychain(path, read_bytes: bytes, mnemonic: str) -> bool:
+    """A start changes the file only to move a plaintext phrase into the OS
+    keychain, keeping every other field, and only while the file still holds
+    what was read (#1065)."""
+    import json
+
+    from totalreclaw.credential_provider import atomic_write_text, credentials_lock
+    from totalreclaw.credentials_wrap import is_marker, wrap_credentials
+
+    try:
+        stored = json.loads(read_bytes.decode("utf-8"))
+        if is_marker(stored.get("mnemonic")):
+            return False
+        new = wrap_credentials({**stored, "mnemonic": mnemonic})
+        if not is_marker(new.get("mnemonic")):
+            return False  # no keychain: nothing to change
+        with credentials_lock(path):
+            return atomic_write_text(
+                path, json.dumps(new, indent=2), only_if=read_bytes
+            )
+    except (OSError, ValueError, AttributeError):
+        logger.warning("TotalReclaw: the phrase stays in credentials.json for now")
+        return False
+
+
+def _save_variable_phrase(mnemonic: str) -> bool:
+    """Write the phrase of the variable to the file, unless the file holds
+    another account. ``True`` when the file was written."""
+    from totalreclaw.credential_provider import (
+        CredentialsNotKept,
+        credentials_lock,
+        get_credential_provider,
+    )
+    from totalreclaw.credentials_wrap import is_marker, wrap_credentials
+
+    provider = get_credential_provider()
+    if provider.mode != "file":
+        provider.save({"mnemonic": mnemonic})  # read-only: a no-op
+        return False
+    if _file_holds_another_account(mnemonic):
+        return False
+    existing = provider.load() or {}
+    if is_marker(existing.get("mnemonic")) or (
+        "mnemonic" not in existing and existing.get("recovery_phrase")
+    ):
+        return False
+    wrapped = wrap_credentials({**existing, "mnemonic": mnemonic})  # keychain: no lock
+    if wrapped == existing:
+        return False
+    try:
+        with credentials_lock():
+            if _file_holds_another_account(mnemonic):
+                return False
+            return provider.save(wrapped)
+    except (CredentialsNotKept, OSError):
+        return False  # the variable holds the phrase: run from it
+
+
+def _file_holds_another_account(mnemonic: str) -> bool:
+    from totalreclaw import credentials_wrap
+    from totalreclaw.credential_provider import get_credential_provider
+    from totalreclaw.hermes.auto_migrate import credentials_file_holds_account
+
+    if not credentials_file_holds_account():
+        return False
+    try:
+        stored = credentials_wrap.resolve_mnemonic(get_credential_provider().load())
+    except credentials_wrap.KeychainEntryMissing:
+        return True
+    return not stored or stored.lower().split() != mnemonic.lower().split()
 
 
 class AgentState:
@@ -225,6 +369,9 @@ class AgentState:
         # THIS process; a change made by someone else (a replace-mode pair
         # completed by the sidecar) triggers an in-process reload.
         self._creds_fingerprint: Optional[tuple] = None
+        # (#926) Set when the stored phrase is refused: the client stays
+        # unconfigured, and every surface says why instead of "no account".
+        self._refused_phrase: Optional[RefusedPhrase] = None
         self._turn_count = 0
         self._messages: list[dict] = []
         self._last_processed_idx = 0
@@ -248,11 +395,15 @@ class AgentState:
         self._session_id_from_host: bool = False
         # monotonic() of the last turn — drives idle-timeout session rollover.
         self._last_activity: float = 0.0
+        #: The same moment on the wall clock: the date of the messages, and the
+        #: silence of a machine that slept (``time.monotonic`` stops then).
+        self._last_turn_at: float = 0.0
         # Set when auto-extraction deferred (relay reads paused); per slot.
         self._extraction_deferred: bool = False
         # Consecutive extraction cycles that hit an LLM upstream outage
         # (internal #604); per slot, 0 when the last cycle was not an outage.
         self._extraction_outage_streak: int = 0
+        self._extraction_cut_off_streak: int = 0
         # Per-conversation session isolation (parallel-chat fix). When the host
         # supplies a per-conversation id every turn (Hermes
         # ``MemoryProvider.sync_turn`` / the per-turn hooks), each conversation
@@ -268,6 +419,8 @@ class AgentState:
         # buffer to suppress duplicates of content the next auto-
         # extraction batch will capture. Bounded to last 10 entries.
         self._pending_extract_buffer: list[dict] = []
+        #: Normalized user messages a ``totalreclaw_remember`` was left to (#1098).
+        self._explicit_saves: list[str] = []
         self._suppressed_manual_writes: int = 0
         # #662 — latch for the relay read-pause (episode, kind) last
         # announced in full to the user (via auto-recall or a tool
@@ -348,6 +501,10 @@ class AgentState:
         future-format credential file must never be silently
         re-interpreted as a different, weaker format.
         """
+        if persist:
+            _recover_credentials_file()
+        previous_refusal = getattr(self, "_refused_phrase", None)
+        self._refused_phrase = None
         # 1. TOTALRECLAW_RECOVERY_PHRASE env — retained, deprecated.
         mnemonic = os.environ.get("TOTALRECLAW_RECOVERY_PHRASE", "")
         if mnemonic:
@@ -358,9 +515,50 @@ class AgentState:
                 "that can read this host's environment for as long as it "
                 "is set. See docs/guides/headless-deployment.md."
             )
-            self.configure(mnemonic, persist=persist)
+            if self._refuse_stored_phrase(mnemonic, True, previous_refusal):
+                return
+            try:
+                self._configure_from_variable(mnemonic, persist)
+            except ValueError:
+                if not self._record_unusable_phrase(mnemonic, True, previous_refusal):
+                    raise
             return
 
+        self._configure_from_stored(previous_refusal, persist)
+
+    def _configure_from_variable(self, mnemonic: str, persist: bool) -> None:
+        """Run from the variable. A file that holds another account is left
+        alone: nothing else may hold that account's phrase."""
+        self.configure(mnemonic, persist=False)
+        if persist and _save_variable_phrase(mnemonic):
+            self._record_credentials_fingerprint(wrote=True)
+
+    def _configure_from_stored(
+        self, previous_refusal: Optional[RefusedPhrase], persist: bool
+    ) -> None:
+        """Configure from the credential provider.
+
+        No lock is held here: reading, the keychain and building the client can
+        take long. The file is remembered as it was read, and a later write
+        replaces only that (#1065), so a pairing meanwhile is kept and the next
+        call reloads it."""
+        if persist:
+            _narrow_credentials_mode()
+        self._read_fingerprint = self._credentials_fingerprint()
+        read_bytes = _bytes_of_credentials_file()
+        try:
+            self._configure_from_payload(
+                previous_refusal, persist=persist, only_if=read_bytes
+            )
+        finally:
+            self._read_fingerprint = None
+
+    def _configure_from_payload(
+        self,
+        previous_refusal: Optional[RefusedPhrase],
+        persist: bool,
+        only_if: Optional[bytes] = None,
+    ) -> None:
         # cred-3 stage 3 — route credential discovery through the
         # credential-provider abstraction so Hermes can boot against an
         # env-var (TOTALRECLAW_EXTERNAL_CREDENTIALS_JSON) or mounted file
@@ -377,12 +575,20 @@ class AgentState:
         # both carry the same dict shape once loaded).
         version = creds.get("version")
         if version == 2:
-            self._configure_from_v2_credentials(creds)
+            try:
+                self._configure_from_v2_credentials(creds)
+            except (ValueError, TypeError, KeyError):
+                # A damaged bundle: stay unconfigured so that the plugin loads
+                # and pairing can replace it. The exception is not logged: it
+                # can hold key material.
+                self._record_refusal(DAMAGED_BUNDLE_MESSAGE, False, previous_refusal)
             return
         if version is not None:
+            # A number as it is; for anything else only its type (#926).
+            shown = version if type(version) is int else type(version).__name__
             raise ValueError(
                 f"credentials.json (or the credential-provider payload) has "
-                f"an unrecognised version={version!r}. Expected 2 (a "
+                f"an unrecognised version={shown}. Expected 2 (a "
                 f"derived-bundle-v1 bundle) or no version key at all "
                 f"(legacy plaintext/keychain-wrapped mnemonic). Refusing to "
                 f"guess — an unknown version is never silently treated as "
@@ -408,7 +614,59 @@ class AgentState:
             logger.warning("%s", str(err))
             return
         if mnemonic:
-            self.configure(mnemonic, persist=persist)
+            if self._refuse_stored_phrase(mnemonic, False, previous_refusal):
+                return
+            try:
+                self.configure(mnemonic, persist=persist, only_if=only_if)
+            except ValueError:
+                if not self._record_unusable_phrase(mnemonic, False, previous_refusal):
+                    raise
+
+    def _record_refusal(
+        self, message: str, from_env: bool, previous: Optional[RefusedPhrase]
+    ) -> None:
+        self._refused_phrase = RefusedPhrase(message, from_env)
+        if previous != self._refused_phrase:
+            logger.warning("TotalReclaw: %s", message)
+
+    def _record_unusable_phrase(
+        self, mnemonic: str, from_env: bool, previous: Optional[RefusedPhrase]
+    ) -> bool:
+        """After :meth:`configure` failed: record a phrase that is not valid.
+        ``False`` for a valid phrase, where something else failed."""
+        try:
+            if phrase_status(mnemonic.strip()) == "valid":
+                return False
+        except ValueError:  # a text core cannot read
+            pass
+        self._record_refusal(INVALID_PHRASE_MESSAGE, from_env, previous)
+        return True
+
+    def _refuse_stored_phrase(
+        self, mnemonic: str, from_env: bool, previous: Optional[RefusedPhrase]
+    ) -> bool:
+        """Record a stored phrase that cannot be used (#926). Nothing is written.
+
+        An explicit :meth:`configure` still raises; only the automatic start
+        stays unconfigured, so that the plugin loads and can say why.
+        """
+        if not isinstance(mnemonic, str):
+            return False
+        try:
+            problem = phrase_problem(mnemonic.strip())
+        except ValueError:  # a text core cannot read
+            problem = INVALID_PHRASE_MESSAGE
+        if problem is None:
+            return False
+        self._record_refusal(problem, from_env, previous)
+        return True
+
+    @property
+    def refused_phrase(self) -> Optional[RefusedPhrase]:
+        """The refusal of the stored phrase or bundle, while there is no client."""
+        if self._client is not None:
+            return None
+        return getattr(self, "_refused_phrase", None)
 
     def _configure_from_v2_credentials(self, creds: dict) -> None:
         """Build a ``DerivedBundle`` from a ``version: 2`` credentials dict
@@ -424,8 +682,9 @@ class AgentState:
         it is an operational condition (temporarily can't reach the
         secret), not evidence of a corrupted credential file. A malformed
         bundle (bad hex, address/private-key mismatch, unknown
-        ``signing.kind``, …), by contrast, propagates loudly: that IS
-        evidence of corruption or tampering and must never be papered over.
+        ``signing.kind``, …) raises here: that IS evidence of corruption or
+        tampering. The automatic start records it as a refusal (#926), so
+        that the plugin loads and says so.
         """
         import json as _json
 
@@ -448,7 +707,14 @@ class AgentState:
             except credentials_wrap.KeychainEntryMissing as err:
                 logger.warning("%s", str(err))
                 return
-            secret = _json.loads(secret_json)
+            try:
+                secret = _json.loads(secret_json)
+            except ValueError:
+                secret = None
+            if not isinstance(secret, dict):
+                # Raised outside the except block: the decode error holds
+                # the whole keychain entry.
+                raise ValueError("The keychain entry for this bundle is not a JSON object.")
             # Build a CLEAN bundle dict containing only the canonical
             # BundleWire fields — core's parse_bundle_v1 rejects any extra
             # field (deny_unknown_fields, #587 review), so the discovery
@@ -470,7 +736,12 @@ class AgentState:
         self.configure_from_bundle(parsed_bundle)
 
     def configure(
-        self, mnemonic: str, *, persist: bool = True, require_save: bool = False
+        self,
+        mnemonic: str,
+        *,
+        persist: bool = True,
+        require_save: bool = False,
+        only_if: Optional[bytes] = None,
     ) -> None:
         """Configure the TotalReclaw client with a mnemonic.
 
@@ -488,7 +759,9 @@ class AgentState:
         read-only reload path). ``require_save=True`` (replace-mode
         pairing) makes a failed ``credentials.json`` write raise
         ``RuntimeError`` BEFORE the in-memory client is switched, so the
-        process never runs on a phrase the file does not hold.
+        process never runs on a phrase the file does not hold. ``only_if``
+        (an automatic start) is the file as it was read: the only write is
+        then the keychain move, and only while the file still holds that.
         """
         from totalreclaw.client import TotalReclaw
         # 2.3.3-rc.1 — single-source-of-truth default URL resolution.
@@ -524,8 +797,13 @@ class AgentState:
                 # untouched (Bug #7 / Wave 2a write policy).
                 should_preserve_legacy = True
 
+        wrote = False
         if not should_preserve_legacy and persist:
-            if provider.mode == "file":
+            if provider.mode == "file" and only_if is not None:
+                wrote = _move_phrase_to_keychain(
+                    provider.credentials_path, only_if, mnemonic
+                )
+            elif provider.mode == "file":
                 # cred-2 (internal#262): keychain-wrap the mnemonic at rest.
                 # ``wrap_credentials`` stores the phrase in the OS keychain and
                 # writes a marker in place of the mnemonic field; on any failure
@@ -534,9 +812,16 @@ class AgentState:
                 # boxes without a keychain. Opportunistic upgrade: a legacy
                 # plaintext file read on boot is re-saved here, so it gets
                 # wrapped on first boot (best-effort, silent on failure).
-                from totalreclaw.credentials_wrap import wrap_credentials
+                from totalreclaw.credentials_wrap import (
+                    resolve_mnemonic as credentials_wrap_resolve,
+                    wrap_credentials,
+                )
 
-                saved = provider.save(wrap_credentials({"mnemonic": mnemonic}))
+                saved = wrote = provider.save(wrap_credentials({"mnemonic": mnemonic}))
+                if require_save and saved:
+                    # "Paired" only when the phrase reads back from disk.
+                    stored = credentials_wrap_resolve(provider.load() or {})
+                    saved = (stored or "").split() == mnemonic.split()
                 if require_save and not saved:
                     raise RuntimeError(
                         "failed to write credentials.json; the previous "
@@ -562,11 +847,7 @@ class AgentState:
             except AttributeError:
                 pass
 
-        # Do NOT read `self._client.wallet_address` here — it raises until
-        # `resolve_address()` has run, and `configure()` is synchronous. The
-        # EOA is what we have at this point; the Smart Account address is
-        # resolved lazily on the first remember/recall call.
-        self._record_credentials_fingerprint()
+        self._record_credentials_fingerprint(wrote=wrote)
         logger.info("TotalReclaw configured: eoa=%s", self._client.eoa_address)
 
     def configure_from_bundle(self, bundle) -> None:
@@ -596,20 +877,10 @@ class AgentState:
 
         self._record_credentials_fingerprint()
 
-        # Bundle mode usually knows the Smart Account at construction
-        # (TotalReclaw.from_bundle). It does not when the bundle's
-        # smart_account equals the owner EOA (#679): from_bundle then
-        # ignores it and resolves over RPC later, so log "pending".
-        if self._client._address_resolved:
-            logger.info(
-                "TotalReclaw configured from derived-bundle-v1: smart_account=%s",
-                self._client.wallet_address,
-            )
-        else:
-            logger.info(
-                "TotalReclaw configured from derived-bundle-v1: Smart Account "
-                "address pending (the stored one was the EOA; resolving on first use)"
-            )
+        logger.info(
+            "TotalReclaw configured from derived-bundle-v1: smart_account=%s",
+            self._client.wallet_address,
+        )
 
     def is_configured(self) -> bool:
         """Return True if the client is configured and ready."""
@@ -645,8 +916,9 @@ class AgentState:
             return None
         return (st.st_ino, st.st_mtime_ns, st.st_size)
 
-    def _record_credentials_fingerprint(self) -> None:
-        self._creds_fingerprint = self._credentials_fingerprint()
+    def _record_credentials_fingerprint(self, wrote: bool = False) -> None:
+        read = None if wrote else getattr(self, "_read_fingerprint", None)
+        self._creds_fingerprint = read or self._credentials_fingerprint()
 
     def _reload_if_credentials_replaced(self) -> None:
         recorded = self._creds_fingerprint
@@ -714,6 +986,8 @@ class AgentState:
             self._session_id = _uuid7()
             self._session_id_from_host = False
         self._last_activity = time.monotonic()
+        if not self._messages:  # messages left from before keep their time
+            self._last_turn_at = time.time()
         return self._session_id
 
     def end_session(self) -> None:
@@ -755,11 +1029,14 @@ class AgentState:
         self._last_processed_idx = 0
         self._turn_count = 0
         self._pending_extract_buffer = []
+        self._explicit_saves = []
         self._session_id = None
         self._session_id_from_host = False
         self._last_activity = 0.0
+        self._last_turn_at = 0.0
         self._extraction_deferred = False
         self._extraction_outage_streak = 0
+        self._extraction_cut_off_streak = 0
 
     def activate_conversation(self, external_id: Optional[str]) -> None:
         """Route the live per-conversation state to the slot for *external_id*.
@@ -792,7 +1069,7 @@ class AgentState:
             self._blank_live_slot()
             self._session_id = _session_id_from_host(external_id)
             self._session_id_from_host = True
-            self._last_activity = time.monotonic()
+            self.note_activity()
         self._active_conversation_key = external_id
 
     def stash_active_conversation(self) -> None:
@@ -872,10 +1149,13 @@ class AgentState:
         """True when the LIVE conversation has messages and its last turn was
         *idle_seconds* or more ago. Unlike ``should_roll_idle_session`` this
         covers host-derived session ids too: a gateway chat that Hermes never
-        ends still gets a Crystal per burst (#630). ``0`` disables."""
+        ends still gets a Crystal per burst (#630). ``0`` disables.
+
+        Time the machine slept counts: yesterday's messages must be saved with
+        yesterday's date, before today's first turn joins them."""
         if idle_seconds <= 0 or not self._messages or self._last_activity <= 0:
             return False
-        return (time.monotonic() - self._last_activity) >= idle_seconds
+        return _quiet_seconds(self._last_activity, self._last_turn_at) >= idle_seconds
 
     def find_idle_slots(self, idle_seconds: int) -> list[str]:
         """Keys of STASHED conversation slots idle past *idle_seconds* — the
@@ -883,16 +1163,15 @@ class AgentState:
 
         The live/active slot is never returned (it's the conversation currently
         being talked to). Returns ``[]`` when *idle_seconds* <= 0 (disabled) or a
-        slot's activity clock was never set. Uses ``time.monotonic()``.
+        slot's activity clock was never set. Time the machine slept counts.
         """
         self._ensure_slot_store()
         if idle_seconds <= 0:
             return []
-        now = time.monotonic()
         idle: list[str] = []
         for key, slot in self._session_slots.items():
             last = slot.get("_last_activity", 0.0) or 0.0
-            if last > 0 and (now - last) >= idle_seconds:
+            if last > 0 and _quiet_seconds(last, slot.get("_last_turn_at", 0.0) or 0.0) >= idle_seconds:
                 idle.append(key)
         return idle
 
@@ -931,6 +1210,16 @@ class AgentState:
     def note_activity(self) -> None:
         """Record that a turn just happened (feeds idle-timeout rollover)."""
         self._last_activity = time.monotonic()
+        self._last_turn_at = time.time()
+
+    def last_message_time(self) -> Optional[str]:
+        """When the last turn happened (ISO 8601 UTC), ``None`` when unknown.
+
+        An idle conversation is flushed on a later turn, maybe the next day, so
+        the flush time is not when its messages were said."""
+        if self._last_turn_at <= 0:
+            return None
+        return datetime.fromtimestamp(self._last_turn_at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     def should_roll_idle_session(self, idle_seconds: int) -> bool:
         """True when the active session has been idle past *idle_seconds*.
@@ -945,7 +1234,7 @@ class AgentState:
             return False
         if self._last_activity <= 0:
             return False
-        return (time.monotonic() - self._last_activity) >= idle_seconds
+        return _quiet_seconds(self._last_activity, self._last_turn_at) >= idle_seconds
 
     # Turn tracking
     def reset_turn_counter(self) -> None:
@@ -962,18 +1251,45 @@ class AgentState:
         return self._turn_count
 
     # Message buffer
-    def add_message(self, role: str, content: str) -> None:
-        """Add a message to the buffer."""
+    def add_message(self, role: str, content: str, groups: Optional[dict] = None) -> None:
+        """Add a message to the buffer. ``groups`` says from which allowed
+        groups it comes and when it was said (``chat_groups.may_use``); it
+        stays with the message, also in the queue."""
         if content:
-            self._messages.append({"role": role, "content": content})
+            self._messages.append({"role": role, "content": content, **({"groups": dict(groups)} if groups else {})})
+
+    def _drop_blocked_messages(self) -> bool:
+        """Forget the messages of a group that is not allowed any more. Every
+        reader of the buffer asks this first. False: the owner's list cannot be
+        read now, so nothing may be read and nothing is dropped."""
+        kept = screen(self._messages)
+        if kept is None:
+            return False
+        if len(kept) < len(self._messages):
+            logger.info(
+                "TotalReclaw: a group is no longer allowed; %d of its messages were dropped",
+                len(self._messages) - len(kept),
+            )
+            ids = {id(m) for m in kept}
+            self._last_processed_idx = sum(id(m) in ids for m in self._messages[:self._last_processed_idx])
+            self._messages[:] = kept
+            self._pending_extract_buffer = []
+        return True
+
+    def held_messages(self, unprocessed: bool = False) -> list[dict]:
+        """The messages that cannot be read now, for a caller that is about to
+        clear the buffer: it has to queue them. Usually empty."""
+        if self._drop_blocked_messages():
+            return []
+        return self._messages[self._last_processed_idx if unprocessed else 0:]
 
     def get_unprocessed_messages(self) -> list[dict]:
         """Return messages that haven't been processed for extraction."""
-        return self._messages[self._last_processed_idx:]
+        return self._messages[self._last_processed_idx:] if self._drop_blocked_messages() else []
 
     def has_unprocessed_messages(self) -> bool:
         """Return True if there are unprocessed messages."""
-        return self._last_processed_idx < len(self._messages)
+        return self._drop_blocked_messages() and self._last_processed_idx < len(self._messages)
 
     def mark_messages_processed(self) -> None:
         """Mark all current messages as processed."""
@@ -981,7 +1297,7 @@ class AgentState:
 
     def get_all_messages(self) -> list[dict]:
         """Return all messages from the session (processed + unprocessed)."""
-        return list(self._messages)
+        return list(self._messages) if self._drop_blocked_messages() else []
 
     def clear_messages(self) -> None:
         """Clear all messages and reset the processed index."""
@@ -989,6 +1305,7 @@ class AgentState:
         self._last_processed_idx = 0
         self._extraction_deferred = False
         self._extraction_outage_streak = 0
+        self._extraction_cut_off_streak = 0
 
     # ------------------------------------------------------------------
     # 2.4.4rc2 (F7) — pending-auto-extract buffer + suppression API.
@@ -1059,6 +1376,23 @@ class AgentState:
             if norm in other or other in norm:
                 return True
         return False
+
+    def mark_left_to_extraction(self, text: str) -> None:
+        """A save the user asked for was left to the extraction of this
+        message (#1098): its batch is not dropped as refused."""
+        norm = _normalize_for_dedup(text or "")
+        if not norm:
+            return
+        for entry in getattr(self, "_pending_extract_buffer", []):
+            other = entry["text_normalized"]
+            if other and (norm in other or other in norm):
+                saves = getattr(self, "_explicit_saves", [])
+                self._explicit_saves = [*saves, other][-20:]
+
+    def holds_explicit_save(self, content) -> bool:
+        """Is *content* a message a save the user asked for was left to?"""
+        saves = getattr(self, "_explicit_saves", None)
+        return bool(saves) and isinstance(content, str) and _normalize_for_dedup(content) in saves
 
     def increment_suppressed_writes(self) -> None:
         """Increment the suppressed-manual-writes counter (F7)."""

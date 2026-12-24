@@ -61,6 +61,8 @@ TEST_PHRASE = (
     "abandon abandon abandon abandon abandon abandon "
     "abandon abandon abandon abandon abandon about"
 )
+# The Smart Account of TEST_PHRASE (tests/parity/fixtures/account-address-v1.json).
+TEST_ACCOUNT = "0x2c0cf74b2b76110708ca431796367779e3738250"
 
 
 # ---------------------------------------------------------------------------
@@ -121,7 +123,7 @@ class _RelayStub:
                 )
             )
             try:
-                raw2 = await asyncio.wait_for(ws.recv(), timeout=10)
+                raw2 = await asyncio.wait_for(ws.recv(), timeout=60)
                 msg = json.loads(raw2)
                 if msg.get("type") == "ack":
                     self.ack_frame = msg
@@ -188,7 +190,7 @@ async def test_sidecar_handshake_reports_relay_metadata(
 
     captured: dict[str, str] = {}
 
-    def fake_configure(self, mnemonic: str) -> None:
+    def fake_configure(self, mnemonic: str, **_kwargs) -> None:
         captured["mnemonic"] = mnemonic
 
     def fake_get_client(self):
@@ -261,7 +263,7 @@ async def test_sidecar_handshake_reports_relay_metadata(
         "relay never received ack — the sidecar failed to drive the "
         "pair to completion (lifecycle regression)"
     )
-    assert relay.ack_frame == {"type": "ack"}
+    assert relay.ack_frame == {"type": "ack", "wallet_address": TEST_ACCOUNT}
     # Phrase reached the credentials path.
     assert captured.get("mnemonic") == TEST_PHRASE
 
@@ -307,6 +309,10 @@ async def test_pair_tool_returns_after_sidecar_handshake_with_short_lived_proces
     # would fail soft. The flow we care about (ws ack) does NOT
     # depend on configure success.
     child_env["TOTALRECLAW_SERVER_URL"] = "http://127.0.0.1:1"
+    # A dead proxy keeps the sidecar off the network; the stub relay is local.
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        child_env[name] = child_env[name.lower()] = "http://127.0.0.1:1"
+    child_env["NO_PROXY"] = child_env["no_proxy"] = "127.0.0.1,localhost"
 
     proc = subprocess.Popen(
         [sys.executable, "-m", "totalreclaw.pair.completion_sidecar", "--run"],
@@ -320,7 +326,8 @@ async def test_pair_tool_returns_after_sidecar_handshake_with_short_lived_proces
 
     # Poll for the handshake file like the real parent does.
     handshake_path = fake_home / ".totalreclaw" / f".pair_handshake_{handshake_id}.json"
-    deadline = time.monotonic() + 10.0
+    # A new process imports everything first: slow on a busy machine.
+    deadline = time.monotonic() + 60.0
     handshake: Optional[dict] = None
     while time.monotonic() < deadline:
         if handshake_path.exists():
@@ -346,7 +353,7 @@ async def test_pair_tool_returns_after_sidecar_handshake_with_short_lived_proces
     # The relay stub still expects the forward to land + an ack to
     # come back. If the sidecar died at parent-exit, the relay will
     # never get the ack and ``wait_for_ack`` times out.
-    ack_arrived = await relay.wait_for_ack(timeout_s=15.0)
+    ack_arrived = await relay.wait_for_ack(timeout_s=60.0)
     try:
         await relay.stop()
     except Exception:

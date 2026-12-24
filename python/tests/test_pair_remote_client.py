@@ -31,10 +31,7 @@ from totalreclaw.pair.remote_client import (
     open_remote_pair_session,
     resolve_paired_smart_account,
 )
-# Bound at import time — conftest's autouse fixture stubs the module attribute
-# so no test reaches the real RPC; the strict-helper tests below need the
-# original function (with httpx patched instead).
-from totalreclaw.client import derive_smart_account_address_strict as _strict_original
+from totalreclaw.client import derive_smart_account_address_strict
 
 
 TEST_PHRASE = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
@@ -211,6 +208,54 @@ async def test_await_phrase_upload_invalid_phrase_sends_nack():
         assert relay.nack_received.get("error") == "invalid_mnemonic"
     finally:
         await relay.stop()
+
+
+async def _upload(phrase: str):
+    """Send ``phrase`` through the default check; return (relay, handler calls)."""
+    relay = RelayStub(token="tok-926")
+    relay.set_phrase(phrase)
+    await relay.start()
+    received: list[str] = []
+
+    async def complete(value: str) -> dict:
+        received.append(value)
+        return {"state": "active"}
+
+    try:
+        session = await open_remote_pair_session(
+            relay_base_url=relay.url, pin="111111", client_id="gw-926"
+        )
+        try:
+            await await_phrase_upload(session, complete_pairing=complete)
+        except RuntimeError:
+            pass
+        await asyncio.sleep(0.1)
+    finally:
+        await relay.stop()
+    return relay, received
+
+
+@pytest.mark.asyncio
+async def test_a_wrong_checksum_is_nacked_before_the_handler():
+    """#926: core's check, not a word count."""
+    relay, received = await _upload(" ".join(["abandon"] * 12))
+    assert received == []
+    assert relay.nack_received.get("error") == "invalid_mnemonic"
+
+
+@pytest.mark.asyncio
+async def test_a_pasted_phrase_reaches_the_handler_in_standard_form():
+    words = "abandon " * 11 + "about"
+    relay, received = await _upload("\ufeff " + words.upper().replace(" ", "\u00a0\t") + " ")
+    assert received == [words]
+    assert relay.ack_received is not None
+
+
+@pytest.mark.asyncio
+async def test_a_15_word_phrase_is_accepted():
+    words = "abandon " * 14 + "address"
+    relay, received = await _upload(words)
+    assert received == [words]
 
 
 @pytest.mark.asyncio
@@ -426,50 +471,16 @@ async def test_completion_raising_cancels_resolver_and_nacks():
 
 
 @pytest.mark.asyncio
-async def test_default_call_site_resolver_is_stubbed_in_tests():
-    """Guards the conftest fixture: the shared resolver never hits the RPC."""
-    assert await resolve_paired_smart_account(TEST_PHRASE) is None
+async def test_default_call_site_resolver_computes_the_account():
+    assert await resolve_paired_smart_account(TEST_PHRASE) == (
+        "0x2c0cf74b2b76110708ca431796367779e3738250"
+    )
 
 
-class _FakeResp:
-    def __init__(self, payload):
-        self._payload = payload
-
-    def json(self):
-        return self._payload
-
-
-class _FakeAsyncClient:
-    answer: object = None
-
-    def __init__(self, *a, **k):
-        pass
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *exc):
-        return False
-
-    async def post(self, url, json):
-        if isinstance(self.answer, Exception):
-            raise self.answer
-        return _FakeResp(self.answer)
-
-
-@pytest.mark.parametrize(
-    "answer, expected",
-    [
-        ({"result": "0x" + "0" * 24 + SA[2:]}, SA.lower()),
-        ({"result": "0x"}, None),  # empty — the lenient helper would return the EOA
-        ({"error": {"code": -32000}}, None),
-        (ConnectionError("rpc unreachable"), None),
-    ],
-)
 @pytest.mark.asyncio
-async def test_strict_derivation_never_falls_back_to_eoa(monkeypatch, answer, expected):
-    import httpx
+async def test_strict_derivation_computes_the_account_or_nothing():
+    from totalreclaw.client import _get_eoa_address, smart_account_of_owner
 
-    monkeypatch.setattr(_FakeAsyncClient, "answer", answer)
-    monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
-    assert await _strict_original(TEST_PHRASE) == expected
+    expected = smart_account_of_owner(_get_eoa_address(TEST_PHRASE))
+    assert await derive_smart_account_address_strict(TEST_PHRASE) == expected
+    assert await derive_smart_account_address_strict("not a phrase") is None

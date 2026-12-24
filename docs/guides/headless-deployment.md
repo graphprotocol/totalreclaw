@@ -357,6 +357,10 @@ applies to all of them.
 
 ---
 
+`totalreclaw doctor` warns when the credentials file is plaintext. An agent with
+a shell or file tool can read it. A mounted secret is also readable by a process
+that runs as the same user.
+
 ## Hardening checklist
 
 - **Run as a dedicated unprivileged user.** Create a `hermes` user with no shell
@@ -430,6 +434,8 @@ are the strongest available posture for a headless host.
   encrypted-volume deep dive and TS-plugin-specific container patterns.
 - [hermes-setup.md](hermes-setup.md) — first-run setup and the host-specific
   launch command referenced by the `ExecStart` examples above.
+- [hermes-setup.md § Post-quantum TLS](hermes-setup.md#post-quantum-tls) —
+  which host OpenSSL gives a post-quantum connection to the relay.
 - [deployment.md](deployment.md) — the canonical relay runbook
   (staging↔production service map).
 - [self-hosted-deployment.md](self-hosted-deployment.md) — running your own

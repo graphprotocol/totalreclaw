@@ -372,9 +372,8 @@ class TestTools:
         assert result["configured"] is True
         assert result["generated"] is True
         assert len(result["recovery_phrase"].split()) == 12
-        # SA is resolved lazily; setup returns the EOA.
         assert result["eoa_address"].startswith("0x")
-        assert result["wallet_address_pending"] is True
+        assert result["wallet_address"] != result["eoa_address"].lower()
 
     def test_setup_success(self):
         from totalreclaw.hermes.tools import setup
@@ -387,7 +386,14 @@ class TestTools:
             result = json.loads(setup({"recovery_phrase": mnemonic}, state))
         assert result["configured"] is True
         assert result["eoa_address"].startswith("0x")
-        assert result["wallet_address_pending"] is True
+        # The Smart Account of the public "abandon ... about" test phrase.
+        assert result["wallet_address"] == client_account(mnemonic)
+
+
+def client_account(phrase: str) -> str:
+    from totalreclaw.client import _get_eoa_address, smart_account_of_owner
+
+    return smart_account_of_owner(_get_eoa_address(phrase))
 
 
 class TestHooks:
@@ -721,10 +727,11 @@ class TestRegister:
             f"expected {expected_tools} tools for version {__version__!r}, "
             f"got {ctx.register_tool.call_count}"
         )
-        assert ctx.register_hook.call_count == 6
+        assert ctx.register_hook.call_count == 8
         hook_names = [call.args[0] for call in ctx.register_hook.call_args_list]
         assert "on_session_finalize" in hook_names  # issue #101
         assert "on_session_reset" in hook_names  # issue #101
+        assert {"pre_tool_call", "post_tool_call"} <= set(hook_names)  # notes written in a group
 
         # Check tool names — every memory tool plus the new pair tool.
         tool_names = [call.kwargs["name"] for call in ctx.register_tool.call_args_list]

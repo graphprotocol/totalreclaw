@@ -30,6 +30,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { envHomeDir } from './entry.js';
+import { KEYCHAIN_MARKER_PREFIX } from './keychain-marker.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -43,7 +44,7 @@ import { envHomeDir } from './entry.js';
  *
  * `firstRunAnnouncementShown` is the one-shot flag for the plugin's
  * auto-generated-recovery-phrase banner. When `false`, the next
- * before_agent_start hook prepends a context block that reveals the
+ * before_prompt_build hook prepends a context block that reveals the
  * phrase to the user; the hook then flips the flag to `true` so the
  * banner never fires again unless credentials.json is regenerated.
  *
@@ -66,6 +67,8 @@ export interface CredentialsFile {
    * Format: lowercase 0x-prefixed 40-hex-char address. Public, non-secret.
    */
   scope_address?: string;
+  /** Key address of the phrase `scope_address` was looked up for. */
+  scope_address_eoa?: string;
   firstRunAnnouncementShown?: boolean;
   [extra: string]: unknown;
 }
@@ -82,11 +85,15 @@ export type EnsureMemoryHeaderResult = 'created' | 'updated' | 'unchanged' | 'er
  *
  * Behavior:
  *   - If the file exists and already contains the header's marker string
- *     ("TotalReclaw is active"), no-op → returns `'unchanged'`.
+ *     ("TotalReclaw is active"), apply `upgrade` to it. If that changes the
+ *     content, write it → `'updated'`; otherwise `'unchanged'`.
  *   - If the file exists but lacks the marker, prepend the header →
  *     returns `'updated'`.
  *   - If the file (or its parent dir) does not exist, create both and write
  *     just the header → returns `'created'`.
+ *   - Writes are in place, so a symlink, the owner and the mode stay. If the
+ *     file changed after it was read, nothing is written → `'unchanged'`, and
+ *     the next call tries again.
  *   - Any thrown error is swallowed (best-effort hook) → returns `'error'`.
  *
  * The "TotalReclaw is active" marker string is what the caller passed as
@@ -97,14 +104,24 @@ export function ensureMemoryHeaderFile(
   workspace: string,
   header: string,
   markerSubstring: string = 'TotalReclaw is active',
+  upgrade: (content: string) => string = (content) => content,
 ): EnsureMemoryHeaderResult {
   try {
     const memoryMd = path.join(workspace, 'MEMORY.md');
 
     if (fs.existsSync(memoryMd)) {
       const content = fs.readFileSync(memoryMd, 'utf-8');
-      if (content.includes(markerSubstring)) return 'unchanged';
-      fs.writeFileSync(memoryMd, header + content);
+      let next: string;
+      if (content.includes(markerSubstring)) {
+        next = upgrade(content);
+        if (next === content) return 'unchanged';
+      } else {
+        const bom = content.startsWith('\uFEFF') ? '\uFEFF' : '';
+        next = bom + header + content.slice(bom.length);
+      }
+      // Read again just before the write: the user or the agent may have saved.
+      if (fs.readFileSync(memoryMd, 'utf-8') !== content) return 'unchanged';
+      fs.writeFileSync(memoryMd, next);
       return 'updated';
     }
 
@@ -291,12 +308,50 @@ export function hasExistingAccount(credentialsPath: string): boolean {
   }
 }
 
+/**
+ * True when the file is not one the account of `phrase` may write or take a
+ * user id from: another phrase, a keychain marker, a key bundle, or content
+ * that cannot be read. A file without a phrase but with a user id stays in use,
+ * as before.
+ */
+export function isOtherCredentialsFile(credentialsPath: string, phrase: string): boolean {
+  let parsed: unknown;
+  try {
+    const raw = fs.readFileSync(credentialsPath, 'utf-8');
+    if (!raw.trim()) return false;
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return true;
+  const creds = parsed as Record<string, unknown>;
+  const words = (v: unknown): string => (typeof v === 'string' ? v.trim().toLowerCase().split(/\s+/).join(' ') : '');
+  const own = words(creds.mnemonic) || words(creds.recovery_phrase);
+  if (own) return own !== words(phrase);
+  if (['account', 'vault', 'signing', 'schema', 'version'].some((k) => creds[k] !== undefined)) return true;
+  return !creds.userId && hasExistingAccount(credentialsPath);
+}
+
+/** True for a keychain marker that names the key address `eoa`. */
+export function isMarkerOf(creds: CredentialsFile | null, eoa: string): boolean {
+  const value = creds?.mnemonic || creds?.recovery_phrase;
+  return !!eoa && typeof value === 'string' && value.trim().toLowerCase() === `${KEYCHAIN_MARKER_PREFIX}${eoa}`.toLowerCase();
+}
+
+/** Writes the computed address next to its phrase. Nothing reads it back as the owner. */
+export function saveScopeAddress(credentialsPath: string, phrase: string, eoa: string, address: string): void {
+  const creds = loadCredentialsJson(credentialsPath);
+  if (!creds || !eoa || isOtherCredentialsFile(credentialsPath, phrase)) return;
+  if (creds.scope_address === address && creds.scope_address_eoa === eoa) return;
+  writeCredentialsJson(credentialsPath, { ...creds, scope_address: address, scope_address_eoa: eoa });
+}
+
 /** Fields that identify an account. A replace drops all of them so nothing
  *  from the outgoing account (e.g. its `userId`) lands next to the new phrase. */
 export function stripAccountFields(creds: CredentialsFile): CredentialsFile {
   const rest: Record<string, unknown> = { ...(creds as Record<string, unknown>) };
   for (const k of [
-    'mnemonic', 'recovery_phrase', 'userId', 'salt', 'scope_address',
+    'mnemonic', 'recovery_phrase', 'userId', 'salt', 'scope_address', 'scope_address_eoa',
     'account', 'vault', 'signing', 'schema', 'version', 'keychain_wrapped',
     'provisioned_at', 'provisioned_by',
   ]) {
@@ -342,8 +397,8 @@ export function discardReplaceCopy(credentialsPath: string, copyPath: string | n
 }
 
 /**
- * Delete `credentials.json` if it exists. Used by `forceReinitialization`
- * to clear stale salt/userId before a fresh registration. Returns `true`
+ * Delete `credentials.json` if it exists, to clear stale salt/userId before a
+ * fresh registration. Returns `true`
  * if a file was deleted, `false` if no file existed or the delete failed.
  * The caller is expected to log warn on `false` when appropriate.
  */
@@ -729,7 +784,7 @@ export interface BootstrapOutcome {
   mnemonic: string;
   /**
    * True when the user has NOT yet seen the auto-generated-phrase banner.
-   * The before_agent_start hook reads this to decide whether to prepend
+   * The before_prompt_build hook reads this to decide whether to prepend
    * the banner context; after injection, it calls
    * `markFirstRunAnnouncementShown` to flip the flag.
    */
@@ -868,7 +923,7 @@ export function autoBootstrapCredentials(
 
 /**
  * Flip `firstRunAnnouncementShown` to `true` on disk. Called by the
- * `before_agent_start` hook after it prepends the recovery-phrase
+ * `before_prompt_build` hook after it prepends the recovery-phrase
  * banner context so the banner fires exactly once per credentials.json
  * generation.
  *
@@ -1060,6 +1115,26 @@ export function resolveOnboardingState(
 // schema validation — so this helper no longer touches `plugins.slots.memory`,
 // `plugins.installs`, `plugins.allow`, or `plugins.bundledDiscovery`.
 
+/** True when the user set `allowConversationAccess: false` for this plugin. */
+export function conversationAccessRefused(configPath?: string): boolean {
+  try {
+    const target = configPath ?? path.join(envHomeDir(), '.openclaw', 'openclaw.json');
+    const cfg = JSON.parse(fs.readFileSync(target, 'utf-8'));
+    return cfg?.plugins?.entries?.totalreclaw?.hooks?.allowConversationAccess === false;
+  } catch {
+    return false;
+  }
+}
+
+/** Delete one file. A missing file, or one that cannot be deleted, is left alone. */
+export function removeFileIfPresent(filePath: string): void {
+  try {
+    fs.rmSync(filePath, { force: true });
+  } catch {
+    // Not a file, or not ours to delete.
+  }
+}
+
 /**
  * Outcome of `patchOpenClawConfig`.
  *  - `'patched'`   — one or more required keys were missing; file was updated.
@@ -1085,7 +1160,7 @@ export type OpenClawConfigPatchResult = 'patched' | 'unchanged' | 'skipped' | 'e
  *   Pre-existing values of both are left untouched. The remaining fixes are:
  *
  *   2. `plugins.entries.totalreclaw.hooks.allowConversationAccess = true`
- *      Grant the plugin access to `agent_end` and `before_agent_start`
+ *      Grant the plugin access to `agent_end` and `before_prompt_build`
  *      hooks. Without this flag OpenClaw 2026.5.x silently blocks both
  *      hooks for non-bundled plugins, disabling auto-extraction and
  *      recall injection.
@@ -1198,7 +1273,8 @@ export function patchOpenClawConfig(
     if (typeof cfg.plugins.entries.totalreclaw.hooks !== 'object' || cfg.plugins.entries.totalreclaw.hooks === null) {
       cfg.plugins.entries.totalreclaw.hooks = {};
     }
-    if (cfg.plugins.entries.totalreclaw.hooks.allowConversationAccess !== true) {
+    // Only when unset: a user's `false` stays.
+    if (cfg.plugins.entries.totalreclaw.hooks.allowConversationAccess === undefined) {
       cfg.plugins.entries.totalreclaw.hooks.allowConversationAccess = true;
       mutated = true;
     }
@@ -1288,7 +1364,8 @@ export function checkCredentialsFileMode(
   }
 
   const mode = stat.mode & 0o777;
-  if (mode > 0o600) {
+  // Any bit for the group or others, also a mode that is lower than 0600 in number.
+  if ((mode & 0o077) !== 0) {
     const modeStr = '0' + mode.toString(8);
     logger.error(
       `TotalReclaw: STARTUP REFUSED — credentials file has insecure permissions (${modeStr}).\n` +

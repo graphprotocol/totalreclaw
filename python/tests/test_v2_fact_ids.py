@@ -77,6 +77,7 @@ def make_client(edge, tmp_path, monkeypatch) -> TotalReclaw:
     monkeypatch.setattr(operations, "build_and_send_userop", edge.send)
     monkeypatch.setattr(operations, "build_and_send_userop_batch", edge.send_batch)
     monkeypatch.setattr(retype_setscope, "build_and_send_userop_batch", edge.send_batch)
+    monkeypatch.setattr("totalreclaw.forget_op.build_and_send_userop_batch", edge.send_batch)
     monkeypatch.setattr("totalreclaw.embedding.get_embedding", fake_embedding)
     monkeypatch.setattr(operations, "get_embedding", fake_embedding)
     monkeypatch.setattr(retype_setscope, "get_embedding", fake_embedding)
@@ -726,6 +727,7 @@ def rec_dir(tmp_path, monkeypatch):
     from totalreclaw.crystals import recrystallize as rec
 
     monkeypatch.setattr(rec, "RECRYSTALLIZE_STATE_DIR", tmp_path / "rec")
+    monkeypatch.setattr(rec, "_EXECUTE_ENABLED", True)  # switched off (#1068)
     return rec
 
 
@@ -936,15 +938,20 @@ async def test_a_core_without_the_functions_writes_nothing(edge, client, monkeyp
 
 
 def test_the_core_floor_carries_the_functions():
-    """2.8.0rc1 lacks the fact-id functions and rc2 lacks the stop-word fix: the floor is rc3."""
+    """2.8.0rc1 lacks the fact-id functions, rc2 the stop-word fix and 2.8.0 the
+    sealed local files (#945), 2.9.0rc1-rc3 the ranking fix (#1069) and rc4 the
+    computed account address: the floor is 2.9.0rc5."""
     from packaging.requirements import Requirement
 
     text = (Path(__file__).parents[1] / "pyproject.toml").read_text()
     req = Requirement(re.search(r'"(totalreclaw-core[^"]*)"', text).group(1))
     assert not req.specifier.contains("2.8.0rc1", prereleases=True)
     assert not req.specifier.contains("2.8.0rc2", prereleases=True)
-    assert req.specifier.contains("2.8.0rc3", prereleases=True)
-    assert req.specifier.contains("2.8.0")
+    assert not req.specifier.contains("2.8.0")
+    assert not req.specifier.contains("2.9.0rc3", prereleases=True)
+    assert not req.specifier.contains("2.9.0rc4", prereleases=True)
+    assert req.specifier.contains("2.9.0rc5", prereleases=True)
+    assert req.specifier.contains("2.9.0")
 
 
 # -- review of #874: polling cost, batch confirm, forget ledger, Crystal ------

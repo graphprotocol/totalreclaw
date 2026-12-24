@@ -27,7 +27,8 @@
  *     stack, which this module intentionally avoids.
  *
  * Architectural constraints:
- *   - No network. No `process.env` reads. No outbound markers in comments
+ *   - No network. The only `process.env` read is the OpenClaw shell marker
+ *     that `onboard` checks (see `atOwnTerminal`). No outbound markers in comments
  *     — see skill/scripts/check-scanner.mjs. The module imports nothing
  *     that contains a network surface.
  *   - Minimal deps. Uses `@scure/bip39` (already a transitive dep via
@@ -73,9 +74,8 @@ import {
 export const PHRASE_PRINT_DEPRECATION_WARNING =
   '\nDEPRECATION (issue #95): the interactive `openclaw totalreclaw onboard` flow\n' +
   '  prints your recovery phrase to this terminal. This is being removed in the\n' +
-  '  next release candidate. For agent / scripted invocation, use:\n' +
-  '    openclaw totalreclaw onboard --pair-only\n' +
-  '  which emits ONLY {pair_url, pin} JSON and routes the phrase through the\n' +
+  '  next release candidate. An agent must not run it: it uses the gateway route\n' +
+  '  /plugin/totalreclaw/pair/init, which routes the phrase through the\n' +
   '  browser flow (never on stdout).\n\n';
 
 export const COPY = {
@@ -152,7 +152,8 @@ export const COPY = {
   statusHeader: 'TotalReclaw status\n',
   statusFresh:
     '  onboarding: not complete\n' +
-    '  next step:  run `openclaw totalreclaw onboard` on this machine\n' +
+    '  next step:  run `openclaw totalreclaw onboard` on this machine, or\n' +
+    '              `openclaw totalreclaw pair` to finish in a browser\n' +
     '  note:       your recovery phrase will be shown on the terminal, never in chat.\n',
   statusActive:
     '  onboarding: complete\n' +
@@ -204,24 +205,31 @@ export interface WizardDeps {
 // ---------------------------------------------------------------------------
 
 /**
- * Build a WizardIo backed by `process.stdin` / `process.stdout`. Hidden
+ * Build a WizardIo backed by a terminal (stdin / stdout). Hidden
  * input (for the import path) is implemented via direct raw-mode manipulation
  * of the TTY, which is the standard node technique when no prompter library
  * is available. Falls back to non-hidden input if the process is not
  * attached to a TTY (e.g. CI / piped stdin) — the caller's responsibility
  * to decide whether that is OK.
  */
-export function buildDefaultIo(): WizardIo {
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  const stdout = process.stdout;
+export function buildDefaultIo(
+  stdin: NodeJS.ReadStream = process.stdin,
+  stdout: NodeJS.WriteStream = process.stdout,
+): WizardIo {
   const stderr = process.stderr;
 
   async function ask(question: string): Promise<string> {
-    return (await rl.question(question)).trim();
+    // One interface per question: an open one echoes what the hidden prompt
+    // reads, and keeps it for the next question.
+    const rl = readline.createInterface({ input: stdin, output: stdout });
+    try {
+      return (await rl.question(question)).trim();
+    } finally {
+      rl.close();
+    }
   }
 
   async function askHidden(question: string): Promise<string> {
-    const stdin = process.stdin;
     const isTTY = (stdin as NodeJS.ReadStream & { isTTY?: boolean }).isTTY === true;
     if (!isTTY || typeof stdin.setRawMode !== 'function') {
       // No TTY — fall back to visible input with a note. Safer than refusing.
@@ -273,7 +281,7 @@ export function buildDefaultIo(): WizardIo {
     stderr,
     ask,
     askHidden,
-    close: () => rl.close(),
+    close: () => {},
   };
 }
 
@@ -411,8 +419,8 @@ export async function runOnboardingWizard(deps: WizardDeps): Promise<WizardResul
   } else if (choiceRaw === '3' || choiceRaw.toLowerCase() === 'skip') {
     choice = 'skip';
   } else {
-    io.stderr.write(`\nUnrecognised choice "${choiceRaw}". Aborting.\n`);
-    return { choice: 'skip', error: `invalid-choice:${choiceRaw}` };
+    io.stderr.write('\nInvalid choice. Aborting.\n');
+    return { choice: 'skip', error: 'invalid-choice' };
   }
 
   if (choice === 'skip') {
@@ -535,13 +543,6 @@ export interface NonInteractiveOnboardInputs {
   /** Required for mode=restore. 12 or 24 BIP-39 words. */
   phrase?: string;
   /**
-   * If true, the JSON payload includes the plaintext phrase. Default
-   * false — the agent-driven flow returns only the derived scope address
-   * and the user is directed to `~/.totalreclaw/credentials.json` for
-   * their phrase. Explicitly opt-in via `--emit-phrase` in the CLI.
-   */
-  emitPhrase?: boolean;
-  /**
    * Function that derives the scope/Smart Account address from a
    * mnemonic. Supplied by `index.ts` so this module doesn't pull the
    * viem / onnxruntime stack into its import graph.
@@ -558,8 +559,6 @@ export interface NonInteractiveOnboardInputs {
 export interface NonInteractiveOnboardResult {
   ok: boolean;
   action: 'generate' | 'restore';
-  /** Only present when ok=true and mode=generate and emitPhrase=true. */
-  mnemonic?: string;
   /** Derived scope address, when deriveScopeAddress is provided. */
   scope_address?: string;
   /** Path where the credentials file was written. */
@@ -576,7 +575,8 @@ export interface NonInteractiveOnboardResult {
  * CLI can render a clear JSON error.
  *
  * Security:
- *   - Never writes the phrase to stdout unless `emitPhrase === true`.
+ *   - The result never holds the phrase; the user reads it in
+ *     credentials.json (#984).
  *   - Writes credentials.json with mode 0600 via `writeCredentialsJson`.
  *   - Does NOT prompt the user. Does NOT call readline.
  */
@@ -666,9 +666,22 @@ export async function runNonInteractiveOnboard(
     credentials_path: inputs.credentialsPath,
   };
   if (scopeAddress) onboardResult.scope_address = scopeAddress;
-  if (inputs.emitPhrase) onboardResult.mnemonic = mnemonic;
   void state; // Touch for clarity — state is persisted via writeCredsAndState.
   return onboardResult;
+}
+
+/**
+ * True when a person runs the command in their own terminal. OpenClaw marks
+ * the shells of its exec tool, its TUI and its ACP client with OPENCLAW_SHELL,
+ * also one that has a terminal. Not every shell an agent can reach has the
+ * marker, so this is a second layer, not a barrier.
+ */
+export function atOwnTerminal(
+  env: NodeJS.ProcessEnv,
+  stdin: { isTTY?: boolean },
+  stdout: { isTTY?: boolean },
+): boolean {
+  return env.OPENCLAW_SHELL === undefined && stdin.isTTY === true && stdout.isTTY === true;
 }
 
 // ---------------------------------------------------------------------------
@@ -689,9 +702,6 @@ export async function runNonInteractiveOnboard(
  *   --mode <generate|restore>
  *                          Skip the menu prompt.
  *   --phrase <12-or-24>    Required for --mode restore. `-` reads stdin.
- *   --emit-phrase          Include the plaintext phrase in the JSON payload
- *                          (NOT recommended — the phrase lives in
- *                          credentials.json; prefer reading it there).
  *
  * 3.3.1-rc.18 — `onboard` accepts:
  *   --pair-only            Phrase-safe agent-shell flag (issue #95).
@@ -728,13 +738,12 @@ export function registerOnboardingCli(
     .description('TotalReclaw encrypted memory — secure onboarding + status');
 
   tr.command('onboard')
-    .description('Interactive onboarding: generate or import a recovery phrase (runs locally, no LLM). For agent-driven setup prefer --pair-only.')
+    .description('Interactive onboarding: generate or import a recovery phrase (for your own terminal, no LLM). An agent uses the gateway route /plugin/totalreclaw/pair/init instead.')
     .option('--non-interactive', 'Exit non-zero if any input would be prompted for (agent-driven use)')
     .option('--json', 'Emit the result as a structured JSON payload. Only valid with --non-interactive.')
     .option('--mode <mode>', 'generate | restore — skip the menu prompt')
     .option('--phrase <phrase>', 'Recovery phrase for --mode restore. `-` reads from stdin.')
-    .option('--emit-phrase', 'Include the plaintext phrase in the JSON payload (not recommended). Default: false.')
-    .option('--pair-only', 'Phrase-safe agent-invocation mode (issue #95). Emits ONLY {v,pair_url,pin,expires_at_ms} JSON to stdout via the pair flow. Phrase never touches stdout/stderr/logger. RECOMMENDED for any agent or scripted invocation.')
+    .option('--pair-only', 'Phrase-safe agent-invocation mode (issue #95). Emits ONLY {v,pair_url,pin,expires_at_ms} JSON to stdout via the pair flow. Phrase never touches stdout/stderr/logger. An agent uses the gateway route /plugin/totalreclaw/pair/init instead: this command can be stopped before pairing ends.')
     .action(async (...actionArgs: unknown[]) => {
       // commander: (options, cmd)
       const cliOpts = (actionArgs[0] ?? {}) as {
@@ -742,7 +751,6 @@ export function registerOnboardingCli(
         json?: boolean;
         mode?: string;
         phrase?: string;
-        emitPhrase?: boolean;
         pairOnly?: boolean;
       };
 
@@ -769,7 +777,7 @@ export function registerOnboardingCli(
         if (!opts.pairSessionsPath || !opts.renderPairingUrl) {
           process.stderr.write(
             '--pair-only is unavailable: this OpenClaw build did not wire the pair flow into the onboard CLI. ' +
-              'Use `openclaw totalreclaw pair generate --url-pin-only` instead.\n',
+              'Use the gateway route /plugin/totalreclaw/pair/init, or run `openclaw totalreclaw pair` in your own terminal.\n',
           );
           process.exit(1);
         }
@@ -840,29 +848,13 @@ export function registerOnboardingCli(
           statePath: opts.statePath,
           mode,
           phrase,
-          emitPhrase: cliOpts.emitPhrase === true,
           deriveScopeAddress: opts.deriveScopeAddress,
         });
 
         if (cliOpts.json) {
-          // 3.3.1-rc.18 (issue #95) — emit deprecation on stderr when
-          // the JSON payload is about to include the plaintext phrase.
-          // stderr is intentional: stdout must remain a single
-          // machine-parseable JSON line.
-          if (cliOpts.emitPhrase && onboardResult.ok && onboardResult.mnemonic) {
-            process.stderr.write(PHRASE_PRINT_DEPRECATION_WARNING);
-          }
           process.stdout.write(JSON.stringify(onboardResult) + '\n');
         } else {
           if (onboardResult.ok) {
-            if (onboardResult.mnemonic) {
-              process.stderr.write(PHRASE_PRINT_DEPRECATION_WARNING);
-              process.stderr.write(
-                'WARNING: --emit-phrase was set. The plaintext recovery phrase was returned.\n' +
-                  'For agent-driven flows, prefer reading ~/.totalreclaw/credentials.json directly ' +
-                  'in the user\'s terminal instead of echoing the phrase.\n',
-              );
-            }
             process.stdout.write(
               `onboarding: ok  action=${onboardResult.action}  ` +
                 (onboardResult.scope_address ? `scope_address=${onboardResult.scope_address}  ` : '') +
@@ -882,7 +874,23 @@ export function registerOnboardingCli(
         process.exit(1);
       }
 
-      // Interactive path — original 3.2.0 behaviour preserved in full.
+      // The wizard prints the phrase, so it runs only in the user's own
+      // terminal: never to a pipe, a file or the agent's shell (#984).
+      if (!atOwnTerminal(process.env, process.stdin, process.stdout)) {
+        const cause =
+          process.env.OPENCLAW_SHELL === undefined
+            ? 'input or output is not a terminal here'
+            : 'OpenClaw started this terminal';
+        process.stderr.write(
+          `onboard stops: ${cause}, and nothing was changed. ` +
+            'Run it in your own terminal, one that you opened yourself, ' +
+            'or run `openclaw totalreclaw pair` and finish in a browser. ' +
+            'An agent uses the gateway route /plugin/totalreclaw/pair/init instead.\n',
+        );
+        process.exit(1);
+      }
+
+      // Interactive path.
       const io = buildDefaultIo();
       try {
         const wizardResult = await runOnboardingWizard({

@@ -63,7 +63,7 @@ A future-facing intent — something you are going to do.
 
 - "I'll ship v2 on Friday."
 - "I'm going to start training for a marathon next month."
-- "I'll call the dentist tomorrow."
+- "I'll call the dentist tomorrow." (In Hermes, automatic extraction saves the calendar date, not "tomorrow".)
 
 A `commitment` about an event that already happened becomes an `episode` (see below).
 
@@ -170,7 +170,56 @@ The agent calls `totalreclaw_set_scope`.
 
 Say: *"forget what I said about the old project"* or *"delete my diet notes from last week"*.
 
-The agent calls `totalreclaw_forget`. On the managed service this writes a tombstone on-chain; on self-hosted it deletes the row.
+The agent calls `totalreclaw_forget` with the memory's id. What happens depends on the client.
+
+**MCP server (managed service), from the first release that needs the next `@totalreclaw/core` version.** One forget removes more than one row:
+
+- the memory itself and exact copies of it;
+- the sentences about it in session summaries (the rest of each summary is kept);
+- everything is sent as one on-chain operation, which can use up to 15 writes of your monthly allowance. The result says how many.
+
+The result also says whether the forget is complete. It is not complete when another memory still mentions the fact (for example a sentence that holds it next to other things), when a session summary may speak of it in other words (at most 3 are listed; one can be about something else, and none is changed), when a session summary had the fact as its title (the title is removed, the rest is kept and shown to you), or when some memory could not be read. The agent then tells you, and can forget that one too or save it again without that part. A pinned memory is never changed without your yes. After a forget, the server does not store that fact again without asking you. A sentence that says it is no longer true ("I no longer live at …") still repeats it, so the automatic capture can leave that out too; the list of what you forgot is saved encrypted on your computer, so it stays after a restart. Hermes on the same computer uses it too, and so does the OpenClaw plugin when it uses the same folder. If the list cannot be read, memories are still saved: a save you ask for says that it was not checked against all of it, and the automatic capture only writes a log line.
+
+**Other clients.** A forget writes one tombstone on-chain for one memory.
+
+**What a forget cannot do:**
+
+- The blockchain keeps the encrypted copy and its search tags, and some of its words may still be recoverable.
+- The current chat, your agent's transcripts and its memory files (`USER.md`, `MEMORY.md`) are outside the vault.
+- Another device that is running can write the content again.
+- The check compares words. Similar words can match by mistake, it works for English only, and in a language written without spaces between words a forget is never reported as complete.
+
+Self-hosted mode does not work at present: `@totalreclaw/client`, used by the MCP server, and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).
+
+#### What a forget removes on Hermes
+
+A forget reads your whole vault once and, in one step that happens completely or not at all:
+
+- removes the memory you named, and exact copies of it;
+- cleans session summaries: the sentences, list items and names that state it are removed, and the rest of the summary stays;
+- remembers that you asked, so that later conversations and imports on this machine do not store it again.
+
+Then the agent tells you the result. "Removed from your memories" means that no memory it could read still states it. Otherwise it says what is left:
+
+- **Some other memories still mention it.** For example a memory that holds this fact and two other things, or a copy you pinned. The agent reads them, saves them again without that part, or asks you. Forgetting the same memory again continues where it stopped.
+- **Some memories could not be checked.** A memory could not be decrypted, or the forgotten text is in a language written without spaces between words.
+- **Nothing was removed.** Your vault could not be read, or your monthly allowance is used up. Try again later.
+
+It also shows the sentences it removed from summaries. If one of them holds something that is still true, ask the agent to save it again. A pinned memory is only forgotten after you say yes.
+
+Forgetting a session summary removes that summary only. The facts from that session stay.
+
+Each memory removed or cleaned uses one unit of your monthly allowance, up to 15 in one forget.
+
+#### What a forget cannot do
+
+- An encrypted copy stays on the public blockchain, and some of its words may still be recoverable. See [SECURITY.md](../SECURITY.md).
+- It does not change the current chat, the transcripts your agent keeps, or its own memory files (`USER.md`, `MEMORY.md`).
+- Another device or program that is running can write the content again: the list of what you forgot is kept on this machine.
+- It compares words of three or more letters. The same thing in other words ("vegetarian" / "avoids meat") is not found automatically, and similar words can match by mistake.
+- In a language written without spaces between words, a fact inside a longer sentence is not found. Such a forget is never reported as complete.
+- One long sentence that holds two statements is not split, so it can be missed.
+- Something that exists only inside a memory with several topics cannot be forgotten by itself: the agent saves that memory again without it.
 
 ---
 

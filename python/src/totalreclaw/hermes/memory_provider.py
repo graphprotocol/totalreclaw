@@ -67,7 +67,13 @@ import queue
 import threading
 import time
 import uuid
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
+import weakref
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
+
+from . import chat_gate, group_notes
+from ..chat_groups import may_use
+from ..phrase_account import refused_phrase_of
 
 if TYPE_CHECKING:
     from .state import PluginState
@@ -221,6 +227,51 @@ def _same_fact(old: str, new: str) -> bool:
     return difflib.SequenceMatcher(None, a, b).ratio() >= SAME_FACT_RATIO
 
 
+#: Passes that may find a fact the vault cannot return by id before the mirror
+#: stops trying to forget it (#886).
+MIRROR_NOT_FOUND_LIMIT = 5
+_NOT_FOUND: "weakref.WeakKeyDictionary[Any, Dict[str, int]]" = weakref.WeakKeyDictionary()
+_NOT_FOUND_LOCK = threading.Lock()
+#: Ids counted per client; the oldest is dropped first.
+_NOT_FOUND_MAX = 100
+
+
+def _count_not_found(client: Any, fact_id: str) -> int:
+    """One more pass in which the vault did not return ``fact_id``. The count
+    stays at or above the limit, so a given-up id stays given up. 0 when there
+    is no client to count for."""
+    try:
+        with _NOT_FOUND_LOCK:
+            tries = _NOT_FOUND.setdefault(client, {})
+            tries[fact_id] = tries.get(fact_id, 0) + 1
+            if len(tries) > _NOT_FOUND_MAX:
+                del tries[next(iter(tries))]
+            return tries.get(fact_id, 0)
+    except TypeError:
+        return 0
+
+
+def _clear_not_found(client: Any, fact_id: str) -> None:
+    try:
+        with _NOT_FOUND_LOCK:
+            _NOT_FOUND.get(client, {}).pop(fact_id, None)
+    except TypeError:
+        pass
+
+
+def _recent_writes(client: Any) -> List[Any]:
+    """Facts this process wrote moments ago, in the shape of recall results:
+    the subgraph may not list them yet (#886). Without their embedding: a
+    recent write is newer than the old entry, so only the same text may match
+    it, never a similar one."""
+    from totalreclaw.write_gate import ledger_for
+
+    return [
+        SimpleNamespace(id=e["id"], text=e.get("text") or "", embedding=None)
+        for e in ledger_for(client).candidates()
+    ]
+
+
 def _find_mirrored_facts(
     state: "PluginState", text: str, exclude_text: Optional[str] = None,
 ) -> List[str]:
@@ -244,10 +295,10 @@ def _find_mirrored_facts(
     a second copy (internal#803).
     """
     from totalreclaw.agent.loop_runner import run_sync
-    from totalreclaw.agent.state import _normalize_for_dedup
+    from totalreclaw.write_gate import normalize_fact_text
 
     client = state.get_client()
-    wanted = _normalize_for_dedup(text)
+    wanted = normalize_fact_text(text)
     if not client or not wanted:
         return []
 
@@ -257,7 +308,7 @@ def _find_mirrored_facts(
 
         embedding = get_embedding(text)
     except Exception as exc:
-        logger.debug("memory mirror: embed failed: %s", exc)
+        logger.debug("memory mirror: embed failed: %s", type(exc).__name__)
 
     results = run_sync(
         client.recall(
@@ -268,11 +319,14 @@ def _find_mirrored_facts(
         )
     )
 
-    if exclude_text:
-        skip = _normalize_for_dedup(exclude_text)
-        results = [r for r in results if _normalize_for_dedup(r.text or "") != skip]
+    seen = {r.id for r in results}
+    results = list(results) + [r for r in _recent_writes(client) if r.id not in seen]
 
-    exact = [r.id for r in results if _normalize_for_dedup(r.text or "") == wanted]
+    if exclude_text:
+        skip = normalize_fact_text(exclude_text)
+        results = [r for r in results if normalize_fact_text(r.text or "") != skip]
+
+    exact = [r.id for r in results if normalize_fact_text(r.text or "") == wanted]
     if exact:
         if len(exact) > _MIRROR_MAX_FORGETS:
             logger.warning(
@@ -295,9 +349,14 @@ def _find_mirrored_facts(
     return []
 
 
+#: ``_mirror_remember``: the new entry is never stored (it restates a forgotten
+#: memory, or it is blocked), so the old one stays and there is nothing to retry.
+KEEP_OLD = "keep_old"
+
+
 def _mirror_remember(
     state: "PluginState", args: Dict[str, Any], exclude_ids: Optional[List[str]] = None,
-) -> bool:
+) -> Any:
     """Store a mirrored entry through ``tools.remember``. False on error.
 
     The store-time gate runs in ``exact_only`` mode: an entry already in the
@@ -307,12 +366,18 @@ def _mirror_remember(
     ("lives in Porto" vs "lives in Lisbon") must not be dropped.
     ``exclude_ids`` are facts this entry replaces (they are forgotten next).
 
+    With ``exclude_ids`` only two results count as stored: the write landed, or
+    the vault shows the same text as an active fact. A forgotten match, or a
+    line blocked for good (sensitive text, agent self-directive), returns
+    :data:`KEEP_OLD`.
+
     Only a write that is in the vault counts as stored: a result the F7
     pending-duplicate check suppressed, an agent-self-directive or PII block,
     an unconfirmed write and any other not-stored shape return False, so a
     replace keeps the old fact and a reconcile pass retries (internal#803).
-    "Already stored" and "forgotten" are terminal and count as stored: the
-    text is in the vault, or the user deleted it on purpose.
+    Without ``exclude_ids``, "already stored" and "forgotten" are terminal and
+    count as stored: the text is in the vault, or the user deleted it on
+    purpose.
     """
     from .tools import remember as _remember, mirror_write_outcome
     from totalreclaw.agent.loop_runner import run_sync
@@ -325,13 +390,39 @@ def _mirror_remember(
         logger.warning("memory mirror: remember failed: %s", result["error"])
         return False
     outcome = mirror_write_outcome(result)
-    if outcome is False or (outcome == "skipped" and result.get("blocked") and exclude_ids):
-        # Not stored (or blocked for good): a replace keeps its old fact.
+    if outcome == "skipped" and result.get("blocked") and exclude_ids:
+        logger.info(
+            "memory mirror: the new entry is blocked (%s); kept %s",
+            result["blocked"], ", ".join(exclude_ids),
+        )
+        return KEEP_OLD
+    if outcome is False:
+        # Not stored: a replace keeps its old fact.
         logger.info(
             "memory mirror: remember not stored (%s); keeping the old entry",
             result.get("suppressed") or result.get("blocked")
             or ("unconfirmed" if result.get("unconfirmed") else "other"),
         )
+        return False
+    if not exclude_ids or result.get("stored") is True:
+        return True
+    if result.get("skipped") == "forgotten":
+        logger.info(
+            "memory mirror: the new entry matches a forgotten memory; kept %s",
+            ", ".join(exclude_ids),
+        )
+        return KEEP_OLD
+    # "Already stored" may be a recent write that has not landed. Before a
+    # replace removes the old fact, the vault must show the new one (#887).
+    active = False
+    if result.get("already_stored") and result.get("fact_id"):
+        try:
+            client = state.get_client()
+            active = run_sync(client.get_fact_state(result["fact_id"])).get("active")
+        except Exception as exc:
+            logger.debug("memory mirror: new-entry lookup failed (%s)", type(exc).__name__)
+    if not active:
+        logger.info("memory mirror: new entry not confirmed yet; keeping the old entry")
         return False
     return True
 
@@ -351,23 +442,36 @@ def _mirror_remember_many(state: "PluginState", texts: List[str]) -> List[Any]:
         return [False] * len(texts)
 
 
-def _mirror_forget(state: "PluginState", fact_ids: List[str]) -> int:
+def _mirror_forget(state: "PluginState", fact_ids: List[str]) -> Tuple[int, int]:
     """Forget *fact_ids* through ``tools.forget``, one at a time. Returns
-    how many were forgotten."""
+    ``(forgotten, failed)``. A fact kept because it is pinned (#886) is in
+    neither count: there is nothing to retry."""
     from .tools import forget as _forget
     from totalreclaw.agent.loop_runner import run_sync
 
-    forgotten = 0
+    forgotten = failed = 0
     for fact_id in fact_ids:
         result = _parse_tool_result(run_sync(_forget({"fact_id": fact_id}, state, _from_mirror=True)))
+        if result.get("kept_pinned"):
+            _clear_not_found(state.get_client(), fact_id)
+            continue
+        if result.get("not_found"):
+            if _count_not_found(state.get_client(), fact_id) >= MIRROR_NOT_FOUND_LIMIT:
+                logger.warning(
+                    "memory mirror: giving up on forgetting %s, the vault does not return it",
+                    fact_id,
+                )
+                continue
         if result.get("error") or not result.get("deleted", True):
+            failed += 1
             logger.warning(
                 "memory mirror: forget %s failed: %s",
                 fact_id, result.get("error", "not deleted"),
             )
         else:
+            _clear_not_found(state.get_client(), fact_id)
             forgotten += 1
-    return forgotten
+    return forgotten, failed
 
 
 def _queue_reconcile(state: "PluginState") -> None:
@@ -439,6 +543,8 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
             state = get_shared_state()
         self._state = state
         self._session_id: Optional[str] = None
+        #: What ``initialize`` said about this conversation's chat.
+        self._chat: Dict[str, Any] = {}
         # Short random id so QA can tell provider instances apart in the log
         # (internal#720). Not derived from any key material.
         self._instance_id = uuid.uuid4().hex[:8]
@@ -454,6 +560,11 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
     @property
     def name(self) -> str:
         return "totalreclaw"
+
+    def _memory_allowed(self) -> bool:
+        """Memory works in direct chats. Groups need to be allowed by the
+        owner. Asked at every call, so a change needs no restart."""
+        return chat_gate.decide(self._chat).allowed
 
     def is_available(self) -> bool:
         """True iff TotalReclaw credentials are present + parsed.
@@ -490,6 +601,7 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         calls ``on_session_start`` itself — doing so would double it.
         """
         self._session_id = session_id
+        self._chat = dict(kwargs)
         logger.info(
             "TotalReclaw MemoryProvider initialize (instance=%s, session=%s)",
             self._instance_id, (session_id or "-")[:12],
@@ -501,7 +613,8 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         # Catch up on built-in memory writes that never reached
         # on_memory_write (background review, hand edits). Queued on the
         # mirror worker: init never waits on the vault.
-        _queue_reconcile(self._state)
+        if self._memory_allowed():
+            _queue_reconcile(self._state)
 
     def shutdown(self) -> None:
         """Best-effort flush at agent exit.
@@ -553,6 +666,9 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         """
         for name, module, attr in _TOOL_HANDLERS:
             if name == tool_name:
+                chat = chat_gate.decide(self._chat)
+                if not chat.allowed:
+                    return chat_gate.refusal(chat)
                 if module == "tools":
                     from . import tools as _mod
                 else:
@@ -599,8 +715,11 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         recalls from), so "remember X" goes to ``totalreclaw_remember``
         rather than the built-in tool (the rc.24 intent-stealing NO-GO,
         #167). Injected every turn: keep it short. Unconfigured users get
-        pointed at the pair flow instead.
+        pointed at the pair flow instead. Empty in a group the owner did not
+        allow; the turn context says why.
         """
+        if not self._memory_allowed():
+            return ""
         if self._state.is_configured():
             return (
                 "## TotalReclaw memory\n"
@@ -615,6 +734,12 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
                 "automatically, so never save a fact with both. To "
                 "forget, call `totalreclaw_forget` and also remove it from "
                 "the built-in memory if present."
+            )
+        refused = refused_phrase_of(self._state)
+        if refused:  # #926: there is an account; never offer a new one.
+            return (
+                "## TotalReclaw cannot use the stored recovery phrase\n"
+                + refused.tool_message()
             )
         return (
             "## TotalReclaw setup pending\n"
@@ -650,7 +775,7 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         the plugin's ``pre_llm_call`` uses. Returns "" when unconfigured or on
         any error (the manager treats empty as "no context", never fatal).
         """
-        if not self._state.is_configured():
+        if not self._state.is_configured() or not self._memory_allowed():
             return ""
         try:
             from .hooks import recall_for_query
@@ -687,6 +812,9 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         try:
             from .hooks import ingest_turn
 
+            chat = chat_gate.decide(self._chat)
+            if not chat.allowed:
+                return
             # Forward the host's per-conversation ``session_id`` so parallel
             # conversations route to separate slots (parallel-chat fix). Hermes
             # passes its per-conversation ``self.agent.session_id`` here every
@@ -696,6 +824,7 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
                 user_content,
                 assistant_content,
                 session_id=session_id,
+                groups=chat_gate.turn_groups(chat, session_id),
             )
         except Exception as exc:  # pragma: no cover — non-fatal per ABC contract
             logger.warning("TotalReclaw MemoryProvider.sync_turn failed: %s", exc)
@@ -705,20 +834,23 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
     # ------------------------------------------------------------------
 
     def on_turn_start(self, turn_number: int, message: str, **kwargs: Any) -> None:
-        """Per-user-turn tick — intentionally a counting no-op (§5.3).
+        """Per-user-turn tick: note who wrote the message. Counts nothing (§5.3).
 
         Turn counting is owned solely by ``sync_turn`` (via ``ingest_turn``),
         which Hermes drives every turn through ``memory_manager.sync_all`` —
         reliable, unlike ``on_turn_start`` (upstream NousResearch/hermes-agent
         #7193 doesn't fire it for some configs). Incrementing here too would
-        double-count against ``sync_turn``. Kept as a no-op so the ABC hook
-        stays satisfied without touching the turn counter.
+        double-count against ``sync_turn``.
         """
-        return
+        chat_gate.turn_author(kwargs.get("author_id"), kwargs.get("author_name"), kwargs.get("author_is_bot"))
+        if kwargs.get("author_is_bot"):  # known only here in some starts of Hermes
+            group_notes.turn_began(self._session_id)
 
     def on_pre_compress(self, messages: Optional[List[Dict[str, Any]]] = None, **kwargs: Any) -> str:
         """Hermes compaction hook — extract facts before context discard."""
-        if not self._state.is_configured():
+        # The answer goes into this conversation's summary, and the live buffer
+        # can be another conversation's: never in a group that is not allowed.
+        if not self._state.is_configured() or not self._memory_allowed():
             return ""
 
         if not self._state.has_unprocessed_messages():
@@ -756,7 +888,8 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         single, well-tested session-end path. Running it here too would double
         the debrief (§5.3).
         """
-        _queue_reconcile(self._state)
+        if self._memory_allowed():
+            _queue_reconcile(self._state)
 
     def on_memory_write(
         self,
@@ -807,6 +940,15 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         if action not in _MIRROR_ACTIONS or target not in _MIRROR_TARGETS:
             return
         if not self._state.is_configured():
+            return
+        chat = chat_gate.decide(self._chat)
+        # The note stays in Hermes' file; the later copy must skip it too.
+        written = content.get("text") if isinstance(content, dict) else content
+        note = group_notes.keys_of([written]) if isinstance(written, str) and action != "remove" else set()
+        fate = group_notes.fate(chat, self._session_id)
+        if fate == "never":
+            group_notes.remember(note)
+        if fate != "copy":
             return
 
         if isinstance(content, dict):
@@ -871,14 +1013,20 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
                 self._mirror_remove, target, old, exact_previous and bool(previous)
             )
 
-        job = functools.partial(self._mirror_job, action, target, work)
+        job = functools.partial(
+            self._mirror_job, action, target, work,
+            dict.fromkeys(chat.groups, int(time.time() * 1000)), note)
         if not _MIRROR_WORKER.submit(job):
             logger.warning(
                 "memory mirror: queue full, dropped %s (target=%s)", action, target
             )
 
     @staticmethod
-    def _mirror_job(action: str, target: str, work: Callable[[], Any]) -> None:
+    def _mirror_job(action: str, target: str, work: Callable[[], Any], groups: Optional[dict] = None, note: Any = ()) -> None:
+        if not may_use(groups):  # the owner blocked the group while the job waited
+            group_notes.remember(note)
+            logger.info("memory mirror: a group is no longer allowed; skipped %s (target=%s)", action, target)
+            return
         try:
             work()
         except Exception as exc:
@@ -906,7 +1054,7 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         logger.info("memory mirror: add target=%s stored=%d forgotten=0", target, int(stored))
 
     def _mirror_replace(self, target: str, previous: str, text: str, exact_previous: bool = False) -> None:
-        from totalreclaw.agent.state import _normalize_for_dedup
+        from totalreclaw.write_gate import normalize_fact_text
         from .memory_reconcile import snapshot_for
 
         snap = snapshot_for(self._state)
@@ -922,7 +1070,7 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         if tracked and snap.has(target, text) and not (exact_previous and snap.has(target, previous)):
             logger.info("memory mirror: replace target=%s already reconciled; skipped", target)
             return
-        if previous and _normalize_for_dedup(previous) == _normalize_for_dedup(text):
+        if previous and normalize_fact_text(previous) == normalize_fact_text(text):
             _record()  # whitespace / punctuation-only edit: same fact
             logger.info("memory mirror: replace target=%s stored=0 forgotten=0", target)
             return
@@ -930,24 +1078,38 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         # Look the old fact up BEFORE storing the new one, so the new fact
         # can never be the one matched and forgotten.
         old_ids: List[str] = []
+        lookup_failed = False
         if supersede:
             try:
                 old_ids = _find_mirrored_facts(self._state, previous, exclude_text=text)
             except Exception as exc:  # e.g. reads paused: still store the new entry
+                lookup_failed = True
                 logger.info("memory mirror: old-entry lookup failed: %s", exc)
-        if not _mirror_remember(self._state, {"text": text}, exclude_ids=old_ids):
+        stored = _mirror_remember(self._state, {"text": text}, exclude_ids=old_ids)
+        if stored == KEEP_OLD:
+            _record()
+            logger.info("memory mirror: replace target=%s stored=0 forgotten=0", target)
+            return
+        if not stored:
             # Keep the old fact rather than lose both.
             logger.info("memory mirror: replace target=%s stored=0 forgotten=0", target)
             return
-        forgotten = _mirror_forget(self._state, old_ids) if old_ids else 0
-        if forgotten < len(old_ids):
-            # The old fact is still active: leave the snapshot alone so the next
-            # pass sees the pair again, finds the new text already stored and
-            # retries the forget.
+        forgotten, failed = _mirror_forget(self._state, old_ids) if old_ids else (0, 0)
+        if failed:
+            # The old fact may still be active: keep it in the snapshot so the
+            # next pass sees the pair again and retries the forget. Marked, so
+            # that going back to it runs as a replacement of its own.
+            if tracked:
+                snap.mark_unfinished(target, previous)
+                snap.save()
             logger.info(
                 "memory mirror: replace target=%s stored=1 forgotten=%d of %d; will retry the forget",
                 target, forgotten, len(old_ids),
             )
+            return
+        if lookup_failed:
+            # The old fact may still be active: the next pass looks it up again.
+            logger.info("memory mirror: replace target=%s stored=1 forgotten=0; will retry the forget", target)
             return
         _record()
         logger.info(

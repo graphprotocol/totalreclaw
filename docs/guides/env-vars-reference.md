@@ -13,14 +13,14 @@ If you had one of the removed vars set (see bottom of this page), you can delete
 
 ### `TOTALRECLAW_RECOVERY_PHRASE`
 
-**Required.** Your 12-word BIP-39 recovery phrase. All encryption keys are derived from this. Never sent to any server.
+Your 12-word BIP-39 recovery phrase. **Required** for the MCP server when it has no credentials file. OpenClaw and Hermes are set up by pairing and do not need it; never paste it into a chat. Not needed after pairing. All encryption keys are derived from this. Never sent to any server.
 
 ```bash
 export TOTALRECLAW_RECOVERY_PHRASE="your twelve word recovery phrase here"
 ```
 
-**Default:** none — you must set this.
-**When to override:** always set it once during setup.
+**Default:** none.
+**When to override:** MCP server setup.
 **Security:** treat this like a seed phrase. Losing it means losing access to every memory you have ever stored.
 
 ### `TOTALRECLAW_EXTRACTION_MODEL`
@@ -33,6 +33,12 @@ TOTALRECLAW_EXTRACTION_MODEL=glm-5.3-flash
 
 **Default:** unset. TotalReclaw picks the model automatically: the chat model when its name marks it as small (`flash`, `mini`, `haiku`, …), otherwise a tested per-provider default (z.ai: `glm-5.3-flash` on the Coding endpoint, `glm-4.5-flash` on the Standard endpoint), moving to the next candidate and finally to the chat model if one is unavailable on the user's plan.
 **When to override:** you operate the deployment and want one fixed model. End users don't need it: they ask the agent, which calls `totalreclaw_set_extraction_model` (or run `totalreclaw extraction-model <model>`), stored in `~/.totalreclaw/settings.json` and applied on the next turn without a restart. This env var wins over that setting. Versions up to 2.5.3rc3 wrongly log `ignoring removed env var(s): TOTALRECLAW_EXTRACTION_MODEL` at startup; the override still applies.
+
+### `TOTALRECLAW_TLS_NOTICE`
+
+**Optional, Python client.** `0` silences the one log line per process that says the host's OpenSSL is not expected to offer post-quantum key exchange. `totalreclaw doctor` still reports it. See [Post-quantum TLS](hermes-setup.md#post-quantum-tls).
+
+**Default:** unset (the line is logged on OpenSSL older than 3.5).
 
 ### `TOTALRECLAW_SERVER_URL`
 
@@ -53,6 +59,8 @@ export TOTALRECLAW_SERVER_URL="http://localhost:8080"
 ### `TOTALRECLAW_SELF_HOSTED`
 
 **Optional.** Flag that tells the client it is talking to a self-hosted PostgreSQL server instead of the managed on-chain service.
+
+Self-hosted mode does not work at present: `@totalreclaw/client`, used by the MCP server, and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)).
 
 ```bash
 export TOTALRECLAW_SELF_HOSTED=true
@@ -76,6 +84,8 @@ export TOTALRECLAW_CREDENTIALS_PATH="$HOME/.config/totalreclaw/creds.json"
 **When to override:** sandboxed environments, XDG-compliant layouts, multi-tenant deployments.
 
 ### `TOTALRECLAW_CACHE_PATH`
+
+The OpenClaw plugin no longer keeps a result cache; it deletes this file at start.
 
 **Optional.** Override the path to the client's encrypted on-disk cache (fact store, hot cache, etc.).
 
@@ -228,7 +238,7 @@ These are for deployment operators, not end users. They live in the server or re
 - Monitoring setup for observability env vars (internal runbook).
 - [Relay configuration](https://github.com/graphprotocol/totalreclaw-relay) (private repo) for tier tuning, Pimlico, Stripe.
 
-Self-hosted deployments can still set the following as env-var fallbacks — on managed service, the relay billing response delivers these and env vars are ignored:
+Self-hosted deployments can still set the following as env-var fallbacks — on managed service, the relay billing response delivers these and env vars are ignored (except `TOTALRECLAW_DATA_EDGE_ADDRESS`, see its row):
 
 | Env var | Purpose | Default |
 |---|---|---|
@@ -244,7 +254,7 @@ Self-hosted deployments can still set the following as env-var fallbacks — on 
 | `TOTALRECLAW_RECALL_TOP_K` | Results returned per recall (after reranking) | `16` |
 | `CANDIDATE_POOL_MAX_FREE` | Search candidate-pool size (free / unknown tier) | `250` (Hermes) / `100` (ZeroClaw) |
 | `CANDIDATE_POOL_MAX_PRO` | Search candidate-pool size (pro tier) | `250` |
-| `TOTALRECLAW_DATA_EDGE_ADDRESS` | DataEdge contract address (self-hosted chain only) | Built-in |
+| `TOTALRECLAW_DATA_EDGE_ADDRESS` | DataEdge contract address. Overrides the relay's billing answer. For a self-hosted chain, or when the OpenClaw plugin CLI cannot get the address from the relay | From the relay |
 | `TOTALRECLAW_ENTRYPOINT_ADDRESS` | ERC-4337 EntryPoint (self-hosted chain only) | v0.7 address |
 | `TOTALRECLAW_RPC_URL` | Alternative RPC URL (self-hosted chain only) | Relay bundler |
 

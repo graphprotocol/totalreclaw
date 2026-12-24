@@ -96,7 +96,7 @@ query_emb = get_embedding(query)
 results = await client.recall(query, query_embedding=query_emb)
 ```
 
-The embedding model (~600 MB) downloads automatically on first use.
+The embedding model (about 230 MB) downloads automatically on first use.
 
 ## Hermes Agent Plugin
 

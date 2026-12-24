@@ -32,14 +32,17 @@ import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import {
   buildV1ClaimBlob,
+  readCarriedFields,
+  publicDate,
   mapTypeToCategory,
   readV1Blob,
+  isV1RewriteBlob,
+  V0_CATEGORY_TO_V1_TYPE,
   type PinStatus,
 } from '../extraction/claims-helper.js';
 import {
   isValidMemoryType,
   VALID_MEMORY_SCOPES,
-  V0_TO_V1_TYPE,
 } from '../extraction/extractor.js';
 import type {
   MemoryType,
@@ -104,6 +107,8 @@ export interface RetypeSetScopeDeps {
   decryptBlob: (hexEncryptedBlob: string) => string;
   encryptBlob: (plaintext: string) => string; // returns hex
   submitBatch: (protobufPayloads: Buffer[]) => Promise<{ txHash: string; success: boolean }>;
+  /** The rows of the batch about to be submitted (the forget's recent writes). */
+  sending?: (rows: FactPayload[]) => void;
   generateIndices: (text: string, entityNames: string[]) => Promise<{
     blindIndices: string[];
     encryptedEmbedding?: string;
@@ -173,12 +178,7 @@ function projectFromDecrypted(decrypted: string): NormalizedFact | null {
   }
 
   // v1 blob (schema_version "1.x")
-  if (
-    typeof parsed.text === 'string' &&
-    typeof parsed.type === 'string' &&
-    typeof parsed.schema_version === 'string' &&
-    parsed.schema_version.startsWith('1.')
-  ) {
+  if (isV1RewriteBlob(parsed)) {
     const v1 = readV1Blob(decrypted);
     if (v1) {
       return {
@@ -202,15 +202,15 @@ function projectFromDecrypted(decrypted: string): NormalizedFact | null {
   // v0 short-key blob — upgrade to v1 shape.
   if (typeof parsed.t === 'string' && typeof parsed.c === 'string') {
     const v0Type = typeof parsed.c === 'string' ? parsed.c : 'fact';
-    const v1Type: MemoryType = (V0_TO_V1_TYPE as Record<string, MemoryType>)[v0Type] ?? 'claim';
+    const v1Type: MemoryType = V0_CATEGORY_TO_V1_TYPE[v0Type] ?? 'claim';
     const imp = typeof parsed.i === 'number' ? parsed.i : 5;
     const conf = typeof parsed.cf === 'number' ? parsed.cf : 0.85;
-    const sa = typeof parsed.sa === 'string' ? parsed.sa : 'user';
+    const sa = typeof parsed.sa === 'string' ? parsed.sa : 'user-inferred';
     const validSource: MemorySource = (
       ['user', 'user-inferred', 'assistant', 'external', 'derived'] as const
     ).includes(sa as MemorySource)
       ? (sa as MemorySource)
-      : 'user';
+      : 'user-inferred';
     const ea = typeof parsed.ea === 'string' ? parsed.ea : new Date().toISOString();
     const entities = Array.isArray(parsed.e)
       ? (parsed.e as unknown[])
@@ -236,6 +236,7 @@ function projectFromDecrypted(decrypted: string): NormalizedFact | null {
       importance: Math.max(1, Math.min(10, Math.round(imp))),
       confidence: Math.max(0, Math.min(1, conf)),
       createdAt: ea,
+      pinStatus: parsed.st === 'p' ? 'pinned' : undefined,
     };
   }
 
@@ -295,6 +296,8 @@ async function rewriteWithMutation(
   const newFactId = crypto.randomUUID();
 
   let canonicalJson: string;
+  const carried = readCarriedFields(plaintext);
+  const timestamp = publicDate(existing.createdAt, new Date().toISOString());
   try {
     canonicalJson = buildV1ClaimBlob({
       id: newFactId,
@@ -307,7 +310,9 @@ async function rewriteWithMutation(
       entities: next.entities,
       importance: next.importance,
       confidence: next.confidence,
-      createdAt: new Date().toISOString(),
+      // Keep the original date, expiry, metadata and agent_name (#954).
+      ...carried,
+      createdAt: carried.createdAt ?? timestamp,
       supersededBy: factId,
       // Issue #117 follow-up: preserve pin_status so that retype / set_scope
       // on a pinned fact does NOT silently un-pin it. Without this, a pinned
@@ -361,7 +366,8 @@ async function rewriteWithMutation(
   };
   const newPayload: FactPayload = {
     id: newFactId,
-    timestamp: new Date().toISOString(),
+    // The old row's public createdAt: the subgraph's "originally created" (#954).
+    timestamp,
     owner: deps.owner,
     encryptedBlob: newBlobHex,
     blindIndices: regenerated.blindIndices,
@@ -377,6 +383,7 @@ async function rewriteWithMutation(
   ];
 
   try {
+    deps.sending?.([tombstonePayload, newPayload]);
     const { txHash, success } = await deps.submitBatch(payloads);
     if (!success) {
       return {

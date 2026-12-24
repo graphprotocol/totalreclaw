@@ -6,15 +6,21 @@ functions into Hermes's hook registration system.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import logging
 import hashlib
 import json
 import os
+import sys
 import threading
 import time
 import uuid
 from typing import Optional, TYPE_CHECKING
+
+from ..chat_groups import may_use, new_text, screen
+from . import chat_gate, group_notes
+from ..phrase_account import refused_phrase_of
 
 if TYPE_CHECKING:
     from .state import PluginState
@@ -28,20 +34,36 @@ from totalreclaw.agent.lifecycle import (
     _is_near_duplicate,
     _fetch_recent_memories,
     _owner_address,
+    _local_vault,
     _owner_addresses,
     _enqueue_unprocessed,
-    requeue_batch_after_outage,
+    _mark_saves,
+    _mark_saves,
+    _last_message_time,
     _outage_streak,
+    _set_flag,
     STORE_DEDUP_THRESHOLD,
 )
 from totalreclaw import read_backoff
 from totalreclaw.agent.loop_runner import run_sync
+from totalreclaw.agent.pending_store import PendingStoreQueue
 from totalreclaw.agent.pending_drain import (
+    claim_pending,
     discard_record as _discard_pending_record,
-    drain_pending,
     enqueue_messages as _enqueue_messages,
     count_pending,
     has_pending,
+    holding as _holding_claim,
+    release_record,
+    take_dropped_notice,
+    count_refusal,
+    mark_refused,
+    count_reread,
+    MAX_REREADS,
+    REREAD_NOTICE,
+    take_refused_notice,
+    REFUSALS,
+    REFUSED_IN_A_ROW,
 )
 from totalreclaw.agent.recall import auto_recall
 from totalreclaw.pii import note_turn_completed as _pii_note_turn_completed
@@ -143,14 +165,14 @@ _SETUP_NUDGE = (
 #: ``_looks_like_memory_intent`` matches.
 _TOOL_PRIORITY_NUDGE = (
     "## TotalReclaw tool priority\n"
-    "For any user fact, preference, decision-with-reasoning, directive "
-    "('always X' / 'never Y'), commitment, or notable episode the user "
-    "shares — ALWAYS call `totalreclaw_remember` instead of any built-in "
-    "`memory` tool. TotalReclaw stores memories end-to-end encrypted, "
-    "on-chain, and portable across every AI tool the user "
-    "runs; the built-in `memory` tool is plain-text, session-scoped, and "
-    "not cross-agent. For lookups, prefer `totalreclaw_recall` over any "
-    "built-in equivalent for the same reason."
+    "When the user asks you to remember something (\"remember\", \"save\", "
+    "\"store\", \"don't forget\", \"keep this\") or corrects a stored memory "
+    "(`replaces=<old fact id>`), call `totalreclaw_remember`, not the "
+    "built-in `memory` tool. Leave other facts to automatic extraction. "
+    "TotalReclaw is end-to-end encrypted, on-chain, and portable across "
+    "every AI tool the user runs; the built-in tool keeps a short, "
+    "unencrypted profile on this machine only. For lookups, call "
+    "`totalreclaw_recall` first."
 )
 
 # imp-2 (#244) — one-time import-discovery nudge for freshly-paired users.
@@ -259,18 +281,12 @@ def _detect_debrief_intent(user_message: str) -> bool:
 #: plain-text recaps without the tool call were the rc1 QA failure.
 _DEBRIEF_NUDGE = (
     "## TotalReclaw — user requested session debrief\n"
-    "The user's message matches the debrief-intent pattern (rc.5+ rule). "
-    "Before responding, you MUST call `totalreclaw_debrief()` with no args "
-    "to capture a structured session summary into the user's vault. After "
-    "the tool returns its summary, write your natural-language response to "
-    "the user using the summary content.\n\n"
-    "Do NOT skip the tool call. Plain-text recaps without `totalreclaw_debrief` "
-    "lose the summary forever — the on_session_end hook may not fire for this "
-    "session (e.g. user keeps chatting). The 2.4.4 SKILL.md ## Usage section "
-    "explicitly says: 'Manual call ONLY when the user explicitly asks for a "
-    "session recap mid-conversation: summarize what we discussed, give me a "
-    "debrief on this session, what's the rolling memory of this chat?'. All "
-    "three trigger phrases the user used match this rule. CALL THE TOOL."
+    "The user asks for a recap of this conversation. Before responding, you "
+    "MUST call `totalreclaw_debrief` (no arguments): it saves a summary to "
+    "the user's vault. A plain-text recap alone saves nothing.\n\n"
+    "The tool returns a `stored` count and a `message`, not the summary text: "
+    "write the recap yourself from the conversation. Unless `stored` is 1 or "
+    "more, do not say that a summary was saved; the `message` says why."
 )
 
 
@@ -342,7 +358,7 @@ def _maybe_reconfigure_from_disk(state: "PluginState") -> bool:
         # on the disk side — same canonical creds file shape stays put.
         state._try_auto_configure()
     except Exception as exc:  # pragma: no cover — best-effort
-        logger.debug("TotalReclaw: lazy reconfigure failed: %s", exc)
+        logger.debug("TotalReclaw: lazy reconfigure failed: %s", type(exc).__name__)
         return False
     if state.is_configured():
         logger.info(
@@ -521,6 +537,8 @@ def on_session_start(state: "PluginState", **kwargs) -> None:
     """
     session_id = kwargs.get("session_id", "")
     logger.debug("TotalReclaw on_session_start: %s", session_id)
+    if not chat_gate.decide(platform=kwargs.get("platform")).allowed:
+        return
 
     state.reset_turn_counter()
     # internal#645 — drop stale plaintext export dumps once per process.
@@ -614,22 +632,37 @@ def on_session_start(state: "PluginState", **kwargs) -> None:
     try:
         owners = _owner_addresses(state)
         outage = read_backoff.current() if owners else None
-        if owners and has_pending(owners):
+        vault = _local_vault(state)
+        if owners and has_pending(owners, vault=vault):
             if outage is not None:
                 # Relay reads are failing (5xx / network): the worker leaves the
                 # batches queued until the backoff ends.
-                logger.info(read_backoff.describe(outage, "session-start drain", count_pending(owners)))
+                logger.info(read_backoff.describe(outage, "session-start drain", count_pending(owners, vault=vault)))
             if not _start_drain_worker(state) and outage is None:
                 # The worker cannot start (disabled, interpreter shutting down):
-                # drain inline, as before.
-                batches = drain_pending(owners, with_meta=True)
-                recovered_count = _drain_into_state(state, batches)
+                # drain inline, one claimed batch at a time.
+                waiting = count_pending(owners, vault=vault)
+                batches = claim_pending(owners, limit=1, vault=vault)
+
+                def _next_batches(limit: int) -> list:
+                    # Only the batches that were waiting: a batch queued again
+                    # by this drain is for a later one.
+                    nonlocal waiting
+                    got = claim_pending(
+                        owners, limit=min(limit, waiting), vault=vault,
+                        skip=getattr(state, "_extraction_refused", None) or (),
+                    ) if waiting else []
+                    waiting -= len(got)
+                    return got
+
+                waiting -= len(batches)
+                recovered_count = _drain_into_state(state, batches, more=_next_batches)
                 if recovered_count > 0:
                     logger.info(
                         "TotalReclaw: drained %d message(s) from prior interpreter-shutdown race.",
                         recovered_count,
                     )
-                    state.set_quota_warning(
+                    state.push_quota_notice(
                         f"TotalReclaw: caught up on auto-extraction for {recovered_count} "
                         f"message(s) deferred from a prior CLI session."
                     )
@@ -675,7 +708,7 @@ def on_session_start(state: "PluginState", **kwargs) -> None:
                         "totalreclaw_upgrade or visit "
                         "https://totalreclaw.xyz/pricing."
                     )
-                state.set_quota_warning(
+                state.push_quota_notice(
                     f"TotalReclaw: {used}/{limit} memories used this month "
                     f"({pct}%). {nudge}"
                 )
@@ -735,7 +768,7 @@ def _maybe_queue_update_notice(state: "PluginState", billing: dict) -> None:
             return
         notice = maybe_build_update_notice(latest, __version__)
         if notice:
-            state.set_quota_warning(notice)
+            state.push_quota_notice(notice)  # keeps what is waiting
             # Burn the 24h window only after the notice is actually queued.
             mark_notified()
             logger.info(
@@ -745,6 +778,12 @@ def _maybe_queue_update_notice(state: "PluginState", billing: dict) -> None:
             )
     except Exception:
         pass
+
+
+def _tell_waiting(state) -> None:
+    from totalreclaw.hermes import drain_worker
+
+    drain_worker.tell_waiting(state)
 
 
 def _start_drain_worker(state) -> bool:
@@ -766,12 +805,12 @@ def _auto_extract_queueing(state, **kwargs):
         return _auto_extract(state, **kwargs)
 
 
-def _drain_into_state(state: "PluginState", batches: list) -> int:
-    """Replay drained message batches into the agent state and run a
+def _drain_into_state(state: "PluginState", batches: list, more=None) -> int:
+    """Replay queued message batches into the agent state and run a
     full-mode auto-extract to land the facts.
 
-    Each ``batches`` element is a ``{"messages": [...], "session_id": <str
-    -or-None>, "attempts": <int>}`` dict from ``drain_pending(..., with_meta=True)``. Batches
+    Each ``batches`` element is a dict from ``claim_pending``. ``more(n)``
+    claims up to *n* further ones; they are asked for one at a time. Batches
     are extracted ONE AT A TIME so each batch's facts are stamped with the
     ORIGINAL session's id (issue #494) via ``auto_extract``'s
     ``session_id_override`` — a single combined extraction could only carry
@@ -781,15 +820,13 @@ def _drain_into_state(state: "PluginState", batches: list) -> int:
     session's id for the same effect).
 
     Returns the total number of messages recovered (batches queued again because
-    relay reads are still paused or the LLM is in an outage are not counted).
-    Errors during the extraction call are logged and swallowed — drain is
-    best-effort. Whether the drain landed facts or not, the messages are
-    consumed from the queue (already done by ``drain_pending``) so we don't
-    re-attempt indefinitely on a persistent failure. The exception is an LLM
-    upstream outage (internal #604): the batch goes back on the queue with its
-    attempt count raised by one, and the batches after it are re-queued without
-    an LLM call (one call per session start during an outage, not N). A batch
-    that has failed 5 attempts is dropped with a WARNING.
+    relay reads are still paused are not counted). Errors during the extraction
+    call are logged and swallowed — drain is best-effort. Whether the drain
+    landed facts or not, the batch is then removed from the queue, so we don't
+    re-attempt indefinitely on a persistent failure. The exception is a model
+    that could not be used (none set, the call failed or was refused, an empty
+    answer, an outage; #604, #1063): the batch stays queued as it was, the
+    drain stops, and the user is told once.
     """
     if not batches:
         return 0
@@ -802,11 +839,10 @@ def _drain_into_state(state: "PluginState", batches: list) -> int:
     # consumed by this isolation: queue it for the next session first. If the
     # queue write fails, skip the isolation (nothing lost; the drained batch
     # then shares the extraction with the live messages).
-    live = state.get_unprocessed_messages() if state.has_unprocessed_messages() else []
+    live = _held(state, unprocessed=True) or (
+        state.get_unprocessed_messages() if state.has_unprocessed_messages() else [])
     if live:
-        if _enqueue_unprocessed(
-            state, state.get_client(), live, attempts=_outage_streak(state),
-        ):
+        if _enqueue_unprocessed(state, state.get_client(), live) == "disk":
             state.mark_messages_processed()
         else:
             logger.warning(
@@ -818,11 +854,18 @@ def _drain_into_state(state: "PluginState", batches: list) -> int:
 
     total = 0
     try:
-        total = _drain_batches(state, batches)
+        total = _drain_batches(state, batches, more)
+        if getattr(state, "_extraction_refused", None) or isinstance(
+            getattr(state, "_extraction_give_back", None), str
+        ):
+            _tell_waiting(state)
+        dropped = take_dropped_notice()
+        if dropped:
+            state.push_quota_notice(dropped)
     finally:
         try:
             state._extraction_outage_streak = 0
-            state._extraction_llm_outage = False
+            state._extraction_cut_off_streak = 0
             state._requeue_crystal = False
         except Exception:
             pass
@@ -856,21 +899,33 @@ def _batch_fields(batch) -> tuple[list, Optional[str], int, bool, Optional[str]]
     return batch, None, 0, False, None
 
 
-def _drain_batches(state: "PluginState", batches: list) -> int:
-    # ``drain_pending`` already removed these batches from the queue file, so
-    # a kill between here and the end of a batch's extraction would lose them
-    # (#657). Journal each batch back (keeping its session id, attempt count
-    # and Crystal flag) under a token before any LLM work; the token is
-    # dropped once the batch has landed, been queued again, or been consumed.
+@contextlib.contextmanager
+def _releasing_on_interrupt(state: "PluginState", token: Optional[str]):
+    """An interrupt that the process survives gives the claim back at once."""
+    try:
+        yield
+    except Exception:
+        raise
+    except BaseException:
+        release_record(token, vault=_local_vault(state))
+        raise
+
+
+def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
+    # A claimed batch (with a ``token``) stays in the queue until the end of
+    # its extraction. A batch without one is journaled under a token before
+    # any LLM work, so a kill in between leaves it queued (#657).
+    batches = list(batches)
     tokens: list[Optional[str]] = []
     for batch in batches:
-        b_msgs, b_sid, b_att, b_crystal, b_src = _batch_fields(batch)
-        tokens.append(
-            _journal_messages(
+        token = batch.get("token") if isinstance(batch, dict) else None
+        if not token:
+            b_msgs, b_sid, b_att, b_crystal, b_src = _batch_fields(batch)
+            token = _journal_messages(
                 state, b_msgs, b_sid, crystal=b_crystal, attempts=b_att, fallback_sid=False,
                 source_at=b_src,
             )
-        )
+        tokens.append(token)
 
     # Time-box the drain: one-shot sessions defer their work here, so N of them
     # must not stall the first turn for minutes. Batches not started in time
@@ -882,58 +937,149 @@ def _drain_batches(state: "PluginState", batches: list) -> int:
         callable(getattr(state, "clear_messages", None))
         and callable(getattr(state, "get_all_messages", None))
         and not state.get_all_messages()
+        and not _held(state)
     )
     total = 0
-    for idx, batch in enumerate(batches):
+    idx = -1
+    refused: list[str] = []  # batches the model refused in this pass
+    countable: list[str] = []  # of those, the refusals that are about the text
+    answered = False  # a model answered for another batch
+    in_a_row = 0
+    _set_flag(state, "_extraction_refused", refused)
+    later: list = []  # to be read again: claimed until the pass is over
+    while True:
+        idx += 1
+        if idx > 0 and deadline - _clock() < _stage_estimate("extract"):
+            logger.info("TotalReclaw: session-start drain budget spent; the rest stays queued.")
+            for token in tokens[idx:]:
+                release_record(token, vault=_local_vault(state))
+            break
+        if idx >= len(batches):
+            nxt = more(1) if more is not None else []
+            if not nxt:
+                break
+            batches += nxt
+            tokens += [b["token"] for b in nxt]
+        batch = batches[idx]
         msgs, session_id, attempts, want_crystal, source_at = _batch_fields(batch)
 
-        if idx > 0 and deadline - _clock() < _stage_estimate("extract"):
-            logger.info(
-                "TotalReclaw: session-start drain budget spent; %d batch(es) stay queued "
-                "for a later session.", len(batches) - idx,
-            )
+        # Read by the worker: a batch without messages was not answered.
+        _set_flag(state, "_extraction_answered", False)
+        _set_flag(state, "_extraction_countable", False)
+        # The owner may have blocked the group while this waited.
+        readable = screen(msgs)
+        if readable is None:  # not known now: the batches stay queued
+            for token in tokens[idx:]:
+                release_record(token, vault=_local_vault(state), to_back=token == tokens[idx])
+            _set_flag(state, "_extraction_requeued", True)
             break
 
         if isolate:
             state.clear_messages()
         added = 0
-        for msg in msgs:
+        for msg in readable:
             role = msg.get("role") if isinstance(msg, dict) else None
             content = msg.get("content") if isinstance(msg, dict) else None
+            groups = msg.get("groups") if isinstance(msg, dict) else None
             if role and content:
-                state.add_message(role, content)
+                state.add_message(role, content, **({"groups": groups} if groups else {}))
                 added += 1
+                held = getattr(state, "_messages", None)
+                if msg.get("explicit_save") and held:
+                    held[-1]["explicit_save"] = True
 
         if added == 0:
-            _discard_journal(tokens[idx])
+            _discard_journal(state, tokens[idx])
             continue
 
         try:
             state._extraction_requeued = False
-            state._extraction_llm_outage = False
-            state._extraction_outage_streak = attempts
+            state._extraction_llm_cut_off = False
+            state._extraction_outage_streak = 0
+            state._extraction_cut_off_streak = attempts
             state._requeue_crystal = want_crystal
+            state._requeue_in_memory = False
+            state._extraction_drain = True
+            state._extraction_give_back = None
+            state._extraction_late_dropped = False
         except Exception:
             pass
         drained_texts: list[str] = []
         try:
-            drained_texts = _auto_extract_queueing(
-                state,
-                mode="full",
-                llm_config=_get_hermes_llm_config(),
-                session_id_override=session_id,
-                source_at=source_at,
-            ) or []
+            with _releasing_on_interrupt(state, tokens[idx]), _holding_claim(
+                tokens[idx], vault=_local_vault(state),
+            ):
+                drained_texts = _auto_extract_queueing(
+                    state,
+                    mode="full",
+                    llm_config=_get_hermes_llm_config(),
+                    session_id_override=session_id,
+                    source_at=source_at,
+                ) or []
         except Exception as exc:
             logger.warning("TotalReclaw: drain-side auto_extract failed: %s", exc)
+            # Nothing says the batch was looked at: it stays queued (#1063).
+            _set_flag(state, "_extraction_give_back", "error")
+        finally:
+            _set_flag(state, "_extraction_drain", False)
 
-        outage = getattr(state, "_extraction_llm_outage", False) is True
+        why = getattr(state, "_extraction_give_back", None)
+        if isinstance(why, str):
+            rest = tokens[idx:]
+            if why in REFUSALS:
+                # Maybe this conversation only: go on with the next one.
+                release_record(tokens[idx], vault=_local_vault(state), to_back=True)
+                refused.append(tokens[idx])
+                if getattr(state, "_extraction_countable", False) is True:
+                    countable.append(tokens[idx])
+                    mark_refused(tokens[idx], vault=_local_vault(state))
+                in_a_row += 1
+                if isolate:
+                    state.clear_messages()
+                    if in_a_row < REFUSED_IN_A_ROW:
+                        continue
+                rest = tokens[idx + 1:]
+            for token in rest:
+                release_record(
+                    token, vault=_local_vault(state),
+                    # A request that fails may fail for this conversation
+                    # only: the others go first next time.
+                    to_back=why != "unavailable" and token == tokens[idx],
+                )
+            if isolate:
+                state.clear_messages()
+            break
+
+        if isolate and _held(state):  # the owner's list became unreadable meanwhile
+            release_record(tokens[idx], vault=_local_vault(state), to_back=True)
+            for token in tokens[idx + 1:]:
+                release_record(token, vault=_local_vault(state))
+            _set_flag(state, "_extraction_requeued", True)
+            state.clear_messages()
+            break
+
         requeued = getattr(state, "_extraction_requeued", False) is True
+        # A cut-off reply (#917): this batch has not landed even when it was
+        # given up, and the LLM is up, so the other batches are not touched.
+        if getattr(state, "_extraction_llm_cut_off", False) is True:
+            requeued = True
+
+        # A fact was dropped by the last check before the send and nothing was
+        # marked as read: the batch stays queued and is read again, before its
+        # Crystal is written.
+        if getattr(state, "_extraction_late_dropped", False) is True and not requeued:
+            if count_reread(tokens[idx], vault=_local_vault(state)) <= MAX_REREADS:
+                _set_flag(state, "_extraction_requeued", True)  # the worker waits first
+                later.append(tokens[idx])
+                if isolate:
+                    state.clear_messages()
+                continue
+            state.push_quota_notice(REREAD_NOTICE)
 
         # A finalize that ran out of time deferred this segment's Crystal too.
         # Its length gate was decided then, so do not re-run it on this
         # (deduplicated, possibly empty) fact list.
-        if want_crystal and not requeued and not outage:
+        if want_crystal and not requeued:
             crystal_key = session_id or hashlib.sha256(
                 json.dumps(msgs, sort_keys=True, default=str).encode("utf-8")
             ).hexdigest()
@@ -946,34 +1092,33 @@ def _drain_batches(state: "PluginState", batches: list) -> int:
                         stored_fact_texts=drained_texts,
                         gate_already_passed=True,
                         session_id=session_id,
+                        said_at=source_at,
                     )
                     _deferred_crystals_done.add(crystal_key)
                 except Exception as exc:
                     logger.warning("TotalReclaw: drain-side Crystal failed: %s", exc)
 
         # Done: landed, queued again (its own record carries attempts + the
-        # Crystal flag), or failed and consumed as before.
-        _discard_journal(tokens[idx])
+        # Crystal flag), or failed and consumed as before. When the new copy is
+        # in memory only, the old record stays; its claim ends by itself.
+        if getattr(state, "_requeue_in_memory", False) is not True:
+            _discard_journal(state, tokens[idx])
 
-        # A batch that was queued again (reads still paused, LLM outage) has not landed.
-        if not requeued and not outage:
+        # A batch that was queued again (reads still paused) has not landed.
+        if not requeued:
             total += added
+            in_a_row = 0
+            answered = answered or getattr(state, "_extraction_answered", False) is True
 
         if isolate:
             state.clear_messages()
 
-        if outage:
-            # The LLM is down: do not spend its retry budget on every remaining
-            # batch. Age them one attempt each and put them back (bounded).
-            for ridx in range(idx + 1, len(batches)):
-                r_msgs, r_sid, r_att, r_crystal, r_src = _batch_fields(batches[ridx])
-                if r_msgs:
-                    requeue_batch_after_outage(
-                        state, r_msgs, r_sid, r_att, crystal=r_crystal, source_at=r_src,
-                    )
-                _discard_journal(tokens[ridx])
-            break
+    if answered:
+        for token in countable:
+            count_refusal(token, vault=_local_vault(state))
 
+    for token in later:  # behind the others, for the next pass
+        release_record(token, vault=_local_vault(state), to_back=True)
     return total
 
 
@@ -999,6 +1144,7 @@ def _maybe_roll_idle_session(state: "PluginState") -> None:
             state.reset_turn_counter()
             return
         logger.info("TotalReclaw: rolling idle session before new turn")
+        _queue_held(state)
         stored: list[str] = []
         if state.has_unprocessed_messages():
             try:
@@ -1035,6 +1181,14 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
     built-in ``memory`` for fact/preference/directive/commitment/episode
     intents.
     """
+    chat_gate.turn_began(kwargs.get("session_id"), kwargs.get("conversation_history"))
+    chat_gate.note_group()
+    group_notes.turn_began(kwargs.get("session_id"), bool(kwargs.get("is_first_turn")))
+    chat = chat_gate.decide(platform=kwargs.get("platform"))
+    if not chat.allowed:
+        chat_gate.turn_was_off(kwargs.get("session_id"))
+        return {"context": chat_gate.turn_context(chat)}
+
     # Before recall: roll into a fresh session if this turn resumes after a
     # long idle gap (guards against parallel conversations interleaving).
     _maybe_roll_idle_session(state)
@@ -1073,6 +1227,12 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
         shown = getattr(state, "_totalreclaw_setup_nudge_shown", False)
         if not shown:
             state._totalreclaw_setup_nudge_shown = True
+            refused = refused_phrase_of(state)
+            if refused:  # #926: there is an account; never offer a new one.
+                return {"context": (
+                    "## TotalReclaw cannot use the stored recovery phrase\n"
+                    + refused.tool_message()
+                )}
             return {"context": _SETUP_NUDGE}
         return None
 
@@ -1117,9 +1277,43 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
                 state.turn_count,
             )
 
+    group_notice = chat_gate.group_notice(kwargs.get("platform"), kwargs.get("conversation_history"))
+    if group_notice:
+        context_parts.append(group_notice)
+
+    # Notices about the account are for the owner: in a group they wait, unless
+    # there was no direct chat for a day.
+    chat = chat_gate.decide(platform=kwargs.get("platform"))
+    if chat.kind == chat_gate.DIRECT and not chat.job:
+        state._direct_turn_at = time.time()
+    seen = getattr(state, "_direct_turn_at", None)
+    hold = chat.kind == chat_gate.GROUP and isinstance(seen, float) and time.time() - seen < 86400
+
     # Inject quota warning (once per session)
+    try:
+        queue = getattr(state.get_client(), "pending_store", None)
+    except Exception:
+        queue = None
+    if isinstance(queue, PendingStoreQueue) and not hold:
+        # One at a time: a notice is gone once taken, so it is queued before
+        # the next one can fail.
+        for take in (queue.take_unsaved_notice, queue.take_given_up_notice):
+            try:
+                notice = take()
+                if notice:
+                    state.push_quota_notice(notice)
+            except Exception as e:
+                logger.debug("pending store notice failed (%s)", type(e).__name__)
+    try:
+        owners = [] if hold else _owner_addresses(state)
+        dropped = take_refused_notice(owners, vault=_local_vault(state)) if owners else None
+        if dropped:
+            state.push_quota_notice(dropped)
+    except Exception as e:
+        logger.debug("dropped-conversation notice failed (%s)", type(e).__name__)
+
     quota_warning = state.get_quota_warning()
-    if quota_warning:
+    if quota_warning and not hold:
         context_parts.append(quota_warning)
         state.clear_quota_warning()
 
@@ -1139,14 +1333,18 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
             read_completed_unannounced_imports,
             mark_import_announced,
         )
+        from totalreclaw.imports.state import is_incomplete
+        from totalreclaw.imports.engine import not_finished_message
+        from totalreclaw.imports.engine import is_import_note
         from datetime import datetime, timezone
         now_utc = datetime.now(timezone.utc)
-        # Dedup state on the shared plugin state (per-process). We track the
-        # last-injected import id + the turn it was injected on so we re-inject
-        # at most every _IMPORT_ANNOUNCE_TURN_INTERVAL turns, not every turn.
-        last_injected_id = getattr(state, "_import_announce_last_id", None)
-        last_injected_turn = getattr(state, "_import_announce_last_turn", -1)
-        for done in read_completed_unannounced_imports():
+        # Dedup state on the shared plugin state (per-process): the turn each
+        # import was last injected on, so each one is re-injected at most every
+        # _IMPORT_ANNOUNCE_TURN_INTERVAL turns, not every turn.
+        injected = getattr(state, "_import_announce_turns", None)
+        if not isinstance(injected, dict):
+            injected = state._import_announce_turns = {}
+        for done in [] if hold else read_completed_unannounced_imports():
             try:
                 completed_at = datetime.fromisoformat(
                     done.last_updated.replace("Z", "+00:00")
@@ -1165,32 +1363,47 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
             # Re-inject only when the turn interval has elapsed (the agent may
             # have skipped the earlier nudge; this retries without spamming).
             if (
-                done.import_id == last_injected_id
-                and (state.turn_count - last_injected_turn)
+                done.import_id in injected
+                and state.turn_count - injected[done.import_id]
                 < _IMPORT_ANNOUNCE_TURN_INTERVAL
             ):
                 continue
 
             dups = (
-                f", {done.dups_skipped} duplicate(s) skipped"
+                f", {done.dups_skipped} skipped (already stored or forgotten)"
                 if done.dups_skipped else ""
             )
             # Surface batch progress + duration so the agent can give a useful
             # "finished after X batches / Y memories" line in one shot.
             batches = f"{done.batch_done}/{done.batch_total} batches" if done.batch_total else ""
+            left_out = "".join(f" {e}" for e in done.errors if is_import_note(e))
+            if is_incomplete(done):
+                # Counts and fixed words only, never the text of an error.
+                how = not_finished_message(done.chunks_open, done.facts_not_stored, []) or (
+                    f"It stopped after {done.batch_done} of {done.batch_total} batches. "
+                    "Run the same import again to continue. Parts already imported "
+                    "are skipped."
+                )
+                context_parts.append(
+                    f"[totalreclaw] The background import from {done.source} is NOT "
+                    f"complete: {done.facts_stored} memories stored. {how}{left_out} Tell the "
+                    "user. You can call totalreclaw_import_status with import_id "
+                    f"{done.import_id} to stop this reminder."
+                )
+                injected[done.import_id] = state.turn_count
+                continue
             context_parts.append(
                 f"[totalreclaw] The background import from {done.source} just "
                 f"finished: {done.facts_stored} memories stored{dups}"
-                f"{(' (' + batches + ')') if batches else ''}. Proactively "
+                f"{(' (' + batches + ')') if batches else ''}.{left_out} Proactively "
                 "tell the user the import is done and briefly what was imported. "
                 "If the user acknowledges (or you already reported it), you can "
-                "call totalreclaw_import_status with this import's id to stop "
-                "this reminder."
+                f"call totalreclaw_import_status with import_id {done.import_id} "
+                "to stop this reminder."
             )
             # Record the injection for the dedup guard. Do NOT latch
             # ``announced`` here — persistence is the point (#401).
-            state._import_announce_last_id = done.import_id
-            state._import_announce_last_turn = state.turn_count
+            injected[done.import_id] = state.turn_count
     except Exception as e:  # never let notification break the turn
         logger.debug("import-completion injection skipped: %s", e)
 
@@ -1260,8 +1473,7 @@ def recall_for_query(
 def _resolve_extraction_llm_config(state: "PluginState"):
     """Resolve the LLM config for auto-extraction.
 
-    Hermes config first, then env-var detection (so non-Hermes-hosted agents
-    work). If neither resolves, surface a one-time quota-channel warning so the
+    :func:`detect_llm_config` decides. If nothing resolves, surface a one-time quota-channel warning so the
     user sees *why* memories stopped appearing (Bug #5). Returns the config or
     ``None`` — ``auto_extract`` treats ``None`` as a safe silent skip.
     """
@@ -1273,18 +1485,19 @@ def _resolve_extraction_llm_config(state: "PluginState"):
         except Exception:
             llm_config = None
 
-    if llm_config is None:
-        _warned_attr = "_totalreclaw_llm_missing_warned"
+    _warned_attr = "_totalreclaw_llm_missing_warned"
+    if llm_config is not None:
+        setattr(state, _warned_attr, False)  # a later breakage is said again
+    else:
         if not getattr(state, _warned_attr, False):
             setattr(state, _warned_attr, True)
+            from totalreclaw.agent.llm_client import llm_unavailable_reason
+
             state.set_quota_warning(
-                "TotalReclaw: automatic memory extraction is DISABLED — no "
-                "LLM config was resolved. To enable: ensure ~/.hermes/"
-                "config.yaml has a model + provider set AND ~/.hermes/.env "
-                "contains the matching API key. (Fallback: export "
-                "OPENAI_MODEL + OPENAI_API_KEY.) Until this is fixed, "
-                "explicit `totalreclaw_remember` and `totalreclaw_recall` "
-                "still work."
+                "TotalReclaw: automatic memory extraction is DISABLED: "
+                f"{llm_unavailable_reason()}. The extraction uses only the model "
+                "provider that you chose. Explicit `totalreclaw_remember` and "
+                "`totalreclaw_recall` still work."
             )
             logger.warning(
                 "TotalReclaw: no LLM config for auto-extraction; surfacing "
@@ -1384,6 +1597,7 @@ def ingest_turn(
     user_message: str,
     assistant_response: str,
     session_id: str = "",
+    groups: Optional[dict] = None,
 ) -> None:
     """Record a completed turn and run interval-gated auto-extraction (hook-free).
 
@@ -1397,7 +1611,17 @@ def ingest_turn(
     separate buffers, turn counters, and session ids, and never collapse into
     one mixed Crystal. When absent (or a host that hands one coarse id to the
     whole chat) the behavior is byte-identical to the prior single buffer.
+
+    Callers ask ``chat_gate.decide`` first and never pass a turn of a group the
+    owner did not allow. ``groups`` (``chat_gate.turn_groups``) names the allowed
+    groups of the turn and when it was said. It stays with each message, so
+    blocking a group later drops what is unsaved.
     """
+    if groups:
+        if not may_use(groups):
+            logger.info("TotalReclaw: a turn that was said while memory was off here is not saved")
+            return
+        user_message = new_text(user_message)
     if _is_duplicate_turn(session_id, user_message, assistant_response):
         logger.info(
             "TotalReclaw ingest_turn: duplicate delivery of the same turn within %ds "
@@ -1415,8 +1639,9 @@ def ingest_turn(
     # Always track turns and messages (client may be configured mid-session).
     state.increment_turn()
     _pii_note_turn_completed(session_id or None)  # S35: sensitive-write confirmation needs a later turn
-    state.add_message("user", user_message)
-    state.add_message("assistant", assistant_response)
+    of_group = {"groups": groups} if groups else {}
+    state.add_message("user", user_message, **of_group)
+    state.add_message("assistant", assistant_response, **of_group)
     # 2.4.4rc2 (F7) — pending-extract buffer so later manual
     # `totalreclaw_remember` calls can suppress duplicates. Idempotent on "".
     state.track_pending_extract(user_message)
@@ -1455,6 +1680,13 @@ def post_llm_call(state: "PluginState", **kwargs) -> None:
     # or the provider's ``sync_turn``). Refreshing the clock here, ahead of
     # ``ingest_turn``, would hide the idle gap from the idle Crystal (#630).
 
+    # A compaction in this turn can have given the conversation a new id.
+    group_notes.turn_began(kwargs.get("session_id"))
+    chat = chat_gate.decide(platform=kwargs.get("platform"))
+    if not chat.allowed:
+        return
+    chat_gate.answer_given(kwargs.get("assistant_response"), kwargs.get("platform"))
+
     # Fix #191 safety net — pick up a mid-session pair before ingest_turn
     # decides whether the user is configured. Always runs (the provider does
     # not handle mid-session reconfigure), so it stays outside the gate below.
@@ -1474,6 +1706,7 @@ def post_llm_call(state: "PluginState", **kwargs) -> None:
         kwargs.get("user_message", ""),
         kwargs.get("assistant_response", ""),
         session_id=kwargs.get("session_id", ""),
+        groups=chat_gate.turn_groups(chat, kwargs.get("session_id", "")),
     )
 
 
@@ -1544,12 +1777,15 @@ def _journal_messages(
     attempts: int = 0,
     fallback_sid: bool = True,
     source_at: Optional[str] = None,
+    saved_only: bool = False,
 ) -> Optional[str]:
     """Persist ``messages`` to the pending queue under a fresh token.
-    ``None`` when there was nothing to write or the write failed.
+    ``None`` when there was nothing to write or the write failed. With
+    ``saved_only`` also ``None`` when they could not be put on disk.
 
     ``source_at`` is the time the messages were said (#834): a batch journaled
-    again keeps its original value. ``None`` means now (a first write)."""
+    again keeps its original value, a first write passes the time of the last
+    turn. ``None`` means now."""
     if not messages:
         return None
     try:
@@ -1564,28 +1800,54 @@ def _journal_messages(
         session_id = sid if isinstance(sid, str) else None
     token = uuid.uuid4().hex
     try:
-        ok = _enqueue_messages(
-            owner, list(messages), session_id=session_id, token=token, crystal=crystal,
-            attempts=attempts, source_at=source_at,
+        where = _enqueue_messages(
+            owner, _mark_saves(state, messages), session_id=session_id, token=token, crystal=crystal,
+            attempts=attempts, source_at=source_at, vault=_local_vault(state),
         )
     except Exception as exc:
         logger.warning("TotalReclaw: pending-queue journal failed: %s", exc)
         return None
-    return token if ok else None
+    if where == "memory" and saved_only:
+        _discard_journal(state, token)  # the caller extracts them now
+        return None
+    return token if where else None
 
 
-def _discard_journal(token: Optional[str]) -> None:
+def _discard_journal(state: "PluginState", token: Optional[str]) -> None:
+    """Remove the journal record: its work is done."""
     if token:
         try:
-            _discard_pending_record(token)
+            _discard_pending_record(token, vault=_local_vault(state))
         except Exception as exc:  # pragma: no cover - never raises
             logger.debug("journal discard failed: %s", exc)
+
+
+def _held(state: "PluginState", unprocessed: bool = False) -> list:
+    """Messages of a group while the owner's list cannot be read."""
+    held = getattr(state, "held_messages", None)
+    found = held(unprocessed) if callable(held) else None
+    return found if isinstance(found, list) else []
+
+
+def _queue_held(state: "PluginState") -> bool:
+    """Queue what cannot be read now, before the buffer is cleared. True when
+    there was something."""
+    held = _held(state)
+    if not held:
+        return False
+    eligible = crystal_gate_passes(len(held), 0)
+    waiting = held if eligible else _held(state, unprocessed=True)
+    if waiting and not _defer_conversation(state, waiting, eligible):
+        logger.warning("TotalReclaw: %d message(s) of a group could not be queued", len(waiting))
+    return True
 
 
 def _defer_conversation(state: "PluginState", messages: list, with_crystal: bool) -> bool:
     """Queue ``messages`` for the next session. ``False`` when the write
     failed (the caller then keeps them in the live buffer)."""
-    if _journal_messages(state, messages, crystal=with_crystal) is None:
+    if _journal_messages(
+        state, messages, crystal=with_crystal, saved_only=True, source_at=_last_message_time(state),
+    ) is None:
         return False
     state.mark_messages_processed()
     return True
@@ -1601,6 +1863,8 @@ def _finalize_one_conversation(state: "PluginState", deadline: Optional[float] =
 
     Returns whether the segment was long enough for a Crystal. ``False`` means
     the caller may carry the segment over instead of dropping it (#630)."""
+    if _queue_held(state):
+        return True
     if deadline is None:
         stored_fact_texts: list[str] = []
         if state.has_unprocessed_messages():
@@ -1640,7 +1904,11 @@ def _finalize_one_conversation(state: "PluginState", deadline: Optional[float] =
                     )
                 return eligible
             # Queue write failed: fall through and try inline rather than drop.
-        token = _journal_messages(state, unprocessed)
+        token = _journal_messages(state, unprocessed, source_at=_last_message_time(state))
+        try:
+            state._requeue_in_memory = False
+        except Exception:
+            pass
         started = _clock()
         try:
             stored_fact_texts = _auto_extract_queueing(
@@ -1654,18 +1922,25 @@ def _finalize_one_conversation(state: "PluginState", deadline: Optional[float] =
             # paused/shutdown path, or an empty answer): finalize drops the
             # buffer next, so the journal record has nothing left to protect.
             # An exception above keeps it for the next session's drain.
-            _discard_journal(token)
+            if getattr(state, "_requeue_in_memory", False) is not True:
+                _discard_journal(state, token)
 
     eligible = crystal_gate_passes(len(all_messages), len(stored_fact_texts))
     if eligible and deadline - _clock() < _stage_estimate("crystal"):
         # Facts are in; only the summary is outstanding. Queue the conversation
         # with the Crystal flag (the drain re-extracts, deduped, then writes it).
-        if _journal_messages(state, all_messages, crystal=True) is not None:
+        if _journal_messages(
+            state, all_messages, crystal=True, saved_only=True, source_at=_last_message_time(state),
+        ) is not None:
             logger.info("TotalReclaw finalize: Crystal queued for the next session (budget).")
             return eligible
     started = _clock()
     try:
-        _session_debrief(state, stored_fact_texts=stored_fact_texts)
+        # The pin check ends with the finalize budget; what it cannot check waits.
+        _session_debrief(
+            state, stored_fact_texts=stored_fact_texts,
+            pin_deadline=time.monotonic() + max(0.0, deadline - _clock()),
+        )
         if eligible:
             _stage_seconds["crystal"] = max(_stage_seconds.get("crystal", 0.0), _clock() - started)
     except Exception as e:
@@ -1732,7 +2007,7 @@ def on_session_finalize(state: "PluginState", **kwargs) -> None:
     # it now instead of waiting for the next session start (#835).
     try:
         owners = _owner_addresses(state)
-        if owners and has_pending(owners):
+        if owners and has_pending(owners, vault=_local_vault(state)):
             _start_drain_worker(state)
     except Exception as exc:  # noqa: BLE001
         logger.debug("pending-extract: post-finalize worker start skipped: %s", exc)

@@ -14,19 +14,52 @@ use super::*;
 /// Returns a dict with keys: salt, auth_key, encryption_key, dedup_key (all bytes).
 #[pyfunction]
 #[pyo3(name = "derive_keys_from_mnemonic")]
-pub(crate) fn py_derive_keys_from_mnemonic(py: Python<'_>, mnemonic: &str) -> PyResult<PyObject> {
-    let keys = crypto::derive_keys_from_mnemonic(mnemonic).map_err(to_pyerr)?;
+pub(crate) fn py_derive_keys_from_mnemonic(
+    py: Python<'_>,
+    mnemonic: &Bound<'_, PyString>,
+) -> PyResult<PyObject> {
+    let keys = crypto::derive_keys_from_mnemonic(phrase_str(mnemonic)?).map_err(to_pyerr)?;
     keys_to_dict(py, &keys)
 }
 
 /// Derive all crypto keys from a BIP-39 mnemonic (lenient -- skips checksum).
 ///
 /// Returns a dict with keys: salt, auth_key, encryption_key, dedup_key (all bytes).
+///
+/// Deprecated: bad-checksum phrases are refused for new setups (#926); use
+/// only for legacy read and export.
 #[pyfunction]
 #[pyo3(name = "derive_keys_from_mnemonic_lenient")]
-pub(crate) fn py_derive_keys_from_mnemonic_lenient(py: Python<'_>, mnemonic: &str) -> PyResult<PyObject> {
-    let keys = crypto::derive_keys_from_mnemonic_lenient(mnemonic).map_err(to_pyerr)?;
+#[allow(deprecated)]
+pub(crate) fn py_derive_keys_from_mnemonic_lenient(
+    py: Python<'_>,
+    mnemonic: &Bound<'_, PyString>,
+) -> PyResult<PyObject> {
+    let keys = crypto::derive_keys_from_mnemonic_lenient(phrase_str(mnemonic)?).map_err(to_pyerr)?;
     keys_to_dict(py, &keys)
+}
+
+/// Classify a recovery phrase (#926).
+///
+/// Returns ``"valid"``, ``"non_canonical_whitespace"``, ``"bad_checksum"`` or
+/// ``"invalid"``. Never raises for a ``str``: a lone surrogate (``os.environ``
+/// yields them for non-UTF-8 bytes) is read as U+FFFD, because the
+/// ``UnicodeEncodeError`` it would otherwise raise carries the whole string.
+/// ``"valid"`` still allows ordinary whitespace at the ends: classify the
+/// string you derive from, after your own trim.
+#[pyfunction]
+#[pyo3(name = "phrase_status")]
+pub(crate) fn py_phrase_status(phrase: &Bound<'_, PyString>) -> &'static str {
+    crypto::phrase_status(&crate::python::lossy(phrase)).as_str()
+}
+
+/// The canonical form of a phrase: NFKD, whitespace collapsed to single
+/// spaces, ends trimmed. No case folding. Use it where a phrase is entered,
+/// not on a phrase that is already stored (#944).
+#[pyfunction]
+#[pyo3(name = "canonical_phrase")]
+pub(crate) fn py_canonical_phrase(phrase: &Bound<'_, PyString>) -> String {
+    crypto::canonical_phrase(&crate::python::lossy(phrase))
 }
 
 /// Build a Python dict from DerivedKeys.
@@ -46,9 +79,10 @@ pub(crate) fn keys_to_dict(py: Python<'_>, keys: &crypto::DerivedKeys) -> PyResu
 #[pyo3(name = "derive_lsh_seed")]
 pub(crate) fn py_derive_lsh_seed<'py>(
     py: Python<'py>,
-    mnemonic: &str,
+    mnemonic: &Bound<'py, PyString>,
     salt: &[u8],
 ) -> PyResult<Bound<'py, PyBytes>> {
+    let mnemonic = phrase_str(mnemonic)?;
     let salt_arr = bytes_to_array32(salt)?;
     let seed = crypto::derive_lsh_seed(mnemonic, &salt_arr).map_err(to_pyerr)?;
     Ok(PyBytes::new(py, &seed))
@@ -71,7 +105,8 @@ pub(crate) fn py_compute_auth_key_hash(auth_key: &[u8]) -> PyResult<String> {
 /// Returns base64-encoded ciphertext (wire format: nonce || tag || ciphertext).
 #[pyfunction]
 #[pyo3(name = "encrypt")]
-pub(crate) fn py_encrypt(plaintext: &str, encryption_key: &[u8]) -> PyResult<String> {
+pub(crate) fn py_encrypt(plaintext: &pyo3::Bound<'_, pyo3::types::PyString>, encryption_key: &[u8]) -> PyResult<String> {
+    let plaintext = &*crate::python::lossy(plaintext);
     let key = bytes_to_array32(encryption_key)?;
     crypto::encrypt(plaintext, &key).map_err(to_pyerr)
 }
@@ -93,7 +128,8 @@ pub(crate) fn py_decrypt(encrypted_base64: &str, encryption_key: &[u8]) -> PyRes
 /// Returns a list of hex strings.
 #[pyfunction]
 #[pyo3(name = "generate_blind_indices")]
-pub(crate) fn py_generate_blind_indices(text: &str) -> Vec<String> {
+pub(crate) fn py_generate_blind_indices(text: &pyo3::Bound<'_, pyo3::types::PyString>) -> Vec<String> {
+    let text = &*crate::python::lossy(text);
     blind::generate_blind_indices(text)
 }
 
@@ -102,7 +138,8 @@ pub(crate) fn py_generate_blind_indices(text: &str) -> Vec<String> {
 /// them). Use for queries only; facts being written keep `generate_blind_indices`.
 #[pyfunction]
 #[pyo3(name = "generate_query_blind_indices")]
-pub(crate) fn py_generate_query_blind_indices(query: &str) -> Vec<String> {
+pub(crate) fn py_generate_query_blind_indices(query: &pyo3::Bound<'_, pyo3::types::PyString>) -> Vec<String> {
+    let query = &*crate::python::lossy(query);
     blind::generate_query_blind_indices(query)
 }
 
@@ -125,20 +162,20 @@ impl PyBlindIndexer {
     }
 
     /// Stem tags of a text, sorted and deduplicated (list of hex strings).
-    fn stem_tags(&self, text: &str) -> Vec<String> {
-        self.inner.stem_tags(text)
+    fn stem_tags(&self, text: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<Vec<String>> {
+        Ok(self.inner.stem_tags(&crate::python::lossy(text)))
     }
 
     /// Stem tags of a QUERY, sorted and deduplicated: like ``stem_tags``, but
     /// English stop words give no stem tag (a query made only of stop words
     /// keeps them). Queries only; writes keep ``stem_tags``.
-    fn query_stem_tags(&self, query: &str) -> Vec<String> {
-        self.inner.query_stem_tags(query)
+    fn query_stem_tags(&self, query: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<Vec<String>> {
+        Ok(self.inner.query_stem_tags(&crate::python::lossy(query)))
     }
 
     /// Tag of an entity name (normalised in core).
-    fn entity_tag(&self, name: &str) -> String {
-        self.inner.entity_tag(name)
+    fn entity_tag(&self, name: &pyo3::Bound<'_, pyo3::types::PyString>) -> PyResult<String> {
+        Ok(self.inner.entity_tag(&crate::python::lossy(name)))
     }
 
     /// Tag of the digest-fact marker.
@@ -162,7 +199,8 @@ pub(crate) fn py_sort_dedup_tags(tags: Vec<String>) -> Vec<String> {
 /// core from ``dedup_key``. Not interchangeable with ``generate_content_fingerprint``.
 #[pyfunction]
 #[pyo3(name = "generate_content_fingerprint_v2")]
-pub(crate) fn py_generate_content_fingerprint_v2(plaintext: &str, dedup_key: &[u8]) -> PyResult<String> {
+pub(crate) fn py_generate_content_fingerprint_v2(plaintext: &pyo3::Bound<'_, pyo3::types::PyString>, dedup_key: &[u8]) -> PyResult<String> {
+    let plaintext = &*crate::python::lossy(plaintext);
     let key = bytes_to_array32(dedup_key)?;
     fingerprint::generate_content_fingerprint_v2(plaintext, &key).map_err(to_pyerr)
 }
@@ -170,7 +208,8 @@ pub(crate) fn py_generate_content_fingerprint_v2(plaintext: &str, dedup_key: &[u
 /// Compute HMAC-SHA256 content fingerprint. Returns 64-char hex string.
 #[pyfunction]
 #[pyo3(name = "generate_content_fingerprint")]
-pub(crate) fn py_generate_content_fingerprint(plaintext: &str, dedup_key: &[u8]) -> PyResult<String> {
+pub(crate) fn py_generate_content_fingerprint(plaintext: &pyo3::Bound<'_, pyo3::types::PyString>, dedup_key: &[u8]) -> PyResult<String> {
+    let plaintext = &*crate::python::lossy(plaintext);
     let key = bytes_to_array32(dedup_key)?;
     Ok(fingerprint::generate_content_fingerprint(plaintext, &key))
 }
@@ -178,7 +217,8 @@ pub(crate) fn py_generate_content_fingerprint(plaintext: &str, dedup_key: &[u8])
 /// Normalize text for deterministic fingerprinting (NFC, lowercase, collapse whitespace, trim).
 #[pyfunction]
 #[pyo3(name = "normalize_text")]
-pub(crate) fn py_normalize_text(text: &str) -> String {
+pub(crate) fn py_normalize_text(text: &pyo3::Bound<'_, pyo3::types::PyString>) -> String {
+    let text = &*crate::python::lossy(text);
     fingerprint::normalize_text(text)
 }
 

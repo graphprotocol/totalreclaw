@@ -13,8 +13,11 @@ import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import {
   buildV1ClaimBlob,
+  readCarriedFields,
+  publicDate,
   mapTypeToCategory,
   readV1Blob,
+  isV1RewriteBlob,
   type PinStatus,
 } from '../extraction/claims-helper.js';
 import {
@@ -168,12 +171,7 @@ export function parseBlobForPin(decrypted: string): ParsedBlob {
 
   // v1 payload (plugin v3.0.0+): long-form fields + schema_version "1.x".
   // Preserve the v1 structure so the pin path can emit v1 on output.
-  if (
-    typeof parsed.text === 'string' &&
-    typeof parsed.type === 'string' &&
-    typeof parsed.schema_version === 'string' &&
-    parsed.schema_version.startsWith('1.')
-  ) {
+  if (isV1RewriteBlob(parsed)) {
     const v1 = readV1Blob(decrypted);
     if (v1) {
       // Current status = pinStatus if present, else active.
@@ -431,6 +429,8 @@ export interface PinOpDeps {
   decryptBlob: (hexEncryptedBlob: string) => string;
   encryptBlob: (plaintext: string) => string; // returns hex
   submitBatch: (protobufPayloads: Buffer[]) => Promise<{ txHash: string; success: boolean }>;
+  /** The rows of the batch about to be submitted (the forget's recent writes). */
+  sending?: (rows: FactPayload[]) => void;
   /**
    * Regenerate blind indices + encrypted embedding for the pinned claim text.
    * The new fact must have its own trapdoors pointing to its content so
@@ -537,7 +537,9 @@ export async function executePinOperation(
         error: `Failed to decrypt fact: ${errMsg}`,
       };
     }
-    const recovered = findLoserClaimInDecisionLog(factId, deps.owner);
+    const recovered = findLoserClaimInDecisionLog(factId, deps.owner, (enc) =>
+      deps.decryptBlob(Buffer.from(enc, 'base64').toString('hex')),
+    );
     if (!recovered) {
       return {
         success: false,
@@ -591,6 +593,8 @@ export async function executePinOperation(
   const v1View = projectToV1(parsed.source, deps.sourceAgent);
 
   let canonicalJson: string;
+  const carried = readCarriedFields(plaintext);
+  const timestamp = publicDate(existing.createdAt, new Date().toISOString());
   try {
     canonicalJson = buildV1ClaimBlob({
       id: newFactId,
@@ -603,7 +607,9 @@ export async function executePinOperation(
       entities: v1View.entities,
       importance: v1View.importance,
       confidence: v1View.confidence,
-      createdAt: new Date().toISOString(),
+      // Keep the original date, expiry, metadata and agent_name (#954).
+      ...carried,
+      createdAt: carried.createdAt ?? timestamp,
       supersededBy: factId,
       pinStatus,
       // 3.3.1-rc.22 — preserve the source claim's embedder tag through
@@ -663,7 +669,8 @@ export async function executePinOperation(
 
   const newPayload: FactPayload = {
     id: newFactId,
-    timestamp: new Date().toISOString(),
+    // The old row's public createdAt: the subgraph's "originally created" (#954).
+    timestamp,
     owner: deps.owner,
     encryptedBlob: newBlobHex,
     blindIndices: regenerated.blindIndices,
@@ -704,6 +711,7 @@ export async function executePinOperation(
 
   // 7. Submit both in a single batch UserOp.
   try {
+    deps.sending?.([tombstonePayload, newPayload]);
     const { txHash, success } = await deps.submitBatch(payloads);
     if (!success) {
       return {

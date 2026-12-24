@@ -25,6 +25,8 @@ from typing import Optional
 
 import totalreclaw_core
 
+from .phrase_account import call_core
+
 # ---------------------------------------------------------------------------
 # Types
 # ---------------------------------------------------------------------------
@@ -124,12 +126,15 @@ def derive_bundle_from_mnemonic(
     existing ``derive_keys_from_mnemonic`` + ``derive_lsh_seed`` +
     ``derive_eoa`` outputs. No new cryptography happens in this package.
 
-    ``smart_account``: the CREATE2 Smart Account address. Required — this
-    crate has no CREATE2 helper (the address comes from an ``eth_call`` RPC
-    round-trip today; see ``client.py::_derive_smart_account_address``).
+    ``smart_account``: the CREATE2 Smart Account address. Required:
+    compute it with ``client.py::smart_account_of_owner``.
     """
-    json_str = totalreclaw_core.derive_bundle_from_mnemonic(
-        mnemonic, chain_id, provisioned_by, smart_account
+    json_str = call_core(
+        totalreclaw_core.derive_bundle_from_mnemonic,
+        mnemonic,
+        chain_id,
+        provisioned_by,
+        smart_account,
     )
     return parse_bundle_v1(json_str)
 

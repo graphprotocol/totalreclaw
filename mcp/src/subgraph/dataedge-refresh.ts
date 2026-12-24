@@ -39,12 +39,13 @@ export function isSponsorshipCallNotAllowed(error: unknown): boolean {
   let cur: unknown = error;
   for (let depth = 0; cur && typeof cur === 'object' && depth < 8 && !seen.has(cur); depth++) {
     seen.add(cur);
-    const rec = cur as { data?: unknown; message?: unknown; details?: unknown; shortMessage?: unknown; cause?: unknown };
+    // `answer`: the body behind a busy answer (subgraph/relay-busy.ts).
+    const rec = cur as { data?: unknown; message?: unknown; details?: unknown; shortMessage?: unknown; answer?: unknown; cause?: unknown };
     const data = rec.data;
     if (data && typeof data === 'object' && (data as { reason?: unknown }).reason === 'sponsorship_call_not_allowed') {
       return true;
     }
-    for (const t of [rec.message, rec.details, rec.shortMessage]) {
+    for (const t of [rec.message, rec.details, rec.shortMessage, rec.answer]) {
       if (typeof t === 'string' && (t.includes('sponsorship_call_not_allowed') || t.includes(STABLE_MESSAGE))) {
         return true;
       }
@@ -84,6 +85,11 @@ export interface DataEdgeRefreshOptions<C extends { dataEdgeAddress?: string }, 
   log?: (line: string) => void;
   now?: () => number;
   limiter?: RefreshLimiter;
+  /**
+   * True once the write was sent. Then there is no second try: the rows are
+   * marked as sent, and a forget could no longer stop it.
+   */
+  sent: () => boolean;
 }
 
 const sameAddress = (a: string | undefined, b: string | undefined): boolean =>
@@ -159,9 +165,13 @@ export async function submitWithDataEdgeRefresh<C extends { dataEdgeAddress?: st
       // Concurrent writes share one re-fetch; the first one to resume applies and logs it.
       if (!sameAddress(opts.state.dataEdgeAddress, target)) {
         opts.state.dataEdgeAddress = target;
-        log(`TotalReclaw: the relay's DataEdge changed (old=${used ?? 'unknown'}, new=${target}); retrying the write once on the new address.`);
+        const next = opts.sent() ? '' : '; retrying the write once on the new address';
+        log(`TotalReclaw: the relay's DataEdge changed (old=${used ?? 'unknown'}, new=${target})${next}.`);
       }
     }
+
+    // The state has the new address for later writes; this one is not tried again.
+    if (opts.sent()) throw err;
 
     // Same payloads, same ids, new target. One retry; its error is the answer.
     const retryConfig = await opts.buildConfig();

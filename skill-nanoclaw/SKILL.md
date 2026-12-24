@@ -30,7 +30,7 @@ Ask the agent: *"Do you have access to TotalReclaw memory tools?"* It should con
 
 ### Step 4: Free tier
 
-After setup, the agent is on the free tier: permanent storage on Gnosis mainnet, E2E encrypted, no credit card required, with a monthly memory cap that `totalreclaw_status` reports. The skill warns automatically when quota usage exceeds 80%. To raise the cap and enable LLM-guided dedup, the user can upgrade via the `totalreclaw_upgrade` tool or visit https://totalreclaw.xyz/pricing.
+After setup, the agent is on the free tier: permanent storage on Gnosis mainnet, E2E encrypted, no credit card required, with a monthly memory cap that `totalreclaw_status` reports. The skill warns automatically when quota usage exceeds 80%. To raise the cap, the user can upgrade via the `totalreclaw_upgrade` tool or visit https://totalreclaw.xyz/pricing.
 
 ---
 
@@ -108,7 +108,7 @@ Check subscription status and usage quota.
 
 ### totalreclaw_upgrade
 
-Upgrade to TotalReclaw Pro for a higher monthly memory cap on Gnosis mainnet. See `totalreclaw_status` for current pricing.
+Upgrade to TotalReclaw Pro for a higher monthly memory cap on Gnosis mainnet, import (in Hermes and OpenClaw) and a custom extraction interval. See `totalreclaw_status` for current pricing.
 
 **Parameters:** None (uses the current wallet address automatically)
 
@@ -182,7 +182,7 @@ NanoClaw integrates TotalReclaw through three lifecycle hooks in the agent-runne
 
 ## Billing and Quota
 
-TotalReclaw has a free tier (a monthly memory cap, E2E encrypted on Gnosis mainnet, no credit card required). Pro raises the cap and adds LLM-guided dedup; `totalreclaw_status` reports the current cap and pricing. The skill monitors quota usage automatically:
+TotalReclaw has a free tier (a monthly memory cap, E2E encrypted on Gnosis mainnet, no credit card required). Pro raises the cap; `totalreclaw_status` reports the current cap and pricing. The skill monitors quota usage automatically:
 
 - At conversation start (`before-agent-start`), billing status is fetched from the relay and cached for 2 hours
 - If usage exceeds 80%, a warning is injected into the agent context

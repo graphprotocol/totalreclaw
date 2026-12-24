@@ -31,14 +31,16 @@ import totalreclaw_core
 
 from .llm_client import (
     LLMConfig,
+    LLMTruncatedError,
     LLMUpstreamOutageError,
     chat_completion,
     complete_with_extraction_fallback,
     detect_llm_config,
+    _shown_url,
 )
 # Re-exported under its historical private name so existing callers
 # (hermes/extractor.py, hermes/tools.py, tests) keep importing it from here.
-from ._text import truncate_messages as _truncate_messages
+from ._text import conversation_date_note, truncate_messages as _truncate_messages
 
 logger = logging.getLogger(__name__)
 
@@ -134,6 +136,10 @@ class ExtractedFact:
     # Transient — set by deduplicate_facts_by_embedding, read by the
     # lifecycle store path. Not part of the v1 wire format.
     _embedding: Optional[List[float]] = None
+
+
+#: A 400 whose text says this is about the account, not about the conversation.
+_ACCOUNT_ERROR = re.compile(r"credit|balance|billing|quota|api[ _-]?key", re.IGNORECASE)
 
 
 def normalize_confidence(raw: Any) -> float:
@@ -311,7 +317,6 @@ def parse_merged_response_v1(response: str) -> tuple[list[str], list[ExtractedFa
     all coerced transparently; the downstream ``_build_fact`` applies type
     normalization and the importance >= 6 floor.
     """
-    original_preview = response.strip()[:200]
     cleaned = response.strip()
 
     # Strip <think>...</think> (case-insensitive, multiline)
@@ -348,8 +353,8 @@ def parse_merged_response_v1(response: str) -> tuple[list[str], list[ExtractedFa
 
     if parsed is None:
         logger.warning(
-            "parse_merged_response_v1: could not parse LLM output as JSON. Preview: %r",
-            original_preview,
+            "parse_merged_response_v1: could not parse LLM output as JSON (%d chars)",
+            len(response),
         )
         return [], []
 
@@ -401,7 +406,6 @@ def parse_facts_response_for_compaction(response: str) -> list[ExtractedFact]:
     but admits borderline facts (importance >= 5) that would normally be
     filtered — compaction is the last chance to capture them.
     """
-    original_preview = response.strip()[:200]
     cleaned = response.strip()
 
     cleaned = re.sub(
@@ -437,8 +441,8 @@ def parse_facts_response_for_compaction(response: str) -> list[ExtractedFact]:
 
     if parsed is None:
         logger.warning(
-            "parse_facts_response_for_compaction: could not parse LLM output as JSON. Preview: %r",
-            original_preview,
+            "parse_facts_response_for_compaction: could not parse LLM output as JSON (%d chars)",
+            len(response),
         )
         return []
 
@@ -789,8 +793,8 @@ def deduplicate_facts_by_embedding(
                 fact._embedding = embedding
             except Exception as e:
                 logger.debug(
-                    "deduplicate_facts_by_embedding: embedding failed for %r: %s",
-                    fact.text[:40], e,
+                    "deduplicate_facts_by_embedding: embedding failed: %s",
+                    type(e).__name__,
                 )
                 # No embedding → can't dedup → keep the fact.
                 survivors.append(fact)
@@ -806,8 +810,8 @@ def deduplicate_facts_by_embedding(
             sim = _cosine_similarity(embedding, mem["embedding"])
             if sim >= threshold:
                 logger.info(
-                    "deduplicate_facts_by_embedding: %r dropped (sim=%.3f to existing %s)",
-                    fact.text[:60], sim, mem.get("id", "?"),
+                    "deduplicate_facts_by_embedding: fact dropped (sim=%.3f to existing %s)",
+                    sim, mem.get("id", "?"),
                 )
                 is_dup = True
                 break
@@ -821,8 +825,8 @@ def deduplicate_facts_by_embedding(
             sim = _cosine_similarity(embedding, earlier._embedding)
             if sim >= threshold:
                 logger.info(
-                    "deduplicate_facts_by_embedding: %r dropped (sim=%.3f to batch-earlier %r)",
-                    fact.text[:60], sim, earlier.text[:40],
+                    "deduplicate_facts_by_embedding: fact dropped (sim=%.3f to an earlier one in the batch)",
+                    sim,
                 )
                 is_dup = True
                 break
@@ -902,8 +906,8 @@ def _filter_product_meta_facts(facts: List[ExtractedFact]) -> List[ExtractedFact
     for f in facts:
         if is_product_meta_request(f.text):
             logger.info(
-                "_filter_product_meta_facts: dropping meta-request fact: %r",
-                f.text[:80],
+                "_filter_product_meta_facts: dropping a meta-request fact (type=%s)",
+                f.type,
             )
             continue
         kept.append(f)
@@ -970,9 +974,9 @@ def _filter_instruction_fragment_facts(
     for f in facts:
         if is_memory_surfacing_instruction(f.text):
             logger.info(
-                "_filter_instruction_fragment_facts: dropping surfacing-instruction "
-                "fact: %r",
-                f.text[:80],
+                "_filter_instruction_fragment_facts: dropping a surfacing-instruction "
+                "fact (type=%s)",
+                f.type,
             )
             continue
         kept.append(f)
@@ -1026,8 +1030,8 @@ def _filter_sentence_fragment_facts(facts: List[ExtractedFact]) -> List[Extracte
     for f in facts:
         if f.action != "DELETE" and is_sentence_fragment(f.text):
             logger.info(
-                "_filter_sentence_fragment_facts: dropping fragment fact: %r",
-                f.text[:80],
+                "_filter_sentence_fragment_facts: dropping a fragment fact (%d chars)",
+                len(f.text or ""),
             )
             continue
         kept.append(f)
@@ -1159,6 +1163,7 @@ async def extract_facts_llm(
     dedup_context: Optional[str] = None,
     outcome: Optional[dict] = None,
     judge_active: bool = False,
+    said_at: Optional[str] = None,
 ) -> list[ExtractedFact]:
     """Extract facts using the v1 G-pipeline. Returns [] if no LLM available.
 
@@ -1167,7 +1172,8 @@ async def extract_facts_llm(
     ``outcome["llm"]`` set to ``"unavailable"`` (no LLM config), ``"outage"``
     (the LLM stayed rate-limited or down through its whole retry budget, e.g.
     z.ai 1302, 429, 5xx, timeouts; the caller should keep the window),
-    ``"error"`` (the call raised anything else, e.g. a deterministic HTTP
+    ``"truncated"`` (the reply was cut off at a token limit; keep this window,
+    other windows can still be tried), ``"error"`` (the call raised anything else, e.g. a deterministic HTTP
     400), ``"empty"`` (every candidate answered empty), ``"ok"``
     (a response arrived, whatever it parsed to) or ``"skipped"`` (nothing to
     process).
@@ -1198,10 +1204,17 @@ async def extract_facts_llm(
     judge_active : bool
         True when the caller's write gate judges close matches with the
         same-fact judge. The cosine dedup pass then compares nothing.
+    said_at : str, optional
+        ISO 8601 time the messages were said (now when not given). The LLM
+        works out calendar dates from it (``conversation_date_note``).
     """
     def _set(state: str) -> None:
         if isinstance(outcome, dict):
             outcome["llm"] = state
+
+    def _refused() -> None:
+        if isinstance(outcome, dict):
+            outcome["refused"] = True
 
     chat_config = llm_config or detect_llm_config()
     if not chat_config:
@@ -1236,11 +1249,12 @@ async def extract_facts_llm(
         return []
 
     memories_ctx = _memories_prompt_suffix(existing_memories, dedup_context)
+    dated_text = conversation_date_note(said_at) + conversation_text
 
     user_prompt = (
-        f"Extract important facts from these recent conversation turns:\n\n{conversation_text}{memories_ctx}"
+        f"Extract important facts from these recent conversation turns:\n\n{dated_text}{memories_ctx}"
         if mode == "turn"
-        else f"Extract ALL valuable long-term memories from this conversation before it is lost:\n\n{conversation_text}{memories_ctx}"
+        else f"Extract ALL valuable long-term memories from this conversation before it is lost:\n\n{dated_text}{memories_ctx}"
     )
 
     # Same-provider cheap-model selection (rc.24 F2, Pedro 2026-04-26) with
@@ -1255,6 +1269,12 @@ async def extract_facts_llm(
             chat_config, EXTRACTION_SYSTEM_PROMPT, user_prompt,
             completion=chat_completion,
         )
+    except LLMTruncatedError as e:
+        # A failed call too, so the window is kept, but the LLM is up: the
+        # caller goes on with its other windows (#917).
+        logger.warning("extract_facts_llm: chat_completion threw: %s", e)
+        _set("truncated")
+        return []
     except LLMUpstreamOutageError as e:
         logger.warning("extract_facts_llm: chat_completion threw: %s", e)
         _set("outage")
@@ -1262,6 +1282,14 @@ async def extract_facts_llm(
     except Exception as e:
         logger.warning("extract_facts_llm: chat_completion threw: %s", e)
         _set("error")
+        # A 400 is about this text (a content filter, too long). Any other
+        # error says nothing about it (#1098).
+        # A 400 can be about the account too (#1098): that one does not count.
+        answer = getattr(e, "response", None)
+        if getattr(answer, "status_code", None) == 400 and not _ACCOUNT_ERROR.search(
+            str(getattr(answer, "text", ""))
+        ):
+            _refused()
         return []
 
     if not response:
@@ -1282,9 +1310,10 @@ async def extract_facts_llm(
             "TOTALRECLAW_EXTRACTION_MODEL. See the preceding 'LLM returned "
             "empty content' log for the response shape (finish_reason / usage).",
             chat_config.model,
-            config.base_url,
+            _shown_url(config.base_url),
         )
         _set("empty")
+        _refused()
         return []
 
     _set("ok")
@@ -1294,7 +1323,7 @@ async def extract_facts_llm(
     )
     topics, raw_facts = parse_merged_response_v1(response)
     if topics:
-        logger.info("extract_facts_llm: topics = %s", topics)
+        logger.info("extract_facts_llm: %d topics", len(topics))
 
     # Provenance filter (tag-don't-drop).
     facts = apply_provenance_filter_lax(raw_facts, conversation_text)
@@ -1315,8 +1344,8 @@ async def extract_facts_llm(
             effective = min(bump, 1) if f.importance >= 8 else bump
             f.importance = min(10, f.importance + effective)
             logger.info(
-                "extract_facts_llm: lexical bump +%d for %r (%d -> %d)",
-                bump, f.text[:60], old, f.importance,
+                "extract_facts_llm: lexical bump +%d (%d -> %d)",
+                bump, old, f.importance,
             )
 
     # Bug #9: drop product-meta / setup requests before they hit the vault.
@@ -1348,11 +1377,13 @@ async def extract_facts_compaction(
     llm_config: Optional[LLMConfig] = None,
     *,
     dedup_context: Optional[str] = None,
+    said_at: Optional[str] = None,
 ) -> list[ExtractedFact]:
     """Compaction-aware extraction (importance floor 5, not 6).
 
     Uses :data:`COMPACTION_SYSTEM_PROMPT` and always processes the full
     conversation. Mirrors ``extractFactsForCompaction`` in the TS plugin.
+    ``said_at`` as in :func:`extract_facts_llm`.
     """
     chat_config = llm_config or detect_llm_config()
     if not chat_config:
@@ -1378,7 +1409,7 @@ async def extract_facts_compaction(
 
     user_prompt = (
         f"Extract ALL valuable long-term memories from this conversation before it is compacted and lost:\n\n"
-        f"{conversation_text}{memories_ctx}"
+        f"{conversation_date_note(said_at)}{conversation_text}{memories_ctx}"
     )
 
     # Same candidate walk as ``extract_facts_llm`` (compaction is the same
@@ -1408,7 +1439,7 @@ async def extract_facts_compaction(
             "TOTALRECLAW_EXTRACTION_MODEL. See the preceding 'LLM returned "
             "empty content' log for the response shape.",
             chat_config.model,
-            config.base_url,
+            _shown_url(config.base_url),
         )
         return []
 
@@ -1437,8 +1468,8 @@ async def extract_facts_compaction(
             effective = min(bump, 1) if f.importance >= 8 else bump
             f.importance = min(10, f.importance + effective)
             logger.info(
-                "extract_facts_compaction: lexical bump +%d for %r (%d -> %d)",
-                bump, f.text[:60], old, f.importance,
+                "extract_facts_compaction: lexical bump +%d (%d -> %d)",
+                bump, old, f.importance,
             )
 
     # Bug #9: filter product-meta requests.

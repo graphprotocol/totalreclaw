@@ -26,6 +26,8 @@ from totalreclaw.agent.extraction import ExtractedFact
 from totalreclaw.agent.loop_runner import run_sync
 from totalreclaw.crypto import encrypt, encrypt_embedding
 
+from .fakes.fake_dataedge import _decode
+
 TEST_MNEMONIC = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
 SA = "0x2c0cf74b2b76110708ca431796367779e3738250"
 PGB = "Inês proposed using PgBouncer for connection pooling on the Postgres database"
@@ -70,12 +72,22 @@ class Vault:
         }
 
     async def query_subgraph(self, query, variables):
+        if "lastId" in variables:  # the whole-vault read of a forget
+            ids = sorted(i for i, f in self.facts.items() if f["active"] and i > variables["lastId"])
+            return {"data": {"facts": [self.subgraph_fact(i) for i in ids]}}
         row = self.subgraph_fact(variables["ids"][0])
         return {"data": {"facts": [row] if row else []}}
 
     async def forget_fact(self, fact_id, *a, **kw):  # chain write
         self.facts[fact_id]["active"] = False
         return True
+
+    async def send_batch(self, *, protobuf_payloads, **kw):  # a forget's batch
+        for payload in protobuf_payloads:
+            fields = _decode(payload)
+            assert fields[6][0] < 0.3, "only tombstones are expected here"
+            await self.forget_fact(fields[1][0].decode())
+        return "0x" + "cd" * 32
 
     async def remember_batch(self, facts, source="python-client"):
         ids = []
@@ -115,6 +127,8 @@ def env(tmp_path, monkeypatch):
 
     patches = [
         patch("totalreclaw.client.forget_fact", new=vault.forget_fact),
+        patch("totalreclaw.forget_op.build_and_send_userop_batch", new=vault.send_batch),
+        patch("totalreclaw.confirm_indexed.confirm_indexed", new=AsyncMock(return_value=True)),
         patch("totalreclaw.embedding.get_embedding", new=fake_embedding),
         patch("totalreclaw.agent.lifecycle.detect_and_resolve_contradictions", new=passthrough),
         patch(
@@ -168,7 +182,7 @@ def test_605_restatement_from_session_search_is_not_restored(env):
     from totalreclaw.agent.lifecycle import auto_extract
 
     state, client, vault = env
-    assert _forget(state, "f1") == {"deleted": True, "fact_id": "f1"}
+    assert _forget(state, "f1")["complete"] is True
 
     state.add_message("user", "Did Inês propose anything about our database setup?")
     state.add_message("assistant", "Yes. Inês proposed putting PgBouncer in front of Postgres.")
@@ -470,13 +484,14 @@ def test_remember_stopped_by_write_gate_still_releases(env):
     assert [e["id"] for e in client.forget_ledger.entries()] == ["f1"]
 
 
-def test_remember_suppressed_by_f7_still_releases(env):
+def test_a_confirmed_memory_is_not_left_to_auto_extraction(env):
     from totalreclaw.hermes import tools
 
     state, client, vault = _two_entry_ledger(env)
+    state._extraction_works = True
     with patch.object(state, "manual_remember_is_dup_of_pending", return_value=True):
         out = _remember_confirmed(state, {"text": H13_REMEMBER})
-    assert out["suppressed"] == "duplicate_of_pending_auto_extract"
+    assert out["stored"] is True, out
     assert [e["id"] for e in client.forget_ledger.entries()] == ["f1"]
 
 
@@ -609,8 +624,11 @@ def test_715_mirror_and_internal_writes_do_not_prompt(env):
     _forget(state, "f2")
     mirror = json.loads(run_sync(tools.remember({"text": VEG}, state, _from_mirror=True)))
     assert mirror == {"stored": False, "skipped": "forgotten"}
+    # Internal writes have no user behind them: dropped like the mirror, and
+    # they release nothing (#934). Still no prompt.
     internal = json.loads(run_sync(tools.remember({"text": VEG}, state, _skip_confirm=True)))
-    assert internal["stored"] is True
+    assert internal == {"stored": False, "skipped": "forgotten"}
+    assert len(client.forget_ledger) == 1
 
 
 def test_715_confirmation_store_error_refuses_cleanly(env):
@@ -643,3 +661,42 @@ def test_715_token_is_bound_to_the_conversation(env):
     assert other["stored"] is False and other["confirmation_required"] == "restates_forgotten"
     ok = json.loads(run_sync(tools.remember({"text": VEG, "confirm_token": first["confirm_token"]}, state, session_id="a")))
     assert ok["stored"] is True
+
+
+# -- #945: the user is told when the forget list cannot be written -------------
+
+
+def _busy_lock(path, *a, **kw):
+    from totalreclaw.local_files import LockBusy
+
+    raise LockBusy("busy")
+
+
+def test_945_forget_says_when_the_list_was_not_written(env, monkeypatch):
+    from totalreclaw import local_files
+
+    state, client, vault = env
+    monkeypatch.setattr(local_files, "file_lock", _busy_lock)
+    out = _forget(state, "f2")
+    assert out["reason"] == "ledger" and out["complete"] is False, out
+
+
+def test_945_remember_says_when_the_list_was_not_written(env, monkeypatch):
+    from totalreclaw import local_files
+
+    state, client, vault = env
+    assert "note" not in _forget(state, "f2")
+    monkeypatch.setattr(local_files, "file_lock", _busy_lock)
+    assert "could not be written" in _remember_confirmed(state, {"text": VEG})["note"]
+
+
+def test_945_the_next_turn_says_when_facts_are_in_memory_only(env, monkeypatch):
+    from totalreclaw import local_files
+    from totalreclaw.hermes import hooks
+
+    state, client, vault = env
+    with monkeypatch.context() as m:
+        m.setattr(local_files, "file_lock", _busy_lock)
+        client.pending_store.add([{"text": "x"}], reason="not_sent")
+    out = hooks.pre_llm_call(state, user_message="hi", is_first_turn=False)
+    assert "could not be saved" in out["context"]

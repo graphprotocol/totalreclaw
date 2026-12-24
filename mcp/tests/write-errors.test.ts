@@ -204,7 +204,7 @@ describe('#702 contract gaps', () => {
     expect(schema.oneOf).toBeUndefined();
     expect(schema.anyOf).toBeUndefined();
     expect(schema.allOf).toBeUndefined();
-    expect(Object.keys(schema.properties as object).sort()).toEqual(['crystal', 'facts']);
+    expect(Object.keys(schema.properties as object).sort()).toEqual(['allow_sensitive', 'confirm_token', 'crystal', 'facts']);
     expect(schema.required).toBeUndefined();
   });
 
@@ -222,16 +222,16 @@ describe('#702 contract gaps', () => {
     ['import_from', importFromToolDefinition],
     ['import_batch', importBatchToolDefinition],
     ['consolidate', consolidateToolDefinition],
-  ])('%s says it is self-hosted only', (_n: string, def: { description: string }) => {
-    expect(def.description).toMatch(/self-hosted only/i);
+  ])('%s says it is not available yet, without sending the user to self-hosting', (_n: string, def: { description: string }) => {
+    expect(def.description).toMatch(/not available yet/i);
+    expect(def.description).not.toMatch(/self-hosted/i);
     expect(def.description.length).toBeLessThanOrEqual(500);
   });
 
-  test('forget description names memory_id, the recall fact_id and the managed-mode limit', () => {
+  test('forget description names memory_id and the recall fact_id', () => {
     const d: string = forgetToolDefinition.description;
     expect(d).toMatch(/memory_id/);
     expect(d).toMatch(/fact_id from a recall result/);
-    expect(d).toMatch(/managed service needs an id/);
     expect(d.length).toBeLessThanOrEqual(500);
   });
 
@@ -397,7 +397,7 @@ describe('forget checks existence first (review finding 2)', () => {
     const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.ts'), 'utf8');
     const f = src.slice(src.indexOf('async function handleForgetSubgraph'));
     expect(f.indexOf('classifyForgetTarget')).toBeGreaterThan(0);
-    expect(f.indexOf('classifyForgetTarget')).toBeLessThan(f.indexOf('encodeFactProtobuf(tombstonePayload)'));
+    expect(f.indexOf('classifyForgetTarget')).toBeLessThan(f.indexOf('completeForget('));
   });
 });
 
@@ -420,7 +420,8 @@ describe('forget lookup tells exists / missing / inactive / failed apart (review
   const { classifyForgetTarget, forgetNotFoundResponse, forgetLookupFailedResponse } = require('../src/tools/forget');
   const OWNER = '0xAbC0000000000000000000000000000000000001';
   const realFetch = global.fetch;
-  afterEach(() => { global.fetch = realFetch; });
+  const { clearReadBlock } = require('../src/subgraph/read-block');
+  afterEach(() => { global.fetch = realFetch; clearReadBlock(OWNER); });
   const mockFetch = (impl: () => Promise<unknown>) => { global.fetch = jest.fn(impl as never) as never; };
   const ok = (body: unknown) => async () => ({ ok: true, status: 200, json: async () => body });
   const run = () => classifyForgetTarget(() => fetchFactForForget(OWNER, 'id1', 'https://relay.invalid', 'aa'));
@@ -437,16 +438,17 @@ describe('forget lookup tells exists / missing / inactive / failed apart (review
     mockFetch(ok({ data: { facts: [{ id: 'id1', owner: '0x000000000000000000000000000000000000dead', isActive: true }] } }));
     expect(await run()).toBe('missing');
   });
-  test('inactive fact is visible => inactive ("already forgotten")', async () => {
+  test('inactive fact is visible => inactive ("Memory not found")', async () => {
     mockFetch(ok({ data: { facts: [{ id: 'id1', owner: OWNER, isActive: false }] } }));
     expect(await run()).toBe('inactive');
     const body = JSON.parse(forgetNotFoundResponse('id1', 'inactive').content[0].text);
-    expect(body.error).toMatch(/already forgotten/);
+    expect(body.error).toBe('Memory not found');
     expect(body.deleted_count).toBe(0);
   });
   test.each([403, 429, 503])('(c) HTTP %i is a failed lookup, not "missing"', async (status) => {
     mockFetch(async () => ({ ok: false, status, json: async () => ({}) }));
-    await expect(run()).rejects.toThrow(/HTTP/);
+    // A rate limit is reported as the relay read pause, with its retry time.
+    await expect(run()).rejects.toThrow(status === 429 ? /paused/ : /HTTP/);
   });
   test('(c) network error is a failed lookup', async () => {
     mockFetch(async () => { throw new Error('ECONNRESET'); });
@@ -470,14 +472,14 @@ describe('forget lookup tells exists / missing / inactive / failed apart (review
   });
   test('not-found message carries the indexing-lag hint', () => {
     const body = JSON.parse(forgetNotFoundResponse('id1', 'missing').content[0].text);
-    expect(body.error).toMatch(/wait about 20 seconds and retry/);
+    expect(body.next_step).toMatch(/wait about 20 seconds and retry/);
   });
   test('managed forget uses the error-surfacing lookup and returns the failure response', () => {
     const fs = require('node:fs'); const path = require('node:path');
     const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.ts'), 'utf8');
     const f = src.slice(src.indexOf('async function handleForgetSubgraph'));
     expect(f.slice(0, 2500)).toContain('fetchFactForForget(');
-    expect(f.slice(0, 2500)).toContain('forgetLookupFailedResponse()');
-    expect(f.indexOf('forgetLookupFailedResponse()')).toBeLessThan(f.indexOf('encodeFactProtobuf(tombstonePayload)'));
+    expect(f.slice(0, 2500)).toContain('forgetLookupFailedResponse(');
+    expect(f.indexOf('forgetLookupFailedResponse(')).toBeLessThan(f.indexOf('completeForget('));
   });
 });

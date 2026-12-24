@@ -40,7 +40,9 @@ from totalreclaw.credential_provider import (  # noqa: E402
     ENV_EXTERNAL_JSON,
     ENV_EXTERNAL_PATH,
     ENV_PROVIDER,
+    get_credential_provider,
 )
+from totalreclaw.phrase_account import DAMAGED_BUNDLE_MESSAGE  # noqa: E402
 
 TEST_MNEMONIC = (
     "abandon abandon abandon abandon abandon abandon "
@@ -219,6 +221,25 @@ def test_v2_keychain_wrapped_credentials_unwrap_and_configure(
     assert client._keys.encryption_key == bundle.vault.encryption_key
 
 
+def test_v2_keychain_wrapped_file_that_names_the_keys_own_address(
+    isolated_home: Path, fake_keychain
+) -> None:
+    """A file of an older version: the keychain entry is found under the named
+    address, and the client uses the computed one and says so."""
+    bundle = _canonical_bundle()
+    eoa = bundle.signing.address
+    creds = _headless_v2_creds()
+    assert cw.wrap_bundle(eoa, json.dumps({"vault": creds["vault"], "signing": creds["signing"]}))
+    metadata = _keychain_wrapped_v2_discovery_metadata()
+    metadata["account"]["smart_account"] = eoa
+    _write_creds(isolated_home, metadata)
+
+    client = AgentState().get_client()
+
+    assert client.wallet_address == TEST_SMART_ACCOUNT.lower()
+    assert "names the signing key's own address" in client.account_note
+
+
 def test_v2_keychain_wrapped_missing_entry_stays_unconfigured(isolated_home: Path, fake_keychain) -> None:
     """Entry never wrapped (or gone/locked) — same graceful-skip shape as
     the legacy v1 KeychainEntryMissing path, not a raise."""
@@ -229,25 +250,35 @@ def test_v2_keychain_wrapped_missing_entry_stays_unconfigured(isolated_home: Pat
     assert not state.is_configured()
 
 
-def test_v2_keychain_wrapped_missing_smart_account_field_raises(isolated_home: Path, fake_keychain) -> None:
+def _assert_refused_as_damaged(state: AgentState, caplog) -> None:
+    """Loud, not silent: no client, a warning, and a message for every tool.
+    The bundle itself still raises when it is read (#926)."""
+    assert not state.is_configured()
+    assert state.refused_phrase.message == DAMAGED_BUNDLE_MESSAGE
+    assert DAMAGED_BUNDLE_MESSAGE in caplog.text
+    with pytest.raises(ValueError):
+        state._configure_from_v2_credentials(get_credential_provider().load())
+
+
+def test_v2_keychain_wrapped_missing_smart_account_field_is_refused(
+    isolated_home: Path, fake_keychain, caplog
+) -> None:
     bad = _keychain_wrapped_v2_discovery_metadata()
     del bad["account"]["smart_account"]
     _write_creds(isolated_home, bad)
 
-    with pytest.raises(ValueError, match="smart_account"):
-        AgentState()
+    _assert_refused_as_damaged(AgentState(), caplog)
 
 
-def test_v2_malformed_bundle_raises_not_silently_skipped(isolated_home: Path) -> None:
-    """A corrupted v2 file (bad hex) must propagate loudly — distinct from
-    the keychain-entry-missing case, which is an operational condition,
-    not evidence of tampering."""
+def test_v2_malformed_bundle_is_refused_not_silently_skipped(isolated_home: Path, caplog) -> None:
+    """A corrupted v2 file (bad hex) is never used and never passed over in
+    silence — distinct from the keychain-entry-missing case, which is an
+    operational condition, not evidence of tampering."""
     bad = _headless_v2_creds()
     bad["vault"]["encryption_key"] = "not-valid-hex"
     _write_creds(isolated_home, bad)
 
-    with pytest.raises(ValueError):
-        AgentState()
+    _assert_refused_as_damaged(AgentState(), caplog)
 
 
 def test_external_mode_v2_bundle_boots_via_inline_json(

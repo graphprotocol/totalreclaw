@@ -31,18 +31,23 @@ from .crypto import (
     derive_keys_from_mnemonic,
     derive_lsh_seed,
     compute_auth_key_hash,
+    decrypt,
     DerivedKeys,
 )
 from .lsh import LSHHasher
+from .phrase_account import account_from_phrase, phrase_problem
 from .relay import (
     RelayClient,
     BillingStatus,
+    RelayReadBlocked,
     RelayWriteQuotaExceeded,
     _default_relay_url,
     _client_header_value,
 )
 from .reranker import RerankerResult
 from .forget_guard import ForgetLedger
+from .tuning_loop import remove_decision_rows
+from .local_files import LocalVault
 from .operations import (
     ForgetResult,
     WalletContext,
@@ -55,7 +60,9 @@ from .operations import (
     pin_fact,
     unpin_fact,
     get_fact_pin_status,
+    get_fact_source,
     get_fact_state,
+    fact_removed,
     find_existing_content_fps,
     fetch_recent_facts as _fetch_recent_facts,
     # internal#448 — byte-capped batching + halve-on-simfail hoisted into the
@@ -65,11 +72,15 @@ from .operations import (
     MAX_BATCH_GROUP_COUNT,
 )
 from .retype_setscope import execute_retype, execute_set_scope
-from .write_gate import ledger_for, update_view, view_cache_for
+from .forget_op import forget_memory
+from .write_gate import ledger_for, register_writes, store_unblocked, update_view, view_cache_for
 from .userop import DATA_EDGE_ADDRESS as _PROD_DATA_EDGE_ADDRESS_DEFAULT
 from .userop import (
+    _is_shutdown_error,
     NothingSentError,
     UserOpAmbiguousError,
+    UserOpDroppedError,
+    UserOpRevertedError,
     DataEdgeOverrideInUse,
     register_data_edge_refresher,
     resolve_op_fate,
@@ -84,7 +95,6 @@ logger = logging.getLogger(__name__)
 # Smart Account address derivation constants
 # These match the CREATE2 deterministic address generation used by
 # SimpleSmartAccount in the permissionless library
-SIMPLE_ACCOUNT_FACTORY = "0x91E60e0613810449d098b0b5Ec8b51A0FE8c8985"
 ENTRYPOINT_V07 = "0x0000000071727De22E5E9d8BAf0edAc6f37da032"
 
 # Default chain IDs for the two supported tiers.
@@ -204,6 +214,15 @@ class BundleDataEdgeUnresolvedError(RuntimeError):
     """
 
 
+def _drop_copy_note(client, fact_id: str) -> None:
+    """Before a rewrite removes ``fact_id``: a replacement must not reuse it,
+    also while the vault still shows it (#887)."""
+    try:
+        ledger_for(client).drop_copy(_fact_ids.own_payload_id(client._wallet_address, fact_id))
+    except ValueError:  # not this account's id: the rewrite refuses it
+        pass
+
+
 def _ledger_rename(client, fact_id: str, result, pinned) -> None:
     """Keep the store-time write gate's ledger in step with a rewrite
     (pin / unpin / retype / set_scope tombstone ``fact_id`` and write a new
@@ -224,9 +243,7 @@ def _get_eoa_account(mnemonic: str):
     Returns the full ``LocalAccount`` so callers can access both address and
     private key.
     """
-    from eth_account import Account
-    Account.enable_unaudited_hdwallet_features()
-    return Account.from_mnemonic(mnemonic.strip(), account_path="m/44'/60'/0'/0/0")
+    return account_from_phrase(mnemonic.strip())
 
 
 def _get_eoa_address(mnemonic: str) -> str:
@@ -234,217 +251,52 @@ def _get_eoa_address(mnemonic: str) -> str:
     return _get_eoa_account(mnemonic).address
 
 
-async def _query_smart_account_for_owner(
-    eoa_address: str, rpc_url: str, timeout: float = 15.0
-) -> Optional[str]:
-    """``SimpleAccountFactory.getAddress(owner, 0)`` via ``eth_call``.
-
-    Returns the lowercased Smart Account address, or ``None`` when the RPC
-    answers with an empty / malformed result. Network errors propagate.
-
-    Factory: 0x91E60e0613810449d098b0b5Ec8b51A0FE8c8985 (v0.7)
-    Method: getAddress(address owner, uint256 salt) view returns (address)
+def file_address_note(file_address: str, owner_address: str, account: str) -> Optional[str]:
+    """What the status says when a credentials file names another account
+    address than its key gives; ``None`` when it names the right one.
+    Same texts as the MCP server's ``fileAddressNote``.
     """
-    import httpx
-
-    # ABI-encode: getAddress(address,uint256)
-    # keccak256("getAddress(address,uint256)")[:4] = 0x8cb84e18
-    selector = "8cb84e18"
-
-    # Pad owner address to 32 bytes and salt (0) to 32 bytes
-    owner_padded = eoa_address.lower().replace("0x", "").zfill(64)
-    salt_padded = "0" * 64
-
-    calldata = f"0x{selector}{owner_padded}{salt_padded}"
-
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        resp = await client.post(
-            rpc_url,
-            json={
-                "jsonrpc": "2.0",
-                "method": "eth_call",
-                "params": [
-                    {"to": SIMPLE_ACCOUNT_FACTORY, "data": calldata},
-                    "latest",
-                ],
-                "id": 1,
-            },
-        )
-        # Result is an ABI-encoded address (32 bytes, last 20 bytes).
-        return _parse_factory_result(resp.json().get("result", ""))
-
-
-class SmartAccountLookupError(RuntimeError):
-    """The Smart Account address could not be resolved (RPC error, empty or
-    malformed answer).
-
-    Retryable: nothing was cached and nothing was written. The EOA address is
-    NEVER a substitute for the Smart Account: the EOA has no code, so a write
-    sent from it fails, and a read keyed on it returns nothing (internal#679).
-    """
-
-
-# The factory (SimpleAccountFactory v0.7) is deployed at the same address on
-# Gnosis (chain 100) and Base Sepolia (84532) and ``getAddress(owner, 0)`` is a
-# pure CREATE2 view, so every endpoint below returns the same Smart Account for
-# a given owner (verified with a dummy owner on both chains, 2026-11-26). The
-# chain queried only changes reachability, never the answer.
-SA_RPC_ENV = "TOTALRECLAW_SA_RPC_URL"
-_SA_RPC_FALLBACKS = (
-    "https://rpc.gnosischain.com",  # product chain (userop.py maps 100 to this)
-    "https://sepolia.base.org",
-)
-_SA_ATTEMPT_TIMEOUT = 8.0  # seconds per endpoint
-_SA_TOTAL_TIMEOUT = 20.0  # seconds across all endpoints
-
-
-def _smart_account_rpc_urls(rpc_url: Optional[str] = None) -> list[str]:
-    """Ordered RPC endpoints: explicit/configured first, then the fallbacks."""
-    urls: list[str] = []
-    for u in (rpc_url, os.environ.get(SA_RPC_ENV, "").strip() or None, *_SA_RPC_FALLBACKS):
-        if u and u not in urls:
-            urls.append(u)
-    return urls
-
-
-def is_eoa_address(mnemonic: str, address: object) -> bool:
-    """True when ``address`` is the phrase's own EOA (case-insensitive).
-
-    A cached "Smart Account" equal to the EOA is a leftover of the pre-#679
-    fallback and must never be trusted.
-    """
-    if not isinstance(address, str):
-        return False
-    return address.strip().lower() == _get_eoa_address(mnemonic).lower()
-
-
-def _parse_factory_result(result: object) -> Optional[str]:
-    """The address from a ``getAddress`` answer, or ``None`` when malformed.
-
-    Needs a ``0x`` hex string of at least 66 chars (32-byte word) whose last
-    40 hex chars are a non-zero address.
-    """
-    if not isinstance(result, str) or len(result) < 66 or not result.startswith("0x"):
+    named = file_address.strip().lower()
+    if named == account.lower():
         return None
-    tail = result[-40:]
-    if not re.fullmatch(r"[0-9a-fA-F]{40}", tail) or int(tail, 16) == 0:
-        return None
-    if not re.fullmatch(r"0x[0-9a-fA-F]+", result):
-        return None
-    return ("0x" + tail).lower()
-
-
-def _endpoint_label(url: str) -> str:
-    from urllib.parse import urlsplit
-
-    return urlsplit(url).hostname or "unknown-host"
-
-
-async def _query_one_endpoint(
-    eoa_address: str, url: str
-) -> "tuple[Optional[str], Optional[BaseException]]":
-    """(address, None) on a usable answer; (None, error-or-None) otherwise.
-    Logs the host and exception class only (never the owner or the phrase)."""
-    try:
-        address = await _query_smart_account_for_owner(
-            eoa_address, url, timeout=_SA_ATTEMPT_TIMEOUT
+    if named == owner_address.lower():
+        # Some versions wrote this. An index that takes the owner from the
+        # record (DataEdge V1) holds what was saved with it under that address.
+        return (
+            "The credentials file names the signing key's own address as the account. "
+            "TotalReclaw uses the account address of the key. Memories saved earlier "
+            "under the key's own address may not be shown."
         )
-    except Exception as err:  # network error, bad JSON, timeout
-        logger.warning(
-            "Smart Account lookup: endpoint %s failed (%s)",
-            _endpoint_label(url), type(err).__name__,
-        )
-        return None, err
-    if address is None or address == eoa_address.lower():
-        # An answer equal to the owner EOA is never a Smart Account.
-        logger.warning(
-            "Smart Account lookup: endpoint %s returned no usable address",
-            _endpoint_label(url),
-        )
-        return None, None
-    return address, None
+    return (
+        "The credentials file names another account address than its key gives. "
+        "TotalReclaw uses the address of the key; memories saved earlier under the "
+        "other address are not shown."
+    )
 
 
-async def _lookup_over_endpoints(eoa_address: str, urls: list[str]) -> Optional[str]:
-    """Query the first two usable endpoints concurrently.
-
-    Two answers must agree (else :class:`SmartAccountLookupError`); one
-    answer is accepted. The next endpoint is only tried while fewer than two
-    have answered, in order (configured endpoint first).
+def smart_account_of_owner(owner_address: str) -> str:
+    """The Smart Account that ``owner_address`` owns, computed by core (CREATE2,
+    the same on every chain). Lowercase. Never looked up on the network and
+    never taken from typed text, a file or a server answer.
     """
-    answers: list[str] = []
-    last_err: Optional[BaseException] = None
-    remaining = list(urls)
-    while remaining and len(answers) < 2:
-        batch = remaining[: 2 - len(answers)]
-        remaining = remaining[len(batch):]
-        for address, err in await asyncio.gather(
-            *(_query_one_endpoint(eoa_address, u) for u in batch)
-        ):
-            if address is not None:
-                answers.append(address)
-            elif err is not None:
-                last_err = err
-    if len(set(answers)) > 1:
-        raise SmartAccountLookupError("Smart Account lookup: endpoints disagree")
-    if answers:
-        return answers[0]
-    if last_err is not None:
-        raise last_err
-    return None
+    import totalreclaw_core
+
+    return totalreclaw_core.smart_account_address(owner_address)
 
 
-async def _derive_smart_account_for_owner(eoa_address: str, rpc_url: Optional[str] = None) -> str:
-    """Smart Account for a known owner EOA (bundle mode has no phrase).
-
-    Tries the configured endpoint (``rpc_url`` or ``TOTALRECLAW_SA_RPC_URL``),
-    then Gnosis, then Base Sepolia, within a bounded total time; the first two
-    usable answers must agree. Fails closed: raises
-    :class:`SmartAccountLookupError`, never returns the EOA.
-    """
-    urls = _smart_account_rpc_urls(rpc_url)
-    try:
-        address = await asyncio.wait_for(
-            _lookup_over_endpoints(eoa_address, urls), timeout=_SA_TOTAL_TIMEOUT
-        )
-    except SmartAccountLookupError:
-        raise
-    except asyncio.TimeoutError as err:
-        raise SmartAccountLookupError(
-            "Smart Account lookup timed out; try again shortly"
-        ) from err
-    except Exception as err:
-        raise SmartAccountLookupError(
-            f"Smart Account lookup failed ({type(err).__name__}); try again shortly"
-        ) from err
-    if address is None:
-        raise SmartAccountLookupError(
-            "Smart Account lookup returned no usable address from any RPC; try again shortly"
-        )
-    return address
+async def _derive_smart_account_address(mnemonic: str) -> str:
+    """The Smart Account of the phrase's key."""
+    return smart_account_of_owner(_get_eoa_address(mnemonic))
 
 
-async def _derive_smart_account_address(mnemonic: str, rpc_url: Optional[str] = None) -> str:
-    """Derive the CREATE2 Smart Account address by querying the factory contract.
-
-    Calls SimpleAccountFactory.getAddress(owner, 0) via eth_call; matches the
-    `toSimpleSmartAccount` logic in permissionless/viem. Fails closed: raises
-    :class:`SmartAccountLookupError` and never returns the EOA address
-    (callers that need the EOA call :func:`_get_eoa_address` explicitly).
-    """
-    return await _derive_smart_account_for_owner(_get_eoa_address(mnemonic), rpc_url)
-
-
-async def derive_smart_account_address_strict(
-    mnemonic: str, rpc_url: Optional[str] = None
-) -> Optional[str]:
+async def derive_smart_account_address_strict(mnemonic: str) -> Optional[str]:
     """Like :func:`_derive_smart_account_address` but returns ``None`` on ANY
     failure instead of raising: for callers that only *report* the address
     (e.g. the pair ``ack`` frame, which the relay uses to look up billing) and
     must simply omit it when unknown. Never returns the EOA address.
     """
     try:
-        return await _derive_smart_account_address(mnemonic, rpc_url)
+        return await _derive_smart_account_address(mnemonic)
     except Exception:
         return None
 
@@ -499,8 +351,17 @@ class BatchStoreError(RuntimeError):
         *,
         unsent: Optional[list[int]] = None,
         maybe_ops: Optional[list[dict]] = None,
+        not_stored: Optional[list[int]] = None,
+        refused: Optional[list[int]] = None,
     ):
         super().__init__(message)
+        #: Positions whose group failed with proof that nothing was stored
+        #: (the op reverted or was dropped). Unlike ``unsent``, sending again
+        #: counts as a try (#1063).
+        self.not_stored: list[int] = list(not_stored or [])
+        #: The part of ``unsent`` where every build of the group was refused:
+        #: the cause can be one of its facts, not the account or the network.
+        self.refused: list[int] = list(refused or [])
         self.batch_results: list[Optional[str]] = list(batch_results)
         self.unsent: list[int] = list(unsent or [])
         self.maybe_ops: list[dict] = [dict(m) for m in (maybe_ops or [])]
@@ -540,9 +401,8 @@ def per_fact_results(outcome: object, n: int) -> list[Optional[str]]:
 class TotalReclaw:
     """High-level TotalReclaw client with remember/recall/forget/export/status.
 
-    The wallet_address is the CREATE2 Smart Account address. If not provided,
-    call `await client.resolve_address()` before using remember/recall/forget/export
-    to derive it via an RPC call to the SimpleAccountFactory contract.
+    The wallet_address is the CREATE2 Smart Account address of the phrase's
+    key, computed on this computer.
 
     Parameters
     ----------
@@ -555,7 +415,8 @@ class TotalReclaw:
     relay_url : str
         Deprecated alias for ``server_url``.
     wallet_address : str, optional
-        Pre-resolved Smart Account address.
+        Not used as the account: the address is computed from the key. A
+        different value only gives a log warning.
     is_test : bool
         Send ``X-TotalReclaw-Test: true`` header.
     session_id : str, optional
@@ -594,6 +455,10 @@ class TotalReclaw:
                     pass
             raise ValueError("recovery_phrase is required")
         self._mnemonic = resolved_mnemonic.strip()
+        # #926: a wrong checksum, or a form the EOA library cannot read.
+        problem = phrase_problem(self._mnemonic)
+        if problem:
+            raise ValueError(problem)
         self._keys = derive_keys_from_mnemonic(self._mnemonic)
         self._lsh_seed = derive_lsh_seed(self._mnemonic, self._keys.salt)
         self._lsh_hasher: Optional[LSHHasher] = None
@@ -613,26 +478,13 @@ class TotalReclaw:
         self._eoa_address: str = eoa_acct.address
         self._signing_priv_key: bytes = bytes(eoa_acct.key)
 
-        # Store Smart Account address. If provided at construction time, mark as
-        # resolved. Otherwise, leave as None — callers MUST call
-        # ``await client.resolve_address()`` (or any remember/recall/forget/export,
-        # which lazily triggers resolution) before reading ``.wallet_address``.
-        # We intentionally do NOT fall back to the EOA placeholder here: silently
-        # exposing the EOA misled QA tooling in v2.0.0 into querying the subgraph
-        # with the wrong address. See DIAG-PYTHON-V2-20260418.md.
-        if wallet_address is not None and wallet_address.strip().lower() == self._eoa_address.lower():
-            # internal#679: a "Smart Account" equal to the EOA is a leftover of
-            # the old RPC-failure fallback. Never trust it: resolve over RPC.
-            logger.warning(
-                "wallet_address equals the EOA address; ignoring it and resolving the Smart Account"
-            )
-            wallet_address = None
-        if wallet_address is not None:
-            self._wallet_address: Optional[str] = wallet_address.lower()
-            self._address_resolved = True
-        else:
-            self._wallet_address = None
-            self._address_resolved = False
+        # The Smart Account of the key, computed. A passed-in address (saved or
+        # typed) is never used: a typing mistake in it is another account.
+        self._wallet_address: str = smart_account_of_owner(self._eoa_address)
+        if wallet_address is not None and wallet_address.strip().lower() != self._wallet_address:
+            logger.warning("wallet_address is not the Smart Account of this key; the key's is used")
+        #: Set when a bundle names another account than its key gives (status says it).
+        self.account_note: Optional[str] = None
         self._relay = RelayClient(
             relay_url=resolved_url,
             auth_key_hex=self._auth_key_hex,
@@ -691,11 +543,8 @@ class TotalReclaw:
         this constructor populates those directly from ``bundle.vault``
         rather than re-deriving them.
 
-        ``wallet_address`` resolves immediately from ``bundle.account`` — no
-        RPC round-trip — since the bundle already carries a
-        provisioning-time-authoritative Smart Account address (§4.6 point
-        3: never re-derive from an owner EOA that may be absent under
-        ``session-key``).
+        ``wallet_address`` is computed from the bundle's signing key, not read
+        from ``bundle.account``. ``account_note`` is set when the two differ.
 
         ``chain_id`` is **seeded** (not eagerly resolved) from
         ``bundle.account.chain_id`` and left for the normal lazy
@@ -732,6 +581,8 @@ class TotalReclaw:
                 "configure a client today."
             )
 
+        from eth_account import Account
+
         self = cls.__new__(cls)
 
         self._mnemonic = None
@@ -758,23 +609,15 @@ class TotalReclaw:
         # there) — bundle mode never had the old, misleading name to begin
         # with.
         self._signing_priv_key: bytes = bundle.signing.private_key
-        self._eoa_address: str = bundle.signing.address
+        self._eoa_address: str = Account.from_key(bundle.signing.private_key).address
 
-        # account.smart_account is already resolved — no RPC round-trip —
-        # unless it equals the owner EOA (core accepts that, but it is a
-        # leftover of the pre-#679 fallback: the EOA has no code). Then it is
-        # never used: the address is re-resolved over RPC on first use and
-        # fails closed if the lookup fails.
-        if bundle.account.smart_account.strip().lower() == bundle.signing.address.strip().lower():
-            logger.warning(
-                "bundle account.smart_account equals the owner EOA; ignoring it "
-                "and resolving the Smart Account over RPC"
-            )
-            self._wallet_address: Optional[str] = None
-            self._address_resolved = False
-        else:
-            self._wallet_address = bundle.account.smart_account.lower()
-            self._address_resolved = True
+        # Computed, never read from the bundle file.
+        self._wallet_address = smart_account_of_owner(self._eoa_address)
+        self.account_note = file_address_note(
+            bundle.account.smart_account, self._eoa_address, self._wallet_address
+        )
+        if self.account_note:
+            logger.warning("%s", self.account_note)
 
         self._relay = RelayClient(
             relay_url=resolved_url,
@@ -801,29 +644,11 @@ class TotalReclaw:
         return self
 
     async def resolve_address(self) -> str:
-        """Resolve the CREATE2 Smart Account address via RPC.
-
-        Must be called before remember/recall/forget/export if wallet_address
-        was not provided at construction time. Also called automatically by
-        remember/recall/forget/export via ``_ensure_address``.
-        """
-        if self._address_resolved and self._wallet_address is not None:
-            return self._wallet_address
-
-        if self._mnemonic is not None:
-            self._wallet_address = await _derive_smart_account_address(self._mnemonic)
-        else:  # bundle mode: only the owner EOA is known
-            self._wallet_address = await _derive_smart_account_for_owner(self._eoa_address)
-        self._address_resolved = True
-        # Hand the resolved address to the relay through its explicit setter
-        # rather than mutating its private ``_wallet_address`` across the seam.
-        self._relay.set_wallet_address(self._wallet_address)
+        """The Smart Account address (computed at construction)."""
         return self._wallet_address
 
     async def _ensure_address(self) -> None:
-        """Lazily resolve the Smart Account address if not yet done."""
-        if not self._address_resolved:
-            await self.resolve_address()
+        """Before a network call: register the DataEdge refresher."""
         if self._wallet_address is not None:
             # internal#871: lets the write path ask for the current DataEdge
             # after a sponsorship rejection (idempotent, weakly held).
@@ -1123,51 +948,12 @@ class TotalReclaw:
 
     @property
     def wallet_address(self) -> str:
-        """Return the CREATE2 Smart Account (SA) address.
-
-        **Contract:** this property is only valid once the SA has been
-        resolved. Resolution happens either:
-
-        * at construction time (if ``wallet_address=`` was passed in),
-        * explicitly via ``await client.resolve_address()``, or
-        * implicitly on the first ``remember/recall/forget/export`` call,
-          which internally calls ``_ensure_address``.
-
-        If you read this property before any of the above has happened it
-        will raise ``RuntimeError``. Historically (<=2.0.0) it silently
-        returned the EOA placeholder, which led QA tooling to query the
-        subgraph with the wrong address and report false negatives. See
-        DIAG-PYTHON-V2-20260418.md.
-
-        Returns
-        -------
-        str
-            The lowercase 0x-prefixed Smart Account address.
-
-        Raises
-        ------
-        RuntimeError
-            If called before the address has been resolved.
-        """
-        if not self._address_resolved or self._wallet_address is None:
-            raise RuntimeError(
-                "Smart Account address not yet resolved. Call "
-                "`await client.resolve_address()` before reading "
-                "`wallet_address`, or simply call `remember`/`recall`/"
-                "`forget`/`export` first (they resolve lazily). "
-                "See DIAG-PYTHON-V2-20260418.md for background."
-            )
+        """The lowercase Smart Account address of the signing key."""
         return self._wallet_address
 
     async def get_wallet_address(self) -> str:
-        """Async-safe getter that resolves the SA address if needed.
-
-        Prefer this in code that may run before any remember/recall call —
-        it guarantees you get the Smart Account address without needing
-        to sequence a separate ``await client.resolve_address()`` first.
-        """
+        """:attr:`wallet_address`, for the async call sites."""
         await self._ensure_address()
-        assert self._wallet_address is not None  # _ensure_address guarantees this
         return self._wallet_address
 
     @property
@@ -1205,14 +991,9 @@ class TotalReclaw:
         return self._signing_priv_key
 
     @property
-    def resolved_wallet_address(self) -> Optional[str]:
-        """The Smart Account address if resolved, else ``None``.
-
-        Non-raising counterpart to :attr:`wallet_address`. Use this in
-        best-effort contexts (queue keying, telemetry) that must tolerate
-        an as-yet-unresolved address rather than raising.
-        """
-        return self._wallet_address if self._address_resolved else None
+    def resolved_wallet_address(self) -> str:
+        """:attr:`wallet_address`."""
+        return self._wallet_address
 
     @property
     def resolved_chain_id(self) -> Optional[int]:
@@ -1316,7 +1097,7 @@ class TotalReclaw:
         ledger so the write gate lets them be stored again."""
         led = ledger_for(self)
         for fact_id in fact_ids:
-            led.forget(fact_id)
+            led.lost(fact_id)
 
     async def settle_pending_writes(
         self, *, profile: str = "background", deadline_s: Optional[float] = None
@@ -1440,10 +1221,14 @@ class TotalReclaw:
             (Hermes)". ``None`` (default) → resolved from
             ``TOTALRECLAW_AGENT_NAME``; unset there too → key omitted
             (behaves exactly as before).
-        confirm : {"accept", "receipt"}
+        confirm : {"accept", "receipt", "executed"}
             ``"accept"`` (default) returns when the bundler accepts the op;
             the next write resolves it by hash first. ``"receipt"`` waits for
-            this write's own fate (interactive tools, #646/#650).
+            this write's own fate (interactive tools, #646/#650). It still
+            returns the id if the op is pending at the deadline.
+            ``"executed"`` returns only once the op executed, and raises
+            :class:`~totalreclaw.userop.UserOpAmbiguousError` otherwise. Use it
+            before removing a fact this one replaces (#887).
         profile : {"interactive", "background"}
             Deadline profile (see ``userop.PROFILES``).
         deadline_s : float, optional
@@ -1458,6 +1243,10 @@ class TotalReclaw:
         lsh = self._get_lsh_hasher() if embedding else None
         if on_lost is None:
             on_lost = self._release_lost_writes
+        write = register_writes(ledger_for(self), [{
+            "text": text, "fact_type": fact_type, "provenance": provenance,
+            "extra_metadata": extra_metadata, "reasoning": reasoning, "entities": entities,
+        }])[0]
         return await store_fact(
             text=text,
             wallet=self._wallet_context(chain_id),
@@ -1480,6 +1269,8 @@ class TotalReclaw:
             profile=profile,
             deadline_s=deadline_s,
             on_lost=on_lost,
+            on_blob=ledger_for(self).record_blob,
+            write_id=write["_write_id"],
         )
 
     async def remember_batch(
@@ -1578,17 +1369,32 @@ class TotalReclaw:
         """
         if not facts:
             raise ValueError("remember_batch requires at least one fact")
-        await self._ensure_address()
-        await self._ensure_registered()
-        chain_id = await self._ensure_chain_id()
-        # LSH is needed iff at least one fact carries an embedding. One hasher
-        # is shared across every group (store_fact_batch only uses it for the
-        # facts in a group that actually carry an embedding).
-        needs_lsh = any(
-            isinstance(f, dict) and f.get("embedding") for f in facts
-        )
-        lsh = self._get_lsh_hasher() if needs_lsh else None
-        wallet = self._wallet_context(chain_id)
+        # Before the first await: the callers screened these facts just now.
+        if all(isinstance(f, dict) for f in facts):  # else refused below
+            facts = register_writes(ledger_for(self), facts)
+        try:
+            await self._ensure_address()
+            await self._ensure_registered()
+            chain_id = await self._ensure_chain_id()
+            # LSH is needed iff at least one fact carries an embedding. One
+            # hasher is shared across every group (store_fact_batch only uses
+            # it for the facts in a group that actually carry an embedding).
+            needs_lsh = any(
+                isinstance(f, dict) and f.get("embedding") for f in facts
+            )
+            lsh = self._get_lsh_hasher() if needs_lsh else None
+            wallet = self._wallet_context(chain_id)
+        except (RelayWriteQuotaExceeded, RelayReadBlocked):
+            raise  # callers act on these types
+        except Exception as e:
+            if _is_shutdown_error(e):
+                raise
+            # No group was started: every fact is safe to send again.
+            raise BatchStoreError(
+                f"remember_batch: nothing was sent: {e}",
+                [None] * len(facts),
+                unsent=list(range(len(facts))),
+            ) from e
 
         # #747/#751: which input facts landed, and the first write-quota refusal.
         # The adaptive helper reduces failures to strings, and a group can be
@@ -1601,13 +1407,21 @@ class TotalReclaw:
         # sent but whose fate is unknown ("maybe stored").
         unsent: list[int] = []
         maybe_ops: list[dict] = []
+        not_stored: list[int] = []
+        refused: list[int] = []
         if on_lost is None:
             on_lost = self._release_lost_writes
 
         async def _store_group(group: list[dict]) -> list[str]:
+            # A group is sent again in halves: only the last attempt says what
+            # is known about a fact, so an older proof does not count.
+            mine = {position[id(f)] for f in group if id(f) in position}
+            unsent[:] = [i for i in unsent if i not in mine]
+            not_stored[:] = [i for i in not_stored if i not in mine]
+            refused[:] = [i for i in refused if i not in mine]
             try:
-                group_ids = await store_fact_batch(
-                    facts=group,
+                stored, group_ids = await store_unblocked(ledger_for(self), group, lambda g: store_fact_batch(
+                    facts=g,
                     wallet=wallet,
                     relay=self._relay,
                     lsh_hasher=lsh,
@@ -1616,7 +1430,8 @@ class TotalReclaw:
                     profile=profile,
                     deadline_s=deadline_s,
                     on_lost=on_lost,
-                )
+                    on_blob=ledger_for(self).record_blob,
+                ))
             except RelayWriteQuotaExceeded as e:
                 quota_refusals.append(e)
                 raise
@@ -1630,7 +1445,15 @@ class TotalReclaw:
                     "indices": [position[id(f)] for f in group if id(f) in position],
                 })
                 raise
-            for fact, fact_id in zip(group, group_ids):
+            except Exception as e:
+                mine_now = [position[id(f)] for f in group if id(f) in position]
+                if getattr(e, "nothing_sent", False) is True:
+                    unsent.extend(mine_now)  # every build was refused
+                    refused.extend(mine_now)
+                elif isinstance(e, (UserOpDroppedError, UserOpRevertedError)):
+                    not_stored.extend(position[id(f)] for f in group if id(f) in position)
+                raise
+            for fact, fact_id in zip(stored, group_ids):
                 if id(fact) in position:
                     stored_at[position[id(fact)]] = fact_id
             return group_ids
@@ -1654,6 +1477,8 @@ class TotalReclaw:
                 results,
                 unsent=sorted(set(unsent)),
                 maybe_ops=maybe_ops,
+                not_stored=sorted(set(not_stored)),
+                refused=sorted(set(refused)),
             )
         return BatchIds(ids, results)
 
@@ -1706,6 +1531,11 @@ class TotalReclaw:
                 update_view(self, items)
         except Exception:  # noqa: BLE001 - never fail a recall over the cache
             pass
+
+    @property
+    def local_vault(self) -> LocalVault:
+        """What seals this account's local state files (#945)."""
+        return LocalVault(eoa=self._eoa_address, key=self._keys.encryption_key)
 
     @property
     def forget_ledger(self) -> ForgetLedger:
@@ -1779,6 +1609,9 @@ class TotalReclaw:
             snapshot = await fetch_fact_plaintext(
                 fact_id, self._wallet_address, self._relay, self._keys
             )
+        # From here the fact may disappear, also while the vault still shows
+        # it: a replacement must not reuse it (#887).
+        ledger_for(self).drop_copy(fact_id)
         outcome = await forget_fact(
             fact_id,
             self._wallet_address,
@@ -1804,10 +1637,23 @@ class TotalReclaw:
             # it indexes the tombstone; the ledger knows it is gone.
             ledger_for(self).forget(fact_id)
             view_cache_for(self).forget(fact_id)
+        if success and suppress_reextraction:
+            # The local decision log can hold this memory, encrypted (#1020).
+            unopened = await asyncio.to_thread(
+                remove_decision_rows,
+                [fact_id],
+                self._wallet_address,
+                snapshot["text"] if snapshot else None,
+                lambda enc: decrypt(enc, self._keys.encryption_key),
+            )
+            if unopened:
+                logger.warning("forget: %d decision log rows could not be opened and stay", unopened)
         if success and snapshot:
             try:
-                self.forget_ledger.record(
-                    fact_id, snapshot["text"], snapshot.get("embedding")
+                # In a thread: there it can wait for another process's lock.
+                await asyncio.to_thread(
+                    self.forget_ledger.record,
+                    fact_id, snapshot["text"], snapshot.get("embedding"),
                 )
             except Exception as e:  # never fail a forget over the ledger
                 logger.warning("forget ledger: record failed: %s", type(e).__name__)
@@ -1819,6 +1665,19 @@ class TotalReclaw:
         if snapshot and "pinned" in snapshot:
             result["pinned"] = bool(snapshot["pinned"])
         return result
+
+    async def complete_forget(
+        self,
+        fact_id: str,
+        *,
+        confirm_pinned: Optional[Callable[[str], Optional[dict]]] = None,
+    ) -> dict:
+        """The forget the user asks for (#934): the memory, its exact copies
+        and the parts of session summaries that state it, in one batch. The
+        result says what is left. See :mod:`totalreclaw.forget_op`.
+
+        :meth:`forget` removes one row and is for internal replacements."""
+        return await forget_memory(self, fact_id, confirm_pinned=confirm_pinned)
 
     async def pin_fact(
         self, fact_id: str, *, profile: str = "background", deadline_s: Optional[float] = None
@@ -1839,6 +1698,7 @@ class TotalReclaw:
         await self._ensure_address()
         await self._ensure_registered()
         chain_id = await self._ensure_chain_id()
+        _drop_copy_note(self, fact_id)
         result = await pin_fact(
             fact_id=fact_id,
             keys=self._keys,
@@ -1851,6 +1711,7 @@ class TotalReclaw:
             data_edge_address=self._data_edge_address,
             profile=profile,
             deadline_s=deadline_s,
+            recent=ledger_for(self),
         )
         _ledger_rename(self, fact_id, result, pinned=True)
         return result
@@ -1866,6 +1727,7 @@ class TotalReclaw:
         await self._ensure_address()
         await self._ensure_registered()
         chain_id = await self._ensure_chain_id()
+        _drop_copy_note(self, fact_id)
         result = await unpin_fact(
             fact_id=fact_id,
             keys=self._keys,
@@ -1878,6 +1740,7 @@ class TotalReclaw:
             data_edge_address=self._data_edge_address,
             profile=profile,
             deadline_s=deadline_s,
+            recent=ledger_for(self),
         )
         _ledger_rename(self, fact_id, result, pinned=False)
         return result
@@ -1896,6 +1759,27 @@ class TotalReclaw:
             owner=self._wallet_address,
             relay=self._relay,
         )
+
+    async def get_fact_source(self, fact_id: str) -> str:
+        """Where the stored fact ``fact_id`` comes from (internal#928).
+
+        Delegates to :func:`totalreclaw.operations.get_fact_source`.
+        Raises when the source cannot be read -- callers fail closed.
+        """
+        await self._ensure_address()
+        await self._ensure_registered()
+        return await get_fact_source(
+            fact_id=fact_id,
+            keys=self._keys,
+            owner=self._wallet_address,
+            relay=self._relay,
+        )
+
+    async def fact_removed(self, fact_id: str) -> bool:
+        """See :func:`totalreclaw.operations.fact_removed`."""
+        await self._ensure_address()
+        await self._ensure_registered()
+        return await fact_removed(fact_id, self._wallet_address, self._relay)
 
     async def get_fact_state(self, fact_id: str) -> dict:
         """``{"active", "pinned"}`` of ``fact_id`` (see
@@ -1930,6 +1814,7 @@ class TotalReclaw:
         await self._ensure_address()
         await self._ensure_registered()
         chain_id = await self._ensure_chain_id()
+        _drop_copy_note(self, fact_id)
         result = await execute_retype(
             fact_id=fact_id,
             new_type=new_type,
@@ -1943,6 +1828,7 @@ class TotalReclaw:
             data_edge_address=self._data_edge_address,
             profile=profile,
             deadline_s=deadline_s,
+            recent=ledger_for(self),
         )
         _ledger_rename(self, fact_id, result, pinned=None)
         return result
@@ -1959,6 +1845,7 @@ class TotalReclaw:
         await self._ensure_address()
         await self._ensure_registered()
         chain_id = await self._ensure_chain_id()
+        _drop_copy_note(self, fact_id)
         result = await execute_set_scope(
             fact_id=fact_id,
             new_scope=new_scope,
@@ -1972,6 +1859,7 @@ class TotalReclaw:
             data_edge_address=self._data_edge_address,
             profile=profile,
             deadline_s=deadline_s,
+            recent=ledger_for(self),
         )
         _ledger_rename(self, fact_id, result, pinned=None)
         return result

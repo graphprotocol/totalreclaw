@@ -758,7 +758,7 @@ class TestClientRetypeApi:
     async def test_client_retype_delegates_to_module(self):
         from totalreclaw.client import TotalReclaw
 
-        client = TotalReclaw(recovery_phrase=TEST_MNEMONIC, wallet_address=OWNER)
+        client = TotalReclaw(recovery_phrase=TEST_MNEMONIC)
         client._registered = True
 
         with patch(
@@ -780,14 +780,14 @@ class TestClientRetypeApi:
             kwargs = mock_retype.await_args.kwargs
             assert kwargs["fact_id"] == "old-id"
             assert kwargs["new_type"] == "preference"
-            assert kwargs["owner"] == OWNER.lower()
+            assert kwargs["owner"] == client.wallet_address
         await client.close()
 
     @pytest.mark.asyncio
     async def test_client_set_scope_delegates_to_module(self):
         from totalreclaw.client import TotalReclaw
 
-        client = TotalReclaw(recovery_phrase=TEST_MNEMONIC, wallet_address=OWNER)
+        client = TotalReclaw(recovery_phrase=TEST_MNEMONIC)
         client._registered = True
 
         with patch(
@@ -1057,3 +1057,155 @@ class TestNaturalLanguageSurface:
         assert "work" in desc
         # "File that under" or "put that under" — the canonical NL hooks.
         assert "under" in desc
+
+
+# ---------------------------------------------------------------------------
+# #954: the original created_at survives retype / set_scope
+# ---------------------------------------------------------------------------
+
+
+class TestRewriteKeepsCreatedAt:
+    ORIGINAL = "2025-03-04T00:00:00.000Z"
+
+    @pytest.fixture
+    def keys(self):
+        return derive_keys_from_mnemonic(TEST_MNEMONIC)
+
+    @pytest.fixture(autouse=True)
+    def _env_name(self, monkeypatch):
+        # The name stored in the row wins over the environment.
+        monkeypatch.setenv("TOTALRECLAW_AGENT_NAME", "Env")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("op", ["retype", "set_scope"])
+    async def test_keeps_date(self, keys, op):
+        blob = json.dumps({
+            "id": "old", "text": "Morning runs", "type": "commitment", "source": "user",
+            "created_at": self.ORIGINAL, "schema_version": "1.0",
+            "expires_at": "2030-01-01T00:00:00.000Z", "agent_name": "John",
+        })
+        relay = _build_relay_mock(keys, fact_id="old", blob=blob)
+        original_query = relay.query_subgraph.side_effect
+
+        async def query(query_str, variables, chain=None):
+            res = await original_query(query_str, variables, chain)
+            for fact in res.get("data", {}).get("facts", []):
+                fact["createdAt"] = "1741305600"
+            return res
+
+        relay.query_subgraph.side_effect = query
+        run = execute_retype if op == "retype" else execute_set_scope
+        arg = {"new_type": "preference"} if op == "retype" else {"new_scope": "health"}
+        with patch(
+            "totalreclaw.retype_setscope.build_and_send_userop_batch", new_callable=AsyncMock
+        ) as send:
+            send.return_value = "0xabc"
+            result = await run(
+                fact_id="old", keys=keys, owner=OWNER, relay=relay,
+                eoa_private_key=EOA_PRIVATE_KEY, eoa_address=EOA_ADDRESS, sender=OWNER, **arg,
+            )
+        assert result["success"] is True
+        payload = send.await_args.kwargs["protobuf_payloads"][1]
+        raw = _extract_protobuf_bytes_field(payload, field_number=4)
+        out = json.loads(decrypt(base64.b64encode(raw).decode("ascii"), keys.encryption_key))
+        assert out["created_at"] == self.ORIGINAL
+        assert out["expires_at"] == "2030-01-01T00:00:00.000Z"
+        assert out["agent_name"] == "John"
+        assert (
+            _extract_protobuf_bytes_field(payload, field_number=2).decode()
+            == "2025-03-07T00:00:00.000Z"
+        )
+        tombstone = send.await_args.kwargs["protobuf_payloads"][0]
+        assert _extract_protobuf_bytes_field(tombstone, field_number=2).decode() > "2026-01-01"
+
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("op", ["retype", "set_scope"])
+    async def test_no_created_at_and_no_name_in_the_row(self, keys, op):
+        blob = json.dumps({
+            "id": "old", "text": "Morning runs", "type": "commitment", "source": "user",
+            "created_at": self.ORIGINAL, "schema_version": "1.0",
+        })
+        relay = _build_relay_mock(keys, fact_id="old", blob=blob)
+        original_query = relay.query_subgraph.side_effect
+
+        async def query(query_str, variables, chain=None):
+            res = await original_query(query_str, variables, chain)
+            for fact in res.get("data", {}).get("facts", []):
+                del fact["createdAt"]
+            return res
+
+        relay.query_subgraph.side_effect = query
+        run = execute_retype if op == "retype" else execute_set_scope
+        arg = {"new_type": "preference"} if op == "retype" else {"new_scope": "health"}
+        with patch(
+            "totalreclaw.retype_setscope.build_and_send_userop_batch", new_callable=AsyncMock
+        ) as send:
+            send.return_value = "0xabc"
+            await run(
+                fact_id="old", keys=keys, owner=OWNER, relay=relay,
+                eoa_private_key=EOA_PRIVATE_KEY, eoa_address=EOA_ADDRESS, sender=OWNER, **arg,
+            )
+        payload = send.await_args.kwargs["protobuf_payloads"][1]
+        stamp = _extract_protobuf_bytes_field(payload, field_number=2).decode()
+        assert stamp > "2026-01-01"
+        raw = _extract_protobuf_bytes_field(payload, field_number=4)
+        out = json.loads(decrypt(base64.b64encode(raw).decode("ascii"), keys.encryption_key))
+        assert "agent_name" not in out
+
+
+# ---------------------------------------------------------------------------
+# #954: the public date and the environment name
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "created_at,expected",
+    [("1741305600", "2025-03-07T00:00:00.000Z"), (None, None), ("0", None), ("junk", None)],
+)
+def test_public_date(created_at, expected):
+    from totalreclaw.claims_helper import public_date
+
+    now = "2026-06-01T00:00:00.000Z"
+    assert public_date(created_at, now) == (expected or now)
+
+
+def test_rewrite_takes_no_agent_name_from_the_environment(monkeypatch):
+    from totalreclaw.claims_helper import build_canonical_claim_v1
+
+    monkeypatch.setenv("TOTALRECLAW_AGENT_NAME", "Env")
+    fact = {"text": "x y z", "type": "claim", "source": "user"}
+    assert json.loads(build_canonical_claim_v1(fact, importance=5))["agent_name"] == "Env"
+    assert "agent_name" not in json.loads(
+        build_canonical_claim_v1(fact, importance=5, env_agent_name=False)
+    )
+
+
+# #954: older blob shapes through the rewrite projectors
+
+
+@pytest.mark.parametrize(
+    "code,expected",
+    [("fact", "claim"), ("claim", "claim"), ("ctx", "claim"), ("dec", "claim"), ("pref", "preference"),
+     ("rule", "directive"), ("goal", "commitment"), ("epi", "episode"), ("sum", "summary")],
+)
+def test_v0_short_type_codes(code, expected):
+    from totalreclaw.retype_setscope import _project_from_decrypted
+
+    out = _project_from_decrypted(json.dumps({"t": "x y z", "c": code, "st": "p"}))
+    assert (out["type"], out["pin_status"], out["source"]) == (expected, "pinned", "user-inferred")
+
+
+@pytest.mark.parametrize("version", [None, "1.1"])
+def test_v1_blob_without_schema_version(version):
+    from totalreclaw.claims_helper import carried_identity
+    from totalreclaw.operations import _project_source_to_v1
+    from totalreclaw.retype_setscope import _project_from_decrypted
+
+    obj = {"text": "x y z", "type": "preference", "source": "user", "reasoning": "why",
+           "agent_name": "John", "embedding_model_id": "harrier-640"}
+    if version:
+        obj["schema_version"] = version
+    assert _project_from_decrypted(json.dumps(obj))["reasoning"] == "why"
+    assert _project_source_to_v1(obj, "python-client")["source"] == "user"
+    assert carried_identity(json.dumps(obj)) == {"agent_name": "John", "embedding_model_id": "harrier-640"}

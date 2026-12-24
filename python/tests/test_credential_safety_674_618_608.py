@@ -12,6 +12,7 @@ import os
 import stat
 
 import pytest
+from totalreclaw.client import smart_account_of_owner
 
 from totalreclaw import credential_provider as cp
 from totalreclaw.hermes import auto_migrate as am
@@ -23,6 +24,11 @@ M1 = (
 M2 = (
     "legal winner thank year wave sausage worth useful legal winner thank yellow"
 )
+
+
+def _files(directory):
+    """What is in *directory*, without the credentials lock file (#1065)."""
+    return [f.name for f in directory.iterdir() if f.name != ".credentials.json.lock"]
 
 
 @pytest.fixture()
@@ -44,7 +50,7 @@ def test_save_is_atomic_mode_0600_and_leaves_no_temp(creds_path):
     assert provider.save({"mnemonic": "new"})
     assert json.loads(creds_path.read_text()) == {"mnemonic": "new"}
     assert stat.S_IMODE(creds_path.stat().st_mode) == 0o600
-    assert [f.name for f in creds_path.parent.iterdir()] == ["credentials.json"]
+    assert _files(creds_path.parent) == ["credentials.json"]
 
 
 @pytest.mark.parametrize("fail_at", ["fsync", "replace"])
@@ -60,7 +66,7 @@ def test_simulated_crash_leaves_valid_old_file(creds_path, monkeypatch, fail_at)
         assert provider.save({"mnemonic": "new"}) is False
     # Old file intact and parseable; temp cleaned up.
     assert json.loads(creds_path.read_text()) == {"mnemonic": "old"}
-    assert [f.name for f in creds_path.parent.iterdir()] == ["credentials.json"]
+    assert _files(creds_path.parent) == ["credentials.json"]
 
 
 def test_save_replaces_symlink_instead_of_writing_through(creds_path, tmp_path):
@@ -204,9 +210,18 @@ def test_unloadable_replacement_is_logged(creds_path, caplog):
 # --- #608: doctor on bundle credentials ----------------------------------
 
 
-def test_doctor_accepts_bundle_credentials(tmp_path, capsys):
-    from totalreclaw import cli as tr_cli
+# A made-up signing key for the doctor tests (not a real account).
+_DOCTOR_KEY = "0x" + "11" * 32
+_DOCTOR_OWNER = "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A"
 
+
+def test_doctor_accepts_bundle_credentials(tmp_path, capsys, monkeypatch):
+    from totalreclaw import cli as tr_cli
+    from totalreclaw import credentials_wrap as cw
+
+    monkeypatch.setattr(
+        cw, "unwrap_bundle", lambda _sa: json.dumps({"signing": {"private_key": _DOCTOR_KEY}})
+    )
     p = tmp_path / "credentials.json"
     sa = "0x" + "e" * 40
     p.write_text(
@@ -216,7 +231,7 @@ def test_doctor_accepts_bundle_credentials(tmp_path, capsys):
                 "schema": "derived-bundle-v1",
                 "account": {"smart_account": sa, "chain_id": 100},
                 "keychain_wrapped": True,
-                "signing": {"kind": "eoa", "address": "0x" + "d" * 40},
+                "signing": {"kind": "owner-eoa", "address": "0x" + "d" * 40},
             }
         )
     )
@@ -224,7 +239,9 @@ def test_doctor_accepts_bundle_credentials(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "no mnemonic field" not in out
     assert "derived bundle" in out
-    assert sa in out
+    # The address of the key is shown; the file's other one only gives a note.
+    assert smart_account_of_owner(_DOCTOR_OWNER) in out
+    assert sa not in out and "names another account address" in out
 
 
 def test_doctor_still_fails_on_missing_mnemonic_in_legacy_file(tmp_path, capsys):
@@ -236,7 +253,7 @@ def test_doctor_still_fails_on_missing_mnemonic_in_legacy_file(tmp_path, capsys)
     assert "no mnemonic field" in capsys.readouterr().out
 
 
-def test_doctor_warns_when_bundle_has_no_smart_account(tmp_path, capsys):
+def test_doctor_computes_the_address_a_bundle_file_does_not_name(tmp_path, capsys):
     from totalreclaw import cli as tr_cli
 
     p = tmp_path / "credentials.json"
@@ -246,14 +263,13 @@ def test_doctor_warns_when_bundle_has_no_smart_account(tmp_path, capsys):
                 "version": 2,
                 "schema": "derived-bundle-v1",
                 "account": {"chain_id": 100},
-                "keychain_wrapped": True,
-                "signing": {"kind": "eoa", "address": "0x" + "d" * 40},
+                "signing": {"kind": "owner-eoa", "private_key": _DOCTOR_KEY},
             }
         )
     )
     tr_cli.run_doctor(credentials_path=p, relay_url="https://invalid.invalid")
     out = capsys.readouterr().out
-    assert "no account.smart_account" in out
+    assert smart_account_of_owner(_DOCTOR_OWNER) in out
 
 
 # --- review fixes: failed save stops the switch, mode, read-only reload ----
