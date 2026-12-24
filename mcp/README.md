@@ -83,7 +83,7 @@ Restart your MCP client, then ask your agent: *"Set up TotalReclaw."* It calls `
 
 > **Save your recovery phrase somewhere safe.** It's the only way to recover your encrypted memories. To read it back later, run `npx @totalreclaw/mcp-server show-phrase` yourself: `show-phrase` and `setup` refuse to run through a pipe and in a shell that OpenClaw or a coding agent marks as its own (this is not a complete block, so never ask your agent to run them). On Windows use PowerShell or Windows Terminal for them, not Git Bash.
 
-**Group chats.** Memory works in direct chats. Groups need to be allowed by the owner: the automatic capture saves nothing from a group until then. To see the groups and allow one, run `npx @totalreclaw/mcp-server groups` and then `groups allow <number>` in your own terminal. Changes are refused through a pipe and in a shell that OpenClaw or a coding agent marks as its own (this is not a complete block, so never ask your agent to run them).
+**Group chats.** Memory works in direct chats. Groups need to be allowed by the owner: the automatic capture saves nothing from a group until then. To see the groups and allow one, run `npx @totalreclaw/mcp-server groups` and then `groups allow <number>` in your own terminal. Changes are refused through a pipe and in a shell that OpenClaw or a coding agent marks as its own (this is not a complete block, so never ask your agent to run them). The command exits 1 when it did not do what was asked.
 
 > **Note:** The first run downloads an embedding model of about 230 MB. This happens once.
 
