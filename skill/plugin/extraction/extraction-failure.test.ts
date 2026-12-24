@@ -11,7 +11,7 @@ import fs from 'node:fs';
 
 import { extractFacts, messageToText, extractFactsForCompaction, ExtractionFailedError } from './extractor.js';
 import { chatCompletion, initLLMClient, resolveLLMConfig } from '../llm/llm-client.js';
-import { createFailureCounter, createSessionGate, createSessionMarks, MAX_SESSIONS, readBatch } from './session-gate.js';
+import { createFailureCounter, createSessionGate, createSessionMarks, MAX_KEPT_CHARS, MAX_SESSIONS, readBatch } from './session-gate.js';
 
 let passed = 0;
 let failed = 0;
@@ -347,6 +347,35 @@ assert(models.every((m) => m === CHEAP), 'an override is never replaced');
 }
 
 // ── A dropped or reset mark is logged ──
+// Unread turns that the history no longer reaches are kept, up to a size (#1104).
+{
+  const lines: string[] = [];
+  const marks = createSessionMarks((m) => m, (l) => lines.push(l));
+  const user = (content: string) => ({ role: 'user', content });
+  const before = [user('first'), user('second')];
+  const start = [...before, user('read'), user('unread one'), user('unread two')];
+  marks.done('s', start, 3);
+  marks.hold('s', start);
+  const cut = [user('a summary'), user('new')];
+  marks.hold('s', cut);
+  assert(JSON.stringify(marks.lost('s')) === JSON.stringify(start.slice(3)), `a lost place keeps the unread turns (${JSON.stringify(marks.lost('s'))})`);
+  marks.hold('s', cut);
+  assert(marks.lost('s').length === 2, 'once');
+  marks.lostRead('s', marks.lost('s').slice(0, 1));
+  assert(marks.lost('s').length === 1, 'what is read goes');
+  marks.dropHeld();
+  assert(marks.lost('s').length === 0, 'a change of rights drops them');
+
+  const big = 'x'.repeat(MAX_KEPT_CHARS / 2);
+  const long = [...before, user('read'), user(`1${big}`), user(`2${big}`), user(`3${big}`)];
+  marks.done('b', long, 3);
+  lines.length = 0;
+  marks.hold('b', long);
+  marks.hold('b', cut);
+  const kept = marks.lost('b') as Array<{ content: string }>;
+  assert(kept.length === 1 && kept[0].content.startsWith('3') && lines.some((l) => l.includes('dropped the 2 oldest')), `the oldest go first (${kept.length})`);
+}
+
 {
   const lines: string[] = [];
   const marks = createSessionMarks((m) => (m as { content: string }).content, (l) => lines.push(l));

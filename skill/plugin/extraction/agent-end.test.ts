@@ -538,6 +538,66 @@ openGate();
 gate = null;
 RUN_LIMIT.ms = full;
 
+// Unread turns that a compaction cuts off the history are read by the next one (#1104).
+await turn('kept', 'l0');
+model = 'down';
+await turn('kept', 'l1');
+await turn('kept', 'l2');
+// The host cuts the front; the model works again.
+history.set('kept', [{ role: 'user', content: 'sum is what a summary says' }, { role: 'assistant', content: 'ok then' }]);
+model = 'empty';
+await turn('kept', 'l3');
+const compact = async () => {
+  prompts = [];
+  await hooks.get('before_compaction')!({ messages: [...history.get('kept')!] }, { sessionKey: 'kept' });
+  return parts().join(' ');
+};
+model = 'down';
+assert((await compact()).includes('l1 is what'), 'before_compaction: the turns cut off the history come first');
+model = 'empty';
+const came = await compact();
+assert(came.includes('l1 is what') && came.includes('l2 is what') && !came.includes('l0 is what'), `not read: they are kept for the next one (${tags([came])})`);
+assert(!(await compact()).includes('l1 is what'), 'read: they are dropped');
+
+// The same for a reset, when no turn came after the cut.
+await turn('kept2', 'h0');
+model = 'down';
+await turn('kept2', 'h1');
+model = 'empty';
+prompts = [];
+await hooks.get('before_reset')!(
+  { messages: [{ role: 'user', content: 'h2 is what I tell you now' }, { role: 'assistant', content: 'ok then' }] },
+  { sessionKey: 'kept2' },
+);
+assert(parts().join(' ').includes('h1 is what') && parts().join(' ').includes('h2 is what'), `before_reset: the cut off turns and the history (${tags(parts())})`);
+
+// Kept turns whose store outlives the run limit are not read twice.
+await turn('kept3', 'e0');
+model = 'down';
+await turn('kept3', 'e1');
+history.set('kept3', [{ role: 'user', content: 'sum is what a summary says' }, { role: 'assistant', content: 'ok then' }]);
+model = 'empty';
+await turn('kept3', 'e2');
+const compact3 = () => hooks.get('before_compaction')!({ messages: [...history.get('kept3')!] }, { sessionKey: 'kept3' }) as Promise<unknown>;
+refusal = 'none';
+model = 'fact';
+sends = 0;
+receipt = new Promise<void>((r) => { arrive = r; });
+RUN_LIMIT.ms = 1000;
+const slowHook = compact3();
+await when(() => sends === 1);
+RUN_LIMIT.ms = fullLimit;
+await slowHook;
+model = 'empty';
+prompts = [];
+const nextCompact = compact3();
+await new Promise((r) => setTimeout(r, 300));
+arrive();
+receipt = null;
+await nextCompact;
+assert(!parts().join(' ').includes('e1 is what') && sends === 1, `the kept turns are dropped once their store succeeded (${sends} sends)`);
+refusal = 'http';
+
 // A used-up allowance: the model is not called.
 model = 'fact';
 assert((await turn('quota', 'q1')).length > 0, 'the write that meets the limit');

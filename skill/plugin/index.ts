@@ -487,6 +487,7 @@ async function skipHistory(ctx: unknown, messages?: unknown[]): Promise<void> {
   const session = (ctx as { sessionKey?: string } | undefined)?.sessionKey ?? 'default';
   const history = messages ? [...messages] : undefined;
   sessionMarks.held(session, true);
+  sessionMarks.dropLost(session);
   // An extraction that is still running would move the mark back afterwards.
   await extractionGate.idle(session);
   extractionGate.forget(session);
@@ -516,6 +517,8 @@ async function extractUnread(
   const texts: string[] = [];
   let parts = 0;
   let at = 0;
+  /** How many of `unread` are kept turns that the history no longer holds. */
+  let older = 0;
   /** Reads parts until `limit` in all. True: stopped there, with messages left. */
   const readParts = async (limit: number, mark: boolean, lease?: RunLease): Promise<boolean> => {
     while (at < unread.length) {
@@ -544,7 +547,13 @@ async function extractUnread(
           if (facts.length > 0) {
             const write = () => storeExtractedFacts(facts, logger);
             const end = at + read;
-            if (lease) await lease.store(write, mark ? () => sessionMarks.done(session, history, history.length - unread.length + end) : undefined);
+            const part = unread.slice(at, Math.min(end, older));
+            // For a store that outlives the run limit: the next run marks it.
+            const landed = () => {
+              sessionMarks.lostRead(session, part);
+              if (mark && end > older) sessionMarks.done(session, history, history.length - unread.length + end);
+            };
+            if (lease) await lease.store(write, landed);
             else await write();
           }
           texts.push(...facts.map((f) => f.text));
@@ -555,8 +564,9 @@ async function extractUnread(
       }
       if (lease?.expired()) return false;
       lease?.progress();
+      sessionMarks.lostRead(session, unread.slice(at, Math.min(at + read, older)));
       at += read;
-      if (mark) sessionMarks.done(session, history, history.length - unread.length + at);
+      if (mark && at > older) sessionMarks.done(session, history, history.length - unread.length + at);
     }
     return false;
   };
@@ -564,7 +574,11 @@ async function extractUnread(
   // `agent_end` that arrives meanwhile runs after it.
   let more = false;
   await extractionGate.exclusive(session, async (lease) => {
-    unread = readable(sessionMarks.pending(session, history));
+    // `pending` first: it may find that kept turns are gone from this history.
+    const rest = readable(sessionMarks.pending(session, history));
+    const kept = sessionMarks.lost(session);
+    older = kept.length;
+    unread = [...kept, ...rest];
     more = await readParts(MAX_HOOK_PARTS, true, lease);
   });
   if (!more) return texts;
@@ -4821,6 +4835,7 @@ const plugin = {
                 if (state.groupOff) {
                   extractionFailures.clear(session);
                   sessionMarks.held(session, true);
+                  sessionMarks.dropLost(session);
                   sessionMarks.done(session, evt!.messages!);
                   chatGate.close(session);
                 }
@@ -5054,6 +5069,8 @@ const plugin = {
           }
           markLogger = api.logger;
           const session = sessionOf(ctx, (event as { messages?: unknown[] } | undefined)?.messages);
+          // Before the kept turns go: `pending` saves those this history no longer holds.
+          if (evt?.messages?.length) sessionMarks.pending(session, evt.messages);
           // Some hosts send counts only: then what `agent_end` saw is read (#1056).
           const kept = sessionMarks.held(session, true);
           // Kept turns were filtered when they were kept.
