@@ -1,3 +1,4 @@
+// scanner-sim: allow — a test, not in the package; it starts itself again as a second gateway.
 /**
  * OpenClaw 2026.12.19 runs the bundle from a temporary copy of it. The model
  * stays in the bundle folder on disk, so a second start needs no network.
