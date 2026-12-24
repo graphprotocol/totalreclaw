@@ -119,6 +119,7 @@ def _make_extractor(state: "PluginState"):
     from totalreclaw.agent.llm_client import detect_llm_config, chat_completion
     from totalreclaw.imports.engine import (
         EmptyExtractionAnswer,
+        ModelErrorAnswer,
         NoExtractionModel,
         UnreadableExtractionAnswer,
     )
@@ -165,6 +166,8 @@ def _make_extractor(state: "PluginState"):
         # v1 parser returns facts with source/scope/reasoning populated.
         parsed = parse_facts_response(response)
         if not _is_whole_answer(response, bool(parsed)):
+            if _is_error_answer(response):
+                raise ModelErrorAnswer()
             raise UnreadableExtractionAnswer()
         return [
             {
@@ -182,10 +185,23 @@ def _make_extractor(state: "PluginState"):
     return extract
 
 
+def _is_error_answer(response: str) -> bool:
+    """An object with an error in place of an answer: no fault of the part."""
+    found = re.search(r"\{[\s\S]*\}", response)
+    try:
+        value = json.loads(found.group(0)) if found else None
+    except ValueError:
+        return False
+    return isinstance(value, dict) and any(
+        str(value.get(k) or "").strip().lower() not in ("", "none", "null", "[]", "{}")
+        for k in ("error", "errors")
+    )
+
+
 def _is_whole_answer(response: str, has_facts: bool) -> bool:
     """Whether the answer is complete and is a fact list, so that the part can
-    be finished with what it gave (#1064). Prose, a refusal, an error object
-    and a cut-off answer are not: the part stays open."""
+    be finished with what it gave (#1064). Prose, an error or a refusal and a
+    cut-off answer are not: the part stays open."""
     text = re.sub(
         r"<think(?:ing)?>[\s\S]*?</think(?:ing)?>", "", response, flags=re.IGNORECASE
     ).strip()
@@ -196,6 +212,23 @@ def _is_whole_answer(response: str, has_facts: bool) -> bool:
     def is_objects(value: object) -> bool:
         return isinstance(value, list) and all(isinstance(v, dict) for v in value)
 
+    def says_nothing(value: object) -> bool:
+        """"Nothing to save": a fact list with no error and no refusal
+        (#1099). Other keys, such as a note, say nothing about that."""
+        def failed(obj: dict) -> bool:
+            return any(
+                str(obj.get(k) or "").strip().lower() not in ("", "none", "null", "[]", "{}")
+                for k in ("error", "errors", "refusal")
+            )
+
+        if isinstance(value, dict):
+            if failed(value):
+                return False
+            value = value.get("facts")
+        return is_objects(value) and all(
+            isinstance(v.get("text"), str) and not failed(v) for v in value
+        )
+
     try:
         value = json.loads(text)
     except ValueError:
@@ -205,13 +238,17 @@ def _is_whole_answer(response: str, has_facts: bool) -> bool:
             value = json.loads(found.group(0)) if found else None
         except ValueError:
             return False
-        return isinstance(value, dict) and is_objects(value.get("facts"))
+        if not isinstance(value, dict) or not is_objects(value.get("facts")):
+            return False
+        return has_facts or says_nothing(value)
+    if not has_facts:
+        return says_nothing(value)
     if is_objects(value):
         return True
     if not isinstance(value, dict):
         return False
     # One fact without a wrapper counts only when it gave a fact.
-    return is_objects(value.get("facts")) or (has_facts and "facts" not in value)
+    return is_objects(value.get("facts")) or "facts" not in value
 
 
 def _make_llm_completion(state: "PluginState"):
@@ -244,6 +281,29 @@ def _make_llm_completion(state: "PluginState"):
         return await chat_completion(config, "", prompt)
 
     return complete
+
+
+def _lock_or_refusal(client, source: str, import_id: str):
+    """``(release, None)`` when this import may run, else ``(None, reply)``:
+    two imports of one source and account at once would store all twice."""
+    from totalreclaw.imports.state import lock_running_import, read_import_state
+
+    account = getattr(client, "eoa_address", None)
+    release, running = lock_running_import(
+        source, account if isinstance(account, str) else "", import_id,
+    )
+    if release is not None:
+        return release, None
+    other = read_import_state(running) if running else None
+    return None, json.dumps({
+        "error": f"An import from {source} is already running for this account; "
+                 "wait until it ends.",
+        "running_import": None if other is None else {
+            "import_id": other.import_id, "status": other.status,
+            "batch_done": other.batch_done, "batch_total": other.batch_total,
+            "facts_stored": other.facts_stored,
+        },
+    })
 
 
 def _get_or_create_import_engine(state: "PluginState", source: str, file_path: Optional[str]):
@@ -891,12 +951,15 @@ async def _run_small_import(engine, source, file_path, content, import_id, estim
             final,
             status="failed" if result.not_finished else "completed",
             batch_done=1,
-            errors=result.errors if result.not_finished else [],
+            errors=result.errors if result.not_finished
+            else [n for n in (result.summary_note,) if n],
             chunks_open=result.chunks_open,
             facts_not_stored=result.facts_not_stored,
             already_imported=result.chunks_already_imported,
             sensitive_left_out=result.sensitive_left_out,
             sensitive_categories=result.sensitive_categories,
+            given_up_conversations=result.given_up_conversations,
+            open_conversations=result.open_conversations,
             facts_stored=result.facts_stored,
             facts_extracted=result.facts_extracted,
             derived_facts=getattr(result, "derived_facts", 0),
@@ -911,7 +974,7 @@ async def _run_small_import(engine, source, file_path, content, import_id, estim
 
 async def _run_import_batches(
     state, engine, source, file_path, content, import_id,
-    total_items, num_batches, batch_size, start_dt,
+    total_items, num_batches, batch_size, start_dt, on_end=None,
 ) -> None:
     """Background driver: page through an import, checkpointing after each batch.
 
@@ -930,9 +993,18 @@ async def _run_import_batches(
     facts_not_stored = 0
     open_reasons: list[str] = []
     open_errors: list[str] = []
+    summary_note = ""  # the engine counts over all batches: the last one holds
+    given_up: list = []  # the same
+    still_open: list = []
     already_imported = 0
     sensitive: dict[str, int] = {}
     s = None
+
+    def stopped() -> bool:
+        current = read_import_state(import_id)
+        return current is None or current.status != "running"
+
+    engine.should_stop = stopped
     try:
         # #401: persist the import id to memory at start so the agent
         # recovers it after context compaction and can poll
@@ -979,6 +1051,9 @@ async def _run_import_batches(
             already_imported += result.chunks_already_imported
             sensitive = _add_counts(sensitive, result.sensitive_categories)
             open_reasons = list(dict.fromkeys(open_reasons + result.open_reasons))
+            summary_note = result.summary_note
+            given_up = result.given_up_conversations
+            still_open = list(dict.fromkeys(still_open + result.open_conversations))[:20]
             if result.not_finished:
                 open_errors = list(dict.fromkeys(open_errors + result.errors))[:20]
             # #457b (c): re-read before checkpointing — a reap DURING the batch
@@ -1007,6 +1082,8 @@ async def _run_import_batches(
                 already_imported=already_imported,
                 sensitive_left_out=sum(sensitive.values()),
                 sensitive_categories=sensitive,
+                given_up_conversations=given_up,
+                open_conversations=still_open,
                 estimated_completion_iso=datetime.fromtimestamp(
                     datetime.now(timezone.utc).timestamp() + eta_ms,
                     tz=timezone.utc,
@@ -1030,6 +1107,7 @@ async def _run_import_batches(
         # Mark complete — only if still running (a reap wins). "completed" only
         # when nothing is open (#1064).
         from totalreclaw.imports.engine import (
+            is_import_note,
             left_out_message,
             not_finished_message,
         )
@@ -1039,6 +1117,9 @@ async def _run_import_batches(
             # The totals over all batches, in front of the per-batch lines.
             summary = not_finished_message(chunks_open, facts_not_stored, open_reasons)
             open_errors = list(dict.fromkeys([summary] + open_errors))
+        open_errors = [e for e in open_errors if not is_import_note(e)]
+        if summary_note:
+            open_errors = open_errors + [summary_note]
         s = read_import_state(import_id)
         if s and s.status == "running":
             _patch_import_state(
@@ -1050,7 +1131,11 @@ async def _run_import_batches(
                 already_imported=already_imported,
                 sensitive_left_out=sum(sensitive.values()),
                 sensitive_categories=sensitive,
+                given_up_conversations=given_up,
+                open_conversations=still_open,
             )
+        if on_end is not None:
+            on_end()  # the result is on disk: the next import may start
         end_dt = datetime.now(timezone.utc)
         duration_min = (end_dt - start_dt).total_seconds() / 60
         outcome = "not complete" if is_open else "completed"
@@ -1070,6 +1155,7 @@ async def _run_import_batches(
                 f"({batch_done} batches) in {duration_min:.0f} minutes. "
                 f"Source: {source}."
                 + (f" {open_errors[0]}" if is_open else "")
+                + (f" {summary_note}" if summary_note else "")
                 + (f" {already_imported} part(s) were already imported." if already_imported else "")
                 + (f" {left_out_message(sensitive)}" if sensitive else "")
             ),
@@ -1103,7 +1189,9 @@ async def _run_import_background(
     )
 
 
-def _spawn_background_import(state, engine, source, file_path, content, import_id, estimate) -> str:
+def _spawn_background_import(
+    state, engine, source, file_path, content, import_id, estimate, on_end=None,
+) -> str:
     """Large import: write initial state, spawn the background task, ack immediately."""
     from totalreclaw.import_state import ImportState, write_import_state
 
@@ -1130,10 +1218,12 @@ def _spawn_background_import(state, engine, source, file_path, content, import_i
 
     task = asyncio.ensure_future(_run_import_batches(
         state, engine, source, file_path, content, import_id,
-        total_items, num_batches, batch_size, now_dt,
+        total_items, num_batches, batch_size, now_dt, on_end=on_end,
     ))
     _BG_TASKS.add(task)
     task.add_done_callback(_BG_TASKS.discard)
+    if on_end is not None:
+        task.add_done_callback(lambda _task: on_end())
     # #457b: if this process exits before the task finishes (one-shot
     # `hermes chat -q`), the atexit reaper marks this record failed.
     _register_spawned_import(import_id)
@@ -1224,6 +1314,7 @@ async def import_from(args: dict, state: "PluginState", **kwargs) -> str:
             llm_extract=_tools._make_extractor(state),
             llm_completion=_tools._make_llm_completion(state),
         )
+        engine.retry_given_up = bool(args.get("include_given_up"))
 
         if dry_run:
             estimate = engine.estimate(source=source, file_path=file_path, content=content)
@@ -1274,9 +1365,24 @@ async def import_from(args: dict, state: "PluginState", **kwargs) -> str:
         if not consent_ok:
             return _disclosure_required_response(source, import_id, estimate)
 
+        release, refusal = _lock_or_refusal(client, source, import_id)
+        if refusal:
+            return refusal
         if total_items <= _SMALL_IMPORT_THRESHOLD:
-            return await _run_small_import(engine, source, file_path, content, import_id, estimate)
-        return _spawn_background_import(state, engine, source, file_path, content, import_id, estimate)
+            try:
+                return await _run_small_import(
+                    engine, source, file_path, content, import_id, estimate,
+                )
+            finally:
+                release()
+        try:
+            return _spawn_background_import(
+                state, engine, source, file_path, content, import_id, estimate,
+                on_end=release,
+            )
+        except BaseException:
+            release()
+            raise
 
     except ValueError as e:
         return json.dumps({"error": str(e)})
@@ -1332,26 +1438,38 @@ async def import_batch(args: dict, state: "PluginState", **kwargs) -> str:
 
     try:
         engine = _get_or_create_import_engine(state, source, file_path)
-        result = await engine.process_batch(
-            source=source,
-            file_path=file_path,
-            content=content,
-            offset=offset,
-            batch_size=batch_size,
-        )
+        engine.retry_given_up = bool(args.get("include_given_up"))  # per call
+        release, refusal = _lock_or_refusal(client, source, import_id)
+        if refusal:
+            return refusal
+        try:
+            result = await engine.process_batch(
+                source=source,
+                file_path=file_path,
+                content=content,
+                offset=offset,
+                batch_size=batch_size,
+            )
+        finally:
+            release()
 
         # Persist/refresh the tracking state (best-effort — a bookkeeping
         # failure must never fail the batch that already stored facts).
         try:
             now = datetime.now(timezone.utc).isoformat()
             prior = read_import_state(import_id)
+            from totalreclaw.imports.engine import is_import_note
+
             total_batches = max(
                 1, -(-result.total_chunks // batch_size) if batch_size else 1,
             )
             # A call at offset 0 starts a new pass: what was open is counted again.
             chunks_open = result.chunks_open
             facts_not_stored = result.facts_not_stored
-            errors = result.errors if result.not_finished else []
+            errors = (
+                result.errors if result.not_finished
+                else [n for n in (result.summary_note,) if n]
+            )
             already_imported = result.chunks_already_imported
             sensitive = result.sensitive_categories
             if prior and offset:
@@ -1359,7 +1477,8 @@ async def import_batch(args: dict, state: "PluginState", **kwargs) -> str:
                 sensitive = _add_counts(prior.sensitive_categories, sensitive)
                 chunks_open += prior.chunks_open
                 facts_not_stored += prior.facts_not_stored
-                errors = list(dict.fromkeys(prior.errors + errors))[:20]
+                earlier = [e for e in prior.errors if not is_import_note(e)]
+                errors = list(dict.fromkeys(earlier + errors))[:20]
             if result.quota_exceeded:
                 chunks_open += result.remaining_chunks
             if not (result.is_complete or result.quota_exceeded):
@@ -1376,6 +1495,10 @@ async def import_batch(args: dict, state: "PluginState", **kwargs) -> str:
                 already_imported=already_imported,
                 sensitive_left_out=sum(sensitive.values()),
                 sensitive_categories=sensitive,
+                given_up_conversations=result.given_up_conversations,
+                open_conversations=list(dict.fromkeys(
+                    (prior.open_conversations if prior and offset else []) + result.open_conversations
+                ))[:20],
                 started_at=prior.started_at if prior and offset else now,
                 last_updated=now,
                 total_chunks=result.total_chunks,
@@ -1399,6 +1522,23 @@ async def import_batch(args: dict, state: "PluginState", **kwargs) -> str:
     except Exception as e:
         logger.error("totalreclaw_import_batch failed: %s", e)
         return json.dumps({"error": str(e)})
+
+
+def _open_note(s) -> str:
+    """What is left of an ended import, and how the user can end it."""
+    from totalreclaw.imports.state import is_incomplete
+
+    if not (is_incomplete(s) and s.chunks_open):
+        return ""
+    names = f" ({'; '.join(s.open_conversations)})" if s.open_conversations else ""
+    rest = (
+        " Everything else is stored."
+        if not s.facts_not_stored and s.batch_done >= s.batch_total else ""
+    )
+    return (
+        f"{s.chunks_open} part(s) are not finished{names}.{rest} Importing the same file "
+        "again asks for them again. To end this import as it is, use totalreclaw_import_abort."
+    )
 
 
 async def import_status(args: dict, state: "PluginState", **kwargs) -> str:
@@ -1519,6 +1659,9 @@ async def import_status(args: dict, state: "PluginState", **kwargs) -> str:
         "source": s.source,
         "started_at": s.started_at,
         "errors": s.errors,
+        "given_up_conversations": s.given_up_conversations,
+        "open_conversations": s.open_conversations,
+        "open_note": _open_note(s),
     })
 
 

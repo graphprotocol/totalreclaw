@@ -297,8 +297,10 @@ interface Marks {
   marks: Record<string, string[]>;
   /** Per session: what was said without memory, never read again. */
   closed?: Record<string, Range[]>;
-  /** Nothing up to then is read in any session: the file had to be replaced. */
+  /** Nothing up to then is read in any session. */
   before?: number;
+  /** When the plugin's gate first started. */
+  gateSince?: number;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -337,6 +339,19 @@ export function replaceBrokenMarks(dir: string): boolean {
 }
 
 export const readMarks = (dir: string): Record<string, string[]> => readMarksFile(dir).marks;
+
+/**
+ * The first start of the plugin's gate: what was said before it is not known,
+ * so it is not read. `gateSince` records that start; the file alone does not,
+ * because another reader can create it. True when it was recorded now.
+ */
+export function startMarks(dir: string): boolean {
+  const data = readMarksFile(dir);
+  if (typeof data.gateSince === 'number') return false;
+  const now = Date.now();
+  writeJson(path.join(dir, MARKS_FILE), { ...data, gateSince: now, before: Math.max(data.before ?? 0, now) });
+  return true;
+}
 
 export function addMark(dir: string, sessionKey: string, gid: string): void {
   const data = readMarksFile(dir);

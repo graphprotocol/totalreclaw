@@ -66,7 +66,7 @@
  * sees plaintext.
  */
 
-import { createFailureCounter, createSessionGate, createSessionMarks, CUT_OFF_TRIES, MAX_HOOK_PARTS, MAX_RESET_PARTS, MAX_TRIES, readBatch } from './extraction/session-gate.js';
+import { createFailureCounter, createSessionGate, createSessionMarks, CUT_OFF_TRIES, MAX_HOOK_PARTS, MAX_RESET_PARTS, MAX_TRIES, readBatch, withLimit, type RunLease } from './extraction/session-gate.js';
 import {
   deriveKeys,
   deriveLshSeed,
@@ -434,6 +434,8 @@ let lshInitFailed = false; // If true, skip LSH on future calls (provider doesn'
 
 // Auto-extract throttle (C3): only extract every N turns in agent_end hook
 let turnsSinceLastExtraction = 0;
+/** The agent_end hook fires in this process, so it captures the turns (#929). */
+let agentEndCaptures = false;
 /** One `agent_end` extraction at a time per session (#929). */
 const extractionGate = createSessionGate((err) => markLogger?.warn(`agent_end: ${failureLabel(err)}`));
 /** Where each session was last extracted (#929). */
@@ -487,6 +489,7 @@ async function skipHistory(ctx: unknown, messages?: unknown[]): Promise<void> {
   sessionMarks.held(session, true);
   // An extraction that is still running would move the mark back afterwards.
   await extractionGate.idle(session);
+  extractionGate.forget(session);
   extractionFailures.clear(session);
   if (history) sessionMarks.done(session, history);
 }
@@ -514,7 +517,7 @@ async function extractUnread(
   let parts = 0;
   let at = 0;
   /** Reads parts until `limit` in all. True: stopped there, with messages left. */
-  const readParts = async (limit: number, mark: boolean): Promise<boolean> => {
+  const readParts = async (limit: number, mark: boolean, lease?: RunLease): Promise<boolean> => {
     while (at < unread.length) {
       if (quotaUsedUp()) {
         logger.info(`${hook}: monthly allowance used up; ${unread.length - at} messages not read`);
@@ -526,18 +529,32 @@ async function extractUnread(
       try {
         if (batch.length > 0) {
           const { kept } = filterByImportance(await extract(batch), logger);
+          lease?.progress();
           const maxFacts = getMaxFactsPerExtraction();
           if (kept.length > maxFacts) logger.info(`${hook}: capped extraction from ${kept.length} to ${maxFacts} facts`);
           const facts = kept.slice(0, maxFacts);
           // A group message can arrive while the model reads.
-          if (!(await memoryOn())) return false;
-          if (facts.length > 0) await storeExtractedFacts(facts, logger);
+          const on = !lease?.expired() && (await memoryOn());
+          // Given up on by the gate: a later run reads this part.
+          if (lease?.expired()) {
+            logger.info(`${hook}: the answer came after the run limit; nothing stored`);
+            return false;
+          }
+          if (!on) return false;
+          if (facts.length > 0) {
+            const write = () => storeExtractedFacts(facts, logger);
+            const end = at + read;
+            if (lease) await lease.store(write, mark ? () => sessionMarks.done(session, history, history.length - unread.length + end) : undefined);
+            else await write();
+          }
           texts.push(...facts.map((f) => f.text));
         }
       } catch (err) {
         logger.warn(`${hook}: ${failureLabel(err)}; ${unread.length - at} messages not read`);
         return false;
       }
+      if (lease?.expired()) return false;
+      lease?.progress();
       at += read;
       if (mark) sessionMarks.done(session, history, history.length - unread.length + at);
     }
@@ -546,9 +563,9 @@ async function extractUnread(
   // The session's one extraction: it waits for a running one, and an
   // `agent_end` that arrives meanwhile runs after it.
   let more = false;
-  await extractionGate.exclusive(session, async () => {
+  await extractionGate.exclusive(session, async (lease) => {
     unread = readable(sessionMarks.pending(session, history));
-    more = await readParts(MAX_HOOK_PARTS, true);
+    more = await readParts(MAX_HOOK_PARTS, true, lease);
   });
   if (!more) return texts;
   if (hook === 'before_compaction') {
@@ -560,9 +577,12 @@ async function extractUnread(
   const hookTexts = [...texts];
   resetReads = resetReads.then(async () => {
     try {
-      if (await readParts(MAX_RESET_PARTS, false)) {
-        logger.info(`${hook}: read ${MAX_RESET_PARTS} parts; ${unread.length - at} messages not read`);
-      }
+      // The same limit as a run of the session: a hung read holds up no later reset.
+      await withLimit(async (lease) => {
+        if (await readParts(MAX_RESET_PARTS, false, lease)) {
+          logger.info(`${hook}: read ${MAX_RESET_PARTS} parts; ${unread.length - at} messages not read`);
+        }
+      });
     } catch (err) {
       logger.warn(`${hook}: ${failureLabel(err)}; ${unread.length - at} messages not read`);
     }
@@ -1107,7 +1127,7 @@ async function resumeInterruptedImport(logger: OpenClawPluginApi['logger']): Pro
   const activeImport = readMostRecentActiveImport();
   if (activeImport && activeImport.status === 'running' && !isImportStale(activeImport)) {
     logger.info(
-      `Import ${activeImport.import_id}: resuming background task (${activeImport.total_chunks} chunks, read again from the first)`,
+      `Import ${activeImport.import_id}: resuming background task (${activeImport.total_chunks} chunks, what is not read yet)`,
     );
     // The import file path is needed for re-parse. If not present we can't resume automatically.
     if (importFileGone(activeImport)) {
@@ -1126,9 +1146,10 @@ async function resumeInterruptedImport(logger: OpenClawPluginApi['logger']): Pro
           return;
         }
         // Import plan gate (#911). Not Pro: stop resuming this import on every
-        // start. Plan unknown: may be temporary, keep it resumable.
+        // start. Plan unknown: may be temporary, keep it resumable. Another
+        // file: a resume can never work.
         logger.warn(`Import ${activeImport.import_id}: auto-resume blocked (${String(result.reason)}): ${String(result.error)}`);
-        if (result.reason === 'import_is_pro_only') {
+        if (result.reason === 'import_is_pro_only' || result.reason === 'other_file') {
           failImportUnlessRunning(activeImport.import_id, String(result.error));
         }
       }).catch((err: unknown) => {
@@ -2312,7 +2333,7 @@ async function storeExtractedFacts(
   // call will fetch the same on-chain nonce and hit AA25 ("invalid account nonce").
   // Throwing forces all callers (import loops, chunk handlers) to stop submitting.
   if (batchError) {
-    throw new Error(`Memory storage failed (${stored} stored before failure): ${batchError}`);
+    throw Object.assign(new Error(`Memory storage failed (${stored} stored before failure): ${batchError}`), { stored });
   }
   if (stored === 0 && failedFacts > 0) {
     throw new Error(`Memory storage failed: ${failedFacts} fact(s) failed to store`);
@@ -3241,6 +3262,9 @@ const plugin = {
       id: 'totalreclaw',
       start: () => {
         api.logger.info('TotalReclaw plugin loaded');
+        // Before anything is read: without the list of sessions without memory
+        // (a first start), what waits from before is not read.
+        chatGate.start();
         // Older releases had OpenClaw write readable flush files (#1025). They
         // are kept, made private, and named once in the gateway log.
         try {
@@ -3266,6 +3290,7 @@ const plugin = {
           }
         }, 250);
         poller = startTrajectoryPoller({
+          hookCaptures: () => agentEndCaptures,
           logger: api.logger,
           ensureInitialized: () => ensureInitialized(api.logger),
           isPairingPending: () => needsSetup || memoryUnreachable(),
@@ -4774,6 +4799,7 @@ const plugin = {
           // timeouts / importance-filter-drops-everything scenarios left no
           // trace whatsoever in the gateway log. See the investigation report
           // in CHANGELOG for the full failure chain we uncovered.
+          agentEndCaptures = true; // the trajectory poller stands back
           turnsSinceLastExtraction++;
           const extractInterval = getExtractInterval();
           api.logger.info(
@@ -4782,7 +4808,7 @@ const plugin = {
           markLogger = api.logger;
           if (turnsSinceLastExtraction >= extractInterval) {
             const session = sessionOf(ctx, (event as { messages?: unknown[] } | undefined)?.messages);
-            const ran = await extractionGate(session, async () => {
+            const ran = await extractionGate(session, async (lease) => {
               // Turns that arrive while this runs stay counted for the next run.
               const turnsCovered = turnsSinceLastExtraction;
               const cycleDone = () => {
@@ -4841,6 +4867,7 @@ const plugin = {
                 api.logger,
                 { allMessages: true, switchOnOutage: true, maxFacts: getMaxFactsPerExtraction() },
               );
+              lease.progress();
               api.logger.info(
                 `agent_end: extractFacts returned ${rawFacts.length} raw facts`,
               );
@@ -4858,10 +4885,21 @@ const plugin = {
                 );
               }
               const facts = importanceFiltered.slice(0, maxFacts);
+              /** Given up on by the gate: a later run reads these turns. */
+              const late = (): boolean => {
+                if (lease.expired()) api.logger.info('agent_end: the answer came after the run limit; nothing stored');
+                return lease.expired();
+              };
+              if (late()) return;
               // A group message can arrive while the model reads.
               if (await off()) return;
+              if (late()) return;
               if (facts.length > 0) {
-                await storeExtractedFacts(facts, api.logger);
+                await lease.store(
+                  () => storeExtractedFacts(facts, api.logger),
+                  () => sessionMarks.done(session, history, upTo),
+                );
+                if (lease.expired()) return;
                 api.logger.info(`agent_end: stored ${facts.length} facts to encrypted vault`);
               } else {
                 // Phase 2.2.5: no longer silent when extraction produces nothing.
@@ -4869,9 +4907,14 @@ const plugin = {
                   `agent_end: extraction produced 0 storable facts (raw=${rawFacts.length}, after-importance=${importanceFiltered.length})`,
                 );
               }
+                if (lease.expired()) return;
                 extractionFailures.clear(session);
                 sessionMarks.done(session, history, upTo);
               } catch (err) {
+                if (lease.expired()) {
+                  api.logger.info(`agent_end: ${failureLabel(err)} after the run limit; the turns are read again`);
+                  return;
+                }
                 cycleDone();
                 // A used-up allowance is no failure of this part: it is read later.
                 if (quotaUsedUp()) throw err;

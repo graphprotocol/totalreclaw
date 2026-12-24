@@ -1,8 +1,8 @@
 {
   "version": 1,
   "description": "Memory works in direct chats. Groups need to be allowed by the owner. One table for all clients. kind: direct = memory on; group or unknown = on only when group_id is in the allowed list. group_id = <platform>:<chat id>, trimmed and lower case, without a topic or thread; null = it cannot be allowed. An allowed id covers all topics of a Telegram group and all threads of a Slack channel; a Discord thread has its own id.",
-  "files": {"groups.json": "In the TotalReclaw folder (~/.totalreclaw), mode 0600, read at every turn: {\"allowed\": [\"telegram:-1001234567890\"]}. Written only when the owner allows or blocks a group. Missing or unreadable: no group is allowed.", "groups-seen.json": "Same folder and mode: {\"seen\": [{\"id\": \"telegram:-1001234567890\", \"name\": \"Family\", \"date\": \"2026-12-23\"}]}. At most 20, newest last, no message text. Written by the agent hosts so that the owner can pick a group from a list. It never decides anything."},
-  "messages_note": "platform, chat_type and chat_id as the Hermes host gives them for the running conversation.",
+  "files": {"groups.json": "In the TotalReclaw folder (~/.totalreclaw), mode 0600, read at every turn: {\"allowed\": [\"telegram:-1001234567890\"]}. Written only when the owner allows or blocks a group. Missing or unreadable: no group is allowed.", "groups-seen.json": "Same folder and mode: {\"seen\": [{\"id\": \"telegram:-1001234567890\", \"name\": \"Family\", \"date\": \"2026-12-23\"}]}. At most 20, newest last, no message text. Written by the agent hosts so that the owner can pick a group from a list. It never decides anything. \"notice_tries\" counts how often the owner got the notice about the rule; three at most. A writer keeps the fields it does not know."},
+  "messages_note": "platform, chat_type and chat_id as the Hermes host gives them for the running conversation. For the message of another agent see hermes_senders.",
   "messages": [
     {"name": "telegram direct", "platform": "telegram", "chat_type": "dm", "chat_id": "55512", "kind": "direct", "group_id": null},
     {"name": "telegram topic in the direct chat", "platform": "telegram", "chat_type": "dm", "chat_id": "55512", "kind": "direct", "group_id": null},
@@ -26,7 +26,14 @@
     {"name": "matrix room, mixed case", "platform": "matrix", "chat_type": "group", "chat_id": "!AbC:Server.org", "kind": "group", "group_id": "matrix:!abc:server.org"},
     {"name": "upper case type and platform", "platform": "Telegram", "chat_type": "GROUP", "chat_id": " -100ABC ", "kind": "group", "group_id": "telegram:-100abc"},
     {"name": "upper case direct", "platform": "Telegram", "chat_type": "DM", "chat_id": "55512", "kind": "direct", "group_id": null},
+    {"name": "agent to agent says dm", "platform": "a2a", "chat_type": "dm", "chat_id": "ctx-1", "kind": "unknown", "group_id": "a2a:ctx-1"},
+    {"name": "open topic says dm", "platform": "ntfy", "chat_type": "dm", "chat_id": "my-topic", "kind": "unknown", "group_id": "ntfy:my-topic"},
+    {"name": "channel bridge says dm", "platform": "raft", "chat_type": "dm", "chat_id": "s1", "kind": "unknown", "group_id": "raft:s1"},
+    {"name": "unknown platform says dm", "platform": "newchat", "chat_type": "dm", "chat_id": "55", "kind": "unknown", "group_id": "newchat:55"},
+    {"name": "signal group address while the host says dm", "platform": "signal", "chat_type": "dm", "chat_id": "group:abc=", "kind": "group", "group_id": "signal:abc="},
+    {"name": "signal group", "platform": "signal", "chat_type": "group", "chat_id": "group:ABC=", "kind": "group", "group_id": "signal:abc="},
     {"name": "the word direct", "platform": "signal", "chat_type": "direct", "chat_id": "+4915112345", "kind": "direct", "group_id": null},
+    {"name": "teams group chat reported as direct", "platform": "teams", "chat_type": "dm", "chat_id": "19:xyz@thread.v2", "kind": "group", "group_id": "teams:19:xyz@thread.v2"},
     {"name": "unknown type", "platform": "teams", "chat_type": "meeting", "chat_id": "19:XYZ", "kind": "group", "group_id": "teams:19:xyz"},
     {"name": "group without an id", "platform": "telegram", "chat_type": "group", "chat_id": "", "kind": "group", "group_id": null},
     {"name": "chat platform without a type", "platform": "telegram", "chat_type": "", "chat_id": "55512", "kind": "unknown", "group_id": "telegram:55512"},
@@ -54,9 +61,15 @@
     {"name": "whatsapp hidden number", "platform": "whatsapp", "chat_id": "4915@lid", "kind": "direct"},
     {"name": "whatsapp broadcast", "platform": "whatsapp", "chat_id": "status@broadcast", "kind": null},
     {"name": "discord does not tell", "platform": "discord", "chat_id": "998877", "kind": null},
+    {"name": "signal group address", "platform": "signal", "chat_id": "group:abc=", "kind": "group"},
     {"name": "email", "platform": "email", "chat_id": "a@example.org", "kind": "direct"},
     {"name": "sms", "platform": "sms", "chat_id": "+4915", "kind": "direct"},
     {"name": "no id", "platform": "telegram", "chat_id": "", "kind": null}
+  ],
+  "hermes_senders_note": "Hermes only: another agent wrote the message of the turn. OpenClaw does not name an author of a turn; an agent there writes from its own session (openclaw_sessions, 'asked by ...'). The turn counts like a group with the id of the sender, also in the owner's own conversation. user_id = the name of an a2a sender that Hermes checked.",
+  "hermes_senders": [
+    {"name": "another agent in Bot Chat", "chat": {"platform": "local", "chat_type": "dm", "chat_id": "s1"}, "author": {"id": "bot:helper", "name": "helper", "is_bot": true}, "group_id": "bot:helper"},
+    {"name": "agent to agent, the sender and not the conversation", "chat": {"platform": "a2a", "chat_type": "dm", "chat_id": "ctx-1", "user_id": "Bob"}, "author": null, "group_id": "a2a:bob"}
   ],
   "session_keys_note": "OpenClaw session keys. null = the key does not tell; the client reads the session entry, or the parent of a sub-agent or scheduled job.",
   "session_keys": [

@@ -41,7 +41,7 @@ from .extraction import (
     heuristic_fallback_facts,
 )
 from .contradiction import detect_and_resolve_contradictions
-from .llm_client import detect_llm_config
+from .llm_client import detect_llm_config, _hermes_install
 from .same_fact_judge_runner import (
     JudgeBudget,
     judge_enabled,
@@ -69,6 +69,7 @@ from .write_quota import (
     lookup_write_quota_details,
 )
 from .. import forget_write
+from ..chat_groups import GROUPS_IN_WORK, groups_of, may_use
 from ..forget_guard import (
     ForgetLedger, check_parts, check_units, is_forget_request, match_forgotten_units,
 )
@@ -1193,6 +1194,7 @@ def auto_extract(
     try:
         stamp_token = _FACT_SESSION_STAMP.set(session_id_override or None)
         time_token = _FACT_TIME_STAMP.set(source_at or None)
+        groups_token = GROUPS_IN_WORK.set(groups_of(messages))
         try:
             # A live extraction (no ``source_at``) never waits long on a worker
             # batch: it defers to the next cycle instead (#835 review). A
@@ -1224,6 +1226,7 @@ def auto_extract(
             finally:
                 _EXTRACTION_LOCK.release()
         finally:
+            GROUPS_IN_WORK.reset(groups_token)
             _FACT_TIME_STAMP.reset(time_token)
             _FACT_SESSION_STAMP.reset(stamp_token)
     except InterpreterShutdownError:
@@ -1408,7 +1411,11 @@ def _auto_extract_inner(
         _set_flag(state, "_extraction_give_back", llm or "error")
         return []
 
-    if not facts and llm == "unavailable":
+    # With Hermes, no usable provider means no extraction at all, not even the
+    # patterns.
+    hermes_without_model = llm == "unavailable" and _hermes_install() is not None
+
+    if not facts and llm == "unavailable" and not hermes_without_model:
         facts = heuristic_fallback_facts(messages, max_facts, existing_memories)
         logger.info(
             "auto-extract: no LLM configured; pattern extractor proposed %d fact(s)",
@@ -1421,7 +1428,10 @@ def _auto_extract_inner(
     # #1063, #1098).
     # With no model set at all, a running session goes on as before, unless it
     # holds a save the user asked for; a session that ends is still kept.
-    old_way = llm == "unavailable" and on_paused != ON_PAUSED_QUEUE and not _holds_save(state, messages)
+    old_way = (
+        llm == "unavailable" and not hermes_without_model
+        and on_paused != ON_PAUSED_QUEUE and not _holds_save(state, messages)
+    )
     if llm in ("outage", "truncated") or (not facts and llm not in ("ok", "skipped") and not old_way):
         _requeue_after_llm_outage(
             state, client, messages, on_paused, cut_off=llm == "truncated",
@@ -1561,7 +1571,7 @@ def _auto_extract_inner(
 
             if fact.action == "DELETE":
                 # Tombstone the old fact — one-at-a-time, no batch needed.
-                if fact.existing_fact_id:
+                if fact.existing_fact_id and may_use(GROUPS_IN_WORK.get()):
                     try:
                         run_sync(client.forget(fact.existing_fact_id))
                     except Exception as fe:
@@ -1672,6 +1682,15 @@ def _auto_extract_inner(
     late_dropped = False
     for chunk_start in range(0, len(pending_store), _LIFECYCLE_MAX_BATCH):
         chunk = pending_store[chunk_start : chunk_start + _LIFECYCLE_MAX_BATCH]
+        # The owner may have blocked the group while this ran.
+        use = may_use(GROUPS_IN_WORK.get())
+        if not use:
+            rest = [fd for (_, _, fd) in pending_store[chunk_start:]]
+            if use is None and not _keep_for_later(client, rest):
+                late_dropped = True  # read these messages again next time
+            elif use is False:
+                logger.info("auto-extract: a group is no longer allowed; %d fact(s) not stored", len(rest))
+            break
         # Check again just before submit, against what was forgotten since the
         # facts were first checked (#934).
         late = [e for e in _entries(forget_ledger) if e.get("id") not in checked_ids]
@@ -2538,14 +2557,16 @@ def drain_pending_stores(
         return 0
     if not entries:
         return 0
+    taken = entries
     try:
         with queue.holding(entries):
-            stored = _drain_entries(state, client, queue, entries)
+            entries = _without_blocked(queue, entries)
+            stored = _drain_entries(state, client, queue, entries) if entries else 0
     except Exception as e:  # incl. InterpreterShutdownError before any write
         logger.warning("pending store: drain failed before writing (%s); facts kept", e)
         queue.put_back(entries)
         return 0
-    queue.finish(entries)  # what was not put back is stored or dropped
+    queue.finish(taken)  # what was not put back is stored or dropped
     return stored
 
 
@@ -2801,6 +2822,30 @@ def _tombstone_replaced_fact(
     return bool(written)  # False: not written; ``forget_fact`` logged why
 
 
+def _keep_for_later(client, facts: list[dict]) -> bool:
+    """Queue *facts* of a group while the owner's list cannot be read."""
+    queue = _pending_store(client)
+    if queue is None:
+        return False
+    logger.info("the list of allowed groups cannot be read; %d fact(s) are queued", len(facts))
+    queue.add(facts, reason="groups_unreadable")
+    return True
+
+
+def _without_blocked(queue: PendingStoreQueue, entries: list[dict]) -> list[dict]:
+    """The *entries* that may be stored now. Those of a group that is not
+    allowed any more are left out, so the caller's ``finish`` removes them;
+    while the owner's list cannot be read they go back."""
+    use = [may_use(e.get("groups")) for e in entries]
+    held = [e for e, u in zip(entries, use) if u is None]
+    blocked = sum(u is False for u in use)
+    if held:
+        queue.put_back(held)
+    if blocked:
+        logger.info("pending store: a group is no longer allowed; %d of its fact(s) were dropped", blocked)
+    return [e for e, u in zip(entries, use) if u]
+
+
 def _drain_entries(state: "AgentState", client, queue: PendingStoreQueue, entries: list[dict]) -> int:
     # #646/#650: settle the account's earlier writes first, so a ledger entry
     # for a dead op cannot hide a fact that was never stored, and resolve any
@@ -2887,9 +2932,9 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
             if fact is None:
                 logger.info("pending store: dropping a queued session Crystal (all of it was forgotten)")
                 continue
-            # A summary that waits for the pin check, or one the monthly limit
-            # held back: a pin may have been added meanwhile.
-            if entry.get("reason") in ("pin_unchecked", "write_quota"):
+            # A summary that waits for the pin check, or one the monthly limit or
+            # the list of groups held back: a pin may have been added meanwhile.
+            if entry.get("reason") in ("pin_unchecked", "write_quota", "groups_unreadable"):
                 if (
                     pin_deadline - time.monotonic() < PIN_CHECK_MIN_REMAINING_S
                     or time.time() - float(entry.get("pin_tried_at") or 0) < PIN_RETRY_GAP_S
@@ -2984,6 +3029,11 @@ def _drain_ready_entries(state: "AgentState", client, queue: PendingStoreQueue, 
     groups = [g for g in groups if g]
     stored = 0
     for n, group in enumerate(groups):
+        # Before each send: the owner may have blocked the chat meanwhile.
+        usable = {id(e) for e in _without_blocked(queue, [entry for _, entry, _ in group])}
+        group = [r for r in group if id(r[1]) in usable]
+        if not group:
+            continue
         got, stop = _submit_queued(state, client, queue, *(list(column) for column in zip(*group)))
         stored += got
         if stop:  # no quota or the program ends: the rest goes back as it is
@@ -3427,7 +3477,7 @@ DEBRIEF_OUTCOMES = (
     "stored", "queued", "unconfirmed", "write_failed", "deferred", "failed",
     "model", "cut_off", "unreadable", "unknown", "nothing", "too_short", "sensitive", "forgotten",
     "pinned", "unchecked", "waiting",
-    "not_configured",
+    "not_configured", "group",
 )
 
 
@@ -3494,6 +3544,7 @@ def session_debrief(
 
     stored_fact_ids: list[str] = []
     model_failed: list[str] = []
+    groups_token = GROUPS_IN_WORK.set(groups_of(all_messages))
     try:
         crystal = run_sync(generate_crystal(
             all_messages, stored_fact_texts, host_type=host_type,
@@ -3575,6 +3626,17 @@ def session_debrief(
                     skip_reasons.append("forgotten")
                 done("forgotten")
                 return stored_fact_ids
+            use = may_use(GROUPS_IN_WORK.get())
+            if not use:
+                word = "group"
+                if use is not None:
+                    logger.info("Session Crystal: a group is no longer allowed; not stored")
+                elif _keep_for_later(client, [{"text": crystal.narrative, **fields}]):
+                    word = "queued"
+                if skip_reasons is not None:
+                    skip_reasons.append("group")
+                done(word)
+                return stored_fact_ids
             if unchecked:
                 # Not stored unchecked, not lost: the drain asks again.
                 queue = _pending_store(client)
@@ -3631,4 +3693,6 @@ def session_debrief(
         else:
             done("failed")
             logger.warning("Session Crystal generation failed: %s", e)
+    finally:
+        GROUPS_IN_WORK.reset(groups_token)
     return stored_fact_ids
