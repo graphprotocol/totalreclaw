@@ -1,7 +1,7 @@
 # TotalReclaw on Hermes — agent setup reference
 
 > **Audience: the AI agent installing TotalReclaw inside a Hermes runtime.**
-> This is the operational / agent reference — the procedure the agent follows end-to-end. For a human-friendly quick start, see [client-setup-v1.md](./client-setup-v1.md) §Python client.
+> This is the operational / agent reference — the procedure the agent follows end-to-end. For a human-friendly quick start, see the [Python library quick start](../../python/README.md#quick-start).
 
 This document describes how the agent installs and sets up TotalReclaw on Hermes. The agent uses the tool surface listed here. The user only types one of the install prompts below in their chat client; everything else happens through tools.
 
@@ -347,6 +347,9 @@ as "no account":
 - Phrase in `TOTALRECLAW_RECOVERY_PHRASE`: remove or correct the variable and
   restart Hermes. Pairing and setup refuse until then.
 
+Changing or deleting `credentials.json` or a copy of it is never a step for the
+agent. Only the user does this, in their own terminal, after they have checked their written copy. The agent never deletes or edits these files.
+
 Pairing and `hermes setup` keep a copy of the old file before they write over it
 (`credentials.json.replaced-<time>`, readable only by you). Delete the copy only
 when you have the old account's recovery phrase written down, or no longer want
@@ -375,9 +378,18 @@ again. It prints a notice once. All memory tools work as before.
 - The old file is kept as `~/.totalreclaw/credentials.json.bak` (mode `0600`). It
   can hold your phrase in plain text. If the phrase was in the OS keychain, the
   entry stays there and the `.bak` file does not hold the phrase.
-- **Your own copy of the phrase is the only long-term way back to your vault.**
-  Check that you have it, then delete the backup:
-  `rm ~/.totalreclaw/credentials.json.bak`
+- **After the migration, the phrase cannot be recovered from this host.** Your
+  own copy of the phrase is the only long-term way back to your vault.
+- **The `.bak` file is the way back** to the old state: restore it and install
+  the previous version. It is kept for one release cycle.
+
+When you no longer need it, you can delete the backup.
+Only the user does this, in their own terminal, after they have checked their
+written copy. The agent never deletes or edits these files.
+
+```bash
+rm ~/.totalreclaw/credentials.json.bak
+```
 
 To keep the phrase on this host, set `TOTALRECLAW_NO_AUTO_MIGRATE=1` (see
 [env-vars-reference.md](env-vars-reference.md)). Anything that can read this
@@ -492,7 +504,7 @@ If the user asks for a specific model to extract or store memories, call `totalr
 ## Diagnostics
 
 - Plugin not loaded after the restart: `hermes tools list` should show `totalreclaw` as enabled. If absent, check `hermes plugins list`: `not enabled` means step 3 was skipped (run `hermes plugins enable totalreclaw` and restart). Otherwise re-check that step 2 actually installed into the Hermes environment (not user-site, not the bundled Python's own site-packages) and that step 4 restarted the gateway process; as a last resort, run the step 3 git-plugin fallback.
-- **Auto-extraction in single-shot `hermes chat -q`:** the process exits as soon as the turn completes, so its messages are kept on disk and extracted at the **next** session start. To have memories extracted at once, run a long-lived `hermes gateway`.
+- **Auto-extraction in single-shot `hermes chat -q`:** the process exits as soon as the turn completes, so its messages are kept on disk and extracted at the **next** session start. To have memories extracted at once, run a long-lived `hermes gateway`. With only `hermes chat -q`, some notices are not shown: a notice that arises after the answer (for example that the monthly writes are used up) is kept in memory and ends with the process. A notice about a memory that could not be removed, or about a conversation dropped because the model refused it, is kept on disk and shown in a later run.
 - **`totalreclaw_debrief` says the session is too short:** it needs at least 4 turns. A single-shot `hermes chat -q` is one turn.
 - **When the session summary (Session Crystal) is written:** when a conversation ends with at least 4 turns, or when the next message arrives after `TOTALRECLAW_SESSION_IDLE_MINUTES` of silence (default 60), which covers gateway chats such as Telegram that Hermes never ends. Shorter stretches are kept and added to until one qualifies. `Session Crystal stored` in `agent.log` confirms one.
 - `totalreclaw_pair` returns a URL that 404s on the browser: the relay is unreachable — check `TOTALRECLAW_SERVER_URL` env var matches the user's intended channel (prod default, or staging from the QA prompt).

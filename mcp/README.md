@@ -11,7 +11,7 @@
 <p align="center">
   <a href="https://totalreclaw.xyz">Website</a> &middot;
   <a href="https://www.npmjs.com/package/@totalreclaw/mcp-server">npm</a> &middot;
-  <a href="../docs/guides/beta-tester-guide.md">Getting Started</a>
+  <a href="../docs/guides/install.md">Getting Started</a>
 </p>
 
 <p align="center">
@@ -22,9 +22,7 @@
 
 ---
 
-End-to-end encrypted memory vault as an MCP server. Your memories are encrypted on your device before leaving -- no one can read them, not even us.
-
-**v3.0.0 ships Memory Taxonomy v1** — 6 speech-act types + source / scope / volatility axes on every memory. Four new tools (`totalreclaw_pin`, `totalreclaw_unpin`, `totalreclaw_retype`, `totalreclaw_set_scope`) let agents override categorization via natural language. Source-weighted reranking ranks user-authored claims above assistant-regurgitated noise. See [memory types guide](../docs/guides/memory-types-guide.md).
+End-to-end encrypted memory vault as an MCP server. Your memories are encrypted on your device before leaving -- we cannot decrypt them. Search tags are not keyed yet, so keywords can be recovered from them ([details](https://github.com/graphprotocol/totalreclaw/blob/main/docs/SECURITY.md#what-the-search-tags-reveal)).
 
 **Requirements:** Node.js 20+. Intel Macs (darwin-x64) are not supported: the embedding runtime (`onnxruntime-node`) ships no binary for them, so the server exits at startup with a message saying so. Use Apple silicon, Linux or Windows. On Apple silicon, use an arm64 build of Node.js (an x64 Node under Rosetta also fails).
 
@@ -34,7 +32,7 @@ End-to-end encrypted memory vault as an MCP server. Your memories are encrypted 
 
 #### Claude Desktop
 
-Add to `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) or `%APPDATA%\Claude\claude_desktop_config.json` (Windows):
+Install the TotalReclaw extension: see the [Claude Desktop setup guide](../docs/guides/claude-desktop-setup.md). If you can't install extensions, add to `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) or `%APPDATA%\Claude\claude_desktop_config.json` (Windows):
 
 ```json
 {
@@ -71,7 +69,7 @@ Add to your IronClaw MCP configuration (typically `~/.ironclaw/mcp.json` or via 
   "mcpServers": {
     "totalreclaw": {
       "command": "npx",
-      "args": ["@totalreclaw/mcp-server"]
+      "args": ["-y", "@totalreclaw/mcp-server"]
     }
   }
 }
@@ -85,9 +83,9 @@ Restart your MCP client, then ask your agent: *"Set up TotalReclaw."* It calls `
 
 > **Save your recovery phrase somewhere safe.** It's the only way to recover your encrypted memories. To read it back later, run `npx @totalreclaw/mcp-server show-phrase` yourself: `show-phrase` and `setup` refuse to run through a pipe and in a shell that OpenClaw or a coding agent marks as its own (this is not a complete block, so never ask your agent to run them). On Windows use PowerShell or Windows Terminal for them, not Git Bash.
 
-**Group chats.** Memory works in direct chats. Groups need to be allowed by the owner: the automatic capture saves nothing from a group until then. To see the groups and allow one, run `npx @totalreclaw/mcp-server groups` and then `groups allow <number>` in your own terminal. Changes are refused through a pipe and in a shell that OpenClaw or a coding agent marks as its own (this is not a complete block, so never ask your agent to run them). The command exits 1 when it did not do what was asked.
+**Group chats.** Memory works in direct chats. Groups need to be allowed by the owner: the automatic capture saves nothing from a group until then. To see the groups and allow one, run `npx @totalreclaw/mcp-server groups` and then `groups allow <number>` in your own terminal. Changes are refused through a pipe and in a shell that OpenClaw or a coding agent marks as its own (this is not a complete block, so never ask your agent to run them). The command exits 1 when it did not do what was asked. If you use the plugin and the MCP server on one computer, update both.
 
-> **Note:** The first run downloads a ~600MB embedding model for local inference. This is cached locally and only happens once.
+> **Note:** The first run downloads an embedding model of about 230 MB. This happens once.
 
 If another TotalReclaw client on this computer (OpenClaw, Hermes) already saved your account in `~/.totalreclaw/credentials.json`, the server uses it and you can skip this step. Pairing does not replace that file unless you ask to replace your account and confirm it on the pairing page (your old file is kept as a copy). The server can't yet read a phrase that Hermes keeps in the system keychain; in that case it tells you so and leaves the Hermes account untouched.
 
@@ -113,17 +111,19 @@ All cryptographic operations (XChaCha20-Poly1305, HKDF key derivation, LSH hashi
 All encryption happens **client-side** inside the MCP server process on your machine:
 
 1. Facts are encrypted with XChaCha20-Poly1305 before leaving your device
-2. Search uses blind indices (SHA-256 hashes) -- the server never sees your queries
-3. In managed mode your recovery phrase derives all keys (BIP-39 seed, then HKDF)
+2. Search uses hashed tags (SHA-256). The server does not receive your query text, but the tags are not keyed yet, so it can recover keywords from them
+3. Your recovery phrase derives the keys: BIP-39 + HKDF on the managed service; self-hosted uses Argon2id + HKDF for login and encryption
 4. Encrypted facts are stored on-chain (Gnosis Chain) and indexed by The Graph
 
-The server only ever sees ciphertext and hashed tokens.
+The server receives ciphertext and hashed search tags, and cannot decrypt your memories.
 
 ## Automatic Capture of OpenClaw Chats
 
 **Needs `.trajectory.jsonl` session files.** The automatic capture of this server reads only these files. OpenClaw 2026.7.1 writes them; OpenClaw 2026.9.2 and newer do not, and with those the server captures nothing by itself (`totalreclaw_remember` and `totalreclaw_recall` work as before). `totalreclaw_status` says so when no such file was written in the last 7 days. For automatic capture on a newer OpenClaw, use the [TotalReclaw OpenClaw plugin](https://github.com/graphprotocol/totalreclaw/blob/main/docs/guides/openclaw-setup.md) in place of this server, not beside it. The plugin captures there only when OpenClaw allows it conversation access (`plugins.entries.totalreclaw.hooks.allowConversationAccess: true`).
 
-In managed mode the server also reads the OpenClaw chat files on this computer (`~/.openclaw/agents/*/sessions/`) every minute and stores what it finds in them. This needs a model: a key in OpenClaw's auth profiles, or an API key environment variable such as `OPENAI_API_KEY`. Without one the server does not read the chats and does not change the shared mark in `~/.totalreclaw/extract-state.json`, and `totalreclaw_status` says that the automatic capture is off. A key added later to the auth profiles is found without a restart.
+In managed mode the server reads the OpenClaw chat files on this computer (`~/.openclaw/agents/*/sessions/`) every minute and stores what it finds in direct chats (see **Group chats** above). Only one server reads at a time. At a start, and after a time without a model or without pairing, a chat with no mark yet starts at its end: what was said before is not read. A chat file that nothing was written to for 7 days is not read.
+
+This needs a model: a key in OpenClaw's auth profiles, or an API key environment variable such as `OPENAI_API_KEY`. Without one the server does not read the chats and does not change the shared mark in `~/.totalreclaw/extract-state.json`, and `totalreclaw_status` says that the automatic capture is off. A key added later to the auth profiles is found without a restart.
 
 The mark moves only when the model has read the text:
 
@@ -133,11 +133,9 @@ The mark moves only when the model has read the text:
 
 `totalreclaw_status` names the last failure.
 
-A chat file that was never read and that nothing has been written to for 7 days is not read any more: once a model is there again, the mark moves to its end. So after a key problem of more than 7 days, such chats are not captured.
-
 ## Available Tools
 
-All 18 tools are invoked by the host agent from natural language context. Tool schemas include v1 taxonomy fields (`type`, `source`, `scope`, `reasoning`).
+The server offers 18 tools. Your agent picks them from what you say: *"pin that"*, *"that was a rule, not a preference"*, *"file that under work"*.
 
 | Tool | Description |
 |------|-------------|
@@ -146,49 +144,31 @@ All 18 tools are invoked by the host agent from natural language context. Tool s
 | `totalreclaw_forget` | Delete a specific memory by ID |
 | `totalreclaw_pin` | Pin a memory so auto-resolution never supersedes it. Accepts `fact_id` or `memory_id` |
 | `totalreclaw_unpin` | Remove the pin, returning the memory to active status |
-| `totalreclaw_retype` *(new in v3.0.0)* | Change the v1 type of a memory (e.g. `preference` → `directive`) via supersession |
-| `totalreclaw_set_scope` *(new in v3.0.0)* | Change the v1 scope of a memory (e.g. set to `work` / `personal`) |
-| `totalreclaw_export` | Export all memories decrypted as Markdown or JSON |
+| `totalreclaw_retype` | Change the v1 type of a memory (e.g. `preference` → `directive`) via supersession |
+| `totalreclaw_set_scope` | Change the v1 scope of a memory (e.g. set to `work` / `personal`) |
+| `totalreclaw_export` | Export all memories as Markdown or JSON (not on the managed service yet) |
 | `totalreclaw_status` | Check billing status and quota usage |
-| `totalreclaw_import` | Re-import previously exported memories |
-| `totalreclaw_import_from` | Import from Mem0, MCP Memory Server, ChatGPT, Claude, or generic JSON/CSV |
-| `totalreclaw_import_batch` | Batch import with background polling |
-| `totalreclaw_consolidate` | Merge duplicate and related memories |
+| `totalreclaw_import` | Re-import previously exported memories (not on the managed service yet) |
+| `totalreclaw_import_from` | Import from Mem0, MCP Memory Server, ChatGPT, Claude, Gemini or JSON/CSV (not on the managed service yet) |
+| `totalreclaw_import_batch` | Large imports in parts (not on the managed service yet) |
+| `totalreclaw_consolidate` | Merge duplicates (not available yet) |
 | `totalreclaw_debrief` | End-of-conversation summary to capture broader context |
 | `totalreclaw_upgrade` | Get a link to upgrade to Pro |
 | `totalreclaw_account` | View account details (wallet, tier, quota, credential kind) |
 | `totalreclaw_pair` | Set up the account via a browser pair flow — the browser generates/imports a recovery phrase out-of-band (never through chat) |
 | `totalreclaw_support` | Troubleshooting help + contact links |
 
-> **Onboarding (recovery phrase):** the `totalreclaw_setup` tool was removed in 3.2.1 for phrase-safety. The preferred path is the server's own `totalreclaw_pair` browser flow (URL + PIN; the phrase is generated or imported in the browser and never enters chat). Alternatively, follow the URL-driven flow at [`docs/guides/claude-code-setup.md`](../docs/guides/claude-code-setup.md): source the phrase out-of-band (OpenClaw / Hermes browser pair flow, offline BIP-39 generator, or a prior `~/.totalreclaw/credentials.json` cache) and paste it into `TOTALRECLAW_RECOVERY_PHRASE` in the MCP host config. Either way, the agent never sees the phrase.
+On the managed service, export from the [web vault](https://app.totalreclaw.xyz) (Settings), and import with Hermes or the OpenClaw plugin (Pro).
 
-Users invoke the new v1 tools naturally: *"pin that"*, *"that was actually a rule, not a preference"*, *"file that under work"*. Tool descriptions teach the host LLM to match utterances to tools.
-
-### Memory Taxonomy v1 (`@totalreclaw/core 2.0`)
-
-MCP server v3.0.0 writes v1 inner blobs (outer protobuf wrapper `version = 4`).
-The six v1 types correspond to Searle's speech-act classes:
-
-- **claim** — assertive ("lives in Lisbon", "chose PostgreSQL"). Absorbs legacy fact/context/decision.
-- **preference** — expressive ("likes dark mode").
-- **directive** — imperative ("always check d.get(errors)"). Replaces legacy `rule`.
-- **commitment** — commissive ("will ship v2 Friday"). Replaces legacy `goal`.
-- **episode** — narrative ("deployed v1.0 on March 15"). Replaces legacy `episodic`.
-- **summary** — derived synthesis (debrief pipelines only).
-
-v0 types (`fact`, `context`, `decision`, `rule`, `goal`, `episodic`) are still
-accepted by the `remember` tool and auto-mapped to v1 equivalents. Recall
-output includes `source` and `scope` when available.
-
-See [`docs/specs/totalreclaw/memory-taxonomy-v1.md`](../docs/specs/totalreclaw/memory-taxonomy-v1.md).
+Every memory has one of six types (claim, preference, directive, commitment, episode, summary), a source and a scope. Old type names are still accepted. See the [memory types guide](../docs/guides/memory-types-guide.md).
 
 ## Environment Variables
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `TOTALRECLAW_RECOVERY_PHRASE` | 12-word BIP-39 recovery phrase. Deprecated in favour of a `derived-bundle-v1` bundle in `credentials.json` — see "Credential Material" below | Required unless a `version: 2` bundle is present |
-| `TOTALRECLAW_SERVER_URL` | TotalReclaw server URL (only needed for self-hosted) | `https://api.totalreclaw.xyz` |
-| `TOTALRECLAW_SELF_HOSTED` | Use a self-hosted server instead of the managed service | `false` |
+| `TOTALRECLAW_RECOVERY_PHRASE` | 12-word BIP-39 recovery phrase. Deprecated in favour of a `derived-bundle-v1` bundle in `credentials.json` — see "Credential Material" below | Not needed after pairing |
+| `TOTALRECLAW_SERVER_URL` | Relay URL (leave unset for the managed service) | `https://api.totalreclaw.xyz` |
+| `TOTALRECLAW_SELF_HOSTED` | Use a self-hosted server. Self-hosted mode does not work at present: `@totalreclaw/client`, used by the MCP server, and `server/` do not speak the same protocol, so nothing can be stored, recalled, forgotten, exported or imported ([#951](https://github.com/graphprotocol/totalreclaw/issues/951)). | `false` |
 | `TOTALRECLAW_CREDENTIALS_PATH` | Override credentials file location | `~/.totalreclaw/credentials.json` |
 | `TOTALRECLAW_CACHE_PATH` | Override encrypted cache file location | `~/.totalreclaw/cache.enc` |
 
@@ -221,72 +201,25 @@ phrase written down.
 
 ## Credential Material
 
-The managed-service (subgraph) path configures from **either** a BIP-39 recovery
-phrase (the legacy path, above) **or** a `derived-bundle-v1` credential bundle
-(Option E Phase 2 — [#581](https://github.com/graphprotocol/totalreclaw/issues/581)):
-the four HKDF-derived vault keys plus a signing key, but never the phrase or
-the 64-byte BIP-39 seed. See
-[`docs/specs/totalreclaw/client-consistency.md`](../docs/specs/totalreclaw/client-consistency.md#credential-material)
-for the full cross-client contract.
+The server reads the first of these that it finds:
 
-**Precedence** (first match wins):
+1. `TOTALRECLAW_RECOVERY_PHRASE` (deprecated, still works).
+2. `~/.totalreclaw/credentials.json` with `"version": 2`: a `derived-bundle-v1`
+   bundle, which holds derived keys and a signing key, never the phrase.
+3. `~/.totalreclaw/credentials.json` with a phrase (what pairing writes).
 
-1. `TOTALRECLAW_RECOVERY_PHRASE` env var — a phrase. Deprecated but retained.
-2. `~/.totalreclaw/credentials.json` with `"version": 2` — a `derived-bundle-v1`
-   bundle.
-3. `~/.totalreclaw/credentials.json` legacy shape — `{"mnemonic": "…", ...}`.
-
-A `credentials.json` with a `version` field present and **not** `2` is a loud,
-fatal startup error — never a silent downgrade to legacy handling. Same for a
-`version: 2` file that fails schema validation (malformed hex, an
-`owner-eoa` bundle carrying a `grant`, a `signing.address` that doesn't match
-the address of `signing.private_key`, …).
-
-**MCP-specific gaps vs. the Hermes (Python) implementation** — tracked
-explicitly, not silently unsupported:
-
-- **No OS-keychain unwrap.** MCP only reads the plaintext ("headless / no
-  keychain") bundle storage form. A `version: 2` file with
-  `"keychain_wrapped": true` (the desktop-keychain storage form Hermes
-  writes), or Hermes' older `__keychain__:v1:` marker file, is not read. The
-  server starts unconfigured and every tool call returns `not_configured`
-  with `reason: "keychain_wrapped"` and an explanation (before 3.5.1 the
-  server exited at startup, so the host showed no tools). `totalreclaw_pair`
-  refuses to overwrite the file. The same applies to an unknown `version`
-  (`reason: "unknown_version"`). A `version: 2` bundle that fails validation
-  is still fatal at startup.
-- **No `TOTALRECLAW_CREDENTIALS_PROVIDER` / external-secret-manager
-  transport.** MCP always reads `credentials.json` from disk (or
-  `TOTALRECLAW_CREDENTIALS_PATH`) — it has no `file` / `external` provider
-  abstraction yet.
-- **No local-migration tool.** MCP does not write a `version: 2` bundle from
-  an existing plaintext mnemonic on its own initiative — that credential is
-  produced by Hermes's `auto_migrate.py` or the vault SPA's pair-time
-  provisioning, and simply *read* by the MCP server if present.
-- **Bundle-mode pairing (`totalreclaw_pair`) is wired but currently inert.**
-  The relay does not yet forward a `payload_type` field on the pair
-  envelope, so `totalreclaw_pair` always completes via the legacy-phrase
-  path today. The `derived-bundle-v1` completion branch is implemented and
-  fixture-tested (`tests/pair-bundle.test.ts`) so it activates automatically
-  once the relay-side plumbing (tracked separately) lands.
-
-**Self-hosted mode is unaffected and unrelated.** It is a completely
-separate credential system (`MASTER_PASSWORD` + a random, server-issued
-salt — no BIP-39 root at all) and never consults bundle detection.
-
-**Dependency note:** bundle support requires an `@totalreclaw/core` release
-exposing `parseBundleV1` / `validateBundleV1` / `deriveBundleFromMnemonic`.
-That gate is **cleared** — `@totalreclaw/core` **2.6.0** (published
-2026-08-16) carries all three in both the `nodejs` and `./web` builds, and
-`package.json` requires `^2.6.0`. (The earlier `2.6.0-rc.1` predated #587 and
-did **not** carry them; it is superseded by 2.6.0.) The runtime
-feature-detection in `src/subgraph/bundle.ts` is retained deliberately — it
-keeps a stale-install downgrade loud rather than a crash.
+Compared with Hermes, this server cannot read a phrase or bundle kept in the
+system keychain, has no external secret manager, does not turn a phrase file
+into a bundle, and does not pair with a bundle yet. With a keychain file or an
+unknown `version` it starts unconfigured, every tool says why, and
+`totalreclaw_pair` does not write over the file. A `version: 2` bundle that
+fails validation stops the server at startup. Full contract:
+[client consistency](../docs/specs/totalreclaw/client-consistency.md#credential-material).
 
 ## Free Tier & Pricing
 
 - **Free tier** — 250 memories/month on Gnosis mainnet. Permanent storage. Cosine dedup (paraphrase detection). E2E encrypted. No credit card required.
-- **Pro tier** — 3,000 memories/month on Gnosis mainnet. Permanent. LLM-guided dedup (catches contradictions). Custom extraction interval. Pay via the `totalreclaw_upgrade` tool or visit <https://totalreclaw.xyz/pricing>.
+- **Pro tier** — a higher write limit (3,000 memories/month on Gnosis mainnet, permanent), import (in Hermes and OpenClaw), and a custom extraction interval. Pay via the `totalreclaw_upgrade` tool or visit <https://totalreclaw.xyz/pricing>.
 
 Pay with card via Stripe. Use `totalreclaw_status` to check current pricing. Counter resets monthly.
 
@@ -300,7 +233,7 @@ npm run lint     # Lint
 
 ## Learn More
 
-- [Client setup guide (v1)](../docs/guides/client-setup-v1.md) — one install command per client
+- [Client setup](../docs/guides/client-setup-v1.md) — one guide per app
 - [Memory types guide](../docs/guides/memory-types-guide.md) — what gets stored and natural-language overrides
 - [v1 migration guide](../docs/guides/v1-migration.md) — upgrading from v0
 - [Environment variables](../docs/guides/env-vars-reference.md) — the 5 env vars that matter

@@ -921,6 +921,28 @@ async function runTests(): Promise<void> {
     });
   }
 
+  // Behind an old hold a short chat is read too: else it would count as caught up.
+  {
+    const home = path.join(TMP, 'home-catch-up-short');
+    writeTrajectoryFile(home, 'sess-short', [['held in a short chat', 'a']]);
+    const stateFile = path.join(home, '.totalreclaw', 'extract-state.json');
+    hookSays(stateFile).say(true);
+    const word = hookSays(stateFile);
+    const seen: string[] = [];
+    await withPoller(home, {
+      hookCaptures: () => word.moves(),
+      hookLeft: () => !word.moves(),
+      hookCaughtUp: () => word.caughtUp(),
+      hookSay: (stuck) => word.say(stuck),
+      getExtractInterval: () => 3,
+      runExtraction: async (messages) => { seen.push(...messages.filter((m) => m.role === 'user').map((m) => m.content)); return []; },
+    }, async (h) => {
+      await h.pollOnce();
+      assertEq(seen, ['held in a short chat'], 'turns behind a hold are read below the threshold');
+      assertEq(word.moves(), false, 'and it is not caught up before that');
+    });
+  }
+
   // After a holder that crashed a moment ago, a session that began just then is read from its start.
   {
     const home = path.join(TMP, 'home-takeover');

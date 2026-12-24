@@ -24,7 +24,7 @@ process.env.HOME = TEST_HOME;
 
 // Dynamic imports AFTER HOME override so CONFIG.billingCachePath picks up
 // the test location. Node ESM caches by URL; these are the first imports.
-const { readBillingCache, writeBillingCache, billingAnswerThisMonth, markAllowanceUsedUp, BILLING_CACHE_PATH, BILLING_CACHE_TTL } =
+const { readBillingCache, writeBillingCache, billingAnswerThisMonth, markAllowanceUsedUp, setBillingCacheAccount, BILLING_CACHE_PATH, BILLING_CACHE_TTL } =
   await import('./billing-cache.js');
 const { CONFIG, __resetChainIdOverrideForTests, __resetDataEdgeAddressOverrideForTests } =
   await import('../config.js');
@@ -501,6 +501,26 @@ function resetCache(): void {
   writeBillingCache({ tier: 'free', free_writes_used: 10, free_writes_limit: 250, checked_at: Date.now() });
   markAllowanceUsedUp();
   assertEq([readBillingCache(), billingAnswerThisMonth()?.free_writes_used], [null, 250], 'a refusal: the answer is stale, and says used up');
+}
+
+// --- The answer of another account is not used ---
+{
+  let account: string | null = '0xaaa';
+  setBillingCacheAccount(() => account);
+  writeBillingCache({ tier: 'pro', free_writes_used: 5, free_writes_limit: 3000, checked_at: Date.now() });
+  assertEq(readBillingCache()?.tier, 'pro', 'same account: the cache is read');
+  account = '0xbbb';
+  assertEq([readBillingCache(), billingAnswerThisMonth()], [null, null], 'another account: no cache');
+  account = null;
+  assertEq(readBillingCache()?.tier, 'pro', 'the account not known yet: the cache is read');
+  account = '0xaaa';
+  fs.writeFileSync(BILLING_CACHE_PATH, JSON.stringify({ tier: 'pro', free_writes_used: 5, free_writes_limit: 3000, checked_at: Date.now() }));
+  assertEq(readBillingCache(), null, 'a cache that names no account: not used');
+  // The routing is the relay's, not the account's: an answer without one keeps the saved pair.
+  fs.writeFileSync(BILLING_CACHE_PATH, JSON.stringify({ tier: 'pro', free_writes_used: 5, free_writes_limit: 3000, chain_id: 100, data_edge_address: STAGING_DATA_EDGE, checked_at: Date.now() }));
+  writeBillingCache({ tier: 'pro', free_writes_used: 6, free_writes_limit: 3000, checked_at: Date.now() });
+  assertEq(readBillingCache()?.data_edge_address, STAGING_DATA_EDGE, 'the saved routing pair is kept for any account');
+  setBillingCacheAccount(() => null);
 }
 
 // ---------------------------------------------------------------------------

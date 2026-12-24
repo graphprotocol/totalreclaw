@@ -8,7 +8,7 @@ Last updated: 2026-04-26
 
 > ⚠️ **Historical design doc** (predates the 2026-06 single-chain migration). All tiers now run on Gnosis mainnet (chain 100) and free-tier storage is permanent; `TOTALRECLAW_CHAIN_ID` no longer exists. See [docs/architecture.md](../../architecture.md) for current architecture.
 
-**Title:** TotalReclaw v1.0 — Relay (server-blind intermediary, AA bundler shim, pair-flow broker)
+**Title:** TotalReclaw v1.0 — Relay (intermediary that cannot decrypt, AA bundler shim, pair-flow broker)
 **Audience:** anyone reading, auditing, or operating the relay; integrators who need to understand what the relay can and cannot do for them.
 **Scope:** the relay's architectural responsibilities, surface, and invariants. Concrete schemas (memory claim, reranker, retrieval) live in sibling specs. The relay codebase lives in a separate repo (`totalreclaw-relay`); details specific to deployment, ops runbooks, and CI live there.
 
@@ -18,7 +18,7 @@ This document is the **architectural** spec for the relay. Update it when the re
 
 ## 1. Role of the relay
 
-The relay is **not** a memory backend in the traditional sense. It is a server-blind intermediary that makes day-to-day reads and writes fast — without ever decrypting anything, ever holding a key, or ever seeing a recovery phrase.
+The relay is **not** a memory backend in the traditional sense. It is an intermediary that makes day-to-day reads and writes fast — without ever decrypting anything, ever holding a key, or ever seeing a recovery phrase.
 
 It has exactly four jobs:
 
@@ -27,7 +27,7 @@ It has exactly four jobs:
 3. **Broker the pair-flow handshake** via ephemeral WebSocket sessions during onboarding.
 4. **Shim ERC-4337 bundler calls** so clients can submit UserOps without running their own bundler.
 
-Everything plaintext — extraction, embedding, dedup decisions, reranking, claim schema validation — happens on the client. The relay can be fully compromised without exposing user memories.
+Everything plaintext — extraction, embedding, dedup decisions, reranking, claim schema validation — happens on the client. A compromised relay cannot decrypt user memories, but it can recover keywords from unkeyed search tags.
 
 For the trust split that justifies this design, see [`architecture.md`](./architecture.md) §1.
 
@@ -97,11 +97,11 @@ The architectural invariant. Everything else in this doc serves it.
 | `encryptionKey`-encrypted ciphertext blobs | `encryptionKey` |
 | `dedupKey`-derived `content_fp` | `dedupKey` |
 | `lshSeed`-derived bucket trapdoors | `lshSeed` (and therefore the LSH hyperplanes) |
-| Trapdoor sets at query time | the query text or query embedding |
+| Trapdoor sets at query time (word tags are unkeyed: keywords can be recovered) | the query text as sent, or the query embedding |
 | ERC-4337 UserOp bytes (signed) | the secp256k1 private key that signed them |
 | Pair-flow ECDH pubkeys + ciphertext | the ECDH session key or paired-phrase plaintext |
 
-If the relay's database leaks in full, an attacker recovers ciphertext + trapdoors + signed-UserOp history. They do not recover any plaintext, any embedding, any key, or any recovery phrase. This is by construction.
+If the relay's database leaks in full, an attacker recovers ciphertext + trapdoors + signed-UserOp history. Until the keyed cutover, they can recover the keywords of facts and queries from the unkeyed tags, but no full memory text, embedding, key or recovery phrase.
 
 ---
 
@@ -305,8 +305,8 @@ The relay is single-tenant per deployment in PoC and small-scale, multi-tenant p
 | Rate limiting | Per-endpoint per-user (auth-keyed) sliding windows; protects against scraping but cannot prevent legitimate-looking traffic from a stolen `authKey` |
 | Replay protection | Timestamp + sequence-id checks on signed payloads; bearer auth alone is not a replay defense |
 | MITM | HTTPS everywhere; auth happens over TLS, never plain HTTP |
-| DB leak | Recovers ciphertext + trapdoors + sequenced fingerprints; no plaintext, no keys |
-| Relay compromise | Same blast radius as DB leak — the relay does not hold keys, so compromise yields ciphertext only |
+| DB leak | Recovers ciphertext + trapdoors + sequenced fingerprints; no full memory text, no keys. Unkeyed tags expose keywords |
+| Relay compromise | Same blast radius as DB leak — the relay does not hold keys, so compromise yields ciphertext, unkeyed search tags (which expose keywords) and metadata |
 
 Concrete thresholds, deploy topology, monitoring dashboards, and runbooks live in the relay repo. They evolve faster than this spec.
 

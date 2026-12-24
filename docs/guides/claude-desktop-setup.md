@@ -92,7 +92,7 @@ The config always installs the newest stable `@totalreclaw/mcp-server` (3.5.1 or
 
 - The extension runs a small TotalReclaw server on your computer, using Claude Desktop's built-in Node. Claude Desktop talks to it over MCP, the standard way chat apps connect to tools. (The config-file method starts it with `npx` instead.)
 - `totalreclaw_pair` opens a short setup session. Your browser encrypts your recovery phrase to a one-time key held by that server and sends only the encrypted version through the TotalReclaw relay. The server decrypts it locally and saves your account to `~/.totalreclaw/credentials.json`, readable only by you (mode `0600`).
-- Every memory is encrypted on your computer before it leaves. The relay and the chain only see encrypted data.
+- Every memory is encrypted on your computer before it leaves. The relay and the chain cannot decrypt it. They do see hashed search tags, from which keywords can be recovered: see [what the search tags reveal](../SECURITY.md#what-the-search-tags-reveal).
 - Claude decides when to recall or store a memory. Unlike OpenClaw and Hermes, a chat app has no automatic memory hooks.
 - The first time you use memory, TotalReclaw downloads an embedding model of about 230 MB. This happens once and is cached on your computer.
 
@@ -151,7 +151,7 @@ TotalReclaw runs as a standard local MCP server (`npx -y @totalreclaw/mcp-server
 
 - [Available tools and what to say](./claude-code-setup.md#available-tools): the same tools work in every MCP app.
 - [Memory types guide](./memory-types-guide.md): what gets stored, and how to change it by asking.
-- [Importing memories](./importing-memories.md): bring memories from ChatGPT, Claude, Gemini, Mem0 and others.
+- [Importing memories](./importing-memories.md): bring memories from ChatGPT, Claude, Gemini and others with Hermes or OpenClaw.
 - [Hermes setup](./hermes-setup.md) and [OpenClaw setup](./openclaw-setup.md): the same account in other apps.
 - [totalreclaw.xyz](https://totalreclaw.xyz)
 

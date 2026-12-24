@@ -63,6 +63,7 @@ import { filterForAutoExtraction } from './pii.js';
 import {
   captureLock,
   hookMarker,
+  hookWantsAll,
   lockPathFor,
   LOCK_STALE_MS,
   POLL_HUNG_MS,
@@ -760,7 +761,8 @@ export function startTrajectoryPoller(
 
           const turns = countTurns(messages);
           const shouldExtract =
-            turns >= extractInterval &&
+            // Turns behind an old hold, and facts that wait, are not held back for being few.
+            turns >= (lastEntry.waiting || hookWantsAll(stateFile) ? 1 : extractInterval) &&
             messages.length >= 2 &&
             extractionsThisPoll < MAX_EXTRACTIONS_PER_POLL;
 
@@ -867,7 +869,7 @@ export function startTrajectoryPoller(
           const late = hooked();
           if (late) {
             if (late === 'capture') state[file] = { offset: batchEnd, turnsAccum: 0 };
-            stateChanged = late === 'capture';
+            stateChanged ||= late === 'capture';
             inFlight = null;
             continue;
           }

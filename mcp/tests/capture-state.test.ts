@@ -10,6 +10,7 @@ import {
   captureLock,
   hookMarker,
   hookSays,
+  hookWantsAll,
   lockPathFor,
   HOOK_FRESH_MS,
   rememberPlaces,
@@ -549,12 +550,15 @@ describe('the marker of the agent_end hook', () => {
     expect(hookMarker(stateFile)).toBeUndefined();
   });
 
-  test('turns left behind an old hold are waited for 10 minutes, not for ever', () => {
+  test('turns left behind an old hold are waited for an hour, not for ever', () => {
     hookSays(stateFile).say(true);
     const hook = hookSays(stateFile);
     expect(hook.moves()).toBe(false);
+    hook.say(false);
+    expect(hookMarker(stateFile)).toBeUndefined();
+    expect(hookWantsAll(stateFile)).toBe(true);
     const now = Date.now();
-    const clock = jest.spyOn(Date, 'now').mockReturnValue(now + 11 * 60_000);
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now + 61 * 60_000);
     expect(hook.moves()).toBe(true);
     clock.mockRestore();
   });
@@ -584,7 +588,11 @@ describe('the marker of the agent_end hook', () => {
     hook.say(false);
     expect(hookMarker(stateFile)).toBeUndefined();
     expect(hook.moves()).toBe(false);
-    // The run after that one is as usual.
+    // Nothing has read them yet: the next run waits too.
+    expect(hookSays(stateFile).moves()).toBe(false);
+    // Once a reader has caught up, the run after that one is as usual.
+    hook.caughtUp();
+    hook.say(false);
     expect(hookSays(stateFile).moves()).toBe(true);
   });
 

@@ -83,6 +83,16 @@ export interface BillingCache {
    */
   data_edge_address?: string;
   checked_at: number;
+  /** The account the answer is for. Set on write. */
+  account?: string;
+}
+
+/** The account of this process, when it is known. */
+let currentAccount: () => string | null = () => null;
+
+/** An answer for another account (a replaced pairing) counts as no cache. */
+export function setBillingCacheAccount(account: () => string | null): void {
+  currentAccount = account;
 }
 
 // ---------------------------------------------------------------------------
@@ -109,7 +119,8 @@ function withValidRouting(next: BillingCache): BillingCache {
   if ('address' in readRouting({ ...next })) return next;
   const { chain_id: _chain, data_edge_address: _address, ...rest } = next;
   // Not in a read-only process: the shared cache may be from another relay.
-  const before = readOnly ? null : readCacheFile();
+  // The routing is the relay's, not one account's.
+  const before = readOnly ? null : readCacheFile(true);
   const saved = before ? readRouting({ ...before }) : null;
   return saved && 'address' in saved ? { ...rest, chain_id: saved.chainId, data_edge_address: saved.address } : rest;
 }
@@ -149,11 +160,13 @@ export function resolveRecallTopK(
 // Read / write
 // ---------------------------------------------------------------------------
 
-/** The cache file as it is, whatever its age. */
-function readCacheFile(): BillingCache | null {
+/** The cache file of this account, whatever its age. `anyAccount`: of any. */
+function readCacheFile(anyAccount = false): BillingCache | null {
   try {
     if (!fs.existsSync(BILLING_CACHE_PATH)) return null;
-    return JSON.parse(fs.readFileSync(BILLING_CACHE_PATH, 'utf-8')) as BillingCache;
+    const cache = JSON.parse(fs.readFileSync(BILLING_CACHE_PATH, 'utf-8')) as BillingCache;
+    const account = currentAccount();
+    return !anyAccount && account && cache.account !== account ? null : cache;
   } catch {
     return null;
   }
@@ -233,7 +246,7 @@ export function writeBillingCache(cache: BillingCache): void {
     try {
       const dir = path.dirname(BILLING_CACHE_PATH);
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(BILLING_CACHE_PATH, JSON.stringify(next));
+      fs.writeFileSync(BILLING_CACHE_PATH, JSON.stringify({ ...next, account: currentAccount() ?? next.account }));
     } catch {
       // Best-effort — don't block on cache write failure.
     }

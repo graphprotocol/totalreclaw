@@ -192,6 +192,7 @@ import { CONFIG, openclawDirs, setRecoveryPhraseOverride } from './config.js';
 import { isKeychainMarker, KEYCHAIN_MARKER_SETUP_MSG } from './keychain-marker.js';
 import { buildRelayHeaders } from './billing/relay-headers.js';
 import {
+  setBillingCacheAccount,
   readBillingCache,
   setBillingCacheReadOnly,
   invalidateBillingCache,
@@ -212,7 +213,6 @@ import {
   writeCredentialsJson,
   isOtherCredentialsFile,
   isMarkerOf,
-  savedScopeAddress,
   saveScopeAddress,
   type CredentialsFile,
   isRunningInDocker,
@@ -266,7 +266,6 @@ import {
   handleImportAbort,
   configureImportRuntime,
   isImportInProgress,
-  setImportInProgress,
   getSmartImportWasm,
 } from './import/import-runtime.js';
 import { askImportConsent } from './import/import-consent.js';
@@ -355,12 +354,8 @@ let initFailure: { at: number; error: unknown } | null = null;
 let credentialsFileLeft = false;
 
 // The managed service saves and searches under the Smart Account address only.
-const OWNER_RETRY_MS = 30_000;
-const OWNER_WAIT_MS = 5_000;
 const UNREACHABLE = 'The memory service cannot be reached now';
 const UNREACHABLE_WRITE = `${UNREACHABLE}, so nothing was saved or changed`;
-let ownerLookup: Promise<void> | null = null;
-let ownerLookupAt = 0;
 /** The gateway found an interrupted import while there was no address. */
 let importWaits = false;
 
@@ -368,6 +363,8 @@ let importWaits = false;
 function memoryUnreachable(): boolean {
   return !needsSetup && isSubgraphMode() && !subgraphOwner;
 }
+
+setBillingCacheAccount(() => (isSubgraphMode() ? subgraphOwner : userId));
 
 /** The owner of records and queries. Never the relay's user id in managed mode. */
 function accountOwner(): string {
@@ -385,43 +382,24 @@ function eoaOf(phrase: string): string {
   }
 }
 
-/** Looks the address up again: one call at a time, not more often than every 30 s. */
+/** Computes the address from the key; after a failure `ensureInitialized` tries again. */
 async function resolveOwner(logger: OpenClawPluginApi['logger']): Promise<void> {
-  if (!ownerLookup) {
-    if (Date.now() - ownerLookupAt < OWNER_RETRY_MS) return;
-    ownerLookupAt = Date.now();
-    const config = getSubgraphConfig();
-    // The time limit is in the shared lookup, so that it always ends.
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const limit = new Promise<never>((_, fail) => {
-      timer = setTimeout(() => fail(new Error('no answer in time')), OWNER_WAIT_MS);
-    });
-    const lookup: Promise<void> = Promise.race([deriveSmartAccountAddress(config.mnemonic, config.chainId), limit])
-      .then(
-        (address) => {
-          if (ownerLookup !== lookup) return; // reset meanwhile
-          subgraphOwner = address;
-          if (!credentialsFileLeft) saveScopeAddress(CREDENTIALS_PATH, config.mnemonic, eoaOf(config.mnemonic), address);
-          logger.info(`Subgraph owner (Smart Account): ${address}`);
-          if (importWaits) {
-            importWaits = false;
-            void resumeInterruptedImport(logger).catch((err: unknown) => {
-              logger.warn(`Import auto-resume failed: ${failureLabel(err)}`);
-            });
-          }
-        },
-        (err) => {
-          const msg = err instanceof Error ? err.message : String(err);
-          logger.error(`Smart Account derivation failed: ${msg}.`);
-        },
-      )
-      .finally(() => {
-        clearTimeout(timer);
-        if (ownerLookup === lookup) ownerLookup = null;
-      });
-    ownerLookup = lookup;
+  const config = getSubgraphConfig();
+  try {
+    subgraphOwner = await deriveSmartAccountAddress(config.mnemonic);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    logger.error(`Smart Account derivation failed: ${msg}.`);
+    return;
   }
-  await ownerLookup;
+  if (!credentialsFileLeft) saveScopeAddress(CREDENTIALS_PATH, config.mnemonic, eoaOf(config.mnemonic), subgraphOwner);
+  logger.info(`Subgraph owner (Smart Account): ${subgraphOwner}`);
+  if (importWaits) {
+    importWaits = false;
+    void resumeInterruptedImport(logger).catch((err: unknown) => {
+      logger.warn(`Import auto-resume failed: ${failureLabel(err)}`);
+    });
+  }
 }
 
 // LSH hasher — lazily initialized on first use (needs credentials + embedding dims)
@@ -441,6 +419,8 @@ let agentEndCaptures = false;
 /** What the hook tells the readers of the session files. */
 const hookWord = hookSays();
 /** The hook cannot store now; what it was given stays for a reader. */
+/** A read to the end ends what only the plugin's own trouble held; a used-up allowance takes a write. */
+const readWorked = () => { if (!quotaRefusedAt) hookWord.stored(); };
 const hookStuck = () => hookWord.holds(quotaUsedUp(), memoryUnreachable() || !resolveLLMConfig() || extractionFailures.any());
 /** One `agent_end` extraction at a time per session (#929). */
 const extractionGate = createSessionGate(
@@ -594,6 +574,7 @@ async function extractUnread(
     }
     // Nothing is left unread: an earlier failure of this session is over.
     extractionFailures.clear(session);
+    readWorked();
     return false;
   };
   // The session's one extraction: it waits for a running one, and an
@@ -1028,6 +1009,13 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
   masterPasswordCache = masterPassword;
   saltCache = keys.salt;
 
+  // The Smart Account address: the on-chain owner of every record. Computed
+  // before the registration, so that a silent relay does not hold it. Without
+  // it nothing is saved or searched; `ensureInitialized` tries again later.
+  if (isSubgraphMode()) {
+    await resolveOwner(logger);
+  }
+
   if (existingUserId) {
     userId = existingUserId;
     logger.info(`Authenticated as user ${userId}`);
@@ -1075,6 +1063,8 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
       ...creds,
       userId,
       salt: keys.salt.toString('base64'),
+      // Written above to a file that was there; `creds` is from before that.
+      ...(subgraphOwner ? { scope_address: subgraphOwner, scope_address_eoa: eoaOf(masterPassword) } : {}),
     };
     // Only persist mnemonic if we have one (avoid writing empty string).
     if (masterPassword) {
@@ -1085,18 +1075,6 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
     if (!credentialsFileLeft) writeCredentialsJson(CREDENTIALS_PATH, credsToSave);
 
     logger.info(`Registered new user: ${userId}`);
-  }
-
-  // The Smart Account address: the on-chain owner of every record. Without it
-  // nothing is saved or searched; `ensureInitialized` tries again later.
-  if (isSubgraphMode()) {
-    await resolveOwner(logger);
-    // The chain is asked at every start, so that a wrongly saved address is
-    // repaired. The saved one, of this phrase, stands in when it cannot be asked.
-    if (!subgraphOwner && !credentialsFileLeft) {
-      subgraphOwner = savedScopeAddress(CREDENTIALS_PATH, eoaOf(masterPassword));
-      if (subgraphOwner) logger.info('Using the saved Smart Account address');
-    }
   }
 
   // One-time billing check for returning users (imported recovery phrase).
@@ -1960,6 +1938,7 @@ async function storeExtractedFacts(
   // In subgraph mode, collect all protobuf payloads (tombstones + new facts)
   // and submit them in a single batched UserOp for gas efficiency.
   let stored = 0;
+  const refusedBefore = quotaRefusedAt;
   let superseded = 0;
   let skipped = 0;
   let failedFacts = 0;
@@ -2388,10 +2367,13 @@ async function storeExtractedFacts(
     throw new Error(`Memory storage failed: ${failedFacts} fact(s) failed to store`);
   }
 
-  // A write worked, or all of it is there already: a hold is over, on every path.
-  if (stored > 0 || (facts.length > 0 && skipped === facts.length)) {
+  // A write that worked ends a hold, on every path, unless a part of this one
+  // was refused. All of it there already is no write: the allowance stays.
+  if (stored > 0 && quotaRefusedAt === refusedBefore) {
     quotaRefusedAt = 0;
     hookWord.stored();
+  } else if (facts.length > 0 && skipped === facts.length) {
+    readWorked();
   }
 
   return stored;
@@ -3351,6 +3333,7 @@ const plugin = {
         poller = startTrajectoryPoller({
           hookCaptures: () => agentEndCaptures && hookWord.moves(),
           hookHolds: () => agentEndCaptures && hookStuck(),
+          hookLeft: () => agentEndCaptures && !hookWord.moves(),
           hookSay: (stuck) => hookWord.say(stuck),
           hookCaughtUp: () => hookWord.caughtUp(),
           logger: api.logger,
@@ -3418,7 +3401,7 @@ const plugin = {
             // identical on Base Sepolia / Gnosis).
             deriveScopeAddress: async (mnemonic: string) => {
               try {
-                return await deriveSmartAccountAddress(mnemonic, CONFIG.chainId);
+                return await deriveSmartAccountAddress(mnemonic);
               } catch (err) {
                 api.logger.warn(
                   `onboarding --json: scope-address derivation failed: ${
@@ -3452,7 +3435,7 @@ const plugin = {
                 pluginVersion: pluginVersion ?? '3.3.4-rc.1',
                 deriveScopeAddress: async (mnemonic: string) => {
                   try {
-                    return await deriveSmartAccountAddress(mnemonic, CONFIG.chainId);
+                    return await deriveSmartAccountAddress(mnemonic);
                   } catch (err) {
                     api.logger.warn(
                       `relay pair-cli: scope-address derivation failed (will retry lazily): ${
@@ -3834,18 +3817,17 @@ const plugin = {
           // 3.3.1 (internal#130) — derive + persist the Smart Account
           // address right here so the user can see their scope address
           // immediately after pair, without waiting for a first chain
-          // write. SA derivation runs locally (WASM deriveEoa + factory
-          // getAddress eth_call); the mnemonic NEVER crosses any new
-          // boundary — it's already on disk in credentials.json and is
-          // consumed by the same `deriveSmartAccountAddress` call the
+          // write. The address is computed from the key (core); the mnemonic
+          // NEVER crosses any new boundary — it's already on disk in
+          // credentials.json and is consumed by the same
+          // `deriveSmartAccountAddress` call the
           // store/search paths use. Only the derived public address is
           // persisted to credentials.json (`scope_address`).
           let scopeAddress: string | undefined;
           try {
-            scopeAddress = await deriveSmartAccountAddress(mnemonic, CONFIG.chainId);
+            scopeAddress = await deriveSmartAccountAddress(mnemonic);
           } catch (err) {
-            // Best-effort. If chain RPC is unreachable at pair time, the
-            // status tool re-tries derivation lazily on next call —
+            // Best-effort. If it fails, it is computed again later —
             // fall through and write credentials.json without it.
             api.logger.warn(
               `pair: scope_address derivation failed (will retry lazily): ${err instanceof Error ? err.message : String(err)}`,
@@ -4827,14 +4809,6 @@ const plugin = {
           // our extraction fails below.
           ensureMemoryHeader(api.logger);
 
-          // BUG-2 fix: skip extraction if an import was in progress this turn.
-          // Import failures were retriggering agent_end → extraction → import loops.
-          if (isImportInProgress()) {
-            setImportInProgress(false); // auto-reset for next turn
-            api.logger.info('agent_end: skipping extraction (import was in progress)');
-            return { memoryHandled: true };
-          }
-
           let evt = event as { messages?: unknown[]; success?: boolean } | undefined;
           // Nothing of a turn without memory is read, now or later. A turn that
           // is off by itself (a job) leaves the older unread turns for the next one.
@@ -4851,6 +4825,12 @@ const plugin = {
             } catch {
               api.logger.warn('agent_end: the group notice could not be marked as given');
             }
+          }
+          // BUG-2 fix: no extraction while an import runs (failed imports retriggered
+          // it in a loop). The import clears the mark itself when it ends.
+          if (isImportInProgress()) {
+            api.logger.info('agent_end: skipping extraction (import in progress)');
+            return { memoryHandled: true };
           }
           if (!evt?.messages || evt.messages.length < 2) {
             api.logger.info('agent_end: skipping extraction (no messages)');
@@ -4995,6 +4975,7 @@ const plugin = {
                 if (lease.expired()) return;
                 extractionFailures.clear(session);
                 sessionMarks.done(session, history, upTo, start);
+                readWorked();
               } catch (err) {
                 if (lease.expired()) {
                   api.logger.info(`agent_end: ${failureLabel(err)} after the run limit; the turns are read again`);
@@ -5309,8 +5290,6 @@ export function __resetForTesting(): void {
   dedupKey = null;
   userId = null;
   subgraphOwner = null;
-  ownerLookup = null;
-  ownerLookupAt = 0;
   importWaits = false;
   credentialsFileLeft = false;
   apiClient = null;

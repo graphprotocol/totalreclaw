@@ -89,9 +89,6 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
         : body.method === 'eth_getCode' ? '0x1234' : '0x0';
     return json({ jsonrpc: '2.0', id: 1, result });
   }
-  if (body.params?.[0]?.data?.startsWith('0x8cb84e18')) {
-    return json({ jsonrpc: '2.0', id: 1, result: '0x' + '0'.repeat(24) + 'a1'.repeat(20) });
-  }
   if (body.jsonrpc) return json({ jsonrpc: '2.0', id: 1, result: '0x0' });
   return json({ data: { facts: [] } });
 }) as typeof fetch;
@@ -113,6 +110,8 @@ function assert(cond: boolean, name: string): void {
 
 const { default: plugin } = await import('../index.js');
 const hooks = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown>>();
+/** The handlers as registered, for a session that is not a direct chat. */
+const raw = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown>>();
 const lines: string[] = [];
 const log = (line: string) => { lines.push(line); };
 const noop = (): void => {};
@@ -127,6 +126,7 @@ plugin.register({
   registerTool: noop, registerService: noop, registerCommand: noop, registerHttpRoute: noop, registerCli: noop,
   // Each test session is a direct chat; the key form is what the host gives for one.
   on: (name: string, fn: (event: unknown, ctx: unknown) => Promise<unknown>) => {
+    raw.set(name, fn);
     hooks.set(name, (event, ctx) => {
       const c = ctx as { sessionKey?: string; sessionId?: string };
       const session = c.sessionKey || c.sessionId || 'default';
@@ -741,6 +741,21 @@ initLLMClient({ primaryModel: 'zai/glm-5.1', openclawProviders: { zai: { apiKey:
 assert(tags(await turn('nomodel', 'f2')) === 'f1,f2', `what came without a model is read with one (${tags(prompts)})`);
 Date.now = realNow;
 
+// --- While an import runs: the group bookkeeping still runs, and the mark stays ---
+{
+  const { isImportInProgress, setImportInProgress } = await import('../import/import-runtime.js');
+  const group = 'agent:main:telegram:group:-100';
+  const marks = path.join(dir, 'groups-marks.json');
+  const closed = () => fs.existsSync(marks) && JSON.parse(fs.readFileSync(marks, 'utf8')).closed?.[group];
+  setImportInProgress(true);
+  prompts = [];
+  await raw.get('agent_end')!({ messages: [{ role: 'user', content: 'said in a group' }, { role: 'assistant', content: 'Noted.' }], success: true }, { sessionKey: group });
+  assert(!!closed(), 'what a group said during an import is closed');
+  await hooks.get('agent_end')!({ messages: [{ role: 'user', content: 'said in another chat' }, { role: 'assistant', content: 'Noted.' }], success: true }, { sessionKey: 'agent:main:other' });
+  assert(isImportInProgress() && prompts.length === 0, 'the end of a turn does not clear the import mark');
+  setImportInProgress(false);
+}
+
 // The hold ends with any write that succeeds, and an old failure holds no one.
 const marker = () => fs.readFileSync(path.join(dir, 'extract-hook.active'), 'utf8');
 const hoursOn = (hours: number) => { Date.now = () => realNow() + hours * 61 * 60 * 1000; };
@@ -749,6 +764,12 @@ model = 'fact';
 refusal = 'none';
 hoursOn(198);
 await turn('pre', 'g1');
+model = 'down';
+hoursOn(199);
+await turn('back', 'm1');
+model = 'empty';
+for (let i = 2; i <= 3; i++) await turn('back', `m${i}`);
+assert(marker() === '', `a read to the end, with nothing to store, ends the plugin's own hold (${marker()})`);
 model = 'down';
 hoursOn(200);
 await turn('gone', 'h1');
@@ -761,7 +782,14 @@ refusal = 'http';
 await turn('qh', 'i2');
 await turn('qh', 'i3');
 assert(marker() === 'hold', 'a refused write holds');
+// A read that stores nothing does not show that writes work again.
+model = 'empty';
+hoursOn(203);
+await turn('qr', 'l1');
+await turn('qr', 'l2');
+assert(marker() === 'hold', `a read without a write keeps an allowance hold (${marker()})`);
 refusal = 'none';
+model = 'fact';
 hoursOn(204);
 await hooks.get('before_compaction')!({ messages: [{ role: 'user', content: 'j1 is what I tell you now' }, { role: 'assistant', content: 'Noted.' }] }, { sessionKey: 'qc' });
 model = 'empty';

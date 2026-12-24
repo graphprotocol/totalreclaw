@@ -1,9 +1,7 @@
 """Tests for ``hermes/auto_migrate.py`` (Option E Phase 2, P2-9, #581).
 
-All fixtures supply a cached ``scope_address`` in the legacy credentials
-dict so ``_resolve_smart_account`` never needs a network round-trip — the
-load-bearing migration-preserves-readability test in particular must run
-fully offline.
+The Smart Account address is computed from the phrase's key, so no test here
+needs the network.
 
 Interpretation note on step 5 ("keychain-unavailable" handling): the
 implementation spec's step 5 says wrap-or-leave-in-file (a keychain-less
@@ -43,7 +41,7 @@ TEST_MNEMONIC = (
     "abandon abandon abandon abandon abandon abandon "
     "abandon abandon abandon abandon abandon about"
 )
-TEST_SMART_ACCOUNT = "0x2c0CF74B2b76110708CA431796367779e3738250"
+TEST_SMART_ACCOUNT = "0x2c0cf74b2b76110708ca431796367779e3738250"  # of TEST_MNEMONIC
 
 
 @pytest.fixture
@@ -484,15 +482,8 @@ def test_migrated_vault_can_still_decrypt_pre_migration_facts(
 
 
 # ---------------------------------------------------------------------------
-# Smart Account resolution when the address is NOT cached on disk
-#
-# Every fixture above writes `scope_address`, which short-circuits
-# `_resolve_smart_account` before it ever derives the address over RPC. That
-# is why the nested-event-loop defect below survived the original test suite:
-# the broken branch was simply never reached.
-#
-# The uncached shape is not exotic — it is the OLDEST install shape, a
-# plaintext {"mnemonic": ...} credentials.json with no scope_address.
+# The oldest install shape: a plaintext {"mnemonic": ...} credentials.json
+# with no saved address, migrated from a sync caller or inside a running loop.
 # ---------------------------------------------------------------------------
 
 
@@ -503,19 +494,8 @@ def _write_legacy_plaintext_uncached(home: Path) -> Path:
     return path
 
 
-@pytest.fixture
-def stub_sa_rpc(monkeypatch):
-    """Stub the Smart Account RPC derivation — no network in unit tests."""
-    import totalreclaw.client as client_mod
-
-    async def _fake(mnemonic: str) -> str:
-        return TEST_SMART_ACCOUNT
-
-    monkeypatch.setattr(client_mod, "_derive_smart_account_address", _fake)
-
-
 def test_uncached_smart_account_migrates_from_sync_context(
-    isolated_home: Path, fake_keychain, stub_sa_rpc
+    isolated_home: Path, fake_keychain
 ) -> None:
     """Baseline: with no cached address, a bare sync caller still migrates."""
     creds_path = _write_legacy_plaintext_uncached(isolated_home)
@@ -528,7 +508,7 @@ def test_uncached_smart_account_migrates_from_sync_context(
 
 
 def test_uncached_smart_account_migrates_from_inside_a_running_loop(
-    isolated_home: Path, fake_keychain, stub_sa_rpc
+    isolated_home: Path, fake_keychain
 ) -> None:
     """Regression: migration must work when plugin load sits inside a loop.
 
@@ -674,35 +654,34 @@ def test_register_vault_reports_failure_from_inside_a_running_loop(
 
 
 # ---------------------------------------------------------------------------
-# internal#679: a failed Smart Account lookup fails closed (no EOA, no bundle)
+# internal#679: without an address nothing is migrated; a saved one is not used
 # ---------------------------------------------------------------------------
 
 
 @pytest.fixture
-def failing_sa_rpc(monkeypatch):
-    """The RPC answers nothing usable, through the real derivation function."""
+def cannot_compute(monkeypatch):
     import totalreclaw.client as client_mod
 
-    async def _nothing(eoa_address: str, rpc_url: str):
-        return None
+    def _fail(owner: str) -> str:
+        raise ValueError("cannot compute")
 
-    monkeypatch.setattr(client_mod, "_query_smart_account_for_owner", _nothing)
+    monkeypatch.setattr(client_mod, "smart_account_of_owner", _fail)
 
 
-def test_failed_sa_lookup_does_not_migrate_or_use_the_eoa(
-    isolated_home: Path, fake_keychain, failing_sa_rpc
+def test_no_address_does_not_migrate_or_use_the_eoa(
+    isolated_home: Path, fake_keychain, cannot_compute
 ) -> None:
     creds_path = _write_legacy_plaintext_uncached(isolated_home)
     before = creds_path.read_text()
 
-    assert auto_migrate._resolve_smart_account(TEST_MNEMONIC, {}) is None
+    assert auto_migrate._resolve_smart_account(TEST_MNEMONIC) is None
     assert auto_migrate.maybe_migrate() is False
 
     # Install left on the legacy path, untouched; retried on the next boot.
     assert creds_path.read_text() == before
 
 
-def test_eager_resolve_does_not_persist_the_eoa(tmp_path: Path, failing_sa_rpc) -> None:
+def test_eager_resolve_writes_nothing_without_an_address(tmp_path: Path, cannot_compute) -> None:
     import io as _io
 
     from totalreclaw.hermes import cli as hermes_cli
@@ -717,8 +696,6 @@ def test_eager_resolve_does_not_persist_the_eoa(tmp_path: Path, failing_sa_rpc) 
     hermes_cli._try_eager_resolve_scope_address(path, TEST_MNEMONIC, stub_io)
 
     assert path.read_text() == before
-    assert "scope_address" not in path.read_text()
-    assert "could not be resolved" in err.getvalue()
 
 
 def _eoa_of_test_mnemonic() -> str:
@@ -727,47 +704,18 @@ def _eoa_of_test_mnemonic() -> str:
     return _get_eoa_address(TEST_MNEMONIC)
 
 
-def test_eoa_valued_cache_is_re_resolved(isolated_home, stub_sa_rpc) -> None:
-    creds = {"mnemonic": TEST_MNEMONIC, "scope_address": _eoa_of_test_mnemonic().lower()}
-    assert auto_migrate._resolve_smart_account(TEST_MNEMONIC, creds) == TEST_SMART_ACCOUNT
-    legacy = {"mnemonic": TEST_MNEMONIC, "wallet_address": _eoa_of_test_mnemonic()}
-    assert auto_migrate._resolve_smart_account(TEST_MNEMONIC, legacy) == TEST_SMART_ACCOUNT
-
-
-def test_confirmed_cached_smart_account_is_still_trusted(isolated_home, failing_sa_rpc) -> None:
-    creds = {"scope_address": TEST_SMART_ACCOUNT}
-    assert auto_migrate._resolve_smart_account(TEST_MNEMONIC, creds) == TEST_SMART_ACCOUNT
-
-
-def test_eoa_valued_cache_replaced_by_the_confirmed_account_on_migration(
-    isolated_home: Path, fake_keychain, stub_sa_rpc
+@pytest.mark.parametrize("saved", ["the key's own", "another"])
+def test_a_saved_address_is_replaced_by_the_computed_one_on_migration(
+    isolated_home: Path, fake_keychain, saved: str
 ) -> None:
     path = _creds_dir(isolated_home) / "credentials.json"
-    path.write_text(json.dumps({"mnemonic": TEST_MNEMONIC, "scope_address": _eoa_of_test_mnemonic()}))
+    wrong = _eoa_of_test_mnemonic() if saved == "the key's own" else "0x" + "d4" * 20
+    path.write_text(json.dumps({"mnemonic": TEST_MNEMONIC, "scope_address": wrong}))
 
     assert auto_migrate.maybe_migrate() is True
 
-    from totalreclaw.bundle import parse_bundle_v1
-
     v2 = json.loads(path.read_text())
-    secret = json.loads(cw.unwrap_bundle(v2["account"]["smart_account"]))
-    full = {k: v2[k] for k in ("version", "schema", "account", "provisioned_at", "provisioned_by")}
-    full["vault"], full["signing"] = secret["vault"], secret["signing"]
-    bundle = parse_bundle_v1(json.dumps(full))
-    assert bundle.account.smart_account.lower() == TEST_SMART_ACCOUNT.lower()
-    assert bundle.account.smart_account.lower() != _eoa_of_test_mnemonic().lower()
-
-
-def test_eoa_valued_cache_with_rpc_failure_fails_closed(
-    isolated_home: Path, fake_keychain, failing_sa_rpc
-) -> None:
-    path = _creds_dir(isolated_home) / "credentials.json"
-    path.write_text(json.dumps({"mnemonic": TEST_MNEMONIC, "scope_address": _eoa_of_test_mnemonic()}))
-    before = path.read_text()
-
-    assert auto_migrate._resolve_smart_account(TEST_MNEMONIC, json.loads(before)) is None
-    assert auto_migrate.maybe_migrate() is False
-    assert path.read_text() == before  # cache and file unchanged, nothing written
+    assert v2["account"]["smart_account"].lower() == TEST_SMART_ACCOUNT
 
 
 def test_migration_refuses_a_bundle_whose_smart_account_is_the_eoa(
@@ -782,7 +730,7 @@ def test_migration_refuses_a_bundle_whose_smart_account_is_the_eoa(
     path.write_text(json.dumps({"mnemonic": TEST_MNEMONIC}))
     before = path.read_bytes()
     monkeypatch.setattr(
-        auto_migrate, "_resolve_smart_account", lambda mnemonic, creds: client_mod._get_eoa_address(mnemonic)
+        auto_migrate, "_resolve_smart_account", lambda mnemonic: client_mod._get_eoa_address(mnemonic)
     )
 
     assert auto_migrate.maybe_migrate() is False

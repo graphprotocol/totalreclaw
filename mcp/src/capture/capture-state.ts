@@ -161,7 +161,7 @@ export function captureLock(lockFile: string, times: CaptureLockTimes = {}): Cap
 // fresh; while it is fresh, a reader moves its marks on without reading.
 
 /** How long turns left behind an old 'hold' are waited for: a reader in another program has read them by then. */
-const LEFT_MS = 10 * 60 * 1000;
+const LEFT_MS = 60 * 60 * 1000;
 
 /** A marker older than this says that the hook does not capture any more. */
 export const HOOK_FRESH_MS = LOCK_GONE_MS;
@@ -170,21 +170,31 @@ const hookMarkFor = (stateFile: string) => path.join(path.dirname(stateFile), 'e
 
 // It is empty while the hook captures. 'hold' (allowance used up): no reader
 // reads or moves, so that those turns stay unread. 'read' (only the hook cannot
-// store): a reader in another program goes on.
+// store): a reader in another program goes on, as with 'left' (see hookWantsAll).
 
 const defaultStateFile = () => path.join(os.homedir(), '.totalreclaw', 'extract-state.json');
 
-/** What the hook says now; undefined when its marker is old or not there. */
-export function hookMarker(stateFile = defaultStateFile()): 'capture' | 'hold' | undefined {
+/** The marker's word while it is fresh. */
+function hookWordNow(stateFile: string): string | undefined {
   try {
     const marker = hookMarkFor(stateFile);
     if (Math.abs(Date.now() - fs.statSync(marker).mtimeMs) > HOOK_FRESH_MS) return undefined;
-    const word = fs.readFileSync(marker, 'utf-8');
-    // Another word, of a later version, is not taken to mean that the hook captures.
-    return word === '' ? 'capture' : word === 'hold' ? 'hold' : undefined;
+    return fs.readFileSync(marker, 'utf-8');
   } catch {
     return undefined;
   }
+}
+
+/** What the hook says now; undefined when its marker is old or not there. */
+export function hookMarker(stateFile = defaultStateFile()): 'capture' | 'hold' | undefined {
+  const word = hookWordNow(stateFile);
+  // Another word, of a later version, is not taken to mean that the hook captures.
+  return word === '' ? 'capture' : word === 'hold' ? 'hold' : undefined;
+}
+
+/** 'left': turns are behind an old hold. A reader then reads short chats too. */
+export function hookWantsAll(stateFile = defaultStateFile()): boolean {
+  return hookWordNow(stateFile) === 'left';
 }
 
 /**
@@ -199,7 +209,7 @@ export function hookSays(stateFile = defaultStateFile()) {
   /** Another program may hold the lock, so this one's reader cannot say when it has caught up. */
   const waitingForLeft = () => left && Date.now() - since < LEFT_MS;
   try {
-    left = ['hold', 'read'].includes(fs.readFileSync(marker, 'utf-8'));
+    left = ['hold', 'read', 'left'].includes(fs.readFileSync(marker, 'utf-8'));
   } catch {
     // No marker: nothing was held.
   }
@@ -223,13 +233,9 @@ export function hookSays(stateFile = defaultStateFile()) {
     },
     say(stuck: boolean): void {
       try {
-        if (!stuck && waitingForLeft()) {
-          fs.rmSync(marker, { force: true });
-          return;
-        }
         fs.mkdirSync(path.dirname(marker), { recursive: true });
         // 'read': only the hook is stuck (its model); another reader may still store.
-        const word = !stuck ? '' : ownTrouble && !allowanceOut ? 'read' : 'hold';
+        const word = !stuck ? (waitingForLeft() ? 'left' : '') : ownTrouble && !allowanceOut ? 'read' : 'hold';
         fs.writeFileSync(marker, word, { mode: 0o600 });
         const now = new Date();
         fs.utimesSync(marker, now, now); // writing nothing need not change the time

@@ -411,6 +411,21 @@ describe('trajectory-poller (ported from skill/plugin)', () => {
       });
     }
 
+    // Turns behind an old hold: a short chat is read too.
+    {
+      const home = path.join(TMP, 'home-hooked-left');
+      writeTrajectoryFile(home, 'sess-left', [['one short', 'a']]);
+      fs.writeFileSync(path.join(home, '.totalreclaw', 'extract-hook.active'), 'left');
+      const seen: string[] = [];
+      await withPoller(home, {
+        getExtractInterval: () => 3,
+        runExtraction: async (messages) => { seen.push(...messages.filter((m) => m.role === 'user').map((m) => m.content)); return []; },
+      }, async (h) => {
+        await h.pollOnce();
+        assertEq(seen, ['one short'], 'marker left: read below the threshold');
+      });
+    }
+
     // The hook starts while the reader's model call runs: nothing of that window is stored.
     {
       const home = path.join(TMP, 'home-hooked-late');

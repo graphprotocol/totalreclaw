@@ -506,7 +506,7 @@ class TestClientPinApi:
     async def test_client_pin_delegates_to_operations(self):
         from totalreclaw.client import TotalReclaw
 
-        client = TotalReclaw(recovery_phrase=TEST_MNEMONIC, wallet_address=OWNER)
+        client = TotalReclaw(recovery_phrase=TEST_MNEMONIC)
         client._registered = True  # skip register() call
 
         with patch(
@@ -525,14 +525,14 @@ class TestClientPinApi:
             mock_pin.assert_awaited_once()
             call_kwargs = mock_pin.await_args.kwargs
             assert call_kwargs["fact_id"] == "old-id"
-            assert call_kwargs["owner"] == OWNER.lower()
+            assert call_kwargs["owner"] == client.wallet_address
         await client.close()
 
     @pytest.mark.asyncio
     async def test_client_unpin_delegates_to_operations(self):
         from totalreclaw.client import TotalReclaw
 
-        client = TotalReclaw(recovery_phrase=TEST_MNEMONIC, wallet_address=OWNER)
+        client = TotalReclaw(recovery_phrase=TEST_MNEMONIC)
         client._registered = True
 
         with patch(

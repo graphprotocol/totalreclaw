@@ -117,6 +117,8 @@ export interface TrajectoryPollerDeps {
   hookSay?: (stuck: boolean) => void;
   /** A poll found nothing more to extract. */
   hookCaughtUp?: () => void;
+  /** Turns are left behind an old hold: read them also below the turn threshold. */
+  hookLeft?: () => boolean;
 
   /** Number of conversation turns between extraction passes. */
   getExtractInterval: () => number;
@@ -413,7 +415,8 @@ export function startTrajectoryPoller(
       // Said before the lock is taken: another program may hold it, and stands
       // aside while this marker is fresh.
       const holds = deps.hookHolds?.() === true;
-      if (holds || deps.hookCaptures?.()) deps.hookSay?.(holds);
+      const left = deps.hookLeft?.() === true;
+      if (holds || left || deps.hookCaptures?.()) deps.hookSay?.(holds);
       // Lost since the last poll: the positions may be another program's by now.
       if (marks && !lock.isMine()) marks = null;
       if (!lock.take()) {
@@ -477,7 +480,8 @@ export function startTrajectoryPoller(
         return;
       }
 
-      const extractInterval = deps.getExtractInterval();
+      // A short chat would else count as read, and its turns as behind the marks.
+      const extractInterval = left ? 1 : deps.getExtractInterval();
       let stateChanged = false;
       // At most this many parts, so that a backlog does not run into the model
       // provider's rate limit (3.3.11-rc.5).

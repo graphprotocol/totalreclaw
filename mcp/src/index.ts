@@ -2740,10 +2740,12 @@ function withCaptureNotice(result: ToolResponse): ToolResponse {
     : gate.jobsNotSaved(dir)
       ? 'Scheduled jobs, heartbeats and turns that name no source are not saved. To allow them, the owner runs ' +
         '`npx @totalreclaw/mcp-server groups allow jobs` in their own terminal.'
-      : hookMarker() === 'hold'
-        ? 'The OpenClaw plugin cannot store right now (the monthly allowance is used up), so nothing is captured from OpenClaw chats until it can.'
-        : null;
-  const why = [notSaved, waitingNotice(path.join(dir, 'extract-state.json'))].filter(Boolean).join(' ') || null;
+      : null;
+  const held =
+    hookMarker() === 'hold'
+      ? 'The OpenClaw plugin cannot store right now (the monthly allowance is used up), so nothing is captured from OpenClaw chats until it can.'
+      : null;
+  const why = [notSaved, held, waitingNotice(path.join(dir, 'extract-state.json'))].filter(Boolean).join(' ') || null;
   if (state === null && skipped.length === 0 && why === null) return result;
   let parsed: Record<string, unknown>;
   try {

@@ -4,3 +4,4 @@
 - A cut session file is followed by a hash of the last line that was read, when that line has no number.
 - A damaged state file is kept as a copy (`.damaged`).
 - A full disk no longer leaves an empty lock file behind.
+- While the plugin's allowance is used up, the server reads nothing either, and `totalreclaw_status` says so. Limit: a turn can still be stored twice while only the plugin cannot store.

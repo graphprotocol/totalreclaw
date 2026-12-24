@@ -748,7 +748,8 @@ jobs:
           sed -i "s/^export const BUNDLE_MANIFEST_SHA256 = '';\$/export const BUNDLE_MANIFEST_SHA256 = '${PIN}';/" skill/plugin/embedding/bundle-pin.ts
           node skill/scripts/check-bundle-pin.mjs
           (cd skill/plugin && npm run build)
-          # The bundle's code runs here; it gets no way to the publish token.
+          # The bundle's code runs here, without the publish token's variables in
+          # its environment. It is the same user as the job, so this is no wall.
           env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
             node scripts/check-embedder-bundle.mjs dist/embedder
 
