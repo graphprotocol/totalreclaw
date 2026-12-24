@@ -423,7 +423,8 @@ def _prior_disclosure_consent(source: str, resume_id: Optional[str] = None) -> b
 
         def _valid(st) -> bool:
             return bool(
-                st.disclosure_confirmed
+                st.source == source
+                and st.disclosure_confirmed
                 and st.disclosure_provider is not None
                 and st.disclosure_provider == current_provider
             )
@@ -442,7 +443,7 @@ def _prior_disclosure_consent(source: str, resume_id: Optional[str] = None) -> b
         # and yields only dict records (belt: exclude by name; braces: skip
         # non-dict payloads).
         for st in ist.iter_import_state_records():
-            if st.source == source and _valid(st):
+            if _valid(st):
                 return True
     except Exception:
         pass
@@ -1239,8 +1240,9 @@ def _spawn_background_import(
             f"Import started in background. ~{estimated_minutes} min for {total_items} chunks. "
             "Ask \"how's the import?\" to check progress with totalreclaw_import_status. "
             "NOTE: this runs in a background task that needs a long-lived Hermes process "
-            "(the gateway/daemon) to finish — a one-shot `hermes chat -q` invocation exits "
-            "before it completes, so keep the session running until the import reports done."
+            "(the gateway/daemon) to finish. A one-shot `hermes chat -q` exits before that: "
+            "there the import stays unfinished. Running the same import with "
+            "totalreclaw_import_batch in a later session skips the finished parts."
         ),
     })
 

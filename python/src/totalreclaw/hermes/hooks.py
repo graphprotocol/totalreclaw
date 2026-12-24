@@ -285,8 +285,8 @@ _DEBRIEF_NUDGE = (
     "MUST call `totalreclaw_debrief` (no arguments): it saves a summary to "
     "the user's vault. A plain-text recap alone saves nothing.\n\n"
     "The tool returns a `stored` count and a `message`, not the summary text: "
-    "write the recap yourself from the conversation. If `stored` is 0, do not "
-    "say that a summary was saved; the `message` says why."
+    "write the recap yourself from the conversation. Unless `stored` is 1 or "
+    "more, do not say that a summary was saved; the `message` says why."
 )
 
 
