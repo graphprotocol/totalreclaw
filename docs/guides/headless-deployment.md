@@ -16,7 +16,8 @@ see [production-deployment.md](production-deployment.md).
 ## Why this guide exists
 
 TotalReclaw is end-to-end encrypted (XChaCha20-Poly1305): the relay and the
-chain never see plaintext. The one secret the host *does* need is the **recovery
+chain cannot decrypt your memories (search tags are a limit: see
+[what the search tags reveal](../SECURITY.md#what-the-search-tags-reveal)). The one secret the host *does* need is the **recovery
 phrase** — the BIP-39 seed every encryption key is derived from. On a laptop
 that phrase is wrapped in the OS keychain ([cred-2](../SECURITY.md)); on a
 **headless host with no keychain backend** the wrap is a no-op and the phrase
