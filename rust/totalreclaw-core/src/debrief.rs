@@ -28,6 +28,7 @@ Your job is to capture what turn-by-turn extraction MISSED. Focus on:
 
 Do NOT repeat facts already stored. Only add genuinely new information that provides
 broader context a future conversation would benefit from.
+Leave out memory work: what was saved, forgotten or not to be stored, and how.
 
 Return a JSON array (no markdown, no code fences):
 [{"text": "...", "type": "summary|context", "importance": N}]

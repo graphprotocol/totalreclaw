@@ -233,7 +233,9 @@ Write ONE Crystal that captures what turn-by-turn extraction missed. Include:
 - topics_discussed: the main subjects covered
 - importance: 7-10 (8 default)
 
-Do NOT repeat facts already stored. If the conversation was too short or trivial, return: null
+Do NOT repeat facts already stored. Leave out memory work: what was saved,
+forgotten or not to be stored, and how.
+If the conversation was too short or trivial, return: null
 
 """ + _CRYSTAL_COMMON_FIELDS + """
 
@@ -253,7 +255,9 @@ Write ONE Crystal that captures what turn-by-turn extraction missed. Include:
 - files_affected: file paths mentioned or worked on (extract from assistant messages)
 - importance: 7-10 (8 default)
 
-Do NOT repeat facts already stored. If the session was too short or trivial, return: null
+Do NOT repeat facts already stored. Leave out memory work: what was saved,
+forgotten or not to be stored, and how.
+If the session was too short or trivial, return: null
 
 """ + _CRYSTAL_COMMON_FIELDS + """
 

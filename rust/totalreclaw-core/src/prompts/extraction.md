@@ -47,7 +47,9 @@ Rules:
     "save it again?", they say no. Write nothing about the address, not even
     "User does not want their address stored"; still extract the other facts of
     the message. Only a general rule about a kind of information, stated as
-    such ("never save my health data"), is a directive: keep that one.
+    such ("never save my health data"), is a directive: keep that one. Memory
+    work itself gives no memory either: what was saved, as which type, changed
+    or deleted.
 
 Importance rubric (use FULL 1-10 range):
 - 10: Critical, core identity, never-forget content
