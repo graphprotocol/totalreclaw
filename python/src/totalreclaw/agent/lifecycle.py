@@ -806,6 +806,27 @@ def _paused_until_text(client, errors: Optional[list] = None) -> str:
     return "unknown"
 
 
+def _holds_save(state, messages: list[dict]) -> bool:
+    """Does *messages* hold a save the user asked for, left to extraction?"""
+    holds = getattr(state, "holds_explicit_save", None)
+    return callable(holds) and any(
+        m.get("role") == "user" and holds(m.get("content")) is True for m in messages
+    )
+
+
+def _mark_saves(state, messages: list[dict]) -> list[dict]:
+    """*messages* for the pending queue, with every save the user asked for
+    marked: a batch that holds one is never dropped (#1098)."""
+    holds = getattr(state, "holds_explicit_save", None)
+    if not callable(holds):
+        return list(messages)
+    return [
+        {**m, "explicit_save": True}
+        if m.get("role") == "user" and holds(m.get("content")) is True else m
+        for m in messages
+    ]
+
+
 def _enqueue_unprocessed(
     state: "AgentState", client, messages: list[dict], attempts: int = 0,
     crystal: Optional[bool] = None, last_resort: bool = False,
@@ -830,6 +851,7 @@ def _enqueue_unprocessed(
     if not isinstance(session_id, str):
         session_id = None
     token = uuid.uuid4().hex
+    messages = _mark_saves(state, messages)
     try:
         where = enqueue_messages(
             owner, list(messages), session_id=session_id, attempts=attempts, crystal=bool(crystal),
@@ -870,9 +892,10 @@ def _set_flag(state, name: str, value) -> None:
 
 def _requeue_after_llm_outage(
     state: "AgentState", client, messages: list[dict], on_paused: str,
-    cut_off: bool = False,
+    cut_off: bool = False, no_model: bool = False,
 ) -> None:
-    """Keep or queue a window whose extraction hit an LLM upstream outage, or,
+    """Keep or queue a window no working model looked at (#1098), or whose
+    extraction hit an LLM upstream outage, or,
     with ``cut_off``, whose reply was cut off (reported in
     ``_extraction_llm_cut_off`` so that a drain goes on).
 
@@ -885,7 +908,9 @@ def _requeue_after_llm_outage(
     counter = "_extraction_cut_off_streak" if cut_off else "_extraction_outage_streak"
     attempt = _outage_streak(state, counter) + 1
     n = len(messages)
-    reason = "the LLM reply was cut off" if cut_off else "LLM upstream outage"
+    reason = "the LLM reply was cut off" if cut_off else (
+        "no working model" if no_model else "LLM upstream outage"
+    )
     tried = f"attempt {attempt}/{LLM_CUT_OFF_MAX_ATTEMPTS}" if cut_off else f"{attempt} in a row"
     if cut_off:
         _set_flag(state, "_extraction_llm_cut_off", True)
@@ -1212,7 +1237,7 @@ def auto_extract(
             source_session_id = getattr(relay, "_session_id", None) if relay is not None else None
         if owner:
             where = enqueue_messages(
-                owner, list(messages), session_id=source_session_id,
+                owner, _mark_saves(state, messages), session_id=source_session_id,
                 attempts=_counted_tries(state), source_at=source_at or _last_message_time(state),
                 vault=_local_vault(state),
             )
@@ -1367,38 +1392,38 @@ def _auto_extract_inner(
 
     llm = outcome.get("llm")
     # Read by ``totalreclaw_remember``: may it leave a save to this path?
-    _set_flag(state, "_extraction_works", llm in ("ok", "skipped"))
+    _set_flag(state, "_extraction_works", llm == "ok")
+    # Read by the queue drain's drop rule (#1098).
+    _set_flag(state, "_extraction_answered", llm == "ok")
+    _set_flag(state, "_extraction_countable", outcome.get("refused") is True)
     # A queued batch and no working model: nothing was looked at. The drain
     # gives its claim back and stops; no try is counted (#1063).
     if getattr(state, "_extraction_drain", False) is True and llm not in ("ok", "skipped", "truncated"):
         _set_flag(state, "_extraction_give_back", llm or "error")
         return []
 
-    # LLM upstream outage (internal #604) or a cut-off reply (#917): the window
-    # was NOT looked at, so it must not be marked processed like a real
-    # zero-facts answer.
-    if llm in ("outage", "truncated"):
-        _requeue_after_llm_outage(
-            state, client, messages, on_paused, cut_off=outcome["llm"] == "truncated",
-        )
-        return []
-    _set_flag(state, "_extraction_outage_streak", 0)
-    _set_flag(state, "_extraction_cut_off_streak", 0)
-
-    if not facts and outcome.get("llm") == "unavailable":
+    if not facts and llm == "unavailable":
         facts = heuristic_fallback_facts(messages, max_facts, existing_memories)
         logger.info(
             "auto-extract: no LLM configured; pattern extractor proposed %d fact(s)",
             len(facts),
         )
 
-    # The buffer is about to go (session end, idle roll) and no model looked
-    # at it: keep the conversation for a later run (#1063).
-    if (
-        not facts and llm in _NO_MODEL and on_paused == ON_PAUSED_QUEUE
-        and _queue_window(state, client, messages, attempts=0, why="no working model")
-    ):
+    # No model looked at the window (none set, the call refused or failed, an
+    # empty answer, an outage, a cut-off reply): it is not marked processed like
+    # a real zero-facts answer. It waits, then goes to the queue (#604, #917,
+    # #1063, #1098).
+    # With no model set at all, a running session goes on as before, unless it
+    # holds a save the user asked for; a session that ends is still kept.
+    old_way = llm == "unavailable" and on_paused != ON_PAUSED_QUEUE and not _holds_save(state, messages)
+    if llm in ("outage", "truncated") or (not facts and llm not in ("ok", "skipped") and not old_way):
+        _requeue_after_llm_outage(
+            state, client, messages, on_paused, cut_off=llm == "truncated",
+            no_model=llm not in ("outage", "truncated"),
+        )
         return []
+    _set_flag(state, "_extraction_outage_streak", 0)
+    _set_flag(state, "_extraction_cut_off_streak", 0)
 
     # PRD-04 DEP-4: automatic extraction stores only facts the core PII
     # filter allows — block AND flag are dropped (logged by category only).
