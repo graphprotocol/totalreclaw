@@ -2699,11 +2699,17 @@ function sessionFilesNotice(): { session_files: 'none' | 'old'; reason: string }
 function withCaptureNotice(result: ToolResponse): ToolResponse {
   if (!subgraphState || !captureState || !fs.existsSync(path.join(os.homedir(), '.openclaw', 'agents'))) return result;
   const state = sessionFilesNotice() ?? captureState();
-  const { skippedGroups, jobsNotSaved } = require('./capture/chat-gate.js') as typeof import('./capture/chat-gate.js');
+  const gate = require('./capture/chat-gate.js') as typeof import('./capture/chat-gate.js');
   const dir = path.join(os.homedir(), '.totalreclaw');
-  const skipped = skippedGroups(dir);
-  const jobsOff = jobsNotSaved(dir);
-  if (state === null && skipped.length === 0 && !jobsOff) return result;
+  const skipped = gate.skippedGroups(dir);
+  // What of the capture is not saved, and why.
+  const notSaved = gate.marksNotUsable()
+    ? 'Nothing is captured: groups-marks.json in ~/.totalreclaw cannot be read or written. Check that file and its folder.'
+    : gate.jobsNotSaved(dir)
+      ? 'Scheduled jobs, heartbeats and turns that name no source are not saved. To allow them, the owner runs ' +
+        '`npx @totalreclaw/mcp-server groups allow jobs` in their own terminal.'
+      : null;
+  if (state === null && skipped.length === 0 && notSaved === null) return result;
   let parsed: Record<string, unknown>;
   try {
     parsed = JSON.parse(result.content[0].text) as Record<string, unknown>;
@@ -2721,10 +2727,7 @@ function withCaptureNotice(result: ToolResponse): ToolResponse {
           : `on. Last failure: ${state.last_failure}`;
     parsed.formatted += `\nAutomatic capture of OpenClaw chats: ${said}`;
   }
-  if (jobsOff) {
-    const notSaved =
-      'Scheduled jobs, heartbeats and turns that name no source are not saved. To allow them, the owner runs ' +
-      '`npx @totalreclaw/mcp-server groups allow jobs` in their own terminal.';
+  if (notSaved !== null) {
     parsed.automatic_capture = { ...(state ?? { enabled: true }), not_saved: notSaved };
     if (typeof parsed.formatted === 'string') parsed.formatted += `\n${notSaved}`;
   }

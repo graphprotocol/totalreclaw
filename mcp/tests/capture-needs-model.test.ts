@@ -470,3 +470,22 @@ test('the status names skipped groups and says that jobs are not saved', async (
     relay.close();
   }
 }, 60_000);
+
+test('the status says when the marks file of the group rule cannot be used', async () => {
+  const relay = await listen(relayHandler);
+  const server = await startServer(relay.url, { ZAI_API_KEY: 'test-key-not-real', ZAI_BASE_URL: 'http://127.0.0.1:1' });
+  try {
+    // A folder where the file should be: it can neither be read nor written.
+    const marks = path.join(server.home, '.totalreclaw', 'groups-marks.json');
+    fs.rmSync(marks);
+    fs.mkdirSync(marks);
+    await server.waitFor(/groups-marks\.json cannot be read or written/);
+    const status = await server.status();
+    expect(status.automatic_capture.not_saved).toContain('groups-marks.json');
+    expect(status.formatted).toContain('Nothing is captured');
+    expect(fs.readFileSync(server.stateFile).equals(server.bytes)).toBe(true);
+  } finally {
+    server.stop();
+    relay.close();
+  }
+}, 60_000);

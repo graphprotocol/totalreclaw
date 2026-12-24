@@ -27,6 +27,8 @@ export function runGroups(io: GroupsIo): number {
       return 1;
     }
   }
-  io.print(groupWords(io.dir, words));
-  return 0;
+  const said = groupWords(io.dir, words);
+  io.print(said);
+  // Another writer had the file, or it cannot be written.
+  return said.startsWith('Nothing was changed') ? 1 : 0;
 }

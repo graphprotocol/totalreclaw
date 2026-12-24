@@ -4,7 +4,7 @@
  * terminal only.
  */
 
-import { spawnSync } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -91,3 +91,32 @@ test('the server binary has the command and does not start a server for it', () 
   expect(fs.existsSync(path.join(home, '.totalreclaw', 'groups.json'))).toBe(false);
   fs.rmSync(home, { recursive: true, force: true });
 }, 120_000);
+
+test('while another writer holds the file, nothing is changed and the command fails', () => {
+  fs.writeFileSync(path.join(dir, 'groups.json.lock'), '');
+  const r = run(['allow', '1']);
+  expect(r.code).toBe(1);
+  expect(r.out).toContain('Nothing was changed');
+  expect(fs.existsSync(path.join(dir, 'groups.json'))).toBe(false);
+});
+
+test('programs that write at once lose no change that they reported', async () => {
+  const files = path.join(__dirname, '..', 'dist', 'chat-groups', 'files.js');
+  const ids = Array.from({ length: 8 }, (_, i) => `telegram:-${i + 1}`);
+  // Each starts at the same moment, so that some of them meet.
+  const at = Date.now() + 1_500;
+  const writer = (id: string) =>
+    new Promise<string | undefined>((resolve) => {
+      const code =
+        `const { setAllowed } = require(${JSON.stringify(files)});` +
+        `while (Date.now() < ${at}) {}` +
+        `for (let i = 0; i < 5; i++) setAllowed(${JSON.stringify(dir)}, ${JSON.stringify(id)}, true);`;
+      spawn(process.execPath, ['-e', code], { stdio: 'ignore' }).on('exit', (status) => resolve(status === 0 ? id : undefined));
+    });
+  const done = (await Promise.all(ids.map(writer))).filter((id): id is string => !!id);
+  expect(done.length).toBeGreaterThan(0);
+  const { allowed, broken } = readAllowed(dir);
+  expect(broken).toBe(false);
+  for (const id of done) expect(allowed).toContain(id);
+  expect(fs.readdirSync(dir).filter((name) => /\.(tmp|lock)/.test(name))).toEqual([]);
+}, 30_000);
