@@ -9,3 +9,4 @@
 - With an older Hermes, the reason says to update Hermes or to name a provider that TotalReclaw can call.
 - Queued conversations of an older version are added under the Hermes folder of the process that imports them. `totalreclaw_status` counts the ones that wait for another folder, and you get one notice.
 - A sign-in that you make during a long session now starts the queued work after the next extraction.
+- A `custom` provider on this computer with no model name in the config now works when the server has one model, as in Hermes.

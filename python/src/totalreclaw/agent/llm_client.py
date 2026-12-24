@@ -979,6 +979,24 @@ def _on_this_machine(url: str) -> bool:
     return host in ("localhost", "::1", "0.0.0.0") or re.fullmatch(r"127(\.\d{1,3}){3}", host) is not None
 
 
+def _only_local_model(url: str, api_key: str) -> str:
+    """The one model of the server on this machine at ``url``, or ``""``. As
+    Hermes, for a config that names none. Asks only that address."""
+    base = url.rstrip("/")
+    try:
+        response = httpx.get(
+            (base if base.endswith("/v1") else base + "/v1") + "/models",
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=3.0,
+            trust_env=False,  # never through a proxy
+        )
+        models = response.json().get("data", []) if response.is_success else []
+        return str(models[0].get("id") or "") if len(models) == 1 else ""
+    except Exception as e:  # its text can hold the address
+        logger.debug("local model list not read (%s)", type(e).__name__)
+        return ""
+
+
 def _shown_url(url: str) -> str:
     """``url`` without the parts that can hold a key: user, query, fragment."""
     try:
@@ -1317,6 +1335,8 @@ def _resolve_from_hermes(
         api_key = _NO_KEY
 
     model = model or _resolve_hermes_model_from_runtime_env(provider, env)
+    if not model and provider == "custom" and _on_this_machine(url):
+        model = _only_local_model(url, api_key)
     if not model:
         return None, (
             f"no model for provider {shown}: set model.default in config.yaml "

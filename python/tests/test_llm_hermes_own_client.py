@@ -533,3 +533,27 @@ def test_only_the_first_store_names_the_addresses(home, monkeypatch):
     ]
     monkeypatch.setattr(L, "_auth_stores", lambda _home: stores)
     assert L._stored_addresses(home, "nous") == {"https://own.example"}
+
+
+@pytest.mark.parametrize("models,expected", [(["m-one"], "m-one"), (["a", "b"], None), ([], None)])
+def test_a_custom_server_on_this_machine_without_a_model_name(home, monkeypatch, models, expected):
+    asked = []
+
+    def get(url, **kwargs):
+        asked.append(url)
+        return httpx.Response(200, json={"data": [{"id": m} for m in models]})
+
+    monkeypatch.setattr(L.httpx, "get", get)
+    config = {"model": {"provider": "custom", "base_url": "http://127.0.0.1:11434/v1", "api_key": "k-made-up"}}
+    hermes(home, monkeypatch, config)
+    got = L.detect_llm_config()
+    assert (got.model if got else None) == expected
+    assert set(asked) == {"http://127.0.0.1:11434/v1/models"}
+
+
+def test_no_model_list_is_asked_of_another_machine(home, monkeypatch):
+    monkeypatch.setattr(L.httpx, "get", lambda *a, **k: pytest.fail("asked"))
+    config = {"model": {"provider": "custom", "base_url": "https://llm.example/v1", "api_key": "k-made-up"}}
+    hermes(home, monkeypatch, config)
+    assert L.detect_llm_config() is None
+    assert "no model for provider custom" in L.llm_unavailable_reason()
