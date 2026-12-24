@@ -157,6 +157,24 @@ def is_model_available_locally() -> bool:
     return (_session is not None and _tokenizer is not None) or _hf_cache_has_model()
 
 
+#: What a load reads from the cache.
+_MODEL_FILES = ("onnx/model_q4.onnx", "onnx/model_q4.onnx_data", "tokenizer.json", "tokenizer_config.json")
+
+
+def model_files_cached() -> bool:
+    """True when the model is loaded or every file of it is in the HF cache.
+    Stricter than :func:`is_model_available_locally`, which a partial download
+    passes."""
+    if _session is not None and _tokenizer is not None:
+        return True
+    try:
+        from huggingface_hub import try_to_load_from_cache
+
+        return all(isinstance(try_to_load_from_cache(MODEL_ID, name), str) for name in _MODEL_FILES)
+    except Exception:
+        return False
+
+
 def is_model_loaded() -> bool:
     """True only when the ONNX session and tokenizer are already initialised,
     so ``get_embedding`` is a warm forward pass (no download, no network)."""

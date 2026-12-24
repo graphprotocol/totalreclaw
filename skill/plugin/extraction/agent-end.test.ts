@@ -102,8 +102,16 @@ plugin.register({
     models: { providers: { zai: { apiKey: 'test-key', baseUrl: 'http://llm.test', models: [{ id: 'glm-5.1' }] } } },
   },
   pluginConfig: {},
+  runtime: { agent: { session: { getSessionEntry: () => undefined } } },
   registerTool: noop, registerService: noop, registerCommand: noop, registerHttpRoute: noop, registerCli: noop,
-  on: (name: string, fn: (event: unknown, ctx: unknown) => Promise<unknown>) => { hooks.set(name, fn); },
+  // Each test session is a direct chat; the key form is what the host gives for one.
+  on: (name: string, fn: (event: unknown, ctx: unknown) => Promise<unknown>) => {
+    hooks.set(name, (event, ctx) => {
+      const c = ctx as { sessionKey?: string; sessionId?: string };
+      const session = c.sessionKey || c.sessionId || 'default';
+      return fn(event, { sessionKey: `agent:main:test:direct:${session}` });
+    });
+  },
 } as unknown as Parameters<typeof plugin.register>[0]);
 
 type Message = { role: string; content: string };
@@ -353,7 +361,8 @@ await hooks.get('before_compaction')!({ messages: [...anonymous] }, {});
 const all = prompts.filter((p) => p.startsWith('Extract ')).join(' ');
 assert([1, 2, 3, 4, 5].every((i) => all.includes(`n${i} is what`)) && !all.includes('n0 is what'), `no session name: a compaction reads all that is unread (${tags([all])})`);
 
-// Without a `sessionKey` the `sessionId` names the session.
+// Two sessions keep their own marks (with the group rule, a session without a
+// key has no memory, so the id only stands for the key here).
 const byId = async (sessionId: string, messages: unknown[]) => {
   prompts = [];
   await hooks.get('agent_end')!({ messages, success: true }, { sessionKey: '', sessionId });
@@ -363,7 +372,7 @@ const said = (tag: string) => [{ role: 'user', content: `${tag} is what I tell y
 await byId('id-a', said('q1'));
 await byId('id-b', said('q2'));
 const again = await byId('id-a', [...said('q1'), ...said('q3')]);
-assert(again.includes('q3 is what') && !again.includes('q1 is what'), `two sessions named by id keep their own marks (${tags([again])})`);
+assert(again.includes('q3 is what') && !again.includes('q1 is what'), `two sessions keep their own marks (${tags([again])})`);
 
 // OpenClaw puts its metadata blocks on the newest user message only; a turn
 // later the history holds it without them (seen on 2026.6.11).

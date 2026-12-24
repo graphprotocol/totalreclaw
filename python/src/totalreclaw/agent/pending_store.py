@@ -351,11 +351,11 @@ class PendingStoreQueue:
         A note is removed at the take after the one that told it, so a restart
         in between tells it again instead of losing it."""
         key = str(self.path)
-        told = _TOLD.get(key, set())
         try:
             if not any(self._file.stamp()):  # no file: no note, and no lock
                 return None
             with self._file.lock():
+                told = _TOLD.get(key, set())  # in the lock: tell a note once
                 stored = self._load()
                 notes = {_note_key(e): e["fact"][_GIVEN_UP_KEY] for e in stored if _given_up(e)}
                 ids = [fact_id for note, fact_id in notes.items() if note not in told]

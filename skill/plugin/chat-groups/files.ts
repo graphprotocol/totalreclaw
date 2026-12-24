@@ -8,6 +8,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 
+import { normalizeId } from './decide.js';
+import type { Range } from './closed.js';
+
 export const GROUPS_FILE = 'groups.json';
 export const SEEN_FILE = 'groups-seen.json';
 const MAX_SEEN = 20;
@@ -20,6 +23,8 @@ export interface SeenGroup {
   name: string;
   first: string;
   date: string;
+  /** The number the owner types. It stays with the group and is not used again. */
+  n?: number;
 }
 
 /** The short name of a group in commands. A position in a list can change. */
@@ -54,7 +59,7 @@ function readFile(file: string, key: string): { data: Record<string, unknown>; l
 }
 
 const cleanIds = (list: unknown[]): string[] =>
-  list.filter((e): e is string => typeof e === 'string' && !!e.trim()).map((e) => e.trim().toLowerCase());
+  list.filter((e): e is string => typeof e === 'string' && !!e.trim()).map(normalizeId);
 
 /**
  * What the owner allowed. `broken`: the file is there and cannot be read, so
@@ -88,32 +93,75 @@ function writeJson(file: string, data: unknown): void {
   }
 }
 
-/**
- * Change `groups.json` under a lock. Only the owner's command gets here. Throws
- * when another writer holds the lock, or when the file is broken (never
- * overwritten).
- */
-function change(dir: string, edit: (now: { allowed: string[]; jobs: boolean }) => void): void {
-  const file = path.join(dir, GROUPS_FILE);
+const isOld = (file: string): boolean => {
+  const found = fs.statSync(file, { throwIfNoEntry: false });
+  return !!found && Date.now() - found.mtimeMs > STALE_LOCK_MS;
+};
+
+/** Run `work` while holding the lock of `file`. Throws when another writer has it. */
+function withLock<T>(file: string, work: () => T): T {
   const lock = `${file}.lock`;
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const stale = fs.statSync(lock, { throwIfNoEntry: false });
-  if (stale && Date.now() - stale.mtimeMs > STALE_LOCK_MS) fs.rmSync(lock, { force: true });
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  if (isOld(lock)) {
+    // Two programs may see the same old lock. Only the one that makes the guard
+    // file may remove it, and it looks at the lock again first.
+    const guard = `${lock}.take`;
+    if (isOld(guard)) fs.rmSync(guard, { force: true });
+    fs.closeSync(fs.openSync(guard, 'wx', 0o600));
+    try {
+      if (isOld(lock)) fs.rmSync(lock, { force: true });
+    } finally {
+      fs.rmSync(guard, { force: true });
+    }
+  }
   fs.closeSync(fs.openSync(lock, 'wx', 0o600));
   try {
-    const { data, list } = readFile(file, 'allowed');
-    const next = { allowed: cleanIds(list), jobs: data.jobs === true };
-    edit(next);
-    // Fields this version does not know stay.
-    writeJson(file, { ...data, ...next });
+    return work();
   } finally {
     fs.rmSync(lock, { force: true });
   }
 }
 
+/**
+ * Change `groups.json` under a lock. Only the owner's command gets here. Throws
+ * when another writer holds the lock, or when the file is broken (never
+ * overwritten). `since`: when each group was allowed.
+ */
+function change(dir: string, edit: (now: { allowed: string[]; jobs: boolean }) => void): void {
+  const file = path.join(dir, GROUPS_FILE);
+  withLock(file, () => {
+    const { data, list } = readFile(file, 'allowed');
+    const next = { allowed: cleanIds(list), jobs: data.jobs === true };
+    const before = new Set(next.allowed);
+    const known = isRecord(data.since) ? (data.since as Record<string, number>) : {};
+    const old = mtime(file);
+    edit(next);
+    const since: Record<string, number> = {};
+    for (const gid of next.allowed) since[gid] = known[gid] ?? (before.has(gid) ? old : Date.now());
+    // Fields this version does not know stay.
+    writeJson(file, { ...data, ...next, since });
+  });
+}
+
+const mtime = (file: string): number => Math.ceil(fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? Date.now());
+
+/**
+ * Since when `gid` is allowed. Not saved (an edit by hand): since the last
+ * change of the file, which is not earlier.
+ */
+export function allowedSince(dir: string, gid: string): number {
+  const file = path.join(dir, GROUPS_FILE);
+  try {
+    const at = (readFile(file, 'allowed').data.since as Record<string, unknown> | undefined)?.[gid];
+    return typeof at === 'number' ? at : mtime(file);
+  } catch {
+    return Date.now();
+  }
+}
+
 /** Allow or block one group. */
 export function setAllowed(dir: string, gid: string, allow: boolean): void {
-  const id = gid.trim().toLowerCase();
+  const id = normalizeId(gid);
   change(dir, (now) => {
     now.allowed = now.allowed.filter((e) => e !== id);
     if (allow) now.allowed.push(id);
@@ -127,7 +175,7 @@ export function setJobs(dir: string, allow: boolean): void {
   });
 }
 
-/** Groups that sent a message, newest last. Empty when unreadable. */
+/** Groups that sent a message. Empty when unreadable. */
 export function seenGroups(dir: string): SeenGroup[] {
   try {
     return readFile(path.join(dir, SEEN_FILE), 'seen')
@@ -141,18 +189,105 @@ export function seenGroups(dir: string): SeenGroup[] {
 /**
  * Note a message from a group, for the owner's list. A full list takes no new
  * group, so that the groups already there stay. Never throws.
+ *
+ * Both clients write this file: unknown fields stay (`notice`), and every entry
+ * keeps its number `n`; `next` is the next free one.
  */
 export function noteSeen(dir: string, gid: string | undefined, name?: unknown, now = new Date()): void {
   if (!gid || gid.length > MAX_ID) return;
+  const id = normalizeId(gid);
+  const file = path.join(dir, SEEN_FILE);
   try {
-    const seen = seenGroups(dir);
-    const old = seen.find((e) => e.id === gid);
-    if (!old && seen.length >= MAX_SEEN) return;
-    const date = now.toISOString().slice(0, 10);
-    const entry: SeenGroup = { id: gid, name: cleanName(name) || old?.name || '', first: old?.first ?? date, date };
-    if (old && old.name === entry.name && old.date === date) return;
-    writeJson(path.join(dir, SEEN_FILE), { seen: [...seen.filter((e) => e !== old), entry] });
+    withLock(file, () => {
+      const { data, list } = readFile(file, 'seen');
+      const seen = list.filter((e): e is SeenGroup => typeof (e as SeenGroup | null)?.id === 'string');
+      const at = seen.findIndex((e) => normalizeId(e.id) === id);
+      if (at < 0 && seen.length >= MAX_SEEN) return;
+      const old = seen[at];
+      const date = now.toISOString().slice(0, 10);
+      const entry: SeenGroup = { ...old, id, name: cleanName(name) || old?.name || '', first: old?.first ?? date, date };
+      if (old && old.name === entry.name && old.date === date && old.n) return;
+      let next = Math.max(Number(data.next) || 1, ...seen.map((e) => (Number(e.n) || 0) + 1));
+      const all = at < 0 ? [...seen, entry] : seen.map((e, i) => (i === at ? entry : e));
+      writeJson(file, { ...data, seen: all.map((e) => (e.n ? e : { ...e, n: next++ })), next });
+    });
   } catch {
     // The list is a help, never a reason to fail a turn.
   }
+}
+
+export const MARKS_FILE = 'groups-marks.json';
+
+interface Marks {
+  /** Sessions that a group message reached since their last reset, with the groups. */
+  marks: Record<string, string[]>;
+  /** Per session: what was said without memory, never read again. */
+  closed?: Record<string, Range[]>;
+  /** Nothing up to then is read in any session: the file had to be replaced. */
+  before?: number;
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** No file: empty. A file that cannot be read throws, so memory is off. */
+function readMarksFile(dir: string): Marks {
+  let text: string;
+  try {
+    text = fs.readFileSync(path.join(dir, MARKS_FILE), 'utf-8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { marks: {} };
+    throw err;
+  }
+  const data = JSON.parse(text) as Marks;
+  if (!isRecord(data?.marks) || (data.closed !== undefined && !isRecord(data.closed))) throw new Error('no marks');
+  return data;
+}
+
+/**
+ * A marks file that is there but holds no marks is moved aside, and a new one
+ * starts that lets nothing from before now be read. True when that was done.
+ * Throws when the file cannot be read or written at all.
+ */
+export function replaceBrokenMarks(dir: string): boolean {
+  const file = path.join(dir, MARKS_FILE);
+  try {
+    readMarksFile(dir);
+    return false;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code) throw err;
+    // A copy first: there is no moment without a marks file, also on a full disk.
+    fs.copyFileSync(file, `${file}.broken`);
+    writeJson(file, { marks: {}, before: Date.now() });
+    return true;
+  }
+}
+
+export const readMarks = (dir: string): Record<string, string[]> => readMarksFile(dir).marks;
+
+export function addMark(dir: string, sessionKey: string, gid: string): void {
+  const data = readMarksFile(dir);
+  const groups = data.marks[sessionKey] ?? [];
+  if (groups.includes(gid)) return;
+  writeJson(path.join(dir, MARKS_FILE), { ...data, marks: { ...data.marks, [sessionKey]: [...groups, gid] } });
+}
+
+export function readClosed(dir: string, sessionKey: string): { ranges: Range[]; before: number } {
+  const data = readMarksFile(dir);
+  return { ranges: data.closed?.[sessionKey] ?? [], before: data.before ?? 0 };
+}
+
+export function setClosed(dir: string, sessionKey: string, ranges: Range[]): void {
+  const data = readMarksFile(dir);
+  writeJson(path.join(dir, MARKS_FILE), { ...data, closed: { ...data.closed, [sessionKey]: ranges } });
+}
+
+/**
+ * A reset: the next history of this session starts empty. A sub-agent keeps its
+ * mark. What was closed stays closed: old text can still be read from files.
+ */
+export function clearMark(dir: string, sessionKey: string): void {
+  const data = readMarksFile(dir);
+  if (!(sessionKey in data.marks)) return;
+  delete data.marks[sessionKey];
+  writeJson(path.join(dir, MARKS_FILE), data);
 }
