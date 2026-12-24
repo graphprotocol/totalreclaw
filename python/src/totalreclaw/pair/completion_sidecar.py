@@ -600,7 +600,12 @@ async def _drive_full_pair_session(
 
     def _complete_pairing_bundle_sync(bundle) -> dict:
         # Local imports — same rationale as _complete_pairing above.
+        from dataclasses import replace as with_fields
+
+        from eth_account import Account
+
         from totalreclaw import credentials_wrap
+        from totalreclaw.client import smart_account_of_owner
         from totalreclaw.agent.state import AgentState
         from totalreclaw.credential_provider import (
             PAIRING_LOCK_WAIT_S,
@@ -645,6 +650,16 @@ async def _drive_full_pair_session(
                     raise ValueError(
                         "pair completion: bundle account.smart_account equals the owner EOA"
                     )
+
+                if bundle.signing.kind == "owner-eoa":
+                    # The computed address is what goes to disk, not another
+                    # one that the origin names.
+                    owner = Account.from_key(bundle.signing.private_key).address
+                    computed = smart_account_of_owner(owner)
+                    if bundle.account.smart_account.strip().lower() != computed:
+                        bundle = with_fields(
+                            bundle, account=with_fields(bundle.account, smart_account=computed)
+                        )
 
                 secret_subtree = bundle_secret_subtree_json(bundle)
                 wrapped_ok = credentials_wrap.wrap_bundle(

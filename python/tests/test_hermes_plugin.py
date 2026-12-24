@@ -372,9 +372,8 @@ class TestTools:
         assert result["configured"] is True
         assert result["generated"] is True
         assert len(result["recovery_phrase"].split()) == 12
-        # SA is resolved lazily; setup returns the EOA.
         assert result["eoa_address"].startswith("0x")
-        assert result["wallet_address_pending"] is True
+        assert result["wallet_address"] != result["eoa_address"].lower()
 
     def test_setup_success(self):
         from totalreclaw.hermes.tools import setup
@@ -387,7 +386,14 @@ class TestTools:
             result = json.loads(setup({"recovery_phrase": mnemonic}, state))
         assert result["configured"] is True
         assert result["eoa_address"].startswith("0x")
-        assert result["wallet_address_pending"] is True
+        # The Smart Account of the public "abandon ... about" test phrase.
+        assert result["wallet_address"] == client_account(mnemonic)
+
+
+def client_account(phrase: str) -> str:
+    from totalreclaw.client import _get_eoa_address, smart_account_of_owner
+
+    return smart_account_of_owner(_get_eoa_address(phrase))
 
 
 class TestHooks:
