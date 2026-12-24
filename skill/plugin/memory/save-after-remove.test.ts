@@ -93,7 +93,7 @@ globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
     return rpc({ success: true, receipt: { transactionHash: `0x${'2'.repeat(64)}`, status: '0x1' } });
   }
   const query = String(body.query ?? '');
-  const live = rows.map((r) => ({ ...r, owner: `0x${'a'.repeat(40)}`, encryptedEmbedding: null, decayScore: '1', timestamp: '1780000000', createdAt: '1780000000', isActive: true }));
+  const live = rows.map((r) => ({ ...r, owner: body.variables?.owner, encryptedEmbedding: null, decayScore: '1', timestamp: '1780000000', createdAt: '1780000000', isActive: true }));
   if (query.includes('blindIndexes')) {
     return json({ data: { blindIndexes: live.map((r) => ({ id: r.id, fact: { id: r.id } })) } });
   }
