@@ -308,3 +308,14 @@ export function linkModelCache(from: CacheLayout, to: CacheLayout): void {
     /* no model there yet, or no hard links: it is downloaded when needed */
   }
 }
+
+/** Keeps the folder in use and the newest other one, and removes the older ones. */
+export function pruneLayouts(cacheRoot: string, inUse: string): void {
+  for (const { versionRoot } of listLayouts(cacheRoot).filter((l) => l.versionRoot !== inUse).slice(1)) {
+    try {
+      fs.rmSync(versionRoot, { recursive: true, force: true });
+    } catch {
+      /* it only takes space */
+    }
+  }
+}

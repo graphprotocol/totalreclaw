@@ -66,7 +66,7 @@ import zlib from 'node:zlib';
 
 import { loadEmbedder } from './embedder-loader.js';
 import {
-  manifestHasHash, resolveCacheLayout, type BundleManifest } from './embedder-cache.js';
+  manifestHasHash, pruneLayouts, resolveCacheLayout, type BundleManifest } from './embedder-cache.js';
 
 let passed = 0;
 let failed = 0;
@@ -767,6 +767,16 @@ function expectedManifestUrl(): string {
     await load('refused', extra, nextTar).catch(() => {});
     const left = readdirSync(path.join(root, 'refused'), { recursive: true }).map(String);
     assert(!left.some((f) => f.endsWith('.tar.gz')), 'a refused archive is removed');
+
+    // Once a bundle works: it and the one before it stay.
+    const many = path.join(root, 'many');
+    ['v1', 'v1-aaaaaaaaaaaa', 'v1-bbbbbbbbbbbb', 'v1-cccccccccccc'].forEach((name, i) => {
+      fs.mkdirSync(path.join(many, name), { recursive: true });
+      fs.writeFileSync(path.join(many, name, 'manifest.json'), '{}');
+      fs.utimesSync(path.join(many, name, 'manifest.json'), i + 1, i + 1);
+    });
+    pruneLayouts(many, path.join(many, 'v1-aaaaaaaaaaaa'));
+    assert(readdirSync(many).sort().join() === 'v1-aaaaaaaaaaaa,v1-cccccccccccc', 'older bundle folders are removed');
 
     const noVersion = await load('no-version', raw, tarGz, { rcTag: '' }).then(() => '', (e: Error) => e.message);
     assert(noVersion.includes('version could not be read') && seen.every((u) => u.includes(RC_TAG)), 'no version: an error, no other release');
