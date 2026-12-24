@@ -354,7 +354,7 @@ If you were on plugin 3.3.1-rc.2 or Hermes 2.3.1rc2, after upgrading also run `p
 
 ### Which model reads your chats
 
-For automatic memory, OpenClaw makes a call with your main model. That is the model of one agent: the one in `agents.defaults.systemAgent.agentId`, else the one with `default: true`, else your only agent. An agent without its own model uses `agents.defaults.model`. With several agents and none of these, mark one with `default: true`. The plugin needs no key of its own for this. Each call is in OpenClaw's log as `plugin llm completion`.
+For automatic memory, OpenClaw makes a call with your main model. That is the model of one agent: the one in `agents.defaults.systemAgent.agentId`, else the one with `default: true`, else your only agent. An agent without its own model uses `agents.defaults.model`. With several agents and none of these, set `agents.defaults.systemAgent.agentId` (on an older OpenClaw, mark one with `default: true`). The plugin needs no key of its own for this. Each call is in OpenClaw's log as `plugin llm completion`.
 
 To use another model, set `extraction.llm` with its provider and key. For example, a cheaper model of the same provider:
 

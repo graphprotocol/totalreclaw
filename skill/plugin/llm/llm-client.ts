@@ -54,6 +54,8 @@ export interface LLMClientConfig {
   switchedUntil?: number;
   /** Set: OpenClaw makes the call with its main model; no key and no address here. */
   host?: HostComplete;
+  /** With `host`: the provider of the main model, '' when its name has none. */
+  hostProvider?: string;
 }
 
 /** `api.runtime.llm.complete` of OpenClaw (2026.5.12 and newer). */
@@ -634,7 +636,7 @@ export function initLLMClient(options: LLMClientOptions): void {
     }
     _logger = logger ?? null;
     // The same choice: keep the object, which remembers a change of model.
-    const same = (c: LLMClientConfig | null) => c && [c.apiKey, c.baseUrl, c.model, c.apiFormat, !!c.host].join('\n');
+    const same = (c: LLMClientConfig | null) => c && [c.apiKey, c.baseUrl, c.model, c.apiFormat, !!c.host, c.hostProvider].join('\n');
     if (before && same(before) === same(_cachedConfig)) _cachedConfig = before;
     const line = lines.map(([, l]) => l).join('\n');
     if (line && line !== said && same(before) !== same(_cachedConfig)) {
@@ -688,11 +690,11 @@ function chooseModel(options: LLMClientOptions): void {
   if (hostComplete && !ownCall) {
     // OpenClaw chooses the agent itself; without one it refuses the call.
     if (!ownerAgentId(options.agents)) {
-      _noModel = `OpenClaw has several agents and none is the default, so it can not choose a model. Mark one with default: true in agents, or set ${SET_EXTRACTION_LLM}.`;
+      _noModel = `OpenClaw has several agents and none is the default, so it can not choose a model. Set agents.defaults.systemAgent.agentId (on an older OpenClaw: default: true on one agent), or set ${SET_EXTRACTION_LLM}.`;
       _logger?.warn(`TotalReclaw extraction LLM: ${_noModel}`);
       return;
     }
-    _cachedConfig = { apiKey: '', baseUrl: '', model: 'the main model', apiFormat: 'openai', host: hostComplete };
+    _cachedConfig = { apiKey: '', baseUrl: '', model: 'the main model', apiFormat: 'openai', host: hostComplete, hostProvider: mainProvider };
     _logger?.info?.('TotalReclaw extraction LLM: the main model of OpenClaw, called through OpenClaw');
     return;
   }

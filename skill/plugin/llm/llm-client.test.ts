@@ -764,7 +764,7 @@ type Host = NonNullable<Parameters<typeof initLLMClient>[0]['hostComplete']>;
   assertEq(read({ defaults, list: [{ id: 'main', default: true }] }, ['main', 'old']), ['main'], 'agents: one no longer in the settings is not read');
   const open = { defaults, list: [{ id: 'a', model: 'anthropic/claude-x' }, { id: 'b' }] };
   assertEq(read(open, ['a', 'b']), ['b'], 'agents: without a default agent the default model decides');
-  assert(resolveLLMConfig() === null && (noModelReason() ?? '').includes('default: true'), 'host: without a default agent the status says what to set');
+  assert(resolveLLMConfig() === null && (noModelReason() ?? '').includes('systemAgent.agentId'), 'host: without a default agent the status says what to set');
   read({ defaults, list: [{ id: 'main', default: true }, { id: 'private', model: other }] }, []);
   assert(agentMemoryOff(undefined) !== null, 'agents: a chat of an unknown agent is not read while one is off');
   read({ defaults, list: [{ id: 'main', default: true }] }, []);
