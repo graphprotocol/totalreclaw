@@ -14,7 +14,7 @@
  * Config can be injected directly (for MCP server state) or read from env vars.
  */
 
-import { createPublicClient, http, type Hex, type Address, type Chain, type LocalAccount } from 'viem';
+import { createPublicClient, getAddress, http, type Hex, type Address, type Chain, type LocalAccount } from 'viem';
 import { getClientId } from '../client-id.js';
 import { markUserOpSent, userOpSends } from '../forget/submit-outcome.js';
 import { sponsoredOnly } from './sponsored-only.js';
@@ -26,6 +26,7 @@ import { createSmartAccountClient } from 'permissionless';
 import { toSimpleSmartAccount } from 'permissionless/accounts';
 import { createPimlicoClient } from 'permissionless/clients/pimlico';
 import { boundedFetch } from './relay-busy.js';
+import { accountAddressOf } from '../smart-account-address.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -270,6 +271,8 @@ async function sendFactOnce(
     // @ts-ignore - viem/permissionless type intersection conflict
     client: publicClient,
     owner: ownerAccount,
+    // Computed, so the chain endpoint is not asked who sends.
+    address: getAddress(accountAddressOf(ownerAccount.address)),
     entryPoint: {
       address: entryPointAddr,
       version: '0.7',
@@ -400,6 +403,8 @@ async function sendBatchOnce(
     // @ts-ignore - viem/permissionless type intersection conflict
     client: publicClient,
     owner: ownerAccount,
+    // Computed, so the chain endpoint is not asked who sends.
+    address: getAddress(accountAddressOf(ownerAccount.address)),
     entryPoint: {
       address: entryPointAddr,
       version: '0.7',

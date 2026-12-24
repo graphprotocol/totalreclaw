@@ -13,16 +13,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 import { validateMnemonic } from '@scure/bip39';
+import { smartAccountAddress } from '@totalreclaw/core';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
-
-jest.mock('permissionless/accounts', () => ({
-  // The CREATE2 lookup needs an RPC. Return an address that names the owner
-  // (never the owner's own, which is no account), so the test sees which key
-  // `deriveSmartAccountAddress` hands to the factory.
-  toSimpleSmartAccount: jest.fn(async ({ owner }: { owner: { address: string } }) => ({
-    address: `0x${owner.address.slice(2).split('').reverse().join('')}`,
-  })),
-}));
 
 import { createCredentialActivator } from '../src/credential-activation.js';
 import { notConfiguredResponse, type UnusableCredentials } from '../src/dispatch.js';
@@ -257,7 +249,7 @@ describe('non-canonical stored forms', () => {
     // Rows 29 and 30: the address that is registered is the address that signs.
     const registered = await deriveSmartAccountAddress(stored.phrase);
     const signer = resolveOwnerAccount({ mnemonic: stored.phrase } as never).address.toLowerCase();
-    expect(registered).toBe(`0x${signer.slice(2).split('').reverse().join('')}`);
+    expect(registered).toBe(smartAccountAddress(signer));
     expect(signer).toBe(stored.t_nfkd!.eoa_address.toLowerCase());
   });
 
