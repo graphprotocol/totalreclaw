@@ -72,7 +72,7 @@ import {
   writeCaptureState,
   type CaptureLockTimes,
 } from './capture/capture-state.js';
-import { chatGate, type ReaderTurn } from './capture/chat-gate.js';
+import { chatGate, clearMarksFailure, type ReaderTurn } from './capture/chat-gate.js';
 import { closeRange, isReadable, type Range } from './chat-groups/closed.js';
 import { shownId } from './chat-groups/owner-list.js';
 
@@ -348,6 +348,7 @@ export function startTrajectoryPoller(
   // A program that cannot capture lets another one do it, but not while it
   // holds facts: the other one would give them up.
   const standAside = (): void => {
+    clearMarksFailure();
     // Marks that are not on disk are only here: the lock stays until they are.
     if (marks && unsaved && !save()) return;
     marks = undefined;
@@ -472,6 +473,7 @@ export function startTrajectoryPoller(
       if (!mine) {
         if (!saidWaiting) deps.logger.info('extractd: another program reads the session files; waiting');
         saidWaiting = true;
+        clearMarksFailure();
         marks = undefined;
         held.clear();
         return;

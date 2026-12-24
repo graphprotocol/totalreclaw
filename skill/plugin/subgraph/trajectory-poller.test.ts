@@ -1491,7 +1491,27 @@ async function runTests(): Promise<void> {
 
 // ---------------------------------------------------------------------------
 
+// Lines a real 2026.6.11 gateway wrote: the reader takes each prompt and reply.
+function recordedHostLines(): void {
+  const { sessions } = JSON.parse(
+    fs.readFileSync(new URL('./fixtures/trajectory-2026.6.11.json', import.meta.url), 'utf-8'),
+  ) as { sessions: Record<string, Array<{ type: string; sessionKey: string }>> };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-recorded-'));
+  for (const [name, lines] of Object.entries(sessions)) {
+    const file = path.join(dir, `${name}.trajectory.jsonl`);
+    fs.writeFileSync(file, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+    const { messages, keys } = parseNewMessages(file, 0);
+    const turns = lines.filter((l) => l.type === 'prompt.submitted').length;
+    assertEq(messages.map((m) => m.role), Array.from({ length: turns }, () => ['user', 'assistant']).flat(), `6.11 ${name}: a prompt and a reply for each turn`);
+    assert(keys.every((k) => k === lines[0].sessionKey), `6.11 ${name}: each message has its session`);
+    // The host puts its chat data first; a job has none.
+    assertEq(messages[0].content.startsWith('Conversation info (untrusted metadata):'), name !== 'job', `6.11 ${name}: where the host's block is`);
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
 await runTests();
+recordedHostLines();
 
 console.log(`\n# ${passed} passed, ${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);

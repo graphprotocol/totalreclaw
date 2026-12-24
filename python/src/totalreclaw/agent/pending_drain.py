@@ -848,6 +848,30 @@ def count_refusal(
     return bool(stored and dropped)
 
 
+#: How often a batch is read again after a forget dropped one of its facts.
+MAX_REREADS = 3
+REREAD_NOTICE = (
+    "TotalReclaw: something from an earlier conversation may not have been saved, because "
+    "memories were forgotten while it was being saved."
+)
+
+
+def count_reread(
+    token: str, path: Optional[Path] = None, vault: Optional[LocalVault] = None,
+) -> int:
+    """Count one more read of the batch and return how many there were (0 when
+    the queue could not be changed)."""
+    count: list = []
+
+    def edit(r: dict) -> dict:
+        n = r.get("rereads")
+        count.append((n if isinstance(n, int) else 0) + 1)
+        return {**r, "rereads": count[-1]}
+
+    _change(token, path, vault, edit)
+    return count[-1] if count else 0
+
+
 def take_refused_notice(
     owner: OwnerSpec, path: Optional[Path] = None, vault: Optional[LocalVault] = None,
 ) -> Optional[str]:
