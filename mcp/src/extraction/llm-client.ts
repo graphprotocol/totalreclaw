@@ -482,7 +482,8 @@ export function initLLMClient(options: {
   if (!setUrl && (provider === 'ollama' || entry?.api === 'ollama')) {
     baseUrl = `${baseUrl.replace(/\/+$/, '').replace(/\/v1$/, '')}/v1`;
   }
-  const local = isLocalServer(baseUrl);
+  // Without a key only where the user named the server (or it is Ollama's own).
+  const local = isLocalServer(baseUrl) && (!!setUrl || !!text(entry?.baseUrl) || provider === 'ollama');
 
   // A stored key goes to the provider's own address, or to one set together with its name.
   const stored = !setUrl || !!setProvider;

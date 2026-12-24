@@ -163,7 +163,7 @@ Lower the same thresholds (`TOTALRECLAW_COSINE_THRESHOLD=0.10`, `TOTALRECLAW_REL
 
 ### Auto-extraction silently produces zero facts
 
-This usually means there's no LLM available. The plugin auto-detects your agent's provider key (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `ZAI_API_KEY`, etc.). If none is set, extraction silently no-ops. Plugin 3.3.1+ logs a single INFO at startup when no LLM resolves; Hermes 2.3.1+ raises on first extraction attempt. Configure at least one provider key.
+This usually means there's no LLM available. On OpenClaw: The extraction uses only the model provider that you chose: the provider of OpenClaw's main model (`agents.defaults.model`), or the one in `plugins.entries.totalreclaw.config.extraction.llm`. Its key is read from the provider config, the auth profiles or the provider's environment variable; a server on your own network needs none. The gateway log and `/totalreclaw status` say what is missing. Hermes 2.3.1+ raises on first extraction attempt.
 
 ### Auto-extraction logs `LLMUpstreamOutageError` / 429 on rapid turns
 
@@ -236,7 +236,7 @@ Canonical reference: [`docs/guides/env-vars-reference.md`](./env-vars-reference.
 
 ### LLM keys (auto-detected by OpenClaw + Hermes; not used by MCP)
 
-OpenClaw + Hermes auto-detect whichever provider key is set in your environment and use a cheap model from that provider for fact extraction. Supported: `OPENAI_API_KEY` (gpt-4.1-mini), `ANTHROPIC_API_KEY` (claude-haiku-4-5), `ZAI_API_KEY` (glm-4.5-flash), `GEMINI_API_KEY` (gemini-2.0-flash), `MISTRAL_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`, `XAI_API_KEY`, `TOGETHER_API_KEY`, `CEREBRAS_API_KEY`. MCP doesn't extract — the host LLM (Claude, etc.) is responsible.
+The OpenClaw plugin and the MCP server's chat capture read the key of the chosen provider only (see "Auto-extraction silently produces zero facts" above). The variables: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `ZAI_API_KEY`, `GEMINI_API_KEY`, `MISTRAL_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`, `XAI_API_KEY`, `TOGETHER_API_KEY`, `CEREBRAS_API_KEY`.
 
 ### Removed in v1
 

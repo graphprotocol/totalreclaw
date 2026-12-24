@@ -629,6 +629,30 @@ function restoreEnv(stash: Record<string, string | undefined>): void {
   assertEq(get({ primaryModel: 'ollama/llama3', openclawProviders: cloud })?.[1], 'llama3', 'chosen: on a local server the main model is used, not another listed one');
 }
 
+// A key goes only to its own provider's address, or to the one set for that provider.
+{
+  const stash = stashEnv();
+  process.env.ZAI_BASE_URL = 'https://zai.example.com/v4';
+  process.env.OPENAI_BASE_URL = 'https://openai.example.com/v1';
+  try {
+    const where = (primaryModel: string, provider: string, extra: object = {}) => {
+      initLLMClient({ primaryModel, authProfileKeys: [{ provider, apiKey: 'k' }], ...extra });
+      return resolveLLMConfig()?.baseUrl;
+    };
+    assertEq(where('openai/gpt-5', 'openai'), 'https://api.openai.com/v1', 'address: ZAI_BASE_URL does not move an OpenAI key');
+    assertEq(where('anthropic/claude-sonnet-4-5', 'anthropic'), 'https://api.anthropic.com/v1', 'address: nor does OPENAI_BASE_URL move another key');
+    assertEq(where('zai/glm-4.7', 'zai'), 'https://zai.example.com/v4', "address: ZAI_BASE_URL is z.ai's own");
+    assertEq(
+      where('openai/gpt-5', 'openai', { openclawProviders: { zai: { baseUrl: 'https://zai.example.com/v4' }, openai: { baseUrl: 'https://proxy.example.com/v1' } } }),
+      'https://proxy.example.com/v1',
+      'address: the one set for that provider',
+    );
+  } finally {
+    restoreEnv(stash);
+    delete process.env.OPENAI_BASE_URL;
+  }
+}
+
 console.log(`# fail: ${failed}`);
 console.log(`# ${passed}/${passed + failed} passed`);
 if (failed > 0) {

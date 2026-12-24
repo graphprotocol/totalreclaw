@@ -119,7 +119,7 @@ The server only ever sees ciphertext and hashed tokens.
 
 ## Automatic Capture of OpenClaw Chats
 
-In managed mode the server also reads the OpenClaw chat files on this computer (`~/.openclaw/agents/*/sessions/`) every minute and stores what it finds in them. This needs a model: a key in OpenClaw's auth profiles, or an API key environment variable such as `OPENAI_API_KEY`. Without one the server does not read the chats and does not change the shared mark in `~/.totalreclaw/extract-state.json`, and `totalreclaw_status` says that the automatic capture is off. A key added later to the auth profiles is found without a restart.
+In managed mode the server also reads the OpenClaw chat files on this computer (`~/.openclaw/agents/*/sessions/`) every minute and stores what it finds in them. This needs a model. The extraction uses only the model provider that you chose: the provider of OpenClaw's main model (`agents.defaults.model`), or the one in `plugins.entries.totalreclaw.config.extraction.llm`. Both are read from `openclaw.json`. The provider's key is read from the provider config, the auth profiles or the environment; a server on your own network needs none. Without a model, or while `openclaw.json` cannot be read, the server does not read the chats and does not change the shared mark in `~/.totalreclaw/extract-state.json`, and `totalreclaw_status` says that the automatic capture is off. A key added later to the auth profiles is found without a restart.
 
 The mark moves only when the model has read the text:
 

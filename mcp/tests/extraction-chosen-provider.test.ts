@@ -66,4 +66,13 @@ describe('which provider gets the chat text', () => {
     };
     expect(chosen(config, [], { VLLM_KEY: 'v' })).toEqual(['https://llm.example.com/v1', 'qwen', 'v']);
   });
+
+  it("never sends a key to another provider's address", () => {
+    process.env.ZAI_BASE_URL = 'https://zai.example.com/v4';
+    try {
+      expect(chosen(main('openai/gpt-5'), [{ provider: 'openai', apiKey: 'k' }])?.[0]).toBe('https://api.openai.com/v1');
+    } finally {
+      delete process.env.ZAI_BASE_URL;
+    }
+  });
 });
