@@ -3,7 +3,7 @@
 ## [Unreleased]
 
 ### Changed
-- The embedding model is loaded at one fixed version. An existing install may download it once again, about 230 MB.
+- The embedding model is downloaded at one fixed version. Files that are already there are used as before.
 
 ## [1.4.0] - 2026-12-23
 

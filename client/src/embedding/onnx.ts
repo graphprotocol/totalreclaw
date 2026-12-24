@@ -14,7 +14,7 @@
  *   - Lazy initialization: first call ~5-10s, subsequent ~100ms
  */
 
-import { AutoTokenizer, AutoModel } from '@huggingface/transformers';
+import { AutoTokenizer, AutoModel, env } from '@huggingface/transformers';
 import { TotalReclawError, TotalReclawErrorCode } from '../types';
 
 /** Expected embedding dimension */
@@ -24,6 +24,18 @@ const EMBEDDING_DIM = 640;
 const MODEL_ID = 'onnx-community/harrier-oss-v1-270m-ONNX';
 /** The one commit of the model repo that is loaded; the same in every client (tests/parity). */
 const MODEL_REVISION = 'd59c919d0159aea2c19ed7d04288fcdd048d0f9c';
+
+/**
+ * Downloads of this model come from the pinned commit. Only the address is
+ * changed: a `revision` option would move the cache, and transformers 4.x asks
+ * for `tokenizer_config.json` without it, which fails offline.
+ */
+function pinModelDownloads(env: any): void {
+  const download = env?.fetch;
+  if (typeof download !== 'function') return;
+  env.fetch = (url: unknown, init?: unknown) =>
+    download(String(url).replace(`/${MODEL_ID}/resolve/main/`, `/${MODEL_ID}/resolve/${MODEL_REVISION}/`), init);
+}
 
 /**
  * Embedding model using @huggingface/transformers + ONNX Runtime
@@ -45,8 +57,9 @@ export class EmbeddingModel {
   async load(_modelPath?: string): Promise<void> {
     try {
       console.error('[TotalReclaw] Downloading embedding model (~344MB, first run only)...');
-      this.tokenizer = await AutoTokenizer.from_pretrained(MODEL_ID, { revision: MODEL_REVISION });
-      this.model = await AutoModel.from_pretrained(MODEL_ID, { revision: MODEL_REVISION, dtype: 'q4' });
+      pinModelDownloads(env);
+      this.tokenizer = await AutoTokenizer.from_pretrained(MODEL_ID);
+      this.model = await AutoModel.from_pretrained(MODEL_ID, { dtype: 'q4' });
       console.error('[TotalReclaw] Embedding model ready.');
       this.isLoaded = true;
     } catch (error) {

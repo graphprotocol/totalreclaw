@@ -31,7 +31,6 @@
 import os from 'node:os';
 import path from 'node:path';
 import { loadEmbedder } from './embedder-loader.js';
-import { moveOldModelFiles } from './model-cache-move.js';
 import { resolveCacheLayout, quickCacheProbe } from './embedder-cache.js';
 
 interface ModelConfig {
@@ -192,6 +191,18 @@ export function shouldDeferColdEmbedderLoad(options?: { isQuery?: boolean }): bo
   return Boolean(options?.isQuery) && !isEmbedderReady();
 }
 
+/**
+ * Downloads of this model come from the pinned commit. Only the address is
+ * changed: a `revision` option would move the cache, and transformers 4.x asks
+ * for `tokenizer_config.json` without it, which fails offline.
+ */
+function pinModelDownloads(env: any, model: ModelConfig): void {
+  const download = env?.fetch;
+  if (typeof download !== 'function') return;
+  env.fetch = (url: unknown, init?: unknown) =>
+    download(String(url).replace(`/${model.hfId}/resolve/main/`, `/${model.hfId}/resolve/${model.revision}/`), init);
+}
+
 const LOAD_RETRY_MS = 30_000;
 let loading: Promise<void> | null = null;
 let loadFailure: { error: unknown; at: number } | null = null;
@@ -298,18 +309,15 @@ export async function generateEmbedding(
       );
     }
 
-    const { env } = transformers as { env?: { cacheDir?: string | null } };
-    if (env?.cacheDir) await moveOldModelFiles(env.cacheDir, model.hfId, model.revision);
+    pinModelDownloads((transformers as { env?: unknown }).env, model);
 
     if (model.pooling === 'sentence_embedding') {
-      autoTokenizer = await AutoTokenizer.from_pretrained(model.hfId, { revision: model.revision });
+      autoTokenizer = await AutoTokenizer.from_pretrained(model.hfId);
       autoModel = await AutoModel.from_pretrained(model.hfId, {
-        revision: model.revision,
         dtype: model.dtype as any,
       });
     } else {
       pipelineExtractor = await pipeline('feature-extraction', model.hfId, {
-        revision: model.revision,
         dtype: model.dtype as any,
       });
     }

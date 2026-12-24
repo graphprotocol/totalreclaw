@@ -24,10 +24,14 @@ const files: Record<string, string> = {
     name: '@huggingface/transformers', type: 'module', exports: { '.': './index.mjs' },
   }),
   'node_modules/@huggingface/transformers/index.mjs': `
-export const env = { cacheDir: null };
-export class AutoTokenizer { static async from_pretrained(id, o) { (globalThis.revisions ??= []).push(o?.revision); return async () => ({}); } }
-export class AutoModel { static async from_pretrained(id, o) {
-  (globalThis.revisions ??= []).push(o?.revision);
+export const env = { fetch: async (url) => { (globalThis.urls ??= []).push(String(url)); } };
+export class AutoTokenizer { static async from_pretrained(id, o) {
+  if (o?.revision) throw new Error('a revision option would move the cache');
+  await env.fetch('https://huggingface.co/' + id + '/resolve/main/tokenizer.json');
+  await env.fetch('https://huggingface.co/other/model/resolve/main/config.json');
+  return async () => ({});
+} }
+export class AutoModel { static async from_pretrained() {
   globalThis.loads = (globalThis.loads ?? 0) + 1;
   if (globalThis.modelFails) throw new Error('model download failed');
   return async () => ({ sentence_embedding: { data: new Float32Array(640).fill(1) } });
@@ -81,8 +85,9 @@ const both = await Promise.all([generateEmbedding('tea'), generateEmbedding('cof
 assert(both.every((v) => v.length === 640), 'then it works, without a restart');
 assert(g.loads === 1, `two callers share one load (${g.loads})`);
 
-const asked = (globalThis as { revisions?: string[] }).revisions ?? [];
-assert(asked.length > 0 && asked.every((r) => /^[0-9a-f]{40}$/.test(r)), 'the model is asked for by commit');
+const urls = (globalThis as { urls?: string[] }).urls ?? [];
+assert(urls.some((u) => /harrier-oss-v1-270m-ONNX\/resolve\/[0-9a-f]{40}\/tokenizer\.json$/.test(u)), 'the model is downloaded from the pinned commit');
+assert(urls.includes('https://huggingface.co/other/model/resolve/main/config.json'), 'another model is not touched');
 
 fs.rmSync(root, { recursive: true, force: true });
 console.log(`# ${passed} passed, ${failed} failed`);

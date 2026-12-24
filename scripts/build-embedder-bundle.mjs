@@ -247,8 +247,10 @@ async function main() {
         // cause as the in-plugin loader fix (see embedding.ts).
         (async () => {
           const t = await import('@huggingface/transformers');
-          const tok = await t.AutoTokenizer.from_pretrained('onnx-community/harrier-oss-v1-270m-ONNX', { revision: 'd59c919d0159aea2c19ed7d04288fcdd048d0f9c' });
-          const m = await t.AutoModel.from_pretrained('onnx-community/harrier-oss-v1-270m-ONNX', { revision: 'd59c919d0159aea2c19ed7d04288fcdd048d0f9c', dtype: 'q4' });
+          const download = t.env.fetch;
+          t.env.fetch = (url, init) => download(String(url).replace('/harrier-oss-v1-270m-ONNX/resolve/main/', '/harrier-oss-v1-270m-ONNX/resolve/d59c919d0159aea2c19ed7d04288fcdd048d0f9c/'), init);
+          const tok = await t.AutoTokenizer.from_pretrained('onnx-community/harrier-oss-v1-270m-ONNX');
+          const m = await t.AutoModel.from_pretrained('onnx-community/harrier-oss-v1-270m-ONNX', { dtype: 'q4' });
           const inputs = await tok('warmup', { return_tensors: 'pt', padding: true });
           await m(inputs);
           console.log('pre-warm ok');

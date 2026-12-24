@@ -25,6 +25,13 @@ for (const [i, file] of FILES.entries()) {
   found.forEach((c) => commits.add(c));
   console.log(`${ok ? 'ok' : 'not ok'} ${i + 1} - ${file} names a commit`);
 }
+// transformers.js: a `revision` option moves the cache and breaks offline use.
+for (const file of FILES.filter((f) => !f.endsWith('.py'))) {
+  if (/from_pretrained\([^;]*revision/.test(readFileSync(join(root, file), 'utf8'))) {
+    failed++;
+    console.log(`not ok - ${file} passes a revision option`);
+  }
+}
 if (commits.size !== 1) failed++;
 console.log(`${commits.size === 1 ? 'ok' : 'not ok'} ${FILES.length + 1} - all name the same one (${[...commits].join(', ')})`);
 process.exit(failed ? 1 : 0);
