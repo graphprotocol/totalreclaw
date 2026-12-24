@@ -373,6 +373,8 @@ export async function searchSubgraphBroadened(
   owner: string,
   maxCandidates: number,
   authKeyHex?: string,
+  /** `strict`: a failed read throws instead of looking like an empty vault. */
+  opts: { strict?: boolean } = {},
 ): Promise<SubgraphSearchFact[]> {
   const config = getSubgraphConfig();
   const subgraphUrl = `${config.relayUrl}/v1/subgraph`;
@@ -406,6 +408,7 @@ export async function searchSubgraphBroadened(
     authKeyHex,
   );
 
+  if (opts.strict && !subgraphResponse?.facts) throw new Error('subgraph read failed');
   const rows = (subgraphResponse?.facts ?? []).filter(f => f.isActive !== false);
   const byPayload = byPayloadId(owner, rows);
   return Array.from(byPayload.entries()).map(([payloadId, row]) => ({ ...row, id: payloadId }));

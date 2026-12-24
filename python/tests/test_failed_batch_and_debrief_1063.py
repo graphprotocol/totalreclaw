@@ -119,7 +119,8 @@ def test_a_proof_counts_only_for_its_own_attempt():
     ({"code": -32000, "message": "sponsorship_call_not_allowed"}, 403, False),
     ({"code": -32000, "message": "context deadline exceeded"}, None, True),
     ({"code": -32000, "message": "context deadline exceeded"}, 400, True),
-    ({"code": -32000, "message": "no", "data": {"reason": "x"}}, None, False),
+    ({"code": -32000, "message": "no", "data": {"reason": "sponsorship_check_unavailable"}}, None, False),
+    ({"code": -32000, "message": "no", "data": {"reason": "upstream_timeout"}}, None, True),
     ({"code": -32521, "message": "reverted"}, None, False),
     (None, 401, False), (None, 402, False), (None, 403, False), (None, 429, False),
     (None, 404, True), (None, None, True),
@@ -162,7 +163,7 @@ def test_a_batch_refused_at_every_build_has_the_proof(monkeypatch):
 @pytest.mark.parametrize("error", [
     {"code": -32000, "message": "AA23 reverted"},
     {"code": -32501, "message": "rejected by paymaster"},
-    {"code": -32000, "message": "not allowed", "data": {"reason": "some_reason"}},
+    {"code": -32000, "message": "not allowed", "data": {"reason": "sponsorship_call_not_allowed"}},
 ])
 def test_a_known_refusal_of_the_send_is_queued_at_once(monkeypatch, error):
     w = make(monkeypatch)

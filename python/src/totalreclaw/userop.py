@@ -1488,19 +1488,21 @@ def _jsonrpc_error_from_http(exc: BaseException) -> Optional[Any]:
 def _may_have_arrived(err: Any, status: Optional[int] = None) -> bool:
     """True when an error answer to a send does not say that the op was turned
     away. Only a known refusal does: an AA code, a JSON-RPC code of the
-    bundler's own checks, a ``data.reason`` of the simulator, or a 4xx the relay
+    bundler's own checks, a known ``data.reason``, or a 4xx the relay
     answers before it passes anything on. All else is unknown (#1063).
     """
     code = err.get("code") if isinstance(err, dict) else None
     refused = (
         re.search(r"\bAA\d\d\b", str(err)) is not None
         or (isinstance(code, int) and -32521 <= code <= -32500)
-        or _rpc_reason(err) is not None
+        or _rpc_reason(err) in _REFUSAL_REASONS
         or status in _RELAY_REFUSAL_STATUSES
     )
     return not refused
 
 
+#: ``data.reason`` values the relay gives before it passes a write on.
+_REFUSAL_REASONS = ("sponsorship_call_not_allowed", "sponsorship_check_unavailable")
 #: Answered by the relay itself, before it passes a write on.
 _RELAY_REFUSAL_STATUSES = (401, 402, 403, 429)
 
