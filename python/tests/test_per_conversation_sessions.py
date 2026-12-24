@@ -168,7 +168,7 @@ class TestFinalizeSeparatesCrystals:
 
         seen_debriefs: list[tuple] = []
 
-        def fake_debrief(st, stored_fact_texts=None):
+        def fake_debrief(st, stored_fact_texts=None, pin_deadline=None):
             seen_debriefs.append((st.session_id, tuple(m["content"] for m in st.get_all_messages())))
             return []
 
@@ -200,7 +200,7 @@ class TestFinalizeSeparatesCrystals:
         state.start_session(external_id="coarse")
         seen = []
         with patch.object(hooks, "_auto_extract", return_value=[]), \
-             patch.object(hooks, "_session_debrief", side_effect=lambda st, stored_fact_texts=None: seen.append(st.session_id) or []):
+             patch.object(hooks, "_session_debrief", side_effect=lambda st, stored_fact_texts=None, pin_deadline=None: seen.append(st.session_id) or []):
             hooks.ingest_turn(state, "u1", "a1")
             hooks.ingest_turn(state, "u2", "a2")
             hooks.on_session_finalize(state)
