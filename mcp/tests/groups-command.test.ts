@@ -4,7 +4,7 @@
  * terminal only.
  */
 
-import { spawnSync } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -91,3 +91,50 @@ test('the server binary has the command and does not start a server for it', () 
   expect(fs.existsSync(path.join(home, '.totalreclaw', 'groups.json'))).toBe(false);
   fs.rmSync(home, { recursive: true, force: true });
 }, 120_000);
+
+test('while another writer holds the file, nothing is changed and the command fails', () => {
+  fs.writeFileSync(path.join(dir, 'groups.json.lock'), '');
+  const r = run(['allow', '1']);
+  expect(r.code).toBe(1);
+  expect(r.out).toContain('another program is using the group files');
+  expect(fs.existsSync(path.join(dir, 'groups.json'))).toBe(false);
+});
+
+test('a change exits 0; a number or a word that does not exist exits 1', () => {
+  expect(run(['allow', 'telegram:-1']).code).toBe(0);
+  expect(run(['allow', '7']).code).toBe(1);
+  expect(run(['open', '1']).code).toBe(1);
+  expect(run(['remove', 'jobs']).code).toBe(1);
+  expect(run([]).code).toBe(0);
+});
+
+test('programs that write at once lose no change that they reported', async () => {
+  const files = path.join(__dirname, '..', 'dist', 'chat-groups', 'files.js');
+  const ids = Array.from({ length: 8 }, (_, i) => `telegram:-${i + 1}`);
+  // Each starts at the same moment, so that some of them meet.
+  const at = Date.now() + 1_500;
+  // Each writes five times and prints how many of the calls returned.
+  const writer = (id: string) =>
+    new Promise<number>((resolve) => {
+      const code =
+        `const { setAllowed } = require(${JSON.stringify(files)});` +
+        `while (Date.now() < ${at}) {}` +
+        `let made = 0;` +
+        `for (let i = 0; i < 5; i++) { try { setAllowed(${JSON.stringify(dir)}, ${JSON.stringify(id)}, true); made++; }` +
+        ` catch (err) { if (err.code !== 'EEXIST') throw err; } }` +
+        `process.stdout.write(String(made));`;
+      const child = spawn(process.execPath, ['-e', code], { stdio: ['ignore', 'pipe', 'inherit'] });
+      let out = '';
+      child.stdout!.on('data', (chunk) => (out += chunk));
+      child.on('close', (status) => resolve(status === 0 ? Number(out) : -1));
+    });
+  const made = await Promise.all(ids.map(writer));
+  expect(made).not.toContain(-1);
+  expect(Math.max(...made)).toBeGreaterThan(0);
+  const { allowed, broken } = readAllowed(dir);
+  expect(broken).toBe(false);
+  ids.forEach((id, i) => {
+    if (made[i]! > 0) expect(allowed).toContain(id);
+  });
+  expect(fs.readdirSync(dir).filter((name) => /\.(tmp|lock|take)/.test(name))).toEqual([]);
+}, 30_000);

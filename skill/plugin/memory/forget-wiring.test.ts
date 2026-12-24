@@ -74,6 +74,16 @@ try {
   await handlers.get('message_received')!({}, {}); // web chat: no sender
   assert.equal(pinConfirmations.sameTurn(token), false);
   console.log('ok - a message from the user starts a new turn');
+
+  // Members of one group share `from`: the sender id tells them apart.
+  const send = (senderId: string) => handlers.get('message_received')!({ from: 'room', senderId }, { channelId: 'web', senderId });
+  await send('alice');
+  const asked = pinConfirmations.issue('c', 's');
+  await send('bob');
+  assert.equal(pinConfirmations.sameTurn(asked), true);
+  await send('alice');
+  assert.equal(pinConfirmations.sameTurn(asked), false);
+  console.log('ok - only the person that was asked gives the yes');
 } catch (err) {
   failed++;
   console.log(`not ok - a message from the user starts a new turn: ${String(err).slice(0, 300)}`);

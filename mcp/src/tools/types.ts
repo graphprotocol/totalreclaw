@@ -36,6 +36,8 @@ export interface ToolContext {
    * `totalreclaw_status`. A code says nothing about the words.
    */
   phraseWarnings?: PhraseWarning[];
+  /** The credentials file names another account than its key gives (status and account say it). */
+  accountNote?: string;
   /** Lazily fetch the owner's on-chain fact count (account tool). */
   getFactCount?: () => Promise<number>;
 }

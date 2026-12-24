@@ -154,11 +154,17 @@ export function endRecompile(): void {
  * `maxCreatedAt`) shows up.
  */
 let _lastRecompileSignature: number | null = null;
+/** The filter refused the newest compile: the stored digest ends at its normal age (#1095). */
+let _compileRefused = false;
+/** The stored digest that was refused on read and is being compiled again. */
+let _recompiledForRefused: string | null = null;
 
 /** Test-only helper to reset module state between cases. */
 export function __resetDigestSyncState(): void {
   _recompileInProgress = false;
   _lastRecompileSignature = null;
+  _compileRefused = false;
+  _recompiledForRefused = null;
 }
 
 // ---------------------------------------------------------------------------
@@ -500,22 +506,23 @@ export async function recompileDigest(input: RecompileDigestInput): Promise<void
   const { mode, previousClaimId, nowUnixSeconds, deps, logger } = input;
   try {
     const claimsJson = await deps.fetchAllActiveClaimsFn();
-    const digestJson = await compileDigestCore({
-      claimsJson,
-      nowUnixSeconds,
-      mode,
-      llmFn: deps.llmFn,
-      logger,
-    });
     // A model wrote or joined it: it is stored only if the filter allows it (#1095).
-    const { prompt_text: compiled } = JSON.parse(digestJson) as { prompt_text?: unknown };
-    if (piiDecision(String(compiled ?? '')).decision !== 'allow') {
+    const allowed = async (llmFn: typeof deps.llmFn) => {
+      const json = await compileDigestCore({ claimsJson, nowUnixSeconds, mode, llmFn, logger });
+      const { prompt_text: compiled } = JSON.parse(json) as { prompt_text?: unknown };
+      return piiDecision(String(compiled ?? '')).decision === 'allow' ? json : null;
+    };
+    // The template of the same facts takes the place of a refused model text.
+    const digestJson = (await allowed(deps.llmFn)) ?? (deps.llmFn ? await allowed(null) : null);
+    if (digestJson === null) {
+      _compileRefused = true;
       logger.warn('Digest: not stored, the sensitive-data check does not allow the compiled text');
       return;
     }
     const compiledAt = new Date(nowUnixSeconds * 1000).toISOString();
     const canonical = buildDigestClaim({ digestJson, compiledAt });
     await deps.storeDigestClaim(canonical, compiledAt);
+    _compileRefused = false;
     if (previousClaimId) {
       try {
         await deps.tombstoneDigest(previousClaimId);
@@ -624,6 +631,14 @@ export async function maybeInjectDigest(
     return { promptText: null, state: 'forgot' };
   }
 
+  // Stored by an older release and refused now: compiled again, once.
+  const stored = loaded.digest.prompt_text;
+  const refused = typeof stored === 'string' && piiDecision(stored).decision !== 'allow';
+  if (refused && _recompiledForRefused !== loaded.claimId && !isRecompileInProgress()) {
+    _recompiledForRefused = loaded.claimId;
+    recompileFn(loaded.claimId);
+  }
+
   const state = evaluateDigestState({
     digestVersion: since,
     currentMaxCreatedAt: others.maxCreatedAt,
@@ -644,10 +659,13 @@ export async function maybeInjectDigest(
     }
   }
 
-  // A digest of an empty vault has nothing to say.
+  // A digest of an empty vault has nothing to say. One that an older release
+  // stored is checked here (#1095). After a refused compile no newer one comes,
+  // so this one is not shown past the age at which it is compiled again.
+  const tooOld = _compileRefused && shouldRecompile({ countNewClaims: 0, hoursSinceCompilation: hoursSince(compiledAt, nowMs) });
   const promptText =
-    loaded.digest.fact_count !== 0 && typeof loaded.digest.prompt_text === 'string'
-      ? loaded.digest.prompt_text
+    loaded.digest.fact_count !== 0 && !tooOld && !refused && typeof stored === 'string'
+      ? stored
       : null;
   return {
     promptText,

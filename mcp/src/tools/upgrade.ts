@@ -16,10 +16,9 @@ export const upgradeToolDefinition = {
     properties: {
       wallet_address: {
         type: 'string',
-        description: 'Smart Account address',
+        description: 'Ignored with the managed service: the address of your account is used.',
       },
     },
-    required: ['wallet_address'],
   },
   annotations: {
     readOnlyHint: false,
