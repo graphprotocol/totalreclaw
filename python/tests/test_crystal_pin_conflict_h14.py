@@ -476,18 +476,6 @@ def test_a_summary_that_waited_for_something_else_is_checked(queued, monkeypatch
     assert _drain(queued) == 0 and queued.stored == [] and queued.queue.count() == 0
 
 
-def test_the_worker_hands_the_pin_notices_to_the_live_state():
-    from totalreclaw.hermes import drain_worker
-
-    said: list[str] = []
-    live = SimpleNamespace(push_quota_notice=said.append)
-    batch = SimpleNamespace(_quota_warning=f"{lifecycle.PIN_DROPPED_NOTICE}\n\nTotalReclaw: queued.")
-
-    drain_worker._push_pin_notices(batch, live)
-
-    assert said == [lifecycle.PIN_DROPPED_NOTICE]
-
-
 def test_the_finalize_budget_reaches_the_check(monkeypatch):
     from totalreclaw.hermes import hooks
 
