@@ -217,7 +217,7 @@ _RUN_FIELDS = {
     "_extraction_requeued": False, "_requeue_in_memory": False, "_requeue_crystal": False,
     "_extraction_llm_cut_off": False, "_extraction_drain": False, "_extraction_give_back": None,
     "_extraction_answered": False, "_extraction_countable": False, "_extraction_refused": None,
-    "_extraction_works": None,
+    "_extraction_works": None, "_extraction_late_dropped": False,
 }
 
 
@@ -1245,6 +1245,7 @@ class AgentState:
             if read == len(before):
                 read += chat["_last_processed_idx"]
             chat["_messages"], chat["_last_processed_idx"] = before + chat["_messages"], read
+            chat["_explicit_saves"] = [*slot.get("_explicit_saves", []), *chat.get("_explicit_saves", [])][-20:]
 
     def is_idle(self, idle_seconds: int) -> bool:
         """True when the LIVE conversation has messages and its last turn was
@@ -1470,17 +1471,19 @@ class AgentState:
                 return True
         return False
 
-    def mark_left_to_extraction(self, text: str) -> None:
+    @_locked
+    def mark_left_to_extraction(self, text: str, conversation: Optional[str] = None) -> None:
         """A save the user asked for was left to the extraction of this
-        message (#1098): its batch is not dropped as refused."""
+        message (#1098): its batch is not dropped as refused. *conversation*
+        as in ``manual_remember_is_dup_of_pending``."""
         norm = _normalize_for_dedup(text or "")
-        if not norm:
+        chat = self._named_chat(conversation)
+        if not norm or chat is None:
             return
-        for entry in getattr(self, "_pending_extract_buffer", []):
+        for entry in chat.get("_pending_extract_buffer", ()):
             other = entry["text_normalized"]
             if other and (norm in other or other in norm):
-                saves = getattr(self, "_explicit_saves", [])
-                self._explicit_saves = [*saves, other][-20:]
+                chat["_explicit_saves"] = [*chat.get("_explicit_saves", []), other][-20:]
 
     def holds_explicit_save(self, content) -> bool:
         """Is *content* a message a save the user asked for was left to?"""
@@ -1818,6 +1821,13 @@ class _ChatCopy(AgentState):
             _shared=shared, _active_conversation_key=key, _session_slots={},
             _messages=list(slot["_messages"]),
         )
+
+    def holds_explicit_save(self, content) -> bool:
+        """Also a save that was noted after this copy was made."""
+        with self._chat_lock:
+            chat = self._shared._chat_fields(self._active_conversation_key) or {}
+        self._explicit_saves = list(dict.fromkeys([*self._explicit_saves, *chat.get("_explicit_saves", [])]))
+        return super().holds_explicit_save(content)
 
     def __getattr__(self, name):  # only for what the copy does not have itself
         if name == "_shared":

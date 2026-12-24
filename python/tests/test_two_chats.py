@@ -20,6 +20,7 @@ import pytest
 
 from totalreclaw import pii
 from totalreclaw.agent import lifecycle, pending_drain
+from totalreclaw.agent.loop_runner import run_sync
 from totalreclaw.agent import state as state_mod
 from totalreclaw.agent.debrief import Crystal
 from totalreclaw.agent.extraction import ExtractedFact
@@ -394,6 +395,55 @@ def test_a_save_is_left_to_the_reading_of_its_own_chat_only(gw):
     dup = gw.state.manual_remember_is_dup_of_pending
     assert dup("A-turn1", conversation="A") and dup("B-turn1", conversation="B")
     assert not dup("B-turn1", conversation="A") and not dup("B-turn1", conversation="unknown")
+
+
+def test_a_save_is_noted_in_the_chat_that_asks(gw):
+    gw.turn("A", 1), gw.turn("B", 1)  # B is the live chat
+    chat = gw.state.copy_of
+    gw.state.mark_left_to_extraction("A-turn1", conversation="A")
+    gw.state.mark_left_to_extraction("B-turn1", conversation="A")  # A never said that
+    gw.state.mark_left_to_extraction("B-turn1", conversation="unknown")
+    assert chat("A").holds_explicit_save("A-turn1")
+    assert not chat("B").holds_explicit_save("A-turn1") and not chat("B").holds_explicit_save("B-turn1")
+
+
+def test_the_remember_tool_names_the_chat_that_asks(gw, monkeypatch):
+    async def far(*a, **k):
+        return False
+
+    monkeypatch.setattr(tools, "_pinned_near", far)
+    monkeypatch.setattr(tools, "_embed_for_remember", lambda *a, **k: None)
+    gw.turn("A", 1), gw.turn("B", 1)
+    gw.state._extraction_works = True
+    out = json.loads(run_sync(tools.remember({"text": "A-turn1"}, gw.state, session_id="A")))
+    assert out.get("suppressed"), out
+    assert gw.state.copy_of("A").holds_explicit_save("A-turn1")
+    assert not gw.state.copy_of("B").holds_explicit_save("A-turn1")
+
+
+def test_a_save_noted_while_its_message_is_read_counts_for_that_reading(gw):
+    gw.turn("A", 1)
+    reading = gw.state.chat_copy(read=True)
+    gw.state.mark_left_to_extraction("A-turn1", conversation="A")
+    assert reading.holds_explicit_save("A-turn1")
+
+
+def test_a_part_that_comes_back_keeps_its_saves(gw):
+    gw.turn("A", 1)
+    gw.state.mark_left_to_extraction("A-turn1", conversation="A")
+    part = gw.state.take_all_chats()[0]
+    gw.turn("A", 2)
+    gw.state.carry_conversations({"A": part.capture_live_conversation()})
+    assert gw.state.copy_of("A").holds_explicit_save("A-turn1")
+
+
+def test_two_readings_keep_their_own_notes(gw):
+    gw.turn("A", 1), gw.turn("B", 1)
+    a, b = gw.state.copy_of("A"), gw.state.copy_of("B")
+    for name in state_mod._RUN_FIELDS:
+        setattr(a, name, "a"), setattr(b, name, "b")
+        assert getattr(a, name) == "a"
+    assert "_extraction_late_dropped" in state_mod._RUN_FIELDS
 
 
 # --- many chats, random order ---------------------------------------------
