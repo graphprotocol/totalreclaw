@@ -28,6 +28,10 @@ provides_hooks:
   - on_session_end
   - on_session_finalize
   - on_session_reset
+  - pre_tool_call
+  - post_tool_call
+# The plugin also registers the command /totalreclaw-groups. Hermes has no
+# manifest field for commands.
 # Issue #275 — Path B MemoryProvider integration. The provider class
 # (totalreclaw.hermes.memory_provider.TotalReclawMemoryProvider) is
 # installed at $HERMES_HOME/plugins/memory/totalreclaw/__init__.py by

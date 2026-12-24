@@ -74,6 +74,10 @@ class ImportState:
     #: Extracted memories left out as sensitive, per category (never a value).
     sensitive_left_out: int = 0
     sensitive_categories: dict = field(default_factory=dict)
+    #: "date: title" of conversations with a given-up part.
+    given_up_conversations: list = field(default_factory=list)
+    #: The same for parts that are still open (at most 20).
+    open_conversations: list = field(default_factory=list)
 
 
 def _coerce_state(data: dict) -> "ImportState":
@@ -93,7 +97,10 @@ INVALID_IMPORT_ID_MESSAGE = "Invalid import id. Import tools accept only a plain
 _REGISTRY_PREFIX = "imported-conversations-"
 _NUDGE_SENTINEL_NAME = "import-onboarding-nudge-shown"
 _PARTS_PREFIX = "imported-parts-"
-_RESERVED_PREFIXES = (_REGISTRY_PREFIX, _PARTS_PREFIX, _NUDGE_SENTINEL_NAME)
+_SUMMARIES_PREFIX = "import-summaries-"
+_RESERVED_PREFIXES = (
+    _REGISTRY_PREFIX, _PARTS_PREFIX, _SUMMARIES_PREFIX, _NUDGE_SENTINEL_NAME,
+)
 
 
 def is_plain_import_id(value: object) -> bool:
@@ -185,7 +192,7 @@ def is_import_early_stale(state: ImportState) -> bool:
 # import batch 2 and every re-import once the registry existed. ALL record
 # scans now go through these guards so a registry file in the same directory
 # can never be parsed as a state record.
-_NON_STATE_JSON_PREFIXES = (_REGISTRY_PREFIX, _PARTS_PREFIX)
+_NON_STATE_JSON_PREFIXES = (_REGISTRY_PREFIX, _PARTS_PREFIX, _SUMMARIES_PREFIX)
 
 
 def _is_state_record_file(path: Path) -> bool:
@@ -288,11 +295,20 @@ def is_incomplete(state: ImportState) -> bool:
     )
 
 
+def _same_import(state: ImportState) -> tuple:
+    """What a second run of an import shares with the first: source and file."""
+    path = state.file_path
+    # A download gets a new temporary name on every run.
+    if path and os.path.basename(path).startswith("totalreclaw-import-"):
+        path = "<download>"
+    return state.source, path
+
+
 def read_completed_unannounced_imports() -> List[ImportState]:
     """Return finished imports the agent has not yet proactively reported:
     completed ones, and ones that ended with parts left (#1064). An incomplete
-    one is left out once a later import of its source has started: what that one
-    says counts.
+    one is left out once a later import of the same source and file has started:
+    what that one says counts.
 
     Used by the Hermes ``pre_llm_call`` hook to inject a one-shot
     "import finished" note so the agent tells the user without being asked.
@@ -300,16 +316,17 @@ def read_completed_unannounced_imports() -> List[ImportState]:
     out: List[ImportState] = []
     try:
         records = list(iter_import_state_records())
-        latest: dict = {}  # source -> start of its latest import that ran
+        latest: dict = {}  # (source, file) -> start of its latest import that ran
         for state in records:
             # Not one that was refused before it started (nothing to do).
             if state.status != "failed" or state.total_chunks or state.batch_total:
-                latest[state.source] = max(latest.get(state.source, ""), state.started_at)
+                key = _same_import(state)
+                latest[key] = max(latest.get(key, ""), state.started_at)
         for state in records:
             if state.announced:
                 continue
             if state.status == "completed" or (
-                is_incomplete(state) and state.started_at >= latest.get(state.source, "")
+                is_incomplete(state) and state.started_at >= latest.get(_same_import(state), "")
             ):
                 out.append(state)
     except Exception:
@@ -379,16 +396,18 @@ def _load_registry(prefix: str, source: str) -> set:
     return set()
 
 
-def _record_registry(prefix: str, source: str, ids) -> None:
+def _record_registry(prefix: str, source: str, ids) -> bool:
+    """``False`` when the ids could not be written."""
     new_ids = {str(x) for x in (ids or [])}
     if not new_ids:
-        return
+        return True
     try:
         path = _registry_path(prefix, source)
         merged = sorted(_load_registry(prefix, source) | new_ids)
         _write_private(path, json.dumps(merged))
     except (OSError, ValueError):
-        pass
+        return False
+    return True
 
 
 def _account_tag(account: str) -> str:
@@ -443,3 +462,77 @@ def load_imported_parts(source: str) -> set:
 
 def record_imported_parts(source: str, keys) -> None:
     _record_registry(_PARTS_PREFIX, source, keys)
+
+
+def load_summary_sessions(kind: str, source: str, account: str) -> set:
+    """Session ids of an export: ``kind`` ``"open"`` has memories and may need a
+    summary, ``"done"`` has one, may have one, or needs none (#1099)."""
+    return _load_registry(f"{_SUMMARIES_PREFIX}{kind}-", source + _account_tag(account))
+
+
+def record_summary_sessions(kind: str, source: str, account: str, ids) -> bool:
+    return _record_registry(f"{_SUMMARIES_PREFIX}{kind}-", source + _account_tag(account), ids)
+
+
+# ── One running import per source and account ─────────────────────────────
+
+_RUNNING_HERE: set = set()  # for systems without file locks
+
+
+def lock_running_import(source: str, account: str, import_id: str):
+    """Take the "an import runs" lock. Returns ``(release, None)``, or
+    ``(None, id of the running import)``. The system frees the lock when the
+    process ends, so a stopped import never blocks the next one."""
+    try:
+        import fcntl
+    except ImportError:  # pragma: no cover — Windows
+        fcntl = None
+    name = _registry_path(".running-", source + _account_tag(account)).with_suffix(".lock")
+    name.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if fcntl is None:  # pragma: no cover
+        if name in _RUNNING_HERE:
+            return None, ""
+        _RUNNING_HERE.add(name)
+        return (lambda: _RUNNING_HERE.discard(name)), None
+    descriptor = os.open(name, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        running = os.read(descriptor, 200).decode("utf-8", "replace")
+        os.close(descriptor)
+        return None, running
+    except OSError:  # this file system has no locks
+        pass
+    try:
+        os.ftruncate(descriptor, 0)
+        os.write(descriptor, import_id.encode("utf-8"))
+    except BaseException:
+        os.close(descriptor)
+        raise
+    held = [descriptor]
+
+    def release() -> None:
+        # Once: a later call would close whatever has that number then.
+        while held:
+            with contextlib.suppress(OSError):
+                os.close(held.pop())  # closing frees the lock
+
+    return release, None
+
+
+#: A part whose answer could not be used this often is given up.
+MAX_PART_TRIES = 5
+
+
+def load_part_tries(source: str) -> dict:
+    """Part key -> runs in which its answer could not be used."""
+    tries: dict = {}
+    for entry in _load_registry("import-summaries-tries-", source):
+        key = entry.partition(":")[0]
+        tries[key] = tries.get(key, 0) + 1
+    return tries
+
+
+def record_part_tries(source: str, counts: dict) -> None:
+    """``counts``: part key -> the number this failed run makes it."""
+    _record_registry("import-summaries-tries-", source, [f"{k}:{n}" for k, n in counts.items()])

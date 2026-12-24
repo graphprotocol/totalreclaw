@@ -21,7 +21,9 @@ reconciled:
   is confident, so a merge keeps the old facts;
 - a removed entry is NOT forgotten: the files are size-capped and Hermes
   evicts entries to make room, so a removal is not a request to forget;
-- entries Hermes' threat scanner flags are never stored.
+- entries Hermes' threat scanner flags are never stored;
+- entries written in a group where memory is off are never stored
+  (:mod:`.group_notes`).
 
 The first pass for a Hermes home and account (no snapshot yet) stores every
 current entry once. A pass does at most
@@ -49,6 +51,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from ..write_gate import normalize_fact_text
+from . import group_notes
 
 if TYPE_CHECKING:
     from .state import PluginState
@@ -301,9 +304,15 @@ def reconcile(
         ops += 1
         return True
 
-    for target, name in TARGET_FILES.items():
+    raw_entries = {t: read_entries(home / "memories" / n) for t, n in TARGET_FILES.items()}
+    # Asked after the files are read, so a note of a group in them is known.
+    of_groups = group_notes.excluded()
+    if of_groups is None:
+        return {"skipped": "group_notes_unknown"}
+
+    for target in TARGET_FILES:
         current: Dict[str, str] = {}
-        for raw in read_entries(home / "memories" / name):
+        for raw in raw_entries[target]:
             text = scrub(raw).strip()
             if text:
                 current.setdefault(entry_key(text), text)
@@ -311,7 +320,7 @@ def reconcile(
         added = [t for k, t in current.items() if k not in previous]
         removed = [] if first_run else [t for k, t in previous.items() if k not in current]
 
-        flagged = [t for t in added if is_flagged(t)]
+        flagged = [t for t in added if is_flagged(t) or entry_key(t) in of_groups]
         counts["skipped"] += len(flagged)
         added = [t for t in added if t not in flagged]
 
