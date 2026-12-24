@@ -121,6 +121,10 @@ const hashOf = (chunks: import('../import-adapters/types.js').ConversationChunk[
     .digest('hex')
     .slice(0, 16);
 
+/** A resume takes only what the run before read. */
+const OTHER_FILE = 'This is not the file that this import read, or it is now read differently. ' +
+  'Import the file as a new import, without --resume.';
+
 /** Said in the state and the status of an import that could not read everything. */
 function unreadMessage(state: Pick<ImportState, 'import_id' | 'source' | 'file_path' | 'total_chunks'>, unread: number[]): string {
   const named = unread.slice(0, 20).map((i) => i + 1).join(', ') + (unread.length > 20 ? ', ...' : '');
@@ -259,7 +263,7 @@ export async function handlePluginImportFrom(
         blocked: true,
         reason: 'other_file',
         import_id: importId,
-        error: 'This is not the file that this import read. Use the same file, or start a new import without --resume.',
+        error: OTHER_FILE,
       };
     }
     priorInProgress = _importInProgress;
@@ -981,7 +985,8 @@ export async function handleImportStatus(
     started_at: state.started_at,
     errors: state.errors,
     // Failed without the sentence (stale, or a crash of the task): the command.
-    ...(state.status === 'failed' && state.unread_chunks?.length && !state.errors.some((e) => e.startsWith('Could not read'))
+    ...(state.status === 'failed' && state.unread_chunks?.length
+      && !state.errors.some((e) => e.startsWith('Could not read') || e === OTHER_FILE)
       ? { message: unreadMessage(state, state.unread_chunks) }
       : {}),
   };

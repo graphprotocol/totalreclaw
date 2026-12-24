@@ -1126,9 +1126,10 @@ async function resumeInterruptedImport(logger: OpenClawPluginApi['logger']): Pro
           return;
         }
         // Import plan gate (#911). Not Pro: stop resuming this import on every
-        // start. Plan unknown: may be temporary, keep it resumable.
+        // start. Plan unknown: may be temporary, keep it resumable. Another
+        // file: a resume can never work.
         logger.warn(`Import ${activeImport.import_id}: auto-resume blocked (${String(result.reason)}): ${String(result.error)}`);
-        if (result.reason === 'import_is_pro_only') {
+        if (result.reason === 'import_is_pro_only' || result.reason === 'other_file') {
           failImportUnlessRunning(activeImport.import_id, String(result.error));
         }
       }).catch((err: unknown) => {
