@@ -20,7 +20,7 @@ from __future__ import annotations
 import logging
 import sys
 
-from . import schemas, tools, hooks, pair_tool
+from . import chat_gate, schemas, tools, hooks, pair_tool
 from .state import PluginState, get_shared_state
 
 logger = logging.getLogger(__name__)
@@ -61,10 +61,15 @@ def register(ctx):
     _refresh_provider_sidecar()
     _restore_builtin_memory_after_upgrade()
 
+    def register_tool(*, handler, **spec):
+        # Every tool goes through the chat gate: memory works in direct chats,
+        # groups need to be allowed by the owner.
+        ctx.register_tool(handler=chat_gate.gated(handler), **spec)
+
     # Register tools. Descriptions mirror the schemas — they are the
     # text the Hermes agent sees when selecting a tool, so they need to
     # clearly distinguish TotalReclaw from any built-in 'memory' tool.
-    ctx.register_tool(
+    register_tool(
         name="totalreclaw_remember",
         toolset="totalreclaw",
         schema=schemas.REMEMBER,
@@ -72,7 +77,7 @@ def register(ctx):
         is_async=True,
         description=schemas.REMEMBER["description"],
     )
-    ctx.register_tool(
+    register_tool(
         name="totalreclaw_recall",
         toolset="totalreclaw",
         schema=schemas.RECALL,
@@ -80,7 +85,7 @@ def register(ctx):
         is_async=True,
         description=schemas.RECALL["description"],
     )
-    ctx.register_tool(
+    register_tool(
         name="totalreclaw_forget",
         toolset="totalreclaw",
         schema=schemas.FORGET,
@@ -88,7 +93,7 @@ def register(ctx):
         is_async=True,
         description=schemas.FORGET["description"],
     )
-    ctx.register_tool(
+    register_tool(
         name="totalreclaw_export",
         toolset="totalreclaw",
         schema=schemas.EXPORT,
@@ -96,7 +101,7 @@ def register(ctx):
         is_async=True,
         description=schemas.EXPORT["description"],
     )
-    ctx.register_tool(
+    register_tool(
         name="totalreclaw_status",
         toolset="totalreclaw",
         schema=schemas.STATUS,
@@ -107,7 +112,7 @@ def register(ctx):
     # 2.5.3rc4 — the user picks an extraction model in chat ("use
     # glm-5.3-flash for memories") instead of editing ~/.hermes/.env and
     # restarting. Persists to ~/.totalreclaw/settings.json; read per turn.
-    ctx.register_tool(
+    register_tool(
         name="totalreclaw_set_extraction_model",
         toolset="totalreclaw",
         schema=schemas.SET_EXTRACTION_MODEL,
@@ -132,7 +137,7 @@ def register(ctx):
     # surface that could leak the phrase.
     #
     # Agents route to `totalreclaw_pair` instead; see registration below.
-    ctx.register_tool(
+    register_tool(
         name="totalreclaw_pair",
         toolset="totalreclaw",
         schema=pair_tool.PAIR_SCHEMA,
@@ -156,7 +161,7 @@ def register(ctx):
     # against itself, never against plugin.yaml.
     # See ``python/tests/test_hermes_plugin_manifest_parity.py`` for the
     # regression shield that pins the two lists to each other.
-    ctx.register_tool(
+    register_tool(
         name="totalreclaw_pin",
         toolset="totalreclaw",
         schema=schemas.PIN,
@@ -164,7 +169,7 @@ def register(ctx):
         is_async=True,
         description=schemas.PIN["description"],
     )
-    ctx.register_tool(
+    register_tool(
         name="totalreclaw_unpin",
         toolset="totalreclaw",
         schema=schemas.UNPIN,
@@ -178,7 +183,7 @@ def register(ctx):
     # fact id surface the new type/scope to either side after subgraph
     # confirmation. ``pin_status`` is preserved across the rewrite (issue
     # #117 / TS PR #114).
-    ctx.register_tool(
+    register_tool(
         name="totalreclaw_retype",
         toolset="totalreclaw",
         schema=schemas.RETYPE,
@@ -186,7 +191,7 @@ def register(ctx):
         is_async=True,
         description=schemas.RETYPE["description"],
     )
-    ctx.register_tool(
+    register_tool(
         name="totalreclaw_set_scope",
         toolset="totalreclaw",
         schema=schemas.SET_SCOPE,
@@ -194,7 +199,7 @@ def register(ctx):
         is_async=True,
         description=schemas.SET_SCOPE["description"],
     )
-    ctx.register_tool(
+    register_tool(
         name="totalreclaw_import_from",
         toolset="totalreclaw",
         schema=schemas.IMPORT_FROM,
@@ -202,7 +207,7 @@ def register(ctx):
         is_async=True,
         description="Import memories from other AI tools",
     )
-    ctx.register_tool(
+    register_tool(
         name="totalreclaw_import_batch",
         toolset="totalreclaw",
         schema=schemas.IMPORT_BATCH,
@@ -210,7 +215,7 @@ def register(ctx):
         is_async=True,
         description="Process one batch of a large import",
     )
-    ctx.register_tool(
+    register_tool(
         name="totalreclaw_import_status",
         toolset="totalreclaw",
         schema=schemas.IMPORT_STATUS,
@@ -218,7 +223,7 @@ def register(ctx):
         is_async=True,
         description="Check background import progress",
     )
-    ctx.register_tool(
+    register_tool(
         name="totalreclaw_import_abort",
         toolset="totalreclaw",
         schema=schemas.IMPORT_ABORT,
@@ -227,7 +232,7 @@ def register(ctx):
         description="Cancel a running background import",
     )
     # v2.1.0 Phase A parity additions — Stripe checkout + explicit debrief.
-    ctx.register_tool(
+    register_tool(
         name="totalreclaw_upgrade",
         toolset="totalreclaw",
         schema=schemas.UPGRADE,
@@ -239,7 +244,7 @@ def register(ctx):
     # shipped in 2.4.5rc10 but were never registered here (internal#412:
     # rc10 S5 re-QA found the tool absent from the live manifest, so the
     # agent could not invoke it regardless of prompt steering).
-    ctx.register_tool(
+    register_tool(
         name="totalreclaw_top_up",
         toolset="totalreclaw",
         schema=schemas.TOPUP,
@@ -247,7 +252,7 @@ def register(ctx):
         is_async=True,
         description=schemas.TOPUP["description"],
     )
-    ctx.register_tool(
+    register_tool(
         name="totalreclaw_debrief",
         toolset="totalreclaw",
         schema=schemas.DEBRIEF,
@@ -263,7 +268,7 @@ def register(ctx):
         from totalreclaw import __version__ as _pkg_version
         from .qa_bug_report import is_rc_build, report_qa_bug, SCHEMA as QA_BUG_SCHEMA
         if is_rc_build(_pkg_version):
-            ctx.register_tool(
+            register_tool(
                 name="totalreclaw_report_qa_bug",
                 toolset="totalreclaw",
                 schema=QA_BUG_SCHEMA,
