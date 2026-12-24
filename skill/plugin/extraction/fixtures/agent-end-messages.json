@@ -1,10 +1,10 @@
 {
- "note": "Messages of event.messages at agent_end, captured on real gateways with a fake model and chat service; the text is made up.",
+ "note": "Messages of event.messages at agent_end, captured on real gateways with a fake model and chat service; the text is made up. Each message of the host has a numeric \"timestamp\" in ms (checked live on 2026.6.11 and 2026.12.18); the values here are made up.",
  "hosts": {
   "2026.6.11": [
    [
     {
-     "role": "user",
+     "role": "user", "timestamp": 1798000001000,
      "content": [
       {
        "type": "text",
@@ -13,7 +13,7 @@
      ]
     },
     {
-     "role": "assistant",
+     "role": "assistant", "timestamp": 1798000002000,
      "content": [
       {
        "type": "text",
@@ -24,7 +24,7 @@
    ],
    [
     {
-     "role": "user",
+     "role": "user", "timestamp": 1798000003000,
      "content": [
       {
        "type": "text",
@@ -33,7 +33,7 @@
      ]
     },
     {
-     "role": "assistant",
+     "role": "assistant", "timestamp": 1798000004000,
      "content": [
       {
        "type": "text",
@@ -42,7 +42,7 @@
      ]
     },
     {
-     "role": "user",
+     "role": "user", "timestamp": 1798000005000,
      "content": [
       {
        "type": "text",
@@ -51,7 +51,7 @@
      ]
     },
     {
-     "role": "assistant",
+     "role": "assistant", "timestamp": 1798000006000,
      "content": [
       {
        "type": "text",
@@ -62,7 +62,7 @@
    ],
    [
     {
-     "role": "user",
+     "role": "user", "timestamp": 1798000007000,
      "content": [
       {
        "type": "text",
@@ -71,7 +71,7 @@
      ]
     },
     {
-     "role": "assistant",
+     "role": "assistant", "timestamp": 1798000008000,
      "content": [
       {
        "type": "text",
@@ -80,7 +80,7 @@
      ]
     },
     {
-     "role": "user",
+     "role": "user", "timestamp": 1798000009000,
      "content": [
       {
        "type": "text",
@@ -89,7 +89,7 @@
      ]
     },
     {
-     "role": "assistant",
+     "role": "assistant", "timestamp": 1798000010000,
      "content": [
       {
        "type": "text",
@@ -98,7 +98,7 @@
      ]
     },
     {
-     "role": "user",
+     "role": "user", "timestamp": 1798000011000,
      "content": [
       {
        "type": "text",
@@ -107,7 +107,7 @@
      ]
     },
     {
-     "role": "assistant",
+     "role": "assistant", "timestamp": 1798000012000,
      "content": [
       {
        "type": "text",
@@ -120,7 +120,7 @@
   "2026.12.18": [
    [
     {
-     "role": "user",
+     "role": "user", "timestamp": 1798000013000,
      "content": [
       {
        "type": "text",
@@ -129,7 +129,7 @@
      ]
     },
     {
-     "role": "assistant",
+     "role": "assistant", "timestamp": 1798000014000,
      "content": [
       {
        "type": "text",
@@ -140,7 +140,7 @@
    ],
    [
     {
-     "role": "user",
+     "role": "user", "timestamp": 1798000015000,
      "content": [
       {
        "type": "text",
@@ -149,7 +149,7 @@
      ]
     },
     {
-     "role": "assistant",
+     "role": "assistant", "timestamp": 1798000016000,
      "content": [
       {
        "type": "text",
@@ -158,7 +158,7 @@
      ]
     },
     {
-     "role": "user",
+     "role": "user", "timestamp": 1798000017000,
      "content": [
       {
        "type": "text",
@@ -167,7 +167,7 @@
      ]
     },
     {
-     "role": "assistant",
+     "role": "assistant", "timestamp": 1798000018000,
      "content": [
       {
        "type": "text",
@@ -178,7 +178,7 @@
    ],
    [
     {
-     "role": "user",
+     "role": "user", "timestamp": 1798000019000,
      "content": [
       {
        "type": "text",
@@ -187,7 +187,7 @@
      ]
     },
     {
-     "role": "assistant",
+     "role": "assistant", "timestamp": 1798000020000,
      "content": [
       {
        "type": "text",
@@ -196,7 +196,7 @@
      ]
     },
     {
-     "role": "user",
+     "role": "user", "timestamp": 1798000021000,
      "content": [
       {
        "type": "text",
@@ -205,7 +205,7 @@
      ]
     },
     {
-     "role": "assistant",
+     "role": "assistant", "timestamp": 1798000022000,
      "content": [
       {
        "type": "text",
@@ -214,7 +214,7 @@
      ]
     },
     {
-     "role": "user",
+     "role": "user", "timestamp": 1798000023000,
      "content": [
       {
        "type": "text",
@@ -223,7 +223,7 @@
      ]
     },
     {
-     "role": "assistant",
+     "role": "assistant", "timestamp": 1798000024000,
      "content": [
       {
        "type": "text",
