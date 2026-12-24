@@ -87,7 +87,7 @@ export function withLimit(run: Run, limitMs: number = RUN_LIMIT.ms, keep: (write
  * that exceeds the limit counts as failed. The run after it first waits for a
  * write that it left under way.
  */
-export function createSessionGate(onQueuedError?: (err: unknown) => void, limitMs?: number) {
+export function createSessionGate(onQueuedError?: (err: unknown) => void, limitMs?: number, onLimit?: (key: string) => void) {
   const running = new Map<string, Run | undefined>();
   const waiters = new Map<string, Array<() => void>>();
   const writes = new Map<string, Write>();
@@ -106,7 +106,10 @@ export function createSessionGate(onQueuedError?: (err: unknown) => void, limitM
     },
     limitMs ?? RUN_LIMIT.ms,
     (write) => { if (write) writes.set(key, write); else writes.delete(key); },
-  );
+  ).catch((err) => {
+    if ((err as Error).name === 'ExtractionRunLimit') onLimit?.(key);
+    throw err;
+  });
   const gate = async (key: string, run: Run): Promise<boolean> => {
     if (running.has(key)) {
       running.set(key, run);
@@ -453,7 +456,7 @@ export function createSessionMarks(toText: (message: unknown) => unknown, log?: 
  * cycles later (1, 2, 4, 8).
  */
 export function createFailureCounter() {
-  const failures = new Map<string, { tries: number; wait: number }>();
+  const failures = new Map<string, { tries: number; wait: number; at: number }>();
   return {
     /** One cycle is due: false while it is still waiting. */
     ready(key: string): boolean {
@@ -465,11 +468,13 @@ export function createFailureCounter() {
     /** Returns the failures in a row, this one included. */
     failed(key: string): number {
       const tries = (failures.get(key)?.tries ?? 0) + 1;
-      remember(failures, key, { tries, wait: 2 ** (tries - 1) - 1 });
+      remember(failures, key, { tries, wait: 2 ** (tries - 1) - 1, at: Date.now() });
       return tries;
     },
     clear(key: string): void {
       failures.delete(key);
     },
+    /** Some session's last cycle failed within the hour. One that never comes back says nothing after that. */
+    any: (): boolean => [...failures.values()].some((f) => Date.now() - f.at < 60 * 60 * 1000),
   };
 }

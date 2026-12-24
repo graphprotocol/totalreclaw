@@ -353,6 +353,117 @@ describe('trajectory-poller (ported from skill/plugin)', () => {
       });
     }
 
+    // While the plugin's agent_end hook captures, the reader stands aside.
+    {
+      const home = path.join(TMP, 'home-hooked');
+      const stateDir = path.join(home, '.totalreclaw');
+      const marker = path.join(stateDir, 'extract-hook.active');
+      writeTrajectoryFile(home, 'sess-old', [['before', 'a']]);
+      const seen: string[] = [];
+      await withPoller(home, {
+        getExtractInterval: () => 1,
+        runExtraction: async (messages) => { seen.push(...messages.filter((m) => m.role === 'user').map((m) => m.content)); return []; },
+      }, async (h) => {
+        await h.pollOnce();
+        seen.length = 0;
+        const file = path.join(home, '.openclaw', 'agents', 'main', 'sessions', 'sess-old.trajectory.jsonl');
+        const say = (text: string) => fs.appendFileSync(file,
+          `${JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'prompt.submitted', data: { prompt: text } })}\n${JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type: 'model.completed', data: { assistantTexts: ['ok'] } })}\n`);
+        fs.mkdirSync(stateDir, { recursive: true });
+        fs.writeFileSync(marker, '');
+        say('by hook');
+        await h.pollOnce();
+        assertEq(seen, [], 'hook marker fresh: no model call');
+        fs.writeFileSync(marker, 'hold');
+        say('held');
+        await h.pollOnce();
+        assertEq(seen, [], 'hook holds: no model call');
+        fs.writeFileSync(marker, '');
+        await h.pollOnce();
+        const past = new Date(Date.now() - 60 * 60 * 1000);
+        fs.utimesSync(marker, past, past);
+        say('after hook');
+        await h.pollOnce();
+        assertEq(seen, ['after hook'], 'hook marker old: read from where the reader stood aside');
+      });
+    }
+
+    // Facts that waited when the server stopped: only their window is read again;
+    // what the hook has had since is not.
+    {
+      const home = path.join(TMP, 'home-hooked-waiting');
+      const stateDir = path.join(home, '.totalreclaw');
+      const file = writeTrajectoryFile(home, 'sess-wait', [['waited', 'a']]);
+      const end = fs.statSync(file).size;
+      const line = (type: string, data: unknown) => `${JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type, data })}\n`;
+      fs.appendFileSync(file, line('prompt.submitted', { prompt: 'by hook' }) + line('model.completed', { assistantTexts: ['ok'] }));
+      const stateFile = path.join(stateDir, 'extract-state.json');
+      saveState(stateFile, { [file]: { offset: 0, turnsAccum: 0, waiting: { since: Date.now(), end, count: 1 } } }, silentLogger);
+      fs.writeFileSync(path.join(stateDir, 'extract-hook.active'), '');
+      const seen: string[] = [];
+      await withPoller(home, {
+        getExtractInterval: () => 1,
+        runExtraction: async (messages) => { seen.push(...messages.filter((m) => m.role === 'user').map((m) => m.content)); return []; },
+      }, async (h) => {
+        await h.pollOnce();
+        await h.pollOnce();
+        assertEq(seen, ['waited'], 'after a restart: the waiting window only, then the hook has the rest');
+      });
+    }
+
+    // Turns behind an old hold: a short chat is read too.
+    {
+      const home = path.join(TMP, 'home-hooked-left');
+      writeTrajectoryFile(home, 'sess-left', [['one short', 'a']]);
+      fs.writeFileSync(path.join(home, '.totalreclaw', 'extract-hook.active'), 'left');
+      const seen: string[] = [];
+      await withPoller(home, {
+        getExtractInterval: () => 3,
+        runExtraction: async (messages) => { seen.push(...messages.filter((m) => m.role === 'user').map((m) => m.content)); return []; },
+      }, async (h) => {
+        await h.pollOnce();
+        assertEq(seen, ['one short'], 'marker left: read below the threshold');
+      });
+    }
+
+    // A chat that waits for a model does not count as read because the hook captures.
+    for (const [name, without] of [
+      ['home-hooked-no-model', { hasModel: () => false }],
+      ['home-hooked-agent-off', { agentOff: () => true }],
+    ] as const) {
+      const home = path.join(TMP, name);
+      const file = writeTrajectoryFile(home, name, [['waits', 'a']]);
+      const stateFile = path.join(home, '.totalreclaw', 'extract-state.json');
+      fs.writeFileSync(path.join(home, '.totalreclaw', 'extract-hook.active'), '');
+      await withPoller(home, without, async (h) => {
+        await h.pollOnce();
+        assertEq(loadState(stateFile, silentLogger)[file]?.offset, 0, `${name}: the position stays`);
+      });
+    }
+
+    // The hook starts while the reader's model call runs: nothing of that window is stored.
+    {
+      const home = path.join(TMP, 'home-hooked-late');
+      const stateDir = path.join(home, '.totalreclaw');
+      writeTrajectoryFile(home, 'sess-late', [['before', 'a']]);
+      let hooks = false;
+      await withPoller(home, {
+        getExtractInterval: () => 1,
+        runExtraction: async () => {
+          if (hooks) fs.writeFileSync(path.join(stateDir, 'extract-hook.active'), '');
+          return [{ text: 'a fact', importance: 8 } as ExtractedFactLike];
+        },
+      }, async (h, calls) => {
+        await h.pollOnce();
+        const file = path.join(home, '.openclaw', 'agents', 'main', 'sessions', 'sess-late.trajectory.jsonl');
+        fs.appendFileSync(file, `${JSON.stringify({ type: 'prompt.submitted', data: { prompt: 'new' } })}\n${JSON.stringify({ type: 'model.completed', data: { assistantTexts: ['ok'] } })}\n`);
+        hooks = true;
+        const stored = calls.persisted;
+        await h.pollOnce();
+        assertEq(calls.persisted, stored, 'marker appeared during the model call: nothing stored');
+      });
+    }
+
     // 5b. Threshold met (2 turns, interval=2) -> extraction + persist fire.
     {
       const home = path.join(TMP, 'home-fire');

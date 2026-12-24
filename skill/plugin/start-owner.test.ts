@@ -125,6 +125,8 @@ const history = [
 ];
 await hooks.get('agent_end')!({ messages: [...history], success: true }, session);
 assert(prompts.length === 0, 'automatic extraction does not read the turn');
+// The other readers must not move past a turn that the hook only holds (#929).
+assert(fs.readFileSync(path.join(dir, 'extract-hook.active'), 'utf8') === 'read', 'the hook says that it cannot store');
 await hooks.get('before_compaction')!({ messages: [...history] }, session);
 await hooks.get('before_reset')!({ messages: [...history] }, { sessionKey: 'agent:main:test:direct:two' });
 assert(prompts.length === 0, 'compaction and reset do not read it either');

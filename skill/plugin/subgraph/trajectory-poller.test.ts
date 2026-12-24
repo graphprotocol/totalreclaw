@@ -31,6 +31,7 @@ import {
   type ExtractedFactLike,
   type PollerState,
 } from './trajectory-poller.js';
+import { hookSays } from '../forget/capture-state.js';
 import { captureLock, lockPathFor } from '../forget/capture-state.js';
 
 let passed = 0;
@@ -484,6 +485,18 @@ async function runTests(): Promise<void> {
   }
 
 
+  // The hook does not read an agent without a model either: its chat is not counted as read.
+  {
+    const home = path.join(TMP, 'home-agent-off-hooked');
+    const file = writeTrajectoryFile(home, 'sess-agent-off-hooked', [['user 1', 'a']]);
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf-8').replace(/"type"/g, '"sessionKey":"agent:other:main","type"'));
+    const stateFile = path.join(home, '.totalreclaw', 'extract-state.json');
+    await withPoller(home, { agentOff: () => true, hookCaptures: () => true }, async (h) => {
+      await h.pollOnce();
+      assertEq(loadState(stateFile, silentLogger)[file]?.offset, 0, 'agent off beside the hook: the position stays');
+    });
+  }
+
   // What was said while the poller did not read stays out; a restart loses nothing.
   {
     const turn = (t: string) =>
@@ -870,6 +883,133 @@ async function runTests(): Promise<void> {
       hook = false;
       await h.pollOnce();
       assertEq(seen, [], 'hook captures: the poller reads nothing of it, also not later');
+    });
+  }
+
+  // The hook's marker stays fresh also while another program holds the lock.
+  {
+    const home = path.join(TMP, 'home-hook-mark');
+    const stateDir = path.join(home, '.totalreclaw');
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.writeFileSync(path.join(stateDir, 'extract-state.lock'), JSON.stringify({ pid: process.pid, token: 'other', since: 0 }));
+    let hook = false;
+    await withPoller(home, { hookCaptures: () => hook, hookSay: (stuck) => hookSays(path.join(stateDir, 'extract-state.json')).say(stuck) }, async (h) => {
+      await h.pollOnce();
+      assertEq(fs.existsSync(path.join(stateDir, 'extract-hook.active')), false, 'no hook: no marker');
+      hook = true;
+      await h.pollOnce();
+      assertEq(fs.existsSync(path.join(stateDir, 'extract-hook.active')), true, 'hook captures: marker without the lock');
+    });
+  }
+
+  // The hook cannot store: nobody moves the positions, and the turns are read later.
+  {
+    const home = path.join(TMP, 'home-hold');
+    const file = writeTrajectoryFile(home, 'sess-hold', [['before', 'a']]);
+    let stuck = false;
+    const seen: string[] = [];
+    const holding = hookSays(path.join(home, '.totalreclaw', 'extract-state.json'));
+    await withPoller(home, {
+      hookCaptures: () => !stuck,
+      hookHolds: () => stuck,
+      hookSay: (now) => holding.say(now),
+      getExtractInterval: () => 1,
+      runExtraction: async (messages) => { seen.push(...messages.filter((m) => m.role === 'user').map((m) => m.content)); return []; },
+    }, async (h) => {
+      await h.pollOnce();
+      stuck = true;
+      await tick();
+      fs.appendFileSync(file, `${JSON.stringify({ sessionKey: 'agent:main:main', type: 'prompt.submitted', data: { prompt: 'held' } })}\n${JSON.stringify({ sessionKey: 'agent:main:main', type: 'model.completed', data: { assistantTexts: ['a'] } })}\n`);
+      await h.pollOnce();
+      assertEq(fs.readFileSync(path.join(home, '.totalreclaw', 'extract-hook.active'), 'utf8'), 'hold', 'the marker says hold');
+      // A restart: the new run has not heard from the hook yet.
+      stuck = false;
+    });
+    await withPoller(home, {
+      getExtractInterval: () => 1,
+      runExtraction: async (messages) => { seen.push(...messages.filter((m) => m.role === 'user').map((m) => m.content)); return []; },
+    }, async (h) => { await h.pollOnce(); });
+    assertEq(seen, ['held'], 'what was held is read after the restart');
+  }
+
+  // An old hold ends once the poller has read the backlog; then the hook takes the turns again.
+  {
+    const home = path.join(TMP, 'home-catch-up');
+    const file = writeTrajectoryFile(home, 'sess-catch', [['before', 'a']]);
+    const stateFile = path.join(home, '.totalreclaw', 'extract-state.json');
+    const say = (text: string) => fs.appendFileSync(file, ['prompt.submitted', 'model.completed'].map((type) =>
+      `${JSON.stringify({ sessionKey: 'agent:main:main', type, data: { prompt: text, assistantTexts: ['a'] } })}\n`).join(''));
+    hookSays(stateFile).say(true);
+    const word = hookSays(stateFile);
+    const seen: string[] = [];
+    await withPoller(home, {
+      hookCaptures: () => word.moves(),
+      hookCaughtUp: () => word.caughtUp(),
+      hookSay: (stuck) => word.say(stuck),
+      getExtractInterval: () => 1,
+      runExtraction: async (messages) => { seen.push(...messages.filter((m) => m.role === 'user').map((m) => m.content)); return []; },
+    }, async (h) => {
+      await h.pollOnce();
+      await tick();
+      say('backlog');
+      await h.pollOnce();
+      assertEq(word.moves(), false, 'still catching up');
+      await h.pollOnce();
+      assertEq(word.moves(), true, 'caught up: the hold is over');
+      word.say(false);
+      seen.length = 0;
+      for (let i = 0; i < 10; i++) say(`later ${i}`);
+      await h.pollOnce();
+      assertEq(seen, [], 'the hook has the later turns: the poller does not read them');
+    });
+  }
+
+  // Behind an old hold a short chat is read too: else it would count as caught up.
+  {
+    const home = path.join(TMP, 'home-catch-up-short');
+    writeTrajectoryFile(home, 'sess-short', [['held in a short chat', 'a']]);
+    const stateFile = path.join(home, '.totalreclaw', 'extract-state.json');
+    hookSays(stateFile).say(true);
+    const word = hookSays(stateFile);
+    const seen: string[] = [];
+    await withPoller(home, {
+      hookCaptures: () => word.moves(),
+      hookLeft: () => !word.moves(),
+      hookCaughtUp: () => word.caughtUp(),
+      hookSay: (stuck) => word.say(stuck),
+      getExtractInterval: () => 3,
+      runExtraction: async (messages) => { seen.push(...messages.filter((m) => m.role === 'user').map((m) => m.content)); return []; },
+    }, async (h) => {
+      await h.pollOnce();
+      assertEq(seen, ['held in a short chat'], 'turns behind a hold are read below the threshold');
+      assertEq(word.moves(), false, 'and it is not caught up before that');
+    });
+  }
+
+  // The same wired as index.ts wires it: polls come before the first agent_end of a run.
+  {
+    const home = path.join(TMP, 'home-catch-up-before-hook');
+    writeTrajectoryFile(home, 'sess-early', [['held before the restart', 'a']]);
+    const stateFile = path.join(home, '.totalreclaw', 'extract-state.json');
+    hookSays(stateFile).say(true);
+    const word = hookSays(stateFile);
+    let agentEndCaptures = false;
+    const seen: string[] = [];
+    await withPoller(home, {
+      hookCaptures: () => agentEndCaptures && word.moves(),
+      hookLeft: () => agentEndCaptures && !word.moves(),
+      hookCaughtUp: () => { if (agentEndCaptures) word.caughtUp(); },
+      hookSay: (stuck) => word.say(stuck),
+      getExtractInterval: () => 3,
+      runExtraction: async (messages) => { seen.push(...messages.filter((m) => m.role === 'user').map((m) => m.content)); return []; },
+    }, async (h) => {
+      await h.pollOnce();
+      await tick();
+      await h.pollOnce();
+      assertEq(word.moves(), false, 'no agent_end yet: a short chat passed over is not caught up');
+      agentEndCaptures = true;
+      await h.pollOnce();
+      assertEq(seen, ['held before the restart'], 'after the first agent_end the short chat is read');
     });
   }
 

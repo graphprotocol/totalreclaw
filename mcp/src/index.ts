@@ -2709,10 +2709,27 @@ function sessionFilesNotice(): { session_files: 'none' | 'old'; reason: string }
   };
 }
 
+/** Captured facts that could not be written yet: the reader drops them after 24 hours. */
+function waitingNotice(stateFile: string): string | null {
+  const { HELD_MAX_MS } = require('./trajectory-poller.js') as typeof import('./trajectory-poller.js');
+  let waiting: Array<{ since: number; count: number }>;
+  try {
+    const marks = JSON.parse(fs.readFileSync(stateFile, 'utf-8')) as Record<string, { waiting?: { since: number; count: number } }>;
+    waiting = Object.values(marks).flatMap((mark) => (mark?.waiting ? [mark.waiting] : []));
+  } catch {
+    return null;
+  }
+  if (waiting.length === 0) return null;
+  const count = waiting.reduce((sum, w) => sum + w.count, 0);
+  const until = new Date(Math.min(...waiting.map((w) => w.since)) + HELD_MAX_MS).toISOString();
+  return `${count} captured memories wait to be written (a used-up monthly allowance is one cause). The first of them are dropped if not written by ${until}.`;
+}
+
 /** The capture reads OpenClaw chats, in managed mode only. Without OpenClaw there is nothing to say. */
 function withCaptureNotice(result: ToolResponse): ToolResponse {
   if (!subgraphState || !captureState || !fs.existsSync(path.join(os.homedir(), '.openclaw', 'agents'))) return result;
   const state = sessionFilesNotice() ?? captureState();
+  const { hookMarker } = require('./capture/capture-state.js') as typeof import('./capture/capture-state.js');
   const gate = require('./capture/chat-gate.js') as typeof import('./capture/chat-gate.js');
   const dir = path.join(os.homedir(), '.totalreclaw');
   const skipped = gate.skippedGroups(dir);
@@ -2723,7 +2740,12 @@ function withCaptureNotice(result: ToolResponse): ToolResponse {
       ? 'Scheduled jobs, heartbeats and turns that name no source are not saved. To allow them, the owner runs ' +
         '`npx @totalreclaw/mcp-server groups allow jobs` in their own terminal.'
       : null;
-  if (state === null && skipped.length === 0 && notSaved === null) return result;
+  const held =
+    hookMarker() === 'hold'
+      ? 'The OpenClaw plugin cannot store right now (the monthly allowance is used up), so nothing is captured from OpenClaw chats until it can.'
+      : null;
+  const why = [notSaved, held, waitingNotice(path.join(dir, 'extract-state.json'))].filter(Boolean).join(' ') || null;
+  if (state === null && skipped.length === 0 && why === null) return result;
   let parsed: Record<string, unknown>;
   try {
     parsed = JSON.parse(result.content[0].text) as Record<string, unknown>;
@@ -2743,9 +2765,9 @@ function withCaptureNotice(result: ToolResponse): ToolResponse {
             : `on. Last failure: ${state.last_failure}`;
     parsed.formatted += `\nAutomatic capture of OpenClaw chats: ${said}`;
   }
-  if (notSaved !== null) {
-    parsed.automatic_capture = { ...(state ?? { enabled: true }), not_saved: notSaved };
-    if (typeof parsed.formatted === 'string') parsed.formatted += `\n${notSaved}`;
+  if (why !== null) {
+    parsed.automatic_capture = { ...(state ?? { enabled: true }), not_saved: why };
+    if (typeof parsed.formatted === 'string') parsed.formatted += `\n${why}`;
   }
   if (skipped.length > 0) {
     // As the owner's list prints them: the files can hold what another program wrote.
