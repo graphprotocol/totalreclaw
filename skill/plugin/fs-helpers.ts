@@ -30,6 +30,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { envHomeDir } from './entry.js';
+import { KEYCHAIN_MARKER_PREFIX } from './keychain-marker.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -331,6 +332,12 @@ export function isOtherCredentialsFile(credentialsPath: string, phrase: string):
   return !creds.userId && hasExistingAccount(credentialsPath);
 }
 
+/** True for a keychain marker that names the key address `eoa`. */
+export function isMarkerOf(creds: CredentialsFile | null, eoa: string): boolean {
+  const value = creds?.mnemonic || creds?.recovery_phrase;
+  return !!eoa && typeof value === 'string' && value.trim().toLowerCase() === `${KEYCHAIN_MARKER_PREFIX}${eoa}`.toLowerCase();
+}
+
 /** The saved Smart Account address, when it was saved for the key address `eoa`. */
 export function savedScopeAddress(credentialsPath: string, eoa: string): string | null {
   const creds = loadCredentialsJson(credentialsPath);
@@ -397,8 +404,8 @@ export function discardReplaceCopy(credentialsPath: string, copyPath: string | n
 }
 
 /**
- * Delete `credentials.json` if it exists. Used by `forceReinitialization`
- * to clear stale salt/userId before a fresh registration. Returns `true`
+ * Delete `credentials.json` if it exists, to clear stale salt/userId before a
+ * fresh registration. Returns `true`
  * if a file was deleted, `false` if no file existed or the delete failed.
  * The caller is expected to log warn on `false` when appropriate.
  */

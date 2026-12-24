@@ -50,7 +50,7 @@ import {
  *     pre-tool hook. Returns null when the source has no usable creds.
  *   - `save()` persists a freshly-generated or updated `CredentialsFile`.
  *     Returns `false` for read-only providers (caller logs a warn).
- *   - `clear()` deletes the credentials (used by `forceReinitialization`).
+ *   - `clear()` deletes the credentials.
  *     Returns `false` for read-only providers.
  *
  * `mode` is exposed so callers can branch UI / warnings — e.g. the

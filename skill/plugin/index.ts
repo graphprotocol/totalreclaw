@@ -206,10 +206,10 @@ import {
   loadCredentialsJson,
   writeCredentialsJson,
   isOtherCredentialsFile,
+  isMarkerOf,
   savedScopeAddress,
   saveScopeAddress,
   type CredentialsFile,
-  deleteCredentialsFile,
   isRunningInDocker,
   resolveOnboardingState,
   writeOnboardingState,
@@ -355,6 +355,8 @@ const UNREACHABLE = 'The memory service cannot be reached now';
 const UNREACHABLE_WRITE = `${UNREACHABLE}, so nothing was saved or changed`;
 let ownerLookup: Promise<void> | null = null;
 let ownerLookupAt = 0;
+/** The gateway found an interrupted import while there was no address. */
+let importWaits = false;
 
 /** True while the managed service is set up but there is no address yet. */
 function memoryUnreachable(): boolean {
@@ -383,13 +385,24 @@ async function resolveOwner(logger: OpenClawPluginApi['logger']): Promise<void> 
     if (Date.now() - ownerLookupAt < OWNER_RETRY_MS) return;
     ownerLookupAt = Date.now();
     const config = getSubgraphConfig();
-    const lookup: Promise<void> = deriveSmartAccountAddress(config.mnemonic, config.chainId)
+    // The time limit is in the shared lookup, so that it always ends.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const limit = new Promise<never>((_, fail) => {
+      timer = setTimeout(() => fail(new Error('no answer in time')), OWNER_WAIT_MS);
+    });
+    const lookup: Promise<void> = Promise.race([deriveSmartAccountAddress(config.mnemonic, config.chainId), limit])
       .then(
         (address) => {
           if (ownerLookup !== lookup) return; // reset meanwhile
           subgraphOwner = address;
           if (!credentialsFileLeft) saveScopeAddress(CREDENTIALS_PATH, config.mnemonic, eoaOf(config.mnemonic), address);
           logger.info(`Subgraph owner (Smart Account): ${address}`);
+          if (importWaits) {
+            importWaits = false;
+            void resumeInterruptedImport(logger).catch((err: unknown) => {
+              logger.warn(`Import auto-resume failed: ${failureLabel(err)}`);
+            });
+          }
         },
         (err) => {
           const msg = err instanceof Error ? err.message : String(err);
@@ -397,13 +410,12 @@ async function resolveOwner(logger: OpenClawPluginApi['logger']): Promise<void> 
         },
       )
       .finally(() => {
+        clearTimeout(timer);
         if (ownerLookup === lookup) ownerLookup = null;
       });
     ownerLookup = lookup;
   }
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  await Promise.race([ownerLookup, new Promise<void>((done) => { timer = setTimeout(done, OWNER_WAIT_MS); })]);
-  clearTimeout(timer);
+  await ownerLookup;
 }
 
 // LSH hasher — lazily initialized on first use (needs credentials + embedding dims)
@@ -897,7 +909,9 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
 
   const creds = loadCredentialsJson(CREDENTIALS_PATH);
   credentialsFileLeft = isOtherCredentialsFile(CREDENTIALS_PATH, masterPassword);
-  if (credentialsFileLeft) {
+  // A keychain marker of this phrase: the file stays, its user id is this account's.
+  const ownMarker = credentialsFileLeft && isMarkerOf(creds, eoaOf(masterPassword));
+  if (credentialsFileLeft && !ownMarker) {
     logger.warn(
       'TotalReclaw: credentials.json holds another account or an unknown format. It is left as it is; ' +
         'TOTALRECLAW_RECOVERY_PHRASE is used in memory only.',
@@ -1069,7 +1083,11 @@ function failImportUnlessRunning(importId: string, reason: string): void {
 async function resumeInterruptedImport(logger: OpenClawPluginApi['logger']): Promise<void> {
   if (readMostRecentActiveImport()?.status !== 'running') return;
   await ensureInitialized(logger);
-  if (needsSetup || memoryUnreachable()) return;
+  if (needsSetup) return;
+  if (memoryUnreachable()) {
+    importWaits = true;
+    return;
+  }
 
   // 1h freshness auto-resume: if a previous session left an import in running
   // state and last_updated is < 1h ago, re-spawn the background task.
@@ -1192,59 +1210,6 @@ async function attemptHotReload(logger: OpenClawPluginApi['logger']): Promise<vo
     logger.warn(`Hot-reload from credentials.json failed: ${msg}`);
     // Leave needsSetup as true — user will see the setup prompt.
   }
-}
-
-/**
- * Force re-initialization with a specific mnemonic.
- *
- * LEGACY (Phase 3.2): the only caller was the `totalreclaw_setup` agent
- * tool, which was retired because accepting a recovery phrase via an agent
- * tool violated phrase-safety (the phrase must never enter an LLM context).
- * The function currently has NO callers; it is retained because the
- * credential-rotation invariant documented below still describes a real
- * trap for any future credential-rotating surface, and removing the body
- * would lose that institutional knowledge. Safe to delete once confirmed
- * unused across the whole plugin tree.
- *
- * Clears stale credentials from disk so that `initialize()` treats this as
- * a fresh registration and persists the NEW mnemonic + freshly derived
- * salt/userId.
- *
- * Without clearing credentials.json first, `initialize()` would load the
- * OLD salt and userId, derive keys from (new mnemonic + old salt), skip
- * writing credentials (because existingUserId is set), and the new
- * mnemonic would never be persisted — a critical data-loss bug.
- */
-async function forceReinitialization(mnemonic: string, logger: OpenClawPluginApi['logger']): Promise<void> {
-  // Set the runtime override so CONFIG.recoveryPhrase returns this mnemonic.
-  setRecoveryPhraseOverride(mnemonic);
-
-  // CRITICAL: Remove stale credentials so initialize() does a fresh
-  // registration with a new salt. If we leave the old file, initialize()
-  // loads the old salt + userId and never writes the new mnemonic.
-  if (deleteCredentialsFile(CREDENTIALS_PATH)) {
-    logger.info('Cleared stale credentials.json for fresh setup');
-  }
-
-  // Reset module state for a clean re-init.
-  needsSetup = false;
-  authKeyHex = null;
-  encryptionKey = null;
-  dedupKey = null;
-  userId = null;
-  subgraphOwner = null;
-  ownerLookup = null;
-  ownerLookupAt = 0;
-  apiClient = null;
-  lshHasher = null;
-  lshInitFailed = false;
-  masterPasswordCache = null;
-  saltCache = null;
-  firstRunAfterInit = true;
-
-  // Re-run initialization — will register fresh and persist new credentials.
-  initFailure = null;
-  await startInit(logger);
 }
 
 /**
@@ -4166,7 +4131,7 @@ const plugin = {
           if (memoryUnreachable()) {
             api.logger.warn(`Automatic recall: ${UNREACHABLE}`);
             dontKeep();
-            return undefined;
+            return { prependContext: 'TotalReclaw cannot reach the memory service now; do not say that there are no memories.' };
           }
 
           // Skip trivial or missing prompts.

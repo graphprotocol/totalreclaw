@@ -88,7 +88,9 @@ plugin.register({
   },
   pluginConfig: {},
   registerMemoryCapability: noop,
-  registerTool: (f: () => unknown) => factories.push(f),
+  // The command line session: a direct chat of the owner.
+  runtime: { agent: { session: { getSessionEntry: () => undefined } } },
+  registerTool: (f: (ctx: unknown) => unknown) => factories.push(() => f({ sessionKey: 'agent:main:main' })),
   registerService: (s: typeof service) => { service = s; },
   registerCommand: noop, registerHttpRoute: noop, registerCli: noop,
   on: (name: string, fn: Hook) => { hooks.set(name, fn); },
@@ -117,7 +119,7 @@ for (const [name, params] of [
 }
 assert(addressCalls === 1, `one lookup, not one per tool call (${addressCalls})`);
 
-const session = { sessionKey: 'one' };
+const session = { sessionKey: 'agent:main:main' };
 const history = [
   { role: 'user', content: 'a1 is what I tell you now' },
   { role: 'assistant', content: 'Noted.' },
@@ -125,9 +127,10 @@ const history = [
 await hooks.get('agent_end')!({ messages: [...history], success: true }, session);
 assert(prompts.length === 0, 'automatic extraction does not read the turn');
 await hooks.get('before_compaction')!({ messages: [...history] }, session);
-await hooks.get('before_reset')!({ messages: [...history] }, { sessionKey: 'two' });
+await hooks.get('before_reset')!({ messages: [...history] }, { sessionKey: 'agent:main:test:direct:two' });
 assert(prompts.length === 0, 'compaction and reset do not read it either');
-await hooks.get('before_prompt_build')!({ prompt: 'what tea do I like to drink', messages: [] }, session);
+const told = JSON.stringify(await hooks.get('before_prompt_build')!({ prompt: 'what tea do I like to drink', messages: [] }, session));
+assert(told.includes('do not say that there are no memories'), `the model is told that memory cannot be reached (${told?.slice(0, 160)})`);
 
 // The reader of the session files leaves its mark where it is.
 const sessions = path.join(home, '.openclaw', 'agents', 'main', 'sessions');
@@ -155,8 +158,8 @@ const slow = await call('memory_search', { query: 'tea' });
 assert(slow.includes(UNREACHABLE) && realNow() - before < 15_000, `a hanging lookup is given up (${realNow() - before} ms)`);
 assert(addressCalls === 2, `tried again after the pause (${addressCalls})`);
 ahead += 31_000;
-await call('memory_search', { query: 'tea' });
-assert(addressCalls === 2, 'one lookup at a time');
+await Promise.all([call('memory_search', { query: 'tea' }), call('memory_search', { query: 'tea' })]);
+assert(addressCalls === 3, `a lookup that never answered does not block the next one, and two callers share it (${addressCalls})`);
 
 // --- A new process state, and the RPC comes back ---
 const { __resetForTesting } = await import('./index.js');
@@ -210,6 +213,28 @@ __resetForTesting();
 rpc = 'down';
 fs.writeFileSync(file, JSON.stringify({ ...bound, scope_address: '0x' + '0'.repeat(40) }));
 assert((await call('memory_search', { query: 'tea' })).includes(UNREACHABLE), 'a saved zero address is not used');
+
+// --- An interrupted import goes on when the address arrives ---
+const { writeImportState, readImportState } = await import('./import/import-state-manager.js');
+const now = new Date().toISOString();
+writeImportState({
+  import_id: 'imp-start', source: 'chatgpt', status: 'running', started_at: now, last_updated: now,
+  total_chunks: 1, total_messages: 1, batch_done: 0, batch_total: 1, facts_stored: 0, facts_extracted: 0,
+  dups_skipped: 0, errors: [], file_path: path.join(home, 'gone.json'), estimated_total_facts: 1,
+  estimated_minutes: 1, estimated_completion_iso: now,
+});
+__resetForTesting();
+fs.writeFileSync(file, JSON.stringify({ mnemonic: bound.mnemonic, userId: 'u-test' }));
+rpc = 'down';
+service!.start();
+await new Promise((r) => setTimeout(r, 1_000));
+assert(readImportState('imp-start')!.status === 'running', 'no address: the import waits');
+rpc = 'up';
+ahead += 31_000;
+await call('memory_search', { query: 'tea' });
+await new Promise((r) => setTimeout(r, 1_000));
+assert(readImportState('imp-start')!.status === 'failed', 'with the address it is taken up again (here: its file is gone)');
+service!.stop();
 
 console.log(`# ${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

@@ -33,6 +33,7 @@ const realNow = Date.now;
 let ahead = 0;
 Date.now = () => realNow() + ahead;
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+const salts: string[] = [];
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input);
   const body = init?.body ? JSON.parse(String(init.body)) : {};
@@ -40,6 +41,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return json({ jsonrpc: '2.0', id: 1, result: '0x' + '0'.repeat(24) + 'a1'.repeat(20) });
   }
   relay.push(`${url} ${init?.body ?? ''}`);
+  if (url.includes('/v1/register')) salts.push(String(body.salt));
   if (url.includes('/v1/billing/status')) return json({ tier: 'free', free_writes_used: 0, free_writes_limit: 250, chain_id: 100 });
   if (url.includes('/v1/register') && registerFails-- > 0) return json({}, 503);
   if (url.includes('/v1/register')) duringRegister?.();
@@ -69,9 +71,13 @@ plugin.register({
   config: { agents: { defaults: { model: {} } }, models: { providers: {} } },
   pluginConfig: {},
   registerMemoryCapability: noop,
-  registerTool: (f: () => unknown) => factories.push(f),
+  // The command line session: a direct chat of the owner.
+  runtime: { agent: { session: { getSessionEntry: () => undefined } } },
+  registerTool: (f: (ctx: unknown) => unknown) => factories.push(() => f({ sessionKey: 'agent:main:main' })),
   registerService: noop, registerCommand: noop, registerHttpRoute: noop, registerCli: noop,
-  on: (name: string, fn: Hook) => { hooks.set(name, fn); },
+  on: (name: string, fn: Hook) => {
+    hooks.set(name, (event, ctx) => fn(event, ctx ?? { sessionKey: 'agent:main:main' }));
+  },
 } as unknown as Parameters<typeof plugin.register>[0]);
 const searchTool = factories.map((f) => f() as Tool).find((t) => t.name === 'memory_search')!;
 
@@ -82,6 +88,7 @@ async function start(content: string | null): Promise<string> {
   if (content !== null) fs.writeFileSync(file, content, { mode: 0o600 });
   relay.length = 0;
   lines.length = 0;
+  salts.length = 0;
   return JSON.stringify(await searchTool.execute('c', { query: 'tea' }));
 }
 
@@ -110,6 +117,24 @@ await start(JSON.stringify({ mnemonic: VARIABLE, someOtherField: 'kept' }));
 const own = JSON.parse(fs.readFileSync(file, 'utf8'));
 assert(own.userId === 'u-new' && own.mnemonic === VARIABLE && own.someOtherField === 'kept', 'the same phrase: the user id is added, the rest stays');
 
+// A keychain marker names the key address of its phrase.
+const { accountAddress } = await import('./memory/forget-write-guard.js');
+for (const [whose, phrase] of [['this', VARIABLE], ['another', OTHER]] as const) {
+  const content = JSON.stringify({ mnemonic: `__keychain__:v1:${accountAddress(phrase)}`, userId: 'u-marker', salt });
+  await start(content);
+  assert(fs.readFileSync(file, 'utf8') === content, `a marker of ${whose} phrase: the file is left as it is`);
+  const used = lines.some((l) => l.includes('Authenticated as user u-marker'));
+  assert(used === (whose === 'this'), `a marker of ${whose} phrase: its user id is ${whose === 'this' ? '' : 'not '}used`);
+  assert(salts.length > 0 && salts.every((s) => s !== Buffer.from(salt, 'base64').toString('hex')), `a marker of ${whose} phrase: the salt of the phrase is used, not of the file`);
+}
+
+// A saved address is not written into a file that a pairing replaced meanwhile.
+const { saveScopeAddress } = await import('./fs-helpers.js');
+const paired = JSON.stringify({ mnemonic: OTHER });
+fs.writeFileSync(file, paired);
+saveScopeAddress(file, VARIABLE, accountAddress(VARIABLE), '0x' + 'a1'.repeat(20));
+assert(fs.readFileSync(file, 'utf8') === paired, 'no address is added to the file of another phrase');
+
 // A file that appears while the first registration is under way.
 const late = JSON.stringify({ mnemonic: OTHER });
 duringRegister = () => fs.writeFileSync(file, late);
@@ -123,6 +148,10 @@ const registrations = (): number => relay.filter((r) => r.includes('/v1/register
 assert((await start(null)).includes('unavailable\\":true'), 'a failed registration: search says unavailable');
 await searchTool.execute('c', { query: 'tea' });
 assert(registrations() === 1, `no second try within the pause (${registrations()})`);
+await Promise.all([searchTool.execute('c', { query: 'tea' }), searchTool.execute('c', { query: 'tea' })]);
+await hooks.get('before_compaction')!({ messages: [{ role: 'user', content: 'x' }, { role: 'assistant', content: 'y' }] });
+await hooks.get('before_reset')!({ messages: [{ role: 'user', content: 'x' }, { role: 'assistant', content: 'y' }] });
+assert(registrations() === 1, `calls and hooks inside the pause do not try again (${registrations()})`);
 ahead += 11_000;
 const again = JSON.stringify(await searchTool.execute('c', { query: 'tea' }));
 assert(!again.includes('unavailable\\":true') && registrations() === 2, `then it works, without a restart (${again.slice(0, 160)})`);
