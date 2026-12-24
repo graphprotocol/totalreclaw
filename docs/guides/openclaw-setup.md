@@ -363,7 +363,7 @@ The command does not ask before it sends conversations to your LLM provider. See
 ## Billing
 
 - **Free tier** — 250 memories/month on Gnosis mainnet. Permanent storage, E2E encrypted, no credit card.
-- **Pro tier** — 3,000 memories/month, and import from other tools. Upgrade with `openclaw totalreclaw upgrade` or at <https://totalreclaw.xyz/pricing>.
+- **Pro tier** — 3,000 memories/month, import from other tools, and a custom extraction interval. Upgrade with `openclaw totalreclaw upgrade` or at <https://totalreclaw.xyz/pricing>.
 
 The plugin warns you at 80% of the monthly limit. Ask *"what's my TotalReclaw status?"* to see tier, usage and reset date.
 
