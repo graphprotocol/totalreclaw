@@ -33,6 +33,8 @@ const core = require(join(HERE, '..', '..', 'rust', 'totalreclaw-core', 'pkg', '
 assert.ok(fx.vectors.length >= 5);
 for (const { owner, smart_account } of fx.vectors) {
   assert.equal(core.smartAccountAddress(owner), smart_account, owner);
+  const lower = `0x${owner.slice(2).toLowerCase()}`;
+  assert.equal(core.smartAccountAddress(lower), smart_account, lower);
 }
 for (const owner of fx.invalid_owners) {
   assert.throws(() => core.smartAccountAddress(owner), new RegExp(fx.error), JSON.stringify(owner));

@@ -20,7 +20,11 @@ fn addresses_match_the_chain() {
     for vector in vectors {
         let owner = vector["owner"].as_str().unwrap();
         let want = vector["smart_account"].as_str().unwrap();
-        for owner in [owner.to_string(), format!("0x{}", owner[2..].to_lowercase())] {
+        for owner in [
+            owner.to_string(),
+            format!("0x{}", owner[2..].to_lowercase()),
+            format!("0x{}", owner[2..].to_uppercase()),
+        ] {
             assert_eq!(smart_account_address(&owner).unwrap(), want, "{owner}");
         }
     }

@@ -24,6 +24,7 @@ FX = json.loads((Path(__file__).parent / "fixtures" / "account-address-v1.json")
 @pytest.mark.parametrize("v", FX["vectors"], ids=lambda v: v["owner"])
 def test_addresses_match_the_chain(v):
     assert core.smart_account_address(v["owner"]) == v["smart_account"]
+    assert core.smart_account_address("0x" + v["owner"][2:].lower()) == v["smart_account"]
 
 
 @pytest.mark.parametrize("owner", FX["invalid_owners"])

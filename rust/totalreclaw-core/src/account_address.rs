@@ -12,10 +12,11 @@
 
 use tiny_keccak::{Hasher, Keccak};
 
-use crate::{Error, Result};
+use crate::{bundle, Error, Result};
 
-/// `SimpleAccountFactory` v0.7.
-const FACTORY: &str = "91e60e0613810449d098b0b5ec8b51a0fe8c8985";
+/// `SimpleAccountFactory` address (v0.7, same on all EVM chains). Also
+/// exported as `userop::SIMPLE_ACCOUNT_FACTORY`.
+pub const SIMPLE_ACCOUNT_FACTORY: &str = "0x91E60e0613810449d098b0b5Ec8b51A0FE8c8985";
 /// The `SimpleAccount` implementation that factory's proxies point to
 /// (its `accountImplementation()`).
 const IMPLEMENTATION: &str = "68641de71cfea5a5d0d29712449ee254bb1400c2";
@@ -71,10 +72,18 @@ fn word(address: &[u8]) -> [u8; 32] {
 }
 
 /// The Smart Account address (0x-prefixed, lowercase) of `owner`, a 0x-prefixed
-/// address in any case. The zero address is refused.
+/// address. All-lowercase and all-uppercase input is accepted; mixed case must
+/// be the EIP-55 checksum. The zero address is refused. Compare addresses
+/// without case: other sources return the checksummed form.
 pub fn smart_account_address(owner: &str) -> Result<String> {
     let refused = || Error::InvalidInput("owner is not an address".into());
     let digits = owner.strip_prefix("0x").ok_or_else(refused)?;
+    let mixed = digits.bytes().any(|b| b.is_ascii_lowercase())
+        && digits.bytes().any(|b| b.is_ascii_uppercase());
+    // A typo in a checksummed address is another account's address.
+    if mixed && !bundle::to_eip55_checksum(owner, "owner").is_ok_and(|c| c == owner) {
+        return Err(refused());
+    }
     let owner = hex::decode(digits).map_err(|_| refused())?;
     if owner.len() != 20 || owner.iter().all(|&b| b == 0) {
         return Err(refused());
@@ -93,6 +102,30 @@ pub fn smart_account_address(owner: &str) -> Result<String> {
 
     let init_code_hash = keccak256(&[&fixed(PROXY_CREATION_CODE)?, &arguments, &data]);
     let salt = [0u8; 32];
-    let hash = keccak256(&[&[0xff], &fixed(FACTORY)?, &salt, &init_code_hash]);
+    let factory = fixed(&SIMPLE_ACCOUNT_FACTORY[2..])?;
+    let hash = keccak256(&[&[0xff], &factory, &salt, &init_code_hash]);
     Ok(format!("0x{}", hex::encode(&hash[12..])))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The constants are the ones the fixture names.
+    #[test]
+    fn constants_match_the_fixture() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/parity/fixtures/account-address-v1.json"
+        ))
+        .unwrap();
+        let text = |field: &str| fixture[field].as_str().unwrap().to_lowercase();
+        assert_eq!(text("factory"), SIMPLE_ACCOUNT_FACTORY.to_lowercase());
+        assert_eq!(text("implementation"), format!("0x{IMPLEMENTATION}"));
+        assert_eq!(fixture["salt"], 0); // the code uses 32 zero bytes
+        let code = hex::decode(PROXY_CREATION_CODE).unwrap();
+        assert_eq!(
+            text("creation_code_keccak"),
+            format!("0x{}", hex::encode(keccak256(&[&code])))
+        );
+    }
 }
