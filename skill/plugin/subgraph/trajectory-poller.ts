@@ -44,23 +44,15 @@
  *   partially-flushed trailing line is re-read on the next poll
  *   rather than dropped or double-counted.
  *
- * Cross-path double-write (NOT a risk today; RC2 work):
- *   Today the poller is the only capture path that actually fires.
- *   The agent_end / before_compaction / before_reset hook handlers
- *   in index.ts still REGISTER storeExtractedFacts callbacks, but on
- *   OpenClaw 2026.5.x the host never fires those events for
- *   non-bundled plugins (the bug that motivated this poller), so in
- *   practice the poller is the sole capture path. If a future
- *   OpenClaw release un-blocks the hooks (or when the RC2
- *   flush-driven capture path is wired), BOTH the poller AND the
- *   parallel path would capture from overlapping state with NO
- *   shared dedup — the hooks do NOT consult `extract-state.json`.
- *   That is acceptable for RC1 (only the poller fires) but becomes
- *   a real double-write risk at RC2. See the TODO(RC2/H2) marker on
- *   STATE_FILE below for where the shared last-captured-offset
- *   resolver would live. The earlier claim that "both paths can
- *   coexist with offset-based dedup" was aspirational; no such
- *   shared offset exists today.
+ * One reader (#1035):
+ *   The MCP server can read the same session files. Both take the lock in
+ *   `forget/capture-state.ts` and share its state file. A take-over, the
+ *   first poll and a time without capture count as a start: a file without
+ *   a position then starts at its end.
+ *
+ * Cross-path double-write:
+ *   The hooks in index.ts keep their own marks in memory and do not read
+ *   this state file, so where the host runs both, a turn can be read twice.
  *
  * Module boundary (scanner constraint):
  *   This file does disk I/O (fs.read* on trajectory files + state file)
@@ -81,6 +73,19 @@ import os from 'node:os';
 import path from 'node:path';
 import { createFailureCounter, CUT_OFF_TRIES, MAX_TRIES, readBatch } from '../extraction/session-gate.js';
 import { fileURLToPath } from 'node:url';
+import {
+  captureLock,
+  takeNewerMarks,
+  lockPathFor,
+  LOCK_STALE_MS,
+  POLL_HUNG_MS,
+  readCaptureState,
+  rememberPlaces,
+  updateMarks,
+  writeCaptureState,
+  type CaptureMark,
+} from '../forget/capture-state.js';
+import { isReadable, type Range } from '../chat-groups/closed.js';
 
 // ---------------------------------------------------------------------------
 // Public surface
@@ -104,6 +109,8 @@ export interface TrajectoryPollerDeps {
   isImportActive: () => boolean;
   /** False: nothing is read and the saved positions are not touched. */
   hasModel?: () => boolean;
+  /** True once the agent_end hook captures in this process: the poller then reads nothing (#929). */
+  hookCaptures?: () => boolean;
 
   /** Number of conversation turns between extraction passes. */
   getExtractInterval: () => number;
@@ -165,7 +172,7 @@ export type ExtractedFactLike = {
  * trajectory files; values are last byte-offset processed and the
  * accumulated turn count since the last extraction pass.
  */
-export type PollerState = Record<string, { offset: number; turnsAccum: number }>;
+export type PollerState = Record<string, CaptureMark & { off?: Range[] }>;
 
 export interface TrajectoryPollerHandle {
   /** Stop the poller. Idempotent. */
@@ -198,6 +205,10 @@ const STATE_FILE = path.join(os.homedir(), '.totalreclaw', 'extract-state.json')
  * re-scanned, and skip the extraction path entirely.
  */
 const STALE_TRAJECTORY_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+/** A session that began this long before the last renewal of a replaced holder counts as new. */
+const TAKEOVER_MARGIN_MS = 60_000;
+/** Longest time facts of another reader wait to be written. */
+const HELD_MAX_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Module-global handle to the currently-running poller (rc.20, #402).
@@ -278,20 +289,87 @@ export function startTrajectoryPoller(
   let initialTimeout: ReturnType<typeof setTimeout> | undefined;
 
   let stopped = false;
-  /** The first scan of the session files: what exists then starts at its end. */
-  let firstScan = true;
+  // Only a session that began after `since` is read from its beginning (#929):
+  // the start of this poller at first, later when it started to read again.
+  let since = Date.now();
+  let readBefore = false;
+  // Not paired, an import or no model since the last read.
+  let blocked = false;
+  // When the holder that this poller replaced last renewed its lock.
+  let replacedAt: number | undefined;
+  // A running program takes over at most this long after that renewal.
+  const takeoverMs = LOCK_STALE_MS + 2 * pollIntervalMs;
+  /** The positions, read once after the lock was taken. */
+  let marks: PollerState | null = null;
+  /** The last save failed: no model call until one works. */
+  let unsaved = false;
+
+  // One program at a time reads the session files: the MCP server can run on
+  // the same machine (#1035).
+  const lock = captureLock(lockPathFor(stateFile));
+  /** The file whose window is being read. */
+  let inFlight: string | undefined;
+  // A program without the lock (an older release) writes the same state file:
+  // take its newer positions, so that its turns are not read again.
+  // Times that another reader judged without memory (`off` of a position).
+  const off = new Map<string, Range[]>();
+  const takeNewer = (state: PollerState): void => {
+    takeNewerMarks(state, stateFile, deps.logger, (file) => file === inFlight);
+    for (const [file, mark] of Object.entries(state)) if (Array.isArray(mark.off)) off.set(file, mark.off);
+  };
+  const save = (state: PollerState): boolean => {
+    takeNewer(state);
+    // A position that is written anew keeps them.
+    for (const [file, ranges] of off) if (state[file]) state[file].off = ranges;
+    unsaved = !saveState(stateFile, state, deps.logger, lock.isMine);
+    return !unsaved;
+  };
+  /** Gives every session file that has none a position, and saves at once. */
+  const markFiles = (state: PollerState, files: string[], from: number): boolean => {
+    const unmarked = files.filter((file) => !state[file]);
+    if (!updateMarks(state, files, from)) return !unsaved || save(state);
+    const atEnd = unmarked.filter((file) => (state[file]?.offset ?? 0) > 0).length;
+    if (atEnd > 0) deps.logger.info(`extractd: ${atEnd} session files have no position; they are read from their end`);
+    return save(state);
+  };
+
+  /** A poller that cannot capture lets another program do it, but only once the positions are on disk. */
+  const standAside = (): void => {
+    blocked = true;
+    if (marks && unsaved && !save(marks)) return;
+    marks = null;
+    lock.release();
+  };
+
+  /** During a long poll, before the lock is renewed: a takeover counts from the renewal. */
+  const markNew = (): void => {
+    if (!marks || blocked || !lock.isMine()) return;
+    const known = marks;
+    markFiles(known, findTrajectoryFiles().filter((file) => !known[file]), since);
+  };
+
+  const release = (): void => {
+    lock.release();
+    marks = null;
+  };
 
   const stop = (): void => {
+    // A session that began since the last poll must not look, at the next
+    // start, like one that was held while the poller was off.
+    if (!stopped && !blocked && marks && lock.isMine()) markFiles(marks, findTrajectoryFiles(), since);
     stopped = true;
     if (timer) clearInterval(timer);
     if (initialTimeout) clearTimeout(initialTimeout);
     if (activePoller === handle) activePoller = null;
+    // A running poll still stores and saves what it has; it releases when done.
+    if (!polling) release();
   };
 
   // Reentrancy guard: a poll can outlast the interval (an extraction can take
   // about 4 minutes: two 120 s attempts), and state is saved only at the end of
   // an iteration.
   let polling = false;
+  let pollStartedAt = 0;
 
   const pollOnce = async (): Promise<void> => {
     try {
@@ -316,17 +394,76 @@ export function startTrajectoryPoller(
         stop();
         return;
       }
-      await deps.ensureInitialized();
-      if (deps.isPairingPending()) return;
-      if (deps.isImportActive()) return;
-      if (deps.hasModel?.() === false) return;
+      try {
+        await deps.ensureInitialized();
+      } catch (err) {
+        standAside();
+        throw err;
+      }
+      if (deps.isPairingPending() || deps.hasModel?.() === false || deps.isImportActive()) {
+        standAside();
+        return;
+      }
+      // Lost since the last poll: the positions may be another program's by now.
+      if (marks && !lock.isMine()) marks = null;
+      if (!lock.take()) {
+        marks = null;
+        return;
+      }
+      replacedAt = lock.replaced() ?? replacedAt;
+      if (!marks || blocked) {
+        // After a crash, a session that began just then is read from its start.
+        // Else, and after a time of not reading, what was said stays out.
+        if (blocked) since = Date.now();
+        else if (replacedAt !== undefined && Date.now() - replacedAt <= takeoverMs) since = replacedAt - TAKEOVER_MARGIN_MS;
+        else if (readBefore) since = Date.now();
+        if (!unsaved) marks = null; // read again
+      }
+      blocked = false;
+      replacedAt = undefined;
 
-      const state = loadState(stateFile, deps.logger);
+      // Read now, so no program that uses the lock holds facts of a partly stored window.
+      const fresh = !marks;
+      marks ??= loadState(stateFile, deps.logger) ?? null;
+      if (!marks) return;
+      readBefore = true;
+      const state = marks;
+      takeNewer(state);
       const files = findTrajectoryFiles();
-      // Without any saved position (a new install, a lost state file).
-      const first = firstScan && Object.keys(state).length === 0;
-      firstScan = false;
+      if (!markFiles(state, files, since)) return;
+      // Facts another reader holds are given up after 24 hours. A window it
+      // stored in part is not extracted again: what is left was only in its memory.
+      let dropped = 0;
+      for (const [file, entry] of Object.entries(state)) {
+        if (!entry.waiting || (!(fresh && entry.waiting.partly) && Date.now() - entry.waiting.since < HELD_MAX_MS)) continue;
+        state[file] = { offset: entry.waiting.end, seq: entry.waiting.endSeq, turnsAccum: 0 };
+        dropped += entry.waiting.count;
+      }
+      if (dropped > 0) {
+        deps.logger.warn(`extractd: gave up on ${dropped} waiting facts of another reader`);
+        if (!save(state)) return;
+      }
       if (files.length === 0) return;
+
+      // The hook reads these turns. Keep the lock, so that no other program
+      // reads them either, and keep the positions at the end.
+      if (deps.hookCaptures?.()) {
+        let moved = false;
+        for (const file of files) {
+          if (!state[file]) continue;
+          try {
+            const { newOffset } = parseNewMessages(file, state[file].offset);
+            if (newOffset === state[file].offset) continue;
+            rememberPlaces(file, state[file].offset, newOffset);
+            state[file] = { offset: newOffset, turnsAccum: 0 };
+            moved = true;
+          } catch (err) {
+            deps.logger.warn(`extractd: ${path.basename(file)}: ${failureLabel(err)}`);
+          }
+        }
+        if (moved) save(state);
+        return;
+      }
 
       const extractInterval = deps.getExtractInterval();
       let stateChanged = false;
@@ -338,23 +475,20 @@ export function startTrajectoryPoller(
       let quotaLogged = false;
 
       for (const file of files) {
-        if (stopped) break;
+        if (stopped || unsaved) break;
+        try {
         let stat: fs.Stats;
         try {
           stat = fs.statSync(file);
         } catch {
           continue;
         }
-        if (!state[file]) {
-          // What was there before the poller started is not read; a file that
-          // appears later is read from its start (#929).
-          state[file] = { offset: first ? stat.size : 0, turnsAccum: 0 };
-          stateChanged = true;
-        }
+        if (!state[file]) continue;
         // Untouched for STALE_TRAJECTORY_AGE_MS: an abandoned session.
         if (Date.now() - stat.mtimeMs > STALE_TRAJECTORY_AGE_MS) {
           if (state[file].offset < stat.size) {
             deps.logger.info(`extractd: ${path.basename(file)} is older than 7 days; ${stat.size - state[file].offset} bytes not read`);
+            rememberPlaces(file, stat.size, stat.size);
             state[file] = { offset: stat.size, turnsAccum: 0 };
             stateChanged = true;
           }
@@ -363,16 +497,15 @@ export function startTrajectoryPoller(
 
         // One part after the other, while enough turns are left.
         let ready = false;
-        while (extractionsThisPoll < MAX_EXTRACTIONS_PER_POLL && !stopped) {
-          let lastEntry = state[file];
-          let parsed = parseNewMessages(file, lastEntry.offset);
-          if (parsed.newOffset < lastEntry.offset) {
-            // The file started again, smaller: read it from its start.
-            lastEntry = state[file] = { offset: 0, turnsAccum: 0 };
-            stateChanged = true;
-            parsed = parseNewMessages(file, 0);
-          }
+        while (extractionsThisPoll < MAX_EXTRACTIONS_PER_POLL && !stopped && !unsaved) {
+          // Again just before the read: OpenClaw may have cut the file (#1035).
+          takeNewer(state);
+          if (updateMarks(state, [file], since, true) && !save(state)) break;
+          inFlight = file;
+          const lastEntry = state[file];
+          const parsed = parseNewMessages(file, lastEntry.offset);
           const { newOffset } = parsed;
+          rememberPlaces(file, lastEntry.offset, newOffset);
           if (newOffset === lastEntry.offset) break; // nothing new
           // Only what was said where memory is on.
           const may = new Map<string, boolean>();
@@ -382,7 +515,8 @@ export function startTrajectoryPoller(
           // And only what was said while it was on.
           const at = new Map([...may.keys()].map((key) => [key, deps.readableAt?.(key)]));
           const keep = parsed.keys.map(
-            (key, i) => !!key && may.get(key) === true && (at.get(key)?.(parsed.times[i]) ?? true),
+            (key, i) => !!key && may.get(key) === true && (at.get(key)?.(parsed.times[i]) ?? true) &&
+              isReadable(parsed.times[i], off.get(file) ?? [], 0),
           );
           const messages = parsed.messages.filter((_, i) => keep[i]);
           const ends = parsed.ends.filter((_, i) => keep[i]);
@@ -395,7 +529,7 @@ export function startTrajectoryPoller(
 
           // The offset moves only after an extraction, so nothing is skipped while
           // waiting. `turnsAccum` is what an earlier release left behind.
-          const turns = lastEntry.turnsAccum + countTurns(messages);
+          const turns = (lastEntry.turnsAccum ?? 0) + countTurns(messages);
           if (turns < extractInterval || messages.length < 2) break;
           if (deps.isQuotaUsedUp?.()) {
             if (!quotaLogged) deps.logger.info('extractd: monthly allowance used up; not extracting');
@@ -429,6 +563,8 @@ export function startTrajectoryPoller(
             // A group can be blocked, or join, while the model reads.
             let stillOn = true;
             for (const key of may.keys()) if (may.get(key) && !(await deps.mayRead(key))) stillOn = false;
+            // Taken over while we worked: the holder reads these messages now.
+            if (!lock.isMine()) return;
             if (!stillOn) {
               deps.logger.info('extractd: memory was switched off meanwhile; nothing stored');
             } else if (facts.length > 0) {
@@ -456,11 +592,18 @@ export function startTrajectoryPoller(
             failures.clear(file);
           }
           state[file] = done;
-          saveState(stateFile, state, deps.logger);
+          inFlight = undefined; // a position further than ours wins again
+          save(state);
+        }
+        } catch (err) {
+          // One session file must not stop the others.
+          deps.logger.warn(`extractd: ${path.basename(file)}: ${failureLabel(err)}`);
+        } finally {
+          inFlight = undefined;
         }
       }
 
-      if (stateChanged) saveState(stateFile, state, deps.logger);
+      if (stateChanged) save(state);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       deps.logger.error(`extractd: poll iteration failed: ${msg}`);
@@ -470,13 +613,20 @@ export function startTrajectoryPoller(
   const pollAndExtract = (): Promise<void> => {
     if (polling) return Promise.resolve();
     polling = true;
+    pollStartedAt = Date.now();
     lastPoll = lastPoll.then(pollOnce).finally(() => {
       polling = false;
+      if (stopped) release();
     });
     return lastPoll;
   };
 
   timer = setInterval(() => {
+    // Also while a long poll runs; a poll that hangs gives the lock up.
+    if (!polling || Date.now() - pollStartedAt < POLL_HUNG_MS) {
+      if (polling) markNew();
+      lock.renew();
+    }
     void pollAndExtract();
   }, pollIntervalMs);
   if (typeof timer.unref === 'function') timer.unref();
@@ -626,32 +776,20 @@ export function countTurns(messages: Array<{ role: 'user' | 'assistant'; content
 // State file (per-file offset + turn accumulator)
 // ---------------------------------------------------------------------------
 
+/** Undefined: the file cannot be read now, try at the next poll. */
 export function loadState(
   stateFile: string,
   logger: TrajectoryPollerDeps['logger'],
-): PollerState {
-  try {
-    if (!fs.existsSync(stateFile)) return {};
-    const raw = fs.readFileSync(stateFile, 'utf-8');
-    if (!raw.trim()) return {};
-    return JSON.parse(raw) as PollerState;
-  } catch (err) {
-    logger.warn(`extractd: state load failed (resetting): ${err instanceof Error ? err.message : String(err)}`);
-    return {};
-  }
+): PollerState | undefined {
+  return readCaptureState<PollerState>(stateFile, logger);
 }
 
+/** False: the positions are not on disk. */
 export function saveState(
   stateFile: string,
   state: PollerState,
   logger: TrajectoryPollerDeps['logger'],
-): void {
-  try {
-    fs.mkdirSync(path.dirname(stateFile), { recursive: true });
-    // Written in one step: a half-written file would lose every position.
-    fs.writeFileSync(`${stateFile}.tmp`, JSON.stringify(state, null, 2));
-    fs.renameSync(`${stateFile}.tmp`, stateFile);
-  } catch (err) {
-    logger.warn(`extractd: state save failed: ${err instanceof Error ? err.message : String(err)}`);
-  }
+  mayWrite?: () => boolean,
+): boolean {
+  return writeCaptureState(stateFile, state, logger, mayWrite);
 }

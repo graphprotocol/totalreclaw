@@ -8,7 +8,7 @@ import type { Decision, SessionEntry, TurnContext } from './decide.js';
 import { closeRange, endOpen, isReadable, openRange } from './closed.js';
 import type { Range } from './closed.js';
 import {
-  addMark, allowedSince, clearMark, noteSeen, readAllowed, readClosed, readMarks, replaceBrokenMarks, setClosed,
+  addMark, allowedSince, clearMark, noteSeen, readAllowed, readClosed, readMarks, replaceBrokenMarks, setClosed, startMarks,
 } from './files.js';
 
 const GROUP_NOTE =
@@ -68,6 +68,8 @@ export function createChatGate(opts: {
   const heldMarks = new Map<string, Set<string>>();
   const heldClosed = new Map<string, Range[]>();
 
+  /** Set when the marks file could not be created at the start. */
+  let notBefore = 0;
   const capMap = (map: Map<string, unknown>): void => {
     for (const key of map.keys()) {
       if (map.size <= TURNS_KEPT) break;
@@ -219,6 +221,7 @@ export function createChatGate(opts: {
   /** Nothing up to then of a group's own session: it was not allowed yet. */
   const floorOf = (key: string, before: number): number => {
     const parsed = parseSessionKey(key);
+    before = Math.max(before, notBefore);
     if (parsed.form !== 'group' || !parsed.groupId) return before;
     return Math.max(before, allowedSince(dir, parsed.groupId));
   };
@@ -247,7 +250,19 @@ export function createChatGate(opts: {
     return decision;
   };
 
+  /** The service starts. At the first start, automatic memory begins with new messages. */
+  function start(): void {
+    repair();
+    try {
+      if (startMarks(dir)) opts.log('automatic memory begins with new messages');
+    } catch {
+      notBefore = Date.now();
+      opts.log('the list of sessions without memory cannot be written: nothing said before now is read');
+    }
+  }
+
   return {
+    start,
     check,
     /** A hook of a turn. */
     hook,

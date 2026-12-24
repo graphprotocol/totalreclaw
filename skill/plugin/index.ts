@@ -434,6 +434,8 @@ let lshInitFailed = false; // If true, skip LSH on future calls (provider doesn'
 
 // Auto-extract throttle (C3): only extract every N turns in agent_end hook
 let turnsSinceLastExtraction = 0;
+/** The agent_end hook fires in this process, so it captures the turns (#929). */
+let agentEndCaptures = false;
 /** One `agent_end` extraction at a time per session (#929). */
 const extractionGate = createSessionGate((err) => markLogger?.warn(`agent_end: ${failureLabel(err)}`));
 /** Where each session was last extracted (#929). */
@@ -3257,6 +3259,9 @@ const plugin = {
       id: 'totalreclaw',
       start: () => {
         api.logger.info('TotalReclaw plugin loaded');
+        // Before anything is read: without the list of sessions without memory
+        // (a first start), what waits from before is not read.
+        chatGate.start();
         // Older releases had OpenClaw write readable flush files (#1025). They
         // are kept, made private, and named once in the gateway log.
         try {
@@ -3282,6 +3287,7 @@ const plugin = {
           }
         }, 250);
         poller = startTrajectoryPoller({
+          hookCaptures: () => agentEndCaptures,
           logger: api.logger,
           ensureInitialized: () => ensureInitialized(api.logger),
           isPairingPending: () => needsSetup || memoryUnreachable(),
@@ -4790,6 +4796,7 @@ const plugin = {
           // timeouts / importance-filter-drops-everything scenarios left no
           // trace whatsoever in the gateway log. See the investigation report
           // in CHANGELOG for the full failure chain we uncovered.
+          agentEndCaptures = true; // the trajectory poller stands back
           turnsSinceLastExtraction++;
           const extractInterval = getExtractInterval();
           api.logger.info(

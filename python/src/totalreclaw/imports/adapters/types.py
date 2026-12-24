@@ -150,6 +150,13 @@ class BatchImportResult:
     sensitive_left_out: int = 0
     sensitive_categories: dict = field(default_factory=dict)
     left_out_note: str = ""
+    #: A session summary that was due and is not in the vault (#1099).
+    summary_note: str = ""
+    #: "date: title" of each conversation with a given-up part. Titles stay on
+    #: this computer: they are not part of any stored note.
+    given_up_conversations: list = field(default_factory=list)
+    #: The same for parts of this batch that are still open (at most 20).
+    open_conversations: list = field(default_factory=list)
     # Per-chunk "0 facts" diagnostics (issue #389 follow-up): one
     # ``{index, title, reason}`` dict per chunk that produced 0 storable facts
     # (excluding triage-skips and exceptions, which have their own reporting).

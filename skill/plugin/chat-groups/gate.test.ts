@@ -481,6 +481,50 @@ for (const cmd of ['remember', 'recall', 'export', 'forget']) {
   assert(run.status === 1 && /agent's shell/.test(run.stderr + run.stdout), `tr ${cmd} in an agent's shell is refused`);
 }
 
+// The first start of a plugin with the group rule: text that waits from before is not read.
+{
+  const d = path.join(home, 'first-start');
+  const file = path.join(d, 'groups-marks.json');
+  fs.mkdirSync(d);
+  // What an older release, or an MCP server beside it, left.
+  fs.writeFileSync(path.join(d, 'extract-state.json'), '{}');
+  const gate = () => createChatGate({ dir: d, entry: async () => undefined, log: noop });
+  const before = () => JSON.parse(fs.readFileSync(file, 'utf-8')).before as number;
+  const later = () => new Promise((r) => setTimeout(r, 5));
+  const old = new Date(Date.now() - 60_000).toISOString();
+  const g = gate();
+  g.start();
+  await later();
+  assert(!g.readableAt(MAIN)(old), 'first start: what was said before is not read');
+  assert(g.readableAt(MAIN)(new Date().toISOString()), 'first start: new messages are read');
+  const first = before();
+  gate().start();
+  assert(before() === first, 'a second start changes nothing');
+  fs.rmSync(file);
+  await later();
+  gate().start();
+  assert(before() > first, 'the file is gone later: nothing said before now is read');
+  fs.writeFileSync(file, 'broken');
+  const broken = gate();
+  broken.start();
+  assert(!broken.readableAt(MAIN)(old), 'a damaged file: old text stays unread');
+  // Another reader can create the file, with an older limit and without the plugin's field.
+  fs.writeFileSync(file, JSON.stringify({ marks: {}, before: 1000 }));
+  gate().start();
+  assert(before() > first, 'a file made by another reader: the limit is set at the first start');
+  const later2 = Date.now() + 3_600_000;
+  fs.writeFileSync(file, JSON.stringify({ marks: {}, before: later2 }));
+  gate().start();
+  assert(before() === later2, 'the limit is never set earlier');
+  // A hook can write before the service starts.
+  fs.rmSync(file);
+  await gate().message({ from: 'telegram:group:-100' }, { sessionKey: MAIN });
+  const at = new Date().toISOString();
+  await later();
+  gate().start();
+  assert(!gate().readableAt(MAIN)(at), 'a file that a hook created: the first start still sets the limit');
+}
+
 fs.rmSync(home, { recursive: true, force: true });
 console.log(`# ${passed}/${passed + failed} passed`);
 process.exit(failed > 0 ? 1 : 0);
