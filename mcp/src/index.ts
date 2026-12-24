@@ -2620,10 +2620,36 @@ const modelRefusedReason = (status: number): string =>
   `The model provider refused the call (HTTP ${status}): check the API key, the credit and the model name. ` +
   'The chats are not marked as read. The server asks again in 30 minutes, or at once when the key or model changes.';
 
+/** The capture reads OpenClaw's `.trajectory.jsonl` files only. Null while one of them was written lately. */
+function sessionFilesNotice(): { session_files: 'none' | 'old'; reason: string } | null {
+  const { findTrajectoryFiles } = require('./trajectory-poller.js') as typeof import('./trajectory-poller.js');
+  const files = findTrajectoryFiles();
+  const recent = files.some((file) => {
+    try {
+      return Date.now() - fs.statSync(file).mtimeMs <= 7 * 24 * 60 * 60 * 1000;
+    } catch {
+      return false;
+    }
+  });
+  if (recent) return null;
+  const found =
+    files.length === 0
+      ? 'No OpenClaw session file (.trajectory.jsonl) is on this computer.'
+      : 'No OpenClaw session file (.trajectory.jsonl) has changed in the last 7 days. If you chatted with OpenClaw since then, those chats were not captured.';
+  return {
+    session_files: files.length === 0 ? 'none' : 'old',
+    reason:
+      `${found} The automatic capture of this server reads only these files, and newer OpenClaw versions ` +
+      '(2026.9.2 and later) do not write them: with those, it captures nothing. The TotalReclaw OpenClaw plugin ' +
+      '(@totalreclaw/totalreclaw) captures by itself; use it in place of this server, not beside it. ' +
+      'totalreclaw_remember still works.',
+  };
+}
+
 /** The capture reads OpenClaw chats, in managed mode only. Without OpenClaw there is nothing to say. */
 function withCaptureNotice(result: ToolResponse): ToolResponse {
   if (!subgraphState || !captureState || !fs.existsSync(path.join(os.homedir(), '.openclaw', 'agents'))) return result;
-  const state = captureState();
+  const state = sessionFilesNotice() ?? captureState();
   if (state === null) return result;
   let parsed: Record<string, unknown>;
   try {
@@ -2634,7 +2660,12 @@ function withCaptureNotice(result: ToolResponse): ToolResponse {
   parsed.automatic_capture = state;
   if (typeof parsed.formatted === 'string') {
     // `in`, not `state.enabled`: the tests compile without strict null checks, which cannot narrow on it.
-    const said = 'reason' in state ? `off. ${state.reason}` : `on. Last failure: ${state.last_failure}`;
+    const said =
+      'session_files' in state
+        ? `no recent chat file to read. ${state.reason}`
+        : 'reason' in state
+          ? `off. ${state.reason}`
+          : `on. Last failure: ${state.last_failure}`;
     parsed.formatted += `\nAutomatic capture of OpenClaw chats: ${said}`;
   }
   return { ...result, content: [{ ...result.content[0], text: JSON.stringify(parsed) }, ...result.content.slice(1)] };

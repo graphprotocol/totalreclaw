@@ -260,6 +260,10 @@ def decide(identity: Optional[Mapping[str, Any]] = None, platform: Any = None) -
     """May this conversation use memory? *identity* is what the provider's
     ``initialize()`` got; *platform* is what a turn hook got. Never raises; a
     failure means no."""
+    # With ``plugins.isolation: host`` Hermes runs plugins in a process of their
+    # own, and tells it nothing about the chat.
+    if os.environ.get("HERMES_PLUGIN_HOST_PROCESS"):
+        return Decision(False, UNKNOWN)
     try:
         host, serves = _host_session()
         hint = platform.strip().lower() if isinstance(platform, str) else ""

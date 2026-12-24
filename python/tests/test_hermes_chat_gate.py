@@ -375,6 +375,14 @@ def test_a_missing_host_module_is_off_and_logged_once(host, monkeypatch, caplog)
     assert caplog.text.count("does not say which chat") == 1
 
 
+def test_the_process_of_its_own_for_plugins_is_off(host, monkeypatch):
+    """``plugins.isolation: host``: no session value reaches the plugin there."""
+    monkeypatch.setenv("HERMES_PLUGIN_HOST_PROCESS", "1")
+    host.vars, host.engaged = {}, False
+    for args in ((), (DIRECT,), (None, "cli")):
+        assert chat_gate.decide(*args) == chat_gate.Decision(False, "unknown")
+
+
 def test_the_first_message_after_a_restart(host, monkeypatch):
     """A background task of a group binds nothing, and no turn ran yet."""
     host.engaged = False
