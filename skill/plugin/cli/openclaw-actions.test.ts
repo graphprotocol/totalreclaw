@@ -80,7 +80,6 @@ async function child(name: string): Promise<void> {
     if (!url.startsWith('http://relay.test') && init?.method !== 'POST') throw new Error('no network');
     const req = JSON.parse(String(init?.body ?? '{}'));
     const reply = (result: unknown) => json({ jsonrpc: '2.0', id: req.id ?? 1, result });
-    if (req.params?.[0]?.data?.startsWith('0x8cb84e18')) return reply('0x' + '0'.repeat(24) + 'a1'.repeat(20));
     if (req.method === 'pimlico_getUserOperationGasPrice') return reply({ fast: { maxFeePerGas: '0x1', maxPriorityFeePerGas: '0x1' } });
     if (req.method === 'eth_getCode') return reply('0x1234');
     if (req.method === 'eth_call') return reply('0x0');

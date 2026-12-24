@@ -353,12 +353,8 @@ let initFailure: { at: number; error: unknown } | null = null;
 let credentialsFileLeft = false;
 
 // The managed service saves and searches under the Smart Account address only.
-const OWNER_RETRY_MS = 30_000;
-const OWNER_WAIT_MS = 5_000;
 const UNREACHABLE = 'The memory service cannot be reached now';
 const UNREACHABLE_WRITE = `${UNREACHABLE}, so nothing was saved or changed`;
-let ownerLookup: Promise<void> | null = null;
-let ownerLookupAt = 0;
 /** The gateway found an interrupted import while there was no address. */
 let importWaits = false;
 
@@ -383,43 +379,24 @@ function eoaOf(phrase: string): string {
   }
 }
 
-/** Computes the address again: one call at a time, not more often than every 30 s. */
+/** Computes the address from the key; after a failure `ensureInitialized` tries again. */
 async function resolveOwner(logger: OpenClawPluginApi['logger']): Promise<void> {
-  if (!ownerLookup) {
-    if (Date.now() - ownerLookupAt < OWNER_RETRY_MS) return;
-    ownerLookupAt = Date.now();
-    const config = getSubgraphConfig();
-    // The time limit is in the shared lookup, so that it always ends.
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const limit = new Promise<never>((_, fail) => {
-      timer = setTimeout(() => fail(new Error('no answer in time')), OWNER_WAIT_MS);
-    });
-    const lookup: Promise<void> = Promise.race([deriveSmartAccountAddress(config.mnemonic, config.chainId), limit])
-      .then(
-        (address) => {
-          if (ownerLookup !== lookup) return; // reset meanwhile
-          subgraphOwner = address;
-          if (!credentialsFileLeft) saveScopeAddress(CREDENTIALS_PATH, config.mnemonic, eoaOf(config.mnemonic), address);
-          logger.info(`Subgraph owner (Smart Account): ${address}`);
-          if (importWaits) {
-            importWaits = false;
-            void resumeInterruptedImport(logger).catch((err: unknown) => {
-              logger.warn(`Import auto-resume failed: ${failureLabel(err)}`);
-            });
-          }
-        },
-        (err) => {
-          const msg = err instanceof Error ? err.message : String(err);
-          logger.error(`Smart Account derivation failed: ${msg}.`);
-        },
-      )
-      .finally(() => {
-        clearTimeout(timer);
-        if (ownerLookup === lookup) ownerLookup = null;
-      });
-    ownerLookup = lookup;
+  const config = getSubgraphConfig();
+  try {
+    subgraphOwner = await deriveSmartAccountAddress(config.mnemonic);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    logger.error(`Smart Account derivation failed: ${msg}.`);
+    return;
   }
-  await ownerLookup;
+  if (!credentialsFileLeft) saveScopeAddress(CREDENTIALS_PATH, config.mnemonic, eoaOf(config.mnemonic), subgraphOwner);
+  logger.info(`Subgraph owner (Smart Account): ${subgraphOwner}`);
+  if (importWaits) {
+    importWaits = false;
+    void resumeInterruptedImport(logger).catch((err: unknown) => {
+      logger.warn(`Import auto-resume failed: ${failureLabel(err)}`);
+    });
+  }
 }
 
 // LSH hasher — lazily initialized on first use (needs credentials + embedding dims)
@@ -1014,6 +991,13 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
   masterPasswordCache = masterPassword;
   saltCache = keys.salt;
 
+  // The Smart Account address: the on-chain owner of every record. Computed
+  // before the registration, so that a silent relay does not hold it. Without
+  // it nothing is saved or searched; `ensureInitialized` tries again later.
+  if (isSubgraphMode()) {
+    await resolveOwner(logger);
+  }
+
   if (existingUserId) {
     userId = existingUserId;
     logger.info(`Authenticated as user ${userId}`);
@@ -1061,6 +1045,8 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
       ...creds,
       userId,
       salt: keys.salt.toString('base64'),
+      // Written above to a file that was there; `creds` is from before that.
+      ...(subgraphOwner ? { scope_address: subgraphOwner, scope_address_eoa: eoaOf(masterPassword) } : {}),
     };
     // Only persist mnemonic if we have one (avoid writing empty string).
     if (masterPassword) {
@@ -1071,12 +1057,6 @@ async function initialize(logger: OpenClawPluginApi['logger']): Promise<void> {
     if (!credentialsFileLeft) writeCredentialsJson(CREDENTIALS_PATH, credsToSave);
 
     logger.info(`Registered new user: ${userId}`);
-  }
-
-  // The Smart Account address: the on-chain owner of every record. Without it
-  // nothing is saved or searched; `ensureInitialized` tries again later.
-  if (isSubgraphMode()) {
-    await resolveOwner(logger);
   }
 
   // One-time billing check for returning users (imported recovery phrase).
@@ -3389,7 +3369,7 @@ const plugin = {
             // identical on Base Sepolia / Gnosis).
             deriveScopeAddress: async (mnemonic: string) => {
               try {
-                return await deriveSmartAccountAddress(mnemonic, CONFIG.chainId);
+                return await deriveSmartAccountAddress(mnemonic);
               } catch (err) {
                 api.logger.warn(
                   `onboarding --json: scope-address derivation failed: ${
@@ -3423,7 +3403,7 @@ const plugin = {
                 pluginVersion: pluginVersion ?? '3.3.4-rc.1',
                 deriveScopeAddress: async (mnemonic: string) => {
                   try {
-                    return await deriveSmartAccountAddress(mnemonic, CONFIG.chainId);
+                    return await deriveSmartAccountAddress(mnemonic);
                   } catch (err) {
                     api.logger.warn(
                       `relay pair-cli: scope-address derivation failed (will retry lazily): ${
@@ -3813,7 +3793,7 @@ const plugin = {
           // persisted to credentials.json (`scope_address`).
           let scopeAddress: string | undefined;
           try {
-            scopeAddress = await deriveSmartAccountAddress(mnemonic, CONFIG.chainId);
+            scopeAddress = await deriveSmartAccountAddress(mnemonic);
           } catch (err) {
             // Best-effort. If it fails, it is computed again later —
             // fall through and write credentials.json without it.
@@ -5277,8 +5257,6 @@ export function __resetForTesting(): void {
   dedupKey = null;
   userId = null;
   subgraphOwner = null;
-  ownerLookup = null;
-  ownerLookupAt = 0;
   importWaits = false;
   credentialsFileLeft = false;
   apiClient = null;

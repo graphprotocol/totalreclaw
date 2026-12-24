@@ -15,7 +15,10 @@ import { deriveSmartAccountAddress } from './subgraph-store.js';
 const fixture = JSON.parse(
   fs.readFileSync(new URL('../../../tests/parity/fixtures/account-address-v1.json', import.meta.url), 'utf8'),
 ) as { vectors: Array<{ owner: string; smart_account: string }> };
-const core = createRequire(import.meta.url)('@totalreclaw/core') as { deriveEoa: (phrase: string) => { address: string } };
+const core = createRequire(import.meta.url)('@totalreclaw/core') as {
+  deriveEoa: (phrase: string) => { address: string };
+  smartAccountAddress: (owner: string) => string;
+};
 
 // Public BIP-39 test vector: the owner of the first fixture row.
 const PHRASE = `${'abandon '.repeat(11)}about`;
@@ -28,5 +31,6 @@ globalThis.fetch = (async () => {
 
 assert.equal(core.deriveEoa(PHRASE).address.toLowerCase(), fixture.vectors[0].owner.toLowerCase());
 assert.equal(await deriveSmartAccountAddress(PHRASE), fixture.vectors[0].smart_account.toLowerCase());
+for (const v of fixture.vectors) assert.equal(core.smartAccountAddress(v.owner), v.smart_account.toLowerCase());
 assert.equal(requests, 0);
 console.log('ok 1 - key, owner and address equal the fixture, without a request');

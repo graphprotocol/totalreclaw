@@ -297,6 +297,9 @@ function restoreFetch(ctl: FetchController): void {
 
 // ---------------------------------------------------------------------------
 // Scenario 5: AA10 'sender already constructed' at pm_sponsorUserOperation → retry succeeds
+/** A record as the real ones: the owner (field 3), then the given bytes. */
+const record = (body: Buffer, owner = '0xaaaa' + 'a'.repeat(36)) => Buffer.concat([Buffer.from([0x1a, owner.length]), Buffer.from(owner), body]);
+
 // ---------------------------------------------------------------------------
 //
 // This test drives the REAL submitFactBatchOnChain through a simulated AA10
@@ -326,6 +329,7 @@ function restoreFetch(ctl: FetchController): void {
   // Mock WASM module with minimal stubs
   const mockWasm = {
     deriveEoa: () => ({ private_key: '0x' + 'a'.repeat(64), address: '0xbbbb' + 'b'.repeat(36) }),
+    smartAccountAddress: () => '0xaaaa' + 'a'.repeat(36),
     encodeBatchCall: () => new Uint8Array([1, 2, 3]), // dummy batch calldata
     // #460: submit path now targets the resolved DataEdge via the `*To` encoder
     // when config.dataEdgeAddress is set (it is, below). Dummy calldata — these
@@ -392,7 +396,7 @@ function restoreFetch(ctl: FetchController): void {
     dataEdgeAddress: '0x' + 'e'.repeat(40),
   };
 
-  const payloads = [Buffer.from([1]), Buffer.from([2])];
+  const payloads = [record(Buffer.from([1])), record(Buffer.from([2]))];
 
   try {
     const result = await submitFactBatchOnChain(payloads, config);
@@ -524,6 +528,7 @@ function restoreFetch(ctl: FetchController): void {
 
   const mockWasm = {
     deriveEoa: () => ({ private_key: '0x' + 'a'.repeat(64), address: '0xbbbb' + 'b'.repeat(36) }),
+    smartAccountAddress: () => '0xaaaa' + 'a'.repeat(36),
     encodeBatchCall: () => new Uint8Array([1, 2, 3]),
     encodeBatchCallTo: () => new Uint8Array([1, 2, 3]), // #460: `*To` path (dataEdgeAddress set below)
     getEntryPointAddress: () => '0x5FF137D4b0FD9490299197e9fB6f7936EF32a416',
@@ -562,7 +567,7 @@ function restoreFetch(ctl: FetchController): void {
     cachePath: '',
     dataEdgeAddress: '0x' + 'e'.repeat(40),
   };
-  const payloads = [Buffer.from([1]), Buffer.from([2])];
+  const payloads = [record(Buffer.from([1])), record(Buffer.from([2]))];
 
   let threw = false;
   let errMsg = '';

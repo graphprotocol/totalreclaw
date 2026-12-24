@@ -1,7 +1,7 @@
 // scanner-sim: allow — test only, not shipped. It sets env vars and replaces the network.
 /**
  * The Smart Account address is computed from the key of the phrase: no network
- * call, and never a saved address. Without it (here: core made to fail) nothing
+ * call, never a saved address, and not held by the relay. Without it (here: core made to fail) nothing
  * is saved or searched. The real tools and hooks from `register()`.
  *
  * Run with: npx tsx start-owner.test.ts
@@ -37,11 +37,9 @@ Object.assign(process.env, {
 
 /** `false`: core cannot compute an address. */
 let computes = false;
-let addressCalls = 0;
 const core = createRequire(import.meta.url)('@totalreclaw/core') as { smartAccountAddress: (owner: string) => string };
 const compute = core.smartAccountAddress;
 core.smartAccountAddress = (owner) => {
-  addressCalls++;
   if (!computes) throw new Error('cannot compute');
   return compute(owner);
 };
@@ -63,11 +61,6 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (url.includes('/v1/register')) return json({ user_id: 'u-test', success: true });
   return json({ data: { facts: [], blindIndexes: [] } });
 }) as typeof fetch;
-
-/** The clock of the plugin, moved forward to get past the retry pause. */
-const realNow = Date.now;
-let ahead = 0;
-Date.now = () => realNow() + ahead;
 
 let passed = 0;
 let failed = 0;
@@ -124,7 +117,6 @@ for (const [name, params] of [
   const out = await call(name, params);
   assert(out.includes(UNREACHABLE), `${name} says so too (${out.slice(0, 160)})`);
 }
-assert(addressCalls === 1, `one lookup, not one per tool call (${addressCalls})`);
 
 const session = { sessionKey: 'agent:main:main' };
 const history = [
@@ -162,15 +154,11 @@ assert(!relay.some((r) => /billing|subgraph|bundler/.test(r)), `no billing call,
 // --- A new process state, and computing works again ---
 const { __resetForTesting } = await import('./index.js');
 __resetForTesting();
-ahead += 31_000;
 await call('memory_search', { query: 'tea' });
 computes = true;
-const calls = addressCalls;
-assert((await call('memory_search', { query: 'tea' })).includes(UNREACHABLE) && addressCalls === calls, 'no new try within the pause');
-ahead += 31_000;
 relay.length = 0;
 const found = await call('memory_search', { query: 'tea' });
-assert(!found.includes(UNREACHABLE), `after the pause the address is there (${found.slice(0, 160)})`);
+assert(!found.includes(UNREACHABLE), `the next call computes it (${found.slice(0, 160)})`);
 const queries = relay.filter((r) => r.includes('/v1/subgraph'));
 const owned = queries.filter((q) => q.includes('\\"owner\\":') || q.includes('"owner":'));
 assert(owned.length > 0 && owned.every((q) => q.includes(SA)) && !queries.join().includes('u-test'), 'the queries are for the Smart Account');
@@ -186,12 +174,10 @@ assert(bound.scope_address === SA && bound.scope_address_eoa === '0xf39fd6e51aad
 const wrong = JSON.stringify({ ...bound, scope_address: '0x' + 'd4'.repeat(20) });
 __resetForTesting();
 computes = false;
-ahead += 31_000;
 fs.writeFileSync(file, wrong);
 assert((await call('memory_search', { query: 'tea' })).includes(UNREACHABLE), 'a saved address does not stand in');
 __resetForTesting();
 computes = true;
-ahead += 31_000;
 relay.length = 0;
 await call('memory_search', { query: 'tea' });
 assert(JSON.parse(fs.readFileSync(file, 'utf8')).scope_address === SA && !relay.join().includes('d4'.repeat(20)), 'a wrongly saved address is not asked about, and is overwritten');
@@ -208,16 +194,45 @@ writeImportState({
 __resetForTesting();
 fs.writeFileSync(file, JSON.stringify({ mnemonic: bound.mnemonic, userId: 'u-test' }));
 computes = false;
-ahead += 31_000;
 service!.start();
 await new Promise((r) => setTimeout(r, 1_000));
 assert(readImportState('imp-start')!.status === 'running', 'no address: the import waits');
 computes = true;
-ahead += 31_000;
 await call('memory_search', { query: 'tea' });
 await new Promise((r) => setTimeout(r, 1_000));
 assert(readImportState('imp-start')!.status === 'failed', 'with the address it is taken up again (here: its file is gone)');
 service!.stop();
+
+// --- The phrase changes while the gateway runs (the file removed, another paired) ---
+__resetForTesting();
+fs.writeFileSync(file, JSON.stringify({ mnemonic: bound.mnemonic, userId: 'u-test' }));
+await call('memory_search', { query: 'tea' });
+const { setRecoveryPhraseOverride } = await import('./config.js');
+setRecoveryPhraseOverride(`${'abandon '.repeat(11)}about`); // what the pairing does
+relay.length = 0;
+const refused = await call('memory_save', { text: 'The user drinks oolong tea', type: 'preference', importance: 8 });
+assert(refused.includes('Restart the gateway'), `the save says to restart (${refused.slice(0, 200)})`);
+assert(!relay.join().includes('eth_sendUserOperation'), 'nothing is sent');
+setRecoveryPhraseOverride(bound.mnemonic);
+
+// --- The relay is down, or never answers: the address does not wait for it ---
+const offline = globalThis.fetch;
+for (const [name, answer, saved] of [
+  ['refuses, known install', () => Promise.reject(new Error('refused')), { mnemonic: bound.mnemonic, userId: 'u-test' }],
+  ['never answers, known install', () => new Promise<Response>(() => {}), { mnemonic: bound.mnemonic, userId: 'u-test' }],
+  ['refuses, a file with only the phrase', () => Promise.reject(new Error('refused')), { mnemonic: bound.mnemonic }],
+  ['never answers, a file with only the phrase', () => new Promise<Response>(() => {}), { mnemonic: bound.mnemonic }],
+] as const) {
+  __resetForTesting();
+  fs.writeFileSync(file, JSON.stringify(saved));
+  globalThis.fetch = answer as typeof fetch;
+  lines.length = 0;
+  void call('memory_search', { query: 'tea' }).catch(() => {});
+  await new Promise((r) => setTimeout(r, 1_000));
+  assert(lines.some((l) => l.includes(`Subgraph owner (Smart Account): ${SA}`)), `the relay ${name}: the address is there`);
+  assert(JSON.parse(fs.readFileSync(file, 'utf8')).scope_address === SA, `the relay ${name}: it is saved`);
+}
+globalThis.fetch = offline;
 
 console.log(`# ${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
