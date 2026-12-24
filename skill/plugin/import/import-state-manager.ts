@@ -48,6 +48,8 @@ export interface ImportState {
   estimated_completion_iso: string;
   /** True once the user has confirmed the privacy disclosure. */
   disclosure_confirmed: boolean;
+  /** Where the model was when the user said yes; another one asks again. */
+  provider_host?: string;
 }
 
 // ---------------------------------------------------------------------------
