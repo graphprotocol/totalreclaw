@@ -278,7 +278,7 @@ Requires terminal access on the gateway host. Not available on managed services.
 | **Auto-recall** | Searches your vault before every message, injects relevant memories into context. |
 | **Auto-extract** | Every 3 turns, extracts important facts (preferences, decisions, context) and stores them encrypted. |
 | **Pre-compaction flush** | Saves what is not saved yet before a compaction. Most compactions, automatic ones too, give the plugin no messages; it then reads the turns it saw since the last extraction. A restart of the gateway in between loses them. |
-| **Session debrief** | At session end, captures up to 5 session-level summaries. |
+| **Session summary** | At a compaction or reset for which OpenClaw sends the messages, stores one summary of the session. |
 | **Quota warning at ≥80%** | When monthly free-tier memories cross 80%, a one-line warning is injected at conversation start so you know before you hit the limit. |
 
 **Old flush files.** Releases before 3.5.0 could leave readable memory text in `<agent workspace>/.totalreclaw/flush/`. Nothing reads these files and forgetting a memory does not change them. The plugin makes them private and names their folders once in the gateway log. When the workspace or its `.totalreclaw` folder is a link, the plugin does not change the file rights: it names the folder and says that it was left readable. You can delete them.

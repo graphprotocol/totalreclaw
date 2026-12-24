@@ -67,16 +67,6 @@
         "type": "number",
         "default": 16,
         "description": "Maximum memories to inject into context"
-      },
-      "forgetThreshold": {
-        "type": "number",
-        "default": 0.3,
-        "description": "Decay score threshold for eviction"
-      },
-      "rerankerModel": {
-        "type": "string",
-        "default": "BAAI/bge-reranker-base",
-        "description": "ONNX reranker model for result reranking"
       }
     }
   }
