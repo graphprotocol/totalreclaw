@@ -4,6 +4,7 @@ import type {
   AdapterParseResult,
   ProgressCallback,
 } from './types.js';
+import { cutChecked } from '../forget/pii-check.js';
 
 /**
  * Abstract base class for import adapters.
@@ -40,7 +41,8 @@ export abstract class BaseImportAdapter {
     }
 
     // Truncate to 512 chars
-    const text = fact.text.trim().slice(0, 512);
+    // A blocked text stays whole, so that the check before the write sees all of it.
+    const text = cutChecked(fact.text.trim(), 512);
 
     // Normalize type
     const validTypes = ['fact', 'preference', 'decision', 'episodic', 'goal', 'context', 'summary'] as const;

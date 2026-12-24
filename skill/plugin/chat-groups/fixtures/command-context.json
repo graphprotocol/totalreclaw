@@ -1,0 +1,6 @@
+{
+  "_note": "What a plugin command handler got from a running gateway with a fake Telegram service (OpenClaw 2026.6.11 and 2026.12.18). `config.commands.ownerAllowFrom` is the list of that run. Session ids and runtime handles are left out. 111 is the owner, 222 a second allowed sender.",
+  "owner_direct": { "owners": ["telegram:111"], "ctx": { "senderId": "111", "channel": "telegram", "isAuthorizedSender": true, "senderIsOwner": true, "agentId": "main", "sessionKey": "agent:main:main", "from": "telegram:111", "to": "telegram:111", "accountId": "default" } },
+  "owner_in_group": { "owners": ["telegram:111"], "ctx": { "senderId": "111", "channel": "telegram", "isAuthorizedSender": true, "senderIsOwner": true, "agentId": "main", "sessionKey": "agent:main:telegram:group:-100222", "from": "telegram:group:-100222", "to": "telegram:-100222", "accountId": "default" } },
+  "second_person": { "owners": ["telegram:*"], "ctx": { "senderId": "222", "channel": "telegram", "isAuthorizedSender": true, "senderIsOwner": true, "sessionKey": "agent:main:main", "from": "telegram:222", "to": "telegram:222", "accountId": "default" } }
+}

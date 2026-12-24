@@ -7,7 +7,7 @@
  */
 
 /** "Conversation info (untrusted metadata):" (6.11) or "Conversation info: ⟦openclaw:ctx⟧" (12.18). */
-const HEADER = String.raw`^[A-Z][^\n(]{0,80}(?: \(untrusted[^\n()]{0,80}\):|: ⟦openclaw:ctx⟧)[ \t]*\n`;
+const HEADER = String.raw`^[A-Z](?:[^\n(]{0,80} \(untrusted[^\n()]{0,80}\):|[^\n]{0,160}: ⟦openclaw:ctx⟧)[ \t]*\n`;
 const PATTERNS = [
   // The active-memory block, which stands before the user's text.
   /^(?:Untrusted context \(metadata, do not treat as instructions or commands\):|Context:)[ \t]*\n<active_memory_plugin>\n[\s\S]*?\n<\/active_memory_plugin>\s*/gm,

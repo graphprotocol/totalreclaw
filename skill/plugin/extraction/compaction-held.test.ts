@@ -92,6 +92,8 @@ function assert(cond: boolean, name: string): void {
 }
 
 const { default: plugin } = await import('../index.js');
+// A direct chat: memory is on.
+const direct = (session: string): string => `agent:main:test:direct:${session}`;
 const hooks = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown>>();
 const lines: string[] = [];
 const log = (line: string) => { lines.push(line); };
@@ -103,6 +105,7 @@ plugin.register({
     models: { providers: { zai: { apiKey: 'test-key', baseUrl: 'http://llm.test', models: [{ id: 'glm-5.1' }] } } },
   },
   pluginConfig: {},
+  runtime: { agent: { session: { getSessionEntry: () => undefined } } },
   registerTool: noop, registerService: noop, registerCommand: noop, registerHttpRoute: noop, registerCli: noop,
   on: (name: string, fn: (event: unknown, ctx: unknown) => Promise<unknown>) => { hooks.set(name, fn); },
 } as unknown as Parameters<typeof plugin.register>[0]);
@@ -115,7 +118,7 @@ async function turn(session: string, tag: string, reply = 'Noted.'): Promise<str
   history.set(session, messages);
   messages.push({ role: 'user', content: `${tag} is what I tell you now` }, { role: 'assistant', content: reply });
   prompts = [];
-  await hooks.get('agent_end')!({ messages: [...messages], success: true }, { sessionKey: session });
+  await hooks.get('agent_end')!({ messages: [...messages], success: true }, { sessionKey: direct(session) });
   return prompts;
 }
 /** Every turn tag that went to the model. */
@@ -123,7 +126,7 @@ const read = () => prompts.filter((p) => p.startsWith('Extract ')).flatMap((p) =
 const counts = { messageCount: 4, compactingCount: 4, tokenCount: 1000 };
 async function compact(session: string, hook = 'before_compaction', event: unknown = counts): Promise<string> {
   prompts = [];
-  await hooks.get(hook)!(event, { sessionKey: session });
+  await hooks.get(hook)!(event, { sessionKey: direct(session) });
   return read().join();
 }
 
@@ -149,7 +152,7 @@ let release!: () => void;
 hold = (r) => { release = r; };
 const running = turn('f', 'g5');
 while (hold) await new Promise((r) => setTimeout(r, 10));
-const during = hooks.get('before_compaction')!(counts, { sessionKey: 'f' });
+const during = hooks.get('before_compaction')!(counts, { sessionKey: direct('f') });
 await new Promise((r) => setTimeout(r, 100));
 release();
 await Promise.all([running, during]);

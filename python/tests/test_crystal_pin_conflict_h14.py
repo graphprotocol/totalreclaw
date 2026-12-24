@@ -286,6 +286,18 @@ def test_the_waiting_summary_is_not_stored_unchecked_and_the_user_is_told(queued
     assert REVERSAL not in queued.notices[0]
 
 
+def test_a_vault_that_does_not_answer_costs_no_try(queued, monkeypatch):
+    monkeypatch.setattr(lifecycle, "_drop_pin_conflicts", queued.check)
+    monkeypatch.setattr(lifecycle, "detect_llm_config", lambda: object())
+    queued.client.recall = AsyncMock(side_effect=RuntimeError("read refused"))
+    for _ in range(lifecycle._DRAIN_MAX_ATTEMPTS + 1):
+        assert _drain(queued) == 0
+    assert queued.queue.count() == 1 and queued.notices == []
+
+    queued.client.recall = AsyncMock(return_value=[])
+    assert _drain(queued) == 1
+
+
 async def test_the_model_gets_data_and_an_answer_naming_all_parts_is_not_clear(monkeypatch):
     sent = []
 

@@ -236,13 +236,18 @@ export function createSessionMarks(toText: (message: unknown) => unknown, log?: 
      * place before it, for a compaction or reset that brings none (#1056).
      * In memory only, and only the role and text.
      */
-    hold(key: string, messages: unknown[]): void {
+    /** `readable`: what of it may be kept (group rule). */
+    hold(key: string, messages: unknown[], readable: (all: unknown[]) => unknown[] = (all) => all): void {
       const texts = textsOf(messages);
       let from = messages.length - marked.pending(key, messages).length;
       for (let found = 0; from > 0 && found < MARK_MESSAGES; from--) {
         if (texts[from - 1]) found++;
       }
-      if (key) remember(held, key, texts.slice(from).filter(Boolean));
+      if (key) remember(held, key, textsOf(readable(messages)).slice(from).filter(Boolean));
+    },
+    /** Forget all kept turns. */
+    dropHeld(): void {
+      held.clear();
     },
     /** What `hold` kept; with `drop` it is forgotten (a reset ends the conversation). */
     held(key: string, drop = false): unknown[] {

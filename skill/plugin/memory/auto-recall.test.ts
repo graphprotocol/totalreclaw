@@ -103,6 +103,8 @@ const api = new Proxy(
     logger: { info: noop, warn: (m: string) => warnings.push(m), error: noop, debug: noop },
     config: {},
     pluginConfig: {},
+    // The command line session: a direct chat of the owner.
+    runtime: { agent: { session: { getSessionEntry: () => undefined } } },
     on: (hook: string, handler: Handler) => handlers.set(hook, handler),
   } as Record<string, unknown>,
   { get: (target, key: string) => (key in target ? target[key] : key.startsWith('register') ? noop : undefined) },
@@ -113,7 +115,7 @@ assert.ok(!existsSync(oldCache), 'the old result cache is still there');
 
 let run = 0;
 const ask = async (messages: unknown[] = []) =>
-  (await hook({ prompt: 'what colour is my bicycle painted?', messages }, { runId: `r${++run}`, sessionKey: 's' }))
+  (await hook({ prompt: 'what colour is my bicycle painted?', messages }, { runId: `r${++run}`, sessionKey: 'agent:main:main' }))
     ?.prependContext ?? '';
 const later = [{ role: 'user' }, { role: 'assistant' }];
 
@@ -148,7 +150,7 @@ assert.doesNotMatch(await ask(later), /brass bell/);
 // logged, and the block is not kept, so a retry of the run searches again.
 facts = [fact('f3', 'The bicycle has a wicker basket')];
 searchDown = true;
-const retried = { runId: 'retry', sessionKey: 's' };
+const retried = { runId: 'retry', sessionKey: 'agent:main:main' };
 const prompt = { prompt: 'what colour is my bicycle painted?', messages: [] };
 block = (await hook(prompt, retried))?.prependContext ?? '';
 assert.match(block, /three things/);
@@ -158,7 +160,7 @@ searchDown = false;
 assert.match((await hook(prompt, retried))?.prependContext ?? '', /wicker/);
 
 // The session id as run id: every turn searches again.
-const lasting = { runId: 'sid', sessionId: 'sid', sessionKey: 's' };
+const lasting = { runId: 'sid', sessionId: 'sid', sessionKey: 'agent:main:main' };
 assert.match((await hook(prompt, lasting))?.prependContext ?? '', /wicker/);
 facts = [fact('f4', 'The bicycle has a dynamo lamp')];
 assert.match((await hook(prompt, lasting))?.prependContext ?? '', /dynamo/);

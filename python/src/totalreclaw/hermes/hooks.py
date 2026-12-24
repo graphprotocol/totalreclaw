@@ -35,6 +35,8 @@ from totalreclaw.agent.lifecycle import (
     _local_vault,
     _owner_addresses,
     _enqueue_unprocessed,
+    _mark_saves,
+    _mark_saves,
     _last_message_time,
     _outage_streak,
     _set_flag,
@@ -52,6 +54,11 @@ from totalreclaw.agent.pending_drain import (
     holding as _holding_claim,
     release_record,
     take_dropped_notice,
+    count_refusal,
+    mark_refused,
+    take_refused_notice,
+    REFUSALS,
+    REFUSED_IN_A_ROW,
 )
 from totalreclaw.agent.recall import auto_recall
 from totalreclaw.pii import note_turn_completed as _pii_note_turn_completed
@@ -640,7 +647,10 @@ def on_session_start(state: "PluginState", **kwargs) -> None:
                     # Only the batches that were waiting: a batch queued again
                     # by this drain is for a later one.
                     nonlocal waiting
-                    got = claim_pending(owners, limit=min(limit, waiting), vault=vault) if waiting else []
+                    got = claim_pending(
+                        owners, limit=min(limit, waiting), vault=vault,
+                        skip=getattr(state, "_extraction_refused", None) or (),
+                    ) if waiting else []
                     waiting -= len(got)
                     return got
 
@@ -697,7 +707,7 @@ def on_session_start(state: "PluginState", **kwargs) -> None:
                         "totalreclaw_upgrade or visit "
                         "https://totalreclaw.xyz/pricing."
                     )
-                state.set_quota_warning(
+                state.push_quota_notice(
                     f"TotalReclaw: {used}/{limit} memories used this month "
                     f"({pct}%). {nudge}"
                 )
@@ -843,7 +853,9 @@ def _drain_into_state(state: "PluginState", batches: list, more=None) -> int:
     total = 0
     try:
         total = _drain_batches(state, batches, more)
-        if isinstance(getattr(state, "_extraction_give_back", None), str):
+        if getattr(state, "_extraction_refused", None) or isinstance(
+            getattr(state, "_extraction_give_back", None), str
+        ):
             _tell_waiting(state)
         dropped = take_dropped_notice()
         if dropped:
@@ -926,6 +938,11 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
     )
     total = 0
     idx = -1
+    refused: list[str] = []  # batches the model refused in this pass
+    countable: list[str] = []  # of those, the refusals that are about the text
+    answered = False  # a model answered for another batch
+    in_a_row = 0
+    _set_flag(state, "_extraction_refused", refused)
     while True:
         idx += 1
         if idx > 0 and deadline - _clock() < _stage_estimate("extract"):
@@ -942,6 +959,9 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
         batch = batches[idx]
         msgs, session_id, attempts, want_crystal, source_at = _batch_fields(batch)
 
+        # Read by the worker: a batch without messages was not answered.
+        _set_flag(state, "_extraction_answered", False)
+        _set_flag(state, "_extraction_countable", False)
         if isolate:
             state.clear_messages()
         added = 0
@@ -951,6 +971,9 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
             if role and content:
                 state.add_message(role, content)
                 added += 1
+                held = getattr(state, "_messages", None)
+                if msg.get("explicit_save") and held:
+                    held[-1]["explicit_save"] = True
 
         if added == 0:
             _discard_journal(state, tokens[idx])
@@ -988,7 +1011,21 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
 
         why = getattr(state, "_extraction_give_back", None)
         if isinstance(why, str):
-            for token in tokens[idx:]:
+            rest = tokens[idx:]
+            if why in REFUSALS:
+                # Maybe this conversation only: go on with the next one.
+                release_record(tokens[idx], vault=_local_vault(state), to_back=True)
+                refused.append(tokens[idx])
+                if getattr(state, "_extraction_countable", False) is True:
+                    countable.append(tokens[idx])
+                    mark_refused(tokens[idx], vault=_local_vault(state))
+                in_a_row += 1
+                if isolate:
+                    state.clear_messages()
+                    if in_a_row < REFUSED_IN_A_ROW:
+                        continue
+                rest = tokens[idx + 1:]
+            for token in rest:
                 release_record(
                     token, vault=_local_vault(state),
                     # A request that fails may fail for this conversation
@@ -1036,9 +1073,15 @@ def _drain_batches(state: "PluginState", batches: list, more=None) -> int:
         # A batch that was queued again (reads still paused) has not landed.
         if not requeued:
             total += added
+            in_a_row = 0
+            answered = answered or getattr(state, "_extraction_answered", False) is True
 
         if isolate:
             state.clear_messages()
+
+    if answered:
+        for token in countable:
+            count_refusal(token, vault=_local_vault(state))
 
     return total
 
@@ -1204,6 +1247,14 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
                     state.push_quota_notice(notice)
             except Exception as e:
                 logger.debug("pending store notice failed (%s)", type(e).__name__)
+    try:
+        owners = _owner_addresses(state)
+        dropped = take_refused_notice(owners, vault=_local_vault(state)) if owners else None
+        if dropped:
+            state.push_quota_notice(dropped)
+    except Exception as e:
+        logger.debug("dropped-conversation notice failed (%s)", type(e).__name__)
+
     quota_warning = state.get_quota_warning()
     if quota_warning:
         context_parts.append(quota_warning)
@@ -1225,13 +1276,16 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
             read_completed_unannounced_imports,
             mark_import_announced,
         )
+        from totalreclaw.imports.state import is_incomplete
+        from totalreclaw.imports.engine import not_finished_message
         from datetime import datetime, timezone
         now_utc = datetime.now(timezone.utc)
-        # Dedup state on the shared plugin state (per-process). We track the
-        # last-injected import id + the turn it was injected on so we re-inject
-        # at most every _IMPORT_ANNOUNCE_TURN_INTERVAL turns, not every turn.
-        last_injected_id = getattr(state, "_import_announce_last_id", None)
-        last_injected_turn = getattr(state, "_import_announce_last_turn", -1)
+        # Dedup state on the shared plugin state (per-process): the turn each
+        # import was last injected on, so each one is re-injected at most every
+        # _IMPORT_ANNOUNCE_TURN_INTERVAL turns, not every turn.
+        injected = getattr(state, "_import_announce_turns", None)
+        if not isinstance(injected, dict):
+            injected = state._import_announce_turns = {}
         for done in read_completed_unannounced_imports():
             try:
                 completed_at = datetime.fromisoformat(
@@ -1251,8 +1305,8 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
             # Re-inject only when the turn interval has elapsed (the agent may
             # have skipped the earlier nudge; this retries without spamming).
             if (
-                done.import_id == last_injected_id
-                and (state.turn_count - last_injected_turn)
+                done.import_id in injected
+                and state.turn_count - injected[done.import_id]
                 < _IMPORT_ANNOUNCE_TURN_INTERVAL
             ):
                 continue
@@ -1264,19 +1318,33 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
             # Surface batch progress + duration so the agent can give a useful
             # "finished after X batches / Y memories" line in one shot.
             batches = f"{done.batch_done}/{done.batch_total} batches" if done.batch_total else ""
+            if is_incomplete(done):
+                # Counts and fixed words only, never the text of an error.
+                how = not_finished_message(done.chunks_open, done.facts_not_stored, []) or (
+                    f"It stopped after {done.batch_done} of {done.batch_total} batches. "
+                    "Run the same import again to continue. Parts already imported "
+                    "are skipped."
+                )
+                context_parts.append(
+                    f"[totalreclaw] The background import from {done.source} is NOT "
+                    f"complete: {done.facts_stored} memories stored. {how} Tell the "
+                    "user. You can call totalreclaw_import_status with import_id "
+                    f"{done.import_id} to stop this reminder."
+                )
+                injected[done.import_id] = state.turn_count
+                continue
             context_parts.append(
                 f"[totalreclaw] The background import from {done.source} just "
                 f"finished: {done.facts_stored} memories stored{dups}"
                 f"{(' (' + batches + ')') if batches else ''}. Proactively "
                 "tell the user the import is done and briefly what was imported. "
                 "If the user acknowledges (or you already reported it), you can "
-                "call totalreclaw_import_status with this import's id to stop "
-                "this reminder."
+                f"call totalreclaw_import_status with import_id {done.import_id} "
+                "to stop this reminder."
             )
             # Record the injection for the dedup guard. Do NOT latch
             # ``announced`` here — persistence is the point (#401).
-            state._import_announce_last_id = done.import_id
-            state._import_announce_last_turn = state.turn_count
+            injected[done.import_id] = state.turn_count
     except Exception as e:  # never let notification break the turn
         logger.debug("import-completion injection skipped: %s", e)
 
@@ -1654,7 +1722,7 @@ def _journal_messages(
     token = uuid.uuid4().hex
     try:
         where = _enqueue_messages(
-            owner, list(messages), session_id=session_id, token=token, crystal=crystal,
+            owner, _mark_saves(state, messages), session_id=session_id, token=token, crystal=crystal,
             attempts=attempts, source_at=source_at, vault=_local_vault(state),
         )
     except Exception as exc:

@@ -46,6 +46,9 @@ from totalreclaw.agent.pending_drain import (
     pending_summary,
     release_record,
     take_dropped_notice,
+    count_refusal,
+    REFUSALS,
+    REFUSED_IN_A_ROW,
 )
 
 logger = logging.getLogger(__name__)
@@ -149,6 +152,8 @@ def make_worker_state(live):
     st._extraction_works = None
     st._extraction_llm_cut_off = False
     st._extraction_give_back = None
+    st._extraction_answered = False
+    st._extraction_countable = False
     return st
 
 
@@ -299,6 +304,10 @@ class DrainWorker:
         retries = 0
         landed = 0
         first = True
+        refused: list[str] = []  # batches the model refused in this run
+        countable: list[str] = []  # of those, the refusals that are about the text
+        answered = False  # a model answered for another batch
+        in_a_row = 0
         try:
             while not self._stop.is_set():
                 client = live_state.get_client()
@@ -319,11 +328,24 @@ class DrainWorker:
                         break
                     continue
                 first = False
-                outcome = self._drain_one(live_state, owners)
+                outcome = self._drain_one(live_state, owners, skip=refused)
                 if outcome is None:
                     break
-                n, ok, why = outcome
+                n, ok, why, token = outcome
                 landed += n
+                if ok:
+                    answered = answered or self._last_answered
+                elif self._last_countable:
+                    countable.append(token)
+                if why in REFUSALS:
+                    # Maybe that conversation only: go on with the next one.
+                    refused.append(token)
+                    in_a_row += 1
+                    if in_a_row >= REFUSED_IN_A_ROW:
+                        break
+                    continue
+                if ok:
+                    in_a_row = 0
                 if why is not None and why != "outage":
                     break  # no working model: the batches stay queued
                 if not ok:
@@ -338,22 +360,29 @@ class DrainWorker:
         except Exception as exc:  # noqa: BLE001 - best effort, the journal keeps the batch
             logger.warning("TotalReclaw: pending-drain worker stopped: %s", exc)
         finally:
+            if answered:
+                for token in countable:
+                    count_refusal(token, vault=_local_vault(live_state))
             if landed:
                 self._notify(live_state, landed)
         return landed
 
-    def _drain_one(self, live_state, owners) -> Optional[tuple[int, bool, Optional[str]]]:
+    def _drain_one(
+        self, live_state, owners, skip: tuple = (),
+    ) -> Optional[tuple[int, bool, Optional[str], str]]:
         """Take the oldest batch and extract it on a dedicated state.
-        ``None`` when the queue was empty; else ``(landed, ok, why)`` where
+        ``None`` when nothing outside ``skip`` is waiting; else
+        ``(landed, ok, why, token)`` where
         ``ok`` is False when the batch is still queued (reads paused, no working
         model) and ``why`` is the model's outcome when that is the reason."""
         from totalreclaw.agent.lifecycle import _local_vault
         from totalreclaw.hermes import hooks
 
         vault = _local_vault(live_state)
-        batches = claim_pending(owners, limit=1, vault=vault)
+        batches = claim_pending(owners, limit=1, vault=vault, skip=skip)
         if not batches:
             return None
+        token = batches[0]["token"]
         wstate = make_worker_state(live_state)
         self._claim = (batches[0]["token"], vault)
         try:
@@ -364,6 +393,8 @@ class DrainWorker:
                 wstate.clear_messages()
             except Exception:
                 pass
+        self._last_answered = getattr(wstate, "_extraction_answered", False) is True
+        self._last_countable = getattr(wstate, "_extraction_countable", False) is True
         why = getattr(wstate, "_extraction_give_back", None)
         why = why if isinstance(why, str) else None
         ok = why is None and getattr(wstate, "_extraction_requeued", False) is not True
@@ -381,7 +412,7 @@ class DrainWorker:
         logger.info(
             "pending-extract: drained 1, %d left, oldest %dm", left, _oldest_minutes(oldest),
         )
-        return landed, ok, why
+        return landed, ok, why, token
 
     @staticmethod
     def _notify(live_state, landed: int) -> None:
