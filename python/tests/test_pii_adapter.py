@@ -1029,6 +1029,19 @@ def test_turn_start_without_an_id_or_a_message_counts_nothing(told) -> None:
     assert s.redeem(t, "payment_card", CARD_TEXT, "A") is None
 
 
+def test_a_turn_nobody_wrote_skips_only_its_own_end() -> None:
+    """A sub-agent, in a host that gives neither a time nor a turn id."""
+    s = pii.ConfirmationStore(clock=_Clock())
+    s.note_turn_started("A", "")
+    t = s.issue("payment_card", CARD_TEXT, "A")
+    s.note_turn_started("A", "")  # told twice for the same turn
+    s.note_turn_completed("A")
+    assert s.redeem(t, "payment_card", CARD_TEXT, "A") == "same_turn"
+    s.note_turn_started("A", None)
+    s.note_turn_completed("A")
+    assert s.redeem(t, "payment_card", CARD_TEXT, "A") is None
+
+
 def test_other_chats_never_count_when_the_host_tells_its_turns() -> None:
     """Also for an id that is new in the middle of a turn."""
     s = pii.ConfirmationStore(clock=_Clock())

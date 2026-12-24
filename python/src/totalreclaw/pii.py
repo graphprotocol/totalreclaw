@@ -274,6 +274,8 @@ class ConfirmationStore:
         self._conv_seq = 0
         # conversation -> its last message, for those counted at the turn start
         self._said: dict = {}
+        # conversations in a turn that nobody wrote: its end does not count
+        self._unwritten: set = set()
         self._salt = secrets.token_bytes(32)
         self._lock = threading.Lock()
 
@@ -288,19 +290,26 @@ class ConfirmationStore:
     def note_turn_completed(self, conversation_id: Optional[str] = None) -> None:
         with self._lock:
             self._turns += 1
-            if conversation_id and conversation_id not in self._said:
+            if conversation_id in self._unwritten:
+                self._unwritten.discard(conversation_id)
+            elif conversation_id and conversation_id not in self._said:
                 self._count(conversation_id)
 
     def note_turn_started(self, conversation_id: Optional[str], message: Any) -> None:
         """A turn began. *message* tells the user's message from the one before
         (its time); it counts once, however often this is called. ``""``: nobody
-        wrote, so nothing counts. ``None``: the host does not say; the end of
-        the turn counts then. Otherwise the end does not count: it can come
-        late, when the next turn already asks."""
+        wrote, so neither this turn nor its end counts. ``None``: the host does
+        not say; the end of the turn counts then. Otherwise the end does not
+        count: it can come late, when the next turn already asks."""
         if conversation_id and message is not None:
             with self._lock:
                 new = message != "" and self._said.get(conversation_id) != message
-                self._said[conversation_id] = message if new else self._said.get(conversation_id, "")
+                if new:
+                    self._said[conversation_id] = message
+                if message == "":
+                    self._unwritten.add(conversation_id)
+                else:
+                    self._unwritten.discard(conversation_id)
                 self._count(conversation_id, new)
 
     def _count(self, conversation_id: str, new: bool = True) -> None:
@@ -308,7 +317,9 @@ class ConfirmationStore:
         self._conv_turns[conversation_id] = self._conv_seq if new else self._conv_turns.get(conversation_id, 0)
         self._conv_turns.move_to_end(conversation_id)
         while len(self._conv_turns) > _MAX_TRACKED_CONVERSATIONS:
-            self._said.pop(self._conv_turns.popitem(last=False)[0], None)
+            old = self._conv_turns.popitem(last=False)[0]
+            self._said.pop(old, None)
+            self._unwritten.discard(old)
 
     def issue(
         self,

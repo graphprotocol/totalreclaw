@@ -100,8 +100,12 @@ def test_one_message_of_the_user_answers_no_question_asked_after_it(env, monkeyp
     calls: list = []
     llm_call(100.0)
     token = _remember(state, text, args=args, session_id="chat")["confirm_token"]
-    for again in ({}, {"display_kind": "process_complete"}):
-        llm_call(100.0 + len(again), **again)
+    for again in ({}, {"display_kind": "process_complete"}, "sub-agent"):
+        if again == "sub-agent":  # its own message is not one of the user
+            with patch("totalreclaw.hermes.chat_gate._is_sub_agent", return_value=True):
+                llm_call(150.0)
+        else:
+            llm_call(100.0 + len(again), **again)
         out = _remember(state, text, args={**args, "confirm_token": token}, session_id="chat")
         assert (out.get("confirmation_required") or out["blocked"]) == question, out
         token = out.get("confirm_token") or token
