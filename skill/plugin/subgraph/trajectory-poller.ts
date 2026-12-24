@@ -111,6 +111,12 @@ export interface TrajectoryPollerDeps {
   hasModel?: () => boolean;
   /** True once the agent_end hook captures in this process: the poller then reads nothing (#929). */
   hookCaptures?: () => boolean;
+  /** The hook cannot store now: nobody reads or moves the positions. */
+  hookHolds?: () => boolean;
+  /** Writes the hook's marker: one object for the run, so it knows its own 'hold'. */
+  hookSay?: (stuck: boolean) => void;
+  /** A poll found nothing more to extract. */
+  hookCaughtUp?: () => void;
 
   /** Number of conversation turns between extraction passes. */
   getExtractInterval: () => number;
@@ -404,6 +410,10 @@ export function startTrajectoryPoller(
         standAside();
         return;
       }
+      // Said before the lock is taken: another program may hold it, and stands
+      // aside while this marker is fresh.
+      const holds = deps.hookHolds?.() === true;
+      if (holds || deps.hookCaptures?.()) deps.hookSay?.(holds);
       // Lost since the last poll: the positions may be another program's by now.
       if (marks && !lock.isMine()) marks = null;
       if (!lock.take()) {
@@ -445,6 +455,8 @@ export function startTrajectoryPoller(
       }
       if (files.length === 0) return;
 
+      if (holds) return;
+
       // The hook reads these turns. Keep the lock, so that no other program
       // reads them either, and keep the positions at the end.
       if (deps.hookCaptures?.()) {
@@ -473,6 +485,7 @@ export function startTrajectoryPoller(
       const MAX_EXTRACTIONS_PER_POLL = 5;
 
       let quotaLogged = false;
+      let waiting = false;
 
       for (const file of files) {
         if (stopped || unsaved) break;
@@ -537,7 +550,10 @@ export function startTrajectoryPoller(
             break;
           }
           // Asked once per poll: each call counts as one cycle of the wait.
-          if (!ready && !failures.ready(file)) break;
+          if (!ready && !failures.ready(file)) {
+            waiting = true;
+            break;
+          }
           ready = true;
           extractionsThisPoll++;
 
@@ -604,6 +620,8 @@ export function startTrajectoryPoller(
       }
 
       if (stateChanged) save(state);
+      // Nothing was extracted, waits or was held back: everything there was is read.
+      if (extractionsThisPoll === 0 && !waiting && !quotaLogged && !unsaved) deps.hookCaughtUp?.();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       deps.logger.error(`extractd: poll iteration failed: ${msg}`);

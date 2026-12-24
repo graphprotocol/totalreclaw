@@ -350,6 +350,64 @@ describe('trajectory-poller (ported from skill/plugin)', () => {
       });
     }
 
+    // While the plugin's agent_end hook captures, the reader stands aside.
+    {
+      const home = path.join(TMP, 'home-hooked');
+      const stateDir = path.join(home, '.totalreclaw');
+      const marker = path.join(stateDir, 'extract-hook.active');
+      writeTrajectoryFile(home, 'sess-old', [['before', 'a']]);
+      const seen: string[] = [];
+      await withPoller(home, {
+        getExtractInterval: () => 1,
+        runExtraction: async (messages) => { seen.push(...messages.filter((m) => m.role === 'user').map((m) => m.content)); return []; },
+      }, async (h) => {
+        await h.pollOnce();
+        seen.length = 0;
+        const file = path.join(home, '.openclaw', 'agents', 'main', 'sessions', 'sess-old.trajectory.jsonl');
+        const say = (text: string) => fs.appendFileSync(file,
+          `${JSON.stringify({ type: 'prompt.submitted', data: { prompt: text } })}\n${JSON.stringify({ type: 'model.completed', data: { assistantTexts: ['ok'] } })}\n`);
+        fs.mkdirSync(stateDir, { recursive: true });
+        fs.writeFileSync(marker, '');
+        say('by hook');
+        await h.pollOnce();
+        assertEq(seen, [], 'hook marker fresh: no model call');
+        fs.writeFileSync(marker, 'hold');
+        say('held');
+        await h.pollOnce();
+        assertEq(seen, [], 'hook holds: no model call');
+        fs.writeFileSync(marker, '');
+        await h.pollOnce();
+        const past = new Date(Date.now() - 60 * 60 * 1000);
+        fs.utimesSync(marker, past, past);
+        say('after hook');
+        await h.pollOnce();
+        assertEq(seen, ['after hook'], 'hook marker old: read from where the reader stood aside');
+      });
+    }
+
+    // The hook starts while the reader's model call runs: nothing of that window is stored.
+    {
+      const home = path.join(TMP, 'home-hooked-late');
+      const stateDir = path.join(home, '.totalreclaw');
+      writeTrajectoryFile(home, 'sess-late', [['before', 'a']]);
+      let hooks = false;
+      await withPoller(home, {
+        getExtractInterval: () => 1,
+        runExtraction: async () => {
+          if (hooks) fs.writeFileSync(path.join(stateDir, 'extract-hook.active'), '');
+          return [{ text: 'a fact', importance: 8 } as ExtractedFactLike];
+        },
+      }, async (h, calls) => {
+        await h.pollOnce();
+        const file = path.join(home, '.openclaw', 'agents', 'main', 'sessions', 'sess-late.trajectory.jsonl');
+        fs.appendFileSync(file, `${JSON.stringify({ type: 'prompt.submitted', data: { prompt: 'new' } })}\n${JSON.stringify({ type: 'model.completed', data: { assistantTexts: ['ok'] } })}\n`);
+        hooks = true;
+        const stored = calls.persisted;
+        await h.pollOnce();
+        assertEq(calls.persisted, stored, 'marker appeared during the model call: nothing stored');
+      });
+    }
+
     // 5b. Threshold met (2 turns, interval=2) -> extraction + persist fire.
     {
       const home = path.join(TMP, 'home-fire');

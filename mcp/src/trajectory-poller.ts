@@ -62,6 +62,7 @@ import type { WriteFailure } from './forget/write-path.js';
 import { filterForAutoExtraction } from './pii.js';
 import {
   captureLock,
+  hookMarker,
   lockPathFor,
   LOCK_STALE_MS,
   POLL_HUNG_MS,
@@ -594,7 +595,10 @@ export function startTrajectoryPoller(
           const entry = state[file];
           if (!entry) continue; // no mark yet: not read
           // A window waiting out an LLM outage is not touched until its backoff elapsed.
-          if (entry.retryAt !== undefined && Date.now() < entry.retryAt) continue;
+          // Where the plugin's agent_end hook captures, the turns are its own: the
+          // mark moves on. Facts that already wait are still written.
+          const hooked = () => (state[file]?.waiting ? undefined : hookMarker(stateFile));
+          if (entry.retryAt !== undefined && Date.now() < entry.retryAt && !hooked()) continue;
           // Just before it is read: OpenClaw may have cut the file meanwhile.
           if (updateMarks(state, [file], since, true)) stateChanged = true;
           const lastEntry = state[file]!;
@@ -615,6 +619,12 @@ export function startTrajectoryPoller(
           const messages = windowMessages;
           const newOffset = windowEnd;
           if (newOffset === lastEntry.offset) continue; // nothing unconsumed
+          const hook = hooked();
+          if (hook === 'capture') {
+            state[file] = { offset: newOffset, turnsAccum: 0 };
+            stateChanged = true;
+          }
+          if (hook) continue; // 'hold': left unread, the mark stays
 
           const turns = countTurns(messages);
           const shouldExtract =
@@ -721,6 +731,14 @@ export function startTrajectoryPoller(
             continue;
           }
           if (!stillMine()) return;
+          // The hook may have begun while the model call ran: it has these turns.
+          const late = hooked();
+          if (late) {
+            if (late === 'capture') state[file] = { offset: batchEnd, turnsAccum: 0 };
+            stateChanged = late === 'capture';
+            inFlight = null;
+            continue;
+          }
           deps.logger.info(`extractd: extraction returned ${rawFacts.length} raw facts`);
           const { kept, dropped } = deps.filterByImportance(rawFacts);
           deps.logger.info(`extractd: importance-filter kept=${kept.length} dropped=${dropped}`);

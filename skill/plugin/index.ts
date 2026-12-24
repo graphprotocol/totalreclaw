@@ -127,6 +127,7 @@ import { gateExplicitSave, type ReplaceLookup } from './memory/explicit-gate.js'
 import { buildReplaceLookup } from './memory/replace-lookup.js';
 import { guardCuration, recentWrites } from './memory/forget-op.js';
 import { submitAsOne } from './memory/forget-deps.js';
+import { hookSays } from './forget/capture-state.js';
 import { startTrajectoryPoller, type ExtractedFactLike } from './subgraph/trajectory-poller.js';
 import { createChatGate, offLine, sessionEntryReader } from './chat-groups/gate.js';
 import * as chatGroups from './chat-groups/command.js';
@@ -436,6 +437,10 @@ let lshInitFailed = false; // If true, skip LSH on future calls (provider doesn'
 let turnsSinceLastExtraction = 0;
 /** The agent_end hook fires in this process, so it captures the turns (#929). */
 let agentEndCaptures = false;
+/** What the hook tells the readers of the session files. */
+const hookWord = hookSays();
+/** The hook cannot store now; what it was given stays for a reader. */
+const hookStuck = () => hookWord.holds(quotaUsedUp(), !resolveLLMConfig() || extractionFailures.any());
 /** One `agent_end` extraction at a time per session (#929). */
 const extractionGate = createSessionGate((err) => markLogger?.warn(`agent_end: ${failureLabel(err)}`));
 /** Where each session was last extracted (#929). */
@@ -3287,7 +3292,10 @@ const plugin = {
           }
         }, 250);
         poller = startTrajectoryPoller({
-          hookCaptures: () => agentEndCaptures,
+          hookCaptures: () => agentEndCaptures && hookWord.moves(),
+          hookHolds: () => agentEndCaptures && hookStuck(),
+          hookSay: (stuck) => hookWord.say(stuck),
+          hookCaughtUp: () => hookWord.caughtUp(),
           logger: api.logger,
           ensureInitialized: () => ensureInitialized(api.logger),
           isPairingPending: () => needsSetup || memoryUnreachable(),
@@ -4797,6 +4805,8 @@ const plugin = {
           // trace whatsoever in the gateway log. See the investigation report
           // in CHANGELOG for the full failure chain we uncovered.
           agentEndCaptures = true; // the trajectory poller stands back
+          // So does the MCP server's reader, and it waits while the hook cannot store.
+          hookWord.say(hookStuck());
           turnsSinceLastExtraction++;
           const extractInterval = getExtractInterval();
           api.logger.info(
@@ -4884,7 +4894,7 @@ const plugin = {
               // A group message can arrive while the model reads.
               if (await off()) return;
               if (facts.length > 0) {
-                await storeExtractedFacts(facts, api.logger);
+                if ((await storeExtractedFacts(facts, api.logger)) > 0) hookWord.stored();
                 api.logger.info(`agent_end: stored ${facts.length} facts to encrypted vault`);
               } else {
                 // Phase 2.2.5: no longer silent when extraction produces nothing.

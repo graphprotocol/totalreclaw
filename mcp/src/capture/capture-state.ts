@@ -7,8 +7,9 @@
  * "Automatic capture".
  */
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 
 // ---------------------------------------------------------------------------
 // Lock
@@ -75,6 +76,8 @@ function createExclusive(file: string, body: string): boolean {
     return true;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    // A full disk can leave an empty file, which would count as a held lock.
+    if ((err as NodeJS.ErrnoException).code === 'ENOSPC') fs.rmSync(file, { force: true });
     throw err;
   }
 }
@@ -150,6 +153,87 @@ export function captureLock(lockFile: string, times: CaptureLockTimes = {}): Cap
 }
 
 // ---------------------------------------------------------------------------
+// The agent_end hook of the plugin
+// ---------------------------------------------------------------------------
+
+// Where that hook captures, a reader must not read the same turns, also a
+// reader in another program that holds the lock. The plugin keeps a marker file
+// fresh; while it is fresh, a reader moves its marks on without reading.
+
+/** A marker older than this says that the hook does not capture any more. */
+export const HOOK_FRESH_MS = LOCK_GONE_MS;
+
+const hookMarkFor = (stateFile: string) => path.join(path.dirname(stateFile), 'extract-hook.active');
+
+// It is empty while the hook captures, and says 'hold' while the hook cannot
+// store (allowance, no model, a failed extraction): then no reader reads or
+// moves, so that those turns stay unread.
+
+const defaultStateFile = () => path.join(os.homedir(), '.totalreclaw', 'extract-state.json');
+
+/** What the hook says now; undefined when its marker is old or not there. */
+export function hookMarker(stateFile = defaultStateFile()): 'capture' | 'hold' | undefined {
+  try {
+    const marker = hookMarkFor(stateFile);
+    if (Math.abs(Date.now() - fs.statSync(marker).mtimeMs) > HOOK_FRESH_MS) return undefined;
+    const word = fs.readFileSync(marker, 'utf-8');
+    return word === 'read' ? undefined : word === 'hold' ? 'hold' : 'capture';
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The hook's side, one per run of the plugin. A 'hold' that an earlier run left
+ * means that the turns behind it are in no memory: this run then lets no mark
+ * move unread until a reader has caught up. Some turns may be read twice.
+ */
+export function hookSays(stateFile = defaultStateFile()) {
+  const marker = hookMarkFor(stateFile);
+  let left = false;
+  try {
+    left = ['hold', 'read'].includes(fs.readFileSync(marker, 'utf-8'));
+  } catch {
+    // No marker: nothing was held.
+  }
+  let allowanceOut = false;
+  let ownTrouble = false;
+  return {
+    /** Stuck once, held until something is stored: an allowance that is tried again is not one that is back. */
+    holds(allowance: boolean, own: boolean): boolean {
+      allowanceOut ||= allowance;
+      ownTrouble ||= own;
+      return allowanceOut || ownTrouble;
+    },
+    stored(): void {
+      allowanceOut = ownTrouble = false;
+    },
+    /** False when the readers must go on reading although the hook captures. */
+    moves: () => !left,
+    /** A reader has read all there was: nothing is left behind the old 'hold'. */
+    caughtUp(): void {
+      left = false;
+    },
+    say(stuck: boolean): void {
+      try {
+        if (!stuck && left) {
+          fs.rmSync(marker, { force: true });
+          return;
+        }
+        fs.mkdirSync(path.dirname(marker), { recursive: true });
+        // 'read': only the hook is stuck (its model); another reader may still store.
+        const word = !stuck ? '' : ownTrouble && !allowanceOut ? 'read' : 'hold';
+        fs.writeFileSync(marker, word, { mode: 0o600 });
+        const now = new Date();
+        fs.utimesSync(marker, now, now); // writing nothing need not change the time
+      } catch {
+        // Without the marker a turn may be captured twice; nothing is lost.
+      }
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
 // State file
 // ---------------------------------------------------------------------------
 
@@ -160,7 +244,9 @@ export interface CaptureMark {
   turnsAccum?: number;
   /** The number of the last event before `offset`; finds the place in a file that was cut at the front. */
   seq?: number;
-  waiting?: { since: number; end: number; endSeq?: number; count: number; partly?: boolean };
+  /** A hash of the last line before `offset`, where it has no number of its own. */
+  line?: string;
+  waiting?: { since: number; end: number; endSeq?: number; endLine?: string; count: number; partly?: boolean };
 }
 
 export interface CaptureLog {
@@ -219,28 +305,36 @@ function isMark(value: unknown): boolean {
 
 const CHUNK = 64 * 1024;
 
-function orderOf(line: string): number | undefined {
+/** What names a line: its number, and a hash when that number is only a time, which lines can share. */
+interface Place {
+  order?: number;
+  hash?: string;
+}
+
+const hashOf = (line: string) => createHash('sha256').update(line).digest('hex').slice(0, 16);
+
+function placeOf(line: string): Place {
   try {
     const event = JSON.parse(line) as { sourceSeq?: unknown; ts?: string };
-    if (Number.isFinite(event.sourceSeq)) return event.sourceSeq as number;
+    if (Number.isFinite(event.sourceSeq)) return { order: event.sourceSeq as number };
     const ts = Date.parse(event.ts ?? '');
-    return Number.isFinite(ts) ? ts : undefined;
+    return Number.isFinite(ts) ? { order: ts, hash: hashOf(line) } : {};
   } catch {
-    return undefined;
+    return {};
   }
 }
 
-/** The number of the event that ends at `offset`; undefined when no event ends there. */
-function orderAt(chat: string, offset: number): number | undefined {
-  if (offset <= 0) return undefined;
+/** The line that ends at `offset`; empty when none ends there. */
+function placeAt(chat: string, offset: number): Place {
+  if (offset <= 0) return {};
   const fd = fs.openSync(chat, 'r');
   try {
     for (let size = Math.min(offset, CHUNK); ; size = Math.min(offset, size * 4)) {
       const buf = Buffer.alloc(size);
       const read = fs.readSync(fd, buf, 0, size, offset - size);
-      if (read < size || buf[size - 1] !== 10) return undefined;
+      if (read < size || buf[size - 1] !== 10) return {};
       const start = size > 1 ? buf.lastIndexOf(10, size - 2) : -1;
-      if (start >= 0 || size === offset) return orderOf(buf.toString('utf-8', start + 1, size - 1));
+      if (start >= 0 || size === offset) return placeOf(buf.toString('utf-8', start + 1, size - 1));
     }
   } finally {
     fs.closeSync(fd);
@@ -254,33 +348,33 @@ function* lines(buf: Buffer): Generator<{ start: number; end: number; text: stri
   }
 }
 
-/** Where the first event after number `order` starts; else the end of the last complete line. */
-function placeAfter(chat: string, order: number): number {
-  let end = 0;
-  for (const line of lines(fs.readFileSync(chat))) {
-    const found = orderOf(line.text);
+/** Just after the line with this hash; else where the first event after number `order` starts; else the end of the last complete line. */
+function placeAfter(chat: string, order: number, hash?: string): number {
+  const all = [...lines(fs.readFileSync(chat))];
+  const same = hash === undefined ? undefined : all.find((line) => hashOf(line.text) === hash);
+  if (same) return same.end;
+  for (const line of all) {
+    const found = placeOf(line.text).order;
     if (found !== undefined && found > order) return line.start;
-    end = line.end;
   }
-  return end;
+  return all.length > 0 ? all[all.length - 1].end : 0;
 }
 
-/** The numbers at the places of the last read of each file, for the marks saved after it. */
-const readPlaces = new Map<string, Map<number, number>>();
+/** The lines at the places of the last read of each file, for the marks saved after it. */
+const readPlaces = new Map<string, Map<number, Place>>();
 
 /** Call after the lines from `from` to `to` were read, before the file can change. */
 export function rememberPlaces(chat: string, from: number, to: number): void {
-  const places = new Map<number, number>();
+  const places = new Map<number, Place>();
   try {
-    const before = orderAt(chat, from);
-    if (before !== undefined) places.set(from, before);
+    places.set(from, placeAt(chat, from));
     const fd = fs.openSync(chat, 'r');
     try {
       const buf = Buffer.alloc(Math.max(0, to - from));
       fs.readSync(fd, buf, 0, buf.length, from);
       for (const line of lines(buf)) {
-        const order = orderOf(line.text);
-        if (order !== undefined) places.set(from + line.end, order);
+        const place = placeOf(line.text);
+        if (place.order !== undefined) places.set(from + line.end, place);
       }
     } finally {
       fs.closeSync(fd);
@@ -309,8 +403,12 @@ export function writeCaptureState(
   for (const [chat, mark] of Object.entries(state as Record<string, CaptureMark>)) {
     const places = readPlaces.get(chat);
     if (!places || !isObject(mark)) continue;
-    mark.seq ??= places.get(mark.offset);
-    if (mark.waiting) mark.waiting.endSeq ??= places.get(mark.waiting.end);
+    mark.seq ??= places.get(mark.offset)?.order;
+    mark.line ??= places.get(mark.offset)?.hash;
+    if (mark.waiting) {
+      mark.waiting.endSeq ??= places.get(mark.waiting.end)?.order;
+      mark.waiting.endLine ??= places.get(mark.waiting.end)?.hash;
+    }
   }
   try {
     fs.mkdirSync(path.dirname(stateFile), { recursive: true });
@@ -358,6 +456,12 @@ export function readCaptureState<T extends Record<string, CaptureMark>>(stateFil
   const good = entries.filter(([, value]) => isMark(value));
   if (!whole || good.length < entries.length) {
     log.warn('extractd: the state file is damaged; chats without a mark continue from their end');
+    try {
+      fs.copyFileSync(stateFile, `${stateFile}.damaged`);
+      fs.chmodSync(`${stateFile}.damaged`, 0o600);
+    } catch {
+      // The next save writes over the damaged file all the same.
+    }
   }
   const marks = Object.fromEntries(good) as T;
   noteSeenMarks(stateFile, marks);
@@ -436,21 +540,24 @@ function beganAt(chat: string, stat: fs.Stats): number | undefined {
 }
 
 /**
- * Where the place after event `order` is now, when `offset` no longer is it.
+ * Where the place after the named line is now, when `offset` no longer is it.
  * The start of a file stays the start: a cut only takes lines from the front.
  */
-function placeNow(chat: string, offset: number, order: number | undefined): number {
-  return offset > 0 && order !== undefined && orderAt(chat, offset) !== order ? placeAfter(chat, order) : offset;
+function placeNow(chat: string, offset: number, order: number | undefined, hash?: string): number {
+  if (offset <= 0 || order === undefined) return offset;
+  const there = placeAt(chat, offset);
+  const same = hash === undefined ? there.order === order : there.hash === hash;
+  return same ? offset : placeAfter(chat, order, hash);
 }
 
 /** Move a mark of a file that was cut at the front to the same place in the text. True when it moved. */
 function follow(chat: string, mark: CaptureMark): boolean {
-  const offset = placeNow(chat, mark.offset, mark.seq);
+  const offset = placeNow(chat, mark.offset, mark.seq, mark.line);
   let moved = offset !== mark.offset;
   mark.offset = offset;
   const waiting = mark.waiting;
   if (waiting) {
-    const end = placeNow(chat, waiting.end, waiting.endSeq);
+    const end = placeNow(chat, waiting.end, waiting.endSeq, waiting.endLine);
     moved ||= end !== waiting.end;
     waiting.end = end;
   }
@@ -459,6 +566,16 @@ function follow(chat: string, mark: CaptureMark): boolean {
 
 /** The size of each file at the last look: only a smaller one can have been cut unnoticed. */
 const sizes = new Map<string, number>();
+
+/** Only a file that is surely not there; one that cannot be looked at stays. */
+function isGone(file: string): boolean {
+  try {
+    fs.statSync(file);
+    return false;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT';
+  }
+}
 
 /**
  * Bring the marks up to the chats on disk. A chat without a mark gets position
@@ -476,6 +593,15 @@ export function updateMarks(
   reading = false,
 ): boolean {
   let changed = false;
+  if (!reading) {
+    for (const chat of new Set([...Object.keys(state), ...sizes.keys(), ...readPlaces.keys()])) {
+      if (chats.includes(chat) || state[chat]?.waiting || !isGone(chat)) continue;
+      sizes.delete(chat);
+      readPlaces.delete(chat);
+      // Not a change of its own: the next save leaves it out.
+      delete state[chat];
+    }
+  }
   for (const chat of chats) {
     try {
       const stat = fs.statSync(chat);
@@ -495,9 +621,10 @@ export function updateMarks(
         changed = created = true;
       }
       if (mark.seq === undefined && (reading || created)) {
-        const seq = orderAt(chat, mark.offset);
-        if (seq !== undefined) {
-          mark.seq = seq;
+        const { order, hash } = placeAt(chat, mark.offset);
+        if (order !== undefined) {
+          mark.seq = order;
+          if (hash !== undefined) mark.line = hash;
           changed = true;
         }
       }

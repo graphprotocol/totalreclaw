@@ -8,7 +8,10 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   captureLock,
+  hookMarker,
+  hookSays,
   lockPathFor,
+  HOOK_FRESH_MS,
   rememberPlaces,
   updateMarks,
   readCaptureState,
@@ -122,6 +125,23 @@ describe('lock', () => {
   });
 });
 
+describe('a disk that is full', () => {
+  it('leaves no empty lock behind', () => {
+    const real = fs.writeFileSync;
+    const full = jest.spyOn(fs, 'writeFileSync').mockImplementation((file, ...rest) => {
+      real(file, '', { flag: 'wx' });
+      throw Object.assign(new Error('full'), { code: 'ENOSPC' });
+    });
+    try {
+      fs.mkdirSync(path.dirname(lockFile), { recursive: true });
+      expect(() => captureLock(lockFile).take()).toThrow('full');
+    } finally {
+      full.mockRestore();
+    }
+    expect(fs.existsSync(lockFile)).toBe(false);
+  });
+});
+
 describe('state file', () => {
   const read = () => readCaptureState(stateFile, silent);
   const stored = () => JSON.parse(fs.readFileSync(stateFile, 'utf-8'));
@@ -143,6 +163,14 @@ describe('state file', () => {
     expect(read()).toBeUndefined();
     expect(read()).toEqual({});
     expect(fs.readFileSync(stateFile, 'utf-8')).toBe(content);
+  });
+
+  it('a damaged file is kept as a copy', () => {
+    write('{"a":');
+    read();
+    read();
+    expect(fs.readFileSync(`${stateFile}.damaged`, 'utf-8')).toBe('{"a":');
+    expect(fs.statSync(`${stateFile}.damaged`).mode & 0o777).toBe(0o600);
   });
 
   it.each([
@@ -243,7 +271,7 @@ describe('marks for the chats on disk', () => {
     const fresh = chatFile('fresh', line(since + 500));
     const marks: Record<string, CaptureMark> = {};
     expect(updateMarks(marks, [old, fresh], since)).toBe(true);
-    expect(marks).toEqual({ [old]: { offset: size(old), turnsAccum: 0, seq: since - 60_000 }, [fresh]: { offset: 0, turnsAccum: 0 } });
+    expect(marks).toEqual({ [old]: { offset: size(old), turnsAccum: 0, seq: since - 60_000, line: expect.any(String) }, [fresh]: { offset: 0, turnsAccum: 0 } });
     expect(updateMarks(marks, [old, fresh], since)).toBe(false);
   });
 
@@ -300,6 +328,19 @@ describe('marks for the chats on disk', () => {
       expect(marks[chat].offset).toBe(event(2).length);
     });
 
+    it('lines of one second without a number are not skipped', () => {
+      const at = (n: number) =>
+        `${JSON.stringify({ type: 'prompt.submitted', ts: '2026-12-24T10:00:00Z', data: { prompt: `said ${n}` } })}\n`;
+      const chat = chatFile('second', at(1) + at(2) + at(3));
+      const marks: Record<string, CaptureMark> = { [chat]: { offset: at(1).length + at(2).length } };
+      updateMarks(marks, [chat], 1, true);
+      writeCaptureState(stateFile, marks, silent);
+      const cut = at(2) + at(3);
+      fs.writeFileSync(chat, cut);
+      updateMarks(marks, [chat], 1, true);
+      expect(after(cut, marks[chat].offset)).toBe(at(3).trim());
+    });
+
     it('the end of a waiting window follows too', () => {
       const chat = chatFile('held', events(1, 6));
       const marks: Record<string, CaptureMark> = {
@@ -329,6 +370,14 @@ describe('marks for the chats on disk', () => {
     });
   });
 
+  it('the mark of a file that is gone is forgotten; one with waiting facts stays', () => {
+    const chat = chatFile('here', line(Date.now()));
+    const held = { offset: 1, waiting: { since: 1, count: 1, end: 2 } };
+    const marks: Record<string, CaptureMark> = { [path.join(home, 'gone')]: { offset: 5 }, [path.join(home, 'held')]: held };
+    expect(updateMarks(marks, [chat], 1)).toBe(true);
+    expect(Object.keys(marks).sort()).toEqual([path.join(home, 'held'), chat].sort());
+  });
+
   it('a first line that is not complete gets no mark yet; a chat that cannot be read gets none', () => {
     const half = chatFile('half', '{"type":');
     const marks: Record<string, CaptureMark> = {};
@@ -341,7 +390,7 @@ describe('marks for the chats on disk', () => {
     const known = chatFile('known', line(Date.now()));
     const marks: Record<string, CaptureMark> = { [shrunk]: { offset: 999_999 }, [known]: { offset: 3 } };
     expect(updateMarks(marks, [shrunk, known], 1)).toBe(true);
-    expect(marks).toEqual({ [shrunk]: { offset: size(shrunk), turnsAccum: 0, seq: expect.any(Number) }, [known]: { offset: 3 } });
+    expect(marks).toEqual({ [shrunk]: { offset: size(shrunk), turnsAccum: 0, seq: expect.any(Number), line: expect.any(String) }, [known]: { offset: 3 } });
   });
 });
 
@@ -497,4 +546,63 @@ describe('two real processes', () => {
     expect(done().filter((d) => d.pid === other.pid).length).toBeGreaterThan(0);
     expect(JSON.parse(fs.readFileSync(stateFile, 'utf-8'))[queue]).toEqual({ offset: 20 });
   }, 60_000);
+});
+
+describe('the marker of the agent_end hook', () => {
+  const marker = () => path.join(path.dirname(stateFile), 'extract-hook.active');
+
+  it('says capture or hold while it is fresh', () => {
+    expect(hookMarker(stateFile)).toBeUndefined();
+    const hook = hookSays(stateFile);
+    hook.say(false);
+    expect(fs.statSync(marker()).mode & 0o777).toBe(0o600);
+    expect(hookMarker(stateFile)).toBe('capture');
+    hook.say(true);
+    expect(hookMarker(stateFile)).toBe('hold');
+    age(marker(), HOOK_FRESH_MS + 1000);
+    expect(hookMarker(stateFile)).toBeUndefined();
+    hook.say(false);
+    expect(hookMarker(stateFile)).toBe('capture');
+    expect(hook.moves()).toBe(true);
+  });
+
+  it('a hold left by an earlier run: this one never lets the marks move past unread turns', () => {
+    hookSays(stateFile).say(true);
+    age(marker(), 7 * 24 * 3600_000);
+    const hook = hookSays(stateFile);
+    expect(hook.moves()).toBe(false);
+    hook.say(true);
+    expect(hookMarker(stateFile)).toBe('hold');
+    hook.say(false);
+    expect(hookMarker(stateFile)).toBeUndefined();
+    expect(hook.moves()).toBe(false);
+    // The run after that one is as usual.
+    expect(hookSays(stateFile).moves()).toBe(true);
+  });
+
+  it('a hold ends when something was stored, not when the reason passes', () => {
+    const hook = hookSays(stateFile);
+    expect(hook.holds(true, false)).toBe(true);
+    expect(hook.holds(false, false)).toBe(true);
+    hook.stored();
+    expect(hook.holds(false, false)).toBe(false);
+  });
+
+  it('only a used-up allowance holds the other readers back: they could not store either', () => {
+    const hook = hookSays(stateFile);
+    hook.say(hook.holds(false, true));
+    expect(hookMarker(stateFile)).toBeUndefined();
+    // The hook's own memory is behind all the same, also for the next run.
+    expect(hookSays(stateFile).moves()).toBe(false);
+    hook.say(hook.holds(true, false));
+    expect(hookMarker(stateFile)).toBe('hold');
+    hook.stored();
+    hook.say(hook.holds(false, true));
+    expect(hookMarker(stateFile)).toBeUndefined();
+  });
+
+  it('never throws', () => {
+    fs.writeFileSync(path.join(home, 'not-a-folder'), '');
+    expect(() => hookSays(path.join(home, 'not-a-folder', 'extract-state.json')).say(false)).not.toThrow();
+  });
 });

@@ -289,5 +289,7 @@ export function createFailureCounter() {
     clear(key: string): void {
       failures.delete(key);
     },
+    /** Some session's last cycle failed. */
+    any: (): boolean => failures.size > 0,
   };
 }
