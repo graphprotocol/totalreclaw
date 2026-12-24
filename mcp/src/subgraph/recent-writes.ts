@@ -213,9 +213,10 @@ export class RecentWrites {
   /**
    * The rows a save is compared against: what the search returned, without
    * removed rows, and the rows written here that no search has returned yet.
-   * The index is asked about those, to drop the ones removed by someone else;
-   * when it cannot be asked, they do not count, and the fact is stored. A row
-   * that another computer removed can count for up to ASK_AGAIN_MS.
+   * The index is asked about those, to drop the ones removed by someone else,
+   * each at most once per ASK_AGAIN_MS. When that read fails, the rows asked
+   * about do not count for this save; until they are asked about again they do.
+   * So a row that another computer removed can count for up to ASK_AGAIN_MS.
    */
   async candidates<R extends { id: string }>(owner: string, found: R[], opts: {
     payloadId: (id: string) => string;
@@ -429,7 +430,10 @@ export async function submitTracked<R extends { success: boolean; txHash?: strin
     out++;
     left = true;
     for (const p of records) {
-      if (p.encryptedBlob === TOMBSTONE_BLOB_HEX) notes.push({ id: p.id, undo: cache.noteRemoval(owner, p.id) });
+      // Once per batch: a second note of the same row could not be taken back.
+      if (p.encryptedBlob === TOMBSTONE_BLOB_HEX && !notes.some((n) => n.id === p.id)) {
+        notes.push({ id: p.id, undo: cache.noteRemoval(owner, p.id) });
+      }
     }
     cache.markSent(owner, fresh.map((p) => p.id));
   };

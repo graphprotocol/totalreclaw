@@ -278,7 +278,7 @@ export function writeGuard(list: ForgottenList | null, askedIds: readonly string
  */
 export async function sendGuarded<R extends {
   success: boolean; txHash?: string; batchSize?: number;
-  errors?: string[]; groupResults?: unknown[]; stored?: unknown[];
+  errors?: string[]; groupResults?: unknown[]; stored?: unknown[]; unsure?: unknown[];
 }>(opts: {
   guard: ReturnType<typeof writeGuard>;
   cache: RecentWrites;
@@ -328,8 +328,8 @@ export async function sendGuarded<R extends {
           records,
           outcome: submitOutcome,
           blocked: () => guard.stale(),
-          // Split and stored in part: only these removals landed.
-          landed: (r) => going(r.stored ?? []).map((p) => p.id),
+          // Split and stored in part: these removals landed, or may have.
+          landed: (r) => going([...(r.stored ?? []), ...(r.unsure ?? [])]).map((p) => p.id),
           submit: (beforeSend: BeforeSend) => {
             const go: BeforeSend = () => {
               try {

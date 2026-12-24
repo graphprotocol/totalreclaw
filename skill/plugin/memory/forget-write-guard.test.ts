@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { SharedForgottenList } from '../forget/ledger.js';
 import { digestStop, forgottenRows, guardedStore, hiddenRows, sendGuarded, writeGuard } from './forget-write-guard.js';
 import { groupAndStoreAdaptive } from '../subgraph/batch-sizing.js';
-import { RecentWrites } from '../forget/recent-writes.js';
+import { RecentWrites, TOMBSTONE_BLOB_HEX } from '../forget/recent-writes.js';
 import { maybeInjectDigest, recompileDigest } from '../digest/digest-sync.js';
 import { buildDigestClaim } from '../extraction/claims-helper.js';
 import { pinConfirmations } from './pin-confirm.js';
@@ -246,6 +246,22 @@ tests.push(['after another error, the unsent rest is not sent again: a row could
     return { success: false, stored: [s.payloads[0]], errors: ['network down', stop], batchSize: 1, txHash: '0x1' };
   } });
   assert.equal(calls, 1);
+}]);
+
+tests.push(['a split batch keeps the note of a removal whose answer was lost, or that landed (#1180)', async () => {
+  const removal = { id: 'old', encryptedBlob: TOMBSTONE_BLOB_HEX, timestamp: new Date().toISOString(), decayScore: 0 };
+  const noted = async (stored: string[], unsure: string[]) => {
+    const cache = new RecentWrites();
+    await sendGuarded({
+      guard: writeGuard(list()), cache, owner: 'o', payloads: ['tombstone'], kinds: ['tombstone'], written: [],
+      removals: [{ payload: 'tombstone', record: removal }],
+      submit: async (go) => { go(); go(); return { success: false, txHash: '0x1', batchSize: 1, errors: ['x'], stored, unsure }; },
+    });
+    return cache.mayBeRemoved('o', 'old');
+  };
+  assert.equal(await noted([], ['tombstone']), true);
+  assert.equal(await noted(['tombstone'], []), true);
+  assert.equal(await noted(['other'], []), false);
 }]);
 
 tests.push(['a send with no new forget does not compare the facts again', () => {

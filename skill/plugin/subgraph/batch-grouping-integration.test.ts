@@ -45,12 +45,14 @@ function installFetchMock(): Ctl {
     if (parsed.method) ctl.requests.push({ method: parsed.method, params: parsed.params ?? [] });
     let result: any = null; let error: any = undefined;
     const q = ctl.queue.get(parsed.method);
-    if (q && q.length > 0) { const staged = q.shift(); result = staged?.result ?? null; error = staged?.error; }
+    if (q && q.length > 0) { const staged = q.shift(); if (staged?.result === LOST) throw new TypeError('fetch failed'); result = staged?.result ?? null; error = staged?.error; }
     return new Response(JSON.stringify({ jsonrpc: '2.0', id: parsed.id ?? 1, result, error }), { status: 200, headers: { 'Content-Type': 'application/json' } }) as any;
   }) as typeof globalThis.fetch;
   ctl._restore = () => { globalThis.fetch = original; };
   return ctl;
 }
+/** A staged answer that never arrives. */
+const LOST = 'lost';
 function stage(ctl: Ctl, method: string, result: any, error?: { message: string }): void {
   if (!ctl.queue.has(method)) ctl.queue.set(method, []);
   ctl.queue.get(method)!.push({ result, error });
@@ -189,6 +191,38 @@ const baseConfig = {
     check(sends.length === 1, `single: exactly 1 UserOp (no grouping overhead) (got ${sends.length})`);
   } catch (err: any) {
     check(false, `single: threw: ${err?.message}`);
+  } finally {
+    ctl._restore();
+    __clearWasmForTests();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// (4) a split batch names the payloads whose answer was lost (#1180)
+// ---------------------------------------------------------------------------
+{
+  __resetDeployedAccountsForTests();
+  __resetRpcProbeCountForTests();
+  const ctl = installFetchMock();
+  __setWasmForTests(makeMockWasm());
+  const payloads = [1, 2, 3, 4].map((n) => record(Buffer.from([n])));
+  stage(ctl, 'eth_getCode', '0x1234');
+  stage(ctl, 'pimlico_getUserOperationGasPrice', { fast: { maxFeePerGas: '0x1', maxPriorityFeePerGas: '0x1' } });
+  stage(ctl, 'eth_call', '0x0');
+  stage(ctl, 'pm_sponsorUserOperation', null, { message: '-32500 reverted during simulation' });
+  stageHappyGroup(ctl);
+  stageHappyGroup(ctl);
+  ctl.queue.get('eth_sendUserOperation')!.splice(1, 1, { result: LOST });
+  try {
+    const result = await submitFactBatchOnChain(payloads, baseConfig, { beforeSend: () => {} });
+    check(result.success === false, 'lost: the batch did not succeed');
+    check(result.stored?.length === 2, `lost: the answered half is stored (got ${result.stored?.length})`);
+    check(
+      JSON.stringify(result.unsure) === JSON.stringify(payloads.slice(2)),
+      `lost: the other half is unsure (got ${result.unsure?.length})`,
+    );
+  } catch (err: any) {
+    check(false, `lost: threw: ${err?.message}`);
   } finally {
     ctl._restore();
     __clearWasmForTests();
