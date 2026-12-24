@@ -40,16 +40,17 @@ export interface ExportedFact {
 
 /**
  * Pull every active fact for `walletAddress` from the subgraph, decrypt
- * each blob, and return a flat array sorted in subgraph-cursor order.
+ * each blob, and return a flat array sorted in subgraph-cursor order, with the
+ * number of memories that could not be decrypted or read. When there are such
+ * memories and not one can be read, that is an error, not an empty export.
  *
  * Uses /v1/subgraph relay endpoint with cursor-based pagination (id_gt).
- * Mirrors the totalreclaw_export native tool path (index.ts:4352-4415).
  */
 export async function exportAllFacts(
   walletAddress: string,
   authKeyHex: string,
   encryptionKey: Buffer,
-): Promise<ExportedFact[]> {
+): Promise<{ facts: ExportedFact[]; unreadable: number }> {
   const relayUrl = CONFIG.serverUrl || 'https://api.totalreclaw.xyz';
   const subgraphUrl = `${relayUrl}/v1/subgraph`;
   const PAGE_SIZE = 1000;
@@ -57,7 +58,8 @@ export async function exportAllFacts(
   async function gql<T>(
     query: string,
     variables: Record<string, unknown>,
-  ): Promise<T | null> {
+  ): Promise<T> {
+    let why: string;
     try {
       const resp = await fetch(subgraphUrl, {
         method: 'POST',
@@ -67,33 +69,25 @@ export async function exportAllFacts(
         }),
         body: JSON.stringify({ query, variables }),
       });
-      if (!resp.ok) {
-        const body = await resp.text().catch(() => '');
-        process.stderr.write(
-          `[warn] subgraph HTTP ${resp.status}: ${body.slice(0, 200)}\n`,
-        );
-        return null;
+      if (resp.ok) {
+        const json = (await resp.json()) as { data?: T; errors?: unknown };
+        if (json.data && !json.errors) return json.data;
+        why = 'the query was refused';
+      } else {
+        why = `HTTP ${resp.status}`;
       }
-      const json = (await resp.json()) as {
-        data?: T;
-        errors?: Array<{ message: string }>;
-      };
-      if (json.errors) {
-        process.stderr.write(
-          `[warn] subgraph errors: ${json.errors
-            .map((e) => e.message)
-            .join('; ')}\n`,
-        );
-      }
-      return json.data ?? null;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      process.stderr.write(`[warn] subgraph request failed: ${msg}\n`);
-      return null;
+      // The name of the network fault only (ENOTFOUND, TimeoutError): no server text.
+      const e = err as { name?: unknown; cause?: { code?: unknown } } | undefined;
+      const code = String(e?.cause?.code ?? e?.name ?? '');
+      why = /^[A-Za-z0-9_]{1,40}$/.test(code) ? `the request failed: ${code}` : 'the request failed';
     }
+    // A page that was not read is not the last page.
+    throw new Error(`export could not read the vault (${why}); nothing was exported. Try again.`);
   }
 
   const allFacts: ExportedFact[] = [];
+  let unreadable = 0;
   let lastId = '';
 
   while (true) {
@@ -105,8 +99,8 @@ export async function exportAllFacts(
       ? { owner: walletAddress, first: PAGE_SIZE, lastId }
       : { owner: walletAddress, first: PAGE_SIZE };
 
-    const subgraphResponse = await gql<{ facts?: FactRow[] }>(query, variables);
-    const facts = subgraphResponse?.facts ?? [];
+    const { facts } = await gql<{ facts?: FactRow[] }>(query, variables);
+    if (!Array.isArray(facts)) throw new Error('export could not read the vault (no facts in the answer); nothing was exported. Try again.');
     if (facts.length === 0) break;
 
     // Exported ids are payload ids (V2 rows are `<owner>:<id>`). If both forms
@@ -131,7 +125,7 @@ export async function exportAllFacts(
             : new Date(0).toISOString(),
         });
       } catch {
-        // Skip undecryptable facts
+        unreadable++;
       }
     }
 
@@ -139,5 +133,8 @@ export async function exportAllFacts(
     lastId = facts[facts.length - 1].id;
   }
 
-  return allFacts;
+  if (unreadable > 0 && allFacts.length === 0) {
+    throw new Error(`export could not decrypt any of the ${unreadable} memories in the vault; nothing was exported.`);
+  }
+  return { facts: allFacts, unreadable };
 }

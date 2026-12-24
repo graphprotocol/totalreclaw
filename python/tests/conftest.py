@@ -400,3 +400,15 @@ def queue_text(pending: Path) -> str:
     return bytes(totalreclaw_core.open_local_file(
         QUEUE_VAULT.key, "pending-extract", QUEUE_VAULT.eoa, queue_file(pending).read_bytes()
     )).decode("utf-8")
+
+
+@pytest.fixture(autouse=True)
+def _pin_check_answers_nothing_to_drop(request, monkeypatch):
+    """A session summary is stored only after the pinned memories were read
+    (test_crystal_pin_conflict_h14). Other tests' fake vaults cannot answer
+    that read: there the check finds nothing."""
+    if request.module.__name__.endswith("test_crystal_pin_conflict_h14"):
+        return
+    from totalreclaw.agent import lifecycle
+
+    monkeypatch.setattr(lifecycle, "_check_against_pins", lambda crystal, *a: crystal)

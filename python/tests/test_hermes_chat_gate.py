@@ -2031,6 +2031,31 @@ def test_the_shared_table_of_senders(host, tmp_path, monkeypatch, case):
     assert chat_gate.decide().allowed
 
 
+@pytest.mark.parametrize("change, became, reason", [
+    ("block", "group", None), ("break", "queued", "groups_unreadable"), (None, "waiting", "pin_unchecked")])
+def test_a_summary_that_was_not_checked_against_pins(
+        host, state, writes, tmp_path, monkeypatch, change, became, reason):
+    """A summary of a blocked group does not wait for that check; it is gone."""
+    from totalreclaw.agent.debrief import Crystal
+
+    async def crystal(*a, **k):
+        return Crystal(narrative="They booked the train for Friday.", importance=8)
+
+    def unchecked(*a, **k):
+        {"block": lambda: allow(tmp_path), "break": lambda: _broken(tmp_path), None: lambda: None}[change]()
+        raise writes.lifecycle.PinUnchecked
+
+    monkeypatch.setattr(writes.lifecycle, "generate_crystal", crystal)
+    monkeypatch.setattr(writes.lifecycle, "_drop_pin_conflicts", unchecked)
+    allow(tmp_path, GID)
+    state.add_message("user", "book the train", groups={GID: 5})
+    said: list = []
+    writes.lifecycle.session_debrief(state, gate_already_passed=True, outcome=said)
+    waiting = writes.queue.take(5)
+    assert said == [became] and writes.stored == []
+    assert [(e["reason"], e["groups"]) for e in waiting] == ([(reason, {GID: 5})] if reason else [])
+
+
 def test_a_summary_without_a_queue_says_that_it_is_not_stored(host, state, writes, tmp_path, monkeypatch):
     from totalreclaw.agent.debrief import Crystal
 
