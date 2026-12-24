@@ -1314,6 +1314,7 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
         )
         from totalreclaw.imports.state import is_incomplete
         from totalreclaw.imports.engine import not_finished_message
+        from totalreclaw.imports.engine import is_import_note
         from datetime import datetime, timezone
         now_utc = datetime.now(timezone.utc)
         # Dedup state on the shared plugin state (per-process): the turn each
@@ -1354,6 +1355,7 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
             # Surface batch progress + duration so the agent can give a useful
             # "finished after X batches / Y memories" line in one shot.
             batches = f"{done.batch_done}/{done.batch_total} batches" if done.batch_total else ""
+            left_out = "".join(f" {e}" for e in done.errors if is_import_note(e))
             if is_incomplete(done):
                 # Counts and fixed words only, never the text of an error.
                 how = not_finished_message(done.chunks_open, done.facts_not_stored, []) or (
@@ -1363,7 +1365,7 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
                 )
                 context_parts.append(
                     f"[totalreclaw] The background import from {done.source} is NOT "
-                    f"complete: {done.facts_stored} memories stored. {how} Tell the "
+                    f"complete: {done.facts_stored} memories stored. {how}{left_out} Tell the "
                     "user. You can call totalreclaw_import_status with import_id "
                     f"{done.import_id} to stop this reminder."
                 )
@@ -1372,7 +1374,7 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
             context_parts.append(
                 f"[totalreclaw] The background import from {done.source} just "
                 f"finished: {done.facts_stored} memories stored{dups}"
-                f"{(' (' + batches + ')') if batches else ''}. Proactively "
+                f"{(' (' + batches + ')') if batches else ''}.{left_out} Proactively "
                 "tell the user the import is done and briefly what was imported. "
                 "If the user acknowledges (or you already reported it), you can "
                 f"call totalreclaw_import_status with import_id {done.import_id} "
@@ -1657,6 +1659,8 @@ def post_llm_call(state: "PluginState", **kwargs) -> None:
     # or the provider's ``sync_turn``). Refreshing the clock here, ahead of
     # ``ingest_turn``, would hide the idle gap from the idle Crystal (#630).
 
+    # A compaction in this turn can have given the conversation a new id.
+    group_notes.turn_began(kwargs.get("session_id"))
     chat = chat_gate.decide(platform=kwargs.get("platform"))
     if not chat.allowed:
         return
