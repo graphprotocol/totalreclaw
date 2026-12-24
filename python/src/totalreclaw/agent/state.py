@@ -847,10 +847,6 @@ class AgentState:
             except AttributeError:
                 pass
 
-        # Do NOT read `self._client.wallet_address` here — it raises until
-        # `resolve_address()` has run, and `configure()` is synchronous. The
-        # EOA is what we have at this point; the Smart Account address is
-        # resolved lazily on the first remember/recall call.
         self._record_credentials_fingerprint(wrote=wrote)
         logger.info("TotalReclaw configured: eoa=%s", self._client.eoa_address)
 

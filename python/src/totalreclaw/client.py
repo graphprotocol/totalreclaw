@@ -284,18 +284,6 @@ def smart_account_of_owner(owner_address: str) -> str:
     return totalreclaw_core.smart_account_address(owner_address)
 
 
-def is_eoa_address(mnemonic: str, address: object) -> bool:
-    """True when ``address`` is the phrase's own EOA (case-insensitive)."""
-    if not isinstance(address, str):
-        return False
-    return address.strip().lower() == _get_eoa_address(mnemonic).lower()
-
-
-async def _derive_smart_account_for_owner(eoa_address: str) -> str:
-    """:func:`smart_account_of_owner`, for the async call sites."""
-    return smart_account_of_owner(eoa_address)
-
-
 async def _derive_smart_account_address(mnemonic: str) -> str:
     """The Smart Account of the phrase's key."""
     return smart_account_of_owner(_get_eoa_address(mnemonic))
@@ -493,10 +481,9 @@ class TotalReclaw:
         # The Smart Account of the key, computed. A passed-in address (saved or
         # typed) is never used: a typing mistake in it is another account.
         self._wallet_address: str = smart_account_of_owner(self._eoa_address)
-        self._address_resolved = True
         if wallet_address is not None and wallet_address.strip().lower() != self._wallet_address:
             logger.warning("wallet_address is not the Smart Account of this key; the key's is used")
-        #: Set when the credentials name another account than the key gives (status says it).
+        #: Set when a bundle names another account than its key gives (status says it).
         self.account_note: Optional[str] = None
         self._relay = RelayClient(
             relay_url=resolved_url,
@@ -626,7 +613,6 @@ class TotalReclaw:
 
         # Computed, never read from the bundle file.
         self._wallet_address = smart_account_of_owner(self._eoa_address)
-        self._address_resolved = True
         self.account_note = file_address_note(
             bundle.account.smart_account, self._eoa_address, self._wallet_address
         )
@@ -659,20 +645,10 @@ class TotalReclaw:
 
     async def resolve_address(self) -> str:
         """The Smart Account address (computed at construction)."""
-        if self._address_resolved and self._wallet_address is not None:
-            return self._wallet_address
-
-        self._wallet_address = await _derive_smart_account_for_owner(self._eoa_address)
-        self._address_resolved = True
-        # Hand the resolved address to the relay through its explicit setter
-        # rather than mutating its private ``_wallet_address`` across the seam.
-        self._relay.set_wallet_address(self._wallet_address)
         return self._wallet_address
 
     async def _ensure_address(self) -> None:
-        """Lazily resolve the Smart Account address if not yet done."""
-        if not self._address_resolved:
-            await self.resolve_address()
+        """Before a network call: register the DataEdge refresher."""
         if self._wallet_address is not None:
             # internal#871: lets the write path ask for the current DataEdge
             # after a sponsorship rejection (idempotent, weakly held).
@@ -972,51 +948,12 @@ class TotalReclaw:
 
     @property
     def wallet_address(self) -> str:
-        """Return the CREATE2 Smart Account (SA) address.
-
-        **Contract:** this property is only valid once the SA has been
-        resolved. Resolution happens either:
-
-        * at construction time (if ``wallet_address=`` was passed in),
-        * explicitly via ``await client.resolve_address()``, or
-        * implicitly on the first ``remember/recall/forget/export`` call,
-          which internally calls ``_ensure_address``.
-
-        If you read this property before any of the above has happened it
-        will raise ``RuntimeError``. Historically (<=2.0.0) it silently
-        returned the EOA placeholder, which led QA tooling to query the
-        subgraph with the wrong address and report false negatives. See
-        DIAG-PYTHON-V2-20260418.md.
-
-        Returns
-        -------
-        str
-            The lowercase 0x-prefixed Smart Account address.
-
-        Raises
-        ------
-        RuntimeError
-            If called before the address has been resolved.
-        """
-        if not self._address_resolved or self._wallet_address is None:
-            raise RuntimeError(
-                "Smart Account address not yet resolved. Call "
-                "`await client.resolve_address()` before reading "
-                "`wallet_address`, or simply call `remember`/`recall`/"
-                "`forget`/`export` first (they resolve lazily). "
-                "See DIAG-PYTHON-V2-20260418.md for background."
-            )
+        """The lowercase Smart Account address of the signing key."""
         return self._wallet_address
 
     async def get_wallet_address(self) -> str:
-        """Async-safe getter that resolves the SA address if needed.
-
-        Prefer this in code that may run before any remember/recall call —
-        it guarantees you get the Smart Account address without needing
-        to sequence a separate ``await client.resolve_address()`` first.
-        """
+        """:attr:`wallet_address`, for the async call sites."""
         await self._ensure_address()
-        assert self._wallet_address is not None  # _ensure_address guarantees this
         return self._wallet_address
 
     @property
@@ -1054,14 +991,9 @@ class TotalReclaw:
         return self._signing_priv_key
 
     @property
-    def resolved_wallet_address(self) -> Optional[str]:
-        """The Smart Account address if resolved, else ``None``.
-
-        Non-raising counterpart to :attr:`wallet_address`. Use this in
-        best-effort contexts (queue keying, telemetry) that must tolerate
-        an as-yet-unresolved address rather than raising.
-        """
-        return self._wallet_address if self._address_resolved else None
+    def resolved_wallet_address(self) -> str:
+        """:attr:`wallet_address`."""
+        return self._wallet_address
 
     @property
     def resolved_chain_id(self) -> Optional[int]:

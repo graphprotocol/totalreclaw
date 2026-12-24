@@ -340,13 +340,15 @@ def run_doctor(credentials_path: Optional[Path] = None, relay_url: Optional[str]
         if is_bundle:
             from eth_account import Account
 
-            signing = data["signing"]
-            # A keychain-wrapped file holds the key's address, not the key.
-            owner = (
-                Account.from_key(signing["private_key"]).address
-                if signing.get("private_key")
-                else signing["address"]
-            )
+            key = data["signing"].get("private_key")
+            if not key:
+                # A keychain-wrapped file: the key is in the keychain entry.
+                # The file's own address fields are not used.
+                from totalreclaw.credentials_wrap import unwrap_bundle
+
+                entry = unwrap_bundle(data["account"]["smart_account"])
+                key = json.loads(entry)["signing"]["private_key"]
+            owner = Account.from_key(key).address
         elif isinstance(mnemonic, str) and mnemonic.strip():
             owner = _get_eoa_address(mnemonic.strip())
         if owner:

@@ -146,9 +146,7 @@ def _wallet_of_key(bundle) -> Optional[str]:
 
 async def resolve_paired_smart_account(phrase: str) -> Optional[str]:
     """Default ``resolve_wallet_address`` for call sites: the CREATE2 Smart
-    Account for ``phrase`` via the factory ``eth_call``, or ``None`` on any
-    failure (never the EOA fallback ``client._derive_smart_account_address``
-    uses)."""
+    Account for ``phrase``, computed, or ``None`` on any failure."""
     from totalreclaw.client import derive_smart_account_address_strict
 
     return await derive_smart_account_address_strict(phrase)

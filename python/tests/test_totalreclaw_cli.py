@@ -30,6 +30,20 @@ VALID_MNEMONIC = (
 )
 
 
+def _keychain_holds_the_key(monkeypatch, *, has_entry: bool = True) -> None:
+    """A keychain whose entry holds the signing key of ``VALID_MNEMONIC``."""
+    from totalreclaw import credentials_wrap as cw
+    from totalreclaw.client import _get_eoa_account
+
+    def _unwrap(smart_account: str) -> str:
+        if not has_entry:
+            raise cw.KeychainEntryMissing(cw.MISSING_MESSAGE)
+        key = bytes(_get_eoa_account(VALID_MNEMONIC).key).hex()
+        return json.dumps({"signing": {"private_key": key}})
+
+    monkeypatch.setattr(cw, "unwrap_bundle", _unwrap)
+
+
 class TestMainEntry:
     def test_no_subcommand_prints_help(self, capsys) -> None:
         """`totalreclaw` with no subcommand prints a helpful message."""
@@ -111,7 +125,9 @@ class TestDoctor:
         assert "names another account address" in out and other not in out
 
     @pytest.mark.parametrize("shape", ["phrase", "bundle"])
-    def test_a_file_that_names_the_keys_own_address(self, tmp_path: Path, capsys, shape) -> None:
+    def test_a_file_that_names_the_keys_own_address(
+        self, tmp_path: Path, capsys, monkeypatch, shape
+    ) -> None:
         """internal#679: stale data of an older version. It is not used."""
         from totalreclaw.client import _get_eoa_address, smart_account_of_owner
 
@@ -127,12 +143,37 @@ class TestDoctor:
                 "signing": {"kind": "owner-eoa", "address": eoa},
             }
         )
+        _keychain_holds_the_key(monkeypatch)
         creds = tmp_path / "credentials.json"
         creds.write_text(json.dumps(data))
         tr_cli.run_doctor(credentials_path=creds)
         out = capsys.readouterr().out
         assert smart_account_of_owner(eoa) in out
         assert "names the signing key's own address" in out
+
+    @pytest.mark.parametrize("has_entry", [True, False])
+    def test_a_wrapped_bundle_takes_the_owner_from_the_key(
+        self, tmp_path: Path, capsys, monkeypatch, has_entry
+    ) -> None:
+        """Not from the file's address field; without the key, no address."""
+        from totalreclaw.client import _get_eoa_address, smart_account_of_owner
+
+        other = "0x1234567890abcdef1234567890abcdef12345678"
+        account = smart_account_of_owner(_get_eoa_address(VALID_MNEMONIC))
+        _keychain_holds_the_key(monkeypatch, has_entry=has_entry)
+        creds = tmp_path / "credentials.json"
+        creds.write_text(json.dumps({
+            "version": 2,
+            "schema": "derived-bundle-v1",
+            "account": {"smart_account": account, "chain_id": 100},
+            "keychain_wrapped": True,
+            "signing": {"kind": "owner-eoa", "address": other},
+        }))
+        tr_cli.run_doctor(credentials_path=creds)
+        out = capsys.readouterr().out
+        assert smart_account_of_owner(other) not in out
+        assert (f"Smart Account address: {account}" in out) is has_entry
+        assert ("could not be computed" in out) is not has_entry
 
     def test_rc_bug_report_status_surfaced(self, tmp_path: Path, capsys) -> None:
         """Doctor surfaces whether the RC bug-report tool is active."""
