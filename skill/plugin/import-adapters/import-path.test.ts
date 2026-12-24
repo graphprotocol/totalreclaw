@@ -109,3 +109,14 @@ test('a file system without inode numbers: paths are compared', async () => {
     syncBuiltinESMExports();
   }
 });
+
+test('a zip or another binary file is refused, not read as text', async () => {
+  const zip = path.join(elsewhere, 'export.zip');
+  // A zip's first bytes: the signature, then fields with zero bytes.
+  fs.writeFileSync(zip, Buffer.concat([Buffer.from('PK\x03\x04\x14\x00\x00\x00', 'latin1'), Buffer.from('some compressed bytes\nmore of them\n')]));
+  for (const source of SOURCES.filter((s) => s !== 'mem0')) {
+    const result = await read(source, zip);
+    assert.match(result.errors.join(), /This file is not text/, source);
+    assert.equal(result.facts.length + result.chunks.length, 0, source);
+  }
+});

@@ -81,3 +81,12 @@ export function importPathRefusal(filePath: string): string | null {
   if (target.startsWith('/proc/') || !fs.statSync(target).isFile()) return 'Import reads only regular files.';
   return null;
 }
+
+/** The text of an export. A zip or another binary file must not be read as lines of text. */
+export function readImportText(filePath: string): string {
+  const bytes = fs.readFileSync(filePath);
+  if (bytes.includes(0)) {
+    throw new Error('This file is not text. Unpack an archive and pass the JSON, HTML or text file inside it.');
+  }
+  return bytes.toString('utf-8');
+}
