@@ -33,6 +33,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { applySponsorship, checkedNonce } from "./sponsor.mjs";
 
 const require = createRequire(import.meta.url);
 const core = require("@totalreclaw/core");
@@ -177,11 +178,12 @@ async function submitUserOp(calldataBytes, { authKeyHex, wallet, eoa, needsInitC
   const fast = gas.fast;
 
   const senderPadded = wallet.slice(2).toLowerCase().padStart(64, "0");
-  const nonce =
-    (await bundlerRpc(authKeyHex, wallet, "eth_call", [
+  const nonce = checkedNonce(
+    await bundlerRpc(authKeyHex, wallet, "eth_call", [
       { to: entryPoint, data: `0x35567e1a${senderPadded}${"0".repeat(64)}` },
       "latest",
-    ])) || "0x0";
+    ]),
+  );
 
   const op = {
     sender: wallet,
@@ -210,7 +212,7 @@ async function submitUserOp(calldataBytes, { authKeyHex, wallet, eoa, needsInitC
   }
 
   const sponsor = await bundlerRpc(authKeyHex, wallet, "pm_sponsorUserOperation", [op, entryPoint]);
-  Object.assign(op, sponsor);
+  applySponsorship(op, sponsor);
 
   const hashHex = core.hashUserOp(JSON.stringify(op), entryPoint, BigInt(CHAIN_ID));
   op.signature = `0x${core.signUserOp(hashHex, eoa.private_key)}`; // eoa.private_key never logged
