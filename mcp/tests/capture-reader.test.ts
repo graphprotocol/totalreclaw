@@ -780,13 +780,14 @@ it.each(['not paired', 'an import runs'])('facts that wait are given up after 24
 it('a restart while a write fails stores no turn twice', async () => {
   const dir = path.join(home, '.openclaw', 'agents', 'main', 'sessions');
   fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'sessions.json'), '{}');
   const file = path.join(dir, 'long.trajectory.jsonl');
   let seq = 0;
   const say = (from: number, to: number) => {
     let lines = '';
     for (let turn = from; turn <= to; turn++) {
       const line = (type: string, data: object) =>
-        `${JSON.stringify({ type, ts: new Date().toISOString(), sourceSeq: ++seq, data })}\n`;
+        `${JSON.stringify({ sessionKey: 'agent:main:telegram:direct:1', type, ts: new Date().toISOString(), sourceSeq: ++seq, data })}\n`;
       lines += line('prompt.submitted', { prompt: `turn ${turn}` }) + line('model.completed', { assistantTexts: ['ok'] });
     }
     fs.appendFileSync(file, lines);
