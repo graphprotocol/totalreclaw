@@ -289,10 +289,11 @@ class ConfirmationStore:
 
     def note_turn_completed(self, conversation_id: Optional[str] = None) -> None:
         with self._lock:
-            self._turns += 1
             if conversation_id in self._unwritten:
                 self._unwritten.discard(conversation_id)
-            elif conversation_id and conversation_id not in self._said:
+                return
+            self._turns += 1
+            if conversation_id and not self._said:  # else the host tells the messages
                 self._count(conversation_id)
 
     def note_turn_started(self, conversation_id: Optional[str], message: Any) -> None:
