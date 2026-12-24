@@ -39,7 +39,8 @@ import {
   buildManifestUrl,
   downloadAndExtractTarGz,
   fetchManifestJson,
-  untarBuffer,
+  untarGzFile,
+  streamDownload,
   streamSha256,
 } from './embedder-network.js';
 
@@ -229,12 +230,96 @@ function makeFetchMock(routes: Map<string, Buffer | string>): typeof fetch {
     ]);
     let threw = false;
     try {
-      untarBuffer(tarBuf, root);
+      fs.writeFileSync(path.join(root, 'a.tar.gz'), zlib.gzipSync(tarBuf));
+      await untarGzFile(path.join(root, 'a.tar.gz'), path.join(root, 'out'));
     } catch (err) {
       threw = true;
       assert(/path traversal|escapes/.test(String(err)), 'error mentions traversal/escapes');
     }
-    assert(threw === true, 'untarBuffer rejects ../ entries');
+    assert(threw === true, 'untarGzFile rejects ../ entries');
+  } finally {
+    rmrf(root);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The archive is unpacked as a stream: each named file is checked on the way
+// ---------------------------------------------------------------------------
+{
+  console.log('# Unpack as a stream');
+  const root = mkTmpRoot();
+  try {
+    // Larger than one gunzip chunk, with sizes on and off the block edge.
+    const entries = [0, 1, 511, 512, 513, 70_000, 200_000].map((size, i) => ({ name: `f/${i}`, content: crypto.randomBytes(size) }));
+    const files = new Map(entries.map((e) => [e.name, { sha256: sha256(e.content), size: e.content.length }]));
+    const unpack = async (raw: Buffer, expected: typeof files | undefined, sub: string): Promise<string> => {
+      const at = path.join(root, `${sub}.tar.gz`);
+      fs.writeFileSync(at, zlib.gzipSync(raw));
+      try {
+        await untarGzFile(at, path.join(root, sub), expected);
+        return '';
+      } catch (err) {
+        return String(err);
+      }
+    };
+    const good = makeTarBuffer(entries);
+    assert((await unpack(good, files, 'good')) === '', 'all files are taken');
+    assert(entries.every((e) => fs.readFileSync(path.join(root, 'good', e.name)).equals(e.content)), 'byte for byte');
+
+    const other = new Map(files).set('f/5', { sha256: 'a'.repeat(64), size: 70_000 });
+    assert(/not the one the manifest names/.test(await unpack(good, other, 'other')), 'a file with another content is refused');
+    assert(!fs.existsSync(path.join(root, 'other', 'f/6')), 'and nothing after it is written');
+    const size = new Map(files).set('f/6', { sha256: files.get('f/6')!.sha256, size: 5 });
+    assert(/another size/.test(await unpack(good, size, 'size')), 'a file of another size is refused');
+    assert(!fs.existsSync(path.join(root, 'size', 'f/6')), 'before it is written');
+    assert(/in the middle/.test(await unpack(good.subarray(0, good.length - 100_000), files, 'short')), 'a cut archive is refused');
+
+    const long = `d/${'n'.repeat(150)}`;
+    const name = Buffer.from(`${long}\0`);
+    const header = (entryName: string, length: number, type: string): Buffer => {
+      const block = makeTarBuffer([{ name: entryName, content: Buffer.alloc(length) }]).subarray(0, 512);
+      block[156] = type.charCodeAt(0);
+      return block;
+    };
+    const pad = (b: Buffer) => Buffer.concat([b, Buffer.alloc((512 - (b.length % 512)) % 512)]);
+    const withLong = Buffer.concat([header('././@LongLink', name.length, 'L'), pad(name), header('cut-name', 3, '0'), pad(Buffer.from('abc')), Buffer.alloc(1024)]);
+    assert((await unpack(withLong, undefined, 'long')) === '' && fs.readFileSync(path.join(root, 'long', long), 'utf8') === 'abc', 'a long name is used');
+    const link = Buffer.concat([header('a-link', 0, '2'), Buffer.alloc(1024)]);
+    assert((await unpack(link, new Map(), 'link')) === '' && !fs.existsSync(path.join(root, 'link', 'a-link')), 'a link is skipped');
+  } finally {
+    rmrf(root);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The download limit counts time without data
+// ---------------------------------------------------------------------------
+{
+  console.log('# Limit without progress');
+  const root = mkTmpRoot();
+  try {
+    const slow = (parts: number, everyMs: number, stall: boolean): typeof fetch =>
+      (async (_url: unknown, init?: RequestInit) => {
+        let sent = 0;
+        return new Response(new ReadableStream<Uint8Array>({
+          start(controller) {
+            init!.signal!.addEventListener('abort', () => controller.error(init!.signal!.reason));
+          },
+          async pull(controller) {
+            if (sent === parts) return stall ? new Promise<void>(() => {}) : controller.close();
+            await new Promise((r) => setTimeout(r, everyMs));
+            sent++;
+            controller.enqueue(new Uint8Array(10));
+          },
+        }));
+      }) as typeof fetch;
+    const get = (fetchImpl: typeof fetch) =>
+      streamDownload('https://example.com/x', path.join(root, 'x'), { fetchImpl, log: () => undefined, timeoutMs: 150 })
+        .then((r) => `${r.bytes}`, (err) => String(err));
+    const long = await get(slow(10, 40, false));
+    assert(long === '100', `a slow download that goes on is finished (${long})`);
+    const stalled = await get(slow(2, 10, true));
+    assert(/no data for/.test(stalled), `one that stops is given up (${stalled})`);
   } finally {
     rmrf(root);
   }

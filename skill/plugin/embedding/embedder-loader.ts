@@ -64,7 +64,7 @@ export interface LoadEmbedderOptions {
   manifestSha256?: string;
   /** Fetch this release's bundle even when an older one on disk can serve. */
   update?: boolean;
-  /** Optional per-attempt timeout for the bundle download (ms). */
+  /** Time without data after which the bundle download is given up (ms). */
   bundleTimeoutMs?: number;
   /** Optional per-attempt timeout for the manifest pull (ms). */
   manifestTimeoutMs?: number;
@@ -189,27 +189,30 @@ export async function loadEmbedder(opts: LoadEmbedderOptions): Promise<LoadedEmb
       return hit(older.layout, manifest);
     }
 
-    // A pinned bundle is put together aside and takes its place when complete.
-    const target = pin ? unfinishedFolder(own) : own;
-    await downloadAndExtractTarGz(bundleUrl, target.versionRoot, manifest.tarball_sha256, {
-      fetchImpl: opts.fetchImpl,
-      log,
-      timeoutMs: opts.bundleTimeoutMs ?? 600_000,
-      named: new Set(manifest.files.map((f) => f.path)),
-    });
-    // The manifest, as downloaded, is written last: it marks a complete folder.
-    fs.writeFileSync(target.manifestPath, text, { mode: 0o644 });
+    // The bundle is put together aside and takes its place when complete.
+    const target = unfinishedFolder(own);
+    try {
+      await downloadAndExtractTarGz(bundleUrl, target.versionRoot, manifest.tarball_sha256, {
+        fetchImpl: opts.fetchImpl,
+        log,
+        timeoutMs: opts.bundleTimeoutMs ?? 120_000,
+        files: new Map(manifest.files.map((f) => [f.path, f])),
+      });
+      // The manifest, as downloaded, is written last: it marks a complete folder.
+      fs.writeFileSync(target.manifestPath, text, { mode: 0o644 });
 
-    // Re-run the integrity check against the on-disk tree.
-    const postVerify = verifyCache(target, manifest);
-    if (!postVerify.ok) {
-      throw new Error(`embedder bundle integrity check failed AFTER extraction: ${postVerify.reason}.`);
-    }
-    if (pin) {
-      if (older) linkModelCache(older.layout, target);
+      // Re-run the integrity check against the on-disk tree.
+      const postVerify = verifyCache(target, manifest);
+      if (!postVerify.ok) {
+        throw new Error(`embedder bundle integrity check failed AFTER extraction: ${postVerify.reason}.`);
+      }
+      linkModelCache(older?.layout ?? own, target);
       // Only our own folder, and only one that failed the check above.
       fs.rmSync(own.versionRoot, { recursive: true, force: true });
       fs.renameSync(target.versionRoot, own.versionRoot);
+    } catch (err) {
+      fs.rmSync(target.versionRoot, { recursive: true, force: true });
+      throw err;
     }
 
     log(

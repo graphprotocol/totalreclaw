@@ -11,9 +11,11 @@
  * Responsibilities:
  *   - Stream-download a `.tar.gz` from a caller-provided HTTPS URL.
  *   - Compute a SHA-256 of the streamed bytes (integrity).
- *   - Gunzip + tar-untar into a target directory.
- *   - Atomic-ish swap: extract under `<dest>/.staging-<rand>/`, then
- *     rename into place once verified.
+ *   - Gunzip + untar into a target directory as a stream: no file is held
+ *     in memory, and each named file is checked while it is written.
+ *
+ * The caller passes a folder of its own and moves it into place when all
+ * of it is right.
  *
  * The download URL is computed by the caller from a static template — no
  * network input is dynamic, so injection is bounded.
@@ -27,6 +29,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
+import { pipeline } from 'node:stream/promises';
 import { Buffer } from 'node:buffer';
 
 /** GitHub Releases is the canonical CDN for embedder bundles. */
@@ -59,12 +62,17 @@ export interface DownloadOptions {
   fetchImpl?: typeof fetch;
   /** Logger override. */
   log?: (msg: string) => void;
-  /** Per-attempt timeout in ms. */
+  /** Time without progress after which the request is given up, in ms. */
   timeoutMs?: number;
   /** Manifest fetch: the only manifest to take, by its SHA-256. */
   expectedSha256?: string;
-  /** Extraction: the only files the archive may hold. */
-  named?: ReadonlySet<string>;
+  /** Extraction: the only files the archive may hold, and what each must be. */
+  files?: ReadonlyMap<string, ExpectedFile>;
+}
+
+export interface ExpectedFile {
+  sha256: string;
+  size: number;
 }
 
 /**
@@ -81,53 +89,57 @@ export async function streamDownload(
 ): Promise<{ sha256: string; bytes: number }> {
   const fetchImpl = opts.fetchImpl ?? fetch;
   const log = opts.log ?? ((msg) => console.error(msg));
-  const timeoutMs = opts.timeoutMs ?? 600_000;
+  const timeoutMs = opts.timeoutMs ?? 120_000;
 
   const controller = new AbortController();
-  const timeoutHandle = setTimeout(() => controller.abort(), timeoutMs);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // The limit counts time without progress: a slow line finishes.
+  const alive = (): void => {
+    clearTimeout(timer);
+    timer = setTimeout(
+      () => controller.abort(new Error(`embedder fetch ${url}: no data for ${Math.round(timeoutMs / 1000)}s`)),
+      timeoutMs,
+    );
+  };
 
   fs.mkdirSync(path.dirname(destPath), { recursive: true });
 
-  let res: Response;
-  try {
-    res = await fetchImpl(url, { method: 'GET', signal: controller.signal, redirect: 'follow' });
-  } catch (err) {
-    clearTimeout(timeoutHandle);
-    const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(`embedder fetch transport error for ${url}: ${msg}`);
-  }
-  if (!res.ok) {
-    clearTimeout(timeoutHandle);
-    throw new Error(`embedder fetch ${url} returned HTTP ${res.status} ${res.statusText}`);
-  }
-  if (!res.body) {
-    clearTimeout(timeoutHandle);
-    throw new Error(`embedder fetch ${url} has empty body`);
-  }
-
-  log(`[TotalReclaw] embedder: streaming ${url} -> ${destPath}`);
-
   const hasher = crypto.createHash('sha256');
-  const ws = fs.createWriteStream(destPath);
   let bytes = 0;
+  alive();
   try {
-    // @ts-ignore — Response.body is async iterable in modern Node.
-    for await (const chunk of res.body as AsyncIterable<Uint8Array>) {
-      const buf = chunk instanceof Buffer ? chunk : Buffer.from(chunk);
-      hasher.update(buf);
-      bytes += buf.length;
-      const writable = ws.write(buf);
-      if (!writable) {
-        await new Promise<void>((resolve) => ws.once('drain', resolve));
-      }
+    let res: Response;
+    try {
+      res = await fetchImpl(url, { method: 'GET', signal: controller.signal, redirect: 'follow' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(`embedder fetch transport error for ${url}: ${msg}`);
     }
+    if (!res.ok) throw new Error(`embedder fetch ${url} returned HTTP ${res.status} ${res.statusText}`);
+    if (!res.body) throw new Error(`embedder fetch ${url} has empty body`);
+    alive();
+
+    log(`[TotalReclaw] embedder: streaming ${url} -> ${destPath}`);
+    // `pipeline`: a failed write (disk full) ends the download with that error.
+    await pipeline(
+      res.body as unknown as AsyncIterable<Uint8Array>,
+      async function* (source: AsyncIterable<Uint8Array>) {
+        for await (const chunk of source) {
+          alive();
+          hasher.update(chunk);
+          bytes += chunk.length;
+          yield chunk;
+        }
+      },
+      fs.createWriteStream(destPath),
+      { signal: controller.signal },
+    );
+  } catch (err) {
+    // Say that the line went quiet, not only that something was aborted.
+    throw controller.signal.aborted ? controller.signal.reason : err;
   } finally {
-    clearTimeout(timeoutHandle);
+    clearTimeout(timer);
   }
-  await new Promise<void>((resolve, reject) => {
-    ws.end(() => resolve());
-    ws.on('error', reject);
-  });
 
   return { sha256: hasher.digest('hex'), bytes };
 }
@@ -188,56 +200,50 @@ function parseHeader(block: Buffer, longNameOverride: string | null): TarEntry |
   return { name, typeflag, size };
 }
 
+/** A GNU long name is a path: anything longer is not one. */
+const MAX_LONG_NAME = 64 * 1024;
+
+/** Where the body of the current tar entry goes. */
+interface Sink {
+  write(part: Buffer): void;
+  end(): void;
+  close(): void;
+}
+
 /**
- * Untar a buffer into `destDir`. Skips long-name "extension" entries
- * (typeflag 'L' / 'x' / 'g') by absorbing their body and applying the
- * name to the next entry where applicable. Refuses any path that
- * escapes `destDir` (path-traversal guard).
+ * Unpack a `.tar.gz` file into `destDir` without holding it in memory.
+ * Long-name "extension" entries (typeflag 'L') name the next entry; pax
+ * entries are skipped. Refuses any path that escapes `destDir`
+ * (path-traversal guard) and, with `expected`, any file that is not named
+ * there or is not the named one.
  */
-export function untarBuffer(
-  buf: Buffer,
+export async function untarGzFile(
+  tarGzPath: string,
   destDir: string,
-  named?: ReadonlySet<string>,
-): { files: number; dirs: number } {
+  expected?: ReadonlyMap<string, ExpectedFile>,
+): Promise<{ files: number; dirs: number }> {
   fs.mkdirSync(destDir, { recursive: true });
-  let offset = 0;
   let files = 0;
   let dirs = 0;
-  let pendingLongName: string | null = null;
-
+  let longName: string | null = null;
   const destResolved = path.resolve(destDir);
 
-  while (offset + TAR_BLOCK <= buf.length) {
-    const header = buf.slice(offset, offset + TAR_BLOCK);
-    const entry = parseHeader(header, pendingLongName);
-    pendingLongName = null;
-    if (entry === null) {
-      // Possible end-of-archive — but tar emits two zero blocks; advance
-      // by one and try the next.
-      offset += TAR_BLOCK;
-      continue;
-    }
-    offset += TAR_BLOCK;
-    const padded = Math.ceil(entry.size / TAR_BLOCK) * TAR_BLOCK;
-    const body = buf.slice(offset, offset + entry.size);
-    offset += padded;
-
-    // GNU long-name (typeflag 'L') — body is the next entry's name (NUL-terminated).
+  const open = (entry: TarEntry): Sink | null => {
     if (entry.typeflag === 'L') {
-      pendingLongName = body.toString('utf8').replace(/\0.*$/, '');
-      continue;
+      if (entry.size > MAX_LONG_NAME) throw new Error('tar entry rejected (name too long)');
+      const parts: Buffer[] = [];
+      return {
+        write: (part) => void parts.push(Buffer.from(part)),
+        end: () => { longName = Buffer.concat(parts).toString('utf8').replace(/\0.*$/, ''); },
+        close: () => {},
+      };
     }
-    // pax extended headers — we don't honour pax-key=value pairs here;
-    // skip the body, drop any pending long-name.
-    if (entry.typeflag === 'x' || entry.typeflag === 'g') {
-      pendingLongName = null;
-      continue;
-    }
+    // pax extended headers — we don't honour pax-key=value pairs here.
+    if (entry.typeflag === 'x' || entry.typeflag === 'g') return null;
 
-    if (!entry.name) continue;
     // Strip any leading "./".
     const cleanName = entry.name.replace(/^(\.\/)+/, '');
-    if (cleanName.length === 0) continue;
+    if (cleanName.length === 0) return null;
     if (cleanName.includes('..') || path.isAbsolute(cleanName) || cleanName.includes('\\')) {
       throw new Error(`tar entry rejected (path traversal attempt): ${entry.name}`);
     }
@@ -249,42 +255,97 @@ export function untarBuffer(
     if (entry.typeflag === '5' || (entry.typeflag === '' && entry.name.endsWith('/'))) {
       fs.mkdirSync(target, { recursive: true });
       dirs++;
-    } else if (entry.typeflag === '' || entry.typeflag === '0' || entry.typeflag === ' ') {
-      if (named && !named.has(cleanName)) {
-        throw new Error(`embedder bundle holds a file that the manifest does not name: ${cleanName}`);
-      }
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(target, body);
-      files++;
+      return null;
     }
     // Symlinks ('1', '2'), char/block devs etc. are intentionally skipped — the
     // embedder bundle should be regular files only.
+    if (entry.typeflag !== '' && entry.typeflag !== '0' && entry.typeflag !== ' ') return null;
+
+    const want = expected?.get(cleanName);
+    if (expected && !want) {
+      throw new Error(`embedder bundle holds a file that the manifest does not name: ${cleanName}`);
+    }
+    if (want && want.size !== entry.size) {
+      throw new Error(`embedder bundle file has another size than the manifest names: ${cleanName}`);
+    }
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const fd = fs.openSync(target, 'w');
+    const hasher = want ? crypto.createHash('sha256') : null;
+    let closed = false;
+    const close = (): void => {
+      if (closed) return;
+      closed = true;
+      fs.closeSync(fd);
+    };
+    return {
+      write: (part) => {
+        hasher?.update(part);
+        for (let done = 0; done < part.length; ) done += fs.writeSync(fd, part, done);
+      },
+      end: () => {
+        close();
+        if (hasher && hasher.digest('hex') !== want!.sha256) {
+          throw new Error(`embedder bundle file is not the one the manifest names: ${cleanName}`);
+        }
+        files++;
+      },
+      close,
+    };
+  };
+
+  const header = Buffer.alloc(TAR_BLOCK);
+  let have = 0; // bytes of the next header
+  let body = 0; // bytes of the current entry still to come
+  let pad = 0; // and of its padding
+  let sink: Sink | null = null;
+  const finish = (): void => {
+    const done = sink;
+    sink = null;
+    done?.end();
+  };
+
+  // Read by hand: an error of ours reaches the caller as it is.
+  const source = fs.createReadStream(tarGzPath);
+  const gunzip = zlib.createGunzip();
+  source.on('error', (err) => gunzip.destroy(err));
+  source.pipe(gunzip);
+  try {
+    for await (const chunk of gunzip as AsyncIterable<Buffer>) {
+      for (let at = 0; at < chunk.length; ) {
+        if (body > 0) {
+          const n = Math.min(body, chunk.length - at);
+          sink?.write(chunk.subarray(at, at + n));
+          at += n;
+          body -= n;
+          if (body === 0) finish();
+        } else if (pad > 0) {
+          const n = Math.min(pad, chunk.length - at);
+          at += n;
+          pad -= n;
+        } else {
+          const n = chunk.copy(header, have, at, at + TAR_BLOCK - have);
+          at += n;
+          have += n;
+          if (have < TAR_BLOCK) continue;
+          have = 0;
+          const entry = parseHeader(header, longName);
+          longName = null;
+          // A zero block: the end of the archive, or one of its two.
+          if (entry === null) continue;
+          sink = open(entry);
+          body = entry.size;
+          pad = Math.ceil(body / TAR_BLOCK) * TAR_BLOCK - body;
+          if (body === 0) finish();
+        }
+      }
+    }
+    if (body > 0 || have > 0) throw new Error('embedder bundle archive ends in the middle of an entry');
+  } finally {
+    source.destroy();
+    (sink as Sink | null)?.close();
   }
 
   return { files, dirs };
-}
-
-/**
- * Stream-gunzip a .tar.gz file on disk into a Buffer. Used after the
- * download completes — we have already streamed to disk + verified the
- * hash, so the decompressed bundle does not need to round-trip RAM
- * during transport. Loaded into RAM here for the in-tree tar parser
- * (bounded by bundle size; the q4 model + transformers code is < 1 GB).
- *
- * Stream-only — no synchronous-read calls.
- */
-export async function gunzipTarFile(tarGzPath: string): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  await new Promise<void>((resolve, reject) => {
-    const rs = fs.createReadStream(tarGzPath);
-    const gunzip = zlib.createGunzip();
-    rs.pipe(gunzip);
-    gunzip.on('data', (chunk: Buffer) => chunks.push(chunk));
-    gunzip.on('end', () => resolve());
-    gunzip.on('error', reject);
-    rs.on('error', reject);
-  });
-  return Buffer.concat(chunks);
 }
 
 /**
@@ -323,7 +384,7 @@ export async function downloadAndExtractTarGz(
   }
   let result: { files: number; dirs: number };
   try {
-    result = untarBuffer(await gunzipTarFile(stagingTarball), destDir, opts.named);
+    result = await untarGzFile(stagingTarball, destDir, opts.files);
   } finally {
     try { fs.unlinkSync(stagingTarball); } catch { /* ignore */ }
   }
@@ -366,8 +427,8 @@ export async function fetchManifestText(url: string, opts: DownloadOptions = {})
   log(`[TotalReclaw] embedder: fetched manifest from ${url}`);
   const text = await res.text();
   if (opts.expectedSha256 && crypto.createHash('sha256').update(text).digest('hex') !== opts.expectedSha256) {
-    // `permanent`: asking again gives the same answer.
-    throw Object.assign(new Error(`embedder manifest at ${url} is not the one of this release`), { permanent: true });
+    // Not `permanent`: a proxy's login page is such an answer too.
+    throw new Error(`embedder manifest at ${url} is not the one of this release`);
   }
   return text;
 }

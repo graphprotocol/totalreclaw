@@ -144,14 +144,20 @@ export function isValidManifestShape(obj: unknown): obj is BundleManifest {
 
 /**
  * Compute the SHA-256 of a file's contents. Returns null on any IO error.
- * Synchronous + buffered — files are small (<10 MB each in the bundle).
+ * Synchronous, in pieces: some files of the bundle are over 100 MB.
  */
 export function sha256OfFile(filePath: string): string | null {
+  let fd: number | undefined;
   try {
-    const buf = fs.readFileSync(filePath);
-    return crypto.createHash('sha256').update(buf).digest('hex');
+    fd = fs.openSync(filePath, 'r');
+    const hasher = crypto.createHash('sha256');
+    const part = Buffer.allocUnsafe(1024 * 1024);
+    for (let n; (n = fs.readSync(fd, part, 0, part.length, null)) > 0; ) hasher.update(part.subarray(0, n));
+    return hasher.digest('hex');
   } catch {
     return null;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 

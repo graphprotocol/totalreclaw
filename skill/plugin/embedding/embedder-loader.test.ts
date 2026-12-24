@@ -580,6 +580,34 @@ function expectedManifestUrl(): string {
 // path, not let the caller crash with an opaque `autoModel is not a
 // function` downstream.
 // ---------------------------------------------------------------------------
+// An unpack that fails leaves nothing; a login page is an ordinary failed try
+// ---------------------------------------------------------------------------
+{
+  const root = mkTmpRoot();
+  try {
+    const { tarGz, manifest } = buildSyntheticBundle();
+    const wrong = { ...manifest, files: manifest.files.map((f, i) => (i === 2 ? { ...f, sha256: 'a'.repeat(64) } : f)) };
+    const load = (body: string, more: Record<string, unknown> = {}) =>
+      loadEmbedder({
+        cacheRoot: root,
+        rcTag: RC_TAG,
+        bundleUrlTemplate: BUNDLE_URL_TEMPLATE,
+        manifestUrlTemplate: MANIFEST_URL_TEMPLATE,
+        fetchImpl: makeFetchMock(new Map<string, Buffer | string>([[expectedManifestUrl(), body], [expectedBundleUrl(), tarGz]]), { count: 0 }),
+        log: () => undefined,
+        ...more,
+      }).then(() => null, (err: Error & { permanent?: boolean }) => err);
+    const bad = await load(JSON.stringify(wrong));
+    assert(!!bad && /not the one the manifest names/.test(bad.message), 'a wrong file stops the unpack');
+    assert(readdirSync(root).length === 0, `and nothing is left behind (${readdirSync(root).join()})`);
+    const page = await load('<html>Sign in</html>', { manifestSha256: sha256(Buffer.from(JSON.stringify(manifest))) });
+    assert(!!page && !page.permanent, 'a login page does not stop later tries');
+  } finally {
+    rmrf(root);
+  }
+}
+
+// ---------------------------------------------------------------------------
 {
   console.log('# Empty namespace — cacheImport throws diagnostic');
   const root = mkTmpRoot();
