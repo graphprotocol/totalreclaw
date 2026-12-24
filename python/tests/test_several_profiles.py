@@ -160,3 +160,20 @@ def test_the_notice_comes_once_a_day_in_a_direct_chat(several, tmp_path, monkeyp
     assert chat_gate.profiles_notice(direct) is None
     os.utime(tmp_path / "profiles_notice", (0, 0))
     assert chat_gate.profiles_notice(direct)
+
+
+@pytest.mark.parametrize("works,woken", [(True, 1), (False, 0)])
+def test_queued_work_starts_after_a_turn_that_reached_a_model(monkeypatch, works, woken):
+    from totalreclaw.hermes import hooks
+    from totalreclaw.hermes.state import PluginState
+
+    state, woke = PluginState(), []
+    monkeypatch.setattr(state, "is_configured", lambda: True)
+    monkeypatch.setattr(state, "get_extraction_interval", lambda: 1)
+    monkeypatch.setattr(hooks, "_resolve_extraction_llm_config", lambda s: None)
+    monkeypatch.setattr(
+        hooks, "_auto_extract", lambda chat, **k: setattr(chat, "_extraction_works", works)
+    )
+    monkeypatch.setattr(hooks, "_wake_drain", woke.append)
+    hooks.ingest_turn(state, f"I like tea {works}", "Noted.", session_id=f"s-{works}")
+    assert len(woke) == woken

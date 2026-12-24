@@ -474,6 +474,16 @@ def turn_began(session_id: Any = "", history: Any = None) -> None:
         logger.debug("TotalReclaw: time of the turn not noted (%s)", type(exc).__name__)
 
 
+def user_message(history: Any, turn_id: Any = None) -> Any:
+    """What tells the user's message of this turn from the one before: its time,
+    or the turn id of Hermes. ``""`` when Hermes started the turn itself,
+    ``None`` when Hermes gives neither."""
+    if _made_by_hermes(history):
+        return ""
+    said = [m.get("timestamp") for m in history or [] if isinstance(m, dict) and m.get("role") == "user"]
+    return (said[-1] if said else None) or turn_id or None
+
+
 def turn_was_off(session_id: Any = "") -> None:
     """This turn began while memory was off here."""
     _note_time(session_id, 0, 0)
