@@ -2,7 +2,7 @@
 
 The TotalReclaw skill for [NanoClaw](https://github.com/qwibitai/nanoclaw). It gives NanoClaw agents end-to-end encrypted memory that persists across sessions and works with your other agents (OpenClaw, Hermes, Claude Code and other MCP hosts).
 
-Memories are encrypted inside the NanoClaw container before they leave it. The TotalReclaw relay and the chain only ever see ciphertext and hashed search tokens.
+Memories are encrypted inside the NanoClaw container before they leave it. The TotalReclaw relay and the chain only ever see ciphertext and hashed search tokens. The tokens are not keyed yet, so keywords can be recovered from them ([details](https://github.com/graphprotocol/totalreclaw/blob/main/docs/SECURITY.md#what-the-search-tags-reveal)).
 
 ## Who should install this
 

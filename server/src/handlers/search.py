@@ -91,7 +91,7 @@ async def search(
     body ``user_id`` compare is a defense-in-depth guard that rejects
     contradictory requests; it is not the ownership boundary.
 
-    The server NEVER sees the plaintext or knows what the search terms are.
+    The server does not receive the plaintext. The word trapdoors are unkeyed, so it can recover search keywords from them.
     The blind indices are one-way SHA-256 hashes.
     """
     try:

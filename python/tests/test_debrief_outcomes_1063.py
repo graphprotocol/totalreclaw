@@ -19,6 +19,7 @@ CRYSTAL = json.dumps({"narrative": "We planned the move to Porto together.", "im
 def _debrief(reply=CRYSTAL, write=None):
     state = MagicMock()
     state.get_all_messages.return_value = [{"role": "user", "content": "I moved to Porto last week."}] * 8
+    state.copy_of.return_value = state
     state.is_configured.return_value = True
     state.session_id = ""
     client = state.get_client.return_value

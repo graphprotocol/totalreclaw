@@ -26,7 +26,7 @@ See the full spec in [`docs/specs/totalreclaw/memory-taxonomy-v1.md`](../specs/t
 
 Nothing about TotalReclaw's security or portability model changes.
 
-- **E2E encryption** — XChaCha20-Poly1305, keys derived from your 12-word recovery phrase. Server-blind.
+- **E2E encryption** — XChaCha20-Poly1305, keys derived from your 12-word recovery phrase. The server cannot decrypt memories.
 - **Recovery phrase** — same phrase keeps working. No re-registration, no re-derivation.
 - **Wallet / Smart Account address** — same deterministic address across chains.
 - **Storage** — same DataEdge contract, same subgraph, all tiers on Gnosis mainnet.
@@ -140,7 +140,7 @@ pip install -U totalreclaw
 # Bump `totalreclaw-memory = "2.0.0"` in your Cargo.toml
 ```
 
-**For self-hosted users:** no schema migration needed. Your PostgreSQL keeps working — the inner blob format changes inside the ciphertext (server never reads plaintext, so it never noticed).
+**For self-hosted users:** no schema migration needed. Your PostgreSQL keeps working — the inner blob format changes inside the ciphertext (the server never decrypts the blob, so it never noticed).
 
 **Pre-v1 vaults:** reads continue working. Old memories are automatically mapped into v1 types when returned. New writes are v1.
 
