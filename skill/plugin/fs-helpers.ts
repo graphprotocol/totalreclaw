@@ -1323,7 +1323,8 @@ export function checkCredentialsFileMode(
   }
 
   const mode = stat.mode & 0o777;
-  if (mode > 0o600) {
+  // Any bit for the group or others, also a mode that is lower than 0600 in number.
+  if ((mode & 0o077) !== 0) {
     const modeStr = '0' + mode.toString(8);
     logger.error(
       `TotalReclaw: STARTUP REFUSED — credentials file has insecure permissions (${modeStr}).\n` +

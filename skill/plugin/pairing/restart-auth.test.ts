@@ -239,6 +239,23 @@ function makeDeps(overrides: Partial<RestartAuthDeps> = {}): RestartAuthDeps {
 }
 
 // ---------------------------------------------------------------------------
+// A configured list is asked first: no later tier opens it for others.
+// ---------------------------------------------------------------------------
+{
+  const paired = makeDeps({
+    loadCredentialsExists: () => true,
+    wasPairedViaChannel: () => true,
+    getDistinctInboundUserCount: () => 1,
+  });
+  const owner = resolveRestartAuth(
+    { senderId: '33333', channel: 'telegram', config: { commands: { ownerAllowFrom: ['12345'] } } }, paired);
+  assert(owner.allow === false && owner.reason === 'explicit-deny-owner', 'owner list set: paired channel does not allow another sender');
+  const chan = resolveRestartAuth(
+    { senderId: '33333', channel: 'telegram', config: { channels: { telegram: { allowFrom: ['12345'] } } } }, paired);
+  assert(chan.allow === false && chan.reason === 'explicit-deny-channel', 'channel list set: paired channel does not allow another sender');
+}
+
+// ---------------------------------------------------------------------------
 // Done
 // ---------------------------------------------------------------------------
 console.log(`\n# tests ${passed + failed}`);

@@ -29,14 +29,11 @@
  * Tier order (highest priority first):
  *   1. `commands.ownerAllowFrom` explicitly lists invoker → allow
  *   2. `channels.<provider>.allowFrom` explicitly lists invoker → allow
+ *      (with any of these lists configured, everyone else is refused here)
  *   3. Invoker is the same identity this channel session is bound to → allow
  *   4. `credentials.json` exists AND was paired via this same channel → allow
- *   5. BOTH allow-from configs are unset (default) AND only one user
- *      has ever messaged this gateway → allow (lone-user heuristic)
- *
- * Rejection ONLY when explicit config exists and excludes the invoker
- * (i.e. tier 1 or tier 2 was configured but did not match), and no
- * later tier matched.
+ *   5. Only one user has ever messaged this gateway → allow (lone-user
+ *      heuristic)
  *
  * Intentionally pure (no fs/process side effects) so the matrix can be
  * exhaustively tested in `restart-auth.test.ts`. Filesystem / process
@@ -186,6 +183,11 @@ export function resolveRestartAuth(
     return { allow: true, reason: 'tier2-channel-allow-from' };
   }
 
+  // A configured list is the answer: the tiers below are for a gateway with
+  // no list, and never widen one.
+  if (ownerListConfigured || cmdAllowFromConfigured) return { allow: false, reason: 'explicit-deny-owner' };
+  if (channelListConfigured) return { allow: false, reason: 'explicit-deny-channel' };
+
   // ---------------------------------------------------------------
   // Tier 3: session-bound identity match.
   //
@@ -226,20 +228,13 @@ export function resolveRestartAuth(
   }
 
   // ---------------------------------------------------------------
-  // Tier 5: lone-user heuristic (default config + single inbound user).
-  // Only applies when NEITHER explicit allow-from is set anywhere AND
-  // exactly one user has messaged this gateway on this channel.
+  // Tier 5: lone-user heuristic (exactly one user has messaged this
+  // gateway on this channel).
   // ---------------------------------------------------------------
-  const anyExplicitConfig = ownerListConfigured || cmdAllowFromConfigured || channelListConfigured;
-  if (!anyExplicitConfig && channel && deps.getDistinctInboundUserCount(channel) === 1) {
+  if (channel && deps.getDistinctInboundUserCount(channel) === 1) {
     return { allow: true, reason: 'tier5-lone-user' };
   }
 
-  // ---------------------------------------------------------------
-  // No tier matched — decide WHICH rejection reason to return.
-  // ---------------------------------------------------------------
-  if (ownerListConfigured || cmdAllowFromConfigured) return { allow: false, reason: 'explicit-deny-owner' };
-  if (channelListConfigured) return { allow: false, reason: 'explicit-deny-channel' };
   return { allow: false, reason: 'no-tier-matched' };
 }
 

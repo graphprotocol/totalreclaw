@@ -57,7 +57,8 @@ export async function exportAllFacts(
   async function gql<T>(
     query: string,
     variables: Record<string, unknown>,
-  ): Promise<T | null> {
+  ): Promise<T> {
+    let why: string;
     try {
       const resp = await fetch(subgraphUrl, {
         method: 'POST',
@@ -67,30 +68,18 @@ export async function exportAllFacts(
         }),
         body: JSON.stringify({ query, variables }),
       });
-      if (!resp.ok) {
-        const body = await resp.text().catch(() => '');
-        process.stderr.write(
-          `[warn] subgraph HTTP ${resp.status}: ${body.slice(0, 200)}\n`,
-        );
-        return null;
+      if (resp.ok) {
+        const json = (await resp.json()) as { data?: T; errors?: unknown };
+        if (json.data && !json.errors) return json.data;
+        why = 'the query was refused';
+      } else {
+        why = `HTTP ${resp.status}`;
       }
-      const json = (await resp.json()) as {
-        data?: T;
-        errors?: Array<{ message: string }>;
-      };
-      if (json.errors) {
-        process.stderr.write(
-          `[warn] subgraph errors: ${json.errors
-            .map((e) => e.message)
-            .join('; ')}\n`,
-        );
-      }
-      return json.data ?? null;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      process.stderr.write(`[warn] subgraph request failed: ${msg}\n`);
-      return null;
+    } catch {
+      why = 'the request failed';
     }
+    // A page that was not read is not the last page.
+    throw new Error(`export could not read the vault (${why}); nothing was exported. Try again.`);
   }
 
   const allFacts: ExportedFact[] = [];
@@ -105,8 +94,8 @@ export async function exportAllFacts(
       ? { owner: walletAddress, first: PAGE_SIZE, lastId }
       : { owner: walletAddress, first: PAGE_SIZE };
 
-    const subgraphResponse = await gql<{ facts?: FactRow[] }>(query, variables);
-    const facts = subgraphResponse?.facts ?? [];
+    const { facts } = await gql<{ facts?: FactRow[] }>(query, variables);
+    if (!Array.isArray(facts)) throw new Error('export could not read the vault (no facts in the answer); nothing was exported. Try again.');
     if (facts.length === 0) break;
 
     // Exported ids are payload ids (V2 rows are `<owner>:<id>`). If both forms
