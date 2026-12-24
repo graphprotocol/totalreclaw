@@ -40,8 +40,8 @@ TotalReclaw is split across three trust layers. This split is the single load-be
 | Layer | Sees plaintext? | Sees embeddings? | Holds keys? | Notes |
 |---|---|---|---|---|
 | Client | yes | yes (locally) | yes (mnemonic + derived) | All extraction, embedding, encryption, reranking |
-| Relay | **no** | **no** | **no** (only `SHA256(authKey)`) | Stores ciphertext, returns candidates by trapdoor match, brokers ephemeral pair-flow handshakes, shims AA bundler calls |
-| Open network | **no** | **no** | **no** | Anchors ciphertext as event logs; permanent, permissionless |
+| Relay | **keywords** (unkeyed tags) | **no** | **no** (only `SHA256(authKey)`) | Stores ciphertext, returns candidates by trapdoor match, brokers ephemeral pair-flow handshakes, shims AA bundler calls |
+| Open network | **keywords** (unkeyed tags) | **no** | **no** | Anchors ciphertext as event logs; permanent, permissionless |
 
 **Critical invariant:** the embedding model stays client-side. Putting it on the relay would break the trust split — the server would learn semantic content from queries, even if storage stayed encrypted. This is why the lazy-CDN embedder (§7) downloads the model to the device, not to the relay.
 
@@ -68,7 +68,7 @@ BIP-39 mnemonic
 **Properties this gives us:**
 
 - **Cross-client portability.** Same mnemonic on OpenClaw, Hermes, NanoClaw, MCP server → identical Smart Account address, same encryption key, same LSH hyperplanes → all clients see the same memories. No server-side coordination required.
-- **Server blindness.** The relay only ever stores `SHA256(authKey)`. It cannot derive `encryptionKey`, `dedupKey`, or `lshSeed` from this.
+- **No decryption key on the server.** The relay only ever stores `SHA256(authKey)`. It cannot derive `encryptionKey`, `dedupKey`, or `lshSeed` from this.
 - **Recovery.** Lose the device, keep the mnemonic → re-derive everything, query the subgraph for the smart-account's event history, decrypt locally. Relay outage / acquisition / shutdown does not lose data.
 
 ### Phrase-safety rule
@@ -242,7 +242,7 @@ Stable versions are tracked in [`release-process.md`](../../guides/release-proce
 
 ---
 
-## 9. Relay — a blind intermediary
+## 9. Relay — an intermediary that cannot decrypt
 
 The relay (separate `totalreclaw-relay` repo) is **not** a memory backend in the traditional sense. It does four things:
 

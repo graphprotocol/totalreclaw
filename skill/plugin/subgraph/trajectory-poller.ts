@@ -111,6 +111,14 @@ export interface TrajectoryPollerDeps {
   hasModel?: () => boolean;
   /** True once the agent_end hook captures in this process: the poller then reads nothing (#929). */
   hookCaptures?: () => boolean;
+  /** The hook cannot store now: nobody reads or moves the positions. */
+  hookHolds?: () => boolean;
+  /** Writes the hook's marker: one object for the run, so it knows its own 'hold'. */
+  hookSay?: (stuck: boolean) => void;
+  /** A poll found nothing more to extract. */
+  hookCaughtUp?: () => void;
+  /** Turns are left behind an old hold: read them also below the turn threshold. */
+  hookLeft?: () => boolean;
 
   /** Number of conversation turns between extraction passes. */
   getExtractInterval: () => number;
@@ -154,6 +162,8 @@ export interface TrajectoryPollerDeps {
   persistFacts: (facts: ExtractedFactLike[]) => Promise<number>;
   /** May what was said in this session be stored? */
   mayRead: (sessionKey: string) => Promise<boolean>;
+  /** True: this chat's agent gets no automatic memory; its part waits. */
+  agentOff?: (sessionKey: string) => boolean;
   /** For one session: was a line, written at this time, said while memory was on? */
   readableAt?: (sessionKey: string) => (saidAt: string | undefined) => boolean;
   /** True while the monthly allowance is used up: no model call then. */
@@ -404,6 +414,11 @@ export function startTrajectoryPoller(
         standAside();
         return;
       }
+      // Said before the lock is taken: another program may hold it, and stands
+      // aside while this marker is fresh.
+      const holds = deps.hookHolds?.() === true;
+      const left = deps.hookLeft?.() === true;
+      if (holds || left || deps.hookCaptures?.()) deps.hookSay?.(holds);
       // Lost since the last poll: the positions may be another program's by now.
       if (marks && !lock.isMine()) marks = null;
       if (!lock.take()) {
@@ -445,6 +460,8 @@ export function startTrajectoryPoller(
       }
       if (files.length === 0) return;
 
+      if (holds) return;
+
       // The hook reads these turns. Keep the lock, so that no other program
       // reads them either, and keep the positions at the end.
       if (deps.hookCaptures?.()) {
@@ -452,8 +469,10 @@ export function startTrajectoryPoller(
         for (const file of files) {
           if (!state[file]) continue;
           try {
-            const { newOffset } = parseNewMessages(file, state[file].offset);
+            const { newOffset, keys } = parseNewMessages(file, state[file].offset);
             if (newOffset === state[file].offset) continue;
+            // The hook does not read an agent without a model either: not read, not passed.
+            if (keys.some((key) => key && deps.agentOff?.(key))) continue;
             rememberPlaces(file, state[file].offset, newOffset);
             state[file] = { offset: newOffset, turnsAccum: 0 };
             moved = true;
@@ -465,7 +484,8 @@ export function startTrajectoryPoller(
         return;
       }
 
-      const extractInterval = deps.getExtractInterval();
+      // A short chat would else count as read, and its turns as behind the marks.
+      const extractInterval = left ? 1 : deps.getExtractInterval();
       let stateChanged = false;
       // At most this many parts, so that a backlog does not run into the model
       // provider's rate limit (3.3.11-rc.5).
@@ -473,6 +493,7 @@ export function startTrajectoryPoller(
       const MAX_EXTRACTIONS_PER_POLL = 5;
 
       let quotaLogged = false;
+      let waiting = false;
 
       for (const file of files) {
         if (stopped || unsaved) break;
@@ -507,6 +528,7 @@ export function startTrajectoryPoller(
           const { newOffset } = parsed;
           rememberPlaces(file, lastEntry.offset, newOffset);
           if (newOffset === lastEntry.offset) break; // nothing new
+          if (parsed.keys.some((key) => key && deps.agentOff?.(key))) break;
           // Only what was said where memory is on.
           const may = new Map<string, boolean>();
           for (const key of parsed.keys) {
@@ -537,7 +559,10 @@ export function startTrajectoryPoller(
             break;
           }
           // Asked once per poll: each call counts as one cycle of the wait.
-          if (!ready && !failures.ready(file)) break;
+          if (!ready && !failures.ready(file)) {
+            waiting = true;
+            break;
+          }
           ready = true;
           extractionsThisPoll++;
 
@@ -578,7 +603,8 @@ export function startTrajectoryPoller(
             // Keep the offset: the same messages are read again later (#929).
             const message = err instanceof Error ? err.message : String(err);
             // A used-up allowance is no failure of this part.
-            if (deps.isQuotaUsedUp?.()) {
+            // Nor is a call that OpenClaw did not make for want of an agent.
+            if (deps.isQuotaUsedUp?.() || message.includes('reason=no_owner')) {
               deps.logger.warn(`extractd: ${failureLabel(err)}`);
               break;
             }
@@ -604,6 +630,8 @@ export function startTrajectoryPoller(
       }
 
       if (stateChanged) save(state);
+      // Nothing was extracted, waits or was held back: everything there was is read.
+      if (extractionsThisPoll === 0 && !waiting && !quotaLogged && !unsaved) deps.hookCaughtUp?.();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       deps.logger.error(`extractd: poll iteration failed: ${msg}`);

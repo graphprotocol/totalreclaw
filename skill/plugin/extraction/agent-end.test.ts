@@ -496,6 +496,23 @@ receipt = null;
 assert(tags(await second) === 'j2' && sends === 1, `the next run waits, and the stored turn counts as read (${sends} sends, ${tags(prompts)})`);
 refusal = 'http';
 
+// A run that hit the limit is a failed try, so the plugin counts as "cannot store" (#929).
+model = 'empty';
+await turn('hang4', 'k0');
+for (const n of ['k1', 'k2']) await (await hang(() => turn('hang4', n))).done;
+lines.length = 0;
+assert((await turn('hang4', 'k3')).length === 0 && lines.some((l) => l.includes('waiting after a failed extraction')), 'two runs in a row hit the limit: the next one waits');
+
+// A reset that reads all that is left ends the chat's failures.
+await turn('rs1', 'r0');
+model = 'down';
+for (const n of ['r1', 'r2']) await turn('rs1', n);
+model = 'empty';
+await hooks.get('before_reset')!({ messages: [...history.get('rs1')!] }, { sessionKey: 'rs1' });
+lines.length = 0;
+await turn('rs1', 'r3');
+assert(!lines.some((l) => l.includes('waiting after a failed extraction')), 'after a full read at a reset nothing waits for the chat');
+
 // The same for a compaction, which would else wait for ever.
 for (const [hook, session] of [['before_compaction', 'hang2'], ['before_reset', 'hang3']] as const) {
   await turn(session, 'i0');
@@ -722,6 +739,28 @@ await hooks.get('before_compaction')!({ messages: [...history.get('nomodel')!] }
 assert(prompts.length === 0 && lines.some((l) => l.includes('agent_end: no model')) && lines.some((l) => l.includes('before_compaction: no model')), 'no model: nothing is read');
 initLLMClient({ primaryModel: 'zai/glm-5.1', openclawProviders: { zai: { apiKey: 'test-key', baseUrl: 'http://llm.test', models: [{ id: 'glm-5.1' }] } } } as Parameters<typeof initLLMClient>[0]);
 assert(tags(await turn('nomodel', 'f2')) === 'f1,f2', `what came without a model is read with one (${tags(prompts)})`);
+// An agent with a model of another provider than the default model is not read.
+const zai = { openclawProviders: { zai: { apiKey: 'test-key', baseUrl: 'http://llm.test', models: [{ id: 'glm-5.1' }] } } };
+initLLMClient({ ...zai, agents: { defaults: { model: 'zai/glm-5.1' }, list: [{ id: 'boss', default: true }, { id: 'main', model: 'openai/gpt-5' }] } } as Parameters<typeof initLLMClient>[0]);
+lines.length = 0;
+const own = await turn('own-agent', 'g1');
+await hooks.get('before_compaction')!({ messages: [...history.get('own-agent')!] }, { sessionKey: 'own-agent' });
+await hooks.get('before_reset')!({ messages: [...history.get('own-agent')!] }, { sessionKey: 'own-agent' });
+assert(own.length === 0 && prompts.length === 0, 'agent with another provider: nothing is read, by any hook');
+assert(['agent_end', 'before_compaction', 'before_reset'].every((hook) => lines.some((l) => l.includes(`${hook}: Automatic memory is off for agent "main"`))), 'and the log says why');
+
+// OpenClaw lists CLI commands by registering without a runtime: reading it throws (2026.12.18).
+let commands = 0;
+lines.length = 0;
+plugin.register({
+  logger: { info: log, warn: log, error: log, debug: noop },
+  config: {}, pluginConfig: {}, registrationMode: 'cli-metadata',
+  get runtime(): never { throw new Error('runtime is intentionally unavailable'); },
+  registerTool: noop, registerService: noop, registerCommand: noop, registerHttpRoute: noop, on: noop,
+  registerCli: () => { commands++; },
+} as unknown as Parameters<typeof plugin.register>[0]);
+assert(commands > 0 && !lines.some((l) => l.includes('extraction LLM')), `without a runtime the CLI commands are still registered (${commands})`);
+
 Date.now = realNow;
 
 // --- While an import runs: the group bookkeeping still runs, and the mark stays ---
@@ -738,6 +777,48 @@ Date.now = realNow;
   assert(isImportInProgress() && prompts.length === 0, 'the end of a turn does not clear the import mark');
   setImportInProgress(false);
 }
+
+// The hold ends with any write that succeeds, and an old failure holds no one.
+const marker = () => fs.readFileSync(path.join(dir, 'extract-hook.active'), 'utf8');
+const hoursOn = (hours: number) => { Date.now = () => realNow() + hours * 61 * 60 * 1000; };
+// First end what the tests above left: a model for every agent, and a write that works.
+initLLMClient({ primaryModel: 'zai/glm-5.1', openclawProviders: zai.openclawProviders } as Parameters<typeof initLLMClient>[0]);
+model = 'fact';
+refusal = 'none';
+hoursOn(198);
+await turn('pre', 'g1');
+model = 'down';
+hoursOn(199);
+await turn('back', 'm1');
+model = 'empty';
+for (let i = 2; i <= 3; i++) await turn('back', `m${i}`);
+assert(marker() === '', `a read to the end, with nothing to store, ends the plugin's own hold (${marker()})`);
+model = 'down';
+hoursOn(200);
+await turn('gone', 'h1');
+model = 'empty';
+hoursOn(202);
+await turn('qh', 'i1');
+assert(marker() === '', `a session that failed an hour ago and never came back holds nothing (${marker()})`);
+model = 'fact';
+refusal = 'http';
+await turn('qh', 'i2');
+await turn('qh', 'i3');
+assert(marker() === 'hold', 'a refused write holds');
+// A read that stores nothing does not show that writes work again.
+model = 'empty';
+hoursOn(203);
+await turn('qr', 'l1');
+await turn('qr', 'l2');
+assert(marker() === 'hold', `a read without a write keeps an allowance hold (${marker()})`);
+refusal = 'none';
+model = 'fact';
+hoursOn(204);
+await hooks.get('before_compaction')!({ messages: [{ role: 'user', content: 'j1 is what I tell you now' }, { role: 'assistant', content: 'Noted.' }] }, { sessionKey: 'qc' });
+model = 'empty';
+await turn('qh2', 'k1');
+assert(marker() === '', `a write by another path ends the hold (${marker()})`);
+Date.now = realNow;
 
 fs.rmSync(home, { recursive: true, force: true });
 console.log(`# ${passed}/${passed + failed} passed`);

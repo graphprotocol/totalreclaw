@@ -442,15 +442,15 @@ async def remember(
         # A yes to a forgotten-memory question: automatic writes keep to the
         # forget list, so only this write would store it.
         and not (decision in ("request", "note") or confirmed_forgotten_ids)
-        and getattr(state, "_extraction_works", False) is True
-        and state.manual_remember_is_dup_of_pending(text)
+        and state.extraction_works(conversation) is True
+        and state.manual_remember_is_dup_of_pending(text, conversation=conversation)
     ):
         if not embedding_ready:
             embedding, embedding_ready = _embed_for_remember(text), True
         suppress = not await _pinned_near(client, text, embedding)
     if suppress:
         if not kwargs.get("_from_mirror"):  # nobody asked for that one
-            state.mark_left_to_extraction(text)
+            state.mark_left_to_extraction(text, conversation=conversation)
         state.increment_suppressed_writes()
         logger.info("totalreclaw_remember suppressed (duplicate of pending auto-extract)")
         return _keep_answers({
@@ -1643,7 +1643,9 @@ async def status(args: dict, state: "PluginState", **kwargs) -> str:
         # denied reports ``paused: true`` during the re-probe gap too.
         read_blk = _real_read_block_record(client)
         warning = _phrase_warning(client)
+        strays = _other_homes(state)
         return json.dumps({
+            **({"queued_for_other_hermes_folders": strays} if strays else {}),
             **({"recovery_phrase_warning": warning} if warning else {}),
             **({"note": note} if isinstance(note := getattr(client, "account_note", None), str) else {}),
             "tier": billing.tier,
@@ -1676,6 +1678,18 @@ async def status(args: dict, state: "PluginState", **kwargs) -> str:
     except Exception as e:
         logger.error("totalreclaw_status failed: %s", e)
         return json.dumps({"error": str(e)})
+
+
+def _other_homes(state: "PluginState") -> dict:
+    """Queued conversations per other Hermes home; ``{}`` when not known."""
+    try:
+        from ..agent.lifecycle import _local_vault, _owner_addresses
+        from ..agent.pending_drain import other_homes
+
+        return other_homes(_owner_addresses(state), vault=_local_vault(state))
+    except Exception as e:
+        logger.debug("queue status unavailable: %s", e)
+        return {}
 
 
 def _extraction_model_info() -> dict:
@@ -1953,7 +1967,9 @@ async def debrief(args: dict, state: "PluginState", **kwargs) -> str:
     # will crystallize a short 2-3 turn session when it produced >= 2 stored
     # facts, but the explicit tool has no stored-fact context to judge that, so
     # it keeps the simple length floor and tells the user to keep chatting.
-    all_messages = state.get_all_messages() if hasattr(state, "get_all_messages") else []
+    # The chat that asks: the live one can be another chat.
+    chat = state.copy_of(kwargs.get("session_id"))
+    all_messages = chat.get_all_messages() if chat is not None else []
     if len(all_messages) < 8:
         return json.dumps({
             "stored": 0,
@@ -1976,7 +1992,7 @@ async def debrief(args: dict, state: "PluginState", **kwargs) -> str:
         from totalreclaw.agent.lifecycle import session_debrief
         outcome: list[str] = []
         fact_ids: list[str] = await loop.run_in_executor(
-            None, functools.partial(session_debrief, state, None, outcome=outcome)
+            None, functools.partial(session_debrief, chat, None, outcome=outcome)
         ) or []
         return json.dumps({
             "stored": len(fact_ids),

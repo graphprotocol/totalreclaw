@@ -2659,7 +2659,10 @@ async function statusHandler(args: unknown): Promise<ToolResponse> {
   return withCaptureNotice(withReadPauseNotice(statusResult, subgraphState?.smartAccountAddress));
 }
 
-type CaptureState = { enabled: false; reason: string } | { enabled: true; last_failure: string };
+type CaptureState =
+  | { enabled: false; reason: string }
+  | { enabled: true; last_failure: string }
+  | { enabled: true; agents_off: string[] };
 
 /** What is wrong with the automatic capture, or null. Set when the poller starts. */
 let captureState: (() => CaptureState | null) | undefined;
@@ -2675,10 +2678,6 @@ function failureReason(failure: Error): string {
   if (reason === 'unreadable') return 'The answer of the model could not be read.';
   return status ? `The call to the model failed (HTTP ${status}).` : 'The call to the model failed.';
 }
-
-const NO_MODEL_REASON =
-  'The automatic capture runs only when a model is configured. None was found in the OpenClaw auth profiles ' +
-  'or in an API key environment variable (for example OPENAI_API_KEY). totalreclaw_remember still works.';
 
 const modelRefusedReason = (status: number): string =>
   `The model provider refused the call (HTTP ${status}): check the API key, the credit and the model name. ` +
@@ -2710,10 +2709,27 @@ function sessionFilesNotice(): { session_files: 'none' | 'old'; reason: string }
   };
 }
 
+/** Captured facts that could not be written yet: the reader drops them after 24 hours. */
+function waitingNotice(stateFile: string): string | null {
+  const { HELD_MAX_MS } = require('./trajectory-poller.js') as typeof import('./trajectory-poller.js');
+  let waiting: Array<{ since: number; count: number }>;
+  try {
+    const marks = JSON.parse(fs.readFileSync(stateFile, 'utf-8')) as Record<string, { waiting?: { since: number; count: number } }>;
+    waiting = Object.values(marks).flatMap((mark) => (mark?.waiting ? [mark.waiting] : []));
+  } catch {
+    return null;
+  }
+  if (waiting.length === 0) return null;
+  const count = waiting.reduce((sum, w) => sum + w.count, 0);
+  const until = new Date(Math.min(...waiting.map((w) => w.since)) + HELD_MAX_MS).toISOString();
+  return `${count} captured memories wait to be written (a used-up monthly allowance is one cause). The first of them are dropped if not written by ${until}.`;
+}
+
 /** The capture reads OpenClaw chats, in managed mode only. Without OpenClaw there is nothing to say. */
 function withCaptureNotice(result: ToolResponse): ToolResponse {
   if (!subgraphState || !captureState || !fs.existsSync(path.join(os.homedir(), '.openclaw', 'agents'))) return result;
   const state = sessionFilesNotice() ?? captureState();
+  const { hookMarker } = require('./capture/capture-state.js') as typeof import('./capture/capture-state.js');
   const gate = require('./capture/chat-gate.js') as typeof import('./capture/chat-gate.js');
   const dir = path.join(os.homedir(), '.totalreclaw');
   const skipped = gate.skippedGroups(dir);
@@ -2724,7 +2740,12 @@ function withCaptureNotice(result: ToolResponse): ToolResponse {
       ? 'Scheduled jobs, heartbeats and turns that name no source are not saved. To allow them, the owner runs ' +
         '`npx @totalreclaw/mcp-server groups allow jobs` in their own terminal.'
       : null;
-  if (state === null && skipped.length === 0 && notSaved === null) return result;
+  const held =
+    hookMarker() === 'hold'
+      ? 'The OpenClaw plugin cannot store right now (the monthly allowance is used up), so nothing is captured from OpenClaw chats until it can.'
+      : null;
+  const why = [notSaved, held, waitingNotice(path.join(dir, 'extract-state.json'))].filter(Boolean).join(' ') || null;
+  if (state === null && skipped.length === 0 && why === null) return result;
   let parsed: Record<string, unknown>;
   try {
     parsed = JSON.parse(result.content[0].text) as Record<string, unknown>;
@@ -2739,12 +2760,14 @@ function withCaptureNotice(result: ToolResponse): ToolResponse {
         ? `no recent chat file to read. ${state.reason}`
         : 'reason' in state
           ? `off. ${state.reason}`
-          : `on. Last failure: ${state.last_failure}`;
+          : 'agents_off' in state
+            ? `on. ${state.agents_off.join(' ')}`
+            : `on. Last failure: ${state.last_failure}`;
     parsed.formatted += `\nAutomatic capture of OpenClaw chats: ${said}`;
   }
-  if (notSaved !== null) {
-    parsed.automatic_capture = { ...(state ?? { enabled: true }), not_saved: notSaved };
-    if (typeof parsed.formatted === 'string') parsed.formatted += `\n${notSaved}`;
+  if (why !== null) {
+    parsed.automatic_capture = { ...(state ?? { enabled: true }), not_saved: why };
+    if (typeof parsed.formatted === 'string') parsed.formatted += `\n${why}`;
   }
   if (skipped.length > 0) {
     // As the owner's list prints them: the files can hold what another program wrote.
@@ -3061,6 +3084,8 @@ function startPollerSafely(): void {
     const llmClient = require('./extraction/llm-client.js') as typeof import('./extraction/llm-client.js');
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const profileReader = require('./extraction/llm-profile-reader.js') as typeof import('./extraction/llm-profile-reader.js');
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const openclawConfig = require('./extraction/openclaw-config.js') as typeof import('./extraction/openclaw-config.js');
 
     const logger = {
       info: (m: string) => console.error(`[trajectory-poller] ${m}`),
@@ -3069,39 +3094,27 @@ function startPollerSafely(): void {
     };
 
     // ── Initialize the extraction LLM client ────────────────────────────────
-    // Resolution cascade (highest priority first):
-    //   1. Plugin-config override — N/A in MCP-only mode (no plugin manifest).
-    //   2. SDK-passed openclawProviders — N/A in MCP-only mode.
-    //   3. ~/.openclaw/agents/<agent>/agent/auth-profiles.json (or models.json
-    //      legacy fallback). This is the primary source for MCP-only users
-    //      because it's where their OpenClaw install already stores the keys.
-    //   4. Env-var fallback (ZAI_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY,
-    //      ...) for self-hosted / dev setups.
-    //
-    // The `primaryModel` hint is left undefined — MCP-only mode has no
-    // single primary chat model concept (the user could be running
-    // OpenClaw with Claude Sonnet AND z.ai GLM-4.6 across different
-    // sessions). The cascade picks the first available cheap model from
-    // the priority list (zai > openai > anthropic > ...).
-    const authProfileKeys = profileReader.readAllProfileKeys({
-      root: profileReader.defaultAuthProfilesRoot(os.homedir()),
+    // The chat text goes only to the provider of OpenClaw's main model, or to
+    // the one set in the plugin's `extraction.llm` (both from openclaw.json).
+    const modelSettings = () => ({
+      ...openclawConfig.readOpenClawModelSettings(),
+      authProfileKeys: profileReader.readAllProfileKeys({
+        root: profileReader.defaultAuthProfilesRoot(os.homedir()),
+      }),
     });
-    llmClient.initLLMClient({
-      authProfileKeys,
-      logger,
-    });
+    llmClient.initLLMClient({ ...modelSettings(), logger });
     // Read again each time, without the log line: a key can be added or changed later.
     captureState = () => {
-      llmClient.initLLMClient({
-        authProfileKeys: profileReader.readAllProfileKeys({
-          root: profileReader.defaultAuthProfilesRoot(os.homedir()),
-        }),
-      });
-      if (!llmClient.resolveLLMConfig()) return { enabled: false, reason: NO_MODEL_REASON };
+      llmClient.initLLMClient(modelSettings());
+      if (!llmClient.resolveLLMConfig()) {
+        return { enabled: false, reason: `${llmClient.noModelReason()} totalreclaw_remember still works.` };
+      }
       const status = llmClient.modelRefusedStatus();
       if (status !== null) return { enabled: false, reason: modelRefusedReason(status) };
       const failure = llmClient.lastExtractionFailure();
-      return failure ? { enabled: true, last_failure: failureReason(failure) } : null;
+      if (failure) return { enabled: true, last_failure: failureReason(failure) };
+      const notes = llmClient.agentsOffNotes();
+      return notes.length ? { enabled: true, agents_off: notes } : null;
     };
 
     startTrajectoryPoller({
@@ -3114,6 +3127,8 @@ function startPollerSafely(): void {
       // No import-flow tracking in mcp-server today.
       isImportActive: () => false,
       hasModel: () => captureState!()?.enabled !== false,
+      // The agent is the folder: agents/<id>/sessions/.
+      agentOff: (file) => llmClient.agentMemoryOff(path.basename(path.dirname(path.dirname(file)))) !== null,
       reopenModel: () => llmClient.forgetModelRefused(),
       getExtractInterval: () => {
         const raw = process.env.TOTALRECLAW_EXTRACT_INTERVAL;

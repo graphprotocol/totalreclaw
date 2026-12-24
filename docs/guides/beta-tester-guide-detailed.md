@@ -163,7 +163,7 @@ Lower the same thresholds (`TOTALRECLAW_COSINE_THRESHOLD=0.10`, `TOTALRECLAW_REL
 
 ### Auto-extraction silently produces zero facts
 
-This usually means there's no LLM available. The plugin auto-detects your agent's provider key (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `ZAI_API_KEY`, etc.). If none is set, extraction silently no-ops. Plugin 3.3.1+ logs a single INFO at startup when no LLM resolves; Hermes 2.3.1+ raises on first extraction attempt. Configure at least one provider key.
+This usually means there's no LLM available. On OpenClaw, automatic memory uses the agent's main model unless `plugins.entries.totalreclaw.config.extraction.llm` names another one (see [Which model reads your chats](openclaw-setup.md#which-model-reads-your-chats)). The gateway log and `/totalreclaw status` say what is missing. Hermes 2.3.1+ raises on first extraction attempt.
 
 ### Auto-extraction logs `LLMUpstreamOutageError` / 429 on rapid turns
 
@@ -236,7 +236,7 @@ Canonical reference: [`docs/guides/env-vars-reference.md`](./env-vars-reference.
 
 ### LLM keys (auto-detected by OpenClaw + Hermes; not used by MCP)
 
-OpenClaw + Hermes auto-detect whichever provider key is set in your environment and use a cheap model from that provider for fact extraction. Supported: `OPENAI_API_KEY` (gpt-4.1-mini), `ANTHROPIC_API_KEY` (claude-haiku-4-5), `ZAI_API_KEY` (glm-4.5-flash), `GEMINI_API_KEY` (gemini-2.0-flash), `MISTRAL_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`, `XAI_API_KEY`, `TOGETHER_API_KEY`, `CEREBRAS_API_KEY`. MCP doesn't extract — the host LLM (Claude, etc.) is responsible.
+Where the OpenClaw plugin or the MCP server's chat capture calls a provider itself, it reads the key of the chosen provider only. The variables: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `ZAI_API_KEY`, `GEMINI_API_KEY`, `MISTRAL_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`, `XAI_API_KEY`, `TOGETHER_API_KEY`, `CEREBRAS_API_KEY`.
 
 ### Removed in v1
 

@@ -7,6 +7,8 @@
 ### Changed
 
 - **Memory works in direct chats. Groups need to be allowed by the owner.** The automatic capture saves nothing from a group chat until then, and nothing from a scheduled job unless the owner allows jobs. Turns without a known source, for example web chats with the Codex runtime of OpenClaw, are not captured. Chat text still waiting to be read at the update is not read.
+- **Automatic capture can be off after the update until your chosen model provider has a key.** The extraction now uses only that provider: the one of OpenClaw's main model, or the one in `plugins.entries.totalreclaw.config.extraction.llm`. Give it a key (in its provider settings in `openclaw.json`, in the default agent's auth profiles or in the environment), or name another provider in `extraction.llm`. A server on your own network needs no key. `totalreclaw_status` says what to set.
+- An agent is captured only when its model is of the same provider as the main model, unless `extraction.llm` names a provider or an address. Capture is also off while `openclaw.json` cannot be read or uses `$include`.
 - New command for the owner, `npx @totalreclaw/mcp-server groups`, lists groups and allows or blocks them and scheduled jobs, in your own terminal only. `totalreclaw_status` lists the groups whose messages are not saved.
 - If you use the plugin and the MCP server on one computer, update both.
 - The automatic capture does not read back what was said before it started. A chat it has not read before is taken from its end; a chat it was already reading goes on where it stopped.
@@ -28,7 +30,9 @@
 - It runs only when a model is configured, and `totalreclaw_status` says when it is off and why ([#1061](https://github.com/graphprotocol/totalreclaw/issues/1061)).
 - A chat counts as read only after a model has read it. An outage is retried for 24 hours, another failed call or unreadable answer 5 times, and then that part is left out. Chats that an older version already passed over are not read again.
 - Facts whose write did not go through are kept, for up to 24 hours while the server runs, and written again later.
-- Only one server at a time reads the chats, so a chat is not saved twice, and a long chat is read to its end. The state file is written in one step and is private (0600) (part of [#1035](https://github.com/graphprotocol/totalreclaw/issues/1035)).
+- Only one server at a time reads the chats, so a chat is not saved twice, and a long or cut session file is read to its end. The state file is written in one step and is private (0600); a damaged one is kept as a copy.
+- While the OpenClaw plugin captures, the server stands aside, so the same turns are not captured twice ([#929](https://github.com/graphprotocol/totalreclaw/issues/929), [#1035](https://github.com/graphprotocol/totalreclaw/issues/1035)). While the plugin's allowance is used up, the server reads nothing either. A turn can still be stored twice while only the plugin cannot store.
+- `totalreclaw_status` says how many captured memories wait to be written, and until when.
 - This server and the OpenClaw plugin no longer overwrite each other's entries in the list of sessions without memory.
 - Works with current Claude models ([#917](https://github.com/graphprotocol/totalreclaw/issues/917)).
 

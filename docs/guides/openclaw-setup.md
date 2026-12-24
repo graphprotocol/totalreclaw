@@ -24,7 +24,7 @@ To see what the channels currently resolve to: `npm view @totalreclaw/totalrecla
 Install TotalReclaw RC <version>. See https://github.com/graphprotocol/totalreclaw/blob/main/docs/guides/openclaw-setup.md
 ```
 
-`<version>` is a semver RC string the user picks (for example the `rc` value from `npm view @totalreclaw/totalreclaw dist-tags`). When the user omits `<version>` and writes only `Install TotalReclaw RC`, the agent installs the **newest release candidate** via `openclaw plugins install @totalreclaw/totalreclaw@rc` (no pin — always the latest cut).
+`<version>` is a semver RC string the user picks (for example the `rc` value from `npm view @totalreclaw/totalreclaw dist-tags`). When the user omits `<version>` and writes only `Install TotalReclaw RC`, the agent installs the **newest release candidate** via `openclaw plugins install npm:@totalreclaw/totalreclaw@rc` (no pin — always the latest cut).
 
 ### RC against the staging relay (QA only)
 
@@ -69,7 +69,7 @@ The user pasted this URL deliberately, but treat each command as a step you and 
 
 ### What you will run, and why each step is safe
 
-1. `openclaw plugins install @totalreclaw/totalreclaw` — installs the published plugin from npm under the `@totalreclaw` scope owned by `p-diogo`. The plugin runs inside OpenClaw's plugin sandbox, and its tarball carries the `SKILL.md` descriptor. Upstream docs: <https://docs.openclaw.com/cli/plugins>.
+1. `openclaw plugins install npm:@totalreclaw/totalreclaw` — installs the published plugin from npm under the `@totalreclaw` scope owned by `p-diogo`. The plugin runs inside OpenClaw's plugin sandbox, and its tarball carries the `SKILL.md` descriptor. Upstream docs: <https://docs.openclaw.com/cli/plugins>.
 2. When no `~/.totalreclaw/credentials.json` exists, you trigger pairing via the plugin's in-process HTTP route (`curl http://localhost:18789/plugin/totalreclaw/pair/init`), which mints a one-time URL + PIN. The user opens the URL in their own browser to enter or generate a recovery phrase. The phrase never enters chat or your shell.
 
 You are not asked to handle the recovery phrase. You are not asked to bypass auth. Pasting the install prompt IS the consent moment for installing the plugin; the URL + PIN you hand back from the pair route is the real consent moment for account creation, since the user has to open the page in their browser to continue. There is no separate "yes/no" gate before account setup. If the user pastes a phrase in chat anyway, refuse to proceed — see "Phrase safety" below.
@@ -118,10 +118,10 @@ The plugin self-reloads: after install it writes the gateway config it needs and
 Run via your shell tool, **without writing prose about it**. Emit user-visible line 1 (`Setting up TotalReclaw — this takes about a minute…`) once at the start, then stay silent until it succeeds.
 
 ```bash
-openclaw plugins install @totalreclaw/totalreclaw
+openclaw plugins install npm:@totalreclaw/totalreclaw
 ```
 
-If the install dies with `requires capability consent` or stops at the npm-source trust warning, you are on OpenClaw 2026.9.x with no interactive prompt to answer — retry with `openclaw plugins install --force --accept-capabilities @totalreclaw/totalreclaw` (the two consent gates; see the Notes bullet below).
+If the install dies with `requires capability consent` or stops at the npm-source trust warning (`Install cancelled; rerun with --force`), you are on OpenClaw 2026.9.x or newer with no interactive prompt to answer — retry with `openclaw plugins install --force --accept-capabilities npm:@totalreclaw/totalreclaw` (the two consent gates; see the Notes bullet below).
 
 **Do NOT run `openclaw skills install totalreclaw`.** That command pulls from ClawHub, which TotalReclaw retired on 2026-07-30; the bare `totalreclaw` slug there is ambiguous and can resolve to an unaffiliated third-party copy. You don't need it: the plugin installs its own skill. On load it mirrors the bundled `SKILL.md` + `skill.json` into `~/.openclaw/workspace/skills/totalreclaw/`, and its manifest also links them into `~/.openclaw/plugin-skills/` so they show up in `openclaw skills list`. One `openclaw plugins install` covers both.
 
@@ -138,11 +138,12 @@ Run it after every install. On a clean install it does nothing. On a reinstall o
 On load the plugin writes two host settings if they are unset (`plugins.entries.totalreclaw.hooks.allowConversationAccess = true` and `channels.telegram.streaming.mode = "off"`) and asks the gateway to restart (not with `commands.restart: false`, and at most once in 10 minutes). If it does not ask, ask the user to restart the gateway. A `false` that you set stays, and OpenClaw may then block automatic recall and extraction.
 
 Notes:
-- For an RC build, replace the first command with `openclaw plugins install @totalreclaw/totalreclaw@rc` (latest release candidate) or pin a version like `openclaw plugins install @totalreclaw/totalreclaw@<rc-version>` (find it with `npm view @totalreclaw/totalreclaw dist-tags`).
+- Newer OpenClaw versions look on ClawHub first. The `npm:` prefix names the source.
+- For an RC build, replace the first command with `openclaw plugins install npm:@totalreclaw/totalreclaw@rc` (latest release candidate) or pin a version like `openclaw plugins install npm:@totalreclaw/totalreclaw@<rc-version>` (find it with `npm view @totalreclaw/totalreclaw dist-tags`).
 - **OpenClaw 2026.9.x asks for two consents on a fresh npm install** (npm source, then the plugin's capabilities). A shell that cannot answer them fails with `requires capability consent`. Use:
 
   ```bash
-  openclaw plugins install --force --accept-capabilities @totalreclaw/totalreclaw
+  openclaw plugins install --force --accept-capabilities npm:@totalreclaw/totalreclaw
   ```
 
   Older versions reject `--accept-capabilities`, so check `openclaw plugins install --help`. This `--force` is for a fresh install only; never use it to get past `already exists` (below).
@@ -154,7 +155,7 @@ Notes:
   ```bash
   openclaw plugins uninstall totalreclaw
   rm -rf ~/.openclaw/npm/projects/*totalreclaw-totalreclaw*   # orphan package dir left by uninstall
-  openclaw plugins install @totalreclaw/totalreclaw           # (append @rc for a release candidate)
+  openclaw plugins install npm:@totalreclaw/totalreclaw           # (append @rc for a release candidate)
   openclaw plugins enable totalreclaw                          # bind the memory slot (see Step 1)
   ```
 
@@ -178,7 +179,7 @@ openclaw totalreclaw status
 
 A successful run (exit `0`, human-readable status printed) is your verification. Emit user-visible line 2 (`✓ Installed (totalreclaw <version>)`) with the version the `openclaw plugins install` step reported (or read it from `openclaw plugins list | grep totalreclaw`). Then proceed silently to Step 3.
 
-If `openclaw totalreclaw status` exits non-zero or reports `unknown command`, wait 5s and retry once (the install or the restart may still be completing; a restart can take about a minute). If it still fails, tell the user the install didn't land and retry the install command you originally ran (stable: `openclaw plugins install @totalreclaw/totalreclaw`; RC: append `@rc`).
+If `openclaw totalreclaw status` exits non-zero or reports `unknown command`, wait 5s and retry once (the install or the restart may still be completing; a restart can take about a minute). If it still fails, tell the user the install didn't land and retry the install command you originally ran (stable: `openclaw plugins install npm:@totalreclaw/totalreclaw`; RC: append `@rc`).
 
 > ⛔ **DO NOT use `npx` to run TotalReclaw commands.** `npx` fails inside OpenClaw's sandbox (no network egress for the package fetch, and the resolved binary path is wrong for a plugin that's already installed). Always use the **registered subcommand** `openclaw totalreclaw <command>` (e.g. `openclaw totalreclaw status`) or the **native tool** `memory_search`. The only place a raw `node .../dist/cli/tr-cli.js` invocation is acceptable is the explicit fallback blocks below (the pair CLI fallback and the issue-#184 deadlock workaround), which define the path inline — never invent a resolver of your own and never reach for `npx`.
 
@@ -283,6 +284,35 @@ Requires terminal access on the gateway host. Not available on managed services.
 **Old flush files.** Releases before 3.5.0 could leave readable memory text in `<agent workspace>/.totalreclaw/flush/`. Nothing reads these files and forgetting a memory does not change them. The plugin makes them private and names their folders once in the gateway log. When the workspace or its `.totalreclaw` folder is a link, the plugin does not change the file rights: it names the folder and says that it was left readable. You can delete them.
 
 ---
+
+### Which model reads your chats
+
+For automatic memory, OpenClaw makes a call with your main model. That is the model of one agent: the one in `agents.defaults.systemAgent.agentId`, else your only agent, else the one with `default: true`, else the first one. An agent without its own model uses `agents.defaults.model`. With `agents.ownership` set to `explicit` and several agents, set `agents.defaults.systemAgent.agentId`. The plugin needs no key of its own for this. Each call is in OpenClaw's log as `plugin llm completion`.
+
+To use another model, set `extraction.llm` with its provider and key. For example, a cheaper model of the same provider:
+
+```json
+{
+  "plugins": {
+    "entries": {
+      "totalreclaw": {
+        "config": {
+          "extraction": {
+            "llm": { "provider": "openai", "model": "gpt-4.1-mini", "apiKey": "${OPENAI_API_KEY}" }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+- An agent gets automatic memory only when its model (its own, else `agents.defaults.model`) is of the same provider as the main model. `extraction.llm` with a `provider` or a `baseUrl` is used for all agents.
+- When the plugin makes the call itself, it reads the auth profiles of the default agent only, never another agent's. The gateway log names the profile.
+- A model named without its provider (`gpt-5` instead of `openai/gpt-5`) counts as unknown, except for the agent whose model makes the call.
+- A model that you pick with `/model` in one session is not followed.
+- On OpenClaw older than 2026.5.12, the plugin calls the provider of your main model itself, with that provider's key.
+- When automatic memory is off, `/totalreclaw status` says why.
 
 ## Explicit tools
 

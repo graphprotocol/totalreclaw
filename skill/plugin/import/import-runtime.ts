@@ -199,7 +199,9 @@ export async function handlePluginImportFrom(
     if (parseResult.errors.length > 0 && !hasFacts && !hasChunks) {
       return {
         success: false,
-        error: `Failed to parse ${adapter.displayName} data`,
+        // A read error is our own words or the system's: no text of the file.
+        error: [`Failed to parse ${adapter.displayName} data`,
+          ...parseResult.errors.filter((e) => e.startsWith('Failed to read file: '))].join('. '),
         details: parseResult.errors,
       };
     }
@@ -471,6 +473,10 @@ export async function handlePluginImportFrom(
 
     for (let i = 0; i < extractedFacts.length; i += batchSize) {
       const batch = extractedFacts.slice(i, i + batchSize);
+      if (modelTarget()?.host !== target?.host) {
+        storeError = 'the model provider changed while the import ran; start it again to see where the text goes now';
+        break;
+      }
       try {
         const stored = await storeExtractedFacts(batch, logger, undefined, (n) => { leftOut += n; });
         totalStored += stored;
@@ -756,6 +762,10 @@ async function handleChunkImport(
   const resolvedImportId = importId ?? crypto.randomUUID();
 
   let storeError: string | undefined;
+  // The yes was for one provider: no more text once it is another.
+  const agreed = stateAtStart?.provider_host;
+  const providerChanged = (): boolean => agreed !== undefined && modelTarget()?.host !== agreed;
+  let otherProvider = false;
 
   const offsets: Record<string, number> = { ...stateAtStart?.part_offsets };
   const aborted = (): boolean => !!importId && readImportState(importId)?.status === 'aborted';
@@ -830,6 +840,7 @@ async function handleChunkImport(
     while (at < messages.length && !aborted() && (!claim || claim.stillMine())) {
       const { batch, read } = readBatch(messages.slice(at), messageToText);
       if (read <= 0) break; // no progress: the chunk stays unread
+      if (providerChanged()) { otherProvider = true; break; }
       let facts: ExtractedFact[];
       // Counted only once the part is stored: else it is read and counted again.
       let partLeftOut = 0;
@@ -882,7 +893,7 @@ async function handleChunkImport(
       }
       save();
     }
-    if (storeError) break; // Stop processing further chunks — a zombie UserOp may block writes
+    if (storeError || otherProvider) break; // Stop processing further chunks — a zombie UserOp may block writes
     // A chunk with nothing left to read; one that was read is saved above.
     if (unread.has(i) && at >= messages.length) {
       unread.delete(i);
@@ -896,6 +907,10 @@ async function handleChunkImport(
   const missingMessage = !record || missing.length === 0 ? null
     : record.status !== 'aborted' ? unreadMessage(record, missing)
       : `Stopped by you. ${missing.length} of ${chunks.length} parts were not read. Read them with ${resumeCommand(record)}.`;
+  const changedMessage = otherProvider && record
+    ? `The model provider changed while the import ran, so it stopped. ${resumeCommand(record)} says where the text goes now and asks again.`
+    : null;
+  if (changedMessage) warnings.push(changedMessage);
   if (missingMessage) warnings.push(missingMessage);
   const leftOutMessage = leftOut === 0 ? null
     : leftOut === 1 ? '1 text was left out because it looks like a password, key or card number.'
@@ -937,7 +952,7 @@ async function handleChunkImport(
         unread_chunks: missing,
         part_offsets: offsets,
         sensitive_left_out: leftOut,
-        errors: [...finalState.errors, ...[storeError, missingMessage, leftOutMessage, shortenedMessage].filter((line): line is string => !!line)],
+        errors: [...finalState.errors, ...[storeError, changedMessage, missingMessage, leftOutMessage, shortenedMessage].filter((line): line is string => !!line)],
       });
     }
   }

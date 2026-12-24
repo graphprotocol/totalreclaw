@@ -174,7 +174,7 @@ initLLMClient({
   primaryModel: 'openai/gpt-big',
   openclawProviders: { zai: { apiKey: 'test-key', models: [{ id: CHEAP }] } },
 });
-assert(resolveLLMConfig()?.model === CHEAP && resolveLLMConfig()?.fallbackModel === undefined, 'no fallback from another provider');
+assert(resolveLLMConfig() === null, 'another provider with a key is not used');
 
 init();
 reply = () => ({ status: 429, retryAfter: '3600' });
@@ -196,6 +196,12 @@ assert(models.every((m) => m === CHEAP), 'an override is never replaced');
   assert((await gate('a', async () => {})) === true, 'and the session is free');
   const slow = await gate('a', async (lease) => { for (let i = 0; i < 4; i++) { await sleep(30); lease.progress(); } }).then(() => 'ran', () => 'given up');
   assert(slow === 'ran', 'progress starts the limit anew');
+  // The hook cannot store then: its caller counts it, so that the marks are held.
+  const gaveUp: string[] = [];
+  const told = createSessionGate(undefined, 60, (key) => gaveUp.push(key));
+  await told('z', () => new Promise<void>(() => {})).catch(() => {});
+  await told('z', async () => { throw new Error('other'); }).catch(() => {});
+  assert(gaveUp.join() === 'z', `only the limit is reported (${gaveUp.join()})`);
 
   for (const fails of [false, true]) {
     let arrive!: () => void;
@@ -537,6 +543,10 @@ assert(/runExtraction:[\s\S]{0,200}allMessages: true/.test(index), 'index.ts: th
 assert(
   /start: \(\) => \{(?:(?!stop:)[\s\S])*startTrajectoryPoller\(\{(?:(?!stop:)[\s\S])*isQuotaUsedUp: quotaUsedUp/.test(index),
   'index.ts: the poller that start() runs knows when the quota is used up',
+);
+assert(
+  /hookCaughtUp: \(\) => \{ if \(agentEndCaptures\) hookWord\.caughtUp\(\); \}/.test(index),
+  'index.ts: before the first agent_end the poller cannot say that it has caught up',
 );
 
 const agentEnd = index.slice(index.indexOf("'agent_end',"));

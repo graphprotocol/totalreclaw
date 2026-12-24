@@ -145,6 +145,8 @@ export interface AuthProfileKey {
   provider: string;
   /** The API key string (unmodified from disk — validated non-empty). */
   apiKey: string;
+  /** The address stored with the key in models.json. */
+  baseUrl?: string;
   /** Absolute path of the file the key was read from — used only for diagnostics. */
   sourcePath: string;
   /** Profile id the key came from (e.g. "openai:default"). */
@@ -154,7 +156,7 @@ export interface AuthProfileKey {
 /**
  * Parse one auth-profiles.json file into a list of (provider, apiKey)
  * entries, keeping only `<ns>:default` profiles and only those whose `key`
- * is a non-empty string. Unknown namespaces are skipped silently.
+ * is a non-empty string. Other namespaces keep their name.
  */
 export function parseAuthProfilesFile(filePath: string): AuthProfileKey[] {
   let raw: string;
@@ -181,8 +183,8 @@ export function parseAuthProfilesFile(filePath: string): AuthProfileKey[] {
     const [ns, suffix] = parts;
     if (suffix !== 'default') continue;
     const nsKey = ns.toLowerCase();
-    const provider = PROFILE_NS_TO_PROVIDER[nsKey];
-    if (!provider) continue;
+    // A provider we do not list keeps its own name: it may be the chosen one.
+    const provider = PROFILE_NS_TO_PROVIDER[nsKey] ?? nsKey;
     if (typeof entryRaw !== 'object' || entryRaw === null) continue;
     const keyField = (entryRaw as { key?: unknown }).key;
     if (typeof keyField !== 'string') continue;
@@ -294,8 +296,8 @@ export function parseModelsJsonFile(filePath: string): AuthProfileKey[] {
   const out: AuthProfileKey[] = [];
   for (const [providerName, entryRaw] of Object.entries(providers)) {
     const nsKey = providerName.toLowerCase();
-    const provider = PROFILE_NS_TO_PROVIDER[nsKey];
-    if (!provider) continue;
+    // A provider we do not list keeps its own name: it may be the chosen one.
+    const provider = PROFILE_NS_TO_PROVIDER[nsKey] ?? nsKey;
     if (typeof entryRaw !== 'object' || entryRaw === null) continue;
     const rec = entryRaw as Record<string, unknown>;
     const rawKey = rec.apiKey ?? rec.api_key ?? rec.key;
@@ -305,6 +307,7 @@ export function parseModelsJsonFile(filePath: string): AuthProfileKey[] {
     out.push({
       provider,
       apiKey: trimmed,
+      ...(typeof rec.baseUrl === 'string' && rec.baseUrl.trim() ? { baseUrl: rec.baseUrl.trim() } : {}),
       sourcePath: filePath,
       profileId: `${providerName}:models-json-legacy`,
     });
@@ -333,11 +336,13 @@ export function readAllModelsJsonKeys(options: { root: string }): AuthProfileKey
  */
 export function readAllProfileKeys(options: { root: string }): AuthProfileKey[] {
   const primary = readAllAuthProfileKeys(options);
-  const primaryProviders = new Set(primary.map((e) => e.provider));
+  // Per agent: one agent's profiles must not hide another agent's models.json.
+  const of = (e: AuthProfileKey) => `${path.dirname(e.sourcePath)}\n${e.provider}`;
+  const covered = new Set(primary.map(of));
   const legacy = readAllModelsJsonKeys(options);
   const merged = [...primary];
   for (const entry of legacy) {
-    if (!primaryProviders.has(entry.provider)) {
+    if (!covered.has(of(entry))) {
       merged.push(entry);
     }
   }

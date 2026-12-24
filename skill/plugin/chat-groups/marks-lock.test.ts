@@ -12,11 +12,25 @@ import os from 'node:os';
 import path from 'node:path';
 import { MARKS_FILE, addMark, clearMark, readClosed, readMarks, replaceBrokenMarks, setClosed, startMarks, startReaderMarks } from './files.js';
 
+const throws = (work: () => unknown): boolean => {
+  try {
+    work();
+    return false;
+  } catch {
+    return true;
+  }
+};
+
 // As one of the two writers: wait for the start, then add marks.
 const [, , writer, writerDir] = process.argv;
 if (writer) {
   await new Promise((go) => { process.once('message', go); process.send!('up'); });
-  for (let i = 0; i < 100; i++) addMark(writerDir, `${writer}-${i}`, 'g');
+  for (let i = 0; i < 100; i++) {
+    // On a slow computer one writer can keep the lock from the other for over a second.
+    // Then the change is refused, and nothing is written: try it again.
+    while (throws(() => addMark(writerDir, `${writer}-${i}`, 'g'))) await new Promise((go) => setTimeout(go, 5));
+    await new Promise((go) => setTimeout(go, Math.random() * 4));
+  }
   process.exit(0);
 }
 
@@ -28,14 +42,6 @@ function assert(cond: boolean, name: string): void {
   else failed++;
   console.log(`${cond ? 'ok' : 'not ok'} ${n} - ${name}`);
 }
-const throws = (work: () => unknown): boolean => {
-  try {
-    work();
-    return false;
-  } catch {
-    return true;
-  }
-};
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tr-marks-lock-'));
 const lock = path.join(dir, `${MARKS_FILE}.lock`);
