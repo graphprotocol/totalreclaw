@@ -856,14 +856,13 @@ class TotalReclawMemoryProvider(_MemoryProviderBase):  # type: ignore[misc,valid
         if not self._state.is_configured() or not self._memory_allowed():
             return ""
 
-        chat = self._state.copy_of(self._chat_id, read=True)
-        if chat is None:
-            return ""
-
         from totalreclaw.agent.lifecycle import auto_extract as _auto_extract
         from totalreclaw.agent.lifecycle import on_paused_policy
         from .hooks import _get_hermes_llm_config, _hand_back
 
+        chat = self._state.copy_of(self._chat_id, read=True)
+        if chat is None:
+            return ""
         try:
             if not chat.has_unprocessed_messages():
                 return ""

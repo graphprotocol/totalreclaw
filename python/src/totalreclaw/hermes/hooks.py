@@ -1142,8 +1142,10 @@ def _hand_back(state, chat) -> None:
     if chat is state or state.hand_back(chat):
         return
     left = _held(chat, unprocessed=True) or chat.get_unprocessed_messages()
-    if left:
-        _enqueue_unprocessed(chat, state.get_client(), left, last_resort=True)
+    if not left or _enqueue_unprocessed(chat, state.get_client(), left, last_resort=True):
+        return
+    if not state.hand_back(chat, read_after=True):
+        logger.warning("TotalReclaw: %d message(s) of an ended chat could not be queued", len(left))
 
 
 def _maybe_roll_idle_session(state: "PluginState") -> None:
@@ -1168,6 +1170,7 @@ def _maybe_roll_idle_session(state: "PluginState") -> None:
             chat = _chat_copy(state)
             if configured:
                 state.clear_messages()
+                state.clear_pending_extract_buffer()  # nobody reads those any more
             state.start_session()  # fresh id for the resumed conversation
             state.reset_turn_counter()
         if not configured:
@@ -1583,17 +1586,19 @@ def _take_idle_active(state: "PluginState"):
         chat = state.chat_copy()
         state.clear_messages()
         state.reset_turn_counter()
+        state.clear_pending_extract_buffer()  # nobody reads those any more
         return chat
     except Exception as e:  # pragma: no cover - defensive
         logger.warning("TotalReclaw idle-conversation check failed: %s", e)
         return None
 
 
-def _crystallize_idle_active(chat) -> None:
-    """Crystallize what ``_take_idle_active`` took. Never raises into the turn."""
+def _crystallize_idle_active(state: "PluginState", chat) -> None:
+    """Crystallize what ``_take_idle_active`` took. A part that is too short for
+    it goes back in front of the chat. Never raises into the turn."""
     try:
-        if chat is not None:
-            _finalize_one_conversation(chat)
+        if chat is not None and not _finalize_one_conversation(chat) and chat.get_all_messages():
+            state.carry_conversations({chat.active_conversation_key: chat.capture_live_conversation()})
     except Exception as e:  # pragma: no cover - defensive
         logger.warning("TotalReclaw idle-conversation crystallize failed: %s", e)
 
@@ -1695,17 +1700,20 @@ def ingest_turn(
         due = state.is_configured() and state.turn_count % state.get_extraction_interval() == 0
         chat = _chat_copy(state, read=True) if due else None
 
-    _crystallize_idle_active(earlier)
-    if due:
-        llm_config = _resolve_extraction_llm_config(state)
-        # llm_config may be None — ``_auto_extract`` logs the silent-skip path
-        # itself; callers that mock ``extract_facts_llm`` directly still exercise
-        # the wiring.
-        try:
-            _auto_extract(chat, mode="turn", llm_config=llm_config)
-        except Exception as e:
-            logger.warning("TotalReclaw post_llm_call extraction failed: %s", e)
-        _hand_back(state, chat)
+    try:
+        _crystallize_idle_active(state, earlier)
+        if due:
+            llm_config = _resolve_extraction_llm_config(state)
+            # llm_config may be None — ``_auto_extract`` logs the silent-skip path
+            # itself; callers that mock ``extract_facts_llm`` directly still exercise
+            # the wiring.
+            try:
+                _auto_extract(chat, mode="turn", llm_config=llm_config)
+            except Exception as e:
+                logger.warning("TotalReclaw post_llm_call extraction failed: %s", e)
+    finally:
+        if due:
+            _hand_back(state, chat)
 
     # Every turn: crystallize any OTHER conversation that's gone quiet, so each
     # topic mints its own Crystal minutes after it goes silent — without waiting

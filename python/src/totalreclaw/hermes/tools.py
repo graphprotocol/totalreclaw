@@ -442,8 +442,8 @@ async def remember(
         # A yes to a forgotten-memory question: automatic writes keep to the
         # forget list, so only this write would store it.
         and not (decision in ("request", "note") or confirmed_forgotten_ids)
-        and getattr(state, "_extraction_works", False) is True
-        and state.manual_remember_is_dup_of_pending(text, conversation=kwargs.get("session_id"))
+        and state.extraction_works(conversation) is True
+        and state.manual_remember_is_dup_of_pending(text, conversation=conversation)
     ):
         if not embedding_ready:
             embedding, embedding_ready = _embed_for_remember(text), True

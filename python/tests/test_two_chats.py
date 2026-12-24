@@ -50,6 +50,7 @@ class Gateway:
         self.summaries: list[tuple[str, str]] = []
         self.pause = lambda: 0.0
         self.answers = lambda: True  # False: the model cannot be used now
+        self.extract_gives_nothing = False
         self.reading = threading.Event()
         client = MagicMock()
         client.pending_store = None
@@ -70,14 +71,15 @@ class Gateway:
 
     async def extract(self, messages, *args, **kw):
         texts = [m["content"] for m in messages if m["role"] == "user"]
+        works = self.answers()
         self.reading.set()
         await asyncio.sleep(self.pause())
-        if not self.answers():
+        if not works:
             kw["outcome"]["llm"] = "error"
             return []
         kw["outcome"]["llm"] = "ok"
         self.read += texts
-        return [
+        return [] if self.extract_gives_nothing else [
             ExtractedFact(text=t, type="claim", importance=7, action="ADD", confidence=0.9,
                           source="user", scope="unspecified") for t in texts
         ]
@@ -217,6 +219,47 @@ def test_a_session_that_ends_during_the_reading_of_another_chat(gw, answers):
     assert sorted(f for f in gw.facts + left if f[0][0] == "B") == [(f"B-turn{n}", _sid("B")) for n in (1, 2, 3, 4)]
 
 
+def test_new_in_the_live_chat_drops_that_chat_only(gw):
+    gw.turn("B", 1), gw.turn("A", 1)
+    hooks.on_session_reset(gw.state, session_id="A2", old_session_id="A", new_session_id="A2")
+    gw.turn("A2", 1), gw.turn("A2", 2), gw.turn("A2", 3), gw.turn("B", 2), gw.turn("B", 3)
+    assert sorted(gw.facts) == sorted(
+        [(f"A2-turn{n}", _sid("A2")) for n in (1, 2, 3)] + [(f"B-turn{n}", _sid("B")) for n in (1, 2, 3)])
+
+
+def test_an_earlier_part_that_is_too_short_for_a_summary_stays_in_the_chat(gw):
+    gw.extract_gives_nothing = True
+    gw.turn("A", 1), gw.turn("A", 2)
+    gw.state._last_turn_at -= 7200
+    gw.turn("A", 3)
+    assert gw.summaries == []
+    # A save now is not left to a reading that is over.
+    assert not gw.state.manual_remember_is_dup_of_pending("A-turn1", conversation="A")
+    gw.turn("A", 4)
+    hooks.on_session_finalize(gw.state, session_id="A")
+    assert gw.summaries == [("A-turn1 / A-turn2 / A-turn3 / A-turn4", _sid("A"))]
+    assert sorted(gw.read) == [f"A-turn{n}" for n in (1, 2, 3, 4)]
+
+
+def test_a_turn_is_read_later_when_the_reading_could_not_start(gw, monkeypatch):
+    gw.turn("A", 1), gw.turn("A", 2)
+    with monkeypatch.context() as m:
+        m.setattr(hooks, "_resolve_extraction_llm_config", MagicMock(side_effect=RuntimeError("boom")))
+        with pytest.raises(RuntimeError):
+            gw.turn("A", 3)
+    gw.turn("A", 4), gw.turn("A", 5), gw.turn("A", 6)
+    assert sorted(gw.read) == [f"A-turn{n}" for n in range(1, 7)]
+
+
+def test_messages_that_cannot_be_kept_are_logged(gw, monkeypatch, caplog):
+    gw.turn("A", 1)
+    chat = gw.state.chat_copy(read=True)
+    hooks.on_session_reset(gw.state, session_id="A")
+    monkeypatch.setattr(hooks, "_enqueue_unprocessed", lambda *a, **k: None)
+    hooks._hand_back(gw.state, chat)
+    assert "2 message(s) of an ended chat could not be queued" in caplog.text and "A-turn1" not in caplog.text
+
+
 def test_a_short_chat_that_speaks_during_the_end_of_a_session_is_one_conversation(gw):
     gw.turn("B", 1)
     for n in range(1, 5):
@@ -293,14 +336,57 @@ def test_the_summary_tool_says_when_the_chat_has_nothing_yet(gw):
     assert gw.summaries == []
 
 
-def test_a_compaction_reads_its_own_chat(gw):
+def _provider(gw, chat):
     provider = TotalReclawMemoryProvider(gw.state)
     provider._memory_allowed = lambda: True
-    provider.initialize("A")
+    provider.initialize(chat)
+    return provider
+
+
+def test_a_compaction_reads_its_own_chat(gw):
+    provider = _provider(gw, "A")
     gw.turn("A", 1), gw.turn("B", 1)
     notes = provider.on_pre_compress([])
     assert "A-turn1" in notes and "B-turn1" not in notes
     assert gw.facts == [("A-turn1", _sid("A"))]
+
+
+def test_a_compaction_that_cannot_read_gives_the_turns_back(gw):
+    gw.turn("A", 1), gw.turn("A", 2)
+    gw.answers = lambda: False
+    assert _provider(gw, "A").on_pre_compress([]) == ""
+    gw.answers = lambda: True
+    gw.turn("A", 3)
+    assert sorted(gw.read) == ["A-turn1", "A-turn2", "A-turn3"]
+
+
+def test_a_compaction_during_a_reading_of_its_own_chat_that_fails(gw):
+    provider = _provider(gw, "A")
+    gw.turn("A", 1), gw.turn("A", 2)
+    first = iter([False])
+    gw.answers = lambda: next(first, True)
+    gw.during(lambda: gw.turn("A", 3), lambda: (gw.turn("A", 4), provider.on_pre_compress([])))
+    gw.turn("A", 5), gw.turn("A", 6)
+    left = [(m["content"], b["session_id"]) for b in _queued() for m in b["messages"] if m["role"] == "user"]
+    assert left == [(f"A-turn{n}", _sid("A")) for n in (1, 2, 3)]  # the reading that failed
+    assert sorted(gw.facts) == [(f"A-turn{n}", _sid("A")) for n in (4, 5, 6)]
+
+
+def test_a_chat_without_a_turn_is_not_the_live_chat(gw):
+    hooks.ingest_turn(gw.state, "turn1", "ok")  # a turn without an id
+    assert gw.state.copy_of("A") is None and gw.state.copy_of(None).get_all_messages()
+    assert _provider(gw, "A").on_pre_compress([]) == "" and gw.read == []
+
+
+def test_whether_reading_works_is_noted_per_chat(gw):
+    for n in (1, 2, 3):
+        gw.turn("A", n)
+    gw.answers = lambda: False
+    for n in (1, 2, 3):
+        gw.turn("B", n)
+    works = gw.state.extraction_works
+    assert works("A") is True and works("B") is False
+    assert works() is False and works("new") is False  # the last run of any chat
 
 
 def test_a_save_is_left_to_the_reading_of_its_own_chat_only(gw):
@@ -481,30 +567,24 @@ def test_a_confirmation_needs_a_new_message_in_its_own_chat(gw, monkeypatch):
     assert store.redeem(token, "payment_card", "text", "new") is None
 
 
-def test_nobody_waits_for_the_model(gw):
-    """The lock is held for the bookkeeping only."""
-    held: list[float] = []
-    lock, depth = gw.state._chat_lock, threading.local()
-
-    class Timed:
-        def __enter__(self):
-            lock.acquire()
-            depth.n = getattr(depth, "n", 0) + 1
-            if depth.n == 1:
-                depth.since = time.perf_counter()
-
-        def __exit__(self, *exc):
-            depth.n -= 1
-            if depth.n == 0:
-                held.append(time.perf_counter() - depth.since)
-            lock.release()
-
-    gw.state._chat_lock = Timed()
-    gw.pause = lambda: 0.2
+@pytest.mark.parametrize("work", ["turn", "quiet chat", "end", "compaction", "summary tool"])
+def test_the_lock_is_free_while_the_model_works(gw, work):
     for n in range(1, 5):
-        gw.turn("A", n), gw.turn("B", n)
-    gw.make_quiet("A")
-    gw.turn("B", 5)
-    hooks.on_session_finalize(gw.state, session_id="B")
-    assert len(gw.summaries) == 2 and held
-    assert max(held) < 0.05  # the model took 0.2 s each time
+        gw.turn("A", n)
+    gw.turn("B", 1), gw.turn("B", 2)
+    if work == "quiet chat":
+        gw.make_quiet("A")
+    free: list = []
+
+    def look():
+        free.append(gw.state._chat_lock.acquire(timeout=0.2))
+        gw.state._chat_lock.release()
+
+    gw.during({
+        "turn": lambda: gw.turn("B", 3),
+        "quiet chat": lambda: gw.turn("B", 3),
+        "end": lambda: hooks.on_session_finalize(gw.state, session_id="A"),
+        "compaction": lambda: _provider(gw, "A").on_pre_compress([]),
+        "summary tool": lambda: _debrief(gw, "A"),
+    }[work], look)
+    assert free == [True]

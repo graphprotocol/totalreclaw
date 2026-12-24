@@ -202,12 +202,13 @@ _SLOT_FIELDS = (
     "_extraction_deferred",
     "_extraction_outage_streak",
     "_extraction_cut_off_streak",
+    "_extraction_worked",
 )
 
 # Fields added after the slot layout shipped: a slot captured without them
 # restores to these defaults instead of raising KeyError.
 _SLOT_DEFAULTS = {"_explicit_saves": [], "_extraction_deferred": False, "_extraction_outage_streak": 0,
-                  "_extraction_cut_off_streak": 0, "_last_turn_at": 0.0}
+                  "_extraction_cut_off_streak": 0, "_last_turn_at": 0.0, "_extraction_worked": None}
 
 
 # What one extraction run notes for its caller. Two runs can go on at once, so
@@ -216,6 +217,7 @@ _RUN_FIELDS = {
     "_extraction_requeued": False, "_requeue_in_memory": False, "_requeue_crystal": False,
     "_extraction_llm_cut_off": False, "_extraction_drain": False, "_extraction_give_back": None,
     "_extraction_answered": False, "_extraction_countable": False, "_extraction_refused": None,
+    "_extraction_works": None,
 }
 
 
@@ -1062,6 +1064,7 @@ class AgentState:
         self._extraction_deferred = False
         self._extraction_outage_streak = 0
         self._extraction_cut_off_streak = 0
+        self._extraction_worked = None
 
     def _chat_fields(self, key: Optional[str]) -> Optional[dict]:
         """Where the fields of the chat *key* are now, ``None`` if it has none."""
@@ -1085,12 +1088,17 @@ class AgentState:
         return _ChatCopy(self, self.active_conversation_key, slot)
 
     def _named_chat(self, external_id: Optional[str]) -> Optional[dict]:
-        """The fields of the chat a caller names. The live chat without an id, or
-        when the host names no chat per turn. ``None``: no finished turn yet."""
+        """The fields of the chat a caller names, the live chat without an id.
+        ``None``: that chat has no finished turn yet."""
         self._ensure_slot_store()
-        live = self._active_conversation_key
-        chat = self._chat_fields(external_id or live)
-        return self.__dict__ if chat is None and live is None else chat
+        return self._chat_fields(external_id or self._active_conversation_key)
+
+    @_locked
+    def extraction_works(self, conversation: Optional[str] = None) -> bool:
+        """Whether the last extraction reached a model: the one of this chat
+        when it had one, else any."""
+        worked = (self._named_chat(conversation) or {}).get("_extraction_worked") if conversation else None
+        return (getattr(self, "_extraction_works", False) if worked is None else worked) is True
 
     @_locked
     def copy_of(self, external_id: Optional[str], read: bool = False) -> Optional["AgentState"]:
@@ -1104,18 +1112,23 @@ class AgentState:
         return copy
 
     @_locked
-    def hand_back(self, copy: "AgentState") -> bool:
+    def hand_back(self, copy: "AgentState", read_after: bool = False) -> bool:
         """Give the messages that *copy* (made with ``read``) could not read back
-        to their chat. False: the chat has ended, the caller has to keep them."""
+        to their chat. False: the caller has to keep them, because the chat has
+        ended, or because later messages were given out meanwhile (they would be
+        read twice; *read_after* accepts that)."""
         unread = {id(m) for m in copy._messages[copy._last_processed_idx:]}
         chat = self._chat_fields(copy._active_conversation_key) or {}
         first = next((i for i, m in enumerate(chat.get("_messages", ())) if id(m) in unread), None)
-        if unread and first is None:
+        if unread and (first is None or (
+                not read_after and chat["_last_processed_idx"] > first + len(unread))):
             return False
         if first is not None:
             chat["_last_processed_idx"] = min(chat["_last_processed_idx"], first)
         for field in ("_extraction_deferred", "_extraction_outage_streak", "_extraction_cut_off_streak"):
             chat[field] = getattr(copy, field)
+        if copy._extraction_works is not None:
+            chat["_extraction_worked"] = copy._extraction_works
         return True
 
     @_locked
@@ -1226,7 +1239,7 @@ class AgentState:
         for key, slot in slots.items():
             chat = self._chat_fields(key)
             if chat is None:
-                self._session_slots[key] = slot
+                self._session_slots[_DEFAULT_SLOT_KEY if key is None else key] = slot
                 continue
             before, read = slot["_messages"], slot["_last_processed_idx"]
             if read == len(before):
@@ -1814,7 +1827,7 @@ class _ChatCopy(AgentState):
     def __setattr__(self, name, value) -> None:
         if name in self._OWN:
             self.__dict__[name] = value
-        else:
+        if name not in self._OWN or name == "_extraction_works":  # any chat can ask for that one
             setattr(self._shared, name, value)
 
     def __delattr__(self, name) -> None:
