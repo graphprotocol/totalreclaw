@@ -1200,7 +1200,7 @@ class AgentState:
 
         A segment too short to crystallize is carried here, keyed by its host
         conversation id, instead of being dropped. A resumed conversation picks
-        it up again (``activate_conversation`` / ``resume_conversation``); one
+        it up again (``activate_conversation``); one
         that never resumes is retired by the idle sweep. When it went on
         meanwhile, the segment goes in front of the new turns.
         """
@@ -1213,22 +1213,6 @@ class AgentState:
             if read == len(before):
                 read += chat["_last_processed_idx"]
             chat["_messages"], chat["_last_processed_idx"] = before + chat["_messages"], read
-
-    @_locked
-    def resume_conversation(self, external_id: Optional[str]) -> bool:
-        """Make a carried slot for *external_id* live again. Called at session
-        start, for hosts that pass the conversation id to the lifecycle hooks
-        but not per turn. No-op when nothing is carried for that id or the live
-        slot already holds messages."""
-        self._ensure_slot_store()
-        if not external_id or self._messages:
-            return False
-        slot = self._session_slots.pop(external_id, None)
-        if slot is None:
-            return False
-        self._restore_slot(slot)
-        self._active_conversation_key = external_id
-        return True
 
     def is_idle(self, idle_seconds: int) -> bool:
         """True when the LIVE conversation has messages and its last turn was

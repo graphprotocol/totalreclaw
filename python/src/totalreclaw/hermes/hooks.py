@@ -540,7 +540,28 @@ def on_session_start(state: "PluginState", **kwargs) -> None:
     if not chat_gate.decide(platform=kwargs.get("platform")).allowed:
         return
 
-    state.reset_turn_counter()
+    # Switch to this conversation first: what follows is for it, not for the
+    # chat before. One that goes on (#630: carried over by its last finalize)
+    # keeps its messages, counters and clock.
+    with _chat_lock(state):
+        if session_id and hasattr(state, "activate_conversation"):
+            state.activate_conversation(session_id)
+        if not (session_id and getattr(state, "_messages", None)):
+            state.reset_turn_counter()
+            # 2.4.4rc2 (F7) — reset the pending-auto-extract buffer + the
+            # suppressed-writes counter at session boundaries. A previous
+            # session's pending entries are stale + would suppress legitimate
+            # writes in the new session. Defensive: tolerate legacy state
+            # subclasses / test mocks that don't expose the method.
+            if hasattr(state, "clear_pending_extract_buffer"):
+                state.clear_pending_extract_buffer()
+            # memq-3 — assign a session id to AgentState so per-session artefacts
+            # (extraction → Crystal → debrief) can be keyed by it. Honor the host's
+            # session_id when present (issue: parallel Telegram conversations otherwise
+            # collapse into one id) — if Hermes distinguishes conversations, we inherit
+            # that boundary; otherwise a fresh UUIDv7 is minted. Runs before the
+            # unconfigured-state early-return so log-only sessions still get an id.
+            state.start_session(external_id=(session_id or None))
     # internal#645 — drop stale plaintext export dumps once per process.
     try:
         from totalreclaw.hermes.tools import prune_exports_once_per_process
@@ -548,13 +569,6 @@ def on_session_start(state: "PluginState", **kwargs) -> None:
         prune_exports_once_per_process()
     except Exception:  # noqa: BLE001 — housekeeping must never break session start
         logger.debug("export prune at session start failed", exc_info=True)
-    # 2.4.4rc2 (F7) — reset the pending-auto-extract buffer + the
-    # suppressed-writes counter at session boundaries. A previous
-    # session's pending entries are stale + would suppress legitimate
-    # writes in the new session. Defensive: tolerate legacy state
-    # subclasses / test mocks that don't expose the method.
-    if hasattr(state, "clear_pending_extract_buffer"):
-        state.clear_pending_extract_buffer()
     # 2.4.4rc2 (F6) — reset the debrief-nudge latch so each new
     # session can independently nudge the agent if the user requests
     # a debrief.
@@ -562,18 +576,6 @@ def on_session_start(state: "PluginState", **kwargs) -> None:
         state._totalreclaw_debrief_nudge_turn = -1
     if hasattr(state, "_totalreclaw_debrief_skip_count"):
         state._totalreclaw_debrief_skip_count = 0
-    # memq-3 — assign a session id to AgentState so per-session artefacts
-    # (extraction → Crystal → debrief) can be keyed by it. Honor the host's
-    # session_id when present (issue: parallel Telegram conversations otherwise
-    # collapse into one id) — if Hermes distinguishes conversations, we inherit
-    # that boundary; otherwise a fresh UUIDv7 is minted. Runs before the
-    # unconfigured-state early-return so log-only sessions still get an id.
-    state.start_session(external_id=(session_id or None))
-    # #630 — a resumed conversation picks up the segment its last finalize
-    # carried over (hosts that pass the id per turn also restore it through
-    # ``activate_conversation``).
-    if hasattr(state, "resume_conversation"):
-        state.resume_conversation(session_id or None)
 
     # 2.3.7rc3 — reset the setup-nudge latch so each new session gets
     # one proactive nudge. Without this, an unconfigured user who
