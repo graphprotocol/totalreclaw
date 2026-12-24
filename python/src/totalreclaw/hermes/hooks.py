@@ -1214,7 +1214,8 @@ def pre_llm_call(state: "PluginState", **kwargs) -> Optional[dict]:
     if not chat.allowed:
         chat_gate.turn_was_off(kwargs.get("session_id"))
         return {"context": chat_gate.turn_context(chat)}
-    _pii_note_turn_started(kwargs.get("session_id"))
+    _pii_note_turn_started(
+        kwargs.get("session_id"), chat_gate.user_message(kwargs.get("conversation_history"), kwargs.get("turn_id")))
 
     # Before recall: roll into a fresh session if this turn resumes after a
     # long idle gap (guards against parallel conversations interleaving).

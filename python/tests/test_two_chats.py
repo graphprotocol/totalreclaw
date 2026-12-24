@@ -467,14 +467,17 @@ def test_a_copy_holds_the_messages_themselves(gw):
 
 def test_a_confirmation_needs_a_new_message_in_its_own_chat(gw, monkeypatch):
     monkeypatch.setattr(hooks, "recall_for_query", lambda *a, **k: "")
-    store = pii.confirmations
-    hooks.pre_llm_call(gw.state, session_id="new", user_message="hi")
+    store = pii.confirmations  # process-wide
+    monkeypatch.setattr(store, "_said", {})
+    said = [{"role": "user", "content": "hi", "timestamp": 1.0}]
+    hooks.pre_llm_call(gw.state, session_id="new", user_message="hi", conversation_history=said)
     token = store.issue("payment_card", "text", "new")
     gw.turn("other", 1)
     assert store.redeem(token, "payment_card", "text", "new") == "same_turn"
     gw.turn("new", 1)
     assert store.redeem(token, "payment_card", "text", "new") == "same_turn"
-    hooks.pre_llm_call(gw.state, session_id="new", user_message="yes")
+    said.append({"role": "user", "content": "yes", "timestamp": 2.0})
+    hooks.pre_llm_call(gw.state, session_id="new", user_message="yes", conversation_history=said)
     assert store.redeem(token, "payment_card", "text", "new") is None
 
 

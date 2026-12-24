@@ -272,7 +272,8 @@ class ConfirmationStore:
         # conversation that was dropped here never gets an old number again.
         self._conv_turns: "OrderedDict[str, int]" = OrderedDict()
         self._conv_seq = 0
-        self._told_start: set = set()  # conversations counted at the turn start
+        # conversation -> its last message, for those counted at the turn start
+        self._said: dict = {}
         self._salt = secrets.token_bytes(32)
         self._lock = threading.Lock()
 
@@ -287,23 +288,27 @@ class ConfirmationStore:
     def note_turn_completed(self, conversation_id: Optional[str] = None) -> None:
         with self._lock:
             self._turns += 1
-            if conversation_id and conversation_id not in self._told_start:
+            if conversation_id and conversation_id not in self._said:
                 self._count(conversation_id)
 
-    def note_turn_started(self, conversation_id: Optional[str]) -> None:
-        """The user wrote in this conversation. From now on the end of its turns
-        does not count: it can come late, when the next turn already asks."""
-        if conversation_id:
+    def note_turn_started(self, conversation_id: Optional[str], message: Any) -> None:
+        """A turn began. *message* tells the user's message from the one before
+        (its time); it counts once, however often this is called. ``""``: nobody
+        wrote, so nothing counts. ``None``: the host does not say; the end of
+        the turn counts then. Otherwise the end does not count: it can come
+        late, when the next turn already asks."""
+        if conversation_id and message is not None:
             with self._lock:
-                self._told_start.add(conversation_id)
-                self._count(conversation_id)
+                new = message != "" and self._said.get(conversation_id) != message
+                self._said[conversation_id] = message if new else self._said.get(conversation_id, "")
+                self._count(conversation_id, new)
 
-    def _count(self, conversation_id: str) -> None:
-        self._conv_seq += 1
-        self._conv_turns[conversation_id] = self._conv_seq
+    def _count(self, conversation_id: str, new: bool = True) -> None:
+        self._conv_seq += new
+        self._conv_turns[conversation_id] = self._conv_seq if new else self._conv_turns.get(conversation_id, 0)
         self._conv_turns.move_to_end(conversation_id)
         while len(self._conv_turns) > _MAX_TRACKED_CONVERSATIONS:
-            self._told_start.discard(self._conv_turns.popitem(last=False)[0])
+            self._said.pop(self._conv_turns.popitem(last=False)[0], None)
 
     def issue(
         self,
@@ -394,10 +399,11 @@ class ConfirmationStore:
             if tok_conv is not None and tok_conv != conv:
                 return "conversation_mismatch"
             # The conversation's own counter when a turn of it was ever noted
-            # (one that was dropped since reads 0: ask again); otherwise the
-            # process-wide counter (the host may not pass the same id to tools
-            # and to the turn hooks).
-            if tok_conv is not None and (issued_conv_turn or tok_conv in self._conv_turns):
+            # (one that was dropped since reads 0: ask again), and always when the
+            # host tells the start of its turns; otherwise the process-wide
+            # counter (the host may not pass the same id to tools and to the
+            # turn hooks).
+            if tok_conv is not None and (issued_conv_turn or self._said or tok_conv in self._conv_turns):
                 counter, issued, used = self._conv_turns.get(tok_conv, 0), issued_conv_turn, "conversation"
             else:
                 counter, issued, used = self._turns, issued_turn, "global"
@@ -488,10 +494,10 @@ class Answers:
             store.spend(self.given)
 
 
-def note_turn_started(conversation_id: Optional[str]) -> None:
-    """Record a new message of the user (called before the model runs)."""
+def note_turn_started(conversation_id: Optional[str], message: Any) -> None:
+    """Record a message of the user (called before the model runs)."""
     for store in [confirmations, *_extra_stores]:
-        store.note_turn_started(conversation_id)
+        store.note_turn_started(conversation_id, message)
 
 
 def note_turn_completed(conversation_id: Optional[str] = None) -> None:
