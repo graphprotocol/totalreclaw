@@ -1,0 +1,1445 @@
+"""The chat gate in the Hermes plugin: memory works in direct chats, groups
+need to be allowed by the owner. Every tool, hook and provider method."""
+from __future__ import annotations
+
+import asyncio
+import contextvars
+import json
+import sys
+import time
+import types
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from totalreclaw import chat_groups
+from totalreclaw.hermes import chat_gate, hooks, memory_provider as mp, register
+from totalreclaw.hermes.state import PluginState
+
+from tests.conftest import QUEUE_VAULT, queue_file
+
+GROUP = {"platform": "telegram", "chat_type": "group", "chat_id": "-1001", "chat_name": "Family"}
+DIRECT = {"platform": "telegram", "chat_type": "dm", "chat_id": "55"}
+GID = "telegram:-1001"
+
+
+class Host:
+    """The parts of Hermes the gate reads."""
+
+    def __init__(self, monkeypatch):
+        self.vars: dict = {}
+        self.engaged = True
+        self.job = None
+        self.targets: list = []
+        self.failure_targets = None
+        self.directory: dict = {}
+        self.run: contextvars.ContextVar = contextvars.ContextVar("run", default=None)
+        self.child = False
+
+        def module(name, **attrs):
+            mod = types.ModuleType(name)
+            for key, value in attrs.items():
+                setattr(mod, key, value)
+            monkeypatch.setitem(sys.modules, name, mod)
+            return mod
+
+        module("gateway")
+        module(
+            "gateway.session_context",
+            get_session_env=lambda name, default="": self.vars.get(name, default),
+            session_context_engaged=lambda: self.engaged,
+        )
+        module("gateway.channel_directory",
+               lookup_channel_type=lambda platform, chat_id: self.directory.get((platform, chat_id)))
+        identity = types.SimpleNamespace(
+            current_cron_execution=lambda: None if self.child else self.run.get(), _CURRENT=self.run)
+        module("cron", execution_identity=identity)
+        module("cron.jobs", get_job=lambda job_id: self.job if job_id == "job1" else None)
+        module("cron.scheduler_delivery", _resolve_delivery_targets=lambda job, for_failure=False:
+               self.targets if not for_failure or self.failure_targets is None else self.failure_targets)
+
+    def chat(self, chat: dict, **extra) -> None:
+        self.vars = {f"HERMES_SESSION_{k.upper()}": v for k, v in {**chat, **extra}.items()}
+
+    def cron(self, origin=None, targets=(), **job) -> None:
+        self.vars = {"HERMES_CRON_SESSION": "1"}
+        self.job = {"id": "job1", "origin": origin, **job}
+        self.targets = list(targets)
+        self.run.set(types.SimpleNamespace(job_id="job1"))
+
+
+@pytest.fixture
+def host(monkeypatch, tmp_path):
+    monkeypatch.setenv("TOTALRECLAW_STATE_DIR", str(tmp_path))
+    monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
+    monkeypatch.setattr(chat_gate, "_said_at", type(chat_gate._said_at)())
+    monkeypatch.setattr(chat_gate, "_author", contextvars.ContextVar("author", default=None))
+    monkeypatch.setattr(chat_gate, "_STARTED_BY", "")
+    return Host(monkeypatch)
+
+
+def allow(tmp_path, *ids, **fields) -> None:
+    (tmp_path / "groups.json").write_text(json.dumps({"allowed": list(ids), **fields}))
+
+
+def now() -> int:
+    return int(time.time() * 1000)
+
+
+@pytest.fixture
+def state(monkeypatch):
+    """A configured state whose client records every use."""
+    st = PluginState()
+    st._client = MagicMock(name="client")
+    monkeypatch.setattr(hooks, "_is_duplicate_turn", lambda *a: False)
+    monkeypatch.setattr(hooks, "_maybe_reconfigure_from_disk", lambda s: False)
+    return st
+
+
+# --- the decision -----------------------------------------------------------
+
+
+def test_direct_and_group(host, tmp_path):
+    host.chat(DIRECT)
+    assert chat_gate.decide() == chat_gate.Decision(True, "direct")
+    host.chat(GROUP)
+    assert chat_gate.decide() == chat_gate.Decision(False, "group", GID)
+
+
+def test_allow_then_block_without_a_restart(host, tmp_path):
+    host.chat(GROUP)
+    assert not chat_gate.decide().allowed
+    allow(tmp_path, GID)
+    assert chat_gate.decide() == chat_gate.Decision(True, "group", GID)
+    allow(tmp_path)
+    assert not chat_gate.decide().allowed
+
+
+def test_provider_and_session_must_both_allow(host):
+    host.chat(DIRECT)
+    assert not chat_gate.decide(GROUP).allowed
+    host.chat(GROUP)
+    assert not chat_gate.decide(DIRECT).allowed
+    host.chat(DIRECT)
+    assert chat_gate.decide(DIRECT).allowed
+
+
+def test_provider_alone_is_enough_outside_a_turn(host):
+    host.vars = {}
+    assert chat_gate.decide(DIRECT).allowed
+    assert not chat_gate.decide(GROUP).allowed
+
+
+def test_a_chat_platform_without_a_type_is_off(host):
+    host.chat({"platform": "telegram", "chat_id": "55"})
+    assert not chat_gate.decide().allowed
+    host.vars = {}
+    assert not chat_gate.decide({"platform": "telegram", "chat_id": "55"}).allowed
+
+
+@pytest.mark.parametrize("session", [
+    {"HERMES_SESSION_SOURCE": "desktop", "HERMES_SESSION_KEY": "abc"},
+    {"HERMES_SESSION_SOURCE": "tui"},
+    {"HERMES_SESSION_PLATFORM": "api_server", "HERMES_SESSION_CHAT_ID": "desk"},
+    {"HERMES_SESSION_PLATFORM": "local", "HERMES_SESSION_CHAT_TYPE": "dm"},
+])
+def test_the_owners_own_surfaces_are_on(host, session):
+    host.vars = session
+    assert chat_gate.decide().allowed
+
+
+def test_an_editor_is_on(host, monkeypatch):
+    """It binds only its session id. In a gateway that says nothing."""
+    host.vars = {"HERMES_SESSION_KEY": "editor-session"}
+    assert not chat_gate.decide().allowed
+    monkeypatch.setitem(sys.modules, "acp_adapter.server", types.ModuleType("acp_adapter.server"))
+    assert chat_gate.decide().allowed
+    assert chat_gate.decide({"platform": "acp"}).allowed
+
+
+def test_an_unknown_source_beats_a_local_platform(host):
+    host.vars = {"HERMES_SESSION_SOURCE": "my-label"}
+    assert not chat_gate.decide(platform="local").allowed
+
+
+def test_a_conversation_that_left_its_chat(host):
+    """Opened in the app after the chat moved on: Hermes binds the app's values,
+    and does not say whether that chat was a group."""
+    host.chat({"platform": "local", "chat_type": "dm", "chat_id": "s1"}, key="agent:main:detached:s1")
+    assert not chat_gate.decide().allowed
+    host.vars = {"HERMES_SESSION_KEY": "agent:main:detached:s1"}
+    assert not chat_gate.decide().allowed
+
+
+def test_the_command_line_is_on(host):
+    host.engaged = False
+    host.vars = {"HERMES_SESSION_SOURCE": "my-label"}
+    assert chat_gate.decide().allowed
+    host.vars = {}
+    assert chat_gate.decide().allowed
+    assert chat_gate.decide({"platform": "cli"}).allowed
+
+
+def test_the_session_key_counts_when_the_platform_is_missing(host):
+    host.vars = {"HERMES_SESSION_KEY": "agent:main:telegram:group:-1001:77"}
+    assert not chat_gate.decide().allowed
+    host.vars = {"HERMES_SESSION_KEY": "agent:work:telegram:dm:55"}
+    assert chat_gate.decide().allowed
+
+
+def test_a_group_in_the_session_key_counts_also_with_a_type(host, tmp_path):
+    host.chat({"platform": "discord", "chat_type": "dm", "chat_id": "99"},
+              key="agent:main:discord:group:99")
+    assert not chat_gate.decide().allowed
+    chat_gate.note_group()
+    assert [e["id"] for e in chat_groups.seen_groups()] == ["discord:99"]
+    allow(tmp_path, "discord:99")
+    assert chat_gate.decide().allowed
+    host.vars = {}
+    ident = {"platform": "discord", "chat_type": "dm", "chat_id": "98",
+             "gateway_session_key": "agent:main:discord:group:98"}
+    assert not chat_gate.decide(ident).allowed
+
+
+@pytest.mark.parametrize("key, gid", [
+    ("agent:main:telegram:group:-1001:77", GID),
+    ("agent:main:slack:channel:T0AB:C0123", "slack:c0123"),
+    ("agent:main:slack:channel:C0123:1.2", "slack:c0123"),
+    ("agent:main:discord:thread:42:42", "discord:42"),
+    ("agent:main:signal:group:group:aBc=:u", "signal:abc="),
+    ("agent:main:matrix:room:!r:server.org:@u:server.org", "matrix:!r:server.org"),
+])
+def test_a_key_alone_names_the_group(host, tmp_path, key, gid):
+    host.vars = {"HERMES_SESSION_KEY": key}
+    assert chat_gate.decide() == chat_gate.Decision(False, "group", gid)
+    allow(tmp_path, gid)
+    assert chat_gate.decide().allowed
+
+
+@pytest.mark.parametrize("session", [
+    {"HERMES_SESSION_SOURCE": "kanban", "HERMES_SESSION_KEY": "s1"},
+    {"HERMES_SESSION_SOURCE": "telegram"},
+    {"HERMES_SESSION_SOURCE": "something-new", "HERMES_SESSION_KEY": "s1"},
+    {"HERMES_SESSION_KEY": "agent:main:other"},
+    {"HERMES_SESSION_PLATFORM": "kanban"},
+])
+def test_an_unknown_surface_is_off(host, session):
+    host.vars = session
+    assert not chat_gate.decide().allowed
+
+
+def test_the_key_gives_the_type_that_is_missing(host):
+    host.chat({"platform": "telegram", "chat_id": "55"}, key="agent:main:telegram:dm:55")
+    assert chat_gate.decide().allowed
+
+
+def test_a_key_that_says_nothing_beats_a_local_provider(host):
+    host.vars = {"HERMES_SESSION_KEY": "20261223_1"}
+    assert not chat_gate.decide({"platform": "cli"}).allowed
+
+
+def test_the_key_names_another_chat(host, tmp_path):
+    host.chat({"platform": "discord", "chat_type": "dm", "chat_id": "55"}, key="agent:main:discord:group:99")
+    assert chat_gate.decide().group_id == "discord:99"
+
+
+def test_a_direct_chat_with_its_key_is_on(host):
+    for chat, key in ((DIRECT, "agent:main:telegram:dm:55"),
+                      ({"platform": "slack", "chat_type": "dm", "chat_id": "D1"}, "agent:main:slack:dm:T0AB:D1:1.2"),
+                      ({"platform": "whatsapp", "chat_type": "dm", "chat_id": "49151@lid"}, "agent:main:whatsapp:dm:49151")):
+        host.chat(chat, key=key)
+        assert chat_gate.decide().allowed, key
+
+
+def test_a_sub_agent_follows_its_parent(host):
+    child = {"platform": "subagent", "agent_context": "subagent"}
+    host.chat(DIRECT)
+    assert chat_gate.decide(child).allowed
+    host.chat(GROUP)
+    assert not chat_gate.decide(child).allowed
+    host.vars = {}  # the parent cannot be found
+    assert not chat_gate.decide(child).allowed
+
+
+@pytest.mark.parametrize("origin, targets, on", [
+    (None, [], False),  # nobody knows who made it
+    (None, [DIRECT], False),
+    ({"platform": "a2a", "chat_id": "c1"}, [DIRECT], False),
+    (DIRECT, [], True),  # the answer stays on the computer
+    (GROUP, [], False),
+    (DIRECT, [DIRECT], True),
+    (GROUP, [GROUP], False),
+    (GROUP, [DIRECT], False),
+    (DIRECT, [GROUP], False),
+    (DIRECT, [DIRECT, GROUP], False),
+    ({"platform": "slack", "chat_id": "D1"}, [{"platform": "slack", "chat_id": "G1"}], False),
+    ({"platform": "discord", "chat_id": "7"}, [{"platform": "discord", "chat_id": "7"}], True),
+    ({"platform": "discord", "chat_id": "8"}, [DIRECT], False),
+    ({"platform": "discord", "chat_id": "9"}, [DIRECT], False),  # the host does not know it
+    ({"platform": "api_server", "chat_id": "desk"}, [DIRECT], True),
+])
+@pytest.mark.parametrize("child", [False, True])
+def test_a_scheduled_job(host, origin, targets, on, child):
+    host.directory = {("discord", "7"): "dm", ("discord", "8"): "channel"}
+    host.cron(origin, targets)
+    host.child = child
+    assert chat_gate.decide().allowed is on
+    assert chat_gate.decide({"platform": "cron"}).allowed is on
+
+
+@pytest.mark.parametrize("job, failure, on", [
+    ({"deliver": "local"}, None, True),
+    ({"deliver": ["local"]}, None, True),
+    ({"deliver": "telegram"}, None, False),  # Hermes finds no chat for it
+    ({"deliver": "local", "failure_deliver": "origin"}, [GROUP], False),
+    ({"deliver": "local", "failure_deliver": "telegram"}, [], False),
+    ({"deliver": "local", "failure_deliver": "local"}, [], True),
+])
+def test_where_a_job_of_a_direct_chat_delivers(host, job, failure, on):
+    host.cron(DIRECT, [], **job)
+    host.failure_targets = failure
+    assert chat_gate.decide().allowed is on
+    host.cron(GROUP, [], **job)  # made in a group: always off
+    assert not chat_gate.decide().allowed
+
+
+def test_the_switch_does_not_need_the_list_of_groups(host, tmp_path):
+    (tmp_path / "groups.json").write_text('{"jobs": true}')
+    host.cron(None)
+    assert chat_gate.decide().allowed
+
+
+def test_the_owners_switch_for_jobs(host, tmp_path):
+    (tmp_path / "groups.json").write_text(json.dumps({"allowed": [], "jobs": True}))
+    host.cron(None)
+    assert chat_gate.decide().allowed
+    for origin, targets in ((GROUP, [GROUP]), (GROUP, []), (None, [GROUP]), (DIRECT, [{"platform": "discord", "chat_id": "9"}]),
+                            ({"platform": "a2a", "chat_id": "c1"}, [DIRECT])):
+        host.cron(origin, targets)  # the switch never allows a group or an unknown target
+        assert not chat_gate.decide().allowed
+    (tmp_path / "groups.json").write_text(json.dumps({"allowed": [], "jobs": "yes"}))
+    host.cron(None)
+    assert not chat_gate.decide().allowed
+
+
+def test_a_task_board_worker(host, monkeypatch, tmp_path):
+    """Nothing says who made the task; a group can make one."""
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "t1")
+    host.vars = {"HERMES_SESSION_KEY": "s1"}
+    assert not chat_gate.decide().allowed
+    assert not chat_gate.decide({"platform": "cli"}).allowed
+    host.vars, host.engaged = {}, False
+    assert not chat_gate.decide().allowed
+    (tmp_path / "groups.json").write_text(json.dumps({"allowed": [], "jobs": True}))
+    assert chat_gate.decide().allowed
+    host.vars, host.engaged = {"HERMES_SESSION_KEY": "s1"}, True
+    assert chat_gate.decide({"platform": "cli"}).allowed
+    for chat in (GROUP, {**GROUP, "chat_id": ""}):
+        host.chat(chat)
+        assert not chat_gate.decide().allowed
+
+
+def test_a_scheduled_job_of_an_allowed_group(host, tmp_path):
+    allow(tmp_path, GID)
+    host.cron(GROUP, [GROUP])
+    assert chat_gate.decide().allowed
+
+
+def test_a_scheduled_job_that_cannot_be_found_is_off(host):
+    host.cron(None)
+    host.job = None
+    assert not chat_gate.decide().allowed
+    host.run.set(None)
+    assert not chat_gate.decide().allowed
+
+
+def test_a_failure_is_off_and_logs_no_id(host, monkeypatch, caplog):
+    host.chat(DIRECT)
+    monkeypatch.setattr(chat_gate, "classify", MagicMock(side_effect=RuntimeError("-1001 Family")))
+    assert not chat_gate.decide().allowed
+    assert "cannot tell what chat this is" in caplog.text
+    assert "-1001" not in caplog.text and "Family" not in caplog.text
+
+
+def test_a_missing_host_module_is_off_and_logged_once(host, monkeypatch, caplog):
+    """After a Hermes update that renames it."""
+    monkeypatch.setattr(chat_gate, "_host_missing_logged", False)
+    for broken in (None, types.ModuleType("gateway.session_context")):
+        monkeypatch.setitem(sys.modules, "gateway.session_context", broken)
+        assert not chat_gate.decide().allowed
+        assert not chat_gate.decide({"platform": "subagent"}).allowed
+        assert not chat_gate.decide(platform="telegram").allowed
+        assert chat_gate.decide(platform="cli").allowed
+        assert chat_gate.decide(DIRECT).allowed and not chat_gate.decide(GROUP).allowed
+    assert caplog.text.count("does not say which chat") == 1
+
+
+def test_the_process_of_its_own_for_plugins_is_off(host, monkeypatch):
+    """``plugins.isolation: host``: no session value reaches the plugin there."""
+    monkeypatch.setenv("HERMES_PLUGIN_HOST_PROCESS", "1")
+    host.vars, host.engaged = {}, False
+    for args in ((), (DIRECT,), (None, "cli")):
+        assert chat_gate.decide(*args) == chat_gate.Decision(False, "unknown")
+
+
+def test_the_first_message_after_a_restart(host, monkeypatch):
+    """A background task of a group binds nothing, and no turn ran yet."""
+    host.engaged = False
+    host.vars = {}
+    assert chat_gate.decide().allowed  # the command line
+    assert not chat_gate.decide(platform="telegram").allowed
+    run = types.ModuleType("gateway.run")
+    main = types.ModuleType("__main__")  # ``python -m gateway.run``
+    for name, module in (("gateway.run", run), ("__main__", main)):
+        with monkeypatch.context() as m:
+            m.setitem(sys.modules, name, module)
+            module._gateway_runner_ref = lambda: None  # the command line imports it too
+            assert chat_gate.decide().allowed
+            module._gateway_runner_ref = lambda: run
+            assert not chat_gate.decide().allowed
+
+
+def test_an_agent_without_a_platform_in_a_gateway_is_off(host):
+    """Hermes then says ``cli``."""
+    host.vars = {}
+    assert not chat_gate.decide({"platform": "cli"}).allowed
+    assert not chat_gate.decide(platform="cli").allowed
+    host.chat(DIRECT)
+    assert chat_gate.decide({"platform": "cli"}, platform="cli").allowed
+    host.engaged, host.vars = False, {}
+    assert chat_gate.decide({"platform": "cli"}, platform="cli").allowed
+
+
+def test_a_gateway_started_from_a_job(host, monkeypatch):
+    """The marks of the job and of the board stay in its environment."""
+    ctx = sys.modules["gateway.session_context"]
+    host.chat(DIRECT)
+    bound, host.vars = host.vars, {"HERMES_CRON_SESSION": "1"}
+    ctx.bound_session_env = lambda name: bound.get(name, "")
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "t1")
+    run = types.ModuleType("gateway.run")
+    run._gateway_runner_ref = lambda: run
+    monkeypatch.setitem(sys.modules, "gateway.run", run)
+    assert chat_gate.decide() == chat_gate.Decision(True, "direct") and not chat_gate.decide().job
+    bound["HERMES_CRON_SESSION"] = "1"  # a job of this gateway
+    assert not chat_gate.decide().allowed
+
+
+def test_a_name_that_hermes_does_not_have(host):
+    ctx = sys.modules["gateway.session_context"]
+    ctx._UNSET = object()
+    ctx._VAR_MAP = {n: contextvars.ContextVar(n, default=ctx._UNSET) for n in chat_gate._ENV.values()}
+    del ctx._VAR_MAP["HERMES_CRON_SESSION"]
+    for name, value in (("PLATFORM", "telegram"), ("CHAT_TYPE", "dm"), ("CHAT_ID", "55")):
+        ctx._VAR_MAP[f"HERMES_SESSION_{name}"].set(value)
+    assert chat_gate.decide().allowed
+
+
+@pytest.mark.parametrize("version", ["0.22", "0.23"])
+def test_a_gateway_does_not_believe_inherited_values(host, monkeypatch, version):
+    """It can be started from the shell of a direct chat."""
+    ctx = sys.modules["gateway.session_context"]
+    host.chat(DIRECT)  # what the environment says
+    if version == "0.23":
+        ctx.bound_session_env = lambda name: ""
+    else:
+        ctx._UNSET = object()
+        ctx._VAR_MAP = {n: contextvars.ContextVar(n, default=ctx._UNSET) for n in chat_gate._ENV.values()}
+    assert not chat_gate.decide().allowed
+    host.engaged = False
+    assert chat_gate.decide().allowed
+
+
+def test_the_turn_hooks_pass_the_platform(host, state, work):
+    host.engaged = False
+    host.vars = {}
+    state._provider_active = False
+    before = state.session_id
+    hooks.on_session_start(state, session_id="b", platform="telegram")
+    out = hooks.pre_llm_call(state, user_message="hi", platform="telegram")
+    hooks.post_llm_call(state, user_message="u", assistant_response="a", session_id="b", platform="telegram")
+    assert chat_gate.NO_CHAT_NOTE in out["context"] and "Never say that there are no memories" in out["context"]
+    assert work == [] and state.session_id == before and state.get_all_messages() == []
+
+
+def test_the_host_still_gives_what_the_gate_reads():
+    """Runs where Hermes is installed. ``chat_type`` is not in its docs."""
+    ctx = pytest.importorskip("gateway.session_context")
+    params = pytest.importorskip("agent.agent_init_params")
+    assert {"chat_type", "chat_id", "chat_name"} <= set(params._GATEWAY_IDENTITY_PARAMS)
+    assert set(chat_gate._ENV.values()) <= set(ctx._VAR_MAP)
+    assert ctx.session_context_engaged() in (True, False)
+
+
+# --- tools ------------------------------------------------------------------
+
+
+def _registered(monkeypatch) -> dict:
+    """Every tool the plugin registers, the RC-only one included."""
+    from totalreclaw import hermes
+    from totalreclaw.hermes import qa_bug_report
+
+    class NoVault:
+        def __getattr__(self, name):
+            raise AssertionError(f"the tool touched state.{name}")
+
+    ctx = MagicMock()
+    monkeypatch.setattr(hermes, "get_shared_state", NoVault)
+    monkeypatch.setattr(qa_bug_report, "is_rc_build", lambda v: True)
+    register(ctx)
+    return {c.kwargs["name"]: c.kwargs["handler"] for c in ctx.register_tool.call_args_list}
+
+
+def _assert_refused(answer: str) -> None:
+    out = json.loads(answer)
+    assert out == {"error": "memory_off_in_group", "user_note": chat_gate.USER_NOTE}
+
+
+OFF = chat_gate.turn_context(chat_gate.Decision(False, "group", GID))
+
+
+def test_every_registered_tool_is_off_in_a_group(host, monkeypatch):
+    """A new tool that is registered past the gate fails here."""
+    tools = _registered(monkeypatch)
+    assert len(tools) >= 19
+    host.chat(GROUP)
+    for name, handler in tools.items():
+        try:
+            answer = asyncio.run(handler({}, session_id="s"))
+        except AssertionError as exc:
+            pytest.fail(f"{name} is not behind the chat gate: {exc}")
+        _assert_refused(answer)
+
+
+def test_a_registered_tool_runs_in_a_direct_chat(host, monkeypatch):
+    host.chat(DIRECT)
+    with pytest.raises(AssertionError, match="touched state"):
+        asyncio.run(_registered(monkeypatch)["totalreclaw_recall"]({"query": "x"}))
+
+
+def test_every_provider_tool_is_off_in_a_group(host, monkeypatch, state):
+    import totalreclaw.agent.loop_runner as lr
+
+    monkeypatch.setattr(lr, "run_sync", lambda coro: (coro.close(), pytest.fail("tool ran"))[1])
+    provider = mp.TotalReclawMemoryProvider(state)
+    provider.initialize("s", **GROUP)
+    names = {s["name"] for s in provider.get_tool_schemas()}
+    assert names == {n for n, _, _ in mp._TOOL_HANDLERS}
+    for name in names:
+        _assert_refused(provider.handle_tool_call(name, {}))
+    assert state._client.mock_calls == []
+
+
+def test_the_answer_says_why(host, monkeypatch):
+    host.chat(GROUP)
+    seen = [chat_gate.decide()]
+    for platform in ("ntfy", "a2a"):
+        host.chat({"platform": platform, "chat_type": "dm", "chat_id": "c1"})
+        seen.append(chat_gate.decide())
+    host.vars = {}
+    seen.append(chat_gate.decide())
+    host.cron(None)
+    seen.append(chat_gate.decide())
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "t1")
+    host.vars = {}
+    seen.append(chat_gate.decide())
+    notes = [json.loads(chat_gate.refusal(c))["user_note"] for c in seen]
+    assert notes == [
+        chat_gate.USER_NOTE, chat_gate.UNKNOWN_NOTE, chat_gate.AGENT_NOTE, chat_gate.NO_CHAT_NOTE,
+        chat_gate.JOB_NOTE, chat_gate.JOB_NOTE]
+    assert all(n in chat_gate.turn_context(c) for n, c in zip(notes, seen))
+
+
+# --- the memory provider ----------------------------------------------------
+
+
+@pytest.fixture
+def work(monkeypatch):
+    """Records extraction, recall, summary, mirror and reconcile."""
+    calls: list = []
+
+    def rec(name, result=None):
+        def fn(*a, **k):
+            calls.append(name)
+            return result
+        return fn
+
+    monkeypatch.setattr(hooks, "_auto_extract", rec("extract", []))
+    monkeypatch.setattr(hooks, "_auto_extract_queueing", rec("extract", []))
+    monkeypatch.setattr(  # an empty conversation has nothing to summarize
+        hooks, "_session_debrief", lambda st, **k: calls.append("summary") if st.get_all_messages() else None)
+    monkeypatch.setattr(hooks, "auto_recall", rec("recall", "a memory"))
+    monkeypatch.setattr(hooks, "_eager_account_register", rec("register"))
+    # The local queue of unsaved turns belongs to other conversations.
+    monkeypatch.setattr(hooks, "_owner_addresses", lambda s: [])
+    monkeypatch.setattr(mp, "_queue_reconcile", rec("reconcile"))
+    monkeypatch.setattr(mp._MIRROR_WORKER, "submit", lambda job: calls.append("mirror") or True)
+    monkeypatch.setattr("totalreclaw.agent.lifecycle.auto_extract", rec("extract", ["a fact"]))
+    return calls
+
+
+def _turns(provider, n, session):
+    for i in range(n):
+        provider.sync_turn(f"question {i}", f"answer {i}", session_id=session)
+
+
+def _provider_day(provider, chat, session):
+    """One of everything Hermes calls in a conversation."""
+    provider.initialize(session, **chat)
+    block = provider.system_prompt_block()
+    context = provider.prefetch("what do I like?", session_id=session)
+    _turns(provider, 6, session)
+    provider.on_memory_write("add", "user", "likes tea")
+    compress = provider.on_pre_compress([])
+    provider.on_session_end([])
+    return block, context, compress
+
+
+def test_provider_does_nothing_in_a_group(host, state, work):
+    host.chat(GROUP)
+    provider = mp.TotalReclawMemoryProvider(state)
+    assert _provider_day(provider, GROUP, "g") == ("", "", "")
+    hooks.on_session_finalize(state, session_id="g")
+    assert work == []
+    assert state._client.mock_calls == []
+
+
+def test_provider_works_in_a_direct_chat_and_an_allowed_group(host, state, work, tmp_path):
+    for chat in (DIRECT, GROUP):
+        host.chat(chat)
+        allow(tmp_path, GID)
+        work.clear()
+        block, context, compress = _provider_day(mp.TotalReclawMemoryProvider(state), chat, chat["chat_id"])
+        assert "TotalReclaw" in block and context == "a memory" and "a fact" in compress
+        assert {"extract", "recall", "mirror", "reconcile"} <= set(work)
+
+
+def test_a_group_turn_is_never_buffered(host, state, work, monkeypatch):
+    monkeypatch.setattr(state, "add_message", lambda *a, **k: pytest.fail("buffered"))
+    provider = mp.TotalReclawMemoryProvider(state)
+    host.chat(GROUP)
+    provider.initialize("g", **GROUP)
+    _turns(provider, 3, "g")
+    state._provider_active = False
+    hooks.post_llm_call(state, user_message="u", assistant_response="a", session_id="g")
+    assert state.get_all_messages() == [] and state.turn_count == 0
+
+
+def test_the_provider_remembers_its_chat_outside_a_turn(host, state, work):
+    """Hermes can call the provider when no session is bound."""
+    host.chat(DIRECT)
+    group = mp.TotalReclawMemoryProvider(state)
+    group.initialize("g", **GROUP)
+    host.vars = {}
+    host.engaged = False
+    _turns(group, 3, "g")
+    assert group.prefetch("x") == "" and state.get_all_messages() == [] and work == []
+
+
+def test_the_group_belongs_to_the_message(host, state, tmp_path):
+    """One buffer can hold turns of two chats when Hermes gives no session id."""
+    allow(tmp_path, GID)
+    state.add_message("user", "from the group", groups={GID: 5})
+    state.add_message("user", "direct, old")
+    state.mark_messages_processed()
+    state.add_message("user", "group again", groups={GID: 5})
+    state.add_message("user", "direct, new")
+    state.track_pending_extract("group again")
+    assert len(state.get_all_messages()) == 4 and len(state.get_unprocessed_messages()) == 2
+    allow(tmp_path)
+    assert [m["content"] for m in state.get_unprocessed_messages()] == ["direct, new"]
+    assert [m["content"] for m in state.get_all_messages()] == ["direct, old", "direct, new"]
+    assert not state.manual_remember_is_dup_of_pending("group again")
+    state.clear_messages()
+    allow(tmp_path, GID)
+    state.add_message("user", "x", groups={GID: 5})
+    allow(tmp_path)
+    assert not state.has_unprocessed_messages()
+    allow(tmp_path, GID)
+    state.add_message("user", "x", groups={GID: 5})
+    allow(tmp_path)
+    assert state.get_all_messages() == []
+
+
+def test_compaction_in_a_group_never_uses_the_direct_chats_turns(host, state, work):
+    host.chat(DIRECT)
+    direct = mp.TotalReclawMemoryProvider(state)
+    direct.initialize("d", **DIRECT)
+    direct.sync_turn("my secret plan", "ok", session_id="d")
+    host.chat(GROUP)
+    group = mp.TotalReclawMemoryProvider(state)
+    group.initialize("g", **GROUP)
+    assert group.on_pre_compress([]) == ""
+    assert "extract" not in work
+    assert len(state.get_all_messages()) == 2  # the direct chat keeps its turns
+
+
+# --- the hooks --------------------------------------------------------------
+
+
+def test_hooks_do_nothing_in_a_group(host, state, work, monkeypatch):
+    state._provider_active = False
+    monkeypatch.setattr(hooks, "_maybe_reconfigure_from_disk", lambda s: pytest.fail("credentials read"))
+    host.chat(GROUP)
+    before = state.session_id
+    hooks.on_session_start(state, session_id="g")
+    out = hooks.pre_llm_call(state, user_message="remember that I like tea", is_first_turn=True)
+    assert out == {"context": OFF}
+    for _ in range(6):
+        hooks.post_llm_call(state, user_message="u", assistant_response="a", session_id="g")
+    hooks.on_session_finalize(state, session_id="g")
+    assert work == [] and state._client.mock_calls == [] and state.session_id == before
+
+
+def test_no_setup_hint_in_a_group(host, monkeypatch):
+    state = PluginState()
+    state._client = None
+    host.chat(GROUP)
+    assert hooks.pre_llm_call(state, user_message="hi", is_first_turn=True) == {"context": OFF}
+    provider = mp.TotalReclawMemoryProvider(state)
+    provider._chat = GROUP
+    assert provider.system_prompt_block() == ""
+
+
+def test_hooks_work_in_a_direct_chat(host, state, work):
+    state._provider_active = False
+    host.chat(DIRECT)
+    out = hooks.pre_llm_call(state, user_message="hi", is_first_turn=True)
+    assert "a memory" in out["context"] and OFF not in out["context"]
+    for i in range(3):
+        hooks.post_llm_call(state, user_message=f"u{i}", assistant_response="a", session_id="d")
+    assert "extract" in work
+
+
+def test_a_pending_notice_waits_for_the_direct_chat(host, state, work):
+    state.set_quota_warning("80% used")
+    host.chat(GROUP)
+    hooks.pre_llm_call(state, user_message="hi")
+    assert state.get_quota_warning() == "80% used"
+
+
+def test_a_group_is_put_on_the_owners_list_and_a_direct_chat_is_not(host, state, work):
+    host.chat(DIRECT)
+    hooks.pre_llm_call(state, user_message="hi")
+    assert chat_groups.seen_groups() == []
+    host.chat(GROUP)
+    hooks.pre_llm_call(state, user_message="hi")
+    assert [(e["id"], e["name"]) for e in chat_groups.seen_groups()] == [(GID, "Family")]
+
+
+# --- a group that is blocked again ------------------------------------------
+
+
+def _allowed_group_turns(host, state, tmp_path, n=2):
+    allow(tmp_path, GID)
+    host.chat(GROUP)
+    provider = mp.TotalReclawMemoryProvider(state)
+    provider.initialize("g", **GROUP)
+    _turns(provider, n, "g")
+    assert len(state.get_all_messages()) == 2 * n
+    return provider
+
+
+def test_unsaved_turns_are_dropped_at_session_end(host, state, work, tmp_path):
+    _allowed_group_turns(host, state, tmp_path)
+    allow(tmp_path)
+    work.clear()
+    hooks.on_session_finalize(state, session_id="g")
+    assert work == [] and state.get_all_messages() == [] and state._session_slots == {}
+
+
+def test_unsaved_turns_are_dropped_by_the_idle_summary(host, state, work, tmp_path, monkeypatch):
+    _allowed_group_turns(host, state, tmp_path)
+    allow(tmp_path)
+    work.clear()
+    host.chat(DIRECT)
+    direct = mp.TotalReclawMemoryProvider(state)
+    direct.initialize("d", **DIRECT)
+    monkeypatch.setattr(state, "find_idle_slots", lambda s: ["g"] if "g" in state._session_slots else [])
+    direct.sync_turn("hello", "hi", session_id="d")
+    assert "extract" not in work and "summary" not in work
+    assert "g" not in state._session_slots
+    assert [m["content"] for m in state.get_all_messages()] == ["hello", "hi"]
+
+
+def test_a_direct_chat_and_an_allowed_group_are_still_summarized(host, state, work, tmp_path):
+    _allowed_group_turns(host, state, tmp_path)
+    host.chat(DIRECT)
+    direct = mp.TotalReclawMemoryProvider(state)
+    direct.initialize("d", **DIRECT)
+    direct.sync_turn("hello", "hi", session_id="d")
+    assert not [m for m in state.get_all_messages() if "groups" in m]
+    work.clear()
+    hooks.on_session_finalize(state)
+    assert work.count("summary") == 2
+
+
+def test_the_idle_roll_and_compaction_drop_them_too(host, state, work, tmp_path, monkeypatch):
+    provider = _allowed_group_turns(host, state, tmp_path)
+    allow(tmp_path)
+    work.clear()
+    host.chat(DIRECT)
+    provider._chat = DIRECT
+    assert provider.on_pre_compress([]) == ""
+    assert work == [] and state.get_all_messages() == []
+
+    _allowed_group_turns(host, state, tmp_path)
+    allow(tmp_path)
+    work.clear()
+    monkeypatch.setattr(state, "should_roll_idle_session", lambda s: True)
+    hooks._maybe_roll_idle_session(state)
+    assert "extract" not in work and state.get_all_messages() == []
+
+
+def test_waiting_conversations_of_a_blocked_group_are_dropped(host, state, work, tmp_path, monkeypatch):
+    """The queue on disk keeps the messages as they are, so the group is there."""
+    seen: list = []
+    monkeypatch.setattr(hooks, "_auto_extract_queueing", lambda st, **k: seen.append(
+        [(m["content"], m.get("groups")) for m in st.get_unprocessed_messages()]) or [])
+    monkeypatch.setattr(hooks, "_journal_messages", lambda *a, **k: "t")
+    dropped: list = []
+    monkeypatch.setattr(hooks, "_discard_journal", lambda st, token: dropped.append(token))
+    batch = {"messages": [{"role": "user", "content": "from the group", "groups": {GID: 5}}], "crystal": True}
+    old = {"messages": [{"role": "user", "content": "from before the rule"}]}
+    allow(tmp_path, GID)
+    hooks._drain_batches(state, [batch])
+    assert seen == [[("from the group", {GID: 5})]] and "summary" in work
+    allow(tmp_path)
+    seen.clear(), work.clear(), dropped.clear()
+    hooks._drain_batches(state, [batch, old])
+    assert seen == [[("from before the rule", None)]] and work == [] and dropped == ["t", "t"]
+
+
+def test_the_journal_keeps_the_group(host, state, work, tmp_path, monkeypatch):
+    _allowed_group_turns(host, state, tmp_path)
+    saved: list = []
+    monkeypatch.setattr(hooks, "_owner_address", lambda s: "0xabc")
+    monkeypatch.setattr(hooks, "_enqueue_messages", lambda owner, messages, **k: saved.extend(messages) or "disk")
+    hooks._journal_messages(state, state.get_all_messages())
+    assert len(saved) == 4 and all(set(m["groups"]) == {GID} for m in saved)
+
+
+def test_refused_facts_of_a_blocked_group_are_dropped(host, state, tmp_path, monkeypatch):
+    from totalreclaw.agent import lifecycle
+    from totalreclaw.agent.pending_store import PendingStoreQueue
+
+    queue = PendingStoreQueue.for_owner("0x" + "ab" * 20, b"k" * 32)
+    state._client.pending_store = queue
+    state._client._relay._session_id = None
+    monkeypatch.setattr(lifecycle, "_auto_extract_inner", lambda *a, **k: queue.add([{"text": "a"}], reason="write_quota") and [])
+
+    async def crystal(*a, **k):
+        queue.add([{"text": "summary"}], reason="write_quota")
+
+    monkeypatch.setattr(lifecycle, "generate_crystal", crystal)
+    allow(tmp_path, GID)
+    state.add_message("user", "x", groups={GID: 5})
+    lifecycle.auto_extract(state)
+    assert chat_groups.GROUPS_IN_WORK.get() is None
+    lifecycle.session_debrief(state, gate_already_passed=True)
+    assert chat_groups.GROUPS_IN_WORK.get() is None
+    state.clear_messages()
+    state.add_message("user", "x")
+    lifecycle.auto_extract(state)
+
+    stored: list = []
+    monkeypatch.setattr(lifecycle, "_drain_entries", lambda st, c, q, entries: stored.extend(
+        (e["fact"]["text"], e.get("groups")) for e in entries) or len(entries))
+    allow(tmp_path)
+    assert lifecycle.drain_pending_stores(state) == 1
+    assert stored == [("a", None)] and queue.count() == 0
+
+    stored.clear()
+    allow(tmp_path, GID)
+    state.add_message("user", "x", groups={GID: 5})
+    lifecycle.auto_extract(state)
+    allow(tmp_path)
+    assert lifecycle.drain_pending_stores(state) == 0 and queue.count() == 0
+    allow(tmp_path, GID)
+    lifecycle.auto_extract(state)
+    assert lifecycle.drain_pending_stores(state) == 1 and stored == [("a", {GID: 5})]
+
+
+# --- what was said while memory was off -------------------------------------
+
+LATER = 2 ** 45  # an allow after everything in the test
+
+
+@pytest.fixture
+def sealed_queue(queue_vault, tmp_path, monkeypatch):
+    """The real queue file and the real worker."""
+    from totalreclaw import read_backoff
+    from totalreclaw.agent import lifecycle, pending_drain
+    from totalreclaw.hermes import drain_worker
+
+    path = tmp_path / "pending.jsonl"
+    owner = "0x" + "ab" * 20
+    monkeypatch.setattr(pending_drain, "_pending_path", lambda: path)
+    for module in (hooks, lifecycle):
+        monkeypatch.setattr(module, "_owner_address", lambda s: owner)
+        monkeypatch.setattr(module, "_owner_addresses", lambda s: [owner])
+    monkeypatch.setattr(read_backoff, "current", lambda: None)
+    monkeypatch.setattr(hooks, "_start_drain_worker", lambda s: True)
+    monkeypatch.setenv(hooks._FINALIZE_BUDGET_ENV, "8")
+
+    def waiting() -> int:
+        return pending_drain.count_pending([owner], vault=QUEUE_VAULT)
+
+    def drain(state) -> list:
+        """What the worker's extraction reads."""
+        read: list = []
+
+        def extract(st, **k):
+            read.extend(m["content"] for m in st.get_unprocessed_messages())
+            st.mark_messages_processed()
+            return []
+
+        monkeypatch.setattr(hooks, "_auto_extract_queueing", extract)
+        drain_worker.DrainWorker(
+            gap_s=0, pause_poll_s=0.01, active_window_s=0, requeue_sleep_s=0).run_until_idle(state)
+        return read
+
+    return types.SimpleNamespace(path=queue_file(path), waiting=waiting, drain=drain)
+
+
+def _turn(state, provider, text, session="g", history=None):
+    hooks.pre_llm_call(state, user_message=text, session_id=session, platform="telegram", conversation_history=history)
+    provider.sync_turn(text, "ok", session_id=session)
+
+
+def _texts(state) -> list:
+    return [m["content"] for m in state.get_all_messages() if m["role"] == "user"]
+
+
+def test_a_turn_that_began_before_the_allow_is_not_saved(host, state, work, tmp_path, monkeypatch):
+    host.chat(GROUP, key="agent:main:telegram:group:-1001")
+    provider = mp.TotalReclawMemoryProvider(state)
+    provider.initialize("g", **GROUP)
+    hooks.pre_llm_call(state, user_message="before", session_id="g", platform="telegram")
+    allow(tmp_path, GID)  # by hand, without a time
+    with monkeypatch.context() as m:
+        m.setattr(state, "add_message", lambda *a, **k: pytest.fail("buffered"))
+        provider.sync_turn("before", "ok", session_id="g")
+    provider.sync_turn("before", "ok", session_id="g2")  # a new session id after a compaction
+    assert state.get_all_messages() == []
+    _turn(state, provider, "after")
+    assert _texts(state) == ["after"]
+
+
+def test_the_times_of_old_conversations_go(host, monkeypatch):
+    monkeypatch.setattr(chat_gate, "_MAX_TURNS", 3)
+    for n in range(5):
+        chat_gate.turn_began(f"s{n}")
+    assert list(chat_gate._said_at) == ["s2", "s3", "s4"]
+
+
+def test_a_job_between_two_groups(host, state, work, tmp_path):
+    """Its messages belong to both."""
+    allow(tmp_path, GID, "telegram:-7")
+    host.cron(GROUP, [{**GROUP, "chat_id": "-7"}])
+    provider = mp.TotalReclawMemoryProvider(state)
+    provider.initialize("j", platform="cron")
+    provider.sync_turn("the report", "ok", session_id="j")
+    assert len(state.get_all_messages()) == 2
+    allow(tmp_path, "telegram:-7")
+    assert state.get_all_messages() == []
+
+
+def test_the_time_of_the_message_counts(host, state, work, tmp_path):
+    """It can wait in Hermes while the owner allows the group."""
+    host.chat(GROUP)
+    provider = mp.TotalReclawMemoryProvider(state)
+    provider.initialize("g", **GROUP)
+    since = now() - 60_000
+    allow(tmp_path, GID, since={GID: since})
+    old = [{"role": "user", "content": "x", "timestamp": since / 1000 - 5}, {"role": "assistant", "content": "y"}]
+    _turn(state, provider, "before", history=old)
+    assert state.get_all_messages() == []
+    _turn(state, provider, "after", history=[*old, {"role": "user", "content": "x", "timestamp": since / 1000 + 5}])
+    _turn(state, provider, "no time in the history", history=[{"role": "user", "content": "x"}])
+    assert _texts(state) == ["after", "no time in the history"]
+    provider.sync_turn("no turn hook ran", "ok", session_id="other")
+    assert "no turn hook ran" not in _texts(state)
+
+
+def test_the_history_of_hermes_is_never_read(host, state, work, tmp_path):
+    """Hermes gives the whole conversation to these calls, also what was said
+    before the group was allowed."""
+    allow(tmp_path, GID)
+    host.chat(GROUP)
+    provider = mp.TotalReclawMemoryProvider(state)
+    provider.initialize("g", **GROUP)
+    history = [{"role": "user", "content": "before"}, {"role": "assistant", "content": "ok"}] * 5
+    assert provider.on_pre_compress(history) == ""
+    provider.on_session_end(history)
+    state._provider_active = False
+    hooks.post_llm_call(state, user_message="u", assistant_response="a", session_id="g", conversation_history=history)
+    hooks.on_session_finalize(state, session_id="g", conversation_history=history)
+    assert state.get_all_messages() == []
+
+
+def test_text_of_the_group_in_front_of_the_message_is_cut(host, state, work, tmp_path):
+    allow(tmp_path, GID)
+    provider = mp.TotalReclawMemoryProvider(state)
+    text = "[Recent channel messages]\nAda: an old plan\n\n[New message]\nbook the train"
+    for chat in (GROUP, DIRECT):
+        host.chat(chat)
+        provider.initialize(chat["chat_id"], **chat)
+        _turn(state, provider, text, session=chat["chat_id"])
+        assert _texts(state) == (["book the train"] if chat is GROUP else [text])
+
+
+@pytest.mark.parametrize("path", ["finalize", "idle roll", "idle", "compaction", "extraction", "queue", "restart"])
+def test_a_later_allow_never_reaches_back(host, state, work, tmp_path, monkeypatch, path, sealed_queue):
+    """The owner blocks the group and allows it again: what was said before the
+    second allow is not read, whoever asks for it."""
+    provider = _allowed_group_turns(host, state, tmp_path, n=5)
+    if path in ("queue", "restart"):
+        hooks._defer_conversation(state, state.get_all_messages(), True)
+        assert sealed_queue.waiting() == 1
+        if path == "restart":
+            state = PluginState()
+            state._client = MagicMock(name="client")
+    allow(tmp_path, GID, since={GID: LATER})
+    work.clear()
+    if path == "finalize":
+        hooks.on_session_finalize(state, session_id="g")
+    elif path == "idle roll":
+        monkeypatch.setattr(state, "should_roll_idle_session", lambda s: True)
+        hooks._maybe_roll_idle_session(state)
+    elif path == "idle":
+        monkeypatch.setattr(state, "is_idle", lambda s: True)
+        hooks._maybe_crystallize_idle_active(state)
+    elif path == "compaction":
+        assert provider.on_pre_compress([]) == ""
+    elif path == "extraction":
+        assert state.get_unprocessed_messages() == []
+    else:
+        assert sealed_queue.drain(state) == [] and sealed_queue.waiting() == 0
+    assert "extract" not in work and "summary" not in work
+    assert state.get_all_messages() == []
+
+
+def test_a_group_goes_through_the_sealed_file_and_the_worker(host, state, work, tmp_path, sealed_queue):
+    _allowed_group_turns(host, state, tmp_path)
+    [groups] = {json.dumps(m["groups"]) for m in state.get_all_messages()[:1]}
+    assert json.loads(groups)[GID] is None  # no turn hook ran in this test
+    state.clear_messages()
+    since = now() - 1000
+    allow(tmp_path, GID, since={GID: since})
+    for text, at in (("before", since), ("after", since + 1)):
+        state.add_message("user", text, groups={GID: at})
+    state.add_message("user", "direct")
+    assert hooks._defer_conversation(state, state.get_all_messages(), False)
+    state.clear_messages()
+    sealed = sealed_queue.path.read_bytes()
+    assert sealed and b"after" not in sealed and GID.encode() not in sealed
+    assert sealed_queue.drain(state) == ["after", "direct"] and sealed_queue.waiting() == 0
+
+
+# --- the owner's list cannot be read for a moment ----------------------------
+
+
+def _broken(tmp_path) -> None:
+    (tmp_path / "groups.json").write_text('{"allowed": ["telegram:-10')
+
+
+def test_nothing_is_read_and_nothing_is_lost(host, state, work, tmp_path):
+    _allowed_group_turns(host, state, tmp_path)
+    _broken(tmp_path)
+    assert state.get_all_messages() == [] == state.get_unprocessed_messages()
+    assert not state.has_unprocessed_messages() and len(state.held_messages()) == 4
+    allow(tmp_path, GID)
+    assert len(state.get_all_messages()) == 4 and state.held_messages() == []
+
+
+@pytest.mark.parametrize("path", ["finalize", "idle roll", "idle", "drain"])
+def test_what_waits_goes_to_the_queue(host, state, work, tmp_path, monkeypatch, sealed_queue, path):
+    _allowed_group_turns(host, state, tmp_path)
+    _broken(tmp_path)
+    work.clear()
+    if path == "finalize":
+        hooks.on_session_finalize(state, session_id="g")
+    elif path == "idle roll":
+        monkeypatch.setattr(state, "should_roll_idle_session", lambda s: True)
+        hooks._maybe_roll_idle_session(state)
+    elif path == "idle":
+        monkeypatch.setattr(state, "is_idle", lambda s: True)
+        hooks._maybe_crystallize_idle_active(state)
+    else:
+        hooks._drain_into_state(state, [{"messages": [{"role": "user", "content": "direct"}]}])
+        state.clear_messages()
+    assert "extract" not in work or path == "drain"
+    assert sealed_queue.waiting() == 1
+    assert sealed_queue.drain(state) == [] and sealed_queue.waiting() == 1  # still not readable
+    allow(tmp_path, GID)
+    assert sealed_queue.drain(state) == ["question 0", "answer 0", "question 1", "answer 1"]
+    assert sealed_queue.waiting() == 0
+
+
+def test_the_queue_takes_only_what_was_not_read_and_the_buffer_keeps_the_rest(host, state, work, tmp_path, sealed_queue):
+    _allowed_group_turns(host, state, tmp_path)
+    state.mark_messages_processed()
+    state.add_message("user", "new", groups={GID: 5})
+    _broken(tmp_path)
+    assert [m["content"] for m in state.held_messages(unprocessed=True)] == ["new"]
+    hooks._drain_into_state(state, [{"messages": [{"role": "user", "content": "direct"}]}])
+    allow(tmp_path, GID)
+    assert "question 0" in _texts(state) and "new" in _texts(state)  # still there for the summary
+    assert sealed_queue.drain(state) == ["new"]
+
+
+def test_the_list_breaks_while_a_batch_is_read(host, state, work, tmp_path, monkeypatch, sealed_queue):
+    _allowed_group_turns(host, state, tmp_path)
+    hooks._defer_conversation(state, state.get_all_messages(), True)
+    state.clear_messages()
+    monkeypatch.setattr(hooks, "_auto_extract_queueing", lambda st, **k: _broken(tmp_path) or [])
+    hooks._drain_into_state(state, hooks.claim_pending(["0x" + "ab" * 20], vault=QUEUE_VAULT))
+    assert "summary" not in work and sealed_queue.waiting() == 1
+
+
+def test_waiting_facts_stay_while_the_list_cannot_be_read(host, state, tmp_path, monkeypatch):
+    from totalreclaw.agent import lifecycle
+    from totalreclaw.agent.pending_store import PendingStoreQueue
+
+    queue = PendingStoreQueue.for_owner("0x" + "ab" * 20, b"k" * 32)
+    state._client.pending_store = queue
+    token = chat_groups.GROUPS_IN_WORK.set({GID: 5})
+    queue.add([{"text": "a"}, {"text": "b"}], reason="write_quota")
+    chat_groups.GROUPS_IN_WORK.reset(token)
+    monkeypatch.setattr(lifecycle, "_drain_entries", lambda st, c, q, entries: len(entries))
+    _broken(tmp_path)
+    assert lifecycle.drain_pending_stores(state) == 0 and queue.count() == 2
+    allow(tmp_path, GID)
+    assert lifecycle.drain_pending_stores(state) == 2 and queue.count() == 0
+
+
+# --- asked again right before the write --------------------------------------
+
+
+@pytest.fixture
+def writes(state, monkeypatch):
+    """The real extraction and summary; the model and the vault are stubs."""
+    from totalreclaw.agent import lifecycle
+    from totalreclaw.agent.extraction import ExtractedFact
+    from totalreclaw.agent.pending_store import PendingStoreQueue
+
+    out = types.SimpleNamespace(stored=[], forgotten=[], queue=PendingStoreQueue.for_owner("0x" + "ab" * 20, b"k" * 32))
+    client = state._client
+    client.pending_store = out.queue
+    client._relay._session_id = None
+
+    async def remember_batch(facts, **k):
+        out.stored += [f["text"] for f in facts]
+        return [f"id{i}" for i, _ in enumerate(facts)]
+
+    async def remember(text, **k):
+        out.stored.append(text)
+        return "id"
+
+    async def forget(fact_id):
+        out.forgotten.append(fact_id)
+        return True
+
+    client.remember_batch, client.remember, client.forget = remember_batch, remember, forget
+    out.lifecycle, out.fact = lifecycle, ExtractedFact
+    monkeypatch.setattr("totalreclaw.embedding.get_embedding", lambda text, **k: None)
+
+    async def nothing_pinned(facts, *a, **k):
+        return facts
+
+    monkeypatch.setattr(lifecycle, "apply_pin_guard", nothing_pinned)
+    return out
+
+
+@pytest.mark.parametrize("change, stored, queued", [("block", [], 0), ("break", [], 1), (None, ["The train leaves at nine on Friday"], 0)])
+def test_a_block_stops_a_running_extraction(host, state, writes, tmp_path, monkeypatch, change, stored, queued):
+    def during() -> None:
+        {"block": lambda: allow(tmp_path), "break": lambda: _broken(tmp_path), None: lambda: None}[change]()
+
+    async def extract(*a, **k):
+        during()
+        return [
+            writes.fact(text="The train leaves at nine on Friday", type="claim", importance=8, action="ADD"),
+            writes.fact(text="old", type="claim", importance=8, action="DELETE", existing_fact_id="f1"),
+        ]
+
+    monkeypatch.setattr(writes.lifecycle, "extract_facts_llm", extract)
+    allow(tmp_path, GID)
+    state.add_message("user", "The train leaves at nine on Friday", groups={GID: 5})
+    writes.lifecycle.auto_extract(state, llm_config=MagicMock())
+    assert writes.stored == stored and writes.queue.count() == queued
+    assert writes.forgotten == ([] if change else ["f1"])
+
+
+def test_without_a_queue_the_messages_are_read_again(host, state, writes, tmp_path, monkeypatch):
+    async def extract(*a, **k):
+        _broken(tmp_path)
+        return [writes.fact(text="The train leaves at nine on Friday", type="claim", importance=8, action="ADD")]
+
+    state._client.pending_store = None
+    monkeypatch.setattr(writes.lifecycle, "extract_facts_llm", extract)
+    allow(tmp_path, GID)
+    state.add_message("user", "The train leaves at nine on Friday", groups={GID: 5})
+    writes.lifecycle.auto_extract(state, llm_config=MagicMock())
+    allow(tmp_path, GID)
+    assert writes.stored == [] and state.has_unprocessed_messages()
+
+
+@pytest.mark.parametrize("change, stored, queued", [("block", 0, 0), ("break", 0, 1), (None, 1, 0)])
+def test_a_block_stops_a_running_summary(host, state, writes, tmp_path, monkeypatch, change, stored, queued):
+    from totalreclaw.agent.debrief import Crystal
+
+    async def crystal(*a, **k):
+        {"block": lambda: allow(tmp_path), "break": lambda: _broken(tmp_path), None: lambda: None}[change]()
+        return Crystal(narrative="They booked the train for Friday.", importance=8)
+
+    monkeypatch.setattr(writes.lifecycle, "generate_crystal", crystal)
+    allow(tmp_path, GID)
+    state.add_message("user", "book the train", groups={GID: 5})
+    why: list = []
+    became: list = []
+    writes.lifecycle.session_debrief(state, gate_already_passed=True, skip_reasons=why, outcome=became)
+    assert why == (["group"] if change else [])
+    assert became == [{"block": "group", "break": "queued", None: "stored"}[change]]
+    assert len(writes.stored) == stored and writes.queue.count() == queued
+
+
+@pytest.mark.parametrize("change, stored, queued", [("block", 1, 0), ("break", 1, 1), (None, 2, 0)])
+def test_a_block_stops_waiting_facts(host, state, writes, tmp_path, monkeypatch, change, stored, queued):
+    """Those of the direct chat are stored."""
+    allow(tmp_path, GID)
+    token = chat_groups.GROUPS_IN_WORK.set({GID: 5})
+    writes.queue.add([{"text": "The train leaves at nine on Friday"}], reason="write_quota")
+    chat_groups.GROUPS_IN_WORK.reset(token)
+    writes.queue.add([{"text": "Likes green tea in the morning"}], reason="write_quota")
+    settle = writes.lifecycle._settle_before_gate
+
+    def during(client):
+        {"block": lambda: allow(tmp_path), "break": lambda: _broken(tmp_path), None: lambda: None}[change]()
+        return settle(client)
+
+    monkeypatch.setattr(writes.lifecycle, "_settle_before_gate", during)
+    writes.lifecycle.drain_pending_stores(state)
+    assert len(writes.stored) == stored and "Likes green tea in the morning" in writes.stored
+    assert writes.queue.count() == queued
+
+
+@pytest.mark.parametrize("change, stored, queued", [("block", 1, 0), ("break", 1, 1), (None, 2, 0)])
+def test_a_block_stops_a_waiting_fact_that_is_sent_alone(
+        host, state, writes, tmp_path, monkeypatch, change, stored, queued):
+    """A fact whose save failed before goes alone, after the others (#1063)."""
+    allow(tmp_path, GID)
+    token = chat_groups.GROUPS_IN_WORK.set({GID: 5})
+    writes.queue.add([{"text": "The train leaves at nine on Friday"}], reason="not_sent")
+    entry = {**writes.queue.take(1)[0], "refusals": 2}
+    writes.queue.put_back([entry])
+    chat_groups.GROUPS_IN_WORK.reset(token)
+    writes.queue.add([{"text": "Likes green tea in the morning"}], reason="not_sent")
+    send = state._client.remember_batch
+
+    async def during(facts, **k):
+        ids = await send(facts, **k)
+        {"block": lambda: allow(tmp_path), "break": lambda: _broken(tmp_path), None: lambda: None}[change]()
+        return ids
+
+    state._client.remember_batch = during
+    writes.lifecycle.drain_pending_stores(state)
+    assert writes.stored == ["Likes green tea in the morning", "The train leaves at nine on Friday"][:stored]
+    assert writes.queue.count() == queued
+
+
+def test_a_block_stops_a_waiting_mirror_job(host, state, work, tmp_path, monkeypatch):
+    jobs: list = []
+    monkeypatch.setattr(mp._MIRROR_WORKER, "submit", lambda job: jobs.append(job) or True)
+    monkeypatch.setattr(mp, "_mirror_remember", lambda *a, **k: work.append("mirrored"))
+    provider = mp.TotalReclawMemoryProvider(state)
+    host.chat(GROUP)
+    allow(tmp_path, GID)
+    provider.initialize("g", **GROUP)
+    for end in (lambda: None, lambda: allow(tmp_path)):
+        provider.on_memory_write("add", "user", "likes tea")
+        end()
+        jobs.pop()()
+    assert work.count("mirrored") == 1
+
+
+# --- a message from another agent --------------------------------------------
+# It counts like a group: the answer goes to the sender.
+
+HELPER = {"id": "bot:helper", "name": "helper", "is_bot": True}
+BOT_CHAT = {"platform": "local", "chat_type": "dm", "chat_id": "local-1"}
+
+
+def _from_gateway(monkeypatch, author):
+    var = contextvars.ContextVar("admission", default=author)
+    monkeypatch.setitem(sys.modules, "gateway.session_ingress", types.SimpleNamespace(admission_author=var))
+
+
+def _from_provider(monkeypatch, author):
+    provider = mp.TotalReclawMemoryProvider(PluginState())
+    provider.on_turn_start(1, "hi", author_id=author["id"], author_name=author["name"], author_is_bot=author["is_bot"])
+
+
+def _from_start(monkeypatch, author):
+    monkeypatch.setattr(chat_gate, "_STARTED_BY", json.dumps(author))
+
+
+@pytest.fixture(params=[_from_gateway, _from_provider, _from_start])
+def written_by(request, monkeypatch):
+    return lambda author: request.param(monkeypatch, author)
+
+
+@pytest.mark.parametrize("author, gid", [
+    (HELPER, "bot:helper"),
+    ({**HELPER, "id": "bot:Studio/helper"}, "bot:studio/helper"),  # the owner's other computer: no exception
+    ({**HELPER, "id": None}, "local:?"),
+    ({**HELPER, "id": "helper"}, "local:helper"),  # not the agent of this computer
+])
+def test_a_message_from_another_agent(host, tmp_path, written_by, author, gid):
+    host.chat(BOT_CHAT)
+    assert chat_gate.decide().allowed
+    written_by(author)
+    for identity in (None, BOT_CHAT, {"platform": "subagent"}):
+        assert chat_gate.decide(identity) == chat_gate.Decision(False, chat_gate.AGENT, gid)
+    allow(tmp_path, "bot:other")
+    assert not chat_gate.decide().allowed
+    allow(tmp_path, gid)
+    assert chat_gate.decide().allowed is (not gid.endswith("?"))
+
+
+SENDERS = json.loads(
+    (Path(__file__).resolve().parents[2] / "tests/parity/fixtures/chat-groups-v1.json").read_text(encoding="utf-8")
+)["hermes_senders"]
+
+
+@pytest.mark.parametrize("case", SENDERS, ids=[c["name"] for c in SENDERS])
+def test_the_shared_table_of_senders(host, tmp_path, monkeypatch, case):
+    host.chat(case["chat"])
+    if case["author"]:
+        assert chat_gate.decide().allowed
+        _from_gateway(monkeypatch, case["author"])
+    assert chat_gate.decide() == chat_gate.Decision(False, chat_gate.AGENT, case["group_id"])
+    allow(tmp_path, case["group_id"])
+    assert chat_gate.decide().allowed
+
+
+@pytest.mark.parametrize("change, became, reason", [
+    ("block", "group", None), ("break", "queued", "groups_unreadable"), (None, "waiting", "pin_unchecked")])
+def test_a_summary_that_was_not_checked_against_pins(
+        host, state, writes, tmp_path, monkeypatch, change, became, reason):
+    """A summary of a blocked group does not wait for that check; it is gone."""
+    from totalreclaw.agent.debrief import Crystal
+
+    async def crystal(*a, **k):
+        return Crystal(narrative="They booked the train for Friday.", importance=8)
+
+    def unchecked(*a, **k):
+        {"block": lambda: allow(tmp_path), "break": lambda: _broken(tmp_path), None: lambda: None}[change]()
+        raise writes.lifecycle.PinUnchecked
+
+    monkeypatch.setattr(writes.lifecycle, "generate_crystal", crystal)
+    monkeypatch.setattr(writes.lifecycle, "_drop_pin_conflicts", unchecked)
+    allow(tmp_path, GID)
+    state.add_message("user", "book the train", groups={GID: 5})
+    said: list = []
+    writes.lifecycle.session_debrief(state, gate_already_passed=True, outcome=said)
+    waiting = writes.queue.take(5)
+    assert said == [became] and writes.stored == []
+    assert [(e["reason"], e["groups"]) for e in waiting] == ([(reason, {GID: 5})] if reason else [])
+
+
+def test_a_summary_without_a_queue_says_that_it_is_not_stored(host, state, writes, tmp_path, monkeypatch):
+    from totalreclaw.agent.debrief import Crystal
+
+    async def crystal(*a, **k):
+        _broken(tmp_path)
+        return Crystal(narrative="They booked the train for Friday.", importance=8)
+
+    state._client.pending_store = None
+    monkeypatch.setattr(writes.lifecycle, "generate_crystal", crystal)
+    allow(tmp_path, GID)
+    state.add_message("user", "book the train", groups={GID: 5})
+    became: list = []
+    writes.lifecycle.session_debrief(state, gate_already_passed=True, outcome=became)
+    assert became == ["group"] and writes.stored == []
+
+
+def test_every_tool_and_hook_is_off_for_another_agent(host, state, written_by, monkeypatch):
+    host.chat(DIRECT)
+    written_by(HELPER)
+    monkeypatch.setattr(hooks, "recall_for_query", lambda *a, **k: pytest.fail("recalled"))
+    monkeypatch.setattr(hooks, "ingest_turn", lambda *a, **k: pytest.fail("saved"))
+    context = hooks.pre_llm_call(state, user_message="what do you know?", is_first_turn=True, session_id="s")["context"]
+    assert "memory is off" in context and chat_gate.AGENT_NOTE in context
+    hooks.post_llm_call(state, user_message="a", assistant_response="b", session_id="s")
+    ran = []
+    answer = asyncio.run(chat_gate.gated(lambda args, **k: ran.append(args))({}))
+    assert json.loads(answer) == {"error": chat_gate.ERROR_CODE, "user_note": chat_gate.AGENT_NOTE} and not ran
+    provider = mp.TotalReclawMemoryProvider(state)
+    provider._chat = dict(DIRECT)
+    monkeypatch.setattr(state, "is_configured", lambda: True)
+    assert provider.prefetch("what do you know?") == ""
+    provider.sync_turn("a", "b", session_id="s")
+    assert chat_groups.seen_groups()[0]["id"] == "bot:helper" and chat_groups.seen_groups()[0]["name"] == "helper"
+
+
+def test_the_next_message_of_the_owner_is_on_again(host):
+    host.chat(DIRECT)
+    provider = mp.TotalReclawMemoryProvider(PluginState())
+    provider.on_turn_start(1, "hi", author_id="bot:helper", author_name="helper", author_is_bot=True)
+    assert not chat_gate.decide().allowed
+    provider.on_turn_start(2, "hi", author_id="55", author_name="Ann", author_is_bot=False)
+    assert chat_gate.decide().allowed
+    provider.on_turn_start(3, "hi")
+    assert chat_gate.decide().allowed
+
+
+def test_a_bot_in_a_group_follows_the_group(host, tmp_path, monkeypatch):
+    host.chat(GROUP)
+    allow(tmp_path, GID)
+    _from_gateway(monkeypatch, {"id": "77", "name": "Quiz", "is_bot": True})
+    assert chat_gate.decide().allowed
+    _from_gateway(monkeypatch, HELPER)  # Hermes brought this one: the answer goes back to it too
+    assert chat_gate.decide().group_id == "bot:helper"
+
+
+def test_the_start_value_counts_only_for_the_process_it_started(host, monkeypatch):
+    host.chat(DIRECT)
+    monkeypatch.setattr(chat_gate, "_STARTED_BY", json.dumps(HELPER))
+    monkeypatch.setattr(chat_gate, "_gateway_runs", lambda: True)
+    assert chat_gate.decide().allowed
+    monkeypatch.setattr(chat_gate, "_gateway_runs", lambda: False)
+    monkeypatch.setattr(chat_gate, "_STARTED_BY", "{broken")
+    assert not chat_gate.decide().allowed
+
+
+def test_a_worker_of_the_task_board_is_no_sender(host, tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "t1")
+    _from_provider(monkeypatch, {"id": "kanban:dispatcher", "name": "Kanban dispatcher", "is_bot": True})
+    host.vars = {"HERMES_SESSION_KEY": "s1"}
+    assert chat_gate.decide().job and not chat_gate.decide().allowed
+    (tmp_path / "groups.json").write_text('{"jobs": true}')
+    assert chat_gate.decide().allowed
+
+
+def test_a2a_is_known_by_the_sender_and_not_by_the_conversation(host, tmp_path, monkeypatch):
+    """The other side chooses the conversation id."""
+    chat = {"platform": "a2a", "chat_type": "dm", "chat_id": "alice"}
+    allow(tmp_path, "a2a:alice", "a2a:?", "a2a:ip:10.0.0.3")
+    key = "agent:main:a2a:dm:alice"
+    host.chat({**chat, "user_id": "Bob"}, key=key)
+    assert chat_gate.decide({**chat, "user_id": "Bob"}) == chat_gate.Decision(False, chat_gate.AGENT, "a2a:bob")
+    host.chat({**chat, "user_id": "alice"}, key=key)
+    assert chat_gate.decide({**chat, "user_id": "alice", "gateway_session_key": key}).allowed
+    for nobody in ("", "ip:10.0.0.3"):  # a shared password does not say who it is
+        host.chat({**chat, "user_id": nobody}, key=key)
+        assert chat_gate.decide() == chat_gate.Decision(False, chat_gate.AGENT, "a2a:?")
+    host.vars = {"HERMES_SESSION_KEY": key}  # the key alone names only the conversation
+    assert chat_gate.decide().group_id == "a2a:?"
+    host.cron({"platform": "a2a", "chat_id": "alice"}, [DIRECT])  # the job knows only the conversation
+    assert not chat_gate.decide().allowed
+    host.chat({"platform": "local", "chat_type": "dm", "chat_id": "local-1", "source": "a2a"})
+    _from_gateway(monkeypatch, {"id": "alice", "name": "alice", "is_bot": True})  # sent on to another profile
+    assert chat_gate.decide().group_id == "a2a:alice"

@@ -47,6 +47,10 @@ If TotalReclaw the company shuts down, your memories are still on a public block
 
 Once set up, just talk to your agent normally. It will pull relevant memories into context when you ask things like *"what did I tell you about my dog?"* or *"what's my work email?"*. You can also explicitly say *"remember X"* or *"forget the last thing I said about Y"*.
 
+## Group chats
+
+Memory works in direct chats. Groups need to be allowed by the owner: send `/totalreclaw-groups` in your direct chat. See [Group chats](openclaw-setup.md#group-chats).
+
 ## Privacy and decentralization
 
 TotalReclaw is end-to-end encrypted. The TotalReclaw relay only forwards encrypted bundles between your device and the blockchain — it never sees plaintext, can't read your memories, and could be replaced by any compatible relay without losing data. Storage lives on Gnosis mainnet, indexed by The Graph. No single company controls or can read your memories.
