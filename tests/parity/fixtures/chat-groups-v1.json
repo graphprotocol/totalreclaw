@@ -82,7 +82,10 @@
     {"name": "direct without a platform", "key": "agent:main:direct:55512", "kind": "direct", "group_id": null},
     {"name": "main session does not tell", "key": "agent:main:main", "kind": null, "group_id": null},
     {"name": "sub-agent does not tell", "key": "agent:main:subagent:0b1c", "kind": null, "group_id": null},
-    {"name": "scheduled job does not tell", "key": "agent:main:cron:job-1", "kind": null, "group_id": null}
+    {"name": "scheduled job does not tell", "key": "agent:main:cron:job-1", "kind": null, "group_id": null},
+    {"name": "direct key with a group peer", "key": "agent:main:telegram:direct:-100", "kind": "group", "group_id": "telegram:-100"},
+    {"name": "discord thread is its own group", "key": "agent:main:discord:channel:99:thread:77", "kind": "group", "group_id": "discord:99:thread:77"},
+    {"name": "matrix thread follows the room", "key": "agent:main:matrix:channel:!r:s.org:thread:$e", "kind": "group", "group_id": "matrix:!r:s.org"}
   ],
   "allowed_note": "file = the text of groups.json, null = no file.",
   "allowed": [
@@ -155,6 +158,7 @@
     {"name": "main session, provider heartbeat", "turn": {"sessionKey": "agent:main:main", "provider": "heartbeat"}, "entries": {"agent:main:main": {"chatType": "direct", "channel": "telegram"}}, "on": false, "kind": "unknown"},
     {"name": "main session, provider cron-event", "turn": {"sessionKey": "agent:main:main", "provider": "cron-event"}, "entries": {"agent:main:main": {"chatType": "direct", "channel": "telegram"}}, "on": false, "kind": "unknown"},
     {"name": "main session, provider exec-event", "turn": {"sessionKey": "agent:main:main", "provider": "exec-event"}, "entries": {"agent:main:main": {"chatType": "direct", "channel": "telegram"}}, "on": false, "kind": "unknown"},
+    {"name": "a turn that a system event started (2026.12.18)", "turn": {"sessionKey": "agent:main:main", "provider": "telegram", "chatId": "55", "trigger": "event"}, "entries": {"agent:main:main": {"chatType": "direct", "channel": "telegram"}}, "on": false, "kind": "unknown"},
     {"name": "heartbeat, jobs allowed", "turn": {"sessionKey": "agent:main:main", "provider": "telegram", "chatId": "55", "trigger": "heartbeat"}, "entries": {"agent:main:main": {"chatType": "direct", "channel": "telegram"}}, "jobs": true, "on": true, "kind": "direct"},
     {"name": "heartbeat to a group, jobs allowed", "turn": {"sessionKey": "agent:main:main", "provider": "telegram", "chatId": "-100", "trigger": "heartbeat"}, "entries": {"agent:main:main": {"chatType": "direct", "channel": "telegram"}}, "jobs": true, "on": false, "kind": "group", "group_id": "telegram:-100"},
     {"name": "discord, group address while the entry says direct", "turn": {"sessionKey": "agent:main:main", "provider": "discord", "chatId": "channel:99"}, "entries": {"agent:main:main": {"chatType": "direct", "channel": "discord"}}, "on": false, "kind": "group", "group_id": "discord:99"},
@@ -177,6 +181,30 @@
     {"name": "global session with an agent id", "turn": {"sessionKey": "agent:main:global"}, "on": true, "kind": "direct"},
     {"name": "dashboard session used by a direct chat", "turn": {"sessionKey": "agent:main:dashboard:d1", "provider": "telegram", "chatId": "55"}, "entries": {"agent:main:dashboard:d1": {"chatType": "direct", "channel": "telegram"}}, "on": true, "kind": "direct"},
     {"name": "dashboard session used by a group", "turn": {"sessionKey": "agent:main:dashboard:d1", "provider": "telegram", "chatId": "-100"}, "entries": {"agent:main:dashboard:d1": {"chatType": "group", "channel": "telegram", "groupId": "-100"}}, "on": false, "kind": "group", "group_id": "telegram:-100"},
-    {"name": "command line session that a chat platform used without a type", "turn": {"sessionKey": "agent:main:explicit:s1"}, "entries": {"agent:main:explicit:s1": {"channel": "telegram"}}, "on": false, "kind": "unknown"}
+    {"name": "command line session that a chat platform used without a type", "turn": {"sessionKey": "agent:main:explicit:s1"}, "entries": {"agent:main:explicit:s1": {"channel": "telegram"}}, "on": false, "kind": "unknown"},
+    {"name": "sub-agent of a job turn", "turn": {"sessionKey": "agent:main:subagent:x"}, "entries": {"agent:main:subagent:x": {"spawnedBy": "agent:main:main"}}, "job_sessions": ["agent:main:main"], "on": false, "kind": "unknown"},
+    {"name": "sub-agent of a job turn, jobs allowed", "turn": {"sessionKey": "agent:main:subagent:x"}, "entries": {"agent:main:subagent:x": {"spawnedBy": "agent:main:main"}, "agent:main:main": {"chatType": "direct"}}, "job_sessions": ["agent:main:main"], "jobs": true, "on": true, "kind": "direct"},
+    {"name": "asked by a session in a job turn", "turn": {"sessionKey": "agent:main:telegram:direct:55", "inputProvenance": {"kind": "inter_session", "sourceSessionKey": "agent:main:main"}}, "job_sessions": ["agent:main:main"], "on": false, "kind": "unknown"},
+    {"name": "trigger in other letters", "turn": {"sessionKey": "agent:main:main", "trigger": " Cron "}, "on": false, "kind": "unknown"},
+    {"name": "web chat in main, entry says group", "turn": {"sessionKey": "agent:main:main", "provider": "webchat"}, "entries": {"agent:main:main": {"chatType": "group", "channel": "telegram", "groupId": "-100"}}, "on": false, "kind": "group", "group_id": "telegram:-100"},
+    {"name": "web chat in main, entry says an allowed group", "turn": {"sessionKey": "agent:main:main", "provider": "webchat"}, "entries": {"agent:main:main": {"chatType": "group", "channel": "telegram", "groupId": "-100"}}, "allowed": ["telegram:-100"], "on": true, "kind": "group", "group_id": "telegram:-100"},
+    {"name": "direct entry with its own id", "turn": {"sessionKey": "agent:main:main", "provider": "telegram", "chatId": "55"}, "entries": {"agent:main:main": {"chatType": "direct", "channel": "telegram", "groupId": "55"}}, "on": true, "kind": "direct"},
+    {"name": "noted id in other letters", "turn": {"sessionKey": "agent:main:main", "provider": "webchat"}, "groups_in_session": {"agent:main:main": ["Telegram:-100"]}, "allowed": ["telegram:-100"], "on": true, "kind": "group", "group_id": "telegram:-100"}
+  ],
+  "readable": [
+    {"name": "no limit, no time", "closed": [], "allowed_since": 0, "said_at": null, "read": true},
+    {"name": "said before the allow", "closed": [], "allowed_since": 1000, "said_at": 999, "read": false},
+    {"name": "said at the allow", "closed": [], "allowed_since": 1000, "said_at": 1000, "read": false},
+    {"name": "said after the allow", "closed": [], "allowed_since": 1000, "said_at": 1001, "read": true},
+    {"name": "a limit and no time counts as older", "closed": [], "allowed_since": 1000, "said_at": null, "read": false},
+    {"name": "a turn without memory and no time", "closed": [[500, 600]], "allowed_since": 0, "said_at": null, "read": false},
+    {"name": "before a job turn", "closed": [[500, 600]], "allowed_since": 0, "said_at": 499, "read": true},
+    {"name": "in a job turn", "closed": [[500, 600]], "allowed_since": 0, "said_at": 550, "read": false},
+    {"name": "after a job turn", "closed": [[500, 600]], "allowed_since": 0, "said_at": 601, "read": true},
+    {"name": "group off: everything up to then", "closed": [[0, 600]], "allowed_since": 0, "said_at": 10, "read": false},
+    {"name": "said after the group was off", "closed": [[0, 600]], "allowed_since": 0, "said_at": 601, "read": true},
+    {"name": "a turn without memory still runs", "closed": [[500, null]], "allowed_since": 0, "said_at": 900, "read": false},
+    {"name": "before the running turn", "closed": [[500, null]], "allowed_since": 0, "said_at": 400, "read": true},
+    {"name": "closed and allowed late: the later limit counts", "closed": [[0, 600]], "allowed_since": 800, "said_at": 700, "read": false}
   ]
 }

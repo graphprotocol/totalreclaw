@@ -650,20 +650,26 @@ def _judged_forget_prepass(
 
     entries = _entries(ledger)
     close: list[tuple[int, list[tuple[float, dict]]]] = []
+    unchecked = 0
     if any(e.get("embedding") for e in entries):
         for idx, (text, embedding) in items.items():
-            found = [] if idx in why else _close_parts(text, embedding, entries)
+            if idx in why:
+                continue
+            if not budget.has_part_time():
+                # No question can follow, so the parts are not embedded either.
+                unchecked += bool(check_parts(text))
+                continue
+            found = _close_parts(text, embedding, entries)
             if found:
                 close.append((idx, found))
     # The limit is small: the closest parts are asked about first.
     close.sort(key=lambda c: -c[1][0][0])
-    unchecked = 0
     with budget.part_calls():
         for idx, found in close:
             if budget.cap_reason == "deadline":
                 unchecked += 1
                 continue
-            refused = budget.refused
+            refused, unanswered = budget.refused, budget.fallback
 
             def by_parts(text: str, _embedding: Optional[list[float]]) -> Optional[str]:
                 match = run_sync(judge_forget_by_parts(llm_config, text, found, budget))
@@ -675,13 +681,13 @@ def _judged_forget_prepass(
                 )
 
             check(idx, by_parts)
-            if idx not in why and budget.refused > refused:
+            if idx not in why and (budget.refused > refused or budget.fallback > unanswered):
                 unchecked += 1
     if unchecked:
         budget.parts_unchecked += unchecked
         logger.info(
             "same-fact judge: %d fact(s) got no question about their sentence parts "
-            "(limit of calls or time); that check does not block them",
+            "(limit of calls or time, or no answer); that check does not block them",
             unchecked,
         )
     return why
