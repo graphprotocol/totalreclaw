@@ -404,6 +404,51 @@ function expectedManifestUrl(): string {
 }
 
 // ---------------------------------------------------------------------------
+// 3b. A wrong hash every time: the pause before the next download grows
+// ---------------------------------------------------------------------------
+{
+  console.log('# Pause after a wrong hash');
+  const root = mkTmpRoot();
+  const realNow = Date.now;
+  try {
+    const { tarGz, manifest } = buildSyntheticBundle();
+    const counter = { count: 0 };
+    const fetchImpl = makeFetchMock(new Map<string, Buffer | string>([
+      [expectedManifestUrl(), JSON.stringify({ ...manifest, tarball_sha256: 'd'.repeat(64) })],
+      [expectedBundleUrl(), tarGz],
+    ]), counter);
+    let now = realNow();
+    Date.now = () => now;
+    /** How many requests one try makes: 1 is the manifest alone, 2 adds the bundle. */
+    const tryAfter = async (ms: number): Promise<number> => {
+      now += ms;
+      const before = counter.count;
+      await loadEmbedder({
+        cacheRoot: path.join(root, 'embedder'),
+        rcTag: RC_TAG,
+        bundleUrlTemplate: BUNDLE_URL_TEMPLATE,
+        manifestUrlTemplate: MANIFEST_URL_TEMPLATE,
+        fetchImpl,
+        log: () => undefined,
+      }).catch((err) => assert(/hash mismatch/.test(String(err)), 'the same error while held'));
+      return counter.count - before;
+    };
+    const hour = 3_600_000;
+    assert(await tryAfter(0) === 2, 'the first try downloads');
+    assert(await tryAfter(29_000) === 1, 'no download within 30 s');
+    assert(await tryAfter(1_000) === 2, 'downloads again after 30 s');
+    assert(await tryAfter(59_000) === 1, 'the next pause is 60 s');
+    assert(await tryAfter(1_000) === 2, 'downloads again after 60 s');
+    for (let i = 0; i < 12; i++) await tryAfter(6 * hour);
+    assert(await tryAfter(6 * hour - 1_000) === 1, 'no download within 6 hours');
+    assert(await tryAfter(1_000) === 2, 'the pause stops at 6 hours');
+  } finally {
+    Date.now = realNow;
+    rmrf(root);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 4. Cold start with hash mismatch then fixed manifest → cache rebuilds
 // ---------------------------------------------------------------------------
 {

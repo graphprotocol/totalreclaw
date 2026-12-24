@@ -384,9 +384,12 @@ export async function downloadAndExtractTarGz(
   }
   if (downloadResult.sha256 !== expectedSha256) {
     try { fs.unlinkSync(stagingTarball); } catch { /* ignore */ }
-    throw new Error(
-      `embedder bundle hash mismatch: expected ${expectedSha256}, got ${downloadResult.sha256}. ` +
-        `Refusing to extract — possible tampering or stale manifest pin.`,
+    throw Object.assign(
+      new Error(
+        `embedder bundle hash mismatch: expected ${expectedSha256}, got ${downloadResult.sha256}. ` +
+          `Refusing to extract — possible tampering or stale manifest pin.`,
+      ),
+      { wrongHash: true },
     );
   }
   let result: { files: number; dirs: number };

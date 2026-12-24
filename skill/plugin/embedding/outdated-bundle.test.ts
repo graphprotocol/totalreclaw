@@ -1,6 +1,7 @@
 /**
  * #1181: the status knows about a download that fails, and an older release's
- * bundle that does not load is replaced without a restart of the gateway.
+ * bundle that does not load is replaced without a restart of the gateway. An
+ * older bundle that works is used again when the new one cannot be fetched.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -20,6 +21,7 @@ function assert(cond: boolean, name: string): void {
 }
 
 const sha = (b: Buffer): string => crypto.createHash('sha256').update(b).digest('hex');
+const g = globalThis as { modelDown?: boolean };
 /** A release's two files, for a transformers package with the given code. */
 function release(code: string) {
   const files: Record<string, string> = {
@@ -46,7 +48,10 @@ function release(code: string) {
 }
 const older = release(`throw new Error('Could not load the sharp module');`);
 const current = release(`
-export class AutoTokenizer { static async from_pretrained() { return async () => ({}); } }
+export class AutoTokenizer { static async from_pretrained() {
+  if (globalThis.modelDown) throw new Error('model address not reached');
+  return async () => ({});
+} }
 export class AutoModel { static async from_pretrained() {
   return async () => ({ sentence_embedding: { data: new Float32Array(640).fill(1) } });
 } }
@@ -54,7 +59,9 @@ export async function pipeline() {}
 `);
 
 let serves: typeof older | null = null; // null: no connection
+let asked = 0;
 globalThis.fetch = (async (input: RequestInfo | URL) => {
+  asked++;
   if (!serves) throw new Error('offline');
   return new Response(String(input).endsWith('.json') ? serves.manifest : serves.tarGz);
 }) as typeof fetch;
@@ -84,7 +91,9 @@ await loadEmbedder({ cacheRoot: root, rcTag: 'old', manifestSha256: older.pin })
 serves = null;
 assert((await embed()).includes('sharp'), 'no connection: the older bundle is used and does not load');
 ahead += 31_000;
-assert((await embed()).includes('could not be fetched'), 'the next try asks for the new one, not the older one again');
+const before = asked;
+assert((await embed()).includes('sharp') && asked > before, 'the next try asks for the new one, then tries the older one again');
+assert(noted() === 2, `a new reason is logged, the same one once (${noted()})`);
 serves = current;
 ahead += 3_600_000;
 assert((await embed(true)).startsWith('EmbedderNotReadyError'), 'a search does not wait for the new one either');
